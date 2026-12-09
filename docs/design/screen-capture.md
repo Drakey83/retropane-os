@@ -456,7 +456,8 @@ what the compositor does outside a frame, as events:
 | `KEPT_NEXT` + a frame | composes Today ahead into the kept screen | draws it held (the graphics service holds every frame), copies it out as the compositor's landing does |
 | `PAGE_BAND` + a frame | draws a Weather page's band on the CPU (`build_page`) | the same CPU renderer, then 32 bits or ARGB4444 dithered, as the image |
 | `LAYER` | shows, moves or takes down the page layer | the page blended over the screen in its window by its alpha, rounded as the emulator's display model mixes planes (`intel-2700g.c`); the app's own frame held aside (an opening's last step) adds nothing: the replay drew it on screen |
-| `SCENE` | opens or closes the 3D area (the carousel) | the area drawn plainly (its jobs: R557) |
+| `SCENE` | opens or closes the 3D area (the carousel) | the area's 3D drawing made again from `RING`'s frames over the faces (R576) |
+| `FADE` | starts the look's 250 ms cross-fade (`Graphics::fade_begin`: the old screen on the video plane over the new look's frame) | the screen shown held over the next frame, then mixed over it once a refresh (60 a second) along the display's own curve (`rp_graphics::alpha_at`) and rounding, the new frame alone at 250 ms; a newer screen ends it at once, as on the X51v (R557, 2026-12-09) |
 | `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
 
 A recording starts with no kept screen and no page the replay has seen:
@@ -482,11 +483,11 @@ squeezer's table and output, the pictures defined) and the ring
 untouched while nothing is recorded: none of the image's own RAM. The
 recorder itself (its tables of what it defined) is ~600 bytes.
 
-**Not yet recorded (R557):** the 3D carousel's drawing (its area shows
-plainly), the look's 250 ms cross-fade (the replay cuts), an app opening
-in depth (the video plane under the graphics plane), and the 3D core's
-composed lists, which the replay draws by the 2D engine (a step of
-RGB565 apart under glass at most, as emu-apps allows).
+**Not yet recorded (R557):** an app opening in depth (the video plane
+under the graphics plane), and the 3D core's composed lists, which the
+replay draws by the 2D engine (a step of RGB565 apart under glass at most,
+as emu-apps allows). The carousel's drawing is recorded since R576, the
+look's cross-fade since 2026-12-09 (`FADE` above).
 
 **Proved in the emulator (`cargo xtask emu-rec`, 2026-12-06).** The tour
 records Today, Weather's three pages on the layer, the Start menu and

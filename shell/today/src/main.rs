@@ -3735,6 +3735,7 @@ mod image {
     /// display's own mixer (`Graphics::fade_begin`); never in the middle of
     /// a touch (ui.md), and only from a plain 2D screen: otherwise the look
     /// changes at once. Out of line: in the loop it cost 4 KB of `main`.
+    /// Whether the fade began (a recording then notes it: R557).
     #[inline(never)]
     #[optimize(size)]
     fn look_fade(
@@ -3743,7 +3744,7 @@ mod image {
         hand_off: bool,
         touching: bool,
         now_ms: u64,
-    ) {
+    ) -> bool {
         let why = if hand_off {
             Some("a hand-off")
         } else if touching {
@@ -3767,6 +3768,7 @@ mod image {
             },
             why.unwrap_or("")
         );
+        why.is_none()
     }
 
     /// A forecast answer kept on the card (R155, [`rp_today::fcard::write`]):
@@ -8961,13 +8963,22 @@ mod image {
                 if draw
                     && let Some(was) = drawn_light.replace(shell.light())
                     && was != shell.light()
-                {
-                    look_fade(
+                    && look_fade(
                         gfx,
                         !was,
                         commit.is_some(),
                         filter.down() || touch.pen_down(),
                         now_ms,
+                    )
+                {
+                    // The replay fades the screen it shows over the next
+                    // frame as the display's mixer does (R557).
+                    rec_event(
+                        &mut *recording,
+                        card,
+                        now_ms,
+                        rp_capture::event::FADE,
+                        &[u8::from(!was)],
                     );
                 }
                 // A moving list's area changed in this frame, while a

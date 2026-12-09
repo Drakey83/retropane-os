@@ -100,7 +100,8 @@ pub mod event {
     /// C112); a file before named the compose's scenes too. What it draws is
     /// [`RING`]'s frames over the faces [`FACE`] and [`FACE_HELD`] name.
     pub const SCENE: u8 = 9;
-    /// The look's cross-fade began (1 light, 0 dark): the replay cuts.
+    /// The look's cross-fade began (1 light, 0 dark): the replay holds the
+    /// screen shown over the next frame and fades it out as the display does.
     pub const FADE: u8 = 10;
     /// The carousel's ring as set for the 3D core (R576): the look (1
     /// light), its pull, swoop (NaN: none) and spin (`f32`, little-endian),

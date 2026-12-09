@@ -480,7 +480,10 @@ fn ring(
 /// glass panes on the today screen still arent universally changing": the
 /// faces kept the glass they were taken with). From Today, Start >
 /// Programs to Applications, the right softkey on to System, its All
-/// settings key (One Settings' shortcut, R586) to Settings' home, its
+/// settings key (One Settings' shortcut, R586; below the screen since the
+/// page was made fuller, bd7f83e2: reached by the D-pad, counted on the
+/// page drawn here, the scroll's own way with no fling to differ) to
+/// Settings' home, its
 /// Transparency slider tapped near its right end; the carousel marks its
 /// faces stale (`carousel: the glass changed`) and, back on Today, takes
 /// them again behind it.
@@ -509,11 +512,21 @@ fn glass(
         rp_app::INTENT_PAGE + SYSTEM,
     );
     m.draw(&mut rp_draw::Frame::new(), &cx);
-    let key = m
-        .spot(rp_app_home::Hit::Settings)
-        .ok_or("happy: System drew no All settings key in its window")?;
+    let mut downs = Vec::new();
+    while m.focus() != Some(rp_app_home::Hit::Settings) {
+        if downs.len() == 24 {
+            return Err("happy: System's D-pad never reached its All settings key".into());
+        }
+        m.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
+        m.draw(&mut rp_draw::Frame::new(), &cx);
+        downs.push(Input::Key(Key::Down));
+    }
     let opened = count(&seen.borrow(), "program: Settings read in");
-    hands.play(qmp, &tap(key))?;
+    for d in downs {
+        hands.play(qmp, &[d])?;
+        hands.hold(150)?;
+    }
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
     *seen.borrow_mut() = until(hands, 60, "Settings from System", &|l| {
         count(l, "program: Settings read in") > opened
     })?;

@@ -515,6 +515,48 @@ impl Replay {
     }
 }
 
+/// The look's cross-fade as the X51v shows it (`rp_graphics`'s fade): the
+/// old screen on the video plane over the new look's frame, its alpha
+/// stepped down once a refresh along [`rp_graphics::alpha_at`], mixed as
+/// the display mixes its planes (the layer's rounding above).
+struct Fade {
+    /// The screen shown when it began.
+    old: Vec<u8>,
+    /// The new look's frame drawn under it, and its time (ms).
+    under: Option<(u64, Vec<u8>)>,
+}
+
+impl Fade {
+    /// Its refreshes (60 a second) before `t` (ms) to `each`; at its end
+    /// the new frame alone. Whether it is over by `t` (a newer screen ends
+    /// it sooner: the caller's).
+    fn steps(&mut self, t: u64, each: &mut dyn FnMut(u64, Vec<u8>)) -> bool {
+        let Some((from, new)) = self.under.as_ref() else {
+            return false;
+        };
+        let len = u64::from(rp_graphics::FADE_US) / 1000;
+        for k in 1.. {
+            let at = from + (k * 1000 + 30) / 60;
+            if at >= t || at >= from + len {
+                break;
+            }
+            let a = u32::from(rp_graphics::alpha_at(((at - from) * 1000) as u32));
+            let mix = self
+                .old
+                .iter()
+                .zip(new)
+                .map(|(&o, &n)| ((u32::from(o) * a + u32::from(n) * (255 - a) + 127) / 255) as u8)
+                .collect();
+            each(at, mix);
+        }
+        let over = t >= from + len;
+        if over {
+            each(from + len, new.clone());
+        }
+        over
+    }
+}
+
 /// A recording played: each screen it made, with its time (ms since the
 /// start), to `each`; the recording's end time. `wall` is the wallpaper
 /// when the recording carries none ([`event::WALLPAPER`]); `pics` the
@@ -593,6 +635,10 @@ pub fn play(
     // started) holds what was recorded, then the rest of its run: it plays
     // to its last whole record.
     let mut frames = 0u32;
+    // The look's cross-fade (R557, [`event::FADE`]): the screen shown as it
+    // began, and once the new look's frame is drawn under it, that frame
+    // and its time.
+    let mut fade: Option<Fade> = None;
     loop {
         let item = match p.read() {
             Ok(Some(i)) => i,
@@ -612,6 +658,14 @@ pub fn play(
         };
         if matches!(item, Item::Frame { .. }) {
             frames += 1;
+        }
+        // The fade's steps up to this item (a newer screen ends it below:
+        // the image ends it before any newer frame).
+        if let Item::Frame { t } | Item::Event { t, .. } | Item::End { t } = item
+            && let Some(f) = fade.as_mut()
+            && f.steps(t, each)
+        {
+            fade = None;
         }
         match item {
             Item::Pic { key } => {
@@ -634,6 +688,12 @@ pub fn play(
                 map.insert(key, h);
             }
             Item::Event { kind, data, t } => match kind {
+                event::FADE => {
+                    fade = Some(Fade {
+                        old: screen.shown(),
+                        under: None,
+                    });
+                }
                 event::LOOK => {
                     screen.look(data.first() == Some(&1), data.get(1).copied().unwrap_or(50))
                 }
@@ -660,11 +720,13 @@ pub fn play(
                     }
                 }
                 event::RING => {
+                    fade = None;
                     screen.ring.frame(data);
                     each(t, screen.shown());
                     end = t;
                 }
                 event::LAYER | event::SCENE => {
+                    fade = None;
                     if kind == event::LAYER {
                         screen.layer(data);
                     } else {
@@ -709,7 +771,21 @@ pub fn play(
                 match target.take() {
                     Some((event::KEPT_NEXT, _)) => screen.compose_kept(&frame),
                     Some((_, d)) => screen.page_band(&d, &frame),
-                    None => each(t, screen.draw(&mut frame, t)),
+                    None => {
+                        let new = screen.draw(&mut frame, t);
+                        match fade.as_mut() {
+                            // The new look's frame, under the old screen:
+                            // nothing on the glass changes yet.
+                            Some(f) if f.under.is_none() => {
+                                each(t, f.old.clone());
+                                f.under = Some((t, new));
+                            }
+                            _ => {
+                                fade = None;
+                                each(t, new);
+                            }
+                        }
+                    }
                 }
                 end = t;
             }
@@ -1263,6 +1339,62 @@ mod tests {
 
     /// R573: the wallpaper recorded packed, in pieces, replays exactly as
     /// the same wallpaper recorded as its planes.
+    /// The look's cross-fade (R557): the frame after [`event::FADE`] shows
+    /// the old screen first, then each refresh mixes it over the new one
+    /// along the display's curve, and at 250 ms the new one alone; a
+    /// newer frame ends it at once.
+    #[test]
+    fn a_look_s_fade_replays_as_the_display_mixes_it() {
+        let solid = |c: u32| {
+            let mut f = rp_draw::Frame::new();
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            f.push(rp_draw::Cmd::Fill {
+                r: rp_draw::Rect::new(0, 0, 480, 640),
+                color: c,
+            });
+            f
+        };
+        let words = |_, _: &mut dyn FnMut(&[u32])| true;
+        let run = |last: u64| {
+            let mut file = File(Vec::new());
+            let mut space = Space::new();
+            let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+            rec.frame(1, &solid(0xFFFF_FFFF), 0..0, &words, &mut file);
+            rec.event(10, event::FADE, &[0], &mut file);
+            rec.frame(10, &solid(0xFF00_0000), 0..0, &words, &mut file);
+            // (a frame like the last is skipped by the recorder: grey)
+            rec.frame(last, &solid(0xFF40_4040), 0..0, &words, &mut file);
+            rec.end(last + 1, &mut file);
+            let mut shown = Vec::new();
+            let wall = vec![0u8; rp_today::WALLPAPER_BYTES];
+            play(&file.0, Some(&wall), new_pics(), &mut |t, s| {
+                shown.push((t, s[0]))
+            })
+            .unwrap();
+            shown
+        };
+        // Left alone: white, white held over the black frame, 14 steps
+        // (60 a second to 250 ms) each darker, then black.
+        let s = run(1000);
+        // (White as RGB565 reads back 248.)
+        assert_eq!(&s[..2], &[(1, 248), (10, 248)]);
+        let steps = &s[2..s.len() - 2];
+        assert_eq!(steps.len(), 14, "{s:?}");
+        assert_eq!(steps[0].0, 27);
+        for w in steps.windows(2) {
+            assert!(w[1].1 <= w[0].1 && w[1].0 > w[0].0, "{s:?}");
+        }
+        assert!(steps[0].1 > 200 && steps[13].1 < 10, "{s:?}");
+        assert_eq!(s[s.len() - 2], (260, 0));
+        // A frame at 50 ms ends it: two steps, then that frame.
+        let s = run(60);
+        assert_eq!(
+            s.iter().map(|x| x.0).collect::<Vec<_>>(),
+            [1, 10, 27, 43, 60]
+        );
+        assert_eq!(s[4].1, 64);
+    }
+
     #[test]
     fn a_packed_wallpaper_replays_as_its_planes() {
         let (w, h) = (rp_today::W, rp_today::H);
