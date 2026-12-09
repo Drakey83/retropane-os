@@ -930,3 +930,28 @@ mod service_lookup {
         }
     }
 }
+
+mod hid_channels {
+    use crate::hidp::{self, Msg};
+
+    #[test]
+    fn input_reports_and_the_few_control_messages_are_read_and_nothing_else() {
+        let r = [0xA1, 0, 0, 4, 0, 0, 0, 0, 0];
+        assert_eq!(hidp::interrupt(&r), Msg::Report(&r[1..]));
+        // Output and feature reports, an empty report, an oversized one.
+        assert_eq!(hidp::interrupt(&[0xA2, 1]), Msg::Other);
+        assert_eq!(hidp::interrupt(&[0xA3, 1]), Msg::Other);
+        assert_eq!(hidp::interrupt(&[0xA1]), Msg::Other);
+        assert_eq!(hidp::interrupt(&[0xA1; 66]), Msg::Other);
+        assert_eq!(hidp::control(&[0x00]), Msg::Handshake(0));
+        assert_eq!(hidp::control(&[0x03]), Msg::Handshake(3));
+        assert_eq!(hidp::control(&[0x15]), Msg::Unplug);
+        assert_eq!(hidp::control(&[0x14]), Msg::Other);
+        assert_eq!(hidp::control(&[0x00, 0]), Msg::Other);
+        assert_eq!(hidp::control(&[]), Msg::Other);
+        assert_eq!(
+            (hidp::set_protocol(true), hidp::set_protocol(false)),
+            (0x70, 0x71)
+        );
+    }
+}

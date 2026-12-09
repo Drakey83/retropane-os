@@ -40,6 +40,7 @@ pub mod acl;
 pub mod allow;
 pub mod conn;
 pub mod event;
+pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
 pub mod sdp;
