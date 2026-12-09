@@ -1674,3 +1674,75 @@ mod a2dp_signalling {
         }
     }
 }
+
+mod a2dp_media {
+    use crate::a2dp::{BACKLOG, CLIMB_MS, HEADER, Packer, STEP, Steer};
+
+    #[test]
+    fn packets_carry_rtp_and_the_frame_count_and_fill_the_channel() {
+        let mut p = Packer::new(895, 0xDEAD_BEEF);
+        // 119-byte frames (joint, 16 blocks, bitpool 53): 7 fit 895
+        assert_eq!(p.frames_per_packet(119), 7);
+        assert_eq!(Packer::new(672, 1).frames_per_packet(119), 5);
+        assert_eq!(Packer::new(60, 1).frames_per_packet(119), 1);
+        assert_eq!(Packer::new(4000, 1).frames_per_packet(20), 15);
+        let frames = [0x9Cu8; 119 * 7];
+        let mut out = [0u8; 1000];
+        let n = p.pack(&frames, 7, 128, &mut out).unwrap();
+        assert_eq!(n, HEADER + 833);
+        assert_eq!(
+            &out[..13],
+            &[0x80, 96, 0, 0, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF, 7]
+        );
+        p.pack(&frames, 7, 128, &mut out).unwrap();
+        // sequence 1, timestamp 7 frames x 128 samples
+        assert_eq!(&out[2..8], &[0, 1, 0, 0, 0x03, 0x80]);
+        // past the MTU, no frames, too many: none
+        assert_eq!(Packer::new(500, 1).pack(&frames, 7, 128, &mut out), None);
+        assert_eq!(p.pack(&frames[..0], 0, 128, &mut out), None);
+        assert_eq!(p.pack(&frames[..16], 16, 8, &mut out), None);
+    }
+
+    #[test]
+    fn a_growing_queue_steps_the_bitpool_down_and_a_clear_one_climbs_back() {
+        let mut s = Steer::new(18, 53);
+        let mut t = 0u32;
+        // The radio keeps up: two packets out, two back; the top stays.
+        for _ in 0..100 {
+            s.sent();
+            s.sent();
+            t += 20;
+            s.completed(2, t);
+        }
+        assert_eq!(s.bitpool(), 53);
+        // Wi-Fi takes the air: nothing comes back for a while.
+        for _ in 0..(BACKLOG + 3) {
+            s.sent();
+        }
+        assert_eq!(s.bitpool(), 53 - 3 * STEP);
+        for _ in 0..20 {
+            s.sent();
+        }
+        assert_eq!(s.bitpool(), 18, "never under the agreed range");
+        // The air clears: the queue drains, then a step a second.
+        s.completed(s.queued(), t);
+        assert_eq!(s.bitpool(), 18);
+        s.completed(0, t + CLIMB_MS - 1);
+        assert_eq!(s.bitpool(), 18);
+        s.completed(0, t + CLIMB_MS);
+        assert_eq!(s.bitpool(), 18 + STEP);
+        for k in 2..20u32 {
+            s.completed(0, t + k * CLIMB_MS);
+        }
+        assert_eq!(s.bitpool(), 53, "never over it");
+    }
+
+    #[test]
+    fn a_report_of_more_than_was_queued_does_no_harm() {
+        let mut s = Steer::new(2, 53);
+        s.sent();
+        s.completed(9, 0);
+        assert_eq!(s.queued(), 0);
+        assert_eq!(s.bitpool(), 53);
+    }
+}

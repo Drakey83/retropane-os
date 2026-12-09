@@ -43,6 +43,10 @@
 //!   with high quality (53) at the top, so the encoder steps down frame
 //!   by frame while Wi-Fi shares the air, where a fixed bitpool either
 //!   breaks up or stays low; 44.1 kHz only, no rate conversion.
+//! - **A2DP's media** ([`a2dp`]): packets filled to the headset's channel
+//!   size, the bitpool steered by the radio's own queue (down at once
+//!   past two packets, back a step a second once clear) where a fixed
+//!   bitpool stutters while Wi-Fi takes the air.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -50,6 +54,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 pub mod acl;
 pub mod allow;
 pub mod avdtp;
