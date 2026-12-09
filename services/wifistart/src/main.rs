@@ -566,7 +566,11 @@ mod image {
             && let Some((ssid, _)) = net
         {
             target = listen_for(
-                &mut out, &mut chip, &rings, &mut next, &mut buf, ssid, &mut pause,
+                &mut out,
+                (&mut chip, &mut area, &rings, &mut next),
+                &mut buf,
+                (sta, ssid),
+                &mut pause,
             );
         }
 
@@ -794,6 +798,14 @@ mod image {
                 match chip.tx_done(area, pause) {
                     Ok(Some(r)) => {
                         waiting = false;
+                        let _ = writeln!(
+                            out,
+                            "  request {sent} sent: result {:02X?}, rate {}, at {} ms, {:?}",
+                            r.result,
+                            r.rate,
+                            ms(),
+                            j.state()
+                        );
                         d = j.on_sent(r.result[0] == 0, ms(), &mut req);
                         continue;
                     }
@@ -810,6 +822,16 @@ mod image {
                     let _ = chip.rx_give_back(&f, pause);
                     *next = (*next + 1) % rings.rx_n;
                     last = got;
+                    // what the access point sent us, by kind (the
+                    // evidence when a join gets no answer)
+                    if got >= 24 && buf[10..16] == bss.bssid && buf[4..10] == sta {
+                        let _ = writeln!(
+                            out,
+                            "  from the access point: frame {:#04X}, {got} bytes, at {} ms",
+                            buf[0],
+                            ms()
+                        );
+                    }
                     d = j.on_frame(&buf[..got], ms(), &mut req);
                 }
                 Ok(None) => {
@@ -1422,68 +1444,81 @@ mod image {
         x.accept(peer)
     }
 
-    /// The network named `ssid` listened for alone, a second on each
-    /// channel, until heard: its scan entry (an access point that sends
-    /// no 802.11b rate is reported, not taken).
+    /// The network named `ssid` listened for alone when the quick scan
+    /// missed it: three passes over every channel, 250 ms on each (two
+    /// beacon intervals and a half), until heard. Its scan entry (an
+    /// access point that sends no 802.11b rate is reported, not taken).
+    /// No probes: a send before a channel change stalls the firmware, and
+    /// the firmware's own scan delivered no frame to the ring (R652).
     #[inline(never)]
     fn listen_for<B: rp_hal_api::RegisterBus>(
         out: &mut impl Write,
-        chip: &mut Window<B>,
-        rings: &rp_drv_acx100::Rings,
-        next: &mut u16,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
         buf: &mut [u8],
-        ssid: &[u8],
+        (_sta, ssid): ([u8; 6], &[u8]),
         pause: &mut dyn FnMut(),
     ) -> Option<frame::Bss> {
         let name = core::str::from_utf8(ssid).unwrap_or("?");
         let t0 = rt::ticks();
-        for channel in 1..=CHANNELS {
-            if chip.enable(channel, pause).is_err() {
-                let _ = writeln!(out, "  listening for {name}: channel {channel} not taken");
-                continue;
-            }
-            let t = rt::ticks();
-            while us_since(t) < 1_000_000 {
-                let f = match chip.rx_take(rings.rx_desc(*next), pause) {
-                    Ok(Some(f)) => f,
-                    Ok(None) => {
-                        pause();
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
-                let _ = chip.rx_give_back(&f, pause);
-                *next = (*next + 1) % rings.rx_n;
-                if let Ok(b) = frame::parse_bss(&buf[..got])
-                    && b.name() == ssid
-                    && b.protection == Protection::Rsn
-                    && (b.sae_ccmp || b.psk_ccmp)
-                {
-                    let _ = writeln!(
-                        out,
-                        "  listening for {name}: heard on channel {} ({}), level {:#04X}, after {} us{}",
-                        b.channel,
-                        if b.sae_ccmp {
-                            "WPA3 offered"
-                        } else {
-                            "WPA2 only"
-                        },
-                        f.tail[4],
-                        us_since(t0),
-                        if b.b_joins {
-                            ""
-                        } else {
-                            ", but it sends no 802.11b rate"
+        let t = rt::ticks();
+        while area.in_flight() > 0 && us_since(t) < 200_000 {
+            let _ = chip.tx_done(area, pause);
+        }
+        for pass in 1..=3 {
+            for channel in 1..=CHANNELS {
+                if chip.enable(channel, pause).is_err() {
+                    let _ = writeln!(out, "  listening for {name}: channel {channel} not taken");
+                    continue;
+                }
+                let t = rt::ticks();
+                while us_since(t) < 250_000 {
+                    let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                        Ok(Some(f)) => f,
+                        Ok(None) => {
+                            pause();
+                            continue;
                         }
-                    );
-                    return b.b_joins.then_some(b);
+                        Err(_) => break,
+                    };
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                    if let Ok(b) = frame::parse_bss(&buf[..got])
+                        && b.name() == ssid
+                        && b.protection == Protection::Rsn
+                        && (b.sae_ccmp || b.psk_ccmp)
+                    {
+                        let _ = writeln!(
+                            out,
+                            "  listening for {name}: heard on channel {} in pass {pass} ({}), level {:#04X}, snr {:#04X}, after {} us{}",
+                            b.channel,
+                            if b.sae_ccmp {
+                                "WPA3 offered"
+                            } else {
+                                "WPA2 only"
+                            },
+                            f.tail[4],
+                            f.tail[3],
+                            us_since(t0),
+                            if b.b_joins {
+                                ""
+                            } else {
+                                ", but it sends no 802.11b rate"
+                            }
+                        );
+                        return b.b_joins.then_some(b);
+                    }
                 }
             }
         }
         let _ = writeln!(
             out,
-            "  listening for {name}: not heard on any channel in {} us",
+            "  listening for {name}: not heard in 3 passes, {} us",
             us_since(t0)
         );
         None

@@ -1613,10 +1613,11 @@ pub const BUDGETS: &[Budget] = &[
     // (2026-12-09, test image; Claude's call): WPA3's join with the
     // owner's network (SAE's P-256 password element both ways, its
     // commit and confirm, WPA3's SHA-256 KDF and CMAC MICs) and ADR-0029's
-    // generator (the pool, its health tests, ChaCha20); 200,452 B.
+    // generator (the pool, its health tests, ChaCha20); 200,452 B. 204 KiB:
+    // the owner's network listened for and the join's evidence (208 KiB).
     Budget {
         image: "rp-wifistart",
-        max_load: 200 * 1024,
+        max_load: 208 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

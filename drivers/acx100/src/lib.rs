@@ -160,6 +160,39 @@ pub mod ie {
     /// The firmware's option word, 4 bytes (`FUN_024f246c`;
     /// acx-mac80211's FEATURE_CONFIG, Likely).
     pub const FEATURE_CONFIG: u16 = 0x0015;
+    /// The receive configuration, two 16-bit words (`FUN_024f1bf8`;
+    /// acx-mac80211's RXCONFIG, Likely).
+    pub const RX_CONFIG: u16 = 0x0010;
+}
+
+/// The firmware's own scan, as Windows Mobile runs it (acx100.md "The
+/// firmware's scan"; `FUN_024e05e4`, `FUN_024f3610`, `FUN_024f8ef8`).
+pub mod scan {
+    /// The receive configuration Windows Mobile sets before a scan
+    /// (`FUN_024f06d8(.., 0x10, 0xED4)`, then `FUN_024f1bf8`).
+    pub const RX_CONFIG: [u16; 2] = [0x0010, 0x0ED4];
+    /// The probe request template's command and its fixed parameter
+    /// size (`FUN_024f3228`: 0x5E bytes, a 16-bit length then the frame).
+    pub const PROBE_TEMPLATE: u16 = 0x16;
+    /// Its parameters' size.
+    pub const PROBE_TEMPLATE_LEN: usize = 0x5E;
+    /// SCAN's flags word (`FUN_024f3610`: always `0x8000`).
+    pub const FLAGS: u16 = 0x8000;
+    /// The probes' rate, in 100 kbit/s (`FUN_024f074c`: type 2 gives
+    /// 0x14, 2 Mbit/s, Windows Mobile's for both its scans).
+    pub const RATE: u8 = 0x14;
+    /// Active (probe requests from the template) and passive.
+    pub const ACTIVE: u8 = 0;
+    /// Listening only.
+    pub const PASSIVE: u8 = 1;
+    /// Each channel's time and the probe's delay (`FUN_024f8ef8`: 30 and
+    /// 60, the firmware's units).
+    pub const CHANNEL_TIME: u16 = 30;
+    /// The probe's delay.
+    pub const PROBE_DELAY: u16 = 60;
+    /// The status bit a finished scan sets (acx100.md "The interrupt
+    /// dispatcher").
+    pub const DONE: u32 = 0x2000;
 }
 
 /// Sharing the air with Bluetooth (acx100.md "Sharing the air with
@@ -658,13 +691,21 @@ pub struct Window<B> {
     /// the rest through the pair (`0x400` Windows Mobile, `0x20`
     /// acx-mac80211: R444 on the X51v decides).
     direct_below: u32,
+    /// A command timed out and may still be running: the next one waits
+    /// for its "done" before writing the mailbox (Windows Mobile's
+    /// `FUN_024f5ba4`: "if a command is still out, wait for 0x200").
+    pending: bool,
 }
 
 impl<B: RegisterBus> Window<B> {
     /// The window over `bus` (the socket's common memory), offsets under
     /// `direct_below` reached directly.
     pub fn new(bus: B, direct_below: u32) -> Self {
-        Self { bus, direct_below }
+        Self {
+            bus,
+            direct_below,
+            pending: false,
+        }
     }
 
     /// The bus back.
@@ -876,6 +917,64 @@ impl<B: RegisterBus> Window<B> {
         Err(Error::NoFirmware)
     }
 
+    /// The receive configuration ([`ie::RX_CONFIG`]).
+    pub fn rx_config(&mut self, words: [u16; 2], pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let mut p = [0u8; 8];
+        p[..2].copy_from_slice(&ie::RX_CONFIG.to_le_bytes());
+        p[2..4].copy_from_slice(&4u16.to_le_bytes());
+        p[4..6].copy_from_slice(&words[0].to_le_bytes());
+        p[6..8].copy_from_slice(&words[1].to_le_bytes());
+        self.command(cmd::CONFIGURE, &p, &mut [], 100, pause)
+    }
+
+    /// The probe request the firmware's scan sends ([`scan::PROBE_TEMPLATE`]:
+    /// its length, then the frame, in the command's fixed size); `Err` if
+    /// the frame doesn't fit.
+    pub fn probe_template(&mut self, frame: &[u8], pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let mut p = [0u8; scan::PROBE_TEMPLATE_LEN];
+        let room = scan::PROBE_TEMPLATE_LEN - 2;
+        if frame.len() > room {
+            return Err(Error::Command {
+                code: scan::PROBE_TEMPLATE,
+                status: 0,
+            });
+        }
+        p[..2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+        p[2..2 + frame.len()].copy_from_slice(frame);
+        self.command(scan::PROBE_TEMPLATE, &p, &mut [], 100, pause)
+    }
+
+    /// The firmware's scan of every channel once from channel 1
+    /// ([`cmd::SCAN`], Windows Mobile's 12 bytes): what it hears arrives
+    /// in the receive ring as any frame does; [`Self::scan_done`] says
+    /// when it has finished.
+    pub fn scan(&mut self, options: u8, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let _ = self.take_irq_bit(scan::DONE);
+        let mut p = [0u8; 12];
+        p[0..2].copy_from_slice(&1u16.to_le_bytes());
+        p[2..4].copy_from_slice(&1u16.to_le_bytes());
+        p[4..6].copy_from_slice(&scan::FLAGS.to_le_bytes());
+        p[6] = scan::RATE;
+        p[7] = options;
+        p[8..10].copy_from_slice(&scan::CHANNEL_TIME.to_le_bytes());
+        p[10..12].copy_from_slice(&scan::PROBE_DELAY.to_le_bytes());
+        self.command(cmd::SCAN, &p, &mut [], 100, pause)
+    }
+
+    /// Whether the scan has finished (its status bit, acknowledged).
+    pub fn scan_done(&mut self) -> bool {
+        self.take_irq_bit(scan::DONE)
+    }
+
+    fn take_irq_bit(&mut self, bit: u32) -> bool {
+        let s = self.read(reg::IRQ_STATUS);
+        if s != GONE && s & bit != 0 {
+            self.write(reg::IRQ_ACK, bit);
+            return true;
+        }
+        false
+    }
+
     /// The command mailbox as it stands: the interrupt status, the
     /// mailbox's first word (code low, status high) and how many of
     /// `waits` passed before "done" came, if it came (a command that
@@ -921,6 +1020,16 @@ impl<B: RegisterBus> Window<B> {
             return Err(Error::Gone);
         }
         self.ack_served();
+        // the last command still out: its end waited for first, never
+        // written over (a channel change sent over a timed-out one left
+        // the firmware taking nothing, the X51v 2026-12-09, R652)
+        if self.pending {
+            let waits = CMD_WAITS_PER_UNIT * timeout.max(1);
+            if self.wait_irq(IRQ_CMD_DONE, waits, pause) == Err(Error::Gone) {
+                return Err(Error::Gone);
+            }
+            self.pending = false;
+        }
         let words = params.chunks(4).map(|c| {
             let mut w = [0u8; 4];
             w[..c.len()].copy_from_slice(c);
@@ -930,8 +1039,10 @@ impl<B: RegisterBus> Window<B> {
         self.write_mem(mbox, core::iter::once(u32::from(code)));
         self.set(reg::INT_TRIGGER, 1);
         let failed = Error::Command { code, status: 0 };
-        self.wait_irq(IRQ_CMD_DONE, CMD_WAITS_PER_UNIT * timeout.max(1), pause)
-            .map_err(|e| if e == Error::Gone { e } else { failed })?;
+        if let Err(e) = self.wait_irq(IRQ_CMD_DONE, CMD_WAITS_PER_UNIT * timeout.max(1), pause) {
+            self.pending = e != Error::Gone;
+            return Err(if e == Error::Gone { e } else { failed });
+        }
         let mut head = [0u32; 1];
         self.read_mem(mbox, &mut head, pause)?;
         let status = (head[0] >> 16) as u16;
