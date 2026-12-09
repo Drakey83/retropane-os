@@ -67,6 +67,66 @@ pub mod info {
 /// The RSN descriptor type.
 const RSN_DESC: u8 = 2;
 
+/// The network's key management (its RSN element's AKM suite).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Akm {
+    /// WPA2-Personal (AKM 2): key descriptor version 2, the SHA-1 PRF,
+    /// HMAC-SHA1 MICs.
+    Psk,
+    /// WPA3-Personal (AKM 8, the PMK from [`sae`]): key descriptor
+    /// version 0, the SHA-256 KDF, AES-CMAC MICs, and protected
+    /// management frames' group key (the IGTK) required in message 3.
+    Sae,
+}
+
+impl Akm {
+    /// The key information's version bits.
+    #[must_use]
+    pub fn version(self) -> u16 {
+        match self {
+            Self::Psk => info::VERSION2,
+            Self::Sae => 0,
+        }
+    }
+
+    /// The pairwise keys (KCK, KEK, TK).
+    #[must_use]
+    pub fn ptk(
+        self,
+        pmk: &[u8; 32],
+        aa: &[u8; 6],
+        spa: &[u8; 6],
+        anonce: &[u8; 32],
+        snonce: &[u8; 32],
+    ) -> [u8; 48] {
+        match self {
+            Self::Psk => wpa::ptk(pmk, aa, spa, anonce, snonce),
+            Self::Sae => wpa::ptk_sha256(pmk, aa, spa, anonce, snonce),
+        }
+    }
+
+    /// A key frame's MIC (over the frame with its MIC field zeroed).
+    #[must_use]
+    pub fn mic(self, kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
+        match self {
+            Self::Psk => wpa::mic(kck, frame),
+            Self::Sae => wpa::mic_cmac(kck, frame),
+        }
+    }
+}
+
+/// Protected management frames' group key (BIP-CMAC-128): its index (4
+/// or 5), the packet number it starts from, the key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Igtk {
+    /// The key's index.
+    pub id: u16,
+    /// The packet number it starts from (IPN, 48 bits).
+    pub ipn: u64,
+    /// The key.
+    pub key: [u8; 16],
+}
+
 /// The keys a finished handshake hands out (once).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Keys {
@@ -76,6 +136,8 @@ pub struct Keys {
     pub gtk: [u8; 16],
     /// The group key's index (1 to 3).
     pub gtk_id: u8,
+    /// Protected management frames' group key (always, under SAE).
+    pub igtk: Option<Igtk>,
 }
 
 /// Why a frame was dropped.
@@ -123,6 +185,7 @@ pub struct Handshake<'a> {
     ptk: [u8; 48],
     replay: Option<u64>,
     state: State,
+    akm: Akm,
 }
 
 impl core::ops::Drop for Handshake<'_> {
@@ -158,7 +221,15 @@ impl<'a> Handshake<'a> {
             ptk: [0; 48],
             replay: None,
             state: State::Start,
+            akm: Akm::Psk,
         }
+    }
+
+    /// The network's key management, if not WPA2-Personal.
+    #[must_use]
+    pub fn with_akm(mut self, akm: Akm) -> Self {
+        self.akm = akm;
+        self
     }
 
     /// Whether the keys are in place.
@@ -172,7 +243,7 @@ impl<'a> Handshake<'a> {
     /// again while message 3 hasn't come.
     pub fn message1(&mut self, frame: &[u8], out: &mut [u8]) -> Result<usize, Drop> {
         let f = Frame::parse(frame)?;
-        let want = info::VERSION2 | info::PAIRWISE | info::ACK;
+        let want = self.akm.version() | info::PAIRWISE | info::ACK;
         if f.info & !info::INSTALL != want || self.state == State::Done {
             return Err(Drop::Unexpected);
         }
@@ -181,10 +252,12 @@ impl<'a> Handshake<'a> {
         }
         self.replay = Some(f.replay);
         self.anonce = f.nonce;
-        self.ptk = wpa::ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &self.snonce);
+        self.ptk = self
+            .akm
+            .ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &self.snonce);
         let n = self.answer(
             out,
-            info::VERSION2 | info::PAIRWISE | info::MIC,
+            self.akm.version() | info::PAIRWISE | info::MIC,
             f.replay,
             Some(self.snonce),
             self.our_rsn,
@@ -202,7 +275,7 @@ impl<'a> Handshake<'a> {
         out: &mut [u8],
     ) -> Result<(usize, Option<Keys>), Drop> {
         let f = Frame::parse(frame)?;
-        let want = info::VERSION2
+        let want = self.akm.version()
             | info::PAIRWISE
             | info::INSTALL
             | info::ACK
@@ -217,7 +290,7 @@ impl<'a> Handshake<'a> {
         }
         // The MIC first: nothing else in the frame is believed before it.
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-        if !mic_ok(&kck, frame) || !ct_eq(&f.nonce, &self.anonce) {
+        if !mic_ok(self.akm, &kck, frame) || !ct_eq(&f.nonce, &self.anonce) {
             return Err(Drop::BadMic);
         }
         self.replay = Some(f.replay);
@@ -231,7 +304,7 @@ impl<'a> Handshake<'a> {
         if !aes::unwrap(&kek, data, plain) {
             return Err(Drop::BadKeyData);
         }
-        let (rsn, gtk) = kdes(plain);
+        let (rsn, gtk, igtk) = kdes(plain);
         // The RSN element must be byte for byte the advertised one.
         if rsn != Some(self.ap_rsn) {
             return Err(Drop::RsnMismatch);
@@ -239,9 +312,14 @@ impl<'a> Handshake<'a> {
         let Some((gtk_id, gtk)) = gtk else {
             return Err(Drop::BadKeyData);
         };
+        // WPA3-Personal requires protected management frames: no IGTK, no
+        // join (a network that strips it is a downgrade)
+        if self.akm == Akm::Sae && igtk.is_none() {
+            return Err(Drop::BadKeyData);
+        }
         let n = self.answer(
             out,
-            info::VERSION2 | info::PAIRWISE | info::MIC | info::SECURE,
+            self.akm.version() | info::PAIRWISE | info::MIC | info::SECURE,
             f.replay,
             None,
             &[],
@@ -252,6 +330,7 @@ impl<'a> Handshake<'a> {
             tk: self.ptk[32..48].try_into().unwrap_or([0; 16]),
             gtk,
             gtk_id,
+            igtk,
         });
         Ok((n, keys))
     }
@@ -282,7 +361,7 @@ impl<'a> Handshake<'a> {
         f[at::DATA_LEN..at::DATA_LEN + 2].copy_from_slice(&(data.len() as u16).to_be_bytes());
         f[at::DATA..].copy_from_slice(data);
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-        let m = wpa::mic(&kck, f);
+        let m = self.akm.mic(&kck, f);
         f[at::MIC..at::MIC + 16].copy_from_slice(&m);
         Ok(len)
     }
@@ -321,7 +400,7 @@ impl<'f> Frame<'f> {
 }
 
 /// Whether `frame`'s MIC is right (computed with the field zeroed).
-fn mic_ok(kck: &[u8; 16], frame: &[u8]) -> bool {
+fn mic_ok(akm: Akm, kck: &[u8; 16], frame: &[u8]) -> bool {
     let body = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
     let mut copy = [0u8; HEAD + FIXED + 256];
     let Some(c) = copy.get_mut(..HEAD + body) else {
@@ -329,7 +408,7 @@ fn mic_ok(kck: &[u8; 16], frame: &[u8]) -> bool {
     };
     c.copy_from_slice(&frame[..HEAD + body]);
     c[at::MIC..at::MIC + 16].fill(0);
-    ct_eq(&wpa::mic(kck, c), &frame[at::MIC..at::MIC + 16])
+    ct_eq(&akm.mic(kck, c), &frame[at::MIC..at::MIC + 16])
 }
 
 /// The RSN element and the group key (index, key) among the key data's
@@ -337,8 +416,8 @@ fn mic_ok(kck: &[u8; 16], frame: &[u8]) -> bool {
 /// A group key: its index and the key.
 type Gtk = (u8, [u8; 16]);
 
-fn kdes(mut d: &[u8]) -> (Option<&[u8]>, Option<Gtk>) {
-    let (mut rsn, mut gtk) = (None, None);
+fn kdes(mut d: &[u8]) -> (Option<&[u8]>, Option<Gtk>, Option<Igtk>) {
+    let (mut rsn, mut gtk, mut igtk) = (None, None, None);
     while d.len() >= 2 {
         let (id, len) = (d[0], usize::from(d[1]));
         if id == 0xDD && len == 0 {
@@ -351,10 +430,21 @@ fn kdes(mut d: &[u8]) -> (Option<&[u8]>, Option<Gtk>) {
             let mut k = [0u8; 16];
             k.copy_from_slice(&e[8..24]);
             gtk = Some((e[6] & 3, k));
+        } else if id == 0xDD && len == 4 + 2 + 6 + 16 && e[2..6] == [0x00, 0x0F, 0xAC, 0x09] {
+            // the IGTK KDE: key id and IPN (6 bytes) little-endian, the key
+            let mut ipn = [0u8; 8];
+            ipn[..6].copy_from_slice(&e[8..14]);
+            let mut key = [0u8; 16];
+            key.copy_from_slice(&e[14..30]);
+            igtk = Some(Igtk {
+                id: u16::from_le_bytes([e[6], e[7]]),
+                ipn: u64::from_le_bytes(ipn),
+                key,
+            });
         }
         d = &d[2 + len..];
     }
-    (rsn, gtk)
+    (rsn, gtk, igtk)
 }
 
 #[cfg(test)]

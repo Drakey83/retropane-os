@@ -103,7 +103,7 @@ impl Ap {
     /// The station's answer checked as the access point checks it.
     fn check(&self, f: &[u8]) -> bool {
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap();
-        mic_ok(&kck, f)
+        mic_ok(crate::Akm::Psk, &kck, f)
     }
 }
 
