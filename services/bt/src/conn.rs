@@ -1,0 +1,446 @@
+//! Links to devices: connections, PIN pairing and bonding, authentication
+//! and encryption (Bluetooth 1.2, Volume 2 Part E 7.1 and 7.7; ADR-0033
+//! P3 and R6). No allocation and no I/O: `event` reads what the radio said
+//! and writes the commands to answer it into the caller's buffer.
+//!
+//! Rule 0. Windows Mobile's stack takes a connection from any device, asks
+//! for a PIN whenever a remote wants to pair, and stores whatever link key
+//! comes back, Bluetooth 1.1's unit keys included (one fixed key a device
+//! shares with everyone it ever paired with). Ours takes a connection only
+//! from a bonded device, or the one being paired while pairing is open;
+//! authenticates and encrypts every link before a channel may open (the
+//! caller asks [`Links::secure`]); refuses a unit key; and answers a PIN
+//! request only while the owner is pairing that device, with the PIN the
+//! app shows (a random 16 digits for a keyboard, ADR-0033 P3). A stranger
+//! in range can't make it pair, can't reach a channel on an open link, and
+//! a weak key never becomes a bond.
+
+use crate::Addr;
+
+/// HCI commands for links (opcodes, the specification's).
+pub mod op {
+    /// HCI_Create_Connection.
+    pub const CREATE_CONNECTION: u16 = 0x0405;
+    /// HCI_Disconnect.
+    pub const DISCONNECT: u16 = 0x0406;
+    /// HCI_Accept_Connection_Request.
+    pub const ACCEPT: u16 = 0x0409;
+    /// HCI_Reject_Connection_Request.
+    pub const REJECT: u16 = 0x040A;
+    /// HCI_Link_Key_Request_Reply.
+    pub const KEY_REPLY: u16 = 0x040B;
+    /// HCI_Link_Key_Request_Negative_Reply.
+    pub const KEY_NONE: u16 = 0x040C;
+    /// HCI_PIN_Code_Request_Reply.
+    pub const PIN_REPLY: u16 = 0x040D;
+    /// HCI_PIN_Code_Request_Negative_Reply.
+    pub const PIN_NONE: u16 = 0x040E;
+    /// HCI_Authentication_Requested.
+    pub const AUTHENTICATE: u16 = 0x0411;
+    /// HCI_Set_Connection_Encryption.
+    pub const ENCRYPT: u16 = 0x0413;
+}
+
+/// Events for links.
+pub mod ev {
+    /// Connection Complete.
+    pub const CONN_COMPLETE: u8 = 0x03;
+    /// Connection Request.
+    pub const CONN_REQUEST: u8 = 0x04;
+    /// Disconnection Complete.
+    pub const DISCONN_COMPLETE: u8 = 0x05;
+    /// Authentication Complete.
+    pub const AUTH_COMPLETE: u8 = 0x06;
+    /// Encryption Change.
+    pub const ENCRYPTION_CHANGE: u8 = 0x08;
+    /// PIN Code Request.
+    pub const PIN_REQUEST: u8 = 0x16;
+    /// Link Key Request.
+    pub const KEY_REQUEST: u8 = 0x17;
+    /// Link Key Notification.
+    pub const KEY_NOTIFY: u8 = 0x18;
+}
+
+/// Reasons this host gives.
+pub mod reason {
+    /// Authentication failure.
+    pub const AUTH_FAILED: u8 = 0x05;
+    /// Rejected: limited resources (no free link, or a voice link before
+    /// HFP is built).
+    pub const NO_ROOM: u8 = 0x0D;
+    /// Rejected: an address this host doesn't take.
+    pub const UNKNOWN: u8 = 0x0F;
+    /// Remote user terminated the connection (this host closing).
+    pub const CLOSED: u8 = 0x13;
+}
+
+/// The packet types this host asks for: DM1, DH1, DM3, DH3, DM5, DH5.
+pub const PACKET_TYPES: u16 = 0xCC18;
+
+/// Where bonds are kept (encrypted with the device's own key, ADR-0033
+/// R6; the store is the caller's).
+pub trait Bonds {
+    /// The link key bonded with `addr`.
+    fn key(&self, addr: &Addr) -> Option<[u8; 16]>;
+    /// Keeps a new bond.
+    fn keep(&mut self, addr: &Addr, key: &[u8; 16]);
+}
+
+/// What happened to a link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Note {
+    /// Connected (not yet secure): its handle and address.
+    Connected(u16, Addr),
+    /// Authenticated and encrypted: channels may open.
+    Secure(u16, Addr),
+    /// Paired and bonded (a new key kept).
+    Bonded(Addr),
+    /// A device turned away, or a link closed for weak security: the
+    /// address and the reason.
+    Refused(Addr, u8),
+    /// Gone: its handle and the radio's reason.
+    Gone(u16, u8),
+}
+
+/// Why a call failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// The commands didn't fit the caller's buffer.
+    NoRoom,
+    /// No free link.
+    Full,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    /// Asked for, by either side.
+    Connecting,
+    /// Up; authenticating.
+    Authenticating,
+    /// Authenticated; encryption asked for.
+    Encrypting,
+    /// Authenticated and encrypted.
+    Secure,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    addr: Addr,
+    handle: u16,
+    state: State,
+}
+
+/// The owner pairing a device: its address if chosen (or the first that
+/// asks while the app's "pair a new device" screen is up), and the PIN
+/// the app shows (1-16 bytes).
+#[derive(Clone, Copy, Debug)]
+pub struct Pairing {
+    /// The device, once known.
+    pub addr: Option<Addr>,
+    /// The PIN.
+    pub pin: [u8; 16],
+    /// Its length.
+    pub len: u8,
+}
+
+/// The radio's links (`N` at most).
+pub struct Links<const N: usize> {
+    links: [Option<Link>; N],
+    pairing: Option<Pairing>,
+}
+
+struct Out<'a> {
+    buf: &'a mut [u8],
+    n: usize,
+}
+
+impl Out<'_> {
+    fn cmd(&mut self, opcode: u16, parts: &[&[u8]]) -> Result<(), Error> {
+        let len: usize = parts.iter().map(|p| p.len()).sum();
+        let end = self.n + 4 + len;
+        if end > self.buf.len() || len > 255 {
+            return Err(Error::NoRoom);
+        }
+        self.buf[self.n] = 0x01;
+        self.buf[self.n + 1..self.n + 3].copy_from_slice(&opcode.to_le_bytes());
+        self.buf[self.n + 3] = len as u8;
+        let mut at = self.n + 4;
+        for p in parts {
+            self.buf[at..at + p.len()].copy_from_slice(p);
+            at += p.len();
+        }
+        self.n = end;
+        Ok(())
+    }
+}
+
+fn addr_at(d: &[u8], o: usize) -> Option<Addr> {
+    d.get(o..o + 6)?.try_into().ok()
+}
+
+fn u16_at(d: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*d.get(o)?, *d.get(o + 1)?]))
+}
+
+impl<const N: usize> Default for Links<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> Links<N> {
+    /// No links, not pairing.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            links: [None; N],
+            pairing: None,
+        }
+    }
+
+    /// Opens pairing (the app's "pair a new device", its PIN shown), or
+    /// closes it with `None`.
+    pub fn pair(&mut self, p: Option<Pairing>) {
+        self.pairing = p;
+    }
+
+    /// Whether the link `handle` is authenticated and encrypted (channels
+    /// may open on it).
+    #[must_use]
+    pub fn secure(&self, handle: u16) -> bool {
+        self.find(handle)
+            .is_some_and(|i| self.links[i].is_some_and(|l| l.state == State::Secure))
+    }
+
+    fn find(&self, handle: u16) -> Option<usize> {
+        self.links
+            .iter()
+            .position(|l| l.is_some_and(|l| l.handle == handle && l.state != State::Connecting))
+    }
+
+    fn by_addr(&self, a: &Addr) -> Option<usize> {
+        self.links
+            .iter()
+            .position(|l| l.is_some_and(|l| l.addr == *a))
+    }
+
+    fn pairing_with(&mut self, a: &Addr) -> Option<Pairing> {
+        let p = self.pairing.as_mut()?;
+        match p.addr {
+            Some(x) if x != *a => None,
+            _ => {
+                p.addr = Some(*a);
+                Some(*p)
+            }
+        }
+    }
+
+    /// Pages `addr` (its page-scan mode and clock offset from the
+    /// inquiry, `None` if unknown): the command's length in `out`.
+    pub fn connect(
+        &mut self,
+        addr: &Addr,
+        scan_mode: u8,
+        clock: Option<u16>,
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        let i = self
+            .links
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::Full)?;
+        let mut o = Out { buf: out, n: 0 };
+        let clk = clock.map_or(0, |c| (c & 0x7FFF) | 0x8000);
+        o.cmd(
+            op::CREATE_CONNECTION,
+            &[
+                addr,
+                &PACKET_TYPES.to_le_bytes(),
+                &[scan_mode, 0],
+                &clk.to_le_bytes(),
+                &[1],
+            ],
+        )?;
+        self.links[i] = Some(Link {
+            addr: *addr,
+            handle: 0,
+            state: State::Connecting,
+        });
+        Ok(o.n)
+    }
+
+    /// Reads an H4 event packet, writing the answering commands into
+    /// `out`: their length. Events about other things are passed over.
+    pub fn event(
+        &mut self,
+        packet: &[u8],
+        bonds: &mut dyn Bonds,
+        out: &mut [u8],
+        note: &mut dyn FnMut(Note),
+    ) -> Result<usize, Error> {
+        let mut o = Out { buf: out, n: 0 };
+        let [0x04, code, len, d @ ..] = packet else {
+            return Ok(0);
+        };
+        if usize::from(*len) != d.len() {
+            return Ok(0);
+        }
+        match *code {
+            ev::CONN_REQUEST => {
+                let (Some(a), Some(&kind)) = (addr_at(d, 0), d.get(9)) else {
+                    return Ok(0);
+                };
+                let free = self.links.iter().position(Option::is_none);
+                let wanted = bonds.key(&a).is_some() || self.pairing_with(&a).is_some();
+                match (kind, wanted, free) {
+                    (1, true, Some(i)) => {
+                        // Master (role 0): this radio schedules its links,
+                        // a keyboard and a headset at once.
+                        o.cmd(op::ACCEPT, &[&a, &[0]])?;
+                        self.links[i] = Some(Link {
+                            addr: a,
+                            handle: 0,
+                            state: State::Connecting,
+                        });
+                    }
+                    (1, true, None) | (_, true, _) => {
+                        o.cmd(op::REJECT, &[&a, &[reason::NO_ROOM]])?;
+                        note(Note::Refused(a, reason::NO_ROOM));
+                    }
+                    _ => {
+                        o.cmd(op::REJECT, &[&a, &[reason::UNKNOWN]])?;
+                        note(Note::Refused(a, reason::UNKNOWN));
+                    }
+                }
+            }
+            ev::CONN_COMPLETE => {
+                let (Some(&status), Some(h), Some(a)) = (d.first(), u16_at(d, 1), addr_at(d, 3))
+                else {
+                    return Ok(0);
+                };
+                let Some(i) = self.by_addr(&a) else {
+                    return Ok(0);
+                };
+                if status != 0 {
+                    self.links[i] = None;
+                    note(Note::Refused(a, status));
+                    return Ok(0);
+                }
+                let h = h & 0x0FFF;
+                self.links[i] = Some(Link {
+                    addr: a,
+                    handle: h,
+                    state: State::Authenticating,
+                });
+                note(Note::Connected(h, a));
+                o.cmd(op::AUTHENTICATE, &[&h.to_le_bytes()])?;
+            }
+            ev::KEY_REQUEST => {
+                let Some(a) = addr_at(d, 0) else {
+                    return Ok(0);
+                };
+                // A device being paired again starts from a new key.
+                match bonds.key(&a) {
+                    Some(k) if self.pairing.is_none_or(|p| p.addr != Some(a)) => {
+                        o.cmd(op::KEY_REPLY, &[&a, &k])?;
+                    }
+                    _ => o.cmd(op::KEY_NONE, &[&a])?,
+                }
+            }
+            ev::PIN_REQUEST => {
+                let Some(a) = addr_at(d, 0) else {
+                    return Ok(0);
+                };
+                match self.pairing_with(&a) {
+                    Some(p) if (1..=16).contains(&p.len) => {
+                        o.cmd(op::PIN_REPLY, &[&a, &[p.len], &p.pin])?;
+                    }
+                    _ => o.cmd(op::PIN_NONE, &[&a])?,
+                }
+            }
+            ev::KEY_NOTIFY => {
+                let (Some(a), Some(k), Some(&kind)) = (
+                    addr_at(d, 0),
+                    d.get(6..22).and_then(|k| <[u8; 16]>::try_from(k).ok()),
+                    d.get(22),
+                ) else {
+                    return Ok(0);
+                };
+                // Combination keys only (type 0): a unit key (1, 2) is the
+                // device's one key for everyone.
+                let pairing = self.pairing.is_some_and(|p| p.addr == Some(a));
+                if kind == 0 && pairing {
+                    bonds.keep(&a, &k);
+                    self.pairing = None;
+                    note(Note::Bonded(a));
+                } else if let Some(i) = self.by_addr(&a)
+                    && let Some(l) = self.links[i]
+                {
+                    o.cmd(
+                        op::DISCONNECT,
+                        &[&l.handle.to_le_bytes(), &[reason::AUTH_FAILED]],
+                    )?;
+                    note(Note::Refused(a, reason::AUTH_FAILED));
+                }
+            }
+            ev::AUTH_COMPLETE => {
+                let (Some(&status), Some(h)) = (d.first(), u16_at(d, 1)) else {
+                    return Ok(0);
+                };
+                let h = h & 0x0FFF;
+                let Some(i) = self.find(h) else {
+                    return Ok(0);
+                };
+                let Some(l) = self.links[i].as_mut() else {
+                    return Ok(0);
+                };
+                if status == 0 && l.state == State::Authenticating {
+                    l.state = State::Encrypting;
+                    o.cmd(op::ENCRYPT, &[&h.to_le_bytes(), &[1]])?;
+                } else {
+                    let a = l.addr;
+                    o.cmd(op::DISCONNECT, &[&h.to_le_bytes(), &[reason::AUTH_FAILED]])?;
+                    note(Note::Refused(a, reason::AUTH_FAILED));
+                }
+            }
+            ev::ENCRYPTION_CHANGE => {
+                let (Some(&status), Some(h), Some(&on)) = (d.first(), u16_at(d, 1), d.get(3))
+                else {
+                    return Ok(0);
+                };
+                let h = h & 0x0FFF;
+                let Some(i) = self.find(h) else {
+                    return Ok(0);
+                };
+                let Some(l) = self.links[i].as_mut() else {
+                    return Ok(0);
+                };
+                if status == 0 && on == 1 && l.state != State::Authenticating {
+                    l.state = State::Secure;
+                    note(Note::Secure(h, l.addr));
+                } else {
+                    // Encryption refused or turned off: no channel may stay.
+                    let a = l.addr;
+                    l.state = State::Encrypting;
+                    o.cmd(op::DISCONNECT, &[&h.to_le_bytes(), &[reason::AUTH_FAILED]])?;
+                    note(Note::Refused(a, reason::AUTH_FAILED));
+                }
+            }
+            ev::DISCONN_COMPLETE => {
+                let (Some(&status), Some(h), Some(&why)) = (d.first(), u16_at(d, 1), d.get(3))
+                else {
+                    return Ok(0);
+                };
+                let h = h & 0x0FFF;
+                if status == 0
+                    && let Some(i) = self.find(h)
+                {
+                    self.links[i] = None;
+                    note(Note::Gone(h, why));
+                }
+            }
+            _ => {}
+        }
+        Ok(o.n)
+    }
+}

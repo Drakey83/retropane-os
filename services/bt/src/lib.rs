@@ -19,6 +19,11 @@
 //!   piece; a channel to a protocol the radio may not run refused at
 //!   L2CAP's connection request by one table (ADR-0033 R11), where
 //!   Windows Mobile opens any PSM an installed profile registered.
+//! - **Links** ([`conn`]): only a bonded device, or the one being paired
+//!   while pairing is open, connects; every link authenticated and
+//!   encrypted before a channel opens; a unit key never kept; a PIN given
+//!   only to the device being paired (ADR-0033 P3, R6). Windows Mobile
+//!   takes any connection and keeps any key.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -28,6 +33,7 @@
 
 pub mod acl;
 pub mod allow;
+pub mod conn;
 pub mod event;
 pub mod inquiry;
 pub mod l2cap;

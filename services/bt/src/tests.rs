@@ -532,3 +532,250 @@ mod channels {
         );
     }
 }
+
+mod links {
+    use crate::Addr;
+    use crate::conn::{Bonds, Links, Note, Pairing, ev, op, reason};
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Store(HashMap<Addr, [u8; 16]>);
+
+    impl Bonds for Store {
+        fn key(&self, a: &Addr) -> Option<[u8; 16]> {
+            self.0.get(a).copied()
+        }
+        fn keep(&mut self, a: &Addr, k: &[u8; 16]) {
+            self.0.insert(*a, *k);
+        }
+    }
+
+    const KB: Addr = [1, 2, 3, 4, 5, 6];
+    const STRANGER: Addr = [9, 9, 9, 9, 9, 9];
+    const KEY: [u8; 16] = [0x5A; 16];
+
+    fn event(code: u8, d: &[u8]) -> Vec<u8> {
+        let mut v = vec![0x04, code, d.len() as u8];
+        v.extend_from_slice(d);
+        v
+    }
+
+    fn cmd(opcode: u16, d: &[u8]) -> Vec<u8> {
+        let mut v = vec![0x01];
+        v.extend_from_slice(&opcode.to_le_bytes());
+        v.push(d.len() as u8);
+        v.extend_from_slice(d);
+        v
+    }
+
+    fn run<const N: usize>(l: &mut Links<N>, s: &mut Store, p: &[u8]) -> (Vec<u8>, Vec<Note>) {
+        let mut out = [0u8; 64];
+        let mut notes = Vec::new();
+        let n = l.event(p, s, &mut out, &mut |n| notes.push(n)).unwrap();
+        (out[..n].to_vec(), notes)
+    }
+
+    fn conn_req(a: &Addr, kind: u8) -> Vec<u8> {
+        event(
+            ev::CONN_REQUEST,
+            &[&a[..], &[0x40, 0x25, 0x00], &[kind]].concat(),
+        )
+    }
+
+    fn complete(status: u8, h: u16, a: &Addr) -> Vec<u8> {
+        event(
+            ev::CONN_COMPLETE,
+            &[&[status][..], &h.to_le_bytes(), a, &[1, 0]].concat(),
+        )
+    }
+
+    #[test]
+    fn a_stranger_is_turned_away_and_never_asked_for_a_pin() {
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        let (out, notes) = run(&mut l, &mut s, &conn_req(&STRANGER, 1));
+        assert_eq!(
+            out,
+            cmd(op::REJECT, &[&STRANGER[..], &[reason::UNKNOWN]].concat())
+        );
+        assert_eq!(notes, [Note::Refused(STRANGER, reason::UNKNOWN)]);
+        let (out, _) = run(&mut l, &mut s, &event(ev::PIN_REQUEST, &STRANGER));
+        assert_eq!(out, cmd(op::PIN_NONE, &STRANGER));
+    }
+
+    #[test]
+    fn pairing_a_keyboard_runs_to_a_bond_and_an_encrypted_link() {
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        let mut pin = [0u8; 16];
+        pin.copy_from_slice(b"4815162342108867");
+        l.pair(Some(Pairing {
+            addr: None,
+            pin,
+            len: 16,
+        }));
+        let (out, _) = run(&mut l, &mut s, &conn_req(&KB, 1));
+        assert_eq!(out, cmd(op::ACCEPT, &[&KB[..], &[0]].concat()));
+        let (out, notes) = run(&mut l, &mut s, &complete(0, 0x0B, &KB));
+        assert_eq!(notes, [Note::Connected(0x0B, KB)]);
+        assert_eq!(out, cmd(op::AUTHENTICATE, &[0x0B, 0]));
+        assert!(!l.secure(0x0B));
+        let (out, _) = run(&mut l, &mut s, &event(ev::KEY_REQUEST, &KB));
+        assert_eq!(out, cmd(op::KEY_NONE, &KB));
+        let (out, _) = run(&mut l, &mut s, &event(ev::PIN_REQUEST, &KB));
+        assert_eq!(out, cmd(op::PIN_REPLY, &[&KB[..], &[16], &pin].concat()));
+        let (_, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::KEY_NOTIFY, &[&KB[..], &KEY, &[0]].concat()),
+        );
+        assert_eq!(notes, [Note::Bonded(KB)]);
+        assert_eq!(s.key(&KB), Some(KEY));
+        let (out, _) = run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0, 0x0B, 0]));
+        assert_eq!(out, cmd(op::ENCRYPT, &[0x0B, 0, 1]));
+        let (_, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::ENCRYPTION_CHANGE, &[0, 0x0B, 0, 1]),
+        );
+        assert_eq!(notes, [Note::Secure(0x0B, KB)]);
+        assert!(l.secure(0x0B));
+        // Pairing closed by the bond: a second device is a stranger again.
+        let (out, _) = run(&mut l, &mut s, &conn_req(&STRANGER, 1));
+        assert_eq!(out[..3], cmd(op::REJECT, &[])[..3]);
+        // Gone.
+        let (_, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::DISCONN_COMPLETE, &[0, 0x0B, 0, 0x13]),
+        );
+        assert_eq!(notes, [Note::Gone(0x0B, 0x13)]);
+        assert!(!l.secure(0x0B));
+    }
+
+    #[test]
+    fn a_bonded_device_comes_back_with_its_key_and_no_pin() {
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        let (out, _) = run(&mut l, &mut s, &conn_req(&KB, 1));
+        assert_eq!(out[1..3], op::ACCEPT.to_le_bytes());
+        run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+        let (out, _) = run(&mut l, &mut s, &event(ev::KEY_REQUEST, &KB));
+        assert_eq!(out, cmd(op::KEY_REPLY, &[&KB[..], &KEY].concat()));
+        let (out, _) = run(&mut l, &mut s, &event(ev::PIN_REQUEST, &KB));
+        assert_eq!(out, cmd(op::PIN_NONE, &KB), "no PIN outside pairing");
+    }
+
+    #[test]
+    fn a_unit_key_a_failed_check_and_encryption_turned_off_each_close_the_link() {
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        l.pair(Some(Pairing {
+            addr: Some(KB),
+            pin: [b'1'; 16],
+            len: 4,
+        }));
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        run(&mut l, &mut s, &complete(0, 0x0D, &KB));
+        let (out, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::KEY_NOTIFY, &[&KB[..], &KEY, &[1]].concat()),
+        );
+        assert_eq!(out, cmd(op::DISCONNECT, &[0x0D, 0, reason::AUTH_FAILED]));
+        assert_eq!(notes, [Note::Refused(KB, reason::AUTH_FAILED)]);
+        assert_eq!(s.key(&KB), None, "a unit key is never a bond");
+        let (out, _) = run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0x05, 0x0D, 0]));
+        assert_eq!(out, cmd(op::DISCONNECT, &[0x0D, 0, reason::AUTH_FAILED]));
+        // A bonded device whose link later drops its encryption.
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        run(&mut l, &mut s, &complete(0, 0x0E, &KB));
+        run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0, 0x0E, 0]));
+        run(
+            &mut l,
+            &mut s,
+            &event(ev::ENCRYPTION_CHANGE, &[0, 0x0E, 0, 1]),
+        );
+        assert!(l.secure(0x0E));
+        let (out, _) = run(
+            &mut l,
+            &mut s,
+            &event(ev::ENCRYPTION_CHANGE, &[0, 0x0E, 0, 0]),
+        );
+        assert_eq!(out, cmd(op::DISCONNECT, &[0x0E, 0, reason::AUTH_FAILED]));
+        assert!(!l.secure(0x0E));
+    }
+
+    #[test]
+    fn encryption_before_authentication_is_not_taken_as_secure() {
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        run(&mut l, &mut s, &complete(0, 0x0F, &KB));
+        run(
+            &mut l,
+            &mut s,
+            &event(ev::ENCRYPTION_CHANGE, &[0, 0x0F, 0, 1]),
+        );
+        assert!(!l.secure(0x0F));
+    }
+
+    #[test]
+    fn a_voice_link_or_a_full_table_is_refused_for_room() {
+        let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        let (out, _) = run(&mut l, &mut s, &conn_req(&KB, 0));
+        assert_eq!(
+            out,
+            cmd(op::REJECT, &[&KB[..], &[reason::NO_ROOM]].concat())
+        );
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        let other: Addr = [7; 6];
+        s.keep(&other, &KEY);
+        let (out, _) = run(&mut l, &mut s, &conn_req(&other, 1));
+        assert_eq!(
+            out,
+            cmd(op::REJECT, &[&other[..], &[reason::NO_ROOM]].concat())
+        );
+    }
+
+    #[test]
+    fn paging_a_device_asks_for_the_packet_types_and_its_clock() {
+        let mut l: Links<1> = Links::new();
+        let mut out = [0u8; 32];
+        let n = l.connect(&KB, 1, Some(0x1234), &mut out).unwrap();
+        assert_eq!(
+            out[..n],
+            cmd(
+                op::CREATE_CONNECTION,
+                &[&KB[..], &[0x18, 0xCC, 1, 0, 0x34, 0x92, 1]].concat()
+            )[..]
+        );
+        assert!(l.connect(&KB, 1, None, &mut out).is_err());
+    }
+
+    #[test]
+    fn random_events_never_panic_or_make_a_link_secure_without_both_steps() {
+        let mut seed = 0x1234_5678_u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let codes = [3u8, 4, 5, 6, 8, 0x16, 0x17, 0x18, 0x0E];
+        for _ in 0..20_000 {
+            let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+            for _ in 0..6 {
+                let n = (rnd() % 26) as usize;
+                let mut p = vec![0x04, codes[(rnd() % 9) as usize], n as u8];
+                p.extend((0..n).map(|_| rnd() as u8));
+                let mut out = [0u8; 64];
+                let _ = l.event(&p, &mut s, &mut out, &mut |_| {});
+            }
+            // No pairing was ever opened and no key stored: nothing can
+            // have become secure or bonded.
+            assert!(s.0.is_empty());
+            assert!((0..0x1000).all(|h| !l.secure(h)));
+        }
+    }
+}

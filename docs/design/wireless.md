@@ -116,8 +116,11 @@ only, so notes use commas, not middle dots.
    `rp-bt`'s channels: ACL reassembled in place, L2CAP's signalling both
    ways, the profile allowlist refusing any other PSM at the connection
    request (ADR-0033 R11), 20,000 random signalling packets in the tests.
-   Next on Bluetooth: HCI connections and PIN pairing (ADR-0033 P3's
-   notice), SDP, then HID.
+   Links (`rp_bt::conn`): connections taken only from bonded devices or
+   the one being paired, every link authenticated and encrypted before a
+   channel, unit keys refused, the PIN given only while pairing that
+   device. Next on Bluetooth: SDP, then HID; the pairing screen with
+   ADR-0033 P3's notice and a random 16-digit PIN in the Wireless app.
    Next: TCP, DNS and the dock relay's traffic over the air (ROADMAP Phase
    6's TCP/IP line), and the radio's power-on in test images (the owner's
    answer on the recorded sequences).
