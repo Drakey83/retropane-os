@@ -353,9 +353,18 @@ screens pixel-exact.** Measured:
 | Events (the wallpaper 460 KB, the look, the backdrop) | 460,844 | |
 
 2.9 KB/s is 0.2% of the card's measured 1.7 MB/s write speed. The
-one-time part is the next to cut (R557): pictures and the wallpaper the
-X51v read from its card can be named by file and checked by hash
-(LegacySync reads them from the card when docked) instead of carried.
+one-time part is the next to cut (R557). **Measured on the owner's 251 s
+recording of 2026-12-08 (2.43 MB):** frames 112 KB (5%); pictures' data
+1.05 MB, the carousel's faces 822 KB, the wallpaper 208 KB (sent 7
+times), fonts 190 KB. **Cut first (2026-12-09):** after a game
+(`lent_back`) every picture was defined again, 15 of them the same words
+under the same key (about 14% of that file); each picture's words are now
+hashed when defined and checked when next used after a game, sent again
+only if they changed. **Next:** a store on the PC by hash: LegacySync
+keeps every definition it has seen and writes the list of hashes it holds
+to the card when docked; the X51v then sends a definition's hash alone
+when the PC has it (fonts, icons, the wallpaper: about 60% of that file)
+and every definition once a recording.
 
 **LegacySync's job** (`pc/legacysync/src/capture`, `legacysync capture
 <file>`): the recording replayed through the 2D engine's model and the

@@ -160,6 +160,33 @@ pub const IMAGES: usize = 64;
 pub const ARTS: usize = 64;
 /// The picture store's slots ([`rp_draw::pics::SLOTS`] at most).
 pub const PIC_SLOTS: usize = 256;
+/// [`Room::pics`]'s length: per slot the generation defined, then the
+/// hash of its words.
+pub const PIC_ROOM: usize = 2 * PIC_SLOTS;
+/// A slot's generation marked unsure ([`Recorder::lent_back`]): the
+/// picture under that key is checked by its hash when next used.
+const UNSURE: u32 = 1 << 31;
+
+/// The words' hash (MurmurHash3's 32-bit mix a word): a picture defined
+/// again only if its words changed under the same key.
+fn sum(words: &[u32]) -> u32 {
+    let mut h = words.len() as u32;
+    for &w in words {
+        let k = w
+            .wrapping_mul(0xcc9e_2d51)
+            .rotate_left(15)
+            .wrapping_mul(0x1b87_3593);
+        h = (h ^ k)
+            .rotate_left(13)
+            .wrapping_mul(5)
+            .wrapping_add(0xe654_6b64);
+    }
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^ (h >> 16)
+}
 
 /// The picture words a screen frame defines at most (R561: os-0009's
 /// first recorded frame defined every picture the screen held, Today's
@@ -235,8 +262,8 @@ pub struct Room<'a> {
     pub out: &'a mut [u8],
     /// The squeezer's hash table: [`lz::TABLE`] entries.
     pub table: &'a mut [u16],
-    /// Per picture slot, the generation defined, plus one (0: none):
-    /// [`PIC_SLOTS`] entries.
+    /// Per picture slot, the generation defined, plus one (0: none),
+    /// then per slot its words' hash: [`PIC_ROOM`] entries.
     pub pics: &'a mut [u32],
 }
 
@@ -270,7 +297,7 @@ impl Space {
             buf: alloc::vec![0; ROOM_BUF],
             out: alloc::vec![0; ROOM_OUT],
             table: alloc::vec![0; lz::TABLE],
-            pics: alloc::vec![0; PIC_SLOTS],
+            pics: alloc::vec![0; PIC_ROOM],
         }
     }
 
@@ -292,7 +319,7 @@ pub struct Recorder<'a> {
     fonts: Seen<FONTS>,
     images: Seen<IMAGES>,
     arts: Seen<ARTS>,
-    pics: &'a mut [u32; PIC_SLOTS],
+    pics: &'a mut [u32; PIC_ROOM],
     buf: &'a mut [u8; ROOM_BUF],
     last: usize,
     /// The last body recorded was a screen frame (a page band or a kept
@@ -388,10 +415,18 @@ impl<'a> Recorder<'a> {
 
     /// The 2700G is back from a game that had it (R570): what the
     /// recording defined of its picture memory may have been overwritten,
-    /// so every picture is defined again when next used (fonts, images
-    /// and arts are the CPU's and stay; the file goes on).
+    /// so every picture is checked when next used: its words hashed, and
+    /// defined again only if they differ from what the recording holds
+    /// (R557, 2026-12-09: defining them all again was 15 pictures, 14% of
+    /// the owner's recording of 2026-12-08, the same words). Fonts, images
+    /// and arts are the CPU's and stay; the file goes on.
     pub fn lent_back(&mut self) {
-        self.pics.fill(0);
+        for e in &mut self.pics[..PIC_SLOTS] {
+            if *e != 0 {
+                *e |= UNSURE;
+            }
+        }
+        self.part = None;
         self.last_screen = false;
     }
 
@@ -627,6 +662,20 @@ impl<'a> Recorder<'a> {
         if self.pics[slot] == era {
             return true;
         }
+        if self.pics[slot] == era | UNSURE {
+            // Back from a game: the same words need nothing sent.
+            let was = self.pics[PIC_SLOTS + slot];
+            let mut same = false;
+            let ok = pics(pic, &mut |words: &[u32]| same = sum(words) == was);
+            if !ok {
+                return true;
+            }
+            if same {
+                self.pics[slot] = era;
+                return true;
+            }
+            self.pics[slot] = 0;
+        }
         if self.budget == 0 {
             return false;
         }
@@ -644,6 +693,7 @@ impl<'a> Recorder<'a> {
         let mut sent_head = from > 0;
         let mut upto = from;
         let mut total = 0usize;
+        let mut hash = 0u32;
         let ok = pics(pic, &mut |words: &[u32]| {
             total = words.len();
             if from == 0 {
@@ -676,10 +726,14 @@ impl<'a> Recorder<'a> {
                     o.put(squeezed);
                 });
             }
+            if upto >= total {
+                hash = sum(words);
+            }
         });
         self.def_bytes += bytes as u64;
         if ok && sent_head && upto >= total {
             self.pics[slot] = era;
+            self.pics[PIC_SLOTS + slot] = hash;
             self.part = None;
             return true;
         }

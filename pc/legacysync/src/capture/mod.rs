@@ -616,9 +616,10 @@ pub fn play(
         match item {
             Item::Pic { key } => {
                 let d = p.pic(key).ok_or("a picture lost")?;
-                // Defined again (after a game every picture is, R570's
-                // `lent_back`; the os-0012 recording ran the store out
-                // with both copies kept): the old copy freed first.
+                // Defined again (after a game a picture whose words
+                // changed is, R570's `lent_back`, R557's hash; the os-0012
+                // recording ran the store out with both copies kept): the
+                // old copy freed first.
                 if let Some(old) = map.remove(&key) {
                     pics.free(old);
                 }
