@@ -24,6 +24,11 @@
 //!   encrypted before a channel opens; a unit key never kept; a PIN given
 //!   only to the device being paired (ADR-0033 P3, R6). Windows Mobile
 //!   takes any connection and keeps any key.
+//! - **Service lookup** ([`sdp`]): one ServiceSearchAttribute request
+//!   where Windows Mobile makes a search then a request per record; every
+//!   data element's size checked against what's left, no recursion, a
+//!   continuation of at most 16 bytes (SDP is where BlueBorne broke other
+//!   stacks).
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -37,6 +42,7 @@ pub mod conn;
 pub mod event;
 pub mod inquiry;
 pub mod l2cap;
+pub mod sdp;
 
 /// A device's address (BD_ADDR), in the order HCI carries it (least
 /// significant byte first).

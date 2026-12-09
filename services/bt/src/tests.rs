@@ -779,3 +779,154 @@ mod links {
         }
     }
 }
+
+mod service_lookup {
+    use crate::sdp::{self, Element, Error, attr, pdu, uuid};
+
+    /// A data element: header byte and contents (a one-byte length).
+    fn de(h: u8, v: &[u8]) -> Vec<u8> {
+        let mut o = vec![h];
+        if h & 7 == 5 {
+            o.push(v.len() as u8);
+        }
+        o.extend_from_slice(v);
+        o
+    }
+
+    fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+        de(0x35, &parts.concat())
+    }
+
+    fn u16e(v: u16) -> Vec<u8> {
+        de(0x09, &v.to_be_bytes())
+    }
+
+    fn uuid16(v: u16) -> Vec<u8> {
+        de(0x19, &v.to_be_bytes())
+    }
+
+    /// A keyboard's HID record as one is laid out: its class, its
+    /// protocols (L2CAP PSM 0x11, HIDP), its report descriptor.
+    fn keyboard() -> Vec<u8> {
+        let report: &[u8] = &[0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0];
+        seq(&[
+            u16e(0x0001),
+            seq(&[uuid16(uuid::HID)]),
+            u16e(attr::PROTOCOLS),
+            seq(&[seq(&[uuid16(0x0100), u16e(0x0011)]), seq(&[uuid16(0x0011)])]),
+            u16e(attr::HID_DESCRIPTORS),
+            seq(&[seq(&[de(0x08, &[0x22]), de(0x25, report)])]),
+        ])
+    }
+
+    #[test]
+    fn the_request_is_one_search_for_every_attribute() {
+        let mut out = [0u8; 40];
+        let n = sdp::request(0x0102, uuid::HID, 0x0200, &[], &mut out).unwrap();
+        assert_eq!(
+            out[..n],
+            [
+                0x06, 0x01, 0x02, 0, 15, 0x35, 3, 0x19, 0x11, 0x24, 0x02, 0x00, 0x35, 5, 0x0A, 0,
+                0, 0xFF, 0xFF, 0
+            ]
+        );
+        let n = sdp::request(7, uuid::AUDIO_SINK, 64, &[1, 2, 3], &mut out).unwrap();
+        assert_eq!(out[19..n], [3, 1, 2, 3]);
+        assert_eq!(
+            sdp::request(7, 1, 1, &[0; 17], &mut out),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn a_keyboards_record_gives_its_psm_and_report_descriptor() {
+        let lists = seq(&[keyboard()]);
+        let mut rsp = vec![pdu::SEARCH_ATTR_RSP, 0, 9];
+        let body = [&(lists.len() as u16).to_be_bytes()[..], &lists, &[0]].concat();
+        rsp.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        rsp.extend_from_slice(&body);
+        let (got, cont) = sdp::response(&rsp, 9).unwrap();
+        assert!(cont.is_empty());
+        let recs: Vec<_> = sdp::records(got).collect();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(sdp::psm(recs[0]), Some(0x0011));
+        assert_eq!(
+            sdp::hid_report_descriptor(recs[0]),
+            Some(&[0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0][..])
+        );
+        assert_eq!(
+            sdp::response(&rsp, 10),
+            Err(Error::Malformed),
+            "another transaction"
+        );
+    }
+
+    #[test]
+    fn an_error_a_long_continuation_and_short_bytes_are_refused() {
+        assert_eq!(
+            sdp::response(&[pdu::ERROR, 0, 1, 0, 2, 0, 3], 1),
+            Err(Error::Refused(3))
+        );
+        let mut long = vec![pdu::SEARCH_ATTR_RSP, 0, 1, 0, 20, 0, 0, 17];
+        long.extend_from_slice(&[0; 17]);
+        assert_eq!(sdp::response(&long, 1), Err(Error::Malformed));
+        // A count past the bytes.
+        assert_eq!(
+            sdp::response(&[7, 0, 1, 0, 3, 0, 9, 0], 1),
+            Err(Error::Malformed)
+        );
+        // An element whose size runs past its bytes; a reserved type.
+        assert_eq!(sdp::element(&[0x35, 9, 1]), Err(Error::Malformed));
+        assert_eq!(sdp::element(&[0x0A, 0, 0]), Err(Error::Malformed));
+        assert_eq!(sdp::element(&[0xF8, 0]), Err(Error::Malformed));
+        assert_eq!(
+            sdp::element(&[0x37, 0xFF, 0xFF, 0xFF, 0xFF]),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn elements_read_by_their_kinds() {
+        assert_eq!(sdp::element(&[0]), Ok((Element::Nil, &[][..])));
+        assert_eq!(sdp::element(&[0x10, 0xFE]).unwrap().0, Element::Int(-2));
+        assert_eq!(
+            sdp::element(&[0x0A, 0, 1, 0, 2]).unwrap().0,
+            Element::Uint(0x10002)
+        );
+        assert_eq!(sdp::element(&[0x28, 1]).unwrap().0, Element::Bool(true));
+        assert_eq!(
+            sdp::element(&[0x1A, 0, 0, 0x11, 0x24]).unwrap().0,
+            Element::Uuid(0x1124)
+        );
+        assert_eq!(
+            sdp::element(&[0x25, 2, b'h', b'i']).unwrap().0,
+            Element::Text(b"hi")
+        );
+        let text16 = [&[0x26, 0, 3][..], b"abc"].concat();
+        assert_eq!(sdp::element(&text16).unwrap().0, Element::Text(b"abc"));
+    }
+
+    #[test]
+    fn random_answers_never_panic() {
+        let mut seed = 0xDEAD_BEEF_u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..50_000 {
+            let n = (rnd() % 48) as usize;
+            let mut b: Vec<u8> = (0..n).map(|_| rnd() as u8).collect();
+            if n > 1 && rnd() % 2 == 0 {
+                b[0] = 0x35;
+            }
+            for r in sdp::records(&b) {
+                let _ = sdp::psm(r);
+                let _ = sdp::hid_report_descriptor(r);
+            }
+            let _ = sdp::response(&b, 1);
+            let _ = sdp::items(&b).count();
+        }
+    }
+}

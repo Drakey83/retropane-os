@@ -119,7 +119,7 @@ only, so notes use commas, not middle dots.
    Links (`rp_bt::conn`): connections taken only from bonded devices or
    the one being paired, every link authenticated and encrypted before a
    channel, unit keys refused, the PIN given only while pairing that
-   device. Next on Bluetooth: SDP, then HID; the pairing screen with
+   device. SDP's client (`rp_bt::sdp`): a service's records in one request, its PSM and HID report descriptor read. Next on Bluetooth: HID; the pairing screen with
    ADR-0033 P3's notice and a random 16-digit PIN in the Wireless app.
    Next: TCP, DNS and the dock relay's traffic over the air (ROADMAP Phase
    6's TCP/IP line), and the radio's power-on in test images (the owner's
