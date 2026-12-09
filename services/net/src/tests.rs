@@ -349,3 +349,22 @@ fn answers_that_arent_ours_or_are_broken_are_dropped() {
     assert_eq!(c.on_packet(&plain, 1, &mut out), Do::Wait);
     assert!(matches!(c.on_packet(&ack, 1, &mut out), Do::Bound(_)));
 }
+
+/// An ACK naming no server: renewal at T1 is broadcast, never sent to
+/// 0.0.0.0.
+#[test]
+fn a_lease_without_a_server_renews_by_broadcast() {
+    let srv = Server {
+        rapid: true,
+        lease: 600,
+    };
+    let mut out = [0u8; 400];
+    let (mut c, d) = Client::start(MAC, 8, None, 0, &mut out);
+    let mut ack = srv.answer(&out[..sent(d).0]).unwrap();
+    // option 54 (server ID) turned into pads
+    let at = ack.windows(2).position(|w| w == [54, 4]).unwrap();
+    ack[at..at + 6].fill(0);
+    assert!(matches!(c.on_packet(&ack, 0, &mut out), Do::Bound(l) if l.server == [0; 4]));
+    let (_, to) = sent(c.on_tick(300_000, &mut out));
+    assert_eq!(to, None);
+}

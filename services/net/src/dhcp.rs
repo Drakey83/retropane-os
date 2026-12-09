@@ -367,7 +367,9 @@ impl Client {
                     step: want,
                     sent: now,
                 };
-                let to = (want == 1).then_some(lease.server);
+                // to the server while renewing; broadcast while rebinding, or when
+                // the ACK named no server (never unicast to 0.0.0.0)
+                let to = (want == 1 && lease.server != [0; 4]).then_some(lease.server);
                 self.request(lease.addr, None, Some(to), out)
             }
             _ => Do::Wait,
