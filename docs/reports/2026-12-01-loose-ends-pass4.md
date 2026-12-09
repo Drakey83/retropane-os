@@ -896,3 +896,14 @@ and the 1ec77731 push record (326a2158). `cargo xtask ci` passed and
 recorded 326a2158 clean, run in `../rp-night` on that exact commit; the
 push went from there. Checked with `git ls-remote origin` after the
 push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 326a2158 → e5d3e418
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 326a2158 to e5d3e418. New in them: the 326a2158 push record
+(98e43326) and `rp-sbc`, A2DP's fixed-point SBC encoder with its
+prototype filter measured against ffmpeg's decoder and confirmed by
+Windows Mobile's table (e5d3e418). `cargo xtask ci` passed and recorded
+e5d3e418 clean, run in `../rp-night` on that exact commit; the push went
+from there. Checked with `git ls-remote origin` after the push. Nothing
+has run on the X51v.
