@@ -1,0 +1,13 @@
+[package]
+name = "rp-bt"
+description = "Bluetooth's host above HCI (Phase 9): events read, inquiry with signal strength and names, no allocation, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

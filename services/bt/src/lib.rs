@@ -1,0 +1,59 @@
+//! Bluetooth's host above HCI (Phase 9, ADR-0033): what the radio says
+//! read whole and checked, and finding devices. No allocation and no I/O:
+//! the caller frames H4 (`rp_drv_brf6150::Framer`) and sends what this
+//! writes. Written from the Bluetooth 1.2 specification (Volume 2 Part E,
+//! HCI); nothing copied.
+//!
+//! Rule 0, per part (vendor way; ours; why it wins):
+//! - **Finding devices** ([`inquiry`]). Windows Mobile's stack runs one
+//!   10.24 s inquiry and asks each device's name after it ends, so the
+//!   list fills at the end. Ours asks for results with their signal
+//!   strength (Bluetooth 1.2's inquiry mode 1), lists each device the
+//!   moment it answers, nearest first, for 5.12 s (a discoverable device
+//!   answers within the first 2.56 s in practice; another look is the
+//!   app's Refresh), then asks names one at a time with each device's own
+//!   page-scan mode and clock offset (a short page), and a name already
+//!   known by its address is shown at once without asking.
+//! - **Events** ([`event`]): every length checked against the packet, an
+//!   event this host doesn't use passed over, never a read past a buffer
+//!   (the radio's bytes are input like any other: security first).
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+pub mod event;
+pub mod inquiry;
+
+/// A device's address (BD_ADDR), in the order HCI carries it (least
+/// significant byte first).
+pub type Addr = [u8; 6];
+
+/// HCI commands this host sends (opcodes, the specification's).
+pub mod op {
+    /// HCI_Inquiry.
+    pub const INQUIRY: u16 = 0x0401;
+    /// HCI_Inquiry_Cancel.
+    pub const INQUIRY_CANCEL: u16 = 0x0402;
+    /// HCI_Remote_Name_Request.
+    pub const REMOTE_NAME: u16 = 0x0419;
+    /// HCI_Write_Inquiry_Mode.
+    pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
+}
+
+/// An HCI command packet for H4 (type byte, opcode, length, parameters)
+/// in `out`: its length, or `None` without room or past 255 bytes.
+#[must_use]
+pub fn command(opcode: u16, params: &[u8], out: &mut [u8]) -> Option<usize> {
+    let n = params.len();
+    if n > 255 || out.len() < 4 + n {
+        return None;
+    }
+    out[0] = 0x01;
+    out[1..3].copy_from_slice(&opcode.to_le_bytes());
+    out[3] = n as u8;
+    out[4..4 + n].copy_from_slice(params);
+    Some(4 + n)
+}
+
+#[cfg(test)]
+mod tests;

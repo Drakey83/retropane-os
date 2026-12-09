@@ -1,0 +1,327 @@
+//! Finding devices: an inquiry with signal strength, each device listed as
+//! it answers (nearest first), then their names, one request at a time.
+//! A machine with no I/O: [`Inquiry::start`], then every event and a tick
+//! now and then; each [`Do::Send`] is an H4 command packet to send.
+
+use crate::event::{self, Event, Found};
+use crate::{Addr, command, op};
+
+/// Devices listed at most (the rest of a crowded room: the farthest).
+pub const DEVICES: usize = 16;
+/// A name's bytes kept (cut at a character's start).
+pub const NAME: usize = 32;
+/// Names remembered from earlier looks.
+pub const KNOWN: usize = 8;
+/// The inquiry's length in 1.28 s units: 5.12 s (Windows Mobile: 8,
+/// 10.24 s).
+pub const LENGTH: u8 = 4;
+/// The General Inquiry Access Code's LAP (0x9E8B33), least byte first.
+const GIAC: [u8; 3] = [0x33, 0x8B, 0x9E];
+/// No Inquiry Complete this long after the inquiry's own end: the radio
+/// is taken as done (a lost event never hangs the list).
+const SLACK_MS: u32 = 2000;
+/// A name request unanswered this long: the next one (the radio's page
+/// timeout is 5.12 s by default).
+const NAME_MS: u32 = 8000;
+
+/// What became of a device's name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Named {
+    /// Not asked yet.
+    Unknown,
+    /// Asked, no answer yet.
+    Asked,
+    /// Known (asked now or remembered).
+    Known,
+    /// It didn't answer: shown by its address.
+    NoAnswer,
+}
+
+/// A device found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Device {
+    /// What it answered.
+    pub found: Found,
+    name: [u8; NAME],
+    name_len: u8,
+    /// Its name's state.
+    pub named: Named,
+}
+
+impl Device {
+    /// Its name, where known (valid UTF-8, at most [`NAME`] bytes).
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        (self.named == Named::Known)
+            .then(|| core::str::from_utf8(&self.name[..usize::from(self.name_len)]).ok())
+            .flatten()
+    }
+}
+
+/// What the caller does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Do {
+    /// Send `out[..n]` (an H4 command).
+    Send(usize),
+    /// The list changed: draw it again.
+    Changed,
+    /// Nothing now.
+    Wait,
+    /// Finished: every device listed and asked.
+    Done,
+    /// The radio refused the inquiry (its status).
+    Failed(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    Idle,
+    Mode,
+    Inquiring { at: u32 },
+    Naming { at: u32 },
+    Done,
+}
+
+/// The inquiry and its list.
+pub struct Inquiry {
+    stage: Stage,
+    list: [Option<Device>; DEVICES],
+    known: [Option<(Addr, [u8; NAME], u8)>; KNOWN],
+    with_rssi: bool,
+}
+
+impl Default for Inquiry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `b` cut to at most `max` bytes at a character's start, where it is
+/// valid UTF-8 that far (an invalid name: its valid start).
+fn utf8_cut(b: &[u8], max: usize) -> &[u8] {
+    let b = &b[..b.len().min(max)];
+    match core::str::from_utf8(b) {
+        Ok(_) => b,
+        Err(e) => &b[..e.valid_up_to()],
+    }
+}
+
+impl Inquiry {
+    /// A new list.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            stage: Stage::Idle,
+            list: [None; DEVICES],
+            known: [None; KNOWN],
+            with_rssi: false,
+        }
+    }
+
+    /// A name known from an earlier look: shown at once for `addr`, never
+    /// asked again (the oldest forgotten past [`KNOWN`]).
+    pub fn remember(&mut self, addr: Addr, name: &[u8]) {
+        let name = utf8_cut(name, NAME);
+        let mut n = [0u8; NAME];
+        n[..name.len()].copy_from_slice(name);
+        let slot = self
+            .known
+            .iter()
+            .position(|k| k.is_some_and(|(a, ..)| a == addr))
+            .unwrap_or_else(|| {
+                self.known.rotate_right(1);
+                0
+            });
+        self.known[slot] = Some((addr, n, name.len() as u8));
+    }
+
+    /// The devices, nearest first (those without a signal last, in the
+    /// order they answered).
+    pub fn devices(&self) -> impl Iterator<Item = &Device> {
+        self.list.iter().flatten()
+    }
+
+    /// Whether the radio is still looking or naming.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        !matches!(self.stage, Stage::Idle | Stage::Done)
+    }
+
+    /// Starts a look: inquiry mode 1 (results with their signal), then the
+    /// inquiry. The list is emptied; remembered names stay.
+    pub fn start(&mut self, out: &mut [u8]) -> Do {
+        self.list = [None; DEVICES];
+        self.stage = Stage::Mode;
+        command(op::WRITE_INQUIRY_MODE, &[1], out).map_or(Do::Failed(0xFF), Do::Send)
+    }
+
+    fn inquire(&mut self, now: u32, out: &mut [u8]) -> Do {
+        self.stage = Stage::Inquiring { at: now };
+        let p = [GIAC[0], GIAC[1], GIAC[2], LENGTH, 0];
+        command(op::INQUIRY, &p, out).map_or(Do::Failed(0xFF), Do::Send)
+    }
+
+    /// The next name to ask, nearest first; or done.
+    fn next_name(&mut self, now: u32, out: &mut [u8]) -> Do {
+        let Some(d) = self
+            .list
+            .iter_mut()
+            .flatten()
+            .find(|d| d.named == Named::Unknown)
+        else {
+            self.stage = Stage::Done;
+            return Do::Done;
+        };
+        d.named = Named::Asked;
+        let f = d.found;
+        let mut p = [0u8; 10];
+        p[..6].copy_from_slice(&f.addr);
+        p[6] = f.scan_mode;
+        // the offset the device gave, marked valid (bit 15)
+        p[8..10].copy_from_slice(&(f.clock | 0x8000).to_le_bytes());
+        self.stage = Stage::Naming { at: now };
+        command(op::REMOTE_NAME, &p, out).map_or(Do::Failed(0xFF), Do::Send)
+    }
+
+    /// A device answered: listed (or its signal updated), in place by
+    /// signal; a remembered name given at once.
+    fn add(&mut self, f: Found) -> bool {
+        if let Some(d) = self
+            .list
+            .iter_mut()
+            .flatten()
+            .find(|d| d.found.addr == f.addr)
+        {
+            if d.found.rssi == f.rssi {
+                return false;
+            }
+            d.found.rssi = f.rssi.or(d.found.rssi);
+        } else {
+            let mut d = Device {
+                found: f,
+                name: [0; NAME],
+                name_len: 0,
+                named: Named::Unknown,
+            };
+            if let Some((_, n, len)) = self.known.iter().flatten().find(|(a, ..)| *a == f.addr) {
+                d.name = *n;
+                d.name_len = *len;
+                d.named = Named::Known;
+            }
+            match self.list.iter().position(Option::is_none) {
+                Some(free) => self.list[free] = Some(d),
+                None => {
+                    // full: it takes the farthest's place if nearer
+                    let last = &mut self.list[DEVICES - 1];
+                    let key = |d: &Device| d.found.rssi.map_or(i16::MIN, i16::from);
+                    if last.is_some_and(|l| key(&l) < key(&d)) {
+                        *last = Some(d);
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+        // nearest first, answer order kept among equals: an insertion
+        // sort (stable, in place; sixteen slots, no allocation)
+        let key = |d: &Option<Device>| match d {
+            Some(d) => (0u8, -d.found.rssi.map_or(-200, i16::from)),
+            None => (1, 0),
+        };
+        for i in 1..DEVICES {
+            let mut j = i;
+            while j > 0 && key(&self.list[j - 1]) > key(&self.list[j]) {
+                self.list.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        true
+    }
+
+    /// An event packet from the radio (H4, `04` first).
+    pub fn on_event(&mut self, p: &[u8], now: u32, out: &mut [u8]) -> Do {
+        let Some(e) = event::parse(p) else {
+            return Do::Wait;
+        };
+        match (self.stage, e) {
+            // mode 1 refused: results come without signal strength
+            (Stage::Mode, Event::Complete(_, op::WRITE_INQUIRY_MODE, r)) => {
+                self.with_rssi = r.first() == Some(&0);
+                self.inquire(now, out)
+            }
+            (Stage::Inquiring { .. }, Event::Status(s, _, op::INQUIRY)) if s != 0 => {
+                self.stage = Stage::Done;
+                Do::Failed(s)
+            }
+            (Stage::Inquiring { .. }, Event::Results { n, .. }) => {
+                let mut changed = false;
+                for i in 0..n {
+                    if let Some(f) = e.found(i) {
+                        changed |= self.add(f);
+                    }
+                }
+                if changed { Do::Changed } else { Do::Wait }
+            }
+            (Stage::Inquiring { .. }, Event::InquiryComplete(_)) => self.next_name(now, out),
+            // a name request refused at once: shown by its address
+            (Stage::Naming { .. }, Event::Status(s, _, op::REMOTE_NAME)) if s != 0 => {
+                self.settle_asked();
+                self.next_name(now, out)
+            }
+            (Stage::Naming { .. }, Event::Name(s, addr, name)) => {
+                if let Some(d) = self
+                    .list
+                    .iter_mut()
+                    .flatten()
+                    .find(|d| d.found.addr == addr && d.named == Named::Asked)
+                {
+                    if s == 0 {
+                        let name = utf8_cut(name, NAME);
+                        d.name = [0; NAME];
+                        d.name[..name.len()].copy_from_slice(name);
+                        d.name_len = name.len() as u8;
+                        d.named = Named::Known;
+                        self.remember(addr, name);
+                    } else {
+                        d.named = Named::NoAnswer;
+                    }
+                }
+                // the name shown and the next asked (the caller draws after
+                // a send too), or done
+                self.next_name(now, out)
+            }
+            _ => Do::Wait,
+        }
+    }
+
+    /// A name asked and never answered: shown by its address.
+    fn settle_asked(&mut self) {
+        for d in self.list.iter_mut().flatten() {
+            if d.named == Named::Asked {
+                d.named = Named::NoAnswer;
+            }
+        }
+    }
+
+    /// Time passing: an Inquiry Complete or a name that never came.
+    pub fn on_tick(&mut self, now: u32, out: &mut [u8]) -> Do {
+        match self.stage {
+            Stage::Inquiring { at }
+                if now.wrapping_sub(at) > u32::from(LENGTH) * 1280 + SLACK_MS =>
+            {
+                self.next_name(now, out)
+            }
+            Stage::Naming { at } if now.wrapping_sub(at) > NAME_MS => {
+                self.settle_asked();
+                self.next_name(now, out)
+            }
+            _ => Do::Wait,
+        }
+    }
+
+    /// Whether results carry their signal (the radio took inquiry mode 1).
+    #[must_use]
+    pub fn with_rssi(&self) -> bool {
+        self.with_rssi
+    }
+}

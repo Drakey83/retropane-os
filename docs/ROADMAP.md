@@ -327,7 +327,7 @@ tested on the host.
 
 ## Phase 9 — Power, Bluetooth, flash install and release
 - [ ] **RE:** power/battery IC; suspend/resume; battery gauge
-- [ ] Bluetooth (BTUART) with a modern host stack *(owner 2026-10-18: keyboards and mice (HID) and headsets (A2DP stereo, HFP/HSP calls with the mic, AVRCP buttons): docs/design/peripherals.md; design ADR-0033 accepted 2026-10-18 (P1-P5 all A; routing and profile allowlist before P-S1); the radio is a TI BRF6150, Bluetooth 1.2, docs/hw/bluetooth.md)*
+- [ ] Bluetooth (BTUART) with a modern host stack *(owner 2026-10-18: keyboards and mice (HID) and headsets (A2DP stereo, HFP/HSP calls with the mic, AVRCP buttons): docs/design/peripherals.md; design ADR-0033 accepted 2026-10-18 (P1-P5 all A; routing and profile allowlist before P-S1); the radio is a TI BRF6150, Bluetooth 1.2, docs/hw/bluetooth.md; 2026-12-08 the radio's set-up by TI's script, `rp-drv-brf6150`; 2026-12-09 `rp-bt`, the host above HCI: events read whole, inquiry with signal strength listing devices as they answer, nearest first, and names asked after, host-tested)*
 - [ ] USB host: keyboards and mice (HID) on the PXA27x host controller *(owner 2026-10-18; design ADR-0033 (R4: the role switch only when the PC link is idle or confirmed); Windows Mobile ships no USB host drivers on the X51v and VBUS on the connector is still to check (step P-S0): docs/hw/bluetooth.md)*
 - [ ] Flash install via Dell's bootloader mode (reset button). The Dell bootloader region is **never written** (enforced by tests); recovery means reflashing a stock or LennySh ROM. Full ROM backup first
 - [ ] Lock down the development loader before any public build (ADR-0017: pairing confirmed on screen, authenticated frames; or the loader left out of release images)
