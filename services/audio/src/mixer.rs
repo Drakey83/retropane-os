@@ -1511,9 +1511,13 @@ impl<'a> Mixer<'a> {
         if let Some(b) = self.snaps.get_mut(i..i + SNAP_BYTES) {
             b[..8].copy_from_slice(&at.to_le_bytes());
             b[8..8 + chain::STATE_BYTES].copy_from_slice(&self.state.save());
-            let tone = self.tone.as_ref().map(crate::tone::Tone::save);
-            b[8 + chain::STATE_BYTES..]
-                .copy_from_slice(&tone.unwrap_or([0; crate::tone::STATE_BYTES]));
+            // Written in place: no 64-byte copy on the stack of the
+            // mixer's caller (rp-audio-s2's main sat at 4 KiB with one).
+            let out = &mut b[8 + chain::STATE_BYTES..];
+            match self.tone.as_ref() {
+                Some(t) => t.save_into(out),
+                None => out.fill(0),
+            }
         }
     }
 

@@ -202,10 +202,18 @@ impl Tone {
     #[must_use]
     pub fn save(&self) -> [u8; STATE_BYTES] {
         let mut b = [0u8; STATE_BYTES];
-        for (i, v) in self.z.iter().flatten().flatten().enumerate() {
-            b[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
-        }
+        self.save_into(&mut b);
         b
+    }
+
+    /// [`Tone::save`] into `out` (its first [`STATE_BYTES`]), in place.
+    pub fn save_into(&self, out: &mut [u8]) {
+        for (o, v) in out
+            .chunks_exact_mut(4)
+            .zip(self.z.iter().flatten().flatten())
+        {
+            o.copy_from_slice(&v.to_le_bytes());
+        }
     }
 
     /// The history back from [`Tone::save`] (the setting is the caller's).

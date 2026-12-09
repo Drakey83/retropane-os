@@ -975,7 +975,14 @@ pub const BUDGETS: &[Budget] = &[
         // slow answer line's engine pixels (R473: what the 2D engine
         // spends Reveal's 32 ms on, the measurement the owner's 30 fps
         // floor needs); 1,384,556 B measured (+2,184 since 1,382,372).
-        max_load: 1353 * 1024,
+        // 1355 KiB the same day (Claude's call, the same delegation): a
+        // keyboard's and a mouse's actions in the shell (ADR-0033 P4, P5:
+        // `Shell::typed`, `Shell::pointed`, the pointer's state and the
+        // input and tick wrappers that keep the last program and lift a
+        // right button's hold) and compose's ten named room refusals
+        // (R581); 1,385,736 B measured (+1,180), with room for the
+        // replay-profile variant's ~1.4 KB.
+        max_load: 1355 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
