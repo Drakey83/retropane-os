@@ -366,24 +366,25 @@ mod image {
         // 4. The start.
         let _ = writeln!(out, "step 4 of {STEPS}: the start");
         // R656: the current-sense line reads only what the battery gives
-        // (0 on the cable's power, wifistart-104's survey), so the measured
-        // run goes on battery: the cable out before the chip starts (the
+        // (0 on the dock's power, wifistart-104's survey), so the measured
+        // run goes on battery: the dock's power cable out (its USB cable
+        // stays in) before the chip starts (the
         // screen is free here), back in at the end
         let on_battery = meter.as_mut().is_some_and(|m| {
             let _ = writeln!(
                 out,
                 "
-  >>> UNPLUG THE POWER/USB CABLE NOW (the battery meter needs the X51v on battery) <<<
+  >>> UNPLUG THE DOCK'S POWER CABLE NOW, leave the USB in (the battery meter needs the X51v on battery) <<<
 "
             );
             let ok = m.wait_cable(false, 90);
             let _ = writeln!(
                 out,
-                "  the cable {} (battery {} mV)",
+                "  the dock's power {} (battery {} mV)",
                 if ok {
                     "out: on battery"
                 } else {
-                    "still in after 90 s: measuring on its power"
+                    "still in after 90 s: measuring on it"
                 },
                 m.battery_mv()
             );
@@ -868,11 +869,11 @@ mod image {
             let _ = writeln!(
                 out,
                 "
-  >>> PLUG THE POWER/USB CABLE BACK IN NOW (the log goes to the PC over it) <<<
+  >>> PLUG THE DOCK'S POWER CABLE BACK IN NOW <<<
 "
             );
             let back_in = m.wait_cable(true, 180);
-            let _ = writeln!(out, "  the cable back in: {back_in}");
+            let _ = writeln!(out, "  the dock's power back: {back_in}");
         }
         finish()
     }
@@ -3343,7 +3344,7 @@ mod image {
             u32::from(self.aux(0)) * 4500 / 4096
         }
 
-        /// Waits up to `secs` for the cable to be in (`want_in`: the
+        /// Waits up to `secs` for the dock's power to be in (`want_in`: the
         /// battery gives nothing, the current line reads 0) or out (it
         /// reads above 0); whether it came. Two readings in a row agree
         /// first, so a moment's contact doesn't count.

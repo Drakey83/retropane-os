@@ -642,7 +642,7 @@ watching.
   option bits 0-2 together; protected management frames open under the
   pairwise key. The battery current on battery, Wi-Fi idle: 359 mA, 342
   mA with power save (CPLD `0x1E` setting 1 through the TSC2046's AUX,
-  measured; 0 on the cable's power).
+  measured; 0 on the dock's power).
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)
   and `0x1C` (`0x10000` steps the address); the MAC image goes to chip
