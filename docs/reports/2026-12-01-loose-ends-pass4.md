@@ -752,3 +752,20 @@ moved to services/ for the layering rule; 97a3ee20, R580: the motion
 verdict counts repaints apart). `cargo xtask ci` passed clean on exactly
 97a3ee20; checked with `git ls-remote origin` after the push. The fork's
 rp-v0.42.0 release was built by its workflow. Nothing has run on the X51v.
+
+**Push record (2026-12-09, day: Wi-Fi's receive race, Bluetooth's
+devices and sleep, Tasks' files).** Both branches, 97a3ee20 -> 52342bf8
+(7e1dd40f, the record above and R580, R622 closed; 2f3742a8, DHCP renews
+a lease without a server by broadcast; ed00cc0d, R633: the ACX100's
+receive reads the control byte first, five clean air runs, 1dbb9ba7;
+dded7b2d, rp-bt: inquiry with signal and names; 878a6e67, TI's sleep
+protocol read from Dell's BTHCI.dll and built into the driver; 8c17d2dc
+and c907700f, R487's tints rendered for the owner's look pick; 37a43426,
+rp-btstart step 7 against the fork's three devices, rp-v0.43.0; d8993cb8
+and 31220438, R506: the apps' one file list and Tasks' import and
+export, emu-apps checked; c0bd6712, the link's sleep protocol, rp-v0.44.0;
+52342bf8, R634). `cargo xtask ci` failed once on 31220438 (R634:
+rp-graphics' test binary crashed, not reproduced in 20 runs) and passed
+clean on exactly 52342bf8; checked with `git ls-remote origin` after the
+push. The fork's rp-v0.43.0 and rp-v0.44.0 were tagged and pushed; their
+releases are built by its workflow. Nothing has run on the X51v.
