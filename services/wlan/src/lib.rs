@@ -67,51 +67,69 @@ pub mod info {
 /// The RSN descriptor type.
 const RSN_DESC: u8 = 2;
 
-/// The network's key management (its RSN element's AKM suite).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Akm {
-    /// WPA2-Personal (AKM 2): key descriptor version 2, the SHA-1 PRF,
-    /// HMAC-SHA1 MICs.
-    Psk,
-    /// WPA3-Personal (AKM 8, the PMK from [`sae`]): key descriptor
-    /// version 0, the SHA-256 KDF, AES-CMAC MICs, and protected
-    /// management frames' group key (the IGTK) required in message 3.
-    Sae,
+/// The network's key management (its RSN element's AKM suite), as a
+/// type: an image links only the derivations it names (a WPA2-only test
+/// image carries no CMAC), and the choice is never a value to get wrong
+/// at run time.
+pub trait KeyMgmt {
+    /// The key information's version bits.
+    const VERSION: u16;
+    /// Whether message 3 must carry protected management frames' IGTK.
+    const PMF_REQUIRED: bool;
+    /// The pairwise keys (KCK, KEK, TK).
+    fn ptk(
+        pmk: &[u8; 32],
+        aa: &[u8; 6],
+        spa: &[u8; 6],
+        anonce: &[u8; 32],
+        snonce: &[u8; 32],
+    ) -> [u8; 48];
+    /// A key frame's MIC (over the frame with its MIC field zeroed).
+    fn mic(kck: &[u8; 16], frame: &[u8]) -> [u8; 16];
 }
 
-impl Akm {
-    /// The key information's version bits.
-    #[must_use]
-    pub fn version(self) -> u16 {
-        match self {
-            Self::Psk => info::VERSION2,
-            Self::Sae => 0,
-        }
-    }
+/// WPA2-Personal (AKM 2): key descriptor version 2, the SHA-1 PRF,
+/// HMAC-SHA1 MICs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Wpa2;
 
-    /// The pairwise keys (KCK, KEK, TK).
-    #[must_use]
-    pub fn ptk(
-        self,
+impl KeyMgmt for Wpa2 {
+    const VERSION: u16 = info::VERSION2;
+    const PMF_REQUIRED: bool = false;
+    fn ptk(
         pmk: &[u8; 32],
         aa: &[u8; 6],
         spa: &[u8; 6],
         anonce: &[u8; 32],
         snonce: &[u8; 32],
     ) -> [u8; 48] {
-        match self {
-            Self::Psk => wpa::ptk(pmk, aa, spa, anonce, snonce),
-            Self::Sae => wpa::ptk_sha256(pmk, aa, spa, anonce, snonce),
-        }
+        wpa::ptk(pmk, aa, spa, anonce, snonce)
     }
+    fn mic(kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
+        wpa::mic(kck, frame)
+    }
+}
 
-    /// A key frame's MIC (over the frame with its MIC field zeroed).
-    #[must_use]
-    pub fn mic(self, kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
-        match self {
-            Self::Psk => wpa::mic(kck, frame),
-            Self::Sae => wpa::mic_cmac(kck, frame),
-        }
+/// WPA3-Personal (AKM 8, the PMK from [`sae`]): key descriptor version 0,
+/// the SHA-256 KDF, AES-CMAC MICs, and protected management frames' IGTK
+/// required in message 3.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Wpa3;
+
+impl KeyMgmt for Wpa3 {
+    const VERSION: u16 = 0;
+    const PMF_REQUIRED: bool = true;
+    fn ptk(
+        pmk: &[u8; 32],
+        aa: &[u8; 6],
+        spa: &[u8; 6],
+        anonce: &[u8; 32],
+        snonce: &[u8; 32],
+    ) -> [u8; 48] {
+        wpa::ptk_sha256(pmk, aa, spa, anonce, snonce)
+    }
+    fn mic(kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
+        wpa::mic_cmac(kck, frame)
     }
 }
 
@@ -171,8 +189,8 @@ enum State {
     Done,
 }
 
-/// The station's side of one handshake.
-pub struct Handshake<'a> {
+/// The station's side of one handshake, under key management `K`.
+pub struct Handshake<'a, K: KeyMgmt = Wpa2> {
     pmk: [u8; 32],
     aa: [u8; 6],
     spa: [u8; 6],
@@ -185,10 +203,10 @@ pub struct Handshake<'a> {
     ptk: [u8; 48],
     replay: Option<u64>,
     state: State,
-    akm: Akm,
+    akm: core::marker::PhantomData<K>,
 }
 
-impl core::ops::Drop for Handshake<'_> {
+impl<K: KeyMgmt> core::ops::Drop for Handshake<'_, K> {
     fn drop(&mut self) {
         self.pmk = core::hint::black_box([0; 32]);
         self.ptk = core::hint::black_box([0; 48]);
@@ -196,13 +214,29 @@ impl core::ops::Drop for Handshake<'_> {
 }
 
 impl<'a> Handshake<'a> {
+    /// A WPA2-Personal handshake ([`Self::with`] for another key
+    /// management).
+    #[must_use]
+    pub fn new(
+        pmk: [u8; 32],
+        aa: [u8; 6],
+        spa: [u8; 6],
+        snonce: [u8; 32],
+        our_rsn: &'a [u8],
+        ap_rsn: &'a [u8],
+    ) -> Self {
+        Self::with(pmk, aa, spa, snonce, our_rsn, ap_rsn)
+    }
+}
+
+impl<'a, K: KeyMgmt> Handshake<'a, K> {
     /// A handshake with the access point `aa` (its RSN element `ap_rsn`)
     /// for the station `spa` (its RSN element `our_rsn`), under the network
     /// key `pmk` ([`wpa::psk`]). `snonce` must come from ADR-0029's
     /// generator, once it is ready (its rule 4): never a counter or a
     /// clock.
     #[must_use]
-    pub fn new(
+    pub fn with(
         pmk: [u8; 32],
         aa: [u8; 6],
         spa: [u8; 6],
@@ -221,15 +255,8 @@ impl<'a> Handshake<'a> {
             ptk: [0; 48],
             replay: None,
             state: State::Start,
-            akm: Akm::Psk,
+            akm: core::marker::PhantomData,
         }
-    }
-
-    /// The network's key management, if not WPA2-Personal.
-    #[must_use]
-    pub fn with_akm(mut self, akm: Akm) -> Self {
-        self.akm = akm;
-        self
     }
 
     /// Whether the keys are in place.
@@ -243,7 +270,7 @@ impl<'a> Handshake<'a> {
     /// again while message 3 hasn't come.
     pub fn message1(&mut self, frame: &[u8], out: &mut [u8]) -> Result<usize, Drop> {
         let f = Frame::parse(frame)?;
-        let want = self.akm.version() | info::PAIRWISE | info::ACK;
+        let want = K::VERSION | info::PAIRWISE | info::ACK;
         if f.info & !info::INSTALL != want || self.state == State::Done {
             return Err(Drop::Unexpected);
         }
@@ -252,12 +279,10 @@ impl<'a> Handshake<'a> {
         }
         self.replay = Some(f.replay);
         self.anonce = f.nonce;
-        self.ptk = self
-            .akm
-            .ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &self.snonce);
+        self.ptk = K::ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &self.snonce);
         let n = self.answer(
             out,
-            self.akm.version() | info::PAIRWISE | info::MIC,
+            K::VERSION | info::PAIRWISE | info::MIC,
             f.replay,
             Some(self.snonce),
             self.our_rsn,
@@ -275,7 +300,7 @@ impl<'a> Handshake<'a> {
         out: &mut [u8],
     ) -> Result<(usize, Option<Keys>), Drop> {
         let f = Frame::parse(frame)?;
-        let want = self.akm.version()
+        let want = K::VERSION
             | info::PAIRWISE
             | info::INSTALL
             | info::ACK
@@ -290,7 +315,7 @@ impl<'a> Handshake<'a> {
         }
         // The MIC first: nothing else in the frame is believed before it.
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-        if !mic_ok(self.akm, &kck, frame) || !ct_eq(&f.nonce, &self.anonce) {
+        if !mic_ok::<K>(&kck, frame) || !ct_eq(&f.nonce, &self.anonce) {
             return Err(Drop::BadMic);
         }
         self.replay = Some(f.replay);
@@ -314,12 +339,12 @@ impl<'a> Handshake<'a> {
         };
         // WPA3-Personal requires protected management frames: no IGTK, no
         // join (a network that strips it is a downgrade)
-        if self.akm == Akm::Sae && igtk.is_none() {
+        if K::PMF_REQUIRED && igtk.is_none() {
             return Err(Drop::BadKeyData);
         }
         let n = self.answer(
             out,
-            self.akm.version() | info::PAIRWISE | info::MIC | info::SECURE,
+            K::VERSION | info::PAIRWISE | info::MIC | info::SECURE,
             f.replay,
             None,
             &[],
@@ -361,7 +386,7 @@ impl<'a> Handshake<'a> {
         f[at::DATA_LEN..at::DATA_LEN + 2].copy_from_slice(&(data.len() as u16).to_be_bytes());
         f[at::DATA..].copy_from_slice(data);
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-        let m = self.akm.mic(&kck, f);
+        let m = K::mic(&kck, f);
         f[at::MIC..at::MIC + 16].copy_from_slice(&m);
         Ok(len)
     }
@@ -400,7 +425,7 @@ impl<'f> Frame<'f> {
 }
 
 /// Whether `frame`'s MIC is right (computed with the field zeroed).
-fn mic_ok(akm: Akm, kck: &[u8; 16], frame: &[u8]) -> bool {
+fn mic_ok<K: KeyMgmt>(kck: &[u8; 16], frame: &[u8]) -> bool {
     let body = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
     let mut copy = [0u8; HEAD + FIXED + 256];
     let Some(c) = copy.get_mut(..HEAD + body) else {
@@ -408,7 +433,7 @@ fn mic_ok(akm: Akm, kck: &[u8; 16], frame: &[u8]) -> bool {
     };
     c.copy_from_slice(&frame[..HEAD + body]);
     c[at::MIC..at::MIC + 16].fill(0);
-    ct_eq(&akm.mic(kck, c), &frame[at::MIC..at::MIC + 16])
+    ct_eq(&K::mic(kck, c), &frame[at::MIC..at::MIC + 16])
 }
 
 /// The RSN element and the group key (index, key) among the key data's

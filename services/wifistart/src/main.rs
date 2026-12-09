@@ -475,21 +475,70 @@ mod image {
         let name = core::str::from_utf8(bss.name()).unwrap_or("?");
         let _ = writeln!(out, "step 8 of {STEPS}: joining {name}");
         let join_t0 = rt::ticks();
-        // ms since the join began (never across the tick counter's wrap)
-        let ms = || (us_since(join_t0) / 1000) as u32;
         if let Err(e) = chip.join(&bss, &mut pause) {
             let _ = writeln!(out, "  JOIN not taken: {e:?}");
             finish()
         }
+        let joined = join_step(
+            &mut out,
+            (&mut chip, &mut area, &rings, &mut next),
+            &mut buf,
+            &mut pause,
+            (sta, &bss),
+            join_t0,
+        );
+
+        // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
+        // frame sealed each way with CCMP and one from the group key.
+        let _ = writeln!(out, "step 9 of {STEPS}: the keys and a sealed frame");
+        if !joined {
+            let _ = writeln!(out, "  not joined: nothing to agree");
+            finish()
+        }
+        if bss.protection != Protection::Rsn {
+            let _ = writeln!(out, "  open network: no keys, nothing sealed");
+            finish()
+        }
+        sealed_steps(
+            &mut out,
+            (&mut chip, &mut area, &rings, &mut next),
+            &mut buf,
+            &mut pause,
+            (sta, &bss),
+        );
+        finish()
+    }
+
+    /// Step 8's exchange: authentication and association with the network
+    /// JOINed, the machine in `rp_drv_acx100::join`. Its own frame, so
+    /// `main`'s stays under 4 KiB (the stack rule: the join's state holds
+    /// SAE's commit and confirms). Whether it joined.
+    #[inline(never)]
+    fn join_step<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        join_t0: u32,
+    ) -> bool {
+        let name = core::str::from_utf8(bss.name()).unwrap_or("?");
+        // ms since the join began (never across the tick counter's wrap)
+        let ms = || (us_since(join_t0) / 1000) as u32;
         let mut req = [0u8; 128];
-        let (mut j, mut d) = Join::start(sta, bss, ms(), &mut req);
+        let (mut j, mut d) = Join::start(sta, *bss, ms(), &mut req);
         let mut sent = 0u32;
         let mut waiting = false;
         let mut joined = false;
         let start_ms = ms();
         loop {
             match d {
-                Do::Send(n) => match chip.tx_send(&mut area, &req[..n], 10, false, &mut pause) {
+                Do::Send(n) => match chip.tx_send(area, &req[..n], 10, false, pause) {
                     Ok(true) => {
                         sent += 1;
                         waiting = true;
@@ -514,13 +563,18 @@ mod image {
                     break;
                 }
                 Do::Wait => {}
+                // never started here (WPA2-Personal's join): no SAE to check
+                Do::SaeCommit | Do::SaeConfirm => {
+                    d = j.sae_failed();
+                    continue;
+                }
             }
             if ms().wrapping_sub(start_ms) > JOIN_MS {
                 let _ = writeln!(out, "  no answer in {JOIN_MS} ms: {:?}", j.state());
                 break;
             }
             if waiting {
-                match chip.tx_done(&mut area, &mut pause) {
+                match chip.tx_done(area, pause) {
                     Ok(Some(r)) => {
                         waiting = false;
                         d = j.on_sent(r.result[0] == 0, ms(), &mut req);
@@ -533,11 +587,11 @@ mod image {
                     }
                 }
             }
-            match chip.rx_take(rings.rx_desc(next), &mut pause) {
+            match chip.rx_take(rings.rx_desc(*next), pause) {
                 Ok(Some(f)) => {
-                    let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
-                    let _ = chip.rx_give_back(&f, &mut pause);
-                    next = (next + 1) % rings.rx_n;
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
                     d = j.on_frame(&buf[..got], ms(), &mut req);
                 }
                 Ok(None) => {
@@ -550,26 +604,7 @@ mod image {
                 }
             }
         }
-
-        // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
-        // frame sealed each way with CCMP and one from the group key.
-        let _ = writeln!(out, "step 9 of {STEPS}: the keys and a sealed frame");
-        if !joined {
-            let _ = writeln!(out, "  not joined: nothing to agree");
-            finish()
-        }
-        if bss.protection != Protection::Rsn {
-            let _ = writeln!(out, "  open network: no keys, nothing sealed");
-            finish()
-        }
-        sealed_steps(
-            &mut out,
-            (&mut chip, &mut area, &rings, &mut next),
-            &mut buf,
-            &mut pause,
-            (sta, &bss),
-        );
-        finish()
+        joined
     }
 
     /// Steps 9 and 10 in their own frame: the keys step 9 agrees live here,

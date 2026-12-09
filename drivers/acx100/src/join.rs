@@ -1,6 +1,15 @@
 //! Joining a network: the chip's JOIN, then open-system authentication
-//! and association, as a machine with no I/O of its own (the caller sends
-//! what it says and hands it what arrives), so every path is host-tested.
+//! (or WPA3's SAE) and association, as a machine with no I/O of its own
+//! (the caller sends what it says and hands it what arrives), so every
+//! path is host-tested.
+//!
+//! SAE (WPA3-Personal): Linux hands SAE's frames up to wpa_supplicant, a
+//! separate process with its own timers. Here the machine holds the
+//! commit and the confirms the caller made (`rp_wlan::sae`; the driver
+//! has no cryptography) and runs their tries itself: a commit sent again
+//! unchanged, each confirm's try with the next counter (made ahead, so a
+//! try is never waited on), an anti-clogging token answered at once. It
+//! stops only when the access point's commit or confirm needs checking.
 //!
 //! Rule 0 (acx100.md "Joining"): Windows Mobile's driver JOINs with 48
 //! bytes (`FUN_024f2e70`) and then runs the exchange; Linux's mac80211
@@ -65,10 +74,43 @@ pub const TRIES: u8 = 3;
 /// The listen interval asked for, in beacons (the access point keeps
 /// frames for a sleeping station this long).
 pub const LISTEN: u16 = 10;
+/// An SAE commit's body on group 19: the group, the scalar, the element.
+pub const SAE_COMMIT: usize = 2 + 32 + 64;
+/// An SAE confirm's body: the send-confirm counter and the confirm.
+pub const SAE_CONFIRM: usize = 2 + 32;
+/// The longest anti-clogging token kept (hostapd's are 32 bytes plus a
+/// prefix; a longer one fails the join rather than being cut).
+pub const TOKEN_MAX: usize = 64;
+
+/// SAE's part of a join: what the caller made, kept for the tries.
+#[derive(Clone, Copy, Debug)]
+struct Sae {
+    commit: [u8; SAE_COMMIT],
+    token: [u8; TOKEN_MAX],
+    token_len: u8,
+    /// The confirms for counters 1 to [`TRIES`], one per try.
+    confirms: [[u8; SAE_CONFIRM]; TRIES as usize],
+    /// The commit's status: [`frame::STATUS_H2E`] or 0.
+    status: u16,
+}
 
 /// Where a join stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
+    /// SAE: our commit sent; waiting for the access point's.
+    SaeCommit {
+        /// The try (1 to [`TRIES`]).
+        n: u8,
+        /// When it was sent, in ms.
+        at: u32,
+    },
+    /// SAE: our confirm sent; waiting for the access point's.
+    SaeConfirm {
+        /// The try (1 to [`TRIES`]).
+        n: u8,
+        /// When it was sent, in ms.
+        at: u32,
+    },
     /// Waiting for the authentication's answer (try `n`, sent at `at` ms).
     Auth {
         /// The try (1 to [`TRIES`]).
@@ -106,8 +148,13 @@ pub enum Why {
     /// No 802.11b rate in common.
     NoRate,
     /// Protected in a way this station can't join (WEP, WPA, or an RSN
-    /// network without WPA2-Personal's CCMP and PSK).
+    /// network offering neither WPA2-Personal nor WPA3-Personal as this
+    /// station speaks them).
     Unsupported,
+    /// SAE's check failed: the access point's commit or confirm didn't
+    /// verify (most often the wrong password), or its commit used another
+    /// derivation than ours.
+    SaeFailed,
     /// The network sent a deauthentication or disassociation (its reason).
     SentAway(u16),
 }
@@ -124,6 +171,13 @@ pub enum Do {
     Joined(u16),
     /// Failed.
     Failed(Why),
+    /// SAE: the access point's commit arrived (its body from
+    /// [`frame::AUTH_BODY`] of the frame just given): check it, then
+    /// [`Join::confirm`] or [`Join::sae_failed`].
+    SaeCommit,
+    /// SAE: the access point's confirm arrived (the same): check it, then
+    /// [`Join::accepted`] or [`Join::sae_failed`].
+    SaeConfirm,
 }
 
 /// A join in progress with one network.
@@ -133,6 +187,7 @@ pub struct Join {
     bss: Bss,
     seq: u16,
     state: State,
+    sae: Option<Sae>,
 }
 
 impl Join {
@@ -144,6 +199,7 @@ impl Join {
             bss,
             seq: 0,
             state: State::Auth { n: 1, at: now },
+            sae: None,
         };
         let joinable = match bss.protection {
             frame::Protection::Open => true,
@@ -158,10 +214,105 @@ impl Join {
         (j, d)
     }
 
+    /// Starts joining a WPA3-Personal network ([`Bss::sae_ccmp`]) as
+    /// `sta` at `now` ms with SAE: `commit` is ours, made for this
+    /// network's derivation (hash-to-element when [`Bss::h2e`]); the
+    /// commit frame into `out`.
+    pub fn start_sae(
+        sta: [u8; 6],
+        bss: Bss,
+        now: u32,
+        commit: &[u8; SAE_COMMIT],
+        out: &mut [u8],
+    ) -> (Self, Do) {
+        let mut j = Self {
+            sta,
+            bss,
+            seq: 0,
+            state: State::SaeCommit { n: 1, at: now },
+            sae: Some(Sae {
+                commit: *commit,
+                token: [0; TOKEN_MAX],
+                token_len: 0,
+                confirms: [[0; SAE_CONFIRM]; TRIES as usize],
+                status: if bss.h2e { frame::STATUS_H2E } else { 0 },
+            }),
+        };
+        if bss.protection != frame::Protection::Rsn || !bss.sae_ccmp {
+            let d = j.fail(Why::Unsupported);
+            return (j, d);
+        }
+        let d = j.send_commit(out);
+        (j, d)
+    }
+
+    /// SAE: the access point's commit checked; our confirms for counters
+    /// 1 to [`TRIES`] (one per try) given, the first sent into `out`.
+    pub fn confirm(
+        &mut self,
+        confirms: &[[u8; SAE_CONFIRM]; TRIES as usize],
+        now: u32,
+        out: &mut [u8],
+    ) -> Do {
+        let (State::SaeCommit { .. }, Some(sae)) = (self.state, self.sae.as_mut()) else {
+            return Do::Wait;
+        };
+        sae.confirms = *confirms;
+        self.state = State::SaeConfirm { n: 1, at: now };
+        self.send_confirm(1, out)
+    }
+
+    /// SAE: the access point's confirm checked: the association request
+    /// into `out`.
+    pub fn accepted(&mut self, now: u32, out: &mut [u8]) -> Do {
+        if !matches!(self.state, State::SaeConfirm { .. }) {
+            return Do::Wait;
+        }
+        self.state = State::Assoc { n: 1, at: now };
+        self.send_assoc(out)
+    }
+
+    /// SAE: the access point's commit or confirm didn't check.
+    pub fn sae_failed(&mut self) -> Do {
+        self.fail(Why::SaeFailed)
+    }
+
     /// Where it stands.
     #[must_use]
     pub fn state(&self) -> State {
         self.state
+    }
+
+    fn send_commit(&mut self, out: &mut [u8]) -> Do {
+        let seq = self.next_seq();
+        let Some(sae) = self.sae else {
+            return Do::Wait;
+        };
+        let token = &sae.token[..usize::from(sae.token_len)];
+        match frame::sae_auth(
+            &self.sta,
+            &self.bss.bssid,
+            seq,
+            1,
+            sae.status,
+            &[&sae.commit[..2], token, &sae.commit[2..]],
+            out,
+        ) {
+            Some(n) => Do::Send(n),
+            None => self.fail(Why::NoAuthAnswer),
+        }
+    }
+
+    fn send_confirm(&mut self, n: u8, out: &mut [u8]) -> Do {
+        let seq = self.next_seq();
+        let Some(sae) = self.sae else {
+            return Do::Wait;
+        };
+        let body = sae.confirms[usize::from(n.clamp(1, TRIES) - 1)];
+        match frame::sae_auth(&self.sta, &self.bss.bssid, seq, 2, 0, &[&body], out) {
+            Some(n) => Do::Send(n),
+            None => self.fail(Why::NoAuthAnswer),
+        }
     }
 
     fn next_seq(&mut self) -> u16 {
@@ -179,7 +330,8 @@ impl Join {
 
     fn send_assoc(&mut self, out: &mut [u8]) -> Do {
         let seq = self.next_seq();
-        match frame::assoc_request(&self.sta, &self.bss, LISTEN, seq, out) {
+        let wpa3 = self.sae.is_some();
+        match frame::assoc_request(&self.sta, &self.bss, wpa3, LISTEN, seq, out) {
             Some(n) => Do::Send(n),
             None => self.fail(Why::NoRate),
         }
@@ -198,6 +350,36 @@ impl Join {
         };
         match (self.state, a) {
             (_, Answer::Deauth(r) | Answer::Disassoc(r)) => self.fail(Why::SentAway(r)),
+            // the access point wants its token back first: kept, and the
+            // commit sent again with it (once: a second ask is refused)
+            (State::SaeCommit { n, .. }, Answer::Sae(1, frame::STATUS_TOKEN)) => {
+                let body = f.get(frame::AUTH_BODY..).unwrap_or(&[]);
+                let Some(sae) = self.sae.as_mut() else {
+                    return Do::Wait;
+                };
+                let token = body.get(2..).unwrap_or(&[]);
+                if sae.token_len != 0
+                    || body.get(..2) != Some(&sae.commit[..2])
+                    || token.is_empty()
+                    || token.len() > TOKEN_MAX
+                {
+                    return self.fail(Why::AuthRefused(frame::STATUS_TOKEN));
+                }
+                sae.token[..token.len()].copy_from_slice(token);
+                sae.token_len = token.len() as u8;
+                self.state = State::SaeCommit { n, at: now };
+                self.send_commit(out)
+            }
+            (State::SaeCommit { .. }, Answer::Sae(1, s)) => match self.sae {
+                // the same derivation as ours, or no join: an access point
+                // answering hash-to-element with the older one (or the
+                // reverse) is refused, never followed
+                Some(sae) if s == sae.status => Do::SaeCommit,
+                _ if s == 0 || s == frame::STATUS_H2E => self.fail(Why::SaeFailed),
+                _ => self.fail(Why::AuthRefused(s)),
+            },
+            (State::SaeConfirm { .. }, Answer::Sae(2, 0)) => Do::SaeConfirm,
+            (State::SaeConfirm { .. }, Answer::Sae(2, s)) => self.fail(Why::AuthRefused(s)),
             (State::Auth { .. }, Answer::Auth(0)) => {
                 self.state = State::Assoc { n: 1, at: now };
                 self.send_assoc(out)
@@ -227,7 +409,10 @@ impl Join {
     /// goes again (or the join fails after [`TRIES`]).
     pub fn on_tick(&mut self, now: u32, out: &mut [u8]) -> Do {
         match self.state {
-            State::Auth { at, .. } | State::Assoc { at, .. }
+            State::Auth { at, .. }
+            | State::Assoc { at, .. }
+            | State::SaeCommit { at, .. }
+            | State::SaeConfirm { at, .. }
                 if now.wrapping_sub(at) >= ANSWER_MS =>
             {
                 self.again(now, out)
@@ -242,6 +427,17 @@ impl Join {
             State::Auth { n, .. } => {
                 self.state = State::Auth { n: n + 1, at: now };
                 self.send_auth(out)
+            }
+            State::SaeCommit { n, .. } | State::SaeConfirm { n, .. } if n >= TRIES => {
+                self.fail(Why::NoAuthAnswer)
+            }
+            State::SaeCommit { n, .. } => {
+                self.state = State::SaeCommit { n: n + 1, at: now };
+                self.send_commit(out)
+            }
+            State::SaeConfirm { n, .. } => {
+                self.state = State::SaeConfirm { n: n + 1, at: now };
+                self.send_confirm(n + 1, out)
             }
             State::Assoc { n, .. } if n >= TRIES => self.fail(Why::NoAssocAnswer),
             State::Assoc { n, .. } => {
@@ -283,6 +479,8 @@ mod tests {
             rsn: [0; frame::RSN_MAX],
             rsn_len: 0,
             psk_ccmp: false,
+            sae_ccmp: false,
+            h2e: false,
         }
     }
 
@@ -432,5 +630,198 @@ mod tests {
             ..bss()
         };
         assert!(matches!(Join::start(STA, wpa2, 0, &mut out).1, Do::Send(_)));
+    }
+
+    fn wpa3(h2e: bool) -> Bss {
+        let mut rsn = [0u8; frame::RSN_MAX];
+        rsn[..22].copy_from_slice(&frame::STA_RSN_SAE);
+        Bss {
+            protection: frame::Protection::Rsn,
+            rsn,
+            rsn_len: 22,
+            sae_ccmp: true,
+            h2e,
+            ..bss()
+        }
+    }
+
+    /// An SAE authentication frame from the access point.
+    fn sae_from_ap(transaction: u16, status: u16, body: &[u8]) -> Vec<u8> {
+        let mut b = std::vec![3, 0];
+        b.extend_from_slice(&transaction.to_le_bytes());
+        b.extend_from_slice(&status.to_le_bytes());
+        b.extend_from_slice(body);
+        from_ap(AUTH, &b)
+    }
+
+    const COMMIT: [u8; SAE_COMMIT] = {
+        let mut c = [0x11u8; SAE_COMMIT];
+        c[0] = 19;
+        c[1] = 0;
+        c
+    };
+
+    fn confirms() -> [[u8; SAE_CONFIRM]; TRIES as usize] {
+        let mut c = [[0u8; SAE_CONFIRM]; TRIES as usize];
+        for (k, b) in c.iter_mut().enumerate() {
+            b[0] = k as u8 + 1;
+            b[2..].fill(0x40 + k as u8);
+        }
+        c
+    }
+
+    #[test]
+    fn wpa3_commits_confirms_then_associates_with_saes_rsn_element() {
+        let mut out = [0u8; 256];
+        let (mut j, d) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        assert_eq!(d, Do::Send(frame::AUTH_BODY + SAE_COMMIT));
+        // algorithm 3, transaction 1, status 126 (hash-to-element), the commit
+        assert_eq!(&out[HEADER..frame::AUTH_BODY], &[3, 0, 1, 0, 126, 0]);
+        assert_eq!(
+            &out[frame::AUTH_BODY..frame::AUTH_BODY + SAE_COMMIT],
+            &COMMIT[..]
+        );
+        let peer = [0x22u8; SAE_COMMIT];
+        assert_eq!(
+            j.on_frame(&sae_from_ap(1, 126, &peer), 10, &mut out),
+            Do::SaeCommit
+        );
+        let d = j.confirm(&confirms(), 11, &mut out);
+        assert_eq!(d, Do::Send(frame::AUTH_BODY + SAE_CONFIRM));
+        assert_eq!(&out[HEADER..frame::AUTH_BODY], &[3, 0, 2, 0, 0, 0]);
+        assert_eq!(out[frame::AUTH_BODY], 1, "counter 1 first");
+        assert_eq!(
+            j.on_frame(&sae_from_ap(2, 0, &[0; 34]), 20, &mut out),
+            Do::SaeConfirm
+        );
+        let Do::Send(n) = j.accepted(21, &mut out) else {
+            panic!()
+        };
+        assert_eq!(out[0], ASSOC_REQUEST);
+        // SAE's RSN element, then the RSNXE for hash-to-element
+        let tail = &out[n - 25..n];
+        assert_eq!(&tail[..22], &frame::STA_RSN_SAE[..]);
+        assert_eq!(&tail[22..], &frame::STA_RSNXE[..]);
+        let d = j.on_frame(
+            &from_ap(ASSOC_RESPONSE, &[0x21, 0, 0, 0, 5, 0xC0]),
+            30,
+            &mut out,
+        );
+        assert_eq!(d, Do::Joined(5));
+    }
+
+    #[test]
+    fn wpa3s_tries_resend_the_commit_and_step_the_confirms_counter() {
+        let mut out = [0u8; 256];
+        let (mut j, _) = Join::start_sae(STA, wpa3(false), 0, &COMMIT, &mut out);
+        assert_eq!(
+            &out[HEADER..frame::AUTH_BODY],
+            &[3, 0, 1, 0, 0, 0],
+            "hunting and pecking: status 0"
+        );
+        // an unacknowledged commit goes again at once, the same
+        assert_eq!(
+            j.on_sent(false, 2, &mut out),
+            Do::Send(frame::AUTH_BODY + SAE_COMMIT)
+        );
+        assert_eq!(
+            &out[frame::AUTH_BODY..frame::AUTH_BODY + SAE_COMMIT],
+            &COMMIT[..]
+        );
+        assert_eq!(
+            j.on_frame(&sae_from_ap(1, 0, &[0x22; SAE_COMMIT]), 10, &mut out),
+            Do::SaeCommit
+        );
+        let _ = j.confirm(&confirms(), 11, &mut out);
+        // unanswered: the next try carries counter 2 and its own confirm
+        assert_eq!(
+            j.on_tick(211, &mut out),
+            Do::Send(frame::AUTH_BODY + SAE_CONFIRM)
+        );
+        assert_eq!(out[frame::AUTH_BODY], 2);
+        assert_eq!(out[frame::AUTH_BODY + 2], 0x41);
+        assert_eq!(
+            j.on_sent(false, 212, &mut out),
+            Do::Send(frame::AUTH_BODY + SAE_CONFIRM)
+        );
+        assert_eq!(out[frame::AUTH_BODY], 3);
+        assert_eq!(j.on_tick(412, &mut out), Do::Failed(Why::NoAuthAnswer));
+    }
+
+    #[test]
+    fn wpa3_answers_the_token_once_and_refuses_a_changed_derivation() {
+        let mut out = [0u8; 256];
+        let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        let mut ask = std::vec![19, 0];
+        ask.extend_from_slice(&[0xAB; 32]);
+        let Do::Send(n) = j.on_frame(&sae_from_ap(1, 76, &ask), 5, &mut out) else {
+            panic!()
+        };
+        // the group, the token, then the scalar and element
+        assert_eq!(n, frame::AUTH_BODY + SAE_COMMIT + 32);
+        let b = &out[frame::AUTH_BODY..n];
+        assert_eq!(
+            (&b[..2], &b[2..34], &b[34..]),
+            (&COMMIT[..2], &[0xAB; 32][..], &COMMIT[2..])
+        );
+        // asked again: refused (no token loop)
+        assert_eq!(
+            j.on_frame(&sae_from_ap(1, 76, &ask), 6, &mut out),
+            Do::Failed(Why::AuthRefused(76))
+        );
+        // a token for another group, or too long: refused
+        for bad in [[20u8, 0].as_slice(), &[19, 0][..]] {
+            let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+            let mut a = bad.to_vec();
+            a.resize(2 + TOKEN_MAX + usize::from(bad[0] == 19), 0);
+            assert!(matches!(
+                j.on_frame(&sae_from_ap(1, 76, &a), 1, &mut out),
+                Do::Failed(_)
+            ));
+        }
+        // we sent hash-to-element; an answer by the older derivation is refused
+        let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        assert_eq!(
+            j.on_frame(&sae_from_ap(1, 0, &[0x22; SAE_COMMIT]), 1, &mut out),
+            Do::Failed(Why::SaeFailed)
+        );
+        // the group refused (77), and a failed check by the caller
+        let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        assert_eq!(
+            j.on_frame(&sae_from_ap(1, 77, &[19, 0]), 1, &mut out),
+            Do::Failed(Why::AuthRefused(77))
+        );
+        let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        let _ = j.on_frame(&sae_from_ap(1, 126, &[0x22; SAE_COMMIT]), 1, &mut out);
+        assert_eq!(j.sae_failed(), Do::Failed(Why::SaeFailed));
+        // a confirm or acceptance out of turn moves nothing
+        let (mut j, _) = Join::start_sae(STA, wpa3(true), 0, &COMMIT, &mut out);
+        assert_eq!(j.accepted(1, &mut out), Do::Wait);
+        assert_eq!(
+            j.on_frame(&sae_from_ap(2, 0, &[0; 34]), 1, &mut out),
+            Do::Wait
+        );
+    }
+
+    #[test]
+    fn sae_is_never_started_with_a_network_that_doesnt_offer_it() {
+        let mut out = [0u8; 256];
+        let wpa2 = Bss {
+            protection: frame::Protection::Rsn,
+            psk_ccmp: true,
+            ..bss()
+        };
+        for b in [bss(), wpa2] {
+            assert_eq!(
+                Join::start_sae(STA, b, 0, &COMMIT, &mut out).1,
+                Do::Failed(Why::Unsupported)
+            );
+        }
+        // and an open-system start never offers SAE's element
+        let (mut j, _) = Join::start(STA, wpa2, 0, &mut out);
+        let Do::Send(n) = j.on_frame(&from_ap(AUTH, &[0, 0, 2, 0, 0, 0]), 1, &mut out) else {
+            panic!()
+        };
+        assert_eq!(&out[n - 22..n], &frame::STA_RSN[..]);
     }
 }

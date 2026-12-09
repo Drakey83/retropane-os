@@ -1599,10 +1599,14 @@ pub const BUDGETS: &[Budget] = &[
     // image; Claude's call): steps 8 and 9, the join and WPA2 (SHA-1,
     // PBKDF2, AES, CCM, the handshake); 118,136 B measured. 132 KiB
     // (2026-12-09, test image; Claude's call): step 10, rp-net's IPv4,
-    // ARP and DHCP; 133,432 B measured.
+    // ARP and DHCP; 133,432 B measured. 136 KiB (2026-12-09, test
+    // image; Claude's call): the driver's WPA3 join (SAE's commit and
+    // confirm tries, the token, the RSN offers and selectors) linked in
+    // ahead of the image trying it (R643); 137,028 B measured. WPA3's
+    // CMAC and SHA-256 KDF stay out (rp-wlan's key management is a type).
     Budget {
         image: "rp-wifistart",
-        max_load: 132 * 1024,
+        max_load: 136 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

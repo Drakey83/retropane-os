@@ -44,7 +44,25 @@ mod eid {
     pub const RSN: u8 = 48;
     pub const EXT_RATES: u8 = 50;
     pub const VENDOR: u8 = 221;
+    pub const RSNXE: u8 = 244;
 }
+
+/// Authentication algorithm 3: SAE (WPA3-Personal).
+pub const ALG_SAE: u16 = 3;
+/// SAE's status for a commit by hash-to-element (802.11-2020 9.4.1.9).
+pub const STATUS_H2E: u16 = 126;
+/// The access point asks for its anti-clogging token back.
+pub const STATUS_TOKEN: u16 = 76;
+/// Where an authentication frame's body starts after the algorithm,
+/// transaction and status (SAE's commit or confirm).
+pub const AUTH_BODY: usize = HEADER + 6;
+
+/// BSS membership selectors (9.4.2.3): values in a rates element that
+/// name a requirement, not a rate. Hash-to-element only (WPA3).
+const SELECTOR_H2E: u8 = 123;
+/// The lowest selector value (EHT 121, HE 122, H2E 123, GLK 124, VHT
+/// 126, HT 127).
+const SELECTOR_MIN: u8 = 121;
 
 /// The capability field's privacy bit (WEP or better).
 const CAP_PRIVACY: u16 = 0x0010;
@@ -104,6 +122,13 @@ pub struct Bss {
     /// Whether this station can join it as WPA2-Personal: pairwise and
     /// group CCMP, PSK, and management frame protection not required.
     pub psk_ccmp: bool,
+    /// Whether this station can join it as WPA3-Personal: pairwise and
+    /// group CCMP, SAE, management frame protection offered, and BIP-CMAC
+    /// for it (preferred over [`Self::psk_ccmp`] when both are offered).
+    pub sae_ccmp: bool,
+    /// Whether it speaks SAE's hash-to-element (its RSNXE, or the
+    /// selector that requires it).
+    pub h2e: bool,
 }
 
 /// The longest RSN element kept (a network's with PMKIDs or more suites
@@ -137,29 +162,82 @@ pub const STA_RSN: [u8; 22] = [
     0,
 ];
 
-/// Whether an RSN element's body offers what [`STA_RSN`] asks: a CCMP
-/// group cipher, CCMP among the pairwise ciphers, PSK among the key
-/// managements, and no requirement of management frame protection.
-fn rsn_psk_ccmp(b: &[u8]) -> bool {
+/// WPA3-Personal's RSN element: version 1, group CCMP, pairwise CCMP,
+/// SAE, management frame protection capable and required (capabilities
+/// 0x00C0; the group management cipher left to its default, BIP-CMAC-128).
+pub const STA_RSN_SAE: [u8; 22] = [
+    eid::RSN,
+    20,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    8,
+    0xC0,
+    0,
+];
+
+/// The RSN extension element a station using hash-to-element sends: one
+/// octet, bit 5 (SAE hash-to-element).
+pub const STA_RSNXE: [u8; 3] = [eid::RSNXE, 1, 0x20];
+
+/// What an RSN element's body offers this station: (WPA2-Personal,
+/// WPA3-Personal). WPA2: a CCMP group cipher, CCMP among the pairwise
+/// ciphers, PSK among the key managements, management frame protection
+/// not required. WPA3: the same ciphers, SAE among the key managements,
+/// management frame protection offered, and its group cipher BIP-CMAC-128
+/// (the default when the element stops before naming it).
+fn rsn_offers(b: &[u8]) -> (bool, bool) {
     const CCMP: [u8; 4] = [0x00, 0x0F, 0xAC, 4];
     const PSK: [u8; 4] = [0x00, 0x0F, 0xAC, 2];
+    const SAE: [u8; 4] = [0x00, 0x0F, 0xAC, 8];
+    const BIP_CMAC: [u8; 4] = [0x00, 0x0F, 0xAC, 6];
     let list = |at: usize| -> Option<(usize, &[u8])> {
         let n = usize::from(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]));
         let l = b.get(at + 2..at + 2 + 4 * n)?;
         Some((at + 2 + 4 * n, l))
     };
     if b.len() < 6 || b[..2] != [1, 0] || b[2..6] != CCMP {
-        return false;
+        return (false, false);
     }
     let Some((at, pairwise)) = list(6) else {
-        return false;
+        return (false, false);
     };
     let Some((at, akm)) = list(at) else {
-        return false;
+        return (false, false);
     };
-    // RSN capabilities bit 6: management frame protection required
-    let mfp_required = b.get(at).is_some_and(|c| c & 0x40 != 0);
-    pairwise.chunks(4).any(|s| s == CCMP) && akm.chunks(4).any(|s| s == PSK) && !mfp_required
+    if !pairwise.chunks(4).any(|s| s == CCMP) {
+        return (false, false);
+    }
+    // RSN capabilities: bit 6 management frame protection required, bit
+    // 7 capable
+    let caps = b.get(at).copied().unwrap_or(0);
+    let psk = akm.chunks(4).any(|s| s == PSK) && caps & 0x40 == 0;
+    // after the capabilities: PMKIDs (count, list), then the group
+    // management cipher; an element that stops early means the default
+    let mgmt = match b.get(at + 2..) {
+        None | Some([]) => Some(BIP_CMAC),
+        Some(_) => match list(at + 2) {
+            Some((m, _)) if b.len() == m => Some(BIP_CMAC),
+            Some((m, _)) => b.get(m..m + 4).and_then(|s| s.try_into().ok()),
+            None => None,
+        },
+    };
+    let sae = akm.chunks(4).any(|s| s == SAE) && caps & 0x80 != 0 && mgmt == Some(BIP_CMAC);
+    (psk, sae)
 }
 
 /// The 802.11b rates as one bit each (the ACX100's JOIN masks: Windows
@@ -330,6 +408,8 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
         rsn: [0; RSN_MAX],
         rsn_len: 0,
         psk_ccmp: false,
+        sae_ccmp: false,
+        h2e: false,
     };
     b.bssid.copy_from_slice(&f[16..22]);
     let cap = u16::from_le_bytes([f[HEADER + 10], f[HEADER + 11]]);
@@ -350,6 +430,17 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
             eid::RATES | eid::EXT_RATES => {
                 for &raw in body {
                     let r = raw & 0x7F;
+                    // a membership selector: a requirement, not a rate
+                    // (WPA3's hash-to-element only; HT, VHT, HE, EHT
+                    // required: none of them this radio's)
+                    if r >= SELECTOR_MIN && raw & 0x80 != 0 {
+                        if r == SELECTOR_H2E {
+                            b.h2e = true;
+                        } else {
+                            b.b_joins = false;
+                        }
+                        continue;
+                    }
                     b.top_rate = b.top_rate.max(r);
                     b.ofdm |= r > 22;
                     // a basic rate this radio lacks (1, 2, 5.5, 11 Mbit/s)
@@ -375,9 +466,11 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
                 if 2 + len <= RSN_MAX {
                     b.rsn[..2 + len].copy_from_slice(&f[at..at + 2 + len]);
                     b.rsn_len = (2 + len) as u8;
-                    b.psk_ccmp = rsn_psk_ccmp(body);
+                    (b.psk_ccmp, b.sae_ccmp) = rsn_offers(body);
                 }
             }
+            // RSNXE: its first octet's bit 5 is SAE hash-to-element
+            eid::RSNXE => b.h2e |= body.first().is_some_and(|o| o & 0x20 != 0),
             eid::VENDOR if body.starts_with(&WPA_OUI) => wpa = true,
             _ => {}
         }
@@ -417,15 +510,49 @@ pub fn auth_request(sta: &[u8; 6], bssid: &[u8; 6], seq: u16, out: &mut [u8]) ->
     Some(HEADER + 6)
 }
 
+/// An SAE authentication frame (9.3.3.12: algorithm 3) from `sta` to
+/// `bssid` into `out`: `transaction` 1 (a commit) or 2 (a confirm), its
+/// `status` (a commit's: 0, or [`STATUS_H2E`] for hash-to-element), then
+/// `parts` in order (a commit: the group, any anti-clogging token, the
+/// scalar and element; a confirm: the counter and the confirm). Its
+/// length, or `None` if `out` is shorter.
+#[must_use]
+pub fn sae_auth(
+    sta: &[u8; 6],
+    bssid: &[u8; 6],
+    seq: u16,
+    transaction: u16,
+    status: u16,
+    parts: &[&[u8]],
+    out: &mut [u8],
+) -> Option<usize> {
+    let n = AUTH_BODY + parts.iter().map(|p| p.len()).sum::<usize>();
+    let f = out.get_mut(..n)?;
+    header(f, AUTH, bssid, sta, bssid, seq);
+    f[HEADER..HEADER + 2].copy_from_slice(&ALG_SAE.to_le_bytes());
+    f[HEADER + 2..HEADER + 4].copy_from_slice(&transaction.to_le_bytes());
+    f[HEADER + 4..AUTH_BODY].copy_from_slice(&status.to_le_bytes());
+    let mut at = AUTH_BODY;
+    for p in parts {
+        f[at..at + p.len()].copy_from_slice(p);
+        at += p.len();
+    }
+    Some(n)
+}
+
 /// An association request (9.3.3.6) from `sta` to `bss` into `out`: the
 /// capability (ESS, and short preamble when the network offers it), the
 /// listen interval in beacons, the network's name, and the 802.11b rates
-/// both sides have, each marked basic as the network marks it. Its length,
-/// or `None` if `out` is too small or no rate is shared.
+/// both sides have, each marked basic as the network marks it, then the
+/// RSN element of the key management joined by (`wpa3`: SAE's, and the
+/// RSNXE when the network speaks hash-to-element; else WPA2's). Its
+/// length, or `None` if `out` is too small, no rate is shared, or the
+/// network doesn't offer that key management.
 #[must_use]
 pub fn assoc_request(
     sta: &[u8; 6],
     bss: &Bss,
+    wpa3: bool,
     listen: u16,
     seq: u16,
     out: &mut [u8],
@@ -436,16 +563,17 @@ pub fn assoc_request(
     }
     let name = bss.name();
     let n_rates = shared.count_ones() as usize;
-    // WPA2-Personal's element after the rates, for a network that offers it
-    let rsn: &[u8] = if bss.protection == Protection::Rsn {
-        if !bss.psk_ccmp {
-            return None;
+    // the RSN element after the rates, for a network that offers its key
+    // management
+    let (rsn, rsnxe): (&[u8], &[u8]) = match (bss.protection, wpa3) {
+        (Protection::Rsn, true) if bss.sae_ccmp => {
+            (&STA_RSN_SAE, if bss.h2e { &STA_RSNXE } else { &[] })
         }
-        &STA_RSN
-    } else {
-        &[]
+        (Protection::Rsn, false) if bss.psk_ccmp => (&STA_RSN, &[]),
+        (Protection::Rsn, _) | (_, true) => return None,
+        _ => (&[], &[]),
     };
-    let n = HEADER + 4 + 2 + name.len() + 2 + n_rates + rsn.len();
+    let n = HEADER + 4 + 2 + name.len() + 2 + n_rates + rsn.len() + rsnxe.len();
     let f = out.get_mut(..n)?;
     header(f, ASSOC_REQUEST, &bss.bssid, sta, &bss.bssid, seq);
     let cap = CAP_ESS | (bss.cap & CAP_SHORT_PREAMBLE);
@@ -466,6 +594,8 @@ pub fn assoc_request(
         }
     }
     f[at..at + rsn.len()].copy_from_slice(rsn);
+    at += rsn.len();
+    f[at..at + rsnxe.len()].copy_from_slice(rsnxe);
     Some(n)
 }
 
@@ -474,6 +604,9 @@ pub fn assoc_request(
 pub enum Answer {
     /// An authentication's second transaction: its status (0: success).
     Auth(u16),
+    /// An SAE authentication frame: its transaction (1 commit, 2 confirm)
+    /// and status; its body from [`AUTH_BODY`].
+    Sae(u16, u16),
     /// An association response: its status and, on success, the
     /// association ID (its top two bits cleared).
     Assoc(u16, u16),
@@ -498,6 +631,7 @@ pub fn parse_answer(f: &[u8], sta: &[u8; 6], bssid: &[u8; 6]) -> Option<Answer> 
     match f[0] {
         // open system's second transaction only
         AUTH if u(0)? == 0 && u(2)? == 2 => Some(Answer::Auth(u(4)?)),
+        AUTH if u(0)? == ALG_SAE => Some(Answer::Sae(u(2)?, u(4)?)),
         ASSOC_RESPONSE => Some(Answer::Assoc(u(2)?, u(4)? & 0x3FFF)),
         DEAUTH => Some(Answer::Deauth(u(0)?)),
         DISASSOC => Some(Answer::Disassoc(u(0)?)),
@@ -551,7 +685,7 @@ mod tests {
         // 1 and 2 basic, 5.5 and 11 offered, 6 (802.11g) not ours
         let b = heard(&[0x82, 0x84, 0x0B, 0x16, 0x0C], 0x0021);
         let mut f = [0u8; 80];
-        let n = assoc_request(&sta, &b, 10, 1, &mut f).unwrap();
+        let n = assoc_request(&sta, &b, false, 10, 1, &mut f).unwrap();
         assert_eq!(f[0], ASSOC_REQUEST);
         assert_eq!(&f[4..10], &b.bssid);
         assert_eq!(&f[24..26], &(CAP_ESS | CAP_SHORT_PREAMBLE).to_le_bytes());
@@ -561,13 +695,13 @@ mod tests {
         assert_eq!(n, 40);
         // no short preamble offered: none asked for
         let long = heard(&[0x82], 0x0001);
-        let n = assoc_request(&sta, &long, 10, 1, &mut f).unwrap();
+        let n = assoc_request(&sta, &long, false, 10, 1, &mut f).unwrap();
         assert_eq!(&f[24..26], &CAP_ESS.to_le_bytes());
         assert_eq!(&f[n - 3..n], &[1, 1, 0x82]);
         // nothing shared: nothing to ask
         let g = heard(&[0x8C, 0x12], 0x0001);
-        assert_eq!(assoc_request(&sta, &g, 10, 1, &mut f), None);
-        assert_eq!(assoc_request(&sta, &b, 10, 1, &mut [0u8; 39]), None);
+        assert_eq!(assoc_request(&sta, &g, false, 10, 1, &mut f), None);
+        assert_eq!(assoc_request(&sta, &b, false, 10, 1, &mut [0u8; 39]), None);
     }
 
     #[test]
@@ -769,17 +903,17 @@ mod tests {
         let mut e = vec![1, 1, 0x82];
         e.extend_from_slice(&STA_RSN);
         let b = parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap();
-        let n = assoc_request(&[2, 0, 0, 0, 0, 9], &b, 10, 1, &mut out).unwrap();
+        let n = assoc_request(&[2, 0, 0, 0, 0, 9], &b, false, 10, 1, &mut out).unwrap();
         assert_eq!(&out[n - STA_RSN.len()..n], &STA_RSN[..]);
         let open = parse_bss(&beacon(0, &[1, 1, 0x82])).unwrap();
-        let m = assoc_request(&[2, 0, 0, 0, 0, 9], &open, 10, 1, &mut out).unwrap();
+        let m = assoc_request(&[2, 0, 0, 0, 0, 9], &open, false, 10, 1, &mut out).unwrap();
         assert_eq!(m, n - STA_RSN.len());
         let tkip = Bss {
             psk_ccmp: false,
             ..b
         };
         assert_eq!(
-            assoc_request(&[2, 0, 0, 0, 0, 9], &tkip, 10, 1, &mut out),
+            assoc_request(&[2, 0, 0, 0, 0, 9], &tkip, false, 10, 1, &mut out),
             None
         );
     }
@@ -856,5 +990,111 @@ mod tests {
                 let _ = parse_bss(&g);
             }
         }
+    }
+
+    #[test]
+    fn wpa3_personal_is_offered_for_ccmp_sae_and_pmf_with_bip_cmac() {
+        let offers = |e: &[u8]| {
+            let b = parse_bss(&beacon(CAP_PRIVACY, e)).unwrap();
+            (b.psk_ccmp, b.sae_ccmp)
+        };
+        assert_eq!(offers(&STA_RSN_SAE), (false, true));
+        // transition mode: PSK and SAE, PMF capable
+        let mut t = STA_RSN.to_vec();
+        t.splice(14..20, [2, 0, 0x00, 0x0F, 0xAC, 2, 0x00, 0x0F, 0xAC, 8]);
+        let n = t.len();
+        t[n - 2] = 0x80;
+        t[1] = (t.len() - 2) as u8;
+        assert_eq!(offers(&t), (true, true));
+        // SAE without PMF capable: not WPA3 as the standard has it
+        let mut e = STA_RSN_SAE.to_vec();
+        e[20] = 0;
+        assert_eq!(offers(&e), (false, false));
+        // PMKIDs none, then the group management cipher: BIP-CMAC-128 yes,
+        // BIP-GMAC-256 (00-0F-AC:12) no
+        for (suite, ok) in [(6u8, true), (12, false)] {
+            let mut e = STA_RSN_SAE.to_vec();
+            e.extend_from_slice(&[0, 0, 0x00, 0x0F, 0xAC, suite]);
+            e[1] = (e.len() - 2) as u8;
+            assert_eq!(offers(&e).1, ok, "suite {suite}");
+        }
+        // a PMKID count running past the element
+        let mut e = STA_RSN_SAE.to_vec();
+        e.extend_from_slice(&[5, 0]);
+        e[1] = (e.len() - 2) as u8;
+        assert!(!offers(&e).1);
+    }
+
+    #[test]
+    fn membership_selectors_are_requirements_not_rates() {
+        // 1, 2, 5.5, 11 basic and H2E-only's selector (123 | 0x80)
+        let h2e = parse_bss(&beacon(0, &[1, 5, 0x82, 0x84, 0x8B, 0x96, 0xFB])).unwrap();
+        assert!(h2e.h2e && h2e.b_joins && !h2e.ofdm);
+        assert_eq!(h2e.top_rate, 22, "not 61.5 Mbit/s");
+        // HT required (127): an 802.11b radio can't join
+        let ht = parse_bss(&beacon(0, &[1, 5, 0x82, 0x84, 0x8B, 0x96, 0xFF])).unwrap();
+        assert!(!ht.b_joins && !ht.h2e);
+        // the RSNXE's bit 5 says hash-to-element too; bit 4 alone doesn't
+        assert!(parse_bss(&beacon(0, &[244, 1, 0x20])).unwrap().h2e);
+        assert!(!parse_bss(&beacon(0, &[244, 1, 0x10])).unwrap().h2e);
+        assert!(!parse_bss(&beacon(0, &[244, 0])).unwrap().h2e);
+    }
+
+    #[test]
+    fn sae_frames_are_written_and_read_as_algorithm_3() {
+        let (sta, ap) = ([2, 0x52, 0, 0, 0, 9], [2, 0x52, 0x50, 0, 0, 1]);
+        let mut f = [0u8; 64];
+        let n = sae_auth(
+            &sta,
+            &ap,
+            2,
+            1,
+            STATUS_H2E,
+            &[&[19, 0], &[7; 4], &[9; 3]],
+            &mut f,
+        )
+        .unwrap();
+        assert_eq!(n, AUTH_BODY + 9);
+        assert_eq!((f[0], &f[4..10], &f[10..16]), (AUTH, &ap[..], &sta[..]));
+        assert_eq!(
+            &f[HEADER..n],
+            &[3, 0, 1, 0, 126, 0, 19, 0, 7, 7, 7, 7, 9, 9, 9]
+        );
+        assert_eq!(sae_auth(&sta, &ap, 2, 1, 0, &[&[0; 40]], &mut f), None);
+        // the access point's: from it to us, algorithm 3
+        let mut g = [0u8; 40];
+        g[0] = AUTH;
+        g[4..10].copy_from_slice(&sta);
+        g[10..16].copy_from_slice(&ap);
+        g[HEADER..HEADER + 6].copy_from_slice(&[3, 0, 2, 0, 0, 0]);
+        assert_eq!(parse_answer(&g, &sta, &ap), Some(Answer::Sae(2, 0)));
+        assert_eq!(parse_answer(&g[..HEADER + 4], &sta, &ap), None, "cut short");
+    }
+
+    #[test]
+    fn the_association_carries_saes_element_only_to_a_wpa3_network() {
+        let mut out = [0u8; 128];
+        let mut e = std::vec![1, 1, 0x82];
+        e.extend_from_slice(&STA_RSN_SAE);
+        let b = parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap();
+        let n = assoc_request(&[2, 0, 0, 0, 0, 9], &b, true, 10, 1, &mut out).unwrap();
+        assert_eq!(&out[n - 22..n], &STA_RSN_SAE[..], "no RSNXE without H2E");
+        // a WPA3-only network has no WPA2 join, and WPA2 none of SAE's
+        assert_eq!(
+            assoc_request(&[2, 0, 0, 0, 0, 9], &b, false, 10, 1, &mut out),
+            None
+        );
+        let mut e2 = std::vec![1, 1, 0x82];
+        e2.extend_from_slice(&STA_RSN);
+        let w2 = parse_bss(&beacon(CAP_PRIVACY, &e2)).unwrap();
+        assert_eq!(
+            assoc_request(&[2, 0, 0, 0, 0, 9], &w2, true, 10, 1, &mut out),
+            None
+        );
+        let open = parse_bss(&beacon(0, &[1, 1, 0x82])).unwrap();
+        assert_eq!(
+            assoc_request(&[2, 0, 0, 0, 0, 9], &open, true, 10, 1, &mut out),
+            None
+        );
     }
 }

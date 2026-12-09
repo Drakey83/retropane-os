@@ -12,7 +12,7 @@ use rp_crypto::aes;
 #[cfg(test)]
 use rp_crypto::wpa;
 
-use super::{Akm, Drop, FIXED, Frame, HEAD, Igtk, RSN_DESC, at, info, mic_ok};
+use super::{Drop, FIXED, Frame, HEAD, Igtk, KeyMgmt, RSN_DESC, Wpa2, at, info, mic_ok};
 
 /// Where it stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,8 +27,9 @@ pub enum Step {
     Done,
 }
 
-/// One station's handshake at the access point.
-pub struct Authenticator<'a> {
+/// One station's handshake at the access point, under key management
+/// `K`.
+pub struct Authenticator<'a, K: KeyMgmt = Wpa2> {
     pmk: [u8; 32],
     aa: [u8; 6],
     spa: [u8; 6],
@@ -42,17 +43,33 @@ pub struct Authenticator<'a> {
     ptk: [u8; 48],
     replay: u64,
     step: Step,
-    akm: Akm,
+    akm: core::marker::PhantomData<K>,
     igtk: Option<Igtk>,
 }
 
 impl<'a> Authenticator<'a> {
+    /// A WPA2-Personal handshake ([`Self::with`] for another).
+    #[must_use]
+    pub fn new(
+        pmk: [u8; 32],
+        aa: [u8; 6],
+        spa: [u8; 6],
+        anonce: [u8; 32],
+        ap_rsn: &'a [u8],
+        sta_rsn: &'a [u8],
+        group: (u8, [u8; 16]),
+    ) -> Self {
+        Self::with(pmk, aa, spa, anonce, ap_rsn, sta_rsn, group)
+    }
+}
+
+impl<'a, K: KeyMgmt> Authenticator<'a, K> {
     /// A handshake from access point `aa` (RSN element `ap_rsn`) with
     /// station `spa` (its association's RSN element `sta_rsn`), under the
     /// network key `pmk`, handing out the group key `group` (its index, 1
     /// to 3, and the key).
     #[must_use]
-    pub fn new(
+    pub fn with(
         pmk: [u8; 32],
         aa: [u8; 6],
         spa: [u8; 6],
@@ -73,17 +90,16 @@ impl<'a> Authenticator<'a> {
             ptk: [0; 48],
             replay: 0,
             step: Step::Start,
-            akm: Akm::Psk,
+            akm: core::marker::PhantomData,
             igtk: None,
         }
     }
 
-    /// WPA3 (or another AKM), handing out `igtk` for protected
-    /// management frames (`None`: none sent, which a WPA3 station
-    /// refuses; the tests' downgrade).
+    /// Hands out `igtk` for protected management frames (`None`, the
+    /// default: none sent, which a WPA3 station refuses; the tests'
+    /// downgrade).
     #[must_use]
-    pub fn with_akm(mut self, akm: Akm, igtk: Option<Igtk>) -> Self {
-        self.akm = akm;
+    pub fn with_igtk(mut self, igtk: Option<Igtk>) -> Self {
         self.igtk = igtk;
         self
     }
@@ -106,12 +122,7 @@ impl<'a> Authenticator<'a> {
             return Err(Drop::Unexpected);
         }
         self.replay += 1;
-        let n = self.frame(
-            out,
-            self.akm.version() | info::PAIRWISE | info::ACK,
-            &[],
-            false,
-        )?;
+        let n = self.frame(out, K::VERSION | info::PAIRWISE | info::ACK, &[], false)?;
         self.step = Step::Sent1;
         Ok(n)
     }
@@ -119,17 +130,15 @@ impl<'a> Authenticator<'a> {
     /// Message 2 taken: message 3 written into `out`.
     pub fn message2(&mut self, frame: &[u8], out: &mut [u8]) -> Result<usize, Drop> {
         let f = Frame::parse(frame)?;
-        if self.step != Step::Sent1 || f.info != self.akm.version() | info::PAIRWISE | info::MIC {
+        if self.step != Step::Sent1 || f.info != K::VERSION | info::PAIRWISE | info::MIC {
             return Err(Drop::Unexpected);
         }
         if f.replay != self.replay {
             return Err(Drop::Replayed);
         }
-        let ptk = self
-            .akm
-            .ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &f.nonce);
+        let ptk = K::ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &f.nonce);
         let kck: [u8; 16] = ptk[..16].try_into().unwrap_or([0; 16]);
-        if !mic_ok(self.akm, &kck, frame) {
+        if !mic_ok::<K>(&kck, frame) {
             return Err(Drop::BadMic);
         }
         if f.data != self.sta_rsn {
@@ -165,7 +174,7 @@ impl<'a> Authenticator<'a> {
         }
         let len = self.frame(
             out,
-            self.akm.version()
+            K::VERSION
                 | info::PAIRWISE
                 | info::INSTALL
                 | info::ACK
@@ -183,7 +192,7 @@ impl<'a> Authenticator<'a> {
     pub fn message4(&mut self, frame: &[u8]) -> Result<(), Drop> {
         let f = Frame::parse(frame)?;
         if self.step != Step::Sent3
-            || f.info != self.akm.version() | info::PAIRWISE | info::MIC | info::SECURE
+            || f.info != K::VERSION | info::PAIRWISE | info::MIC | info::SECURE
         {
             return Err(Drop::Unexpected);
         }
@@ -191,7 +200,7 @@ impl<'a> Authenticator<'a> {
             return Err(Drop::Replayed);
         }
         let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-        if !mic_ok(self.akm, &kck, frame) {
+        if !mic_ok::<K>(&kck, frame) {
             return Err(Drop::BadMic);
         }
         self.step = Step::Done;
@@ -214,7 +223,7 @@ impl<'a> Authenticator<'a> {
         f[at::DATA..].copy_from_slice(data);
         if mic {
             let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
-            let m = self.akm.mic(&kck, f);
+            let m = K::mic(&kck, f);
             f[at::MIC..at::MIC + 16].copy_from_slice(&m);
         }
         Ok(len)
@@ -333,7 +342,7 @@ mod tests {
     #[test]
     fn wpa3_sae_then_the_4_way_handshake_hands_out_the_igtk() {
         let (sta_pmk, ap_pmk) = sae_pmk();
-        let mut ap = Authenticator::new(
+        let mut ap = Authenticator::<crate::Wpa3>::with(
             ap_pmk,
             AA,
             SPA,
@@ -342,9 +351,9 @@ mod tests {
             &RSN_SAE,
             (2, [0x77; 16]),
         )
-        .with_akm(Akm::Sae, Some(IGTK));
+        .with_igtk(Some(IGTK));
         let mut sta =
-            Handshake::new(sta_pmk, AA, SPA, [0xA5; 32], &RSN_SAE, &RSN_SAE).with_akm(Akm::Sae);
+            Handshake::<crate::Wpa3>::with(sta_pmk, AA, SPA, [0xA5; 32], &RSN_SAE, &RSN_SAE);
         let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
         let n = ap.message1(&mut a).unwrap();
         // version 0 in the key information: AKM-defined
@@ -362,7 +371,7 @@ mod tests {
     fn wpa3_without_the_igtk_or_with_a_wpa2_station_does_not_join() {
         let (sta_pmk, ap_pmk) = sae_pmk();
         // the access point (or someone between) strips PMF's key
-        let mut ap = Authenticator::new(
+        let mut ap = Authenticator::<crate::Wpa3>::with(
             ap_pmk,
             AA,
             SPA,
@@ -371,9 +380,9 @@ mod tests {
             &RSN_SAE,
             (1, [0x77; 16]),
         )
-        .with_akm(Akm::Sae, None);
+        .with_igtk(None);
         let mut sta =
-            Handshake::new(sta_pmk, AA, SPA, [0xA5; 32], &RSN_SAE, &RSN_SAE).with_akm(Akm::Sae);
+            Handshake::<crate::Wpa3>::with(sta_pmk, AA, SPA, [0xA5; 32], &RSN_SAE, &RSN_SAE);
         let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
         let n = ap.message1(&mut a).unwrap();
         let m = sta.message1(&a[..n], &mut b).unwrap();
@@ -381,7 +390,7 @@ mod tests {
         assert_eq!(sta.message3(&a[..n], &mut b), Err(Drop::BadKeyData));
         assert!(!sta.done());
         // a station left on WPA2's rules: message 1's version is not its own
-        let mut ap = Authenticator::new(
+        let mut ap = Authenticator::<crate::Wpa3>::with(
             ap_pmk,
             AA,
             SPA,
@@ -390,7 +399,7 @@ mod tests {
             &RSN_SAE,
             (1, [0x77; 16]),
         )
-        .with_akm(Akm::Sae, Some(IGTK));
+        .with_igtk(Some(IGTK));
         let mut sta = Handshake::new(sta_pmk, AA, SPA, [0xA5; 32], &RSN_SAE, &RSN_SAE);
         let n = ap.message1(&mut a).unwrap();
         assert_eq!(sta.message1(&a[..n], &mut b), Err(Drop::Unexpected));
