@@ -1609,10 +1609,14 @@ pub const BUDGETS: &[Budget] = &[
     // CMAC and SHA-256 KDF stay out (rp-wlan's key management is a type).
     // 140 KiB (2026-12-09, test image; Claude's call): a wildcard probe
     // on each channel and the table of every transmitter heard (R650's
-    // proof, R648's descriptor tail); 141,512 B measured.
+    // proof, R648's descriptor tail); 141,512 B measured. 200 KiB
+    // (2026-12-09, test image; Claude's call): WPA3's join with the
+    // owner's network (SAE's P-256 password element both ways, its
+    // commit and confirm, WPA3's SHA-256 KDF and CMAC MICs) and ADR-0029's
+    // generator (the pool, its health tests, ChaCha20); 200,452 B.
     Budget {
         image: "rp-wifistart",
-        max_load: 140 * 1024,
+        max_load: 200 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

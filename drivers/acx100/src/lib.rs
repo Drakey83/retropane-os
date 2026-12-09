@@ -86,6 +86,14 @@ pub const AUTO_INCREMENT: u32 = 0x10000;
 pub const IRQ_FW_READY: u32 = 0x4000;
 /// IRQ status: a command finished.
 pub const IRQ_CMD_DONE: u32 = 0x200;
+/// The status bits this driver serves by polling the rings (receive
+/// `0x0001`, `0x0008`, overflow `0x0800`, FCS threshold `0x8000`;
+/// transmit done `0x0002`), acknowledged as served, as Windows Mobile's
+/// ISR acknowledges every bit it reads (acx100.md "The interrupt
+/// dispatcher"). Left set, the firmware stopped taking commands on the
+/// X51v (kit os-0014, 2026-12-09: ENABLE_TX's status still 0 after 11 s,
+/// status `0x0003` pending).
+pub const IRQ_SERVED: u32 = 0x0001 | 0x0002 | 0x0008 | 0x0800 | 0x8000;
 /// What a read of a chip that is off or gone returns.
 pub const GONE: u32 = 0xFFFF_FFFF;
 /// Waits for the firmware after the start (Windows Mobile's 20,000).
@@ -845,6 +853,14 @@ impl<B: RegisterBus> Window<B> {
     }
 
     /// Waits for `bit` in the IRQ status, acknowledging it.
+    /// The served bits ([`IRQ_SERVED`]) acknowledged if set.
+    fn ack_served(&mut self) {
+        let s = self.read(reg::IRQ_STATUS);
+        if s != GONE && s & IRQ_SERVED != 0 {
+            self.write(reg::IRQ_ACK, s & IRQ_SERVED);
+        }
+    }
+
     fn wait_irq(&mut self, bit: u32, waits: u32, pause: &mut dyn FnMut()) -> Result<(), Error> {
         for _ in 0..waits {
             let s = self.read(reg::IRQ_STATUS);
@@ -858,6 +874,32 @@ impl<B: RegisterBus> Window<B> {
             pause();
         }
         Err(Error::NoFirmware)
+    }
+
+    /// The command mailbox as it stands: the interrupt status, the
+    /// mailbox's first word (code low, status high) and how many of
+    /// `waits` passed before "done" came, if it came (a command that
+    /// timed out, looked at again: still running, or finished late).
+    pub fn mailbox_state(
+        &mut self,
+        waits: u32,
+        pause: &mut dyn FnMut(),
+    ) -> (u32, u32, Option<u32>) {
+        let status = self.read(reg::IRQ_STATUS);
+        let mbox = self.read(reg::CMD_MAILBOX);
+        let mut head = [0u32; 1];
+        let _ = self.read_mem(mbox, &mut head, pause);
+        let mut came = None;
+        for i in 0..waits {
+            let s = self.read(reg::IRQ_STATUS);
+            if s != GONE && s & IRQ_CMD_DONE != 0 {
+                self.write(reg::IRQ_ACK, IRQ_CMD_DONE);
+                came = Some(i);
+                break;
+            }
+            pause();
+        }
+        (status, head[0], came)
     }
 
     /// A command through the mailbox (Windows Mobile's `FUN_024f5ba4`):
@@ -878,6 +920,7 @@ impl<B: RegisterBus> Window<B> {
         if mbox == GONE {
             return Err(Error::Gone);
         }
+        self.ack_served();
         let words = params.chunks(4).map(|c| {
             let mut w = [0u8; 4];
             w[..c.len()].copy_from_slice(c);
@@ -1302,6 +1345,7 @@ impl<B: RegisterBus> Window<B> {
     pub fn rx_give_back(&mut self, f: &RxFrame, pause: &mut dyn FnMut()) -> Result<(), Error> {
         let ctl = (f.ctl & rx::KEEP) | rx::DONE;
         self.write_bytes(f.desc + rx::CTL as u32, &[ctl], pause)?;
+        self.ack_served();
         self.set(reg::INT_TRIGGER, bell::RX);
         Ok(())
     }
@@ -1408,6 +1452,7 @@ impl<B: RegisterBus> Window<B> {
         area.held[i] = 0;
         area.done_at = (area.done_at + 1) % area.tx_n;
         area.in_flight -= 1;
+        self.ack_served();
         Ok(Some(done))
     }
 }

@@ -994,3 +994,11 @@ multicast DNS (ea076990) and the last push's record (a8a9fc23).
 pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 the last push's record (5fa315cf) and Wi-Fi and Bluetooth up on the X51v
 with our own drivers, kit os-0014 (335112f0).
+
+### Push 2026-12-09: 335112f0 → 5348f578
+
+`cargo xtask ci` passed on 5348f578 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the push record 979a04b7, the scan's BSSIDs and two beacon intervals
+(1fa5667a), R650's word (57923720), and received frames read along their
+block chain (5348f578).

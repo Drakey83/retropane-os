@@ -43,6 +43,10 @@ pub const MARKER: &str = "RETROPANE-WIFISTART-OK";
 
 /// Where the user's own MAC firmware is on the card.
 pub const MAC_FILE: &str = "RetroPane/wifi/acx100_dl.bin";
+/// The owner's own network to join, written by him alone (never in the
+/// repository or a log): its name on the first line, its passphrase on
+/// the second. Without it the image joins only the emulator's networks.
+pub const NETWORK_FILE: &str = "RetroPane/wifi/network.txt";
 
 /// Where the user's own radio firmware is on the card.
 pub const RADIO_FILE: &str = "RetroPane/wifi/maxim_radio_dl.bin";
@@ -69,7 +73,10 @@ mod image {
     use rp_wlan::Handshake;
     use rp_wlan::ccmp::{self, snap};
 
-    use super::{MAC_FILE, MARKER, RADIO_FILE};
+    use super::{MAC_FILE, MARKER, NETWORK_FILE, RADIO_FILE};
+    use rp_crypto::drbg::{self, Generator, Pool};
+    use rp_hal_pxa27x::soc::irq;
+    use rp_wlan::{KeyMgmt, Wpa2, Wpa3, sae};
 
     rp_image::entry!(main);
 
@@ -134,6 +141,16 @@ mod image {
     const TEST_TYPE: u16 = 0x88B5;
     /// How long step 8 tries before it gives up, in ms.
     const JOIN_MS: u32 = 1500;
+    /// SAE's join: two elliptic-curve exchanges in software on the way.
+    const SAE_JOIN_MS: u32 = 6000;
+    /// Room for [`NETWORK_FILE`] (a 32-byte name and a 63-character
+    /// passphrase, with their line ends).
+    const NET_ROOM: usize = 256;
+    /// Source A's samples for the generator: 65,536 32 kHz ticks (2 s),
+    /// 2,064 bits credited at half the measured rate, eight times
+    /// ADR-0029's 256 (Claude's call: margin while the restart test,
+    /// R651, is still to run).
+    const NOISE_SAMPLES: u32 = 65_536;
 
     struct Fed<'a>(&'a mut Sd);
 
@@ -210,12 +227,34 @@ mod image {
         let (file, rest) = scratch.split_at_mut(FILE_ROOM);
         let (radio_file, rest) = rest.split_at_mut(RADIO_ROOM);
         let (fat, rest) = rest.split_at_mut(FAT_ROOM);
+        let (netf, rest) = rest.split_at_mut(NET_ROOM);
         let Some(back) = rp_hal_mem::bytes_as_words_mut(&mut rest[..BACK_WORDS * 4]) else {
             let _ = writeln!(out, "  scratch not word-aligned");
             finish()
         };
         // Both files in one card session: the controller is taken once.
-        let (mac_len, radio_len) = read_files(MAC_FILE, file, RADIO_FILE, radio_file, fat);
+        let (mac_len, radio_len, net_len) = read_files(
+            MAC_FILE,
+            file,
+            RADIO_FILE,
+            radio_file,
+            (NETWORK_FILE, netf),
+            fat,
+        );
+        let net = net_len.ok().and_then(|n| network(&netf[..n]));
+        match net {
+            Some((ssid, pass)) => {
+                let _ = writeln!(
+                    out,
+                    "  {NETWORK_FILE}: \"{}\", a passphrase of {} characters",
+                    core::str::from_utf8(ssid).unwrap_or("?"),
+                    pass.len()
+                );
+            }
+            None => {
+                let _ = writeln!(out, "  {NETWORK_FILE}: none (the emulator's networks only)");
+            }
+        }
         let len = match mac_len {
             Ok(n) => n,
             Err(why) => {
@@ -358,38 +397,50 @@ mod image {
         // at its lowest basic rate; an answer we can't decode says the
         // access point sends no 802.11b rate.
         let mut area = rp_drv_acx100::TxArea::new(&rings);
-        let mut tx = Transmitters::new();
-        let mut probes_ok = 0u32;
-        let mut seen = [[0u8; 6]; 16];
         let mut target: Option<rp_drv_acx100::frame::Bss> = None;
         let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
         // one buffer for received frames and the probes (the frame's 4 KiB)
         let mut buf = [0u8; PROBE_LEN];
         let mut passive = 0;
         let scan_t0 = rt::ticks();
-        // Odd phases listen on a channel, even ones probe it; the last
-        // sends the grown probe on channel 11 (R627's chained blocks).
+        // Odd phases listen on a channel, even ones are skipped (R652);
+        // the last sends the grown probe on channel 11 (R627's chained
+        // blocks), naming the owner's network when he gave one.
         for phase in 1..=2 * CHANNELS + 1 {
             let channel = phase.div_ceil(2).min(CHANNELS);
             let mut us = DWELL_US;
-            while let Ok(Some(d)) = chip.tx_done(&mut area, &mut pause) {
-                if d.result == [0; 4] {
-                    probes_ok += 1;
-                }
-            }
             if phase <= 2 * CHANNELS && phase % 2 == 1 {
-                if let Err(e) = chip.enable(channel, &mut pause) {
-                    let _ = writeln!(out, "  channel {channel} not taken: {e:?}");
-                    finish()
+                // a refusal is logged with the mailbox's state (R652's
+                // evidence) and tried once more, never the end
+                let t = rt::ticks();
+                let mut taken = chip.enable(channel, &mut pause);
+                if taken.is_err() {
+                    // the evidence first: where the mailbox stands, and
+                    // whether "done" comes late (up to 20x the wait)
+                    let (irq, head, came) = chip.mailbox_state(400_000, &mut pause);
+                    let _ = writeln!(
+                        out,
+                        "  channel {channel}: the command not done after {} us: IRQ status {irq:#06X}, mailbox {head:#010X}, done {}",
+                        us_since(t),
+                        match came {
+                            Some(_) => "came late",
+                            None => "never came",
+                        }
+                    );
+                    let _ = writeln!(out, "  ({} us in all)", us_since(t));
+                    taken = chip.enable(channel, &mut pause);
+                }
+                if let Err(e) = taken {
+                    let _ = writeln!(out, "  channel {channel} not taken: {e:?}, skipped");
+                    continue;
                 }
             } else if phase <= 2 * CHANNELS {
-                // built in the receive buffer, free between frames
-                let sent = frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 1, &mut buf)
-                    .map(|n| chip.tx_send(&mut area, &buf[..n], 10, false, &mut pause));
-                if !matches!(sent, Some(Ok(true))) {
-                    let _ = writeln!(out, "  channel {channel}'s probe not sent");
-                }
-                us = ANSWER_US;
+                // No probe between channels: a send just before a channel
+                // change left the firmware taking no command at all (the
+                // X51v 2026-12-09: 4 runs in 6 with a probe a channel, none
+                // in 4 listening only; R652). Listening hears every
+                // network that beacons at 1 Mbit/s.
+                continue;
             } else {
                 passive = heard;
                 let _ = writeln!(
@@ -397,8 +448,11 @@ mod image {
                     "  listened on {CHANNELS} channels in {} us: {heard} networks, {other} other frames",
                     us_since(scan_t0)
                 );
+                // for the owner's network by name, when he gave one (a
+                // hidden network answers only a probe that names it)
+                let ask = net.map_or(&b""[..], |(n, _)| n);
                 let Some(n) =
-                    frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf)
+                    frame::probe_request(&sta, ask, &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf)
                         .and_then(|n| frame::pad_vendor(&mut buf, n, PROBE_LEN))
                 else {
                     finish()
@@ -431,19 +485,21 @@ mod image {
                     }
                 };
                 let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
-                tx.note(&buf[..got], channel, &f);
+                TX.with(|t| t.note(&buf[..got], channel, &f));
                 match frame::parse_bss(&buf[..got]) {
-                    Ok(b) if seen[..heard].contains(&b.bssid) => {}
+                    Ok(b) if !TX.with(|t| t.first_heard(&b.bssid)) => {}
                     Ok(b) => {
-                        if heard < seen.len() {
-                            seen[heard] = b.bssid;
-                            heard += 1;
-                        }
+                        heard += 1;
                         let ours = (b.name() == TEST_AP && b.protection == Protection::Open)
                             || (b.name() == TEST_WPA2
                                 && b.protection == Protection::Rsn
                                 && b.psk_ccmp);
-                        if ours && b.b_joins {
+                        let users = net.is_some_and(|(n, _)| {
+                            b.name() == n
+                                && b.protection == Protection::Rsn
+                                && (b.sae_ccmp || b.psk_ccmp)
+                        });
+                        if (ours || users) && b.b_joins {
                             target = Some(b);
                         }
                         let name = core::str::from_utf8(b.name()).unwrap_or("(not UTF-8)");
@@ -496,11 +552,23 @@ mod image {
         }
         let _ = writeln!(
             out,
-            "  scan done: {heard} networks ({} new from the last probe), {other} other frames, {probes_ok} channel probes sent, in {} us",
+            "  scan done: {heard} networks ({} new from the probe), {other} other frames, in {} us",
             heard - passive,
             us_since(scan_t0)
         );
-        tx.report(&mut out);
+        TX.with(|t| t.report(&mut out));
+
+        // The owner's network unheard in the quick scan: listened for
+        // alone, a second a channel (ten beacons), until it's heard (his
+        // Axim on the Upstairs AP came through in 2 scans of 9 at one
+        // interval a channel, the X51v 2026-12-09).
+        if target.is_none()
+            && let Some((ssid, _)) = net
+        {
+            target = listen_for(
+                &mut out, &mut chip, &rings, &mut next, &mut buf, ssid, &mut pause,
+            );
+        }
 
         // 8. Joining (acx100.md "Joining"): JOIN, then open authentication
         // and association, the machine in `rp_drv_acx100::join`.
@@ -511,18 +579,29 @@ mod image {
         };
         let name = core::str::from_utf8(bss.name()).unwrap_or("?");
         let _ = writeln!(out, "step 8 of {STEPS}: joining {name}");
+        // the owner's network: keys only from ADR-0029's generator
+        let user = net.filter(|(n, _)| bss.name() == *n).map(|(_, p)| p);
+        let mut rng = None;
+        if user.is_some() {
+            rng = generator(&mut out);
+            if rng.is_none() {
+                finish()
+            }
+        }
         let join_t0 = rt::ticks();
         if let Err(e) = chip.join(&bss, &mut pause) {
             let _ = writeln!(out, "  JOIN not taken: {e:?}");
             finish()
         }
-        let joined = join_step(
+        let sae_with = user.filter(|_| bss.sae_ccmp).zip(rng.as_mut());
+        let (joined, sae_pmk) = join_step(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
             &mut buf,
             &mut pause,
             (sta, &bss),
             join_t0,
+            sae_with,
         );
 
         // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
@@ -536,12 +615,31 @@ mod image {
             let _ = writeln!(out, "  open network: no keys, nothing sealed");
             finish()
         }
+        // the network key: SAE's, the owner's passphrase's, or the
+        // emulator's test passphrase's
+        let key_t0 = rt::ticks();
+        let pmk = sae_pmk.or_else(|| rp_crypto::wpa::psk(user.unwrap_or(TEST_PASS), bss.name()));
+        let Some(pmk) = pmk else {
+            let _ = writeln!(out, "  the passphrase refused");
+            finish()
+        };
+        let pmk_us = us_since(key_t0);
+        let snonce = rng.as_mut().map_or(TEST_SNONCE, Generator::bytes32);
+        let secret = Secret {
+            pmk,
+            pmk_us,
+            snonce,
+            wpa3: sae_pmk.is_some(),
+            real: user.is_some(),
+        };
+        netf.fill(0);
         sealed_steps(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
             &mut buf,
             &mut pause,
             (sta, &bss),
+            secret,
         );
         finish()
     }
@@ -563,15 +661,46 @@ mod image {
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
         join_t0: u32,
-    ) -> bool {
+        sae_with: Option<(&[u8], &mut Generator)>,
+    ) -> (bool, Option<[u8; 32]>) {
         let name = core::str::from_utf8(bss.name()).unwrap_or("?");
         // ms since the join began (never across the tick counter's wrap)
         let ms = || (us_since(join_t0) / 1000) as u32;
-        let mut req = [0u8; 128];
-        let (mut j, mut d) = Join::start(sta, *bss, ms(), &mut req);
+        let mut req = [0u8; 256];
+        let mut commit: Option<sae::Commit> = None;
+        let mut exchange: Option<sae::Exchange> = None;
+        let mut pmk: Option<[u8; 32]> = None;
+        let limit = if sae_with.is_some() {
+            SAE_JOIN_MS
+        } else {
+            JOIN_MS
+        };
+        let (mut j, mut d) = match sae_with {
+            Some((pass, rng)) => {
+                let t = rt::ticks();
+                let Some((c, body)) = sae_commit(pass, rng, sta, bss) else {
+                    let _ = writeln!(out, "  SAE: no password element found");
+                    return (false, None);
+                };
+                commit = Some(c);
+                let _ = writeln!(
+                    out,
+                    "  SAE ({}): our commit made in {} us",
+                    if bss.h2e {
+                        "hash to element"
+                    } else {
+                        "hunting and pecking"
+                    },
+                    us_since(t)
+                );
+                Join::start_sae(sta, *bss, ms(), &body, &mut req)
+            }
+            None => Join::start(sta, *bss, ms(), &mut req),
+        };
         let mut sent = 0u32;
         let mut waiting = false;
         let mut joined = false;
+        let mut last = 0usize;
         let start_ms = ms();
         loop {
             match d {
@@ -600,14 +729,65 @@ mod image {
                     break;
                 }
                 Do::Wait => {}
-                // never started here (WPA2-Personal's join): no SAE to check
-                Do::SaeCommit | Do::SaeConfirm => {
-                    d = j.sae_failed();
+                // the access point's commit: checked, our confirms made
+                Do::SaeCommit => {
+                    let t = rt::ticks();
+                    let peer = buf
+                        .get(frame::AUTH_BODY..last)
+                        .and_then(|b| b.get(..sae::COMMIT_LEN));
+                    d = match (commit.as_ref(), peer) {
+                        (Some(c), Some(p)) => match sae_answer(c, p) {
+                            Ok((x, confirms)) => {
+                                exchange = Some(x);
+                                let _ = writeln!(
+                                    out,
+                                    "  SAE: the access point's commit checked, our confirm made in {} us",
+                                    us_since(t)
+                                );
+                                j.confirm(&confirms, ms(), &mut req)
+                            }
+                            Err(e) => {
+                                let _ = writeln!(
+                                    out,
+                                    "  SAE: the access point's commit refused: {e:?}"
+                                );
+                                j.sae_failed()
+                            }
+                        },
+                        _ => j.sae_failed(),
+                    };
+                    continue;
+                }
+                // the access point's confirm: checked, the network key ours
+                Do::SaeConfirm => {
+                    let peer = buf
+                        .get(frame::AUTH_BODY..last)
+                        .and_then(|b| b.get(..sae::CONFIRM_LEN));
+                    d = match (exchange.as_ref(), peer) {
+                        (Some(x), Some(p)) => match sae_accept(x, p) {
+                            Ok(k) => {
+                                pmk = Some(k.pmk);
+                                let _ = writeln!(
+                                    out,
+                                    "  SAE: the access point's confirm checked: both sides hold the password, the network key agreed"
+                                );
+                                j.accepted(ms(), &mut req)
+                            }
+                            Err(e) => {
+                                let _ = writeln!(
+                                    out,
+                                    "  SAE: the access point's confirm refused: {e:?}"
+                                );
+                                j.sae_failed()
+                            }
+                        },
+                        _ => j.sae_failed(),
+                    };
                     continue;
                 }
             }
-            if ms().wrapping_sub(start_ms) > JOIN_MS {
-                let _ = writeln!(out, "  no answer in {JOIN_MS} ms: {:?}", j.state());
+            if ms().wrapping_sub(start_ms) > limit {
+                let _ = writeln!(out, "  no answer in {limit} ms: {:?}", j.state());
                 break;
             }
             if waiting {
@@ -629,6 +809,7 @@ mod image {
                     let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
                     let _ = chip.rx_give_back(&f, pause);
                     *next = (*next + 1) % rings.rx_n;
+                    last = got;
                     d = j.on_frame(&buf[..got], ms(), &mut req);
                 }
                 Ok(None) => {
@@ -641,7 +822,7 @@ mod image {
                 }
             }
         }
-        joined
+        (joined, pmk.filter(|_| joined))
     }
 
     /// Steps 9 and 10 in their own frame: the keys step 9 agrees live here,
@@ -658,9 +839,30 @@ mod image {
         buf: &mut [u8],
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
+        secret: Secret,
     ) {
-        let Some(keys) = keys_and_seal(out, (chip, area, rings, next), buf, pause, (sta, bss))
-        else {
+        let keys = if secret.wpa3 {
+            keys_and_seal::<B, Wpa3>(
+                out,
+                (chip, area, rings, next),
+                buf,
+                pause,
+                (sta, bss),
+                &secret,
+                &frame::STA_RSN_SAE,
+            )
+        } else {
+            keys_and_seal::<B, Wpa2>(
+                out,
+                (chip, area, rings, next),
+                buf,
+                pause,
+                (sta, bss),
+                &secret,
+                &frame::STA_RSN,
+            )
+        };
+        let Some(keys) = keys else {
             return;
         };
         // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
@@ -674,7 +876,7 @@ mod image {
     /// the group key. Its own frame, so `main`'s stays under 4 KiB (the
     /// stack rule).
     #[inline(never)]
-    fn keys_and_seal<B: rp_hal_api::RegisterBus>(
+    fn keys_and_seal<B: rp_hal_api::RegisterBus, K: KeyMgmt>(
         out: &mut impl Write,
         (chip, area, rings, next): (
             &mut Window<B>,
@@ -685,14 +887,19 @@ mod image {
         buf: &mut [u8],
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
+        secret: &Secret,
+        our_rsn: &[u8],
     ) -> Option<(ccmp::Key, ccmp::Key)> {
         let key_t0 = rt::ticks();
-        let Some(pmk) = rp_crypto::wpa::psk(TEST_PASS, bss.name()) else {
-            let _ = writeln!(out, "  the passphrase refused");
-            return None;
-        };
-        let pmk_us = us_since(key_t0);
-        let mut hs = Handshake::new(pmk, bss.bssid, sta, TEST_SNONCE, &frame::STA_RSN, bss.rsn());
+        let pmk_us = secret.pmk_us;
+        let mut hs: Handshake<'_, K> = Handshake::with(
+            secret.pmk,
+            bss.bssid,
+            sta,
+            secret.snonce,
+            our_rsn,
+            bss.rsn(),
+        );
         // message 2 is the longest answer: 99 bytes and our 22-byte RSN
         // element; its data frame 24 + 8 more (the stack rule: main's
         // frame under 4 KiB)
@@ -792,6 +999,20 @@ mod image {
                         &mut tx,
                     ) {
                         let _ = chip.tx_send(area, &tx[..l], 10, false, pause);
+                    }
+                    // a real network: the keys agreed and message 4 sent
+                    // is this step's end (no test ping to answer)
+                    if secret.real && hs.done() && m > 0 {
+                        let _ = writeln!(
+                            out,
+                            "  message 4 sent: {} keys in place, every frame from here sealed",
+                            if K::PMF_REQUIRED {
+                                "WPA3-Personal's"
+                            } else {
+                                "WPA2-Personal's"
+                            }
+                        );
+                        return pairwise.zip(group);
                     }
                     // the keys in: the ping goes sealed
                     if let Some(p) = pairwise.as_mut()
@@ -1077,19 +1298,26 @@ mod image {
         abuf: &mut [u8],
         b: &str,
         bbuf: &mut [u8],
+        (c, cbuf): (&str, &mut [u8]),
         fat: &mut [u8],
-    ) -> (Result<usize, &'static str>, Result<usize, &'static str>) {
+    ) -> (
+        Result<usize, &'static str>,
+        Result<usize, &'static str>,
+        Result<usize, &'static str>,
+    ) {
         match mount(fat) {
             Ok(mut sd) => {
                 let start = sd.1;
                 let Ok(mut vol) = AnyVolume::mount(Fed(&mut sd.0), start) else {
-                    return (Err("not FAT or exFAT"), Err("not FAT or exFAT"));
+                    let e = Err("not FAT or exFAT");
+                    return (e, e, e);
                 };
                 let ra = read_one(&mut vol, a, abuf, fat);
                 let rb = read_one(&mut vol, b, bbuf, fat);
-                (ra, rb)
+                let rc = read_one(&mut vol, c, cbuf, fat);
+                (ra, rb, rc)
             }
-            Err(why) => (Err(why), Err(why)),
+            Err(why) => (Err(why), Err(why), Err(why)),
         }
     }
 
@@ -1139,38 +1367,318 @@ mod image {
         }
     }
 
+    /// SAE's password element for this pair of stations and our commit
+    /// (its scalars from ADR-0029's generator, drawn again until valid):
+    /// the commit kept and its body. Its own frame (the stack rule).
+    #[inline(never)]
+    fn sae_commit(
+        pass: &[u8],
+        rng: &mut Generator,
+        sta: [u8; 6],
+        bss: &frame::Bss,
+    ) -> Option<(sae::Commit, [u8; sae::COMMIT_LEN])> {
+        let pwe = if bss.h2e {
+            Some(sae::pwe(&sae::pt(bss.name(), pass, None), &sta, &bss.bssid))
+        } else {
+            sae::pwe_hunting(pass, None, &sta, &bss.bssid)
+        }?;
+        loop {
+            let (mut rand, mut mask) = (rng.bytes32(), rng.bytes32());
+            let c = sae::Commit::new(&pwe, &rand, &mask);
+            rand.fill(0);
+            mask.fill(0);
+            if let Some(c) = c {
+                let body = c.body();
+                return Some((c, body));
+            }
+        }
+    }
+
+    /// The access point's commit checked: the exchange and our confirms
+    /// for each try. Its own frame (the stack rule).
+    #[inline(never)]
+    fn sae_answer(
+        c: &sae::Commit,
+        peer: &[u8],
+    ) -> Result<
+        (
+            sae::Exchange,
+            [[u8; rp_drv_acx100::join::SAE_CONFIRM]; rp_drv_acx100::join::TRIES as usize],
+        ),
+        sae::Refused,
+    > {
+        let x = c.process(peer)?;
+        let mut confirms =
+            [[0u8; rp_drv_acx100::join::SAE_CONFIRM]; rp_drv_acx100::join::TRIES as usize];
+        for (n, cf) in (1u16..).zip(confirms.iter_mut()) {
+            *cf = x.confirm(n);
+        }
+        Ok((x, confirms))
+    }
+
+    /// The access point's confirm checked: the keys. Its own frame.
+    #[inline(never)]
+    fn sae_accept(x: &sae::Exchange, peer: &[u8]) -> Result<sae::Keys, sae::Refused> {
+        x.accept(peer)
+    }
+
+    /// The network named `ssid` listened for alone, a second on each
+    /// channel, until heard: its scan entry (an access point that sends
+    /// no 802.11b rate is reported, not taken).
+    #[inline(never)]
+    fn listen_for<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        rings: &rp_drv_acx100::Rings,
+        next: &mut u16,
+        buf: &mut [u8],
+        ssid: &[u8],
+        pause: &mut dyn FnMut(),
+    ) -> Option<frame::Bss> {
+        let name = core::str::from_utf8(ssid).unwrap_or("?");
+        let t0 = rt::ticks();
+        for channel in 1..=CHANNELS {
+            if chip.enable(channel, pause).is_err() {
+                let _ = writeln!(out, "  listening for {name}: channel {channel} not taken");
+                continue;
+            }
+            let t = rt::ticks();
+            while us_since(t) < 1_000_000 {
+                let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        pause();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                let _ = chip.rx_give_back(&f, pause);
+                *next = (*next + 1) % rings.rx_n;
+                if let Ok(b) = frame::parse_bss(&buf[..got])
+                    && b.name() == ssid
+                    && b.protection == Protection::Rsn
+                    && (b.sae_ccmp || b.psk_ccmp)
+                {
+                    let _ = writeln!(
+                        out,
+                        "  listening for {name}: heard on channel {} ({}), level {:#04X}, after {} us{}",
+                        b.channel,
+                        if b.sae_ccmp {
+                            "WPA3 offered"
+                        } else {
+                            "WPA2 only"
+                        },
+                        f.tail[4],
+                        us_since(t0),
+                        if b.b_joins {
+                            ""
+                        } else {
+                            ", but it sends no 802.11b rate"
+                        }
+                    );
+                    return b.b_joins.then_some(b);
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  listening for {name}: not heard on any channel in {} us",
+            us_since(t0)
+        );
+        None
+    }
+
+    /// The secret step 9 works from.
+    struct Secret {
+        pmk: [u8; 32],
+        pmk_us: u64,
+        snonce: [u8; 32],
+        wpa3: bool,
+        real: bool,
+    }
+
+    impl Drop for Secret {
+        fn drop(&mut self) {
+            self.pmk.fill(0);
+        }
+    }
+
+    /// [`NETWORK_FILE`]'s name and passphrase (8 to 63 characters, as
+    /// WPA's passphrase is): `None` if it doesn't read so.
+    fn network(f: &[u8]) -> Option<(&[u8], &[u8])> {
+        fn line(s: &[u8]) -> &[u8] {
+            s.strip_suffix(b"\r").unwrap_or(s)
+        }
+        let mut it = f.split(|&b| b == b'\n');
+        let name = line(it.next()?);
+        let pass = line(it.next()?);
+        (!name.is_empty() && name.len() <= 32 && (8..=63).contains(&pass.len()))
+            .then_some((name, pass))
+    }
+
+    /// ADR-0029's generator from source A: the 32 kHz crystal's ticks
+    /// taken as interrupts, each timed by the core clock as the IRQ path
+    /// is entered (`rp-noise` run 4's way, 0.0629 bit a sample on the
+    /// X51v), into the SHA-256 pool under both health tests; `None` (and
+    /// no join) if a test fails or the ticks don't come.
+    #[inline(never)]
+    fn generator(out: &mut impl Write) -> Option<Generator> {
+        // OS timer channel 5 counts the 32 kHz clock only with OMCR bit 6
+        // (entropy.md): 0xC1
+        const CH: u8 = 5;
+        const MODE: u32 = 0xC1;
+        // 10 ms at 624 MHz: hundreds of ticks
+        const TIMEOUT: u32 = 6_240_000;
+        let t0 = rt::ticks();
+        rt::cycle_counter_start();
+        let Some(mut ost) = rt::take_ost_channels() else {
+            let _ = writeln!(out, "  the generator: no OS timer channels");
+            return None;
+        };
+        let limit = rt::run_limit_ms();
+        rt::disarm_run_limit();
+        let Some(mut line) = rt::take_irq(irq::OST_4_11) else {
+            let _ = writeln!(out, "  the generator: the timer interrupt taken");
+            if let Some(ms) = limit {
+                rt::arm_run_limit(ms);
+            }
+            return None;
+        };
+        ost.set_mode(CH, 0);
+        ost.set_mode(CH, MODE);
+        ost.set_count(CH, 0);
+        let mut pool = Pool::new(drbg::SOURCE_A_MILLIBITS);
+        let wait = |line: &mut rt::IrqLine| {
+            let t = rt::cycles();
+            while !line.take() {
+                if rt::cycles().wrapping_sub(t) > TIMEOUT {
+                    return false;
+                }
+            }
+            true
+        };
+        let mut at = ost.count(CH).wrapping_add(2);
+        rt::irq_disable();
+        ost.arm_match(CH, at);
+        line.done();
+        rt::irq_enable();
+        let mut ok = wait(&mut line);
+        let mut prev = rt::last_irq_cycles();
+        let mut missed = 0u32;
+        while ok && pool.samples() < NOISE_SAMPLES {
+            rt::irq_disable();
+            at = at.wrapping_add(1);
+            ost.arm_match(CH, at);
+            line.done();
+            rt::irq_enable();
+            if pool.samples() % 4096 == 0 {
+                rt::check_in();
+            }
+            if !wait(&mut line) {
+                // a match already past: resynchronised, not counted
+                missed += 1;
+                rt::irq_disable();
+                at = ost.count(CH).wrapping_add(2);
+                ost.arm_match(CH, at);
+                line.done();
+                rt::irq_enable();
+                ok = missed < 100 && wait(&mut line);
+                prev = rt::last_irq_cycles();
+                continue;
+            }
+            let c = rt::last_irq_cycles();
+            pool.add(c.wrapping_sub(prev) as u16);
+            prev = c;
+        }
+        rt::irq_disable();
+        ost.disarm_match(CH);
+        ost.set_mode(CH, 0);
+        drop(line);
+        if let Some(ms) = limit {
+            rt::arm_run_limit(ms);
+        }
+        // mixed, credited nothing: every other IRQ's timing so far
+        let (words, n) = rt::irq_pool();
+        for w in words {
+            pool.mix(&w.to_le_bytes());
+        }
+        pool.mix(&n.to_le_bytes());
+        pool.mix(&rt::ticks().to_le_bytes());
+        let (samples, credited) = (pool.samples(), pool.credited());
+        match pool.seed() {
+            Ok(seed) => {
+                let _ = writeln!(
+                    out,
+                    "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised, in {} us",
+                    us_since(t0)
+                );
+                Some(Generator::new(seed))
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    out,
+                    "  the generator refused: {e:?} after {samples} samples, {missed} ticks resynchronised: no key made, no join"
+                );
+                None
+            }
+        }
+    }
+
     /// Every transmitter the scan heard, by its address (the frame's
     /// second address): how many frames, on which channels, of which
     /// kinds, at which rates, and the first one's descriptor tail (R648,
     /// R650).
     struct Transmitters {
-        a: [[u8; 6]; 16],
-        n: [u16; 16],
-        channels: [u16; 16],
+        a: [[u8; 6]; 48],
+        n: [u16; 48],
+        channels: [u16; 48],
         /// Bit `type * 16 + subtype` for each kind seen.
-        kinds: [u64; 16],
-        rates: [[u8; 2]; 16],
-        tail: [[u8; 12]; 16],
+        kinds: [u64; 48],
+        rates: [[u8; 2]; 48],
+        tail: [[u8; 12]; 48],
         used: usize,
+        /// The networks heard, each once (the scan's own table: an area
+        /// with dozens of networks in reach, the owner's home 2026-12-09).
+        nets: [[u8; 6]; 48],
+        n_nets: usize,
         /// Frames with no second address (ACK, CTS) and frames past the
         /// table.
         short: u32,
         over: u32,
     }
 
+    /// The scan's table, kept off `main`'s stack (the stack rule).
+    static TX: rt::Global<Transmitters> = rt::Global::new(Transmitters::new());
+
     impl Transmitters {
-        fn new() -> Self {
+        const fn new() -> Self {
             Self {
-                a: [[0; 6]; 16],
-                n: [0; 16],
-                channels: [0; 16],
-                kinds: [0; 16],
-                rates: [[0xFF, 0]; 16],
-                tail: [[0; 12]; 16],
+                a: [[0; 6]; 48],
+                n: [0; 48],
+                channels: [0; 48],
+                kinds: [0; 48],
+                rates: [[0xFF, 0]; 48],
+                tail: [[0; 12]; 48],
                 used: 0,
+                nets: [[0; 6]; 48],
+                n_nets: 0,
                 short: 0,
                 over: 0,
             }
+        }
+
+        /// Whether network `bssid` is heard here for the first time (kept
+        /// once; a table full says yes again, never drops a network).
+        fn first_heard(&mut self, bssid: &[u8; 6]) -> bool {
+            if self.nets[..self.n_nets].contains(bssid) {
+                return false;
+            }
+            if self.n_nets < self.nets.len() {
+                self.nets[self.n_nets] = *bssid;
+                self.n_nets += 1;
+            }
+            true
         }
 
         fn note(&mut self, f: &[u8], channel: u8, d: &rp_drv_acx100::RxFrame) {

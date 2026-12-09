@@ -967,3 +967,18 @@ fn a_frame_past_its_first_block_is_read_along_the_chain() {
     let n = w.rx_frame(&f, &mut out, &mut || {}).unwrap();
     assert_eq!(&out[..n], &beacon[..492]);
 }
+
+#[test]
+fn the_bits_served_by_polling_are_acknowledged_as_frames_are_taken() {
+    // receive and transmit done pending, as the X51v showed them when the
+    // firmware stopped taking commands (0x0003): giving a frame back
+    // acknowledges them, and never the command's own bit
+    let beacon: Vec<u8> = (0..40u32).map(|i| i as u8).collect();
+    let mut chip = Chip::new(0x20);
+    rx_desc(&mut chip, 0xC1, &beacon);
+    chip.irq = 0x0001 | 0x0002 | 0x0008 | IRQ_CMD_DONE;
+    let mut w = Window::new(chip, 0x20);
+    let f = w.rx_take(RXD, &mut || {}).unwrap().expect("a frame");
+    w.rx_give_back(&f, &mut || {}).unwrap();
+    assert_eq!(w.into_inner().irq, IRQ_CMD_DONE);
+}
