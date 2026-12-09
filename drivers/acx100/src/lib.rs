@@ -1147,13 +1147,26 @@ impl<B: RegisterBus> Window<B> {
         desc: u32,
         pause: &mut dyn FnMut(),
     ) -> Result<Option<RxFrame>, Error> {
+        // The control byte first, the fields only once it gives the
+        // descriptor to the host: the chip writes a descriptor whenever a
+        // frame lands, and read front to back the buffer and length came
+        // before the control, so a frame landing between them was taken
+        // as the last lap's buffer and the new one given back unread
+        // (R633, the emulator's lost answers). A chip gone reads 0xFF
+        // everywhere: the whole read below says so.
+        let mut c = [0u8; 1];
+        self.read_bytes(desc + rx::CTL as u32, &mut c, pause)?;
+        let owned = |ctl: u8| ctl & rx::READY == rx::READY && ctl & rx::RECLAIM == 0;
+        if c[0] != 0xFF && !owned(c[0]) {
+            return Ok(None);
+        }
         let mut d = [0u8; rx::LEN];
         self.read_bytes(desc, &mut d, pause)?;
         if d.iter().all(|&b| b == 0xFF) {
             return Err(Error::Gone);
         }
         let ctl = d[rx::CTL];
-        if ctl & rx::READY != rx::READY || ctl & rx::RECLAIM != 0 {
+        if !owned(ctl) {
             return Ok(None);
         }
         Ok(Some(RxFrame {

@@ -38,6 +38,10 @@ struct Chip {
     went_direct_past: bool,
     /// Every write to the doorbells.
     bells: Vec<u32>,
+    /// A frame arriving as the chip's DMA would, at any moment: after this
+    /// many more reads of chip memory, these words are written from this
+    /// address (the descriptor's new fields, R633).
+    arrive: Option<(u32, u32, Vec<u32>)>,
 }
 
 /// The model's memory map: code start and end, WEP cache start and end,
@@ -64,6 +68,7 @@ impl Chip {
             fail: None,
             went_direct_past: false,
             bells: Vec::new(),
+            arrive: None,
         }
     }
 
@@ -87,6 +92,16 @@ impl Chip {
                 let v = self.mem[(self.slave / 4) as usize];
                 if self.auto() {
                     self.slave += 4;
+                }
+                if let Some((n, at, words)) = &mut self.arrive {
+                    if *n == 0 {
+                        for (i, w) in words.iter().enumerate() {
+                            self.mem[(*at / 4) as usize + i] = *w;
+                        }
+                        self.arrive = None;
+                    } else {
+                        *n -= 1;
+                    }
                 }
                 v
             }
@@ -856,4 +871,37 @@ fn bring_up_follows_windows_mobiles_order_and_ends_with_init_memory() {
     let n = chip.commands.len();
     assert_eq!(chip.commands[n - 2].1[0] & 0xFF, 6);
     assert_eq!(chip.commands[n - 1].1[0] & 0xFF, 6);
+}
+
+/// R633 (emu-wifistart 2026-12-09: an answer landing while the station
+/// polled was lost): a frame may land between any two of the host's reads
+/// of its descriptor. Whenever it lands, the frame taken is the new one
+/// (its buffer and length), never the last lap's buffer under the new
+/// "ready".
+#[test]
+fn a_frame_landing_mid_read_is_never_paired_with_the_last_laps_buffer() {
+    const OLD: u32 = 0xC800;
+    let new: Vec<u8> = (0..77u32).map(|i| (i * 5) as u8).collect();
+    // the descriptor as the chip leaves it: the new buffer, length, ready
+    let mut ready = Chip::new(0x20);
+    rx_desc(&mut ready, 0xC1, &new);
+    let words: Vec<u32> = (0..rx::LEN / 4)
+        .map(|i| ready.mem[(RXD / 4) as usize + i])
+        .collect();
+    for after in 0..(rx::LEN / 4 + 2) as u32 {
+        let mut chip = Chip::new(0x20);
+        put_bytes(&mut chip, RXBUF + rx::FRAME_AT, &new);
+        // the last lap's: given back by the host, its old buffer
+        let mut d = [0u8; rx::LEN];
+        d[rx::BUF..rx::BUF + 4].copy_from_slice(&OLD.to_le_bytes());
+        d[rx::FRAME_LEN] = 5;
+        d[rx::CTL] = rx::DONE;
+        put_bytes(&mut chip, RXD, &d);
+        chip.arrive = Some((after, RXD, words.clone()));
+        let mut w = Window::new(chip, 0x20);
+        let f = (0..32)
+            .find_map(|_| w.rx_take(RXD, &mut || {}).unwrap())
+            .unwrap_or_else(|| panic!("landing after {after} reads: never taken"));
+        assert_eq!((f.buf, f.len), (RXBUF, 77), "landing after {after} reads");
+    }
 }
