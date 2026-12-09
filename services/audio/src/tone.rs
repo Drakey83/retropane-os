@@ -208,10 +208,8 @@ impl Tone {
 
     /// [`Tone::save`] into `out` (its first [`STATE_BYTES`]), in place.
     pub fn save_into(&self, out: &mut [u8]) {
-        for (o, v) in out
-            .chunks_exact_mut(4)
-            .zip(self.z.iter().flatten().flatten())
-        {
+        let words = out.as_chunks_mut::<4>().0.iter_mut();
+        for (o, v) in words.zip(self.z.iter().flatten().flatten()) {
             o.copy_from_slice(&v.to_le_bytes());
         }
     }
