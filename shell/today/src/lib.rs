@@ -1921,7 +1921,7 @@ mod tests {
         let (w, h) = (20u16, 10u16);
         let a: Vec<u32> = (0..u32::from(w) * u32::from(h))
             .map(|i| {
-                (0x40 + i % 4 * 0x3F) << 24 | (i * 7 % 256) << 16 | (i * 3 % 256) << 8 | i % 256
+                (0x40 + i % 4 * 0x3F) << 24 | (i * 7 % 256) << 16 | (i * 3 % 256) << 8 | (i % 256)
             })
             .collect();
         let pack = v2_pack(&[(0, 5, w, h, a.clone())]);
