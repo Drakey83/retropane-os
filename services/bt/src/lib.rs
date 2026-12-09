@@ -47,6 +47,10 @@
 //!   size, the bitpool steered by the radio's own queue (down at once
 //!   past two packets, back a step a second once clear) where a fixed
 //!   bitpool stutters while Wi-Fi takes the air.
+//! - **The headset's buttons and volume** ([`avrcp`]): its buttons as
+//!   media keys, and AVRCP 1.4's absolute volume where it has it, so one
+//!   volume (the headset's) where Windows Mobile's pass-through-only
+//!   plug-in scaled the sound twice.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -58,6 +62,7 @@ pub mod a2dp;
 pub mod acl;
 pub mod allow;
 pub mod avdtp;
+pub mod avrcp;
 pub mod conn;
 pub mod event;
 pub mod hfp;

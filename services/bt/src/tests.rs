@@ -1746,3 +1746,166 @@ mod a2dp_media {
         assert_eq!(s.bitpool(), 53);
     }
 }
+
+mod remote_control {
+    use crate::avrcp::{Key, Note, Remote};
+    use std::vec;
+    use std::vec::Vec;
+
+    fn send_to(r: &mut Remote, p: &[u8]) -> (Note, Vec<Vec<u8>>) {
+        let mut out = Vec::new();
+        let n = r.input(p, &mut |b: &[u8]| out.push(b.to_vec()));
+        (n, out)
+    }
+
+    /// A command from the headset: AVCTP (label 5, command), AV/C.
+    fn cmd(ct: u8, op: u8, ops: &[u8]) -> Vec<u8> {
+        let mut v = vec![0x50, 0x11, 0x0E, ct, 0x48, op];
+        v.extend_from_slice(ops);
+        v
+    }
+
+    /// A response from the headset with `label`.
+    fn resp(label: u8, ct: u8, pdu: u8, params: &[u8]) -> Vec<u8> {
+        let mut v = vec![
+            label << 4 | 2,
+            0x11,
+            0x0E,
+            ct,
+            0x48,
+            0x00,
+            0x00,
+            0x19,
+            0x58,
+            pdu,
+            0,
+        ];
+        v.extend_from_slice(&(params.len() as u16).to_be_bytes());
+        v.extend_from_slice(params);
+        v
+    }
+
+    #[test]
+    fn buttons_are_media_keys_and_each_press_is_accepted() {
+        let mut r = Remote::new();
+        for (op, key) in [
+            (0x44, Key::Play),
+            (0x46, Key::Pause),
+            (0x4B, Key::Next),
+            (0x4C, Key::Previous),
+            (0x41, Key::VolumeUp),
+        ] {
+            let (n, out) = send_to(&mut r, &cmd(0x0, 0x7C, &[op, 0]));
+            assert_eq!(n, Note::Key(key));
+            assert_eq!(out, [vec![0x52, 0x11, 0x0E, 0x09, 0x48, 0x7C, op, 0]]);
+            // the release: accepted, no second key
+            let (n, out) = send_to(&mut r, &cmd(0x0, 0x7C, &[op | 0x80, 0]));
+            assert_eq!((n, out.len()), (Note::Nothing, 1));
+        }
+    }
+
+    #[test]
+    fn absolute_volume_is_used_where_the_headset_has_it() {
+        let mut r = Remote::new();
+        let mut out = Vec::new();
+        r.begin(&mut |b: &[u8]| out.push(b.to_vec()));
+        // GetCapabilities (events) as a status command, label 1
+        assert_eq!(
+            out[0],
+            [
+                0x10, 0x11, 0x0E, 0x01, 0x48, 0x00, 0x00, 0x19, 0x58, 0x10, 0, 0, 1, 3
+            ]
+        );
+        let (n, out) = send_to(&mut r, &resp(1, 0xC, 0x10, &[3, 2, 0x01, 0x0D]));
+        assert_eq!(n, Note::AbsoluteVolume);
+        assert!(r.absolute());
+        // it registers for the volume at once (label 2)
+        assert_eq!(&out[0][..1], &[0x20]);
+        assert_eq!(&out[0][9..14], &[0x31, 0, 0, 5, 0x0D]);
+        assert_eq!(
+            send_to(&mut r, &resp(2, 0xF, 0x31, &[0x0D, 0x40])).0,
+            Note::Volume(0x40)
+        );
+        // changed on the headset: noted, registered again
+        let (n, out) = send_to(&mut r, &resp(2, 0xD, 0x31, &[0x0D, 0x55]));
+        assert_eq!((n, out.len()), (Note::Volume(0x55), 1));
+        // a registration that isn't ours is passed over
+        assert_eq!(
+            send_to(&mut r, &resp(9, 0xD, 0x31, &[0x0D, 0x10])).0,
+            Note::Nothing
+        );
+        let mut sent = Vec::new();
+        r.set_volume(200, &mut |b: &[u8]| sent.push(b.to_vec()));
+        assert_eq!(sent[0].last(), Some(&0x7F), "clamped to 127");
+    }
+
+    #[test]
+    fn a_headset_without_it_keeps_the_pcm_scaled_here() {
+        let mut r = Remote::new();
+        r.begin(&mut |_| {});
+        let (n, out) = send_to(&mut r, &resp(1, 0xC, 0x10, &[3, 1, 0x01]));
+        assert_eq!((n, out.len()), (Note::Nothing, 0));
+        let mut sent = Vec::new();
+        r.set_volume(50, &mut |b: &[u8]| sent.push(b.to_vec()));
+        assert!(sent.is_empty() && !r.absolute());
+    }
+
+    #[test]
+    fn the_headsets_questions_are_answered() {
+        let mut r = Remote::new();
+        r.playing(true);
+        let q = |pdu: u8, ct: u8, params: &[u8]| {
+            let mut ops = vec![0x00, 0x19, 0x58, pdu, 0];
+            ops.extend_from_slice(&(params.len() as u16).to_be_bytes());
+            ops.extend_from_slice(params);
+            cmd(ct, 0x00, &ops)
+        };
+        let (_, out) = send_to(&mut r, &q(0x10, 0x1, &[3]));
+        assert_eq!(out[0][3], 0x0C);
+        assert_eq!(&out[0][13..], &[3, 1, 0x01]);
+        let (_, out) = send_to(&mut r, &q(0x31, 0x3, &[0x01, 0, 0, 0, 0]));
+        assert_eq!((out[0][3], &out[0][13..]), (0x0F, &[0x01, 1][..]));
+        // anything else: NOT IMPLEMENTED, never silence
+        for c in [
+            q(0x20, 0x1, &[]),
+            cmd(0x1, 0x55, &[1, 2]),
+            q(0x10, 0x1, &[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ] {
+            let (_, out) = send_to(&mut r, &c);
+            assert_eq!(out.len(), 1);
+        }
+        // a short length field past the packet
+        let mut bad = q(0x10, 0x1, &[3]);
+        bad[12] = 40;
+        let (_, out) = send_to(&mut r, &bad);
+        assert_eq!(out[0][3], 0x08);
+        // another profile: AVCTP's invalid-PID answer
+        let (_, out) = send_to(&mut r, &[0x50, 0x11, 0x0F, 0, 0x48, 0]);
+        assert_eq!(out, [vec![0x53, 0x11, 0x0F]]);
+    }
+
+    #[test]
+    fn random_packets_never_panic() {
+        let mut s = 0xC0FF_EE11_u32;
+        let mut r = Remote::new();
+        for _ in 0..50_000 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let n = (s % 24) as usize;
+            let mut t = s;
+            let mut p: Vec<u8> = (0..n)
+                .map(|_| {
+                    t = t.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (t >> 24) as u8
+                })
+                .collect();
+            if n > 6 && s.is_multiple_of(2) {
+                p[0] &= 0xF3;
+                p[1] = 0x11;
+                p[2] = 0x0E;
+            }
+            r.input(&p, &mut |_| {});
+        }
+    }
+}
