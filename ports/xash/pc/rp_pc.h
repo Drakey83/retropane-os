@@ -20,7 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RP_PC_VERSION 2u
+#define RP_PC_VERSION 3u
 
 /* open()'s flags as the table takes them (not picolibc's own values) */
 #define RP_PC_READ   1u
@@ -85,6 +85,10 @@ struct rp_pc_host {
 	int ( *snd_write )( void *ctx, const int16_t *samples, size_t count );
 	int64_t ( *snd_played )( void *ctx );
 	int ( *snd_close )( void *ctx );
+
+	/* version 3 (R624): the sound's room, so a replay from a tape gives
+	   the device's own answers (rp_snd_room) */
+	int ( *snd_room )( void *ctx );
 };
 
 #endif /* RP_PC_H */

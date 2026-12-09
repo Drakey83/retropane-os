@@ -36,6 +36,11 @@ pub struct Play {
     pub base: (String, PathBuf),
     /// The engine's command line after its name (the card's `args.txt`).
     pub args: String,
+    /// R624: the device's tape of the play's inputs (`<name>.rpin`): the
+    /// clock, the pad and stylus and the sound's answers given back as the
+    /// X51v gave them, its frames placed by its own clock. `None`: a demo
+    /// played frame by frame (`-rpdemoshots`).
+    pub tape: Option<Vec<u8>>,
 }
 
 /// How a play ended.
@@ -47,6 +52,9 @@ pub struct Played {
     pub tail: Vec<String>,
     /// The game's sound, if it opened any.
     pub sound: Option<Sound>,
+    /// R624: where a replay from a tape stopped following it, if it did
+    /// (the play then ran on its own clock and was asked to end).
+    pub left: Option<String>,
 }
 
 /// The game's sound as it mixed it, on the frames' clock: frame `k`
@@ -450,8 +458,9 @@ mod win {
         snd_write: unsafe extern "C" fn(*mut c_void, *const i16, usize) -> c_int,
         snd_played: unsafe extern "C" fn(*mut c_void) -> i64,
         snd_close: unsafe extern "C" fn(*mut c_void) -> c_int,
+        snd_room: unsafe extern "C" fn(*mut c_void) -> c_int,
     }
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     // rp_pc.h's open flags
     const F_READ: u32 = 1;
     const F_WRITE: u32 = 2;
@@ -813,6 +822,98 @@ mod win {
         ended: bool,
         frame: &'a mut dyn FnMut(u32, &[u8]) -> bool,
         refused: u32,
+        /// R624: the tape's answers, kind by kind, and its frames' times.
+        taped: Option<Taping>,
+    }
+
+    /// A tape's answers by kind (each in its own order: the PC's C library
+    /// reaches the files by another path than the device's, so only what
+    /// decides the play is taken from the tape; the files are the card's),
+    /// and the video's clock.
+    #[derive(Default)]
+    struct Taping {
+        /// Each answer with the frame it came in (the frames handed to the
+        /// chip before it): a frame's answers go to that frame only, so a
+        /// C library that reads its clock more or less often than the
+        /// device's never carries a difference into the next frame.
+        times: Q<u64>,
+        polls: Q<Result<Option<Event>, rp_hal_cabi::Errno>>,
+        played: Q<Result<u64, rp_hal_cabi::Errno>>,
+        rooms: Q<Result<u64, rp_hal_cabi::Errno>>,
+        writes: Q<Result<u64, rp_hal_cabi::Errno>>,
+        /// The frame the play is in; answers of frames gone by not asked
+        /// for, and asks past a frame's answers.
+        at: u32,
+        unasked: u64,
+        past: u64,
+        /// The frames the device handed over on the tape.
+        frames_taped: u32,
+        /// The device's last time given, the first and last on the tape.
+        now: u64,
+        first: u64,
+        end: u64,
+        /// The tape ran out (or the play left it): the game asked to end.
+        over: bool,
+        quit_sent: bool,
+        /// Each frame handed to the chip: the device's time then.
+        frame_us: HashMap<u64, u64>,
+        /// The video's next frame's time, its frames so far, the picture
+        /// shown until the next frame drawn.
+        out_us: u64,
+        out_n: u32,
+        last: Option<Vec<u8>>,
+        snd_open_us: Option<u64>,
+    }
+
+    type Q<T> = std::collections::VecDeque<(u32, T)>;
+
+    impl Taping {
+        fn from(tape: &[u8]) -> Result<Self, String> {
+            use rp_port::tape::{Call, Record, Replay};
+            let mut r = Replay::new(tape).ok_or("not a tape (no RPIN header)")?;
+            let _ = r.args();
+            let mut t = Self::default();
+            let mut frame = 0u32;
+            while let Some(rec) = r.next_record() {
+                match rec {
+                    Record::Time(us) => t.times.push_back((frame, us)),
+                    Record::Poll(p) => t.polls.push_back((frame, p)),
+                    Record::Answer(Call::SndPlayed, a) => t.played.push_back((frame, a)),
+                    Record::Answer(Call::SndRoom, a) => t.rooms.push_back((frame, a)),
+                    Record::Answer(Call::SndWrite, a) => t.writes.push_back((frame, a)),
+                    Record::Answer(Call::GfxFrame, _) => frame += 1,
+                    _ => {}
+                }
+            }
+            if !r.done() {
+                return Err(format!("the tape is damaged at {:?}", r.left()));
+            }
+            t.frames_taped = frame;
+            t.first = t.times.front().ok_or("the tape holds no clock read")?.1;
+            t.end = t.times.back().map_or(t.first, |x| x.1);
+            t.now = t.first;
+            t.out_us = t.first;
+            Ok(t)
+        }
+
+        /// This frame's next answer from `q` (its earlier frames' left
+        /// over counted and dropped); `None` past this frame's answers.
+        fn take<T>(q: &mut Q<T>, at: u32, unasked: &mut u64, past: &mut u64) -> Option<T> {
+            while q.front().is_some_and(|f| f.0 < at) {
+                q.pop_front();
+                *unasked += 1;
+            }
+            if q.front().is_some_and(|f| f.0 == at) {
+                return q.pop_front().map(|f| f.1);
+            }
+            *past += 1;
+            None
+        }
+
+        /// The play is past the tape's last frame's answers.
+        fn done(&self) -> bool {
+            self.times.back().is_none_or(|f| f.0 < self.at)
+        }
     }
 
     /// # Safety
@@ -945,9 +1046,27 @@ mod win {
                             }
                         }
                         let rgb = screen_rgb_look(&screen, look);
-                        self.frames = n;
-                        if !(self.frame)(n, &rgb) {
-                            self.ended = true;
+                        if let Some(t) = self.taped.as_mut() {
+                            // R624: the video's frames at 30 a second on
+                            // the device's clock, each the last drawn by
+                            // then (black before the first)
+                            let at = t.frame_us.remove(&seq).unwrap_or(t.now);
+                            let blank = vec![0u8; rgb.len()];
+                            while t.out_us < at {
+                                let show = t.last.as_deref().unwrap_or(&blank);
+                                t.out_n += 1;
+                                t.out_us += 33_333;
+                                if !(self.frame)(t.out_n, show) {
+                                    self.ended = true;
+                                }
+                            }
+                            self.frames = t.out_n;
+                            t.last = Some(rgb);
+                        } else {
+                            self.frames = n;
+                            if !(self.frame)(n, &rgb) {
+                                self.ended = true;
+                            }
                         }
                         if n % 100 == 0 && std::env::var_os("LEGACYSYNC_TRACE").is_some() {
                             eprintln!(
@@ -967,12 +1086,30 @@ mod win {
         /// The drawing threads stopped and joined, every taken frame first
         /// handed on.
         fn finish_drawing(&mut self) {
+            if std::env::var_os("LEGACYSYNC_STREAMSTAT").is_some() {
+                // each clock read steps the clock 1 us beside each frame's step
+                eprintln!(
+                    "legacysync: stream: {} frames, {} clock reads",
+                    self.seq,
+                    self.clock_us.saturating_sub(self.seq * 33_333)
+                );
+            }
             self.jobs = None;
             self.hand_on(true);
             for w in self.workers.drain(..) {
                 let _ = w.join();
             }
             self.done = None;
+            if let Some(t) = self.taped.as_mut()
+                && let Some(last) = t.last.take()
+            {
+                while t.out_us <= t.end {
+                    t.out_n += 1;
+                    t.out_us += 33_333;
+                    (self.frame)(t.out_n, &last);
+                }
+                self.frames = t.out_n;
+            }
         }
     }
 
@@ -1310,8 +1447,36 @@ mod win {
     unsafe extern "C" fn h_time_us(ctx: *mut c_void) -> u64 {
         // SAFETY: the face's contract.
         let me = unsafe { me(ctx) };
+        if let Some(t) = me.taped.as_mut() {
+            // R624: the device's own clock, read for read
+            match Taping::take(&mut t.times, t.at, &mut t.unasked, &mut t.past) {
+                Some(us) => t.now = us,
+                // past this frame's reads: its last again (a microsecond
+                // on, so a wait on the clock ends); past the tape: the end
+                None => {
+                    t.over |= t.done();
+                    t.now += 1;
+                }
+            }
+            return t.now;
+        }
         me.clock_us += 1;
         me.clock_us
+    }
+
+    unsafe extern "C" fn h_snd_room(ctx: *mut c_void) -> c_int {
+        // SAFETY: the face's contract.
+        let me = unsafe { me(ctx) };
+        match me
+            .taped
+            .as_mut()
+            .and_then(|t| Taping::take(&mut t.rooms, t.at, &mut t.unasked, &mut t.past))
+        {
+            Some(Ok(v)) => v.min(c_int::MAX as u64) as c_int,
+            Some(Err(_)) => -1,
+            // the player keeps everything: a second's worth is always room
+            None => 48_000,
+        }
     }
 
     unsafe extern "C" fn h_snd_open(
@@ -1342,6 +1507,9 @@ mod win {
         }
         me.snd = Some((rate, ch));
         me.snd_on = true;
+        if let Some(t) = me.taped.as_mut() {
+            t.snd_open_us.get_or_insert(t.now);
+        }
         0
     }
 
@@ -1354,7 +1522,18 @@ mod win {
         // a frame's worth at a time is all the engine hands over; an
         // hour's sound at most (ADR-0039 rule 10: the player's bound)
         let ch = usize::from(ch);
-        let count = count / ch * ch;
+        let mut count = count / ch * ch;
+        // R624: only what the device's mixer took (the engine hands the
+        // rest over again later, as it did there)
+        match me
+            .taped
+            .as_mut()
+            .and_then(|t| Taping::take(&mut t.writes, t.at, &mut t.unasked, &mut t.past))
+        {
+            Some(Ok(took)) => count = count.min(took as usize * ch),
+            Some(Err(_)) => return -1,
+            None => {}
+        }
         if samples.is_null() || count > 1 << 20 || me.samples.len() > 48_000 * 2 * 3600 {
             return -1;
         }
@@ -1367,6 +1546,15 @@ mod win {
     unsafe extern "C" fn h_snd_played(ctx: *mut c_void) -> i64 {
         // SAFETY: the face's contract.
         let me = unsafe { me(ctx) };
+        match me
+            .taped
+            .as_mut()
+            .and_then(|t| Taping::take(&mut t.played, t.at, &mut t.unasked, &mut t.past))
+        {
+            Some(Ok(v)) => return v as i64,
+            Some(Err(_)) => return -1,
+            None => {}
+        }
         let rate = me.snd.map_or(0, |f| u64::from(f.0));
         // never past what was written (a device plays only what it has)
         let written = me
@@ -1388,6 +1576,42 @@ mod win {
     unsafe extern "C" fn h_input_poll(ctx: *mut c_void, ev: *mut Event) -> c_int {
         // SAFETY: the face's contract: one writable event.
         let me = unsafe { me(ctx) };
+        if let Some(t) = me.taped.as_mut() {
+            t.over |= t.done();
+            let next = if t.over {
+                None
+            } else {
+                match Taping::take(&mut t.polls, t.at, &mut t.unasked, &mut t.past) {
+                    // past this frame's polls: nothing more this frame
+                    None => return 0,
+                    some => some,
+                }
+            };
+            let e = match next {
+                Some(Ok(None)) => return 0,
+                Some(Ok(Some(e))) => e,
+                Some(Err(_)) => return -1,
+                // the tape's end: the game asked to end, once (as the OS's
+                // Power held does), so it closes its files and returns
+                None if t.quit_sent => return 0,
+                None => {
+                    t.over = true;
+                    t.quit_sent = true;
+                    Event {
+                        kind: rp_hal_cabi::event::SYS,
+                        code: rp_hal_cabi::event::SYS_QUIT,
+                        down: 0,
+                        pad: 0,
+                        x: 0,
+                        y: 0,
+                        time_us: t.now,
+                    }
+                }
+            };
+            // SAFETY: the face's contract: one writable event.
+            unsafe { *ev = e };
+            return 1;
+        }
         match me.key {
             Key::None => 0,
             Key::Drain => {
@@ -1487,6 +1711,12 @@ mod win {
                 unsafe { std::ptr::read_volatile(me.look) }.clamp(0, 8) as u8
             },
         };
+        if let Some(t) = me.taped.as_mut() {
+            // R624: every frame is the device's, at its time on the tape
+            t.frame_us.insert(me.seq, t.now);
+            me.shots.push_back((me.seq, (me.seq + 1) as u32));
+            t.at += 1;
+        }
         me.seq += 1;
         me.clock_us += std::env::var("LEGACYSYNC_FRAME_US")
             .ok()
@@ -1519,7 +1749,7 @@ mod win {
         let lz = |b: &[u8]| -> u64 {
             let mut out = vec![0u8; rp_lz4::max_compressed(64 * 1024)];
             b.chunks(64 * 1024)
-                .map(|c| rp_lz4::compress(c, &mut out).map_or(c.len(), |k| k) as u64)
+                .map(|c| rp_lz4::compress(c, &mut out).unwrap_or(c.len()) as u64)
                 .sum()
         };
         let words: Vec<u8> = parts
@@ -1557,7 +1787,7 @@ mod win {
             .collect();
         st.lz[2] += lz(&delta);
         st.last = words;
-        if st.n % 300 == 0 {
+        if st.n.is_multiple_of(300) {
             eprintln!(
                 "legacysync: stream: {} frames: jobs {} KB ({} KB LZ4, {} KB LZ4 against the last frame), new texture pages {} KB ({} KB LZ4)",
                 st.n,
@@ -1620,6 +1850,7 @@ mod win {
             snd_write: h_snd_write,
             snd_played: h_snd_played,
             snd_close: h_snd_close,
+            snd_room: h_snd_room,
         }
     }
 
@@ -1802,6 +2033,10 @@ mod win {
             samples: Vec::new(),
             snd_shots: 0,
             clock_us: 0,
+            taped: match p.tape.as_deref() {
+                Some(t) => Some(Taping::from(t)?),
+                None => None,
+            },
         };
         let me_ptr: *mut Player<'_> = &raw mut me;
         let table = host(me_ptr.cast());
@@ -1851,7 +2086,7 @@ mod win {
         // SAFETY: `me` is alive; the engine, its only other user, is done.
         let me = &mut *unsafe { &mut *me_ptr };
         me.finish_drawing();
-        let played = Played {
+        let mut played = Played {
             frames: me.frames,
             tail: std::mem::take(&mut me.tail),
             sound: me.snd.map(|(rate, channels)| super::Sound {
@@ -1859,7 +2094,24 @@ mod win {
                 channels,
                 samples: std::mem::take(&mut me.samples),
             }),
+            left: None,
         };
+        if let Some(t) = me.taped.as_ref() {
+            // the sound from its open on the device's clock, the video's
+            // from the tape's first time
+            if let (Some(s), Some(at)) = (played.sound.as_mut(), t.snd_open_us) {
+                let lead = (at.saturating_sub(t.first) * u64::from(s.rate) / 1_000_000) as usize
+                    * usize::from(s.channels);
+                s.samples.splice(0..0, std::iter::repeat_n(0i16, lead));
+            }
+            let frames_taped = t.frames_taped;
+            if t.at < frames_taped || std::env::var_os("LEGACYSYNC_TRACE").is_some() {
+                played.left = Some(format!(
+                    "{} of the tape's {frames_taped} frames played; {} answers not asked for, {} asks past a frame's answers",
+                    t.at, t.unasked, t.past
+                ));
+            }
+        }
         let refused = me.refused;
         for (h, _) in me.modules.drain(..).rev() {
             // SAFETY: loaded by this play, its code no longer running.

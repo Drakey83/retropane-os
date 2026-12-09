@@ -1447,6 +1447,9 @@ mod image {
     }
 
     static SYSTEM: rt::Slot<System<'static, Disk, HANDLES, Text>> = rt::Slot::new();
+    /// R624: the system with the program's inputs taped, while the OS's
+    /// recorder runs (`-rpdemo <name>`: `rp-xash/<name>.rpin`).
+    static TAPED: rt::Slot<rp_port::tape::Taped<'static, rp_port::tape::FileOut>> = rt::Slot::new();
     static SOUND: rt::Slot<Sound<'static, Dma>> = rt::Slot::new();
     /// The GPIO block: the audio service, the codec's gate and the touch
     /// chip's two lines share it for the whole run.
@@ -1562,6 +1565,71 @@ mod image {
             },
             said: (false, false),
         })
+    }
+
+    /// R624: while the OS's recorder runs (the hand-over's `-rpdemo
+    /// <name>`), the system with every answer the program's play depends
+    /// on taped into `rp-xash/<name>.rpin` (streamed beside the demo), so
+    /// LegacySync can replay any program from it; else the system as it
+    /// is (no recording, the card's file refused, the slot taken).
+    fn tape(
+        s: &'static mut dyn Sys,
+        args: &[&core::ffi::CStr],
+    ) -> Result<&'static mut dyn Sys, &'static mut dyn Sys> {
+        let Some(name) = args
+            .iter()
+            .position(|a| a.to_bytes() == b"-rpdemo")
+            .and_then(|at| args.get(at + 1))
+            .map(|n| n.to_bytes())
+            .filter(|n| !n.is_empty() && n.len() <= 40 && !n.contains(&b'/'))
+        else {
+            return Err(s);
+        };
+        let mut path = [0u8; 64];
+        let mut n = 0;
+        for part in [FOLDER.as_bytes(), b"/", name, b".rpin"] {
+            path[n..n + part.len()].copy_from_slice(part);
+            n += part.len();
+        }
+        let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::TRUNCATE;
+        let fd = match s.open(&path[..n], how) {
+            Ok(fd) => fd,
+            Err(e) => {
+                let _ = writeln!(
+                    Out,
+                    "tape: R624: {:?} refused ({e:?}), the play not taped",
+                    core::str::from_utf8(&path[..n])
+                );
+                return Err(s);
+            }
+        };
+        let _ = writeln!(
+            Out,
+            "tape: R624: the program's inputs taped into {}",
+            core::str::from_utf8(&path[..n]).unwrap_or("?")
+        );
+        // The slot is filled once; a second start (never) runs untaped.
+        let mut s = Some(s);
+        let taped = TAPED.put_with(|| {
+            let Some(sys) = s.take() else {
+                rp_image::fail("R624: the tape's system taken twice")
+            };
+            rp_port::tape::Taped::new(sys, rp_port::tape::FileOut::new(fd))
+        });
+        match (taped, s) {
+            (Some(t), _) => {
+                // the words the program runs with, first on the tape
+                let mut words: [&[u8]; 64] = [&[]; 64];
+                let k = args.len().min(words.len());
+                for (w, a) in words.iter_mut().zip(args) {
+                    *w = a.to_bytes();
+                }
+                t.args(&words[..k]);
+                Ok(t)
+            }
+            (None, Some(s)) => Err(s),
+            (None, None) => rp_image::fail("R624: the tape's system lost"),
+        }
     }
 
     /// A C `exit()`: the program's own end, said on the serial line. A
@@ -2031,6 +2099,8 @@ mod image {
         // R570: a demo (`.dem`) streams to the card as it grows, a piece
         // at a time through that ring, never whole in the room.
         let (stream_mem, room) = room.split_at_mut(rp_port::files::STREAM_HEAD + STREAM_PIECE);
+        // R624: and the program's inputs' tape beside it (`.rpin`).
+        let (tape_mem, room) = room.split_at_mut(rp_port::files::STREAM_HEAD + STREAM_PIECE);
         let _ = writeln!(
             uart,
             "behind: R431: a ring of {RING} sectors for writes held back in play; the written files' room is {} KiB",
@@ -2042,6 +2112,7 @@ mod image {
         }
         files.remember(Names::new(names));
         files.stream(stream_mem);
+        files.stream(tape_mem);
 
         // The modules' memory and this runner's identity.
         let Some(pool) = devices::take_port_pool() else {
@@ -2806,7 +2877,10 @@ mod image {
             || args[..arg_count]
                 .iter()
                 .any(|a| a.to_bytes() == SAMPLE_WORD);
-        let sys: &'static mut dyn Sys = s;
+        let sys: &'static mut dyn Sys = match tape(s, &args[..arg_count]) {
+            Ok(t) => t,
+            Err(s) => s,
+        };
         rp_hal_cabi::start(sys, exit);
         if sampling {
             let _ = writeln!(

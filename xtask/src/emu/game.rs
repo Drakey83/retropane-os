@@ -1232,6 +1232,40 @@ fn run_card(
     Ok(n)
 }
 
+/// R624: a tape read through: its command line (which must carry the
+/// hand-over's `-rpdemo`), then every record a known call with a whole
+/// answer to the end. What it held, for the log.
+fn tape_calls(t: &[u8]) -> Result<String, String> {
+    use rp_port::tape::{Call, Replay};
+    let mut r = Replay::new(t).ok_or("no tape header")?;
+    let words: Vec<String> = r
+        .args()
+        .ok_or("no command line first")?
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
+    if !words.iter().any(|w| w == "-rpdemo") {
+        return Err(format!("its command line has no -rpdemo: {words:?}"));
+    }
+    let (mut times, mut polls, mut events, mut other) = (0u64, 0u64, 0u64, 0u64);
+    while let Some((c, event)) = r.next_any() {
+        match c {
+            Call::Time => times += 1,
+            Call::Poll => {
+                polls += 1;
+                events += u64::from(event);
+            }
+            _ => other += 1,
+        }
+    }
+    if !r.done() {
+        return Err(format!("a damaged record at {:?}", r.left()));
+    }
+    Ok(format!(
+        "{} words, {times} clock reads, {polls} polls ({events} events), {other} other calls",
+        words.len()
+    ))
+}
+
 /// R570's check after `--rec`'s run: the game was asked and stopped its
 /// demo; the demo on the card is finished (named, its header's directory
 /// written); the screen recording replays the desktop before the game and
@@ -1247,13 +1281,19 @@ fn rec_checks(
         "in_rp: the OS asks the game to end (Power held): the demo stopped",
         "recorder: through the game at",
         "recorder: on after the game at",
+        // R624: the game's inputs taped beside its demo, whole
+        "tape: R624: the program's inputs taped into",
+        " bytes, kept",
     ] {
         if !log.contains(want) {
             return Err(format!("game --rec: no `{want}` in the run log:{log}"));
         }
     }
     for l in log.lines().filter(|l| {
-        l.contains("recorder:") || l.contains("Game Mode: ") || l.contains("in_rp: the OS asks")
+        l.contains("recorder:")
+            || l.contains("Game Mode: ")
+            || l.contains("in_rp: the OS asks")
+            || l.contains("tape: R624")
     }) {
         eprintln!("    {}", l.trim());
     }
@@ -1263,6 +1303,7 @@ fn rec_checks(
     // Every `.dem` on the card, wherever the engine put it.
     let mut dirs = vec![String::new()];
     let mut dems = Vec::new();
+    let mut tapes = Vec::new();
     while let Some(dir) = dirs.pop() {
         let mut found = Vec::new();
         vol.list(&dir, &mut |n, is_dir, _| {
@@ -1282,9 +1323,30 @@ fn rec_checks(
                 dirs.push(path);
             } else if n.to_ascii_lowercase().ends_with(".dem") {
                 dems.push(path);
+            } else if n.to_ascii_lowercase().ends_with(".rpin") {
+                tapes.push(path);
             }
         }
     }
+    // R624: one tape, its command line first (with the hand-over's
+    // `-rpdemo`), read to its end as whole records of the calls.
+    let [tape] = &tapes[..] else {
+        return Err(format!(
+            "game --rec: {} tapes on the card, not one: {tapes:?}",
+            tapes.len()
+        ));
+    };
+    let mut tb = Vec::new();
+    vol.read_range(tape, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
+        tb.extend_from_slice(b)
+    })
+    .map_err(|e| format!("game --rec: {tape}: {}", e.name()))?;
+    let calls = tape_calls(&tb).map_err(|e| format!("game --rec: {tape}: {e}"))?;
+    eprintln!("    game --rec: {tape}: {} bytes, {calls}", tb.len());
+    let kept_dir = root.join("target").join("capture");
+    std::fs::create_dir_all(&kept_dir).map_err(|e| format!("{}: {e}", kept_dir.display()))?;
+    std::fs::write(kept_dir.join(tape.rsplit('/').next().unwrap_or(tape)), &tb)
+        .map_err(|e| e.to_string())?;
     let [dem] = &dems[..] else {
         return Err(format!(
             "game --rec: {} demos on the card, not one: {dems:?}",

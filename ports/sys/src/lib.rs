@@ -31,3 +31,4 @@ pub mod progress;
 pub mod recent;
 pub mod sound;
 pub mod sys;
+pub mod tape;

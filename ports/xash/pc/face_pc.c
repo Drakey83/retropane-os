@@ -569,10 +569,11 @@ int rp_snd_open( uint32_t rate, int channels )
 	return 0;
 }
 
-/* the player keeps everything: a second's worth is always room */
+/* the player's answer (a tape's: the device's own, R624); a second's
+   worth where it has none */
 int rp_snd_room( void )
 {
-	return 48000;
+	return host->snd_room ? host->snd_room( host->ctx ) : 48000;
 }
 
 int rp_snd_write( const int16_t *samples, size_t count )

@@ -250,6 +250,39 @@ engine's demo) is used when a program offers one, never needed.
   record those reads too, and LegacySync says so in the video's log if a
   replay leaves the recorded path rather than guessing.
 
+### R624's build: the tape (2026-12-08, Claude's call, the owner's delegation 2026-11-30)
+
+- **On the X51v:** `rp_port::tape::Taped` wraps the runner's `Sys` (the one
+  interface every port reaches the device through) when the OS's hand-over
+  says a recording runs (`-rpdemo <name>`), and writes `rp-xash/<name>.rpin`:
+  the command line first, then each answer that decides the play (the
+  clock as its step from the last read, each poll, the sound's room, take
+  and play position) and each file and screen call's result. Streamed
+  through the file layer beside the demo (`Files::stream` takes two files
+  now, `.dem` and `.rpin`); written by the device's own `write`, never
+  taped; closed and said in the run log at the program's end
+  (`tape: R624: N records, B bytes, kept`). A full card stops the tape,
+  never the game. Memory and modules are not taped (the PC answers them
+  the same).
+- **On the PC:** LegacySync finds `<name>.rpin` beside the recording (or
+  on the card), runs the game with the words on the tape and answers the
+  clock, the polls and the sound from it, each kind in its own order (the
+  PC's C library reaches the files by another path than the device's:
+  `chdir` asks `stat`, `dup` is answered in the face, so the files are the
+  card's and only what decides the play comes off the tape). Each frame
+  drawn is stamped with the device's time and the video takes the last
+  frame drawn by each 1/30 s: the game at the X51v's own pace, slow frames
+  included, its counter and its light the device's. When the tape ends the
+  game is asked to end (`SYS_QUIT`, as Power held). A play that leaves its
+  tape early is said in LegacySync's log.
+- **The guard tests:** `tape.rs` (a replay answers every call as the
+  device did; a program that leaves the tape stops at the call that
+  differs; a full tape leaves the program untouched; the file written
+  through the device's own writes; the command line first; damaged tapes
+  read safely), `files.rs` (a demo and its tape streamed side by side on
+  every card kind), `emu-game --xash --rec` (one whole tape on the card,
+  its command line with `-rpdemo`, read to its end).
+
 ## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
 
 Old programs reach the screen three ways (apps-and-packs.md section 4);

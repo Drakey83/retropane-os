@@ -165,6 +165,13 @@ fn receive(args: &[String]) -> Result<(), String> {
                 copy_checked(&src, &to.join(&file))?;
                 demos += 1;
             }
+            // R624: the game's inputs' tape, beside the runner
+            // (`rp-xash/<name>.rpin`)
+            let tape = format!("{game}.rpin");
+            let src = from.join("rp-xash").join(&tape);
+            if src.exists() {
+                copy_checked(&src, &to.join(&tape))?;
+            }
         }
         let avi = rpcap.with_extension("avi");
         let started = std::time::Instant::now();
@@ -318,6 +325,35 @@ fn game_video_pc(
         }
         let started = std::time::Instant::now();
         let mut frames = Vec::new();
+        // R624: the device's tape of the play's inputs when there is one
+        // (received beside the recording, or still on the card): the game
+        // run from it at the device's own pace, with the words it ran with;
+        // else its demo frame by frame. LEGACYSYNC_NOTAPE: the demo anyway.
+        let tape = if std::env::var_os("LEGACYSYNC_NOTAPE").is_some() {
+            None
+        } else {
+            [
+                dems.join(format!("{name}.rpin")),
+                xash.join(format!("{name}.rpin")),
+            ]
+            .into_iter()
+            .find_map(|p| std::fs::read(p).ok())
+        };
+        let tape_args = tape.as_deref().and_then(|t| {
+            let mut r = rp_port::tape::Replay::new(t)?;
+            let words: Vec<String> = r
+                .args()?
+                .skip(1)
+                .map(|w| String::from_utf8_lossy(w).into_owned())
+                .collect();
+            Some(words.join(" "))
+        });
+        if tape.is_some() {
+            eprintln!(
+                "legacysync: {name}: played from its tape of the X51v's inputs (R624), the words it ran with: {}",
+                tape_args.as_deref().unwrap_or("?")
+            );
+        }
         let play = game::Play {
             dlls: dlls.clone(),
             mounts: vec![
@@ -328,9 +364,10 @@ fn game_video_pc(
             // more words for a look inside (`-dev 2`), by hand
             args: format!(
                 "{} {}",
-                demo_args(&args, &name),
+                tape_args.clone().unwrap_or_else(|| demo_args(&args, &name)),
                 std::env::var("LEGACYSYNC_GAME_ARGS").unwrap_or_default()
             ),
+            tape,
         };
         // With LEGACYSYNC_COMPARE (a folder of the emulator's kept frames,
         // `00001.f` and on): each frame checked against the emulator's, the
@@ -398,6 +435,9 @@ fn game_video_pc(
             played.frames,
             started.elapsed().as_secs_f32()
         );
+        if let Some(left) = &played.left {
+            eprintln!("legacysync: {name}: the replay left its tape: {left}");
+        }
         spans.push((name, frames, played.sound));
     }
     let _ = std::fs::remove_dir_all(&scratch);
