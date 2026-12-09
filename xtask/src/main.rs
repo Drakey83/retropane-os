@@ -21,6 +21,7 @@ mod frames;
 mod g7;
 mod games_mockups;
 mod gate;
+mod day_mockups;
 mod hl_mockups;
 mod hlprep;
 mod localart;

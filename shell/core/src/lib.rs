@@ -3719,6 +3719,16 @@ impl Shell {
             .flatten()
     }
 
+    /// The forecast cards' picture for icon `id` (1-22, 66 px).
+    #[must_use]
+    pub fn card_icon(&self, id: u8) -> Option<Pic> {
+        self.icons
+            .card
+            .get(usize::from(id.checked_sub(1)?))
+            .copied()
+            .flatten()
+    }
+
     /// The Weather app's big picture for icon `id` (1-22), else its card
     /// size until the big one is made (as [`Icons::big`]).
     #[must_use]

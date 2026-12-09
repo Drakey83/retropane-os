@@ -408,6 +408,18 @@ fn weather_frame(s: &mut rp_shell::Shell, menu: bool) {
     s.open_program(Box::leak(Box::new(c)));
 }
 
+/// R476's day page with the pictures the shell lends the real app.
+fn day_page(s: &mut rp_shell::Shell, way: crate::day_mockups::Way) {
+    s.give_pics(crate::emu::preview_pics());
+    forecast(s);
+    let mut c = crate::day_mockups::DayPage::new(way);
+    c.card = s.card_icon(10);
+    for id in crate::day_mockups::ICONS {
+        c.rows.insert(id, s.row_icon(id));
+    }
+    s.open_program(Box::leak(Box::new(c)));
+}
+
 /// The sample people: first, last, company, mobile (E.164), favourite,
 /// and Grace's e-mail, work number and address.
 /// One sample person.
@@ -1215,6 +1227,22 @@ fn base_apps() -> Vec<Mock> {
                 w.show_tab(rp_app_wireless::Radio::Bluetooth);
                 open(s, w);
             }),
+        },
+        // R476: a day's own page, three ways (day_mockups.rs).
+        Mock {
+            name: "r476-day-a-strip",
+            what: "A day's page, A: a strip of days over the day, its hours as one graph (left and right a day)",
+            prepare: Box::new(|s| day_page(s, crate::day_mockups::Way::Strip)),
+        },
+        Mock {
+            name: "r476-day-b-tiles",
+            what: "A day's page, B: the day, its hours as eight three-hourly tiles, rain, wind and UV as stats",
+            prepare: Box::new(|s| day_page(s, crate::day_mockups::Way::Tiles)),
+        },
+        Mock {
+            name: "r476-day-c-in-place",
+            what: "A day's page, C: no new screen, the day's row opens in place in 10 Day",
+            prepare: Box::new(|s| day_page(s, crate::day_mockups::Way::InPlace)),
         },
         // Half-Life's two screens for the owner's pick (hl_mockups.rs).
         Mock {
