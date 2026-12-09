@@ -1002,3 +1002,19 @@ pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 the push record 979a04b7, the scan's BSSIDs and two beacon intervals
 (1fa5667a), R650's word (57923720), and received frames read along their
 block chain (5348f578).
+
+### Push 2026-12-09: 5348f578 → 7372d960
+
+`cargo xtask ci` passed on 7372d960 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+WPA3's join with the owner's network, `rp_crypto::drbg` (ADR-0029's
+generator) and the ACX100's served interrupt bits acknowledged.
+
+### Push 2026-12-09: 7372d960 → ea322d37
+
+`cargo xtask ci` passed on ea322d37 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+a timed-out command waited for before the next (d6313c6d), and a full
+receive ring emptied before any command, the station address and retry
+limits set, the reclaim cycle and frame control as Windows Mobile has
+them (ea322d37).
