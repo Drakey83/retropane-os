@@ -267,6 +267,9 @@ dependencies = [
 [[package]]
 name = "rp-bt"
 version = "0.0.0"
+dependencies = [
+ "rp-sbc",
+]
 
 [[package]]
 name = "rp-btstart"

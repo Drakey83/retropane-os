@@ -1909,3 +1909,101 @@ mod remote_control {
         }
     }
 }
+
+mod a2dp_stream {
+    use crate::a2dp::{HEADER, Stream};
+    use crate::avdtp::Sbc;
+    use std::vec::Vec;
+
+    /// Joint stereo, 16 blocks, 8 subbands, loudness, bitpool 18-53.
+    const JOINT: Sbc = Sbc {
+        freq_mode: 0x21,
+        blocks_bands: 0x15,
+        min: 18,
+        max: 53,
+    };
+
+    fn tone(n: usize) -> Vec<i16> {
+        (0..n)
+            .flat_map(|i| {
+                let v = (8000.0 * (i as f64 * 0.0627).sin()) as i16;
+                [v, -v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mixer_samples_become_full_packets_of_whole_frames() {
+        let mut s = Stream::new(&JOINT, 895, 7).unwrap();
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        // 8 frames' worth in odd-sized pieces: the packet of 7 goes out
+        // when the eighth won't fit
+        let pcm = tone(128 * 8);
+        for c in pcm.chunks(301) {
+            s.push(c, &mut |p| sent.push(p.to_vec()));
+        }
+        assert_eq!(sent.len(), 1);
+        let p = &sent[0];
+        assert_eq!(p[12], 7);
+        assert_eq!(p.len(), HEADER + 7 * 119);
+        for f in 0..7 {
+            assert_eq!(p[HEADER + f * 119], 0x9C, "SBC's sync word");
+        }
+        // the flush sends the eighth alone, timestamp 7 x 128 = 896
+        s.flush(&mut |p| sent.push(p.to_vec()));
+        assert_eq!((sent[1][12], &sent[1][4..8]), (1, &[0, 0, 3, 128][..]));
+        s.flush(&mut |p| sent.push(p.to_vec()));
+        assert_eq!(sent.len(), 2, "nothing waiting: nothing sent");
+    }
+
+    #[test]
+    fn a_backed_up_radio_shrinks_the_frames_inside_the_range() {
+        let mut s = Stream::new(&JOINT, 895, 7).unwrap();
+        let mut lens = Vec::new();
+        s.push(&tone(128 * 200), &mut |p| lens.push(p.len()));
+        assert_eq!(s.bitpool(), 18, "nothing came back: down to the floor");
+        // more frames a packet at the floor
+        assert!(lens.len() < 200 / 7);
+        for t in 0..10 {
+            s.completed(100, t * 1000);
+        }
+        assert!(s.bitpool() > 18, "back up once the radio clears");
+    }
+
+    #[test]
+    fn mono_and_refused_settings() {
+        let mono = Sbc {
+            freq_mode: 0x28,
+            ..JOINT
+        };
+        let mut s = Stream::new(&mono, 672, 1).unwrap();
+        let mut sent = Vec::new();
+        s.push(&tone(128), &mut |p| sent.push(p.to_vec()));
+        s.flush(&mut |p| sent.push(p.to_vec()));
+        assert_eq!(sent[0][HEADER], 0x9C);
+        // 48 kHz, 4 subbands, an empty range: none
+        assert!(
+            Stream::new(
+                &Sbc {
+                    freq_mode: 0x11,
+                    ..JOINT
+                },
+                672,
+                1
+            )
+            .is_none()
+        );
+        assert!(
+            Stream::new(
+                &Sbc {
+                    blocks_bands: 0x19,
+                    ..JOINT
+                },
+                672,
+                1
+            )
+            .is_none()
+        );
+        assert!(Stream::new(&Sbc { min: 60, ..JOINT }, 672, 1).is_none());
+    }
+}

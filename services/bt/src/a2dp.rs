@@ -142,3 +142,127 @@ impl Steer {
         }
     }
 }
+
+/// The largest packet built (bytes); a headset's larger channel is used
+/// up to this.
+pub const MAX_PACKET: usize = 1024;
+
+/// One A2DP stream: the mixer's 44.1 kHz stereo in, SBC frames at the
+/// steered bitpool, packets out. The volume is the mixer's (ADR-0032's
+/// per-output volume, applied before its dither; unity where the headset
+/// has absolute volume), never scaled again here.
+#[derive(Clone, Debug)]
+pub struct Stream {
+    enc: rp_sbc::Encoder,
+    cfg: rp_sbc::Config,
+    packer: Packer,
+    steer: Steer,
+    /// PCM waiting for a whole frame (interleaved stereo).
+    pcm: [i16; 2 * 128],
+    have: usize,
+    /// Frames waiting for a whole packet.
+    frames: [u8; MAX_PACKET],
+    used: usize,
+    count: usize,
+}
+
+impl Stream {
+    /// For the settings A2DP agreed (`avdtp::Source::config`: single
+    /// choices and the bitpool range), the media channel's `mtu` and a
+    /// random `ssrc`; `None` for settings `rp-sbc` can't encode.
+    #[must_use]
+    pub fn new(chosen: &crate::avdtp::Sbc, mtu: u16, ssrc: u32) -> Option<Self> {
+        let cfg = rp_sbc::Config::from_a2dp(chosen.freq_mode, chosen.blocks_bands, chosen.max)?;
+        let min = chosen.min.max(2);
+        if !cfg.valid() || min > chosen.max {
+            return None;
+        }
+        Some(Self {
+            enc: rp_sbc::Encoder::new(),
+            cfg,
+            packer: Packer::new(mtu.min(MAX_PACKET as u16), ssrc),
+            steer: Steer::new(min, chosen.max),
+            pcm: [0; 2 * 128],
+            have: 0,
+            frames: [0; MAX_PACKET],
+            used: 0,
+            count: 0,
+        })
+    }
+
+    /// The bitpool now.
+    #[must_use]
+    pub const fn bitpool(&self) -> u8 {
+        self.steer.bitpool()
+    }
+
+    /// The mixer's samples (interleaved stereo): every whole frame encoded,
+    /// every whole packet sent; the rest kept for the next call.
+    pub fn push(&mut self, mut pcm: &[i16], send: &mut dyn FnMut(&[u8])) {
+        let want = 2 * self.cfg.samples();
+        while !pcm.is_empty() {
+            let n = (want - self.have).min(pcm.len());
+            self.pcm[self.have..self.have + n].copy_from_slice(&pcm[..n]);
+            self.have += n;
+            pcm = &pcm[n..];
+            if self.have == want {
+                self.have = 0;
+                self.frame(send);
+            }
+        }
+    }
+
+    /// One frame from the whole PCM block, packed; the packet sent first
+    /// if this frame wouldn't fit it.
+    fn frame(&mut self, send: &mut dyn FnMut(&[u8])) {
+        let cfg = rp_sbc::Config {
+            bitpool: self.steer.bitpool(),
+            ..self.cfg
+        };
+        let len = cfg.frame_len();
+        let room = self.packer.mtu.min(MAX_PACKET) - HEADER;
+        if self.count == 15 || self.used + len > room {
+            self.flush(send);
+        }
+        let samples = cfg.samples();
+        let mut mono = [0i16; 128];
+        let input: &[i16] = if cfg.mode.channels() == 1 {
+            for (m, lr) in mono
+                .iter_mut()
+                .zip(self.pcm[..2 * samples].as_chunks::<2>().0)
+            {
+                *m = ((i32::from(lr[0]) + i32::from(lr[1])) >> 1) as i16;
+            }
+            &mono[..samples]
+        } else {
+            &self.pcm[..2 * samples]
+        };
+        if let Ok(n) = self.enc.encode(&cfg, input, &mut self.frames[self.used..]) {
+            self.used += n;
+            self.count += 1;
+        }
+    }
+
+    /// Sends the frames waiting (the stream pausing, or a packet full).
+    pub fn flush(&mut self, send: &mut dyn FnMut(&[u8])) {
+        if self.count == 0 {
+            return;
+        }
+        let mut out = [0u8; MAX_PACKET];
+        let samples = self.cfg.samples() as u32;
+        if let Some(n) = self
+            .packer
+            .pack(&self.frames[..self.used], self.count, samples, &mut out)
+        {
+            send(&out[..n]);
+            self.steer.sent();
+        }
+        self.used = 0;
+        self.count = 0;
+    }
+
+    /// The radio reported `n` of this link's packets sent at `ms`.
+    pub fn completed(&mut self, n: u16, ms: u32) {
+        self.steer.completed(n, ms);
+    }
+}
