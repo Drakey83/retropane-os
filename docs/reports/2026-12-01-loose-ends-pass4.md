@@ -841,3 +841,17 @@ and capture make MP4 by default (R593, 848ff499); the owner's sheet of
 side worktree (`night/2026-12-09`) while CI ran here and cherry-picked.
 `cargo xtask ci` passed and recorded 52493045 clean. Checked with
 `git ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 52493045 → 1ee8463c
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 52493045 to 1ee8463c. New in them: the 52493045 push record
+(6c304c5c); emu-happy playing Half-Life on the 2700G path again (R490,
+71be0ca6); the wallpaper conversion's row-once BT.601 (R616, b5c985eb,
+edcc2cda); Wi-Fi and Bluetooth sharing the air, read from Dell's drivers
+and built (48c5239f); `rp-bt`'s ACL reassembly, L2CAP signalling and the
+profile allowlist (744ef1a4), links and pairing (61689db5) and SDP's
+client (1ee8463c). `cargo xtask ci` passed and recorded 1ee8463c clean,
+run in the side worktree `../rp-night` on that exact commit while work
+went on here; the push went from there. Checked with `git ls-remote
+origin` after the push. Nothing has run on the X51v.
