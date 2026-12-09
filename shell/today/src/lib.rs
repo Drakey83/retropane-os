@@ -1150,7 +1150,11 @@ pub fn wallpaper_rows(
                 (tr, tg, tb) = (409 * e + 128, -100 * d - 208 * e + 128, 516 * d + 128);
             }
             let c = 298 * (i32::from(yr[x]) - 16);
-            let (r8, g8, b8) = (clamp((c + tr) >> 8), clamp((c + tg) >> 8), clamp((c + tb) >> 8));
+            let (r8, g8, b8) = (
+                clamp((c + tr) >> 8),
+                clamp((c + tg) >> 8),
+                clamp((c + tb) >> 8),
+            );
             // The picture (the owner's default 2026-10-22, or the dial's),
             // before the dither.
             let (r8, g8, b8) = rp_draw::look::apply_with(&curve, original, r8, g8, b8);
