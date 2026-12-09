@@ -1124,6 +1124,51 @@ impl Frame {
         None
     }
 
+    /// Every translucent [`Cmd::Fill`] that [`Self::fill_through_panel`]
+    /// would flag turned into a [`Cmd::Tint`] of the same place and colour
+    /// (blended over the panel, not the wallpaper); how many. A gradient
+    /// over a panel is left as it is (a tint has one colour) and counted in
+    /// the second number. For the look sheet's after-pictures (R487): the
+    /// screens with each such fill fixed, drawn by the same renderers.
+    pub fn fills_over_panels_as_tints(&mut self) -> (usize, usize) {
+        let mut panels = [Rect::default(); 32];
+        let (mut n, mut tinted, mut gradients) = (0, 0, 0);
+        let mut clip = NO_CLIP;
+        for c in self.cmds.iter_mut().take(self.n).flatten() {
+            let (r, fill) = match *c {
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => {
+                    clip = r;
+                    continue;
+                }
+                Cmd::Panel { r, .. } => {
+                    if let Some(p) = panels.get_mut(n) {
+                        *p = r.intersect(&clip);
+                        n += 1;
+                    }
+                    continue;
+                }
+                Cmd::Fill { r, color } if color >> 24 != 255 && color != CLEAR => (r, true),
+                Cmd::HGradient { r, left, right } if left >> 24 != 255 || right >> 24 != 255 => {
+                    (r, false)
+                }
+                _ => continue,
+            };
+            let rc = r.intersect(&clip);
+            if !panels[..n].iter().any(|p| !p.intersect(&rc).is_empty()) {
+                continue;
+            }
+            if fill {
+                if let Cmd::Fill { r, color } = *c {
+                    *c = Cmd::Tint { r, color };
+                    tinted += 1;
+                }
+            } else {
+                gradients += 1;
+            }
+        }
+        (tinted, gradients)
+    }
+
     /// The commands, in drawing order (`Clip`s included).
     pub fn cmds(&self) -> impl Iterator<Item = &Cmd> {
         self.cmds[..self.n].iter().flatten()
