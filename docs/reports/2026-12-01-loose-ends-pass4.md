@@ -699,3 +699,17 @@ fork's unmodified). `cargo xtask ci` passed clean on exactly 4cf6faf3;
 checked with `git ls-remote origin` after the push. Nothing in this push
 has run on the X51v (the tape and the chime wait for the next kit, R623,
 R624).
+
+**Push record (2026-12-08, night: Wi-Fi's bring-up and scan, the contrast
+dial, the System page).** Both branches, 4cf6faf3 -> 00de3079: the
+wallpaper tiles as RGB565 (f6563207); Wi-Fi's rings, 802.11 frames and
+rp-wifistart's steps 5-7 (87f34db8), then Windows Mobile's whole
+bring-up and a passive scan (116ba6fb) and the host-set block size with
+chained transmit areas (5f5f0318), emu-wifistart passing on the fork's
+unreleased model (r622-bbox 51638629f5); the contrast slider (e8e2cf84,
+846824a7) reaching icons and the theme's colors (98b274c3, R629, closed
+3aa612f7; the maker in a slot for the stack rule, 00de3079); the fuller
+System page with shadowed section names (bd7f83e2). `cargo xtask ci`
+passed clean on exactly 00de3079; checked with `git ls-remote origin`
+after the push. Nothing in this push has run on the X51v (R628 waits for
+a device run; the slider and the System page for the owner's look).
