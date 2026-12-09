@@ -137,7 +137,23 @@ pub mod ie {
     pub const MEMORY_MAP_LEN: u16 = 0x28;
     /// The queue configuration, written by the host (Likely).
     pub const QUEUE_CONFIG: u16 = 0x0003;
+    /// The memory pools' split (Windows Mobile's `FUN_024f1a0c`: 20
+    /// bytes).
+    pub const MEMORY_CONFIG: u16 = 0x0005;
+    /// WEP's options (`FUN_024f2624`: 4 bytes).
+    pub const WEP_OPTIONS: u16 = 0x0007;
 }
+
+/// The packet templates Windows Mobile reserves at bring-up
+/// (`FUN_024ef01c`), each a command and its size (acx100.md's command
+/// table: the parameters less the 2-byte size): probe request, null data,
+/// probe response, beacon.
+pub const TEMPLATES: [(u16, u16); 4] = [(0x16, 92), (0x15, 24), (0x14, 108), (0x13, 108)];
+/// CONFIG_TIM, sent with its fixed 258 bytes of parameters.
+pub const CONFIG_TIM: u16 = 0x0A;
+/// The firmware's memory block (Claim: acx-mac80211's ACX100 value; the
+/// X51v's is read in `rp-wifistart`'s bring-up step).
+pub const BLOCK: u32 = 0x100;
 
 /// The doorbells in [`reg::INT_TRIGGER`] (acx100.md "The doorbells":
 /// Windows Mobile's three writers; Likely).
@@ -275,6 +291,36 @@ pub const RX_WANT: u16 = 32;
 pub const TX_WANT: u16 = 16;
 
 impl Rings {
+    /// The rings from `queue_start` with the pool after them to
+    /// `pool_end` (the bring-up's order: the host chooses where the queues
+    /// start, the pool begins at the next 256 bytes past them): [`TX_WANT`]
+    /// and [`RX_WANT`], halved together until the transmit blocks take at
+    /// most half the pool; `None` if not even two each fit.
+    #[must_use]
+    pub fn plan_at(queue_start: u32, pool_end: u32) -> Option<Self> {
+        let (mut tx_n, mut rx_n) = (TX_WANT, RX_WANT);
+        loop {
+            let size = u32::from(tx_n) * TX_STRIDE + u32::from(rx_n) * RX_STRIDE + POOL_RECORDS;
+            let pool = (queue_start.checked_add(size)? + 0xFF) & !0xFF;
+            if pool < pool_end && u32::from(tx_n) * TX_BLOCK * 2 <= pool_end - pool {
+                let tx = queue_start;
+                let rx = tx + u32::from(tx_n) * TX_STRIDE;
+                return Some(Self {
+                    tx,
+                    tx_n,
+                    rx,
+                    rx_n,
+                    end: rx + u32::from(rx_n) * RX_STRIDE,
+                    tx_buf: pool_end - u32::from(tx_n) * TX_BLOCK,
+                });
+            }
+            if tx_n <= 2 || rx_n <= 2 {
+                return None;
+            }
+            (tx_n, rx_n) = (tx_n / 2, rx_n / 2);
+        }
+    }
+
     /// The rings for `map`'s queue area: [`TX_WANT`] and [`RX_WANT`],
     /// halved together until they fit; `None` if not even two each fit.
     #[must_use]
@@ -876,6 +922,109 @@ impl<B: RegisterBus> Window<B> {
         }
         self.write_mem(rings.end, (0..POOL_RECORDS / 4).map(|_| 0));
         self.command(cmd::CONFIGURE, &rings.queue_config(), &mut [], 100, pause)
+    }
+
+    /// The firmware's memory map's ten words (INTERROGATE of
+    /// [`ie::MEMORY_MAP`]): code, WEP cache, templates, queues and pool,
+    /// each start and end.
+    pub fn map_words(&mut self, pause: &mut dyn FnMut()) -> Result<[u32; 10], Error> {
+        let mut p = [0u8; 4 + ie::MEMORY_MAP_LEN as usize];
+        p[..2].copy_from_slice(&ie::MEMORY_MAP.to_le_bytes());
+        p[2..4].copy_from_slice(&ie::MEMORY_MAP_LEN.to_le_bytes());
+        let mut a = [0u32; 1 + ie::MEMORY_MAP_LEN as usize / 4];
+        self.command(cmd::INTERROGATE, &p, &mut a, 100, pause)?;
+        let mut w = [0u32; 10];
+        w.copy_from_slice(&a[1..]);
+        Ok(w)
+    }
+
+    /// `w` written back as the memory map (CONFIGURE, Windows Mobile's
+    /// `FUN_024f1ffc` with 1).
+    pub fn set_map(&mut self, w: &[u32; 10], pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let mut p = [0u8; 4 + ie::MEMORY_MAP_LEN as usize];
+        p[..2].copy_from_slice(&ie::MEMORY_MAP.to_le_bytes());
+        p[2..4].copy_from_slice(&ie::MEMORY_MAP_LEN.to_le_bytes());
+        for (k, v) in w.iter().enumerate() {
+            p[4 + 4 * k..8 + 4 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        self.command(cmd::CONFIGURE, &p, &mut [], 100, pause)
+    }
+
+    /// Map word `k` set to `v` (read first, so the firmware's own words
+    /// are written back as it gave them), then the map read again.
+    fn map_set(&mut self, k: usize, v: u32, pause: &mut dyn FnMut()) -> Result<[u32; 10], Error> {
+        let mut w = self.map_words(pause)?;
+        w[k] = v;
+        self.set_map(&w, pause)?;
+        self.map_words(pause)
+    }
+
+    /// The firmware's memory laid out, in Windows Mobile's order
+    /// (`FUN_024efca4`, acx100.md "The bring-up"), once the MAC and radio
+    /// firmware are up: the WEP cache from the code's end and its options;
+    /// the templates from the next 16 bytes, each reserved; the rings from
+    /// the next 16 bytes and the queue configuration; the pool from the
+    /// next 256 bytes, split into receive blocks and this driver's
+    /// transmit blocks (at its end, [`Rings::tx_buf`]); INIT_MEMORY.
+    ///
+    /// Rule 0: Windows Mobile reads the whole map back after every write
+    /// and again twice at the end; ours reads it once per area (the area's
+    /// end is what the next start needs), and plans the rings and pool in
+    /// one step before a byte is written, so a map too small is refused
+    /// before the firmware is half set up.
+    pub fn bring_up(&mut self, pause: &mut dyn FnMut()) -> Result<Rings, Error> {
+        let w = self.map_words(pause)?;
+        self.map_set(2, w[1], pause)?;
+        let mut wep = [0u8; 8];
+        wep[..2].copy_from_slice(&ie::WEP_OPTIONS.to_le_bytes());
+        wep[2..4].copy_from_slice(&4u16.to_le_bytes());
+        wep[4..6].copy_from_slice(&6u16.to_le_bytes());
+        wep[6] = 6;
+        self.command(cmd::CONFIGURE, &wep, &mut [], 100, pause)?;
+        let w = self.map_words(pause)?;
+        self.map_set(4, (w[3] + 0xF) & !0xF, pause)?;
+        let mut t = [0u8; 2 + 258];
+        for (code, size) in TEMPLATES {
+            t[..2].copy_from_slice(&size.to_le_bytes());
+            t[2..].fill(0);
+            self.command(code, &t[..2 + usize::from(size)], &mut [], 100, pause)?;
+        }
+        // The TIM's template: its size (0xFB + 5), element 5, its length.
+        t.fill(0);
+        t[..2].copy_from_slice(&(0xFBu16 + 5).to_le_bytes());
+        t[2] = 5;
+        t[3] = 0xFB + 3;
+        self.command(CONFIG_TIM, &t[..258], &mut [], 100, pause)?;
+        let w = self.map_words(pause)?;
+        let start = (w[5] + 0xF) & !0xF;
+        let rings = Rings::plan_at(start, w[9]).ok_or(Error::Command {
+            code: cmd::CONFIGURE,
+            status: 0,
+        })?;
+        self.map_set(6, start, pause)?;
+        self.lay_rings(&rings, pause)?;
+        let w = self.map_words(pause)?;
+        let pool = (w[7] + 0xFF) & !0xFF;
+        self.map_set(8, pool, pause)?;
+        let mut m = [0u8; 4 + 20];
+        m[..2].copy_from_slice(&ie::MEMORY_CONFIG.to_le_bytes());
+        m[2..4].copy_from_slice(&20u16.to_le_bytes());
+        m[12..16].copy_from_slice(&pool.to_le_bytes());
+        m[16..20].copy_from_slice(&rings.tx_buf.to_le_bytes());
+        let rx_blocks = rings.tx_buf.saturating_sub(pool) / BLOCK;
+        let tx_blocks = (w[9] - rings.tx_buf) / BLOCK;
+        m[20..22].copy_from_slice(&(rx_blocks as u16).to_le_bytes());
+        m[22..24].copy_from_slice(&(tx_blocks as u16).to_le_bytes());
+        self.command(cmd::CONFIGURE, &m, &mut [], 100, pause)?;
+        self.command(cmd::INIT_MEMORY, &[], &mut [], 100, pause)?;
+        Ok(rings)
+    }
+
+    /// Transmit and receive on `channel` (1-14; Windows Mobile's
+    /// `FUN_024eedd0`: ENABLE_TX, then ENABLE_RX, one byte each).
+    pub fn enable(&mut self, channel: u8, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        self.command(cmd::ENABLE_TX, &[channel], &mut [], 100, pause)?;
+        self.command(cmd::ENABLE_RX, &[channel], &mut [], 100, pause)
     }
 
     /// The receive descriptor at `desc`, read in one block: `Some` when it

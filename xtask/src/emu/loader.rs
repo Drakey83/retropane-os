@@ -318,12 +318,16 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 "RetroPane/wifi/acx100_dl.bin: 43532 bytes, image 43524 bytes, checksum and length true",
                 "  the ACX100's ID",
                 "  firmware up: reset, 43524 bytes downloaded and read back the same",
-                "  code ends 0xA000, queues 0xB000-0xC000, pool 0xC000-0x14000",
+                // the firmware's own words before the host lays the map
+                "  code ends 0xA000, queues 0x0-0x0, pool 0x0-0x14000",
                 "  radio up: 1968 bytes at 0xA000, read back the same",
-                "  rings: 16 to send at 0xB000, 32 to receive at 0xB300",
-                "  probe request sent (32 bytes, 1 Mbit/s)",
-                "  heard \"RetroPane-AP\": channel 6, open, up to 11000 kbit/s, signal 60",
-                "  scan done: 1 networks heard, 0 other frames",
+                // Windows Mobile's bring-up: WEP 1 KiB, the templates'
+                // 0x260 bytes, the rings from 0xA660, the pool on 256
+                "16 to send at 0xA660, 32 to receive at 0xA960, blocks from 0x12000",
+                "  map: 0 A000 A000 A400 A400 A660 A660 AFF0 B000 14000",
+                "  heard \"RetroPane-AP\" listening on 6: channel 6, open, up to 11000 kbit/s, signal 60",
+                "  probe request sent on 11 (32 bytes, 1 Mbit/s)",
+                "  scan done: 1 networks (0 new from the probe), 0 other frames",
             ],
         ),
         (

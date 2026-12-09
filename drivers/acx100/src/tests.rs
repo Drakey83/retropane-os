@@ -641,3 +641,70 @@ fn a_send_never_writes_through_a_zero_buffer_or_past_its_block() {
         "a full block"
     );
 }
+
+#[test]
+fn bring_up_follows_windows_mobiles_order_and_ends_with_init_memory() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    let r = w.bring_up(&mut || {}).unwrap();
+    w.enable(6, &mut || {}).unwrap();
+    let chip = w.into_inner();
+    // The test chip answers MAP as it stands: the queues from 0xB000.
+    assert_eq!(r.tx, 0xB000);
+    let sent: Vec<(u16, u16)> = chip
+        .commands
+        .iter()
+        .filter(|(c, _)| *c != cmd::INTERROGATE)
+        .map(|(c, p)| (*c, p.first().map_or(0, |v| (*v & 0xFFFF) as u16)))
+        .collect();
+    let c = cmd::CONFIGURE;
+    assert_eq!(
+        sent.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [
+            c,
+            c,
+            c,
+            0x16,
+            0x15,
+            0x14,
+            0x13,
+            CONFIG_TIM,
+            c,
+            c,
+            c,
+            c,
+            cmd::INIT_MEMORY,
+            cmd::ENABLE_TX,
+            cmd::ENABLE_RX
+        ],
+        "map, WEP, map, templates, map, rings, map, pools, memory, on"
+    );
+    let ies: Vec<u16> = sent.iter().filter(|s| s.0 == c).map(|s| s.1).collect();
+    assert_eq!(
+        ies,
+        [
+            ie::MEMORY_MAP,
+            ie::WEP_OPTIONS,
+            ie::MEMORY_MAP,
+            ie::MEMORY_MAP,
+            ie::QUEUE_CONFIG,
+            ie::MEMORY_MAP,
+            ie::MEMORY_CONFIG
+        ]
+    );
+    // The pools: the pool's start after the queues, our transmit blocks
+    // at its end, the receive blocks between.
+    let (_, m) = chip
+        .commands
+        .iter()
+        .rev()
+        .find(|(k, p)| *k == c && p[0] & 0xFFFF == u32::from(ie::MEMORY_CONFIG))
+        .unwrap();
+    assert_eq!(m[3], 0xC000, "the pool after the queues, on 256 bytes");
+    assert_eq!(m[4], r.tx_buf);
+    assert_eq!(m[5] & 0xFFFF, (r.tx_buf - 0xC000) / BLOCK);
+    assert_eq!(m[5] >> 16, (0x14000 - r.tx_buf) / BLOCK);
+    // ENABLE_TX and ENABLE_RX carry the channel.
+    let n = chip.commands.len();
+    assert_eq!(chip.commands[n - 2].1[0] & 0xFF, 6);
+    assert_eq!(chip.commands[n - 1].1[0] & 0xFF, 6);
+}

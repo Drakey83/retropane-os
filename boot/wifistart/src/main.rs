@@ -52,7 +52,7 @@ mod image {
     use core::fmt::Write;
 
     use rp_drv_acx100::frame::{self, Protection};
-    use rp_drv_acx100::{Image, Rings, Window};
+    use rp_drv_acx100::{Image, Window};
     use rp_drv_cpld::Cpld;
     use rp_drv_mbx_display::Display;
     use rp_drv_mbx_display::console::Console;
@@ -94,8 +94,13 @@ mod image {
     const BACK_WORDS: usize = 1024;
     /// Room for the radio's firmware (1,976 B in ROMs A08 and L11).
     const RADIO_ROOM: usize = 8 * 1024;
-    /// How long a scan listens for answers (microseconds).
-    const LISTEN_US: u32 = 500_000;
+    /// Channels listened to (1-11: every country allows them; 12-14
+    /// wait for the country setting, the international rule).
+    const CHANNELS: u8 = 11;
+    /// A channel's listen: a beacon interval (102.4 ms) and a margin.
+    const DWELL_US: u32 = 110_000;
+    /// How long the probe's answers are waited for.
+    const ANSWER_US: u32 = 50_000;
     /// Steps shown on the screen (the label-the-screen rule).
     const STEPS: u32 = 7;
 
@@ -276,24 +281,38 @@ mod image {
             us_since(t0)
         );
 
-        // 7. The rings and a scan.
-        let _ = writeln!(out, "step 7 of {STEPS}: the rings and a scan");
-        let Some(rings) = Rings::plan(&map) else {
-            let _ = writeln!(
-                out,
-                "  the queue area or pool is too small for two descriptors"
-            );
-            finish()
+        // 7. The firmware's memory laid out, then a scan.
+        let _ = writeln!(out, "step 7 of {STEPS}: the memory, the rings and a scan");
+        let t0 = rt::ticks();
+        let rings = match chip.bring_up(&mut pause) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = writeln!(out, "  the memory not laid out: {e:?}");
+                finish()
+            }
         };
-        if let Err(e) = chip.lay_rings(&rings, &mut pause) {
-            let _ = writeln!(out, "  the rings not taken: {e:?}");
-            finish()
-        }
         let _ = writeln!(
             out,
-            "  rings: {} to send at 0x{:X}, {} to receive at 0x{:X}",
-            rings.tx_n, rings.tx, rings.rx_n, rings.rx
+            "  memory laid out in {} us: {} to send at 0x{:X}, {} to receive at 0x{:X}, blocks from 0x{:X}",
+            us_since(t0),
+            rings.tx_n,
+            rings.tx,
+            rings.rx_n,
+            rings.rx,
+            rings.tx_buf
         );
+        if let Ok(w) = chip.map_words(&mut pause) {
+            let _ = write!(out, "  map:");
+            for v in w {
+                let _ = write!(out, " {v:X}");
+            }
+            let _ = writeln!(out);
+        }
+        // Rule 0 (wireless.md "Scanning"): Windows Mobile probes on every
+        // channel each scan; ours listens first, a beacon interval per
+        // channel, each network kept once by its address, and sends one
+        // probe at the end (the transmit check; later only for the user's
+        // hidden networks).
         let t = rt::ticks().to_le_bytes();
         // locally administered (bit 1), unicast (bit 0 clear)
         let sta = [0x02, 0x52, t[0], t[1], t[2], t[3]];
@@ -302,57 +321,92 @@ mod image {
         else {
             finish()
         };
-        match chip.tx_send(rings.tx_desc(0), &probe[..n], 10, false, &mut pause) {
-            Ok(true) => {}
-            other => {
-                let _ = writeln!(out, "  the probe request not sent: {other:?}");
-                finish()
-            }
-        }
-        let _ = writeln!(out, "  probe request sent ({n} bytes, 1 Mbit/s)");
-        let (mut next, mut heard, mut refused) = (0u16, 0u32, 0u32);
+        let mut seen = [[0u8; 6]; 16];
+        let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
         let mut buf = [0u8; 512];
-        let t0 = rt::ticks();
-        while us_since(t0) < u64::from(LISTEN_US) {
-            let f = match chip.rx_take(rings.rx_desc(next), &mut pause) {
-                Ok(Some(f)) => f,
-                Ok(None) => {
-                    pause();
-                    continue;
+        let mut passive = 0;
+        let scan_t0 = rt::ticks();
+        // Phases 1-11 listen on each channel; phase 12 probes on the last.
+        for phase in 1..=CHANNELS + 1 {
+            let channel = phase.min(CHANNELS);
+            let mut us = DWELL_US;
+            if phase <= CHANNELS {
+                if let Err(e) = chip.enable(channel, &mut pause) {
+                    let _ = writeln!(out, "  channel {channel} not taken: {e:?}");
+                    finish()
                 }
-                Err(e) => {
-                    let _ = writeln!(out, "  receive: {e:?}");
-                    break;
+            } else {
+                passive = heard;
+                let _ = writeln!(
+                    out,
+                    "  listened on {CHANNELS} channels in {} us: {heard} networks, {other} other frames",
+                    us_since(scan_t0)
+                );
+                match chip.tx_send(rings.tx_desc(0), &probe[..n], 10, false, &mut pause) {
+                    Ok(true) => {}
+                    other => {
+                        let _ = writeln!(out, "  the probe request not sent: {other:?}");
+                        finish()
+                    }
                 }
-            };
-            let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
-            match frame::parse_bss(&buf[..got]) {
-                Ok(b) => {
-                    heard += 1;
-                    let name = core::str::from_utf8(b.name()).unwrap_or("(not UTF-8)");
-                    let lock = match b.protection {
-                        Protection::Open => "open",
-                        Protection::Wep => "WEP",
-                        Protection::Wpa => "WPA",
-                        Protection::Rsn => "WPA2",
-                    };
-                    let _ = writeln!(
-                        out,
-                        "  heard \"{name}\": channel {}, {lock}, up to {} kbit/s, signal {}, after {} us",
-                        b.channel,
-                        u32::from(b.top_rate) * 500,
-                        f.signal,
-                        us_since(t0)
-                    );
-                }
-                Err(_) => refused += 1,
+                let _ = writeln!(
+                    out,
+                    "  probe request sent on {channel} ({n} bytes, 1 Mbit/s)"
+                );
+                us = ANSWER_US;
             }
-            let _ = chip.rx_give_back(&f, &mut pause);
-            next = next.wrapping_add(1);
+            let t0 = rt::ticks();
+            while us_since(t0) < u64::from(us) {
+                let f = match chip.rx_take(rings.rx_desc(next), &mut pause) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        pause();
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "  receive: {e:?}");
+                        break;
+                    }
+                };
+                let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
+                match frame::parse_bss(&buf[..got]) {
+                    Ok(b) if seen[..heard].contains(&b.bssid) => {}
+                    Ok(b) => {
+                        if heard < seen.len() {
+                            seen[heard] = b.bssid;
+                            heard += 1;
+                        }
+                        let name = core::str::from_utf8(b.name()).unwrap_or("(not UTF-8)");
+                        let lock = match b.protection {
+                            Protection::Open => "open",
+                            Protection::Wep => "WEP",
+                            Protection::Wpa => "WPA",
+                            Protection::Rsn => "WPA2",
+                        };
+                        let join = if b.b_joins {
+                            ""
+                        } else {
+                            ", needs 802.11g rates"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  heard \"{name}\" listening on {channel}: channel {}, {lock}, up to {} kbit/s{join}, signal {}",
+                            b.channel,
+                            u32::from(b.top_rate) * 500,
+                            f.signal,
+                        );
+                    }
+                    Err(_) => other += 1,
+                }
+                let _ = chip.rx_give_back(&f, &mut pause);
+                next = (next + 1) % rings.rx_n;
+            }
         }
         let _ = writeln!(
             out,
-            "  scan done: {heard} networks heard, {refused} other frames, in {LISTEN_US} us"
+            "  scan done: {heard} networks ({} new from the probe), {other} other frames, in {} us",
+            heard - passive,
+            us_since(scan_t0)
         );
         finish()
     }

@@ -64,6 +64,11 @@ pub struct Bss {
     pub top_rate: u8,
     /// Whether any rate above 11 Mbit/s is offered (802.11g).
     pub ofdm: bool,
+    /// Whether an 802.11b radio (this one: 1-11 Mbit/s) may join: every
+    /// basic (required) rate is one it has. wireless.md's rule 0 row: a
+    /// network that requires 802.11g rates is shown with why, never left
+    /// to fail silently.
+    pub b_joins: bool,
     /// Its protection.
     pub protection: Protection,
     /// The beacon interval, in time units (1.024 ms).
@@ -147,6 +152,7 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
         channel: 0,
         top_rate: 0,
         ofdm: false,
+        b_joins: true,
         protection: Protection::Open,
         interval: u16::from_le_bytes([f[HEADER + 8], f[HEADER + 9]]),
     };
@@ -167,10 +173,14 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
                 b.ssid_len = len as u8;
             }
             eid::RATES | eid::EXT_RATES => {
-                for r in body {
-                    let r = r & 0x7F;
+                for &raw in body {
+                    let r = raw & 0x7F;
                     b.top_rate = b.top_rate.max(r);
                     b.ofdm |= r > 22;
+                    // a basic rate this radio lacks (1, 2, 5.5, 11 Mbit/s)
+                    if raw & 0x80 != 0 && !matches!(r, 2 | 4 | 11 | 22) {
+                        b.b_joins = false;
+                    }
                 }
             }
             eid::DS => {
@@ -259,6 +269,19 @@ mod tests {
         assert_eq!(b.protection, Protection::Open);
         assert_eq!(b.interval, 100);
         assert_eq!(b.bssid, [2, 0x52, 0x50, 0, 0, 1]);
+    }
+
+    #[test]
+    fn a_network_requiring_g_rates_says_802_11b_cannot_join() {
+        // 1-11 basic, 6-54 offered: b joins
+        let mixed = [1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24];
+        assert!(parse_bss(&beacon(0, &mixed)).unwrap().b_joins);
+        // g only: 6, 12, 24 basic
+        let g = [1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C];
+        assert!(!parse_bss(&beacon(0, &g)).unwrap().b_joins);
+        // a basic g rate in the extended rates counts too
+        let ext = [1, 4, 0x82, 0x84, 0x8B, 0x96, 50, 1, 0x8C];
+        assert!(!parse_bss(&beacon(0, &ext)).unwrap().b_joins);
     }
 
     #[test]

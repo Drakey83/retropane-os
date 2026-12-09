@@ -1552,10 +1552,13 @@ pub const BUDGETS: &[Budget] = &[
     // Test image: Wi-Fi's second device step (R569, the MAC firmware
     // started by our driver). Set at its first build: measured, +~10%;
     // 2026-12-08 the memory map, radio and a scan (steps 5-7, frame
-    // parsing): 70,264 B measured, +~3%.
+    // parsing): 70,264 B measured, +~3%. 76 KiB the same night (test
+    // images ratchet freely): Windows Mobile's bring-up (the map laid
+    // area by area, WEP options, the templates, the pools, INIT_MEMORY)
+    // and the passive scan of channels 1-11; 76,496 B measured.
     Budget {
         image: "rp-wifistart",
-        max_load: 71 * 1024,
+        max_load: 76 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
