@@ -33,6 +33,7 @@ pub mod carousel;
 pub mod chart;
 pub mod desktop;
 pub mod glass;
+pub mod hwkeys;
 mod keyboard;
 pub mod motion;
 mod orb_art;
@@ -1182,6 +1183,9 @@ pub struct Shell {
     /// it.
     open_from: Option<Rect>,
     left_app: bool,
+    /// The last program opened ([`Action::OpenProgram`]'s number), for a
+    /// keyboard's Alt+Tab back to it ([`hwkeys`]).
+    last_app: Option<u8>,
     /// The field the program's keyboard was set for, and the last
     /// character typed (the automatic capitals).
     prog_field: Option<rp_app::Field>,
@@ -1543,6 +1547,7 @@ macro_rules! shell_start {
             prog_back: false,
             open_from: None,
             left_app: false,
+            last_app: None,
             prog_field: None,
             prog_last: b' ',
             kb_touch: None,
@@ -4460,6 +4465,14 @@ impl Shell {
 
     /// Handles one input event.
     pub fn input(&mut self, e: Input) -> Action {
+        let a = self.input_inner(e);
+        if let Action::OpenProgram(n) = a {
+            self.last_app = Some(n);
+        }
+        a
+    }
+
+    fn input_inner(&mut self, e: Input) -> Action {
         match e {
             Input::PenUp { x, y } => self.tap = Some((x, y)),
             Input::Key(_) => self.tap = None,

@@ -1,0 +1,309 @@
+//! A keyboard's keys (USB or Bluetooth, read by `rp-hid` and turned into
+//! actions by its keymap) as the shell takes them, ADR-0033 P5 (option A)
+//! in its two tiers: arrows and Enter drive the D-pad's actions; Esc is
+//! back, the Windows key opens Start, Alt+Tab switches programs, whatever
+//! has focus (global); typing, Delete, Tab and Ctrl+C/X/V/Z go to the
+//! field or program that has focus (contextual). The Axim's own buttons
+//! keep their jobs ([`Input::Key`]).
+//!
+//! Rule 0. Windows Mobile hands a keyboard's keys to the focused window
+//! as virtual keys and stops there: no Start key, no switching, and a key
+//! means whatever each program makes of it. Ours does what the same key
+//! does on a desktop everywhere in the OS, through the paths the stylus
+//! and the on-screen keyboard already use (a typed letter is the on-screen
+//! key's letter), so nothing has a second, keyboard-only behavior to get
+//! wrong.
+
+use super::{Action, Input, Key, Screen, Shell, Target};
+
+/// One keyboard action.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Typed {
+    /// An arrow: the D-pad's direction ([`Key::Up`] to [`Key::Right`]).
+    Arrow(Key),
+    /// Enter: Done in a field, else the D-pad's centre.
+    Enter,
+    /// A character (ASCII).
+    Char(u8),
+    /// Backspace.
+    Delete,
+    /// Tab: the next field, where the program has one.
+    Tab,
+    /// Esc: back or cancel.
+    Back,
+    /// The Windows key alone: Start.
+    Start,
+    /// Alt+Tab: to the last program, or back to Today from one.
+    SwitchApps,
+    /// Ctrl+C.
+    Copy,
+    /// Ctrl+X.
+    Cut,
+    /// Ctrl+V: the shared clipboard typed into the field.
+    Paste,
+    /// Ctrl+Z.
+    Undo,
+}
+
+/// The right softkeys that leave where they are (Esc presses them).
+const LEAVING: [&str; 5] = ["Done", "Cancel", "Back", "Close", "OK"];
+
+impl Shell {
+    /// A keyboard's action.
+    pub fn typed(&mut self, t: Typed) -> Action {
+        let own_field = matches!(self.screen, Screen::KeyEntry | Screen::AddPlace);
+        let field = self.kb_field().is_some();
+        match t {
+            Typed::Arrow(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) => {
+                self.input(Input::Key(k))
+            }
+            Typed::Arrow(_) => Action::Nothing,
+            Typed::Enter if own_field => {
+                self.field_done();
+                Action::Redraw
+            }
+            Typed::Enter if field => self.kb_event(rp_app::Event::Done),
+            Typed::Enter => self.input(Input::Key(Key::Enter)),
+            Typed::Char(c) if own_field => self.own_field(&[c], false),
+            Typed::Char(c) if field => self.kb_event(rp_app::Event::Char(c)),
+            Typed::Delete if own_field => self.own_field(&[], true),
+            Typed::Delete if field => self.kb_event(rp_app::Event::Delete),
+            Typed::Tab
+                if field
+                    && self
+                        .program
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.keyboard_next()) =>
+            {
+                self.kb_event(rp_app::Event::Done)
+            }
+            Typed::Paste if own_field || field => {
+                let clip = *self.clip.borrow();
+                let text = clip.get();
+                if text.is_empty() {
+                    self.show_notice("Clipboard empty");
+                    return Action::Redraw;
+                }
+                if own_field {
+                    return self.own_field(text, false);
+                }
+                let mut a = Action::Nothing;
+                for &c in text {
+                    a = self.kb_event(rp_app::Event::Char(c));
+                }
+                a
+            }
+            Typed::Copy | Typed::Cut | Typed::Undo if self.screen == Screen::Program => {
+                let s = match t {
+                    Typed::Copy => rp_app::Shortcut::Copy,
+                    Typed::Cut => rp_app::Shortcut::Cut,
+                    _ => rp_app::Shortcut::Undo,
+                };
+                self.program_event(rp_app::Event::Shortcut(s))
+            }
+            Typed::Back => self.back(),
+            Typed::Start => self.activate(Target::Start),
+            Typed::SwitchApps => match (self.screen, self.last_app) {
+                (Screen::Program, _) => self.input(Input::Key(Key::Home)),
+                (Screen::Today, Some(n)) if self.programs => Action::OpenProgram(n),
+                _ => Action::Nothing,
+            },
+            // Typing with nothing to type into, Tab without a next field,
+            // a shortcut outside a program: nothing.
+            _ => Action::Nothing,
+        }
+    }
+
+    /// Esc: closes the Start menu; in a program presses its right
+    /// softkey when that leaves (Done, Cancel, Back), else goes Home; on
+    /// the shell's own screens goes back; on Today, nothing.
+    fn back(&mut self) -> Action {
+        if self.menu_open {
+            self.set_menu(false);
+            return Action::Redraw;
+        }
+        match self.screen {
+            Screen::Today => Action::Nothing,
+            Screen::Program => {
+                if LEAVING.contains(&self.softkeys().1) {
+                    self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight))
+                } else {
+                    self.input(Input::Key(Key::Home))
+                }
+            }
+            _ => {
+                self.go_back();
+                Action::Redraw
+            }
+        }
+    }
+
+    /// Bytes typed into (or one deleted from) the shell's own field.
+    fn own_field(&mut self, bytes: &[u8], delete: bool) -> Action {
+        if delete {
+            self.typed_n = self.typed_n.saturating_sub(1);
+        } else {
+            self.type_bytes(bytes);
+        }
+        self.typed[self.typed_n..].fill(0);
+        self.field_changed();
+        Action::Redraw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::Typed;
+    use crate::tests::shell;
+    use crate::{Action, Input, Key, SOFT_LEFT, Screen};
+    use core::cell::RefCell;
+    use rp_draw::Frame;
+    use std::boxed::Box;
+    use std::vec::Vec;
+
+    std::thread_local! {
+        static SEEN: RefCell<Vec<rp_app::Event>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A program with a name field (when `field`), its right softkey
+    /// `right`; every event kept.
+    struct Typist {
+        field: bool,
+        right: &'static str,
+    }
+
+    impl rp_app::Program for Typist {
+        fn title(&self) -> &'static str {
+            "Typist"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", self.right)
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+        fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+            SEEN.with(|s| s.borrow_mut().push(e));
+            rp_app::Reply::Redraw
+        }
+        fn keyboard(&self) -> Option<rp_app::Field> {
+            self.field.then_some(rp_app::Field::Name)
+        }
+    }
+
+    fn seen() -> Vec<rp_app::Event> {
+        SEEN.with(|s| core::mem::take(&mut *s.borrow_mut()))
+    }
+
+    fn with(field: bool, right: &'static str) -> crate::Shell {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.open_program(Box::leak(Box::new(Typist { field, right })));
+        s.settle();
+        seen();
+        s
+    }
+
+    #[test]
+    fn typing_reaches_the_field_as_the_on_screen_keys_do() {
+        use rp_app::Event::{Char, Delete, Done, Shortcut};
+        let mut s = with(true, "Done");
+        for t in [
+            Typed::Char(b'h'),
+            Typed::Char(b'i'),
+            Typed::Delete,
+            Typed::Enter,
+        ] {
+            s.typed(t);
+        }
+        assert_eq!(seen(), [Char(b'h'), Char(b'i'), Delete, Done]);
+        // Ctrl+V: nothing on the clipboard says so; then its text typed
+        s.typed(Typed::Paste);
+        assert!(seen().is_empty());
+        *s.clip.borrow_mut() = rp_app::Text::of(b"ok");
+        s.typed(Typed::Paste);
+        assert_eq!(seen(), [Char(b'o'), Char(b'k')]);
+        // Ctrl+C, X, Z: to the program
+        for t in [Typed::Copy, Typed::Cut, Typed::Undo] {
+            s.typed(t);
+        }
+        assert_eq!(
+            seen(),
+            [
+                Shortcut(rp_app::Shortcut::Copy),
+                Shortcut(rp_app::Shortcut::Cut),
+                Shortcut(rp_app::Shortcut::Undo)
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_field_letters_type_nothing_and_enter_is_the_dpads() {
+        let mut s = with(false, "Done");
+        assert_eq!(s.typed(Typed::Char(b'x')), Action::Nothing);
+        assert_eq!(s.typed(Typed::Tab), Action::Nothing);
+        s.typed(Typed::Enter);
+        assert_eq!(seen(), [rp_app::Event::Key(rp_app::Key::Enter)]);
+        s.typed(Typed::Arrow(Key::Down));
+        assert_eq!(seen(), [rp_app::Event::Key(rp_app::Key::Down)]);
+    }
+
+    #[test]
+    fn esc_presses_a_leaving_softkey_or_goes_home() {
+        let mut s = with(false, "Done");
+        s.typed(Typed::Back);
+        assert_eq!(seen(), [rp_app::Event::Key(rp_app::Key::SoftRight)]);
+        // a right softkey that doesn't leave (a menu): Esc goes Home
+        let mut s = with(false, "Menu");
+        s.typed(Typed::Back);
+        assert!(seen().is_empty(), "the menu not opened");
+        s.settle();
+        assert_eq!(s.screen(), Screen::Today);
+        // on Today: nothing
+        assert_eq!(s.typed(Typed::Back), Action::Nothing);
+    }
+
+    #[test]
+    fn the_windows_key_opens_start_and_esc_closes_it() {
+        let mut s = shell(true);
+        s.typed(Typed::Start);
+        assert!(s.menu_open());
+        s.typed(Typed::Back);
+        assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn alt_tab_goes_between_today_and_the_last_program() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        assert_eq!(
+            s.typed(Typed::SwitchApps),
+            Action::Nothing,
+            "none opened yet"
+        );
+        // Today's left softkey opens Calendar: remembered
+        let (x, y) = (SOFT_LEFT.x + 20, SOFT_LEFT.y + 20);
+        s.input(Input::PenDown { x, y });
+        assert_eq!(s.input(Input::PenUp { x, y }), Action::OpenProgram(0));
+        s.open_program(Box::leak(Box::new(Typist {
+            field: false,
+            right: "Done",
+        })));
+        s.settle();
+        // from the program: Today; from Today: the program again
+        s.typed(Typed::SwitchApps);
+        s.settle();
+        assert_eq!(s.screen(), Screen::Today);
+        assert_eq!(s.typed(Typed::SwitchApps), Action::OpenProgram(0));
+    }
+
+    #[test]
+    fn arrows_are_the_dpads_keys() {
+        let (mut a, mut b) = (shell(true), shell(true));
+        for k in [Key::Down, Key::Right, Key::Up, Key::Left] {
+            assert_eq!(a.typed(Typed::Arrow(k)), b.input(Input::Key(k)));
+        }
+        assert_eq!(a.typed(Typed::Arrow(Key::Home)), Action::Nothing);
+    }
+}

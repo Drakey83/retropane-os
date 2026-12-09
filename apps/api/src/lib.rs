@@ -198,6 +198,20 @@ pub enum Event {
     Done,
     /// The keyboard strip's suggestion `n` was tapped.
     Suggestion(u8),
+    /// A keyboard's shortcut (ADR-0033 P5's contextual tier, Ctrl+C, X
+    /// or Z) for the program to act on; one it has no use for is ignored.
+    Shortcut(Shortcut),
+}
+
+/// A keyboard shortcut a program may act on ([`Event::Shortcut`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shortcut {
+    /// Ctrl+C.
+    Copy,
+    /// Ctrl+X.
+    Cut,
+    /// Ctrl+Z.
+    Undo,
 }
 
 /// What a text field holds: the keyboard follows it (design-language.md
