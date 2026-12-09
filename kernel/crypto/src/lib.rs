@@ -16,6 +16,7 @@ pub mod chacha;
 pub mod hkdf;
 pub mod poly1305;
 pub mod sha1;
+pub mod sha512;
 pub mod wpa;
 pub mod x25519;
 
