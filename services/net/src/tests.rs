@@ -368,3 +368,368 @@ fn a_lease_without_a_server_renews_by_broadcast() {
     let (_, to) = sent(c.on_tick(300_000, &mut out));
     assert_eq!(to, None);
 }
+
+mod tcp {
+    use crate::ip::{self, HEADER};
+    use crate::tcp::{
+        ACK_DELAY, End, INITIAL_WINDOW, MSS, RTO_INITIAL, State, TCP_HEADER, TIME_WAIT, Tcp, flag,
+        parse,
+    };
+    use crate::{Ip, fold, sum};
+
+    const ME: (Ip, u16) = ([10, 0, 0, 2], 49_152);
+    const PEER: (Ip, u16) = ([10, 0, 0, 1], 443);
+    const ISS: u32 = 0xFFFF_FF00; // wraps inside the tests
+    const IRS: u32 = 7_000;
+
+    /// A segment from the peer as a whole IPv4 packet.
+    fn from_peer(
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        window: u16,
+        data: &[u8],
+        mss: Option<u16>,
+    ) -> Vec<u8> {
+        let opt = if mss.is_some() { 4 } else { 0 };
+        let tl = TCP_HEADER + opt + data.len();
+        let mut b = vec![0u8; HEADER + tl];
+        ip::header(&mut b, (PEER.0, ME.0), 6, 1, tl);
+        let t = &mut b[HEADER..];
+        t[0..2].copy_from_slice(&PEER.1.to_be_bytes());
+        t[2..4].copy_from_slice(&ME.1.to_be_bytes());
+        t[4..8].copy_from_slice(&seq.to_be_bytes());
+        t[8..12].copy_from_slice(&ack.to_be_bytes());
+        t[12] = (((TCP_HEADER + opt) / 4) as u8) << 4;
+        t[13] = flags;
+        t[14..16].copy_from_slice(&window.to_be_bytes());
+        if let Some(m) = mss {
+            t[20..24].copy_from_slice(&[2, 4, (m >> 8) as u8, m as u8]);
+        }
+        t[TCP_HEADER + opt..].copy_from_slice(data);
+        let c = fold(sum(ip::pseudo(PEER.0, ME.0, 6, tl), t));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        b
+    }
+
+    type Conn = Tcp<65_536, 8_192>;
+
+    /// Every packet `poll` has now, read back as segments (owned).
+    /// A segment we sent: sequence, ACK, flags, data, MSS option.
+    type Sent = (u32, u32, u8, Vec<u8>, Option<u16>);
+
+    fn sent(c: &mut Conn, now: u64) -> Vec<Sent> {
+        let mut v = Vec::new();
+        let mut out = [0u8; 1600];
+        while let Some(n) = c.poll(now, &mut out) {
+            let p = ip::parse(&out[..n]).unwrap();
+            assert_eq!((p.src, p.dst), (ME.0, PEER.0));
+            let s = parse(&p).expect("our checksum holds");
+            v.push((s.seq, s.ack, s.flags, s.data.to_vec(), s.mss));
+        }
+        v
+    }
+
+    fn give(c: &mut Conn, now: u64, b: &[u8]) {
+        c.input(now, &ip::parse(b).unwrap());
+    }
+
+    /// Connected, the peer's MSS 1000 and window 60,000.
+    fn open() -> Conn {
+        let mut c = Conn::connect(ME, PEER, ISS);
+        let s = sent(&mut c, 0);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].0, s[0].2, s[0].4), (ISS, flag::SYN, Some(MSS)));
+        give(
+            &mut c,
+            30,
+            &from_peer(
+                IRS,
+                ISS.wrapping_add(1),
+                flag::SYN | flag::ACK,
+                60_000,
+                &[],
+                Some(1000),
+            ),
+        );
+        assert_eq!(c.state(), State::Established);
+        let s = sent(&mut c, 30);
+        assert_eq!((s[0].1, s[0].2), (IRS + 1, flag::ACK));
+        c
+    }
+
+    #[test]
+    fn the_handshake_takes_the_peers_mss_and_opens_ten_segments() {
+        let mut c = open();
+        assert_eq!(c.cwnd(), INITIAL_WINDOW * 1000);
+        // The first RTT sample (30 ms) sets the timer to its floor.
+        assert_eq!(c.rto(), 200);
+        assert_eq!(c.write(&[7u8; 30_000]), 30_000);
+        let s = sent(&mut c, 31);
+        assert_eq!(s.len(), 10, "ten segments before the first ACK");
+        assert!(s.iter().all(|x| x.3.len() == 1000));
+        assert_eq!(s[1].0, ISS.wrapping_add(1 + 1000), "sequence wraps cleanly");
+    }
+
+    #[test]
+    fn a_lost_segment_is_resent_on_three_duplicate_acks_without_a_timer() {
+        let mut c = open();
+        c.write(&[1u8; 20_000]);
+        let s = sent(&mut c, 31);
+        let base = ISS.wrapping_add(1);
+        // Segment 0 arrives, segment 1 is lost, 2-4 arrive: one ACK and
+        // three duplicates of it.
+        let ack1 = base.wrapping_add(1000);
+        for _ in 0..4 {
+            give(
+                &mut c,
+                40,
+                &from_peer(IRS + 1, ack1, flag::ACK, 60_000, &[], None),
+            );
+        }
+        let r = sent(&mut c, 40);
+        assert_eq!(r[0].0, s[1].0, "the hole, first");
+        assert_eq!(r[0].3.len(), 1000);
+        // The hole filled: everything up to the flight's end acknowledged.
+        let end = s.last().map(|x| x.0.wrapping_add(1000)).unwrap();
+        give(
+            &mut c,
+            60,
+            &from_peer(IRS + 1, end, flag::ACK, 60_000, &[], None),
+        );
+        assert_eq!(c.state(), State::Established);
+    }
+
+    #[test]
+    fn silence_resends_from_the_oldest_byte_and_backs_off() {
+        let mut c = open();
+        c.write(&[2u8; 3000]);
+        let s = sent(&mut c, 31);
+        assert_eq!(s.len(), 3);
+        let rto = c.rto();
+        assert!(sent(&mut c, 31 + rto - 1).is_empty());
+        let r = sent(&mut c, 31 + rto);
+        assert_eq!(r.len(), 1, "one segment: the window collapsed to one");
+        assert_eq!(r[0].0, s[0].0);
+        assert_eq!(c.cwnd(), 1000);
+        assert_eq!(c.rto(), 2 * rto);
+    }
+
+    #[test]
+    fn a_blind_reset_is_challenged_and_only_the_exact_one_ends_it() {
+        let mut c = open();
+        give(
+            &mut c,
+            50,
+            &from_peer(IRS + 1 + 500, 0, flag::RST, 0, &[], None),
+        );
+        assert_eq!(c.state(), State::Established);
+        let s = sent(&mut c, 50);
+        assert_eq!((s[0].1, s[0].2), (IRS + 1, flag::ACK), "challenge ACK");
+        // A SYN on the open connection: a challenge ACK, not a reset.
+        give(&mut c, 51, &from_peer(IRS + 1, 0, flag::SYN, 0, &[], None));
+        assert_eq!(sent(&mut c, 51).len(), 1);
+        assert_eq!(c.state(), State::Established);
+        // Far outside the window: nothing at all.
+        give(
+            &mut c,
+            52,
+            &from_peer(IRS + 900_000, 0, flag::RST, 0, &[], None),
+        );
+        assert!(sent(&mut c, 52).is_empty());
+        give(&mut c, 53, &from_peer(IRS + 1, 0, flag::RST, 0, &[], None));
+        assert_eq!(c.state(), State::Closed(End::Reset));
+    }
+
+    #[test]
+    fn data_is_read_in_order_acked_every_second_segment_and_a_gap_asks_again() {
+        let mut c = open();
+        give(
+            &mut c,
+            40,
+            &from_peer(
+                IRS + 1,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                b"hello ",
+                None,
+            ),
+        );
+        assert!(sent(&mut c, 40).is_empty(), "a lone segment waits");
+        assert_eq!(c.timer(), Some(40 + ACK_DELAY));
+        give(
+            &mut c,
+            41,
+            &from_peer(
+                IRS + 7,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                b"world",
+                None,
+            ),
+        );
+        let s = sent(&mut c, 41);
+        assert_eq!(s[0].1, IRS + 12, "the second at once");
+        // A segment past a hole: dropped, the ACK repeated.
+        give(
+            &mut c,
+            42,
+            &from_peer(
+                IRS + 20,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                b"later",
+                None,
+            ),
+        );
+        let s = sent(&mut c, 42);
+        assert_eq!(s[0].1, IRS + 12);
+        // A repeat of what's in: trimmed, the new part taken.
+        give(
+            &mut c,
+            43,
+            &from_peer(
+                IRS + 7,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                b"world!",
+                None,
+            ),
+        );
+        let mut b = [0u8; 32];
+        let n = c.read(&mut b);
+        assert_eq!(&b[..n], b"hello world!");
+    }
+
+    #[test]
+    fn our_close_runs_through_time_wait_and_theirs_through_last_ack() {
+        let mut c = open();
+        c.write(b"bye");
+        c.close();
+        let s = sent(&mut c, 40);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[1].2, flag::FIN | flag::ACK);
+        assert_eq!(c.state(), State::FinWait1);
+        let fin = s[1].0;
+        give(
+            &mut c,
+            50,
+            &from_peer(IRS + 1, fin.wrapping_add(1), flag::ACK, 60_000, &[], None),
+        );
+        assert_eq!(c.state(), State::FinWait2);
+        give(
+            &mut c,
+            60,
+            &from_peer(
+                IRS + 1,
+                fin.wrapping_add(1),
+                flag::FIN | flag::ACK,
+                60_000,
+                &[],
+                None,
+            ),
+        );
+        assert_eq!(c.state(), State::TimeWait);
+        assert_eq!(sent(&mut c, 60)[0].1, IRS + 2);
+        assert!(sent(&mut c, 60 + TIME_WAIT - 1).is_empty());
+        assert_eq!(c.state(), State::TimeWait);
+        sent(&mut c, 60 + TIME_WAIT);
+        assert_eq!(c.state(), State::Closed(End::Done));
+
+        let mut c = open();
+        give(
+            &mut c,
+            40,
+            &from_peer(
+                IRS + 1,
+                ISS.wrapping_add(1),
+                flag::FIN | flag::ACK,
+                60_000,
+                b"x",
+                None,
+            ),
+        );
+        assert_eq!(c.state(), State::CloseWait);
+        assert!(!c.finished(), "the last byte not yet read");
+        c.read(&mut [0u8; 4]);
+        assert!(c.finished());
+        c.close();
+        let s = sent(&mut c, 41);
+        assert_eq!(c.state(), State::LastAck);
+        let fin = s.last().unwrap().0;
+        give(
+            &mut c,
+            45,
+            &from_peer(IRS + 3, fin.wrapping_add(1), flag::ACK, 60_000, &[], None),
+        );
+        assert_eq!(c.state(), State::Closed(End::Done));
+    }
+
+    #[test]
+    fn a_refused_connection_ends_and_a_silent_one_times_out() {
+        let mut c = Conn::connect(ME, PEER, ISS);
+        sent(&mut c, 0);
+        // An RST without the right ACK is passed over; with it, refused.
+        give(
+            &mut c,
+            5,
+            &from_peer(0, 1234, flag::RST | flag::ACK, 0, &[], None),
+        );
+        assert_eq!(c.state(), State::SynSent);
+        give(
+            &mut c,
+            6,
+            &from_peer(0, ISS.wrapping_add(1), flag::RST | flag::ACK, 0, &[], None),
+        );
+        assert_eq!(c.state(), State::Closed(End::Reset));
+
+        let mut c = Conn::connect(ME, PEER, ISS);
+        let mut now = 0;
+        let mut syns = 0;
+        loop {
+            syns += sent(&mut c, now).len();
+            match c.timer() {
+                Some(t) => now = t,
+                None => break,
+            }
+        }
+        assert_eq!(c.state(), State::Closed(End::TimedOut));
+        assert_eq!(syns, 1 + 8);
+        assert!(now > RTO_INITIAL * 100, "backed off");
+    }
+
+    #[test]
+    fn random_segments_never_panic() {
+        let mut seed = 0xC0FF_EE11_u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..3_000 {
+            let mut c = open();
+            c.write(&[3u8; 5000]);
+            let mut now = 40;
+            for _ in 0..20 {
+                now += u64::from(rnd() % 300);
+                let near = |x: u32, r: u32| x.wrapping_add(r % 4000).wrapping_sub(2000);
+                let seq = near(IRS + 1, rnd());
+                let ack = near(ISS.wrapping_add(1), rnd());
+                let flags = (rnd() & 0x1F) as u8;
+                let data = vec![9u8; (rnd() % 1500) as usize];
+                give(
+                    &mut c,
+                    now,
+                    &from_peer(seq, ack, flags, rnd() as u16, &data, None),
+                );
+                sent(&mut c, now);
+                c.read(&mut [0u8; 4096]);
+            }
+        }
+    }
+}

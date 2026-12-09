@@ -301,7 +301,7 @@ tested on the host.
 - [ ] Native ACX100 driver; firmware extracted by `romdump` *(the core built 2026-12-06, `drivers/acx100`: window, firmware check and download with read-back, start, command mailbox, radio upload; tested on a chip model; R569)*
 - [ ] 802.11 MAC, scanning, WPA2-PSK in software *(WPA2-Personal's keys built 2026-12-06 in `rp-crypto`: SHA-1, HMAC-SHA1, the passphrase's PBKDF2 at two compressions a round, the PRF, the pairwise keys, the EAPOL-Key MIC; the IEEE's Annex J vectors pass; AES-128, CCMP's CCM and the group key's unwrap the same day, FIPS 197, RFC 3610 and RFC 3394 vectors pass; 2026-12-09 in the emulator: joining (JOIN, open authentication, association), WPA2-Personal's join and 4-way handshake against xtask's access point over the model's air, CCMP data frames in place (the IEEE's Annex J.6.4 vector) each way and by the group key)*
 - [ ] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames
-- [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3 *(`rp-net` started 2026-12-09: ARP and its cache, IPv4, ICMP echo, UDP, a DHCP client with Rapid Commit, INIT-REBOOT and renewal, host-tested; TCP, IPv6, DNS, mDNS and TLS to do)*
+- [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3 *(`rp-net` started 2026-12-09: ARP and its cache, IPv4, ICMP echo, UDP, a DHCP client with Rapid Commit, INIT-REBOOT and renewal, host-tested; TCP's client 2026-12-09: IW10, ACK every second segment or 40 ms, RFC 6298 timing with a 200 ms floor, NewReno, RFC 5961's reset and SYN checks; SACK, IPv6, DNS, mDNS and TLS to do)*
 - [ ] Winsock in the CE Personality
 
 **Exit:** the device joins a WPA2 network and a WPA3-only network and does HTTPS on the real hardware.

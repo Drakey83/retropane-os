@@ -28,6 +28,7 @@
 pub mod arp;
 pub mod dhcp;
 pub mod ip;
+pub mod tcp;
 
 /// An IPv4 address.
 pub type Ip = [u8; 4];

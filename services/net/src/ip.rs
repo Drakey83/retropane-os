@@ -90,7 +90,7 @@ pub fn header(out: &mut [u8], (src, dst): (Ip, Ip), proto: u8, id: u16, len: usi
 }
 
 /// The UDP/TCP pseudo-header's sum.
-fn pseudo(src: Ip, dst: Ip, proto: u8, len: usize) -> u32 {
+pub(crate) fn pseudo(src: Ip, dst: Ip, proto: u8, len: usize) -> u32 {
     let s = sum(0, &src);
     let s = sum(s, &dst);
     s + u32::from(proto) + len as u32

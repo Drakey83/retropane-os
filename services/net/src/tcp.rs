@@ -1,0 +1,761 @@
+//! TCP, the client side (RFC 9293), one connection as a machine with no
+//! I/O and no allocation: `input` takes the peer's segments, `poll` gives
+//! the next IPv4 packet to send, `timer` says when to call `poll` again.
+//! Connect only: this OS opens no listening port (ADR-0020's tools, the
+//! dock relay and the apps all connect out).
+//!
+//! Rule 0 (Windows Mobile 5's TCP, CE's 2005 Reno; ours; why it wins):
+//! - **Start:** CE sends 2 segments before the first ACK. Ours sends 10
+//!   (RFC 6928): a page's first 14 KB in one round trip, not three.
+//! - **ACKs:** CE delays every ACK up to 200 ms. Ours acknowledges every
+//!   second segment at once and a lone one after 40 ms: the sender's
+//!   window opens as fast as the data comes.
+//! - **Loss:** CE's minimum retransmit time is a second. Ours is RFC
+//!   6298's estimate with a 200 ms floor (as Linux), and NewReno fast
+//!   recovery (RFC 6582) resends each hole on the duplicate ACKs without
+//!   waiting for a timer.
+//! - **Resets:** CE takes any RST inside the window, so anyone who can
+//!   guess a port pair and land in the window ends the connection. Ours
+//!   takes only an RST at exactly the next sequence and answers one
+//!   inside the window, or a SYN, with a challenge ACK (RFC 5961).
+//! - **The first sequence** is the caller's, from ADR-0029's generator
+//!   (RFC 6528), never a clock.
+//!
+//! Not yet: SACK, out-of-order holding (a segment past a hole is dropped
+//! and the duplicate ACK asks for the hole), window scaling (the windows
+//! here are under 64 KB).
+
+use crate::ip::{self, HEADER, Packet};
+use crate::{Ip, fold, sum};
+
+/// TCP's protocol number.
+pub const PROTO: u8 = 6;
+/// The header without options.
+pub const TCP_HEADER: usize = 20;
+/// The segment size this host takes (a 1500-byte link less 40).
+pub const MSS: u16 = 1460;
+/// The segment size assumed when the peer names none (RFC 9293).
+pub const DEFAULT_MSS: u16 = 536;
+/// The initial window, in segments (RFC 6928).
+pub const INITIAL_WINDOW: u32 = 10;
+/// The retransmit time's floor, ms.
+pub const RTO_MIN: u64 = 200;
+/// Its ceiling, ms.
+pub const RTO_MAX: u64 = 60_000;
+/// Before the first measurement, ms (RFC 6298).
+pub const RTO_INITIAL: u64 = 1_000;
+/// A lone segment's ACK waits this long, ms.
+pub const ACK_DELAY: u64 = 40;
+/// TIME-WAIT, ms (twice a 30 s segment lifetime).
+pub const TIME_WAIT: u64 = 60_000;
+/// Retransmits before a connection is given up.
+pub const RETRIES: u8 = 8;
+
+/// Header flags.
+pub mod flag {
+    /// No more data from the sender.
+    pub const FIN: u8 = 0x01;
+    /// Synchronise sequence numbers.
+    pub const SYN: u8 = 0x02;
+    /// Reset.
+    pub const RST: u8 = 0x04;
+    /// Push.
+    pub const PSH: u8 = 0x08;
+    /// The acknowledgment field counts.
+    pub const ACK: u8 = 0x10;
+}
+
+/// Where a connection is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    /// SYN sent.
+    SynSent,
+    /// Open both ways.
+    Established,
+    /// Our FIN sent.
+    FinWait1,
+    /// Our FIN acknowledged; theirs awaited.
+    FinWait2,
+    /// Theirs received; ours not yet sent.
+    CloseWait,
+    /// Both sent at once; ours not yet acknowledged.
+    Closing,
+    /// Theirs received, ours sent and not yet acknowledged.
+    LastAck,
+    /// Both done; waiting out stray segments.
+    TimeWait,
+    /// Over.
+    Closed(End),
+}
+
+/// How a connection ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    /// Both sides closed.
+    Done,
+    /// The peer reset it (refused, when connecting).
+    Reset,
+    /// No answer after [`RETRIES`].
+    TimedOut,
+}
+
+/// A segment read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Segment<'a> {
+    /// Source port.
+    pub sport: u16,
+    /// Destination port.
+    pub dport: u16,
+    /// Sequence number.
+    pub seq: u32,
+    /// Acknowledgment number.
+    pub ack: u32,
+    /// Flags.
+    pub flags: u8,
+    /// The window offered.
+    pub window: u16,
+    /// The MSS option, when present.
+    pub mss: Option<u16>,
+    /// The data.
+    pub data: &'a [u8],
+}
+
+/// Reads a TCP segment from an IPv4 packet, its checksum checked.
+pub fn parse<'a>(p: &Packet<'a>) -> Result<Segment<'a>, ip::Bad> {
+    let t = p.payload;
+    if p.proto != PROTO || t.len() < TCP_HEADER {
+        return Err(ip::Bad::Malformed);
+    }
+    let off = usize::from(t[12] >> 4) * 4;
+    if off < TCP_HEADER || off > t.len() {
+        return Err(ip::Bad::Malformed);
+    }
+    if fold(sum(ip::pseudo(p.src, p.dst, PROTO, t.len()), t)) != 0 {
+        return Err(ip::Bad::Checksum);
+    }
+    let mut mss = None;
+    let mut o = &t[TCP_HEADER..off];
+    while let [k, rest @ ..] = o {
+        match *k {
+            0 => break,
+            1 => o = rest,
+            _ => {
+                let [l, rest2 @ ..] = rest else { break };
+                let l = usize::from(*l);
+                if l < 2 || l - 2 > rest2.len() {
+                    break;
+                }
+                if *k == 2 && l == 4 {
+                    mss = Some(u16::from_be_bytes([rest2[0], rest2[1]]));
+                }
+                o = &rest2[l - 2..];
+            }
+        }
+    }
+    let be16 = |i: usize| u16::from_be_bytes([t[i], t[i + 1]]);
+    let be32 = |i: usize| u32::from_be_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+    Ok(Segment {
+        sport: be16(0),
+        dport: be16(2),
+        seq: be32(4),
+        ack: be32(8),
+        flags: t[13],
+        window: be16(14),
+        mss,
+        data: &t[off..],
+    })
+}
+
+/// `a` before `b` in sequence space.
+const fn lt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+
+const fn le(a: u32, b: u32) -> bool {
+    !lt(b, a)
+}
+
+/// One connection, with `TX` bytes to send and `RX` received.
+pub struct Tcp<const TX: usize, const RX: usize> {
+    state: State,
+    local: (Ip, u16),
+    remote: (Ip, u16),
+    iss: u32,
+    snd_una: u32,
+    snd_nxt: u32,
+    snd_max: u32,
+    snd_wnd: u32,
+    wl: (u32, u32),
+    rcv_nxt: u32,
+    /// Unacknowledged and unsent data, from `snd_una` (the SYN aside).
+    tx: [u8; TX],
+    tx_len: usize,
+    rx: [u8; RX],
+    rx_len: usize,
+    mss: u32,
+    cwnd: u32,
+    ssthresh: u32,
+    dupacks: u8,
+    recover: Option<u32>,
+    resend_hole: bool,
+    srtt: Option<(u64, u64)>,
+    rto: u64,
+    timing: Option<(u32, u64)>,
+    rto_at: Option<u64>,
+    retries: u8,
+    ack_now: bool,
+    ack_at: Option<u64>,
+    unacked_segs: u8,
+    fin_queued: bool,
+    time_wait_end: u64,
+    id: u16,
+}
+
+impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
+    /// A connection from `local` to `remote`, its first sequence `iss`
+    /// (random, ADR-0029): the next `poll` sends the SYN.
+    #[must_use]
+    pub fn connect(local: (Ip, u16), remote: (Ip, u16), iss: u32) -> Self {
+        Self {
+            state: State::SynSent,
+            local,
+            remote,
+            iss,
+            snd_una: iss,
+            snd_nxt: iss,
+            snd_max: iss,
+            snd_wnd: 0,
+            wl: (0, 0),
+            rcv_nxt: 0,
+            tx: [0; TX],
+            tx_len: 0,
+            rx: [0; RX],
+            rx_len: 0,
+            mss: u32::from(DEFAULT_MSS),
+            cwnd: 0,
+            ssthresh: u32::MAX,
+            dupacks: 0,
+            recover: None,
+            resend_hole: false,
+            srtt: None,
+            rto: RTO_INITIAL,
+            timing: None,
+            rto_at: None,
+            retries: 0,
+            ack_now: false,
+            ack_at: None,
+            unacked_segs: 0,
+            fin_queued: false,
+            time_wait_end: 0,
+            id: (iss >> 16) as u16,
+        }
+    }
+
+    /// Where it is.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// The retransmit time now, ms.
+    #[must_use]
+    pub const fn rto(&self) -> u64 {
+        self.rto
+    }
+
+    /// The congestion window, bytes.
+    #[must_use]
+    pub const fn cwnd(&self) -> u32 {
+        self.cwnd
+    }
+
+    /// Queues data to send: how much was taken (the buffer's room).
+    pub fn write(&mut self, data: &[u8]) -> usize {
+        if !matches!(
+            self.state,
+            State::SynSent | State::Established | State::CloseWait
+        ) || self.fin_queued
+        {
+            return 0;
+        }
+        let n = data.len().min(TX - self.tx_len);
+        self.tx[self.tx_len..self.tx_len + n].copy_from_slice(&data[..n]);
+        self.tx_len += n;
+        n
+    }
+
+    /// Takes received data: how much.
+    pub fn read(&mut self, out: &mut [u8]) -> usize {
+        let n = out.len().min(self.rx_len);
+        out[..n].copy_from_slice(&self.rx[..n]);
+        self.rx.copy_within(n..self.rx_len, 0);
+        let was_full = self.rx_len == RX;
+        self.rx_len -= n;
+        // A window that opens from shut is said at once.
+        if was_full && n > 0 {
+            self.ack_now = true;
+        }
+        n
+    }
+
+    /// Whether the peer has closed its side and every byte has been read.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.rx_len == 0
+            && matches!(
+                self.state,
+                State::CloseWait
+                    | State::LastAck
+                    | State::Closing
+                    | State::TimeWait
+                    | State::Closed(_)
+            )
+    }
+
+    /// Closes our side once the queued data is sent.
+    pub fn close(&mut self) {
+        self.fin_queued = true;
+    }
+
+    /// When `poll` next has something to do (ms), `None` when nothing
+    /// waits on time.
+    #[must_use]
+    pub fn timer(&self) -> Option<u64> {
+        if self.state == State::TimeWait {
+            return Some(self.time_wait_end);
+        }
+        match (self.rto_at, self.ack_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn window(&self) -> u16 {
+        (RX - self.rx_len).min(0xFFFF) as u16
+    }
+
+    fn in_flight(&self) -> u32 {
+        self.snd_nxt.wrapping_sub(self.snd_una)
+    }
+
+    /// Data bytes from `snd_una` (the SYN's sequence not counted).
+    fn syn_unacked(&self) -> u32 {
+        u32::from(self.snd_una == self.iss)
+    }
+
+    /// Our FIN's sequence while it is queued or unacknowledged (none
+    /// once it is acknowledged: FIN-WAIT-2, TIME-WAIT, closed).
+    fn fin_seq(&self) -> Option<u32> {
+        let acked = matches!(
+            self.state,
+            State::FinWait2 | State::TimeWait | State::Closed(_)
+        );
+        (self.fin_queued && !acked).then(|| {
+            self.snd_una
+                .wrapping_add(self.syn_unacked())
+                .wrapping_add(self.tx_len as u32)
+        })
+    }
+
+    /// Takes a segment from the peer (an IPv4 packet already read).
+    pub fn input(&mut self, now: u64, p: &Packet<'_>) {
+        if p.src != self.remote.0 || p.dst != self.local.0 {
+            return;
+        }
+        let Ok(s) = parse(p) else { return };
+        if s.sport != self.remote.1 || s.dport != self.local.1 {
+            return;
+        }
+        if matches!(self.state, State::Closed(_)) {
+            return;
+        }
+        let has = |f: u8| s.flags & f != 0;
+        if self.state == State::SynSent {
+            if has(flag::ACK) && s.ack != self.iss.wrapping_add(1) {
+                return;
+            }
+            if has(flag::RST) {
+                if has(flag::ACK) {
+                    self.end(End::Reset);
+                }
+                return;
+            }
+            if has(flag::SYN) && has(flag::ACK) {
+                self.rcv_nxt = s.seq.wrapping_add(1);
+                self.snd_una = s.ack;
+                self.snd_nxt = self.snd_nxt.max(s.ack);
+                self.wl = (s.seq, s.ack);
+                self.snd_wnd = u32::from(s.window);
+                self.mss = u32::from(s.mss.unwrap_or(DEFAULT_MSS).clamp(64, MSS));
+                self.cwnd = INITIAL_WINDOW * self.mss;
+                if let Some((at, t0)) = self.timing.take()
+                    && at == self.iss
+                {
+                    self.sample(now.saturating_sub(t0));
+                }
+                self.retries = 0;
+                self.rto_at = None;
+                self.state = State::Established;
+                self.ack_now = true;
+            }
+            return;
+        }
+        let seg_len = s.data.len() as u32 + u32::from(has(flag::SYN)) + u32::from(has(flag::FIN));
+        let wnd = u32::from(self.window());
+        let acceptable = match (seg_len, wnd) {
+            (0, 0) => s.seq == self.rcv_nxt,
+            (0, _) => le(self.rcv_nxt, s.seq) && lt(s.seq, self.rcv_nxt.wrapping_add(wnd)),
+            (_, 0) => false,
+            (_, _) => {
+                let last = s.seq.wrapping_add(seg_len - 1);
+                (le(self.rcv_nxt, s.seq) && lt(s.seq, self.rcv_nxt.wrapping_add(wnd)))
+                    || (le(self.rcv_nxt, last) && lt(last, self.rcv_nxt.wrapping_add(wnd)))
+            }
+        };
+        if has(flag::RST) {
+            // RFC 5961 3.2: exactly the next sequence resets; inside the
+            // window, a challenge ACK; anything else, nothing.
+            if s.seq == self.rcv_nxt {
+                self.end(End::Reset);
+            } else if acceptable {
+                self.ack_now = true;
+            }
+            return;
+        }
+        if !acceptable {
+            self.ack_now = true;
+            return;
+        }
+        if has(flag::SYN) {
+            // RFC 5961 4.2: a SYN on an open connection gets a challenge
+            // ACK, never a reset.
+            self.ack_now = true;
+            return;
+        }
+        if !has(flag::ACK) {
+            return;
+        }
+        if lt(self.snd_max, s.ack) {
+            self.ack_now = true;
+            return;
+        }
+        self.take_ack(now, &s);
+        if self.state == State::TimeWait || matches!(self.state, State::Closed(_)) {
+            if has(flag::FIN) {
+                self.ack_now = true;
+            }
+            return;
+        }
+        self.take_data(now, &s);
+    }
+
+    fn take_ack(&mut self, now: u64, s: &Segment<'_>) {
+        if lt(self.wl.0, s.seq) || (self.wl.0 == s.seq && le(self.wl.1, s.ack)) {
+            self.snd_wnd = u32::from(s.window);
+            self.wl = (s.seq, s.ack);
+        }
+        if lt(self.snd_una, s.ack) {
+            let acked = s.ack.wrapping_sub(self.snd_una);
+            let fin_acked = self.fin_seq().is_some_and(|f| s.ack == f.wrapping_add(1));
+            let data = (acked - u32::from(fin_acked)) as usize;
+            let data = data.min(self.tx_len);
+            self.tx.copy_within(data..self.tx_len, 0);
+            self.tx_len -= data;
+            self.snd_una = s.ack;
+            if lt(self.snd_nxt, self.snd_una) {
+                self.snd_nxt = self.snd_una;
+            }
+            if let Some((at, t0)) = self.timing
+                && lt(at, s.ack)
+            {
+                self.timing = None;
+                self.sample(now.saturating_sub(t0));
+            }
+            self.retries = 0;
+            match self.recover {
+                Some(r) if lt(s.ack, r) => {
+                    // A partial ACK: the next hole, at once (RFC 6582).
+                    self.resend_hole = true;
+                    self.cwnd = self.cwnd.saturating_sub(acked).max(self.mss) + self.mss;
+                }
+                Some(_) => {
+                    self.recover = None;
+                    self.cwnd = self.ssthresh;
+                }
+                None if self.cwnd < self.ssthresh => self.cwnd += acked.min(self.mss),
+                None => self.cwnd += (self.mss * self.mss / self.cwnd.max(1)).max(1),
+            }
+            self.dupacks = 0;
+            self.rto_at = (self.in_flight() > 0).then_some(now + self.rto);
+            if fin_acked {
+                self.state = match self.state {
+                    State::FinWait1 => State::FinWait2,
+                    State::Closing => {
+                        self.time_wait_end = now + TIME_WAIT;
+                        State::TimeWait
+                    }
+                    State::LastAck => State::Closed(End::Done),
+                    s => s,
+                };
+                if matches!(
+                    self.state,
+                    State::Closed(_) | State::TimeWait | State::FinWait2
+                ) {
+                    self.rto_at = None;
+                }
+            }
+        } else if s.ack == self.snd_una
+            && s.data.is_empty()
+            && s.flags & flag::FIN == 0
+            && self.in_flight() > 0
+            && u32::from(s.window) == self.snd_wnd
+        {
+            self.dupacks = self.dupacks.saturating_add(1);
+            match (self.dupacks, self.recover) {
+                (3, None) => {
+                    self.ssthresh = (self.in_flight() / 2).max(2 * self.mss);
+                    self.recover = Some(self.snd_max);
+                    self.cwnd = self.ssthresh + 3 * self.mss;
+                    self.resend_hole = true;
+                    self.timing = None;
+                }
+                (d, Some(_)) if d > 3 => self.cwnd += self.mss,
+                _ => {}
+            }
+        }
+    }
+
+    fn take_data(&mut self, now: u64, s: &Segment<'_>) {
+        let mut data = s.data;
+        let mut seq = s.seq;
+        // The part already received is trimmed.
+        if lt(seq, self.rcv_nxt) {
+            let skip = self.rcv_nxt.wrapping_sub(seq) as usize;
+            data = data.get(skip..).unwrap_or(&[]);
+            seq = self.rcv_nxt;
+        }
+        if !data.is_empty() {
+            if seq != self.rcv_nxt {
+                // Past a hole: dropped; the duplicate ACK asks for it.
+                self.ack_now = true;
+                return;
+            }
+            let n = data.len().min(RX - self.rx_len);
+            self.rx[self.rx_len..self.rx_len + n].copy_from_slice(&data[..n]);
+            self.rx_len += n;
+            self.rcv_nxt = self.rcv_nxt.wrapping_add(n as u32);
+            self.unacked_segs += 1;
+            if self.unacked_segs >= 2 || n < data.len() {
+                self.ack_now = true;
+            } else if self.ack_at.is_none() {
+                self.ack_at = Some(now + ACK_DELAY);
+            }
+            if n < data.len() {
+                return;
+            }
+        }
+        if s.flags & flag::FIN != 0 && seq.wrapping_add(data.len() as u32) == self.rcv_nxt {
+            self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
+            self.ack_now = true;
+            self.state = match self.state {
+                State::Established => State::CloseWait,
+                State::FinWait1 => State::Closing,
+                State::FinWait2 => {
+                    self.time_wait_end = now + TIME_WAIT;
+                    State::TimeWait
+                }
+                st => st,
+            };
+        }
+    }
+
+    fn sample(&mut self, r: u64) {
+        let (srtt, var) = match self.srtt {
+            None => (r, r / 2),
+            Some((s, v)) => {
+                let d = s.abs_diff(r);
+                ((7 * s + r) / 8, (3 * v + d) / 4)
+            }
+        };
+        self.srtt = Some((srtt, var));
+        self.rto = (srtt + (4 * var).max(1)).clamp(RTO_MIN, RTO_MAX);
+    }
+
+    fn end(&mut self, e: End) {
+        self.state = State::Closed(e);
+        self.rto_at = None;
+        self.ack_at = None;
+    }
+
+    /// The next packet to send into `out` (call until `None`): its length.
+    pub fn poll(&mut self, now: u64, out: &mut [u8]) -> Option<usize> {
+        match self.state {
+            State::Closed(_) => return None,
+            State::TimeWait if now >= self.time_wait_end => {
+                self.end(End::Done);
+                return None;
+            }
+            _ => {}
+        }
+        if let Some(t) = self.rto_at
+            && now >= t
+        {
+            self.retries += 1;
+            if self.retries > RETRIES {
+                self.end(End::TimedOut);
+                return None;
+            }
+            if self.state != State::SynSent {
+                self.ssthresh = (self.in_flight() / 2).max(2 * self.mss);
+                self.cwnd = self.mss;
+                self.recover = None;
+                self.dupacks = 0;
+            }
+            if self.srtt.is_some() || self.retries > 1 {
+                self.rto = (self.rto * 2).min(RTO_MAX);
+            }
+            self.timing = None;
+            // Go back to the oldest unacknowledged byte.
+            self.snd_nxt = self.snd_una;
+            self.rto_at = Some(now + self.rto);
+            if self.state == State::SynSent {
+                self.snd_nxt = self.iss.wrapping_add(1);
+                return self.emit(out, self.iss, flag::SYN, &[], true);
+            }
+        }
+        if self.state == State::SynSent {
+            if self.snd_nxt == self.iss {
+                self.snd_nxt = self.iss.wrapping_add(1);
+                self.snd_max = self.snd_nxt;
+                self.timing = Some((self.iss, now));
+                self.rto_at = Some(now + self.rto);
+                return self.emit(out, self.iss, flag::SYN, &[], true);
+            }
+            return None;
+        }
+        if self.resend_hole {
+            self.resend_hole = false;
+            if let Some(n) = self.segment(now, out, self.snd_una, true) {
+                return Some(n);
+            }
+        }
+        // New data within the windows.
+        let window = self.snd_wnd.min(self.cwnd);
+        let sent = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
+        let can = (window as usize).saturating_sub(sent);
+        let left = self.tx_len.saturating_sub(sent);
+        let open = matches!(
+            self.state,
+            State::Established
+                | State::CloseWait
+                | State::FinWait1
+                | State::LastAck
+                | State::Closing
+        );
+        if open && left > 0 && can > 0 {
+            let seq = self.snd_nxt;
+            return self.segment(now, out, seq, false);
+        }
+        // Our FIN, once everything before it is out.
+        if let Some(f) = self.fin_seq()
+            && left == 0
+            && le(self.snd_nxt, f)
+        {
+            self.state = match self.state {
+                State::Established => State::FinWait1,
+                State::CloseWait => State::LastAck,
+                s => s,
+            };
+            self.snd_nxt = f.wrapping_add(1);
+            if lt(self.snd_max, self.snd_nxt) {
+                self.snd_max = self.snd_nxt;
+            }
+            if self.rto_at.is_none() {
+                self.rto_at = Some(now + self.rto);
+            }
+            return self.emit(out, f, flag::FIN | flag::ACK, &[], false);
+        }
+        if self.ack_now || self.ack_at.is_some_and(|t| now >= t) {
+            return self.emit(out, self.snd_nxt, flag::ACK, &[], false);
+        }
+        None
+    }
+
+    fn segment(&mut self, now: u64, out: &mut [u8], seq: u32, resend: bool) -> Option<usize> {
+        let off = seq.wrapping_sub(self.snd_una) as usize;
+        if off >= self.tx_len {
+            return None;
+        }
+        let n = (self.tx_len - off).min(self.mss as usize);
+        let n = if resend {
+            n
+        } else {
+            let window = self.snd_wnd.min(self.cwnd) as usize;
+            n.min(window.saturating_sub(off))
+        };
+        if n == 0 {
+            return None;
+        }
+        let end = seq.wrapping_add(n as u32);
+        if lt(self.snd_nxt, end) {
+            self.snd_nxt = end;
+        }
+        if lt(self.snd_max, end) {
+            self.snd_max = end;
+            if self.timing.is_none() && !resend {
+                self.timing = Some((seq, now));
+            }
+        }
+        if self.rto_at.is_none() {
+            self.rto_at = Some(now + self.rto);
+        }
+        let (lo, hi) = (off, off + n);
+        let mut tmp = [0u8; MSS as usize];
+        tmp[..n].copy_from_slice(&self.tx[lo..hi]);
+        self.emit(out, seq, flag::ACK | flag::PSH, &tmp[..n], false)
+    }
+
+    fn emit(
+        &mut self,
+        out: &mut [u8],
+        seq: u32,
+        flags: u8,
+        data: &[u8],
+        syn: bool,
+    ) -> Option<usize> {
+        let opt = if syn { 4 } else { 0 };
+        let tl = TCP_HEADER + opt + data.len();
+        let n = HEADER + tl;
+        if out.len() < n {
+            return None;
+        }
+        self.id = self.id.wrapping_add(1);
+        ip::header(out, (self.local.0, self.remote.0), PROTO, self.id, tl);
+        let t = &mut out[HEADER..n];
+        t[0..2].copy_from_slice(&self.local.1.to_be_bytes());
+        t[2..4].copy_from_slice(&self.remote.1.to_be_bytes());
+        t[4..8].copy_from_slice(&seq.to_be_bytes());
+        let ack = if flags & flag::ACK != 0 {
+            self.rcv_nxt
+        } else {
+            0
+        };
+        t[8..12].copy_from_slice(&ack.to_be_bytes());
+        t[12] = (((TCP_HEADER + opt) / 4) as u8) << 4;
+        t[13] = flags;
+        t[14..16].copy_from_slice(&self.window().to_be_bytes());
+        t[16..20].copy_from_slice(&[0; 4]);
+        if syn {
+            t[20..24].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8]);
+        }
+        t[TCP_HEADER + opt..].copy_from_slice(data);
+        let c = fold(sum(ip::pseudo(self.local.0, self.remote.0, PROTO, tl), t));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        if flags & flag::ACK != 0 {
+            self.ack_now = false;
+            self.ack_at = None;
+            self.unacked_segs = 0;
+        }
+        Some(n)
+    }
+}
