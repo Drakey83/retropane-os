@@ -1682,6 +1682,8 @@ fn render_split(
         "    rec-video: {name}: about {want} frames in {} slices at once, each its own emulator: {bounds:?}",
         bounds.len()
     );
+    // fetched once here, not by every slice at once (R626)
+    super::emulator_ready(root)?;
     let logs = root.join("target").join("capture");
     let mut kids = Vec::new();
     for (k, &(from, own, last)) in bounds.iter().enumerate() {
@@ -1726,8 +1728,15 @@ fn render_split(
     for (k, from, own, last, _, _) in &kids {
         let dir = dir_of(*k);
         if *k > 0 {
-            let prev = dir_of(*k - 1);
-            let (mut same, mut all, mut last_same) = (0, 0, false);
+            // The slice before's own frames are in `kept` by now (moved
+            // there as it was joined): R626 found this read its folder,
+            // emptied already, so every seam said "0 of 0".
+            let prev = kept;
+            let (mut same, mut all) = (0, 0);
+            // and how far apart the rest are: the most pixels any warm
+            // frame differs in, and the last's (R626: byte-exact alone said
+            // "0 of 45" for frames 99.97% alike)
+            let (mut worst, mut last_px) = (0usize, 0usize);
             for f in *from..*own {
                 let name_f = format!("{f:05}.f");
                 if let (Ok(a), Ok(b)) = (
@@ -1735,17 +1744,38 @@ fn render_split(
                     std::fs::read(prev.join(&name_f)),
                 ) {
                     all += 1;
-                    last_same = a == b;
+                    let last_same = a == b;
                     same += usize::from(last_same);
+                    last_px = if last_same {
+                        0
+                    } else {
+                        match (unpack_frame(&a), unpack_frame(&b)) {
+                            (Ok(a), Ok(b)) => a
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .zip(b.as_chunks::<3>().0)
+                                .filter(|(p, q)| p != q)
+                                .count(),
+                            _ => usize::MAX,
+                        }
+                    };
+                    worst = worst.max(last_px);
                 }
             }
+            if all == 0 {
+                return Err(format!(
+                    "rec-video: {name}: seam {k} at frame {own}: no warm frame of slice {k} found beside slice {}'s",
+                    k - 1
+                ));
+            }
             eprintln!(
-                "    rec-video: seam {k} at frame {own}: {same} of {all} warm frames the same pixels as slice {}'s{}",
+                "    rec-video: seam {k} at frame {own}: {same} of {all} warm frames the same pixels as slice {}'s; the others {worst} pixels apart at most, the last {last_px}{}",
                 k - 1,
-                if last_same {
-                    ""
+                if last_px > 1000 {
+                    " (the join may show a step)"
                 } else {
-                    " (the last differs: the join may show a step)"
+                    ""
                 }
             );
         }

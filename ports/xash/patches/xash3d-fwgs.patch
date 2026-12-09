@@ -1055,10 +1055,10 @@ index 8ea38dc..5bcea01 100644
  
  static void R_UnloadProgs( void )
 diff --git a/engine/client/gamma.c b/engine/client/gamma.c
-index 65d340c..cd4305d 100644
+index 65d340c..3cee014 100644
 --- a/engine/client/gamma.c
 +++ b/engine/client/gamma.c
-@@ -79,6 +79,165 @@ static void BuildGammaTable( const float gamma, const float brightness, const fl
+@@ -79,6 +79,171 @@ static void BuildGammaTable( const float gamma, const float brightness, const fl
  	}
  }
  
@@ -1081,10 +1081,17 @@ index 65d340c..cd4305d 100644
 +then puts them in place and has the lightmaps lit again. The same numbers
 +in every table; the light follows a new step about half a second later
 +the first time, and no frame waits for it.
++
++R626 (2026-12-09): the slice was 5 ms of the clock, so the frame the new
++light lands on depended on the machine's speed: a loaded PC's emulators,
++the PC's own replay and the X51v each lit a different frame, and a video
++rendered in slices met at no seam. The slice is now a count of the same
++pow calls, sized from the X51v's own cost (run 316: 3,328 calls in 0.13 s,
++about 39 us each, so 128 calls is the 5 ms): the same frame on every
++machine, the device's frame time unchanged, and no clock read in the loop.
 +*/
-+uint64_t rp_time_us( void );
 +#define RP_GAMMA_KEPT  10
-+#define RP_GAMMA_SLICE_US 5000u
++#define RP_GAMMA_SLICE_POW 128 // pow calls a frame: 5 ms on the X51v
 +typedef struct
 +{
 +	float    p[4]; // gamma, brightness, texgamma, lightgamma
@@ -1197,17 +1204,16 @@ index 65d340c..cd4305d 100644
 +/* A slice of the set being made, every frame; in use when it is whole. */
 +static void RP_GammaWork( void )
 +{
-+	uint64_t t0;
++	int pows = 0;
 +
 +	if( !rp_gamma_job )
 +		return;
-+	t0 = rp_time_us( );
-+	while( rp_gamma_at < 256 + 1024 && rp_time_us( ) - t0 < RP_GAMMA_SLICE_US )
++	// an entry of the first table is one pow call, of the others three
++	while( rp_gamma_at < 256 + 1024 && pows < RP_GAMMA_SLICE_POW )
 +	{
-+		const int to = rp_gamma_at + 8 < 256 + 1024 ? rp_gamma_at + 8 : 256 + 1024;
-+
-+		RP_GammaSlice( rp_gamma_job, rp_gamma_at, to );
-+		rp_gamma_at = to;
++		pows += rp_gamma_at < 256 ? 1 : 3;
++		RP_GammaSlice( rp_gamma_job, rp_gamma_at, rp_gamma_at + 1 );
++		rp_gamma_at++;
 +	}
 +	if( rp_gamma_at >= 256 + 1024 )
 +	{
@@ -1224,7 +1230,7 @@ index 65d340c..cd4305d 100644
  static void V_ValidateGammaCvars( void )
  {
  	if( v_gamma.value < 1.8f )
-@@ -125,10 +284,22 @@ void V_CheckGamma( void )
+@@ -125,10 +290,22 @@ void V_CheckGamma( void )
  		return;
  	}
  
@@ -1247,7 +1253,7 @@ index 65d340c..cd4305d 100644
  		dirty = false;
  		gamma_rebuilt = true;
  
-@@ -137,6 +308,7 @@ void V_CheckGamma( void )
+@@ -137,6 +314,7 @@ void V_CheckGamma( void )
  		// force refdll to recalculate lightmaps
  		if( ref.initialized )
  			ref.dllFuncs.R_GammaChanged( false );
@@ -9510,7 +9516,7 @@ index 8a82400..8b58eb3 100644
 +	r_ring_size = r_ring_head = 0;
  }
 diff --git a/ref/soft/r_local.h b/ref/soft/r_local.h
-index 1a7efd6..2a40269 100644
+index 1a7efd6..e0337bb 100644
 --- a/ref/soft/r_local.h
 +++ b/ref/soft/r_local.h
 @@ -48,7 +48,16 @@ typedef int fixed16_t;
@@ -9572,7 +9578,7 @@ index 1a7efd6..2a40269 100644
  #define GL_LoadTextureInternal( name, pic, flags )   GL_LoadTextureFromBuffer( name, pic, flags, false )
  #define GL_UpdateTextureInternal( name, pic, flags ) GL_LoadTextureFromBuffer( name, pic, flags, true )
  int GL_LoadTexture( const char *name, const byte *buf, size_t size, int flags );
-@@ -992,6 +1028,106 @@ typedef struct
+@@ -992,6 +1028,107 @@ typedef struct
  
  extern aliastriangleparms_t aliastriangleparms;
  
@@ -9580,6 +9586,7 @@ index 1a7efd6..2a40269 100644
 +extern int rp_emit_on, rp_both, rp_scratch;
 +void RP_EmitInit( void );
 +void RP_EmitFrame( void );
++void RP_LightChanged( void ); // r_emit.c: the light tables changed (R626)
 +void RP_EmitNewMap( void );
 +void RP_ViewModelNear( int on ); // the weapon in the hands at Half-Life's near plane
 +void RP_LightNewMap( void ); // ref/common/ref_light.c, kit 90
@@ -9680,7 +9687,7 @@ index 1a7efd6..2a40269 100644
  extern int   r_aliasblendcolor;
  
 diff --git a/ref/soft/r_main.c b/ref/soft/r_main.c
-index 2c644f6..34b4d5a 100644
+index 2c644f6..ea0273a 100644
 --- a/ref/soft/r_main.c
 +++ b/ref/soft/r_main.c
 @@ -199,6 +199,76 @@ static int R_TransEntityCompare( const cl_entity_t **a, const cl_entity_t **b )
@@ -10030,7 +10037,15 @@ index 2c644f6..34b4d5a 100644
  }
  
  /*
-@@ -1113,6 +1414,10 @@ R_BeginFrame
+@@ -1104,6 +1405,7 @@ void R_GammaChanged( qboolean do_reset_gamma )
+ 		return;
+ 
+ 	D_FlushCaches( );
++	RP_LightChanged( ); // ref_rp's atlas: faces lit before are stale (R626)
+ }
+ 
+ /*
+@@ -1113,6 +1415,10 @@ R_BeginFrame
  */
  void GAME_EXPORT R_BeginFrame( qboolean clearScene )
  {
@@ -10041,7 +10056,7 @@ index 2c644f6..34b4d5a 100644
  	R_Set2DMode( true );
  
  	// draw buffer stuff
-@@ -1224,6 +1529,8 @@ void GAME_EXPORT R_NewMap( void )
+@@ -1224,6 +1530,8 @@ void GAME_EXPORT R_NewMap( void )
  {
  	model_t *world = WORLDMODEL;
  
@@ -10050,7 +10065,7 @@ index 2c644f6..34b4d5a 100644
  	r_viewcluster = -1;
  
  	tr.draw_list->num_solid_entities = 0;
-@@ -1370,6 +1677,8 @@ qboolean GAME_EXPORT R_Init( void )
+@@ -1370,6 +1678,8 @@ qboolean GAME_EXPORT R_Init( void )
  	tr.lineargammatable = (uint16_t *)ENGINE_GET_PARM( PARM_GET_LINEARGAMMATABLE_PTR );
  		tr.elights = (dlight_t *)ENGINE_GET_PARM( PARM_GET_ELIGHTS_PTR );
  

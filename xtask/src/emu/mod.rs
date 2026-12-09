@@ -342,6 +342,12 @@ fn check_wsl_release() -> Result<(), String> {
         .clone()
 }
 
+/// The emulator made ready once, before many processes start on it
+/// (rec-video's slices): fetched here once, not by each.
+pub(crate) fn emulator_ready(root: &Path) -> Result<(), String> {
+    emulator(root).map(|_| ())
+}
+
 fn emulator(root: &Path) -> Result<Emulator, String> {
     let e = pick_emulator(root)?;
     // R443: a package missing a DLL is refused here, with its name, instead
@@ -421,35 +427,47 @@ pub fn build_wsl_pinned(root: &Path) -> Result<(), String> {
 }
 
 /// Downloads the pinned emulator release if necessary.
+///
+/// Safe for many callers at once (R626, 2026-12-09: rec-video's fifteen
+/// slices each found rp-v0.44.0 missing and unpacked it into one folder
+/// together; bsdtar could not replace a DLL another had open, and every
+/// slice but a few failed): each process downloads and unpacks into a
+/// folder of its own, then renames the platform's folder into place in
+/// one step. The first rename wins; a later one finds it there and uses
+/// it, so a half-unpacked emulator is never seen.
 fn download_release(root: &Path) -> Result<PathBuf, String> {
     let p = platform();
     let cache = emulator_dir(root).join(QEMU_RELEASE);
-    let exe = cache.join(p.dir).join(p.exe);
+    let dir = cache.join(p.dir);
+    let exe = dir.join(p.exe);
     if exe.exists() {
         return Ok(exe);
     }
-    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    let archive = cache.join(p.asset);
-    let url = format!("{RELEASE_URL}/{QEMU_RELEASE}/{}", p.asset);
-    eprintln!("    downloading emulator {QEMU_RELEASE} ...");
-    run(Command::new("curl")
-        .args(["-fsSL", "-o"])
-        .arg(&archive)
-        .arg(&url))?;
-    // bsdtar (Windows 10+) and GNU tar both handle .zip / .tar.gz here.
-    run(Command::new("tar")
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&cache))?;
-    if exe.exists() {
-        Ok(exe)
-    } else {
-        Err(format!(
-            "emulator archive did not contain {}",
-            exe.display()
-        ))
-    }
+    let own = cache.join(format!(".part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&own);
+    std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    let got = (|| {
+        let archive = own.join(p.asset);
+        let url = format!("{RELEASE_URL}/{QEMU_RELEASE}/{}", p.asset);
+        eprintln!("    downloading emulator {QEMU_RELEASE} ...");
+        run(Command::new("curl")
+            .args(["-fsSL", "-o"])
+            .arg(&archive)
+            .arg(&url))?;
+        // bsdtar (Windows 10+) and GNU tar both handle .zip / .tar.gz here.
+        run(Command::new("tar").arg("-xf").arg(&archive).arg("-C").arg(&own))?;
+        if !own.join(p.dir).join(p.exe).exists() {
+            return Err(format!("emulator archive did not contain {}", exe.display()));
+        }
+        match std::fs::rename(own.join(p.dir), &dir) {
+            Ok(()) => Ok(()),
+            // another process put it there first
+            Err(_) if exe.exists() => Ok(()),
+            Err(e) => Err(format!("{}: {e}", dir.display())),
+        }
+    })();
+    let _ = std::fs::remove_dir_all(&own);
+    got.map(|()| exe)
 }
 
 pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {

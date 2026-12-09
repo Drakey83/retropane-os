@@ -1508,6 +1508,23 @@ static int      rp_upload_raw;   /* RP_Upload's texels are RGB565 already */
 #define RP_LOC( fa )   ( (fa)->info->reserved[4] )
 #define RP_IMAGE( fa ) ( (fa)->info->reserved[5] )
 #define RP_GEN( fa )   ( (fa)->info->reserved[6] )
+/* R626 (2026-12-09): 7: the light generation the face was lit under. A
+   gamma change (R_GammaChanged: the engine's new light tables) moves
+   rp_light_gen on, and every face lit before it is stale, relit under the
+   upload budget as any stale face is (a few frames, no hitch). Before,
+   the atlas never saw a gamma change: faces lit under the old tables kept
+   them until a page dropped them, so the light a face showed depended on
+   when it was first seen (a video's slices met at no seam; the X51v's
+   brightness slider reached only the faces lit after it). ref_soft's
+   answer, D_FlushCaches, drops the whole cache in one frame. */
+#define RP_LGEN( fa )  ( (fa)->info->reserved[7] )
+static intptr_t rp_light_gen = 1;
+
+/* The engine's light tables changed (ref_soft's R_GammaChanged). */
+void RP_LightChanged( void )
+{
+	rp_light_gen++;
+}
 #define RP_VALID       0x80000000u
 
 /* The face's place if it is still valid (its page not dropped since), or 0. */
@@ -2059,7 +2076,7 @@ static int RP_SurfacePlace( msurface_t *fa, int miplevel, int w, int h, int *x, 
 		&& (int)( RP_GEN( fa ) >> 1 ) == rp_page[pg].gen )
 		rp_count.mipswitch++;
 	stale = !placed || ( RP_GEN( fa ) & 1 ) || fa->dlightframe == tr.framecount
-		|| (image_t *)RP_IMAGE( fa ) != image;
+		|| (image_t *)RP_IMAGE( fa ) != image || RP_LGEN( fa ) != rp_light_gen;
 	for( int maps = 0; !stale && maps < MAXLIGHTMAPS && fa->styles[maps] != 255; maps++ )
 		if( g_lightstylevalue[fa->styles[maps]] != fa->cached_light[maps] )
 			stale = 1;
@@ -2142,6 +2159,7 @@ static int RP_SurfacePlace( msurface_t *fa, int miplevel, int w, int h, int *x, 
 	RP_LOC( fa ) = (intptr_t)( RP_VALID | (uint32_t)miplevel << 24 | (uint32_t)pg << 16 | (uint32_t)*y << 8 | (uint32_t)*x );
 	RP_IMAGE( fa ) = (intptr_t)image;
 	RP_GEN( fa ) = (intptr_t)( rp_page[pg].gen << 1 | ( cache->dlight ? 1 : 0 ));
+	RP_LGEN( fa ) = rp_light_gen;
 	rp_count.uploads++;
 	rp_count.upload_kib += ( w * h * 2 ) >> 10;
 	rp_count.upload_us += rp_time_us() - t0;
@@ -2755,7 +2773,7 @@ static int RP_LmPlace( msurface_t *fa, int *x, int *y )
 	int       kept[MAXLIGHTMAPS];
 
 	placed = ( loc & RP_VALID ) && ( loc & RP_LMAP ) && pg < rp_pages && (int)( RP_GEN( fa ) >> 1 ) == rp_page[pg].gen;
-	stale = !placed || ( RP_GEN( fa ) & 1 );
+	stale = !placed || ( RP_GEN( fa ) & 1 ) || RP_LGEN( fa ) != rp_light_gen;
 	for( int maps = 0; !stale && maps < MAXLIGHTMAPS && fa->styles[maps] != 255; maps++ )
 		if( g_lightstylevalue[fa->styles[maps]] != fa->cached_light[maps] )
 			stale = 1;
@@ -2850,6 +2868,7 @@ static int RP_LmPlace( msurface_t *fa, int *x, int *y )
 	rp_lm_cur_y = *y;
 	RP_LOC( fa ) = (intptr_t)( RP_VALID | RP_LMAP | (uint32_t)pg << 16 | (uint32_t)*y << 8 | (uint32_t)*x );
 	RP_GEN( fa ) = (intptr_t)( rp_page[pg].gen << 1 | ( r & 2 ? 1 : 0 ));
+	RP_LGEN( fa ) = rp_light_gen;
 	rp_count.lm_built++;
 	if( r & 2 )
 		rp_count.lm_dlit++;
