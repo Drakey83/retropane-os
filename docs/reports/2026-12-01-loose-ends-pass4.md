@@ -731,3 +731,14 @@ and the earlier raw-address links fixed before any device run; 710334dd,
 R627 closed). `cargo xtask ci` passed clean on exactly 710334dd; checked
 with `git ls-remote origin` after the push. emu-wifistart passed on the
 fork's unreleased chain model (54a85f3607); nothing has run on the X51v.
+
+**Push record (2026-12-09, night: the contrast dial and the stack rule).**
+Both branches, 710334dd -> f85d76c5 (8839228c, R630: the contrast dial
+reaches the glass panels in both renderers; 7debc91e, the record above;
+abf46f3b, the dial carried on the frame as a two-byte key, each renderer
+making its map once when it changes; 834eb327, the 2D renderer's columns
+in 128-column runs and exFAT's up-case pass on its own frame, rp-today's
+deepest path 75% -> 73% of its stack; 7a572180 and f85d76c5, rustfmt and
+clippy on the runs test). `cargo xtask ci` passed clean on exactly
+f85d76c5; checked with `git ls-remote origin` after the push. Nothing
+has run on the X51v.
