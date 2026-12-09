@@ -722,3 +722,12 @@ branch `retropane`). `cargo xtask ci` passed clean on exactly 26692505;
 checked with `git ls-remote origin` after the push. emu-btstart and
 emu-wifistart passed on the WSL build of that fork commit; nothing has
 run on the X51v (R628, R631 wait for device runs).
+
+**Push record (2026-12-09, early: Wi-Fi's chained sends).** Both
+branches, 26692505 -> 710334dd (fda50ec7, the record above; f913f7a8,
+R627: Wi-Fi sends of any size along chained blocks in Windows Mobile's
+format from a host-side ring, the chain format read from tiacxwln.dll
+and the earlier raw-address links fixed before any device run; 710334dd,
+R627 closed). `cargo xtask ci` passed clean on exactly 710334dd; checked
+with `git ls-remote origin` after the push. emu-wifistart passed on the
+fork's unreleased chain model (54a85f3607); nothing has run on the X51v.
