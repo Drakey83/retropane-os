@@ -46,6 +46,7 @@ members = [
     "kernel/os",
     "kernel/fat",
     "kernel/crypto",
+    "services/net",
     "kernel/ipc",
     "kernel/trace",
     "kernel/power",
