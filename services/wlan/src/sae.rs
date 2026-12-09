@@ -84,6 +84,55 @@ pub fn pwe(pt: &Point, a: &[u8; 6], b: &[u8; 6]) -> Point {
     pt.mul(&val)
 }
 
+/// Rounds of hunting and pecking, all always run.
+pub const ROUNDS: u8 = 40;
+
+/// The password element by hunting and pecking (12.4.4.2.2), for routers
+/// that speak no hash-to-element: each round's seed is HMAC keyed by the
+/// larger address then the smaller over the password, identifier and the
+/// counter, its value the KDF of it labelled "SAE Hunting and Pecking"
+/// over p; the first value below p on the curve wins, y's lowest bit the
+/// seed's. Every one of the [`ROUNDS`] runs whatever is found and the
+/// winner is kept by mask, so the time says nothing of the password.
+/// `None` when no round lands (about once in 2^40).
+#[must_use]
+pub fn pwe_hunting(
+    password: &[u8],
+    identifier: Option<&[u8]>,
+    a: &[u8; 6],
+    b: &[u8; 6],
+) -> Option<Point> {
+    const PRIME: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    let mut key = [0u8; 12];
+    key[..6].copy_from_slice(hi);
+    key[6..].copy_from_slice(lo);
+    let mut found = 0u32;
+    let mut pwe = Point::identity();
+    for counter in 1..=ROUNDS {
+        let mut h = HmacSha256::new(&key);
+        h.update(password);
+        if let Some(id) = identifier {
+            h.update(id);
+        }
+        h.update(&[counter]);
+        let mut seed = h.finish();
+        let mut value = [0u8; 32];
+        kdf(&seed, b"SAE Hunting and Pecking", &PRIME, &mut value);
+        let (ok, p) = Point::lift_x(&value, seed[31] & 1);
+        // the first that lands: taken only while nothing is found yet
+        let take = ok & !found;
+        pwe = Point::select(take, &p, &pwe);
+        found |= ok;
+        seed.fill(0);
+        value.fill(0);
+    }
+    (found != 0).then_some(pwe)
+}
+
 /// 802.11's KDF-Hash-Length with SHA-256 (12.7.1.6.2): blocks of
 /// HMAC(key, i || label || context || length in bits), i and the length
 /// 16-bit little-endian.

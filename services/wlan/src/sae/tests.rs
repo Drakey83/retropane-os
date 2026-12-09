@@ -100,3 +100,39 @@ fn commits_out_of_range_are_not_made() {
     assert!(Commit::new(&p, &[0; 32], &scalar(2)).is_none());
     assert!(Commit::new(&p, &scalar(2), &[0xFF; 32]).is_none());
 }
+
+mod hnp;
+
+fn unhex(s: &str) -> std::vec::Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn hunting_and_pecking_finds_the_element_the_standard_describes() {
+    for (pw, id, a, b, x, y, _) in hnp::HNP {
+        let id = unhex(id);
+        let a: [u8; 6] = unhex(a).try_into().unwrap();
+        let b: [u8; 6] = unhex(b).try_into().unwrap();
+        let p =
+            super::pwe_hunting(&unhex(pw), (!id.is_empty()).then_some(&id[..]), &a, &b).unwrap();
+        let (gx, gy) = p.to_affine().unwrap();
+        assert_eq!((gx.to_vec(), gy.to_vec()), (unhex(x), unhex(y)));
+    }
+}
+
+#[test]
+fn both_sides_agree_by_hunting_and_pecking_too() {
+    let s = super::pwe_hunting(b"correct horse", None, &STA, &AP).unwrap();
+    let a = super::pwe_hunting(b"correct horse", None, &AP, &STA).unwrap();
+    let cs = Commit::new(&s, &scalar(5), &scalar(6)).unwrap();
+    let ca = Commit::new(&a, &scalar(7), &scalar(8)).unwrap();
+    let xs = cs.process(&ca.body()).unwrap();
+    let xa = ca.process(&cs.body()).unwrap();
+    assert_eq!(
+        xa.accept(&xs.confirm(1)).unwrap(),
+        xs.accept(&xa.confirm(1)).unwrap()
+    );
+}

@@ -502,6 +502,45 @@ impl Point {
         Self { x, y, z: one }
     }
 
+    /// The point with x `x` (big-endian) and y's lowest bit `odd`, and a
+    /// mask, all ones when `x` is below p and on the curve (WPA3's
+    /// hunting and pecking: the mask stays secret, so it is never a
+    /// branch). Constant time.
+    #[must_use]
+    pub fn lift_x(x: &[u8; 32], odd: u8) -> (u32, Self) {
+        let f = &P;
+        let xl = from_be(x);
+        let ok_range = below(&xl, &f.m);
+        let xm = f.to_mont(&pick(ok_range, &xl, &[0; 8]));
+        let three = f.to_mont(&[3, 0, 0, 0, 0, 0, 0, 0]);
+        let gx = f.add(
+            &f.sub(&f.mul(&f.mul(&xm, &xm), &xm), &f.mul(&three, &xm)),
+            &B,
+        );
+        let y = f.pow(&gx, &SQRT_E);
+        let square = fe_eq(&f.mul(&y, &y), &gx);
+        let flip = (f.leave_mont(&y)[0] ^ u32::from(odd)) & 1;
+        let y = pick(mask(flip), &f.sub(&[0; 8], &y), &y);
+        (
+            ok_range & square,
+            Self {
+                x: xm,
+                y,
+                z: f.to_mont(&[1, 0, 0, 0, 0, 0, 0, 0]),
+            },
+        )
+    }
+
+    /// `if m { a } else { b }` by mask (m all ones or zero).
+    #[must_use]
+    pub fn select(m: u32, a: &Self, b: &Self) -> Self {
+        Self {
+            x: pick(m, &a.x, &b.x),
+            y: pick(m, &a.y, &b.y),
+            z: pick(m, &a.z, &b.z),
+        }
+    }
+
     /// Whether this is the identity (public: may be told).
     #[must_use]
     pub fn is_identity(&self) -> bool {
