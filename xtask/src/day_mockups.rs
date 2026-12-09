@@ -118,7 +118,7 @@ const TOP: u16 = kit::CONTENT.y;
 const END: u16 = kit::CONTENT.y + kit::CONTENT.h;
 
 fn hairline(f: &mut Frame, x: u16, y: u16, w: u16) {
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(x, y, w, 1),
         color: kit::alpha(TEXT, 0x28),
     });
@@ -194,7 +194,7 @@ impl DayPage {
             let x = x0 + k as u16 * step;
             let bar = u16::from(rain) * 26 / 100;
             if bar > 0 {
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(x, g.y + g.h - 30 - bar, step - 3, bar),
                     color: kit::alpha(kit::FOCUS, 0x90),
                 });
@@ -310,7 +310,7 @@ impl DayPage {
             let lo_t = deg(lo, &mut lo_s);
             let hi_t = deg(hi, &mut hi_s);
             kit::right(f, bx - 8, y + 33, cx.fonts.ui, DIM, lo_t);
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(bx, y + 24, bw, 4),
                 color: kit::alpha(TEXT, 0x30),
             });
