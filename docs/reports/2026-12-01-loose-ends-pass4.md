@@ -688,3 +688,14 @@ Nothing in this push has run on the X51v.
 conversion's next step chosen from the X51v's split). Docs only; `cargo
 xtask ci` passed clean on exactly dc4eb2bc; checked with `git ls-remote
 origin` after the push.
+
+**Push record (2026-12-08, the recorder's tape and the PC engine).** Both
+branches, dc4eb2bc -> 4cf6faf3 (10b1b2d7 through 0e8401b3, R620: the PC
+plays a recording's game, its counter the X51v's frames; 11c703e4, the
+hlsdk patch applies again, guard test; c353b27b, R624: every port
+recorded by its inputs, the tape on the X51v and its replay on the PC;
+4cf6faf3, R622: the emulator is rp-v0.39.0, the PC's 2700G model the
+fork's unmodified). `cargo xtask ci` passed clean on exactly 4cf6faf3;
+checked with `git ls-remote origin` after the push. Nothing in this push
+has run on the X51v (the tape and the chime wait for the next kit, R623,
+R624).
