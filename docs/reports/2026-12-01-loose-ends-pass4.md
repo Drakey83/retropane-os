@@ -886,3 +886,13 @@ the radios' real reports (b0b76959), the 399340ec push record
 `cargo xtask ci` passed and recorded 1ec77731 clean, run in
 `../rp-night` on that exact commit; the push went from there. Checked
 with `git ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 1ec77731 → 326a2158
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 1ec77731 to 326a2158. New in them: `rp-bt`'s headset control
+channel as the audio gateway (654cc202) and A2DP's signalling (f49ffe59),
+and the 1ec77731 push record (326a2158). `cargo xtask ci` passed and
+recorded 326a2158 clean, run in `../rp-night` on that exact commit; the
+push went from there. Checked with `git ls-remote origin` after the
+push. Nothing has run on the X51v.
