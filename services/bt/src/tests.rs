@@ -955,3 +955,262 @@ mod hid_channels {
         );
     }
 }
+
+mod rfcomm_sessions {
+    use crate::rfcomm::{CREDITS, Error, Got, MAX_INFO, Mux, ctl, fcs, mux, read};
+    use std::collections::VecDeque;
+    use std::format;
+    use std::string::String;
+    use std::vec;
+    use std::vec::Vec;
+
+    type Wire = VecDeque<Vec<u8>>;
+
+    fn deliver(m: &mut Mux, f: &[u8], back: &mut Wire, got: &mut Vec<String>) {
+        let mut out = Vec::new();
+        let g = m.input(f, &mut |x: &[u8]| out.push(x.to_vec()));
+        if g != Got::Nothing {
+            got.push(format!("{g:?}"));
+        }
+        back.extend(out);
+    }
+
+    /// Delivers every frame each way until both are quiet; what each side
+    /// got, in order.
+    fn settle(
+        a: &mut Mux,
+        b: &mut Mux,
+        to_b: &mut Wire,
+        to_a: &mut Wire,
+    ) -> (Vec<String>, Vec<String>) {
+        let (mut ga, mut gb) = (Vec::new(), Vec::new());
+        for _ in 0..100 {
+            if let Some(f) = to_b.pop_front() {
+                deliver(b, &f, to_a, &mut gb);
+            } else if let Some(f) = to_a.pop_front() {
+                deliver(a, &f, to_b, &mut ga);
+            } else {
+                return (ga, gb);
+            }
+        }
+        panic!("never settled");
+    }
+
+    fn sink(w: &mut Wire) -> impl FnMut(&[u8]) + use<'_> {
+        move |x: &[u8]| w.push_back(x.to_vec())
+    }
+
+    /// The initiator `a` opens the session and `channel` on `b`.
+    fn opened(a: &mut Mux, b: &mut Mux, channel: u8) -> (Wire, Wire) {
+        let (mut to_b, mut to_a) = (Wire::new(), Wire::new());
+        a.start(&mut sink(&mut to_b));
+        settle(a, b, &mut to_b, &mut to_a);
+        a.connect(channel, &mut sink(&mut to_b)).unwrap();
+        let (ga, gb) = settle(a, b, &mut to_b, &mut to_a);
+        assert_eq!((ga.len(), gb.len()), (1, 1), "{ga:?} {gb:?}");
+        (to_b, to_a)
+    }
+
+    #[test]
+    fn the_fcs_matches_ts_07_10s_frames() {
+        // SABM on DLCI 0 from the initiator, and the responder's UA
+        assert_eq!(fcs(&[0x03, 0x3F, 0x01]), 0x1C);
+        assert_eq!(fcs(&[0x03, 0x73, 0x01]), 0xD7);
+        let f = read(&[0x03, 0x3F, 0x01, 0x1C], true).unwrap();
+        assert_eq!((f.dlci, f.kind, f.pf, f.cr), (0, ctl::SABM, true, true));
+        assert_eq!(read(&[0x03, 0x3F, 0x01, 0x1D], true), Err(Error::Fcs));
+    }
+
+    #[test]
+    fn this_side_opens_a_headsets_channel_and_data_flows_both_ways() {
+        // The X51v (initiator) connects to the headset's HFP channel 3.
+        let mut x = Mux::new(true, &[]);
+        let mut h = Mux::new(false, &[3]);
+        let (mut to_h, mut to_x) = (Wire::new(), Wire::new());
+        x.start(&mut sink(&mut to_h));
+        let (gx, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(
+            (gx, gh),
+            (vec![String::from("MuxOpen")], vec![String::from("MuxOpen")])
+        );
+        x.connect(3, &mut sink(&mut to_h)).unwrap();
+        // PN asks for credit flow on the headset's DLCI 6 (D = 0: a server
+        // on the responder)
+        let pn = read(&to_h[0], true).unwrap();
+        assert_eq!(&pn.info[..4], &[mux::PN | 3, 8 << 1 | 1, 6, 0xF0]);
+        let (gx, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(gx, ["Open(3)"]);
+        assert_eq!(gh, ["Open(3)"]);
+        x.write(3, b"AT+BRSF=0\r", &mut sink(&mut to_h)).unwrap();
+        let (_, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(gh, [format!("{:?}", Got::Data(3, b"AT+BRSF=0\r"))]);
+        h.write(3, b"\r\nOK\r\n", &mut sink(&mut to_x)).unwrap();
+        let (gx, _) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(gx, [format!("{:?}", Got::Data(3, b"\r\nOK\r\n"))]);
+        x.close(3, &mut sink(&mut to_h));
+        let (gx, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(
+            (gx, gh),
+            (
+                vec![String::from("Closed(3)")],
+                vec![String::from("Closed(3)")]
+            )
+        );
+        assert_eq!(x.write(3, b"x", &mut sink(&mut to_h)), Err(Error::NotOpen));
+    }
+
+    #[test]
+    fn a_headset_opens_this_sides_registered_channel_and_no_other() {
+        // The headset (initiator) connects to the X51v's audio gateway on
+        // channel 2; it also tries 5, which nothing here registered.
+        let mut hs = Mux::new(true, &[]);
+        let mut x = Mux::new(false, &[2]);
+        let (mut to_x, mut to_hs) = opened(&mut hs, &mut x, 2);
+        hs.connect(5, &mut sink(&mut to_x)).unwrap();
+        let (gh, gx) = settle(&mut hs, &mut x, &mut to_x, &mut to_hs);
+        assert_eq!(
+            (gh, gx),
+            (
+                vec![String::from("Refused(5)")],
+                vec![String::from("Refused(5)")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_sabm_without_pn_or_on_the_wrong_side_is_refused() {
+        let mut x = Mux::new(false, &[2]);
+        let mut out = Wire::new();
+        x.input(&[0x03, 0x3F, 0x01, 0x1C], &mut sink(&mut out));
+        out.clear();
+        // SABM on DLCI 4 (channel 2, D = 0: ours) with no PN first
+        let mut f = vec![4 << 2 | 3, ctl::SABM | ctl::PF, 1];
+        f.push(fcs(&f));
+        assert_eq!(x.input(&f, &mut sink(&mut out)), Got::Refused(2));
+        assert_eq!(read(&out[0], true).unwrap().kind, ctl::DM);
+        // DLCI 5 (D = 1: a channel on the initiator, not ours)
+        let mut f = vec![5 << 2 | 3, ctl::SABM | ctl::PF, 1];
+        f.push(fcs(&f));
+        assert_eq!(x.input(&f, &mut sink(&mut out)), Got::Refused(2));
+    }
+
+    #[test]
+    fn credits_run_out_and_are_given_back_as_the_peer_reads() {
+        let mut x = Mux::new(true, &[]);
+        let mut h = Mux::new(false, &[3]);
+        let (mut to_h, mut to_x) = opened(&mut x, &mut h, 3);
+        // The headset gave CREDITS: that many go, then Busy until it reads.
+        for _ in 0..CREDITS {
+            x.write(3, b"AT", &mut sink(&mut to_h)).unwrap();
+        }
+        assert_eq!(x.write(3, b"AT", &mut sink(&mut to_h)), Err(Error::Busy));
+        let (_, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(gh.len(), usize::from(CREDITS));
+        // The headset tops credit up once half is used: after seven
+        // frames this side holds what it gave back (four), and no more.
+        let mut sent = 0;
+        while x.write(3, b"AT", &mut sink(&mut to_h)).is_ok() {
+            sent += 1;
+        }
+        assert_eq!(sent, CREDITS - CREDITS / 2);
+        let (_, gh) = settle(&mut x, &mut h, &mut to_h, &mut to_x);
+        assert_eq!(gh.len(), usize::from(sent));
+    }
+
+    #[test]
+    fn a_session_with_no_credit_given_cuts_off_the_first_frame() {
+        // The X51v as responder; the peer's PN asks for credit flow and
+        // then sends data before the channel is open.
+        let mut x = Mux::new(false, &[2]);
+        let mut out = Wire::new();
+        x.input(&[0x03, 0x3F, 0x01, 0x1C], &mut sink(&mut out));
+        let info = [mux::PN | 3, 8 << 1 | 1, 4, 0xF0, 0, 0, 127, 0, 0, 7];
+        let mut f = vec![0x03, ctl::UIH, (info.len() as u8) << 1 | 1];
+        f.extend_from_slice(&info);
+        f.push(fcs(&f[..2]));
+        assert_eq!(x.input(&f, &mut sink(&mut out)), Got::Nothing);
+        let mut d = vec![4 << 2 | 3, ctl::UIH, 1 << 1 | 1, b'x'];
+        d.push(fcs(&d[..2]));
+        assert_eq!(x.input(&d, &mut sink(&mut out)), Got::Broken);
+    }
+
+    #[test]
+    fn a_pn_refusing_credit_flow_is_refused() {
+        let mut x = Mux::new(false, &[2]);
+        let mut out = Wire::new();
+        x.input(&[0x03, 0x3F, 0x01, 0x1C], &mut sink(&mut out));
+        out.clear();
+        let info = [mux::PN | 3, 8 << 1 | 1, 4, 0x00, 0, 0, 127, 0, 0, 7];
+        let mut f = vec![0x03, ctl::UIH, (info.len() as u8) << 1 | 1];
+        f.extend_from_slice(&info);
+        f.push(fcs(&f[..2]));
+        assert_eq!(x.input(&f, &mut sink(&mut out)), Got::Refused(2));
+    }
+
+    #[test]
+    fn an_unknown_command_is_answered_nsc_and_test_is_echoed() {
+        let mut x = Mux::new(false, &[]);
+        let mut out = Wire::new();
+        x.input(&[0x03, 0x3F, 0x01, 0x1C], &mut sink(&mut out));
+        out.clear();
+        for (info, want) in [
+            (vec![0xFC | 3, 1], vec![mux::NSC | 1, 1 << 1 | 1, 0xFF]),
+            (
+                vec![mux::TEST | 3, 3 << 1 | 1, 1, 2, 3],
+                vec![mux::TEST | 1, 3 << 1 | 1, 1, 2, 3],
+            ),
+        ] {
+            let mut f = vec![0x03, ctl::UIH, (info.len() as u8) << 1 | 1];
+            f.extend_from_slice(&info);
+            f.push(fcs(&f[..2]));
+            assert_eq!(x.input(&f, &mut sink(&mut out)), Got::Nothing);
+            let r = out.pop_front().unwrap();
+            assert_eq!(read(&r, true).unwrap().info, &want[..]);
+        }
+    }
+
+    #[test]
+    fn frames_too_long_short_or_mislengthed_are_refused() {
+        assert_eq!(read(&[0x03, 0x3F], true), Err(Error::Malformed));
+        // a length saying 2 on a frame with 1
+        assert_eq!(
+            read(&[0x03, 0xEF, 0x05, 0x41, 0x00], true),
+            Err(Error::Malformed)
+        );
+        // a two-byte length past what this side takes
+        let n = MAX_INFO + 1;
+        let mut f = vec![0x03, 0xEF, ((n as u8) << 1) & 0xFE, (n >> 7) as u8];
+        f.resize(4 + n + 1, 0);
+        assert_eq!(read(&f, true), Err(Error::TooLong));
+    }
+
+    #[test]
+    fn random_frames_never_panic() {
+        let mut s = 0x2545_F491_u32;
+        let mut rnd = move || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s
+        };
+        let mut x = Mux::new(false, &[1, 2]);
+        let mut out = Wire::new();
+        x.input(&[0x03, 0x3F, 0x01, 0x1C], &mut sink(&mut out));
+        for _ in 0..50_000 {
+            let n = (rnd() % 24) as usize + 1;
+            let mut f: Vec<u8> = (0..n).map(|_| rnd() as u8).collect();
+            if rnd() % 2 == 0 && n > 4 {
+                // a frame whose length and FCS pass, to reach the logic
+                f[0] |= 1;
+                let uih = f[1] & !ctl::PF == ctl::UIH;
+                let credit = usize::from(uih && f[1] & ctl::PF != 0);
+                f[2] = ((n - 4 - credit) as u8) << 1 | 1;
+                let k = if uih { 2 } else { 3 };
+                let last = n - 1;
+                f[last] = fcs(&f[..k]);
+            }
+            x.input(&f, &mut sink(&mut out));
+            out.clear();
+        }
+    }
+}

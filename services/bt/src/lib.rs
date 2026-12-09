@@ -29,6 +29,12 @@
 //!   data element's size checked against what's left, no recursion, a
 //!   continuation of at most 16 bytes (SDP is where BlueBorne broke other
 //!   stacks).
+//! - **RFCOMM** ([`rfcomm`]): only for the headset profiles. Windows
+//!   Mobile makes RFCOMM virtual COM ports any program may open (serial,
+//!   dial-up, OBEX); ours has none: a channel opens only to a server
+//!   channel registered for HFP or HSP, or one this side asked for,
+//!   credit flow control always, a peer past its credits cut off, every
+//!   FCS and every multiplexer command's length checked.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -43,6 +49,7 @@ pub mod event;
 pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
+pub mod rfcomm;
 pub mod sdp;
 
 /// A device's address (BD_ADDR), in the order HCI carries it (least
