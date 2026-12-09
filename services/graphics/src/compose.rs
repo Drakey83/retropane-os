@@ -191,7 +191,8 @@ pub enum Why {
     Covered,
     /// Another client's scene is open.
     Scene,
-    /// No room: the pool or the quota, or the renderer refused.
+    /// No room, its check unnamed (none returns it since R581's names
+    /// below; kept so the reasons' numbers in older logs still read).
     Memory,
     /// Nothing inside the area changed and no scene of ours is open.
     Still,
@@ -199,11 +200,32 @@ pub enum Why {
     /// a panel crosses the area's sides, or more panels than the lit
     /// pieces' slots hold.
     Glass,
+    /// No room (R581, each check named so a refused frame proves which):
+    /// the CPU's strip of rows is no layer.
+    RoomStrip,
+    /// No client within the quota.
+    RoomClient,
+    /// The scene couldn't be made again in its room.
+    RoomScene,
+    /// No block for the ring.
+    RoomRing,
+    /// The ring's texture refused.
+    RoomRingTexture,
+    /// A lit piece's draw refused by the renderer.
+    RoomLit,
+    /// No block for the backdrop's copy, or its texture refused.
+    RoomBack,
+    /// The overlay's rows not stored.
+    RoomRows,
+    /// The list's rows not stored in the ring.
+    RoomRingRows,
+    /// A list layer's draw refused by the renderer.
+    RoomLayer,
 }
 
 impl Why {
     /// How many reasons there are.
-    pub const COUNT: usize = Self::Glass as usize + 1;
+    pub const COUNT: usize = Self::RoomLayer as usize + 1;
     /// Each reason in a few words, by `Why as usize`, for the run's log.
     pub const NAMES: [&'static str; Self::COUNT] = [
         "no list",
@@ -216,7 +238,23 @@ impl Why {
         "no room",
         "still",
         "glass",
+        "no room (strip)",
+        "no room (client)",
+        "no room (scene)",
+        "no room (ring)",
+        "no room (ring texture)",
+        "no room (lit)",
+        "no room (backdrop)",
+        "no room (rows)",
+        "no room (ring rows)",
+        "no room (layer)",
     ];
+
+    /// Whether it is a refusal for room ([`Why::Memory`] or a named one).
+    #[must_use]
+    pub const fn room(self) -> bool {
+        matches!(self, Self::Memory) || self as usize > Self::Glass as usize
+    }
 }
 
 /// What the compose has done, for the run's log.
@@ -452,7 +490,7 @@ fn draw_strip(
 ) -> Result<(), Why> {
     let rows = (strip.len() / MAX_W) as u32;
     let layer = Layer::new(strip, MAX_W as u32, rows, MAX_W)
-        .ok_or(Why::Memory)?
+        .ok_or(Why::RoomStrip)?
         .at_row(y0);
     let mut none: [u8; 0] = [];
     let mut cpu = CpuRenderer::new(layer, &mut none, 0, PlaneFormat::Argb8888);
@@ -1090,7 +1128,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let c = match mine {
             Some(c) => c,
             None => {
-                let c = self.client(QUOTA).ok_or(Why::Memory)?;
+                let c = self.client(QUOTA).ok_or(Why::RoomClient)?;
                 if let Some(t) = self.three_d.as_deref_mut() {
                     t.compose.client = Some(c);
                 }
@@ -1116,7 +1154,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             };
             // The scene's room was made at `lend_rows`: made again in
             // place here, no renderer on this deep stack.
-            self.reopen(c, area, params).map_err(|_| Why::Memory)?;
+            self.reopen(c, area, params).map_err(|_| Why::RoomScene)?;
             if let Some(s) = self.open_mut() {
                 s.r.set_select(Some(layout.allow()));
             }
@@ -1155,7 +1193,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.upload_with(c, r3d::RING_CODE, r3d::format::ARGB8888, 1, |pool, _| {
             r3d::ring(pool)
         })
-        .map_err(|_| Why::Memory)
+        .map_err(|_| Why::RoomRing)
     }
 
     /// The ring's texture, made (and every row forgotten) if none.
@@ -1174,7 +1212,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 h
             }
         };
-        self.texture(c, h).map_err(|_| Why::Memory)
+        self.texture(c, h).map_err(|_| Why::RoomRingTexture)
     }
 
     /// The lit backdrop's pieces set in their slots (the rest emptied),
@@ -1197,7 +1235,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         for k in 0..layout.lits {
             let d = lit.and_then(|tex| pieces.get(k).map(|p| p.draw(area, tex)));
             s.r.set_quiet(mem, LIT + k, d.as_ref())
-                .map_err(|_| Why::Memory)?;
+                .map_err(|_| Why::RoomLit)?;
         }
         Ok(())
     }
@@ -1238,7 +1276,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         store_back(mem, &t, floor.0, area);
                         Some(t)
                     })
-                    .map_err(|_| Why::Memory)?;
+                    .map_err(|_| Why::RoomBack)?;
                 if let Some(t) = self.three_d.as_deref_mut() {
                     let st = &mut t.compose;
                     *(if lit { &mut st.lit } else { &mut st.back }) = Some((h, floor, area));
@@ -1246,7 +1284,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 h
             }
         };
-        self.texture(c, h).map_err(|_| Why::Memory)
+        self.texture(c, h).map_err(|_| Why::RoomBack)
     }
 
     /// The list's overlay in `area` (R420, [`Frame::over_cmds`]): drawn by
@@ -1277,7 +1315,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Some(o) => o,
             None => (self.ring_block(c)?, None),
         };
-        let tex = self.texture(c, h).map_err(|_| Why::Memory)?;
+        let tex = self.texture(c, h).map_err(|_| Why::RoomRingTexture)?;
         let mut redo = None;
         if drawn != Some((key, b)) {
             let pics = self.two_d.pics();
@@ -1298,7 +1336,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     (n as u32, MAX_W, u32::from(rows)),
                 );
                 if !ok {
-                    return Err(Why::Memory);
+                    return Err(Why::RoomRows);
                 }
                 y += rows;
             }
@@ -1366,7 +1404,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 (u32::from(area.w), MAX_W, rows as u32),
             );
             if !ok {
-                return Err(Why::Memory);
+                return Err(Why::RoomRingRows);
             }
             drawn += rows as u32;
         }
@@ -1452,7 +1490,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 _ => None,
             };
             s.r.set_quiet(mem, slot, d.as_ref())
-                .map_err(|_| Why::Memory)?;
+                .map_err(|_| Why::RoomLayer)?;
         }
         let st = &mut t.compose;
         let (ax, ay) = (i32::from(area.x), i32::from(area.y));

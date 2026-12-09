@@ -3943,7 +3943,8 @@ mod moving {
         let mut f = list(7, None);
         assert_eq!(r.frame_moving(&mut f), Step::Shown, "drawn by 2D");
         let st = r.g.compose_stats().unwrap();
-        assert_eq!((st.frames, st.why), (0, Some(compose::Why::Memory)));
+        assert_eq!((st.frames, st.why), (0, Some(compose::Why::RoomRing)));
+        assert!(compose::Why::RoomRing.room() && !compose::Why::Covered.room());
         // The other client gives back, a picture at a time, until the list
         // composes: it does before everything is given back.
         let mut composed = false;

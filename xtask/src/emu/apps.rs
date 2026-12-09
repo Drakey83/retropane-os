@@ -718,11 +718,15 @@ pub fn apps(root: &Path) -> Result<(), String> {
         }
         // Never for room (R559, run os-0009: Contacts' list went by the 2D
         // path for room, ~15 fps, and this check passed on one composed
-        // frame): a refusal for room (`Why::Memory`, 7) fails the run.
-        if let Some(l) = log
-            .lines()
-            .find(|l| l.contains("3d list:") && l.contains("(last Some(7))"))
-        {
+        // frame): a refusal for room (`Why::Memory`, 7, or since R581 one
+        // naming its check, 10 on) fails the run.
+        let room = |l: &str| {
+            l.split("(last Some(")
+                .nth(1)
+                .and_then(|r| r.split(')').next()?.parse::<usize>().ok())
+                .is_some_and(|w| w == 7 || w >= 10)
+        };
+        if let Some(l) = log.lines().find(|l| l.contains("3d list:") && room(l)) {
             return Err(format!(
                 "apps: a moving list went by the 2D path for want of room: {}{log}",
                 l.trim()
