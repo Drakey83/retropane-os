@@ -46,6 +46,49 @@ typedef DWORD (*GetPowerEx2)(PowerEx2 *, DWORD, BOOL);
 
 static FILE *logf_;
 static GetPowerEx2 get_power;
+static HWND win;
+static wchar_t status[256] = L"rp-wmudp: starting";
+
+/* The window shows which step runs (the owner's rule: every program on the
+ * X51v says on screen that it runs, and its step). */
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT r;
+        HDC dc = BeginPaint(h, &ps);
+        GetClientRect(h, &r);
+        r.left += 8; r.top += 8; r.right -= 8;
+        DrawTextW(dc, status, -1, &r, DT_WORDBREAK);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void show(const wchar_t *text)
+{
+    wcsncpy(status, text, 255);
+    status[255] = 0;
+    if (win) {
+        InvalidateRect(win, NULL, TRUE);
+        UpdateWindow(win);
+    }
+}
+
+/* Waits `ms`, the window kept answering. */
+static void pump(DWORD ms)
+{
+    DWORD t0 = GetTickCount();
+    MSG msg;
+    while (GetTickCount() - t0 < ms) {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(20);
+    }
+}
 
 static void out(const char *fmt, ...)
 {
@@ -66,7 +109,7 @@ static long current_ma(void)
     return p.BatteryCurrent;
 }
 
-int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show)
+int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
 {
     wchar_t wpath[MAX_PATH];
     char path[MAX_PATH];
@@ -82,7 +125,21 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show)
     static char data[1400];
     int i, round;
     long sum;
-    (void)h; (void)p; (void)cmd; (void)show;
+    WNDCLASSW wc;
+    (void)p; (void)cmd;
+
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = proc;
+    wc.hInstance = h;
+    wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+    wc.lpszClassName = L"rpwmudp";
+    RegisterClassW(&wc);
+    win = CreateWindowW(L"rpwmudp", L"rp-wmudp", WS_VISIBLE, 0, 0,
+                        GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+                        NULL, NULL, h, NULL);
+    ShowWindow(win, show_);
+    show(L"rp-wmudp: step 1 of 4: finding the network");
+    pump(200);
 
     GetModuleFileNameW(NULL, wpath, MAX_PATH);
     WideCharToMultiByte(CP_ACP, 0, wpath, -1, path, MAX_PATH, NULL, NULL);
@@ -108,18 +165,22 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show)
     if (!gw) {
         out("# no gateway: join the access point in Windows Mobile first");
         fclose(logf_);
+        show(L"rp-wmudp: STOPPED - no network.\n\nJoin Axim in Windows Mobile first, then run it again.");
+        pump(15000);
         return 1;
     }
 
+    show(L"rp-wmudp: step 2 of 4: 20 s idle on the network (battery current read each second)");
     out("idle 20 s, joined (mA each second):");
     sum = 0;
     for (i = 0; i < 20; i++) {
         long ma = current_ma();
         sum += ma;
         out("  t=%2d mA=%ld", i, ma);
-        Sleep(1000);
+        pump(1000);
     }
     out("idle mean %ld mA", sum / 20);
+    show(L"rp-wmudp: step 3 of 4: sending (3 rounds of 2 s)");
 
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         out("# WSAStartup failed");
@@ -157,5 +218,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show)
     WSACleanup();
     out("# done");
     fclose(logf_);
+    show(L"rp-wmudp: step 4 of 4: DONE.\n\nPlug the dock's power cable back in, then start HaRET.\n\n(This window closes in 60 s.)");
+    pump(60000);
     return 0;
 }
