@@ -981,3 +981,9 @@ pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 protected management frames (83a46c2d), IPv6's packet layer (2cbb6e82),
 the last push's record (8bfb515b), Neighbor Discovery and SLAAC
 (5c19398a), DNS's AAAA (7b44d0fe). Not yet pushed: ea076990 (mDNS).
+
+### Push 2026-12-09: 7b44d0fe → a8a9fc23
+
+`cargo xtask ci` passed on a8a9fc23 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+multicast DNS (ea076990) and the last push's record (a8a9fc23).
