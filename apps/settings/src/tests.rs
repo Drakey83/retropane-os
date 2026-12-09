@@ -446,10 +446,12 @@ fn the_lightness_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() 
     let t = slider_track(row);
     let cx = ctx();
     let y = row.y + row.h / 2;
-    // Down at the track's start, dragged to its end: each tenth asked as
-    // the pen passes it, the newest replacing one still waiting.
+    // Down at the track's start, dragged to its end: shown under the pen
+    // at once and asked for once, at the lift (a step at a time made the
+    // shell paint the window's backdrop for every step, os-0011).
     s.event(Event::PenDown { x: t.x, y }, &cx);
-    assert_eq!(settle(&mut s), [Change::BackdropLightness(0)]);
+    assert_eq!(changes(&mut s), []);
+    assert_eq!(s.drag.map(|d| d.lightness), Some(0));
     s.event(
         Event::PenMove {
             x: t.x + t.w / 4,
@@ -457,13 +459,18 @@ fn the_lightness_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() 
         },
         &cx,
     );
+    assert_eq!(s.drag.map(|d| d.lightness), Some(20));
     s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
+    assert_eq!(changes(&mut s), []);
+    assert_eq!(s.drag.map(|d| d.lightness), Some(100));
+    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
     assert_eq!(changes(&mut s), [Change::BackdropLightness(100)]);
+    // Still shown until the shell's answer brings it.
+    assert_eq!(s.drag.map(|d| d.lightness), Some(100));
     let mut sys = s.sys;
     sys.backdrop.lightness = 100;
     s.system(&sys);
-    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
-    assert_eq!(changes(&mut s), []);
+    assert_eq!(s.drag, None);
     // The D-pad: ten a press, stopping at the ends.
     draw(&mut s);
     for _ in 0..40 {
@@ -498,8 +505,7 @@ fn the_hue_strip_follows_the_pen_and_the_d_pad() {
     let cx = ctx();
     let y = strip.y + 4;
     // Down at the strip's start (red), dragged to its middle, then past
-    // its end: each asked as the pen moves, the newest replacing one
-    // still waiting.
+    // its end: shown under the pen, asked for once at the lift.
     s.event(Event::PenDown { x: strip.x, y }, &cx);
     s.event(
         Event::PenMove {
@@ -508,7 +514,8 @@ fn the_hue_strip_follows_the_pen_and_the_d_pad() {
         },
         &cx,
     );
-    assert_eq!(changes(&mut s), [Change::BackdropColor(Color::Hue(90))]);
+    assert_eq!(changes(&mut s), []);
+    assert_eq!(s.drag.map(|d| d.color), Some(Color::Hue(90)));
     s.event(Event::PenUp { x: 479, y }, &cx);
     assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Hue(179))]);
     // The D-pad: to the strip, then six degrees a press, round the wheel.
@@ -622,6 +629,65 @@ fn the_style_tiles_are_made_one_a_frame_in_the_color_chosen() {
     assert!(s.styles.iter().all(Option::is_some));
     assert_ne!(s.styles, first);
     assert_eq!(s.event(Event::Tick, &cx), Reply::Nothing);
+}
+
+/// The owner, 2026-12-08 ("the pictures take forever to load ... they
+/// should load instantly"): dragging the lightness remakes the chosen
+/// style's tile in the frame the pen moves, and only it; nothing is asked
+/// of the shell until the lift, and the chosen tile is kept through it.
+#[test]
+fn a_dragged_slider_remakes_the_chosen_tile_at_once_and_asks_at_the_lift() {
+    use rp_draw::pics::Pics;
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [u32] = Box::leak(std::vec![0u32; words].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
+    let cx = Ctx {
+        pics: Some(pics),
+        ..ctx()
+    };
+    let frame = |s: &mut Settings| {
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+    };
+    let mut s = app();
+    s.go(Page::Background);
+    for _ in 0..12 {
+        frame(&mut s);
+    }
+    assert!(s.styles.iter().all(Option::is_some));
+    let before = s.styles;
+    let chosen = Style::ALL
+        .iter()
+        .position(|st| *st == s.sys.backdrop.style)
+        .expect("a style");
+    let row = s.hits.find(Hit::Lightness).expect("drawn");
+    let t = slider_track(row);
+    let y = row.y + row.h / 2;
+    s.event(Event::PenDown { x: t.x + t.w, y }, &cx);
+    frame(&mut s);
+    for (n, (a, b)) in before.iter().zip(&s.styles).enumerate() {
+        if n == chosen {
+            assert_ne!(a, b, "the chosen tile made again under the pen");
+        } else {
+            assert_eq!(a, b, "tile {n} left until the lift");
+        }
+    }
+    assert_eq!(changes(&mut s), []);
+    let dragged = s.styles[chosen];
+    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
+    assert_eq!(changes(&mut s), [Change::BackdropLightness(100)]);
+    let mut sys = s.sys;
+    sys.backdrop.lightness = 100;
+    s.system(&sys);
+    for _ in 0..12 {
+        frame(&mut s);
+    }
+    assert_eq!(
+        s.styles[chosen], dragged,
+        "the chosen tile kept through the lift"
+    );
+    assert!(s.styles.iter().all(Option::is_some));
 }
 
 /// R540 (the owner's photo, run os-0008: "half of the setting page

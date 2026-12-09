@@ -335,6 +335,16 @@ pub struct Settings {
     hue_sliding: bool,
     /// The lightness slider under the pen.
     lightness_sliding: bool,
+    /// The App background drafted under the pen while a hue or lightness
+    /// slider is dragged: shown at once (the slider, the chosen style's
+    /// tile) and asked for once, at the lift. Asking a step at a time made
+    /// the shell paint the whole window's backdrop again for every step,
+    /// its frame held (the owner's run os-0011: 94-98 ms of painting a
+    /// step, 0.4-0.66 s before the screen answered; the owner, 2026-12-08:
+    /// "the pictures take forever to load ... they should load instantly").
+    drag: Option<AppBackground>,
+    /// The chosen style's tile as last made while dragging (its look).
+    drag_tile: Option<AppBackground>,
     /// The light level's slider under the pen.
     level_sliding: bool,
     /// The scratch a tile's planes are unpacked into.
@@ -381,6 +391,8 @@ macro_rules! settings_start {
             styles_wait: false,
             hue_sliding: false,
             lightness_sliding: false,
+            drag: None,
+            drag_tile: None,
             level_sliding: false,
             thumb_buf: @each 0,
         })
@@ -464,6 +476,7 @@ impl Settings {
         }
         self.hue_sliding = false;
         self.lightness_sliding = false;
+        self.drag = None;
         self.level_sliding = false;
         if p == Page::Home {
             self.draft_glass = glass_shown(&self.sys);
@@ -1060,15 +1073,49 @@ impl Settings {
     fn next_style(&mut self, cx: &Ctx) {
         self.styles_wait = false;
         let Some(pics) = cx.pics else { return };
+        if let Some(d) = self.drag {
+            // Dragging: the chosen style's tile alone, made again as the
+            // draft moves (one tile: 10-27 ms on the X51v by the PC's ratio
+            // to the whole backdrop's 37 ms), the other nine at the lift.
+            if self.drag_tile == Some(d) {
+                return;
+            }
+            let sys = System {
+                backdrop: d,
+                ..self.sys
+            };
+            let b = sys.backdrop_for(tint::WEATHER, cx.look.light);
+            let n = Style::ALL.iter().position(|s| *s == b.style).unwrap_or(0);
+            if let Some(p) = self.styles[n].take() {
+                pics.free(p);
+            }
+            let Some(p) = pics.alloc(STYLE.0 / 2, STYLE.1) else {
+                return;
+            };
+            pics.write(p, |px| {
+                aurora::thumb(b, usize::from(STYLE.0), usize::from(STYLE.1), px);
+            });
+            self.styles[n] = Some(p);
+            self.drag_tile = Some(d);
+            return;
+        }
         let b = self.sys.backdrop_for(tint::WEATHER, cx.look.light);
         let key = Some((b.tint, b.light, b.lightness));
         if self.styles_for != key && !self.hue_sliding && !self.lightness_sliding {
-            for p in &mut self.styles {
-                if let Some(p) = p.take() {
+            // The chosen style's tile made under the pen for this very
+            // background stays (no flash at the lift).
+            let keep = (self.drag_tile == Some(self.sys.backdrop))
+                .then(|| Style::ALL.iter().position(|s| *s == b.style))
+                .flatten();
+            for (n, p) in self.styles.iter_mut().enumerate() {
+                if Some(n) != keep
+                    && let Some(p) = p.take()
+                {
                     pics.free(p);
                 }
             }
             self.styles_for = key;
+            self.drag_tile = None;
         }
         let Some(n) = self.styles.iter().position(Option::is_none) else {
             return;
@@ -1173,7 +1220,7 @@ impl Settings {
         let outer = self.list.window(f, view);
         let top = i32::from(view.y) - self.list.offset();
         self.top = top;
-        let b = self.sys.backdrop;
+        let b = self.drag.unwrap_or(self.sys.backdrop);
         let ring = |f: &mut Frame, r: Rect| {
             // The one in use, ringed in white (as the wallpaper's tile).
             for g in [1u16, 2, 3] {
@@ -1332,9 +1379,26 @@ impl Settings {
         let strip = Self::hue_strip(r);
         let at = u32::from(x.clamp(strip.x, strip.x + strip.w - 1) - strip.x);
         let h = (at * 180 / u32::from(strip.w)) as u8;
-        if self.sys.backdrop.color == Color::Hue(h) {
-            return Reply::Nothing;
+        let shown = self.drag.unwrap_or(self.sys.backdrop);
+        if self.hue_sliding {
+            if shown.color != Color::Hue(h) {
+                self.drag = Some(AppBackground {
+                    color: Color::Hue(h),
+                    ..shown
+                });
+                self.styles_wait = true;
+            }
+            return Reply::Redraw;
         }
+        if self.sys.backdrop.color == Color::Hue(h) {
+            self.drag = None;
+            return Reply::Redraw;
+        }
+        // Shown until the shell's answer brings it (`system`).
+        self.drag = Some(AppBackground {
+            color: Color::Hue(h),
+            ..shown
+        });
         self.queue(Change::BackdropColor(Color::Hue(h)));
         Reply::Redraw
     }
@@ -1348,9 +1412,26 @@ impl Settings {
         let t = slider_track(r);
         let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
         let v = ((v + 5) / 10 * 10) as u8;
-        if v == self.sys.backdrop.lightness {
-            return Reply::Nothing;
+        let shown = self.drag.unwrap_or(self.sys.backdrop);
+        if self.lightness_sliding {
+            if shown.lightness != v {
+                self.drag = Some(AppBackground {
+                    lightness: v,
+                    ..shown
+                });
+                self.styles_wait = true;
+            }
+            return Reply::Redraw;
         }
+        if v == self.sys.backdrop.lightness {
+            self.drag = None;
+            return Reply::Redraw;
+        }
+        // Shown until the shell's answer brings it (`system`).
+        self.drag = Some(AppBackground {
+            lightness: v,
+            ..shown
+        });
         self.queue(Change::BackdropLightness(v));
         Reply::Redraw
     }
@@ -1808,6 +1889,7 @@ impl Settings {
             }
             Event::PenMove { x, .. } if self.lightness_sliding => return self.lightness_to(x),
             Event::PenUp { x, .. } if self.lightness_sliding => {
+                // The lift asks once (the draft dropped as it does).
                 self.lightness_sliding = false;
                 self.styles_wait = true;
                 self.lightness_to(x);
@@ -2054,6 +2136,11 @@ impl Program for Settings {
     fn system(&mut self, s: &System) -> Reply {
         let pack_came = s.wallpapers != self.sys.wallpapers;
         self.sys = *s;
+        if !self.hue_sliding && !self.lightness_sliding {
+            // The asked-for background has come (or another): the draft
+            // is done.
+            self.drag = None;
+        }
         if self.page == Page::Home && !self.sliding {
             self.draft_glass = glass_shown(s);
         }

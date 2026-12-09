@@ -1366,3 +1366,41 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cost_probe {
+    #[test]
+    #[ignore = "a timing probe, run by hand"]
+    fn tile_against_paint() {
+        extern crate std;
+        use super::*;
+        let mut worst = (0.0f64, Style::ALL[0]);
+        for style in Style::ALL {
+            let b = Backdrop {
+                tint: crate::kit::tint::NOTES,
+                light: false,
+                style,
+                lightness: 70,
+                streaks: 50,
+            };
+            let mut full = std::vec![0u16; W * H];
+            let mut tile = std::vec![0u32; 38 * 100];
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                paint(&mut full, b);
+            }
+            let p = t.elapsed() / 20;
+            let t = std::time::Instant::now();
+            for _ in 0..200 {
+                thumb(b, 76, 100, &mut tile);
+            }
+            let q = t.elapsed() / 200;
+            let r = q.as_secs_f64() / p.as_secs_f64();
+            std::println!("{style:?}: paint {p:?} tile {q:?} ratio {r:.3}");
+            if r > worst.0 {
+                worst = (r, style);
+            }
+        }
+        std::println!("worst {worst:?}");
+    }
+}
