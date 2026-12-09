@@ -713,3 +713,12 @@ System page with shadowed section names (bd7f83e2). `cargo xtask ci`
 passed clean on exactly 00de3079; checked with `git ls-remote origin`
 after the push. Nothing in this push has run on the X51v (R628 waits for
 a device run; the slider and the System page for the owner's look).
+
+**Push record (2026-12-08, night, later: Bluetooth's first step).** Both
+branches, 00de3079 -> 26692505 (cf5bcf9c, the record above; 26692505,
+rp-btstart and emu-btstart on the fork's BRF6150 model, the emulator pin
+to rp-v0.40.0, tagged on the fork at d889801821 and pushed with its
+branch `retropane`). `cargo xtask ci` passed clean on exactly 26692505;
+checked with `git ls-remote origin` after the push. emu-btstart and
+emu-wifistart passed on the WSL build of that fork commit; nothing has
+run on the X51v (R628, R631 wait for device runs).
