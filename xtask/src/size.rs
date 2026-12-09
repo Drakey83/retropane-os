@@ -1573,9 +1573,11 @@ pub const BUDGETS: &[Budget] = &[
     // Bluetooth's first device step (wireless.md step 4): TI's script
     // checked and run, HCI's version and the radio's address. Set at its
     // first build (2026-12-08, test image): 65,368 B measured, +~10%.
+    // 80 KiB (2026-12-09, test image; Claude's call): step 7, rp-bt's
+    // inquiry and names; 77,520 B measured.
     Budget {
         image: "rp-btstart",
-        max_load: 72 * 1024,
+        max_load: 80 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

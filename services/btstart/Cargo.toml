@@ -19,6 +19,7 @@ rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-bt = { path = "../../services/bt" }
 rp-fat = { path = "../../kernel/fat" }
 
 [lints]

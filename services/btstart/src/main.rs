@@ -67,7 +67,7 @@ mod image {
     /// The FAT's working room.
     const FAT_ROOM: usize = 64 * 1024;
     /// Steps shown on the screen.
-    const STEPS: u32 = 6;
+    const STEPS: u32 = 7;
 
     struct Fed<'a>(&'a mut Sd);
 
@@ -311,7 +311,92 @@ mod image {
                 let _ = writeln!(out, "  no address: {other:?}");
             }
         }
+
+        // 7. Devices in range (`rp_bt`): listed as they answer, nearest
+        // first, then named.
+        let _ = writeln!(out, "step 7 of {STEPS}: devices in range");
+        look_around(&mut out, &mut port);
         finish()
+    }
+
+    /// Step 7: an inquiry with signal strength and the devices' names, the
+    /// list as each answer changes it. Its own frame (the stack rule).
+    #[inline(never)]
+    fn look_around(out: &mut impl Write, port: &mut Uart) {
+        use rp_bt::inquiry::{Do, Inquiry, Named};
+        let t0 = rt::ticks();
+        let ms = || (us_since(t0) / 1000) as u32;
+        let mut q = Inquiry::new();
+        let mut cmd = [0u8; 16];
+        let mut buf = [0u8; 260];
+        let mut d = q.start(&mut cmd);
+        let mut first_at = None;
+        loop {
+            match d {
+                Do::Send(n) => {
+                    if port.send(&cmd[..n]).is_err() {
+                        let _ = writeln!(out, "  the radio is gone");
+                        return;
+                    }
+                }
+                Do::Changed => {
+                    let n = q.devices().count();
+                    if first_at.is_none() {
+                        first_at = Some(ms());
+                    }
+                    let _ = writeln!(out, "  {n} listed at {} ms", ms());
+                }
+                Do::Done => break,
+                Do::Failed(s) => {
+                    let _ = writeln!(out, "  the inquiry refused: status {s:#04x}");
+                    return;
+                }
+                Do::Wait => {}
+            }
+            if ms() > 20_000 {
+                let _ = writeln!(out, "  no end in 20 s");
+                break;
+            }
+            d = match port.packet(&mut buf, 50) {
+                Ok(n) => q.on_event(&buf[..n], ms(), &mut cmd),
+                Err(Error::Port) => q.on_tick(ms(), &mut cmd),
+                Err(e) => {
+                    let _ = writeln!(out, "  receive: {e:?}");
+                    return;
+                }
+            };
+        }
+        let _ = writeln!(
+            out,
+            "  done in {} ms, the first device at {} ms, signal {}",
+            ms(),
+            first_at.unwrap_or(0),
+            if q.with_rssi() {
+                "measured"
+            } else {
+                "not given"
+            }
+        );
+        for dv in q.devices() {
+            let a = dv.found.addr;
+            let _ = write!(
+                out,
+                "  {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} class {:06X} {} dBm: ",
+                a[5],
+                a[4],
+                a[3],
+                a[2],
+                a[1],
+                a[0],
+                dv.found.class,
+                dv.found.rssi.map_or(0, i16::from)
+            );
+            let _ = match (dv.named, dv.name()) {
+                (Named::Known, Some(n)) => writeln!(out, "\"{n}\""),
+                (Named::NoAnswer, _) => writeln!(out, "no name (no answer)"),
+                _ => writeln!(out, "no name"),
+            };
+        }
     }
 
     /// A path built on the stack.
