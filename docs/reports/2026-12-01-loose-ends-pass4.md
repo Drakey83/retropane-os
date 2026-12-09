@@ -919,3 +919,13 @@ the mixer's samples to packets (5a688e10). `cargo xtask ci` passed and
 recorded 5a688e10 clean, run in `../rp-night` on that exact commit; the
 push went from there. Checked with `git ls-remote origin` after the
 push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 5a688e10 → be1dc464
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 5a688e10 to be1dc464. New in them: the user's bass and treble
+in software for a Bluetooth output (fb891d41), Wireless's pairing flow
+(f6a02bd9) and the 5a688e10 push record (be1dc464). `cargo xtask ci`
+passed and recorded be1dc464 clean, run in `../rp-night` on that exact
+commit; the push went from there. Checked with `git ls-remote origin`
+after the push. Nothing has run on the X51v.
