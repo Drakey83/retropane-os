@@ -156,12 +156,35 @@ pub const TEMPLATES: [(u16, u16); 4] = [(0x16, 92), (0x15, 24), (0x14, 108), (0x
 pub const CONFIG_TIM: u16 = 0x0A;
 /// The pool's block size this driver sets ([`ie::BLOCK_SIZE`], sent as
 /// the rings are laid, where Windows Mobile sends its own): 256 bytes,
-/// acx-mac80211's ACX100 value. Each block starts with a link word to the
-/// next (0 ends a chain), so a block carries 252 bytes of a frame.
+/// acx-mac80211's ACX100 value. Each block starts with a link word
+/// ([`link`], [`CHAIN_END`]), so a block carries 252 bytes of a frame.
 pub const BLOCK: u32 = 0x100;
-/// The most one transmit descriptor sends: its [`TX_BLOCK`] area laid as
-/// linked [`BLOCK`]s, each less its link word (504 bytes).
-pub const TX_ROOM: u32 = TX_BLOCK / BLOCK * (BLOCK - tx::FRAME_AT);
+/// A block's frame bytes, after its link word.
+pub const BLOCK_ROOM: usize = (BLOCK - tx::FRAME_AT) as usize;
+/// A chain's last block's word (Windows Mobile's `FUN_024f4edc` writes it
+/// over the last block it takes; `FUN_024f5030` walks a chain to it).
+pub const CHAIN_END: u32 = 0x0200_0000;
+/// The most one send carries: 802.11's largest frame (2,346 bytes, ten
+/// blocks), as the transmit area's free blocks allow.
+pub const MAX_FRAME: usize = 2346;
+
+/// A block's link word to the block at chip address `next` (Windows
+/// Mobile's `FUN_024f4edc`, `FUN_024f5030`: the address over 32 in the
+/// word's low 19 bits, read back as `(word & 0x7FFFF) << 5`).
+#[must_use]
+pub const fn link(next: u32) -> u32 {
+    (next >> 5) & 0x7FFFF
+}
+
+/// The block a link word names (`None`: [`CHAIN_END`]).
+#[must_use]
+pub const fn linked(word: u32) -> Option<u32> {
+    if word & CHAIN_END != 0 {
+        None
+    } else {
+        Some((word & 0x7FFFF) << 5)
+    }
+}
 
 /// The doorbells in [`reg::INT_TRIGGER`] (acx100.md "The doorbells":
 /// Windows Mobile's three writers; Likely).
@@ -270,17 +293,95 @@ pub struct Rings {
     pub rx_n: u16,
     /// The pool's records (the queues' end).
     pub end: u32,
-    /// The first transmit buffer (descriptor `i`'s at `+ i * TX_BLOCK`).
+    /// The transmit area's start (`tx_n * TX_BLOCK` bytes to the pool's
+    /// end; [`TxArea`]).
     pub tx_buf: u32,
 }
 
-/// A transmit buffer: a 4-byte link (0: the chain's end) and up to 508
-/// bytes of frame. Claim: Windows Mobile chains blocks from the pool at
-/// send time (`FUN_024feeb0`'s records); ours gives each descriptor one
-/// block at the start, so a send never allocates and a descriptor never
-/// points at chip address 0 (the firmware's code). Frames longer than one
-/// block are refused until chains are built (reminders).
+/// Each transmit descriptor's share of the transmit area (two
+/// [`BLOCK`]s): the area is `tx_n * TX_BLOCK` bytes from the pool's end,
+/// shared by every send through a [`TxArea`].
 pub const TX_BLOCK: u32 = 0x200;
+
+/// The transmit side as the host keeps it (R627; acx100.md "Sending"):
+/// which descriptor sends next, which finishes next, and the transmit
+/// area's blocks as a ring.
+///
+/// Windows Mobile keeps the area as a free list in chip memory (the
+/// firmware links it at INIT_MEMORY; `FUN_024f51d0` keeps its head, tail
+/// and count): a send walks the list a chip read per block
+/// (`FUN_024f4edc`) and a finished send walks its chain to append it
+/// (`FUN_024f5030`). Sends leave and finish in descriptor order, so the
+/// blocks come back in the order they went: ours takes them from a ring
+/// and gives them back by a count, with no chip reads at all, each
+/// block's link written in the same burst as its bytes.
+#[derive(Clone, Debug)]
+pub struct TxArea {
+    tx: u32,
+    tx_n: u16,
+    start: u32,
+    blocks: u16,
+    /// The next free block.
+    head: u16,
+    free: u16,
+    /// The next descriptor to send through, and the oldest in flight.
+    send_at: u16,
+    done_at: u16,
+    in_flight: u16,
+    /// Blocks each descriptor's send took.
+    held: [u8; TX_WANT as usize],
+}
+
+impl TxArea {
+    /// The area `rings` plans: every block free, descriptor 0 next.
+    #[must_use]
+    pub fn new(rings: &Rings) -> Self {
+        let tx_n = rings.tx_n.min(TX_WANT);
+        let blocks = (u32::from(tx_n) * TX_BLOCK / BLOCK) as u16;
+        Self {
+            tx: rings.tx,
+            tx_n,
+            start: rings.tx_buf,
+            blocks,
+            head: 0,
+            free: blocks,
+            send_at: 0,
+            done_at: 0,
+            in_flight: 0,
+            held: [0; TX_WANT as usize],
+        }
+    }
+
+    /// Blocks free now.
+    #[must_use]
+    pub fn free_blocks(&self) -> u16 {
+        self.free
+    }
+
+    /// Sends the chip has not finished.
+    #[must_use]
+    pub fn in_flight(&self) -> u16 {
+        self.in_flight
+    }
+
+    /// The descriptor the next send goes through.
+    #[must_use]
+    pub fn next_desc(&self) -> u32 {
+        self.tx + u32::from(self.send_at) * TX_STRIDE
+    }
+
+    /// Block `i` of the ring (wrapping).
+    #[must_use]
+    pub fn block(&self, i: u16) -> u32 {
+        self.start + u32::from(i % self.blocks) * BLOCK
+    }
+
+    /// The area's chip addresses, start and end.
+    #[must_use]
+    pub fn span(&self) -> (u32, u32) {
+        (self.start, self.start + u32::from(self.blocks) * BLOCK)
+    }
+}
 
 /// Transmit descriptors' spacing (`FUN_024f2b44`: 0x30 each).
 pub const TX_STRIDE: u32 = 0x30;
@@ -362,12 +463,6 @@ impl Rings {
     #[must_use]
     pub fn tx_desc(&self, i: u16) -> u32 {
         self.tx + u32::from(i % self.tx_n) * TX_STRIDE
-    }
-
-    /// Transmit descriptor `i`'s buffer (wrapping).
-    #[must_use]
-    pub fn tx_block(&self, i: u16) -> u32 {
-        self.tx_buf + u32::from(i % self.tx_n) * TX_BLOCK
     }
 
     /// Receive descriptor `i` (wrapping).
@@ -887,8 +982,9 @@ impl<B: RegisterBus> Window<B> {
 
     /// `rings` written into chip memory and given to the firmware
     /// (Windows Mobile's `FUN_024ef0c4` order): each transmit descriptor
-    /// free (control [`tx::FREE`], rate 10 at `+0x2A`) with its own
-    /// [`TX_BLOCK`] (its link word 0), each receive
+    /// free (control [`tx::FREE`], rate 10 at `+0x2A`, its buffer 0 until
+    /// a send chains blocks to it, as Windows Mobile's `FUN_024fff80`),
+    /// each receive
     /// descriptor zero, every one linked to the next by its first word, the
     /// last to the first; the pool's records zero; then CONFIGURE of the
     /// queue configuration. Ours writes each ring as one block (Windows
@@ -909,8 +1005,6 @@ impl<B: RegisterBus> Window<B> {
                 let (i, w) = (k / tx_words, k % tx_words);
                 match w {
                     0 => rings.tx_desc(i as u16 + 1),
-                    // the buffer (+0x08)
-                    2 => rings.tx_block(i as u16),
                     // control (+0x24) in its low byte
                     9 => u32::from(tx::FREE),
                     // rate (+0x2A) in the high half
@@ -930,17 +1024,6 @@ impl<B: RegisterBus> Window<B> {
                 }
             }),
         );
-        // Each descriptor's area as linked blocks, the last ending it.
-        let per = TX_BLOCK / BLOCK;
-        for i in 0..rings.tx_n {
-            for b in 0..per {
-                let at = rings.tx_block(i) + b * BLOCK;
-                self.write_mem(
-                    at,
-                    core::iter::once(if b + 1 < per { at + BLOCK } else { 0 }),
-                );
-            }
-        }
         self.write_mem(rings.end, (0..POOL_RECORDS / 4).map(|_| 0));
         self.command(cmd::CONFIGURE, &rings.queue_config(), &mut [], 100, pause)
     }
@@ -1098,39 +1181,57 @@ impl<B: RegisterBus> Window<B> {
         Ok(())
     }
 
-    /// `frame` sent through the free transmit descriptor at `desc` (its
-    /// buffer's address read from it): the frame into the buffer, its
+    /// `frame` sent through `area`'s next descriptor: blocks taken from
+    /// the area's ring, each written with its link word and its part of
+    /// the frame in one burst (the last block's word [`CHAIN_END`]), the
+    /// chain's first block into the descriptor's buffer (`+0x08`), its
     /// length and rate (in 100 kbit/s), the control's preamble bit, then
     /// the control without [`tx::HOST_OWNS`] (the chip's now) and the
-    /// doorbell. `Ok(false)`: the descriptor isn't free, has no buffer
-    /// (address 0: never written over the firmware's code), or the frame
-    /// is longer than one [`TX_BLOCK`].
+    /// doorbell (Windows Mobile's `FUN_024f540c`, `FUN_024fffe8`).
+    /// `Ok(false)`: the descriptor isn't free, the frame is empty or
+    /// longer than [`MAX_FRAME`], or the area hasn't the blocks free yet
+    /// (finish sends with [`Self::tx_done`]).
     pub fn tx_send(
         &mut self,
-        desc: u32,
+        area: &mut TxArea,
         frame: &[u8],
         rate: u8,
         short_preamble: bool,
         pause: &mut dyn FnMut(),
     ) -> Result<bool, Error> {
-        let Ok(len) = u16::try_from(frame.len()) else {
+        if frame.is_empty() || frame.len() > MAX_FRAME {
             return Ok(false);
-        };
+        }
+        let n = frame.len().div_ceil(BLOCK_ROOM) as u16;
+        if n > area.free || area.in_flight >= area.tx_n {
+            return Ok(false);
+        }
+        let desc = area.next_desc();
         let mut d = [0u8; tx::LEN];
         self.read_bytes(desc, &mut d, pause)?;
         let ctl = d[tx::CTL];
         if ctl & tx::HOST_OWNS == 0 || ctl & tx::DONE == tx::DONE {
             return Ok(false);
         }
-        let buf = u32::from_le_bytes([d[tx::BUF], d[tx::BUF + 1], d[tx::BUF + 2], d[tx::BUF + 3]]);
-        if buf == 0 || frame.len() > TX_ROOM as usize {
-            return Ok(false);
+        let mut block = [0u8; BLOCK as usize];
+        for (k, part) in frame.chunks(BLOCK_ROOM).enumerate() {
+            let k = k as u16;
+            let word = if k + 1 < n {
+                link(area.block(area.head + k + 1))
+            } else {
+                CHAIN_END
+            };
+            block[..4].copy_from_slice(&word.to_le_bytes());
+            block[4..4 + part.len()].copy_from_slice(part);
+            self.write_bytes(area.block(area.head + k), &block[..4 + part.len()], pause)?;
         }
-        // Across the area's linked blocks, each after its link word.
-        for (k, part) in frame.chunks((BLOCK - tx::FRAME_AT) as usize).enumerate() {
-            self.write_bytes(buf + k as u32 * BLOCK + tx::FRAME_AT, part, pause)?;
-        }
-        self.write_bytes(desc + tx::FRAME_LEN as u32, &len.to_le_bytes(), pause)?;
+        let first = area.block(area.head);
+        self.write_bytes(desc + tx::BUF as u32, &first.to_le_bytes(), pause)?;
+        self.write_bytes(
+            desc + tx::FRAME_LEN as u32,
+            &(frame.len() as u16).to_le_bytes(),
+            pause,
+        )?;
         self.write_bytes(desc + tx::RATE as u32, &[rate], pause)?;
         self.write_bytes(desc + tx::RATE2 as u32, &[rate], pause)?;
         let mut c = ctl | tx::FIRST_FRAG;
@@ -1139,15 +1240,29 @@ impl<B: RegisterBus> Window<B> {
         } else {
             c &= !tx::SHORT_PREAMBLE;
         }
+        area.head = (area.head + n) % area.blocks;
+        area.free -= n;
+        area.held[usize::from(area.send_at)] = n as u8;
+        area.send_at = (area.send_at + 1) % area.tx_n;
+        area.in_flight += 1;
         self.write_bytes(desc + tx::CTL as u32, &[c & !tx::HOST_OWNS], pause)?;
         self.set(reg::INT_TRIGGER, bell::TX);
         Ok(true)
     }
 
-    /// The transmit descriptor at `desc` once the chip is done with it
-    /// ([`tx::DONE`]): its results, and the descriptor made free again
-    /// (control [`tx::FREE`]). `None`: not done yet.
-    pub fn tx_done(&mut self, desc: u32, pause: &mut dyn FnMut()) -> Result<Option<TxDone>, Error> {
+    /// `area`'s oldest send once the chip is done with it
+    /// ([`tx::DONE`]): its results, its blocks back in the area, and its
+    /// descriptor free again (control [`tx::FREE`]). `None`: nothing in
+    /// flight, or the oldest not done yet.
+    pub fn tx_done(
+        &mut self,
+        area: &mut TxArea,
+        pause: &mut dyn FnMut(),
+    ) -> Result<Option<TxDone>, Error> {
+        if area.in_flight == 0 {
+            return Ok(None);
+        }
+        let desc = area.tx + u32::from(area.done_at) * TX_STRIDE;
         let mut d = [0u8; tx::LEN];
         self.read_bytes(desc, &mut d, pause)?;
         if d.iter().all(|&b| b == 0xFF) {
@@ -1163,6 +1278,11 @@ impl<B: RegisterBus> Window<B> {
             rate: d[tx::RATE2],
         };
         self.write_bytes(desc + tx::CTL as u32, &[tx::FREE], pause)?;
+        let i = usize::from(area.done_at);
+        area.free += u16::from(area.held[i]);
+        area.held[i] = 0;
+        area.done_at = (area.done_at + 1) % area.tx_n;
+        area.in_flight -= 1;
         Ok(Some(done))
     }
 }

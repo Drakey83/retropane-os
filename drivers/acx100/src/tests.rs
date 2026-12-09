@@ -464,41 +464,100 @@ fn a_descriptor_the_chip_owns_or_reclaims_is_left_and_a_gone_chip_said() {
     assert!(w.rx_take(RXD, &mut || {}).is_err());
 }
 
-const TXD: u32 = 0xB400;
-const TXBUF: u32 = 0xD000;
+/// Rings of `tx_n` transmit descriptors from 0xB400, the area from 0xD000.
+fn small_rings(tx_n: u16) -> Rings {
+    Rings {
+        tx: 0xB400,
+        tx_n,
+        rx: 0xB400 + u32::from(tx_n) * TX_STRIDE,
+        rx_n: 2,
+        end: 0xB400 + u32::from(tx_n) * TX_STRIDE + 2 * RX_STRIDE,
+        tx_buf: 0xD000,
+    }
+}
 
-fn tx_desc(chip: &mut Chip, ctl: u8) {
-    let mut d = [0u8; tx::LEN];
-    d[tx::BUF..tx::BUF + 4].copy_from_slice(&TXBUF.to_le_bytes());
-    d[tx::CTL] = ctl;
-    put_bytes(chip, TXD, &d);
+/// Every transmit descriptor of `r` free, as `lay_rings` leaves them.
+fn free_descs(chip: &mut Chip, r: &Rings) {
+    for i in 0..r.tx_n {
+        let mut d = [0u8; tx::LEN];
+        d[tx::CTL] = tx::FREE;
+        put_bytes(chip, r.tx_desc(i), &d);
+    }
+}
+
+fn word(chip: &Chip, a: u32) -> u32 {
+    u32::from_le_bytes(mem_bytes(chip, a, 4).try_into().unwrap())
+}
+
+/// The frame a descriptor's chain carries, read the way the chip reads it
+/// (`len` bytes along the links, each block after its link word), and the
+/// blocks it used; panics on a chain that ends early, runs on past the
+/// frame, or leaves `span`.
+fn gather(chip: &Chip, desc: u32, span: (u32, u32)) -> (Vec<u8>, Vec<u32>) {
+    let len = usize::from(u16::from_le_bytes(
+        mem_bytes(chip, desc + tx::FRAME_LEN as u32, 2)
+            .try_into()
+            .unwrap(),
+    ));
+    let mut at = word(chip, desc + tx::BUF as u32);
+    let (mut out, mut used) = (Vec::new(), Vec::new());
+    loop {
+        assert!(
+            at >= span.0 && at + BLOCK <= span.1 && at.is_multiple_of(BLOCK),
+            "block 0x{at:X} outside the transmit area {span:X?}"
+        );
+        used.push(at);
+        let take = (len - out.len()).min(BLOCK_ROOM);
+        out.extend(mem_bytes(chip, at + tx::FRAME_AT, take));
+        let w = word(chip, at);
+        if out.len() == len {
+            assert_eq!(w, CHAIN_END, "the chain ends at the frame's end");
+            return (out, used);
+        }
+        at = linked(w).expect("the chain ended before the frame");
+    }
 }
 
 #[test]
-fn a_frame_is_sent_through_a_free_descriptor_and_its_result_read() {
-    let probe: Vec<u8> = (0..50u32).map(|i| (i ^ 0x33) as u8).collect();
+fn a_link_word_is_the_address_over_32_and_the_end_its_own_bit() {
+    assert_eq!(link(0xD100), 0xD100 >> 5);
+    assert_eq!(linked(link(0xD100)), Some(0xD100));
+    assert_eq!(linked(link(0x13F00)), Some(0x13F00));
+    assert_eq!(linked(CHAIN_END), None);
+    // the end bit wins over any address left in the word
+    assert_eq!(linked(CHAIN_END | link(0xD100)), None);
+}
+
+#[test]
+fn a_frame_is_sent_along_a_chain_and_its_result_read() {
+    let r = small_rings(4);
     let mut chip = Chip::new(0x20);
-    tx_desc(&mut chip, tx::FREE);
+    free_descs(&mut chip, &r);
+    let mut area = TxArea::new(&r);
+    assert_eq!(area.free_blocks(), 8);
     let mut w = Window::new(chip, 0x20);
-    assert_eq!(w.tx_done(TXD, &mut || {}), Ok(None));
-    assert_eq!(w.tx_send(TXD, &probe, 10, false, &mut || {}), Ok(true));
-    // the chip's now: a second send through it is refused
-    assert_eq!(w.tx_send(TXD, &probe, 10, false, &mut || {}), Ok(false));
-    let mut chip = w.into_inner();
-    assert_eq!(mem_bytes(&chip, TXBUF + tx::FRAME_AT, 50), probe);
-    assert_eq!(mem_bytes(&chip, TXD + tx::FRAME_LEN as u32, 2), [50, 0]);
-    assert_eq!(mem_bytes(&chip, TXD + tx::RATE as u32, 1), [10]);
-    assert_eq!(mem_bytes(&chip, TXD + tx::CTL as u32, 1), [tx::FIRST_FRAG]);
-    assert!(chip.bells.iter().any(|b| b & bell::TX != 0));
-    // the chip sends it and reports
-    put_bytes(
-        &mut chip,
-        TXD + tx::CTL as u32,
-        &[tx::DONE | tx::FIRST_FRAG],
+    assert_eq!(w.tx_done(&mut area, &mut || {}), Ok(None), "nothing sent");
+    let probe: Vec<u8> = (0..50u32).map(|i| (i ^ 0x33) as u8).collect();
+    assert_eq!(
+        w.tx_send(&mut area, &probe, 10, false, &mut || {}),
+        Ok(true)
     );
-    put_bytes(&mut chip, TXD + tx::RESULT as u32, &[0, 2, 0, 1]);
+    assert_eq!((area.free_blocks(), area.in_flight()), (7, 1));
+    let mut chip = w.into_inner();
+    let d0 = r.tx_desc(0);
+    assert_eq!(gather(&chip, d0, area.span()).0, probe);
+    assert_eq!(word(&chip, d0 + tx::BUF as u32), 0xD000);
+    assert_eq!(mem_bytes(&chip, d0 + tx::RATE as u32, 1), [10]);
+    assert_eq!(mem_bytes(&chip, d0 + tx::CTL as u32, 1), [tx::FIRST_FRAG]);
+    assert!(chip.bells.iter().any(|b| b & bell::TX != 0));
+    // not done yet: nothing comes back
     let mut w = Window::new(chip, 0x20);
-    let done = w.tx_done(TXD, &mut || {}).unwrap().expect("done");
+    assert_eq!(w.tx_done(&mut area, &mut || {}), Ok(None));
+    chip = w.into_inner();
+    put_bytes(&mut chip, d0 + tx::CTL as u32, &[tx::DONE | tx::FIRST_FRAG]);
+    put_bytes(&mut chip, d0 + tx::RESULT as u32, &[0, 2, 0, 1]);
+    let mut w = Window::new(chip, 0x20);
+    let done = w.tx_done(&mut area, &mut || {}).unwrap().expect("done");
     assert_eq!(
         done,
         TxDone {
@@ -506,13 +565,138 @@ fn a_frame_is_sent_through_a_free_descriptor_and_its_result_read() {
             rate: 10
         }
     );
-    assert_eq!(w.tx_done(TXD, &mut || {}), Ok(None), "free again");
-    assert_eq!(w.tx_send(TXD, &probe, 110, true, &mut || {}), Ok(true));
-    let chip = w.into_inner();
     assert_eq!(
-        mem_bytes(&chip, TXD + tx::CTL as u32, 1),
-        [tx::FIRST_FRAG | tx::SHORT_PREAMBLE]
+        (area.free_blocks(), area.in_flight()),
+        (8, 0),
+        "its block back"
     );
+    let chip = w.into_inner();
+    assert_eq!(mem_bytes(&chip, d0 + tx::CTL as u32, 1), [tx::FREE]);
+}
+
+#[test]
+fn a_full_size_frame_chains_ten_blocks_in_windows_mobiles_format() {
+    let r = small_rings(8);
+    let mut chip = Chip::new(0x400);
+    free_descs(&mut chip, &r);
+    let mut area = TxArea::new(&r);
+    let mut w = Window::new(chip, 0x400);
+    let big: Vec<u8> = (0..MAX_FRAME).map(|i| (i * 7 + 1) as u8).collect();
+    assert_eq!(w.tx_send(&mut area, &big, 10, false, &mut || {}), Ok(true));
+    let chip = w.into_inner();
+    let (got, used) = gather(&chip, r.tx_desc(0), area.span());
+    assert_eq!(got, big);
+    assert_eq!(used.len(), 10, "2,346 bytes in ten 252-byte blocks");
+    for pair in used.windows(2) {
+        assert_eq!(word(&chip, pair[0]), pair[1] >> 5, "the next block over 32");
+    }
+    let mut w = Window::new(chip, 0x400);
+    let over: Vec<u8> = vec![0x55; MAX_FRAME + 1];
+    assert_eq!(
+        w.tx_send(&mut area, &over, 10, false, &mut || {}),
+        Ok(false),
+        "past 802.11's largest frame"
+    );
+    assert_eq!(
+        w.tx_send(&mut area, &[], 10, false, &mut || {}),
+        Ok(false),
+        "empty"
+    );
+}
+
+#[test]
+fn sends_wrap_the_area_and_never_leave_it_or_overrun_a_send_in_flight() {
+    // The guard R627 asked for: whatever the sizes, every block a chain
+    // uses is inside the transmit area (never the receive blocks below it
+    // or past the pool's end), and no two sends in flight share a block.
+    let r = small_rings(4);
+    let mut chip = Chip::new(0x400);
+    free_descs(&mut chip, &r);
+    let mut area = TxArea::new(&r);
+    let span = area.span();
+    assert_eq!(span, (0xD000, 0xD000 + 8 * BLOCK));
+    // the receive side and the pool past the area hold a pattern a stray
+    // write would break
+    put_bytes(&mut chip, 0xC000, &[0xA5; 0x1000]);
+    put_bytes(&mut chip, span.1, &[0x5A; 0x400]);
+    let sizes = [
+        600usize, 30, 1500, 253, 252, 2000, 1, 900, 760, 504, 505, 77,
+    ];
+    let mut flying: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (k, &n) in sizes.iter().cycle().take(60).enumerate() {
+        let frame: Vec<u8> = (0..n).map(|i| (i + k * 13) as u8).collect();
+        loop {
+            let desc = area.next_desc();
+            let mut w = Window::new(chip, 0x400);
+            let sent = w.tx_send(&mut area, &frame, 10, false, &mut || {}).unwrap();
+            chip = w.into_inner();
+            if sent {
+                flying.push((desc, frame.clone()));
+                break;
+            }
+            // full: the chip finishes the oldest, which must be intact
+            assert!(
+                !flying.is_empty(),
+                "a {n}-byte frame refused with nothing in flight"
+            );
+            let (old, want) = flying.remove(0);
+            assert_eq!(
+                gather(&chip, old, span).0,
+                want,
+                "an earlier send overwritten"
+            );
+            put_bytes(&mut chip, old + tx::CTL as u32, &[tx::DONE]);
+            let mut w = Window::new(chip, 0x400);
+            assert!(w.tx_done(&mut area, &mut || {}).unwrap().is_some());
+            chip = w.into_inner();
+        }
+        // every send in flight still reads whole, its blocks its own
+        let mut all: Vec<u32> = Vec::new();
+        for (d, want) in &flying {
+            let (got, used) = gather(&chip, *d, span);
+            assert_eq!(&got, want);
+            all.extend(used);
+        }
+        let n_all = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n_all, "two sends in flight share a block");
+    }
+    assert!(mem_bytes(&chip, 0xC000, 0x1000).iter().all(|b| *b == 0xA5));
+    assert!(mem_bytes(&chip, span.1, 0x400).iter().all(|b| *b == 0x5A));
+}
+
+#[test]
+fn a_send_waits_for_a_free_descriptor_even_with_blocks_free() {
+    let r = small_rings(2);
+    let mut chip = Chip::new(0x400);
+    free_descs(&mut chip, &r);
+    let mut area = TxArea::new(&r);
+    let mut w = Window::new(chip, 0x400);
+    assert_eq!(
+        w.tx_send(&mut area, &[1; 10], 10, false, &mut || {}),
+        Ok(true)
+    );
+    assert_eq!(
+        w.tx_send(&mut area, &[2; 10], 10, false, &mut || {}),
+        Ok(true)
+    );
+    assert_eq!(area.free_blocks(), 2);
+    assert_eq!(
+        w.tx_send(&mut area, &[3; 10], 10, false, &mut || {}),
+        Ok(false),
+        "both descriptors the chip's"
+    );
+    // a descriptor the chip still owns is never sent through
+    let mut chip = w.into_inner();
+    let mut area2 = TxArea::new(&r);
+    put_bytes(&mut chip, r.tx_desc(0) + tx::CTL as u32, &[0x00]);
+    let mut w = Window::new(chip, 0x400);
+    assert_eq!(
+        w.tx_send(&mut area2, &[4; 10], 10, false, &mut || {}),
+        Ok(false)
+    );
+    assert_eq!(area2.free_blocks(), 4, "nothing taken");
 }
 
 #[test]
@@ -578,18 +762,8 @@ fn the_rings_are_laid_linked_and_configured_as_windows_mobile_does() {
         assert_eq!(mem_bytes(&chip, d + tx::RATE2 as u32, 1), [10]);
         assert_eq!(
             word(d + tx::BUF as u32),
-            r.tx_block(i),
-            "tx {i}'s own block"
-        );
-        assert_eq!(
-            word(r.tx_block(i)),
-            r.tx_block(i) + BLOCK,
-            "its blocks linked"
-        );
-        assert_eq!(word(r.tx_block(i) + BLOCK), 0, "its chain ends");
-        assert!(
-            r.tx_block(i) >= 0xC000 && r.tx_block(i) + TX_BLOCK <= 0x14000,
-            "in the pool"
+            0,
+            "tx {i}'s buffer 0 until a send (FUN_024fff80)"
         );
     }
     assert_eq!(word(r.tx_desc(r.tx_n - 1)), r.tx, "the last to the first");
@@ -613,51 +787,6 @@ fn the_rings_are_laid_linked_and_configured_as_windows_mobile_does() {
     assert_eq!(p[2], r.rx);
     assert_eq!(p[3] & 0xFFFF, 0x0101, "options 1, one transmit queue");
     assert_eq!((p[4], p[5], p[6]), (r.end, r.end + 8, r.tx));
-}
-
-#[test]
-fn a_send_never_writes_through_a_zero_buffer_or_past_its_block() {
-    let mut chip = Chip::new(0x400);
-    let mut d = [0u8; tx::LEN];
-    d[tx::CTL] = tx::FREE;
-    put_bytes(&mut chip, TXD, &d);
-    let mut w = Window::new(chip, 0x400);
-    assert_eq!(
-        w.tx_send(TXD, &[0x40; 30], 10, false, &mut || {}),
-        Ok(false),
-        "buffer 0"
-    );
-    let mut chip = w.into_inner();
-    assert!(
-        mem_bytes(&chip, 0, 40).iter().all(|b| *b == 0),
-        "address 0 untouched"
-    );
-    tx_desc(&mut chip, tx::FREE);
-    let mut w = Window::new(chip, 0x400);
-    let big: Vec<u8> = (0..=TX_ROOM).map(|i| (i * 7 + 1) as u8).collect();
-    assert_eq!(
-        w.tx_send(TXD, &big, 10, false, &mut || {}),
-        Ok(false),
-        "past its area"
-    );
-    assert_eq!(
-        w.tx_send(TXD, &big[1..], 10, false, &mut || {}),
-        Ok(true),
-        "a full area"
-    );
-    // Split across the linked blocks, each after its link word.
-    let chip = w.into_inner();
-    let buf = u32::from_le_bytes(
-        mem_bytes(&chip, TXD + tx::BUF as u32, 4)
-            .try_into()
-            .unwrap(),
-    );
-    let part = (BLOCK - tx::FRAME_AT) as usize;
-    assert_eq!(mem_bytes(&chip, buf + tx::FRAME_AT, part), big[1..=part]);
-    assert_eq!(
-        mem_bytes(&chip, buf + BLOCK + tx::FRAME_AT, part),
-        big[1 + part..]
-    );
 }
 
 #[test]

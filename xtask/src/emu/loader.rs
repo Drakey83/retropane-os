@@ -326,7 +326,10 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 "16 to send at 0xA660, 32 to receive at 0xA960, blocks from 0x12000",
                 "  map: 0 A000 A000 A400 A400 A660 A660 AFF0 B000 14000",
                 "  heard \"RetroPane-AP\" listening on 6: channel 6, open, up to 11000 kbit/s, signal 60",
-                "  probe request sent on 11 (32 bytes, 1 Mbit/s)",
+                "  probe request sent on 11 (1400 bytes in 6 chained blocks, 1 Mbit/s)",
+                // the model gathers it along its chain, refusing a broken one
+                // (result FF), the chain's format Windows Mobile's (R627)
+                "  the probe's send finished: result [00, 00, 00, 00], 32 blocks free again",
                 "  scan done: 1 networks (0 new from the probe), 0 other frames",
             ],
         ),
@@ -399,7 +402,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid and a scan hearing the modelled RetroPane-AP; a damaged file refused whole before the chip; back at the loader each time"
+        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain; a damaged file refused whole before the chip; back at the loader each time"
     );
     Ok(())
 }

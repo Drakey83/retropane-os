@@ -1573,9 +1573,11 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // R627 (2026-12-09, test image): the transmit chains and step 7's
+    // padded probe, 81,616 B measured, +~10%.
     Budget {
         image: "rp-wifistart",
-        max_load: 76 * 1024,
+        max_load: 88 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

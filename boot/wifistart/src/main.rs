@@ -97,6 +97,9 @@ mod image {
     /// Channels listened to (1-11: every country allows them; 12-14
     /// wait for the country setting, the international rule).
     const CHANNELS: u8 = 11;
+    /// Step 7's probe request, grown to this many bytes (six chained
+    /// blocks; R627).
+    const PROBE_LEN: usize = 1400;
     /// A channel's listen: a beacon interval (102.4 ms) and a margin.
     const DWELL_US: u32 = 110_000;
     /// How long the probe's answers are waited for.
@@ -316,11 +319,16 @@ mod image {
         let t = rt::ticks().to_le_bytes();
         // locally administered (bit 1), unicast (bit 0 clear)
         let sta = [0x02, 0x52, t[0], t[1], t[2], t[3]];
-        let mut probe = [0u8; 64];
+        // The probe grown with vendor elements to PROBE_LEN bytes (six
+        // blocks), so the one send also proves the transmit chains (R627):
+        // an access point skips elements it doesn't know.
+        let mut probe = [0u8; PROBE_LEN];
         let Some(n) = frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 0, &mut probe)
+            .and_then(|n| frame::pad_vendor(&mut probe, n, PROBE_LEN))
         else {
             finish()
         };
+        let mut area = rp_drv_acx100::TxArea::new(&rings);
         let mut seen = [[0u8; 6]; 16];
         let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
         let mut buf = [0u8; 512];
@@ -342,7 +350,7 @@ mod image {
                     "  listened on {CHANNELS} channels in {} us: {heard} networks, {other} other frames",
                     us_since(scan_t0)
                 );
-                match chip.tx_send(rings.tx_desc(0), &probe[..n], 10, false, &mut pause) {
+                match chip.tx_send(&mut area, &probe[..n], 10, false, &mut pause) {
                     Ok(true) => {}
                     other => {
                         let _ = writeln!(out, "  the probe request not sent: {other:?}");
@@ -351,7 +359,8 @@ mod image {
                 }
                 let _ = writeln!(
                     out,
-                    "  probe request sent on {channel} ({n} bytes, 1 Mbit/s)"
+                    "  probe request sent on {channel} ({n} bytes in {} chained blocks, 1 Mbit/s)",
+                    n.div_ceil(rp_drv_acx100::BLOCK_ROOM)
                 );
                 us = ANSWER_US;
             }
@@ -400,6 +409,19 @@ mod image {
                 }
                 let _ = chip.rx_give_back(&f, &mut pause);
                 next = (next + 1) % rings.rx_n;
+            }
+        }
+        match chip.tx_done(&mut area, &mut pause) {
+            Ok(Some(d)) => {
+                let _ = writeln!(
+                    out,
+                    "  the probe's send finished: result {:02X?}, {} blocks free again",
+                    d.result,
+                    area.free_blocks()
+                );
+            }
+            other => {
+                let _ = writeln!(out, "  the probe's send not finished: {other:?}");
             }
         }
         let _ = writeln!(

@@ -130,6 +130,43 @@ pub fn probe_request(
     Some(n)
 }
 
+/// The vendor elements' organization ID ours carries: locally
+/// administered (bit 1 of its first byte), "RP".
+pub const OUI: [u8; 3] = [0x02, 0x52, 0x50];
+
+/// The frame of `n` bytes in `out` grown to `to` bytes with vendor
+/// elements (ID 221, [`OUI`], type 0, then bytes counting up), each at
+/// most 255 bytes long; the new length, or `None` if `out` is shorter
+/// than `to` or the last element would be too short to carry its OUI and
+/// type (`to - n` of 1 to 5, or 0 is no element at all). Access points
+/// skip vendor elements they don't know (802.11's rule for unknown
+/// elements), so a probe can be made any size: the transmit chain's
+/// check on the air (R627).
+pub fn pad_vendor(out: &mut [u8], n: usize, to: usize) -> Option<usize> {
+    let mut at = n;
+    let f = out.get_mut(..to)?;
+    while at < to {
+        let left = to - at;
+        // an element of 2 + len bytes; never leave a tail too short for one
+        let mut len = (left - 2).min(255);
+        if left - 2 - len > 0 && left - 2 - len < 6 {
+            len -= 6;
+        }
+        if left < 6 || len < 4 {
+            return None;
+        }
+        f[at] = eid::VENDOR;
+        f[at + 1] = len as u8;
+        f[at + 2..at + 5].copy_from_slice(&OUI);
+        f[at + 5] = 0;
+        for (k, b) in f[at + 6..at + 2 + len].iter_mut().enumerate() {
+            *b = k as u8;
+        }
+        at += 2 + len;
+    }
+    Some(at)
+}
+
 /// A beacon or probe response read whole into a [`Bss`].
 ///
 /// # Errors
@@ -219,6 +256,41 @@ mod tests {
         f[HEADER + 10..HEADER + 12].copy_from_slice(&cap.to_le_bytes());
         f.extend_from_slice(elements);
         f
+    }
+
+    #[test]
+    fn vendor_padding_reaches_any_size_as_whole_elements() {
+        let mut f = vec![0u8; 3000];
+        let n = probe_request(&[2, 0x52, 0, 0, 0, 1], b"", &[0x82], 0, &mut f).unwrap();
+        for to in [
+            n + 6,
+            n + 100,
+            n + 257,
+            n + 258,
+            n + 262,
+            n + 263,
+            1400,
+            2346,
+        ] {
+            let mut g = f.clone();
+            assert_eq!(pad_vendor(&mut g, n, to), Some(to), "to {to}");
+            // the elements walk to exactly the end, each a vendor one
+            let mut at = HEADER + 2 + 2 + 1;
+            assert_eq!(at, n);
+            while at < to {
+                assert_eq!(g[at], eid::VENDOR);
+                assert_eq!(&g[at + 2..at + 5], &OUI);
+                at += 2 + usize::from(g[at + 1]);
+            }
+            assert_eq!(at, to, "to {to}");
+        }
+        assert_eq!(pad_vendor(&mut f.clone(), n, n), Some(n), "nothing to add");
+        assert_eq!(
+            pad_vendor(&mut f.clone(), n, n + 3),
+            None,
+            "too short for one"
+        );
+        assert_eq!(pad_vendor(&mut f.clone(), n, 3001), None, "past the buffer");
     }
 
     #[test]
