@@ -365,6 +365,30 @@ mod image {
 
         // 4. The start.
         let _ = writeln!(out, "step 4 of {STEPS}: the start");
+        // R656: the current-sense line reads only what the battery gives
+        // (0 on the cable's power, wifistart-104's survey), so the measured
+        // run goes on battery: the cable out before the chip starts (the
+        // screen is free here), back in at the end
+        let on_battery = meter.as_mut().is_some_and(|m| {
+            let _ = writeln!(
+                out,
+                "
+  >>> UNPLUG THE POWER/USB CABLE NOW (the battery meter needs the X51v on battery) <<<
+"
+            );
+            let ok = m.wait_cable(false, 90);
+            let _ = writeln!(
+                out,
+                "  the cable {} (battery {} mV)",
+                if ok {
+                    "out: on battery"
+                } else {
+                    "still in after 90 s: measuring on its power"
+                },
+                m.battery_mv()
+            );
+            ok
+        });
         let mut pause = || {
             rt::delay_us(20);
             rt::check_in();
@@ -840,6 +864,16 @@ mod image {
         // the passphrase wiped after its last use (step 11's SAE fallback)
         netf.fill(0);
         out.release();
+        if on_battery && let Some(m) = meter.as_mut() {
+            let _ = writeln!(
+                out,
+                "
+  >>> PLUG THE POWER/USB CABLE BACK IN NOW (the log goes to the PC over it) <<<
+"
+            );
+            let back_in = m.wait_cable(true, 180);
+            let _ = writeln!(out, "  the cable back in: {back_in}");
+        }
         finish()
     }
 
@@ -1925,6 +1959,18 @@ mod image {
             (sta, bss),
             &mut p,
         );
+        if let Some(m) = meter {
+            let _ = writeln!(
+                out,
+                "  the AUX mux surveyed (setting, raw as Dell reads it 0xE4, raw with the 2.5 V reference 0xE7): {:?}",
+                m.survey()
+            );
+            let (was, vbat, temp0) = m.last;
+            let _ = writeln!(
+                out,
+                "  the meter: CPLD 0x1E low bits found {was:#X}; raw VBAT {vbat}, TEMP0 {temp0} (the link's check: both non-zero on a working link)"
+            );
+        }
         KEPT.with(|k| *k = Some((a, p, g)));
     }
 
@@ -2088,8 +2134,9 @@ mod image {
             // the battery's current with the link idle (five readings over
             // about a second), if the meter is on
             let mut ma = [0u32; 5];
-            for m in &mut ma {
-                *m = battery_ma().map_or(0, |(a, _)| a);
+            let mut raw = [0u16; 5];
+            for (m, w) in ma.iter_mut().zip(&mut raw) {
+                (*m, *w) = battery_ma().unwrap_or((0, 0));
                 while let Ok(Some(t)) = chip.tx_done(area, pause) {
                     rate_done(&t);
                 }
@@ -2099,7 +2146,10 @@ mod image {
                 }
             }
             if METER_ON {
-                let _ = writeln!(out, "  {label}: battery current, the link idle: {ma:?} mA");
+                let _ = writeln!(
+                    out,
+                    "  {label}: battery current, the link idle: {ma:?} mA (raw {raw:?})"
+                );
             }
             let r = &mut rtt[..got];
             r.sort_unstable();
@@ -3231,11 +3281,13 @@ mod image {
     /// (docs/hw/cpld.md `0x1E`, touch.md "The AUX input"): the AUX mux set
     /// to the current sense (bits 1, 2, 4 = 1, 0, 0), 100 ms to settle,
     /// the TSC2046's AUX input single-ended, and Dell's scale
-    /// (`0x023dec30`): mA = (raw x 30000 / 4096) x 0.4019.
+    /// (`0x023dec30`): mA = (raw x 30000 / 4096, in tenths of a mV) x 0.04019; wifistart-106 read 342-359 mA, Windows Mobile 235-345.
     struct Meter {
         gpio: Gpio<rp_hal_pxa27x::Mmio>,
         cpld: Cpld<rp_hal_pxa27x::Mmio, rp_drv_cpld::handover::Table<'static>>,
         ssp: rp_drv_pxa_ssp::Ssp<rp_hal_pxa27x::Mmio>,
+        /// The last reading's 0x1E low bits as found and raw VBAT.
+        last: (u16, u16, u16),
     }
 
     impl Meter {
@@ -3248,7 +3300,12 @@ mod image {
             gpio.set_function(TS_CS, 0);
             let mut ssp = rp_drv_pxa_ssp::Ssp::new(ssp);
             ssp.configure_spi(2_600_000);
-            Self { gpio, cpld, ssp }
+            Self {
+                gpio,
+                cpld,
+                ssp,
+                last: (0, 0, 0),
+            }
         }
 
         /// One conversion: the command, then the two result bytes.
@@ -3260,6 +3317,77 @@ mod image {
             let lo = self.ssp.transfer(0);
             self.gpio.write(TS_CS, true);
             rp_drv_tsc2046::decode(hi, lo)
+        }
+
+        /// One AUX reading at mux setting `mux` as Dell reads it (`0xE4`,
+        /// 100 ms after the switch), the mux put back.
+        fn aux(&mut self, mux: u16) -> u16 {
+            let was = self.cpld.shadow(0x1E) & 7;
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, mux);
+            let t = rt::ticks();
+            while us_since(t) < 100_000 {
+                rt::check_in();
+            }
+            let _ = self.convert(0xE4);
+            let v = self.convert(0xE4);
+            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, was);
+            v
+        }
+
+        /// The battery's voltage in mV (mux 0: Dell's `raw x 30000 / 4096
+        /// x 1.5`).
+        fn battery_mv(&mut self) -> u32 {
+            u32::from(self.aux(0)) * 4500 / 4096
+        }
+
+        /// Waits up to `secs` for the cable to be in (`want_in`: the
+        /// battery gives nothing, the current line reads 0) or out (it
+        /// reads above 0); whether it came. Two readings in a row agree
+        /// first, so a moment's contact doesn't count.
+        fn wait_cable(&mut self, want_in: bool, secs: u32) -> bool {
+            let t = rt::ticks();
+            let mut agree = 0;
+            while us_since(t) < u64::from(secs) * 1_000_000 {
+                let raw = self.aux(1);
+                if (raw == 0) == want_in {
+                    agree += 1;
+                    if agree >= 2 {
+                        return true;
+                    }
+                } else {
+                    agree = 0;
+                }
+            }
+            false
+        }
+
+        /// Every AUX mux setting Dell's `battdrvr` uses (voltage 0,
+        /// current 1, thermistor 2, type 3, unknown 6), each read as Dell
+        /// reads it (`0xE4`: single-ended, the reference off) and with
+        /// the internal 2.5 V reference on (`0xE7`); the mux put back.
+        fn survey(&mut self) -> [(u8, u16, u16); 5] {
+            let was = self.cpld.shadow(0x1E) & 7;
+            let mut r = [(0u8, 0u16, 0u16); 5];
+            for (slot, mux) in r.iter_mut().zip([0u8, 1, 2, 3, 6]) {
+                self.cpld.clear(0x1E, 7);
+                self.cpld.set(0x1E, u16::from(mux));
+                let t = rt::ticks();
+                while us_since(t) < 100_000 {
+                    rt::check_in();
+                }
+                let _ = self.convert(0xE4);
+                let dell = self.convert(0xE4);
+                let _ = self.convert(0xE7);
+                let ours = self.convert(0xE7);
+                *slot = (mux, dell, ours);
+            }
+            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, was);
+            r
         }
 
         /// The battery's current in mA and the mean raw reading (eight
@@ -3286,7 +3414,19 @@ mod image {
             self.cpld.clear(0x1E, 7);
             self.cpld.set(0x1E, was);
             let raw = (sum / 8) as u16;
-            ((u32::from(raw) * 30000 >> 12) * 4019 / 10000, raw)
+            // the battery's voltage too (the TSC2046's own VBAT input,
+            // no mux): a check the link to the chip works
+            let vbat = self.convert(rp_drv_tsc2046::command_single(
+                rp_drv_tsc2046::single::VBAT,
+                rp_drv_tsc2046::PD_REF_ON,
+            ));
+            let temp0 = self.convert(rp_drv_tsc2046::command_single(
+                rp_drv_tsc2046::single::TEMP0,
+                rp_drv_tsc2046::PD_REF_ON,
+            ));
+            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
+            self.last = (was, vbat, temp0);
+            ((u32::from(raw) * 3000 >> 12) * 4019 / 10000, raw)
         }
     }
 
