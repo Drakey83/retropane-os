@@ -119,7 +119,7 @@ only, so notes use commas, not middle dots.
    Links (`rp_bt::conn`): connections taken only from bonded devices or
    the one being paired, every link authenticated and encrypted before a
    channel, unit keys refused, the PIN given only while pairing that
-   device. SDP's client (`rp_bt::sdp`): a service's records in one request, its PSM and HID report descriptor read. Next on Bluetooth: HID; the pairing screen with
+   device. SDP's client (`rp_bt::sdp`): a service's records in one request, its PSM and HID report descriptor read. `rp-hid`, the one HID parser for USB and Bluetooth (ADR-0033 R1): a fixed table of the fields the OS uses, the HID specification's keyboard and mouse read as the boot layouts read them, ErrorRollOver passed over, hostile descriptors refused. Next on Bluetooth: HIDP's two channels carrying those reports to the input layer; the pairing screen with
    ADR-0033 P3's notice and a random 16-digit PIN in the Wireless app.
    Next: TCP, DNS and the dock relay's traffic over the air (ROADMAP Phase
    6's TCP/IP line), and the radio's power-on in test images (the owner's

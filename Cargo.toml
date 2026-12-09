@@ -48,6 +48,7 @@ members = [
     "kernel/crypto",
     "services/net",
     "services/bt",
+    "services/hid",
     "kernel/ipc",
     "kernel/trace",
     "kernel/power",
