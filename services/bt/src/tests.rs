@@ -1214,3 +1214,126 @@ mod rfcomm_sessions {
         }
     }
 }
+
+mod headset_control {
+    use crate::hfp::{AG_FEATURES, Ag, LINE, Note};
+    use std::string::String;
+    use std::vec::Vec;
+
+    /// Feeds `input` (in pieces of `step` bytes); the answers as text and
+    /// the notes.
+    fn talk(ag: &mut Ag, input: &[u8], step: usize) -> (String, Vec<Note>) {
+        let mut out = Vec::new();
+        let mut notes = Vec::new();
+        for part in input.chunks(step) {
+            ag.input(part, &mut |b: &[u8]| out.extend_from_slice(b), &mut |n| {
+                notes.push(n)
+            });
+        }
+        (String::from_utf8(out).unwrap(), notes)
+    }
+
+    #[test]
+    fn a_hfp_1_5_headset_gets_its_service_level_connection() {
+        let mut ag = Ag::new();
+        let (out, notes) = talk(
+            &mut ag,
+            b"AT+BRSF=127\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r",
+            1,
+        );
+        assert!(out.starts_with("\r\n+BRSF: 1024\r\n\r\nOK\r\n"), "{out}");
+        assert!(out.contains("(\"battchg\",(0-5))"));
+        assert!(out.contains("+CIND: 0,0,0,0,0,0,5"));
+        assert_eq!(notes, [Note::Connected]);
+        assert!(ag.connected());
+        assert_eq!(ag.hf_features(), Some(127));
+        assert_eq!(AG_FEATURES, 1024);
+    }
+
+    #[test]
+    fn a_hfp_1_7_headset_reports_its_battery_by_hf_indicator() {
+        let mut ag = Ag::new();
+        // bit 8: HF indicators; the line is up after +BIND, not +CMER
+        let (out, notes) = talk(
+            &mut ag,
+            b"AT+BRSF=256\r\nAT+CIND=?\r\nAT+CIND?\r\nAT+CMER=3,0,0,1\r\nAT+BIND=2\r\nAT+BIND=?\r\nAT+BIND?\r\nAT+BIEV=2,73\r\n",
+            7,
+        );
+        assert!(
+            out.contains("+BIND: (2)") && out.contains("+BIND: 2,1"),
+            "{out}"
+        );
+        assert_eq!(notes, [Note::Connected, Note::Battery(73)]);
+    }
+
+    #[test]
+    fn the_battery_extension_most_headsets_speak_is_read() {
+        let mut ag = Ag::new();
+        let (out, notes) = talk(
+            &mut ag,
+            b"at+xapl=0A5C-0001-0100,10\rAT+IPHONEACCEV=2,1,5,2,0\rAT+IPHONEACCEV=1,1,9\r",
+            64,
+        );
+        assert!(out.starts_with("\r\n+XAPL=iPhone,2\r\n\r\nOK\r\n"), "{out}");
+        assert_eq!(notes, [Note::Battery(60), Note::Battery(100)]);
+    }
+
+    #[test]
+    fn volume_and_the_button_are_reported_and_bad_values_refused() {
+        let mut ag = Ag::new();
+        let (out, notes) = talk(
+            &mut ag,
+            b"AT+VGS=9\rAT+VGM=15\rAT+CKPD=200\rAT+VGS=16\rAT+BIEV=2,101\rAT+BIEV=1,5\r",
+            3,
+        );
+        assert_eq!(notes, [Note::Speaker(9), Note::Mic(15), Note::Button]);
+        assert_eq!(out.matches("ERROR").count(), 3, "{out}");
+    }
+
+    #[test]
+    fn phone_features_it_lacks_are_answered_error() {
+        let mut ag = Ag::new();
+        for c in [
+            &b"ATD5551234;\r"[..],
+            b"ATA\r",
+            b"AT+CHLD=?\r",
+            b"AT+BVRA=1\r",
+            b"AT+BAC=1,2\r",
+            b"hello\r",
+        ] {
+            let (out, notes) = talk(&mut ag, c, 64);
+            assert_eq!(out, "\r\nERROR\r\n", "{c:?}");
+            assert!(notes.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_line_too_long_is_thrown_away_whole_and_the_next_one_read() {
+        let mut ag = Ag::new();
+        let mut long = std::vec![b'A'; LINE * 3];
+        long.push(b'\r');
+        long.extend_from_slice(b"AT+VGS=4\r");
+        let (out, notes) = talk(&mut ag, &long, 5);
+        assert_eq!(out, "\r\nERROR\r\n\r\nOK\r\n");
+        assert_eq!(notes, [Note::Speaker(4)]);
+    }
+
+    #[test]
+    fn random_bytes_never_panic() {
+        let mut s = 0x9E37_79B9_u32;
+        let mut ag = Ag::new();
+        for _ in 0..20_000 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let n = (s % 40) as usize;
+            let mut b: Vec<u8> = b"AT+".to_vec();
+            let mut t = s;
+            for _ in 0..n {
+                t = t.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                b.push(b"0123456789,=?+ABCDEFGIKLMNPQRSTVXY\r\n"[(t >> 16) as usize % 36]);
+            }
+            ag.input(&b, &mut |_| {}, &mut |_| {});
+        }
+    }
+}

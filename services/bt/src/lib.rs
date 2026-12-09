@@ -35,6 +35,10 @@
 //!   channel registered for HFP or HSP, or one this side asked for,
 //!   credit flow control always, a peer past its credits cut off, every
 //!   FCS and every multiplexer command's length checked.
+//! - **The headset's control** ([`hfp`]): HFP 1.7's HF indicators and
+//!   the common battery extension read, so the headset's battery shows;
+//!   no phone features claimed; a command line over 64 bytes thrown away
+//!   whole.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -46,6 +50,7 @@ pub mod acl;
 pub mod allow;
 pub mod conn;
 pub mod event;
+pub mod hfp;
 pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
