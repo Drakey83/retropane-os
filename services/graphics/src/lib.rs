@@ -379,6 +379,11 @@ pub struct Starts {
     /// The scan line when the last of those was decided (R115's chase of
     /// the windowless copies, the owner 2026-10-30: "2 more test").
     pub last_no_window_line: Option<u32>,
+    /// While an app opens or closes in depth: copies into the screen
+    /// shown, and 3D frames drawn into it (R489's stop rule: whether a
+    /// frame composed mid-opening ever lands on the shown screen, under
+    /// the planes' picture of the screen before).
+    pub shown_mid_depth: u32,
 }
 
 /// How a scene frame starts (R20).
@@ -594,6 +599,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 flips_large: 0,
                 flips_no_window: 0,
                 last_no_window_line: None,
+                shown_mid_depth: 0,
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
@@ -996,6 +1002,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         clock: &mut C,
     ) -> bool {
         let t0 = clock.now_us();
+        if dst == self.two_d.front() && self.two_d.depth_busy() {
+            self.starts.shown_mid_depth += 1;
+        }
         #[cfg(test)]
         if let Some((n, hook)) = self.before_copy {
             self.before_copy = if n > 1 { Some((n - 1, hook)) } else { None };
@@ -1845,6 +1854,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // shown first, a whole frame.
         let [safe, other] = self.two_d.screens();
         let flipped = self.two_d.front() != safe;
+        if self.two_d.depth_busy() {
+            self.starts.shown_mid_depth += 1;
+        }
         if flipped {
             if self.two_d.back() != Some(safe) {
                 return Ok(Step::Idle); // screen 0 not caught up yet

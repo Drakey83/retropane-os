@@ -9156,7 +9156,7 @@ mod image {
                     {
                         let _ = writeln!(
                             RunLog,
-                            "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
+                            "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}; onto the shown screen mid-way, since start: {}",
                             if core::mem::take(&mut closing) {
                                 "close"
                             } else {
@@ -9172,7 +9172,8 @@ mod image {
                                 "yes"
                             } else {
                                 "no"
-                            }
+                            },
+                            gfx.starts().shown_mid_depth
                         );
                     }
                 }
