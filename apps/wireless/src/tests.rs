@@ -349,3 +349,114 @@ fn every_new_reason_is_drawn_without_a_panic() {
         draw(&mut w);
     }
 }
+
+mod pairing {
+    use crate::Kind;
+    use crate::pair::{FIXED, Flow, MAX_PIN, NOTICE, Stage, Why};
+
+    fn bytes(seed: u8) -> [u8; 32] {
+        core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(seed))
+    }
+
+    #[test]
+    fn the_notice_comes_first_and_is_the_owners_words() {
+        assert!(NOTICE.starts_with("Pair somewhere private."));
+        assert!(NOTICE.ends_with("your typing, your passwords and your voice calls."));
+        for k in [Kind::Keyboard, Kind::Mouse, Kind::Headset] {
+            assert_eq!(Flow::new(k).stage(), Stage::Notice);
+        }
+        let other = Flow::new(Kind::Other);
+        assert_eq!(other.stage(), Stage::Failed(Why::NotOffered));
+    }
+
+    #[test]
+    fn a_keyboard_gets_sixteen_fresh_digits_each_try() {
+        let mut f = Flow::new(Kind::Keyboard);
+        f.proceed(&bytes(1));
+        assert_eq!(f.stage(), Stage::Typing);
+        let first: std::vec::Vec<u8> = f.pin().to_vec();
+        assert_eq!(first.len(), MAX_PIN);
+        assert!(first.iter().all(u8::is_ascii_digit));
+        assert_eq!(f.groups().concat(), first);
+        f.wrong_pin();
+        assert_eq!(f.stage(), Stage::Failed(Why::WrongPin));
+        f.proceed(&bytes(2));
+        assert_eq!(f.stage(), Stage::Typing);
+        assert_ne!(f.pin(), &first[..]);
+        f.paired();
+        assert_eq!(f.stage(), Stage::Paired);
+        // over: nothing moves it
+        f.cancel();
+        f.timed_out();
+        assert_eq!(f.stage(), Stage::Paired);
+    }
+
+    #[test]
+    fn digits_are_even_and_high_bytes_passed_over() {
+        // bytes 250-255 are passed over, the rest give their last digit
+        let mut r = [255u8; 32];
+        for (i, b) in r.iter_mut().enumerate().skip(10) {
+            *b = (i as u8 % 20) * 10 + 3;
+        }
+        let mut f = Flow::new(Kind::Keyboard);
+        f.proceed(&r);
+        assert_eq!(f.pin(), b"3333333333333333");
+        // all 32 high: still 16 digits
+        let mut f = Flow::new(Kind::Keyboard);
+        f.proceed(&[251; 32]);
+        assert_eq!(f.pin(), b"1111111111111111");
+        // across every byte value under 250, each digit 25 times
+        let mut count = [0u32; 10];
+        for b in 0u8..250 {
+            let mut f = Flow::new(Kind::Keyboard);
+            f.proceed(&[b; 32]);
+            count[usize::from(f.pin()[0] - b'0')] += 1;
+        }
+        assert!(count.iter().all(|&c| c == 25));
+    }
+
+    #[test]
+    fn a_headset_tries_the_fixed_pins_then_asks() {
+        let mut f = Flow::new(Kind::Headset);
+        f.proceed(&bytes(0));
+        for (i, p) in FIXED.iter().enumerate() {
+            assert_eq!(f.stage(), Stage::Trying(i as u8));
+            assert_eq!(f.pin(), *p);
+            f.wrong_pin();
+        }
+        assert_eq!(f.stage(), Stage::AskPin);
+        assert!(!f.ready());
+        for d in b"98x76" {
+            f.digit(*d);
+        }
+        f.erase();
+        assert_eq!(f.pin(), b"987");
+        assert!(f.ready());
+        for _ in 0..20 {
+            f.digit(b'5');
+        }
+        assert_eq!(f.pin().len(), MAX_PIN);
+        f.paired();
+        assert_eq!(f.stage(), Stage::Paired);
+    }
+
+    #[test]
+    fn a_mouse_pairs_on_its_first_pin_and_cancel_and_timeout_end_it() {
+        let mut f = Flow::new(Kind::Mouse);
+        f.proceed(&bytes(0));
+        assert_eq!(f.pin(), b"0000");
+        f.paired();
+        assert_eq!(f.stage(), Stage::Paired);
+        let mut f = Flow::new(Kind::Headset);
+        f.cancel();
+        assert_eq!(f.stage(), Stage::Failed(Why::Cancelled));
+        let mut f = Flow::new(Kind::Headset);
+        f.proceed(&bytes(0));
+        f.timed_out();
+        assert_eq!(f.stage(), Stage::Failed(Why::TimedOut));
+        // a pairing never reported before the PIN stage
+        let mut f = Flow::new(Kind::Keyboard);
+        f.paired();
+        assert_eq!(f.stage(), Stage::Notice);
+    }
+}

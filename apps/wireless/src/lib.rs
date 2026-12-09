@@ -1035,5 +1035,7 @@ impl Program for Wireless {
     }
 }
 
+pub mod pair;
+
 #[cfg(test)]
 mod tests;
