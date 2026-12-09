@@ -96,6 +96,70 @@ pub struct Bss {
     pub basic: u8,
     /// The DTIM period from a beacon's TIM element (0: none heard).
     pub dtim: u8,
+    /// The network's RSN element whole, as it advertised it (message 3 of
+    /// the handshake must repeat it byte for byte); `rsn_len` bytes.
+    pub rsn: [u8; RSN_MAX],
+    /// Its length (0: none, or longer than [`RSN_MAX`]).
+    pub rsn_len: u8,
+    /// Whether this station can join it as WPA2-Personal: pairwise and
+    /// group CCMP, PSK, and management frame protection not required.
+    pub psk_ccmp: bool,
+}
+
+/// The longest RSN element kept (a network's with PMKIDs or more suites
+/// is longer; such a network isn't offered).
+pub const RSN_MAX: usize = 64;
+
+/// This station's RSN element: version 1, group CCMP, pairwise CCMP, PSK,
+/// no capabilities (IEEE 802.11-2020 §9.4.2.24).
+pub const STA_RSN: [u8; 22] = [
+    eid::RSN,
+    20,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    2,
+    0,
+    0,
+];
+
+/// Whether an RSN element's body offers what [`STA_RSN`] asks: a CCMP
+/// group cipher, CCMP among the pairwise ciphers, PSK among the key
+/// managements, and no requirement of management frame protection.
+fn rsn_psk_ccmp(b: &[u8]) -> bool {
+    const CCMP: [u8; 4] = [0x00, 0x0F, 0xAC, 4];
+    const PSK: [u8; 4] = [0x00, 0x0F, 0xAC, 2];
+    let list = |at: usize| -> Option<(usize, &[u8])> {
+        let n = usize::from(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]));
+        let l = b.get(at + 2..at + 2 + 4 * n)?;
+        Some((at + 2 + 4 * n, l))
+    };
+    if b.len() < 6 || b[..2] != [1, 0] || b[2..6] != CCMP {
+        return false;
+    }
+    let Some((at, pairwise)) = list(6) else {
+        return false;
+    };
+    let Some((at, akm)) = list(at) else {
+        return false;
+    };
+    // RSN capabilities bit 6: management frame protection required
+    let mfp_required = b.get(at).is_some_and(|c| c & 0x40 != 0);
+    pairwise.chunks(4).any(|s| s == CCMP) && akm.chunks(4).any(|s| s == PSK) && !mfp_required
 }
 
 /// The 802.11b rates as one bit each (the ACX100's JOIN masks: Windows
@@ -141,6 +205,12 @@ impl Bss {
     #[must_use]
     pub fn name(&self) -> &[u8] {
         &self.ssid[..usize::from(self.ssid_len)]
+    }
+
+    /// Its RSN element as advertised (empty: none kept).
+    #[must_use]
+    pub fn rsn(&self) -> &[u8] {
+        &self.rsn[..usize::from(self.rsn_len)]
     }
 }
 
@@ -257,6 +327,9 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
         rates: 0,
         basic: 0,
         dtim: 0,
+        rsn: [0; RSN_MAX],
+        rsn_len: 0,
+        psk_ccmp: false,
     };
     b.bssid.copy_from_slice(&f[16..22]);
     let cap = u16::from_le_bytes([f[HEADER + 10], f[HEADER + 11]]);
@@ -297,7 +370,14 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
             }
             // count, period, ...: the period
             eid::TIM if len >= 2 => b.dtim = body[1],
-            eid::RSN => rsn = true,
+            eid::RSN => {
+                rsn = true;
+                if 2 + len <= RSN_MAX {
+                    b.rsn[..2 + len].copy_from_slice(&f[at..at + 2 + len]);
+                    b.rsn_len = (2 + len) as u8;
+                    b.psk_ccmp = rsn_psk_ccmp(body);
+                }
+            }
             eid::VENDOR if body.starts_with(&WPA_OUI) => wpa = true,
             _ => {}
         }
@@ -356,7 +436,16 @@ pub fn assoc_request(
     }
     let name = bss.name();
     let n_rates = shared.count_ones() as usize;
-    let n = HEADER + 4 + 2 + name.len() + 2 + n_rates;
+    // WPA2-Personal's element after the rates, for a network that offers it
+    let rsn: &[u8] = if bss.protection == Protection::Rsn {
+        if !bss.psk_ccmp {
+            return None;
+        }
+        &STA_RSN
+    } else {
+        &[]
+    };
+    let n = HEADER + 4 + 2 + name.len() + 2 + n_rates + rsn.len();
     let f = out.get_mut(..n)?;
     header(f, ASSOC_REQUEST, &bss.bssid, sta, &bss.bssid, seq);
     let cap = CAP_ESS | (bss.cap & CAP_SHORT_PREAMBLE);
@@ -376,6 +465,7 @@ pub fn assoc_request(
             at += 1;
         }
     }
+    f[at..at + rsn.len()].copy_from_slice(rsn);
     Some(n)
 }
 
@@ -634,6 +724,64 @@ mod tests {
         // a basic g rate in the extended rates counts too
         let ext = [1, 4, 0x82, 0x84, 0x8B, 0x96, 50, 1, 0x8C];
         assert!(!parse_bss(&beacon(0, &ext)).unwrap().b_joins);
+    }
+
+    #[test]
+    fn wpa2_personal_is_offered_only_for_ccmp_and_psk_without_mfp_required() {
+        let ok = parse_bss(&beacon(CAP_PRIVACY, &STA_RSN)).unwrap();
+        assert!(ok.psk_ccmp);
+        assert_eq!(ok.rsn(), &STA_RSN[..], "kept whole for message 3");
+        let with = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut e = STA_RSN.to_vec();
+            f(&mut e);
+            e[1] = (e.len() - 2) as u8;
+            parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap().psk_ccmp
+        };
+        // a TKIP group (mixed WPA/WPA2): its broadcasts would need TKIP
+        assert!(!with(&|e| e[7] = 2));
+        // SAE only (WPA3-Personal): no PSK
+        assert!(!with(&|e| e[19] = 8));
+        // management frame protection required
+        assert!(!with(&|e| e[20] = 0x40));
+        // capable but not required: joinable
+        assert!(with(&|e| e[20] = 0x80));
+        // two pairwise ciphers, CCMP second; two AKMs, PSK second
+        assert!(with(&|e| {
+            e.splice(8..14, [2, 0, 0x00, 0x0F, 0xAC, 2, 0x00, 0x0F, 0xAC, 4]);
+            e.splice(18..24, [2, 0, 0x00, 0x0F, 0xAC, 8, 0x00, 0x0F, 0xAC, 2]);
+        }));
+        // a list longer than the element
+        assert!(!with(&|e| e[8] = 9));
+        // an element longer than kept: shown, never offered
+        let mut long = STA_RSN.to_vec();
+        long.extend_from_slice(&[0; 50]);
+        long[1] = (long.len() - 2) as u8;
+        let b = parse_bss(&beacon(CAP_PRIVACY, &long)).unwrap();
+        assert_eq!(
+            (b.protection, b.rsn_len, b.psk_ccmp),
+            (Protection::Rsn, 0, false)
+        );
+    }
+
+    #[test]
+    fn the_association_carries_our_rsn_element_only_to_a_wpa2_network() {
+        let mut out = [0u8; 128];
+        let mut e = vec![1, 1, 0x82];
+        e.extend_from_slice(&STA_RSN);
+        let b = parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap();
+        let n = assoc_request(&[2, 0, 0, 0, 0, 9], &b, 10, 1, &mut out).unwrap();
+        assert_eq!(&out[n - STA_RSN.len()..n], &STA_RSN[..]);
+        let open = parse_bss(&beacon(0, &[1, 1, 0x82])).unwrap();
+        let m = assoc_request(&[2, 0, 0, 0, 0, 9], &open, 10, 1, &mut out).unwrap();
+        assert_eq!(m, n - STA_RSN.len());
+        let tkip = Bss {
+            psk_ccmp: false,
+            ..b
+        };
+        assert_eq!(
+            assoc_request(&[2, 0, 0, 0, 0, 9], &tkip, 10, 1, &mut out),
+            None
+        );
     }
 
     #[test]

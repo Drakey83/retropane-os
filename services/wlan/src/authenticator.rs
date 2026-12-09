@@ -1,0 +1,270 @@
+//! The access point's side of the 4-way handshake (IEEE 802.11-2020
+//! §12.7.6), for the emulator's WPA2 access point (`xtask emu-wifistart`)
+//! and the tests: never in an OS image (the X51v is only ever a station).
+//!
+//! It checks the station as a strict access point would: message 2's MIC
+//! under the keys its nonce makes, its RSN element byte for byte the one
+//! the station associated with, message 4's MIC and replay counter. So the
+//! station's code is run against every check a real network makes, not a
+//! stub that always agrees.
+
+use rp_crypto::{aes, wpa};
+
+use super::{Drop, FIXED, Frame, HEAD, RSN_DESC, at, info, mic_ok};
+
+/// Where it stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    /// Message 1 to send.
+    Start,
+    /// Message 1 sent; waiting for message 2.
+    Sent1,
+    /// Message 3 sent; waiting for message 4.
+    Sent3,
+    /// Message 4 taken: the station holds the keys.
+    Done,
+}
+
+/// One station's handshake at the access point.
+pub struct Authenticator<'a> {
+    pmk: [u8; 32],
+    aa: [u8; 6],
+    spa: [u8; 6],
+    anonce: [u8; 32],
+    /// The access point's RSN element (as in its beacons).
+    ap_rsn: &'a [u8],
+    /// The station's, as in its association request.
+    sta_rsn: &'a [u8],
+    gtk: [u8; 16],
+    gtk_id: u8,
+    ptk: [u8; 48],
+    replay: u64,
+    step: Step,
+}
+
+impl<'a> Authenticator<'a> {
+    /// A handshake from access point `aa` (RSN element `ap_rsn`) with
+    /// station `spa` (its association's RSN element `sta_rsn`), under the
+    /// network key `pmk`, handing out the group key `group` (its index, 1
+    /// to 3, and the key).
+    #[must_use]
+    pub fn new(
+        pmk: [u8; 32],
+        aa: [u8; 6],
+        spa: [u8; 6],
+        anonce: [u8; 32],
+        ap_rsn: &'a [u8],
+        sta_rsn: &'a [u8],
+        group: (u8, [u8; 16]),
+    ) -> Self {
+        Self {
+            pmk,
+            aa,
+            spa,
+            anonce,
+            ap_rsn,
+            sta_rsn,
+            gtk: group.1,
+            gtk_id: group.0 & 3,
+            ptk: [0; 48],
+            replay: 0,
+            step: Step::Start,
+        }
+    }
+
+    /// Where it stands.
+    #[must_use]
+    pub fn step(&self) -> Step {
+        self.step
+    }
+
+    /// The pairwise temporal key, once the handshake is done.
+    #[must_use]
+    pub fn tk(&self) -> Option<[u8; 16]> {
+        (self.step == Step::Done).then(|| self.ptk[32..48].try_into().unwrap_or([0; 16]))
+    }
+
+    /// Message 1 (sent again if the station didn't answer) into `out`.
+    pub fn message1(&mut self, out: &mut [u8]) -> Result<usize, Drop> {
+        if !matches!(self.step, Step::Start | Step::Sent1) {
+            return Err(Drop::Unexpected);
+        }
+        self.replay += 1;
+        let n = self.frame(out, info::VERSION2 | info::PAIRWISE | info::ACK, &[], false)?;
+        self.step = Step::Sent1;
+        Ok(n)
+    }
+
+    /// Message 2 taken: message 3 written into `out`.
+    pub fn message2(&mut self, frame: &[u8], out: &mut [u8]) -> Result<usize, Drop> {
+        let f = Frame::parse(frame)?;
+        if self.step != Step::Sent1 || f.info != info::VERSION2 | info::PAIRWISE | info::MIC {
+            return Err(Drop::Unexpected);
+        }
+        if f.replay != self.replay {
+            return Err(Drop::Replayed);
+        }
+        let ptk = wpa::ptk(&self.pmk, &self.aa, &self.spa, &self.anonce, &f.nonce);
+        let kck: [u8; 16] = ptk[..16].try_into().unwrap_or([0; 16]);
+        if !mic_ok(&kck, frame) {
+            return Err(Drop::BadMic);
+        }
+        if f.data != self.sta_rsn {
+            return Err(Drop::RsnMismatch);
+        }
+        self.ptk = ptk;
+        self.replay += 1;
+        // the key data: our RSN element, the group key's KDE, padding
+        let mut kd = [0u8; 128];
+        let r = self.ap_rsn.len();
+        if r + 24 + 8 > kd.len() {
+            return Err(Drop::NoRoom);
+        }
+        kd[..r].copy_from_slice(self.ap_rsn);
+        kd[r..r + 8].copy_from_slice(&[0xDD, 22, 0x00, 0x0F, 0xAC, 0x01, self.gtk_id, 0]);
+        kd[r + 8..r + 24].copy_from_slice(&self.gtk);
+        let mut n = r + 24;
+        if !n.is_multiple_of(8) {
+            kd[n] = 0xDD;
+            n = n.next_multiple_of(8);
+        }
+        let mut wrapped = [0u8; 136];
+        let kek: [u8; 16] = self.ptk[16..32].try_into().unwrap_or([0; 16]);
+        if !aes::wrap(&kek, &kd[..n], &mut wrapped[..n + 8]) {
+            return Err(Drop::BadKeyData);
+        }
+        let len = self.frame(
+            out,
+            info::VERSION2
+                | info::PAIRWISE
+                | info::INSTALL
+                | info::ACK
+                | info::MIC
+                | info::SECURE
+                | info::ENCRYPTED,
+            &wrapped[..n + 8],
+            true,
+        )?;
+        self.step = Step::Sent3;
+        Ok(len)
+    }
+
+    /// Message 4 taken: the handshake is done.
+    pub fn message4(&mut self, frame: &[u8]) -> Result<(), Drop> {
+        let f = Frame::parse(frame)?;
+        if self.step != Step::Sent3
+            || f.info != info::VERSION2 | info::PAIRWISE | info::MIC | info::SECURE
+        {
+            return Err(Drop::Unexpected);
+        }
+        if f.replay != self.replay {
+            return Err(Drop::Replayed);
+        }
+        let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
+        if !mic_ok(&kck, frame) {
+            return Err(Drop::BadMic);
+        }
+        self.step = Step::Done;
+        Ok(())
+    }
+
+    fn frame(&self, out: &mut [u8], info: u16, data: &[u8], mic: bool) -> Result<usize, Drop> {
+        let len = HEAD + FIXED + data.len();
+        let f = out.get_mut(..len).ok_or(Drop::NoRoom)?;
+        f.fill(0);
+        f[0] = 2;
+        f[1] = 3;
+        f[2..4].copy_from_slice(&((FIXED + data.len()) as u16).to_be_bytes());
+        f[at::DESC] = RSN_DESC;
+        f[at::INFO..at::INFO + 2].copy_from_slice(&info.to_be_bytes());
+        f[at::KEY_LEN..at::KEY_LEN + 2].copy_from_slice(&16u16.to_be_bytes());
+        f[at::REPLAY..at::REPLAY + 8].copy_from_slice(&self.replay.to_be_bytes());
+        f[at::NONCE..at::NONCE + 32].copy_from_slice(&self.anonce);
+        f[at::DATA_LEN..at::DATA_LEN + 2].copy_from_slice(&(data.len() as u16).to_be_bytes());
+        f[at::DATA..].copy_from_slice(data);
+        if mic {
+            let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
+            let m = wpa::mic(&kck, f);
+            f[at::MIC..at::MIC + 16].copy_from_slice(&m);
+        }
+        Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Handshake;
+
+    const AA: [u8; 6] = [0x02, 0x52, 0x50, 0, 0, 2];
+    const SPA: [u8; 6] = [0x02, 0, 0, 0, 0, 9];
+    const RSN: [u8; 22] = [
+        0x30, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2,
+        0, 0,
+    ];
+
+    fn pair() -> (Authenticator<'static>, Handshake<'static>) {
+        let pmk = wpa::psk(b"retropane-test", b"RetroPane-WPA2").unwrap();
+        (
+            Authenticator::new(pmk, AA, SPA, [0x5A; 32], &RSN, &RSN, (1, [0x77; 16])),
+            Handshake::new(pmk, AA, SPA, [0xA5; 32], &RSN, &RSN),
+        )
+    }
+
+    #[test]
+    fn our_station_and_our_access_point_agree_on_the_keys() {
+        let (mut ap, mut sta) = pair();
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.message1(&mut a).unwrap();
+        let m = sta.message1(&a[..n], &mut b).unwrap();
+        let n = ap.message2(&b[..m], &mut a).unwrap();
+        let (m, keys) = sta.message3(&a[..n], &mut b).unwrap();
+        ap.message4(&b[..m]).unwrap();
+        let keys = keys.unwrap();
+        assert_eq!(ap.tk(), Some(keys.tk));
+        assert_eq!((keys.gtk_id, keys.gtk), (1, [0x77; 16]));
+    }
+
+    #[test]
+    fn a_wrong_passphrase_or_rsn_element_is_caught_at_message_2() {
+        let (mut ap, _) = pair();
+        let wrong = wpa::psk(b"not-the-password", b"RetroPane-WPA2").unwrap();
+        let mut sta = Handshake::new(wrong, AA, SPA, [0xA5; 32], &RSN, &RSN);
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.message1(&mut a).unwrap();
+        let m = sta.message1(&a[..n], &mut b).unwrap();
+        assert_eq!(ap.message2(&b[..m], &mut a), Err(Drop::BadMic));
+        assert_eq!(ap.step(), Step::Sent1, "nothing moved");
+        // a station whose message 2 names other ciphers than it associated with
+        let (mut ap, _) = pair();
+        let mut other = RSN;
+        other[7] = 2;
+        let pmk = wpa::psk(b"retropane-test", b"RetroPane-WPA2").unwrap();
+        let mut sta = Handshake::new(pmk, AA, SPA, [0xA5; 32], &other, &RSN);
+        let n = ap.message1(&mut a).unwrap();
+        let m = sta.message1(&a[..n], &mut b).unwrap();
+        assert_eq!(ap.message2(&b[..m], &mut a), Err(Drop::RsnMismatch));
+        assert_eq!(ap.tk(), None);
+    }
+
+    #[test]
+    fn message_4_must_be_signed_and_current() {
+        let (mut ap, mut sta) = pair();
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.message1(&mut a).unwrap();
+        let m = sta.message1(&a[..n], &mut b).unwrap();
+        assert_eq!(ap.message4(&b[..m]), Err(Drop::Unexpected));
+        let n = ap.message2(&b[..m], &mut a).unwrap();
+        let (m, _) = sta.message3(&a[..n], &mut b).unwrap();
+        let mut forged = b[..m].to_vec();
+        forged[at::MIC] ^= 1;
+        assert_eq!(ap.message4(&forged), Err(Drop::BadMic));
+        let mut old = b[..m].to_vec();
+        old[at::REPLAY + 7] -= 1;
+        assert_eq!(ap.message4(&old), Err(Drop::Replayed));
+        assert_eq!(ap.tk(), None);
+        ap.message4(&b[..m]).unwrap();
+        assert!(ap.tk().is_some());
+        assert_eq!(ap.message1(&mut a), Err(Drop::Unexpected));
+    }
+}

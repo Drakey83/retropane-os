@@ -311,6 +311,36 @@ pub fn unwrap(kek: &[u8; 16], wrapped: &[u8], out: &mut [u8]) -> bool {
     }
 }
 
+/// AES key wrap (RFC 3394) of `plain` (8n bytes, n at least 2) under
+/// `kek` into `out` (8n + 8 bytes); `false` if the lengths don't fit.
+/// An access point's side of the handshake's group key (the emulator's
+/// and the tests' access points); a station only unwraps.
+#[must_use]
+pub fn wrap(kek: &[u8; 16], plain: &[u8], out: &mut [u8]) -> bool {
+    if !plain.len().is_multiple_of(8) || plain.len() < 16 || out.len() != plain.len() + 8 {
+        return false;
+    }
+    let n = plain.len() / 8;
+    let aes = Aes128::new(kek);
+    let mut a = [0xA6u8; 8];
+    out[8..].copy_from_slice(plain);
+    for j in 0..6 {
+        for i in 1..=n {
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&out[8 * i..8 * i + 8]);
+            aes.encrypt(&mut b);
+            a.copy_from_slice(&b[..8]);
+            for (x, y) in a.iter_mut().zip(((n * j + i) as u64).to_be_bytes()) {
+                *x ^= y;
+            }
+            out[8 * i..8 * i + 8].copy_from_slice(&b[8..]);
+        }
+    }
+    out[..8].copy_from_slice(&a);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +401,29 @@ mod tests {
         assert!(!unwrap(&kek, &bad, &mut out));
         assert!(out.iter().all(|&b| b == 0));
         assert!(!unwrap(&kek, &wrapped[..16], &mut [0u8; 8]));
+    }
+
+    #[test]
+    fn key_wrap_matches_rfc_3394_and_unwraps_back() {
+        let kek = a16(&unhex("000102030405060708090a0b0c0d0e0f"));
+        let mut w = [0u8; 24];
+        assert!(wrap(
+            &kek,
+            &unhex("00112233445566778899aabbccddeeff"),
+            &mut w
+        ));
+        assert_eq!(
+            w.to_vec(),
+            unhex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")
+        );
+        let plain: Vec<u8> = (0..40).collect();
+        let mut w = [0u8; 48];
+        assert!(wrap(&kek, &plain, &mut w));
+        let mut back = [0u8; 40];
+        assert!(unwrap(&kek, &w, &mut back));
+        assert_eq!(back.to_vec(), plain);
+        assert!(!wrap(&kek, &plain[..8], &mut [0u8; 16]));
+        assert!(!wrap(&kek, &plain[..20], &mut [0u8; 28]));
+        assert!(!wrap(&kek, &plain[..16], &mut [0u8; 16]));
     }
 }

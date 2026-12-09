@@ -105,6 +105,9 @@ pub enum Why {
     AssocRefused(u16),
     /// No 802.11b rate in common.
     NoRate,
+    /// Protected in a way this station can't join (WEP, WPA, or an RSN
+    /// network without WPA2-Personal's CCMP and PSK).
+    Unsupported,
     /// The network sent a deauthentication or disassociation (its reason).
     SentAway(u16),
 }
@@ -142,6 +145,15 @@ impl Join {
             seq: 0,
             state: State::Auth { n: 1, at: now },
         };
+        let joinable = match bss.protection {
+            frame::Protection::Open => true,
+            frame::Protection::Rsn => bss.psk_ccmp,
+            frame::Protection::Wep | frame::Protection::Wpa => false,
+        };
+        if !joinable {
+            let d = j.fail(Why::Unsupported);
+            return (j, d);
+        }
         let d = j.send_auth(out);
         (j, d)
     }
@@ -268,6 +280,9 @@ mod tests {
             rates: rate::R1 | rate::R2 | rate::R5_5 | rate::R11,
             basic: rate::R1 | rate::R2,
             dtim: 3,
+            rsn: [0; frame::RSN_MAX],
+            rsn_len: 0,
+            psk_ccmp: false,
         }
     }
 
@@ -388,5 +403,34 @@ mod tests {
         other[10] ^= 1;
         let (mut j, _) = Join::start(STA, bss(), 0, &mut out);
         assert_eq!(j.on_frame(&other, 1, &mut out), Do::Wait);
+    }
+
+    #[test]
+    fn a_network_this_station_cant_secure_is_never_asked() {
+        for protection in [
+            frame::Protection::Wep,
+            frame::Protection::Wpa,
+            frame::Protection::Rsn,
+        ] {
+            let mut out = [0u8; 128];
+            let (j, d) = Join::start(
+                STA,
+                Bss {
+                    protection,
+                    ..bss()
+                },
+                0,
+                &mut out,
+            );
+            assert_eq!(d, Do::Failed(Why::Unsupported));
+            assert_eq!(j.state(), State::Failed(Why::Unsupported));
+        }
+        let mut out = [0u8; 128];
+        let wpa2 = Bss {
+            protection: frame::Protection::Rsn,
+            psk_ccmp: true,
+            ..bss()
+        };
+        assert!(matches!(Join::start(STA, wpa2, 0, &mut out).1, Do::Send(_)));
     }
 }
