@@ -358,7 +358,7 @@ fn game_video_pc(
                         .filter(|(a, b)| a != b)
                         .count();
                     if let Some(out) = std::env::var_os("LEGACYSYNC_DUMP").map(PathBuf::from)
-                        && [1, 300, 900, 1500].contains(&n)
+                        && std::env::var("LEGACYSYNC_DUMP_FRAMES").ok().is_some_and(|l| l.split(',').any(|x| x.parse() == Ok(n)))
                     {
                         let _ = std::fs::create_dir_all(&out);
                         let _ = std::fs::write(out.join(format!("{n:05}-pc.rgb")), &ours);

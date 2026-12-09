@@ -1355,7 +1355,7 @@ mod win {
             },
         };
         me.seq += 1;
-        me.clock_us += 33_333;
+        me.clock_us += std::env::var("LEGACYSYNC_FRAME_US").ok().and_then(|v| v.parse().ok()).unwrap_or(33_333);
         if me.jobs.as_ref().is_none_or(|j| j.send(job).is_err()) {
             set(err, EIO);
             return -1;
