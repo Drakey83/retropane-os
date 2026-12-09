@@ -742,3 +742,13 @@ deepest path 75% -> 73% of its stack; 7a572180 and f85d76c5, rustfmt and
 clippy on the runs test). `cargo xtask ci` passed clean on exactly
 f85d76c5; checked with `git ls-remote origin` after the push. Nothing
 has run on the X51v.
+
+**Push record (2026-12-09, morning: Wi-Fi's keys, CCMP and DHCP).**
+Both branches, f85d76c5 -> 97a3ee20 (ce7f48a4, the record above;
+a399db28, wifi/join merged: joining, WPA2-Personal's handshake and CCMP,
+rp-net's IPv4, ARP and DHCP, checked in the emulator over the fork's air
+to xtask's Rust access point, rp-v0.42.0 pinned; 49204523, rp-wifistart
+moved to services/ for the layering rule; 97a3ee20, R580: the motion
+verdict counts repaints apart). `cargo xtask ci` passed clean on exactly
+97a3ee20; checked with `git ls-remote origin` after the push. The fork's
+rp-v0.42.0 release was built by its workflow. Nothing has run on the X51v.
