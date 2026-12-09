@@ -21,6 +21,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ccmp;
+
 use rp_crypto::{aes, ct_eq, wpa};
 
 /// EAPOL's header: version, type (3: Key), the body's length.
