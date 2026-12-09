@@ -169,9 +169,18 @@ mod image {
     /// Microseconds since `t0` (the OS timer's ticks).
     /// The firmware's messages taken so far (R652), each with the
     /// interrupt status read with it, under `when`.
-    fn log_infos<B: rp_hal_api::RegisterBus>(out: &mut impl Write, chip: &Window<B>, when: &str) {
+    fn log_infos<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        when: &str,
+    ) {
+        let unread = chip.unread_max();
         let (n, last) = chip.infos();
-        let _ = write!(out, "  firmware messages {when}: {n}");
+        let _ = write!(
+            out,
+            "  ring unread at most {} us; firmware messages {when}: {n}",
+            u64::from(unread) * 1_000_000 / u64::from(rt::TICK_HZ)
+        );
         for i in last {
             let _ = write!(
                 out,
@@ -523,22 +532,11 @@ mod image {
                 finish()
             }
         }
-        // R652's stress test: the firmware restarted itself after sends in
-        // about half the runs; 40 rounds of channel, probe and 300 ms of
-        // reading, stopped at the first restart, with the ring read
-        // ungated (every 20 us through the slave port) or gated on the
-        // interrupt bits as Windows Mobile reads it
         setup_step(&mut out, &mut chip, &mut pause);
-        chip.wait_for_interrupts(GATED);
-        if !stress(
-            &mut out,
-            (&mut chip, &mut area, &rings, &mut next),
-            &mut buf,
-            sta,
-            &mut pause,
-        ) {
-            finish()
-        }
+        chip.watch_reads(rt::ticks);
+        // R652: a 40-round stress test ran here (wifistart-63..76): 160
+        // rounds read without a pause never restarted the firmware, a
+        // 148 ms pause a round did; with the lines held, clean every run.
         if let Some((ssid, _)) = net {
             target = antennas(
                 &mut out,
@@ -759,7 +757,7 @@ mod image {
             "  frames given back unread to keep commands off a full ring: {}",
             chip.rx_dropped()
         );
-        log_infos(&mut out, &chip, "by the join's end");
+        log_infos(&mut out, &mut chip, "by the join's end");
         // R652: the chip's whole memory was read here (wifistart-60..73)
         // to diff with Windows Mobile's; its findings are in acx100.md, and
         // it held up the 4-way handshake's first message, so it's out.
@@ -1140,11 +1138,11 @@ mod image {
             };
             taken += 1;
             let fr = &mut buf[..got];
-            let Some((da, sa)) = ccmp::from_ds(fr) else {
+            let Some((da, ap)) = ccmp::from_ds(fr) else {
                 skipped += 1;
                 continue;
             };
-            if (da != sta && da != all) || sa != bss.bssid {
+            if (da != sta && da != all) || ap != bss.bssid {
                 skipped += 1;
                 continue;
             }
@@ -1281,8 +1279,17 @@ mod image {
         let mut gw_mac: Option<[u8; 6]> = None;
         let mut sent_dhcp = 0u32;
         let mut ping_at = 0u64;
+        // R652: what came from the access point and how our sends ended,
+        // for a step that times out (wifistart-74: DHCP unanswered):
+        // [from the AP to us, broadcast, in the clear, opened, refused]
+        // and [sends finished, of them with a nonzero result]
+        let (mut rx_n, mut tx_n, mut tx_last) = ([0u32; 5], [0u32; 2], [0u8; 4]);
+        // every frame taken, and those the access point sent (the last's
+        // frame control)
+        let (mut any_n, mut any_fc) = ([0u32; 3], 0u16);
+        let mut kinds = [(0u16, 0u32); 10];
         loop {
-            if ms() > 3000 {
+            if ms() > 6000 {
                 let stage = match c.state() {
                     dhcp::State::Selecting { .. } => "selecting",
                     dhcp::State::Requesting { .. } => "requesting",
@@ -1292,8 +1299,18 @@ mod image {
                 };
                 let _ = writeln!(
                     out,
-                    "  no end in 3000 ms: DHCP {stage}, gateway found {}, {sent_dhcp} DHCP messages",
-                    gw_mac.is_some()
+                    "  no end in 6000 ms: DHCP {stage}, gateway found {}, {sent_dhcp} DHCP messages; from the access point: {} to us, {} broadcast, {} in the clear, {} opened, {} refused; sends: {} finished, {} with a nonzero result (last {tx_last:02X?}); frames taken {}, from the access point {} (last frame control {any_fc:#06X}, kinds {kinds:04X?}), protected from anyone {}",
+                    gw_mac.is_some(),
+                    rx_n[0],
+                    rx_n[1],
+                    rx_n[2],
+                    rx_n[3],
+                    rx_n[4],
+                    tx_n[0],
+                    tx_n[1],
+                    any_n[0],
+                    any_n[1],
+                    any_n[2]
                 );
                 return;
             }
@@ -1366,7 +1383,13 @@ mod image {
                 dhcp::Do::Wait => {}
             }
             d = dhcp::Do::Wait;
-            let _ = chip.tx_done(area, pause);
+            if let Ok(Some(t)) = chip.tx_done(area, pause) {
+                tx_n[0] += 1;
+                if t.result != [0; 4] {
+                    tx_n[1] += 1;
+                }
+                tx_last = t.result;
+            }
             let got = match chip.rx_take(rings.rx_desc(*next), pause) {
                 Ok(Some(f)) => {
                     let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
@@ -1385,16 +1408,39 @@ mod image {
                 }
             };
             let fr = &mut buf[..got];
-            let Some((da, sa)) = ccmp::from_ds(fr) else {
+            any_n[0] += 1;
+            if got >= 16 && fr[10..16] == bss.bssid {
+                any_n[1] += 1;
+                any_fc = u16::from_le_bytes([fr[0], fr[1]]);
+                // the kinds the access point sent: frame control (type,
+                // subtype, direction and protected bits), counted
+                let k = any_fc & 0x43FC;
+                if let Some(e) = kinds.iter_mut().find(|e| e.1 > 0 && e.0 == k) {
+                    e.1 += 1;
+                } else if let Some(e) = kinds.iter_mut().find(|e| e.1 == 0) {
+                    *e = (k, 1);
+                }
+            }
+            if got >= 2 && fr[1] & 0x40 != 0 {
+                any_n[2] += 1;
+            }
+            let Some((da, ap)) = ccmp::from_ds(fr) else {
                 continue;
             };
-            if (da != sta && da != all) || sa != bss.bssid || fr[1] & 0x40 == 0 {
+            if (da != sta && da != all) || ap != bss.bssid {
+                continue;
+            }
+            rx_n[usize::from(da != sta)] += 1;
+            if fr[1] & 0x40 == 0 {
+                rx_n[2] += 1;
                 continue;
             }
             let key = if da == sta { &mut pairwise } else { &mut group };
             let Ok(r) = key.open(fr) else {
+                rx_n[4] += 1;
                 continue;
             };
+            rx_n[3] += 1;
             match ccmp::snap::parse(&fr[r]) {
                 Some((ccmp::snap::ARP, a)) => {
                     let Some(a) = arp::Arp::parse(a) else {
@@ -1701,115 +1747,6 @@ mod image {
         );
     }
 
-    /// The descriptor ring read gated on the interrupt bits (R652).
-    const GATED: bool = false;
-
-    /// R652's stress test: [`STRESS_ROUNDS`] rounds of channel (1, 6, 11),
-    /// a wildcard probe and 300 ms of reading, stopped at the first
-    /// restart of the firmware (its ready bit, `0x4000`). Whether it ran
-    /// through.
-    #[inline(never)]
-    fn stress<B: rp_hal_api::RegisterBus>(
-        out: &mut impl Write,
-        (chip, area, rings, next): (
-            &mut Window<B>,
-            &mut rp_drv_acx100::TxArea,
-            &rp_drv_acx100::Rings,
-            &mut u16,
-        ),
-        buf: &mut [u8],
-        sta: [u8; 6],
-        pause: &mut dyn FnMut(),
-    ) -> bool {
-        const STRESS_ROUNDS: u32 = 40;
-        const LOG_EACH_ROUND: bool = false;
-        const GAP_EACH_ROUND: bool = false;
-        // each round's wait on its channel: 600 ms, the probe loop's
-        const DWELL_US: u64 = 600_000;
-        const READY: u32 = 0x4000;
-        let s0 = chip.read(rp_drv_acx100::reg::IRQ_STATUS);
-        if s0 & READY != 0 {
-            chip.write(rp_drv_acx100::reg::IRQ_ACK, READY);
-        }
-        let t0 = rt::ticks();
-        let (mut frames, mut sent, mut refused) = (0u32, 0u32, 0u32);
-        // the longest stretch with the ring unread, and the line's own cost
-        let (mut gap_max, mut last, mut line_us) = (0u64, rt::ticks(), 0u64);
-        for round in 0..STRESS_ROUNDS {
-            let ch = [1u8, 6, 11][(round % 3) as usize];
-            if let Err(e) = chip.enable(ch, pause) {
-                refused += 1;
-                let _ = writeln!(out, "  stress round {round}: channel {ch} refused: {e:?}");
-            }
-            let mut probe = [0u8; 64];
-            if let Some(n) = frame::probe_request(
-                &sta,
-                b"",
-                &[0x82, 0x84, 0x8B, 0x96],
-                round as u16,
-                &mut probe,
-            ) {
-                let _ = chip.tx_send(area, &probe[..n], 10, false, pause);
-            }
-            let t = rt::ticks();
-            while us_since(t) < DWELL_US {
-                if let Ok(Some(_)) = chip.tx_done(area, pause) {
-                    sent += 1;
-                }
-                gap_max = gap_max.max(us_since(last));
-                last = rt::ticks();
-                match chip.rx_take(rings.rx_desc(*next), pause) {
-                    Ok(Some(f)) => {
-                        let _ = chip.rx_frame(&f, buf, pause);
-                        let _ = chip.rx_give_back(&f, pause);
-                        *next = (*next + 1) % rings.rx_n;
-                        frames += 1;
-                    }
-                    Ok(None) => pause(),
-                    Err(_) => break,
-                }
-            }
-            // R652: a line to the card log each round, as the probe loop
-            // writes one per channel (does a card write knock the chip
-            // over? the 160 silent rounds of wifistart-63..66 never did)
-            // R652: or a 150 ms pause with no card write, the time a
-            // card write takes (the slowest 137 ms): the ring left unread
-            // that long, the same restart if overflowing it is the cause
-            if GAP_EACH_ROUND {
-                let t = rt::ticks();
-                while us_since(t) < 150_000 {
-                    rt::check_in();
-                }
-            }
-            if LOG_EACH_ROUND {
-                let lt = rt::ticks();
-                let _ = writeln!(
-                    out,
-                    "  stress round {round} on {ch}: {sent} sends done, {frames} frames, longest unread {gap_max} us, last line {line_us} us"
-                );
-                line_us = us_since(lt);
-            }
-            let st = chip.read(rp_drv_acx100::reg::IRQ_STATUS);
-            if st & READY != 0 {
-                let (opens, misses) = chip.gate_counts();
-                let _ = writeln!(
-                    out,
-                    "  stress ({}): the firmware restarted in round {round} of {STRESS_ROUNDS} (status {st:#06X}); {sent} sends done, {frames} frames, gates opened {opens:?}, {misses} closed looks",
-                    if GATED { "gated" } else { "ungated" }
-                );
-                return false;
-            }
-        }
-        let (opens, misses) = chip.gate_counts();
-        let _ = writeln!(
-            out,
-            "  stress ({}): {STRESS_ROUNDS} rounds, no restart, in {} ms; {sent} sends done, {frames} frames, {refused} channels refused, gates opened {opens:?}, {misses} closed looks",
-            if GATED { "gated" } else { "ungated" },
-            us_since(t0) / 1000
-        );
-        true
-    }
-
     /// The antenna setting (0x100B, one byte: bits 6-7 the receive
     /// antenna, bit 5 the transmit one, Windows Mobile's `FUN_024ef928` and
     /// `FUN_024ef8b8`) measured on channel 11: each of the six, a probe
@@ -1918,6 +1855,7 @@ mod image {
                 chip.read(rp_drv_acx100::reg::IRQ_STATUS)
             );
         }
+        log_infos(out, chip, "after the 8 s");
         let mut q = [0u8; 6];
         q[..2].copy_from_slice(&ANTENNA.to_le_bytes());
         q[2..4].copy_from_slice(&2u16.to_le_bytes());
@@ -2052,6 +1990,7 @@ mod image {
         q[4] = best.0;
         let kept = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
         let _ = writeln!(out, "  antennas: {:#04X} kept ({kept:?})", best.0);
+        log_infos(out, chip, "after the antennas");
         if let Some(b) = &found {
             let _ = writeln!(
                 out,

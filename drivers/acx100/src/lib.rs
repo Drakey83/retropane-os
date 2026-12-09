@@ -222,6 +222,18 @@ pub mod scan {
 pub mod coexist {
     /// The option word's bit Windows Mobile always sets.
     pub const ALWAYS: u32 = 0x10;
+    /// The option word's bits that keep the firmware's own encryption
+    /// out of protected frames (the host seals and opens them: the
+    /// ACX100's engine knows only WEP). Bit 6 sets `0x9DD9` bit 1, which
+    /// the receive path (`FUN_00001744`) and the data send path
+    /// (`FUN_00001adc`) test; bit 7 sets `0x9DD9` bit 2, which the send
+    /// paths (`FUN_00002fc4`, `FUN_00002758`, `FUN_00003a14`) test (the
+    /// handler at `0x65EC`). Clear, a protected frame is looked up for a
+    /// chip key, and with none it is dropped on receive and refused on
+    /// send with result `08` (wifistart-75: after WPA3's keys, nothing
+    /// heard and 3 sends of 4 refused). The firmware's default (`0xD6`)
+    /// and Windows Mobile's joined chip (`0x9DD9` = `06`) have both set.
+    pub const HOST_CRYPTO: u32 = 0xC0;
     /// The option word's bit for Bluetooth on the air: the firmware's
     /// combo mode.
     pub const COMBO: u32 = 0x400;
@@ -233,7 +245,7 @@ pub mod coexist {
     /// this driver yet; bit 5 follows a setting whose meaning is not
     /// found, left clear).
     pub const fn options(bt_on_air: bool) -> u32 {
-        ALWAYS | if bt_on_air { COMBO } else { 0 }
+        ALWAYS | HOST_CRYPTO | if bt_on_air { COMBO } else { 0 }
     }
 }
 
@@ -755,6 +767,11 @@ pub struct Window<B> {
     /// periodic look that keeps a missed bit from stalling the ring.
     gate_opens: [u32; 2],
     gate_misses: u32,
+    /// The ring's unread stretches ([`Self::watch_reads`]): the clock,
+    /// the last read's tick, and the longest stretch since asked.
+    clock: Option<fn() -> u32>,
+    last_read: u32,
+    unread_max: u32,
 }
 
 /// Interrupt bits that say a frame landed (Windows Mobile's service
@@ -806,7 +823,26 @@ impl<B: RegisterBus> Window<B> {
             tx_work: true,
             gate_opens: [0; 2],
             gate_misses: 0,
+            clock: None,
+            last_read: 0,
+            unread_max: 0,
         }
+    }
+
+    /// The ring's reads timed by `clock` (ticks): the firmware restarts
+    /// itself when the receive ring goes unread ~150 ms with frames
+    /// arriving (R652), so every [`Self::rx_take`] notes the ticks since
+    /// the one before, and [`Self::unread_max`] gives the longest.
+    pub fn watch_reads(&mut self, clock: fn() -> u32) {
+        self.clock = Some(clock);
+        self.last_read = clock();
+        self.unread_max = 0;
+    }
+
+    /// The longest stretch (ticks) the receive ring went unread since the
+    /// last call, then started again.
+    pub fn unread_max(&mut self) -> u32 {
+        core::mem::take(&mut self.unread_max)
     }
 
     /// Descriptor memory read only when the chip says there is work, as
@@ -1653,6 +1689,11 @@ impl<B: RegisterBus> Window<B> {
         // as the last lap's buffer and the new one given back unread
         // (R633, the emulator's lost answers). A chip gone reads 0xFF
         // everywhere: the whole read below says so.
+        if let Some(clock) = self.clock {
+            let now = clock();
+            self.unread_max = self.unread_max.max(now.wrapping_sub(self.last_read));
+            self.last_read = now;
+        }
         if self.gated && !self.rx_work {
             if !self.gate(IRQ_RX, 0)? {
                 return Ok(None);

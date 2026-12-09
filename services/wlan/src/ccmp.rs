@@ -282,7 +282,12 @@ pub fn to_ds(
 }
 
 /// A data frame's addresses from the access point (from-DS): its
-/// destination (us or a group), its source; `None` if it isn't from-DS.
+/// destination (us or a group), and the access point that sent it
+/// (address 2, its BSSID); `None` if it isn't from-DS. Address 3, the
+/// frame's original source, is the router's wired side or another
+/// station, not the access point: matched against the BSSID it dropped
+/// every DHCP offer (wifistart-80: 63 sealed frames from the access
+/// point, none kept).
 #[must_use]
 pub fn from_ds(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
     let (n, _) = layout(f)?;
@@ -290,10 +295,10 @@ pub fn from_ds(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
         return None;
     }
     let mut da = [0u8; 6];
-    let mut sa = [0u8; 6];
+    let mut ta = [0u8; 6];
     da.copy_from_slice(&f[4..10]);
-    sa.copy_from_slice(&f[16..22]);
-    Some((da, sa))
+    ta.copy_from_slice(&f[10..16]);
+    Some((da, ta))
 }
 
 /// The MAC header's length of a data frame, `None` if it isn't one.
@@ -457,7 +462,9 @@ mod tests {
         f[0] = 0x08;
         f[1] = 0x02;
         f[4..10].copy_from_slice(&sta);
-        f[16..22].copy_from_slice(&ap);
+        f[10..16].copy_from_slice(&ap);
+        // the original source, the router's wired side: not the sender
+        f[16..22].copy_from_slice(&[2, 0x52, 0x50, 0, 0, 7]);
         assert_eq!(from_ds(&f), Some((sta, ap)));
         f[1] = 0x01;
         assert_eq!(from_ds(&f), None);

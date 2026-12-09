@@ -921,9 +921,9 @@ fn bluetooth_on_the_air_stops_fallback_and_turns_combo_on_and_off_gives_both_bac
         c,
         [
             (cmd::CONFIGURE, 0x0002_0006, 0xFF),
-            (cmd::CONFIGURE, 0x0004_0015, 0x410),
+            (cmd::CONFIGURE, 0x0004_0015, 0x4D0),
             (cmd::CONFIGURE, 0x0002_0006, 3),
-            (cmd::CONFIGURE, 0x0004_0015, 0x10),
+            (cmd::CONFIGURE, 0x0004_0015, 0xD0),
         ]
     );
 }
@@ -1167,5 +1167,18 @@ fn the_send_area_is_on_the_chip_s_32_byte_grid() {
     let area = TxArea::new(&rings);
     for i in 0..area.free_blocks() {
         assert_eq!(area.block(i) % BLOCK_ALIGN, 0);
+    }
+}
+
+/// The option word keeps the firmware's own encryption out of protected
+/// frames, Bluetooth or not (wifistart-75: cleared, every sealed frame was
+/// dropped or refused with result 08).
+#[test]
+fn the_option_word_leaves_sealing_to_the_host() {
+    for bt in [false, true] {
+        let o = coexist::options(bt);
+        assert_eq!(o & coexist::HOST_CRYPTO, 0xC0);
+        assert_eq!(o & coexist::ALWAYS, 0x10);
+        assert_eq!(o & 0x7, 0, "power save stays off");
     }
 }
