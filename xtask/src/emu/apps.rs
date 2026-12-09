@@ -2,7 +2,7 @@
 //! docs/design/app-scope.md) on the image in the emulator.
 //!
 //! The card holds what `cargo xtask load` puts on the X51v's: the icon
-//! pack, the clock file, and the seven programs as PE files (`APCAL` ...,
+//! pack, the clock file, and the eight programs as PE files (`APCAL` ...,
 //! rp_today::program::PROGRAMS). The image is driven through Start to each
 //! app in turn (Settings by its row, the ring's pages by Programs, which
 //! opens them on Applications: R538): it reads the program's file, lays it out relocated in its
@@ -38,12 +38,15 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-calculator",
     "rp-app-settings",
     "rp-app-home",
+    "rp-app-wireless",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
 /// Programs for the ring's pages (it opens them on Applications; they
 /// have no row of their own).
-const MENU_ROWS: [u8; rp_today::program::PROGRAMS.len()] = [1, 2, 3, 4, 5, 11, 10];
+/// Wireless has no row: it opens from Settings' Wi-Fi row, which
+/// emu-happy taps (`happy.rs`).
+const MENU_ROWS: [u8; 7] = [1, 2, 3, 4, 5, 11, 10];
 
 /// The card's size: 16 MiB (a power of two, as QEMU wants). On the other
 /// checks' 8 MiB, with Settings and the pages on it too (R538), the run
@@ -71,7 +74,7 @@ pub(crate) fn card_parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The card: the default icon pack, the clock, the seven programs and the
+/// The card: the default icon pack, the clock, the eight programs and the
 /// organiser's files (an empty store), `bytes` long (`emu-rec`'s is
 /// bigger: it records onto it). Where its partition starts.
 pub(crate) fn card(release: &Path, bytes: usize) -> Result<(Disk, u32), String> {
@@ -657,7 +660,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
         "    stack: deepest {used} of {size} bytes ({}%)",
         used * 100 / size.max(1)
     );
-    for (name, _) in rp_today::program::PROGRAMS {
+    for (name, _) in &rp_today::program::PROGRAMS[..MENU_ROWS.len()] {
         let line = log
             .lines()
             .find(|l| l.contains("program:") && l.contains(name))
@@ -667,7 +670,9 @@ pub fn apps(root: &Path) -> Result<(), String> {
         }
         eprintln!("    {}", line.trim());
     }
-    eprintln!("    apps OK: the seven programs read from the card, loaded, hosted, pixel-exact");
+    eprintln!(
+        "    apps OK: the seven programs with a Start row read from the card, loaded, hosted, pixel-exact (Wireless: emu-happy, from Settings)"
+    );
     memo.passed();
     Ok(())
 }

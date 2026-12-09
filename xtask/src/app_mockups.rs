@@ -1200,21 +1200,8 @@ fn base_apps() -> Vec<Mock> {
             prepare: Box::new(|s| banner(s, true)),
         },
         // Wireless (docs/design/wireless.md): the app itself with sample
-        // networks and devices, its two layouts for the owner's pick.
-        Mock {
-            name: "wireless-a-one-page",
-            what: "Wireless, A: Wi-Fi and Bluetooth on one page; the networks with signal, security and whether this X51v can join; one opened",
-            prepare: Box::new(|s| open(s, rp_app_wireless::Wireless::sample(rp_app_wireless::Layout::OnePage))),
-        },
-        Mock {
-            name: "wireless-a-scrolled",
-            what: "Wireless, A, scrolled down: the Bluetooth part, its devices and Find devices",
-            prepare: Box::new(|s| {
-                let mut w = rp_app_wireless::Wireless::sample(rp_app_wireless::Layout::OnePage);
-                w.start_at(600);
-                open(s, w);
-            }),
-        },
+        // networks and devices, in the owner's pick (B, two chips,
+        // 2026-12-08).
         Mock {
             name: "wireless-b-wifi",
             what: "Wireless, B: a page each behind two chips; the Wi-Fi page",

@@ -445,6 +445,9 @@ pub const INTENT_WALLPAPER: u8 = 2;
 /// [`Opening::intent`]: an app opened on its own settings page (Settings'
 /// YOUR APPS, [`system::Place::AppSettings`]; One Settings, R586).
 pub const INTENT_SETTINGS: u8 = 3;
+/// [`Opening::intent`]: Wireless opened on its Bluetooth page
+/// ([`system::Place::Bluetooth`]).
+pub const INTENT_BLUETOOTH: u8 = 4;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

@@ -581,6 +581,26 @@ pub fn happy(root: &Path) -> Result<(), String> {
                 hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             }
         }
+        // 1b. Wireless, from Settings' Wi-Fi row (it has no Start row,
+        // docs/design/wireless.md), then Settings again for step 2.
+        {
+            let mut m = Model::new(rp_app::system::System {
+                wallpapers: 10,
+                ..rp_app::system::System::DEFAULT
+            });
+            hands.play(&mut qmp, &m.tap(Hit::Applet(rp_app_settings::WIFI_APPLET))?)?;
+            let line = "program: Wireless read in";
+            *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+            at_rest(&hands, "happy-app-wireless")?;
+            let settings = count(&seen.borrow(), "program: Settings read in");
+            hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+            hands.play(&mut qmp, &tap(rp_shell::START))?;
+            hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+            *seen.borrow_mut() = until(&hands, 60, "Settings again", &|l| {
+                count(l, "program: Settings read in") > settings
+            })?;
+            at_rest(&hands, "happy-settings-again")?;
+        }
         // 2. The wallpaper: Settings' Wallpaper, a tile, Done.
         let mut sys = rp_app::system::System {
             wallpapers: 10,

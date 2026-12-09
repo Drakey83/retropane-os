@@ -48,6 +48,18 @@ X51v can settle is said so.
 The look is the owner's: mock-ups drawn by the app itself (`cargo xtask
 ui-preview`, light and dark together) before it's built further.
 
+**The owner's pick, 2026-12-08: B, two chips.** The program opens on
+layout B; A stays in the code only as `Layout::OnePage` for its tests and
+is drawn no more.
+
+**Opened from the OS (2026-12-08):** Wireless is program 8
+(`APWLS`, `rp_app::system::WIRELESS`): Settings' Wi-Fi row opens it
+(`Place::App(WIRELESS)`), its Bluetooth row on the Bluetooth chip
+(`Place::Bluetooth`, `INTENT_BLUETOOTH`). It has no Start row; emu-happy
+opens it from Settings' Wi-Fi row (step 1b). The status bar's Wi-Fi mark
+comes with the mark itself (the radio's state is drawn once the driver
+reports it).
+
 **Built 2026-12-08** (`apps/wireless`, 6 tests: every row reached by the
 D-pad and the stylus in both layouts, the networks' order, a network's
 details opened and closed). The two layouts for the owner's pick, sheet

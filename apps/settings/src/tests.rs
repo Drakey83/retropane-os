@@ -827,3 +827,22 @@ fn every_card_showing_in_the_window_is_drawn_at_every_scroll() {
         }
     }
 }
+
+#[test]
+fn the_wi_fi_and_bluetooth_rows_open_wireless() {
+    assert_eq!(
+        APPLETS[usize::from(WIFI_APPLET)].name,
+        b"Wi-Fi & connections"
+    );
+    assert_eq!(APPLETS[usize::from(BLUETOOTH_APPLET)].name, b"Bluetooth");
+    let mut s = app();
+    assert_eq!(
+        tap_hit(&mut s, Hit::Applet(WIFI_APPLET)),
+        Reply::Open(Place::App(rp_app::system::WIRELESS))
+    );
+    let mut s = app();
+    assert_eq!(
+        tap_hit(&mut s, Hit::Applet(BLUETOOTH_APPLET)),
+        Reply::Open(Place::Bluetooth)
+    );
+}

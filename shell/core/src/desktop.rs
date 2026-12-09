@@ -615,6 +615,14 @@ impl Shell {
                 self.show_notice("No such game");
                 Action::Redraw
             }
+            Place::Bluetooth if self.programs => {
+                self.intent = rp_app::INTENT_BLUETOOTH;
+                Action::OpenProgram(rp_app::system::WIRELESS)
+            }
+            Place::Bluetooth => {
+                self.tell_not_yet(b"Wireless");
+                Action::Redraw
+            }
             Place::NotYet(name) => {
                 self.tell_not_yet(name.get());
                 Action::Redraw

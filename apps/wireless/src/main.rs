@@ -16,10 +16,18 @@ mod program {
         if !o.fits() {
             return;
         }
+        let intent = o.intent;
         static SLOT: AppSlot<rp_app_wireless::Wireless> = AppSlot::new();
         o.program = SLOT
             .put_with(|| {
-                rp_app_wireless::Wireless::new(rp_app_wireless::Layout::OnePage, false, false)
+                // The owner's pick (B, two chips, 2026-12-08); Settings'
+                // Bluetooth row opens it on its Bluetooth page.
+                let mut w =
+                    rp_app_wireless::Wireless::new(rp_app_wireless::Layout::Tabs, false, false);
+                if intent == rp_app::INTENT_BLUETOOTH {
+                    w.show_tab(rp_app_wireless::Radio::Bluetooth);
+                }
+                w
             })
             .map(|p| p as &mut dyn rp_app::Program);
     }

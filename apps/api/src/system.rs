@@ -46,6 +46,9 @@ pub enum Place {
     /// The ring's page `n` beside Today (0 Games ..= 6 System,
     /// docs/design/spb-pages.md SPB-7f): the pages program opened on it.
     Page(u8),
+    /// Wireless on its Bluetooth page (Settings' Bluetooth row; Wi-Fi's
+    /// row is [`Place::App`]`(`[`WIRELESS`]`)`, docs/design/wireless.md).
+    Bluetooth,
     /// Something not built yet, by its name: the shell's "Not yet" notice
     /// (the owner, 2026-12-04: placeholders are fine for what hasn't
     /// started).
@@ -91,7 +94,7 @@ impl Name {
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 7] = [
+pub const APPS: [&str; 8] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -101,10 +104,15 @@ pub const APPS: [&str; 7] = [
     // The ring's pages beside Today (spb-pages.md SPB-7f): opened on a
     // page (`crate::INTENT_PAGE`), never a Start menu row of its own.
     "Pages",
+    // Wi-Fi and Bluetooth (docs/design/wireless.md): opened from Settings'
+    // two rows, never a Start menu row of its own.
+    "Wireless",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
 pub const PAGES: u8 = 6;
+/// [`APPS`]' index of Wireless.
+pub const WIRELESS: u8 = 7;
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).

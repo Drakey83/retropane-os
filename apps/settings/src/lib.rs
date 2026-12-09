@@ -142,14 +142,14 @@ const APPLETS: [Applet; 14] = [
         note: b"Networks, the dock",
         group: 2,
         page: None,
-        opens: None,
+        opens: Some(Place::App(rp_app::system::WIRELESS)),
     },
     Applet {
         name: b"Bluetooth",
         note: b"Pairing, services",
         group: 2,
         page: None,
-        opens: None,
+        opens: Some(Place::Bluetooth),
     },
     Applet {
         name: b"Weather",
@@ -173,6 +173,12 @@ const APPLETS: [Applet; 14] = [
         opens: Some(Place::AppSettings(1)),
     },
 ];
+
+/// The Wi-Fi row's applet (it opens Wireless; the emulator's happy path
+/// taps it).
+pub const WIFI_APPLET: u8 = 9;
+/// The Bluetooth row's applet (Wireless on its Bluetooth page).
+pub const BLUETOOTH_APPLET: u8 = 10;
 
 /// The wallpapers' names: the built-in one, then the card pack's ten in
 /// its order (ui.md "Wallpaper provenance": #4, 5, 7, 18, 23, 29, 37, 39,
