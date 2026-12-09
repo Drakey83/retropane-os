@@ -39,6 +39,10 @@
 //!   the common battery extension read, so the headset's battery shows;
 //!   no phone features claimed; a command line over 64 bytes thrown away
 //!   whole.
+//! - **A2DP's signalling** ([`avdtp`]): SBC agreed as a bitpool range
+//!   with high quality (53) at the top, so the encoder steps down frame
+//!   by frame while Wi-Fi shares the air, where a fixed bitpool either
+//!   breaks up or stays low; 44.1 kHz only, no rate conversion.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -48,6 +52,7 @@
 
 pub mod acl;
 pub mod allow;
+pub mod avdtp;
 pub mod conn;
 pub mod event;
 pub mod hfp;

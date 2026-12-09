@@ -1337,3 +1337,331 @@ mod headset_control {
         }
     }
 }
+
+mod a2dp_signalling {
+    use crate::avdtp::{HIGH_BITPOOL, Note, OUR_SBC, Sbc, Source, State, err, sig};
+    use std::vec;
+    use std::vec::Vec;
+
+    /// A headset's sink as a test plays it: end points 1 (a source, in
+    /// use) and `seid` (an audio sink) with `sbc`; accepting what's asked,
+    /// or refusing `refuse`.
+    struct Headset {
+        seid: u8,
+        sbc: [u8; 4],
+        refuse: Option<u8>,
+        configured: Option<Vec<u8>>,
+    }
+
+    impl Headset {
+        fn answer(&mut self, p: &[u8]) -> Vec<u8> {
+            let (label, signal) = (p[0] >> 4, p[1]);
+            let accept = |body: &[u8]| {
+                let mut v = vec![label << 4 | 2, signal];
+                v.extend_from_slice(body);
+                v
+            };
+            if self.refuse == Some(signal) {
+                return vec![label << 4 | 3, signal, err::BAD_STATE];
+            }
+            match signal {
+                sig::DISCOVER => accept(&[1 << 2 | 2, 0x00, self.seid << 2, 0x08]),
+                sig::GET_CAPABILITIES => {
+                    assert_eq!(p[2] >> 2, self.seid);
+                    let s = self.sbc;
+                    accept(&[1, 0, 7, 6, 0, 0, s[0], s[1], s[2], s[3]])
+                }
+                sig::SET_CONFIGURATION => {
+                    self.configured = Some(p[2..].to_vec());
+                    accept(&[])
+                }
+                _ => accept(&[]),
+            }
+        }
+    }
+
+    /// Runs this side's commands against `h` until it waits on nothing.
+    fn run(src: &mut Source, h: &mut Headset, first: Vec<Vec<u8>>) -> Vec<Note> {
+        let mut to_h = first;
+        let mut notes = Vec::new();
+        while let Some(p) = to_h.pop() {
+            let r = h.answer(&p);
+            let mut out = Vec::new();
+            let n = src.input(&r, &mut |b: &[u8]| out.push(b.to_vec()));
+            if n != Note::Nothing {
+                notes.push(n);
+            }
+            to_h.extend(out);
+        }
+        notes
+    }
+
+    fn sent(f: impl FnOnce(&mut dyn FnMut(&[u8]))) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        f(&mut |b: &[u8]| out.push(b.to_vec()));
+        out
+    }
+
+    #[test]
+    fn the_best_settings_are_chosen_from_a_sinks_capabilities() {
+        // Everything: 44.1 kHz, joint stereo, 16 blocks, 8 subbands,
+        // loudness, the bitpool 2 to 53.
+        let all = Sbc {
+            freq_mode: 0xFF,
+            blocks_bands: 0xFF,
+            min: 2,
+            max: 250,
+        };
+        assert_eq!(
+            all.choose(),
+            Some(Sbc {
+                freq_mode: 0x21,
+                blocks_bands: 0x15,
+                min: 2,
+                max: HIGH_BITPOOL
+            })
+        );
+        // A sink with 48 kHz only: no conversion, so none.
+        assert_eq!(
+            Sbc {
+                freq_mode: 0x1F,
+                ..all
+            }
+            .choose(),
+            None
+        );
+        // Stereo and SNR only, 4 subbands, bitpool 10 to 35.
+        let some = Sbc {
+            freq_mode: 0x22,
+            blocks_bands: 0x2A,
+            min: 10,
+            max: 35,
+        };
+        assert_eq!(
+            some.choose(),
+            Some(Sbc {
+                freq_mode: 0x22,
+                blocks_bands: 0x2A,
+                min: 10,
+                max: 35
+            })
+        );
+        // Ranges that don't meet, or past SBC's limits.
+        assert_eq!(
+            Sbc {
+                min: 60,
+                max: 70,
+                ..all
+            }
+            .choose(),
+            None
+        );
+        assert_eq!(Sbc { min: 1, ..all }.choose(), None);
+        assert!(!OUR_SBC.playable(), "a capability, not one configuration");
+    }
+
+    #[test]
+    fn this_side_finds_the_sink_configures_opens_and_starts() {
+        let mut src = Source::new();
+        let mut h = Headset {
+            seid: 3,
+            sbc: [0x3F, 0xFF, 2, 53],
+            refuse: None,
+            configured: None,
+        };
+        let first = sent(|s| src.begin(s));
+        let notes = run(&mut src, &mut h, first);
+        let want = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        assert_eq!(notes, [Note::Configured(want), Note::MediaChannel]);
+        // SET_CONFIGURATION: its SEID, ours, transport, SBC as chosen
+        assert_eq!(
+            h.configured.as_deref(),
+            Some(&[3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53][..])
+        );
+        assert_eq!(src.state(), State::Open);
+        let s = sent(|s| src.start(s));
+        assert_eq!(run(&mut src, &mut h, s), [Note::Streaming]);
+        let s = sent(|s| src.suspend(s));
+        assert_eq!(run(&mut src, &mut h, s), [Note::Suspended]);
+        let s = sent(|s| src.close(s));
+        assert_eq!(run(&mut src, &mut h, s), [Note::Closed]);
+        assert_eq!((src.state(), src.config()), (State::Idle, None));
+    }
+
+    #[test]
+    fn a_sink_this_side_cant_play_to_fails_plainly() {
+        let mut src = Source::new();
+        let mut h = Headset {
+            seid: 3,
+            sbc: [0x1F, 0xFF, 2, 53],
+            refuse: None,
+            configured: None,
+        };
+        let first = sent(|s| src.begin(s));
+        assert_eq!(run(&mut src, &mut h, first), [Note::Failed]);
+        assert!(h.configured.is_none());
+        let mut h = Headset {
+            seid: 3,
+            sbc: [0x3F, 0xFF, 2, 53],
+            refuse: Some(sig::OPEN),
+            configured: None,
+        };
+        let mut src = Source::new();
+        let first = sent(|s| src.begin(s));
+        let notes = run(&mut src, &mut h, first);
+        assert_eq!(notes.last(), Some(&Note::Failed));
+        assert_eq!(src.state(), State::Idle);
+    }
+
+    /// The headset's command to this side; the answer and the note.
+    fn ask(src: &mut Source, p: &[u8]) -> (Vec<u8>, Note) {
+        let mut out = Vec::new();
+        let n = src.input(p, &mut |b: &[u8]| out.extend_from_slice(b));
+        (out, n)
+    }
+
+    #[test]
+    fn a_headset_that_starts_the_stream_is_answered() {
+        let mut src = Source::new();
+        assert_eq!(
+            ask(&mut src, &[0x10, sig::DISCOVER]).0,
+            [0x12, sig::DISCOVER, 1 << 2, 0x00]
+        );
+        let (caps, _) = ask(&mut src, &[0x20, sig::GET_CAPABILITIES, 1 << 2]);
+        assert_eq!(&caps[..2], &[0x22, sig::GET_CAPABILITIES]);
+        assert_eq!(&caps[2..], &[1, 0, 7, 6, 0, 0, 0x2F, 0xFF, 2, HIGH_BITPOOL]);
+        let set = [
+            0x30,
+            sig::SET_CONFIGURATION,
+            1 << 2,
+            2 << 2,
+            1,
+            0,
+            7,
+            6,
+            0,
+            0,
+            0x21,
+            0x15,
+            2,
+            40,
+        ];
+        let (r, n) = ask(&mut src, &set);
+        assert_eq!(r, [0x32, sig::SET_CONFIGURATION]);
+        assert_eq!(
+            n,
+            Note::Configured(Sbc {
+                freq_mode: 0x21,
+                blocks_bands: 0x15,
+                min: 2,
+                max: 40
+            })
+        );
+        // A second configuration while in use: refused.
+        assert_eq!(
+            ask(&mut src, &set).0,
+            [0x33, sig::SET_CONFIGURATION, 0, err::SEP_IN_USE]
+        );
+        assert_eq!(
+            ask(&mut src, &[0x40, sig::OPEN, 1 << 2]).1,
+            Note::MediaChannel
+        );
+        assert_eq!(
+            ask(&mut src, &[0x50, sig::START, 1 << 2]).1,
+            Note::Streaming
+        );
+        // START twice: the wrong state, with the SEID
+        assert_eq!(
+            ask(&mut src, &[0x60, sig::START, 1 << 2]).0,
+            [0x63, sig::START, 1 << 2, err::BAD_STATE]
+        );
+        assert_eq!(ask(&mut src, &[0x70, sig::ABORT, 1 << 2]).1, Note::Closed);
+        assert_eq!(src.state(), State::Idle);
+    }
+
+    #[test]
+    fn a_configuration_this_side_cant_play_is_refused() {
+        for codec in [
+            [0x11u8, 0x15, 2, 40], // 48 kHz
+            [0x23, 0x15, 2, 40],   // two modes at once
+            [0x21, 0x15, 2, 60],   // past bitpool 53
+            [0x21, 0x15, 40, 2],   // a range upside down
+        ] {
+            let mut src = Source::new();
+            let mut set = vec![
+                0x30,
+                sig::SET_CONFIGURATION,
+                1 << 2,
+                2 << 2,
+                1,
+                0,
+                7,
+                6,
+                0,
+                0,
+            ];
+            set.extend_from_slice(&codec);
+            let (r, n) = ask(&mut src, &set);
+            assert_eq!(
+                r,
+                [
+                    0x33,
+                    sig::SET_CONFIGURATION,
+                    7,
+                    err::UNSUPPORTED_CONFIGURATION
+                ],
+                "{codec:x?}"
+            );
+            assert_eq!(n, Note::Nothing);
+        }
+        // An unknown category, a length past the packet, another SEID
+        let mut src = Source::new();
+        assert_eq!(
+            ask(
+                &mut src,
+                &[0x30, sig::SET_CONFIGURATION, 1 << 2, 8, 0x40, 0]
+            )
+            .0[3],
+            err::BAD_LENGTH
+        );
+        assert_eq!(
+            ask(&mut src, &[0x30, sig::SET_CONFIGURATION, 1 << 2, 8, 1, 9]).0[3],
+            err::BAD_LENGTH
+        );
+        assert_eq!(
+            ask(&mut src, &[0x30, sig::SET_CONFIGURATION, 5 << 2, 8, 1, 0]).0[3],
+            err::BAD_ACP_SEID
+        );
+        // An unknown signal: general reject
+        assert_eq!(ask(&mut src, &[0x30, 0x3F]).0, [0x31, 0x3F]);
+    }
+
+    #[test]
+    fn random_packets_never_panic() {
+        let mut s = 0x1234_5678_u32;
+        let mut src = Source::new();
+        for _ in 0..50_000 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let n = (s % 20) as usize;
+            let mut t = s;
+            let p: Vec<u8> = (0..n)
+                .map(|i| {
+                    t = t.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+                    if i == 1 {
+                        (t >> 24) as u8 % 16
+                    } else {
+                        (t >> 24) as u8
+                    }
+                })
+                .collect();
+            src.input(&p, &mut |_| {});
+        }
+    }
+}
