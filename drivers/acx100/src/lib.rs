@@ -163,6 +163,10 @@ pub mod ie {
     /// The receive configuration, two 16-bit words (`FUN_024f1bf8`;
     /// acx-mac80211's RXCONFIG, Likely).
     pub const RX_CONFIG: u16 = 0x0010;
+    /// The station's own address, 6 bytes, last byte first
+    /// (`FUN_024f1c70`: copied from the address's end; acx-mac80211's
+    /// DOT11_STATION_ID, Likely).
+    pub const STATION_ID: u16 = 0x1001;
 }
 
 /// The firmware's own scan, as Windows Mobile runs it (acx100.md "The
@@ -171,6 +175,15 @@ pub mod scan {
     /// The receive configuration Windows Mobile sets before a scan
     /// (`FUN_024f06d8(.., 0x10, 0xED4)`, then `FUN_024f1bf8`).
     pub const RX_CONFIG: [u16; 2] = [0x0010, 0x0ED4];
+    /// Ours (rule 0): Windows Mobile's less control frames (`0x80`: ACK,
+    /// RTS, CTS, which the MAC answers itself and the host never reads).
+    /// The first word `0x10` takes only frames to this station's address
+    /// (and broadcasts: beacons); the second, by acx-mac80211's names
+    /// (Claim): association `0x800`, authentication `0x400`, beacons
+    /// `0x200`, data `0x40`, management `0x10`, probe responses `0x4`.
+    /// Unfiltered, a busy channel's every frame filled the 16-descriptor
+    /// ring in under a second and the firmware stopped (wifistart-28).
+    pub const RX_FILTER: [u16; 2] = [0x0010, 0x0E54];
     /// The probe request template's command and its fixed parameter
     /// size (`FUN_024f3228`: 0x5E bytes, a 16-bit length then the frame).
     pub const PROBE_TEMPLATE: u16 = 0x16;
@@ -320,6 +333,10 @@ pub mod tx {
     pub const RESULT: usize = 0x26;
     /// The rate again.
     pub const RATE2: usize = 0x2A;
+    /// The frame's frame-control field, copied from its first two bytes
+    /// (`FUN_024f540c` sets it from the frame, `FUN_024fffe8` writes it):
+    /// never written before, every send unheard on the X51v (R652).
+    pub const FC: usize = 0x1A;
     /// The host owns the descriptor (cleared hands it to the chip).
     pub const HOST_OWNS: u8 = 0x80;
     /// Sent: both top bits set.
@@ -695,6 +712,15 @@ pub struct Window<B> {
     /// for its "done" before writing the mailbox (Windows Mobile's
     /// `FUN_024f5ba4`: "if a command is still out, wait for 0x200").
     pending: bool,
+    /// The receive ring ([`Self::lay_rings`]) for the reclaim walk: its
+    /// first descriptor and count.
+    rx_ring: (u32, u16),
+    /// The descriptor the reclaim walk is at, and how many given back it
+    /// hasn't passed yet (Windows Mobile's `FUN_024f4a44`: `+0xD4`, `+8`).
+    rx_reclaim: (u16, u16),
+    /// Frames given back unread because the ring was full when a command
+    /// was sent ([`Self::rx_dropped`]).
+    dropped: u32,
 }
 
 impl<B: RegisterBus> Window<B> {
@@ -705,6 +731,9 @@ impl<B: RegisterBus> Window<B> {
             bus,
             direct_below,
             pending: false,
+            rx_ring: (0, 0),
+            rx_reclaim: (0, 0),
+            dropped: 0,
         }
     }
 
@@ -917,6 +946,20 @@ impl<B: RegisterBus> Window<B> {
         Err(Error::NoFirmware)
     }
 
+    /// The station's address the chip answers to ([`ie::STATION_ID`]):
+    /// the address an access point's ACKs and answers are sent to, which
+    /// the MAC takes only if it is its own (never set, every join frame
+    /// went unacknowledged: wifistart-33, eight tries each).
+    pub fn station_id(&mut self, mac: [u8; 6], pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let mut p = [0u8; 10];
+        p[..2].copy_from_slice(&ie::STATION_ID.to_le_bytes());
+        p[2..4].copy_from_slice(&6u16.to_le_bytes());
+        for (i, b) in mac.iter().rev().enumerate() {
+            p[4 + i] = *b;
+        }
+        self.command(cmd::CONFIGURE, &p, &mut [], 100, pause)
+    }
+
     /// The receive configuration ([`ie::RX_CONFIG`]).
     pub fn rx_config(&mut self, words: [u16; 2], pause: &mut dyn FnMut()) -> Result<(), Error> {
         let mut p = [0u8; 8];
@@ -975,6 +1018,68 @@ impl<B: RegisterBus> Window<B> {
         false
     }
 
+    /// Frames given back unread because a command found the receive ring
+    /// full.
+    #[must_use]
+    pub fn rx_dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    /// A full receive ring emptied before a command: a command sent while
+    /// every descriptor held a frame stopped the firmware for good (the
+    /// X51v 2026-12-09, wifistart-31: 8 s at ~100 frames a second with no
+    /// command and no fault; the next command with the ring full, then 32
+    /// frames and nothing, commands unanswered). Windows Mobile's interrupt
+    /// handler never lets it fill; a polled ring can, so its frames are
+    /// given back (counted) rather than the firmware lost.
+    fn rx_unfill(&mut self, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let (base, n) = self.rx_ring;
+        if n == 0 {
+            return Ok(());
+        }
+        let ready = |c: u8| c & rx::READY == rx::READY;
+        for i in 0..n {
+            let mut c = [0u8; 1];
+            self.read_bytes(
+                base + u32::from(i) * RX_STRIDE + rx::CTL as u32,
+                &mut c,
+                pause,
+            )?;
+            if !ready(c[0]) || c[0] == 0xFF {
+                return Ok(());
+            }
+        }
+        for i in 0..n {
+            let at = base + u32::from(i) * RX_STRIDE + rx::CTL as u32;
+            let mut c = [0u8; 1];
+            self.read_bytes(at, &mut c, pause)?;
+            self.write_bytes(at, &[(c[0] & rx::KEEP) | rx::DONE], pause)?;
+            self.rx_reclaim.1 = self.rx_reclaim.1.saturating_add(1);
+            self.dropped += 1;
+        }
+        self.set(reg::INT_TRIGGER, bell::RX);
+        Ok(())
+    }
+
+    /// Windows Mobile's reclaim walk (`FUN_024f4a44`, `FUN_02500384`): a
+    /// descriptor given back that the chip has marked reclaimed (0xC8) is
+    /// cleared (`+0x04` to `+0x33`, its control 0: empty, the chip's to
+    /// fill), in ring order, as many as were given back.
+    fn rx_reclaim_walk(&mut self, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let (base, n) = self.rx_ring;
+        while n > 0 && self.rx_reclaim.1 > 0 {
+            let at = base + u32::from(self.rx_reclaim.0 % n) * RX_STRIDE;
+            let mut c = [0u8; 1];
+            self.read_bytes(at + rx::CTL as u32, &mut c, pause)?;
+            if c[0] != rx::READY | rx::RECLAIM {
+                break;
+            }
+            self.write_bytes(at + 4, &[0u8; 0x30], pause)?;
+            self.rx_reclaim = ((self.rx_reclaim.0 + 1) % n, self.rx_reclaim.1 - 1);
+        }
+        Ok(())
+    }
+
     /// The command mailbox as it stands: the interrupt status, the
     /// mailbox's first word (code low, status high) and how many of
     /// `waits` passed before "done" came, if it came (a command that
@@ -1020,6 +1125,7 @@ impl<B: RegisterBus> Window<B> {
             return Err(Error::Gone);
         }
         self.ack_served();
+        self.rx_unfill(pause)?;
         // the last command still out: its end waited for first, never
         // written over (a channel change sent over a timed-out one left
         // the firmware taking nothing, the X51v 2026-12-09, R652)
@@ -1183,6 +1289,8 @@ impl<B: RegisterBus> Window<B> {
     /// queue configuration. Ours writes each ring as one block (Windows
     /// Mobile writes descriptor by descriptor, a link at a time).
     pub fn lay_rings(&mut self, rings: &Rings, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        self.rx_ring = (rings.rx, rings.rx_n);
+        self.rx_reclaim = (0, 0);
         let mut bs = [0u8; 6];
         bs[..2].copy_from_slice(&ie::BLOCK_SIZE.to_le_bytes());
         bs[2..4].copy_from_slice(&2u16.to_le_bytes());
@@ -1386,8 +1494,25 @@ impl<B: RegisterBus> Window<B> {
         // as the last lap's buffer and the new one given back unread
         // (R633, the emulator's lost answers). A chip gone reads 0xFF
         // everywhere: the whole read below says so.
+        self.rx_reclaim_walk(pause)?;
         let mut c = [0u8; 1];
         self.read_bytes(desc + rx::CTL as u32, &mut c, pause)?;
+        // Windows Mobile's walker (`FUN_024f4d70`): a descriptor reading
+        // ready with the reclaim bit (0xC8) holds no frame; it's given back
+        // like any other and passed, never waited at (ours waited at one
+        // for ever: the ring jammed after an overflow, wifistart-25..29)
+        if c[0] == rx::READY | rx::RECLAIM {
+            return Ok(Some(RxFrame {
+                desc,
+                ctl: c[0],
+                buf: 0,
+                len: 0,
+                rate: 0,
+                status: 0,
+                signal: 0,
+                tail: [0; 12],
+            }));
+        }
         let owned = |ctl: u8| ctl & rx::READY == rx::READY && ctl & rx::RECLAIM == 0;
         if c[0] != 0xFF && !owned(c[0]) {
             return Ok(None);
@@ -1456,6 +1581,7 @@ impl<B: RegisterBus> Window<B> {
     pub fn rx_give_back(&mut self, f: &RxFrame, pause: &mut dyn FnMut()) -> Result<(), Error> {
         let ctl = (f.ctl & rx::KEEP) | rx::DONE;
         self.write_bytes(f.desc + rx::CTL as u32, &[ctl], pause)?;
+        self.rx_reclaim.1 = self.rx_reclaim.1.saturating_add(1);
         self.ack_served();
         self.set(reg::INT_TRIGGER, bell::RX);
         Ok(())
@@ -1514,6 +1640,7 @@ impl<B: RegisterBus> Window<B> {
         )?;
         self.write_bytes(desc + tx::RATE as u32, &[rate], pause)?;
         self.write_bytes(desc + tx::RATE2 as u32, &[rate], pause)?;
+        self.write_bytes(desc + tx::FC as u32, &frame[..2.min(frame.len())], pause)?;
         let mut c = ctl | tx::FIRST_FRAG;
         if short_preamble {
             c |= tx::SHORT_PREAMBLE;

@@ -466,8 +466,8 @@ fn a_received_frame_is_taken_read_and_given_back_with_its_doorbell() {
 }
 
 #[test]
-fn a_descriptor_the_chip_owns_or_reclaims_is_left_and_a_gone_chip_said() {
-    for ctl in [0x00u8, 0x40, 0x80, 0xC8] {
+fn a_descriptor_the_chip_owns_is_left_and_a_gone_chip_said() {
+    for ctl in [0x00u8, 0x40, 0x80] {
         let mut chip = Chip::new(0x20);
         rx_desc(&mut chip, ctl, &[1, 2, 3]);
         let mut w = Window::new(chip, 0x20);
@@ -981,4 +981,66 @@ fn the_bits_served_by_polling_are_acknowledged_as_frames_are_taken() {
     let f = w.rx_take(RXD, &mut || {}).unwrap().expect("a frame");
     w.rx_give_back(&f, &mut || {}).unwrap();
     assert_eq!(w.into_inner().irq, IRQ_CMD_DONE);
+}
+
+/// Windows Mobile's walker: a reclaimed descriptor (0xC8) holds no frame
+/// but is taken as an empty one, so the ring moves past it (waiting at one
+/// jammed the X51v's ring, wifistart-25..29), and given back it is 0x68.
+#[test]
+fn a_reclaimed_descriptor_is_passed_as_an_empty_frame_and_given_back() {
+    let mut chip = Chip::new(0x20);
+    rx_desc(&mut chip, 0xC8, &[1, 2, 3]);
+    let mut w = Window::new(chip, 0x20);
+    let f = w.rx_take(RXD, &mut || {}).unwrap().expect("taken");
+    assert_eq!((f.len, f.ctl), (0, 0xC8));
+    let mut out = [0u8; 8];
+    assert_eq!(w.rx_frame(&f, &mut out, &mut || {}), Ok(0));
+    w.rx_give_back(&f, &mut || {}).unwrap();
+    let mut c = [0u8; 1];
+    w.read_bytes(RXD + rx::CTL as u32, &mut c, &mut || {})
+        .unwrap();
+    assert_eq!(c[0], 0x68);
+}
+
+/// A command never goes to a firmware whose receive ring is full: every
+/// waiting frame is given back first and counted (a command with the ring
+/// full stopped the X51v's firmware, wifistart-31).
+#[test]
+fn a_full_receive_ring_is_emptied_before_a_command() {
+    let r = small_rings(2);
+    let mut w = Window::new(Chip::new(0x20), 0x20);
+    w.lay_rings(&r, &mut || {}).unwrap();
+    let before = w.rx_dropped();
+    for i in 0..r.rx_n {
+        let mut c = [0xC0u8];
+        w.write_bytes(r.rx_desc(i) + rx::CTL as u32, &c, &mut || {})
+            .unwrap();
+        w.read_bytes(r.rx_desc(i) + rx::CTL as u32, &mut c, &mut || {})
+            .unwrap();
+        assert_eq!(c[0], 0xC0);
+    }
+    w.command(cmd::ENABLE_RX, &[11], &mut [], 10, &mut || {})
+        .unwrap();
+    assert_eq!(w.rx_dropped() - before, u32::from(r.rx_n));
+    for i in 0..r.rx_n {
+        let mut c = [0u8];
+        w.read_bytes(r.rx_desc(i) + rx::CTL as u32, &mut c, &mut || {})
+            .unwrap();
+        assert_eq!(c[0], 0x68, "descriptor {i}");
+    }
+}
+
+/// The station's address goes to the chip last byte first, as Windows
+/// Mobile's `FUN_024f1c70` copies it.
+#[test]
+fn the_station_address_is_configured_last_byte_first() {
+    let mut w = Window::new(Chip::new(0x20), 0x20);
+    w.station_id([0x02, 0x52, 0xBF, 0x94, 0x65, 0x78], &mut || {})
+        .unwrap();
+    let chip = w.into_inner();
+    let (code, p) = chip.commands.last().unwrap();
+    assert_eq!(*code, cmd::CONFIGURE);
+    assert_eq!(p[0], 0x0006_1001);
+    assert_eq!(p[1].to_le_bytes(), [0x78, 0x65, 0x94, 0xBF]);
+    assert_eq!((p[2] & 0xFFFF).to_le_bytes()[..2], [0x52, 0x02]);
 }

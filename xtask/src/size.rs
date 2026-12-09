@@ -1614,10 +1614,15 @@ pub const BUDGETS: &[Budget] = &[
     // owner's network (SAE's P-256 password element both ways, its
     // commit and confirm, WPA3's SHA-256 KDF and CMAC MICs) and ADR-0029's
     // generator (the pool, its health tests, ChaCha20); 200,452 B. 204 KiB:
-    // the owner's network listened for and the join's evidence (208 KiB).
+    // the owner's network listened for and the join's evidence (208 KiB);
+    // a probe naming it on each channel (212 KiB); the antennas measured
+    // (216 KiB); the chip's state logged when the radio stops (220 KiB);
+    // R652's 8 s listen with no commands (224 KiB); the retry limits and
+    // the join frame's header (228 KiB); what hears us and the radio
+    // settings read back (236 KiB).
     Budget {
         image: "rp-wifistart",
-        max_load: 208 * 1024,
+        max_load: 236 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

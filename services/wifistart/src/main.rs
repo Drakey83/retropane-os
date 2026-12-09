@@ -402,11 +402,89 @@ mod image {
         // one buffer for received frames and the probes (the frame's 4 KiB)
         let mut buf = [0u8; PROBE_LEN];
         let mut passive = 0;
+        // the antennas measured before the scan, when the owner named a
+        // network (rule 0: Windows Mobile sets them from its configuration
+        // through setting 0x100B, `FUN_024ef8b8`/`FUN_024ef928`; ours are
+        // picked by what this X51v hears)
+        // ADR-0029's generator made before the radio listens: its two
+        // seconds of sampling left the receive ring unserved on a busy
+        // channel, and no join frame was sent after (wifistart-26)
+        // our private address given to the chip, so the ACKs and answers
+        // sent to it are taken (wifistart-33/34: never set, no join frame
+        // acknowledged)
+        match chip.station_id(sta, &mut pause) {
+            Ok(()) => {
+                let _ = writeln!(out, "  station address {sta:02X?} set");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "  station address refused: {e:?}");
+            }
+        }
+        // only the frames this station uses (a busy channel's others
+        // overflowed the ring and stopped the firmware, wifistart-28)
+        match chip.rx_config(rp_drv_acx100::scan::RX_FILTER, &mut pause) {
+            Ok(()) => {
+                let _ = writeln!(
+                    out,
+                    "  receive filter {:04X?} set",
+                    rp_drv_acx100::scan::RX_FILTER
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "  receive filter refused: {e:?}");
+            }
+        }
+        // the retry limits (settings 0x1005 and 0x1006, Windows Mobile's
+        // `FUN_024f1d34`/`FUN_024f1d9c` from its configuration): the
+        // chip's own gave a join frame up after one missed ACK
+        // (wifistart-32: result 0x20, one ACK failure, each of 3); set to
+        // 802.11's dot11ShortRetryLimit, 7, both read before and after
+        for ie in [0x1005u16, 0x1006] {
+            let mut q = [0u8; 6];
+            q[..2].copy_from_slice(&ie.to_le_bytes());
+            q[2..4].copy_from_slice(&2u16.to_le_bytes());
+            let mut a = [0u32; 2];
+            let was = chip
+                .command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, &mut pause)
+                .map(|()| a[1] & 0xFF);
+            q[4] = 7;
+            let set = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, &mut pause);
+            q[4] = 0;
+            let now = chip
+                .command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, &mut pause)
+                .map(|()| a[1] & 0xFF);
+            let _ = writeln!(
+                out,
+                "  retry limit {ie:#06X}: was {was:?}, set 7 {set:?}, reads {now:?}"
+            );
+        }
+        let mut rng = None;
+        if net.is_some() {
+            rng = generator(&mut out);
+            if rng.is_none() {
+                finish()
+            }
+        }
+        if let Some((ssid, _)) = net {
+            target = antennas(
+                &mut out,
+                (&mut chip, &mut area, &rings, &mut next),
+                &mut buf,
+                (sta, ssid),
+                &mut pause,
+            );
+        }
         let scan_t0 = rt::ticks();
         // Odd phases listen on a channel, even ones are skipped (R652);
         // the last sends the grown probe on channel 11 (R627's chained
         // blocks), naming the owner's network when he gave one.
         for phase in 1..=2 * CHANNELS + 1 {
+            // the owner's network heard already: no scan (a scan's
+            // channel changes left the radio taking and sending nothing,
+            // wifistart-21..25, R652)
+            if target.is_some() {
+                break;
+            }
             let channel = phase.div_ceil(2).min(CHANNELS);
             let mut us = DWELL_US;
             if phase <= 2 * CHANNELS && phase % 2 == 1 {
@@ -453,7 +531,9 @@ mod image {
                 let ask = net.map_or(&b""[..], |(n, _)| n);
                 let Some(n) =
                     frame::probe_request(&sta, ask, &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf)
-                        .and_then(|n| frame::pad_vendor(&mut buf, n, PROBE_LEN))
+                // its own size: padded to PROBE_LEN across chained blocks
+                // the send never ended and the radio took and sent nothing
+                // after it (wifistart-23: 0 frames, 8 sends stuck, R652)
                 else {
                     finish()
                 };
@@ -585,12 +665,8 @@ mod image {
         let _ = writeln!(out, "step 8 of {STEPS}: joining {name}");
         // the owner's network: keys only from ADR-0029's generator
         let user = net.filter(|(n, _)| bss.name() == *n).map(|(_, p)| p);
-        let mut rng = None;
-        if user.is_some() {
-            rng = generator(&mut out);
-            if rng.is_none() {
-                finish()
-            }
+        if user.is_none() {
+            rng = None;
         }
         let join_t0 = rt::ticks();
         if let Err(e) = chip.join(&bss, &mut pause) {
@@ -606,6 +682,12 @@ mod image {
             (sta, &bss),
             join_t0,
             sae_with,
+        );
+
+        let _ = writeln!(
+            out,
+            "  frames given back unread to keep commands off a full ring: {}",
+            chip.rx_dropped()
         );
 
         // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
@@ -710,6 +792,15 @@ mod image {
             match d {
                 Do::Send(n) => match chip.tx_send(area, &req[..n], 10, false, pause) {
                     Ok(true) => {
+                        if sent == 0 {
+                            let _ = writeln!(
+                                out,
+                                "  request header: {:02X?} (the AP {:02X?}, us {:02X?}), {n} bytes",
+                                &req[..n.min(24)],
+                                bss.bssid,
+                                sta
+                            );
+                        }
                         sent += 1;
                         waiting = true;
                     }
@@ -1444,6 +1535,338 @@ mod image {
         x.accept(peer)
     }
 
+    /// The antenna setting (0x100B, one byte: bits 6-7 the receive
+    /// antenna, bit 5 the transmit one, Windows Mobile's `FUN_024ef928` and
+    /// `FUN_024ef8b8`) measured on channel 11: each of the six, a probe
+    /// naming `ssid` and 800 ms listening; the one that hears the most from
+    /// the owner's Upstairs radio (then the most frames, then a finished
+    /// send) is kept.
+    #[inline(never)]
+    fn antennas<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        (sta, ssid): ([u8; 6], &[u8]),
+        pause: &mut dyn FnMut(),
+    ) -> Option<frame::Bss> {
+        const ANTENNA: u16 = 0x100B;
+        let mut found: Option<frame::Bss> = None;
+        // does anything hear us? the radio settings read back, then a
+        // wildcard probe on channels 1, 6 and 11 and every answer sent to
+        // us counted (Axim's AP answered none of six, wifistart-36)
+        for ie in 0x1001u16..=0x1012 {
+            let mut q = [0u8; 4 + 8];
+            q[..2].copy_from_slice(&ie.to_le_bytes());
+            q[2..4].copy_from_slice(&8u16.to_le_bytes());
+            let mut a = [0u32; 3];
+            match chip.command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause) {
+                Ok(()) => {
+                    let _ = writeln!(
+                        out,
+                        "  setting {ie:#06X}: {:08X} {:08X} {:08X}",
+                        a[0], a[1], a[2]
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  setting {ie:#06X}: {e:?}");
+                }
+            }
+        }
+        // Windows Mobile's setup step (`FUN_024f0330`): 0x194 = 0x60; with
+        // the EEPROM's byte 3 at 3 (`FUN_024fec54`: 0x254 address, 0x250
+        // bit 1 to read, 0x258 the byte), 0x288 bit 24 and 0x298 bit 9
+        let ee3 = {
+            chip.write(0x254, 3);
+            chip.write(0x250, 2);
+            let mut n = 0;
+            while chip.read(0x250) & 2 != 0 && n < 10_000 {
+                n += 1;
+            }
+            (n < 10_000).then(|| chip.read(0x258) & 0xFF)
+        };
+        let _ = writeln!(
+            out,
+            "  before: EEPROM byte 3 {ee3:02X?}, 0x154 {:08X}, 0x194 {:08X}, 0x288 {:08X}, 0x298 {:08X}",
+            chip.read(0x154),
+            chip.read(0x194),
+            chip.read(0x288),
+            chip.read(0x298)
+        );
+        // the radio's PHY registers 0x00-0x3F (Windows Mobile's read,
+        // `FUN_024efa38`: 0x268 the address, 0x270 = 2, wait, 0x26C the
+        // value); 0x11 is the transmit power in acx-mac80211
+        let _ = write!(out, "  PHY 00-3F:");
+        for r in 0..0x40u32 {
+            chip.write(0x268, r);
+            chip.write(0x270, 2);
+            let mut n = 0;
+            while chip.read(0x270) & 2 != 0 && n < 1000 {
+                n += 1;
+            }
+            let _ = write!(out, " {:02X}", chip.read(0x26C) & 0xFF);
+        }
+        let _ = writeln!(out);
+        // the firmware's option word (setting 0x15, Windows Mobile's
+        // `FUN_024f246c`): read, then Windows Mobile's always-set bit with
+        // combo mode off (Bluetooth isn't on the air in this test)
+        {
+            let mut q = [0u8; 8];
+            q[..2].copy_from_slice(&rp_drv_acx100::ie::FEATURE_CONFIG.to_le_bytes());
+            q[2..4].copy_from_slice(&4u16.to_le_bytes());
+            let mut a = [0u32; 2];
+            let was = chip
+                .command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause)
+                .map(|()| a[1]);
+            q[4..8].copy_from_slice(&rp_drv_acx100::coexist::options(false).to_le_bytes());
+            let set = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
+            q[4..8].fill(0);
+            let now = chip
+                .command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause)
+                .map(|()| a[1]);
+            let _ = writeln!(
+                out,
+                "  option word: was {was:08X?}, set {:#X} {set:?}, reads {now:08X?}",
+                rp_drv_acx100::coexist::options(false)
+            );
+        }
+        chip.write(0x194, 0x60);
+        if ee3 == Some(3) {
+            let v = chip.read(0x288);
+            chip.write(0x288, v | 0x0100_0000);
+            let v = chip.read(0x298);
+            chip.write(0x298, v | 0x200);
+        }
+        let _ = writeln!(
+            out,
+            "  after: 0x194 {:08X}, 0x288 {:08X}, 0x298 {:08X}",
+            chip.read(0x194),
+            chip.read(0x288),
+            chip.read(0x298)
+        );
+        for ch in [1u8, 6, 11] {
+            if chip.enable(ch, pause).is_err() {
+                continue;
+            }
+            let mut probe = [0u8; 64];
+            let queued = frame::probe_request(
+                &sta,
+                b"",
+                &[0x82, 0x84, 0x8B, 0x96],
+                u16::from(ch),
+                &mut probe,
+            )
+            .map(|n| chip.tx_send(area, &probe[..n], 10, false, pause));
+            let (mut sent, mut answers, mut frames) = (None, 0u32, 0u32);
+            let t = rt::ticks();
+            while us_since(t) < 600_000 {
+                if sent.is_none()
+                    && let Ok(Some(d)) = chip.tx_done(area, pause)
+                {
+                    sent = Some(d.result);
+                }
+                let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        pause();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                let _ = chip.rx_give_back(&f, pause);
+                *next = (*next + 1) % rings.rx_n;
+                frames += 1;
+                if got >= 10 && buf[0] == 0x50 && buf[4..10] == sta {
+                    answers += 1;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  wildcard probe on {ch}: queued {queued:?}, sent {sent:02X?}, {answers} answers to us in {frames} frames"
+            );
+        }
+        // R652's decisive test: channel 11 taken once, then 8 s of listening
+        // with no command at all, frames counted each second (does the
+        // radio stop by time, or after a command sent while frames land?)
+        if chip.enable(11, pause).is_ok() {
+            let mut per = [0u32; 8];
+            let t = rt::ticks();
+            while us_since(t) < 8_000_000 {
+                let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        pause();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = chip.rx_frame(&f, buf, pause);
+                let _ = chip.rx_give_back(&f, pause);
+                *next = (*next + 1) % rings.rx_n;
+                per[((us_since(t) / 1_000_000) as usize).min(7)] += 1;
+            }
+            let _ = writeln!(
+                out,
+                "  8 s on channel 11, no commands: frames each second {per:?}, status {:#06X}",
+                chip.read(rp_drv_acx100::reg::IRQ_STATUS)
+            );
+        }
+        let mut q = [0u8; 6];
+        q[..2].copy_from_slice(&ANTENNA.to_le_bytes());
+        q[2..4].copy_from_slice(&2u16.to_le_bytes());
+        let mut a = [0u32; 2];
+        let was = match chip.command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause) {
+            Ok(()) => (a[1] & 0xFF) as u8,
+            Err(e) => {
+                let _ = writeln!(out, "  antennas: the setting not read: {e:?}");
+                return None;
+            }
+        };
+        let _ = writeln!(out, "  antennas: the chip starts at {was:#04X}");
+        let mut best = (was, (0u32, 0u32, false));
+        for v in [0x00u8, 0x20, 0x40, 0x60, 0x80, 0xA0] {
+            let v = (was & 0x1F) | v;
+            let t = rt::ticks();
+            while area.in_flight() > 0 && us_since(t) < 300_000 {
+                let _ = chip.tx_done(area, pause);
+            }
+            q[4] = v;
+            if let Err(e) = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause) {
+                let (irq, head, came) = chip.mailbox_state(20_000, pause);
+                let _ = writeln!(
+                    out,
+                    "  antennas {v:#04X}: refused: {e:?} (status {irq:#06X}, mailbox {head:#010X}, done {came:?})"
+                );
+                continue;
+            }
+            if let Err(e) = chip.enable(11, pause) {
+                let _ = writeln!(out, "  antennas {v:#04X}: channel 11 not taken: {e:?}");
+                continue;
+            }
+            let mut probe = [0u8; 64];
+            let queued = frame::probe_request(
+                &sta,
+                ssid,
+                &[0x82, 0x84, 0x8B, 0x96],
+                u16::from(v),
+                &mut probe,
+            )
+            .map(|n| chip.tx_send(area, &probe[..n], 10, false, pause));
+            let (mut sent, mut frames, mut ap, mut axim, mut level) = (None, 0u32, 0u32, 0u32, 0u8);
+            // probe responses sent to us: the AP heard our probe
+            let mut answers = 0u32;
+            let t = rt::ticks();
+            while us_since(t) < 800_000 {
+                if sent.is_none()
+                    && let Ok(Some(d)) = chip.tx_done(area, pause)
+                {
+                    sent = Some((d.result, us_since(t)));
+                }
+                let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        pause();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                let _ = chip.rx_give_back(&f, pause);
+                *next = (*next + 1) % rings.rx_n;
+                frames += 1;
+                if got >= 16 && buf[11..16] == [0x2a, 0x6f, 0xac, 0xfd, 0x51] {
+                    ap += 1;
+                    if buf[0] == 0x50 && buf[4..10] == sta {
+                        answers += 1;
+                    }
+                    level = level.max(f.tail[4]);
+                    if let Ok(b) = frame::parse_bss(&buf[..got])
+                        && b.name() == ssid
+                    {
+                        axim += 1;
+                        if found.is_none()
+                            && b.protection == Protection::Rsn
+                            && (b.sae_ccmp || b.psk_ccmp)
+                            && b.b_joins
+                        {
+                            found = Some(b);
+                            // its rates as sent (elements 1 and 50; the
+                            // 0x80 bit marks a basic rate, the ones an
+                            // access point answers and ACKs at)
+                            let mut at = 36;
+                            while at + 2 <= got {
+                                let (id, len) = (buf[at], usize::from(buf[at + 1]));
+                                if at + 2 + len > got {
+                                    break;
+                                }
+                                if id == 1 || id == 50 {
+                                    let _ = writeln!(
+                                        out,
+                                        "  {} rates (element {id}, frame {:#04X}): {:02X?}",
+                                        core::str::from_utf8(ssid).unwrap_or("?"),
+                                        buf[0],
+                                        &buf[at + 2..at + 2 + len]
+                                    );
+                                }
+                                at += 2 + len;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  antennas {v:#04X}: probe queued {queued:?}, sent {sent:02X?}; {frames} frames, {answers} probe answers to us, {ap} from the Upstairs radio ({axim} naming the network), best level {level:#04X}"
+            );
+            // the chip's state after the try: its interrupt status, the
+            // ring's place and each receive descriptor's control byte (the
+            // radio stops after ~3 s, wifistart-25..27)
+            let _ = write!(
+                out,
+                "    status {:#06X}, ring at {}, {} in flight, controls",
+                chip.read(rp_drv_acx100::reg::IRQ_STATUS),
+                *next,
+                area.in_flight()
+            );
+            for i in 0..rings.rx_n {
+                let mut c = [0u8; 1];
+                let _ = chip.read_bytes(
+                    rings.rx_desc(i) + rp_drv_acx100::rx::CTL as u32,
+                    &mut c,
+                    pause,
+                );
+                let _ = write!(out, " {:02X}", c[0]);
+            }
+            let _ = writeln!(out);
+            let score = (ap, frames, sent.is_some());
+            if score > best.1 {
+                best = (v, score);
+            }
+        }
+        q[4] = best.0;
+        let kept = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
+        let _ = writeln!(out, "  antennas: {:#04X} kept ({kept:?})", best.0);
+        if let Some(b) = &found {
+            let _ = writeln!(
+                out,
+                "  heard {} on channel {} ({}): joined without a scan",
+                core::str::from_utf8(ssid).unwrap_or("?"),
+                b.channel,
+                if b.sae_ccmp {
+                    "WPA3 offered"
+                } else {
+                    "WPA2 only"
+                }
+            );
+        }
+        found
+    }
+
     /// The network named `ssid` listened for alone when the quick scan
     /// missed it: three passes over every channel, 250 ms on each (two
     /// beacon intervals and a half), until heard. Its scan entry (an
@@ -1460,7 +1883,7 @@ mod image {
             &mut u16,
         ),
         buf: &mut [u8],
-        (_sta, ssid): ([u8; 6], &[u8]),
+        (sta, ssid): ([u8; 6], &[u8]),
         pause: &mut dyn FnMut(),
     ) -> Option<frame::Bss> {
         let name = core::str::from_utf8(ssid).unwrap_or("?");
@@ -1471,12 +1894,38 @@ mod image {
         }
         for pass in 1..=3 {
             for channel in 1..=CHANNELS {
+                // the last probe's send ended before the channel changes
+                // (R652)
+                let t = rt::ticks();
+                while area.in_flight() > 0 && us_since(t) < 200_000 {
+                    let _ = chip.tx_done(area, pause);
+                }
                 if chip.enable(channel, pause).is_err() {
                     let _ = writeln!(out, "  listening for {name}: channel {channel} not taken");
                     continue;
                 }
+                let mut queued = Ok(false);
+                // asked by name: Axim's AP is heard only answering a probe,
+                // never by its beacons (wifistart-6/7/16/18), and Windows
+                // Mobile's list comes from its active scan
+                let mut probe = [0u8; 64];
+                if let Some(n) = frame::probe_request(
+                    &sta,
+                    ssid,
+                    &[0x82, 0x84, 0x8B, 0x96],
+                    pass * 16 + u16::from(channel),
+                    &mut probe,
+                ) {
+                    queued = chip.tx_send(area, &probe[..n], 10, false, pause);
+                }
+                let (mut sent, mut frames, mut ap) = (None, 0u32, 0u32);
                 let t = rt::ticks();
                 while us_since(t) < 250_000 {
+                    if sent.is_none()
+                        && let Ok(Some(d)) = chip.tx_done(area, pause)
+                    {
+                        sent = Some((d.result, us_since(t)));
+                    }
                     let f = match chip.rx_take(rings.rx_desc(*next), pause) {
                         Ok(Some(f)) => f,
                         Ok(None) => {
@@ -1488,6 +1937,10 @@ mod image {
                     let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
                     let _ = chip.rx_give_back(&f, pause);
                     *next = (*next + 1) % rings.rx_n;
+                    frames += 1;
+                    if got >= 16 && buf[11..16] == [0x2a, 0x6f, 0xac, 0xfd, 0x51] {
+                        ap += 1;
+                    }
                     if let Ok(b) = frame::parse_bss(&buf[..got])
                         && b.name() == ssid
                         && b.protection == Protection::Rsn
@@ -1513,6 +1966,13 @@ mod image {
                         );
                         return b.b_joins.then_some(b);
                     }
+                }
+                if pass == 1 || channel == 11 {
+                    let _ = writeln!(
+                        out,
+                        "  listening for {name}, pass {pass} channel {channel}: probe queued {queued:?}, sent {sent:02X?}, {frames} frames, {ap} from the Upstairs radio, {} in flight",
+                        area.in_flight()
+                    );
                 }
             }
         }
