@@ -545,6 +545,9 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
                 // rp-bt against the fork's three devices (rp-v0.43.0): each
                 // listed as it answers, nearest first, names after; the
                 // phone never answers its page
+                // TI's sleep (rp-v0.44.0): the radio sleeps in the idle,
+                // step 7's first command wakes it
+                "idle 400 ms: the radio went to sleep (TI's HCILL), answered",
                 "step 7 of 7: devices in range",
                 "  1 listed at ",
                 "  3 listed at ",

@@ -90,10 +90,74 @@ mod image {
     struct Uart {
         uart: PxaUart<Mmio>,
         framer: Framer<260>,
+        /// TI's sleep protocol (HCILL, docs/hw/bluetooth.md): the radio's
+        /// sleep bytes answered as they come, a send while it sleeps
+        /// woken first.
+        link: rp_drv_brf6150::ll::Link,
+        /// Sleep bytes seen, for the step's line.
+        slept: u32,
+    }
+
+    /// How long a wake is waited for before it is sent again (TI's
+    /// transport answers within a few ms; Dell's `WakeUpTimer`).
+    const WAKE_MS: u32 = 100;
+
+    impl Uart {
+        /// A whole packet framed, sleep bytes answered on the way (never
+        /// handed on); `None` when `ms` passed first.
+        fn framed(&mut self, out: &mut [u8], ms: u32) -> Result<Option<usize>, Error> {
+            let t0 = rt::ticks();
+            loop {
+                while let Some(b) = self.uart.read_byte() {
+                    if let Some(n) = self.framer.push(b)? {
+                        let p = self.framer.packet();
+                        if n == 1 {
+                            self.slept += 1;
+                            if let Some(a) = self.link.on_byte(p[0]) {
+                                self.uart.write_byte(a);
+                            }
+                            continue;
+                        }
+                        let n = n.min(out.len()).min(p.len());
+                        out[..n].copy_from_slice(&p[..n]);
+                        return Ok(Some(n));
+                    }
+                }
+                if us_since(t0) > u64::from(ms) * 1000 {
+                    return Ok(None);
+                }
+                rt::check_in();
+            }
+        }
+
+        /// The radio awake before a send: woken if it sleeps (packets
+        /// that come meanwhile are dropped: none is owed while it sleeps).
+        fn awake(&mut self) -> Result<(), Error> {
+            for _ in 0..3 {
+                match self.link.before_send() {
+                    Ok(()) => return Ok(()),
+                    Err(Some(b)) => self.uart.write_byte(b),
+                    Err(None) => {}
+                }
+                let mut scratch = [0u8; 8];
+                let t0 = rt::ticks();
+                while self.link.state() != rp_drv_brf6150::ll::State::Awake
+                    && us_since(t0) < u64::from(WAKE_MS) * 1000
+                {
+                    let _ = self.framed(&mut scratch, 5)?;
+                }
+                if self.link.state() == rp_drv_brf6150::ll::State::Awake {
+                    return Ok(());
+                }
+                self.link.wake_lost();
+            }
+            Err(Error::Port)
+        }
     }
 
     impl Port for Uart {
         fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
+            self.awake()?;
             for &b in bytes {
                 self.uart.write_byte(b);
             }
@@ -105,21 +169,7 @@ mod image {
         }
 
         fn packet(&mut self, out: &mut [u8], ms: u32) -> Result<usize, Error> {
-            let t0 = rt::ticks();
-            loop {
-                while let Some(b) = self.uart.read_byte() {
-                    if let Some(n) = self.framer.push(b)? {
-                        let p = self.framer.packet();
-                        let n = n.min(out.len()).min(p.len());
-                        out[..n].copy_from_slice(&p[..n]);
-                        return Ok(n);
-                    }
-                }
-                if us_since(t0) > u64::from(ms) * 1000 {
-                    return Err(Error::Port);
-                }
-                rt::check_in();
-            }
+            self.framed(out, ms)?.ok_or(Error::Port)
         }
 
         fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
@@ -215,6 +265,8 @@ mod image {
         let mut port = Uart {
             uart: PxaUart::new(bt),
             framer: Framer::default(),
+            link: rp_drv_brf6150::ll::Link::new(),
+            slept: 0,
         };
         let _ = port.serial(BAUD, true);
         let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");
@@ -312,10 +364,33 @@ mod image {
             }
         }
 
+        // Idle 400 ms, listening: a radio with TI's sleep on goes to sleep
+        // (0x30, answered 0x31), so step 7's first command wakes it.
+        {
+            let mut none = [0u8; 8];
+            let _ = port.framed(&mut none, 400);
+        }
+        let asleep = port.link.state() == rp_drv_brf6150::ll::State::Asleep;
+        let _ = writeln!(
+            out,
+            "  idle 400 ms: {}",
+            if asleep {
+                "the radio went to sleep (TI's HCILL), answered"
+            } else {
+                "the radio stayed awake"
+            }
+        );
+
         // 7. Devices in range (`rp_bt`): listed as they answer, nearest
         // first, then named.
         let _ = writeln!(out, "step 7 of {STEPS}: devices in range");
         look_around(&mut out, &mut port);
+        let _ = writeln!(
+            out,
+            "  sleep bytes seen: {} (the link {:?} at the end)",
+            port.slept,
+            port.link.state()
+        );
         finish()
     }
 
