@@ -41,6 +41,8 @@ rp-fat = { path = "../kernel/fat", features = ["std"] }
 rp-hal-x51v = { path = "../hal/x51v" }
 rp-hal-api = { path = "../hal/api" }
 rp-crypto = { path = "../kernel/crypto" }
+rp-wlan = { path = "../services/wlan", features = ["authenticator"] }
+rp-net = { path = "../services/net" }
 rp-kernel-pe = { path = "../kernel/pe" }
 rp-kernel-trace = { path = "../kernel/trace" }
 rp-hal-pxa27x = { path = "../hal/pxa27x" }

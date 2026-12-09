@@ -66,6 +66,8 @@ mod image {
     use rp_hal_pxa27x::{Mmio, rt};
     use rp_hal_x51v::MBX_VRAM_SIZE;
     use rp_hal_x51v::devices;
+    use rp_wlan::Handshake;
+    use rp_wlan::ccmp::{self, snap};
 
     use super::{MAC_FILE, MARKER, RADIO_FILE};
 
@@ -106,10 +108,28 @@ mod image {
     /// How long the probe's answers are waited for.
     const ANSWER_US: u32 = 50_000;
     /// Steps shown on the screen (the label-the-screen rule).
-    const STEPS: u32 = 8;
-    /// The one network step 8 joins: the emulator's (a test never joins a
-    /// network it doesn't own; on the X51v the step reports it unheard).
+    const STEPS: u32 = 10;
+    /// The networks step 8 joins: the emulator's (a test never joins a
+    /// network it doesn't own; on the X51v the step reports them unheard):
+    /// RetroPane-AP (open, the model's own) and RetroPane-WPA2 (WPA2, the
+    /// access point `xtask emu-wifistart` plays over the model's air).
     const TEST_AP: &[u8] = b"RetroPane-AP";
+    const TEST_WPA2: &[u8] = b"RetroPane-WPA2";
+    /// RetroPane-WPA2's passphrase: a test value, the emulator's network
+    /// only.
+    const TEST_PASS: &[u8] = b"retropane-test";
+    /// The station's handshake nonce, fixed: ADR-0029 rule 4 lets no key
+    /// be made before its generator is ready, and it isn't built (R486),
+    /// so this test makes keys only with the emulator's own test network,
+    /// never a real one (R632: the generator's nonce before step 9 runs on
+    /// the X51v).
+    const TEST_SNONCE: [u8; 32] = [0x52; 32];
+    /// What step 9 sends sealed, and what the access point answers.
+    const PING: &[u8] = b"RetroPane ping";
+    const PONG: &[u8] = b"RetroPane pong";
+    const GROUP: &[u8] = b"RetroPane group";
+    /// A local experimental ethertype (IEEE 802 local use) for them.
+    const TEST_TYPE: u16 = 0x88B5;
     /// How long step 8 tries before it gives up, in ms.
     const JOIN_MS: u32 = 1500;
 
@@ -392,7 +412,11 @@ mod image {
                             seen[heard] = b.bssid;
                             heard += 1;
                         }
-                        if b.name() == TEST_AP && b.protection == Protection::Open && b.b_joins {
+                        let ours = (b.name() == TEST_AP && b.protection == Protection::Open)
+                            || (b.name() == TEST_WPA2
+                                && b.protection == Protection::Rsn
+                                && b.psk_ccmp);
+                        if ours && b.b_joins {
                             target = Some(b);
                         }
                         let name = core::str::from_utf8(b.name()).unwrap_or("(not UTF-8)");
@@ -443,11 +467,13 @@ mod image {
 
         // 8. Joining (acx100.md "Joining"): JOIN, then open authentication
         // and association, the machine in `rp_drv_acx100::join`.
-        let _ = writeln!(out, "step 8 of {STEPS}: joining RetroPane-AP");
         let Some(bss) = target else {
-            let _ = writeln!(out, "  RetroPane-AP not heard: nothing to join");
+            let _ = writeln!(out, "step 8 of {STEPS}: joining a test network");
+            let _ = writeln!(out, "  no test network heard: nothing to join");
             finish()
         };
+        let name = core::str::from_utf8(bss.name()).unwrap_or("?");
+        let _ = writeln!(out, "step 8 of {STEPS}: joining {name}");
         let join_t0 = rt::ticks();
         // ms since the join began (never across the tick counter's wrap)
         let ms = || (us_since(join_t0) / 1000) as u32;
@@ -459,6 +485,7 @@ mod image {
         let (mut j, mut d) = Join::start(sta, bss, ms(), &mut req);
         let mut sent = 0u32;
         let mut waiting = false;
+        let mut joined = false;
         let start_ms = ms();
         loop {
             match d {
@@ -475,10 +502,11 @@ mod image {
                 Do::Joined(aid) => {
                     let _ = writeln!(
                         out,
-                        "  joined RetroPane-AP on channel {}: association ID {aid}, {sent} requests, in {} us",
+                        "  joined {name} on channel {}: association ID {aid}, {sent} requests, in {} us",
                         bss.channel,
                         us_since(join_t0)
                     );
+                    joined = true;
                     break;
                 }
                 Do::Failed(why) => {
@@ -487,7 +515,6 @@ mod image {
                 }
                 Do::Wait => {}
             }
-            d = Do::Wait;
             if ms().wrapping_sub(start_ms) > JOIN_MS {
                 let _ = writeln!(out, "  no answer in {JOIN_MS} ms: {:?}", j.state());
                 break;
@@ -523,7 +550,451 @@ mod image {
                 }
             }
         }
+
+        // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
+        // frame sealed each way with CCMP and one from the group key.
+        let _ = writeln!(out, "step 9 of {STEPS}: the keys and a sealed frame");
+        if !joined {
+            let _ = writeln!(out, "  not joined: nothing to agree");
+            finish()
+        }
+        if bss.protection != Protection::Rsn {
+            let _ = writeln!(out, "  open network: no keys, nothing sealed");
+            finish()
+        }
+        sealed_steps(
+            &mut out,
+            (&mut chip, &mut area, &rings, &mut next),
+            &mut buf,
+            &mut pause,
+            (sta, &bss),
+        );
         finish()
+    }
+
+    /// Steps 9 and 10 in their own frame: the keys step 9 agrees live here,
+    /// so `main`'s frame stays under 4 KiB (the stack rule).
+    #[inline(never)]
+    fn sealed_steps<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+    ) {
+        let Some(keys) = keys_and_seal(out, (chip, area, rings, next), buf, pause, (sta, bss))
+        else {
+            return;
+        };
+        // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
+        // every frame sealed.
+        let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping");
+        address_and_ping(out, (chip, area, rings, next), buf, pause, (sta, bss), keys);
+    }
+
+    /// Step 9: WPA2-Personal's 4-way handshake (`rp_wlan`) with the
+    /// network joined, then a frame sealed each way with CCMP and one from
+    /// the group key. Its own frame, so `main`'s stays under 4 KiB (the
+    /// stack rule).
+    #[inline(never)]
+    fn keys_and_seal<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+    ) -> Option<(ccmp::Key, ccmp::Key)> {
+        let key_t0 = rt::ticks();
+        let Some(pmk) = rp_crypto::wpa::psk(TEST_PASS, bss.name()) else {
+            let _ = writeln!(out, "  the passphrase refused");
+            return None;
+        };
+        let pmk_us = us_since(key_t0);
+        let mut hs = Handshake::new(pmk, bss.bssid, sta, TEST_SNONCE, &frame::STA_RSN, bss.rsn());
+        // message 2 is the longest answer: 99 bytes and our 22-byte RSN
+        // element; its data frame 24 + 8 more (the stack rule: main's
+        // frame under 4 KiB)
+        let mut eapol = [0u8; 128];
+        let mut tx = [0u8; 160];
+        let mut seq: u16 = 100;
+        let mut pairwise: Option<ccmp::Key> = None;
+        let mut group: Option<ccmp::Key> = None;
+        let (mut pong, mut heard_group) = (false, false);
+        // frames taken, and those not for this step (another network's,
+        // another station's, not data): the timeout's evidence
+        let (mut taken, mut skipped) = (0u32, 0u32);
+        let all = [0xFFu8; 6];
+        let ms = || (us_since(key_t0) / 1000) as u32;
+        let t9 = ms();
+        loop {
+            if pong && heard_group {
+                let _ = writeln!(
+                    out,
+                    "  sealed ping answered sealed, a group frame opened, in {} us",
+                    us_since(key_t0)
+                );
+                return pairwise.zip(group);
+            }
+            if ms().wrapping_sub(t9) > 3000 {
+                let _ = writeln!(
+                    out,
+                    "  no end in 3000 ms: keys {}, pong {pong}, group frame {heard_group}, {taken} frames taken, {skipped} skipped",
+                    pairwise.is_some()
+                );
+                break;
+            }
+            // finished sends give their blocks back
+            let _ = chip.tx_done(area, pause);
+            let got = match chip.rx_take(rings.rx_desc(*next), pause) {
+                Ok(Some(f)) => {
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                    got
+                }
+                Ok(None) => {
+                    pause();
+                    continue;
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  receive: {e:?}");
+                    break;
+                }
+            };
+            taken += 1;
+            let fr = &mut buf[..got];
+            let Some((da, sa)) = ccmp::from_ds(fr) else {
+                skipped += 1;
+                continue;
+            };
+            if (da != sta && da != all) || sa != bss.bssid {
+                skipped += 1;
+                continue;
+            }
+            let hl = ccmp::header_len(fr).unwrap_or(24);
+            if fr[1] & 0x40 == 0 {
+                // the handshake, in the clear
+                let Some((snap::EAPOL, body)) = snap::parse(&fr[hl..]) else {
+                    continue;
+                };
+                let answer = match hs.message1(body, &mut eapol) {
+                    Ok(m) => Some(m),
+                    Err(_) => match hs.message3(body, &mut eapol) {
+                        Ok((m, Some(k))) => {
+                            pairwise = Some(ccmp::Key::new(&k.tk, 0));
+                            group = Some(ccmp::Key::new(&k.gtk, k.gtk_id));
+                            let _ = writeln!(
+                                out,
+                                "  keys agreed in {} us (the network key {pmk_us} us), group key {}",
+                                us_since(key_t0),
+                                k.gtk_id
+                            );
+                            Some(m)
+                        }
+                        Ok((m, None)) => Some(m),
+                        Err(e) => {
+                            let _ = writeln!(out, "  a key frame dropped: {e:?}");
+                            None
+                        }
+                    },
+                };
+                if let Some(m) = answer {
+                    seq += 1;
+                    if let Some(l) = ccmp::to_ds(
+                        &sta,
+                        &bss.bssid,
+                        &bss.bssid,
+                        seq,
+                        snap::EAPOL,
+                        &eapol[..m],
+                        &mut tx,
+                    ) {
+                        let _ = chip.tx_send(area, &tx[..l], 10, false, pause);
+                    }
+                    // the keys in: the ping goes sealed
+                    if let Some(p) = pairwise.as_mut()
+                        && m > 0
+                        && hs.done()
+                    {
+                        seq += 1;
+                        let sealed = ccmp::to_ds(
+                            &sta, &bss.bssid, &bss.bssid, seq, TEST_TYPE, PING, &mut tx,
+                        )
+                        .and_then(|l| p.seal(&mut tx, l).ok());
+                        match sealed {
+                            Some(l) => {
+                                let _ = chip.tx_send(area, &tx[..l], 10, false, pause);
+                            }
+                            None => {
+                                let _ = writeln!(out, "  the ping wouldn't seal");
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let key = if da == sta {
+                pairwise.as_mut()
+            } else {
+                group.as_mut()
+            };
+            let Some(key) = key else {
+                continue;
+            };
+            match key.open(fr) {
+                Ok(r) => match snap::parse(&fr[r]) {
+                    Some((TEST_TYPE, PONG)) if da == sta => pong = true,
+                    Some((TEST_TYPE, GROUP)) if da == all => heard_group = true,
+                    _ => {
+                        let _ = writeln!(out, "  a sealed frame with something else");
+                    }
+                },
+                Err(e) => {
+                    let _ = writeln!(out, "  a sealed frame refused: {e:?}");
+                }
+            }
+        }
+        None
+    }
+
+    /// Step 10: DHCP (Rapid Commit) for an address, ARP for the gateway, a
+    /// ping to it; every frame sealed with the pairwise key, the group key
+    /// opening broadcasts. Its own frame (the stack rule).
+    #[inline(never)]
+    fn address_and_ping<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        (mut pairwise, mut group): (ccmp::Key, ccmp::Key),
+    ) {
+        use rp_net::{arp, dhcp, ip};
+        let t0 = rt::ticks();
+        let ms = || us_since(t0) / 1000;
+        let all = [0xFFu8; 6];
+        let mut dh = [0u8; dhcp::MAX_LEN];
+        let mut pkt = [0u8; dhcp::MAX_LEN + ip::HEADER + ip::UDP];
+        let mut tx = [0u8; dhcp::MAX_LEN + ip::HEADER + ip::UDP + 24 + 8 + ccmp::OVERHEAD];
+        let mut seq: u16 = 200;
+        let mut id: u16 = 1;
+        // any value not repeated soon: it matches answers, it guards nothing
+        let xid = u32::from_le_bytes([sta[2], sta[3], sta[4], sta[5]]) ^ rt::ticks();
+        let (mut c, mut d) = dhcp::Client::start(sta, xid, None, ms(), &mut dh);
+        let mut lease: Option<dhcp::Lease> = None;
+        let mut gw_mac: Option<[u8; 6]> = None;
+        let mut sent_dhcp = 0u32;
+        let mut ping_at = 0u64;
+        loop {
+            if ms() > 3000 {
+                let stage = match c.state() {
+                    dhcp::State::Selecting { .. } => "selecting",
+                    dhcp::State::Requesting { .. } => "requesting",
+                    dhcp::State::Rebooting { .. } => "rebooting",
+                    dhcp::State::Bound { .. } => "bound",
+                    dhcp::State::Failed(_) => "failed",
+                };
+                let _ = writeln!(
+                    out,
+                    "  no end in 3000 ms: DHCP {stage}, gateway found {}, {sent_dhcp} DHCP messages",
+                    gw_mac.is_some()
+                );
+                return;
+            }
+            match d {
+                dhcp::Do::Send(n, to) => {
+                    let src = lease.map_or([0; 4], |l| l.addr);
+                    id += 1;
+                    if let Some(p) = ip::udp(
+                        &mut pkt,
+                        (src, 68),
+                        (to.unwrap_or([255; 4]), 67),
+                        id,
+                        &dh[..n],
+                    ) {
+                        sent_dhcp += 1;
+                        if !send_sealed(
+                            (chip, area, pause),
+                            &mut pairwise,
+                            &mut tx,
+                            (&sta, &bss.bssid, &mut seq),
+                            (&all, ccmp::snap::IPV4, &pkt[..p]),
+                        ) {
+                            let _ = writeln!(out, "  a DHCP message not sent");
+                        }
+                    }
+                }
+                dhcp::Do::Bound(l) => {
+                    let bits = u32::from_be_bytes(l.mask).count_ones();
+                    let a = l.addr;
+                    let _ = writeln!(
+                        out,
+                        "  address {}.{}.{}.{}/{bits} in {} us ({sent_dhcp} DHCP messages sent)",
+                        a[0],
+                        a[1],
+                        a[2],
+                        a[3],
+                        us_since(t0)
+                    );
+                    lease = Some(l);
+                    // announced, and the gateway asked for
+                    let mut b = [0u8; arp::LEN];
+                    arp::Arp::announce(sta, l.addr).write(&mut b);
+                    let _ = send_sealed(
+                        (chip, area, pause),
+                        &mut pairwise,
+                        &mut tx,
+                        (&sta, &bss.bssid, &mut seq),
+                        (&all, ccmp::snap::ARP, &b),
+                    );
+                    if let Some(gw) = l.router {
+                        arp::Arp::request(sta, l.addr, gw).write(&mut b);
+                        let _ = send_sealed(
+                            (chip, area, pause),
+                            &mut pairwise,
+                            &mut tx,
+                            (&sta, &bss.bssid, &mut seq),
+                            (&all, ccmp::snap::ARP, &b),
+                        );
+                    }
+                }
+                dhcp::Do::Failed(why) => {
+                    let why = if why == dhcp::Why::NoAnswer {
+                        "no answer"
+                    } else {
+                        "the lease ended"
+                    };
+                    let _ = writeln!(out, "  no address: {why}");
+                    return;
+                }
+                dhcp::Do::Wait => {}
+            }
+            d = dhcp::Do::Wait;
+            let _ = chip.tx_done(area, pause);
+            let got = match chip.rx_take(rings.rx_desc(*next), pause) {
+                Ok(Some(f)) => {
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                    got
+                }
+                Ok(None) => {
+                    d = c.on_tick(ms(), &mut dh);
+                    pause();
+                    continue;
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  receive: {e:?}");
+                    return;
+                }
+            };
+            let fr = &mut buf[..got];
+            let Some((da, sa)) = ccmp::from_ds(fr) else {
+                continue;
+            };
+            if (da != sta && da != all) || sa != bss.bssid || fr[1] & 0x40 == 0 {
+                continue;
+            }
+            let key = if da == sta { &mut pairwise } else { &mut group };
+            let Ok(r) = key.open(fr) else {
+                continue;
+            };
+            match ccmp::snap::parse(&fr[r]) {
+                Some((ccmp::snap::ARP, a)) => {
+                    let Some(a) = arp::Arp::parse(a) else {
+                        continue;
+                    };
+                    let Some(l) = lease else {
+                        continue;
+                    };
+                    if a.op == 2 && Some(a.spa) == l.router && a.tpa == l.addr {
+                        let g = a.spa;
+                        let m = a.sha;
+                        let _ = writeln!(
+                            out,
+                            "  gateway {}.{}.{}.{} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                            g[0], g[1], g[2], g[3], m[0], m[1], m[2], m[3], m[4], m[5]
+                        );
+                        gw_mac = Some(m);
+                        id += 1;
+                        if let Some(p) =
+                            ip::echo(&mut pkt, (l.addr, g), false, (0x5250, 1), id, b"RetroPane")
+                            && send_sealed(
+                                (chip, area, pause),
+                                &mut pairwise,
+                                &mut tx,
+                                (&sta, &bss.bssid, &mut seq),
+                                (&m, ccmp::snap::IPV4, &pkt[..p]),
+                            )
+                        {
+                            ping_at = ms();
+                        }
+                    } else if let Some(ans) = a.answer(sta, l.addr) {
+                        let mut b = [0u8; arp::LEN];
+                        ans.write(&mut b);
+                        let _ = send_sealed(
+                            (chip, area, pause),
+                            &mut pairwise,
+                            &mut tx,
+                            (&sta, &bss.bssid, &mut seq),
+                            (&a.sha, ccmp::snap::ARP, &b),
+                        );
+                    }
+                }
+                Some((ccmp::snap::IPV4, p)) => {
+                    let Ok(p) = ip::parse(p) else {
+                        continue;
+                    };
+                    if let Ok((67, 68, m)) = ip::parse_udp(&p) {
+                        d = c.on_packet(m, ms(), &mut dh);
+                    } else if let (Ok((true, 0x5250, 1, b"RetroPane")), Some(l)) =
+                        (ip::parse_echo(&p), lease)
+                        && Some(p.src) == l.router
+                    {
+                        let _ = writeln!(
+                            out,
+                            "  ping to the gateway answered in {} ms",
+                            ms() - ping_at
+                        );
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `payload` of `ethertype` to `da`, in a data frame sealed with `key`
+    /// and sent; false if it wouldn't seal or go.
+    fn send_sealed<B: rp_hal_api::RegisterBus>(
+        (chip, area, pause): (&mut Window<B>, &mut rp_drv_acx100::TxArea, &mut dyn FnMut()),
+        key: &mut ccmp::Key,
+        tx: &mut [u8],
+        (sta, bssid, seq): (&[u8; 6], &[u8; 6], &mut u16),
+        (da, ethertype, payload): (&[u8; 6], u16, &[u8]),
+    ) -> bool {
+        *seq = (*seq + 1) & 0xFFF;
+        let sealed = ccmp::to_ds(sta, bssid, da, *seq, ethertype, payload, tx)
+            .and_then(|l| key.seal(tx, l).ok());
+        match sealed {
+            Some(l) => matches!(chip.tx_send(area, &tx[..l], 10, false, pause), Ok(true)),
+            None => false,
+        }
     }
 
     /// The files at `a` and `b` on the SD card into `abuf` and `bbuf`, in

@@ -1580,10 +1580,14 @@ pub const BUDGETS: &[Budget] = &[
         device: OnDevice::Returns,
     },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
-    // padded probe, 81,616 B measured, +~10%.
+    // padded probe, 81,616 B measured, +~10%. 120 KiB (2026-12-09, test
+    // image; Claude's call): steps 8 and 9, the join and WPA2 (SHA-1,
+    // PBKDF2, AES, CCM, the handshake); 118,136 B measured. 132 KiB
+    // (2026-12-09, test image; Claude's call): step 10, rp-net's IPv4,
+    // ARP and DHCP; 133,432 B measured.
     Budget {
         image: "rp-wifistart",
-        max_load: 88 * 1024,
+        max_load: 132 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

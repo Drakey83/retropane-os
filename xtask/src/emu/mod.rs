@@ -30,7 +30,9 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // beacons (emu-wifistart), the BRF6150 chardev and `bt-on` (emu-btstart).
 // rp-v0.41.0 (2026-12-09): transmit chains in Windows Mobile's format
 // (R627) and RetroPane-AP's JOIN, authentication and association.
-pub const QEMU_RELEASE: &str = "rp-v0.41.0";
+// rp-v0.42.0 (2026-12-09): the radio's air, a chardev to a host program
+// (xtask's RetroPane-WPA2 in emu/air.rs).
+pub const QEMU_RELEASE: &str = "rp-v0.42.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -131,6 +133,8 @@ mod card;
 #[allow(unused_imports)]
 pub(crate) use card::*;
 mod usblink;
+// The ACX100 model's air: a WPA2 access point in Rust (emu-wifistart).
+mod air;
 #[allow(unused_imports)]
 pub(crate) use usblink::*;
 mod audio;
