@@ -586,13 +586,19 @@ fn the_contrast_dial_maps_a_panels_fills_and_corners() {
 fn columns_in_runs_match_the_whole_row() {
     const WW: u32 = 300;
     const HH: u32 = 6;
-    let pic: Vec<u16> = (0..WW * HH).map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as u16).collect();
+    let pic: Vec<u16> = (0..WW * HH)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as u16)
+        .collect();
     let draw = |kind: u8, cuts: &[u32]| {
         let mut px = vec![0x8040_2010u32; (WW * HH) as usize];
         let mut plane = vec![0u8; (WW * HH * 4) as usize];
         let layer = Layer::new(&mut px, WW, HH, WW as usize).unwrap();
         let mut r = CpuRenderer::new(layer, &mut plane, WW as usize * 4, PlaneFormat::Argb8888);
-        r.set_floor(Some((rp_draw::Rect::new(37, 1, 233, 4), 0xFF10_2030, 0xFFE0_C0A0)));
+        r.set_floor(Some((
+            rp_draw::Rect::new(37, 1, 233, 4),
+            0xFF10_2030,
+            0xFFE0_C0A0,
+        )));
         r.streak_floor = kind == 1;
         if kind == 2 {
             r.set_floor_picture(Some(&pic));
@@ -601,7 +607,10 @@ fn columns_in_runs_match_the_whole_row() {
         let (x0, span) = (5u32, 290u32);
         let mut at = x0;
         for &c in cuts.iter().chain(&[x0 + span]) {
-            r.set_columns(Rect::new(at, 0, c - at, HH), (0x7FFF_0000, 0x7F00_00FF, x0, span));
+            r.set_columns(
+                Rect::new(at, 0, c - at, HH),
+                (0x7FFF_0000, 0x7F00_00FF, x0, span),
+            );
             at = c;
         }
         drop(r);
@@ -613,12 +622,20 @@ fn columns_in_runs_match_the_whole_row() {
         for x in 37..270 {
             let col = Gradient::new(0x7FFF_0000, 0x7F00_00FF, x - 5, 290).step();
             let floor = Gradient::new(0xFF10_2030, 0xFFE0_C0A0, x - 37, 233).step();
-            assert_eq!(whole[(y * WW + x) as usize], layer::over(col, floor), "({x}, {y})");
+            assert_eq!(
+                whole[(y * WW + x) as usize],
+                layer::over(col, floor),
+                "({x}, {y})"
+            );
         }
     }
     for kind in 0..3 {
         let whole = draw(kind, &[]);
-        assert_ne!(whole[(WW + 200) as usize], 0x8040_2010, "drawn (kind {kind})");
+        assert_ne!(
+            whole[(WW + 200) as usize],
+            0x8040_2010,
+            "drawn (kind {kind})"
+        );
         for cuts in [&[77u32][..], &[133, 134], &[6, 200, 261], &[128, 256]] {
             assert_eq!(draw(kind, cuts), whole, "kind {kind}, cut at {cuts:?}");
         }
