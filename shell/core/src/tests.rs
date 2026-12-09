@@ -7748,3 +7748,37 @@ fn a_notice_in_the_soft_bar_s_middle_is_not_crossed_by_its_divider() {
     s.show_notice("Key kept");
     assert!(!divider(&mut s), "none through the notice");
 }
+
+/// R629: the contrast dial reaches the theme's colors. At the default step
+/// a frame is command for command today's; at another every paint color's
+/// channels go through `from_default`, alpha kept, and the identities
+/// (a clear, the panels' tokens, the wash, kept paper) never change.
+#[test]
+fn the_dial_maps_paint_colors_and_leaves_identities_and_the_default_alone() {
+    let colors = |f: &Frame| -> Vec<u32> {
+        f.cmds()
+            .filter_map(|c| match c {
+                Cmd::Fill { color, .. } | Cmd::Text { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut a = shell(true);
+    let base = colors(&drawn(&mut a));
+    let mut b = shell(true);
+    b.set_dial(rp_draw::look::DEFAULT_STEP, false);
+    assert_eq!(colors(&drawn(&mut b)), base, "the default: today's colors");
+    let mut c = shell(true);
+    c.set_dial(9, false);
+    let m = rp_draw::look::from_default(9, false);
+    let got = colors(&drawn(&mut c));
+    assert_eq!(got.len(), base.len());
+    assert!(got != base, "step 9 changes the screen's colors");
+    for (g, o) in got.iter().zip(&base) {
+        assert_eq!(*g, dial_color(*o, &m));
+        assert_eq!(g >> 24, o >> 24, "alpha kept");
+    }
+    for id in [rp_draw::CLEAR, WASH] {
+        assert_eq!(dial_color(id, &m), id, "{id:08X} is an identity");
+    }
+}

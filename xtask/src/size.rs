@@ -959,8 +959,13 @@ pub const BUDGETS: &[Budget] = &[
         // (display-calibration.md's 2026-10-17 ruling, Settings > SCREEN):
         // its 13 curves' 221 bytes, the per-load 256-byte table and the
         // wallpaper loaded through it, the picture's kept record;
-        // 1,377,552 B measured (+1,308), with room for the variant.
-        max_load: 1346 * 1024,
+        // 1,377,552 B measured (+1,308), with room for the variant. 1348
+        // KiB the same night (Claude's call, the same delegation): the dial
+        // reaching the icons and the theme's colors (R629: the icon maker's
+        // map as each big picture inflates, the keeper's remake, the
+        // shell's color pass after the look's); 1,379,388 B measured
+        // (+1,836), with room for the variant.
+        max_load: 1348 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1028,8 +1033,11 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-12-06 (Claude's call, the owner's delegation 2026-11-30):
         // the input trail (1,808 B) in a slot rather than the main loop's
         // frame, which the stack rule refused at 75.1% (72% after: the
-        // same bytes, moved); 317,308 B measured.
-        max_zero: 310 * 1024,
+        // same bytes, moved); 317,308 B measured. 311 KiB on 2026-12-08
+        // (Claude's call, the same delegation): the shell's contrast map
+        // (R629, 256 B, kept with the shell so a frame's pass is a lookup,
+        // not the map made again); 317,692 B measured.
+        max_zero: 311 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

@@ -4698,6 +4698,8 @@ mod image {
             }
             while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
             wall.set_picture(system.contrast, system.original);
+            maker.set_look(system.contrast, system.original);
+            shell.set_dial(system.contrast, system.original);
             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
             shell.set_wall_hue(wall.hue());
             gfx.two_d().wallpaper_changed();
@@ -6665,6 +6667,10 @@ mod image {
                     sys.dimmed = dim;
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     wall.set_picture(s.contrast, s.original);
+                    if maker.set_look(s.contrast, s.original) {
+                        keeper.remake();
+                    }
+                    shell.set_dial(s.contrast, s.original);
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
                     shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();

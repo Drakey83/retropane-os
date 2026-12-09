@@ -611,8 +611,16 @@ in its own record (`System::contrast`, `original`; mark `0xD5`). The shell
 loads the wallpaper and its frost again through the chosen curve
 (`rp_draw::look::curve`: step 3 is `CURVE` itself, the picture proven on
 the X51v; the others the owner's 17 points joined, as `rp-looks` showed
-them), before the dither as ruled. Icons and the theme's colors keep the
-default curve until R629 (`look::from_default`).
+them), before the dither as ruled. Icons and the theme's colors follow it
+too (R629, the same night): `look::from_default` maps a color made for the
+default picture to the chosen step; the shell's icon maker runs each big
+picture through it as it inflates (so every size inherits it, and the kept
+pictures are remade in place, none popping out), and the shell's frame
+pass, after the light look's, maps every paint color, leaving the
+identities (a clear, the sky's ink, panel tokens, the wash, a program's
+kept paper and ink). At step 3 nothing runs: the screen is byte for byte
+the proven picture. The glass panels' art is R630 (its corners are cached
+by the 2700G renderer per art record).
 
 ## Measured with a colorimeter (2026-10-17)
 

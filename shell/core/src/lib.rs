@@ -422,6 +422,26 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
     }
 }
 
+/// `c` through the contrast dial's map `m`, channel by channel, alpha
+/// kept; the colors that are identities rather than paint (a clear, the
+/// sky's ink, the panels' tokens, the wash, a program's kept paper and
+/// ink: [`look_color`]'s set) stay as they are.
+#[must_use]
+pub fn dial_color(c: Argb, m: &[u8; 256]) -> Argb {
+    if c == rp_draw::CLEAR
+        || sky::is_ink(c)
+        || panel::is_panel(c)
+        || c == WASH
+        || rp_app::kit::kept(c)
+    {
+        return c;
+    }
+    (c & 0xFF00_0000)
+        | u32::from(m[(c >> 16 & 0xFF) as usize]) << 16
+        | u32::from(m[(c >> 8 & 0xFF) as usize]) << 8
+        | u32::from(m[(c & 0xFF) as usize])
+}
+
 /// The fill colour a program's corner pictures are painted in, per light
 /// style (a function, not a closure: `rp_app::Shapes` keeps a plain `fn`).
 const LIGHT_FILLS: [fn(Argb) -> Argb; 5] = [
@@ -1372,6 +1392,9 @@ pub struct Shell {
     sky_was: Option<(u8, bool, bool, u8)>,
     /// The light look's style, and its panels' ([`soft`]).
     light_style: LightStyle,
+    /// The contrast dial's map from the default picture's colors to the
+    /// chosen step's ([`Self::set_dial`]); `None` at the default.
+    dial: Option<[u8; 256]>,
     /// How a notice shows ([`NoticeStyle`], R558: the owner's pick).
     notice_style: NoticeStyle,
     /// What fills an app's window behind it ([`WindowBody`]).
@@ -1629,6 +1652,7 @@ macro_rules! shell_start {
             sky_moved: 0,
             sky_forced: false,
             light_style: LightStyle::Frosted,
+            dial: None,
             notice_style: NoticeStyle::Slot,
             window_body: WindowBody::Tinted,
             floor_was: None,
@@ -2528,6 +2552,7 @@ impl Shell {
         f.damage(Rect::new(0, 0, W, H));
         self.scene(f);
         self.look(f);
+        self.contrast_pass(f, 0);
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
         let k = rp_draw::changes::KEY_WORDS;
         let kept = self.today_kept.as_deref()?;
@@ -4974,6 +4999,7 @@ impl Shell {
                 f.map_colors_from(start, |c, text| look_color(c, text, style));
             }
         }
+        self.contrast_pass(f, 0);
         // The list kept for the next frame, and a restatement's areas:
         // where this list differs from the last one drawn.
         let restated = core::mem::take(&mut self.restated);
@@ -5150,6 +5176,28 @@ impl Shell {
         if self.light() {
             let style = self.style_now();
             f.map_colors(|c, text| look_color(c, text, style));
+        }
+    }
+
+    /// The colors drawn from now on through the contrast dial's `step`
+    /// (or the original; R629, display-calibration.md): the theme's
+    /// colors and every program's, made for the default picture, land on
+    /// the chosen curve as the wallpaper and icons do. The whole screen
+    /// is drawn again.
+    pub fn set_dial(&mut self, step: u8, original: bool) {
+        let dial = (step != rp_draw::look::DEFAULT_STEP || original)
+            .then(|| rp_draw::look::from_default(step, original));
+        if dial != self.dial {
+            self.dial = dial;
+            self.restated = true;
+        }
+    }
+
+    /// The dial's pass over every command from `start` (after the look's):
+    /// nothing at the default step, so that frame is byte for byte today's.
+    fn contrast_pass(&self, f: &mut Frame, start: usize) {
+        if let Some(m) = &self.dial {
+            f.map_colors_from(start, |c, _| dial_color(c, m));
         }
     }
 

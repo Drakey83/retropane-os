@@ -265,6 +265,17 @@ impl Keeper {
         Self { from: [[0; 22]; 4] }
     }
 
+    /// Every kept picture made again (the contrast dial moved, R629): each
+    /// stays on the screen until its new one replaces it, so nothing pops
+    /// out while they are remade.
+    pub fn remake(&mut self) {
+        for f in self.from.iter_mut().flatten() {
+            if *f != 0 {
+                *f = u8::MAX;
+            }
+        }
+    }
+
     /// One step: gives back a picture no screen shows, else makes one
     /// that is wanted from `pack` with `make` (which puts it in `pics`).
     pub fn step(
@@ -460,6 +471,10 @@ pub struct Maker<'s> {
     pub inflates: u32,
     /// What times the parts (microseconds on the device; none on the PC).
     clock: fn() -> u32,
+    /// The contrast dial's step and Original, and the map from the
+    /// default picture's colors to them (`rp_draw::look::from_default`),
+    /// applied to each big picture as it inflates; `None` at the default.
+    look: (u8, bool, Option<[u8; 256]>),
 }
 
 impl<'s> Maker<'s> {
@@ -485,7 +500,22 @@ impl<'s> Maker<'s> {
             last: (0, 0),
             inflates: 0,
             clock: || 0,
+            look: (rp_draw::look::DEFAULT_STEP, false, None),
         }
+    }
+
+    /// The pictures made for the contrast dial's `step` (or the
+    /// original): true if that changed what they look like (the caller
+    /// remakes the kept ones, [`Keeper::remake`]).
+    pub fn set_look(&mut self, step: u8, original: bool) -> bool {
+        if (self.look.0, self.look.1) == (step, original) {
+            return false;
+        }
+        let map = (step != rp_draw::look::DEFAULT_STEP || original)
+            .then(|| rp_draw::look::from_default(step, original));
+        self.look = (step, original, map);
+        self.held = None;
+        true
     }
 
     /// Times its parts ([`Self::last`]) with `clock`.
@@ -524,6 +554,16 @@ impl<'s> Maker<'s> {
             let out = self.big.get_mut(..n)?;
             if !decode_big(s, b.w, b.h, out) {
                 return None;
+            }
+            if let Some(m) = &self.look.2 {
+                // Straight alpha: each color channel through the map.
+                for p in out.iter_mut() {
+                    let c = *p;
+                    *p = (c & 0xFF00_0000)
+                        | u32::from(m[(c >> 16 & 0xFF) as usize]) << 16
+                        | u32::from(m[(c >> 8 & 0xFF) as usize]) << 8
+                        | u32::from(m[(c & 0xFF) as usize]);
+                }
             }
             self.inflates += 1;
             self.held = Some((tag, icon, b.w, b.h));
@@ -1870,6 +1910,58 @@ mod tests {
         // The chart is painted into the graph's slot.
         let (g, c) = (rp_shell::weather_app::GRAPH_PIC, rp_shell::chart::CHART_PIC);
         assert!(c.0 <= g.0 && c.1 <= g.1);
+    }
+
+    /// R629: the contrast dial reaches the icons. At the default step a
+    /// picture is byte for byte what it was; at another step each color
+    /// channel goes through `from_default`, alpha never; Original undoes
+    /// the default curve; setting the same look twice remakes nothing.
+    #[test]
+    fn icons_follow_the_contrast_dial_and_the_default_is_untouched() {
+        let (w, h) = (20u16, 10u16);
+        let a: Vec<u32> = (0..u32::from(w) * u32::from(h))
+            .map(|i| {
+                (0x40 + i % 4 * 0x3F) << 24 | (i * 7 % 256) << 16 | (i * 3 % 256) << 8 | i % 256
+            })
+            .collect();
+        let pack = v2_pack(&[(0, 5, w, h, a.clone())]);
+        let index = PackIndex::read(&pack).expect("an index");
+        let pics = host_store();
+        let mut big = vec![0; BIG_WORDS];
+        let mut sh = vec![0; Maker::shrink_words()];
+        let mut m = Maker::new(&mut big, &mut sh);
+        let stream = |b: Big| pack.get(b.off as usize..(b.off + b.len) as usize);
+        let hero = |m: &mut Maker| {
+            let p = m
+                .make(1, &index, Size::Hero, 4, pics, stream)
+                .expect("made");
+            let px = pics.read(p, <[u32]>::to_vec).unwrap();
+            pics.free(p);
+            px
+        };
+        assert!(
+            !m.set_look(rp_draw::look::DEFAULT_STEP, false),
+            "the default already"
+        );
+        assert_eq!(hero(&mut m), a, "the default step: today's bytes");
+        for (step, original) in [(0, false), (12, false), (3, true)] {
+            assert!(m.set_look(step, original));
+            assert!(!m.set_look(step, original), "the same look: nothing new");
+            let map = rp_draw::look::from_default(step, original);
+            let got = hero(&mut m);
+            for (g, o) in got.iter().zip(&a) {
+                assert_eq!(g >> 24, o >> 24, "alpha kept");
+                for sh in [0, 8, 16] {
+                    assert_eq!(g >> sh & 0xFF, u32::from(map[(o >> sh & 0xFF) as usize]));
+                }
+            }
+            assert_ne!(
+                got, a,
+                "step {step} original {original} changes the picture"
+            );
+        }
+        assert!(m.set_look(rp_draw::look::DEFAULT_STEP, false));
+        assert_eq!(hero(&mut m), a, "back to the default: today's bytes again");
     }
 
     /// A pack of big pictures only (option C) reads into an index; the
