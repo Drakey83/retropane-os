@@ -1018,3 +1018,12 @@ a timed-out command waited for before the next (d6313c6d), and a full
 receive ring emptied before any command, the station address and retry
 limits set, the reclaim cycle and frame control as Windows Mobile has
 them (ea322d37).
+
+### Push 2026-12-09: ea322d37 → 2a6acd79
+
+`cargo xtask ci` passed on 2a6acd79 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it
+(with the push record 5dc28972): the ACX100's info mailbox taken, the
+Windows Mobile reader rp-wmwifi (registers, pins, 64 KiB of chip memory),
+rp-wifistart's memory diff with the firmware file, and the USB restart
+task's rescan when no Axim entry is left (2a6acd79).

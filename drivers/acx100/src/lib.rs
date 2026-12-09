@@ -397,6 +397,27 @@ pub struct Rings {
 /// shared by every send through a [`TxArea`].
 pub const TX_BLOCK: u32 = 0x200;
 
+/// The chip addresses blocks in 32-byte units: a link word holds
+/// `address >> 5` ([`link`]), and the firmware's send path gives the radio's
+/// DMA engine `(buffer + 4) >> 5` (`FUN_00002fc4`), its block walker
+/// `(word & 0x7FFFF) * 0x20` (`FUN_00001adc`). A block off that grid is
+/// sent from the grid line below it.
+pub const BLOCK_ALIGN: u32 = 0x20;
+
+/// Where `tx_n` sends' blocks start, taken from the pool's end and put on
+/// the chip's 32-byte grid ([`BLOCK_ALIGN`]). Windows Mobile takes its
+/// blocks from the firmware's free list, always on the grid; ours are
+/// carved from the pool's end (no chip read per block), and the X51v's
+/// map ends the pool at `0xFB44`: unaligned, the area started at
+/// `0xEB44`, every frame went to the radio from 4 bytes before its block
+/// (its link word and the frame's first bytes shifted) and every chain
+/// link named the wrong block, so every send "finished" and none was
+/// understood (R652, wifistart-36..66).
+#[must_use]
+pub const fn tx_area_start(pool_end: u32, tx_n: u16) -> u32 {
+    (pool_end - tx_n as u32 * TX_BLOCK) & !(BLOCK_ALIGN - 1)
+}
+
 /// The transmit side as the host keeps it (R627; acx100.md "Sending"):
 /// which descriptor sends next, which finishes next, and the transmit
 /// area's blocks as a ring.
@@ -514,7 +535,7 @@ impl Rings {
                     rx,
                     rx_n,
                     end: rx + u32::from(rx_n) * RX_STRIDE,
-                    tx_buf: pool_end - u32::from(tx_n) * TX_BLOCK,
+                    tx_buf: tx_area_start(pool_end, tx_n),
                 });
             }
             if tx_n <= 2 || rx_n <= 2 {
@@ -543,7 +564,7 @@ impl Rings {
                     rx,
                     rx_n,
                     end: rx + u32::from(rx_n) * RX_STRIDE,
-                    tx_buf: map.pool_end - u32::from(tx_n) * TX_BLOCK,
+                    tx_buf: tx_area_start(map.pool_end, tx_n),
                 });
             }
             if tx_n <= 2 || rx_n <= 2 {
@@ -724,7 +745,26 @@ pub struct Window<B> {
     /// The firmware's messages taken from the info mailbox
     /// ([`Self::info_take`]): how many, and the last [`INFO_KEPT`].
     infos: (u32, [Info; INFO_KEPT]),
+    /// Descriptor memory read only when the interrupt status says there is
+    /// work ([`Self::wait_for_interrupts`]), and the gates' state: frames
+    /// may wait in the ring, a send may have finished.
+    gated: bool,
+    rx_work: bool,
+    tx_work: bool,
+    /// How many times each gate opened on its interrupt bit and on the
+    /// periodic look that keeps a missed bit from stalling the ring.
+    gate_opens: [u32; 2],
+    gate_misses: u32,
 }
+
+/// Interrupt bits that say a frame landed (Windows Mobile's service
+/// `FUN_024f1488` hands both to its receive path).
+pub const IRQ_RX: u32 = 0x0001 | 0x0008;
+/// The interrupt bit that says a send finished (`FUN_024f1488`'s `0x2`).
+pub const IRQ_TX_DONE: u32 = 0x0002;
+/// A gated look reads descriptor memory anyway once in this many closed
+/// looks, so a bit the chip never raised can't stall the ring.
+pub const GATE_FALLBACK: u32 = 256;
 
 /// How many of the firmware's last messages a [`Window`] keeps.
 pub const INFO_KEPT: usize = 8;
@@ -761,7 +801,50 @@ impl<B: RegisterBus> Window<B> {
             rx_reclaim: (0, 0),
             dropped: 0,
             infos: (0, [Info::default(); INFO_KEPT]),
+            gated: false,
+            rx_work: true,
+            tx_work: true,
+            gate_opens: [0; 2],
+            gate_misses: 0,
         }
+    }
+
+    /// Descriptor memory read only when the chip says there is work, as
+    /// Windows Mobile's driver reads it only from its interrupt service
+    /// (`FUN_024f1488`): [`Self::rx_take`] and [`Self::tx_done`] read the
+    /// interrupt status (a register, not chip memory) and touch the ring
+    /// only on [`IRQ_RX`] or [`IRQ_TX_DONE`] (and once in
+    /// [`GATE_FALLBACK`] closed looks). Polled ungated, every look read
+    /// descriptor memory through the slave port, a send's whole descriptor
+    /// every 20 us while the chip's own engine worked on it, and the
+    /// firmware restarted itself in about half the runs after a send
+    /// (R652).
+    pub fn wait_for_interrupts(&mut self, on: bool) {
+        self.gated = on;
+        self.rx_work = true;
+        self.tx_work = true;
+    }
+
+    /// How often the gates opened on their bits (receive, send) and on
+    /// the periodic look.
+    pub fn gate_counts(&self) -> ([u32; 2], u32) {
+        (self.gate_opens, self.gate_misses)
+    }
+
+    /// One gate's look: open on `bits` (acknowledged as taken), or on the
+    /// periodic look; closed otherwise.
+    fn gate(&mut self, bits: u32, slot: usize) -> Result<bool, Error> {
+        let s = self.read(reg::IRQ_STATUS);
+        if s == GONE {
+            return Err(Error::Gone);
+        }
+        if s & bits != 0 {
+            self.write(reg::IRQ_ACK, s & bits);
+            self.gate_opens[slot] += 1;
+            return Ok(true);
+        }
+        self.gate_misses += 1;
+        Ok(self.gate_misses.is_multiple_of(GATE_FALLBACK))
     }
 
     /// The firmware's message, taken (Windows Mobile's `FUN_024f0b5c`, on
@@ -994,9 +1077,15 @@ impl<B: RegisterBus> Window<B> {
     /// Waits for `bit` in the IRQ status, acknowledging it.
     /// The served bits ([`IRQ_SERVED`]) acknowledged if set.
     fn ack_served(&mut self) {
+        // gated, the receive and send bits are the gates' to take
+        let served = if self.gated {
+            IRQ_SERVED & !(IRQ_RX | IRQ_TX_DONE)
+        } else {
+            IRQ_SERVED
+        };
         let s = self.read(reg::IRQ_STATUS);
-        if s != GONE && s & IRQ_SERVED != 0 {
-            self.write(reg::IRQ_ACK, s & IRQ_SERVED);
+        if s != GONE && s & served != 0 {
+            self.write(reg::IRQ_ACK, s & served);
         }
     }
 
@@ -1564,6 +1653,12 @@ impl<B: RegisterBus> Window<B> {
         // as the last lap's buffer and the new one given back unread
         // (R633, the emulator's lost answers). A chip gone reads 0xFF
         // everywhere: the whole read below says so.
+        if self.gated && !self.rx_work {
+            if !self.gate(IRQ_RX, 0)? {
+                return Ok(None);
+            }
+            self.rx_work = true;
+        }
         self.rx_reclaim_walk(pause)?;
         self.info_take(pause)?;
         let mut c = [0u8; 1];
@@ -1586,6 +1681,8 @@ impl<B: RegisterBus> Window<B> {
         }
         let owned = |ctl: u8| ctl & rx::READY == rx::READY && ctl & rx::RECLAIM == 0;
         if c[0] != 0xFF && !owned(c[0]) {
+            // the ring drained: the next look waits for the bit again
+            self.rx_work = false;
             return Ok(None);
         }
         let mut d = [0u8; rx::LEN];
@@ -1740,6 +1837,12 @@ impl<B: RegisterBus> Window<B> {
         if area.in_flight == 0 {
             return Ok(None);
         }
+        if self.gated && !self.tx_work {
+            if !self.gate(IRQ_TX_DONE, 1)? {
+                return Ok(None);
+            }
+            self.tx_work = true;
+        }
         let desc = area.tx + u32::from(area.done_at) * TX_STRIDE;
         let mut d = [0u8; tx::LEN];
         self.read_bytes(desc, &mut d, pause)?;
@@ -1747,6 +1850,7 @@ impl<B: RegisterBus> Window<B> {
             return Err(Error::Gone);
         }
         if d[tx::CTL] & tx::DONE != tx::DONE {
+            self.tx_work = false;
             return Ok(None);
         }
         let mut result = [0u8; 4];

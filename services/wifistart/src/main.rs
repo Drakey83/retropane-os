@@ -190,6 +190,17 @@ mod image {
             || (b.protection == Protection::Rsn && (b.sae_ccmp || b.psk_ccmp))
     }
 
+    /// What `b` offers, as the log names it (an open network was named
+    /// "WPA2 only" before, wifistart-65 and -72).
+    fn security(b: &frame::Bss) -> &'static str {
+        match (b.protection, b.sae_ccmp, b.psk_ccmp) {
+            (Protection::Open, _, _) => "open, no security",
+            (Protection::Rsn, true, _) => "WPA3 offered",
+            (Protection::Rsn, false, true) => "WPA2 only",
+            _ => "a security this test can't join",
+        }
+    }
+
     fn us_since(t0: u32) -> u64 {
         u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
     }
@@ -403,6 +414,13 @@ mod image {
 
         // 7. The firmware's memory laid out, then a scan.
         let _ = writeln!(out, "step 7 of {STEPS}: the memory, the rings and a scan");
+        // R652: every line held in memory from here to the end ([`held`]):
+        // a line cost 148 ms (screen, USB and card; wifistart-71, the card
+        // already held), the receive ring went unread that long, and the
+        // firmware restarted itself (wifistart-68: a line a round, round
+        // 4; wifistart-69: a 150 ms pause a round and no line, round 5;
+        // 160 rounds read without a pause, none)
+        held(true);
         let t0 = rt::ticks();
         let rings = match chip.bring_up(&mut pause) {
             Ok(r) => r,
@@ -504,6 +522,22 @@ mod image {
             if rng.is_none() {
                 finish()
             }
+        }
+        // R652's stress test: the firmware restarted itself after sends in
+        // about half the runs; 40 rounds of channel, probe and 300 ms of
+        // reading, stopped at the first restart, with the ring read
+        // ungated (every 20 us through the slave port) or gated on the
+        // interrupt bits as Windows Mobile reads it
+        setup_step(&mut out, &mut chip, &mut pause);
+        chip.wait_for_interrupts(GATED);
+        if !stress(
+            &mut out,
+            (&mut chip, &mut area, &rings, &mut next),
+            &mut buf,
+            sta,
+            &mut pause,
+        ) {
+            finish()
         }
         if let Some((ssid, _)) = net {
             target = antennas(
@@ -812,6 +846,7 @@ mod image {
             (sta, &bss),
             secret,
         );
+        out.release();
         finish()
     }
 
@@ -1620,48 +1655,21 @@ mod image {
         x.accept(peer)
     }
 
-    /// The antenna setting (0x100B, one byte: bits 6-7 the receive
-    /// antenna, bit 5 the transmit one, Windows Mobile's `FUN_024ef928` and
-    /// `FUN_024ef8b8`) measured on channel 11: each of the six, a probe
-    /// naming `ssid` and 800 ms listening; the one that hears the most from
-    /// the owner's Upstairs radio (then the most frames, then a finished
-    /// send) is kept.
+    /// Windows Mobile's setup step and the option word (setting 0x15),
+    /// written before the chip's first send or channel change, while its
+    /// state machine is idle, as Windows Mobile writes them at bring-up
+    /// (`FUN_024efd78`). The firmware's handler (`0x65EC`) with bits 1-3
+    /// clear goes through `FUN_0000228c`, which spins on a hardware counter
+    /// when the state byte (`0x9E0E`) is 2 to 4, a scan or send under way:
+    /// written mid-test, after sends, the firmware restarted itself
+    /// (status 0x4000) within seconds in 3 runs of 4 (wifistart-61..63;
+    /// the 40-round stress test before it ran clean, R652).
     #[inline(never)]
-    fn antennas<B: rp_hal_api::RegisterBus>(
+    fn setup_step<B: rp_hal_api::RegisterBus>(
         out: &mut impl Write,
-        (chip, area, rings, next): (
-            &mut Window<B>,
-            &mut rp_drv_acx100::TxArea,
-            &rp_drv_acx100::Rings,
-            &mut u16,
-        ),
-        buf: &mut [u8],
-        (sta, ssid): ([u8; 6], &[u8]),
+        chip: &mut Window<B>,
         pause: &mut dyn FnMut(),
-    ) -> Option<frame::Bss> {
-        const ANTENNA: u16 = 0x100B;
-        let mut found: Option<frame::Bss> = None;
-        // does anything hear us? the radio settings read back, then a
-        // wildcard probe on channels 1, 6 and 11 and every answer sent to
-        // us counted (Axim's AP answered none of six, wifistart-36)
-        for ie in 0x1001u16..=0x1012 {
-            let mut q = [0u8; 4 + 8];
-            q[..2].copy_from_slice(&ie.to_le_bytes());
-            q[2..4].copy_from_slice(&8u16.to_le_bytes());
-            let mut a = [0u32; 3];
-            match chip.command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause) {
-                Ok(()) => {
-                    let _ = writeln!(
-                        out,
-                        "  setting {ie:#06X}: {:08X} {:08X} {:08X}",
-                        a[0], a[1], a[2]
-                    );
-                }
-                Err(e) => {
-                    let _ = writeln!(out, "  setting {ie:#06X}: {e:?}");
-                }
-            }
-        }
+    ) {
         // Windows Mobile's setup step (`FUN_024f0330`): 0x194 = 0x60; with
         // the EEPROM's byte 3 at 3 (`FUN_024fec54`: 0x254 address, 0x250
         // bit 1 to read, 0x258 the byte), 0x288 bit 24 and 0x298 bit 9
@@ -1736,6 +1744,148 @@ mod image {
             chip.read(0x288),
             chip.read(0x298)
         );
+    }
+
+    /// The descriptor ring read gated on the interrupt bits (R652).
+    const GATED: bool = false;
+
+    /// R652's stress test: [`STRESS_ROUNDS`] rounds of channel (1, 6, 11),
+    /// a wildcard probe and 300 ms of reading, stopped at the first
+    /// restart of the firmware (its ready bit, `0x4000`). Whether it ran
+    /// through.
+    #[inline(never)]
+    fn stress<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        sta: [u8; 6],
+        pause: &mut dyn FnMut(),
+    ) -> bool {
+        const STRESS_ROUNDS: u32 = 40;
+        const LOG_EACH_ROUND: bool = false;
+        const GAP_EACH_ROUND: bool = false;
+        // each round's wait on its channel: 600 ms, the probe loop's
+        const DWELL_US: u64 = 600_000;
+        const READY: u32 = 0x4000;
+        let s0 = chip.read(rp_drv_acx100::reg::IRQ_STATUS);
+        if s0 & READY != 0 {
+            chip.write(rp_drv_acx100::reg::IRQ_ACK, READY);
+        }
+        let t0 = rt::ticks();
+        let (mut frames, mut sent, mut refused) = (0u32, 0u32, 0u32);
+        // the longest stretch with the ring unread, and the line's own cost
+        let (mut gap_max, mut last, mut line_us) = (0u64, rt::ticks(), 0u64);
+        for round in 0..STRESS_ROUNDS {
+            let ch = [1u8, 6, 11][(round % 3) as usize];
+            if let Err(e) = chip.enable(ch, pause) {
+                refused += 1;
+                let _ = writeln!(out, "  stress round {round}: channel {ch} refused: {e:?}");
+            }
+            let mut probe = [0u8; 64];
+            if let Some(n) = frame::probe_request(
+                &sta,
+                b"",
+                &[0x82, 0x84, 0x8B, 0x96],
+                round as u16,
+                &mut probe,
+            ) {
+                let _ = chip.tx_send(area, &probe[..n], 10, false, pause);
+            }
+            let t = rt::ticks();
+            while us_since(t) < DWELL_US {
+                if let Ok(Some(_)) = chip.tx_done(area, pause) {
+                    sent += 1;
+                }
+                gap_max = gap_max.max(us_since(last));
+                last = rt::ticks();
+                match chip.rx_take(rings.rx_desc(*next), pause) {
+                    Ok(Some(f)) => {
+                        let _ = chip.rx_frame(&f, buf, pause);
+                        let _ = chip.rx_give_back(&f, pause);
+                        *next = (*next + 1) % rings.rx_n;
+                        frames += 1;
+                    }
+                    Ok(None) => pause(),
+                    Err(_) => break,
+                }
+            }
+            // R652: a line to the card log each round, as the probe loop
+            // writes one per channel (does a card write knock the chip
+            // over? the 160 silent rounds of wifistart-63..66 never did)
+            // R652: or a 150 ms pause with no card write, the time a
+            // card write takes (the slowest 137 ms): the ring left unread
+            // that long, the same restart if overflowing it is the cause
+            if GAP_EACH_ROUND {
+                let t = rt::ticks();
+                while us_since(t) < 150_000 {
+                    rt::check_in();
+                }
+            }
+            if LOG_EACH_ROUND {
+                let lt = rt::ticks();
+                let _ = writeln!(
+                    out,
+                    "  stress round {round} on {ch}: {sent} sends done, {frames} frames, longest unread {gap_max} us, last line {line_us} us"
+                );
+                line_us = us_since(lt);
+            }
+            let st = chip.read(rp_drv_acx100::reg::IRQ_STATUS);
+            if st & READY != 0 {
+                let (opens, misses) = chip.gate_counts();
+                let _ = writeln!(
+                    out,
+                    "  stress ({}): the firmware restarted in round {round} of {STRESS_ROUNDS} (status {st:#06X}); {sent} sends done, {frames} frames, gates opened {opens:?}, {misses} closed looks",
+                    if GATED { "gated" } else { "ungated" }
+                );
+                return false;
+            }
+        }
+        let (opens, misses) = chip.gate_counts();
+        let _ = writeln!(
+            out,
+            "  stress ({}): {STRESS_ROUNDS} rounds, no restart, in {} ms; {sent} sends done, {frames} frames, {refused} channels refused, gates opened {opens:?}, {misses} closed looks",
+            if GATED { "gated" } else { "ungated" },
+            us_since(t0) / 1000
+        );
+        true
+    }
+
+    /// The antenna setting (0x100B, one byte: bits 6-7 the receive
+    /// antenna, bit 5 the transmit one, Windows Mobile's `FUN_024ef928` and
+    /// `FUN_024ef8b8`) measured on channel 11: each of the six, a probe
+    /// naming `ssid` and 800 ms listening; the one that hears the most from
+    /// the owner's Upstairs radio (then the most frames, then a finished
+    /// send) is kept.
+    #[inline(never)]
+    fn antennas<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        (sta, ssid): ([u8; 6], &[u8]),
+        pause: &mut dyn FnMut(),
+    ) -> Option<frame::Bss> {
+        const ANTENNA: u16 = 0x100B;
+        let mut found: Option<frame::Bss> = None;
+        // does anything hear us? the radio settings read back, then a
+        // wildcard probe on channels 1, 6 and 11 and every answer sent to
+        // us counted (Axim's AP answered none of six, wifistart-36)
+        // R652: the 0x1000-range settings were all read back here
+        // (wifistart-36..65); the firmware restarted itself within a few
+        // commands after them in about half the runs, and never in 120
+        // stress rounds without them (wifistart-63..65); three copy
+        // straight from the MAC's registers (0x1001 0xFFFF0120, 0x1008
+        // 0xFFFF0160, 0x1009 0xFFFF01CC), which Windows Mobile never reads.
+        // Taken out.
         // R652: Windows Mobile's steady register and PHY values (rp-wmwifi,
         // its Wi-Fi working) written in: no answer either (wifistart-44),
         // taken out again.
@@ -1953,11 +2103,7 @@ mod image {
                 "  heard {} on channel {} ({}): joined without a scan",
                 core::str::from_utf8(ssid).unwrap_or("?"),
                 b.channel,
-                if b.sae_ccmp {
-                    "WPA3 offered"
-                } else {
-                    "WPA2 only"
-                }
+                security(b)
             );
         }
         found
@@ -2045,11 +2191,7 @@ mod image {
                             out,
                             "  listening for {name}: heard on channel {} in pass {pass} ({}), level {:#04X}, snr {:#04X}, after {} us{}",
                             b.channel,
-                            if b.sae_ccmp {
-                                "WPA3 offered"
-                            } else {
-                                "WPA2 only"
-                            },
+                            security(&b),
                             f.tail[4],
                             f.tail[3],
                             us_since(t0),
@@ -2329,7 +2471,41 @@ mod image {
         }
     }
 
+    /// Lines kept in memory while the radio works ([`held`]).
+    struct Held {
+        buf: [u8; HELD_BYTES],
+        len: usize,
+        on: bool,
+    }
+
+    /// The radio phase's lines: up to 30 KB (wifistart-60, with the
+    /// memory dump); a full buffer goes out at once.
+    const HELD_BYTES: usize = 32 * 1024;
+
+    static HELD: rt::Global<Held> = rt::Global::new(Held {
+        buf: [0; HELD_BYTES],
+        len: 0,
+        on: false,
+    });
+
+    /// Every line kept in memory (`on`) while the radio works, out to the
+    /// run log (USB and card) at [`finish`] or when the buffer fills, and
+    /// to the screen at [`Tee::release`]: a line written as it came cost
+    /// 148 ms, longer than the chip's receive ring lasts unread (R652).
+    fn held(on: bool) {
+        HELD.with(|h| h.on = on);
+        rp_hal_x51v::cardsink::hold(on);
+    }
+
     fn finish() -> ! {
+        // the radio done with: the held lines go out
+        HELD.with(|h| {
+            devices::log_write(&h.buf[..h.len]);
+            h.len = 0;
+            h.on = false;
+        });
+        rp_hal_x51v::cardsink::hold(false);
+        rp_hal_x51v::cardsink::flush();
         let _ = writeln!(devices::RunLog, "{MARKER}");
         if devices::loader_present() {
             rt::delay_us(3_000_000);
@@ -2340,10 +2516,41 @@ mod image {
     /// Writes to the screen and the run log.
     struct Tee<'a, 'b>(&'a mut Console<'b>);
 
+    impl Tee<'_, '_> {
+        /// The held lines onto the screen and out to the run log, the
+        /// holding ended.
+        fn release(&mut self) {
+            let con = &mut *self.0;
+            HELD.with(|h| {
+                let _ = con.write_str(core::str::from_utf8(&h.buf[..h.len]).unwrap_or(""));
+                devices::log_write(&h.buf[..h.len]);
+                h.len = 0;
+                h.on = false;
+            });
+            rp_hal_x51v::cardsink::hold(false);
+        }
+    }
+
     impl Write for Tee<'_, '_> {
         fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            let _ = self.0.write_str(s);
-            devices::log_write(s.as_bytes());
+            let con = &mut *self.0;
+            let kept = HELD.with(|h| {
+                if !h.on || s.len() > HELD_BYTES {
+                    return false;
+                }
+                if h.len + s.len() > HELD_BYTES {
+                    let _ = con.write_str(core::str::from_utf8(&h.buf[..h.len]).unwrap_or(""));
+                    devices::log_write(&h.buf[..h.len]);
+                    h.len = 0;
+                }
+                h.buf[h.len..h.len + s.len()].copy_from_slice(s.as_bytes());
+                h.len += s.len();
+                true
+            });
+            if !kept {
+                let _ = con.write_str(s);
+                devices::log_write(s.as_bytes());
+            }
             Ok(())
         }
     }

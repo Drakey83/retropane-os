@@ -1620,11 +1620,13 @@ pub const BUDGETS: &[Budget] = &[
     // R652's 8 s listen with no commands (224 KiB); the retry limits and
     // the join frame's header (228 KiB); what hears us and the radio
     // settings read back (236 KiB); the register window dumped (240 KiB);
-    // Windows Mobile's register values tried and the beacon test (244 KiB).
+    // Windows Mobile's register values tried and the beacon test (244 KiB);
+    // the interrupt gate and its stress test (248 KiB); its timings (252 KiB).
     Budget {
         image: "rp-wifistart",
-        max_load: 244 * 1024,
-        max_zero: 20 * 1024,
+        max_load: 252 * 1024,
+        // R652: the radio phase's lines held in memory (32 KiB, HELD_BYTES)
+        max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
     Budget {

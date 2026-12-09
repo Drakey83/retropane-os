@@ -1074,3 +1074,98 @@ fn the_firmware_s_message_is_taken_and_its_mailbox_handed_back() {
     assert_eq!(chip.mem[0x2000 / 4], 0x0000_0006, "status cleared");
     assert_eq!(chip.irq, 0x80, "only the info bit acknowledged");
 }
+
+/// Gated, a waiting frame is left in chip memory until the receive bit
+/// rises (only the status register is read), then taken and the bit
+/// acknowledged; the drained ring closes the gate again, and the periodic
+/// look opens it without the bit.
+#[test]
+fn gated_the_ring_is_read_only_on_the_receive_bit() {
+    let beacon: Vec<u8> = (0..40u32).map(|i| i as u8).collect();
+    let mut chip = Chip::new(0x20);
+    rx_desc(&mut chip, 0xC1, &beacon);
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    // the first look reads the ring (the gate starts open), drains it
+    assert!(w.rx_take(RXD, &mut || {}).unwrap().is_some());
+    let mut chip = w.into_inner();
+    rx_desc(&mut chip, 0x00, &beacon);
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    assert_eq!(
+        w.rx_take(RXD, &mut || {}),
+        Ok(None),
+        "drained: the gate closes"
+    );
+    let mut chip = w.into_inner();
+    rx_desc(&mut chip, 0xC1, &beacon);
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    w.rx_work = false;
+    assert_eq!(
+        w.rx_take(RXD, &mut || {}),
+        Ok(None),
+        "no bit: the frame waits"
+    );
+    let mut chip = w.into_inner();
+    chip.irq = 0x0008;
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    w.rx_work = false;
+    assert!(
+        w.rx_take(RXD, &mut || {}).unwrap().is_some(),
+        "the bit opens it"
+    );
+    assert_eq!(w.gate_counts().0, [1, 0]);
+    let chip = w.into_inner();
+    assert_eq!(chip.irq & IRQ_RX, 0, "the bit acknowledged");
+    // the periodic look: GATE_FALLBACK closed looks open it once
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    w.rx_work = false;
+    let opened = (0..GATE_FALLBACK)
+        .filter(|_| {
+            let got = w.rx_take(RXD, &mut || {}).unwrap().is_some();
+            if !got {
+                w.rx_work = false;
+            }
+            got
+        })
+        .count();
+    assert_eq!(opened, 1);
+}
+
+/// The send area sits on the chip's 32-byte grid whatever the pool's end
+/// (the X51v's is 0xFB44): every block's address survives its link word,
+/// and the radio's DMA address `(block + 4) >> 5` names the block itself.
+#[test]
+fn the_send_area_is_on_the_chip_s_32_byte_grid() {
+    for end in [0xFB44u32, 0xFB40, 0xFB5F, 0x1_0000, 0xFB41] {
+        for tx_n in [2u16, 4, 8] {
+            let start = tx_area_start(end, tx_n);
+            assert_eq!(start % BLOCK_ALIGN, 0, "end {end:#X} tx_n {tx_n}");
+            assert!(start + u32::from(tx_n) * TX_BLOCK <= end, "inside the pool");
+            assert!(
+                end - (start + u32::from(tx_n) * TX_BLOCK) < BLOCK_ALIGN,
+                "loses under 32 bytes"
+            );
+            for b in (start..start + u32::from(tx_n) * TX_BLOCK).step_by(BLOCK as usize) {
+                assert_eq!(linked(link(b)), Some(b));
+                assert_eq!(((b + tx::FRAME_AT) >> 5) << 5, b);
+            }
+        }
+    }
+    let map = MemoryMap {
+        code_end: 0xAA04,
+        queue_start: 0xB720,
+        queue_end: 0xBBF0,
+        pool_start: 0xBC00,
+        pool_end: 0xFB44,
+    };
+    let rings = Rings::plan(&map).expect("the X51v's map fits");
+    assert_eq!(rings.tx_buf % BLOCK_ALIGN, 0);
+    let area = TxArea::new(&rings);
+    for i in 0..area.free_blocks() {
+        assert_eq!(area.block(i) % BLOCK_ALIGN, 0);
+    }
+}
