@@ -954,8 +954,13 @@ pub const BUDGETS: &[Budget] = &[
         // `node_recover`, so each killed game leaked its 64 MiB claim).
         // It can only live here: after a power cut nothing else runs before
         // the recording is read. 1,374,812 B measured (+25,020), with room
-        // for the variant.
-        max_load: 1344 * 1024,
+        // for the variant. 1346 KiB on 2026-12-08 (Claude's call, the
+        // owner's delegation 2026-11-30): the contrast dial
+        // (display-calibration.md's 2026-10-17 ruling, Settings > SCREEN):
+        // its 13 curves' 221 bytes, the per-load 256-byte table and the
+        // wallpaper loaded through it, the picture's kept record;
+        // 1,377,552 B measured (+1,308), with room for the variant.
+        max_load: 1346 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
