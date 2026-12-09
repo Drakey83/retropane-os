@@ -21,9 +21,18 @@
 //! - **The first sequence** is the caller's, from ADR-0029's generator
 //!   (RFC 6528), never a clock.
 //!
-//! Not yet: SACK, out-of-order holding (a segment past a hole is dropped
-//! and the duplicate ACK asks for the hole), window scaling (the windows
-//! here are under 64 KB).
+//! - **Out of order:** CE keeps segments past a hole on a list and copies
+//!   them in later. Ours writes each straight to its final place in the
+//!   receive buffer (inside the window already offered: no second
+//!   buffer, no copy when the hole fills), remembers up to [`HELD`] runs,
+//!   and names the newest four in its ACKs as SACK blocks (RFC 2018,
+//!   offered in the SYN), so a server resends only the holes, not
+//!   everything after the first. A lost segment on 802.11b's lossy air
+//!   costs one segment, not a window.
+//!
+//! Not yet: using the peer's SACK blocks when this side sends (the X51v
+//! mostly receives; NewReno still resends one hole a round trip), window
+//! scaling (the windows here are under 64 KB).
 
 use crate::ip::{self, HEADER, Packet};
 use crate::{Ip, fold, sum};
@@ -50,6 +59,10 @@ pub const ACK_DELAY: u64 = 40;
 pub const TIME_WAIT: u64 = 60_000;
 /// Retransmits before a connection is given up.
 pub const RETRIES: u8 = 8;
+/// Runs of out-of-order data remembered (the newest four are reported).
+pub const HELD: usize = 8;
+/// SACK blocks an ACK carries (no timestamps: 4 fit the 40 option bytes).
+pub const SACK_BLOCKS: usize = 4;
 
 /// Header flags.
 pub mod flag {
@@ -116,6 +129,12 @@ pub struct Segment<'a> {
     pub window: u16,
     /// The MSS option, when present.
     pub mss: Option<u16>,
+    /// SACK permitted (in a SYN).
+    pub sack_ok: bool,
+    /// SACK blocks (left, right), the first `sacks` of them.
+    pub sack: [(u32, u32); SACK_BLOCKS],
+    /// How many SACK blocks.
+    pub sacks: u8,
     /// The data.
     pub data: &'a [u8],
 }
@@ -134,6 +153,9 @@ pub fn parse<'a>(p: &Packet<'a>) -> Result<Segment<'a>, ip::Bad> {
         return Err(ip::Bad::Checksum);
     }
     let mut mss = None;
+    let mut sack_ok = false;
+    let mut sack = [(0u32, 0u32); SACK_BLOCKS];
+    let mut sacks = 0u8;
     let mut o = &t[TCP_HEADER..off];
     while let [k, rest @ ..] = o {
         match *k {
@@ -145,8 +167,19 @@ pub fn parse<'a>(p: &Packet<'a>) -> Result<Segment<'a>, ip::Bad> {
                 if l < 2 || l - 2 > rest2.len() {
                     break;
                 }
-                if *k == 2 && l == 4 {
-                    mss = Some(u16::from_be_bytes([rest2[0], rest2[1]]));
+                let v = &rest2[..l - 2];
+                match (*k, l) {
+                    (2, 4) => mss = Some(u16::from_be_bytes([v[0], v[1]])),
+                    (4, 2) => sack_ok = true,
+                    (5, _) if (l - 2) % 8 == 0 => {
+                        for (b, c) in sack.iter_mut().zip(v.as_chunks::<8>().0) {
+                            let w =
+                                |i: usize| u32::from_be_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+                            *b = (w(0), w(4));
+                            sacks += 1;
+                        }
+                    }
+                    _ => {}
                 }
                 o = &rest2[l - 2..];
             }
@@ -162,6 +195,9 @@ pub fn parse<'a>(p: &Packet<'a>) -> Result<Segment<'a>, ip::Bad> {
         flags: t[13],
         window: be16(14),
         mss,
+        sack_ok,
+        sack,
+        sacks,
         data: &t[off..],
     })
 }
@@ -209,6 +245,12 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     fin_queued: bool,
     time_wait_end: u64,
     id: u16,
+    /// The peer took SACK in its SYN.
+    sack_ok: bool,
+    /// Out-of-order data held in `rx` past `rx_len` (sequence runs), the
+    /// most recently grown first.
+    held: [(u32, u32); HELD],
+    held_n: usize,
 }
 
 impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
@@ -248,6 +290,9 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             fin_queued: false,
             time_wait_end: 0,
             id: (iss >> 16) as u16,
+            sack_ok: false,
+            held: [(0, 0); HELD],
+            held_n: 0,
         }
     }
 
@@ -288,7 +333,14 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
     pub fn read(&mut self, out: &mut [u8]) -> usize {
         let n = out.len().min(self.rx_len);
         out[..n].copy_from_slice(&self.rx[..n]);
-        self.rx.copy_within(n..self.rx_len, 0);
+        // Held data moves with the rest: it sits at its offset from
+        // `rcv_nxt` past `rx_len`.
+        let extent = self.held[..self.held_n]
+            .iter()
+            .map(|h| h.1.wrapping_sub(self.rcv_nxt) as usize)
+            .max()
+            .unwrap_or(0);
+        self.rx.copy_within(n..(self.rx_len + extent).min(RX), 0);
         let was_full = self.rx_len == RX;
         self.rx_len -= n;
         // A window that opens from shut is said at once.
@@ -387,6 +439,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 self.wl = (s.seq, s.ack);
                 self.snd_wnd = u32::from(s.window);
                 self.mss = u32::from(s.mss.unwrap_or(DEFAULT_MSS).clamp(64, MSS));
+                self.sack_ok = s.sack_ok;
                 self.cwnd = INITIAL_WINDOW * self.mss;
                 if let Some((at, t0)) = self.timing.take()
                     && at == self.iss
@@ -536,7 +589,9 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         }
         if !data.is_empty() {
             if seq != self.rcv_nxt {
-                // Past a hole: dropped; the duplicate ACK asks for it.
+                // Past a hole: held in place; the duplicate ACK (with its
+                // SACK blocks) asks for the hole.
+                self.hold(seq, data);
                 self.ack_now = true;
                 return;
             }
@@ -545,7 +600,9 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             self.rx_len += n;
             self.rcv_nxt = self.rcv_nxt.wrapping_add(n as u32);
             self.unacked_segs += 1;
-            if self.unacked_segs >= 2 || n < data.len() {
+            // A hole filled is said at once (RFC 5681 4.2).
+            let joined = self.join_held();
+            if self.unacked_segs >= 2 || n < data.len() || joined {
                 self.ack_now = true;
             } else if self.ack_at.is_none() {
                 self.ack_at = Some(now + ACK_DELAY);
@@ -566,6 +623,71 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 }
                 st => st,
             };
+        }
+    }
+
+    /// Out-of-order `data` at `seq` (past `rcv_nxt`) written to its place
+    /// in `rx` and remembered as a run, merged with the runs it touches.
+    fn hold(&mut self, seq: u32, data: &[u8]) {
+        let off = seq.wrapping_sub(self.rcv_nxt) as usize;
+        let room = RX - self.rx_len;
+        if off >= room {
+            return;
+        }
+        let n = data.len().min(room - off);
+        let at = self.rx_len + off;
+        self.rx[at..at + n].copy_from_slice(&data[..n]);
+        let (mut l, mut r) = (seq, seq.wrapping_add(n as u32));
+        // Merge every run this one touches or overlaps.
+        let mut k = 0;
+        while k < self.held_n {
+            let (hl, hr) = self.held[k];
+            if le(hl, r) && le(l, hr) {
+                if lt(hl, l) {
+                    l = hl;
+                }
+                if lt(r, hr) {
+                    r = hr;
+                }
+                self.held.copy_within(k + 1..self.held_n, k);
+                self.held_n -= 1;
+            } else {
+                k += 1;
+            }
+        }
+        // The newest first; past [`HELD`] runs the oldest is forgotten (its
+        // bytes stay, unreported: the peer resends them).
+        let keep = self.held_n.min(HELD - 1);
+        self.held.copy_within(0..keep, 1);
+        self.held[0] = (l, r);
+        self.held_n = keep + 1;
+    }
+
+    /// Runs the in-order data has reached joined to it: whether any were.
+    fn join_held(&mut self) -> bool {
+        let mut any = false;
+        loop {
+            let mut moved = false;
+            let mut k = 0;
+            while k < self.held_n {
+                let (l, r) = self.held[k];
+                if le(l, self.rcv_nxt) {
+                    if lt(self.rcv_nxt, r) {
+                        let more = r.wrapping_sub(self.rcv_nxt) as usize;
+                        self.rx_len += more;
+                        self.rcv_nxt = r;
+                        any = true;
+                        moved = true;
+                    }
+                    self.held.copy_within(k + 1..self.held_n, k);
+                    self.held_n -= 1;
+                } else {
+                    k += 1;
+                }
+            }
+            if !moved {
+                return any;
+            }
         }
     }
 
@@ -723,7 +845,21 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         data: &[u8],
         syn: bool,
     ) -> Option<usize> {
-        let opt = if syn { 4 } else { 0 };
+        // The SYN: MSS, then SACK permitted. A pure ACK: the SACK blocks
+        // (never on data: 36 bytes of options would push a full segment
+        // past the link).
+        let blocks = if !syn && data.is_empty() && self.sack_ok && flags & flag::ACK != 0 {
+            self.held_n.min(SACK_BLOCKS)
+        } else {
+            0
+        };
+        let opt = if syn {
+            8
+        } else if blocks > 0 {
+            4 + 8 * blocks
+        } else {
+            0
+        };
         let tl = TCP_HEADER + opt + data.len();
         let n = HEADER + tl;
         if out.len() < n {
@@ -746,7 +882,13 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         t[14..16].copy_from_slice(&self.window().to_be_bytes());
         t[16..20].copy_from_slice(&[0; 4]);
         if syn {
-            t[20..24].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8]);
+            t[20..28].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8, 1, 1, 4, 2]);
+        } else if blocks > 0 {
+            t[20..24].copy_from_slice(&[1, 1, 5, (2 + 8 * blocks) as u8]);
+            for (k, (l, r)) in self.held[..blocks].iter().enumerate() {
+                t[24 + 8 * k..28 + 8 * k].copy_from_slice(&l.to_be_bytes());
+                t[28 + 8 * k..32 + 8 * k].copy_from_slice(&r.to_be_bytes());
+            }
         }
         t[TCP_HEADER + opt..].copy_from_slice(data);
         let c = fold(sum(ip::pseudo(self.local.0, self.remote.0, PROTO, tl), t));

@@ -702,6 +702,255 @@ mod tcp {
         assert!(now > RTO_INITIAL * 100, "backed off");
     }
 
+    /// A segment from the peer with raw `opts` (a multiple of four bytes).
+    fn with_opts(seq: u32, flags: u8, data: &[u8], opts: &[u8]) -> Vec<u8> {
+        let tl = TCP_HEADER + opts.len() + data.len();
+        let mut b = vec![0u8; HEADER + tl];
+        ip::header(&mut b, (PEER.0, ME.0), 6, 1, tl);
+        let t = &mut b[HEADER..];
+        t[0..2].copy_from_slice(&PEER.1.to_be_bytes());
+        t[2..4].copy_from_slice(&ME.1.to_be_bytes());
+        t[4..8].copy_from_slice(&seq.to_be_bytes());
+        t[8..12].copy_from_slice(&ISS.wrapping_add(1).to_be_bytes());
+        t[12] = (((TCP_HEADER + opts.len()) / 4) as u8) << 4;
+        t[13] = flags;
+        t[14..16].copy_from_slice(&60_000u16.to_be_bytes());
+        t[20..20 + opts.len()].copy_from_slice(opts);
+        t[TCP_HEADER + opts.len()..].copy_from_slice(data);
+        let c = fold(sum(ip::pseudo(PEER.0, ME.0, 6, tl), t));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        b
+    }
+
+    /// Connected with SACK on both sides (the peer's MSS 1000).
+    fn open_sack() -> Conn {
+        let mut c = Conn::connect(ME, PEER, ISS);
+        let mut out = [0u8; 1600];
+        let n = c.poll(0, &mut out).unwrap();
+        let p = ip::parse(&out[..n]).unwrap();
+        let syn = parse(&p).unwrap();
+        assert!(syn.sack_ok, "SACK offered in our SYN");
+        assert_eq!(syn.mss, Some(MSS));
+        give(
+            &mut c,
+            30,
+            &with_opts(
+                IRS,
+                flag::SYN | flag::ACK,
+                &[],
+                &[2, 4, 3, 0xE8, 1, 1, 4, 2],
+            ),
+        );
+        assert_eq!(c.state(), State::Established);
+        sent(&mut c, 30);
+        c
+    }
+
+    /// The SACK blocks of every packet `poll` has now.
+    fn acks(c: &mut Conn, now: u64) -> Vec<(u32, Vec<(u32, u32)>)> {
+        let mut v = Vec::new();
+        let mut out = [0u8; 1600];
+        while let Some(n) = c.poll(now, &mut out) {
+            let p = ip::parse(&out[..n]).unwrap();
+            let s = parse(&p).unwrap();
+            v.push((s.ack, s.sack[..usize::from(s.sacks)].to_vec()));
+        }
+        v
+    }
+
+    fn seg(k: u32) -> Vec<u8> {
+        (0..1000).map(|i| (k * 7 + i) as u8).collect()
+    }
+
+    #[test]
+    fn segments_past_a_hole_are_held_reported_and_joined_when_it_fills() {
+        let mut c = open_sack();
+        let base = IRS + 1;
+        // segments 0..6 sent; 1 and 4 lost
+        for k in [0u32, 2, 3, 5] {
+            give(
+                &mut c,
+                40,
+                &from_peer(
+                    base + k * 1000,
+                    ISS.wrapping_add(1),
+                    flag::ACK,
+                    60_000,
+                    &seg(k),
+                    None,
+                ),
+            );
+        }
+        let a = acks(&mut c, 40);
+        let last = a.last().unwrap();
+        assert_eq!(last.0, base + 1000, "still asking for segment 1");
+        // the newest run first, then the older
+        assert_eq!(
+            last.1,
+            [(base + 5000, base + 6000), (base + 2000, base + 4000)]
+        );
+        // the hole at 1 filled: up to 4 joined at once, acknowledged now
+        give(
+            &mut c,
+            50,
+            &from_peer(
+                base + 1000,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &seg(1),
+                None,
+            ),
+        );
+        let a = acks(&mut c, 50);
+        assert_eq!(a[0].0, base + 4000);
+        assert_eq!(a[0].1, [(base + 5000, base + 6000)]);
+        // read part of it: the held run moves with the buffer
+        let mut b = vec![0u8; 2500];
+        assert_eq!(c.read(&mut b), 2500);
+        give(
+            &mut c,
+            60,
+            &from_peer(
+                base + 4000,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &seg(4),
+                None,
+            ),
+        );
+        let a = acks(&mut c, 60);
+        assert_eq!((a[0].0, a[0].1.len()), (base + 6000, 0));
+        let mut all = b.clone();
+        let mut rest = vec![0u8; 10_000];
+        let n = c.read(&mut rest);
+        all.extend_from_slice(&rest[..n]);
+        let want: Vec<u8> = (0..6).flat_map(seg).collect();
+        assert_eq!(all, want, "every byte in order");
+    }
+
+    #[test]
+    fn runs_merge_and_overlaps_are_taken_once() {
+        let mut c = open_sack();
+        let base = IRS + 1;
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 13) as u8).collect();
+        let part = |a: u32, b: u32| {
+            from_peer(
+                base + a,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &data[a as usize..b as usize],
+                None,
+            )
+        };
+        give(&mut c, 40, &part(3000, 4000));
+        give(&mut c, 40, &part(1000, 2000));
+        give(&mut c, 40, &part(1500, 3200)); // bridges both
+        let a = acks(&mut c, 40);
+        assert_eq!(a.last().unwrap().1, [(base + 1000, base + 4000)]);
+        give(&mut c, 41, &part(0, 1000));
+        give(&mut c, 41, &part(4000, 5000));
+        let mut b = vec![0u8; 6000];
+        let n = c.read(&mut b);
+        assert_eq!(&b[..n], &data[..]);
+    }
+
+    #[test]
+    fn more_runs_than_kept_still_read_right_once_resent() {
+        let mut c = open_sack();
+        let base = IRS + 1;
+        // ten runs with holes between: only the newest eight remembered
+        for k in 0..10u32 {
+            give(
+                &mut c,
+                40,
+                &from_peer(
+                    base + (2 * k + 1) * 100,
+                    ISS.wrapping_add(1),
+                    flag::ACK,
+                    60_000,
+                    &[k as u8 + 1; 100],
+                    None,
+                ),
+            );
+        }
+        let a = acks(&mut c, 40);
+        assert_eq!(a.last().unwrap().1.len(), 4, "four blocks reported");
+        assert_eq!(
+            a.last().unwrap().1[0],
+            (base + 1900, base + 2000),
+            "the newest first"
+        );
+        // the whole range resent: every byte right
+        let all: Vec<u8> = (0..20u32)
+            .flat_map(|i| vec![if i % 2 == 1 { (i / 2) as u8 + 1 } else { 0xEE }; 100])
+            .collect();
+        give(
+            &mut c,
+            50,
+            &from_peer(base, ISS.wrapping_add(1), flag::ACK, 60_000, &all, None),
+        );
+        let mut b = vec![0u8; 3000];
+        let n = c.read(&mut b);
+        assert_eq!(&b[..n], &all[..]);
+    }
+
+    #[test]
+    fn data_past_the_window_isnt_held_and_without_sack_no_blocks_are_sent() {
+        // Conn's receive buffer is 8,192 bytes
+        let mut c = open_sack();
+        let base = IRS + 1;
+        give(
+            &mut c,
+            40,
+            &from_peer(
+                base + 8_000,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &[1; 1000],
+                None,
+            ),
+        );
+        let a = acks(&mut c, 40);
+        // only the 192 bytes inside the window are held
+        assert_eq!(a.last().unwrap().1, [(base + 8_000, base + 8_192)]);
+        let mut plain = open();
+        give(
+            &mut plain,
+            40,
+            &from_peer(
+                base + 3000,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &[1; 100],
+                None,
+            ),
+        );
+        let mut out = [0u8; 1600];
+        let n = plain.poll(40, &mut out).unwrap();
+        let p = ip::parse(&out[..n]).unwrap();
+        assert_eq!(parse(&p).unwrap().sacks, 0, "the peer didn't offer SACK");
+        // still held: the hole filled, it is all read
+        give(
+            &mut plain,
+            41,
+            &from_peer(
+                base,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &[2; 3000],
+                None,
+            ),
+        );
+        let mut b = vec![0u8; 4000];
+        assert_eq!(plain.read(&mut b), 3100);
+    }
+
     #[test]
     fn random_segments_never_panic() {
         let mut seed = 0xC0FF_EE11_u32;
