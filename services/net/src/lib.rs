@@ -30,6 +30,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod ip;
 pub mod ip6;
+pub mod nd;
 pub mod tcp;
 
 /// An IPv4 address.

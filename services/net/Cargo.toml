@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rp-crypto = { path = "../../kernel/crypto" }
 
 [lints]
 workspace = true
