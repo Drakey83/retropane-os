@@ -1854,15 +1854,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // shown first, a whole frame.
         let [safe, other] = self.two_d.screens();
         let flipped = self.two_d.front() != safe;
-        if self.two_d.depth_busy() {
-            self.starts.shown_mid_depth += 1;
-        }
         if flipped {
             if self.two_d.back() != Some(safe) {
                 return Ok(Step::Idle); // screen 0 not caught up yet
             }
             self.two_d.flip_back();
             self.two_d.settle();
+        }
+        // R489: a 3D frame drawn into screen 0, the screen shown.
+        if self.two_d.depth_busy() {
+            self.starts.shown_mid_depth += 1;
         }
         // Screen 1 holds the same frame as screen 0 (the fallback may draw
         // it).
