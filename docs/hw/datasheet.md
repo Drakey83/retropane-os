@@ -639,6 +639,14 @@ watching.
   (2026-12-01, Likely: Windows Mobile's driver and acx-mac80211 agree):
   scan `0x08`, join `0x0B`, receive/send on `0x03`/`0x04`, sleep `0x0F`,
   wake `0x10`, radio start `0x18`, and the rest in [acx100.md](acx100.md).
+  Inside the MAC firmware (Ghidra, 2026-12-09, Fact from its code): the
+  embedded CPU is a little-endian ARMv4T (mostly Thumb), its image stored
+  as big-endian words, hence the big-endian download; commands and
+  settings dispatched through tables; the receive filter (setting `0x10`)
+  is the MAC's registers `0xFFFF01C8` and `0xFFFF024C`, the second word
+  the host's per-frame-type filter as given; no management subtype is
+  handled by the firmware, so WPA3's SAE and PMF frames can be built by
+  the host (Likely until R643's device step).
   Interrupt lines:
   [interrupts.md](interrupts.md).
 
