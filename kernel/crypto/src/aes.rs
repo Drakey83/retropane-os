@@ -100,7 +100,8 @@ impl Aes128 {
                 *c = u32::from_le_bytes(*col);
             }
         }
-        rk.iter_mut().for_each(|k| *k = core::hint::black_box([0; 16]));
+        rk.iter_mut()
+            .for_each(|k| *k = core::hint::black_box([0; 16]));
         Self { rkw }
     }
 
