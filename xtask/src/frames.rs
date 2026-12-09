@@ -24,6 +24,12 @@ pub const REVIEWED: &[&str] = &[
     "rp-bench: rp_bench_suite::render3d::one",
     "rp-bench: rp_bench_suite::render3d::button",
     "rp-probe: rp_probe::image::main",
+    // The audio S2 test image (measured 2026-12-09: 4,120 B): main holds
+    // the test rig, whose mixer (3,240 B at sp+328, grown past the line
+    // by the bass and treble tone's filter state, ADR-0032 S6) lives for
+    // the whole run; the mixing runs in `Mixer::mix`, `tick` and
+    // `writable`, each its own function with its own small frame.
+    "rp-audio-s2: rp_audio_s2::image::main",
     "rp-bench: rp_bench::image::main",
     "rp-mbx3d-api: rp_mbx3d_api::image::s1",
     "rp-mbx3d-api: rp_mbx3d_api::image::s2",
