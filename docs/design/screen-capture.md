@@ -483,11 +483,20 @@ squeezer's table and output, the pictures defined) and the ring
 untouched while nothing is recorded: none of the image's own RAM. The
 recorder itself (its tables of what it defined) is ~600 bytes.
 
-**Not yet recorded (R557):** an app opening in depth (the video plane
-under the graphics plane), and the 3D core's composed lists, which the
+**Not yet recorded (R557):** the 3D core's composed lists, which the
 replay draws by the 2D engine (a step of RGB565 apart under glass at most,
 as emu-apps allows). The carousel's drawing is recorded since R576, the
 look's cross-fade since 2026-12-09 (`FADE` above).
+
+**An app opening in depth replays as the display mixes it (2026-12-09).**
+Nothing new is recorded: its frames already carry `LayerOp::Depth`, and the
+replay's renderer puts the leaving screen on the video plane as the X51v's
+does. The replay reads that picture from the plane's address (`VSCADR`)
+and mixes the arriving screen over it with both planes' alphas
+(`rp_draw::depth::alpha` and `dim`, over black), at every refresh between
+the frames from the first frame shown, as the renderer's `depth_tick` writes
+them; its clock is the recording's, since the replay renderer's own count
+is not time. Test `an_opening_in_depth_replays_as_the_planes_mix_it`.
 
 **Proved in the emulator (`cargo xtask emu-rec`, 2026-12-06).** The tour
 records Today, Weather's three pages on the layer, the Start menu and

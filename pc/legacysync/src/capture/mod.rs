@@ -193,6 +193,11 @@ pub struct Replay {
     pub ring: ring::Ring3d,
     /// The last screen drawn, before the layer and the 3D area.
     screen: Vec<u8>,
+    /// An app opening in depth on the planes (R557): when its first frame
+    /// showed (ms), whether it is a closing, the leaving screen's picture
+    /// on the video plane (RGB), and the time shown (ms).
+    depth: Option<(u64, bool, Vec<u8>)>,
+    at_ms: u64,
 }
 
 impl Replay {
@@ -245,6 +250,8 @@ impl Replay {
             // pool and 3D regions with the service's.
             ring: ring::Ring3d::new(&model::memory()),
             screen: vec![0; W * H * 3],
+            depth: None,
+            at_ms: 0,
         }
     }
 
@@ -431,16 +438,64 @@ impl Replay {
             while !gpu.poll() {}
         }
         let base = self.front();
-        self.screen = {
+        let rgb = |at: usize| -> Vec<u8> {
             let m = self.mem.borrow();
-            m[base..base + SCREEN_BYTES]
+            m[at..at + SCREEN_BYTES]
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .flat_map(|p| rgb_565(u16::from_le_bytes(*p)))
                 .collect()
         };
+        self.screen = rgb(base);
+        // An opening in depth (R557): the leaving screen as the renderer
+        // put it on the video plane (its address in `VSCADR`); its clock
+        // from the frame that first shows it, as the renderer's.
+        self.at_ms = t_ms;
+        self.depth = if self.g.two_d().depth_shown() {
+            let vscadr = self
+                .g
+                .two_d()
+                .parts()
+                .0
+                .regs
+                .two
+                .reg(rp_drv_mbx_display::layers::reg::VSCADR);
+            let under = rgb(((vscadr & 0x7F_FFFF) * 16) as usize);
+            let back = f.cmds().any(|c| {
+                matches!(
+                    c,
+                    rp_draw::Cmd::Layers {
+                        op: rp_draw::LayerOp::Depth { back: true, .. }
+                    }
+                )
+            });
+            let since = self.depth.as_ref().map_or(t_ms, |d| d.0);
+            Some((since, back, under))
+        } else {
+            None
+        };
         self.shown()
+    }
+
+    /// An opening in depth's refreshes (60 a second) before `t` (ms) to
+    /// `each`: the planes' alphas move every refresh between its frames
+    /// (the renderer's `depth_tick`), its pictures only with them.
+    pub fn depth_steps(&mut self, t: u64, each: &mut dyn FnMut(u64, Vec<u8>)) {
+        let Some(since) = self.depth.as_ref().map(|d| d.0) else {
+            return;
+        };
+        let len = u64::from(rp_draw::depth::MS);
+        for k in 1.. {
+            let at = since + (k * 1000 + 30) / 60;
+            if at >= t || at > since + len {
+                break;
+            }
+            if at > self.at_ms {
+                self.at_ms = at;
+                each(at, self.shown());
+            }
+        }
     }
 
     /// `step` run to its end: the models take no time, so each wait is
@@ -465,6 +520,22 @@ impl Replay {
     #[must_use]
     pub fn shown(&self) -> Vec<u8> {
         let mut out = self.screen.clone();
+        // An opening in depth: the arriving screen (the graphics plane, its
+        // alpha) over the leaving one (the video plane, its alpha over the
+        // black background), each mixed with the layer's rounding.
+        if let Some((since, back, under)) = self.depth.as_ref() {
+            let us = (self.at_ms - since).saturating_mul(1000);
+            let p = rp_draw::depth::progress(u32::try_from(us).unwrap_or(u32::MAX));
+            let q = if *back { 255 - p } else { p };
+            let (ag, av) = (
+                u32::from(rp_draw::depth::alpha(q)),
+                u32::from(rp_draw::depth::dim(q)),
+            );
+            for (o, &v) in out.iter_mut().zip(under) {
+                let v = (u32::from(v) * av + 127) / 255;
+                *o = ((u32::from(*o) * ag + v * (255 - ag) + 127) / 255) as u8;
+            }
+        }
         if let Some(s) = self.layer {
             let [x0, y0, w, h, row, col] = s.win.map(usize::from);
             let page = self.pages.get(usize::from(s.tab)).and_then(Option::as_ref);
@@ -661,11 +732,13 @@ pub fn play(
         }
         // The fade's steps up to this item (a newer screen ends it below:
         // the image ends it before any newer frame).
-        if let Item::Frame { t } | Item::Event { t, .. } | Item::End { t } = item
-            && let Some(f) = fade.as_mut()
-            && f.steps(t, each)
-        {
-            fade = None;
+        if let Item::Frame { t } | Item::Event { t, .. } | Item::End { t } = item {
+            if let Some(f) = fade.as_mut()
+                && f.steps(t, each)
+            {
+                fade = None;
+            }
+            screen.depth_steps(t, each);
         }
         match item {
             Item::Pic { key } => {
@@ -1393,6 +1466,82 @@ mod tests {
             [1, 10, 27, 43, 60]
         );
         assert_eq!(s[4].1, 64);
+    }
+
+    /// An app opening in depth (R557): the arriving screen fades in over
+    /// the leaving one, which dims to half, every refresh of the 250 ms
+    /// (the display's two plane alphas), then the app alone at its
+    /// landing.
+    #[test]
+    fn an_opening_in_depth_replays_as_the_planes_mix_it() {
+        use rp_draw::{Cmd, LayerOp, Rect};
+        let layered = |c: u32, op: Option<LayerOp>| {
+            let mut f = rp_draw::Frame::new();
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Fill {
+                r: Rect::new(0, 0, 480, 640),
+                color: c,
+            });
+            if let Some(op) = op {
+                f.push(Cmd::Layers { op });
+            }
+            f
+        };
+        let words = |_, _: &mut dyn FnMut(&[u32])| true;
+        let mut file = File(Vec::new());
+        let mut space = Space::new();
+        let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+        // Red leaving, white arriving.
+        rec.frame(1, &layered(0xFFFF_0000, None), 0..0, &words, &mut file);
+        for part in 0..2 {
+            let op = LayerOp::Capture { part, of: 2 };
+            rec.frame(
+                2 + u64::from(part),
+                &layered(0xFFFF_FFFF, Some(op)),
+                0..0,
+                &words,
+                &mut file,
+            );
+        }
+        let depth = |p| Some(LayerOp::Depth { p, back: false });
+        rec.frame(
+            100,
+            &layered(0xFFFF_FFFF, depth(0)),
+            0..0,
+            &words,
+            &mut file,
+        );
+        rec.frame(
+            400,
+            &layered(0xFFFF_FFFF, Some(LayerOp::Land)),
+            0..0,
+            &words,
+            &mut file,
+        );
+        rec.end(500, &mut file);
+        let mut shown = Vec::new();
+        let wall = vec![0u8; rp_today::WALLPAPER_BYTES];
+        play(&file.0, Some(&wall), new_pics(), &mut |t, s| {
+            // The middle's red and green (white's green rises as it comes).
+            let o = (320 * 480 + 240) * 3;
+            shown.push((t, s[o], s[o + 1]));
+        })
+        .unwrap();
+        let at = |t: u64| shown.iter().rev().find(|x| x.0 == t).copied();
+        // Its first frame: the leaving screen whole and bright.
+        assert_eq!(at(100), Some((100, 248, 0)), "{shown:?}");
+        let steps: Vec<_> = shown.iter().filter(|x| x.0 > 100 && x.0 < 400).collect();
+        assert!(steps.len() >= 14, "a step a refresh: {shown:?}");
+        for w in steps.windows(2) {
+            assert!(w[1].2 >= w[0].2 && w[1].0 > w[0].0, "{shown:?}");
+        }
+        // Half way the leaving red still shows under the arriving white.
+        let mid = steps.iter().find(|x| x.0 >= 140).unwrap();
+        assert!(mid.2 > 60 && mid.2 < 245, "{mid:?} in {shown:?}");
+        // At 250 ms the arriving screen whole (white's green reads 252 as
+        // RGB565); the landing the same.
+        assert_eq!(**steps.last().unwrap(), (350, 248, 252), "{shown:?}");
+        assert_eq!(at(400), Some((400, 248, 252)));
     }
 
     #[test]
