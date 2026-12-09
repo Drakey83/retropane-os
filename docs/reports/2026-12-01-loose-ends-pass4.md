@@ -937,3 +937,11 @@ to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it: TCP's
 SACK on the receive side (f72e7afc), the Wireless pairing page (e2f8b6ae)
 and its push record. Not yet pushed: 2b9e2289 (SACK sends), 6b9b4dde (the
 shell taking a keyboard's actions).
+
+### Push 2026-12-09: 76a36303 → ecd82d15
+
+`cargo xtask ci` passed on ecd82d15 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+TCP's SACK on the sending side (2b9e2289), the shell taking a keyboard's
+actions (6b9b4dde), and the record of the push before. Not yet pushed:
+f3f099b0 (the mouse's pointer), 6d316aaf (a headset as an audio output).
