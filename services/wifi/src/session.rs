@@ -1,0 +1,634 @@
+//! One association, from the join to an address (ADR-0041 step S3): the
+//! join (`rp_drv_acx100::join`, SAE for WPA3), the 4-way handshake
+//! (`rp_wlan`), the address (`rp_net::dhcp`), then the [`Link`] carrying
+//! the stack's packets; each a machine already, sequenced here with no
+//! I/O. The service's thread gives it what the chip receives, what its
+//! sends finished as, and the time; it sends what [`Act::Send`] names.
+//!
+//! The chip's own steps come first and stay the caller's: the channel and
+//! the chip's JOIN (`rp_drv_acx100::join_params`), the association ID
+//! given to the firmware on [`Act::Joined`].
+//!
+//! Rule 0 (Windows Mobile; ours; why it wins): Windows Mobile's join is
+//! three programs passing state through the registry and NDIS (the
+//! driver, WZC, the DHCP client), and a failure in one shows as "limited
+//! connectivity" with nothing said; ours is one machine whose every step
+//! ends in a named result ([`Down`]), host-tested end to end against
+//! `rp_wlan`'s own access point side.
+
+use core::ops::Range;
+
+use rp_drv_acx100::frame::{self, Bss};
+use rp_drv_acx100::join::{self, Join};
+use rp_net::arp::{self, Arp};
+use rp_net::dhcp::{self, Client, Lease};
+use rp_net::{Ip, Mac, ip};
+use rp_wlan::ccmp::{self, snap};
+use rp_wlan::{Handshake, Wpa2, Wpa3, sae};
+
+use crate::{Keys, Link};
+
+/// How long the 4-way handshake may take once joined (an access point
+/// that never starts it, or a wrong password: its message 3 never
+/// verifies).
+pub const KEYS_MS: u64 = 3000;
+
+/// How the network is entered.
+pub enum Secret {
+    /// An open network.
+    Open,
+    /// WPA2-Personal: the network key (`rp_crypto::wpa::psk` of the
+    /// password and the name, made once and kept).
+    Psk([u8; 32]),
+    /// WPA3-Personal: our SAE commit, made with ADR-0029's generator.
+    Sae(sae::Commit),
+}
+
+/// Why the association ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Down {
+    /// The join failed (no answer, refused, SAE's check, sent away).
+    Join(join::Why),
+    /// The 4-way handshake didn't finish in [`KEYS_MS`] (most often the
+    /// wrong password).
+    Keys,
+    /// No address.
+    Address(dhcp::Why),
+}
+
+/// What the caller does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Send `out[..n]` (ready: sealed when the link is).
+    Send(usize),
+    /// Joined: give the firmware this association ID.
+    Joined(u16),
+    /// The address is ours (announced by ARP next).
+    Up(Lease),
+    /// A payload for the stack, in the frame just given; an ARP answer
+    /// for it in `out[..n]` to send first, if any.
+    Deliver {
+        /// Its ethertype.
+        ethertype: u16,
+        /// Where it lies in the frame.
+        at: Range<usize>,
+        /// An answer written into `out`.
+        reply: Option<usize>,
+    },
+    /// Nothing now.
+    Wait,
+    /// The association is over.
+    Down(Down),
+}
+
+enum Hs<'a> {
+    Wpa2(Handshake<'a, Wpa2>),
+    Wpa3(Handshake<'a, Wpa3>),
+}
+
+impl Hs<'_> {
+    fn message1(&mut self, f: &[u8], out: &mut [u8]) -> Result<usize, rp_wlan::Drop> {
+        match self {
+            Self::Wpa2(h) => h.message1(f, out),
+            Self::Wpa3(h) => h.message1(f, out),
+        }
+    }
+
+    fn message3(
+        &mut self,
+        f: &[u8],
+        out: &mut [u8],
+    ) -> Result<(usize, Option<rp_wlan::Keys>), rp_wlan::Drop> {
+        match self {
+            Self::Wpa2(h) => h.message3(f, out),
+            Self::Wpa3(h) => h.message3(f, out),
+        }
+    }
+}
+
+enum Sae {
+    None,
+    Commit(sae::Commit),
+    Exchange(sae::Exchange),
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one session lives for the association, in the service's static memory (no heap to box into)"
+)]
+enum Phase<'a> {
+    Joining {
+        join: Join,
+        sae: Sae,
+        psk: Option<[u8; 32]>,
+    },
+    Keys {
+        hs: Hs<'a>,
+        since: u64,
+    },
+    Address {
+        link: Link,
+        dhcp: Option<Client>,
+        /// The handshake, kept to answer a repeated message 3 (our
+        /// message 4 lost) until the address is ours.
+        hs: Option<Hs<'a>>,
+    },
+    Up {
+        link: Link,
+        dhcp: Client,
+        announce: bool,
+    },
+    Down(Down),
+}
+
+/// One association of this station with one network.
+pub struct Session<'a> {
+    sta: Mac,
+    bss: &'a Bss,
+    our_rsn: &'a [u8],
+    snonce: [u8; 32],
+    xid: u32,
+    remembered: Option<Ip>,
+    seq: u16,
+    phase: Phase<'a>,
+}
+
+/// The DHCP ports.
+const CLIENT: u16 = 68;
+const SERVER: u16 = 67;
+/// Room for a DHCP message in its UDP and IPv4 headers.
+const DHCP_PACKET: usize = dhcp::MAX_LEN + ip::HEADER + ip::UDP;
+
+impl<'a> Session<'a> {
+    /// Starts joining `bss` as `sta` at `now` ms (the chip's channel and
+    /// JOIN set): the first request into `out`. `our_rsn` is the RSN
+    /// element our association request carries (`frame::STA_RSN` or
+    /// `frame::STA_RSN_SAE`); `snonce` and `xid` come from ADR-0029's
+    /// generator; `remembered` is the last lease's address on this network.
+    pub fn start(
+        (sta, bss, our_rsn): (Mac, &'a Bss, &'a [u8]),
+        secret: Secret,
+        (snonce, xid, remembered): ([u8; 32], u32, Option<Ip>),
+        now: u64,
+        out: &mut [u8],
+    ) -> (Self, Act) {
+        let now32 = now as u32;
+        let (join, d, sae, psk) = match secret {
+            Secret::Open => {
+                let (j, d) = Join::start(sta, *bss, now32, out);
+                (j, d, Sae::None, None)
+            }
+            Secret::Psk(pmk) => {
+                let (j, d) = Join::start(sta, *bss, now32, out);
+                (j, d, Sae::None, Some(pmk))
+            }
+            Secret::Sae(c) => {
+                let (j, d) = Join::start_sae(sta, *bss, now32, &c.body(), out);
+                (j, d, Sae::Commit(c), None)
+            }
+        };
+        let mut s = Self {
+            sta,
+            bss,
+            our_rsn,
+            snonce,
+            xid,
+            remembered,
+            seq: 0,
+            phase: Phase::Joining { join, sae, psk },
+        };
+        let a = s.joining(d, now);
+        (s, a)
+    }
+
+    /// Whether management frames are protected (WPA3: SAE's RSN element
+    /// requires them).
+    fn pmf(&self) -> bool {
+        self.bss.sae_ccmp && self.our_rsn.get(20).is_some_and(|c| c & 0x40 != 0)
+    }
+
+    /// Whether the address is ours.
+    #[must_use]
+    pub fn up(&self) -> bool {
+        matches!(self.phase, Phase::Up { .. })
+    }
+
+    /// Why it ended, if it has.
+    #[must_use]
+    pub fn down(&self) -> Option<Down> {
+        match self.phase {
+            Phase::Down(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// The link, once the keys are in place (its counts, the ring's
+    /// deadline).
+    #[must_use]
+    pub fn link(&self) -> Option<&Link> {
+        match &self.phase {
+            Phase::Address { link, .. } | Phase::Up { link, .. } => Some(link),
+            _ => None,
+        }
+    }
+
+    /// The link, to read the ring's deadline or mark it read.
+    pub fn link_mut(&mut self) -> Option<&mut Link> {
+        match &mut self.phase {
+            Phase::Address { link, .. } | Phase::Up { link, .. } => Some(link),
+            _ => None,
+        }
+    }
+
+    /// A frame the chip received, at `now` ms (opened in place once
+    /// keyed): what to do.
+    pub fn on_frame(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
+        // once joined, the access point sending us away ends it (open and
+        // WPA2; under WPA3's protected management frames an unprotected
+        // one is checked by SA Query first, ADR-0041 S3b)
+        if matches!(self.phase, Phase::Keys { .. } | Phase::Address { .. } | Phase::Up { .. })
+            && f.first().is_some_and(|&b| b & 0x0C == 0)
+        {
+            return match frame::parse_answer(f, &self.sta, &self.bss.bssid) {
+                Some(frame::Answer::Deauth(r) | frame::Answer::Disassoc(r)) if !self.pmf() => {
+                    let d = Down::Join(join::Why::SentAway(r));
+                    self.phase = Phase::Down(d);
+                    Act::Down(d)
+                }
+                _ => Act::Wait,
+            };
+        }
+        match &mut self.phase {
+            Phase::Joining { join, .. } => {
+                let d = join.on_frame(f, now as u32, out);
+                self.after_join(d, f, now, out)
+            }
+            Phase::Keys { .. } => self.keys(f, now, out),
+            Phase::Address { link, dhcp, hs } => {
+                let r = match link.receive(f, out) {
+                    Ok(r) => r,
+                    // our message 4 lost: the access point repeats message
+                    // 3 in the clear, answered from the kept handshake
+                    Err(crate::Dropped::Unprotected) => {
+                        let Some(h) = hs.as_mut() else {
+                            return Act::Wait;
+                        };
+                        let seq = link.seq();
+                        return match eapol(h, (self.sta, self.bss.bssid, seq), f, out) {
+                            Some((n, _)) => {
+                                link.set_seq((seq + 1) & 0x0FFF);
+                                Act::Send(n)
+                            }
+                            None => Act::Wait,
+                        };
+                    }
+                    Err(_) => return Act::Wait,
+                };
+                if let Some(n) = r.reply {
+                    return Act::Send(n);
+                }
+                let (Some(c), Some((snap::IPV4, at))) = (dhcp.as_mut(), r.deliver) else {
+                    return Act::Wait;
+                };
+                let Some(m) = dhcp_payload(&f[at]) else {
+                    return Act::Wait;
+                };
+                let mut msg = [0u8; dhcp::MAX_LEN];
+                let d = c.on_packet(m, now, &mut msg);
+                self.dhcp_do(d, &msg, now, out)
+            }
+            Phase::Up { link, dhcp, .. } => {
+                let Ok(r) = link.receive(f, out) else {
+                    return Act::Wait;
+                };
+                let Some((ethertype, at)) = r.deliver else {
+                    return Act::Wait;
+                };
+                if ethertype == snap::IPV4
+                    && let Some(m) = dhcp_payload(&f[at.clone()])
+                {
+                    let mut msg = [0u8; dhcp::MAX_LEN];
+                    let d = dhcp.on_packet(m, now, &mut msg);
+                    return self.dhcp_do(d, &msg, now, out);
+                }
+                Act::Deliver {
+                    ethertype,
+                    at,
+                    reply: r.reply,
+                }
+            }
+            Phase::Down(_) => Act::Wait,
+        }
+    }
+
+    /// A request of the join's finished (`acked` by the access point or
+    /// not), at `now` ms.
+    pub fn on_sent(&mut self, acked: bool, now: u64, out: &mut [u8]) -> Act {
+        if let Phase::Joining { join, .. } = &mut self.phase {
+            let d = join.on_sent(acked, now as u32, out);
+            return self.joining(d, now);
+        }
+        Act::Wait
+    }
+
+    /// Time passing (`now` ms): the join's and DHCP's retries, the
+    /// handshake's limit, the address's start and announcement. Called
+    /// until it says [`Act::Wait`].
+    pub fn on_tick(&mut self, now: u64, out: &mut [u8]) -> Act {
+        match &mut self.phase {
+            Phase::Joining { join, .. } => {
+                let d = join.on_tick(now as u32, out);
+                self.joining(d, now)
+            }
+            Phase::Keys { since, .. } => {
+                if now.saturating_sub(*since) >= KEYS_MS {
+                    self.phase = Phase::Down(Down::Keys);
+                    return Act::Down(Down::Keys);
+                }
+                Act::Wait
+            }
+            Phase::Address { dhcp: None, .. } => {
+                let mut msg = [0u8; dhcp::MAX_LEN];
+                let (c, d) = Client::start(self.sta, self.xid, self.remembered, now, &mut msg);
+                if let Phase::Address { dhcp, .. } = &mut self.phase {
+                    *dhcp = Some(c);
+                }
+                self.dhcp_do(d, &msg, now, out)
+            }
+            Phase::Address { dhcp: Some(c), .. } => {
+                let mut msg = [0u8; dhcp::MAX_LEN];
+                let d = c.on_tick(now, &mut msg);
+                self.dhcp_do(d, &msg, now, out)
+            }
+            Phase::Up {
+                link,
+                dhcp,
+                announce,
+            } => {
+                if *announce {
+                    *announce = false;
+                    let lease = match dhcp.state() {
+                        dhcp::State::Bound { lease, .. } => lease,
+                        _ => return Act::Wait,
+                    };
+                    let mut b = [0u8; arp::LEN];
+                    Arp::announce(self.sta, lease.addr).write(&mut b);
+                    return match link.send([0xFF; 6], snap::ARP, &b, out) {
+                        Ok(n) => Act::Send(n),
+                        Err(_) => Act::Wait,
+                    };
+                }
+                let mut msg = [0u8; dhcp::MAX_LEN];
+                let d = dhcp.on_tick(now, &mut msg);
+                self.dhcp_do(d, &msg, now, out)
+            }
+            Phase::Down(_) => Act::Wait,
+        }
+    }
+
+    /// A packet of the stack's to `da` (`ethertype`), sealed into `out`:
+    /// its length; `None` before the address is ours.
+    pub fn send(
+        &mut self,
+        da: Mac,
+        ethertype: u16,
+        payload: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        match &mut self.phase {
+            Phase::Up { link, .. } => link.send(da, ethertype, payload, out).ok(),
+            _ => None,
+        }
+    }
+
+    /// The join's answer `d` (the frame `f` that brought it).
+    fn after_join(&mut self, d: join::Do, f: &[u8], now: u64, out: &mut [u8]) -> Act {
+        let Phase::Joining { join, sae, psk } = &mut self.phase else {
+            return Act::Wait;
+        };
+        let d = match d {
+            join::Do::SaeCommit => {
+                let peer = f
+                    .get(frame::AUTH_BODY..)
+                    .and_then(|b| b.get(..sae::COMMIT_LEN));
+                match (&*sae, peer) {
+                    (Sae::Commit(c), Some(p)) => match c.process(p) {
+                        Ok(x) => {
+                            let mut confirms = [[0u8; join::SAE_CONFIRM]; join::TRIES as usize];
+                            for (n, cf) in (1u16..).zip(confirms.iter_mut()) {
+                                *cf = x.confirm(n);
+                            }
+                            *sae = Sae::Exchange(x);
+                            join.confirm(&confirms, now as u32, out)
+                        }
+                        Err(_) => join.sae_failed(),
+                    },
+                    _ => join.sae_failed(),
+                }
+            }
+            join::Do::SaeConfirm => {
+                let peer = f
+                    .get(frame::AUTH_BODY..)
+                    .and_then(|b| b.get(..sae::CONFIRM_LEN));
+                match (&*sae, peer) {
+                    (Sae::Exchange(x), Some(p)) => match x.accept(p) {
+                        Ok(k) => {
+                            // the network key from SAE, for the handshake
+                            *psk = Some(k.pmk);
+                            join.accepted(now as u32, out)
+                        }
+                        Err(_) => join.sae_failed(),
+                    },
+                    _ => join.sae_failed(),
+                }
+            }
+            other => other,
+        };
+        self.joining(d, now)
+    }
+
+    /// The join's next step `d`.
+    fn joining(&mut self, d: join::Do, now: u64) -> Act {
+        match d {
+            join::Do::Send(n) => Act::Send(n),
+            join::Do::Wait | join::Do::SaeCommit | join::Do::SaeConfirm => Act::Wait,
+            join::Do::Failed(why) => {
+                self.phase = Phase::Down(Down::Join(why));
+                Act::Down(Down::Join(why))
+            }
+            join::Do::Joined(aid) => {
+                let Phase::Joining { sae, psk, .. } = &self.phase else {
+                    return Act::Wait;
+                };
+                let sae_used = !matches!(sae, Sae::None);
+                self.phase = match *psk {
+                    None => Phase::Address {
+                        link: Link::new(self.sta, self.bss.bssid, Keys::Open, now),
+                        dhcp: None,
+                        hs: None,
+                    },
+                    Some(pmk) => {
+                        let args = (
+                            pmk,
+                            self.bss.bssid,
+                            self.sta,
+                            self.snonce,
+                            self.our_rsn,
+                            self.bss.rsn(),
+                        );
+                        let hs = if sae_used {
+                            Hs::Wpa3(Handshake::with(
+                                args.0, args.1, args.2, args.3, args.4, args.5,
+                            ))
+                        } else {
+                            Hs::Wpa2(Handshake::with(
+                                args.0, args.1, args.2, args.3, args.4, args.5,
+                            ))
+                        };
+                        Phase::Keys { hs, since: now }
+                    }
+                };
+                Act::Joined(aid)
+            }
+        }
+    }
+
+    /// A frame during the 4-way handshake.
+    fn keys(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
+        let phase = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys));
+        let Phase::Keys { mut hs, since } = phase else {
+            self.phase = phase;
+            return Act::Wait;
+        };
+        let Some((n, keys)) = eapol(&mut hs, (self.sta, self.bss.bssid, self.seq), f, out) else {
+            self.phase = Phase::Keys { hs, since };
+            return Act::Wait;
+        };
+        self.seq = (self.seq + 1) & 0x0FFF;
+        self.phase = match keys {
+            // message 4 goes in the clear; everything after is sealed
+            Some(k) => {
+                let mut link = Link::new(
+                    self.sta,
+                    self.bss.bssid,
+                    Keys::Ccmp {
+                        pairwise: ccmp::Key::new(&k.tk, 0),
+                        group: ccmp::Key::new(&k.gtk, k.gtk_id),
+                    },
+                    now,
+                );
+                link.set_seq(self.seq);
+                Phase::Address {
+                    link,
+                    dhcp: None,
+                    hs: Some(hs),
+                }
+            }
+            None => Phase::Keys { hs, since },
+        };
+        Act::Send(n)
+    }
+
+    /// DHCP's step `d` (its message in `msg`).
+    fn dhcp_do(&mut self, d: dhcp::Do, msg: &[u8], _now: u64, out: &mut [u8]) -> Act {
+        match d {
+            dhcp::Do::Wait => Act::Wait,
+            dhcp::Do::Bound(lease) => self.bound(lease),
+            dhcp::Do::Failed(w) => {
+                self.phase = Phase::Down(Down::Address(w));
+                Act::Down(Down::Address(w))
+            }
+            dhcp::Do::Send(n, to) => {
+                let (src, dst) = match (&self.phase, to) {
+                    (Phase::Up { dhcp, .. }, Some(server)) => match dhcp.state() {
+                        dhcp::State::Bound { lease, .. } => (lease.addr, server),
+                        _ => ([0; 4], server),
+                    },
+                    _ => ([0; 4], [0xFF; 4]),
+                };
+                let mut pkt = [0u8; DHCP_PACKET];
+                let Some(p) = ip::udp(&mut pkt, (src, CLIENT), (dst, SERVER), 1, &msg[..n]) else {
+                    return Act::Wait;
+                };
+                let link = match &mut self.phase {
+                    Phase::Address { link, .. } | Phase::Up { link, .. } => link,
+                    _ => return Act::Wait,
+                };
+                match link.send([0xFF; 6], snap::IPV4, &pkt[..p], out) {
+                    Ok(l) => Act::Send(l),
+                    Err(_) => Act::Wait,
+                }
+            }
+        }
+    }
+
+    /// The address is ours: the link answers for it, the announcement
+    /// goes next tick.
+    fn bound(&mut self, lease: Lease) -> Act {
+        let phase = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys));
+        self.phase = match phase {
+            Phase::Address {
+                mut link,
+                dhcp: Some(dhcp),
+                ..
+            } => {
+                link.set_address(Some(lease.addr));
+                Phase::Up {
+                    link,
+                    dhcp,
+                    announce: true,
+                }
+            }
+            other => other,
+        };
+        Act::Up(lease)
+    }
+}
+
+/// A DHCP message to our client port in IPv4 packet `p`, its checksum
+/// checked.
+fn dhcp_payload(p: &[u8]) -> Option<&[u8]> {
+    let p = ip::parse(p).ok()?;
+    match ip::parse_udp(&p) {
+        Ok((SERVER, CLIENT, m)) => Some(m),
+        _ => None,
+    }
+}
+
+/// An EAPOL-Key frame from the access point (unprotected, to us) taken by
+/// the handshake `hs`: its answer as a data frame from `sta` with sequence
+/// number `seq + 1` in `out`, and the keys when message 3 gave them.
+fn eapol(
+    hs: &mut Hs<'_>,
+    (sta, bssid, seq): (Mac, Mac, u16),
+    f: &[u8],
+    out: &mut [u8],
+) -> Option<(usize, Option<rp_wlan::Keys>)> {
+    let (da, ap) = ccmp::from_ds(f)?;
+    if ap != bssid || da != sta || f[1] & 0x40 != 0 {
+        return None;
+    }
+    let hl = ccmp::header_len(f)?;
+    let Some((snap::EAPOL, body)) = f.get(hl..).and_then(snap::parse) else {
+        return None;
+    };
+    let mut answer = [0u8; 160];
+    let (m, keys) = match hs.message1(body, &mut answer) {
+        Ok(m) => (m, None),
+        Err(_) => hs.message3(body, &mut answer).ok()?,
+    };
+    let n = ccmp::to_ds(
+        &sta,
+        &bssid,
+        &bssid,
+        (seq + 1) & 0x0FFF,
+        snap::EAPOL,
+        &answer[..m],
+        out,
+    )?;
+    Some((n, keys))
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

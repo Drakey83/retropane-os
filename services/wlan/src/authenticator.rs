@@ -146,6 +146,21 @@ impl<'a, K: KeyMgmt> Authenticator<'a, K> {
         }
         self.ptk = ptk;
         self.replay += 1;
+        self.send3(out)
+    }
+
+    /// Message 3 sent again with the next replay counter (the station's
+    /// message 4 never came, as a real access point resends it).
+    pub fn message3_again(&mut self, out: &mut [u8]) -> Result<usize, Drop> {
+        if self.step != Step::Sent3 {
+            return Err(Drop::Unexpected);
+        }
+        self.replay += 1;
+        self.send3(out)
+    }
+
+    /// Message 3 into `out`.
+    fn send3(&mut self, out: &mut [u8]) -> Result<usize, Drop> {
         // the key data: our RSN element, the group key's KDE, padding
         let mut kd = [0u8; 128];
         let r = self.ap_rsn.len();

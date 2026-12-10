@@ -252,3 +252,21 @@ fn a_short_or_garbled_frame_is_dropped_not_read_past_its_end() {
         assert!(l.receive(&mut f, &mut out).is_err());
     }
 }
+
+#[test]
+fn the_sequence_carries_on_from_a_caller_and_the_keys_come_back_where_they_were() {
+    let mut l = sealed_link();
+    l.set_seq(4095);
+    let mut out = [0u8; 128];
+    l.send(GW, snap::IPV4, &[0; 4], &mut out).unwrap();
+    assert_eq!(u16::from_le_bytes([out[22], out[23]]) >> 4, 0);
+    assert_eq!(l.seq(), 0);
+    let Keys::Ccmp { mut pairwise, .. } = l.into_keys() else {
+        panic!("sealed")
+    };
+    // the next frame sealed outside the link has the next packet number
+    let n = ccmp::to_ds(&STA, &AP, &GW, 1, snap::IPV4, &[0; 4], &mut out).unwrap();
+    let n = pairwise.seal(&mut out, n).unwrap();
+    assert_eq!(out[24], 2);
+    assert!(n > 0);
+}

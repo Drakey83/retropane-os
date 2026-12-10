@@ -149,6 +149,26 @@ impl Link {
         }
     }
 
+    /// The last sequence number sent (12 bits), so a caller that sent
+    /// frames of its own before the link carries on from it.
+    #[must_use]
+    pub fn seq(&self) -> u16 {
+        self.seq.wrapping_sub(1) & 0x0FFF
+    }
+
+    /// Carries on after sequence number `last` (sent by someone else on
+    /// this association): the next frame is `last + 1`.
+    pub fn set_seq(&mut self, last: u16) {
+        self.seq = (last + 1) & 0x0FFF;
+    }
+
+    /// The keys back (the association goes on without the link: a test
+    /// image's next step), their packet numbers where they are.
+    #[must_use]
+    pub fn into_keys(self) -> Keys {
+        self.keys
+    }
+
     /// The ring was read at `now_us` (every pass over it, frames or not).
     pub fn read_ring(&mut self, now_us: u64) {
         self.read_at = now_us;
@@ -256,6 +276,8 @@ impl Link {
         Ok((group, body))
     }
 }
+
+pub mod session;
 
 #[cfg(test)]
 mod tests;

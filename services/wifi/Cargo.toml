@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 rp-wlan = { path = "../wlan" }
 rp-net = { path = "../net" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
 
 [dev-dependencies]
 rp-crypto = { path = "../../kernel/crypto" }
+rp-wlan = { path = "../wlan", features = ["authenticator"] }
 
 [lints]
 workspace = true

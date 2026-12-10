@@ -1503,6 +1503,7 @@ name = "rp-wifi"
 version = "0.0.0"
 dependencies = [
  "rp-crypto",
+ "rp-drv-acx100",
  "rp-net",
  "rp-wlan",
 ]
@@ -1541,6 +1542,7 @@ dependencies = [
  "rp-hal-x51v",
  "rp-image",
  "rp-net",
+ "rp-wifi",
  "rp-wlan",
 ]
 

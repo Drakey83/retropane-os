@@ -1,6 +1,6 @@
 # ADR-0041: The Wi-Fi service: one owner of the ACX100, the link layer answering for us
 
-- **Status:** **Decided: Claude's call (the owner's delegation
+- **Status:** **Accepted: Claude's call (the owner's delegation
   2026-11-30)**: nothing here changes how anything looks, so it is a
   technical decision; the owner can reopen any rule.
 - **Date:** 2026-12-09
@@ -64,7 +64,22 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   the counts; host-tested, including R661's test (the gateway's broadcast
   request mid-idle answered). **Built 2026-12-09.**
 - **S2.** `rp-wifistart` receives through `rp-wifi`'s `Link` on the X51v
-  (its power-save, burst and idle steps), proving S1 on the device.
-- **S3.** The service's thread in the kernel: the chip's interrupt, the
-  ring, the join and its handshakes, DHCP, the stack's sockets.
+  (its power-save step; built 2026-12-09, the emulator's over-the-air run
+  goes through it too; the device run proves it).
+- **S3a. The session** (`rp_wifi::session::Session`): one association
+  from the join to an address as one machine with no I/O: the join
+  (open, WPA2's PSK, WPA3's SAE), the 4-way handshake (a lost message 4
+  answered when message 3 comes again), DHCP over the link, the address
+  announced, then the link; every ending named (`Down`). Host-tested end
+  to end against `rp_wlan`'s access point side: open, WPA2 and WPA3 (SAE
+  with hash-to-element, the IGTK handed out). **Built 2026-12-09.**
+- **S3b.** The board side (`rp-wifi-x51v`, as `rp-audio-x51v` is audio's):
+  the chip's bring-up, scan and JOIN from `rp-wifistart`'s proven steps,
+  the session driven from the chip's interrupt line (R3), and the shell
+  (the Today image) carrying the stack's packets over Wi-Fi as it does
+  over the dock's relay today; WPA3's management frames once joined (a
+  protected deauthentication opened by `rp_wlan::pmf`, an unprotected one
+  checked by SA Query as `rp-wifistart`'s R655 (5) step does; the session
+  ignores an unprotected one under PMF until then, and ends an open or
+  WPA2 session on any).
 - **S4.** Winsock in the CE Personality over S3's sockets.
