@@ -124,8 +124,9 @@ impl Packer {
 
 /// Packets queued at the radio past which the bitpool may step down.
 pub const BACKLOG: u16 = 2;
-/// A clear queue this long (ms) climbs one step.
-pub const CLIMB_MS: u32 = 1000;
+/// A clear queue (or a stream keeping up) this long (ms) climbs one step:
+/// 13 to 53 in five seconds.
+pub const CLIMB_MS: u32 = 500;
 /// A queue past [`BACKLOG`] this long (ms) is congestion: longer than the
 /// BRF6150 needs to send the catch-up a quarter-second stall of the audio
 /// loop hands it (about 12 packets of 880 bytes, 120 to 140 ms of air at
@@ -138,9 +139,14 @@ pub const REPEAT_MS: u32 = 50;
 pub const STEP: u8 = 4;
 /// Behind real time past this (ms) is congestion as a long queue is: the
 /// headset's buffer (the A50 reports 200 ms) drains while the stream lags.
-pub const LAG_MS: u32 = 60;
+/// Over a packet's own length at the lowest bitpool (15 frames, 43 ms) and
+/// the radio's six pieces: 60 ms read normal packet timing as lag and held
+/// the bitpool at 13 on a link 17% busy (bta2dp-0019).
+pub const LAG_MS: u32 = 120;
 /// How long a bitpool that lagged stays out of reach of climbs (ms).
-pub const CEILING_MS: u32 = 10_000;
+pub const CEILING_MS: u32 = 4_000;
+/// A stream behind by no more than this (ms) counts as keeping up.
+pub const KEPT_UP_MS: u32 = LAG_MS / 2;
 
 /// The bitpool, steered by how long the radio's queue stays long.
 ///
@@ -251,7 +257,7 @@ impl Steer {
             return;
         }
         self.long_since = None;
-        if behind > LAG_MS / 3 {
+        if behind > KEPT_UP_MS {
             self.clear_since = None;
             return;
         }

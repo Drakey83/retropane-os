@@ -118,6 +118,8 @@ mod image {
     const CLIP: usize = 20 * 44_100 * 4;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
+    /// Samples sent ahead of real time (100 ms).
+    const LEAD: u32 = 44_100 / 10;
     /// What each piece is, as the screen names it.
     const PIECES: [&str; 6] = [
         "1: the chime at 5%",
@@ -947,7 +949,11 @@ mod image {
             (0u64, 0u64, u8::MAX, 0u8);
         while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
             // samples due by now
-            let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
+            // 100 ms ahead of real time from the start: a cushion in the
+            // headset's 200 ms for the set-up messages that stall the
+            // first moments (bta2dp-0019: the first chime choppy), as a
+            // phone's first burst gives
+            let due = (us_since(t0) * 44_100 / 1_000_000) as u32 + LEAD;
             let now_ms = (us_since(t0) / 1000) as u32;
             if made + CHUNK as u32 > due {
                 // steered by the stream's lag alone: this host's blocking
