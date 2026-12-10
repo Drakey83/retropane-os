@@ -240,10 +240,24 @@ AVDTP and checking every SBC frame's sync word and length, its ACL
 pieces 100 bytes (reassembly met), Number Of Completed Packets per host
 packet, and the radio waking the host by HCILL's 0x32 when it has
 something to send. Assumed: Read Buffer Size's 339 bytes and 8 buffers
-(the X51v's own numbers come from step 6). ADR-0029's generator gets no
-ticks in the emulator (R669), so `emu-bthid`'s keyboard run checks the
-refusal to pair without a random PIN; the controller run covers pairing,
-SDP, the channels, the reports and the stream end to end.
+(the X51v's own numbers come from step 6). `emu-bthid` runs both devices
+end to end: the keyboard paired with the generator's 16-digit PIN and
+typing "hi", the controller with "0000" and its reports (R669 made the
+generator run in the emulator, below).
+
+**HCILL across a long quiet (R669, 2026-12-09).** The radio says it is
+going to sleep (0x30) whenever nothing has been said for its idle time; a
+host busy elsewhere (the generator's 2 s on the X51v) doesn't read it. The
+host then sent Create Connection with the radio's notice unread, its
+acknowledgement (0x31) crossed the radio's answer, and the connection's
+event was lost. The host now reads whatever waits on the line before
+every send (`Uart::drain`, a packet found on the way kept in the framer
+for the next read), so the notice is answered and the radio woken first,
+as HCILL asks and Linux's TI driver does; it reads only before a send, so
+it costs nothing while the radio is quiet. The fork (rp-v0.47.0) also stops modelling the crossing
+wrongly: the radio never sleeps with output pending, a command after its
+0x30 calls the sleep off, and a wake while awake is still answered
+(assumed, as TI's chips aren't documented here).
 
 The owner's test devices (2026-12-09): a PS4 controller (P-S3) and a
 Logitech Astro A50 headset with Bluetooth (P-S4; its Bluetooth may sit in

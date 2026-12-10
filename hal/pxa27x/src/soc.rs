@@ -380,6 +380,12 @@ impl<B: RegisterBus> OstChannels<B> {
         }
     }
 
+    /// `OSSR` and `OIER`: which channels have matched, and which may
+    /// interrupt (a diagnosis when a match's interrupt never came).
+    pub fn status(&mut self) -> (u32, u32) {
+        (self.0.read32(ost_reg::OSSR), self.0.read32(ost_reg::OIER))
+    }
+
     /// Arms channel `ch`'s match at count `at`: its status bit cleared,
     /// its interrupt enabled (the shared `irq::OST_4_11`). `OIER` is shared:
     /// call with IRQs masked.

@@ -784,12 +784,12 @@ fn bt_card(root: &Path, script: &[u8], name: &str) -> Result<PathBuf, String> {
 
 /// Bluetooth's keyboard and controller step (`rp-bthid`, ADR-0033 P-S3)
 /// under the loader, on the fork's BRF6150 with its connections
-/// (rp-v0.46.0). Two runs:
+/// (rp-v0.47.0). Two runs:
 ///
-/// - The keyboard in range: found by its class; its PIN needs ADR-0029's
-///   generator, which the fork's timer doesn't feed (R669), so it is
-///   refused unpaired, never paired with a weaker PIN. (The model pairs a
-///   keyboard with any 16 digits, types "hi" and Esc, for when it does.)
+/// - The keyboard in range: found by its class, paired with a 16-digit PIN
+///   from ADR-0029's generator (the model takes any 16 digits), the link
+///   encrypted, both HID channels open in the boot protocol, "hi" typed and
+///   Esc ending it, the stream measured.
 /// - A controller in its place (the chardev's id `btpad`): paired with
 ///   "0000", its layout read from its SDP record (in ACL pieces), its
 ///   buttons and stick shown, the stream measured.
@@ -817,9 +817,20 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  the radio's address 00:52:50:42:54:01",
                 "  ACL: 8 buffers of 339 bytes",
                 "  a keyboard: 02:52:50:42:4B:01 \"RetroPane Keyboard\" class 002540 -45 dBm",
-                // the fork's 32 kHz ticks don't reach ADR-0029's generator
-                // (R669): with no random PIN the keyboard is never paired
-                "  no random PIN: the keyboard isn't paired",
+                // ADR-0029's generator from the fork's 32 kHz ticks (R669:
+                // sampled further apart when the emulator misses a tick)
+                "both health tests passed",
+                "  on the keyboard, type these 16 digits, then Enter, when it asks:",
+                "  Pair somewhere private.",
+                "  connected to 02:52:50:42:4B:01 (handle 0x010): authenticating",
+                "  the link is authenticated and encrypted",
+                "  channel 0x0011 open",
+                "  the boot protocol asked for",
+                "  channel 0x0013 open",
+                "  typed: hi",
+                "ended by Esc",
+                "-byte echoes: ",
+                "  the link closed",
             ],
         ),
         (
@@ -865,9 +876,11 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 input: Some((&frame, "RPL END")),
                 during: None,
                 then: None,
-                // the generator's 2 s, the inquiry's 5 s, the controller's
-                // 10 s untouched and the stream's 5 s
-                timeout: BOOT_TIMEOUT + Duration::from_secs(90),
+                // the generator (2 s on the X51v, ~33 s here: the
+                // emulator's time is the PC's, so it samples every 16th
+                // tick), the inquiry's 5 s, the controller's 10 s untouched
+                // and the stream's 5 s
+                timeout: BOOT_TIMEOUT + Duration::from_secs(150),
             },
         )?;
         let log = output
@@ -881,7 +894,7 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    bt hid OK: a keyboard found by its class and refused unpaired without a random PIN (the emulator gives the generator no ticks, R669); a controller paired with its fixed PIN, its layout read from SDP in pieces and its buttons and stick read; the echo stream measured both times; back at the loader each time"
+        "    bt hid OK: a keyboard found by its class, paired with a 16-digit random PIN, its link encrypted before HID's channels, the boot protocol answered and \"hi\" typed; a controller paired with its fixed PIN, its layout read from SDP in pieces and its buttons and stick read; the echo stream measured both times; back at the loader each time"
     );
     Ok(())
 }

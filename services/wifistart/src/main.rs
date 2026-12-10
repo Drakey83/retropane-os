@@ -3804,11 +3804,29 @@ mod image {
         line.done();
         rt::irq_enable();
         let mut ok = wait(&mut line);
+        // a first match already past never fires: re-armed from a fresh
+        // count, up to 4 tries (R669; rp_wifi_x51v::generator's fix)
+        for _ in 1..4 {
+            if ok {
+                break;
+            }
+            rt::irq_disable();
+            at = ost.count(CH).wrapping_add(2);
+            ost.arm_match(CH, at);
+            line.done();
+            rt::irq_enable();
+            ok = wait(&mut line);
+        }
         let mut prev = rt::last_irq_cycles();
         let mut missed = 0u32;
+        // ticks between samples: 1, doubled (to 16) at each miss, so a core
+        // that can't take every tick (a busy bus; the emulator, whose time is
+        // the PC's) still samples; a sample across k ticks holds at least one
+        // tick's jitter, so the credit a sample stays as measured (R669)
+        let mut step = 1u32;
         while ok && pool.samples() < NOISE_SAMPLES {
             rt::irq_disable();
-            at = at.wrapping_add(1);
+            at = at.wrapping_add(step);
             ost.arm_match(CH, at);
             line.done();
             rt::irq_enable();
@@ -3818,6 +3836,7 @@ mod image {
             if !wait(&mut line) {
                 // a match already past: resynchronised, not counted
                 missed += 1;
+                step = (step * 2).min(16);
                 rt::irq_disable();
                 at = ost.count(CH).wrapping_add(2);
                 ost.arm_match(CH, at);
@@ -3850,7 +3869,7 @@ mod image {
             Ok(seed) => {
                 let _ = writeln!(
                     out,
-                    "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised, in {} us",
+                    "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised (sampled every {step} at the end), in {} us",
                     us_since(t0)
                 );
                 Some(Generator::new(seed))

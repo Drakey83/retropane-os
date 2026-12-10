@@ -83,6 +83,21 @@ test-image change measured the same way:
 3. **Wake from idle on the tick** and timestamp the wake-up: the core
    restarting its clock is another crossing.
 
+### Ticks the core can't keep up with (R669, 2026-12-09)
+
+ADR-0029's generator (`rp_wifi_x51v::generator` and `rp-wifistart`'s copy)
+arms OS timer channel 5's match one 32 kHz tick (30.5 us) ahead each
+sample. A match already past never fires, so (1) the first arm is retried
+from a fresh count up to 4 times, as `rp-noise`'s sync does, and (2) at
+each missed tick the ticks between samples double, up to 16. A sample
+across k ticks holds at least one tick's jitter, so each is credited at
+the measured rate as before (conservative). On the X51v the spacing stays
+1 (2 s for 65,536 samples); in the emulator, whose time is the PC's, it
+reaches 16 (about 33 s) and both health tests pass. A failure now prints
+the channel's count, its match and `OSSR`/`OIER`. Before this, the
+generator had never run in the emulator, and one missed first tick there
+lost every run.
+
 ## How to measure (`rp-noise`)
 
 The test image reads only, apart from its result files on the card; it

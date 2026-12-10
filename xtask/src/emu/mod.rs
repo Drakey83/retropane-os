@@ -44,7 +44,10 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // one link to a keyboard, a game controller (chardev id `btpad`) or an A2DP
 // headset; legacy pairing, encryption, L2CAP, SDP, HIDP, echo, an AVDTP
 // sink checking every SBC frame (emu-bthid, emu-bta2dp).
-pub const QEMU_RELEASE: &str = "rp-v0.46.0";
+// rp-v0.47.0 (2026-12-09, R669): HCILL across a send: the radio never
+// sleeps with output pending, a command after its 0x30 calls the sleep
+// off, a wake while awake is answered.
+pub const QEMU_RELEASE: &str = "rp-v0.47.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.

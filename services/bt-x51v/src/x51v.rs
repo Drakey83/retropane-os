@@ -90,6 +90,9 @@ pub struct Uart {
     /// The last packets handed on (their first 12 bytes and length), for
     /// the diagnostics.
     pub last: [([u8; 12], usize); 4],
+    /// A whole packet framed by [`drain`](Self::drain) and still in the
+    /// framer, handed on by the next [`framed`](Self::framed).
+    ready: Option<usize>,
 }
 
 impl Uart {
@@ -97,26 +100,12 @@ impl Uart {
     /// handed on); `None` when `ms` passed first.
     pub fn framed(&mut self, out: &mut [u8], ms: u32) -> Result<Option<usize>, Error> {
         let t0 = rt::ticks();
+        if let Some(n) = self.ready.take() {
+            return Ok(Some(self.hand_on(n, out)));
+        }
         loop {
-            while let Some(b) = self.uart.read_byte() {
-                self.heard += 1;
-                if let Some(n) = self.framer.push(b)? {
-                    let p = self.framer.packet();
-                    if n == 1 {
-                        self.slept += 1;
-                        if let Some(a) = self.link.on_byte(p[0]) {
-                            self.uart.write_byte(a);
-                        }
-                        continue;
-                    }
-                    let n = n.min(out.len()).min(p.len());
-                    out[..n].copy_from_slice(&p[..n]);
-                    self.last.rotate_left(1);
-                    let k = n.min(12);
-                    self.last[3] = ([0; 12], n);
-                    self.last[3].0[..k].copy_from_slice(&p[..k]);
-                    return Ok(Some(n));
-                }
+            if let Some(n) = self.next()? {
+                return Ok(Some(self.hand_on(n, out)));
             }
             if us_since(t0) > u64::from(ms) * 1000 {
                 return Ok(None);
@@ -125,21 +114,70 @@ impl Uart {
         }
     }
 
-    /// The radio awake before a send: woken if it sleeps (packets that
-    /// come meanwhile are dropped: none is owed while it sleeps).
+    /// The bytes waiting read until a whole packet is framed (its length,
+    /// left in the framer) or none are left; sleep bytes answered.
+    fn next(&mut self) -> Result<Option<usize>, Error> {
+        while let Some(b) = self.uart.read_byte() {
+            self.heard += 1;
+            if let Some(n) = self.framer.push(b)? {
+                if n == 1 {
+                    self.slept += 1;
+                    if let Some(a) = self.link.on_byte(self.framer.packet()[0]) {
+                        self.uart.write_byte(a);
+                    }
+                    continue;
+                }
+                return Ok(Some(n));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What already waits on the line read before a send, so a sleep
+    /// notice the radio sent while nobody listened (a long computation:
+    /// the generator's 2 s) is answered before the send wakes it, as
+    /// HCILL asks and Linux's TI driver does; a packet found on the way is
+    /// kept for the next [`framed`](Self::framed). Without it the send
+    /// crossed the radio's sleep (R669's keyboard run: the connection's
+    /// answer was lost).
+    fn drain(&mut self) -> Result<(), Error> {
+        if self.ready.is_none() {
+            self.ready = self.next()?;
+        }
+        Ok(())
+    }
+
+    /// The packet in the framer copied out and noted.
+    fn hand_on(&mut self, n: usize, out: &mut [u8]) -> usize {
+        let p = self.framer.packet();
+        let n = n.min(out.len()).min(p.len());
+        out[..n].copy_from_slice(&p[..n]);
+        self.last.rotate_left(1);
+        let k = n.min(12);
+        self.last[3] = ([0; 12], n);
+        self.last[3].0[..k].copy_from_slice(&p[..k]);
+        n
+    }
+
+    /// The radio awake before a send: what waits read first, then woken
+    /// if it sleeps.
     fn awake(&mut self) -> Result<(), Error> {
+        self.drain()?;
         for _ in 0..3 {
             match self.link.before_send() {
                 Ok(()) => return Ok(()),
                 Err(Some(b)) => self.uart.write_byte(b),
                 Err(None) => {}
             }
-            let mut scratch = [0u8; 8];
+            // the wake's answer read; a packet framed meanwhile is kept
+            // (a held one stops the reading: the framer holds one)
             let t0 = rt::ticks();
             while self.link.state() != rp_drv_brf6150::ll::State::Awake
+                && self.ready.is_none()
                 && us_since(t0) < u64::from(WAKE_MS) * 1000
             {
-                let _ = self.framed(&mut scratch, 5)?;
+                self.ready = self.next()?;
+                rt::check_in();
             }
             if self.link.state() == rp_drv_brf6150::ll::State::Awake {
                 return Ok(());
@@ -281,6 +319,7 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
         slept: 0,
         heard: 0,
         last: [([0; 12], 0); 4],
+        ready: None,
     };
     let _ = port.serial(BAUD, true);
     let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");

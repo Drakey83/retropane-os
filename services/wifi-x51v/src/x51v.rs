@@ -144,11 +144,42 @@ pub fn generator(out: &mut dyn Write) -> Option<Generator> {
     line.done();
     rt::irq_enable();
     let mut ok = wait(&mut line);
+    // The first match two ticks ahead can already be past when it's armed
+    // (an interrupt or a slow bus between the read and the write; the
+    // emulator's time is the PC's): a passed match never fires, so it's
+    // re-armed from a fresh count, up to 4 tries, as rp-noise's sync does
+    // (R669: one try lost every emulator run).
+    for _ in 1..4 {
+        if ok {
+            break;
+        }
+        rt::irq_disable();
+        at = ost.count(CH).wrapping_add(2);
+        ost.arm_match(CH, at);
+        line.done();
+        rt::irq_enable();
+        ok = wait(&mut line);
+    }
+    if !ok {
+        // what the timer saw: is the channel counting, did it match, may
+        // it interrupt, and did the controller see it
+        let now = ost.count(CH);
+        let (ossr, oier) = ost.status();
+        let _ = writeln!(
+            out,
+            "  the generator: no tick interrupt: channel {CH} count {now}, match {at}, OSSR {ossr:#05x}, OIER {oier:#05x}"
+        );
+    }
     let mut prev = rt::last_irq_cycles();
     let mut missed = 0u32;
+    // ticks between samples: 1, doubled (to 16) at each miss, so a core
+    // that can't take every tick (a busy bus; the emulator, whose time is
+    // the PC's) still samples; a sample across k ticks holds at least one
+    // tick's jitter, so the credit a sample stays as measured (R669)
+    let mut step = 1u32;
     while ok && pool.samples() < NOISE_SAMPLES {
         rt::irq_disable();
-        at = at.wrapping_add(1);
+        at = at.wrapping_add(step);
         ost.arm_match(CH, at);
         line.done();
         rt::irq_enable();
@@ -158,6 +189,7 @@ pub fn generator(out: &mut dyn Write) -> Option<Generator> {
         if !wait(&mut line) {
             // a match already past: resynchronised, not counted
             missed += 1;
+            step = (step * 2).min(16);
             rt::irq_disable();
             at = ost.count(CH).wrapping_add(2);
             ost.arm_match(CH, at);
@@ -191,7 +223,7 @@ pub fn generator(out: &mut dyn Write) -> Option<Generator> {
         Ok(seed) => {
             let _ = writeln!(
                 out,
-                "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised, in {us} us"
+                "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised (sampled every {step} at the end), in {us} us"
             );
             Some(Generator::new(seed))
         }
