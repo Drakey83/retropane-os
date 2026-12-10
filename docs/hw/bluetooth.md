@@ -172,7 +172,7 @@ Dell's `R101809.EXE` (24.86 MB, dl.dell.com, the X50v VGA WM2003SE A04 update, 2
 
 | Finding | Status | Source |
 |---|---|---|
-| The stack is **Widcomm BT-PPC 1.5.0 build 2600** (v0.5: 1.7.1 build 3400) | confirmed (version strings) | `BtCeStack.dll` both |
+| The stack is **Widcomm BT-PPC 1.5.0 build 2600** (v0.5: 1.7.1 build 3400) | confirmed (version strings; the two `BtCeStack.dll`s share about half their code (397 of ~805 decompiled functions identical once addresses are masked, many at the same offsets), so v0.5's core is Dell's grown, not a different stack | confirmed (version strings; REA, both decompiled) | `BtCeStack.dll` both |
 | **Dell's radio script is HTC's "HTC_P10.3"** (`TIPostInit.bts`): the same patch writes as v0.5's `MkSpk100.bts`. v0.5 added `0xFE02 01` (long buffers), `HCI_Read_Buffer_Size`, coexistence and the codec start into one file; Dell's sends `HCI_Read_BD_ADDR` instead and keeps those apart | confirmed (both listed, diffed) | `TIPostInit.bts` |
 | Dell switches **coexistence live** by two scripts, `TICoexEnable.bts` / `TICoexDisable.bts` (`0xFE15` first byte 1/0; TI's "Soft Gemini", 2004-06-13), and **call audio live** by `BTVoiceEnable.bts` / `BTVoiceDisable.bts` (the TLV320AIC1110's power-up and power-down over the radio's I2C) | confirmed (scripts, registry `RadioWLANCoex*Script`, `BTVoice*Script`) | A04 |
 | **Dell's Widcomm ran the link at 460,800 baud with flow control on** (`SerialTransport`: `BaudRate` = 460800, `FlowControl` = 1, COM5, 8 bits); the WM5 Microsoft stack runs 921,600 (TI's script). v0.5's "A2DP fix" of 460,800 was Dell's own setting | confirmed (registry values) | `default.fdf` |
