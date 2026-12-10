@@ -32,6 +32,7 @@ pub mod ip;
 pub mod ip6;
 pub mod mdns;
 pub mod nd;
+pub mod stack;
 pub mod tcp;
 
 /// An IPv4 address.

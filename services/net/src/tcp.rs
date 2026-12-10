@@ -318,6 +318,12 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         self.state
     }
 
+    /// The peer (its address and port).
+    #[must_use]
+    pub const fn remote(&self) -> (Ip, u16) {
+        self.remote
+    }
+
     /// The retransmit time now, ms.
     #[must_use]
     pub const fn rto(&self) -> u64 {

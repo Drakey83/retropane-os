@@ -87,14 +87,20 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   WEP and WPA refused). `rp-wifinet` is the service alone: the chip up,
   the network heard, joined, keyed and addressed by the session, the
   gateway pinged, then 10 s idle served from GPIO107 (`emu-wifinet`
-  passes). **Built 2026-12-09.** Left: the X51v run; WPA3's management
+  passes). **Built and proven on the X51v 2026-12-09** (wifinet-1, the
+  owner's network): WPA3 by SAE joined in 150 ms, an address at 511 ms,
+  10 of 10 pings of 600 bytes, then 10 s idle with the processor asleep
+  98.1% and the ring never unread past 21 ms, no chip error. Left: WPA3's management
   frames once joined (a protected deauthentication opened by
   `rp_wlan::pmf`, an unprotected one checked by SA Query as
   `rp-wifistart`'s R655 (5) step does; the session ignores an
   unprotected one under PMF until then, and ends an open or WPA2 session
   on any).
-- **S3c.** The stack's sockets over the session (TCP, UDP, DNS, ICMP
-  answered), then the shell (the Today image) carrying the Weather app's
+- **S3c.** The stack's sockets over the session: `rp_net::stack::Stack`
+  (TCP connections, a DNS lookup retried and moved to the second server,
+  ICMP echo answered but never to a broadcast, the next hop found by ARP
+  before a packet leaves its socket, ARP learned only from answers to us;
+  host-tested, **built 2026-12-09**), then the shell (the Today image) carrying the Weather app's
   requests over Wi-Fi as it does over the dock's relay today (HTTPS waits
   on TLS, the owner's sheet item 10).
 - **S4.** Winsock in the CE Personality over S3's sockets.

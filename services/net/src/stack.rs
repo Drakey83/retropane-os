@@ -1,0 +1,390 @@
+//! One IPv4 interface's sockets (ADR-0041 S3c): TCP connections, a DNS
+//! lookup and ICMP echo answered, over any link that carries Ethernet-type
+//! payloads to a link address (the Wi-Fi session, the dock later). The
+//! link hands every payload to [`Stack::input`]; [`Stack::poll`] gives the
+//! next payload to send and the link address it goes to, resolving the
+//! next hop by ARP first (a packet whose hop isn't known yet stays where
+//! it is, so TCP's own clock never counts an unsent SYN as lost).
+//!
+//! Rule 0: Windows CE's stack (and Linux's) queues a packet per unresolved
+//! neighbor and drops the queue on a miss; ours asks first and lets the
+//! socket's own machine hold the data, so nothing is copied twice and a
+//! lost ARP answer costs one retry, not a TCP timeout. The machine has no
+//! I/O and no clock of its own (`now` is the caller's, ms): every path is
+//! host-tested.
+
+use crate::arp::{self, Arp};
+use crate::dhcp::Lease;
+use crate::tcp::{self, Tcp};
+use crate::{Ip, Mac, dns, ethertype, ip};
+
+/// ARP asked again for the same hop after this (ms).
+pub const ARP_RETRY_MS: u64 = 1_000;
+/// A DNS query sent again after this (ms).
+pub const DNS_RETRY_MS: u64 = 1_000;
+/// Tries per name server before the next (or giving up).
+pub const DNS_TRIES: u8 = 3;
+/// The longest echo answered (the data of a 1500-byte packet).
+const ECHO_MAX: usize = 1500;
+
+/// A socket's handle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sock(usize);
+
+/// Why a lookup failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// No address yet, or the network named no name server.
+    NoServer,
+    /// The name or the server's answer ([`dns::Error`]).
+    Dns(dns::Error),
+    /// No server answered.
+    TimedOut,
+}
+
+/// What the stack has done, counted.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Stats {
+    /// IPv4 packets taken.
+    pub taken: u32,
+    /// Packets not for us, broken, or for no socket.
+    pub dropped: u32,
+    /// Echo requests answered.
+    pub echoed: u32,
+    /// ARP requests sent.
+    pub asked: u32,
+}
+
+/// A DNS lookup under way.
+struct Query {
+    q: [u8; 300],
+    len: usize,
+    port: u16,
+    server: usize,
+    tries: u8,
+    /// When it was last sent (`None`: not yet).
+    at: Option<u64>,
+}
+
+/// One interface's sockets: `N` TCP connections, each with `TX` bytes to
+/// send and `RX` received.
+pub struct Stack<const N: usize, const TX: usize, const RX: usize> {
+    mac: Mac,
+    lease: Option<Lease>,
+    arp: arp::Cache,
+    /// The hop asked for and when.
+    asked: Option<(Ip, u64)>,
+    socks: [Option<Tcp<TX, RX>>; N],
+    query: Option<Query>,
+    resolved: Option<Result<Ip, Error>>,
+    /// An echo answer waiting: to whom, the packet, its length.
+    echo: Option<(Ip, [u8; ECHO_MAX], usize)>,
+    id: u16,
+    /// What it has done.
+    pub stats: Stats,
+}
+
+impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
+    /// An interface at link address `mac`, with no address yet.
+    #[must_use]
+    pub fn new(mac: Mac) -> Self {
+        Self {
+            mac,
+            lease: None,
+            arp: arp::Cache::default(),
+            asked: None,
+            socks: [const { None }; N],
+            query: None,
+            resolved: None,
+            echo: None,
+            id: 1,
+            stats: Stats::default(),
+        }
+    }
+
+    /// The address (from DHCP), or none: every socket is closed when it
+    /// changes, as their packets would carry the old one.
+    pub fn set_lease(&mut self, lease: Option<Lease>) {
+        if self.lease.map(|l| l.addr) != lease.map(|l| l.addr) {
+            self.socks = [const { None }; N];
+            self.query = None;
+            self.echo = None;
+        }
+        self.lease = lease;
+    }
+
+    /// A TCP connection to `remote` from our `port` with first sequence
+    /// `iss` (both random, ADR-0029); `None` with no address or no free
+    /// socket.
+    pub fn connect(&mut self, remote: (Ip, u16), port: u16, iss: u32) -> Option<Sock> {
+        let me = self.lease?.addr;
+        let k = self.socks.iter().position(Option::is_none)?;
+        self.socks[k] = Some(Tcp::connect((me, port), remote, iss));
+        Some(Sock(k))
+    }
+
+    /// The connection behind `s` (write, read, close, its state).
+    pub fn tcp(&mut self, s: Sock) -> Option<&mut Tcp<TX, RX>> {
+        self.socks.get_mut(s.0)?.as_mut()
+    }
+
+    /// The socket given back (its connection forgotten, closed or not).
+    pub fn release(&mut self, s: Sock) {
+        if let Some(k) = self.socks.get_mut(s.0) {
+            *k = None;
+        }
+    }
+
+    /// Looks up `name`'s IPv4 address from our `port` with query `id` and
+    /// DNS-0x20 `case` (all three random); one lookup at a time, a new one
+    /// replacing the old. Its answer comes from [`Stack::resolved`].
+    ///
+    /// # Errors
+    ///
+    /// No server to ask, or the name is malformed.
+    pub fn resolve(&mut self, name: &str, (id, case, port): (u16, u64, u16)) -> Result<(), Error> {
+        let l = self.lease.ok_or(Error::NoServer)?;
+        let server = l
+            .dns
+            .iter()
+            .position(Option::is_some)
+            .ok_or(Error::NoServer)?;
+        let mut q = [0u8; 300];
+        let len = dns::query(name, id, case, &mut q).map_err(Error::Dns)?;
+        self.query = Some(Query {
+            q,
+            len,
+            port,
+            server,
+            tries: 0,
+            at: None,
+        });
+        self.resolved = None;
+        Ok(())
+    }
+
+    /// The lookup's answer, once (`None`: none yet).
+    pub fn resolved(&mut self) -> Option<Result<Ip, Error>> {
+        self.resolved.take()
+    }
+
+    /// A payload the link received (`ethertype`), at `now` ms.
+    pub fn input(&mut self, ethertype: u16, payload: &[u8], now: u64) {
+        let Some(l) = self.lease else { return };
+        match ethertype {
+            ethertype::ARP => {
+                if let Some(a) = Arp::parse(payload)
+                    && a.tpa == l.addr
+                {
+                    self.arp.heard(a.spa, a.sha, now as u32);
+                    if self.asked.is_some_and(|(ip, _)| ip == a.spa) {
+                        self.asked = None;
+                    }
+                }
+            }
+            ethertype::IPV4 => self.ipv4(&l, payload, now),
+            _ => {}
+        }
+    }
+
+    fn ipv4(&mut self, l: &Lease, payload: &[u8], now: u64) {
+        let Ok(p) = ip::parse(payload) else {
+            self.stats.dropped += 1;
+            return;
+        };
+        let broadcast = p.dst == [255; 4] || p.dst == subnet_broadcast(l);
+        if p.dst != l.addr && !broadcast {
+            self.stats.dropped += 1;
+            return;
+        }
+        self.stats.taken += 1;
+        match p.proto {
+            ip::proto::ICMP => {
+                if let Ok((false, ident, seq, data)) = ip::parse_echo(&p)
+                    && !broadcast
+                    && self.echo.is_none()
+                {
+                    let mut b = [0u8; ECHO_MAX];
+                    self.id = self.id.wrapping_add(1);
+                    if let Some(n) =
+                        ip::echo(&mut b, (l.addr, p.src), true, (ident, seq), self.id, data)
+                    {
+                        self.echo = Some((p.src, b, n));
+                        self.stats.echoed += 1;
+                    }
+                }
+            }
+            ip::proto::UDP => {
+                let Ok((sport, dport, msg)) = ip::parse_udp(&p) else {
+                    self.stats.dropped += 1;
+                    return;
+                };
+                let Some(q) = self.query.as_ref() else {
+                    self.stats.dropped += 1;
+                    return;
+                };
+                if sport != 53 || dport != q.port || Some(p.src) != l.dns[q.server] {
+                    self.stats.dropped += 1;
+                    return;
+                }
+                let mut addrs = [[0u8; 4]; 4];
+                match dns::answer(&q.q[..q.len], msg, &mut addrs) {
+                    Ok((0, _)) => self.resolved = Some(Err(Error::Dns(dns::Error::Server(3)))),
+                    Ok(_) => self.resolved = Some(Ok(addrs[0])),
+                    // not ours (another ID or question): still waiting
+                    Err(dns::Error::NotOurs) => return,
+                    Err(e) => self.resolved = Some(Err(Error::Dns(e))),
+                }
+                self.query = None;
+            }
+            tcp::PROTO => {
+                for s in self.socks.iter_mut().flatten() {
+                    s.input(now, &p);
+                }
+            }
+            _ => self.stats.dropped += 1,
+        }
+    }
+
+    /// The link address `dst`'s packets go to, `None` until ARP has it
+    /// (the request goes out from [`Stack::poll`]).
+    fn hop(&self, dst: Ip, now: u64) -> Result<Mac, Ip> {
+        let Some(l) = self.lease else { return Err(dst) };
+        if dst == [255; 4] || dst == subnet_broadcast(&l) {
+            return Ok([0xFF; 6]);
+        }
+        let on_link = (0..4).all(|i| dst[i] & l.mask[i] == l.addr[i] & l.mask[i]);
+        let hop = if on_link {
+            dst
+        } else {
+            l.router.unwrap_or(dst)
+        };
+        self.arp.get(hop, now as u32).ok_or(hop)
+    }
+
+    /// ARP for `hop` into `out`, unless asked within [`ARP_RETRY_MS`].
+    fn ask(&mut self, hop: Ip, now: u64, out: &mut [u8]) -> Option<(Mac, u16, usize)> {
+        if self
+            .asked
+            .is_some_and(|(ip, at)| ip == hop && now.saturating_sub(at) < ARP_RETRY_MS)
+        {
+            return None;
+        }
+        let me = self.lease?.addr;
+        let b = out.get_mut(..arp::LEN)?;
+        Arp::request(self.mac, me, hop).write(b);
+        self.asked = Some((hop, now));
+        self.stats.asked += 1;
+        Some(([0xFF; 6], ethertype::ARP, arp::LEN))
+    }
+
+    /// The next payload to send at `now` ms into `out` (call until
+    /// `None`): the link address it goes to, its ethertype, its length.
+    pub fn poll(&mut self, now: u64, out: &mut [u8]) -> Option<(Mac, u16, usize)> {
+        let l = self.lease?;
+        // an echo answer first
+        if let Some((to, b, n)) = &self.echo {
+            let (to, n) = (*to, *n);
+            match self.hop(to, now) {
+                Ok(mac) if n <= out.len() => {
+                    out[..n].copy_from_slice(&b[..n]);
+                    self.echo = None;
+                    return Some((mac, ethertype::IPV4, n));
+                }
+                Ok(_) => self.echo = None,
+                Err(hop) => {
+                    if let Some(a) = self.ask(hop, now, out) {
+                        return Some(a);
+                    }
+                }
+            }
+        }
+        // the lookup, sent or sent again
+        if let Some(r) = self.dns_poll(&l, now, out) {
+            return Some(r);
+        }
+        // the connections whose hop is known
+        for k in 0..N {
+            let Some(s) = self.socks[k].as_ref() else {
+                continue;
+            };
+            match self.hop(s.remote().0, now) {
+                Ok(mac) => {
+                    if let Some(n) = self.socks[k].as_mut().and_then(|s| s.poll(now, out)) {
+                        return Some((mac, ethertype::IPV4, n));
+                    }
+                }
+                Err(hop) => {
+                    if let Some(a) = self.ask(hop, now, out) {
+                        return Some(a);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn dns_poll(&mut self, l: &Lease, now: u64, out: &mut [u8]) -> Option<(Mac, u16, usize)> {
+        let q = self.query.as_mut()?;
+        if q.at.is_some_and(|at| now.saturating_sub(at) < DNS_RETRY_MS) {
+            return None;
+        }
+        if q.tries >= DNS_TRIES {
+            // the next server, or the end
+            match l.dns.iter().skip(q.server + 1).position(Option::is_some) {
+                Some(k) => {
+                    q.server += 1 + k;
+                    q.tries = 0;
+                }
+                None => {
+                    self.query = None;
+                    self.resolved = Some(Err(Error::TimedOut));
+                    return None;
+                }
+            }
+        }
+        let server = l.dns[q.server]?;
+        let (port, len) = (q.port, q.len);
+        match self.hop(server, now) {
+            Ok(mac) => {
+                self.id = self.id.wrapping_add(1);
+                let q = self.query.as_mut()?;
+                let n = ip::udp(out, (l.addr, port), (server, 53), self.id, &q.q[..len])?;
+                q.tries += 1;
+                q.at = Some(now);
+                Some((mac, ethertype::IPV4, n))
+            }
+            Err(hop) => self.ask(hop, now, out),
+        }
+    }
+
+    /// When [`Stack::poll`] next has something to do on time alone (ms).
+    #[must_use]
+    pub fn timer(&self) -> Option<u64> {
+        let mut t = self.socks.iter().flatten().filter_map(Tcp::timer).min();
+        let mut at = |v: u64| t = Some(t.map_or(v, |x| x.min(v)));
+        if let Some(q) = &self.query {
+            at(q.at.map_or(0, |a| a + DNS_RETRY_MS));
+        }
+        if let Some((_, a)) = self.asked {
+            at(a + ARP_RETRY_MS);
+        }
+        if self.echo.is_some() {
+            at(0);
+        }
+        t
+    }
+}
+
+/// The subnet's broadcast address.
+fn subnet_broadcast(l: &Lease) -> Ip {
+    let mut b = l.addr;
+    for i in 0..4 {
+        b[i] |= !l.mask[i];
+    }
+    b
+}
+
+#[cfg(test)]
+#[path = "stack_tests.rs"]
+mod tests;
