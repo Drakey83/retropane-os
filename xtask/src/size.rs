@@ -1006,7 +1006,16 @@ pub const BUDGETS: &[Budget] = &[
         // (Claude's call, the same delegation): the same code in emu-today's
         // replay-and-profile build measures 1,472,788 B, 276 B past 1438
         // (the profiler's hooks sit beside R667's new paths); nothing new.
-        max_load: 1439 * 1024,
+        // 1440 KiB on 2026-12-10 (Claude's call, the owner's delegation
+        // 2026-11-30): rp-hid reads every controller axis with its range
+        // (X to dial, DirectInput's order) for the device database's
+        // controller maps (the owner: "work on both of these");
+        // 1,473,728 B measured (+0.2 KB). 1441 KiB the same day (same
+        // call): a voice link a secure headset asks for itself (its
+        // button) accepted, and a voice link's completion kept out of the
+        // link table (a plain SCO call's end no longer drops the headset);
+        // 1,474,664 B measured.
+        max_load: 1441 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1093,7 +1102,9 @@ pub const BUDGETS: &[Budget] = &[
         // delivered-byte ring the music's rate control reads; 331,612 B
         // measured. Missed for six commits: `cargo xtask load` checks only
         // the image it sends (R672), so rp-today's size went unseen.
-        max_zero: 324 * 1024,
+        // 325 KiB the same day (same call): each input layout's 64
+        // fields keep their logical maximum; 331,900 B measured.
+        max_zero: 325 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1646,11 +1657,15 @@ pub const BUDGETS: &[Budget] = &[
     // (its SDP record read into a layout, its reports shown) and step 11's
     // echo stream; 141,804 B measured. 188 KiB (2026-12-10, test image;
     // Claude's call): the bond sealed on the card (ADR-0033 R6: FAT's
-    // writes, ChaCha20-Poly1305); 174,132 B measured.
+    // writes, ChaCha20-Poly1305); 174,132 B measured. 196 KiB and 26 KiB
+    // zeroed (2026-12-10, test image; Claude's call): the controller's
+    // Device ID read from SDP and the controller list (SDL_GameControllerDB
+    // packed, rp-devdb) streamed from the card, its map applied to each
+    // report; 195,112 B and 24,536 B measured.
     Budget {
         image: "rp-bthid",
-        max_load: 188 * 1024,
-        max_zero: 24 * 1024,
+        max_load: 196 * 1024,
+        max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,

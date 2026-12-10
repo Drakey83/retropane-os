@@ -115,6 +115,36 @@ fn noise_wait(line: &mut rt::IrqLine) -> bool {
     true
 }
 
+/// Syncs to a fresh tick: the match armed `margin` ticks past the count
+/// read, 2 first and doubled to 64 while the count has already reached it
+/// when it's armed (an interrupt or a slow bus between the read and the
+/// write; the emulator's time is the PC's). A passed match never fires, so
+/// each try is checked as it's armed ([`OstChannels::arm_match_ahead`])
+/// instead of waited out (R669: one try lost every emulator run; the
+/// emulator's rp-v0.50.0 timer, met only on the wrap as the PXA27x does,
+/// left even four tries failing, 2026-12-10). The tick's time is `at`.
+///
+/// [`OstChannels::arm_match_ahead`]: rp_hal_pxa27x::soc::OstChannels::arm_match_ahead
+fn noise_sync(
+    ost: &mut rp_hal_pxa27x::soc::OstChannels<Mmio>,
+    line: &mut rt::IrqLine,
+    at: &mut u32,
+) -> bool {
+    let mut margin = 2u32;
+    while margin <= 64 {
+        rt::irq_disable();
+        *at = ost.count(NOISE_CH).wrapping_add(margin);
+        let ahead = ost.arm_match_ahead(NOISE_CH, *at);
+        line.done();
+        rt::irq_enable();
+        if ahead && noise_wait(line) {
+            return true;
+        }
+        margin *= 2;
+    }
+    false
+}
+
 /// Misses in a row after which the crystal's ticks count as stopped.
 const MISSES_IN_ROW: u32 = 100;
 
@@ -198,28 +228,8 @@ impl Seeding {
         rt::disarm_run_limit();
         let (ost, line) = (&mut self.ost, &mut self.line);
         let _ = line.take();
-        let mut at = ost.count(NOISE_CH).wrapping_add(2);
-        rt::irq_disable();
-        ost.arm_match(NOISE_CH, at);
-        line.done();
-        rt::irq_enable();
-        let mut ok = noise_wait(line);
-        // The first match two ticks ahead can already be past when it's
-        // armed (an interrupt or a slow bus between the read and the write;
-        // the emulator's time is the PC's): a passed match never fires, so
-        // it's re-armed from a fresh count, up to 4 tries, as rp-noise's
-        // sync does (R669: one try lost every emulator run).
-        for _ in 1..4 {
-            if ok {
-                break;
-            }
-            rt::irq_disable();
-            at = ost.count(NOISE_CH).wrapping_add(2);
-            ost.arm_match(NOISE_CH, at);
-            line.done();
-            rt::irq_enable();
-            ok = noise_wait(line);
-        }
+        let mut at = 0;
+        let mut ok = noise_sync(ost, line, &mut at);
         if !ok {
             // what the timer saw: is the channel counting, did it match,
             // may it interrupt, and did the controller see it
@@ -249,23 +259,20 @@ impl Seeding {
         while ok && self.pool.samples() < end {
             rt::irq_disable();
             at = at.wrapping_add(self.step);
-            ost.arm_match(NOISE_CH, at);
+            let ahead = ost.arm_match_ahead(NOISE_CH, at);
             line.done();
             rt::irq_enable();
             if self.pool.samples() % 4096 == 0 {
                 rt::check_in();
             }
-            if !noise_wait(line) {
-                // a match already past: resynchronised, not counted
+            // a match the count had already reached never fires (it would
+            // wait for the counter to wrap): known at once, not waited out
+            if !ahead || !noise_wait(line) {
+                // resynchronised, not counted
                 self.missed += 1;
                 in_row += 1;
                 self.step = (self.step * 2).min(16);
-                rt::irq_disable();
-                at = ost.count(NOISE_CH).wrapping_add(2);
-                ost.arm_match(NOISE_CH, at);
-                line.done();
-                rt::irq_enable();
-                ok = in_row < MISSES_IN_ROW && noise_wait(line);
+                ok = in_row < MISSES_IN_ROW && noise_sync(ost, line, &mut at);
                 prev = rt::last_irq_cycles();
                 continue;
             }

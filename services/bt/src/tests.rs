@@ -589,6 +589,106 @@ mod links {
         )
     }
 
+    /// A headset that misses pages (the A50, bta2dp-0023: found, then
+    /// page timeout 0x04): each failure frees the link's place, so the host
+    /// pages again, here three misses and then an answer, with one place.
+    #[test]
+    fn a_headset_that_misses_pages_is_paged_again_and_pairs() {
+        let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
+        let mut pin = [0u8; 16];
+        pin[..4].copy_from_slice(b"0000");
+        l.pair(Some(Pairing {
+            addr: Some(KB),
+            pin,
+            len: 4,
+        }));
+        let mut out = [0u8; 64];
+        for status in [0x04, 0x08, 0x04] {
+            let n = l
+                .connect(&KB, 1, Some(0x1234), &mut out)
+                .expect("its place free again");
+            assert_eq!(out[1..3], op::CREATE_CONNECTION.to_le_bytes());
+            assert_eq!(n, 4 + 13);
+            let (_, notes) = run(&mut l, &mut s, &complete(status, 0, &KB));
+            assert_eq!(notes, [Note::Refused(KB, status)]);
+        }
+        l.connect(&KB, 1, Some(0x1234), &mut out)
+            .expect("a fourth page");
+        let (sent, notes) = run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+        assert_eq!(notes, [Note::Connected(0x0C, KB)]);
+        assert_eq!(sent, cmd(op::AUTHENTICATE, &[0x0C, 0]));
+        // and with its place taken, a fifth page is refused, not queued
+        assert!(l.connect(&KB, 1, None, &mut out).is_err());
+    }
+
+    /// A plain SCO voice link to a connected headset completes with
+    /// Connection Complete too (link type 0): the headset's data link keeps
+    /// its handle and state, nothing is authenticated, and the voice link's
+    /// end is no device gone.
+    #[test]
+    fn a_voice_links_completion_never_replaces_the_data_link() {
+        let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
+        let mut pin = [0u8; 16];
+        pin[..4].copy_from_slice(b"0000");
+        l.pair(Some(Pairing {
+            addr: Some(KB),
+            pin,
+            len: 4,
+        }));
+        let mut out = [0u8; 64];
+        l.connect(&KB, 1, None, &mut out).expect("a page");
+        let (_, notes) = run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+        assert_eq!(notes, [Note::Connected(0x0C, KB)]);
+        for (status, kind) in [(0, 0u8), (0, 2), (0x0D, 0)] {
+            let sco = event(
+                ev::CONN_COMPLETE,
+                &[&[status][..], &0x20u16.to_le_bytes(), &KB, &[kind, 0]].concat(),
+            );
+            let (sent, notes) = run(&mut l, &mut s, &sco);
+            assert!(
+                sent.is_empty() && notes.is_empty(),
+                "type {kind} status {status:#x}"
+            );
+        }
+        let (_, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::DISCONN_COMPLETE, &[0, 0x20, 0, 0x16]),
+        );
+        assert!(notes.is_empty(), "the voice link's end is no device gone");
+        // the data link still authenticating at its own handle: its
+        // authentication goes on to encryption
+        let (sent, _) = run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0, 0x0C, 0]));
+        assert_eq!(sent, cmd(op::ENCRYPT, &[0x0C, 0, 1]));
+        // a voice link asked for before the link is secure: turned away
+        let (sent, notes) = run(&mut l, &mut s, &conn_req(&KB, 0));
+        assert_eq!(
+            sent,
+            cmd(op::REJECT, &[&KB[..], &[reason::UNKNOWN]].concat())
+        );
+        assert!(notes.is_empty());
+        let (_, notes) = run(
+            &mut l,
+            &mut s,
+            &event(ev::ENCRYPTION_CHANGE, &[0, 0x0C, 0, 1]),
+        );
+        assert_eq!(notes, [Note::Secure(0x0C, KB)]);
+        // once secure, the headset's own voice link (its button), SCO or
+        // eSCO, is accepted with ours settings; a stranger's turned away;
+        // neither is a note
+        for kind in [0, 2] {
+            let (sent, notes) = run(&mut l, &mut s, &conn_req(&KB, kind));
+            assert_eq!(sent, cmd(crate::sco::op::ACCEPT, &crate::sco::accept(&KB)));
+            assert!(notes.is_empty());
+            let (sent, notes) = run(&mut l, &mut s, &conn_req(&STRANGER, kind));
+            assert_eq!(
+                sent,
+                cmd(op::REJECT, &[&STRANGER[..], &[reason::UNKNOWN]].concat())
+            );
+            assert!(notes.is_empty());
+        }
+    }
+
     #[test]
     fn a_stranger_is_turned_away_and_never_asked_for_a_pin() {
         let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
@@ -720,14 +820,17 @@ mod links {
     }
 
     #[test]
-    fn a_voice_link_or_a_full_table_is_refused_for_room() {
+    fn a_voice_link_without_a_secure_link_or_a_full_table_is_refused() {
         let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
         s.keep(&KB, &KEY);
-        let (out, _) = run(&mut l, &mut s, &conn_req(&KB, 0));
+        // a voice link needs a secure data link first: even a bonded
+        // device's is turned away without one (and no note says it refused)
+        let (out, notes) = run(&mut l, &mut s, &conn_req(&KB, 0));
         assert_eq!(
             out,
-            cmd(op::REJECT, &[&KB[..], &[reason::NO_ROOM]].concat())
+            cmd(op::REJECT, &[&KB[..], &[reason::UNKNOWN]].concat())
         );
+        assert!(notes.is_empty());
         run(&mut l, &mut s, &conn_req(&KB, 1));
         let other: Addr = [7; 6];
         s.keep(&other, &KEY);
@@ -2834,4 +2937,24 @@ mod a2dp_rate_sim {
         assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
         assert!(settled(&o) >= 14, "{:?}", o.bitpools);
     }
+}
+
+/// A Device ID record's IDs read (a PS4 controller's 054C:09CC), and a
+/// record without them, or with one too wide, gives none.
+#[test]
+fn device_ids_are_read_from_a_device_id_record() {
+    use crate::sdp;
+    // record: 0x0201 = uint16 0x054C, 0x0202 = uint16 0x09CC
+    let rec = [
+        0x09, 0x02, 0x01, 0x09, 0x05, 0x4C, 0x09, 0x02, 0x02, 0x09, 0x09, 0xCC,
+    ];
+    let lists = [&[0x35, 14, 0x35, 12][..], &rec[..]].concat();
+    let got: Vec<_> = sdp::records(&lists).filter_map(sdp::device_ids).collect();
+    assert_eq!(got, [(0x054C, 0x09CC)]);
+    assert_eq!(sdp::device_ids(&rec[..6]), None);
+    // a 32-bit value past u16 is not an ID
+    let wide = [
+        0x09, 0x02, 0x01, 0x0A, 0, 1, 0, 0, 0x09, 0x02, 0x02, 0x09, 0, 1,
+    ];
+    assert_eq!(sdp::device_ids(&wide), None);
 }

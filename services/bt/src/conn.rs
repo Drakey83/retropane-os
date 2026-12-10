@@ -290,6 +290,23 @@ impl<const N: usize> Links<N> {
                 let (Some(a), Some(&kind)) = (addr_at(d, 0), d.get(9)) else {
                     return Ok(0);
                 };
+                // a voice link (SCO 0, eSCO 2) asked for by a device whose
+                // data link is secure: its call (a headset's button);
+                // anyone else's turned away without a note (no device
+                // refused anything)
+                if kind != 1 {
+                    let ours = self
+                        .links
+                        .iter()
+                        .flatten()
+                        .any(|l| l.addr == a && l.state == State::Secure);
+                    if ours {
+                        o.cmd(crate::sco::op::ACCEPT, &[&crate::sco::accept(&a)])?;
+                    } else {
+                        o.cmd(op::REJECT, &[&a, &[reason::UNKNOWN]])?;
+                    }
+                    return Ok(o.n);
+                }
                 let free = self.links.iter().position(Option::is_none);
                 let wanted = bonds.key(&a).is_some() || self.pairing_with(&a).is_some();
                 match (kind, wanted, free) {
@@ -318,6 +335,15 @@ impl<const N: usize> Links<N> {
                 else {
                     return Ok(0);
                 };
+                // a voice link (SCO, type 0) completes with this event too
+                // (eSCO with its own): it's the call's, never a data link
+                // (emu-bthfp 2026-12-10: a plain SCO call's completion
+                // replaced the headset's link and asked to authenticate
+                // the voice handle; when the call ended the host thought
+                // the headset gone)
+                if d.get(9) != Some(&1) {
+                    return Ok(0);
+                }
                 let Some(i) = self.by_addr(&a) else {
                     return Ok(0);
                 };

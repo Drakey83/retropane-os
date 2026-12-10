@@ -75,6 +75,8 @@ pub struct Field {
     pub signed: bool,
     /// The logical minimum (an array's values count usages from it).
     pub min: i32,
+    /// The logical maximum (an axis's far end, for its centre and scale).
+    pub max: i32,
 }
 
 /// A device's input fields.
@@ -93,6 +95,7 @@ struct Global {
     count: u32,
     id: u8,
     min: i32,
+    max: i32,
 }
 
 fn sval(d: &[u8]) -> i32 {
@@ -125,10 +128,32 @@ impl Layout {
                 relative: false,
                 signed: false,
                 min: 0,
+                max: 0,
             }; FIELDS],
             n: 0,
             ids: false,
         }
+    }
+
+    /// The absolute axes this device sends ([`State::axes`]' slots) and
+    /// their ranges.
+    #[must_use]
+    pub fn axes(&self) -> Axes {
+        let mut a = Axes::default();
+        for f in self
+            .fields()
+            .iter()
+            .filter(|f| f.page == page::DESKTOP && !f.relative && !f.array)
+        {
+            for u in f.usage..=f.usage_max {
+                if let Some(i) = axis_slot(u) {
+                    a.present |= 1 << i;
+                    a.min[i] = f.min;
+                    a.max[i] = f.max;
+                }
+            }
+        }
+        a
     }
 
     /// The fields.
@@ -147,6 +172,21 @@ impl Layout {
     /// Reads a report descriptor.
     pub fn parse(desc: &[u8]) -> Result<Self, Error> {
         let mut l = Self::empty();
+        l.parse_into(desc)?;
+        Ok(l)
+    }
+
+    /// [`parse`](Self::parse) into this layout, in place: a caller keeping
+    /// its layout in its own state builds no second copy on its stack (the
+    /// layout and the parse's tables once made a 4 KiB frame, rp-bthid
+    /// 2026-12-10). On an error the layout holds what was read so far.
+    #[inline(never)]
+    pub fn parse_into(&mut self, desc: &[u8]) -> Result<(), Error> {
+        // cleared in place: fields past `n` are never read (a fresh
+        // empty layout built here and copied in cost 1.8 KB of stack)
+        self.n = 0;
+        self.ids = false;
+        let l = self;
         let mut g = Global::default();
         let mut stack = [Global::default(); 4];
         let mut sp = 0;
@@ -155,8 +195,9 @@ impl Layout {
         let mut usages = [0u16; 16];
         let mut nu = 0usize;
         let (mut umin, mut umax) = (None::<u16>, None::<u16>);
-        // Bits so far in each report ID's input report (IDs 0-255).
-        let mut bits = [0u32; 256];
+        // Bits so far in each report ID's input report (IDs 0-255), held
+        // to u16: past MAX_REPORT's 512 bits a field is skipped anyway.
+        let mut bits = [0u16; 256];
         let mut b = desc;
         while let Some((&h, rest)) = b.split_first() {
             if h == 0xFE {
@@ -171,9 +212,9 @@ impl Layout {
                 (0, 0x8) => {
                     let flags = uval(d);
                     let total = g.size.saturating_mul(g.count);
-                    let start = bits[usize::from(g.id)];
+                    let start = u32::from(bits[usize::from(g.id)]);
                     let end = start.saturating_add(total);
-                    bits[usize::from(g.id)] = end;
+                    bits[usize::from(g.id)] = end.min(u32::from(u16::MAX)) as u16;
                     // A field past MAX_REPORT (or wider than 32 bits) is
                     // skipped, not the descriptor: a PS4 controller also
                     // describes 77-byte and longer reports (its motion and
@@ -201,6 +242,7 @@ impl Layout {
                             relative: flags & 4 != 0,
                             signed: g.min < 0,
                             min: g.min,
+                            max: g.max,
                             ..Field::default()
                         };
                         if array || umin.is_some() {
@@ -255,6 +297,9 @@ impl Layout {
                 // Global items.
                 (1, 0x0) => g.page = uval(d) as u16,
                 (1, 0x1) => g.min = sval(d),
+                // read signed only when the minimum is (0..255 in a byte
+                // is 255, not -1)
+                (1, 0x2) => g.max = if g.min < 0 { sval(d) } else { uval(d) as i32 },
                 (1, 0x7) => g.size = uval(d),
                 (1, 0x8) => {
                     let id = uval(d);
@@ -289,7 +334,7 @@ impl Layout {
         if depth != 0 {
             return Err(Error::Malformed);
         }
-        Ok(l)
+        Ok(())
     }
 
     /// The boot keyboard's report (modifiers, a reserved byte, six keys).
@@ -415,6 +460,33 @@ pub struct State {
     pub rx: i32,
     /// The right trigger's pull.
     pub ry: i32,
+    /// Every absolute axis as sent, in the order Windows' DirectInput
+    /// numbers them (and SDL's controller database with it): X, Y, Z, Rx,
+    /// Ry, Rz, slider, dial. [`Layout::axes`] says which are there.
+    pub axes: [i32; AXES],
+}
+
+/// Axes kept in [`State::axes`].
+pub const AXES: usize = 8;
+
+/// Which of [`State::axes`] a device has, and each one's range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Axes {
+    /// A bit for each axis the device sends (bit 0 X).
+    pub present: u8,
+    /// Each axis's logical minimum.
+    pub min: [i32; AXES],
+    /// Each axis's logical maximum.
+    pub max: [i32; AXES],
+}
+
+/// [`State::axes`]' slot for a generic desktop usage (X 0x30 to dial 0x37).
+#[must_use]
+pub const fn axis_slot(usage: u16) -> Option<usize> {
+    match usage {
+        0x30..=0x37 => Some((usage - 0x30) as usize),
+        _ => None,
+    }
 }
 
 /// [`State::hat`] with the D-pad released.
@@ -435,6 +507,7 @@ impl Default for State {
             rz: 0,
             rx: 0,
             ry: 0,
+            axes: [0; AXES],
         }
     }
 }
@@ -511,6 +584,18 @@ pub fn read(l: &Layout, report: &[u8]) -> Result<State, Skip> {
             match (f.page, u) {
                 (page::KEYS, _) if v != 0 => s.set_key(u32::from(u)),
                 (page::BUTTONS, 1..=32) if v != 0 => s.buttons |= 1 << (u - 1),
+                (page::DESKTOP, 0x30..=0x37) if !f.relative => {
+                    s.axes[usize::from(u - 0x30)] = sv;
+                    match u {
+                        0x30 => s.dx = sv,
+                        0x31 => s.dy = sv,
+                        0x32 => s.z = sv,
+                        0x33 => s.rx = sv,
+                        0x34 => s.ry = sv,
+                        0x35 => s.rz = sv,
+                        _ => {}
+                    }
+                }
                 (page::DESKTOP, 0x30) => s.dx = sv,
                 (page::DESKTOP, 0x31) => s.dy = sv,
                 (page::DESKTOP, 0x38) => s.wheel = sv,

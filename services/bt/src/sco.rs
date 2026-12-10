@@ -19,6 +19,9 @@ pub mod op {
     pub const SETUP: u16 = 0x0428;
     /// HCI_Add_SCO_Connection (Bluetooth 1.1, the fallback).
     pub const ADD_SCO: u16 = 0x0407;
+    /// HCI_Accept_Synchronous_Connection_Request (Bluetooth 1.2: answers
+    /// a SCO or an eSCO request alike).
+    pub const ACCEPT: u16 = 0x0429;
     /// HCI_Write_Voice_Setting.
     pub const VOICE_SETTING: u16 = 0x0C26;
 }
@@ -50,6 +53,22 @@ pub fn setup(acl: u16) -> [u8; 17] {
     p[12..14].copy_from_slice(&VOICE.to_le_bytes());
     p[14] = 0xFF;
     p[15..17].copy_from_slice(&PACKETS.to_le_bytes());
+    p
+}
+
+/// HCI_Accept_Synchronous_Connection_Request's parameters for a voice
+/// link device `addr` asked for (a headset's button, HSP and HFP): the
+/// same rate, voice setting and packet types as [`setup`].
+#[must_use]
+pub fn accept(addr: &crate::Addr) -> [u8; 21] {
+    let mut p = [0u8; 21];
+    p[0..6].copy_from_slice(addr);
+    p[6..10].copy_from_slice(&RATE.to_le_bytes());
+    p[10..14].copy_from_slice(&RATE.to_le_bytes());
+    p[14..16].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    p[16..18].copy_from_slice(&VOICE.to_le_bytes());
+    p[18] = 0xFF;
+    p[19..21].copy_from_slice(&PACKETS.to_le_bytes());
     p
 }
 

@@ -11,6 +11,7 @@ publish.workspace = true
 rp-bt = { path = "../bt" }
 rp-bt-x51v = { path = "../bt-x51v" }
 rp-hid = { path = "../hid" }
+rp-devdb = { path = "../devdb" }
 rp-image = { path = "../../boot/image" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }

@@ -325,6 +325,7 @@ dependencies = [
  "rp-bt",
  "rp-bt-x51v",
  "rp-crypto",
+ "rp-devdb",
  "rp-drv-brf6150",
  "rp-drv-mbx-display",
  "rp-hal-pxa27x",
@@ -463,6 +464,13 @@ dependencies = [
  "rp-hal-x51v",
  "rp-image",
  "rp-vram-map",
+]
+
+[[package]]
+name = "rp-devdb"
+version = "0.0.0"
+dependencies = [
+ "rp-hid",
 ]
 
 [[package]]
@@ -1738,6 +1746,7 @@ dependencies = [
  "rp-bt",
  "rp-capture",
  "rp-crypto",
+ "rp-devdb",
  "rp-display-cal",
  "rp-draw",
  "rp-drv-mbx-display",

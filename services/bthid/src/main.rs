@@ -101,6 +101,10 @@ mod image {
     /// a device may refuse a large one), how many in flight, and the rate
     /// a high-quality A2DP stream needs (SBC at bitpool 53, 44.1 kHz
     /// stereo, 328 kbps, with its headers about 345).
+    /// The controller list on the card (`cargo xtask devdb` packs it from
+    /// SDL_GameControllerDB).
+    const PADS_PATH: &str = "RetroPane/bt/pads.rpdb";
+
     const STREAM: (u64, u32, &[usize], u64) = (5_000, 3, &[600, 300, 44], 345);
 
     /// What was found.
@@ -141,6 +145,12 @@ mod image {
         tid: u16,
         /// The controller's layout, from its report descriptor.
         layout: Option<Layout>,
+        /// Its Device ID record's vendor and product, asked for once the
+        /// HID record is read (`asking_ids`), and the controller list's
+        /// map for them.
+        ids: Option<(u16, u16)>,
+        asking_ids: bool,
+        map: Option<rp_devdb::Pad>,
         /// The device paired.
         found: Option<rp_bt::Addr>,
     }
@@ -160,6 +170,9 @@ mod image {
                 have: 0,
                 tid: 0,
                 layout: None,
+                ids: None,
+                asking_ids: false,
+                map: None,
                 found: None,
             }
         }
@@ -259,10 +272,15 @@ mod image {
             );
             CONTROLLER_PIN.len()
         };
-        if !s
-            .host
-            .pair(out, port, &found, &pin[..len], PAIR_MS, &mut s.frame)
-        {
+        // a keyboard's one PIN, or a controller's fixed ones in turn
+        // (0000 first: a controller wanting 1234 or 8888 pairs untyped)
+        let typed: [&[u8]; 1] = [&pin[..len]];
+        let pins: &[&[u8]] = if s.kind == Kind::Keyboard {
+            &typed
+        } else {
+            &rp_bt_x51v::FIXED_PINS
+        };
+        if !s.host.pair(out, port, &found, pins, PAIR_MS, &mut s.frame) {
             return;
         }
 
@@ -300,6 +318,7 @@ mod image {
             typing(out, port, s, t2);
         } else {
             let _ = writeln!(out, "step 10 of {STEPS}: the controller");
+            look_up(out, port, s);
             let _ = writeln!(
                 out,
                 "  press its buttons and move its sticks: they show here (ends after 10 s untouched)"
@@ -464,7 +483,12 @@ mod image {
         let Some(c) = s.sdp else { return };
         s.tid = s.tid.wrapping_add(1);
         let mut req = [0u8; 40];
-        if let Ok(n) = sdp::request(s.tid, sdp::uuid::HID, 600, cont, &mut req) {
+        let class = if s.asking_ids {
+            sdp::uuid::DEVICE_ID
+        } else {
+            sdp::uuid::HID
+        };
+        if let Ok(n) = sdp::request(s.tid, class, 600, cont, &mut req) {
             s.host.send_on(port, c, &req[..n]);
         }
     }
@@ -500,8 +524,53 @@ mod image {
             ask_sdp(port, s, &cont[..cn]);
             return;
         }
-        read_layout(out, s);
+        if !s.asking_ids {
+            // then its Device ID record, on the same channel: the IDs the
+            // controller list knows it by
+            read_layout(out, s);
+            s.asking_ids = true;
+            s.have = 0;
+            ask_sdp(port, s, &[]);
+            return;
+        }
+        s.ids = sdp::records(&s.lists[..s.have]).find_map(sdp::device_ids);
+        match s.ids {
+            Some((v, p)) => {
+                let _ = writeln!(out, "  its Device ID: vendor {v:04x}, product {p:04x}");
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  no Device ID record: the controller list can't name it"
+                );
+            }
+        }
         described(out, port, s);
+    }
+
+    /// The controller list's map for the controller's IDs, read from the
+    /// card as it streams by (87 KB never held: one 100-byte record at a
+    /// time), into `s.map`.
+    #[inline(never)]
+    fn look_up(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+        let Some((v, p)) = s.ids else { return };
+        let Some(mut card) = port.card() else {
+            let _ = writeln!(out, "  the controller list isn't read: no card");
+            return;
+        };
+        let mut feed = |f: &mut dyn FnMut(&[u8])| card.stream(PADS_PATH, f);
+        match rp_devdb::find_pad_streamed(&mut feed, v, p) {
+            Ok(Some(m)) => {
+                let _ = writeln!(out, "  in the controller list: {}", m.name());
+                s.map = Some(m);
+            }
+            Ok(None) => {
+                let _ = writeln!(out, "  not in the controller list: its own layout only");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "  the controller list ({PADS_PATH}) refused: {e:?}");
+            }
+        }
     }
 
     /// The controller's layout from the SDP lists read so far, into
@@ -586,17 +655,19 @@ mod image {
         {
             let _ = writeln!(out, "  (longer than the bond keeps: the OS asks SDP again)");
         }
-        match Layout::parse(d) {
-            Ok(l) => {
+        // parsed in place in the state: no second layout on the stack
+        let l = s.layout.insert(Layout::empty());
+        match l.parse_into(d) {
+            Ok(()) => {
                 let _ = writeln!(
                     out,
                     "  its layout: {} fields{}",
                     l.fields().len(),
                     if l.ids { ", report IDs" } else { "" }
                 );
-                s.layout = Some(l);
             }
             Err(e) => {
+                s.layout = None;
                 let _ = writeln!(
                     out,
                     "  rp-hid can't read it ({e:?}): the raw reports show instead"
@@ -698,7 +769,18 @@ mod image {
             if pressed || us_since(shown) > 100_000 {
                 shown = rt::ticks();
                 match state {
-                    Some(st) => shown_change(out, &was, &st),
+                    Some(st) => {
+                        shown_change(out, &was, &st);
+                        if let (Some(m), Some(l)) = (s.map.as_ref(), s.layout.as_ref()) {
+                            let ax = l.axes();
+                            let (g, h) = (m.apply(&ax, &st), m.apply(&ax, &was));
+                            for (t, n) in rp_devdb::NAMES.iter().enumerate() {
+                                if g.buttons & !h.buttons & (1 << t) != 0 {
+                                    let _ = writeln!(out, "    (a game sees: {n})");
+                                }
+                            }
+                        }
+                    }
                     None => {
                         let _ = writeln!(out, "  report [{}]", Hex(&r[..len.min(16)]));
                     }

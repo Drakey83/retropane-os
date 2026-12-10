@@ -62,9 +62,66 @@ pub mod host;
 #[cfg(target_os = "none")]
 pub mod service;
 
+/// Pages tried before pairing gives up on a device that doesn't answer:
+/// 10 of 5.12 s each, about the minute pairing waits.
+pub const PAGES: u32 = 10;
+
+/// Whether a failed connection is worth paging again: no answer (page
+/// timeout 0x04, connection timeout 0x08, LMP response timeout 0x22, not
+/// established 0x3E), no room for now (limited resources 0x0D) or a
+/// device's wait between pairings (repeated attempts 0x17), never a
+/// refusal (authentication failed 0x05, PIN missing 0x06, rejected
+/// 0x0D-0x0F's security and address refusals, the user's own "no" 0x13).
+#[must_use]
+pub const fn retry_page(why: u8) -> bool {
+    matches!(why, 0x04 | 0x08 | 0x0D | REPEATED_ATTEMPTS | 0x22 | 0x3E)
+}
+
+/// HCI's "repeated attempts" (0x17): a device's wait between pairings,
+/// doubled at each failed one (the core spec's guard against PIN
+/// guessing): paged again after a longer wait.
+pub const REPEATED_ATTEMPTS: u8 = 0x17;
+
+/// Whether `why` (an HCI status or reason) says the PIN was wrong:
+/// authentication failure (0x05) or PIN or key missing (0x06).
+#[must_use]
+pub const fn wrong_pin(why: u8) -> bool {
+    matches!(why, 0x05 | 0x06)
+}
+
+/// The fixed PINs headsets, speakers and controllers ship with, most
+/// common first (Claude's call, the owner's delegation 2026-11-30: 0000
+/// is the Bluetooth SIG's suggested default and nearly every headset's;
+/// 1234, 1111 and 8888 are the others printed in manuals). Tried in turn
+/// on a refusal, so none has to be typed: Windows Mobile asks the user,
+/// BlueZ and Android guess one PIN from a list by name.
+pub const FIXED_PINS: [&[u8]; 4] = [b"0000", b"1234", b"1111", b"8888"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_silence_is_paged_again_never_a_refusal() {
+        for why in [0x04, 0x08, 0x0D, 0x17, 0x22, 0x3E] {
+            assert!(retry_page(why), "{why:#04x}");
+            assert!(!wrong_pin(why), "{why:#04x}");
+        }
+        // a wrong PIN is never paged again with the same PIN: the next
+        // fixed one is tried instead
+        for why in [0x05, 0x06] {
+            assert!(wrong_pin(why) && !retry_page(why), "{why:#04x}");
+        }
+        assert_eq!(FIXED_PINS[0], b"0000");
+        assert!(
+            FIXED_PINS
+                .iter()
+                .all(|p| p.len() == 4 && p.iter().all(u8::is_ascii_digit))
+        );
+        for why in [0x00, 0x05, 0x06, 0x0E, 0x0F, 0x13, 0x16, 0x1F] {
+            assert!(!retry_page(why), "{why:#04x}");
+        }
+    }
 
     #[test]
     fn a_pin_is_sixteen_digits_from_the_fair_bytes() {

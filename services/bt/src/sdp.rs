@@ -38,6 +38,8 @@ pub mod uuid {
     pub const HANDSFREE: u16 = 0x111E;
     /// Headset.
     pub const HEADSET: u16 = 0x1108;
+    /// Device ID (PnP information): the maker's vendor and product IDs.
+    pub const DEVICE_ID: u16 = 0x1200;
 }
 
 /// Attribute IDs read.
@@ -48,6 +50,10 @@ pub mod attr {
     pub const PROFILES: u16 = 0x0009;
     /// HID's descriptor list (its report descriptor).
     pub const HID_DESCRIPTORS: u16 = 0x0206;
+    /// Device ID's vendor ID.
+    pub const VENDOR_ID: u16 = 0x0201;
+    /// Device ID's product ID.
+    pub const PRODUCT_ID: u16 = 0x0202;
 }
 
 /// The longest continuation state the specification allows.
@@ -300,6 +306,16 @@ pub fn hid_report_descriptor(record: &[u8]) -> Option<&[u8]> {
             _ => None,
         }
     })
+}
+
+/// A Device ID record's vendor and product IDs (the IDs a USB controller
+/// of the same model carries, by which the controller list knows it).
+pub fn device_ids(record: &[u8]) -> Option<(u16, u16)> {
+    let id = |a| match attribute(record, a)? {
+        Element::Uint(v) => u16::try_from(v).ok(),
+        _ => None,
+    };
+    Some((id(attr::VENDOR_ID)?, id(attr::PRODUCT_ID)?))
 }
 
 /// The server side's PDUs (R11: a connected device's lookup of this

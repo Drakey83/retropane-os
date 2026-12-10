@@ -804,6 +804,19 @@ pub struct Card<'a> {
     fat: &'a mut [u8],
 }
 
+impl Card<'_> {
+    /// The file at `path` handed to `each` piece by piece as the card
+    /// reads it (a table too big to hold whole: the controller list);
+    /// false if it isn't there or the card can't be read.
+    pub fn stream(&mut self, path: &str, each: &mut dyn FnMut(&[u8])) -> bool {
+        with_card(self.card, self.fat, |vol, fat| {
+            vol.read_back(path, fat, &mut |piece| each(piece))
+                .map_err(|_| "not on the card")
+        })
+        .is_ok()
+    }
+}
+
 impl rp_bt::bonds::Keep for Card<'_> {
     fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
         read_file(self.card, path, buf, self.fat).ok()

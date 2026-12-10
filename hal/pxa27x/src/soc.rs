@@ -398,6 +398,24 @@ impl<B: RegisterBus> OstChannels<B> {
         }
     }
 
+    /// [`arm_match`](Self::arm_match), then whether the match will fire:
+    /// the count read just after is still short of `at`, or the match
+    /// already fired (the count stepped onto it in between). False when
+    /// the count had already reached or passed `at`: the PXA27x compares
+    /// as the counter steps, so that match is met only after the counter
+    /// wraps, 2^32 ticks on (36 hours at 32 kHz). A caller that can be
+    /// late (an interrupt between its read and its write, a busy bus, an
+    /// emulator whose time is the PC's) arms again further out instead of
+    /// waiting for a tick that won't come (2026-12-10: the emulator,
+    /// modelling this rule since rp-v0.50.0, left ADR-0029's generator
+    /// waiting out every such miss until it refused). Call with IRQs
+    /// masked, as `arm_match`.
+    pub fn arm_match_ahead(&mut self, ch: u8, at: u32) -> bool {
+        self.arm_match(ch, at);
+        let short = (at.wrapping_sub(self.count(ch)) as i32) > 0;
+        short || self.0.read32(ost_reg::OSSR) & 1 << ch != 0
+    }
+
     /// Clears channel `ch`'s match status.
     pub fn ack(&mut self, ch: u8) {
         if Self::ok(ch) {

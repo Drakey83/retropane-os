@@ -1,0 +1,18 @@
+[package]
+name = "rp-devdb"
+description = "Device databases on the card (ADR-0033): SDL's controller database and Android's Bluetooth interop list packed into sorted fixed-size tables, looked up a record at a time; a controller's report turned into a standard pad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The PC's packer (std): `cargo xtask devdb`.
+pack = []
+
+[dependencies]
+rp-hid = { path = "../hid" }
+
+[lints]
+workspace = true

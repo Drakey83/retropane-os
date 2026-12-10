@@ -428,6 +428,40 @@ Logitech Astro A50 headset with Bluetooth (P-S4; its Bluetooth may sit in
 its base station, one review says; SBC is mandatory for every A2DP sink,
 so ours fits whatever else it speaks). No Bluetooth keyboard or mouse.
 
+### Every classic device, not only the owner's two (2026-12-10, R670; PC and emulator)
+
+The owner (2026-12-10): the driver must work "with any and all bt headsets,
+along with controllers, mice, keyboards". What the BRF6150 can reach is
+fixed by its Bluetooth 1.2: every classic (BR) device; never a Low Energy
+one (Xbox Series controllers, LE-only mice, LE Audio earbuds), nor EDR's
+faster rates or secure simple pairing (a device that offers SSP still pairs
+by PIN with a 1.2 host, as the core spec requires). Within that, what a
+device can do that the owner's two don't, and what ours does about it:
+
+| A device that... | Windows Mobile / Linux / Android | Ours |
+|---|---|---|
+| misses its first pages (busy with a base station or a phone: the A50, bta2dp-0023) | Widcomm reports a failure; BlueZ gives up after one page | paged again on silence only (0x04, 0x08, 0x0D, 0x17, 0x22, 0x3E), up to 10 pages (about the minute pairing waits); a refusal never (`retry_page`) |
+| wants a PIN other than 0000 | WM asks the user; BlueZ and Android guess one PIN by name | 0000, 1234, 1111, 8888 tried in turn, each paged afresh (`FIXED_PINS`, `wrong_pin`); "repeated attempts" (0x17) waits 5 s before the same PIN |
+| is a controller of any make | Linux: a driver per make; SDL: its controller list | its Device ID (SDP 0x1200) looked up in SDL_GameControllerDB's Windows rows (870 controllers, packed by `cargo xtask devdb` to `pads.rpdb`, 87 KB, streamed from the card a record at a time), its map applied to the report rp-hid read with its descriptor (every axis with its range, DirectInput's order) |
+| needs a work-around | Android: `interop_database.conf` | Android's classic sections packed to `quirks.rpdb` (124 entries, 4.7 KB; by address prefix, name prefix, IDs or maker), looked up with the device found |
+
+Proved: `retry_page` and `wrong_pin`'s cases and the fixed list
+(rp-bt-x51v's tests); a headset missing three pages then pairing, and a
+fifth try refused (rp-bt's tests, Links); the controller list packed from
+the real downloads and read back whole and streamed in pieces of 1 to
+4,096 bytes, a cut, padded or wrong-kind table refused (rp-devdb's tests);
+the Device ID record read (rp-bt's tests). The fork (rp-v0.51.0) makes the
+emulated headset miss its first page, the emulated controller want 1234
+and answer a Device ID question with 5250:4B01, and emu-bthid's card
+carries a one-row list in SDL's form for it: the check expects the PIN
+fallback, the Device ID, the list's name and the game's names for its
+buttons.
+
+Not yet: a mouse (the boot protocol's mouse layout exists; no image step
+pairs one), a headset with only the Headset profile (HSP), a bonded device
+reconnecting by itself to a test image (the OS does, R667), and the quirks
+acted on in the images (the roadmap's "Every classic Bluetooth device").
+
 ## USB host
 
 | Fact | Confidence | Evidence |

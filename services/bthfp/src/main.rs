@@ -248,10 +248,14 @@ mod image {
             "step 8 of {STEPS}: pairing (a headset's fixed PIN {}; the link is still encrypted)",
             core::str::from_utf8(HEADSET_PIN).unwrap_or("?")
         );
-        if !s
-            .host
-            .pair(out, port, &found, HEADSET_PIN, PAIR_MS, &mut s.frame)
-        {
+        if !s.host.pair(
+            out,
+            port,
+            &found,
+            &rp_bt_x51v::FIXED_PINS,
+            PAIR_MS,
+            &mut s.frame,
+        ) {
             return;
         }
 

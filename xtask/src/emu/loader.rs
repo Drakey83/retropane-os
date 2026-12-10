@@ -782,6 +782,11 @@ fn bt_card(root: &Path, script: &[u8], name: &str) -> Result<PathBuf, String> {
     Ok(sd)
 }
 
+/// The emulated controller's row in SDL_GameControllerDB's form: its
+/// vendor 0x5250 and product 0x4B01 in the GUID (little-endian), button 1
+/// as A, button 2 as B, its stick as the left one.
+const PADS_ROW: &str = "0300000050520000014b000000000000,RetroPane Controller,a:b0,b:b1,leftx:a0,lefty:a1,platform:Windows,";
+
 /// Bluetooth's keyboard and controller step (`rp-bthid`, ADR-0033 P-S3)
 /// under the loader, on the fork's BRF6150 with its connections
 /// (rp-v0.47.0). Two runs:
@@ -809,6 +814,24 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthid-card.img")?;
+    // the controller list: one row in SDL_GameControllerDB's own form for
+    // the emulated controller's Device ID (5250:4B01), packed as `cargo
+    // xtask devdb` packs the whole list
+    let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);
+    if rep.kept != 1 {
+        return Err(format!(
+            "bthid: the check's controller row wasn't packed: {}",
+            rep.line()
+        ));
+    }
+    let mut vol = rp_fat::AnyVolume::mount(
+        Disk(std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()))?),
+        rp_fat::format::PARTITION_START,
+    )
+    .map_err(|e| format!("bthid: {}", e.name()))?;
+    vol.put("RetroPane/bt/pads.rpdb", &pads, &mut vec![0u8; 64 * 1024])
+        .map_err(|e| format!("bthid: {}", e.name()))?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let runs: [(&str, &str, &[&str]); 2] = [
         (
             "keyboard",
@@ -842,16 +865,22 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  ACL: 8 buffers of 339 bytes",
                 "  a controller: 02:52:50:42:4B:01 \"RetroPane Controller\" class 002508 -45 dBm",
                 "  a controller has no keys: its fixed PIN 0000 (the link is still encrypted)",
+                // the fork's controller wants 1234 (rp-v0.51.0): 0000 refused,
+                // the next fixed PIN paged afresh
+                "  PIN 0000 refused by 02:52:50:42:4B:01: trying 1234, PIN 2 of 4",
                 "  the link is authenticated and encrypted",
                 "  channel 0x0001 open",
                 "  its report descriptor: 46 bytes",
                 "  the bond kept on the card, sealed (",
                 "  its layout: ",
+                // its Device ID record, and the controller list's map
+                "  its Device ID: vendor 5250, product 4b01",
                 "  channel 0x0011 open",
                 "  channel 0x0013 open",
-                "  buttons 000000000000001 stick  128  128",
-                "  buttons 000000000000000 stick  255  128",
-                "  buttons 000000000000010 stick  128  128",
+                "  in the controller list: RetroPane Controller",
+                // one named line an action (57654ac9), the list's name for
+                // a game beneath each button
+                "  left stick 128 128\n  Square\n    (a game sees: a)\n  left stick 255 128\n  left stick 128 128\n  Cross\n    (a game sees: b)",
                 "-byte echoes: ",
                 "  the link closed",
             ],
@@ -1117,6 +1146,9 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
     let wants: &[&str] = &[
         "  the radio's address 00:52:50:42:54:01",
         "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
+        // the headset misses its first page, as the A50 did (bta2dp-0023,
+        // fork rp-v0.51.0): paged again, not given up on
+        "  no answer from 02:52:50:53:48:02 (reason 0x04): paging again, try 2 of 10; keep it in pairing mode",
         "  connected to 02:52:50:53:48:02 (handle 0x010): authenticating",
         "  the link is authenticated and encrypted",
         "  an audio sink, AVDTP on PSM 0x0019",
@@ -1197,8 +1229,11 @@ pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthfp-card.img")?;
-    let wants: &[&str] = &[
+    let hf_wants: &[&str] = &[
         "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
+        // the headset misses its first page, as the A50 did (bta2dp-0023,
+        // fork rp-v0.51.0): paged again, not given up on
+        "  no answer from 02:52:50:53:48:02 (reason 0x04): paging again, try 2 of 10; keep it in pairing mode",
         "  the link is authenticated and encrypted",
         "  its hands-free service on RFCOMM channel 1",
         "  RFCOMM's session open",
@@ -1212,79 +1247,114 @@ pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
         "  radio events in the call:",
         "  the link closed",
     ];
-    let mut args = super::wm_cpld_table_args_radios(false, true);
-    args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
-    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
-    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = boot(
-        root,
-        &Boot {
-            image: &loader,
-            marker: LOADER_MARKER,
-            screenshot: None,
-            sd_image: Some(&sd),
-            steps: &[],
-            extra: &extra,
-            input: Some((&frame, "RPL END")),
-            during: None,
-            then: None,
-            // the inquiry's 5 s and the call's 30 s
-            timeout: BOOT_TIMEOUT + Duration::from_secs(150),
-        },
-    )?;
-    let log = output
-        .rsplit_once("RPL LOG")
-        .map(|(_, l)| l)
-        .ok_or("bthfp: no run log after the image returned")?;
-    for want in wants.iter().chain(&["RETROPANE-BTHFP-OK"]) {
-        if !log.contains(want) {
-            return Err(format!("bthfp: no {want:?} in the run log:{log}"));
+    // the Headset profile only (fork rp-v0.51.0's `bthsp`): no hands-free
+    // record, so the headset service is asked; no service level
+    // connection; its button (AT+CKPD=200) answered
+    let hs_wants: &[&str] = &[
+        "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
+        "  no hands-free service: its headset service asked",
+        "  its headset service on RFCOMM channel 1",
+        "  RFCOMM channel 1 open",
+        "  an eSCO link, handle 0x020, air coding CVSD",
+        "  its button pressed",
+        "step 12 of 12: call 1 of 2: 15 seconds of a 1 kHz tone at 5% volume",
+        "  the link closed",
+    ];
+    for (name, id, wants) in [
+        ("hands-free", "bt", hf_wants),
+        ("headset only", "bthsp", hs_wants),
+    ] {
+        let mut args = super::wm_cpld_table_args_radios(false, true);
+        args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
+        args.extend([
+            "-chardev".to_string(),
+            format!("x51v-brf6150,id={id}"),
+            "-serial".to_string(),
+            format!("chardev:{id}"),
+        ]);
+        // RP_EMU_UNIMP=<file>: the emulator's own log kept (its radio's counts:
+        // the voice packets the headset heard and answered), to tell which
+        // side lost a packet
+        if let Ok(file) = std::env::var("RP_EMU_UNIMP") {
+            args.extend([
+                "-d".to_string(),
+                "unimp".to_string(),
+                "-D".to_string(),
+                file,
+            ]);
+        }
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                // the inquiry's 5 s and the call's 30 s
+                timeout: BOOT_TIMEOUT + Duration::from_secs(150),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("bthfp: no run log after the image returned")?;
+        for want in wants.iter().chain(&["RETROPANE-BTHFP-OK"]) {
+            if !log.contains(want) {
+                return Err(format!("bthfp ({name}): no {want:?} in the run log:{log}"));
+            }
+        }
+        // both ways at the voice's rate, and the microphone at the level the
+        // model's rule gives back for a 5% tone that arrived whole
+        let number_after = |key: &str| -> Option<u32> {
+            let at = log.find(key)? + key.len();
+            log[at..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .ok()
+        };
+        let sent = number_after("voice packets (").unwrap_or(0);
+        // "..., heard <packets> (<samples> samples a second)"
+        let heard = log.find("), heard ").and_then(|at| {
+            let rest = &log[at + 2..];
+            let open = rest.find('(')? + 1;
+            rest[open..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<u32>()
+                .ok()
+        });
+        let rms = number_after("the microphone: RMS ").unwrap_or(0);
+        if !(7_600..=8_400).contains(&sent) || !heard.is_some_and(|h| (7_600..=8_400).contains(&h))
+        {
+            return Err(format!(
+                "bthfp ({name}): voice not at 8,000 samples a second each way (sent {sent}, heard {heard:?}):{log}"
+            ));
+        }
+        if !(1_474..=1_802).contains(&rms) {
+            return Err(format!(
+                "bthfp ({name}): the microphone's RMS {rms} isn't the model's 2 x the tone's (about 1,638):{log}"
+            ));
+        }
+        for line in log.lines().filter(|l| {
+            l.contains("voice packets")
+                || l.contains("the microphone:")
+                || l.contains("battery")
+                || l.contains("radio events")
+        }) {
+            eprintln!("    {name}: {}", line.trim());
         }
     }
-    // both ways at the voice's rate, and the microphone at the level the
-    // model's rule gives back for a 5% tone that arrived whole
-    let number_after = |key: &str| -> Option<u32> {
-        let at = log.find(key)? + key.len();
-        log[at..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .ok()
-    };
-    let sent = number_after("voice packets (").unwrap_or(0);
-    // "..., heard <packets> (<samples> samples a second)"
-    let heard = log.find("), heard ").and_then(|at| {
-        let rest = &log[at + 2..];
-        let open = rest.find('(')? + 1;
-        rest[open..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse::<u32>()
-            .ok()
-    });
-    let rms = number_after("the microphone: RMS ").unwrap_or(0);
-    if !(7_600..=8_400).contains(&sent) || !heard.is_some_and(|h| (7_600..=8_400).contains(&h)) {
-        return Err(format!(
-            "bthfp: voice not at 8,000 samples a second each way (sent {sent}, heard {heard:?}):{log}"
-        ));
-    }
-    if !(1_474..=1_802).contains(&rms) {
-        return Err(format!(
-            "bthfp: the microphone's RMS {rms} isn't the model's 2 x the tone's (about 1,638):{log}"
-        ));
-    }
-    for line in log.lines().filter(|l| {
-        l.contains("voice packets")
-            || l.contains("the microphone:")
-            || l.contains("battery")
-            || l.contains("radio events")
-    }) {
-        eprintln!("    {}", line.trim());
-    }
     eprintln!(
-        "    bt hfp OK: a headset paired, its hands-free service found over SDP, RFCOMM and the service level connection made by the gateway, an eSCO voice link carried over HCI both ways at 8,000 samples a second, the microphone at the level the tone arrived at; back at the loader"
+        "    bt hfp OK: a hands-free headset paired (paged again after a missed page), its hands-free service found over SDP, RFCOMM and the service level connection made by the gateway; a headset with the Headset profile only found by its headset service, its button answered; each time an eSCO voice link carried over HCI both ways at 8,000 samples a second, the microphone at the level the tone arrived at; back at the loader"
     );
     Ok(())
 }

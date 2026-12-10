@@ -3798,25 +3798,29 @@ mod image {
             }
             true
         };
-        let mut at = ost.count(CH).wrapping_add(2);
-        rt::irq_disable();
-        ost.arm_match(CH, at);
-        line.done();
-        rt::irq_enable();
-        let mut ok = wait(&mut line);
-        // a first match already past never fires: re-armed from a fresh
-        // count, up to 4 tries (R669; rp_wifi_x51v::generator's fix)
-        for _ in 1..4 {
-            if ok {
-                break;
+        // a tick synced to: armed 2 ticks past the count, doubled to 64
+        // while the count has already reached it when armed (a passed
+        // match never fires: `arm_match_ahead` says so at once; R669 and
+        // rp_wifi_x51v's noise_sync, 2026-12-10)
+        let sync = |ost: &mut rp_hal_pxa27x::soc::OstChannels<rp_hal_pxa27x::Mmio>,
+                    line: &mut rt::IrqLine,
+                    at: &mut u32| {
+            let mut margin = 2u32;
+            while margin <= 64 {
+                rt::irq_disable();
+                *at = ost.count(CH).wrapping_add(margin);
+                let ahead = ost.arm_match_ahead(CH, *at);
+                line.done();
+                rt::irq_enable();
+                if ahead && wait(line) {
+                    return true;
+                }
+                margin *= 2;
             }
-            rt::irq_disable();
-            at = ost.count(CH).wrapping_add(2);
-            ost.arm_match(CH, at);
-            line.done();
-            rt::irq_enable();
-            ok = wait(&mut line);
-        }
+            false
+        };
+        let mut at = 0u32;
+        let mut ok = sync(&mut ost, &mut line, &mut at);
         let mut prev = rt::last_irq_cycles();
         let mut missed = 0u32;
         // misses in a row: the ticks stopped only when 100 come with no
@@ -3831,23 +3835,18 @@ mod image {
         while ok && pool.samples() < NOISE_SAMPLES {
             rt::irq_disable();
             at = at.wrapping_add(step);
-            ost.arm_match(CH, at);
+            let ahead = ost.arm_match_ahead(CH, at);
             line.done();
             rt::irq_enable();
             if pool.samples() % 4096 == 0 {
                 rt::check_in();
             }
-            if !wait(&mut line) {
+            if !ahead || !wait(&mut line) {
                 // a match already past: resynchronised, not counted
                 missed += 1;
                 in_row += 1;
                 step = (step * 2).min(16);
-                rt::irq_disable();
-                at = ost.count(CH).wrapping_add(2);
-                ost.arm_match(CH, at);
-                line.done();
-                rt::irq_enable();
-                ok = in_row < 100 && wait(&mut line);
+                ok = in_row < 100 && sync(&mut ost, &mut line, &mut at);
                 prev = rt::last_irq_cycles();
                 continue;
             }

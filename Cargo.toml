@@ -50,6 +50,7 @@ members = [
     "services/net",
     "services/bt",
     "services/hid",
+    "services/devdb",
     "services/sbc",
     "kernel/ipc",
     "kernel/trace",

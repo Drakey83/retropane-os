@@ -23,7 +23,7 @@ use rp_bt::l2cap::{self, Link};
 use rp_drv_brf6150::{Error, Port, h4, hci};
 use rp_hal_pxa27x::rt;
 
-use crate::{PACKET, Shown, Uart, ask, us_since};
+use crate::{PACKET, PAGES, REPEATED_ATTEMPTS, Shown, Uart, ask, retry_page, us_since, wrong_pin};
 
 /// One L2CAP frame put back together (the BRF6150's ACL packets are far
 /// smaller; L2CAP's default MTU is 672).
@@ -437,26 +437,37 @@ impl Host {
         None
     }
 
-    /// Pages `f` and pairs with `pin`, serving the radio until the link is
-    /// authenticated and encrypted (true) or `limit_ms` passes, the link
-    /// goes or the device refuses (false). `frame` takes any channel data
-    /// meanwhile (there is none before the link is secure).
+    /// Pages `f` and pairs with the first of `pins`, serving the radio
+    /// until the link is authenticated and encrypted (true) or `limit_ms`
+    /// passes, the link goes or the device refuses (false). A PIN the
+    /// device refuses (authentication failed) is followed by the next of
+    /// `pins`, paged afresh ([`FIXED_PINS`](crate::FIXED_PINS): the common
+    /// fixed PINs of headsets and controllers, so none has to be typed);
+    /// "repeated attempts" waits and tries the same PIN again. `frame`
+    /// takes any channel data meanwhile (there is none before the link is
+    /// secure).
     #[inline(never)]
     pub fn pair<K>(
         &mut self,
         out: &mut dyn Write,
         port: &mut Uart,
         f: &Found<K>,
-        pin: &[u8],
+        pins: &[&[u8]],
         limit_ms: u64,
         frame: &mut [u8; FRAME],
     ) -> bool {
         let _ = writeln!(out, "  {PIN_NOTICE}");
+        let Some(&first) = pins.first() else {
+            return false;
+        };
+        let mut pin = first;
+        let mut tried = 1usize;
         if let Err(why) = self.page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin) {
             let _ = writeln!(out, "  {why}");
             return false;
         }
         let t0 = rt::ticks();
+        let mut pages = 1u32;
         while us_since(t0) / 1000 < limit_ms {
             let Some(got) = self.poll(port, 50, frame) else {
                 continue;
@@ -480,6 +491,67 @@ impl Host {
                     Note::Secure(..) => {
                         let _ = writeln!(out, "  the link is authenticated and encrypted");
                         return true;
+                    }
+                    // no answer to the page, or the link not made: a
+                    // headset busy with its own base station or a phone,
+                    // or just leaving pairing mode, misses pages (the A50,
+                    // bta2dp-0023: found, then page timeout 0x04 at once);
+                    // paged again a second later, a refusal never is
+                    // the PIN refused: the next common one, paged afresh
+                    // once the refused link has gone
+                    // (our own disconnect's Gone after a refusal is read
+                    // in the wait below; a Gone for a wrong PIN here is
+                    // the device's own)
+                    Note::Refused(_, why) | Note::Gone(_, why)
+                        if wrong_pin(why) && tried < pins.len() =>
+                    {
+                        let next = pins[tried];
+                        tried += 1;
+                        fn shown(p: &[u8]) -> &str {
+                            core::str::from_utf8(p).unwrap_or("?")
+                        }
+                        let _ = writeln!(
+                            out,
+                            "  PIN {} refused by {}: trying {}, PIN {tried} of {}",
+                            shown(pin),
+                            Shown(&f.addr),
+                            shown(next),
+                            pins.len()
+                        );
+                        pin = next;
+                        let t = rt::ticks();
+                        while us_since(t) < 1_000_000 {
+                            let _ = self.poll(port, 50, frame);
+                        }
+                        if let Err(e) = self.page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin)
+                        {
+                            let _ = writeln!(out, "  {e}");
+                            return false;
+                        }
+                    }
+                    Note::Refused(a, why) if retry_page(why) && pages < PAGES => {
+                        pages += 1;
+                        // too many tries too fast: the device's own wait
+                        // (it doubles at each try) before the same PIN
+                        let wait = if why == REPEATED_ATTEMPTS {
+                            5_000_000
+                        } else {
+                            1_000_000
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  no answer from {} (reason {why:#04x}): paging again, try {pages} of {PAGES}; keep it in pairing mode",
+                            Shown(&a)
+                        );
+                        let t = rt::ticks();
+                        while us_since(t) < wait {
+                            let _ = self.poll(port, 50, frame);
+                        }
+                        if let Err(e) = self.page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin)
+                        {
+                            let _ = writeln!(out, "  {e}");
+                            return false;
+                        }
                     }
                     Note::Refused(a, why) => {
                         let _ = writeln!(out, "  {} turned away: reason {why:#04x}", Shown(&a));
