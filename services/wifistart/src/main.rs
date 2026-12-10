@@ -507,7 +507,12 @@ mod image {
         let mut target: Option<rp_drv_acx100::frame::Bss> = None;
         let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
         // one buffer for received frames and the probes (the frame's 4 KiB)
-        let mut buf = [0u8; PROBE_LEN];
+        // the frame buffer off the stack (the stack rule: 1,400 bytes under
+        // every step's frames)
+        static BUF: rt::Slot<[u8; PROBE_LEN]> = rt::Slot::new();
+        let Some(buf) = BUF.put_with(|| [0u8; PROBE_LEN]) else {
+            finish()
+        };
         let mut passive = 0;
         // the antennas measured before the scan, when the owner named a
         // network (rule 0: Windows Mobile sets them from its configuration
@@ -579,7 +584,7 @@ mod image {
             target = antennas(
                 &mut out,
                 (&mut chip, &mut area, &rings, &mut next),
-                &mut buf,
+                &mut buf[..],
                 (sta, ssid),
                 &mut pause,
             );
@@ -640,7 +645,7 @@ mod image {
                 // hidden network answers only a probe that names it)
                 let ask = net.map_or(&b""[..], |(n, _)| n);
                 let Some(n) =
-                    frame::probe_request(&sta, ask, &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf)
+                    frame::probe_request(&sta, ask, &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf[..])
                 // its own size: padded to PROBE_LEN across chained blocks
                 // the send never ended and the radio took and sent nothing
                 // after it (wifistart-23: 0 frames, 8 sends stuck, R652)
@@ -674,7 +679,7 @@ mod image {
                         break;
                     }
                 };
-                let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
+                let got = chip.rx_frame(&f, &mut buf[..], &mut pause).unwrap_or(0);
                 TX.with(|t| t.note(&buf[..got], channel, &f));
                 match frame::parse_bss(&buf[..got]) {
                     Ok(b) if !TX.with(|t| t.first_heard(&b.bssid)) => {}
@@ -754,7 +759,7 @@ mod image {
             target = listen_for(
                 &mut out,
                 (&mut chip, &mut area, &rings, &mut next),
-                &mut buf,
+                &mut buf[..],
                 (sta, ssid),
                 &mut pause,
             );
@@ -783,7 +788,7 @@ mod image {
         let (joined, sae_pmk) = join_step(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
-            &mut buf,
+            &mut buf[..],
             &mut pause,
             (sta, &bss),
             join_t0,
@@ -810,6 +815,32 @@ mod image {
         }
         if bss.protection != Protection::Rsn {
             let _ = writeln!(out, "  open network: no keys, nothing sealed");
+            open_steps(
+                &mut out,
+                (&mut chip, &mut area, &rings, &mut next),
+                &mut buf[..],
+                &mut pause,
+                (sta, &bss),
+            );
+            measures(
+                &mut out,
+                (&mut chip, &mut area, &rings, &mut next),
+                &mut buf[..],
+                &mut pause,
+                (sta, &bss),
+                &mut meter,
+            );
+            out.release();
+            if on_battery && let Some(m) = meter.as_mut() {
+                let _ = writeln!(
+                    out,
+                    "
+  >>> PLUG THE DOCK'S POWER CABLE BACK IN NOW <<<
+"
+                );
+                let back_in = m.wait_cable(true, 180);
+                let _ = writeln!(out, "  the dock's power back: {back_in}");
+            }
             finish()
         }
         // the network key: SAE's, the owner's passphrase's, or the
@@ -834,7 +865,7 @@ mod image {
         keys_on(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
-            &mut buf,
+            &mut buf[..],
             &mut pause,
             (sta, &bss),
             secret,
@@ -843,7 +874,7 @@ mod image {
         measures(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
-            &mut buf,
+            &mut buf[..],
             &mut pause,
             (sta, &bss),
             &mut meter,
@@ -855,7 +886,7 @@ mod image {
                 &mut out,
                 &mut chip,
                 (&mac, &radio, back),
-                &mut buf,
+                &mut buf[..],
                 &mut pause,
                 (sta, &bss),
                 keys,
@@ -1038,7 +1069,7 @@ mod image {
             pause,
             (sta, bss),
             (keys, pmkid),
-            rng,
+            rng.map_or(TEST_SNONCE, |g| g.bytes32()),
             addr,
         );
         let _ = writeln!(
@@ -1069,14 +1100,14 @@ mod image {
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
         (keys, pmkid): (([u8; 32], Option<[u8; 16]>), [u8; 16]),
-        rng: Option<&mut Generator>,
+        snonce: [u8; 32],
         addr: [u8; 4],
     ) -> Option<[u8; 4]> {
         let cached = frame::sta_rsn_sae_cached(&pmkid);
         let secret = Secret {
             pmk: keys.0,
             pmk_us: 0,
-            snonce: rng.map_or(TEST_SNONCE, |g| g.bytes32()),
+            snonce,
             wpa3: true,
             real: true,
         };
@@ -1090,6 +1121,30 @@ mod image {
             (keys.1.map(|_| &cached[..]), Some(addr)),
         )
         .and_then(|r| r.0)
+    }
+
+    /// Step 10 on an open network: the address and a ping with nothing
+    /// sealed (the measures after it run as on a protected one); kept as
+    /// step 10's are.
+    #[inline(never)]
+    fn open_steps<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        link: (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        at: ([u8; 6], &frame::Bss),
+    ) {
+        let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping (open)");
+        if let (Some(a), p, g) =
+            address_and_ping(out, link, buf, pause, at, (Lk::Open, Lk::Open), None)
+        {
+            KEPT.with(|k| *k = Some((a, p, g)));
+        }
     }
 
     /// Step 11's resume: the kept keys taken from `KEPT` here, in their
@@ -1391,7 +1446,7 @@ mod image {
         (sta, bss): ([u8; 6], &frame::Bss),
         secret: Secret,
         (our_rsn, prev): (Option<&[u8]>, Option<[u8; 4]>),
-    ) -> Option<(Option<[u8; 4]>, ccmp::Key, ccmp::Key)> {
+    ) -> Option<(Option<[u8; 4]>, Lk, Lk)> {
         let keys = if secret.wpa3 {
             keys_and_seal::<B, Wpa3>(
                 out,
@@ -1413,7 +1468,7 @@ mod image {
                 &frame::STA_RSN,
             )
         };
-        let keys = keys?;
+        let keys = keys.map(|(p, g)| (Lk::Ccmp(p), Lk::Ccmp(g)))?;
         // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
         // every frame sealed.
         let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping");
@@ -1634,9 +1689,9 @@ mod image {
         buf: &mut [u8],
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        (mut pairwise, mut group): (ccmp::Key, ccmp::Key),
+        (mut pairwise, mut group): (Lk, Lk),
         prev: Option<[u8; 4]>,
-    ) -> (Option<[u8; 4]>, ccmp::Key, ccmp::Key) {
+    ) -> (Option<[u8; 4]>, Lk, Lk) {
         use rp_net::{arp, dhcp, ip};
         // a resume asks for the address it had: answered in tens of ms
         // (wifistart-85..90), so 1.5 s before the rejoin
@@ -1851,6 +1906,11 @@ mod image {
                     );
                     return (None, pairwise, group);
                 }
+                // an open network has nothing to prove a frame with: obeyed
+                if !pairwise.sealed() {
+                    let _ = writeln!(out, "  the network let us go (an open network)");
+                    return (None, pairwise, group);
+                }
                 // unprotected: perhaps forged; the network asked (SA Query)
                 if sa_pending.is_none() {
                     let id = ms() as u16 | 1;
@@ -1898,7 +1958,7 @@ mod image {
                 continue;
             }
             rx_n[usize::from(da != sta)] += 1;
-            if fr[1] & 0x40 == 0 {
+            if fr[1] & 0x40 == 0 && pairwise.sealed() {
                 rx_n[2] += 1;
                 continue;
             }
@@ -2023,15 +2083,18 @@ mod image {
             &mut p,
             (a, gw, gw_mac),
             &mut seq,
+            &mut ma,
         );
-        sa_query_step(
-            out,
-            (chip, area, rings, next),
-            buf,
-            pause,
-            (sta, bss),
-            &mut p,
-        );
+        if p.sealed() {
+            sa_query_step(
+                out,
+                (chip, area, rings, next),
+                buf,
+                pause,
+                (sta, bss),
+                &mut p,
+            );
+        }
         if let Some(m) = meter {
             let _ = writeln!(
                 out,
@@ -2087,7 +2150,7 @@ mod image {
         ),
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        key: &mut ccmp::Key,
+        key: &mut Lk,
         (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
         seq: &mut u16,
         battery_ma: &mut dyn FnMut() -> Option<(u32, u16)>,
@@ -2187,7 +2250,7 @@ mod image {
                     let Some((da, ap)) = ccmp::from_ds(fr) else {
                         continue;
                     };
-                    if da != sta || ap != bss.bssid || fr[1] & 0x40 == 0 {
+                    if da != sta || ap != bss.bssid || (fr[1] & 0x40 == 0 && key.sealed()) {
                         continue;
                     }
                     let Ok(r) = key.open(fr) else {
@@ -2259,9 +2322,10 @@ mod image {
         ),
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        key: &mut ccmp::Key,
+        key: &mut Lk,
         (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
         seq: &mut u16,
+        battery_ma: &mut dyn FnMut() -> Option<(u32, u16)>,
     ) {
         use rp_net::ip;
         const PAYLOAD: usize = 1400;
@@ -2287,8 +2351,16 @@ mod image {
             let mut went = [0u32; 4];
             // where the time goes: in tx_send, in tx_done, the ring full
             let (mut send_us, mut done_us, mut full) = (0u64, 0u64, 0u32);
+            // R656: the battery's current once, mid-round (the reading's
+            // 100 ms settle a pause in the sends: ~5% of the round)
+            let mut mid_ma: Option<u32> = None;
+            let mut mid_read = false;
             loop {
                 let open = us_since(t0) < EACH_US;
+                if open && !mid_read && us_since(t0) > 1_000_000 {
+                    mid_read = true;
+                    mid_ma = battery_ma().map(|(a, _)| a);
+                }
                 let d0 = rt::ticks();
                 while let Ok(Some(t)) = chip.tx_done(area, pause) {
                     if fixed.is_none() {
@@ -2378,7 +2450,7 @@ mod image {
             );
             let _ = writeln!(
                 out,
-                "    tx_send {} us a frame ({full} times the ring full), tx_done {} us in all",
+                "    tx_send {} us a frame ({full} times the ring full), tx_done {} us in all; battery {mid_ma:?} mA mid-round",
                 send_us / u64::from(sent.max(1)),
                 done_us
             );
@@ -2398,7 +2470,7 @@ mod image {
         fr: &mut [u8],
         sta: &[u8; 6],
         bss: &frame::Bss,
-        pairwise: &mut ccmp::Key,
+        pairwise: &mut Lk,
     ) -> Option<(bool, u16)> {
         if fr.len() < 24 || fr[0] != 0xD0 || fr[1] & 0x40 == 0 {
             return None;
@@ -2415,7 +2487,7 @@ mod image {
     /// went.
     fn sa_query_out<B: rp_hal_api::RegisterBus>(
         (chip, area, pause): (&mut Window<B>, &mut rp_drv_acx100::TxArea, &mut dyn FnMut()),
-        key: &mut ccmp::Key,
+        key: &mut Lk,
         tx: &mut [u8],
         (sta, bss, seq): (&[u8; 6], &frame::Bss, &mut u16),
         (response, id): (bool, u16),
@@ -2445,7 +2517,7 @@ mod image {
         buf: &mut [u8],
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        pairwise: &mut ccmp::Key,
+        pairwise: &mut Lk,
     ) {
         let mut tx = [0u8; 192];
         let mut seq = 3000u16;
@@ -2576,7 +2648,7 @@ mod image {
     /// and sent; false if it wouldn't seal or go.
     fn send_sealed<B: rp_hal_api::RegisterBus>(
         (chip, area, pause): (&mut Window<B>, &mut rp_drv_acx100::TxArea, &mut dyn FnMut()),
-        key: &mut ccmp::Key,
+        key: &mut Lk,
         tx: &mut [u8],
         (sta, bssid, seq): (&[u8; 6], &[u8; 6], &mut u16),
         (da, ethertype, payload): (&[u8; 6], u16, &[u8]),
@@ -3527,8 +3599,44 @@ mod image {
             .is_ok()
     }
 
+    /// A data path's protection: CCMP's key, or none on an open network
+    /// (the same calls either way, so every step past the join runs on
+    /// both). `Open` seals nothing and opens only unprotected frames;
+    /// `Ccmp` opens only protected ones.
+    enum Lk {
+        Ccmp(ccmp::Key),
+        Open,
+    }
+
+    impl Lk {
+        /// Whether frames are sealed on this link.
+        fn sealed(&self) -> bool {
+            matches!(self, Self::Ccmp(_))
+        }
+
+        /// `buf[..len]` sealed (CCMP) or left as it is (open): its length.
+        fn seal(&mut self, buf: &mut [u8], len: usize) -> Result<usize, ccmp::Refused> {
+            match self {
+                Self::Ccmp(k) => k.seal(buf, len),
+                Self::Open => Ok(len),
+            }
+        }
+
+        /// The body of frame `f`: opened with the key, or (open) the bytes
+        /// after an unprotected frame's MAC header.
+        fn open(&mut self, f: &mut [u8]) -> Result<core::ops::Range<usize>, ccmp::Refused> {
+            match self {
+                Self::Ccmp(k) => k.open(f),
+                Self::Open => match ccmp::header_len(f) {
+                    Some(n) if f[1] & 0x40 == 0 && n <= f.len() => Ok(n..f.len()),
+                    _ => Err(ccmp::Refused::Malformed),
+                },
+            }
+        }
+    }
+
     /// Step 10's address and keys, kept for step 11 (off the stack).
-    static KEPT: rt::Global<Option<([u8; 4], ccmp::Key, ccmp::Key)>> = rt::Global::new(None);
+    static KEPT: rt::Global<Option<([u8; 4], Lk, Lk)>> = rt::Global::new(None);
 
     /// R655 (2): the association's rate chooser (`rp_drv_acx100::ratectl`),
     /// set once joined; every data frame's rate from it, every result to it.
