@@ -1705,7 +1705,8 @@ pub const BUDGETS: &[Budget] = &[
     // set at its first build, + ~10%.
     Budget {
         image: "rp-power",
-        max_load: 40 * 1024,
+        // R659 step 5 (the parts, 2026-12-10): 45,544 B.
+        max_load: 45 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
