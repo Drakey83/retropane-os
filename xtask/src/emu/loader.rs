@@ -966,6 +966,132 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The model's bonded keyboard's link key (`BRF_BOND_KEY` in the fork's
+/// `char-x51v-brf6150.c`, rp-v0.48.0).
+const BOND_KEY: [u8; 16] = *b"RetroPaneBondKey";
+/// Its address as HCI carries it (the model's device 0).
+const BOND_ADDR: [u8; 6] = [0x01, 0x4B, 0x42, 0x50, 0x52, 0x02];
+
+/// The OS's Bluetooth input (ADR-0033 P-S3 in the OS, R667) under the
+/// loader: rp-today on the card the X51v's has, plus TI's script and a
+/// keyboard's bond sealed by `rp_bt::bonds` (a made device key, a fixed
+/// nonce: a test card), the fork's radio off at the hand-over and its
+/// keyboard already bonded (chardev id `btbond`, rp-v0.48.0). The OS must
+/// open the store, power the radio up by Dell's sequence, set it up and
+/// turn page scan on (never inquiry scan); the keyboard pages it, is
+/// accepted, authenticated with the kept key and encrypted, opens HID's
+/// channels itself, and types the Windows key, Down 24 times and Enter:
+/// the shell's Start menu, its last entry, "Back to loader". The image
+/// comes back with the radio powered down. Keys reaching the shell from a
+/// bonded keyboard, end to end, with no pairing and no prompt.
+pub fn boot_loader_today_bt(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "today-bt: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let bin = dir.join("rp-today.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = today_bt_card(root, &release)?;
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=btbond",
+            "-serial",
+            "chardev:btbond",
+        ]
+        .map(String::from),
+    );
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(300),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("today-bt: no run log after the image returned (the keyboard's keys never reached Back to loader?)")?;
+    for want in [
+        "  powered up by Dell's sequence",
+        "  set up: ",
+        "  connectable to 1 bonded devices, not discoverable",
+        "bluetooth: up in ",
+        "bluetooth: Connected(",
+        "Keyboard) at ",
+        "reports read; powered down",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("today-bt: no {want:?} in the run log:{log}"));
+        }
+    }
+    let reports = log
+        .split("bluetooth: ")
+        .filter_map(|l| l.split_once(" reports read")?.0.trim().parse::<u32>().ok())
+        .next()
+        .unwrap_or(0);
+    // the Windows key, 24 Downs and Enter, each pressed and let go: 52
+    // sent, the last (Enter let go) after the OS left on Enter's press
+    if reports != 51 {
+        return Err(format!(
+            "today-bt: {reports} reports read, 51 expected (52 sent, Enter's release after the OS left):{log}"
+        ));
+    }
+    eprintln!(
+        "    today bt OK: the OS opened its sealed bond, powered the radio up by Dell's sequence, connectable only; the bonded keyboard reconnected, encrypted, opened HID's channels and drove the Start menu to Back to loader ({reports} reports); powered down"
+    );
+    Ok(())
+}
+
+/// The OS's card (`today_card`) with TI's script and one sealed bond:
+/// the model's keyboard, kind Keyboard, under a made device key.
+fn today_bt_card(root: &Path, release: &Path) -> Result<PathBuf, String> {
+    let base = super::today::today_card(root, release)?.ok_or("today-bt: no OS card")?;
+    let bytes = std::fs::read(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let mut vol =
+        rp_fat::AnyVolume::mount(super::card::Disk(bytes), rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("today-bt: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    let key = [0x5Au8; rp_bt::bonds::KEY];
+    let mut store = rp_bt::bonds::Store::new();
+    store.add(rp_bt::bonds::Bond::new(
+        BOND_ADDR,
+        BOND_KEY,
+        rp_bt::bonds::Kind::Keyboard,
+    ));
+    let mut sealed = [0u8; rp_bt::bonds::FILE];
+    store.seal(&key, &[7; rp_bt::bonds::NONCE], &mut sealed);
+    for (path, data) in [
+        ("RetroPane/bt/TIInit_3_3_48.bts", ti_script()),
+        (rp_bt::bonds::KEY_PATH, key.to_vec()),
+        (rp_bt::bonds::PATH, sealed.to_vec()),
+    ] {
+        vol.put(path, &data, &mut work)
+            .map_err(|e| format!("today-bt: {path}: {}", e.name()))?;
+    }
+    let sd = scratch(root, "today-bt-card.img")?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    Ok(sd)
+}
+
 /// Bluetooth's sound step (`rp-bta2dp`, ADR-0033 P-S4) under the loader,
 /// on the fork's BRF6150 with its headset as an A2DP sink (rp-v0.46.0):
 /// the headset found by its class, paired with "0000", the link encrypted,

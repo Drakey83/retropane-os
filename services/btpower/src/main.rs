@@ -89,7 +89,8 @@ mod image {
         // 1-5: powered up from off, set up by TI's script (bring_up's
         // steps; step 1 powers it by Dell's sequence)
         let t0 = rt::ticks();
-        let Some(mut port) = bring_up_on(out, STEPS, &mut gpio, &mut cpld, scratch, Power::Up)
+        let Some(mut port) =
+            bring_up_on(out, STEPS, &mut gpio, &mut cpld, scratch, Power::Up, None)
         else {
             let _ = writeln!(out, "  the radio didn't come up from off");
             power_down(&mut gpio, &mut cpld);

@@ -67,6 +67,10 @@ rp-drv-pxa-i2s = { path = "../../drivers/pxa-i2s" }
 rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
 rp-audio = { path = "../../services/audio" }
 rp-audio-x51v = { path = "../../services/audio-x51v" }
+# Bluetooth keyboards, mice and controllers in the OS (ADR-0033, R667)
+rp-bt = { path = "../../services/bt" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
+rp-hid = { path = "../../services/hid" }
 
 [lints]
 workspace = true

@@ -206,6 +206,18 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.rp-drv-cpld]
 opt-level = "s"
+# Bluetooth's control path (ADR-0033, R667): HCI, L2CAP, SDP, pairing,
+# the bond store and HID's report reading run a few times a second at most
+# (a key, a mouse report), cold beside a frame: built for size in the OS.
+# SBC's encoder, the one hot part, is its own crate (rp-sbc) at level 3.
+[profile.release.package.rp-bt]
+opt-level = "s"
+[profile.release.package.rp-bt-x51v]
+opt-level = "s"
+[profile.release.package.rp-drv-brf6150]
+opt-level = "s"
+[profile.release.package.rp-hid]
+opt-level = "s"
 [profile.release.package.rp-probe]
 opt-level = "s"
 # The hand-over report runs once and prints a few lines (cold): built for

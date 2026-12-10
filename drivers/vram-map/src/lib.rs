@@ -150,13 +150,18 @@ pub const CACHE: Region = r("area cache", 0x0070_4000, SCREEN_BYTES, 0x1000);
 /// glass in place of the wallpaper (SPB-7b, the owner's sign-off of
 /// 2026-12-04; `rp_draw::frost`), written once a wallpaper change.
 pub const FROST: Region = r("frost", 0x0079_A000, SCREEN_BYTES, 0x1000);
+/// The mouse's pointer (ADR-0033 P4-A, R667): the hardware cursor plane's
+/// 32 x 32 ARGB4444 picture (`rp_shell::pointer::PICTURE`), written once
+/// when a mouse first connects; in the 64 KiB between the frost and the
+/// pool.
+pub const CURSOR: Region = r("pointer", 0x0083_0000, 32 * 32 * 2, 16);
 /// The 2D engine's fence word (its page).
 pub const FENCE: Region = r("2D fence", 0x00FF_F000, 0x1000, 4);
 
 /// Every fixed region, in address order.
-pub const MAP: [Region; 17] = [
+pub const MAP: [Region; 18] = [
     SCREENS[0], PLANES, PM_TABLE, PARAMS, KEPT, SCREENS[1], WORK, WALLPAPER, ROWS, IMAGES, GLYPHS,
-    BACKGROUND, DITHER, CACHE, FROST, POOL, FENCE,
+    BACKGROUND, DITHER, CACHE, FROST, CURSOR, POOL, FENCE,
 ];
 
 /// Screen 0 inside the safe region, the video band after it, and nothing

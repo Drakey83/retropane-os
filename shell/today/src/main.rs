@@ -3227,6 +3227,228 @@ mod image {
         Some((card, start))
     }
 
+    /// Bluetooth input in the OS (ADR-0033 P-S3, R667): the service and its
+    /// port, there only while a bonded device may connect (R7: no bonds,
+    /// the radio stays off).
+    ///
+    /// Never built on the stack nor moved: the OS's stack is 40 KiB under
+    /// a 20 KB main frame, and this is ~6 KB (the first build made it in
+    /// `bt_start`'s frame and moved it out, 18 KB, and overflowed at start
+    /// in emu-today-bt). [`bt_make`] fills the slot; the port is set in
+    /// place.
+    struct Bt {
+        svc: rp_bt_x51v::service::Service,
+        port: Option<rp_bt_x51v::Uart>,
+        /// The pointer's picture is in the chip's memory.
+        arrow: bool,
+        /// The pointer is on the cursor plane.
+        shown: bool,
+    }
+
+    /// The service made into `slot` in a frame of its own (gone before
+    /// the radio's deeper calls); not a `const` written in, which kept the
+    /// whole 6.5 KB value in the image.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_make(slot: &mut Option<Bt>) {
+        *slot = Some(Bt {
+            svc: rp_bt_x51v::service::Service::new(),
+            port: None,
+            arrow: false,
+            shown: false,
+        });
+    }
+
+    static BT: rt::Slot<Option<Bt>> = rt::Slot::new();
+
+    /// The OS's own card as Bluetooth's files (`rp_bt::bonds::Keep`): the
+    /// sealed bonds and TI's set-up script, through the image's card and
+    /// its read scratch, never a second owner of the controller.
+    struct OsFiles<'a>(&'a mut Option<(Card, u32)>);
+
+    impl rp_bt::bonds::Keep for OsFiles<'_> {
+        fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
+            let (c, start) = self.0.as_mut()?;
+            rp_hal_x51v::cardsink::settle_sd();
+            let mut vol = AnyVolume::mount(&mut *c, *start).ok()?;
+            let (mut len, mut over) = (0usize, false);
+            let r = rp_today::cardread::with(|scratch| {
+                vol.read_range(path, 0, u64::MAX, scratch, &mut |chunk| {
+                    match buf.get_mut(len..len + chunk.len()) {
+                        Some(o) => o.copy_from_slice(chunk),
+                        None => over = true,
+                    }
+                    len += chunk.len();
+                })
+            });
+            (r.is_ok() && !over).then_some(len)
+        }
+
+        fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            let Some((c, start)) = self.0.as_mut() else {
+                return false;
+            };
+            rp_hal_x51v::cardsink::settle_sd();
+            AnyVolume::mount(&mut *c, *start).is_ok_and(|mut vol| {
+                rp_today::cardread::with(|scratch| vol.put(path, data, scratch).is_ok())
+            })
+        }
+    }
+
+    /// Bluetooth started in `slot` when a bond is kept: the bonds opened
+    /// with the device key, the radio powered up by Dell's sequence and
+    /// set up by TI's script, page scan on. Nothing kept (or the store
+    /// refused whole), the radio isn't touched and `slot` stays empty.
+    /// What happened goes to the run log.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_start(
+        slot: &mut Option<Bt>,
+        card: &mut Option<(Card, u32)>,
+        gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+        cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+    ) {
+        use rp_bt::bonds;
+        let mut files = OsFiles(card);
+        let Some(key) = bonds::device_key(&mut files, None) else {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: no device key: nothing paired, the radio left off"
+            );
+            return;
+        };
+        let store = match bonds::load(&mut files, &key) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let _ = writeln!(RunLog, "bluetooth: no bonds: the radio left off");
+                return;
+            }
+            Err(why) => {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: {} refused whole ({why:?}): the radio left off",
+                    bonds::PATH
+                );
+                return;
+            }
+        };
+        let (Some(cpld), Some(scratch)) = (cpld, rp_hal_x51v::devices::take_scratch()) else {
+            let _ = writeln!(RunLog, "bluetooth: no CPLD or scratch memory");
+            return;
+        };
+        let t0 = rt::ticks();
+        let mut log = RunLog;
+        bt_make(slot);
+        let Some(b) = slot.as_mut() else { return };
+        b.svc.host.bonds = store;
+        b.port = rp_bt_x51v::bring_up_on(
+            &mut log,
+            5,
+            &mut gpio.borrow_mut(),
+            cpld,
+            scratch,
+            rp_bt_x51v::Power::Up,
+            Some(&mut files),
+        );
+        let up = match b.port.as_mut() {
+            Some(port) => b.svc.start(&mut log, port),
+            None => false,
+        };
+        if !up {
+            rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
+            *slot = None;
+            let _ = writeln!(RunLog, "bluetooth: not started; powered down");
+            return;
+        }
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: up in {} ms, {} bonded, waiting for a bonded device",
+            rt::ticks().wrapping_sub(t0) / TICKS_MS,
+            b.svc.host.bonds.iter().count()
+        );
+    }
+
+    /// A Bluetooth device's action as the shell's input (`rp_hid`'s keymap
+    /// to `rp_shell::hwkeys`); the shell's answer, as a key's.
+    #[inline(never)]
+    fn bt_action(shell: &mut Shell, a: rp_hid::keymap::Action) -> Action {
+        use rp_hid::keymap::Action as K;
+        use rp_shell::hwkeys::Typed;
+        let t = match a {
+            K::Up => Typed::Arrow(Key::Up),
+            K::Down => Typed::Arrow(Key::Down),
+            K::Left => Typed::Arrow(Key::Left),
+            K::Right => Typed::Arrow(Key::Right),
+            K::Enter => Typed::Enter,
+            K::Back => Typed::Back,
+            K::Start => Typed::Start,
+            K::SwitchApps => Typed::SwitchApps,
+            K::Char(c) => Typed::Char(c),
+            K::Delete => Typed::Delete,
+            K::Tab => Typed::Tab,
+            K::Copy => Typed::Copy,
+            K::Cut => Typed::Cut,
+            K::Paste => Typed::Paste,
+            K::Undo => Typed::Undo,
+            K::Pointer {
+                dx,
+                dy,
+                wheel,
+                buttons,
+            } => return shell.pointed(dx, dy, wheel, buttons),
+            // the media keys reach the audio service once it plays
+            // music (R667 note: nothing plays yet but chimes)
+            K::Media(_) => return Action::Nothing,
+        };
+        shell.typed(t)
+    }
+
+    /// The mouse's pointer on the hardware cursor plane (ADR-0033 P4-A):
+    /// shown, moved and faded by register writes alone, its picture put
+    /// in the chip's memory the first time.
+    #[inline(never)]
+    fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
+        b: &mut Bt,
+        at: Option<(u16, u16, u8)>,
+        regs: &mut R,
+        mem: &mut M,
+    ) {
+        use rp_drv_mbx_display::layers::{CursorPic, cursor_hide, cursor_move, cursor_show};
+        let pic = CursorPic {
+            at: rp_vram_map::CURSOR.at,
+            side: rp_shell::pointer::SIDE as u16,
+        };
+        match at {
+            Some((x, y, alpha)) => {
+                if !b.arrow {
+                    // a row (16 words) at a time: no 2 KB array on the stack
+                    for (r, row) in rp_shell::pointer::PICTURE
+                        .chunks_exact(rp_shell::pointer::SIDE)
+                        .enumerate()
+                    {
+                        let mut words = [0u32; rp_shell::pointer::SIDE / 2];
+                        for (w, p) in words.iter_mut().zip(row.chunks_exact(2)) {
+                            *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+                        }
+                        mem.store(pic.at as usize + r * rp_shell::pointer::SIDE * 2, &words);
+                    }
+                    b.arrow = true;
+                }
+                if b.shown {
+                    cursor_move(regs, x, y, alpha);
+                } else {
+                    cursor_show(regs, pic, x, y, alpha);
+                    b.shown = true;
+                }
+            }
+            None if b.shown => {
+                cursor_hide(regs);
+                b.shown = false;
+            }
+            None => {}
+        }
+    }
+
     /// The system changes waiting for a still moment and a free answer
     /// buffer (O3: a wallpaper read and shown, the desktop's program
     /// loaded, the record kept on the card).
@@ -4932,6 +5154,9 @@ mod image {
         // the banner stays silent, as it was.
         let cpld = rp_hal_x51v::devices::take_cpld().map(|(b, t)| rp_drv_cpld::Cpld::adopt(b, t).0);
         let audio_found = rp_audio_x51v::found(cpld.as_ref());
+        // The CPLD when the audio service didn't take it (Bluetooth's
+        // power uses it too).
+        let mut spare_cpld = None;
         let mut audio = match (
             rt::take_i2c(),
             rt::take_i2s(),
@@ -4941,8 +5166,24 @@ mod image {
                 rp_audio_x51v::service(&gpio, cpld, i2c, i2s, CHIME_LEVEL),
                 dma,
             )),
-            _ => None,
+            _ => {
+                spare_cpld = cpld;
+                None
+            }
         };
+        // Bluetooth input (R667): up only when a device is bonded.
+        let Some(bt) = BT.put_in(|m| m.write(None)) else {
+            crash(format_args!("started twice"))
+        };
+        bt_start(
+            bt,
+            card,
+            &gpio,
+            match audio.as_mut() {
+                Some((a, _)) => a.board_mut().cpld.as_mut(),
+                None => spare_cpld.as_mut(),
+            },
+        );
         let _ = writeln!(
             RunLog,
             "sound: {} (level {CHIME_LEVEL})",
@@ -5567,6 +5808,35 @@ mod image {
             });
             if key_event {
                 keys_irq.done();
+            }
+            // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
+            // R667): at most one packet a pass, its actions as a button's.
+            if let Some(b) = bt.as_mut()
+                && let Some(port) = b.port.as_mut()
+            {
+                let ms = now_ms as u32;
+                b.svc.poll(
+                    port,
+                    ms,
+                    &mut |a| {
+                        input_ms = now_ms;
+                        match bt_action(shell, a) {
+                            Action::BackToLoader => back = true,
+                            a @ (Action::OpenProgram(_)
+                            | Action::Changed(_)
+                            | Action::Game(_)
+                            | Action::Recorder(_)) => key_act = a,
+                            Action::Redraw => key_redraw = true,
+                            _ => {}
+                        }
+                    },
+                    &mut |e| {
+                        let _ = writeln!(RunLog, "bluetooth: {e:?} at {ms} ms");
+                    },
+                );
+                let at = shell.pointer();
+                let (engine, mem) = gfx.two_d().parts();
+                bt_pointer(b, at, &mut engine.regs, mem);
             }
             if key_redraw {
                 pending.get_or_insert(rt::ticks());
@@ -6324,6 +6594,25 @@ mod image {
                     );
                 }
                 rec_stop(&mut *recording, card, shell, now_ms);
+                // Bluetooth powered down by Dell's sequence (the radio was
+                // off when the OS started it), the pointer gone.
+                if let Some(b) = bt.as_mut() {
+                    let (engine, mem) = gfx.two_d().parts();
+                    bt_pointer(b, None, &mut engine.regs, mem);
+                    let c = match audio.as_mut() {
+                        Some((a, _)) => a.board_mut().cpld.as_mut(),
+                        None => spare_cpld.as_mut(),
+                    };
+                    if let Some(c) = c {
+                        rp_bt_x51v::power_down(&mut gpio.borrow_mut(), c);
+                    }
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: {} reports read; powered down",
+                        b.svc.reports
+                    );
+                }
+                *bt = None;
                 // Sound down, the board's two bits as they were found.
                 if let Some((mut a, _)) = audio.take() {
                     let _ = a.down();

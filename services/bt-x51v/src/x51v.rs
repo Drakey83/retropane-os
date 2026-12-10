@@ -304,7 +304,15 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
     };
     let mut gpio = Gpio::new(gpio_bus);
     let (mut cpld, _) = Cpld::adopt(bus, table);
-    bring_up_on(out, steps, &mut gpio, &mut cpld, scratch, Power::AsFound)
+    bring_up_on(
+        out,
+        steps,
+        &mut gpio,
+        &mut cpld,
+        scratch,
+        Power::AsFound,
+        None,
+    )
 }
 
 /// The board's CPLD as every program takes it.
@@ -377,7 +385,9 @@ pub fn powered(cpld: &BoardCpld) -> bool {
 }
 
 /// [`bring_up`] with the board's parts lent by the caller (the OS owns
-/// them) and `scratch` for TI's script and FAT (at least 96 KiB).
+/// them) and `scratch` for TI's script and FAT (at least 96 KiB). With
+/// `files`, TI's script is read through them (the OS's own card); else
+/// the card is taken here.
 #[inline(never)]
 pub fn bring_up_on(
     out: &mut dyn Write,
@@ -386,6 +396,7 @@ pub fn bring_up_on(
     cpld: &mut BoardCpld,
     scratch: &'static mut [u8],
     power: Power,
+    files: Option<&mut dyn rp_bt::bonds::Keep>,
 ) -> Option<Uart> {
     // 1. Power.
     let _ = writeln!(out, "step 1 of {steps}: power");
@@ -533,7 +544,11 @@ pub fn bring_up_on(
     let (fat, _) = rest.split_at_mut(FAT_ROOM);
     let mut path = Path::new();
     let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
-    let len = match read_file(&mut port.card, path.as_str(), file, fat) {
+    let got = match files {
+        Some(f) => f.read(path.as_str(), file).ok_or("not on the card"),
+        None => read_file(&mut port.card, path.as_str(), file, fat),
+    };
+    let len = match got {
         Ok(n) => n,
         Err(why) => {
             let _ = writeln!(out, "  {}: {why}", path.as_str());

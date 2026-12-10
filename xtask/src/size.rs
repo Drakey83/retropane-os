@@ -981,8 +981,17 @@ pub const BUDGETS: &[Budget] = &[
         // input and tick wrappers that keep the last program and lift a
         // right button's hold) and compose's ten named room refusals
         // (R581); 1,385,736 B measured (+1,180), with room for the
-        // replay-profile variant's ~1.4 KB.
-        max_load: 1355 * 1024,
+        // replay-profile variant's ~1.4 KB. 1410 KiB on 2026-12-10
+        // (Claude's call, the owner's delegation 2026-11-30; his "keyboard
+        // and mouse drivers pre installed so anyone can just hook up to
+        // this", R667): Bluetooth input in the OS: HCI, L2CAP, SDP's
+        // reader, pairing's events, HID's report parser and keymap, TI's
+        // set-up script runner, Dell's power sequence, the sealed bond
+        // store (ChaCha20-Poly1305, FAT writes), the pointer on the cursor
+        // plane; the Bluetooth crates built for size (8.7 KB less than at
+        // level 3; the service made in its slot, never on the 40 KiB stack);
+        // 1,439,892 B measured (+54,156).
+        max_load: 1410 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1054,7 +1063,11 @@ pub const BUDGETS: &[Budget] = &[
         // (Claude's call, the same delegation): the shell's contrast map
         // (R629, 256 B, kept with the shell so a frame's pass is a lookup,
         // not the map made again); 317,692 B measured.
-        max_zero: 311 * 1024,
+        // 319 KiB on 2026-12-10 (Claude's call, the same delegation,
+        // R667): Bluetooth input's state in a slot (the host's packet and
+        // frame, four bonds with their descriptors, the port's framer),
+        // 7.5 KB; 326,156 B measured.
+        max_zero: 319 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

@@ -41,6 +41,8 @@ rp-fat = { path = "../kernel/fat", features = ["std"] }
 rp-hal-x51v = { path = "../hal/x51v" }
 rp-hal-api = { path = "../hal/api" }
 rp-crypto = { path = "../kernel/crypto" }
+# the bonded keyboard's sealed bond on the OS's card (emu-today-bt, R667)
+rp-bt = { path = "../services/bt" }
 rp-wlan = { path = "../services/wlan", features = ["authenticator"] }
 rp-net = { path = "../services/net" }
 rp-kernel-pe = { path = "../kernel/pe" }

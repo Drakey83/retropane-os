@@ -317,6 +317,24 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_alone_reaches_back_to_loader() {
+        // the OS's Bluetooth check (emu-today-bt, R667) drives the shell
+        // with a bonded keyboard's keys only: the Windows key, Down past
+        // the menu's end (the last entry stays), Enter
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.typed(Typed::Start);
+        assert!(s.menu_open());
+        // the first Down places the focus; the model sends 24 (the menu
+        // has 16 entries in the OS)
+        for _ in 0..24 {
+            s.typed(Typed::Arrow(Key::Down));
+        }
+        assert_eq!(s.focus, Some(crate::Target::Menu(s.menu_len() - 1)));
+        assert_eq!(s.typed(Typed::Enter), Action::BackToLoader);
+    }
+
+    #[test]
     fn alt_tab_goes_between_today_and_the_last_program() {
         let mut s = shell(true);
         s.use_programs(true);

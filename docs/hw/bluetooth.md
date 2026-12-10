@@ -253,6 +253,36 @@ ours are sealed, and a copied card's bonds are useless without the key.
 Until the OS lives in flash the key sits on the same card (R671).
 `rp-bthid` keeps its bond there after its channels open.
 
+**The OS's Bluetooth input (R667, `rp_bt_x51v::service`, in `rp-today`).**
+At start the OS opens the bond store through its own card
+(`OsFiles`, the image's card and read scratch: never a second owner of
+the controller). No device key, no bonds, or a store refused whole: the
+radio is never touched (ADR-0033 R7). Otherwise it powers the radio up by
+Dell's sequence (`Power::Up`), runs TI's script read from the same card,
+and turns page scan on alone (Write Scan Enable `0x02`: connectable,
+never discoverable, R6). A bonded keyboard, mouse or controller that
+wakes pages the X51v; `rp_bt::conn` accepts only an address in the
+store, authenticates with its kept key and encrypts before any channel;
+the device opens HID's two channels itself. Each pass of the OS's loop
+takes at most one packet (`Service::poll`, never blocking; the radio's
+flow control holds the rest). A keyboard or mouse with no descriptor kept
+is put in the boot protocol; a controller's layout comes from its bond.
+Reports become the shell's input: a keyboard's keys and a mouse's motion
+through `rp_hid::keymap` into `Shell::typed` and `Shell::pointed`
+(ADR-0033 P4, P5), a controller's left stick and buttons as the D-pad
+(Cross Enter, Circle Back, Options Start, PS the program switcher;
+Claude's call, the owner's delegation 2026-11-30, the PS4 controller's
+button order). The mouse's pointer goes on the 2700G's cursor plane, its
+32 x 32 picture written once into the VRAM map's `CURSOR` region. On the
+way back to the loader the pointer is hidden and the radio powered down
+by Dell's sequence. The service lives in a slot written from a constant
+in the image, never on the stack: the first build made it on the stack
+and moved it, 18 KB on top of the OS's 20 KB main frame, and overflowed
+the 40 KiB stack at start (emu-today-bt, 2026-12-10). One device at a
+time for now (the host's one link); `emu-today-bt` proves the whole path
+in the emulator: a bonded keyboard reconnects with no prompt and drives
+the Start menu to "Back to loader".
+
 The emulator (the fork's `x51v-brf6150`, rp-v0.46.0) models one connection
 to device 0 (the keyboard, or with the chardev id `btpad` a controller)
 or device 1 (the headset): legacy pairing (the keyboard takes any 16

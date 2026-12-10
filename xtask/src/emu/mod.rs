@@ -47,7 +47,10 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // rp-v0.47.0 (2026-12-09, R669): HCILL across a send: the radio never
 // sleeps with output pending, a command after its 0x30 calls the sleep
 // off, a wake while awake is answered.
-pub const QEMU_RELEASE: &str = "rp-v0.47.0";
+// rp-v0.48.0 (2026-12-10, R667): a bonded keyboard (chardev id btbond)
+// that pages the host once page scan is on, is authenticated with its kept
+// key, opens HID's channels itself and types (emu-today-bt).
+pub const QEMU_RELEASE: &str = "rp-v0.48.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
