@@ -269,6 +269,18 @@ impl Host {
                 "  look {look} of {looks}: {} devices, none of these yet",
                 q.devices().count()
             );
+            // what each one was, so a miss says why (not in pairing mode,
+            // or a class the pick doesn't know); classes and signal only,
+            // no addresses or names of other people's devices
+            for dv in q.devices() {
+                let f = &dv.found;
+                let _ = writeln!(
+                    out,
+                    "    class {:06X} {} dBm",
+                    f.class,
+                    f.rssi.map_or(0, i16::from)
+                );
+            }
         }
         let _ = writeln!(out, "  none found: is it in pairing mode?");
         None
