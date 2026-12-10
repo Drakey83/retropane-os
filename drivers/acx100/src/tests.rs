@@ -236,6 +236,21 @@ fn the_window_goes_direct_only_under_its_bound() {
 }
 
 #[test]
+fn the_interrupt_output_unmasks_only_what_the_host_wakes_on() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    w.interrupts_out(IRQ_WAKE);
+    // the mask is the complement: receive, send done, info, restart open
+    let mask = w.read(reg::IRQ_MASK);
+    assert_eq!(mask & IRQ_WAKE, 0);
+    assert_eq!(mask | IRQ_WAKE, 0xFFFF);
+    assert_eq!(IRQ_WAKE, 0x440B);
+    assert_eq!(w.read(reg::FEMR), 0x8000);
+    // off: every source masked, the card's line quiet
+    w.interrupts_out(0);
+    assert_eq!((w.read(reg::IRQ_MASK), w.read(reg::FEMR)), (0xFFFF, 0));
+}
+
+#[test]
 fn the_start_downloads_the_mac_checks_it_and_waits_for_the_firmware() {
     let image = mac();
     let f = file(&image);

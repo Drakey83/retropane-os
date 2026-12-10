@@ -785,6 +785,12 @@ pub struct Window<B> {
 pub const IRQ_RX: u32 = 0x0001 | 0x0008;
 /// The interrupt bit that says a send finished (`FUN_024f1488`'s `0x2`).
 pub const IRQ_TX_DONE: u32 = 0x0002;
+/// The interrupts the host sleeps on (R657): a frame in, a send done, a
+/// firmware message, the firmware restarted. Windows Mobile wakes on
+/// `0xA803` (bits it serves elsewhere too); ours only on these, so the
+/// processor sleeps through the rest.
+pub const IRQ_WAKE: u32 = IRQ_RX | IRQ_TX_DONE | IRQ_INFO | 0x4000;
+
 /// A gated look reads descriptor memory anyway once in this many closed
 /// looks, so a bit the chip never raised can't stall the ring.
 pub const GATE_FALLBACK: u32 = 256;
@@ -849,6 +855,16 @@ impl<B: RegisterBus> Window<B> {
     /// last call, then started again.
     pub fn unread_max(&mut self) -> u32 {
         core::mem::take(&mut self.unread_max)
+    }
+
+    /// The chip's interrupt output on for `wanted` (its IRQ mask, `0x98`,
+    /// the complement; FEMR, `0x34`, `0x8000` so the card raises its line,
+    /// GPIO107 on the X51v), or off with `0`. As Windows Mobile's
+    /// `FUN_024ddb8c` (`FUN_024f1834`, `FUN_024e0984`): its wanted set is
+    /// `0xA803`, ours [`IRQ_WAKE`] (only what the host serves).
+    pub fn interrupts_out(&mut self, wanted: u32) {
+        self.write(reg::IRQ_MASK, !wanted & 0xFFFF);
+        self.write(reg::FEMR, if wanted == 0 { 0 } else { 0x8000 });
     }
 
     /// Descriptor memory read only when the chip says there is work, as

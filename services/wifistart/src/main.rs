@@ -577,6 +577,14 @@ mod image {
         // Mobile reads it from its interrupt, not a descriptor read through
         // the slave port every 20 us
         chip.wait_for_interrupts(true);
+        // R657: the chip's line out for what we serve, and the processor
+        // sleeps on it (GPIO107, falling) between frames
+        chip.interrupts_out(rp_drv_acx100::IRQ_WAKE);
+        WAKE.with(|w| {
+            if w.is_none() {
+                *w = rt::take_gpio_irq(WIFI_IRQ, rt::Edge::Falling);
+            }
+        });
         // R652: a 40-round stress test ran here (wifistart-63..76): 160
         // rounds read without a pause never restarted the firmware, a
         // 148 ms pause a round did; with the lines held, clean every run.
@@ -830,6 +838,7 @@ mod image {
                 (sta, &bss),
                 &mut meter,
             );
+            chip.interrupts_out(0);
             out.release();
             if on_battery && let Some(m) = meter.as_mut() {
                 let _ = writeln!(
@@ -895,6 +904,8 @@ mod image {
         }
         // the passphrase wiped after its last use (step 11's SAE fallback)
         netf.fill(0);
+        // the chip's line quiet again before the loader takes over
+        chip.interrupts_out(0);
         out.release();
         if on_battery && let Some(m) = meter.as_mut() {
             let _ = writeln!(
@@ -1204,6 +1215,14 @@ mod image {
         setup_step(out, chip, pause);
         chip.watch_reads(rt::ticks);
         chip.wait_for_interrupts(true);
+        // R657: the chip's line out for what we serve, and the processor
+        // sleeps on it (GPIO107, falling) between frames
+        chip.interrupts_out(rp_drv_acx100::IRQ_WAKE);
+        WAKE.with(|w| {
+            if w.is_none() {
+                *w = rt::take_gpio_irq(WIFI_IRQ, rt::Edge::Falling);
+            }
+        });
         let back_us = us_since(t0);
         let _ = writeln!(
             out,
@@ -2064,7 +2083,6 @@ mod image {
             return;
         };
         let mut seq = 1500u16;
-        let mut ma = || meter.as_mut().map(Meter::ma);
         ps_step(
             out,
             (chip, area, rings, next),
@@ -2073,7 +2091,7 @@ mod image {
             &mut p,
             (a, gw, gw_mac),
             &mut seq,
-            &mut ma,
+            meter,
         );
         burst(
             out,
@@ -2083,7 +2101,7 @@ mod image {
             &mut p,
             (a, gw, gw_mac),
             &mut seq,
-            &mut ma,
+            meter,
         );
         if p.sealed() {
             sa_query_step(
@@ -2153,7 +2171,7 @@ mod image {
         key: &mut Lk,
         (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
         seq: &mut u16,
-        battery_ma: &mut dyn FnMut() -> Option<(u32, u16)>,
+        meter: &mut Option<Meter>,
     ) {
         use rp_net::ip;
         let mut rx = [0u8; 1600];
@@ -2199,17 +2217,7 @@ mod image {
             null[16..22].copy_from_slice(&bss.bssid);
             null[22..24].copy_from_slice(&(*seq << 4).to_le_bytes());
             let told = chip.tx_send(area, &null, 10, false, pause);
-            let t_set = rt::ticks();
-            while us_since(t_set) < 300_000 {
-                while let Ok(Some(t)) = chip.tx_done(area, pause) {
-                    rate_done(&t);
-                }
-                if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
-                    let _ = chip.rx_give_back(&f, pause);
-                    *next = (*next + 1) % rings.rx_n;
-                }
-                rt::check_in();
-            }
+            serve_idle((chip, area, rings, next), pause, 300_000);
             let mut rtt = [0u32; 10];
             let mut got = 0usize;
             for _ in 0..10 {
@@ -2238,7 +2246,7 @@ mod image {
                             len
                         }
                         Ok(None) => {
-                            rt::check_in();
+                            nap(5_000);
                             continue;
                         }
                         Err(_) => break,
@@ -2269,18 +2277,34 @@ mod image {
             }
             // the battery's current with the link idle (five readings over
             // about a second), if the meter is on
+            // (R657: the mux switched once, the link served with the
+            // processor asleep between frames, a sample every 200 ms: the
+            // idle draw itself, not a busy wait's)
             let mut ma = [0u32; 5];
             let mut raw = [0u16; 5];
-            for (m, w) in ma.iter_mut().zip(&mut raw) {
-                (*m, *w) = battery_ma().unwrap_or((0, 0));
-                while let Ok(Some(t)) = chip.tx_done(area, pause) {
-                    rate_done(&t);
+            let naps0 = NAPS.with(|n| *n);
+            let t_idle = rt::ticks();
+            if let Some(m) = meter.as_mut() {
+                let was = m.begin();
+                serve_idle((chip, area, rings, next), pause, 100_000);
+                for (a, w) in ma.iter_mut().zip(&mut raw) {
+                    serve_idle((chip, area, rings, next), pause, 200_000);
+                    (*a, *w) = m.sample();
                 }
-                if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
-                    let _ = chip.rx_give_back(&f, pause);
-                    *next = (*next + 1) % rings.rx_n;
-                }
+                m.end(was);
+            } else {
+                serve_idle((chip, area, rings, next), pause, 1_100_000);
             }
+            let idle_us = us_since(t_idle).max(1);
+            let naps1 = NAPS.with(|n| *n);
+            let _ = writeln!(
+                out,
+                "  {label}: idle {} ms, asleep {}% of it ({} naps, {} ended by the chip)",
+                idle_us / 1000,
+                (naps1.2 - naps0.2) * 100 / idle_us,
+                naps1.0 - naps0.0,
+                naps1.1 - naps0.1
+            );
             if METER_ON {
                 let _ = writeln!(
                     out,
@@ -2325,7 +2349,7 @@ mod image {
         key: &mut Lk,
         (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
         seq: &mut u16,
-        battery_ma: &mut dyn FnMut() -> Option<(u32, u16)>,
+        meter: &mut Option<Meter>,
     ) {
         use rp_net::ip;
         const PAYLOAD: usize = 1400;
@@ -2359,7 +2383,7 @@ mod image {
                 let open = us_since(t0) < EACH_US;
                 if open && !mid_read && us_since(t0) > 1_000_000 {
                     mid_read = true;
-                    mid_ma = battery_ma().map(|(a, _)| a);
+                    mid_ma = meter.as_mut().map(|m| m.ma().0);
                 }
                 let d0 = rt::ticks();
                 while let Ok(Some(t)) = chip.tx_done(area, pause) {
@@ -3538,27 +3562,17 @@ mod image {
         /// The battery's current in mA and the mean raw reading (eight
         /// conversions), the mux put back as found.
         fn ma(&mut self) -> (u32, u16) {
-            let was = self.cpld.shadow(0x1E) & 7;
-            self.cpld.clear(0x1E, 7);
-            self.cpld.set(0x1E, 1);
+            let was = self.begin();
             let t = rt::ticks();
-            while us_since(t) < 100_000 {
-                rt::check_in();
+            loop {
+                let gone = us_since(t);
+                if gone >= 100_000 {
+                    break;
+                }
+                nap((100_000 - gone) as u32);
             }
-            let cmd = rp_drv_tsc2046::command_single(
-                rp_drv_tsc2046::single::AUX,
-                rp_drv_tsc2046::PD_REF_ON,
-            );
-            let _ = self.convert(cmd);
-            let mut sum = 0u32;
-            for _ in 0..8 {
-                sum += u32::from(self.convert(cmd));
-            }
-            // powered down, the pen interrupt armed again
-            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
-            self.cpld.clear(0x1E, 7);
-            self.cpld.set(0x1E, was);
-            let raw = (sum / 8) as u16;
+            let (ma, raw) = self.sample();
+            self.end(was);
             // the battery's voltage too (the TSC2046's own VBAT input,
             // no mux): a check the link to the chip works
             let vbat = self.convert(rp_drv_tsc2046::command_single(
@@ -3571,13 +3585,123 @@ mod image {
             ));
             let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
             self.last = (was, vbat, temp0);
+            (ma, raw)
+        }
+
+        /// The AUX mux to the current sense (setting 1); the low bits it
+        /// held, for [`Self::end`]. 100 ms to settle before a sample.
+        fn begin(&mut self) -> u16 {
+            let was = self.cpld.shadow(0x1E) & 7;
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, 1);
+            was
+        }
+
+        /// The current now (the mux already on it): eight conversions'
+        /// mean, in mA and raw, the touch chip powered down after.
+        fn sample(&mut self) -> (u32, u16) {
+            let cmd = rp_drv_tsc2046::command_single(
+                rp_drv_tsc2046::single::AUX,
+                rp_drv_tsc2046::PD_REF_ON,
+            );
+            let _ = self.convert(cmd);
+            let mut sum = 0u32;
+            for _ in 0..8 {
+                sum += u32::from(self.convert(cmd));
+            }
+            // powered down, the pen interrupt armed again
+            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
+            let raw = (sum / 8) as u16;
             ((u32::from(raw) * 3000 >> 12) * 4019 / 10000, raw)
+        }
+
+        /// The mux put back as [`Self::begin`] found it.
+        fn end(&mut self, was: u16) {
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, was);
         }
     }
 
     /// The gateway (address, hardware address) step 10 found, for the
     /// measures after it.
     static GW: rt::Global<Option<([u8; 4], [u8; 6])>> = rt::Global::new(None);
+
+    /// The ACX100's interrupt pin (acx100.md: GPIO107, falling).
+    const WIFI_IRQ: u8 = 107;
+
+    /// R657: the chip's interrupt line, taken once the gate is on.
+    static WAKE: rt::Global<Option<rt::IrqLine>> = rt::Global::new(None);
+
+    /// R657's count: naps, naps the chip ended, microseconds asleep.
+    static NAPS: rt::Global<(u32, u32, u64)> = rt::Global::new((0, 0, 0));
+
+    /// R657: the processor asleep (PXA270 idle mode, PWRMODE 1) until the
+    /// chip's line falls or `max_us` passes (Windows Mobile's driver waits
+    /// in its interrupt thread while the kernel idles the core; ours
+    /// sleeps in place, bounded so the ring is read well inside the
+    /// firmware's ~150 ms). Busy only before the line is taken.
+    fn nap(max_us: u32) {
+        if !WAKE.with(|w| w.is_some()) {
+            rt::check_in();
+            return;
+        }
+        let t = rt::ticks();
+        let at = t.wrapping_add((u64::from(max_us) * u64::from(rt::TICK_HZ) / 1_000_000) as u32);
+        rt::sleep_until(at, || false);
+        let woke = WAKE.with(|w| {
+            w.as_mut().is_some_and(|l| {
+                let fired = l.take();
+                if fired {
+                    l.done();
+                }
+                fired
+            })
+        });
+        let slept = us_since(t);
+        NAPS.with(|n| {
+            n.0 += 1;
+            n.1 += u32::from(woke);
+            n.2 += slept;
+        });
+        rt::check_in();
+    }
+
+    /// The link served for `us` with the processor asleep between frames:
+    /// sends finished to the rate chooser, frames in given back, a nap
+    /// (at most 20 ms) whenever nothing came.
+    fn serve_idle<B: rp_hal_api::RegisterBus>(
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        pause: &mut dyn FnMut(),
+        us: u64,
+    ) {
+        let t = rt::ticks();
+        loop {
+            let gone = us_since(t);
+            if gone >= us {
+                return;
+            }
+            let mut did = false;
+            while let Ok(Some(d)) = chip.tx_done(area, pause) {
+                rate_done(&d);
+                did = true;
+            }
+            if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
+                let _ = chip.rx_give_back(&f, pause);
+                *next = (*next + 1) % rings.rx_n;
+                did = true;
+            }
+            if did {
+                rt::check_in();
+            } else {
+                nap((us - gone).min(20_000) as u32);
+            }
+        }
+    }
 
     /// The association ID the access point gave (R655 (3): the firmware
     /// needs it to find us in a beacon's traffic map while dozing).
