@@ -1104,3 +1104,13 @@ fixed in 43cd806e); pushed to `fix/core-apps-2026-11-13` and
 43cd806e); R647 (cb4e931b): the Wireless app says WPA3 networks join;
 R648 (2cd46e3c): the received level is the descriptor's +0x2C, dBm on a
 provisional scale, and rp-wmrssi to calibrate it.
+
+### Push 2026-12-09: 43cd806e → 031e4b34
+
+`cargo xtask ci` passed on 031e4b34 (clean, in the night worktree; the
+first run, on 002f1bfc, failed on rustfmt in the new battery meter, fixed
+in 031e4b34); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it: R659 (19084ecb): the battery meter as a
+driver (`rp_drv_battmeter`, shared with `rp-wifistart`), `rp-power` for
+RetroPane's states and `rp-wmstates` for Windows Mobile's; the push
+records for b91dd931 and 43cd806e (002f1bfc).
