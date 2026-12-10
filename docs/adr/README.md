@@ -44,5 +44,6 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0038](0038-game-render-path.md) | The game path: three routes, chosen per frame | Accepted | 2026-10-29 |  |
 | [0039](0039-big-programs-and-their-libraries.md) | A big program (a game port): Game Mode's one program, its libraries placed at build time | Accepted | 2026-11-15 | 1 |
 | [0040](0040-our-own-game-core.md) | Our own game core, Xash as the starting point | Accepted | 2026-11-18 | 1 |
+| [0041](0041-wifi-service.md) | The Wi-Fi service: one owner of the ACX100, the link layer answering for us | Accepted | 2026-12-09 |  |
 
-40 records: 37 accepted, 3 proposed, 0 superseded, 0 rejected.
+41 records: 38 accepted, 3 proposed, 0 superseded, 0 rejected.

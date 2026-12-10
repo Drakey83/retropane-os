@@ -102,6 +102,7 @@ members = [
     "services/graphics",
     "services/capture",
     "services/wlan",
+    "services/wifi",
     "services/wifistart",
     "services/power",
     "services/btstart",
