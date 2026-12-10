@@ -277,6 +277,7 @@ impl Link {
     }
 }
 
+pub mod radio;
 pub mod session;
 
 #[cfg(test)]

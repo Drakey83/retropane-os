@@ -11,6 +11,7 @@ publish.workspace = true
 rp-wlan = { path = "../wlan" }
 rp-net = { path = "../net" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-hal-api = { path = "../../hal/api" }
 
 [dev-dependencies]
 rp-crypto = { path = "../../kernel/crypto" }

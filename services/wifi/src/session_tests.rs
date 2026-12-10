@@ -15,11 +15,11 @@ use rp_wlan::ccmp::{self, snap};
 
 use super::*;
 
-const STA: Mac = [2, 0x52, 0, 0, 0, 9];
-const AP: Mac = [2, 0x52, 0x50, 0, 0, 1];
-const GW_MAC: Mac = [2, 0x47, 0x57, 0, 0, 1];
-const GW: Ip = [192, 168, 80, 1];
-const LEASED: Ip = [192, 168, 80, 23];
+pub(crate) const STA: Mac = [2, 0x52, 0, 0, 0, 9];
+pub(crate) const AP: Mac = [2, 0x52, 0x50, 0, 0, 1];
+pub(crate) const GW_MAC: Mac = [2, 0x47, 0x57, 0, 0, 1];
+pub(crate) const GW: Ip = [192, 168, 80, 1];
+pub(crate) const LEASED: Ip = [192, 168, 80, 23];
 const PMK: [u8; 32] = [0x33; 32];
 const GTK: [u8; 16] = [0x44; 16];
 /// The RSN element of a WPA2-Personal access point (CCMP, PSK).
@@ -27,7 +27,7 @@ const AP_RSN: [u8; 22] = [
     48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0,
 ];
 
-fn bss(protection: Protection) -> Bss {
+pub(crate) fn bss(protection: Protection) -> Bss {
     let mut ssid = [0u8; 32];
     ssid[..4].copy_from_slice(b"Home");
     let mut rsn = [0u8; frame::RSN_MAX];
@@ -60,7 +60,7 @@ fn bss(protection: Protection) -> Bss {
 }
 
 /// A management frame from the access point to us.
-fn mgmt(fc: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn mgmt(fc: u8, body: &[u8]) -> Vec<u8> {
     let mut f = std::vec![0u8; HEADER];
     f[0] = fc;
     f[4..10].copy_from_slice(&STA);
@@ -72,7 +72,13 @@ fn mgmt(fc: u8, body: &[u8]) -> Vec<u8> {
 
 /// A data frame from the access point to `da` (source `sa`), sealed by
 /// `key` or in the clear.
-fn data(da: Mac, sa: Mac, ethertype: u16, payload: &[u8], key: Option<&mut ccmp::Key>) -> Vec<u8> {
+pub(crate) fn data(
+    da: Mac,
+    sa: Mac,
+    ethertype: u16,
+    payload: &[u8],
+    key: Option<&mut ccmp::Key>,
+) -> Vec<u8> {
     let mut f = std::vec![0u8; 24];
     f[0] = 0x08;
     f[1] = 0x02;
@@ -93,7 +99,7 @@ fn data(da: Mac, sa: Mac, ethertype: u16, payload: &[u8], key: Option<&mut ccmp:
 
 /// Our frame `out[..n]` as the access point reads it: to-DS from us,
 /// opened by `key` (or in the clear): its ethertype and payload.
-fn ours(out: &[u8], n: usize, key: Option<&mut ccmp::Key>) -> (u16, Vec<u8>) {
+pub(crate) fn ours(out: &[u8], n: usize, key: Option<&mut ccmp::Key>) -> (u16, Vec<u8>) {
     let mut f = out[..n].to_vec();
     assert_eq!(f[1] & 0x03, 0x01, "to-DS");
     assert_eq!(f[10..16], STA);
@@ -110,7 +116,7 @@ fn ours(out: &[u8], n: usize, key: Option<&mut ccmp::Key>) -> (u16, Vec<u8>) {
 
 /// RetroPane-WPA2's DHCP server (Rapid Commit): the ACK for a DISCOVER
 /// asking for it, as an IPv4 packet to the broadcast address.
-fn dhcp_ack(ipv4: &[u8]) -> Vec<u8> {
+pub(crate) fn dhcp_ack(ipv4: &[u8]) -> Vec<u8> {
     let p = ip::parse(ipv4).unwrap();
     let (68, 67, req) = ip::parse_udp(&p).unwrap() else {
         panic!("not DHCP")
@@ -138,7 +144,7 @@ fn dhcp_ack(ipv4: &[u8]) -> Vec<u8> {
 }
 
 /// Joins `b` with `secret` up to `Act::Joined`.
-fn join<'a>(b: &'a Bss, secret: Secret, out: &mut [u8]) -> Session<'a> {
+pub(crate) fn join<'a>(b: &'a Bss, secret: Secret, out: &mut [u8]) -> Session<'a> {
     let (mut s, a) = Session::start(
         (STA, b, &frame::STA_RSN[..]),
         secret,
@@ -407,11 +413,17 @@ fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
     };
     let a = s.on_frame(&mut sae_frame(1, 126, &theirs.body()), 1010, &mut out);
     let Act::Send(n) = a else { panic!("{a:?}") };
-    let ap_keys = xa.accept(&out[frame::AUTH_BODY..n]).expect("our confirm checks");
+    let ap_keys = xa
+        .accept(&out[frame::AUTH_BODY..n])
+        .expect("our confirm checks");
     let a = s.on_frame(&mut sae_frame(2, 0, &xa.confirm(1)), 1020, &mut out);
     let Act::Send(_) = a else { panic!("{a:?}") };
     assert_eq!(out[0], frame::ASSOC_REQUEST);
-    let a = s.on_frame(&mut mgmt(ASSOC_RESPONSE, &[0x11, 0, 0, 0, 3, 0xC0]), 1030, &mut out);
+    let a = s.on_frame(
+        &mut mgmt(ASSOC_RESPONSE, &[0x11, 0, 0, 0, 3, 0xC0]),
+        1030,
+        &mut out,
+    );
     assert_eq!(a, Act::Joined(3));
     let mut ap = Authenticator::<Wpa3>::with(
         ap_keys.pmk,
@@ -429,13 +441,19 @@ fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
     }));
     let mut e = [0u8; 256];
     let m = ap.message1(&mut e).unwrap();
-    let Act::Send(n) = s.on_frame(&mut data(STA, AP, snap::EAPOL, &e[..m], None), 1040, &mut out)
-    else {
+    let Act::Send(n) = s.on_frame(
+        &mut data(STA, AP, snap::EAPOL, &e[..m], None),
+        1040,
+        &mut out,
+    ) else {
         panic!()
     };
     let m = ap.message2(&ours(&out, n, None).1, &mut e).unwrap();
-    let Act::Send(n) = s.on_frame(&mut data(STA, AP, snap::EAPOL, &e[..m], None), 1050, &mut out)
-    else {
+    let Act::Send(n) = s.on_frame(
+        &mut data(STA, AP, snap::EAPOL, &e[..m], None),
+        1050,
+        &mut out,
+    ) else {
         panic!()
     };
     ap.message4(&ours(&out, n, None).1).unwrap();
@@ -448,7 +466,10 @@ fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
     );
     // under protected management frames an unprotected deauthentication
     // doesn't end it (SA Query checks it first)
-    assert_eq!(s.on_frame(&mut mgmt(DEAUTH, &[7, 0]), 6000, &mut out), Act::Wait);
+    assert_eq!(
+        s.on_frame(&mut mgmt(DEAUTH, &[7, 0]), 6000, &mut out),
+        Act::Wait
+    );
     assert!(s.up());
 }
 
@@ -459,6 +480,9 @@ fn a_deauthentication_once_up_ends_an_open_or_wpa2_session() {
     let mut s = join(&b, Secret::Open, &mut out);
     address_and_arp(&mut s, None, None, &mut out);
     let a = s.on_frame(&mut mgmt(DEAUTH, &[3, 0]), 9000, &mut out);
-    assert_eq!(a, Act::Down(Down::Join(rp_drv_acx100::join::Why::SentAway(3))));
+    assert_eq!(
+        a,
+        Act::Down(Down::Join(rp_drv_acx100::join::Why::SentAway(3)))
+    );
     assert!(!s.up());
 }

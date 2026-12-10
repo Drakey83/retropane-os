@@ -1714,9 +1714,9 @@ fn r134(g: &mut Rig) {
 /// (as [`sig_next`]: the blanking, then line 3 of the next refresh), 0 if
 /// the line never came (40 ms each).
 fn stopped_sig_next<B: RegisterBus>(s: &mut clock::Stopped<'_, B>) -> u32 {
-    let mut line =
+    let line =
         |s: &mut clock::Stopped<'_, B>| s.display_read32(dreg::DVLNUM).unwrap_or(0) & 0xFFF;
-    let mut until = |s: &mut clock::Stopped<'_, B>, ok: &dyn Fn(u32) -> bool| {
+    let until = |s: &mut clock::Stopped<'_, B>, ok: &dyn Fn(u32) -> bool| {
         let t0 = rt::ticks();
         while us_since(t0) < 40_000 {
             if ok(line(s)) {

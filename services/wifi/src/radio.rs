@@ -1,0 +1,400 @@
+//! The session on the air (ADR-0041 S3b): [`serve`] gives a [`Session`]
+//! every finished send, every frame the receive ring holds (drained to
+//! empty each call, R3) and the clock, and carries out what it answers;
+//! [`Radio`] is the ACX100 as that air, brought up the way `rp-wifistart`
+//! proved on the X51v (R569, R652, R655, R657).
+//!
+//! Rule 5: `serve` is pure over the [`Air`] trait (host-tested with a
+//! made-up air); `Radio` is the thin I/O. Nothing here is the X51v's:
+//! its pins (the reset, the interrupt line GPIO107, the power bits) and
+//! files stay with the program that owns the board.
+
+use rp_drv_acx100::frame::{self, Bss};
+use rp_drv_acx100::ratectl::RateCtl;
+use rp_drv_acx100::{Error, IRQ_WAKE, Image, Rings, TxArea, Window, cmd, coexist, ie};
+use rp_hal_api::RegisterBus;
+use rp_net::dhcp::Lease;
+
+use crate::session::{Act, Down, Session};
+
+/// The air a session is served over.
+pub trait Air {
+    /// `f` onto the air: whether it was taken (the ring full or the chip
+    /// refusing: not taken, the session's own retries cover it).
+    fn send(&mut self, f: &[u8]) -> bool;
+    /// A finished send: whether it was acknowledged. `None`: none finished.
+    fn sent(&mut self) -> Option<bool>;
+    /// The next received frame into `buf`: its length. `None`: the ring is
+    /// empty.
+    fn take(&mut self, buf: &mut [u8]) -> Option<usize>;
+}
+
+/// What serving changed, for the program that owns the session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    /// Joined: the association ID (the firmware's power save needs it).
+    Joined(u16),
+    /// The address is ours.
+    Up(Lease),
+    /// The association is over.
+    Down(Down),
+}
+
+/// What serving hands the program that owns the session, in order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Out<'f> {
+    /// A payload for the stack: its ethertype and bytes.
+    Payload(u16, &'f [u8]),
+    /// What changed.
+    Event(Event),
+}
+
+/// What serving did, counted.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Counts {
+    /// Frames taken from the ring.
+    pub taken: u32,
+    /// Frames sent.
+    pub sent: u32,
+    /// Frames the air didn't take.
+    pub refused: u32,
+    /// Payloads handed to the stack.
+    pub delivered: u32,
+    /// Calls that stopped at [`MAX_TAKEN`] with frames still waiting.
+    pub full: u32,
+}
+
+/// The most frames one call takes: a flood can't keep the clock from
+/// being served (the next call, at once, takes the rest).
+pub const MAX_TAKEN: u32 = 32;
+
+/// Carries out the act [`Session::start`] answered (`out` as it wrote
+/// it): the first frame of the join onto the air.
+pub fn first<A: Air>(
+    air: &mut A,
+    a: Act,
+    out: &[u8],
+    to: &mut dyn FnMut(Out<'_>),
+    counts: &mut Counts,
+) {
+    carry(air, a, (&[], out), to, counts);
+}
+
+/// Serves `s` once at `now` (us): every finished send, then the ring to
+/// empty (at most [`MAX_TAKEN`]), then the clock. `rx` holds a received
+/// frame, `out` what is sent; `to` takes each payload for the stack and
+/// each event, in the order they happened.
+pub fn serve<A: Air>(
+    air: &mut A,
+    s: &mut Session<'_>,
+    now: u64,
+    (rx, out): (&mut [u8], &mut [u8]),
+    to: &mut dyn FnMut(Out<'_>),
+    counts: &mut Counts,
+) {
+    while let Some(acked) = air.sent() {
+        let a = s.on_sent(acked, now, out);
+        carry(air, a, (&[], out), to, counts);
+    }
+    let mut n = 0;
+    loop {
+        if n == MAX_TAKEN {
+            counts.full += 1;
+            break;
+        }
+        let Some(len) = air.take(rx) else { break };
+        n += 1;
+        counts.taken += 1;
+        let cap = rx.len();
+        let f = &mut rx[..len.min(cap)];
+        let a = s.on_frame(f, now, out);
+        carry(air, a, (f, out), to, counts);
+    }
+    let a = s.on_tick(now, out);
+    carry(air, a, (&[], out), to, counts);
+}
+
+/// Carries out `a`: `f` the frame it answered (empty for a send or the
+/// clock).
+fn carry<A: Air>(
+    air: &mut A,
+    a: Act,
+    (f, out): (&[u8], &[u8]),
+    to: &mut dyn FnMut(Out<'_>),
+    counts: &mut Counts,
+) {
+    let mut push = |air: &mut A, b: &[u8]| {
+        if air.send(b) {
+            counts.sent += 1;
+        } else {
+            counts.refused += 1;
+        }
+    };
+    match a {
+        Act::Send(n) => push(air, &out[..n.min(out.len())]),
+        Act::Deliver {
+            ethertype,
+            at,
+            reply,
+        } => {
+            if let Some(n) = reply {
+                push(air, &out[..n.min(out.len())]);
+            }
+            if let Some(p) = f.get(at) {
+                counts.delivered += 1;
+                to(Out::Payload(ethertype, p));
+            }
+        }
+        Act::Joined(aid) => to(Out::Event(Event::Joined(aid))),
+        Act::Up(l) => to(Out::Event(Event::Up(l))),
+        Act::Down(d) => to(Out::Event(Event::Down(d))),
+        Act::Wait => {}
+    }
+}
+
+/// Where a bring-up stopped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    /// The chip's ID.
+    Id,
+    /// The MAC firmware's download and start.
+    Start,
+    /// The firmware's memory map.
+    Map,
+    /// The radio's firmware.
+    Radio,
+    /// The memory and rings laid out.
+    Memory,
+    /// Our address given to the chip.
+    Station,
+}
+
+/// The firmware's retry limits (settings `0x1005` and `0x1006`): 802.11's
+/// dot11ShortRetryLimit; the chip's own gave a join frame up after one
+/// missed ACK (wifistart-32).
+const RETRIES: u8 = 7;
+/// A management frame's rate before the join (1 Mbit/s, the chip's code).
+const BASIC_RATE: u8 = 10;
+/// The most reclaim-only descriptors passed in one take.
+const RECLAIMS: u32 = 64;
+
+/// The ACX100 as a session's [`Air`].
+pub struct Radio<B> {
+    chip: Window<B>,
+    rings: Rings,
+    area: TxArea,
+    next: u16,
+    rate: Option<RateCtl>,
+    pause: fn(),
+    errors: u32,
+}
+
+impl<B: RegisterBus> Radio<B> {
+    /// Brings the chip up as `rp-wifistart` proved it (steps 3-7): the ID,
+    /// the MAC firmware (`back` its read-back room), the memory map, the
+    /// radio's firmware, the memory and rings, our address `sta`, the
+    /// retry limits, Windows Mobile's setup step, and the interrupt line
+    /// out for receive, send done, info and restart (R657). `pause` runs
+    /// between polls of a command.
+    ///
+    /// # Errors
+    ///
+    /// Where it stopped, and the chip's error there.
+    pub fn bring_up(
+        mut chip: Window<B>,
+        (mac, radio): (&Image<'_>, &Image<'_>),
+        back: &mut [u32],
+        sta: [u8; 6],
+        pause: fn(),
+    ) -> Result<Self, (Stage, Error)> {
+        let mut p = pause;
+        chip.check_id().map_err(|e| (Stage::Id, e))?;
+        chip.start(mac, back, &mut p)
+            .map_err(|e| (Stage::Start, e))?;
+        let map = chip.memory_map(&mut p).map_err(|e| (Stage::Map, e))?;
+        chip.upload_radio(map.code_end, radio, back, &mut p)
+            .map_err(|e| (Stage::Radio, e))?;
+        let rings = chip.bring_up(&mut p).map_err(|e| (Stage::Memory, e))?;
+        chip.station_id(sta, &mut p)
+            .map_err(|e| (Stage::Station, e))?;
+        for setting in [0x1005u16, 0x1006] {
+            let mut q = [0u8; 6];
+            q[..2].copy_from_slice(&setting.to_le_bytes());
+            q[2..4].copy_from_slice(&2u16.to_le_bytes());
+            q[4] = RETRIES;
+            // a refusal leaves the chip's own limit: joins take longer
+            let _ = chip.command(cmd::CONFIGURE, &q, &mut [], 100, &mut p);
+        }
+        setup(&mut chip, &mut p);
+        chip.wait_for_interrupts(true);
+        chip.interrupts_out(IRQ_WAKE);
+        Ok(Self {
+            area: TxArea::new(&rings),
+            chip,
+            rings,
+            next: 0,
+            rate: None,
+            pause,
+            errors: 0,
+        })
+    }
+
+    /// Listens on `channel` for `us` (`clock` in us), giving `heard` every
+    /// network a beacon or probe answer names and its level (the chip's
+    /// byte, [`rp_drv_acx100::level_dbm`]). `buf` holds a frame.
+    ///
+    /// # Errors
+    ///
+    /// The channel not taken.
+    pub fn listen(
+        &mut self,
+        channel: u8,
+        us: u64,
+        clock: fn() -> u64,
+        buf: &mut [u8],
+        heard: &mut dyn FnMut(&Bss, u8),
+    ) -> Result<(), Error> {
+        let mut p = self.pause;
+        self.chip.enable(channel, &mut p)?;
+        let t0 = clock();
+        while clock().wrapping_sub(t0) < us {
+            let f = match self.chip.rx_take(self.rings.rx_desc(self.next), &mut p) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    p();
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let n = if f.len == 0 {
+                0
+            } else {
+                self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
+            };
+            if let Ok(b) = frame::parse_bss(&buf[..n]) {
+                heard(&b, f.signal);
+            }
+            let _ = self.chip.rx_give_back(&f, &mut p);
+            self.next = (self.next + 1) % self.rings.rx_n;
+        }
+        Ok(())
+    }
+
+    /// JOIN `bss` (the firmware follows it from here); its management
+    /// frames go at 1 Mbit/s until [`Radio::joined`].
+    ///
+    /// # Errors
+    ///
+    /// The command refused.
+    pub fn join(&mut self, bss: &Bss) -> Result<(), Error> {
+        self.rate = None;
+        let mut p = self.pause;
+        self.chip.join(bss, &mut p)
+    }
+
+    /// Joined `bss`: data frames from here at the rate chooser's pick
+    /// (R655 (2); `seed` varies its sampling order).
+    pub fn joined(&mut self, bss: &Bss, seed: u32) {
+        self.rate = Some(RateCtl::new(bss.rates, bss.cap & 0x20 != 0, seed));
+    }
+
+    /// The chip errors met serving (a take or a send).
+    #[must_use]
+    pub fn errors(&self) -> u32 {
+        self.errors
+    }
+
+    /// The chip, for what this doesn't cover (power save, measures).
+    pub fn chip(&mut self) -> &mut Window<B> {
+        &mut self.chip
+    }
+}
+
+impl<B: RegisterBus> Air for Radio<B> {
+    fn send(&mut self, f: &[u8]) -> bool {
+        let (rate, short) = self
+            .rate
+            .as_mut()
+            .map_or((BASIC_RATE, false), |c| (c.pick(f.len()), c.short()));
+        let mut p = self.pause;
+        match self.chip.tx_send(&mut self.area, f, rate, short, &mut p) {
+            Ok(taken) => taken,
+            Err(_) => {
+                self.errors += 1;
+                false
+            }
+        }
+    }
+
+    fn sent(&mut self) -> Option<bool> {
+        let mut p = self.pause;
+        match self.chip.tx_done(&mut self.area, &mut p) {
+            Ok(Some(d)) => {
+                let acked = d.result[0] == 0;
+                if let Some(c) = self.rate.as_mut() {
+                    c.report(d.asked, acked, d.result[1], d.rate);
+                }
+                Some(acked)
+            }
+            Ok(None) => None,
+            Err(_) => {
+                self.errors += 1;
+                None
+            }
+        }
+    }
+
+    fn take(&mut self, buf: &mut [u8]) -> Option<usize> {
+        let mut p = self.pause;
+        for _ in 0..RECLAIMS {
+            let f = match self.chip.rx_take(self.rings.rx_desc(self.next), &mut p) {
+                Ok(Some(f)) => f,
+                Ok(None) => return None,
+                Err(_) => {
+                    self.errors += 1;
+                    return None;
+                }
+            };
+            let n = if f.len == 0 {
+                0
+            } else {
+                self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
+            };
+            let _ = self.chip.rx_give_back(&f, &mut p);
+            self.next = (self.next + 1) % self.rings.rx_n;
+            if n > 0 {
+                return Some(n);
+            }
+        }
+        None
+    }
+}
+
+/// Windows Mobile's setup step (`FUN_024f0330`, as `rp-wifistart` runs
+/// it): the option word (host crypto, combo mode off), `0x194 = 0x60`,
+/// and with the EEPROM's byte 3 at 3, `0x288` bit 24 and `0x298` bit 9.
+fn setup<B: RegisterBus>(chip: &mut Window<B>, pause: &mut dyn FnMut()) {
+    chip.write(0x254, 3);
+    chip.write(0x250, 2);
+    let mut n = 0;
+    while chip.read(0x250) & 2 != 0 && n < 10_000 {
+        n += 1;
+    }
+    let ee3 = (n < 10_000).then(|| chip.read(0x258) & 0xFF);
+    let mut q = [0u8; 8];
+    q[..2].copy_from_slice(&ie::FEATURE_CONFIG.to_le_bytes());
+    q[2..4].copy_from_slice(&4u16.to_le_bytes());
+    q[4..8].copy_from_slice(&coexist::options(false).to_le_bytes());
+    let _ = chip.command(cmd::CONFIGURE, &q, &mut [], 100, pause);
+    chip.write(0x194, 0x60);
+    if ee3 == Some(3) {
+        let v = chip.read(0x288);
+        chip.write(0x288, v | 0x0100_0000);
+        let v = chip.read(0x298);
+        chip.write(0x298, v | 0x200);
+    }
+}
+
+#[cfg(test)]
+#[path = "radio_tests.rs"]
+mod tests;

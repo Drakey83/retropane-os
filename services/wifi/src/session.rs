@@ -246,8 +246,10 @@ impl<'a> Session<'a> {
         // once joined, the access point sending us away ends it (open and
         // WPA2; under WPA3's protected management frames an unprotected
         // one is checked by SA Query first, ADR-0041 S3b)
-        if matches!(self.phase, Phase::Keys { .. } | Phase::Address { .. } | Phase::Up { .. })
-            && f.first().is_some_and(|&b| b & 0x0C == 0)
+        if matches!(
+            self.phase,
+            Phase::Keys { .. } | Phase::Address { .. } | Phase::Up { .. }
+        ) && f.first().is_some_and(|&b| b & 0x0C == 0)
         {
             return match frame::parse_answer(f, &self.sta, &self.bss.bssid) {
                 Some(frame::Answer::Deauth(r) | frame::Answer::Disassoc(r)) if !self.pmf() => {
@@ -631,4 +633,4 @@ fn eapol(
 
 #[cfg(test)]
 #[path = "session_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1504,6 +1504,7 @@ version = "0.0.0"
 dependencies = [
  "rp-crypto",
  "rp-drv-acx100",
+ "rp-hal-api",
  "rp-net",
  "rp-wlan",
 ]

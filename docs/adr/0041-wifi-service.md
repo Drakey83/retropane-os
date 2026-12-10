@@ -64,8 +64,10 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   the counts; host-tested, including R661's test (the gateway's broadcast
   request mid-idle answered). **Built 2026-12-09.**
 - **S2.** `rp-wifistart` receives through `rp-wifi`'s `Link` on the X51v
-  (its power-save step; built 2026-12-09, the emulator's over-the-air run
-  goes through it too; the device run proves it).
+  (its power-save step; the emulator's over-the-air run goes through it
+  too). **Proven on the X51v 2026-12-09** (wifistart-128, WPA3): 10 of 10
+  pings in each of the five power-save phases, the gateway's ARP request
+  answered by the link.
 - **S3a. The session** (`rp_wifi::session::Session`): one association
   from the join to an address as one machine with no I/O: the join
   (open, WPA2's PSK, WPA3's SAE), the 4-way handshake (a lost message 4
