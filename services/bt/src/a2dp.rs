@@ -274,6 +274,22 @@ impl Stream {
         }
     }
 
+    /// One frame encoded elsewhere (a test's reference encoder, ffmpeg's),
+    /// packed as [`Self::push`] packs its own: the same RTP sequence and
+    /// timestamps. A frame longer than a packet is dropped.
+    pub fn push_encoded(&mut self, frame: &[u8], send: &mut dyn FnMut(&[u8])) {
+        let room = self.packer.mtu.min(MAX_PACKET) - HEADER;
+        if frame.len() > room {
+            return;
+        }
+        if self.count == 15 || self.used + frame.len() > room {
+            self.flush(send);
+        }
+        self.frames[self.used..self.used + frame.len()].copy_from_slice(frame);
+        self.used += frame.len();
+        self.count += 1;
+    }
+
     /// Sends the frames waiting (the stream pausing, or a packet full).
     pub fn flush(&mut self, send: &mut dyn FnMut(&[u8])) {
         if self.count == 0 {

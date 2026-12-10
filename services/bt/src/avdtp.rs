@@ -133,11 +133,18 @@ impl Sbc {
     /// allocation; the bitpool range where both overlap. `None` if none.
     #[must_use]
     pub fn choose(&self) -> Option<Self> {
+        self.choose_in(&MODES)
+    }
+
+    /// [`Self::choose`] with the channel modes tried in `modes`' order
+    /// (A2DP's bits: 1 joint stereo, 2 stereo, 4 dual, 8 mono).
+    #[must_use]
+    pub fn choose_in(&self, modes: &[u8]) -> Option<Self> {
         let pick = |have: u8, order: &[u8]| order.iter().copied().find(|b| have & b != 0);
         if self.freq_mode & 0x20 == 0 {
             return None;
         }
-        let mode = pick(self.freq_mode & 0x0F, &[1, 2, 4, 8])?;
+        let mode = pick(self.freq_mode & 0x0F, modes)?;
         let blocks = pick(self.blocks_bands & 0xF0, &[0x10, 0x20, 0x40, 0x80])?;
         // 8 subbands: every A2DP sink takes them, and `rp-sbc` encodes
         // only those.
@@ -217,10 +224,15 @@ pub enum Note {
     Failed,
 }
 
+/// The channel modes, best first: joint stereo, stereo, dual, mono.
+pub const MODES: [u8; 4] = [1, 2, 4, 8];
+
 /// One headset's signalling channel.
 #[derive(Clone, Debug)]
 pub struct Source {
     state: State,
+    /// The channel modes tried, best first ([`MODES`] unless a test asks).
+    modes: &'static [u8],
     /// The headset's sink end point, when known.
     remote: Option<u8>,
     config: Option<Sbc>,
@@ -253,6 +265,7 @@ impl Source {
     pub const fn new() -> Self {
         Self {
             state: State::Idle,
+            modes: &MODES,
             remote: None,
             config: None,
             waiting: None,
@@ -260,6 +273,12 @@ impl Source {
             sinks: [0; 4],
             n_sinks: 0,
         }
+    }
+
+    /// The channel modes to try, best first (a test's choice: the A50 and
+    /// joint stereo, bta2dp-0010).
+    pub fn prefer_modes(&mut self, modes: &'static [u8]) {
+        self.modes = modes;
     }
 
     /// Where the stream is.
@@ -346,12 +365,17 @@ impl Source {
                 }
                 self.next_sink(send)
             }
-            sig::GET_CAPABILITIES => {
-                let chosen = caps(body).and_then(|c| c.1).and_then(|c| c.choose());
+            sig::GET_CAPABILITIES | sig::GET_ALL_CAPABILITIES => {
+                let modes = self.modes;
+                let read = caps(body);
+                let chosen = read.and_then(|c| c.1).and_then(|c| c.choose_in(modes));
+                // delay reporting where the sink offers it (AVDTP 1.3, as
+                // Android's and Widcomm's Broadcom stack configure it)
+                let delay = offers(body, cat::DELAY_REPORTING);
                 match (chosen, self.remote) {
                     (Some(c), Some(r)) => {
                         self.config = Some(c);
-                        let mut b = [0u8; 12];
+                        let mut b = [0u8; 14];
                         b[0] = r << 2;
                         b[1] = OUR_SEID << 2;
                         b[2] = cat::MEDIA_TRANSPORT;
@@ -359,7 +383,14 @@ impl Source {
                         b[4] = cat::MEDIA_CODEC;
                         b[5] = 6;
                         b[6..12].copy_from_slice(&c.bytes());
-                        self.command(sig::SET_CONFIGURATION, &b, send);
+                        let n = if delay {
+                            b[12] = cat::DELAY_REPORTING;
+                            b[13] = 0;
+                            14
+                        } else {
+                            12
+                        };
+                        self.command(sig::SET_CONFIGURATION, &b[..n], send);
                         Note::Nothing
                     }
                     _ => self.next_sink(send),
@@ -397,12 +428,19 @@ impl Source {
         self.n_sinks -= 1;
         let s = self.sinks[self.n_sinks];
         self.remote = Some(s);
-        self.command(sig::GET_CAPABILITIES, &[s << 2], send);
+        // AVDTP 1.3's GET_ALL_CAPABILITIES (delay reporting among them);
+        // a sink refusing it is asked GET_CAPABILITIES
+        self.command(sig::GET_ALL_CAPABILITIES, &[s << 2], send);
         Note::Nothing
     }
 
     fn refused(&mut self, signal: u8, send: &mut dyn FnMut(&[u8])) -> Note {
         match signal {
+            sig::GET_ALL_CAPABILITIES if self.state == State::Idle => {
+                let s = self.remote.unwrap_or(0);
+                self.command(sig::GET_CAPABILITIES, &[s << 2], send);
+                Note::Nothing
+            }
             sig::GET_CAPABILITIES | sig::SET_CONFIGURATION if self.state == State::Idle => {
                 self.next_sink(send)
             }
@@ -574,6 +612,20 @@ impl Source {
             }
         }
     }
+}
+
+/// Whether a capabilities list holds category `want` (lengths checked).
+fn offers(mut b: &[u8], want: u8) -> bool {
+    while let [c, len, rest @ ..] = b {
+        if *c == want {
+            return true;
+        }
+        let Some(r) = rest.get(usize::from(*len)..) else {
+            return false;
+        };
+        b = r;
+    }
+    false
 }
 
 /// Service capabilities read: whether media transport is among them, and

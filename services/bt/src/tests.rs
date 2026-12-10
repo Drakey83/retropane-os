@@ -1373,6 +1373,13 @@ mod a2dp_signalling {
                     let s = self.sbc;
                     accept(&[1, 0, 7, 6, 0, 0, s[0], s[1], s[2], s[3]])
                 }
+                // AVDTP 1.3's: the same, delay reporting offered; a 1.2
+                // sink (refuse) rejects it as unknown
+                sig::GET_ALL_CAPABILITIES => {
+                    assert_eq!(p[2] >> 2, self.seid);
+                    let s = self.sbc;
+                    accept(&[1, 0, 7, 6, 0, 0, s[0], s[1], s[2], s[3], 8, 0])
+                }
                 sig::SET_CONFIGURATION => {
                     self.configured = Some(p[2..].to_vec());
                     accept(&[])
@@ -1489,10 +1496,11 @@ mod a2dp_signalling {
             max: 53,
         };
         assert_eq!(notes, [Note::Configured(want), Note::MediaChannel]);
-        // SET_CONFIGURATION: its SEID, ours, transport, SBC as chosen
+        // SET_CONFIGURATION: its SEID, ours, transport, SBC as chosen, and
+        // delay reporting (it offered it in GET_ALL_CAPABILITIES)
         assert_eq!(
             h.configured.as_deref(),
-            Some(&[3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53][..])
+            Some(&[3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53, 8, 0][..])
         );
         assert_eq!(src.state(), State::Open);
         let s = sent(|s| src.start(s));
@@ -2337,5 +2345,86 @@ mod sdp_server {
                 assert!(n <= usize::from(mtu).max(7));
             }
         }
+    }
+}
+
+mod sdp_sound_records {
+    use crate::sdp::{self, SOUND};
+
+    /// A headset's lookups for AVRCP's target and controller (the A50's
+    /// second lookup, bta2dp-0012) find each record, and the A2DP lookup
+    /// still finds only the source.
+    #[test]
+    fn avrcp_lookups_find_their_records() {
+        for (uuid, handle) in [
+            (0x110C_u16, 0x0001_0002u32),
+            (0x110F, 0x0001_0003),
+            (0x110A, 0x0001_0001),
+        ] {
+            // ServiceSearchRequest: tid 1, a pattern of one UUID, max 4, no continuation
+            let [hi, lo] = uuid.to_be_bytes();
+            let req = [0x02, 0, 1, 0, 8, 0x35, 0x03, 0x19, hi, lo, 0, 4, 0];
+            let mut out = [0u8; 64];
+            let n = sdp::serve(&req, &SOUND, 672, &mut out).unwrap();
+            // a search response: total 1, current 1, the handle
+            assert_eq!(out[0], 0x03, "{uuid:#06x}");
+            assert_eq!(&out[5..9], &[0, 1, 0, 1], "{uuid:#06x}");
+            assert_eq!(&out[9..13], &handle.to_be_bytes(), "{uuid:#06x}");
+            assert!(n >= 14);
+        }
+    }
+}
+
+mod a2dp_older_sinks {
+    use crate::avdtp::{Note, Source, sig};
+
+    /// An AVDTP 1.2 sink rejects GET_ALL_CAPABILITIES (a general reject):
+    /// it is asked GET_CAPABILITIES and configured without delay reporting.
+    #[test]
+    fn a_sink_without_get_all_capabilities_is_asked_the_old_way() {
+        let mut src = Source::new();
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        src.begin(&mut |b: &[u8]| sent.push(b.to_vec()));
+        // DISCOVER answered: one free audio sink, SEID 2
+        let d = sent.pop().unwrap();
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        src.input(
+            &[d[0] & 0xF0 | 2, sig::DISCOVER, 2 << 2, 0x08],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        let all = out.pop().unwrap();
+        assert_eq!(all[1], sig::GET_ALL_CAPABILITIES);
+        // general reject (message type 1)
+        src.input(
+            &[all[0] & 0xF0 | 1, sig::GET_ALL_CAPABILITIES],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        let old = out.pop().unwrap();
+        assert_eq!((old[1], old[2] >> 2), (sig::GET_CAPABILITIES, 2));
+        src.input(
+            &[
+                old[0] & 0xF0 | 2,
+                sig::GET_CAPABILITIES,
+                1,
+                0,
+                7,
+                6,
+                0,
+                0,
+                0x3F,
+                0xFF,
+                2,
+                53,
+            ],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        let set = out.pop().unwrap();
+        assert_eq!(set[1], sig::SET_CONFIGURATION);
+        assert_eq!(set.len(), 2 + 12, "no delay reporting asked of a 1.2 sink");
+        let n = src.input(
+            &[set[0] & 0xF0 | 2, sig::SET_CONFIGURATION],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        assert!(matches!(n, Note::Configured(_)));
     }
 }

@@ -93,7 +93,25 @@ pub struct Host {
     pub echo_bytes: u64,
     /// Signalling commands the device refused.
     pub echo_refused: u32,
+    /// Packets that came while a send waited for a free buffer, kept for
+    /// `poll` in order (each after its 2-byte length): until 2026-12-10
+    /// they were dropped, so a headset's question during music went
+    /// unanswered (the A50, bta2dp-0006 to -0012).
+    held: [u8; HELD],
+    held_len: usize,
+    /// Packets that didn't fit `held` (each one logged by its caller).
+    pub held_lost: u32,
 }
+
+/// HCI Read and Write Class of Device.
+const READ_CLASS_OF_DEVICE: u16 = 0x0C23;
+const WRITE_CLASS_OF_DEVICE: u16 = 0x0C24;
+/// This device's class: services Audio (bit 21) and Capturing (bit 19, a
+/// source), major class Computer (1), minor Handheld PDA (5).
+pub const CLASS_OF_DEVICE: u32 = 1 << 21 | 1 << 19 | 1 << 8 | 5 << 2;
+
+/// Room for packets that came during a send's wait.
+const HELD: usize = 2048;
 
 impl Default for Host {
     fn default() -> Self {
@@ -121,6 +139,9 @@ impl Host {
             echo_back: 0,
             echo_bytes: 0,
             echo_refused: 0,
+            held: @each 0,
+            held_len: 0,
+            held_lost: 0,
         })
     }
 
@@ -136,6 +157,8 @@ impl Host {
         self.echo_back = 0;
         self.echo_bytes = 0;
         self.echo_refused = 0;
+        self.held_len = 0;
+        self.held_lost = 0;
     }
 }
 
@@ -159,6 +182,9 @@ impl Host {
             echo_back: 0,
             echo_bytes: 0,
             echo_refused: 0,
+            held: [0; HELD],
+            held_len: 0,
+            held_lost: 0,
         }
     }
 
@@ -196,6 +222,24 @@ impl Host {
             let _ = writeln!(out, "  too small to carry L2CAP's signalling");
             return false;
         }
+        // what this device is, for others to see: it was never set (all
+        // zeros, an unknown device: the A50 accepted music from it and
+        // played none, bta2dp-0006 to -0013); a handheld PDA (computer,
+        // PDA) whose services are audio and capturing (a source of sound)
+        let was = ask(port, READ_CLASS_OF_DEVICE, &mut self.pkt)
+            .ok()
+            .and_then(|b| {
+                b.get(..3)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], 0]))
+            });
+        let [a, b, c, _] = CLASS_OF_DEVICE.to_le_bytes();
+        let set = crate::ask_with(port, WRITE_CLASS_OF_DEVICE, &[a, b, c], &mut self.pkt).is_ok();
+        let _ = writeln!(
+            out,
+            "  device class {:06X} -> {CLASS_OF_DEVICE:06X} (a PDA that sends audio){}",
+            was.unwrap_or(0),
+            if set { "" } else { ": refused" }
+        );
         true
     }
 
@@ -499,17 +543,12 @@ impl Host {
             let t0 = rt::ticks();
             while self.credits == 0 && us_since(t0) < 1_000_000 {
                 if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
-                    self.credits = self.credits.saturating_add(completed(&self.pkt[..m]));
-                    let pkt = self.pkt;
-                    if let Ok(a) = acl::read(&pkt[..m])
-                        && let Ok(Some((l2cap::SIGNALLING, p))) = self.frames.push(&a)
-                    {
-                        count_echoes(
-                            &mut self.echo_back,
-                            &mut self.echo_bytes,
-                            &mut self.echo_refused,
-                            p,
-                        );
+                    let freed = completed(&self.pkt[..m]);
+                    if freed > 0 {
+                        self.credits = self.credits.saturating_add(freed);
+                    } else {
+                        // anything else is kept for `poll`, in order
+                        self.hold(m);
                     }
                 }
             }
@@ -525,9 +564,12 @@ impl Host {
     /// came.
     #[inline(never)]
     pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
-        let n = match port.framed(&mut self.pkt, ms) {
-            Ok(Some(n)) => n,
-            _ => return None,
+        let n = match self.unhold() {
+            Some(n) => n,
+            None => match port.framed(&mut self.pkt, ms) {
+                Ok(Some(n)) => n,
+                _ => return None,
+            },
         };
         let mut got = Polled::default();
         self.last = 0;
@@ -609,6 +651,33 @@ impl Host {
             _ => {}
         }
         Some(got)
+    }
+
+    /// The first `m` bytes of `pkt` kept for `poll`, or counted lost.
+    fn hold(&mut self, m: usize) {
+        let at = self.held_len;
+        match (u16::try_from(m), self.held.get_mut(at..at + 2 + m)) {
+            (Ok(len), Some(to)) => {
+                to[..2].copy_from_slice(&len.to_le_bytes());
+                to[2..].copy_from_slice(&self.pkt[..m]);
+                self.held_len = at + 2 + m;
+            }
+            _ => self.held_lost = self.held_lost.saturating_add(1),
+        }
+    }
+
+    /// The oldest kept packet into `pkt`: its length, or `None`.
+    fn unhold(&mut self) -> Option<usize> {
+        if self.held_len < 2 {
+            return None;
+        }
+        let m = usize::from(u16::from_le_bytes([self.held[0], self.held[1]]));
+        let end = (2 + m).min(self.held_len);
+        let n = (end - 2).min(self.pkt.len());
+        self.pkt[..n].copy_from_slice(&self.held[2..2 + n]);
+        self.held.copy_within(end..self.held_len, 0);
+        self.held_len -= end;
+        Some(n)
     }
 
     /// Ends the link (HCI Disconnect, the user's reason).

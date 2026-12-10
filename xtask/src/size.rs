@@ -1649,11 +1649,13 @@ pub const BUDGETS: &[Budget] = &[
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
     // A2DP's packer and steering, rp-sbc's encoder. Set at its first build
     // (2026-12-09, test image; Claude's call): 135,660 B measured, 20,368 B
-    // zeroed, +~10%.
+    // zeroed, +~10%. Raised 2026-12-10 (test image, Claude's call): the
+    // song from the card and the packets sent written back to it (FAT's
+    // writer) and its SDP server: 170,328 B, 24,488 B zeroed.
     Budget {
         image: "rp-bta2dp",
-        max_load: 148 * 1024,
-        max_zero: 24 * 1024,
+        max_load: 180 * 1024,
+        max_zero: 28 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's call audio step (ADR-0033 P-S5): rp-bta2dp's host,

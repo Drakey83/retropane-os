@@ -73,6 +73,7 @@ mod image {
     use rp_bt::a2dp::Stream;
     use rp_bt::allow::psm;
     use rp_bt::avdtp::{Note as Av, Sbc, Source};
+    use rp_bt::avrcp::{Note as Rc, Remote};
     use rp_bt::conn::Note;
     use rp_bt::{l2cap, sdp};
     use rp_bt_x51v::host::{FRAME, Host, Polled};
@@ -115,10 +116,17 @@ mod image {
     const SONG_MS: u64 = 60_000;
     /// How much of it plays: 20 s, then the chime again.
     const CLIP: usize = 20 * 44_100 * 4;
-    /// The chime's first three seconds before a song: a sound the owner
-    /// has heard (bta2dp-0005), so silence after it is the song's own
-    /// (bta2dp-0006 sent the whole song and he heard none of it).
-    const LEAD: u32 = 3 * 44_100;
+    /// Each labelled piece with a song: 4 s.
+    const PIECE: u32 = 4 * 44_100;
+    /// What each piece is, as the screen names it.
+    const PIECES: [&str; 6] = [
+        "1: the chime at 5%",
+        "2: the chime at 10%",
+        "3: the chime at 30%",
+        "4: the song at 30%, our encoder",
+        "5: the song at 30%, ffmpeg's encoder",
+        "6: the chime at 5%",
+    ];
 
     /// Where the stream is.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,6 +174,15 @@ mod image {
         /// A50 refused to play (bta2dp-0006, -0007) judged on the PC.
         dump: Option<&'static mut [u8]>,
         dumped: usize,
+        /// The song as ffmpeg's SBC encoder made it (`RetroPane/bt/ff.sbc`,
+        /// plain stereo): a reference encoder's frames sent in place of
+        /// ours, and the next one's place.
+        ff: Option<&'static [u8]>,
+        ff_at: usize,
+        /// The headset's AVRCP channel (AVCTP), when it opens one, and
+        /// this side's AVRCP (target: "playing"; controller: its volume).
+        avctp: Option<u16>,
+        remote: Remote,
     }
 
     impl State {
@@ -190,6 +207,10 @@ mod image {
                 song: None,
                 dump: None,
                 dumped: 0,
+                ff: None,
+                ff_at: 0,
+                avctp: None,
+                remote: Remote::new(),
             }
         }
     }
@@ -217,7 +238,12 @@ mod image {
             finish()
         };
         STATE.with(|s| {
-            (s.song, s.dump) = song(&mut out, &mut port);
+            (s.song, s.dump, s.ff) = song(&mut out, &mut port);
+            if s.song.is_some() {
+                // plain stereo first: ffmpeg's frames are plain stereo, and
+                // ours then encode the same way (bta2dp-0010)
+                s.source.prefer_modes(&[2, 1, 4, 8]);
+            }
             run(&mut out, &mut port, s);
         });
         port.leave_as_found(&mut out);
@@ -230,25 +256,36 @@ mod image {
     fn song(
         out: &mut dyn Write,
         port: &mut Uart,
-    ) -> (Option<&'static [u8]>, Option<&'static mut [u8]>) {
+    ) -> (
+        Option<&'static [u8]>,
+        Option<&'static mut [u8]>,
+        Option<&'static [u8]>,
+    ) {
         use rp_bt::bonds::Keep;
         let Some(pool) = devices::take_ram_pool_bytes() else {
-            return (None, None);
+            return (None, None, None);
         };
-        // the song's room, then 4 MiB for the packets sent
+        // the song's room, 4 MiB for the packets sent, 4 MiB for ffmpeg's
         let (pool, rest) = pool.split_at_mut(16 * 1024 * 1024);
-        let dump = rest.get_mut(..4 * 1024 * 1024);
+        let (dump, rest) = rest.split_at_mut(4 * 1024 * 1024);
+        let dump = Some(dump);
+        let ffroom = rest.get_mut(..4 * 1024 * 1024);
         let room = (SONG_MS as usize * 44_100 / 1000 * 4).min(pool.len());
         let Some(mut card) = port.card() else {
-            return (None, dump);
+            return (None, dump, None);
         };
+        let ff = ffroom.and_then(|room| {
+            let n = card.read("RetroPane/bt/ff.sbc", room)?;
+            let room: &'static [u8] = room;
+            room.get(..n)
+        });
         let t0 = rt::ticks();
         let Some(len) = card.read(SONG, &mut pool[..room]) else {
             let _ = writeln!(
                 out,
                 "  no song on the card (or longer than 60 s): the chime"
             );
-            return (None, dump);
+            return (None, dump, ff);
         };
         let ms = us_since(t0) / 1000;
         let _ = writeln!(
@@ -257,8 +294,11 @@ mod image {
             len / 4 / 44_100,
             len / 1024
         );
+        if let Some(f) = ff {
+            let _ = writeln!(out, "  ffmpeg's frames read: {} KB", f.len() / 1024);
+        }
         let pool: &'static [u8] = pool;
-        (pool.get(..(len & !3).min(CLIP)), dump)
+        (pool.get(..(len & !3).min(CLIP)), dump, ff)
     }
 
     /// Steps 6 to 11.
@@ -345,7 +385,7 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: 3 s of chime, your song for {} s at 30%, 3 s of chime",
+                    "step 11 of {STEPS}: six pieces of 4 s ({} s of song read)",
                     song.len() / 4 / 44_100
                 );
             }
@@ -399,7 +439,12 @@ mod image {
             // its lookup of us: our audio source's record (R11), nothing
             // else
             let mut rsp = [0u8; 300];
-            match sdp::serve(&s.frame[..len], &[sdp::A2DP_SOURCE], mtu, &mut rsp) {
+            let _ = write!(out, "  its lookup asked:");
+            for b in &s.frame[..len.min(14)] {
+                let _ = write!(out, " {b:02X}");
+            }
+            let _ = writeln!(out);
+            match sdp::serve(&s.frame[..len], &sdp::SOUND, mtu, &mut rsp) {
                 Ok(n) => {
                     s.host.send_on(port, c, &rsp[..n]);
                     let _ = writeln!(
@@ -423,8 +468,39 @@ mod image {
                 ..
             } = s;
             let c = sig.unwrap_or(0);
+            // everything the headset says on AVDTP, shown (its capabilities
+            // among it)
+            let _ = write!(out, "  AVDTP said:");
+            for b in &frame[..len.min(14)] {
+                let _ = write!(out, " {b:02X}");
+            }
+            let _ = writeln!(out);
             let note = source.input(&frame[..len], &mut |b| host.send_on(port, c, b));
             on_avdtp(out, port, s, note);
+        } else if Some(cid) == s.avctp {
+            let n = len.min(14);
+            let _ = write!(out, "  AVRCP said:");
+            for b in &s.frame[..n] {
+                let _ = write!(out, " {b:02X}");
+            }
+            let _ = writeln!(out);
+            let State {
+                host,
+                remote,
+                frame,
+                ..
+            } = s;
+            let note = remote.input(&frame[..len], &mut |b| host.send_on(port, cid, b));
+            match note {
+                Rc::AbsoluteVolume => {
+                    remote.set_volume(0x40, &mut |b| host.send_on(port, cid, b));
+                    let _ = writeln!(out, "  AVRCP: it keeps the volume; set to 50%");
+                }
+                Rc::Nothing => {}
+                other => {
+                    let _ = writeln!(out, "  AVRCP: {other:?}");
+                }
+            }
         } else {
             let _ = writeln!(
                 out,
@@ -454,6 +530,7 @@ mod image {
             Av::Streaming => {
                 let _ = writeln!(out, "  streaming");
                 s.stage = Stage::Streaming;
+                s.remote.playing(true);
             }
             Av::Suspended => {
                 let _ = writeln!(out, "  the headset paused the stream");
@@ -482,6 +559,22 @@ mod image {
                 }
                 if psm == psm::SDP {
                     s.asked = Some((cid, mtu));
+                    return;
+                }
+                if psm == psm::AVCTP {
+                    // the A50 opens AVRCP ~2 s into the stream, says nothing
+                    // and the sound stops (bta2dp-0006 to -0011); a phone's
+                    // first words there set the headset's volume (AVRCP 1.4
+                    // SetAbsoluteVolume, 50%)
+                    // a phone answers there as Android's and Widcomm's stack
+                    // do (one Broadcom family): "playing", the events it
+                    // can report, its volume where the headset keeps it
+                    s.avctp = Some(cid);
+                    s.remote = Remote::new();
+                    s.remote.playing(s.stage == Stage::Streaming);
+                    let State { host, remote, .. } = s;
+                    remote.begin(&mut |b| host.send_on(port, cid, b));
+                    let _ = writeln!(out, "  AVRCP: playing; asked what it can report");
                     return;
                 }
                 let State { host, source, .. } = s;
@@ -585,11 +678,10 @@ mod image {
         let mut behind_max = 0u64;
         let t0 = rt::ticks();
         let song = s.song;
-        let play_ms = song.map_or(PLAY_MS, |p| {
-            (p.len() / 4) as u64 * 1000 / 44_100 + 2 * u64::from(LEAD) * 1000 / 44_100
+        let play_ms = song.map_or(PLAY_MS, |_| {
+            PIECES.len() as u64 * u64::from(PIECE) * 1000 / 44_100
         });
-        // the level of what's sent, every 10 s: its sum of squares
-        let (mut energy, mut counted, mut peak) = (0u64, 0u32, 0i32);
+        let mut named = usize::MAX;
         while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
             // samples due by now
             let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
@@ -603,43 +695,47 @@ mod image {
                 continue;
             }
             behind_max = behind_max.max(u64::from(due - made) * 1_000_000 / 44_100);
+            if song.is_some() {
+                let piece = (made / PIECE) as usize;
+                if piece != named
+                    && let Some(what) = PIECES.get(piece)
+                {
+                    named = piece;
+                    let _ = writeln!(out, "  {what}");
+                }
+            }
             for i in 0..CHUNK {
                 let n = made + i as u32;
-                // past the song's end the chime again: heard there and not
-                // during the song, the song's packets are what's refused;
-                // not heard, something muted the stream as it went
-                if let Some(p) = song
-                    && n >= LEAD
-                    && ((n - LEAD) as usize) < p.len() / 4
-                {
-                    // the song at a headset's level (30%), silence past its end
-                    let at = 4 * (n - LEAD) as usize;
+                // with a song: six labelled pieces (bta2dp-0009: the A50
+                // played the chime either side of the song and not the
+                // song, whose packets decode cleanly on the PC)
+                if let Some(p) = song {
+                    let piece = (n / PIECE) as usize;
+                    let at = 4 * (n as usize % (p.len() / 4).max(1));
                     let (l, r) = p.get(at..at + 4).map_or((0, 0), |b| {
                         (
-                            i16::from_le_bytes([b[0], b[1]]),
-                            i16::from_le_bytes([b[2], b[3]]),
+                            i32::from(i16::from_le_bytes([b[0], b[1]])),
+                            i32::from(i16::from_le_bytes([b[2], b[3]])),
                         )
                     });
-                    pcm[2 * i] = (i32::from(l) * SONG_LEVEL / 32_767) as i16;
-                    pcm[2 * i + 1] = (i32::from(r) * SONG_LEVEL / 32_767) as i16;
-                    let v = i32::from(pcm[2 * i]);
-                    energy += (v * v) as u64;
-                    peak = peak.max(v.abs());
-                    counted += 1;
-                    if counted == 10 * 44_100 {
-                        // RMS as a share of full scale, in tenths of a percent
-                        let rms = isqrt(energy / u64::from(counted));
-                        let _ = writeln!(
-                            out,
-                            "  song {} s: level {}.{}% of full scale, peak {}.{}%",
-                            (n - LEAD) / 44_100 + 1,
-                            rms * 100 / 32_767,
-                            rms * 1000 / 32_767 % 10,
-                            peak * 100 / 32_767,
-                            peak * 1000 / 32_767 % 10
-                        );
-                        (energy, counted, peak) = (0, 0, 0);
-                    }
+                    let note = (n / NOTE_SAMPLES) as usize % NOTES.len();
+                    let into = n % NOTE_SAMPLES;
+                    let env = (NOTE_SAMPLES - into) as i32 * 256 / NOTE_SAMPLES as i32;
+                    phase = phase.wrapping_add(NOTES[note]);
+                    let tone = sine(phase) * env / 256;
+                    let (a, b) = match piece {
+                        // 2: the chime at 10%
+                        1 => (tone / 10, tone / 10),
+                        // 3: the chime at 30% (silent in bta2dp-0010)
+                        2 => (tone * SONG_LEVEL / 32_767, tone * SONG_LEVEL / 32_767),
+                        // 4: the song, 30%, our encoder (5: ffmpeg's frames,
+                        // these samples unused)
+                        3 | 4 => (l * SONG_LEVEL / 32_767, r * SONG_LEVEL / 32_767),
+                        // 1 and 6: the chime at 5%, as heard before
+                        _ => (tone * LEVEL / 32_767, tone * LEVEL / 32_767),
+                    };
+                    pcm[2 * i] = a as i16;
+                    pcm[2 * i + 1] = b as i16;
                     continue;
                 }
                 let note = (n / NOTE_SAMPLES) as usize % NOTES.len();
@@ -651,6 +747,18 @@ mod image {
                 pcm[2 * i] = v as i16;
                 pcm[2 * i + 1] = v as i16;
             }
+            // piece 5: ffmpeg's next frame instead of ours (128 samples a
+            // frame, as CHUNK)
+            let theirs = if song.is_some() && made / PIECE == 4 {
+                s.ff.and_then(|f| {
+                    let at = s.ff_at;
+                    let len = sbc_len(f.get(at..)?)?;
+                    s.ff_at = at + len;
+                    f.get(at..at + len)
+                })
+            } else {
+                None
+            };
             made += CHUNK as u32;
             let State {
                 host,
@@ -661,7 +769,7 @@ mod image {
             } = s;
             let Some(st) = stream.as_mut() else { break };
             let p0 = rt::ticks();
-            st.push(&pcm, &mut |pkt| {
+            let mut send = |pkt: &[u8]| {
                 if let Some(d) = dump.as_deref_mut()
                     && let Some(to) = d.get_mut(*dumped..*dumped + 2 + pkt.len())
                 {
@@ -674,7 +782,11 @@ mod image {
                 send_us += us_since(s0);
                 packets += 1;
                 bytes += pkt.len() as u64;
-            });
+            };
+            match theirs {
+                Some(frame) => st.push_encoded(frame, &mut send),
+                None => st.push(&pcm, &mut send),
+            }
             push_us += us_since(p0);
             low = low.min(st.bitpool());
             high = high.max(st.bitpool());
@@ -699,6 +811,13 @@ mod image {
         if s.stage != Stage::Streaming {
             let _ = writeln!(out, "  the stream stopped early");
         }
+        if s.host.held_lost > 0 {
+            let _ = writeln!(
+                out,
+                "  {} packets from the headset lost (no room to keep them)",
+                s.host.held_lost
+            );
+        }
         keep_dump(out, port, s);
     }
 
@@ -719,18 +838,24 @@ mod image {
         );
     }
 
-    /// The integer square root (Newton's), for a level printed.
-    fn isqrt(v: u64) -> u64 {
-        if v < 2 {
-            return v;
+    /// An SBC frame's length from its header (A2DP's SBC: sync 0x9C), or
+    /// `None` for anything else.
+    fn sbc_len(h: &[u8]) -> Option<usize> {
+        let (&[sync, b1, bitpool], _) = h.split_first_chunk::<3>()?;
+        if sync != 0x9C {
+            return None;
         }
-        let mut x = v;
-        let mut y = x.div_ceil(2);
-        while y < x {
-            x = y;
-            y = (x + v / x) / 2;
-        }
-        x
+        let blocks = [4usize, 8, 12, 16][usize::from(b1 >> 4 & 3)];
+        let mode = b1 >> 2 & 3;
+        let bands = if b1 & 1 == 1 { 8 } else { 4 };
+        let ch = if mode == 0 { 1 } else { 2 };
+        let bp = usize::from(bitpool);
+        let data = match mode {
+            0 | 1 => blocks * ch * bp,
+            2 => blocks * bp,
+            _ => bands + blocks * bp,
+        };
+        Some(4 + 4 * bands * ch / 8 + data.div_ceil(8))
     }
 
     fn finish() -> ! {
