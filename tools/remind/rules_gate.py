@@ -84,10 +84,30 @@ IDLE_LOOP = re.compile(r"\b(?:until|while)\b[^\n]*\bsleep\b", re.S)
 LONG_SLEEP = re.compile(r"(?:^|[;&|(]\s*|\s)sleep\s+(\d+)")
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n")
+
+
+def without_heredocs(command):
+    """`command` with every here-document's body taken out: text a program
+    reads on stdin (an inline script, a commit message) is not the shell's,
+    and prose in it ("until it doesn't ... wait sleep the processor") was
+    refused as a wait loop (2026-12-09, the R659 reminder's own words)."""
+    out, at = [], 0
+    for m in HEREDOC.finditer(command):
+        if m.start() < at:
+            continue
+        out.append(command[at:m.end()])
+        end = re.compile(r"^\s*" + re.escape(m.group(2)) + r"\s*$", re.M).search(command, m.end())
+        at = end.end() if end else len(command)
+    out.append(command[at:])
+    return "".join(out)
+
+
 def idle_verdict(command, background):
     """A refusal for a foreground wait on a run, else None."""
     if background:
         return None
+    command = without_heredocs(command)
     long_sleep = any(int(n) >= 20 for n in LONG_SLEEP.findall(command))
     if IDLE_LOOP.search(command) or long_sleep:
         return (
@@ -918,6 +938,10 @@ def self_test():
         ("sleep 2", False, False),
         ("cargo xtask emu-rec > log.txt 2>&1", False, False),
         ("grep -c until notes.md", False, False),
+        ("python - <<'X'\nrow = 'until it does: wait sleep the core'\nX\necho ok", False, False),
+        ("git commit -F - <<'EOF'\nwhile idle the core may sleep\nEOF", False, False),
+        ("cat <<'X'\nnotes\nX\nuntil test -f y; do sleep 10; done", False, True),
+        ('bash -c "until test -f y; do sleep 10; done"', False, True),
     ]:
         if (idle_verdict(cmd, bg) is not None) != refused:
             bad += 1
