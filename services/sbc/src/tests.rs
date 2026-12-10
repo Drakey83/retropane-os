@@ -202,3 +202,27 @@ fn write_streams() {
         std::fs::write(dir.join(format!("{name}.sbc")), &stream).unwrap();
     }
 }
+
+/// The owner's song (bta2dp-0007: the A50 played the chime, not the song)
+/// encoded as the X51v does, for ffmpeg's decoder to judge: run by hand
+/// with `RP_SBC_SONG=<pcm> RP_SBC_OUT=<sbc>`; skipped otherwise.
+#[test]
+fn song_for_an_outside_decoder() {
+    let (Ok(inp), Ok(outp)) = (std::env::var("RP_SBC_SONG"), std::env::var("RP_SBC_OUT")) else {
+        return;
+    };
+    let bitpool: u8 = std::env::var("RP_SBC_BITPOOL").ok().and_then(|b| b.parse().ok()).unwrap_or(53);
+    let d = std::fs::read(inp).unwrap();
+    let pcm: Vec<i16> = d.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let cfg = Config::from_a2dp(0x21, 0x15, bitpool).unwrap();
+    let mut enc = Encoder::new();
+    let mut out = Vec::new();
+    let mut frame = [0u8; MAX_FRAME];
+    for chunk in pcm.chunks_exact(2 * cfg.samples()) {
+        // the X51v's level: 30%
+        let c: Vec<i16> = chunk.iter().map(|&v| (i32::from(v) * 9830 / 32_767) as i16).collect();
+        let n = enc.encode(&cfg, &c, &mut frame).unwrap();
+        out.extend_from_slice(&frame[..n]);
+    }
+    std::fs::write(outp, out).unwrap();
+}

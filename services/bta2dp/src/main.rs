@@ -41,6 +41,11 @@ pub const HEADSET_PIN: &[u8; 4] = b"0000";
 /// test at 5%).
 pub const LEVEL: i32 = 32_767 * 5 / 100;
 
+/// A song's level on a headset: 30% (the owner 2026-12-10: "the level can
+/// be higher then 5% as its on a headset"; the headset's own volume is the
+/// control). The speaker keeps the 5% rule.
+pub const SONG_LEVEL: i32 = 32_767 * 30 / 100;
+
 /// One sample of a sine at `phase` (a whole turn is 2^32), in Q15: a
 /// parabola per half turn (about 3% harmonics, plenty for a test chime and
 /// no table).
@@ -78,7 +83,7 @@ mod image {
     use rp_hal_x51v::MBX_VRAM_SIZE;
     use rp_hal_x51v::devices;
 
-    use super::{HEADSET_PIN, LEVEL, MARKER, NOTES, is_audio_sink, sine};
+    use super::{HEADSET_PIN, LEVEL, MARKER, NOTES, SONG_LEVEL, is_audio_sink, sine};
 
     rp_image::entry!(main);
 
@@ -101,6 +106,19 @@ mod image {
     const NOTE_SAMPLES: u32 = 44_100 / 2;
     /// Samples (stereo pairs) made at a time.
     const CHUNK: usize = 128;
+    /// A song to play instead of the chime (the owner's ask 2026-12-10:
+    /// "listen to a song on this test to know for sure"): 44.1 kHz 16-bit
+    /// stereo PCM, little-endian, no header, made on the PC from his own
+    /// MP3 by ffmpeg and copied to the card; the test's own folder.
+    const SONG: &str = "RetroPane/bt/song.pcm";
+    /// The longest song played: 60 s (10.6 MB).
+    const SONG_MS: u64 = 60_000;
+    /// How much of it plays: 20 s, then the chime again.
+    const CLIP: usize = 20 * 44_100 * 4;
+    /// The chime's first three seconds before a song: a sound the owner
+    /// has heard (bta2dp-0005), so silence after it is the song's own
+    /// (bta2dp-0006 sent the whole song and he heard none of it).
+    const LEAD: u32 = 3 * 44_100;
 
     /// Where the stream is.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +158,14 @@ mod image {
         tid: u16,
         /// The stream's random identifier (RTP's SSRC).
         ssrc: u32,
+        /// The song read from the card (its bytes: 16-bit little-endian
+        /// stereo), if one is there.
+        song: Option<&'static [u8]>,
+        /// Every media packet sent, each after its 2-byte length, written to
+        /// the card at the end (`RetroPane/bt/sent.bin`): the packets the
+        /// A50 refused to play (bta2dp-0006, -0007) judged on the PC.
+        dump: Option<&'static mut [u8]>,
+        dumped: usize,
     }
 
     impl State {
@@ -161,6 +187,9 @@ mod image {
                 have: 0,
                 tid: 0,
                 ssrc: 0,
+                song: None,
+                dump: None,
+                dumped: 0,
             }
         }
     }
@@ -187,9 +216,49 @@ mod image {
         let Some(mut port) = bring_up(&mut out, STEPS) else {
             finish()
         };
-        STATE.with(|s| run(&mut out, &mut port, s));
+        STATE.with(|s| {
+            (s.song, s.dump) = song(&mut out, &mut port);
+            run(&mut out, &mut port, s);
+        });
         port.leave_as_found(&mut out);
         finish()
+    }
+
+    /// The song on the card, read whole into the RAM pool (48 MiB, unused
+    /// by a test image): its samples, or `None` (the chime plays).
+    #[inline(never)]
+    fn song(
+        out: &mut dyn Write,
+        port: &mut Uart,
+    ) -> (Option<&'static [u8]>, Option<&'static mut [u8]>) {
+        use rp_bt::bonds::Keep;
+        let Some(pool) = devices::take_ram_pool_bytes() else {
+            return (None, None);
+        };
+        // the song's room, then 4 MiB for the packets sent
+        let (pool, rest) = pool.split_at_mut(16 * 1024 * 1024);
+        let dump = rest.get_mut(..4 * 1024 * 1024);
+        let room = (SONG_MS as usize * 44_100 / 1000 * 4).min(pool.len());
+        let Some(mut card) = port.card() else {
+            return (None, dump);
+        };
+        let t0 = rt::ticks();
+        let Some(len) = card.read(SONG, &mut pool[..room]) else {
+            let _ = writeln!(
+                out,
+                "  no song on the card (or longer than 60 s): the chime"
+            );
+            return (None, dump);
+        };
+        let ms = us_since(t0) / 1000;
+        let _ = writeln!(
+            out,
+            "  the song read: {} s of music, {} KB in {ms} ms",
+            len / 4 / 44_100,
+            len / 1024
+        );
+        let pool: &'static [u8] = pool;
+        (pool.get(..(len & !3).min(CLIP)), dump)
     }
 
     /// Steps 6 to 11.
@@ -271,11 +340,22 @@ mod image {
             return;
         }
 
-        // 11. The chime.
-        let _ = writeln!(
-            out,
-            "step 11 of {STEPS}: a chime for 10 seconds at 5% volume (C, E, G, high C)"
-        );
+        // 11. The chime, or the owner's song.
+        match s.song {
+            Some(song) => {
+                let _ = writeln!(
+                    out,
+                    "step 11 of {STEPS}: 3 s of chime, your song for {} s at 30%, 3 s of chime",
+                    song.len() / 4 / 44_100
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "step 11 of {STEPS}: a chime for 10 seconds at 5% volume (C, E, G, high C)"
+                );
+            }
+        }
         play(out, port, s);
         let State {
             host, source, sig, ..
@@ -504,7 +584,13 @@ mod image {
         let (mut low, mut high) = (u8::MAX, 0u8);
         let mut behind_max = 0u64;
         let t0 = rt::ticks();
-        while us_since(t0) / 1000 < PLAY_MS && s.stage == Stage::Streaming {
+        let song = s.song;
+        let play_ms = song.map_or(PLAY_MS, |p| {
+            (p.len() / 4) as u64 * 1000 / 44_100 + 2 * u64::from(LEAD) * 1000 / 44_100
+        });
+        // the level of what's sent, every 10 s: its sum of squares
+        let (mut energy, mut counted, mut peak) = (0u64, 0u32, 0i32);
+        while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
             // samples due by now
             let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
             if made + CHUNK as u32 > due {
@@ -519,6 +605,43 @@ mod image {
             behind_max = behind_max.max(u64::from(due - made) * 1_000_000 / 44_100);
             for i in 0..CHUNK {
                 let n = made + i as u32;
+                // past the song's end the chime again: heard there and not
+                // during the song, the song's packets are what's refused;
+                // not heard, something muted the stream as it went
+                if let Some(p) = song
+                    && n >= LEAD
+                    && ((n - LEAD) as usize) < p.len() / 4
+                {
+                    // the song at a headset's level (30%), silence past its end
+                    let at = 4 * (n - LEAD) as usize;
+                    let (l, r) = p.get(at..at + 4).map_or((0, 0), |b| {
+                        (
+                            i16::from_le_bytes([b[0], b[1]]),
+                            i16::from_le_bytes([b[2], b[3]]),
+                        )
+                    });
+                    pcm[2 * i] = (i32::from(l) * SONG_LEVEL / 32_767) as i16;
+                    pcm[2 * i + 1] = (i32::from(r) * SONG_LEVEL / 32_767) as i16;
+                    let v = i32::from(pcm[2 * i]);
+                    energy += (v * v) as u64;
+                    peak = peak.max(v.abs());
+                    counted += 1;
+                    if counted == 10 * 44_100 {
+                        // RMS as a share of full scale, in tenths of a percent
+                        let rms = isqrt(energy / u64::from(counted));
+                        let _ = writeln!(
+                            out,
+                            "  song {} s: level {}.{}% of full scale, peak {}.{}%",
+                            (n - LEAD) / 44_100 + 1,
+                            rms * 100 / 32_767,
+                            rms * 1000 / 32_767 % 10,
+                            peak * 100 / 32_767,
+                            peak * 1000 / 32_767 % 10
+                        );
+                        (energy, counted, peak) = (0, 0, 0);
+                    }
+                    continue;
+                }
                 let note = (n / NOTE_SAMPLES) as usize % NOTES.len();
                 let into = n % NOTE_SAMPLES;
                 // each note fades out across its half second
@@ -529,10 +652,23 @@ mod image {
                 pcm[2 * i + 1] = v as i16;
             }
             made += CHUNK as u32;
-            let State { host, stream, .. } = s;
+            let State {
+                host,
+                stream,
+                dump,
+                dumped,
+                ..
+            } = s;
             let Some(st) = stream.as_mut() else { break };
             let p0 = rt::ticks();
             st.push(&pcm, &mut |pkt| {
+                if let Some(d) = dump.as_deref_mut()
+                    && let Some(to) = d.get_mut(*dumped..*dumped + 2 + pkt.len())
+                {
+                    to[..2].copy_from_slice(&(pkt.len() as u16).to_le_bytes());
+                    to[2..].copy_from_slice(pkt);
+                    *dumped += 2 + pkt.len();
+                }
                 let s0 = rt::ticks();
                 host.send_on(port, media, pkt);
                 send_us += us_since(s0);
@@ -563,6 +699,38 @@ mod image {
         if s.stage != Stage::Streaming {
             let _ = writeln!(out, "  the stream stopped early");
         }
+        keep_dump(out, port, s);
+    }
+
+    /// The packets sent, onto the card in the test's own folder.
+    #[inline(never)]
+    fn keep_dump(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+        use rp_bt::bonds::Keep;
+        let (Some(d), Some(mut card)) = (s.dump.as_deref(), port.card()) else {
+            return;
+        };
+        let n = s.dumped;
+        let ok = card.write("RetroPane/bt/sent.bin", &d[..n]);
+        let _ = writeln!(
+            out,
+            "  the packets sent kept on the card: {} KB{}",
+            n / 1024,
+            if ok { "" } else { " (the card refused)" }
+        );
+    }
+
+    /// The integer square root (Newton's), for a level printed.
+    fn isqrt(v: u64) -> u64 {
+        if v < 2 {
+            return v;
+        }
+        let mut x = v;
+        let mut y = x.div_ceil(2);
+        while y < x {
+            x = y;
+            y = (x + v / x) / 2;
+        }
+        x
     }
 
     fn finish() -> ! {
