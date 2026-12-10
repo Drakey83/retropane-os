@@ -556,6 +556,10 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
                 "us, \"HTTP/1.0 200 OK\"",
                 "(R3: under 100000)",
                 "chip errors 0; still up true",
+                // step 8 rejoins by WPA2 only on a WPA2/WPA3 network; the
+                // emulator's is WPA2 alone (the X51v's mixed one checks it)
+                "step 8 of 8: joined again by WPA2",
+                "  the network takes one kind only: step 6 was it",
             ],
         ),
     ];

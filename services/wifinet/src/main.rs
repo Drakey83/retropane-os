@@ -62,7 +62,7 @@ mod image {
     rp_image::entry!(main);
 
     /// Steps shown on the screen (the label-the-screen rule).
-    const STEPS: u32 = 7;
+    const STEPS: u32 = 8;
     /// Room for the MAC firmware (43,532 B in ROMs A08 and L11).
     const FILE_ROOM: usize = 64 * 1024;
     /// Room for the radio's firmware (1,976 B).
@@ -332,6 +332,87 @@ mod image {
     }
 
     static BSS: rt::Slot<Bss> = rt::Slot::new();
+    static SESSION2: rt::Slot<Session<'static>> = rt::Slot::new();
+
+    /// Joins `bss` again with `secret` (step 8: WPA2 on a network that
+    /// took us by WPA3), up to an address.
+    #[inline(never)]
+    fn rejoin<B: rp_hal_api::RegisterBus>(
+        out: &mut Log<'_, '_>,
+        r: &mut Radio<B>,
+        (sta, bss, rsn): ([u8; 6], &'static Bss, &'static [u8]),
+        secret: Secret,
+        (snonce, xid): ([u8; 32], u32),
+        bufs: &mut Bufs,
+    ) {
+        if let Err(e) = r.join(bss) {
+            let _ = writeln!(out, "  JOIN refused: {e:?}");
+            return;
+        }
+        let t0 = rt::ticks();
+        let mut counts = Counts::default();
+        let mut a = None;
+        let Some(s) = SESSION2.put_with(|| {
+            let (s, first) = Session::start(
+                (sta, bss, rsn),
+                secret,
+                (snonce, xid, None),
+                0,
+                &mut bufs.out,
+            );
+            a = Some(first);
+            s
+        }) else {
+            return;
+        };
+        let Some(a) = a else { return };
+        radio::first(r, a, &bufs.out, &mut |_| {}, &mut counts);
+        let (mut joined_ms, mut lease) = (None, None);
+        let up = serve_until(
+            r,
+            s,
+            (bufs, t0, &mut counts),
+            UP_MS,
+            &mut |o| match o {
+                Out::Event(Event::Joined(_)) => {
+                    joined_ms = Some(us_since(t0) / 1000);
+                    false
+                }
+                Out::Event(Event::Up(l)) => {
+                    lease = Some(l);
+                    true
+                }
+                _ => false,
+            },
+            &mut |_| false,
+        );
+        if joined_ms.is_some() {
+            r.joined(bss, xid);
+        }
+        match lease.filter(|_| up) {
+            Some(l) => {
+                let _ = writeln!(
+                    out,
+                    "  WPA2 (PSK): joined at {} ms, address {}.{}.{}.{} at {} ms; chip errors {}",
+                    joined_ms.unwrap_or(0),
+                    l.addr[0],
+                    l.addr[1],
+                    l.addr[2],
+                    l.addr[3],
+                    us_since(t0) / 1000,
+                    r.errors()
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  WPA2 not up after {} ms: joined {joined_ms:?}, ended {:?}, {counts:?}",
+                    us_since(t0) / 1000,
+                    s.down()
+                );
+            }
+        }
+    }
     static SESSION: rt::Slot<Session<'static>> = rt::Slot::new();
 
     /// A payload into the stack. Never inlined, like [`net_poll`]: the
@@ -671,7 +752,14 @@ mod image {
             }
             None => ([0x52; 32], 0x5250_0001),
         };
-        // the passphrase wiped once the secret is made
+        // WPA2's key too when the network takes both (a mixed WPA2/WPA3
+        // router): step 8 joins again by WPA2, so both are checked on one
+        // network; made now, before the passphrase is wiped
+        let wpa2 = match (&secret, pass) {
+            (Secret::Sae(_), Some(p)) => board::secret_wpa2(&bss, p).ok(),
+            _ => None,
+        };
+        // the passphrase wiped once the secrets are made
         netf.fill(0);
         if let Err(e) = r.join(&bss) {
             let _ = writeln!(out, "  JOIN refused: {e:?}");
@@ -885,6 +973,33 @@ mod image {
             r.errors(),
             s.up()
         );
+        // 8. WPA2 on the same network, when it takes both: first leave
+        // (sealed under WPA3, so the router lets us straight back in)
+        if wpa2.is_some()
+            && let Some(n) = s.leave(&mut bufs.out)
+        {
+            let _ = r.send(&bufs.out[..n]);
+            let until = rt::ticks();
+            while r.sent().is_none() && us_since(until) < 50_000 {
+                nap(NAP_US);
+            }
+        }
+        let _ = writeln!(out, "step 8 of {STEPS}: joined again by WPA2");
+        match wpa2 {
+            None => {
+                let _ = writeln!(out, "  the network takes one kind only: step 6 was it");
+            }
+            Some((secret2, rsn2)) => {
+                let (snonce, xid) = match rng.as_mut() {
+                    Some(g) => {
+                        let b = g.bytes32();
+                        (g.bytes32(), u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    }
+                    None => ([0x53; 32], 0x5250_0002),
+                };
+                rejoin(out, &mut r, (sta, bss, rsn2), secret2, (snonce, xid), bufs);
+            }
+        }
         // the chip's line quiet before the loader takes over
         r.chip().interrupts_out(0);
     }

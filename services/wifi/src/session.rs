@@ -609,6 +609,45 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Leaves the network: a deauthentication (reason 3, leaving) to the
+    /// access point into `out`, sealed by the pairwise key under WPA3's
+    /// protected management frames (an unsealed one is ignored there, and
+    /// the router then refuses this station's next join with status 30
+    /// until its SA Query times out, as the X51v met on 2026-12-09). Its
+    /// length, or `None` when not joined; the session is down either way.
+    pub fn leave(&mut self, out: &mut [u8]) -> Option<usize> {
+        let pmf = self.pmf();
+        let (sta, bssid) = (self.sta, self.bss.bssid);
+        let joined = matches!(
+            self.phase,
+            Phase::Keys { .. } | Phase::Address { .. } | Phase::Up { .. }
+        );
+        let seq = self.link().map_or(self.seq, Link::seq);
+        let n = if joined && out.len() >= 26 {
+            let f = &mut out[..26];
+            f.fill(0);
+            f[0] = 0xC0;
+            f[4..10].copy_from_slice(&bssid);
+            f[10..16].copy_from_slice(&sta);
+            f[16..22].copy_from_slice(&bssid);
+            f[22..24].copy_from_slice(&(seq << 4).to_le_bytes());
+            f[24] = 3;
+            match self.link_mut() {
+                Some(l) if pmf => {
+                    let m = l.pairwise_mut().and_then(|k| k.seal(out, 26).ok());
+                    l.set_seq((seq + 1) & 0x0FFF);
+                    m
+                }
+                _ => Some(26),
+            }
+        } else {
+            None
+        };
+        self.query = None;
+        self.phase = Phase::Down(Down::Join(join::Why::SentAway(3)));
+        n
+    }
+
     /// An SA Query request or response with transaction `id`, sealed by
     /// the pairwise key into `out`: its length.
     fn sa_query(&mut self, response: bool, id: u16, out: &mut [u8]) -> Option<usize> {

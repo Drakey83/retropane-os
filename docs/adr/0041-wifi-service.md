@@ -99,7 +99,12 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   the network's own SA Query is answered. wpa_supplicant queries only for
   reasons 6 and 7; ours queries for every one, so a forged reason never
   takes the station off its network. An open or WPA2 session still ends
-  on any. Host-tested (four session tests).
+  on any. Host-tested (four session tests). Leaving is `Session::leave`: a deauthentication,
+  sealed under PMF. **WPA2 proven on the X51v 2026-12-09** (wifinet-7, the
+  owner's mixed WPA2/WPA3 network): after WPA3, left and joined again by
+  WPA2 in 38 ms, an address at 170 ms. Without the sealed leave the router
+  refused the second join with status 30 (try later: its SA Query to the
+  old association), wifinet-6.
 - **S3c.** The stack's sockets over the session: `rp_net::stack::Stack`
   (TCP connections, a DNS lookup retried and moved to the second server,
   ICMP echo answered but never to a broadcast, the next hop found by ARP

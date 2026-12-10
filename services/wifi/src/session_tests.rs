@@ -639,3 +639,30 @@ fn a_deauthentication_once_up_ends_an_open_or_wpa2_session() {
     );
     assert!(!s.up());
 }
+
+#[test]
+fn leaving_sends_a_deauthentication_sealed_under_wpa3_and_clear_otherwise() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (mut s, tk) = wpa3_up(&b, &mut out);
+    let n = s.leave(&mut out).expect("joined");
+    let mut f = out[..n].to_vec();
+    assert_eq!(
+        (f[0], f[1] & 0x40),
+        (0xC0, 0x40),
+        "a sealed deauthentication"
+    );
+    assert_eq!((&f[4..10], &f[10..16]), (&AP[..], &STA[..]));
+    let body = ccmp::Key::new(&tk, 0)
+        .open(&mut f)
+        .expect("the pairwise key's");
+    assert_eq!(&f[body], &[3, 0]);
+    assert!(!s.up());
+    assert_eq!(s.leave(&mut out), None, "once");
+
+    let b = bss(Protection::Open);
+    let mut s = join(&b, Secret::Open, &mut out);
+    address_and_arp(&mut s, None, None, &mut out);
+    let n = s.leave(&mut out).unwrap();
+    assert_eq!((n, out[0], out[1], out[24]), (26, 0xC0, 0, 3));
+}
