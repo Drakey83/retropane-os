@@ -307,7 +307,7 @@ reconnects). A pairing gives up after 60 s; closing the app stops a search
 or a pairing. The switch off stops the service, powers the radio down by
 Dell's sequence and gives the BTUART back with its clock off
 (`rt::give_btuart`), so it can come up again in the same run.
-`emu-today-btpair` walks it on the OS card in the emulator: **not passing yet** (it reaches the search, then the generator inside rp-today freezes the emulator: quality audit C114).
+`emu-today-btpair` walks it on the OS card in the emulator: **passes on rp-v0.50.0 (2026-12-10)**: Wireless finds the keyboard, the OS seeds the generator beside the search, pairs with the app's PIN, makes the device key and keeps the bond sealed with its name. (The freeze before it, quality audit C114, was the emulator's timer model, not the OS: a match equal to the count fired at once and, periodic, forever; emulator.md.)
 
 **Call audio (P-S5, `rp-bthfp`).** The audio gateway side of HFP 1.7 and
 HSP, the voice carried over HCI (Rule 0 6 above). The headset's

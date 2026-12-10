@@ -1002,8 +1002,11 @@ pub const BUDGETS: &[Budget] = &[
         // KiB the same day (Claude's call, R667): the generator seeded a
         // slice a pass beside the search (quality audit C113), and a
         // controller paired in the OS reading its SDP record into its bond
-        // (its layout); 1,471,160 B measured.
-        max_load: 1438 * 1024,
+        // (its layout); 1,471,160 B measured. 1439 KiB on 2026-12-10
+        // (Claude's call, the same delegation): the same code in emu-today's
+        // replay-and-profile build measures 1,472,788 B, 276 B past 1438
+        // (the profiler's hooks sit beside R667's new paths); nothing new.
+        max_load: 1439 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
