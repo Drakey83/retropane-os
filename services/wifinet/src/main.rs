@@ -175,6 +175,9 @@ mod image {
 
     /// Serves `s` from the interrupt line until `want` says done or
     /// `limit_ms` (the session's clock) passes: whether `want` was met.
+    /// Never inlined: the serving loop keeps its own small frame, not
+    /// `run`'s 4 KiB (xtask/src/frames.rs).
+    #[inline(never)]
     fn serve_until<B: rp_hal_api::RegisterBus>(
         r: &mut Radio<B>,
         s: &mut Session<'_>,
@@ -655,9 +658,7 @@ mod image {
             ) else {
                 break;
             };
-            let mut pkt = [0u8; 1024];
-            pkt[..n].copy_from_slice(&bufs.pkt[..n]);
-            let Some(m) = s.send(gw_mac, snap::IPV4, &pkt[..n], &mut bufs.out) else {
+            let Some(m) = s.send(gw_mac, snap::IPV4, &bufs.pkt[..n], &mut bufs.out) else {
                 break;
             };
             let sent_at = rt::ticks();

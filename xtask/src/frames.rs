@@ -82,6 +82,11 @@ pub const REVIEWED: &[&str] = &[
     // PC Card bus cycles of ~1 us each), so a stall a local is far below
     // 0.01% of a pass.
     "rp-wifistart: rp_wifistart::image::ps_step::<rp_hal_pxa27x::Mmio, rp_wifistart::image::Tee>",
+    // rp-wifinet's steps (ADR-0041 S3, 2026-12-09): the session (SAE's
+    // and the handshake's state), the network heard and the radio live
+    // here for the run, each step's code once; the serving loop is
+    // `serve_until`, never inlined, in its own frame.
+    "rp-wifinet: rp_wifinet::image::run",
     "rp-cftime: rp_cftime::image::run",
     "rp-storfast: rp_storfast::image::run",
     "rp-noise: rp_noise::image::main",
