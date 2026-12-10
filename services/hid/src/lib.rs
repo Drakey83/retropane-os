@@ -156,7 +156,7 @@ impl Layout {
         let mut nu = 0usize;
         let (mut umin, mut umax) = (None::<u16>, None::<u16>);
         // Bits so far in each report ID's input report (IDs 0-255).
-        let mut bits = [0u16; 256];
+        let mut bits = [0u32; 256];
         let mut b = desc;
         while let Some((&h, rest)) = b.split_first() {
             if h == 0xFE {
@@ -170,16 +170,21 @@ impl Layout {
                 // Main items.
                 (0, 0x8) => {
                     let flags = uval(d);
-                    let total = g.size.checked_mul(g.count).ok_or(Error::Malformed)?;
-                    if g.size > 32 || total > 8 * MAX_REPORT as u32 {
-                        return Err(Error::Malformed);
+                    let total = g.size.saturating_mul(g.count);
+                    let start = bits[usize::from(g.id)];
+                    let end = start.saturating_add(total);
+                    bits[usize::from(g.id)] = end;
+                    // A field past MAX_REPORT (or wider than 32 bits) is
+                    // skipped, not the descriptor: a PS4 controller also
+                    // describes 77-byte and longer reports (its motion and
+                    // touchpad) beside the 10-byte one with its buttons
+                    // (the X51v, bthid-0004, 2026-12-10).
+                    if g.size > 32 || end > 8 * MAX_REPORT as u32 {
+                        nu = 0;
+                        (umin, umax) = (None, None);
+                        continue;
                     }
-                    let at = bits[usize::from(g.id)];
-                    let end = u32::from(at) + total;
-                    if end > 8 * MAX_REPORT as u32 {
-                        return Err(Error::Malformed);
-                    }
-                    bits[usize::from(g.id)] = end as u16;
+                    let at = start as u16;
                     let constant = flags & 1 != 0;
                     let array = flags & 2 == 0;
                     let wanted = matches!(

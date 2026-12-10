@@ -7,6 +7,10 @@
 
 use core::fmt::Write;
 
+/// A match this strong (dBm) is beside the X51v and ends a search at
+/// once (the PS4 controller paired at -54 on the X51v, 2026-12-10).
+const NEAR_DBM: i16 = -60;
+
 use rp_bt::Addr;
 use rp_bt::acl::{self, Reassembly};
 use rp_bt::allow::Transport;
@@ -208,6 +212,12 @@ impl Host {
     ) -> Option<Found<K>> {
         let mut buf = [0u8; 260];
         let mut cmd = [0u8; 16];
+        // the strongest match over every look, and its signal: a device
+        // being paired is held beside the X51v, so one within arm's reach
+        // ends the search at once, and a farther one (a neighbor's speaker
+        // answering first, the X51v 2026-12-10) only wins if nothing
+        // nearer answers in any look
+        let mut best: Option<(Found<K>, i16)> = None;
         for look in 1..=looks {
             let mut q = Inquiry::new();
             let t0 = rt::ticks();
@@ -240,7 +250,6 @@ impl Host {
                     }
                 };
             }
-            let mut best = None;
             for dv in q.devices() {
                 let f = &dv.found;
                 let Some(kind) = pick(f.class) else { continue };
@@ -253,20 +262,27 @@ impl Host {
                     f.class,
                     f.rssi.map_or(0, i16::from)
                 );
-                // the list is nearest first: the first one wins
-                best.get_or_insert(Found {
-                    addr: f.addr,
-                    scan_mode: f.scan_mode,
-                    clock: f.clock,
-                    kind,
-                });
+                let rssi = f.rssi.map_or(-127, i16::from);
+                if best.as_ref().is_none_or(|(_, r)| rssi > *r) {
+                    best = Some((
+                        Found {
+                            addr: f.addr,
+                            scan_mode: f.scan_mode,
+                            clock: f.clock,
+                            kind,
+                        },
+                        rssi,
+                    ));
+                }
             }
-            if best.is_some() {
-                return best;
+            if let Some((_, r)) = &best
+                && *r >= NEAR_DBM
+            {
+                return best.map(|(f, _)| f);
             }
             let _ = writeln!(
                 out,
-                "  look {look} of {looks}: {} devices, none of these yet",
+                "  look {look} of {looks}: {} devices, none near yet",
                 q.devices().count()
             );
             // what each one was, so a miss says why (not in pairing mode,
@@ -281,6 +297,10 @@ impl Host {
                     f.rssi.map_or(0, i16::from)
                 );
             }
+        }
+        if let Some((f, r)) = best {
+            let _ = writeln!(out, "  the strongest of the looks taken ({r} dBm)");
+            return Some(f);
         }
         let _ = writeln!(out, "  none found: is it in pairing mode?");
         None

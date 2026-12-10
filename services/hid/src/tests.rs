@@ -83,17 +83,13 @@ fn a_composite_with_report_ids_reads_each_report_by_its_id() {
 #[test]
 fn hostile_descriptors_are_refused_not_followed() {
     // A long item; an item running past the bytes; unbalanced collections;
-    // nesting past the cap; a field bigger than any report; report ID 0.
+    // nesting past the cap; report ID 0.
     assert_eq!(Layout::parse(&[0xFE, 2, 0, 0, 0]), Err(Error::Malformed));
     assert_eq!(Layout::parse(&[0x06, 0x01]), Err(Error::Malformed));
     assert_eq!(Layout::parse(&[0xA1, 0x01]), Err(Error::Malformed));
     assert_eq!(Layout::parse(&[0xC0]), Err(Error::Malformed));
     assert_eq!(
         Layout::parse(&[0xA1, 1].repeat(DEPTH + 1)),
-        Err(Error::Malformed)
-    );
-    assert_eq!(
-        Layout::parse(&[0x05, 0x07, 0x75, 0x20, 0x96, 0xFF, 0x00, 0x81, 0x00]),
         Err(Error::Malformed)
     );
     assert_eq!(Layout::parse(&[0x85, 0x00]), Err(Error::Malformed));
@@ -310,4 +306,33 @@ mod keymap_tests {
             }]
         );
     }
+}
+
+#[test]
+fn a_report_longer_than_we_read_is_skipped_not_the_descriptor() {
+    // A field bigger than any report we read: skipped, nothing kept.
+    let l = Layout::parse(&[0x05, 0x07, 0x75, 0x20, 0x96, 0xFF, 0x00, 0x81, 0x00]).unwrap();
+    assert!(l.fields().is_empty());
+    // A PS4 controller's shape (the X51v, 2026-12-10): report 1 with its
+    // sticks and 14 buttons, then report 0x11, 77 vendor bytes. The
+    // buttons stay readable.
+    let d = [
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, // gamepad
+        0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02,
+        0x81, 0x02, // X, Y
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x0E, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0E, 0x81, 0x02, 0x75,
+        0x02, 0x95, 0x01, 0x81, 0x01, // buttons 1-14, pad
+        0x06, 0x00, 0xFF, 0x85, 0x11, 0x09, 0x20, 0x75, 0x08, 0x95, 0x4D, 0x81,
+        0x02, // 0x11: 77 B
+        0xC0,
+    ];
+    let l = Layout::parse(&d).unwrap();
+    assert!(
+        l.fields()
+            .iter()
+            .any(|f| f.page == page::BUTTONS && f.id == 1)
+    );
+    // Button 2 held, the sticks centred.
+    let s = read(&l, &[1, 0x80, 0x80, 0b10, 0]).unwrap();
+    assert_eq!(s.buttons & 0b10, 0b10);
 }
