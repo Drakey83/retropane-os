@@ -19,6 +19,8 @@ pub mod msg {
     pub const CONTROL: u8 = 0x1;
     /// SET_PROTOCOL (the protocol in bit 0).
     pub const SET_PROTOCOL: u8 = 0x7;
+    /// GET_REPORT.
+    pub const GET_REPORT: u8 = 0x4;
     /// DATA (the report type in the low bits).
     pub const DATA: u8 = 0xA;
 }
@@ -28,7 +30,7 @@ pub const INPUT: u8 = (msg::DATA << 4) | 1;
 /// HID_CONTROL's virtual cable unplug: the device ends the bond.
 pub const UNPLUG: u8 = 5;
 /// The longest input report taken (the report ID included).
-pub const MAX_REPORT: usize = 64;
+pub const MAX_REPORT: usize = 96;
 
 /// A message read from a HID device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +62,15 @@ pub fn control(p: &[u8]) -> Msg<'_> {
         [h] if *h == (msg::CONTROL << 4) | UNPLUG => Msg::Unplug,
         _ => Msg::Other,
     }
+}
+
+/// GET_REPORT for feature report `id`, two bytes for the control channel
+/// (report type 3: feature). A PS4 controller asked for its feature report
+/// 0x02 switches to its full input report 0x11 (sticks, buttons, motion,
+/// battery and the touchpad's fingers).
+#[must_use]
+pub const fn get_feature(id: u8) -> [u8; 2] {
+    [(msg::GET_REPORT << 4) | 3, id]
 }
 
 /// SET_PROTOCOL: boot (`true`) or report protocol, one byte for the

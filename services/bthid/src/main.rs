@@ -427,6 +427,11 @@ mod image {
                     if s.kind == Kind::Keyboard {
                         s.host.send_on(port, c, &[hidp::set_protocol(true)]);
                         let _ = writeln!(out, "  the boot protocol asked for");
+                    } else {
+                        // its full report (the touchpad's fingers, motion,
+                        // battery): asked for by reading feature report 2
+                        s.host.send_on(port, c, &hidp::get_feature(0x02));
+                        let _ = writeln!(out, "  its full report asked for");
                     }
                     s.stage = Stage::Typing;
                 }
@@ -623,6 +628,8 @@ mod image {
         let mut before = [0u8; hidp::MAX_REPORT];
         let mut blen = usize::MAX;
         let mut was = rp_hid::State::default();
+        let mut touched: [Option<(u16, u16)>; 2] = [None, None];
+        let mut battery = None;
         let (mut reports, mut changes) = (0u32, 0u32);
         while s.stage == Stage::Typing && us_since(last) / 1000 < PAD_IDLE_MS {
             let mut got = [0u8; hidp::MAX_REPORT];
@@ -635,7 +642,37 @@ mod image {
                 continue;
             }
             reports += 1;
-            let r = &got[..len];
+            // a PS4 controller's full report 0x11 (Sony's layout: the
+            // basic report's nine bytes from byte 3, the battery at 32,
+            // two fingers from 37): its first part read as report 1 by the
+            // descriptor, the touchpad and battery from their places
+            let mut basic = [0u8; 10];
+            let full = len >= 45 && got[0] == 0x11;
+            if full {
+                basic[0] = 1;
+                basic[1..].copy_from_slice(&got[3..12]);
+                let t = touch(&got[..len]);
+                if t != touched {
+                    touched = t;
+                    last = rt::ticks();
+                    for (i, f) in t.iter().enumerate() {
+                        if let Some((x, y)) = f {
+                            let _ = writeln!(out, "  touch {}: x {x} y {y}", i + 1);
+                        }
+                    }
+                    if t == [None, None] {
+                        let _ = writeln!(out, "  touch: lifted");
+                    }
+                }
+                let b = got[32] & 0x0F;
+                if battery != Some(b) {
+                    battery = Some(b);
+                    let _ = writeln!(out, "  battery {}/10", b.min(10));
+                }
+            }
+            let r = if full { &basic[..] } else { &got[..len] };
+            // from here on the report is `r`, whatever its source's length
+            let len = r.len();
             let state = s.layout.as_ref().and_then(|l| rp_hid::read(l, r).ok());
             // sticks wobble: a change of 3 or less isn't news
             let moved = match state {
@@ -661,11 +698,7 @@ mod image {
             if pressed || us_since(shown) > 100_000 {
                 shown = rt::ticks();
                 match state {
-                    Some(st) => {
-                        let _ = write!(out, "  ");
-                        shown_state(out, &st);
-                        let _ = writeln!(out);
-                    }
+                    Some(st) => shown_change(out, &was, &st),
                     None => {
                         let _ = writeln!(out, "  report [{}]", Hex(&r[..len.min(16)]));
                     }
@@ -703,34 +736,58 @@ mod image {
         "up-left",
     ];
 
-    /// One controller state as words: what's held by name, the D-pad,
-    /// both sticks and the triggers' pull.
-    fn shown_state(out: &mut dyn Write, st: &rp_hid::State) {
-        let mut any = false;
-        for (i, name) in PAD_NAMES.iter().enumerate() {
-            if st.buttons & (1 << i) != 0 {
-                let _ = write!(out, "{name} ");
-                any = true;
+    /// What changed from `was` to `st`, each on its own short line (the
+    /// test console is 30 characters wide): a button or D-pad direction
+    /// pressed, by name; a stick moved; a trigger's pull in percent.
+    fn shown_change(out: &mut dyn Write, was: &rp_hid::State, st: &rp_hid::State) {
+        let pressed = st.buttons & !was.buttons;
+        for b in 0..32 {
+            if pressed & (1 << b) != 0 {
+                match PAD_NAMES.get(b) {
+                    Some(n) => {
+                        let _ = writeln!(out, "  {n}");
+                    }
+                    None => {
+                        let _ = writeln!(out, "  button {}", b + 1);
+                    }
+                }
             }
         }
-        for b in PAD_NAMES.len()..32 {
-            if st.buttons & (1 << b) != 0 {
-                let _ = write!(out, "button {} ", b + 1);
-                any = true;
+        if st.hat != was.hat
+            && let Some(d) = HAT_NAMES.get(usize::from(st.hat))
+        {
+            let _ = writeln!(out, "  D-pad {d}");
+        }
+        if (st.dx - was.dx).abs() > 3 || (st.dy - was.dy).abs() > 3 {
+            let _ = writeln!(out, "  left stick {} {}", st.dx, st.dy);
+        }
+        if (st.z - was.z).abs() > 3 || (st.rz - was.rz).abs() > 3 {
+            let _ = writeln!(out, "  right stick {} {}", st.z, st.rz);
+        }
+        if (st.rx - was.rx).abs() > 3 {
+            let _ = writeln!(out, "  L2 {}%", st.rx * 100 / 255);
+        }
+        if (st.ry - was.ry).abs() > 3 {
+            let _ = writeln!(out, "  R2 {}%", st.ry * 100 / 255);
+        }
+    }
+
+    /// The touchpad's two fingers in a PS4 controller's full report 0x11
+    /// (from byte 37, four bytes a finger: bit 7 of the first set when not
+    /// touching, then 12-bit x and y), `None` for a finger up.
+    fn touch(r: &[u8]) -> [Option<(u16, u16)>; 2] {
+        let mut t = [None, None];
+        for (i, f) in t.iter_mut().enumerate() {
+            let at = 37 + 4 * i;
+            if let Some(b) = r.get(at..at + 4)
+                && b[0] & 0x80 == 0
+            {
+                let x = u16::from(b[1]) | u16::from(b[2] & 0x0F) << 8;
+                let y = u16::from(b[2] >> 4) | u16::from(b[3]) << 4;
+                *f = Some((x, y));
             }
         }
-        if let Some(d) = HAT_NAMES.get(usize::from(st.hat)) {
-            let _ = write!(out, "D-pad {d} ");
-            any = true;
-        }
-        if !any {
-            let _ = write!(out, "(nothing held) ");
-        }
-        let _ = write!(
-            out,
-            "| left {} {} right {} {} | L2 {} R2 {}",
-            st.dx, st.dy, st.z, st.rz, st.rx, st.ry
-        );
+        t
     }
 
     /// Whether two reports differ by more than a stick's wobble (any

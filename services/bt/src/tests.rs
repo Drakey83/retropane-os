@@ -942,7 +942,9 @@ mod hid_channels {
         assert_eq!(hidp::interrupt(&[0xA2, 1]), Msg::Other);
         assert_eq!(hidp::interrupt(&[0xA3, 1]), Msg::Other);
         assert_eq!(hidp::interrupt(&[0xA1]), Msg::Other);
-        assert_eq!(hidp::interrupt(&[0xA1; 66]), Msg::Other);
+        assert_eq!(hidp::interrupt(&[0xA1; hidp::MAX_REPORT + 2]), Msg::Other);
+        // the PS4 controller's full report (78 bytes) is taken
+        assert!(matches!(hidp::interrupt(&[0xA1; 79]), Msg::Report(_)));
         assert_eq!(hidp::control(&[0x00]), Msg::Handshake(0));
         assert_eq!(hidp::control(&[0x03]), Msg::Handshake(3));
         assert_eq!(hidp::control(&[0x15]), Msg::Unplug);
