@@ -2489,3 +2489,33 @@ mod a2dp_scms_t {
         assert_eq!(p[HEADER + 1], 0x9C, "SBC's sync after it");
     }
 }
+
+mod acl_long_frames {
+    use crate::acl;
+
+    /// A media packet (868 bytes, the A50's stream) cut for the BRF6150's
+    /// 339-byte pieces: three pieces whose bodies add up to the frame and
+    /// its L2CAP header, the first flagged first, the rest continuing. The
+    /// room is the host's (5 + the radio's piece); a room under one piece
+    /// refuses the frame rather than sending part of it.
+    #[test]
+    fn a_long_frame_is_cut_into_whole_pieces() {
+        let payload: Vec<u8> = (0..868u32).map(|i| i as u8).collect();
+        let mut room = [0u8; 5 + 339];
+        let mut body = Vec::new();
+        let mut k = 0;
+        while let Some(n) = acl::piece(0x0B, 0x0041, &payload, 339, k, &mut room) {
+            let pb = room[2] >> 4 & 3;
+            assert_eq!(pb, if k == 0 { 0b10 } else { 0b01 });
+            assert_eq!(usize::from(u16::from_le_bytes([room[3], room[4]])), n - 5);
+            body.extend_from_slice(&room[5..n]);
+            k += 1;
+        }
+        assert_eq!(k, 3);
+        assert_eq!(&body[..4], &[0x64, 0x03, 0x41, 0x00]);
+        assert_eq!(&body[4..], &payload[..]);
+        // the room the host had until 2026-12-10: the first piece refused
+        let mut small = [0u8; 300];
+        assert!(acl::piece(0x0B, 0x0041, &payload, 339, 0, &mut small).is_none());
+    }
+}

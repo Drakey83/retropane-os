@@ -80,7 +80,12 @@ pub struct Host {
     /// The last packet `poll` read, when an event: its length in `pkt`
     /// (0 otherwise), for an inquiry beside the links.
     last: usize,
-    acl: [u8; 300],
+    /// One ACL piece on its way to the radio: H4's byte, ACL's header and
+    /// up to [`ACL_MAX`] bytes. It was 300 bytes until 2026-12-10, under
+    /// the BRF6150's 339-byte pieces: every L2CAP frame past 295 bytes
+    /// was silently never sent (no music packet ever reached the A50,
+    /// bta2dp-0006 to -0015; long echoes unanswered, bthid-0003 to -0007).
+    acl: [u8; 5 + ACL_MAX],
     /// The link's handle, once connected.
     pub handle: Option<u16>,
     /// The radio's ACL payload size.
@@ -101,6 +106,9 @@ pub struct Host {
     held_len: usize,
     /// Packets that didn't fit `held` (each one logged by its caller).
     pub held_lost: u32,
+    /// L2CAP frames that couldn't be cut into ACL pieces and went unsent
+    /// (callers show it: never silent again).
+    pub unsent: u32,
 }
 
 /// HCI Read and Write Class of Device.
@@ -109,6 +117,10 @@ const WRITE_CLASS_OF_DEVICE: u16 = 0x0C24;
 /// This device's class: services Audio (bit 21) and Capturing (bit 19, a
 /// source), major class Computer (1), minor Handheld PDA (5).
 pub const CLASS_OF_DEVICE: u32 = 1 << 21 | 1 << 19 | 1 << 8 | 5 << 2;
+
+/// The largest ACL piece this host sends: a radio offering more is used
+/// at this size (the BRF6150 offers 339).
+pub const ACL_MAX: usize = 1021;
 
 /// Room for packets that came during a send's wait.
 const HELD: usize = 2048;
@@ -142,6 +154,7 @@ impl Host {
             held: @each 0,
             held_len: 0,
             held_lost: 0,
+            unsent: 0,
         })
     }
 
@@ -159,6 +172,7 @@ impl Host {
         self.echo_refused = 0;
         self.held_len = 0;
         self.held_lost = 0;
+        self.unsent = 0;
     }
 }
 
@@ -175,7 +189,7 @@ impl Host {
             pkt: [0; PACKET],
             out: [0; 300],
             last: 0,
-            acl: [0; 300],
+            acl: [0; 5 + ACL_MAX],
             handle: None,
             acl_max: 0,
             credits: 0,
@@ -185,6 +199,7 @@ impl Host {
             held: [0; HELD],
             held_len: 0,
             held_lost: 0,
+            unsent: 0,
         }
     }
 
@@ -205,7 +220,7 @@ impl Host {
         }
         match ask(port, READ_BUFFER_SIZE, &mut self.pkt) {
             Ok(b) if b.len() >= 7 => {
-                self.acl_max = usize::from(u16::from_le_bytes([b[0], b[1]]));
+                self.acl_max = usize::from(u16::from_le_bytes([b[0], b[1]])).min(ACL_MAX);
                 self.credits = u16::from_le_bytes([b[3], b[4]]);
                 let _ = writeln!(
                     out,
@@ -539,6 +554,12 @@ impl Host {
     pub fn send(&mut self, port: &mut Uart, cid: u16, payload: &[u8]) {
         let Some(handle) = self.handle else { return };
         let mut k = 0;
+        // a frame that can't be cut (too long for L2CAP's length, or a
+        // piece past this host's room) is counted, never dropped quietly
+        if acl::piece(handle, cid, payload, self.acl_max, 0, &mut self.acl).is_none() {
+            self.unsent = self.unsent.saturating_add(1);
+            return;
+        }
         while let Some(n) = acl::piece(handle, cid, payload, self.acl_max, k, &mut self.acl) {
             let t0 = rt::ticks();
             while self.credits == 0 && us_since(t0) < 1_000_000 {

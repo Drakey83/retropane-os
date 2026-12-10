@@ -820,6 +820,13 @@ mod image {
         if s.stage != Stage::Streaming {
             let _ = writeln!(out, "  the stream stopped early");
         }
+        if s.host.unsent > 0 {
+            let _ = writeln!(
+                out,
+                "  {} packets could not be sent (too long to cut)",
+                s.host.unsent
+            );
+        }
         if s.host.held_lost > 0 {
             let _ = writeln!(
                 out,
