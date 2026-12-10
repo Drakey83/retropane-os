@@ -24,7 +24,7 @@ use rp_net::arp::{self, Arp};
 use rp_net::dhcp::{self, Client, Lease};
 use rp_net::{Ip, Mac, ip};
 use rp_wlan::ccmp::{self, snap};
-use rp_wlan::{Handshake, Wpa2, Wpa3, sae};
+use rp_wlan::{Handshake, Igtk, Wpa2, Wpa3, pmf, sae};
 
 use crate::{Keys, Link};
 
@@ -151,7 +151,30 @@ pub struct Session<'a> {
     remembered: Option<Ip>,
     seq: u16,
     phase: Phase<'a>,
+    /// WPA3's broadcast management frames' check (the IGTK's BIP).
+    bip: Option<pmf::Bip>,
+    /// An SA Query asked after an unprotected deauthentication: its
+    /// transaction ID, the reason the frame gave, when it was first and
+    /// last sent (ms).
+    query: Option<(u16, u16, u64, u64)>,
+    /// The next SA Query's transaction ID.
+    query_id: u16,
 }
+
+/// A key no frame is checked by (a unicast deauthentication needs none:
+/// BIP covers only broadcast ones).
+const NO_IGTK: Igtk = Igtk {
+    id: 0,
+    ipn: 0,
+    key: [0; 16],
+};
+
+/// An SA Query asked again after this (ms; 802.11's
+/// dot11AssociationSAQueryRetryTimeout, 201 TU).
+pub const SA_QUERY_RETRY_MS: u64 = 201;
+/// No protected answer in this long and the deauthentication stands
+/// (dot11AssociationSAQueryMaximumTimeout, 1000 TU).
+pub const SA_QUERY_MAX_MS: u64 = 1_000;
 
 /// The DHCP ports.
 const CLIENT: u16 = 68;
@@ -196,6 +219,10 @@ impl<'a> Session<'a> {
             remembered,
             seq: 0,
             phase: Phase::Joining { join, sae, psk },
+            bip: None,
+            query: None,
+            // from the random transaction ID: not guessable from outside
+            query_id: (xid >> 16) as u16,
         };
         let a = s.joining(d, now);
         (s, a)
@@ -251,8 +278,11 @@ impl<'a> Session<'a> {
             Phase::Keys { .. } | Phase::Address { .. } | Phase::Up { .. }
         ) && f.first().is_some_and(|&b| b & 0x0C == 0)
         {
+            if self.pmf() && self.link().is_some() {
+                return self.protected_mgmt(f, now, out);
+            }
             return match frame::parse_answer(f, &self.sta, &self.bss.bssid) {
-                Some(frame::Answer::Deauth(r) | frame::Answer::Disassoc(r)) if !self.pmf() => {
+                Some(frame::Answer::Deauth(r) | frame::Answer::Disassoc(r)) => {
                     let d = Down::Join(join::Why::SentAway(r));
                     self.phase = Phase::Down(d);
                     Act::Down(d)
@@ -337,6 +367,21 @@ impl<'a> Session<'a> {
     /// handshake's limit, the address's start and announcement. Called
     /// until it says [`Act::Wait`].
     pub fn on_tick(&mut self, now: u64, out: &mut [u8]) -> Act {
+        if let Some((id, reason, first, last)) = self.query {
+            if now.saturating_sub(first) >= SA_QUERY_MAX_MS {
+                // no protected answer: the network really let us go
+                let d = Down::Join(join::Why::SentAway(reason));
+                self.query = None;
+                self.phase = Phase::Down(d);
+                return Act::Down(d);
+            }
+            if now.saturating_sub(last) >= SA_QUERY_RETRY_MS {
+                self.query = Some((id, reason, first, now));
+                if let Some(n) = self.sa_query(false, id, out) {
+                    return Act::Send(n);
+                }
+            }
+        }
         match &mut self.phase {
             Phase::Joining { join, .. } => {
                 let d = join.on_tick(now as u32, out);
@@ -495,6 +540,84 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// A management frame from our network under WPA3's protected
+    /// management frames, keys in place (802.11-2020 11.13): a
+    /// deauthentication or disassociation obeyed only when it proves
+    /// itself, an unprotected one to us answered with an SA Query (we
+    /// leave only if no protected answer comes in [`SA_QUERY_MAX_MS`]),
+    /// the network's own SA Query answered, ours ended by its answer.
+    fn protected_mgmt(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
+        if f.len() < 24 || f[10..16] != self.bss.bssid || f[16..22] != self.bss.bssid {
+            return Act::Wait;
+        }
+        let group = f[4] & 1 != 0;
+        if !group && f[4..10] != self.sta {
+            return Act::Wait;
+        }
+        // the phase's link and the BIP: disjoint fields
+        let link = match &mut self.phase {
+            Phase::Address { link, .. } | Phase::Up { link, .. } => link,
+            _ => return Act::Wait,
+        };
+        let Some(pairwise) = link.pairwise_mut() else {
+            return Act::Wait;
+        };
+        match f[0] {
+            0xA0 | 0xC0 => {
+                let verdict = match &mut self.bip {
+                    Some(bip) => pmf::judge(f, pairwise, bip),
+                    // a broadcast one with no IGTK to check it by
+                    None if group => pmf::Verdict::Ignore,
+                    None => pmf::judge(f, pairwise, &mut pmf::Bip::new(&NO_IGTK)),
+                };
+                match verdict {
+                    pmf::Verdict::Leave(r) => {
+                        let d = Down::Join(join::Why::SentAway(r));
+                        self.query = None;
+                        self.phase = Phase::Down(d);
+                        Act::Down(d)
+                    }
+                    pmf::Verdict::Query if self.query.is_none() => {
+                        let reason = u16::from_le_bytes([f[24], f[25]]);
+                        let id = self.query_id;
+                        self.query_id = self.query_id.wrapping_add(1);
+                        self.query = Some((id, reason, now, now));
+                        self.sa_query(false, id, out).map_or(Act::Wait, Act::Send)
+                    }
+                    _ => Act::Wait,
+                }
+            }
+            // an action frame, sealed: SA Query either way
+            0xD0 if !group && f[1] & 0x40 != 0 => {
+                let Ok(body) = pairwise.open(f) else {
+                    return Act::Wait;
+                };
+                match pmf::sa_query_of(&f[body]) {
+                    Some((false, id)) => self.sa_query(true, id, out).map_or(Act::Wait, Act::Send),
+                    Some((true, id)) if self.query.is_some_and(|q| q.0 == id) => {
+                        // the network still holds our keys: the frame was forged
+                        self.query = None;
+                        Act::Wait
+                    }
+                    _ => Act::Wait,
+                }
+            }
+            _ => Act::Wait,
+        }
+    }
+
+    /// An SA Query request or response with transaction `id`, sealed by
+    /// the pairwise key into `out`: its length.
+    fn sa_query(&mut self, response: bool, id: u16, out: &mut [u8]) -> Option<usize> {
+        let (sta, bssid) = (self.sta, self.bss.bssid);
+        let link = self.link_mut()?;
+        let seq = link.seq();
+        let n = pmf::sa_query(&sta, &bssid, seq, response, id, out)?;
+        let n = link.pairwise_mut()?.seal(out, n).ok()?;
+        link.set_seq((seq + 1) & 0x0FFF);
+        Some(n)
+    }
+
     /// A frame during the 4-way handshake.
     fn keys(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
         let phase = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys));
@@ -510,6 +633,7 @@ impl<'a> Session<'a> {
         self.phase = match keys {
             // message 4 goes in the clear; everything after is sealed
             Some(k) => {
+                self.bip = k.igtk.as_ref().map(pmf::Bip::new);
                 let mut link = Link::new(
                     self.sta,
                     self.bss.bssid,

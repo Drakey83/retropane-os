@@ -375,30 +375,47 @@ fn an_unanswered_join_tries_then_gives_up() {
     assert!(matches!(down, Some(Down::Join(_))), "{down:?}");
 }
 
-#[test]
-fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
-    use rp_wlan::{Igtk, Wpa3, sae};
-    let k = |b: u8| {
-        let mut k = [b; 32];
-        k[0] = 0x3F;
-        k
-    };
+/// A WPA3-Personal network (SAE with hash-to-element, CCMP, PMF).
+fn wpa3_bss() -> Bss {
     let mut b = bss(Protection::Rsn);
     b.psk_ccmp = false;
     b.sae_ccmp = true;
     b.h2e = true;
     b.rsn[..frame::STA_RSN_SAE.len()].copy_from_slice(&frame::STA_RSN_SAE);
     b.rsn_len = frame::STA_RSN_SAE.len() as u8;
+    b
+}
+
+#[test]
+fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (s, _) = wpa3_up(&b, &mut out);
+    assert!(s.up());
+}
+
+/// The IGTK the access point hands out.
+const IGTK_KEY: [u8; 16] = [0x99; 16];
+
+/// A session joined to `b` by SAE, keyed and addressed: it and the
+/// pairwise key.
+fn wpa3_up<'a>(b: &'a Bss, out: &mut [u8; 1600]) -> (Session<'a>, [u8; 16]) {
+    let out: &mut [u8] = out;
+    use rp_wlan::{Igtk, Wpa3, sae};
+    let k = |b: u8| {
+        let mut k = [b; 32];
+        k[0] = 0x3F;
+        k
+    };
     let pt = sae::pt(b"Home", b"retropane-test", None);
     let mine = sae::Commit::new(&sae::pwe(&pt, &STA, &AP), &k(1), &k(2)).unwrap();
     let theirs = sae::Commit::new(&sae::pwe(&pt, &AP, &STA), &k(3), &k(4)).unwrap();
-    let mut out = [0u8; 1600];
     let (mut s, a) = Session::start(
-        (STA, &b, &frame::STA_RSN_SAE[..]),
+        (STA, b, &frame::STA_RSN_SAE[..]),
         Secret::Sae(mine),
         ([0x77; 32], 0x1234_5678, None),
         1000,
-        &mut out,
+        out,
     );
     let Act::Send(n) = a else { panic!("{a:?}") };
     // our commit (algorithm 3, transaction 1, hash-to-element's status)
@@ -411,18 +428,18 @@ fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
         v.extend_from_slice(body);
         mgmt(AUTH, &v)
     };
-    let a = s.on_frame(&mut sae_frame(1, 126, &theirs.body()), 1010, &mut out);
+    let a = s.on_frame(&mut sae_frame(1, 126, &theirs.body()), 1010, out);
     let Act::Send(n) = a else { panic!("{a:?}") };
     let ap_keys = xa
         .accept(&out[frame::AUTH_BODY..n])
         .expect("our confirm checks");
-    let a = s.on_frame(&mut sae_frame(2, 0, &xa.confirm(1)), 1020, &mut out);
+    let a = s.on_frame(&mut sae_frame(2, 0, &xa.confirm(1)), 1020, out);
     let Act::Send(_) = a else { panic!("{a:?}") };
     assert_eq!(out[0], frame::ASSOC_REQUEST);
     let a = s.on_frame(
         &mut mgmt(ASSOC_RESPONSE, &[0x11, 0, 0, 0, 3, 0xC0]),
         1030,
-        &mut out,
+        out,
     );
     assert_eq!(a, Act::Joined(3));
     let mut ap = Authenticator::<Wpa3>::with(
@@ -437,40 +454,176 @@ fn a_wpa3_network_is_joined_by_sae_keyed_and_addressed() {
     .with_igtk(Some(Igtk {
         id: 4,
         ipn: 1,
-        key: [0x99; 16],
+        key: IGTK_KEY,
     }));
     let mut e = [0u8; 256];
     let m = ap.message1(&mut e).unwrap();
-    let Act::Send(n) = s.on_frame(
-        &mut data(STA, AP, snap::EAPOL, &e[..m], None),
-        1040,
-        &mut out,
-    ) else {
+    let Act::Send(n) = s.on_frame(&mut data(STA, AP, snap::EAPOL, &e[..m], None), 1040, out) else {
         panic!()
     };
-    let m = ap.message2(&ours(&out, n, None).1, &mut e).unwrap();
-    let Act::Send(n) = s.on_frame(
-        &mut data(STA, AP, snap::EAPOL, &e[..m], None),
-        1050,
-        &mut out,
-    ) else {
+    let m = ap.message2(&ours(out, n, None).1, &mut e).unwrap();
+    let Act::Send(n) = s.on_frame(&mut data(STA, AP, snap::EAPOL, &e[..m], None), 1050, out) else {
         panic!()
     };
-    ap.message4(&ours(&out, n, None).1).unwrap();
+    ap.message4(&ours(out, n, None).1).unwrap();
     let tk = ap.tk().unwrap();
     address_and_arp(
         &mut s,
         Some(ccmp::Key::new(&tk, 0)),
         Some(ccmp::Key::new(&GTK, 2)),
-        &mut out,
+        out,
     );
-    // under protected management frames an unprotected deauthentication
-    // doesn't end it (SA Query checks it first)
+    (s, tk)
+}
+
+/// Our SA Query in `out[..n]`, opened by the access point's copy of the
+/// pairwise key: (response, transaction ID).
+fn our_query(out: &[u8], n: usize, key: &mut ccmp::Key) -> (bool, u16) {
+    let mut f = out[..n].to_vec();
+    assert_eq!(f[0], 0xD0, "an action frame");
+    assert_eq!((&f[4..10], &f[10..16]), (&AP[..], &STA[..]));
+    let body = key.open(&mut f).expect("sealed by the pairwise key");
+    rp_wlan::pmf::sa_query_of(&f[body]).expect("an SA Query")
+}
+
+/// A management frame from the access point, sealed by `key`.
+fn sealed_mgmt(fc: u8, body: &[u8], key: &mut ccmp::Key) -> Vec<u8> {
+    let mut f = mgmt(fc, body);
+    let n = f.len();
+    f.resize(n + 16, 0);
+    let m = key.seal(&mut f, n).unwrap();
+    f.truncate(m);
+    f
+}
+
+#[test]
+fn under_wpa3_an_unprotected_deauthentication_is_checked_by_sa_query() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (mut s, tk) = wpa3_up(&b, &mut out);
+    let mut theirs = ccmp::Key::new(&tk, 0);
+    // forged: our query goes out, and the network's sealed answer ends it
+    let Act::Send(n) = s.on_frame(&mut mgmt(DEAUTH, &[7, 0]), 6000, &mut out) else {
+        panic!("no SA Query")
+    };
+    let (resp, id) = our_query(&out, n, &mut theirs);
+    assert!(!resp);
+    // a second forgery while asking: no second query
     assert_eq!(
-        s.on_frame(&mut mgmt(DEAUTH, &[7, 0]), 6000, &mut out),
+        s.on_frame(&mut mgmt(DEAUTH, &[7, 0]), 6010, &mut out),
         Act::Wait
     );
+    // an answer in the clear, or with another ID, ends nothing
+    assert_eq!(
+        s.on_frame(
+            &mut mgmt(0xD0, &[8, 1, id as u8, (id >> 8) as u8]),
+            6020,
+            &mut out
+        ),
+        Act::Wait
+    );
+    let other = id.wrapping_add(1).to_le_bytes();
+    assert_eq!(
+        s.on_frame(
+            &mut sealed_mgmt(0xD0, &[8, 1, other[0], other[1]], &mut theirs),
+            6030,
+            &mut out
+        ),
+        Act::Wait
+    );
+    let i = id.to_le_bytes();
+    assert_eq!(
+        s.on_frame(
+            &mut sealed_mgmt(0xD0, &[8, 1, i[0], i[1]], &mut theirs),
+            6040,
+            &mut out
+        ),
+        Act::Wait
+    );
+    // answered: the query's clock is gone and the session stays up
+    for t in [6300, 7100, 9000] {
+        assert!(!matches!(s.on_tick(t, &mut out), Act::Down(_)));
+    }
     assert!(s.up());
+}
+
+#[test]
+fn under_wpa3_an_unanswered_sa_query_lets_the_deauthentication_stand() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (mut s, tk) = wpa3_up(&b, &mut out);
+    let mut theirs = ccmp::Key::new(&tk, 0);
+    let Act::Send(n) = s.on_frame(&mut mgmt(DEAUTH, &[6, 0]), 6000, &mut out) else {
+        panic!()
+    };
+    let (_, id) = our_query(&out, n, &mut theirs);
+    // asked again after 201 ms, the same ID
+    assert_eq!(s.on_tick(6100, &mut out), Act::Wait);
+    let Act::Send(n) = s.on_tick(6000 + SA_QUERY_RETRY_MS, &mut out) else {
+        panic!("not asked again")
+    };
+    assert_eq!(our_query(&out, n, &mut theirs), (false, id));
+    assert!(s.up());
+    let a = s.on_tick(6000 + SA_QUERY_MAX_MS, &mut out);
+    assert_eq!(
+        a,
+        Act::Down(Down::Join(rp_drv_acx100::join::Why::SentAway(6)))
+    );
+    assert!(!s.up());
+}
+
+#[test]
+fn under_wpa3_a_protected_deauthentication_is_obeyed_and_a_forged_one_is_not() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (mut s, tk) = wpa3_up(&b, &mut out);
+    // sealed by another key: forged, ignored (no query either)
+    let mut wrong = ccmp::Key::new(&[0x13; 16], 0);
+    assert_eq!(
+        s.on_frame(
+            &mut sealed_mgmt(DEAUTH, &[3, 0], &mut wrong),
+            6000,
+            &mut out
+        ),
+        Act::Wait
+    );
+    // a broadcast one without BIP's element: ignored
+    let mut bc = mgmt(DEAUTH, &[3, 0]);
+    bc[4..10].copy_from_slice(&[0xFF; 6]);
+    assert_eq!(s.on_frame(&mut bc, 6010, &mut out), Act::Wait);
+    assert!(s.up());
+    // the network's own: obeyed at once
+    let mut theirs = ccmp::Key::new(&tk, 0);
+    let a = s.on_frame(
+        &mut sealed_mgmt(DEAUTH, &[3, 0], &mut theirs),
+        6020,
+        &mut out,
+    );
+    assert_eq!(
+        a,
+        Act::Down(Down::Join(rp_drv_acx100::join::Why::SentAway(3)))
+    );
+}
+
+#[test]
+fn under_wpa3_the_networks_sa_query_is_answered() {
+    let b = wpa3_bss();
+    let mut out = [0u8; 1600];
+    let (mut s, tk) = wpa3_up(&b, &mut out);
+    let mut theirs = ccmp::Key::new(&tk, 0);
+    let Act::Send(n) = s.on_frame(
+        &mut sealed_mgmt(0xD0, &[8, 0, 0x34, 0x12], &mut theirs),
+        6000,
+        &mut out,
+    ) else {
+        panic!("not answered")
+    };
+    assert_eq!(our_query(&out, n, &mut theirs), (true, 0x1234));
+    // in the clear: not answered (anyone could ask)
+    assert_eq!(
+        s.on_frame(&mut mgmt(0xD0, &[8, 0, 1, 0]), 6010, &mut out),
+        Act::Wait
+    );
 }
 
 #[test]

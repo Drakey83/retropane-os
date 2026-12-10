@@ -50,6 +50,8 @@ mod image {
     use rp_hal_x51v::devices;
     use rp_net::arp::{self, Arp};
     use rp_net::ip;
+    use rp_net::stack::Stack;
+    use rp_net::tcp::State;
     use rp_wifi::radio::{self, Air, Counts, Event, Out, Radio};
     use rp_wifi::session::{Secret, Session};
     use rp_wifi_x51v as board;
@@ -158,8 +160,16 @@ mod image {
     struct Bufs {
         rx: [u8; MAX_FRAME],
         out: [u8; MAX_FRAME],
-        pkt: [u8; 1024],
+        pkt: [u8; 1600],
     }
+
+    /// The stack, in a `static` (built at compile time: its 13 KiB of
+    /// sockets never pass through the stack).
+    static NET: rt::Global<Net> = rt::Global::new(Net::new([0; 6]));
+
+    /// The stack's sockets (ADR-0041 S3c): two connections, 2 KiB to send
+    /// and 4 KiB received each.
+    type Net = Stack<2, 2048, 4096>;
 
     static BUFS: rt::Slot<Bufs> = rt::Slot::new();
 
@@ -171,7 +181,9 @@ mod image {
         (bufs, t0, counts): (&mut Bufs, u32, &mut Counts),
         limit_ms: u64,
         want: &mut dyn FnMut(Out<'_>) -> bool,
+        until: &mut dyn FnMut(&mut Net) -> bool,
     ) -> bool {
+        let Bufs { rx, out, pkt } = bufs;
         let mut met = false;
         let mut last = rt::ticks();
         loop {
@@ -183,14 +195,39 @@ mod image {
                 r,
                 s,
                 now,
-                (&mut bufs.rx, &mut bufs.out),
-                &mut |o| met |= want(o),
+                (&mut rx[..], &mut out[..]),
+                &mut |o| {
+                    if let Out::Payload(t, p) = o {
+                        NET.with(|net| net.input(t, p, now));
+                    }
+                    met |= want(o);
+                },
                 counts,
             );
+            // the stack's packets out through the session
+            while let Some((mac, t, n)) = NET.with(|net| net.poll(now, &mut pkt[..])) {
+                if let Some(m) = s.send(mac, t, &pkt[..n], &mut out[..]) {
+                    let _ = r.send(&out[..m]);
+                }
+            }
+            met |= NET.with(|net| until(net));
             if met || now >= limit_ms || s.down().is_some() {
                 return met;
             }
             nap(NAP_US);
+        }
+    }
+
+    /// A writer into a fixed buffer (the request's line).
+    struct Cursor<'a>(&'a mut [u8], usize);
+
+    impl Write for Cursor<'_> {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let end = self.1 + s.len();
+            let to = self.0.get_mut(self.1..end).ok_or(core::fmt::Error)?;
+            to.copy_from_slice(s.as_bytes());
+            self.1 = end;
+            Ok(())
         }
     }
 
@@ -423,7 +460,7 @@ mod image {
         let Some(bufs) = BUFS.put_with(|| Bufs {
             rx: [0; MAX_FRAME],
             out: [0; MAX_FRAME],
-            pkt: [0; 1024],
+            pkt: [0; 1600],
         }) else {
             return;
         };
@@ -538,6 +575,7 @@ mod image {
                 }
                 _ => false,
             },
+            &mut |_| false,
         );
         if joined_ms.is_some() {
             r.joined(&bss, seed);
@@ -563,7 +601,10 @@ mod image {
         );
 
         // 7. The gateway, the pings, the idle.
-        let _ = writeln!(out, "step 7 of {STEPS}: the gateway, 10 pings, 10 s idle");
+        let _ = writeln!(
+            out,
+            "step 7 of {STEPS}: the gateway, 10 pings, a name, a web page, 10 s idle"
+        );
         let Some(gw) = l.router else {
             let _ = writeln!(out, "  the network named no gateway");
             return;
@@ -590,6 +631,7 @@ mod image {
                 },
                 _ => false,
             },
+            &mut |_| false,
         );
         let Some(gw_mac) = gw_mac else {
             let _ = writeln!(out, "  the gateway didn't answer ARP");
@@ -622,17 +664,24 @@ mod image {
             let _ = r.send(&bufs.out[..m]);
             let limit = us_since(t0) / 1000 + ANSWER_MS;
             let mut got = false;
-            serve_until(&mut r, &mut s, (bufs, t0, &mut counts), limit, &mut |o| {
-                if let Out::Payload(snap::IPV4, p) = o
-                    && let Ok(p) = ip::parse(p)
-                    && let Ok((true, 0x5250, q, data)) = ip::parse_echo(&p)
-                    && q == seq
-                    && data == PING
-                {
-                    got = true;
-                }
-                got
-            });
+            serve_until(
+                &mut r,
+                &mut s,
+                (bufs, t0, &mut counts),
+                limit,
+                &mut |o| {
+                    if let Out::Payload(snap::IPV4, p) = o
+                        && let Ok(p) = ip::parse(p)
+                        && let Ok((true, 0x5250, q, data)) = ip::parse_echo(&p)
+                        && q == seq
+                        && data == PING
+                    {
+                        got = true;
+                    }
+                    got
+                },
+                &mut |_| false,
+            );
             if got {
                 let us = us_since(sent_at);
                 answered += 1;
@@ -645,13 +694,125 @@ mod image {
             if answered > 0 { lo } else { 0 },
             sum / u64::from(answered.max(1))
         );
+        // the stack: a name looked up through the network's server, then
+        // the router's web page over TCP (both stay inside the network
+        // but the lookup, which the router forwards: a reserved name,
+        // RFC 2606)
+        NET.with(|n| {
+            n.set_mac(sta);
+            n.set_lease(Some(l));
+        });
+        let mut draw16 = || rng.as_mut().map_or([0x52; 32], Generator::bytes32);
+        let r16 = draw16();
+        let id = u16::from_le_bytes([r16[0], r16[1]]);
+        let case = u64::from_le_bytes([
+            r16[2], r16[3], r16[4], r16[5], r16[6], r16[7], r16[8], r16[9],
+        ]);
+        // ports from the dynamic range (RFC 6335), random
+        let dport = 49_152 | u16::from_le_bytes([r16[10], r16[11]]) & 0x3FFF;
+        let tport = 49_152 | u16::from_le_bytes([r16[12], r16[13]]) & 0x3FFF;
+        let iss = u32::from_le_bytes([r16[14], r16[15], r16[16], r16[17]]);
+        let lookup_t0 = rt::ticks();
+        let mut name = None;
+        if NET
+            .with(|n| n.resolve("example.com", (id, case, dport)))
+            .is_ok()
+        {
+            let limit = us_since(t0) / 1000 + 4 * ANSWER_MS;
+            serve_until(
+                &mut r,
+                &mut s,
+                (bufs, t0, &mut counts),
+                limit,
+                &mut |_| false,
+                &mut |n| {
+                    name = n.resolved();
+                    name.is_some()
+                },
+            );
+        }
+        let _ = match name {
+            Some(Ok(a)) => writeln!(
+                out,
+                "  example.com is {}.{}.{}.{} ({} us)",
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                us_since(lookup_t0)
+            ),
+            other => writeln!(out, "  example.com not looked up: {other:?}"),
+        };
+        let page_t0 = rt::ticks();
+        let (mut bytes, mut first) = (0usize, [0u8; 40]);
+        let mut first_n = 0;
+        let mut sent = false;
+        let mut done = false;
+        if let Some(c) = NET.with(|n| n.connect((gw, 80), tport, iss)) {
+            let mut ask = [0u8; 64];
+            let mut w = Cursor(&mut ask, 0);
+            let _ = write!(
+                w,
+                "GET / HTTP/1.0\r\nHost: {}.{}.{}.{}\r\n\r\n",
+                gw[0], gw[1], gw[2], gw[3]
+            );
+            let asked = w.1;
+            let limit = us_since(t0) / 1000 + 3 * ANSWER_MS;
+            serve_until(
+                &mut r,
+                &mut s,
+                (bufs, t0, &mut counts),
+                limit,
+                &mut |_| false,
+                &mut |n| {
+                    let Some(t) = n.tcp(c) else { return true };
+                    if !sent && t.state() == State::Established {
+                        sent = t.write(&ask[..asked]) == asked;
+                    }
+                    let mut b = [0u8; 256];
+                    loop {
+                        let k = t.read(&mut b);
+                        if k == 0 {
+                            break;
+                        }
+                        let room = (first.len() - first_n).min(k);
+                        first[first_n..first_n + room].copy_from_slice(&b[..room]);
+                        first_n += room;
+                        bytes += k;
+                    }
+                    // the page ends when the router closes its side
+                    if matches!(t.state(), State::CloseWait | State::Closed(_)) {
+                        t.close();
+                        done = true;
+                    }
+                    done
+                },
+            );
+            NET.with(|n| n.release(c));
+        }
+        let line = first[..first_n]
+            .split(|&b| b == b'\r' || b == b'\n')
+            .next()
+            .unwrap_or(&[]);
+        let _ = writeln!(
+            out,
+            "  the router's page: {bytes} bytes in {} us, \"{}\"{}",
+            us_since(page_t0),
+            core::str::from_utf8(line).unwrap_or("?"),
+            if done { "" } else { " (not finished)" }
+        );
         // the idle: the ring served from the line, the processor asleep
         NAPS.with(|n| *n = (0, 0, 0, 0));
         let idle_t0 = rt::ticks();
         let limit = us_since(t0) / 1000 + IDLE_MS;
-        serve_until(&mut r, &mut s, (bufs, t0, &mut counts), limit, &mut |_| {
-            false
-        });
+        serve_until(
+            &mut r,
+            &mut s,
+            (bufs, t0, &mut counts),
+            limit,
+            &mut |_| false,
+            &mut |_| false,
+        );
         let idle_us = us_since(idle_t0).max(1);
         let (naps, woke, slept, gap) = NAPS.with(|n| *n);
         let _ = writeln!(
@@ -664,8 +825,9 @@ mod image {
         );
         let _ = writeln!(
             out,
-            "  served: {counts:?}; the link: {:?}; chip errors {}; still up {}",
+            "  served: {counts:?}; the link: {:?}; the stack: {:?}; chip errors {}; still up {}",
             s.link().map(|k| k.stats),
+            NET.with(|n| n.stats),
             r.errors(),
             s.up()
         );

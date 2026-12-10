@@ -85,28 +85,46 @@ pub struct Stack<const N: usize, const TX: usize, const RX: usize> {
 }
 
 impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
-    /// An interface at link address `mac`, with no address yet.
+    /// An interface at link address `mac`, with no address yet. A
+    /// constant, so an image keeps its stack in a `static` (its sockets'
+    /// buffers made in place, never a temporary the size of all of them
+    /// on the stack).
     #[must_use]
-    pub fn new(mac: Mac) -> Self {
+    pub const fn new(mac: Mac) -> Self {
         Self {
             mac,
             lease: None,
-            arp: arp::Cache::default(),
+            arp: arp::Cache::new(),
             asked: None,
             socks: [const { None }; N],
             query: None,
             resolved: None,
             echo: None,
             id: 1,
-            stats: Stats::default(),
+            stats: Stats {
+                taken: 0,
+                dropped: 0,
+                echoed: 0,
+                asked: 0,
+            },
         }
+    }
+
+    /// Our link address set (the chip's, known once it is up); every
+    /// socket closed, as with a new address.
+    pub fn set_mac(&mut self, mac: Mac) {
+        self.mac = mac;
+        self.set_lease(None);
     }
 
     /// The address (from DHCP), or none: every socket is closed when it
     /// changes, as their packets would carry the old one.
     pub fn set_lease(&mut self, lease: Option<Lease>) {
         if self.lease.map(|l| l.addr) != lease.map(|l| l.addr) {
-            self.socks = [const { None }; N];
+            // one at a time: no temporary the size of them all
+            for s in &mut self.socks {
+                *s = None;
+            }
             self.query = None;
             self.echo = None;
         }

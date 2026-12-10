@@ -245,6 +245,15 @@ impl Link {
         Ok(n)
     }
 
+    /// The pairwise key (sealed links only), for the protected management
+    /// frames of WPA3 (an SA Query sealed, a deauthentication opened).
+    pub fn pairwise_mut(&mut self) -> Option<&mut ccmp::Key> {
+        match &mut self.keys {
+            Keys::Open => None,
+            Keys::Ccmp { pairwise, .. } => Some(pairwise),
+        }
+    }
+
     /// Frame `f` checked and opened: whether it came to a group, and its
     /// body's range.
     fn open(&mut self, f: &mut [u8]) -> Result<(bool, Range<usize>), Dropped> {

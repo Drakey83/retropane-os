@@ -46,6 +46,45 @@ const GW: [u8; 4] = [192, 168, 80, 1];
 const LEASED: [u8; 4] = [192, 168, 80, 23];
 const LEASE_SECS: u32 = 3600;
 
+/// The gateway's page (`rp-wifinet` reads its first line and length).
+const PAGE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\nRetroPane";
+
+/// A DNS answer to `q` naming the gateway (any name: the network's own).
+fn dns_answer(q: &[u8]) -> Vec<u8> {
+    let mut m = q.to_vec();
+    if m.len() < 12 {
+        return m;
+    }
+    m[2] = 0x81;
+    m[3] = 0x80;
+    m[7] = 1;
+    m.extend_from_slice(&[0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4]);
+    m.extend_from_slice(&GW);
+    m
+}
+
+/// A TCP segment from the gateway's port 80 to `dst:dport`: (sequence,
+/// acknowledgment, flags), `data`; a whole IPv4 packet.
+fn segment(dst: [u8; 4], dport: u16, (seq, ack, flags): (u32, u32, u8), data: &[u8]) -> Vec<u8> {
+    use rp_net::{fold, ip, sum};
+    let tl = 20 + data.len();
+    let mut b = vec![0u8; ip::HEADER + tl];
+    ip::header(&mut b, (GW, dst), 6, 4, tl);
+    let t = &mut b[ip::HEADER..];
+    t[0..2].copy_from_slice(&80u16.to_be_bytes());
+    t[2..4].copy_from_slice(&dport.to_be_bytes());
+    t[4..8].copy_from_slice(&seq.to_be_bytes());
+    t[8..12].copy_from_slice(&ack.to_be_bytes());
+    t[12] = 5 << 4;
+    t[13] = flags;
+    t[14..16].copy_from_slice(&8192u16.to_be_bytes());
+    t[20..].copy_from_slice(data);
+    let pseudo = sum(sum(0, &GW), &dst) + 6 + tl as u32;
+    let c = fold(sum(pseudo, t));
+    t[16..18].copy_from_slice(&c.to_be_bytes());
+    b
+}
+
 /// A DHCP server from RFC 2131 and RFC 4039: DISCOVER with Rapid Commit
 /// gets an ACK with it, without it an OFFER; a REQUEST for the leased
 /// address an ACK, anything else a NAK.
@@ -192,6 +231,9 @@ struct Ap {
     sta_rsn: Vec<u8>,
     auth: Option<Authenticator<'static>>,
     msg1_at: Option<Instant>,
+    /// The web server's one connection: its port, our next sequence,
+    /// theirs.
+    web: Option<(u16, u32, u32)>,
     pairwise: Option<ccmp::Key>,
     group: ccmp::Key,
     finished: bool,
@@ -208,6 +250,7 @@ impl Ap {
             sta_rsn: Vec::new(),
             auth: None,
             msg1_at: None,
+            web: None,
             pairwise: None,
             group: ccmp::Key::new(&GTK, GTK_ID),
             finished: false,
@@ -451,6 +494,20 @@ impl Ap {
                 seen.lines
                     .push(format!("DHCP answered ({} bytes)", ans.len()));
             }
+        } else if let Ok((sport, 53, q)) = ip::parse_udp(&p)
+            && p.dst == GW
+        {
+            // the network's name server: every name is the gateway
+            let a = dns_answer(q);
+            if let Some(n) = ip::udp(&mut out, (GW, 53), (p.src, sport), 3, &a) {
+                self.data(sta, snap::IPV4, &out[..n], Some(true));
+                seen.lines.push("a name looked up".into());
+            }
+        } else if p.proto == 6 && p.dst == GW {
+            for seg in self.http(&p) {
+                self.data(sta, snap::IPV4, &seg, Some(true));
+            }
+            seen.lines.push("a TCP segment to port 80 answered".into());
         } else if let Ok((false, ident, seq, data)) = ip::parse_echo(&p)
             && p.dst == GW
         {
@@ -464,6 +521,48 @@ impl Ap {
             seen.lines
                 .push(format!("an IPv4 packet, protocol {}", p.proto));
         }
+    }
+
+    /// The gateway's web server: one request a connection, answered with
+    /// [`PAGE`] and closed (a SYN-ACK to a SYN, the page and FIN to the
+    /// request, an ACK to the station's FIN).
+    fn http(&mut self, p: &rp_net::ip::Packet<'_>) -> Vec<Vec<u8>> {
+        let t = p.payload;
+        if t.len() < 20 || u16::from_be_bytes([t[2], t[3]]) != 80 {
+            return Vec::new();
+        }
+        let sport = u16::from_be_bytes([t[0], t[1]]);
+        let seq = u32::from_be_bytes([t[4], t[5], t[6], t[7]]);
+        let flags = t[13];
+        let data = &t[usize::from(t[12] >> 4) * 4..];
+        let mut v = Vec::new();
+        if flags & 0x02 != 0 {
+            // (its port, our next sequence, theirs)
+            self.web = Some((sport, 0x5250_0001, seq.wrapping_add(1)));
+            v.push(segment(
+                p.src,
+                sport,
+                (0x5250_0000, seq.wrapping_add(1), 0x12),
+                &[],
+            ));
+            return v;
+        }
+        let Some((port, ours, theirs)) = self.web.as_mut() else {
+            return v;
+        };
+        if *port != sport {
+            return v;
+        }
+        if !data.is_empty() && seq == *theirs {
+            *theirs = theirs.wrapping_add(data.len() as u32);
+            v.push(segment(p.src, sport, (*ours, *theirs, 0x19), PAGE));
+            *ours = ours.wrapping_add(PAGE.len() as u32 + 1);
+        }
+        if flags & 0x01 != 0 {
+            *theirs = seq.wrapping_add(data.len() as u32 + 1);
+            v.push(segment(p.src, sport, (*ours, *theirs, 0x10), &[]));
+        }
+        v
     }
 
     fn tick(&mut self, seen: &mut Seen) {

@@ -96,6 +96,13 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// An empty cache (a constant, so a stack holding one can be a
+    /// `static`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { e: [None; ENTRIES] }
+    }
+
     /// The link address of `ip`, heard within [`FRESH_MS`] of `now`.
     #[must_use]
     pub fn get(&self, ip: Ip, now: u32) -> Option<Mac> {

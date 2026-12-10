@@ -172,3 +172,20 @@ fn broken_unsupported_and_unkeyed_networks_are_refused() {
         "not printable"
     );
 }
+
+#[test]
+fn wpa2_is_taken_on_a_transition_network_when_asked_for() {
+    let pass = &b"retropane-test"[..];
+    let (s, rsn) = secret_wpa2(&bss(Protection::Rsn, true, true, true), pass).unwrap();
+    assert!(matches!(s, Secret::Psk(_)));
+    assert_eq!(rsn, &frame::STA_RSN[..]);
+    assert_eq!(
+        secret_wpa2(&bss(Protection::Rsn, false, true, true), pass).err(),
+        Some(Refused::Unsupported),
+        "WPA3 only"
+    );
+    assert_eq!(
+        secret_wpa2(&bss(Protection::Open, false, false, false), pass).err(),
+        Some(Refused::Unsupported)
+    );
+}

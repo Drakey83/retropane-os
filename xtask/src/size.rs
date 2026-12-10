@@ -1635,10 +1635,12 @@ pub const BUDGETS: &[Budget] = &[
     // + ~10%.
     Budget {
         image: "rp-wifinet",
-        // 216.7 KiB measured (SAE's and CCMP's code the most of it)
-        max_load: 240 * 1024,
-        // 33.6 KiB measured: the frame buffers and the held lines
-        max_zero: 38 * 1024,
+        // 216.7 KiB measured (SAE's and CCMP's code the most of it); 245.9
+        // KiB with the stack's TCP and DNS (ADR-0041 S3c)
+        max_load: 272 * 1024,
+        // 33.6 KiB measured: the frame buffers and the held lines; +14 KiB
+        // for the stack's two connections (ADR-0041 S3c)
+        max_zero: 54 * 1024,
         device: OnDevice::Returns,
     },
     Budget {

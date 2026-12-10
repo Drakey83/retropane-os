@@ -118,11 +118,23 @@ pub fn secret(
             }
         }
     }
-    if bss.psk_ccmp {
-        let pmk = rp_crypto::wpa::psk(pass, bss.name()).ok_or(Refused::Passphrase)?;
-        return Ok((Secret::Psk(pmk), &frame::STA_RSN[..]));
+    secret_wpa2(bss, pass)
+}
+
+/// WPA2's secret for `bss` even when it offers WPA3 too (a transition-mode
+/// network takes either): the PMK from `pass` and our WPA2 RSN element.
+/// For checking WPA2 on a network that offers both; [`secret`] is the
+/// choice a join makes.
+///
+/// # Errors
+///
+/// Not a WPA2-Personal network, or the passphrase refused.
+pub fn secret_wpa2(bss: &Bss, pass: &[u8]) -> Result<(Secret, &'static [u8]), Refused> {
+    if bss.protection != Protection::Rsn || !bss.psk_ccmp {
+        return Err(Refused::Unsupported);
     }
-    Err(Refused::Unsupported)
+    let pmk = rp_crypto::wpa::psk(pass, bss.name()).ok_or(Refused::Passphrase)?;
+    Ok((Secret::Psk(pmk), &frame::STA_RSN[..]))
 }
 
 #[cfg(target_os = "none")]

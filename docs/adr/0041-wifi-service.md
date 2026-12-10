@@ -90,17 +90,26 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   passes). **Built and proven on the X51v 2026-12-09** (wifinet-1, the
   owner's network): WPA3 by SAE joined in 150 ms, an address at 511 ms,
   10 of 10 pings of 600 bytes, then 10 s idle with the processor asleep
-  98.1% and the ring never unread past 21 ms, no chip error. Left: WPA3's management
-  frames once joined (a protected deauthentication opened by
-  `rp_wlan::pmf`, an unprotected one checked by SA Query as
-  `rp-wifistart`'s R655 (5) step does; the session ignores an
-  unprotected one under PMF until then, and ends an open or WPA2 session
-  on any).
+  98.1% and the ring never unread past 21 ms, no chip error. WPA3's management
+  frames once keyed (**built 2026-12-09**): a protected deauthentication
+  is opened by the pairwise key and obeyed, a broadcast one only with
+  BIP's check, a forged one ignored; an unprotected one to us is answered
+  with an SA Query sealed by the pairwise key, asked again every 201 ms,
+  and stands only if no sealed answer comes in 1 s (802.11's timeouts);
+  the network's own SA Query is answered. wpa_supplicant queries only for
+  reasons 6 and 7; ours queries for every one, so a forged reason never
+  takes the station off its network. An open or WPA2 session still ends
+  on any. Host-tested (four session tests).
 - **S3c.** The stack's sockets over the session: `rp_net::stack::Stack`
   (TCP connections, a DNS lookup retried and moved to the second server,
   ICMP echo answered but never to a broadcast, the next hop found by ARP
   before a packet leaves its socket, ARP learned only from answers to us;
-  host-tested, **built 2026-12-09**), then the shell (the Today image) carrying the Weather app's
+  host-tested, **built 2026-12-09**). In `rp-wifinet` the stack rides
+  every serve pass (payloads in, its packets out through the session) and
+  step 7 looks a name up and reads the gateway's web page over TCP; the
+  emulator's access point answers both (`emu-wifinet` passed
+  2026-12-09). The stack lives in a `static` built at compile time, so its
+  sockets' 13 KiB never pass through the stack. Then the shell (the Today image) carrying the Weather app's
   requests over Wi-Fi as it does over the dock's relay today (HTTPS waits
   on TLS, the owner's sheet item 10).
 - **S4.** Winsock in the CE Personality over S3's sockets.

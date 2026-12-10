@@ -549,6 +549,11 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
                 "address 192.168.80.23 at ",
                 "  gateway 192.168.80.1 at [02, 52, 50, 00, 00, 02]",
                 "  pings answered 10 of 10",
+                // ADR-0041 S3c: rp_net::stack over the session, a lookup
+                // and a page from the gateway's server (air.rs)
+                "  example.com is 192.168.80.1 (",
+                "  the router's page: 47 bytes in ",
+                "us, \"HTTP/1.0 200 OK\"",
                 "(R3: under 100000)",
                 "chip errors 0; still up true",
             ],
@@ -601,7 +606,7 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    wifi service OK: Wi-Fi off, the chip untouched; on, rp-wifi's Radio brought the chip up and heard RetroPane-WPA2, its Session joined, keyed and addressed it (DHCP), the gateway answered ARP and 10 pings of 600 bytes, and 10 s idle was served from the chip's interrupt line with the ring never unread 100 ms; back at the loader each time"
+        "    wifi service OK: Wi-Fi off, the chip untouched; on, rp-wifi's Radio brought the chip up and heard RetroPane-WPA2, its Session joined, keyed and addressed it (DHCP), the gateway answered ARP and 10 pings of 600 bytes, rp_net's stack looked a name up and read the gateway's page over TCP, and 10 s idle was served from the chip's interrupt line with the ring never unread 100 ms; back at the loader each time"
     );
     Ok(())
 }
