@@ -1126,3 +1126,14 @@ serve and Radio (7c3416e0), the board crate and the service alone
 (a3bea409), proven on the X51v (wifinet-1: the owner's WPA3 network
 joined by SAE, 10 of 10 pings, 98.1% asleep while idle); S3c's sockets
 (`rp_net::stack`, bf569cd7); rustfmt on gpubench (94f4fb37).
+
+### Push 2026-12-09: bf569cd7 → 3e69aac1
+
+`cargo xtask ci` passed on 3e69aac1 (clean, in the night worktree; the run
+on dacfb4e0 failed on rp-wifinet's 4 KiB `run` frame, fixed in 3c2a6ff3);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+WPA3's deauthentication checked by SA Query, rp-wifinet's lookup and page
+over `rp_net::stack`, WPA2 on a transition network (dacfb4e0); the frame
+fix (3c2a6ff3); S3c proven on the X51v with the stack 11.5 of 16 KiB deep
+(3e69aac1); R654's Widcomm settings and speed change (cc646b39, 028ca349);
+the push record for bf569cd7 (37d2103d).
