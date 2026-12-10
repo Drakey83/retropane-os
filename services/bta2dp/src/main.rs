@@ -85,7 +85,12 @@ mod image {
     /// Steps shown on the screen.
     const STEPS: u32 = 11;
     /// How many inquiries look for a headset (5.12 s each).
-    const LOOKS: u32 = 6;
+    /// Looks (about 10 s each): up to 2 minutes for the device to be put
+    /// in pairing mode.
+    const LOOKS: u32 = 12;
+    /// The test's own device, picked by its name (the owner's, R670):
+    /// nothing else is paired.
+    const NAMED: &[&str] = &["A50"];
     /// How long pairing may take.
     const PAIR_MS: u64 = 60_000;
     /// How long finding the sink and agreeing the stream may take.
@@ -201,7 +206,7 @@ mod image {
         let _ = writeln!(out, "  put the headset in Bluetooth pairing mode now");
         let pick = |class: u32| is_audio_sink(class).then_some(());
         let label = |(): ()| "headset";
-        let Some(found) = Host::find(out, port, LOOKS, &pick, &label) else {
+        let Some(found) = Host::find(out, port, LOOKS, &pick, &label, NAMED) else {
             return;
         };
         // RTP's SSRC need only differ from other streams': the cycle

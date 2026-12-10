@@ -60,13 +60,18 @@ mod image {
     /// Steps shown on the screen.
     const STEPS: u32 = 12;
     /// How many inquiries look for a headset (5.12 s each).
-    const LOOKS: u32 = 6;
+    /// Looks (about 10 s each): up to 2 minutes for the device to be put
+    /// in pairing mode.
+    const LOOKS: u32 = 12;
+    /// The test's own device, picked by its name (the owner's, R670):
+    /// nothing else is paired.
+    const NAMED: &[&str] = &["A50"];
     /// How long pairing may take.
     const PAIR_MS: u64 = 60_000;
     /// How long each stage before the call may take.
     const STAGE_MS: u64 = 30_000;
     /// How long the call lasts.
-    const TALK_MS: u64 = 30_000;
+    const TALK_MS: u64 = 15_000;
     /// A headset's fixed PIN.
     const HEADSET_PIN: &[u8; 4] = b"0000";
     /// Events timed in the call (the click's period shows in their times).
@@ -233,7 +238,7 @@ mod image {
                 .map(|_| ())
         };
         let label = |(): ()| "headset";
-        let Some(found) = Host::find(out, port, LOOKS, &pick, &label) else {
+        let Some(found) = Host::find(out, port, LOOKS, &pick, &label, NAMED) else {
             return;
         };
 
@@ -297,57 +302,62 @@ mod image {
             let _ = writeln!(out, "  connected; the headset's features {f:#06x}");
         }
 
-        // 11. The voice link.
-        let _ = writeln!(
-            out,
-            "step 11 of {STEPS}: the voice link (eSCO first, SCO if refused; 16-bit PCM, CVSD on air)"
-        );
+        // 11-12. Two calls back to back, 15 s each: eSCO, then plain SCO.
+        // The A50 sent no voice to the host over eSCO (bthfp-0004,
+        // 2026-12-10); some TI radios route only SCO to HCI, so each link
+        // type is measured on its own and the owner hears both.
         let Some(acl) = s.host.handle() else { return };
-        s.host.command(port, sco::op::SETUP, &sco::setup(acl));
-        wait_out(out, port, s, Stage::Voice, STAGE_MS / 3);
-        if s.voice.is_none() {
-            s.stage = Stage::Voice;
+        for (n, esco) in [(1u32, true), (2, false)] {
             let _ = writeln!(
                 out,
-                "  eSCO's set-up refused ({:#04x}): plain SCO asked",
-                s.refused.unwrap_or(0)
+                "step 11 of {STEPS}: voice link {n} of 2: {} (16-bit PCM, CVSD on air)",
+                if esco { "eSCO" } else { "plain SCO" }
             );
+            s.voice = None;
             s.refused = None;
-            s.host.command(port, sco::op::ADD_SCO, &sco::add_sco(acl));
-            wait_out(out, port, s, Stage::Voice, STAGE_MS / 3);
-        }
-        let Some(link) = s.voice else {
-            let _ = writeln!(out, "  no voice link ({:#04x})", s.refused.unwrap_or(0));
-            s.host.disconnect(out, port);
-            return;
-        };
-        let _ = writeln!(
-            out,
-            "  {} link, handle {:#05x}, air coding {}",
-            if link.esco { "an eSCO" } else { "an SCO" },
-            link.handle,
-            match link.air {
-                2 => "CVSD",
-                0 => "u-law",
-                1 => "A-law",
-                3 => "transparent",
-                _ => "unknown",
+            s.stage = Stage::Voice;
+            if esco {
+                s.host.command(port, sco::op::SETUP, &sco::setup(acl));
+            } else {
+                s.host.command(port, sco::op::ADD_SCO, &sco::add_sco(acl));
             }
-        );
-
-        // 12. The call.
-        let _ = writeln!(
-            out,
-            "step 12 of {STEPS}: 30 seconds of a 1 kHz tone at 5% volume; talk into the headset"
-        );
-        talk(out, port, s, link);
-        report(out, s);
-        let h = link.handle.to_le_bytes();
-        s.host
-            .command(port, conn::op::DISCONNECT, &[h[0], h[1], 0x13]);
-        let t = rt::ticks();
-        while us_since(t) < 300_000 {
-            serve(out, port, s, 20);
+            wait_out(out, port, s, Stage::Voice, STAGE_MS / 3);
+            let Some(link) = s.voice else {
+                let _ = writeln!(out, "  refused ({:#04x})", s.refused.unwrap_or(0));
+                continue;
+            };
+            let _ = writeln!(
+                out,
+                "  {} link, handle {:#05x}, air coding {}",
+                if link.esco { "an eSCO" } else { "an SCO" },
+                link.handle,
+                match link.air {
+                    2 => "CVSD",
+                    0 => "u-law",
+                    1 => "A-law",
+                    3 => "transparent",
+                    _ => "unknown",
+                }
+            );
+            let _ = writeln!(
+                out,
+                "step 12 of {STEPS}: call {n} of 2: 15 seconds of a 1 kHz tone at 5% volume; talk"
+            );
+            s.sent = 0;
+            s.heard = 0;
+            s.mic = Level::ZERO;
+            talk(out, port, s, link);
+            report(out, s);
+            let h = link.handle.to_le_bytes();
+            s.host
+                .command(port, conn::op::DISCONNECT, &[h[0], h[1], 0x13]);
+            let t = rt::ticks();
+            while us_since(t) < 1_500_000 {
+                serve(out, port, s, 20);
+            }
+            if s.stage == Stage::Over {
+                break;
+            }
         }
         s.host.disconnect(out, port);
     }
@@ -460,7 +470,11 @@ mod image {
                     out,
                     "  the link went (handle {handle:#05x}, reason {why:#04x})"
                 );
-                s.stage = Stage::Over;
+                // a voice link ending (ours, between the two calls) leaves
+                // the ACL link up; only the ACL link's end is the end
+                if s.host.handle() == Some(handle) || s.host.handle().is_none() {
+                    s.stage = Stage::Over;
+                }
             }
         }
         for note in got.channels.iter().flatten() {

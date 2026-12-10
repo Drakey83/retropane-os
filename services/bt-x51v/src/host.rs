@@ -209,14 +209,14 @@ impl Host {
         looks: u32,
         pick: &dyn Fn(u32) -> Option<K>,
         label: &dyn Fn(K) -> &'static str,
+        named: &[&str],
     ) -> Option<Found<K>> {
         let mut buf = [0u8; 260];
         let mut cmd = [0u8; 16];
         // the strongest match over every look, and its signal: a device
         // being paired is held beside the X51v, so one within arm's reach
         // ends the search at once, and a farther one (a neighbor's speaker
-        // answering first, the X51v 2026-12-10) only wins if nothing
-        // nearer answers in any look
+        // answering first, the X51v 2026-12-10) is never paired
         let mut best: Option<(Found<K>, i16)> = None;
         for look in 1..=looks {
             let mut q = Inquiry::new();
@@ -263,6 +263,22 @@ impl Host {
                     f.rssi.map_or(0, i16::from)
                 );
                 let rssi = f.rssi.map_or(-127, i16::from);
+                // a test's own device, by its name: taken at once, however
+                // far (the A50 answered at -66 to -73 dBm, a neighbor's
+                // speaker at -73 to -82: signal alone can't tell them
+                // apart, the X51v 2026-12-10)
+                if dv.name().is_some_and(|n| named.contains(&n)) {
+                    let _ = writeln!(out, "  that's the one asked for: taken");
+                    return Some(Found {
+                        addr: f.addr,
+                        scan_mode: f.scan_mode,
+                        clock: f.clock,
+                        kind,
+                    });
+                }
+                if !named.is_empty() {
+                    continue;
+                }
                 if best.as_ref().is_none_or(|(_, r)| rssi > *r) {
                     best = Some((
                         Found {
@@ -298,11 +314,16 @@ impl Host {
                 );
             }
         }
-        if let Some((f, r)) = best {
-            let _ = writeln!(out, "  the strongest of the looks taken ({r} dBm)");
-            return Some(f);
+        // a farther match is never paired: a device being paired is beside
+        // the X51v, and a neighbor's speaker was taken in its place when
+        // the A50 wasn't in pairing mode (bthfp-0002, 2026-12-10)
+        if let Some((_, r)) = best {
+            let _ = writeln!(
+                out,
+                "  the nearest answered at {r} dBm, farther than a device beside the X51v ({NEAR_DBM}): not paired"
+            );
         }
-        let _ = writeln!(out, "  none found: is it in pairing mode?");
+        let _ = writeln!(out, "  none found beside the X51v: is it in pairing mode?");
         None
     }
 

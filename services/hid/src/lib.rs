@@ -389,7 +389,7 @@ fn signed(v: u32, size: u8) -> i32 {
 }
 
 /// What one report says.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct State {
     /// Keys held (keyboard usages 4-0xE7), a bit each.
     pub keys: [u32; 8],
@@ -403,6 +403,40 @@ pub struct State {
     pub wheel: i32,
     /// The media key held (a consumer usage), 0 for none.
     pub media: u16,
+    /// A game controller's D-pad (the hat switch, generic desktop 0x39):
+    /// 0 up, then clockwise in eighths to 7 up-left; [`HAT_NONE`] when
+    /// released (a hat's out-of-range value).
+    pub hat: u8,
+    /// The second stick (Z, Rz) and the analog triggers (Rx, Ry), as sent.
+    pub z: i32,
+    /// The second stick's other axis.
+    pub rz: i32,
+    /// The left trigger's pull.
+    pub rx: i32,
+    /// The right trigger's pull.
+    pub ry: i32,
+}
+
+/// [`State::hat`] with the D-pad released.
+pub const HAT_NONE: u8 = 8;
+
+impl Default for State {
+    /// Nothing held, the D-pad released (a derived default would say "up").
+    fn default() -> Self {
+        Self {
+            keys: [0; 8],
+            buttons: 0,
+            dx: 0,
+            dy: 0,
+            wheel: 0,
+            media: 0,
+            hat: HAT_NONE,
+            z: 0,
+            rz: 0,
+            rx: 0,
+            ry: 0,
+        }
+    }
 }
 
 impl State {
@@ -480,6 +514,21 @@ pub fn read(l: &Layout, report: &[u8]) -> Result<State, Skip> {
                 (page::DESKTOP, 0x30) => s.dx = sv,
                 (page::DESKTOP, 0x31) => s.dy = sv,
                 (page::DESKTOP, 0x38) => s.wheel = sv,
+                (page::DESKTOP, 0x32) => s.z = sv,
+                (page::DESKTOP, 0x33) => s.rx = sv,
+                (page::DESKTOP, 0x34) => s.ry = sv,
+                (page::DESKTOP, 0x35) => s.rz = sv,
+                // the hat counts from its logical minimum; anything past
+                // eight directions is "released" (the PS4 controller
+                // sends 8, the X51v 2026-12-10)
+                (page::DESKTOP, 0x39) => {
+                    let d = i64::from(sv) - i64::from(f.min);
+                    s.hat = if (0..8).contains(&d) {
+                        d as u8
+                    } else {
+                        HAT_NONE
+                    };
+                }
                 (page::CONSUMER, _) if v != 0 => s.media = u,
                 _ => {}
             }

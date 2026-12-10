@@ -82,7 +82,12 @@ mod image {
     /// Steps shown on the screen.
     const STEPS: u32 = 11;
     /// How many inquiries look for a device (5.12 s each).
-    const LOOKS: u32 = 6;
+    /// Looks (about 10 s each): up to 2 minutes for the device to be put
+    /// in pairing mode.
+    const LOOKS: u32 = 12;
+    /// The test's own device, picked by its name (the owner's, R670):
+    /// nothing else is paired.
+    const NAMED: &[&str] = &["Wireless Controller"];
     /// How long pairing may take: the PIN typed on the keyboard, then
     /// Enter.
     const PAIR_MS: u64 = 90_000;
@@ -215,7 +220,7 @@ mod image {
             Kind::Keyboard => "keyboard",
             Kind::Controller => "controller",
         };
-        let Some(found) = Host::find(out, port, LOOKS, &pick, &label) else {
+        let Some(found) = Host::find(out, port, LOOKS, &pick, &label, NAMED) else {
             return;
         };
         s.kind = found.kind;
@@ -636,8 +641,13 @@ mod image {
             let moved = match state {
                 Some(st) => {
                     st.buttons != was.buttons
+                        || st.hat != was.hat
                         || (st.dx - was.dx).abs() > 3
                         || (st.dy - was.dy).abs() > 3
+                        || (st.z - was.z).abs() > 3
+                        || (st.rz - was.rz).abs() > 3
+                        || (st.rx - was.rx).abs() > 3
+                        || (st.ry - was.ry).abs() > 3
                 }
                 None => len != blen || differs(&before[..len], r),
             };
@@ -647,19 +657,14 @@ mod image {
             changes += 1;
             last = rt::ticks();
             // at most ten lines a second, a button always
-            let pressed = state.is_some_and(|st| st.buttons != was.buttons);
+            let pressed = state.is_some_and(|st| st.buttons != was.buttons || st.hat != was.hat);
             if pressed || us_since(shown) > 100_000 {
                 shown = rt::ticks();
                 match state {
                     Some(st) => {
-                        let _ = writeln!(
-                            out,
-                            "  buttons {:015b} stick {:4} {:4}  [{}]",
-                            st.buttons & 0x7FFF,
-                            st.dx,
-                            st.dy,
-                            Hex(&r[..len.min(12)])
-                        );
+                        let _ = write!(out, "  ");
+                        shown_state(out, &st);
+                        let _ = writeln!(out);
                     }
                     None => {
                         let _ = writeln!(out, "  report [{}]", Hex(&r[..len.min(16)]));
@@ -676,6 +681,55 @@ mod image {
             out,
             "  {reports} reports, {changes} changes in {} s",
             us_since(t0) / 1_000_000
+        );
+    }
+
+    /// A PS4 controller's buttons by number (its report descriptor's
+    /// button usages 1-14, as the X51v read them, bthid-0005).
+    const PAD_NAMES: [&str; 14] = [
+        "Square", "Cross", "Circle", "Triangle", "L1", "R1", "L2", "R2", "Share", "Options", "L3",
+        "R3", "PS", "Touchpad",
+    ];
+
+    /// The D-pad's eight directions, from up clockwise.
+    const HAT_NAMES: [&str; 8] = [
+        "up",
+        "up-right",
+        "right",
+        "down-right",
+        "down",
+        "down-left",
+        "left",
+        "up-left",
+    ];
+
+    /// One controller state as words: what's held by name, the D-pad,
+    /// both sticks and the triggers' pull.
+    fn shown_state(out: &mut dyn Write, st: &rp_hid::State) {
+        let mut any = false;
+        for (i, name) in PAD_NAMES.iter().enumerate() {
+            if st.buttons & (1 << i) != 0 {
+                let _ = write!(out, "{name} ");
+                any = true;
+            }
+        }
+        for b in PAD_NAMES.len()..32 {
+            if st.buttons & (1 << b) != 0 {
+                let _ = write!(out, "button {} ", b + 1);
+                any = true;
+            }
+        }
+        if let Some(d) = HAT_NAMES.get(usize::from(st.hat)) {
+            let _ = write!(out, "D-pad {d} ");
+            any = true;
+        }
+        if !any {
+            let _ = write!(out, "(nothing held) ");
+        }
+        let _ = write!(
+            out,
+            "| left {} {} right {} {} | L2 {} R2 {}",
+            st.dx, st.dy, st.z, st.rz, st.rx, st.ry
         );
     }
 
