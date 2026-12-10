@@ -327,8 +327,12 @@ pub mod rx {
     pub const RATE: usize = 0x29;
     /// The frame's status.
     pub const STATUS: usize = 0x2A;
-    /// The signal byte.
-    pub const SIGNAL: usize = 0x2E;
+    /// The received level (R648, wifistart-127): the same byte the chip
+    /// writes at its buffer header's `+6` (acx-mac80211's "level", Claim;
+    /// Windows Mobile copies the header's), 37-94 across nine access
+    /// points where `+0x2E`, read before, was 8 on every frame. Its dBm:
+    /// [`level_dbm`].
+    pub const SIGNAL: usize = 0x2C;
     /// The control's bits that mean a frame for the host.
     pub const READY: u8 = 0xC0;
     /// The reclaim bit: a ready descriptor with it is skipped.
@@ -653,11 +657,21 @@ pub struct RxFrame {
     pub rate: u8,
     /// Its status.
     pub status: u8,
-    /// Its signal.
+    /// Its received level ([`rx::SIGNAL`]; in dBm, [`level_dbm`]).
     pub signal: u8,
     /// The descriptor's bytes from its control on (`+0x28` to `+0x33`),
     /// as read: the received signal's field is still being found (R648).
     pub tail: [u8; 12],
+}
+
+/// A received level ([`RxFrame::signal`]) in dBm: `level / 2 - 100`
+/// (Claude's call, provisional: on the owner's channel his access point
+/// reads 78-83 (-61 to -59), the nearest neighbor's 84-94 and the farthest
+/// 37-41 (-82 to -80), a plausible spread for a 0.5 dB step; calibrated
+/// against Windows Mobile's own per-network dBm on the same chip, R648).
+#[must_use]
+pub const fn level_dbm(level: u8) -> i16 {
+    level as i16 / 2 - 100
 }
 
 /// A sent frame's results ([`Window::tx_done`]).
@@ -1817,6 +1831,18 @@ impl<B: RegisterBus> Window<B> {
             done += take;
         }
         Ok(n)
+    }
+
+    /// The 12-byte header the chip writes before `f`'s frame in its
+    /// buffer (from the buffer's `+4`): Windows Mobile copies its `+6` and
+    /// `+7` into each frame's receive record beside the descriptor's
+    /// `+0x2E` (`FUN_02500518`; acx-mac80211's names, Claim: `+4` the
+    /// baseband status, `+5` the PLCP signal, `+6` the level, `+7` the
+    /// SNR, `+8` a time). R648: which one is the received signal.
+    pub fn rx_head(&mut self, f: &RxFrame, pause: &mut dyn FnMut()) -> Result<[u8; 12], Error> {
+        let mut h = [0u8; 12];
+        self.read_bytes(f.buf + 4, &mut h, pause)?;
+        Ok(h)
     }
 
     /// `f`'s descriptor given back to the chip: its control

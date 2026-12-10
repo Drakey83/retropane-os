@@ -453,6 +453,15 @@ fn rx_desc(chip: &mut Chip, ctl: u8, frame: &[u8]) {
 }
 
 #[test]
+fn a_received_level_reads_as_dbm_on_a_half_db_step() {
+    // R648's provisional scale: the owner's access point's 80 is -60 dBm
+    assert_eq!(crate::level_dbm(80), -60);
+    assert_eq!(crate::level_dbm(0), -100);
+    assert_eq!(crate::level_dbm(255), 27);
+    assert!(crate::level_dbm(94) > crate::level_dbm(37));
+}
+
+#[test]
 fn a_received_frame_is_taken_read_and_given_back_with_its_doorbell() {
     let beacon: Vec<u8> = (0..77u32).map(|i| (i * 3) as u8).collect();
     let mut chip = Chip::new(0x20);

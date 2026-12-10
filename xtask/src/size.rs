@@ -1624,7 +1624,7 @@ pub const BUDGETS: &[Budget] = &[
     // the interrupt gate and its stress test (248 KiB); its timings (252 KiB); R655's rejoin from the kept SAE key (260 KiB); its rate chooser and send measure (272 KiB); its SA Query (280 KiB); its power-save test (296 KiB), the battery meter's AUX survey (304 KiB); the open link and the sleeping idle (312 KiB).
     Budget {
         image: "rp-wifistart",
-        max_load: 320 * 1024,
+        max_load: 328 * 1024,
         // R652: the radio phase's lines held in memory (32 KiB, HELD_BYTES)
         max_zero: 56 * 1024,
         device: OnDevice::Returns,

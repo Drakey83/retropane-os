@@ -688,6 +688,9 @@ mod image {
                     }
                 };
                 let got = chip.rx_frame(&f, &mut buf[..], &mut pause).unwrap_or(0);
+                // R648: the buffer's header, read only for a network's
+                // first beacon (below)
+                let head = chip.rx_head(&f, &mut pause).unwrap_or([0; 12]);
                 TX.with(|t| t.note(&buf[..got], channel, &f));
                 match frame::parse_bss(&buf[..got]) {
                     Ok(b) if !TX.with(|t| t.first_heard(&b.bssid)) => {}
@@ -718,7 +721,7 @@ mod image {
                         };
                         let _ = writeln!(
                             out,
-                            "  heard \"{name}\" {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} listening on {channel}: channel {}, {lock}, up to {} kbit/s{join}, signal {}",
+                            "  heard \"{name}\" {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} listening on {channel}: channel {}, {lock}, up to {} kbit/s{join}, level {} ({} dBm, provisional); R648: header +4..+8 {:02X?}, descriptor +2B {:02X} +2C {:02X}",
                             a[0],
                             a[1],
                             a[2],
@@ -728,6 +731,10 @@ mod image {
                             b.channel,
                             u32::from(b.top_rate) * 500,
                             f.signal,
+                            rp_drv_acx100::level_dbm(f.signal),
+                            &head[4..8],
+                            f.tail[3],
+                            f.tail[4],
                         );
                     }
                     Err(_) => other += 1,
@@ -3453,6 +3460,9 @@ mod image {
             )
             .map(|n| chip.tx_send(area, &probe[..n], 10, false, pause));
             let (mut sent, mut frames, mut ap, mut axim, mut level) = (None, 0u32, 0u32, 0u32, 0u8);
+            // R648: up to 8 access points: BSSID, [min, max] of the four
+            // signal bytes, beacons counted
+            let mut sig = [([0u8; 6], [[0u8; 4]; 2], 0u32); 8];
             // probe responses sent to us: the AP heard our probe
             let mut answers = 0u32;
             let t = rt::ticks();
@@ -3471,6 +3481,29 @@ mod image {
                     Err(_) => break,
                 };
                 let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                // R648: each access point's beacons, the buffer header's
+                // +6 and +7 and the descriptor's +2B and +2C (min, max)
+                if got >= 22 && buf[0] == 0x80 {
+                    let h = chip.rx_head(&f, pause).unwrap_or([0; 12]);
+                    let v = [h[6], h[7], f.tail[3], f.tail[4]];
+                    let mut id = [0u8; 6];
+                    id.copy_from_slice(&buf[16..22]);
+                    let slot = sig
+                        .iter()
+                        .position(|e| e.0 == id)
+                        .or_else(|| sig.iter().position(|e| e.2 == 0));
+                    if let Some(i) = slot {
+                        let e = &mut sig[i];
+                        if e.2 == 0 {
+                            *e = (id, [v, v], 0);
+                        }
+                        for k in 0..4 {
+                            e.1[0][k] = e.1[0][k].min(v[k]);
+                            e.1[1][k] = e.1[1][k].max(v[k]);
+                        }
+                        e.2 += 1;
+                    }
+                }
                 let _ = chip.rx_give_back(&f, pause);
                 *next = (*next + 1) % rings.rx_n;
                 frames += 1;
@@ -3514,6 +3547,23 @@ mod image {
                 out,
                 "  antennas {v:#04X}: probe queued {queued:?}, sent {sent:02X?}; {frames} frames, {answers} probe answers to us, {ap} from the Upstairs radio ({axim} naming the network), best level {level:#04X}"
             );
+            for (id, mm, n) in sig.iter().filter(|e| e.2 > 0) {
+                let _ = writeln!(
+                    out,
+                    "    R648 beacons from ..{:02x}:{:02x}:{:02x}: {n}, head +6 {}-{}, +7 {}-{}, descriptor +2B {}-{}, +2C {}-{}",
+                    id[3],
+                    id[4],
+                    id[5],
+                    mm[0][0],
+                    mm[1][0],
+                    mm[0][1],
+                    mm[1][1],
+                    mm[0][2],
+                    mm[1][2],
+                    mm[0][3],
+                    mm[1][3]
+                );
+            }
             // the chip's state after the try: its interrupt status, the
             // ring's place and each receive descriptor's control byte (the
             // radio stops after ~3 s, wifistart-25..27)
