@@ -665,7 +665,16 @@ mod image {
             let _ = writeln!(out, "  nothing agreed to play");
             return;
         };
-        s.stream = Stream::new(&sbc, s.mtu, s.ssrc);
+        s.stream = Stream::new(&sbc, s.mtu, s.ssrc).map(|st| {
+            if s.source.scms_t() {
+                st.with_scms_t()
+            } else {
+                st
+            }
+        });
+        if s.source.scms_t() {
+            let _ = writeln!(out, "  SCMS-T content protection on (it offered it)");
+        }
         if s.stream.is_none() {
             let _ = writeln!(out, "  rp-sbc can't encode the agreed settings");
             return;

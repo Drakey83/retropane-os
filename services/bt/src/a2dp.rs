@@ -27,6 +27,10 @@ pub struct Packer {
     ssrc: u32,
     /// The media channel's MTU (the headset's).
     mtu: usize,
+    /// SCMS-T content protection agreed: a one-byte header (0, copying
+    /// free) before SBC's, as Android's source sends where a headset
+    /// offers it.
+    scms_t: bool,
 }
 
 impl Packer {
@@ -39,21 +43,29 @@ impl Packer {
             stamp: 0,
             ssrc,
             mtu: mtu as usize,
+            scms_t: false,
         }
+    }
+
+    /// The headers' size: RTP's, SCMS-T's where agreed, SBC's.
+    #[must_use]
+    pub const fn header(&self) -> usize {
+        HEADER + self.scms_t as usize
     }
 
     /// Frames of `frame_len` bytes one packet takes (1 to 15, SBC's
     /// header's limit).
     #[must_use]
     pub fn frames_per_packet(&self, frame_len: usize) -> usize {
-        (self.mtu.saturating_sub(HEADER) / frame_len.max(1)).clamp(1, 15)
+        (self.mtu.saturating_sub(self.header()) / frame_len.max(1)).clamp(1, 15)
     }
 
     /// One packet into `out` from `frames` (whole SBC frames back to back,
     /// `n` of them, `samples` PCM samples a channel each): its length, or
     /// `None` if it doesn't fit `out` or the MTU, or `n` is 0 or past 15.
     pub fn pack(&mut self, frames: &[u8], n: usize, samples: u32, out: &mut [u8]) -> Option<usize> {
-        let len = HEADER + frames.len();
+        let head = self.header();
+        let len = head + frames.len();
         if n == 0 || n > 15 || len > out.len() || len > self.mtu {
             return None;
         }
@@ -62,8 +74,12 @@ impl Packer {
         out[2..4].copy_from_slice(&self.seq.to_be_bytes());
         out[4..8].copy_from_slice(&self.stamp.to_be_bytes());
         out[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
-        out[12] = n as u8;
-        out[HEADER..len].copy_from_slice(frames);
+        if self.scms_t {
+            // SCMS-T: copying free (L and Cp bits clear)
+            out[12] = 0;
+        }
+        out[head - 1] = n as u8;
+        out[head..len].copy_from_slice(frames);
         self.seq = self.seq.wrapping_add(1);
         self.stamp = self.stamp.wrapping_add(samples * n as u32);
         Some(len)
@@ -221,6 +237,14 @@ impl Stream {
         })
     }
 
+    /// SCMS-T content protection was agreed (AVDTP's configuration): each
+    /// packet carries its header.
+    #[must_use]
+    pub const fn with_scms_t(mut self) -> Self {
+        self.packer.scms_t = true;
+        self
+    }
+
     /// The bitpool now.
     #[must_use]
     pub const fn bitpool(&self) -> u8 {
@@ -251,7 +275,7 @@ impl Stream {
             ..self.cfg
         };
         let len = cfg.frame_len();
-        let room = self.packer.mtu.min(MAX_PACKET) - HEADER;
+        let room = self.packer.mtu.min(MAX_PACKET) - self.packer.header();
         if self.count == 15 || self.used + len > room {
             self.flush(send);
         }
@@ -278,7 +302,7 @@ impl Stream {
     /// packed as [`Self::push`] packs its own: the same RTP sequence and
     /// timestamps. A frame longer than a packet is dropped.
     pub fn push_encoded(&mut self, frame: &[u8], send: &mut dyn FnMut(&[u8])) {
-        let room = self.packer.mtu.min(MAX_PACKET) - HEADER;
+        let room = self.packer.mtu.min(MAX_PACKET) - self.packer.header();
         if frame.len() > room {
             return;
         }

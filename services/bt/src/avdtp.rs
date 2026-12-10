@@ -79,6 +79,7 @@ mod msg {
 /// Service categories.
 mod cat {
     pub const MEDIA_TRANSPORT: u8 = 0x01;
+    pub const CONTENT_PROTECTION: u8 = 0x04;
     pub const MEDIA_CODEC: u8 = 0x07;
     pub const DELAY_REPORTING: u8 = 0x08;
 }
@@ -233,6 +234,8 @@ pub struct Source {
     state: State,
     /// The channel modes tried, best first ([`MODES`] unless a test asks).
     modes: &'static [u8],
+    /// SCMS-T content protection asked for (the sink offered it).
+    scms_t: bool,
     /// The headset's sink end point, when known.
     remote: Option<u8>,
     config: Option<Sbc>,
@@ -266,6 +269,7 @@ impl Source {
         Self {
             state: State::Idle,
             modes: &MODES,
+            scms_t: false,
             remote: None,
             config: None,
             waiting: None,
@@ -287,7 +291,13 @@ impl Source {
         self.state
     }
 
-    /// The agreed settings.
+    /// Whether SCMS-T content protection was asked for.
+    #[must_use]
+    pub fn scms_t(&self) -> bool {
+        self.scms_t
+    }
+
+    /// The agreed settings, once configured.
     #[must_use]
     pub fn config(&self) -> Option<Sbc> {
         self.config
@@ -372,10 +382,13 @@ impl Source {
                 // delay reporting where the sink offers it (AVDTP 1.3, as
                 // Android's and Widcomm's Broadcom stack configure it)
                 let delay = offers(body, cat::DELAY_REPORTING);
+                // SCMS-T where the sink offers it (Android's source turns
+                // it on; the A50 offers it, bta2dp-0015)
+                let scms_t = offers_scms_t(body);
                 match (chosen, self.remote) {
                     (Some(c), Some(r)) => {
                         self.config = Some(c);
-                        let mut b = [0u8; 14];
+                        let mut b = [0u8; 18];
                         b[0] = r << 2;
                         b[1] = OUR_SEID << 2;
                         b[2] = cat::MEDIA_TRANSPORT;
@@ -383,13 +396,17 @@ impl Source {
                         b[4] = cat::MEDIA_CODEC;
                         b[5] = 6;
                         b[6..12].copy_from_slice(&c.bytes());
-                        let n = if delay {
-                            b[12] = cat::DELAY_REPORTING;
-                            b[13] = 0;
-                            14
-                        } else {
-                            12
-                        };
+                        let mut n = 12;
+                        if scms_t {
+                            b[n..n + 4].copy_from_slice(&[cat::CONTENT_PROTECTION, 2, 0x02, 0x00]);
+                            n += 4;
+                        }
+                        if delay {
+                            b[n] = cat::DELAY_REPORTING;
+                            b[n + 1] = 0;
+                            n += 2;
+                        }
+                        self.scms_t = scms_t;
                         self.command(sig::SET_CONFIGURATION, &b[..n], send);
                         Note::Nothing
                     }
@@ -612,6 +629,21 @@ impl Source {
             }
         }
     }
+}
+
+/// Whether a capabilities list offers SCMS-T content protection (category
+/// 4, protection type 0x0002 little-endian).
+fn offers_scms_t(mut b: &[u8]) -> bool {
+    while let [c, len, rest @ ..] = b {
+        let Some(v) = rest.get(..usize::from(*len)) else {
+            return false;
+        };
+        if *c == cat::CONTENT_PROTECTION && v.get(..2) == Some(&[0x02, 0x00][..]) {
+            return true;
+        }
+        b = &rest[usize::from(*len)..];
+    }
+    false
 }
 
 /// Whether a capabilities list holds category `want` (lengths checked).

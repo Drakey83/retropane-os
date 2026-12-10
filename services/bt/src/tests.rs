@@ -2428,3 +2428,64 @@ mod a2dp_older_sinks {
         assert!(matches!(n, Note::Configured(_)));
     }
 }
+
+mod a2dp_scms_t {
+    use crate::a2dp::{HEADER, Stream};
+    use crate::avdtp::{Sbc, Source, sig};
+
+    /// A sink offering SCMS-T (the A50: category 4, type 0x0002) is asked
+    /// for it in SET_CONFIGURATION, and the stream's packets then carry
+    /// its one-byte header (0, copying free) before SBC's.
+    #[test]
+    fn scms_t_is_asked_for_where_offered_and_each_packet_carries_its_byte() {
+        let mut src = Source::new();
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        src.begin(&mut |b: &[u8]| out.push(b.to_vec()));
+        let d = out.pop().unwrap();
+        src.input(
+            &[d[0] & 0xF0 | 2, sig::DISCOVER, 2 << 2, 0x08],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        let all = out.pop().unwrap();
+        // the A50's answer, bta2dp-0015
+        src.input(
+            &[
+                all[0] & 0xF0 | 2,
+                sig::GET_ALL_CAPABILITIES,
+                1,
+                0,
+                7,
+                6,
+                0,
+                0,
+                0xFF,
+                0xFF,
+                2,
+                0x35,
+                4,
+                2,
+                2,
+                0,
+                8,
+                0,
+            ],
+            &mut |b: &[u8]| out.push(b.to_vec()),
+        );
+        let set = out.pop().unwrap();
+        assert_eq!(&set[2 + 12..], &[4, 2, 2, 0, 8, 0]);
+        assert!(src.scms_t());
+        let sbc = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        let mut st = Stream::new(&sbc, 895, 1).unwrap().with_scms_t();
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        st.push(&[0i16; 2 * 128 * 8], &mut |p: &[u8]| sent.push(p.to_vec()));
+        st.flush(&mut |p: &[u8]| sent.push(p.to_vec()));
+        let p = &sent[0];
+        assert_eq!(p[12], 0, "SCMS-T's byte");
+        assert_eq!(p[HEADER + 1], 0x9C, "SBC's sync after it");
+    }
+}
