@@ -1204,3 +1204,23 @@ was published to `Drakey83/retropane-qemu` the same morning. On it
 emu-today-btpair, emu-bthid, emu-bta2dp, emu-bthfp, emu-btpower,
 emu-btstart, emu-today-bt, emu-today and emu-apps pass, emu-apps three of
 three under load. Nothing of R667 or P-S5 has run on the X51v yet.
+
+**Push, 2026-12-10 evening.** `cargo xtask ci` passed on ad8b29fe (clean,
+in the night worktree, pushed from there under its own stamp); pushed to
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it (R670,
+R674): every classic Bluetooth device: missed pages paged again, the fixed
+PINs tried in turn, HSP-only headsets, a plain SCO call no longer ending
+the headset's link, a headset's own voice link accepted, controllers named
+from SDL_GameControllerDB (304d0c09); rp-sbc's test formatted (22f18500);
+the OS reads a controller's Device ID into a version 3 bond (version 2
+still opened) and maps it through the controller list, Android's quirks
+acted on in the images, Wireless pages a missed device again, the OS card
+carries both lists with their notices and Settings' About credits them
+(f9280f33); on_secure's frame back under the stack rule, one layout parsed
+in place (ad8b29fe). The fork's releases rp-v0.51.0 (3bd44af834) and
+rp-v0.52.0 (aad65ef2cc, the bonded controller `btpadbond`) were published to
+`Drakey83/retropane-qemu` the same afternoon, both built by its workflow. On
+rp-v0.52.0 emu-today-btpad, emu-today-bt, emu-today-btpair, emu-bthid,
+emu-bta2dp, emu-bthfp, emu-btpower and emu-wifistart pass. Nothing of
+R670's new code has run on the X51v yet; the A50 run (24) waits for the
+owner's Ready.
