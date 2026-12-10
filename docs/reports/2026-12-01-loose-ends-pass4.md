@@ -1045,3 +1045,15 @@ the memory read out and held lines written a line at a time (08cf23d3),
 and the option word's host-crypto bits, frames from the access point
 matched by their transmitter and the driver's ring timing (9835db40):
 the X51v's first WPA3 join, DHCP address and gateway ping (wifistart-81).
+
+### Push 2026-12-09: 9835db40 → c28fc9e8
+
+`cargo xtask ci` passed on c28fc9e8 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+R655's six items (interrupt-gated receive, the rate chooser and true send
+results, the column AES, PMF's SA Query, the restart resumed without a
+handshake, power save as Windows Mobile drives it; 056ccdcc..aacd54d8),
+the battery meter and its on-battery readings (76c325e5, 7b57a306), the
+stack rule's fixes (32f4209a), rp-wmudp's window (e8377209), and the
+Windows Mobile comparison with rp-wifistart on an open network
+(c28fc9e8: ours 3.5 Mbit/s against 2.2-2.8).
