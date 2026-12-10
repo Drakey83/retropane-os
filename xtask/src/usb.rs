@@ -1024,7 +1024,7 @@ fn image_frame(root: &Path, what: &str) -> Result<(Vec<u8>, std::path::PathBuf, 
                 crate::xashkit::TEST_LEVEL
             );
         } else {
-            crate::cross()?;
+            crate::cross_one(what)?;
         }
         let out = root.join("target/load");
         std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;

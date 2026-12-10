@@ -2172,3 +2172,168 @@ mod sco_link {
         assert_eq!(sdp::records(&lists).find_map(sdp::rfcomm_channel), Some(3));
     }
 }
+
+mod sdp_server {
+    use crate::sdp::{self, A2DP_SOURCE, Element, attr, pdu, serve_pdu};
+
+    /// Asks this host's server as a headset does, through our own client
+    /// (`sdp::request`, `sdp::response`), the answer's pieces joined.
+    fn lookup(class: u16, mtu: u16) -> Vec<u8> {
+        let mut lists = Vec::new();
+        let mut cont: Vec<u8> = Vec::new();
+        for _ in 0..20 {
+            let mut req = [0u8; 40];
+            let n = sdp::request(3, class, 600, &cont, &mut req).unwrap();
+            let mut out = [0u8; 300];
+            let m = sdp::serve(&req[..n], &[A2DP_SOURCE], mtu, &mut out).unwrap();
+            assert!(m <= usize::from(mtu), "{m} past the MTU {mtu}");
+            let (piece, c) = sdp::response(&out[..m], 3).unwrap();
+            lists.extend_from_slice(piece);
+            if c.is_empty() {
+                return lists;
+            }
+            cont = c.to_vec();
+        }
+        panic!("never ended");
+    }
+
+    #[test]
+    fn a_headset_finds_this_hosts_audio_source_in_pieces_at_the_a50s_mtu() {
+        // the A50's SDP MTU on the X51v was 48 (bta2dp-0003)
+        for mtu in [48, 64, 672] {
+            let lists = lookup(0x110A, mtu);
+            let recs: Vec<_> = sdp::records(&lists).collect();
+            assert_eq!(recs.len(), 1, "mtu {mtu}");
+            assert_eq!(sdp::psm(recs[0]), Some(0x0019));
+            assert_eq!(
+                sdp::attribute(recs[0], attr::PROFILES).map(|e| matches!(e, Element::Seq(_))),
+                Some(true)
+            );
+        }
+        // a class this host doesn't serve: an empty list, no record
+        assert_eq!(sdp::records(&lookup(0x1124, 48)).count(), 0);
+    }
+
+    #[test]
+    fn search_and_attribute_requests_answer_and_hostile_ones_are_refused() {
+        let mut out = [0u8; 300];
+        // ServiceSearch for A2DP: one handle
+        let req = [
+            serve_pdu::SEARCH_REQ,
+            0,
+            1,
+            0,
+            8,
+            0x35,
+            3,
+            0x19,
+            0x11,
+            0x0D,
+            0,
+            5,
+            0,
+        ];
+        let n = sdp::serve(&req, &[A2DP_SOURCE], 48, &mut out).unwrap();
+        assert_eq!(&out[..n], &[3, 0, 1, 0, 9, 0, 1, 0, 1, 0, 1, 0, 1, 0]);
+        // ServiceAttribute for the handle, its class list only
+        let req = [
+            serve_pdu::ATTR_REQ,
+            0,
+            2,
+            0,
+            12,
+            0,
+            1,
+            0,
+            1,
+            0,
+            100,
+            0x35,
+            3,
+            0x09,
+            0,
+            1,
+            0,
+        ];
+        let n = sdp::serve(&req, &[A2DP_SOURCE], 48, &mut out).unwrap();
+        assert_eq!(out[0], serve_pdu::ATTR_RSP);
+        assert_eq!(
+            &out[5..n],
+            &[0, 10, 0x35, 8, 0x09, 0, 1, 0x35, 3, 0x19, 0x11, 0x0A, 0]
+        );
+        // a wrong handle; a forged continuation; a length past the bytes;
+        // a PDU this server doesn't take: SDP's error, never followed
+        let bad = [
+            &[
+                serve_pdu::ATTR_REQ,
+                0,
+                2,
+                0,
+                12,
+                0,
+                9,
+                0,
+                9,
+                0,
+                100,
+                0x35,
+                3,
+                0x09,
+                0,
+                1,
+                0,
+            ][..],
+            &[
+                pdu::SEARCH_ATTR_REQ,
+                0,
+                3,
+                0,
+                15,
+                0x35,
+                3,
+                0x19,
+                0x11,
+                0x0A,
+                0,
+                99,
+                0x35,
+                3,
+                0x09,
+                0,
+                1,
+                2,
+                0xFF,
+                0,
+            ][..],
+            &[pdu::SEARCH_ATTR_REQ, 0, 3, 0, 200, 0x35][..],
+            &[0x10, 0, 3, 0, 0][..],
+        ];
+        for (i, r) in bad.iter().enumerate() {
+            let n = sdp::serve(r, &[A2DP_SOURCE], 48, &mut out).unwrap();
+            assert_eq!((out[0], n), (pdu::ERROR, 7), "case {i}");
+        }
+        // shorter than a header: not answered at all
+        assert!(sdp::serve(&[6, 0], &[A2DP_SOURCE], 48, &mut out).is_err());
+    }
+
+    #[test]
+    fn random_requests_never_panic_or_pass_the_mtu() {
+        let mut x = 0x2545_F491u32;
+        let mut out = [0u8; 300];
+        for _ in 0..20_000 {
+            let mut req = [0u8; 40];
+            let len = (x as usize) % 41;
+            for b in &mut req {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                *b = x as u8;
+            }
+            req[0] = [2, 4, 6, 1, 7][(x as usize >> 8) % 5];
+            let mtu = 48 + (x >> 20) as u16 % 600;
+            if let Ok(n) = sdp::serve(&req[..len], &[A2DP_SOURCE], mtu, &mut out) {
+                assert!(n <= usize::from(mtu).max(7));
+            }
+        }
+    }
+}

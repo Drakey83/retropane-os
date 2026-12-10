@@ -119,6 +119,9 @@ mod image {
         stage: Stage,
         /// This host's CIDs for SDP, AVDTP's signalling and its media.
         sdp: Option<u16>,
+        /// The headset's SDP channel to us (it looks this host up before
+        /// it agrees a stream: the A50, bta2dp-0003) and its MTU.
+        asked: Option<(u16, u16)>,
         sig: Option<u16>,
         media: Option<u16>,
         /// The sink's PSM (from its record), the media channel's MTU, the
@@ -143,6 +146,7 @@ mod image {
                 stream: None,
                 stage: Stage::Describing,
                 sdp: None,
+                asked: None,
                 sig: None,
                 media: None,
                 avdtp: 0,
@@ -304,7 +308,26 @@ mod image {
             on_channel(out, port, s, *note);
         }
         let Some((cid, len)) = got.data else { return };
-        if Some(cid) == s.sdp {
+        if let Some((c, mtu)) = s.asked
+            && c == cid
+        {
+            // its lookup of us: our audio source's record (R11), nothing
+            // else
+            let mut rsp = [0u8; 300];
+            match sdp::serve(&s.frame[..len], &[sdp::A2DP_SOURCE], mtu, &mut rsp) {
+                Ok(n) => {
+                    s.host.send_on(port, c, &rsp[..n]);
+                    let _ = writeln!(
+                        out,
+                        "  it looked us up (SDP {:#04x}): answered, {n} bytes",
+                        s.frame[0]
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  its lookup of us: {e:?}, not answered");
+                }
+            }
+        } else if Some(cid) == s.sdp {
             sdp_piece(out, port, s, len);
         } else if Some(cid) == s.sig {
             let State {
@@ -317,6 +340,11 @@ mod image {
             let c = sig.unwrap_or(0);
             let note = source.input(&frame[..len], &mut |b| host.send_on(port, c, b));
             on_avdtp(out, port, s, note);
+        } else {
+            let _ = writeln!(
+                out,
+                "  {len} bytes on channel {cid:#06x}, not ours: dropped"
+            );
         }
     }
 
@@ -367,6 +395,10 @@ mod image {
                     ask_sdp(port, s, &[]);
                     return;
                 }
+                if psm == psm::SDP {
+                    s.asked = Some((cid, mtu));
+                    return;
+                }
                 let State { host, source, .. } = s;
                 if Some(cid) == s.sig {
                     source.begin(&mut |b| host.send_on(port, cid, b));
@@ -379,6 +411,9 @@ mod image {
             }
             l2cap::Note::Closed { cid } => {
                 let _ = writeln!(out, "  channel {cid:#06x} closed");
+                if s.asked.is_some_and(|(c, _)| c == cid) {
+                    s.asked = None;
+                }
                 if Some(cid) == s.sig || Some(cid) == s.media {
                     s.stage = Stage::Over;
                 }

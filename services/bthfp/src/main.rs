@@ -176,9 +176,35 @@ mod image {
         let Some(mut port) = bring_up(&mut out, STEPS) else {
             finish()
         };
+        voice_to_host(&mut out, &mut port);
         STATE.with(|s| run(&mut out, &mut port, s));
         port.leave_as_found(&mut out);
         finish()
+    }
+
+    /// The call's voice to the host over HCI, not the radio's PCM pins
+    /// (the X51v, bthfp-0001, 2026-12-10: TI's script points it at the
+    /// pins, which feed Dell's TLV320AIC1110 voice codec, and no voice
+    /// came over HCI). TI's `HCI_VS_Write_SCO_Configuration` (0xFE10:
+    /// connection type 1 HCI, the TX buffer 120 bytes, its latency 720,
+    /// bad-CRC packets passed on), documented for TI's later CC256x, not
+    /// the BRF6150: a radio that doesn't know it refuses it and changes
+    /// nothing; its answer is logged either way. Sent before any link, so
+    /// no other packet is on the line.
+    fn voice_to_host(out: &mut dyn Write, port: &mut Uart) {
+        let mut buf = [0u8; 260];
+        let r = rp_bt_x51v::ask_with(port, 0xFE10, &[0x01, 0x78, 0xD0, 0x02, 0x01], &mut buf);
+        let _ = writeln!(
+            out,
+            "  the voice path to the host (TI's 0xFE10): {}",
+            match r {
+                Ok(_) => "taken",
+                Err(_) => "refused",
+            }
+        );
+        if let Err(e) = r {
+            let _ = writeln!(out, "    {e:?}");
+        }
     }
 
     /// Waits while the stage is `stage`, serving the radio, up to `ms`.

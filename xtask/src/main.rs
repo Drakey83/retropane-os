@@ -2228,6 +2228,46 @@ fn emu_xash_kit(cf: bool) -> Result {
     Ok(())
 }
 
+/// [`cross`] for one image a load sends (R672): an ordinary OS image is
+/// built alone and checked alone (its size budget, its frames), instead of
+/// all ~90 (a change to a shared crate made each load rebuild every image
+/// while the owner waited at the loader, 2026-12-10). The kernel (it
+/// embeds the user programs), `rp-today` (its library and binary), the
+/// Thumb, frame-pointer and C images, and the user programs take the full
+/// build as before. `cargo xtask ci` still builds and checks them all.
+pub(crate) fn cross_one(image: &str) -> Result {
+    let crates = workspace_crates()?;
+    let plain = crates
+        .iter()
+        .any(|c| c.name == image && matches!(c.place, Placement::Os(_)) && c.lib_root.is_none())
+        && !THUMB_IMAGES.contains(&image)
+        && !FRAME_POINTER_IMAGES.contains(&image)
+        && !C_IMAGES.contains(&image)
+        && !userimg::IMAGES.contains(&image)
+        && image != policy::MOCK_CRATE
+        && image != "rp-kernel"
+        && image != "rp-today";
+    if !plain {
+        return cross();
+    }
+    cargo_with(
+        &mut Command::new(""),
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            image,
+        ],
+    )?;
+    let release = crate::arm_release(&workspace_root());
+    size::check(&release, &[image])?;
+    frames::check(&release, &[image])
+}
+
 fn cross() -> Result {
     let crates = workspace_crates()?;
     build_images(&crates, None)?;
