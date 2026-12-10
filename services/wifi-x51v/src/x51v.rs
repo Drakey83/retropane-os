@@ -231,7 +231,11 @@ impl Seeding {
             );
         }
         let mut prev = rt::last_irq_cycles();
-        let end = self.pool.samples().saturating_add(samples).min(NOISE_SAMPLES);
+        let end = self
+            .pool
+            .samples()
+            .saturating_add(samples)
+            .min(NOISE_SAMPLES);
         // misses in a row: the ticks have stopped only when many come with
         // no sample between (a total over the whole seed failed a seed
         // whenever the core was busy for a while: emu-bthid 2026-12-10,

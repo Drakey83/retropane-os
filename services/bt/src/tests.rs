@@ -2135,8 +2135,12 @@ mod sco_link {
         let mut lv = Level::default();
         for i in 0..8_000u32 {
             let s = t.next();
-            let want = 16_000.0 * (2.0 * std::f64::consts::PI * 1_000.0 * f64::from(i) / 8_000.0).sin();
-            assert!((f64::from(s) - want).abs() <= 2.0, "sample {i}: {s} against {want}");
+            let want =
+                16_000.0 * (2.0 * std::f64::consts::PI * 1_000.0 * f64::from(i) / 8_000.0).sin();
+            assert!(
+                (f64::from(s) - want).abs() <= 2.0,
+                "sample {i}: {s} against {want}"
+            );
             lv.add(&s.to_le_bytes());
         }
         assert_eq!(lv.samples, 8_000);

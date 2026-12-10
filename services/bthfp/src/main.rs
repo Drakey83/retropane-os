@@ -200,9 +200,11 @@ mod image {
         // 7. A headset in range.
         let _ = writeln!(out, "step 7 of {STEPS}: a headset in range");
         let _ = writeln!(out, "  put the headset in Bluetooth pairing mode now");
-        let pick = |class: u32| rp_bt::bonds::Kind::of_class(class)
-            .filter(|k| *k == rp_bt::bonds::Kind::Audio)
-            .map(|_| ());
+        let pick = |class: u32| {
+            rp_bt::bonds::Kind::of_class(class)
+                .filter(|k| *k == rp_bt::bonds::Kind::Audio)
+                .map(|_| ())
+        };
         let label = |(): ()| "headset";
         let Some(found) = Host::find(out, port, LOOKS, &pick, &label) else {
             return;
@@ -243,7 +245,11 @@ mod image {
             out,
             "step 10 of {STEPS}: RFCOMM channel {} and the {} connection",
             s.channel,
-            if s.hsp { "headset profile's" } else { "service level" }
+            if s.hsp {
+                "headset profile's"
+            } else {
+                "service level"
+            }
         );
         match s.host.open(port, psm::RFCOMM) {
             Ok(c) => s.rf = Some(c),

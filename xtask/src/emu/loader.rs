@@ -1275,7 +1275,9 @@ pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
         ));
     }
     for line in log.lines().filter(|l| {
-        l.contains("voice packets") || l.contains("the microphone:") || l.contains("battery")
+        l.contains("voice packets")
+            || l.contains("the microphone:")
+            || l.contains("battery")
             || l.contains("radio events")
     }) {
         eprintln!("    {}", line.trim());

@@ -1286,7 +1286,9 @@ impl Wireless {
     /// wasn't yet asked with: a keyboard's shown PIN, each fixed PIN of a
     /// headset or mouse, the owner's own once PAIR is pressed.
     fn page(&mut self) {
-        let Some((i, flow)) = self.pairing else { return };
+        let Some((i, flow)) = self.pairing else {
+            return;
+        };
         let stage = flow.stage();
         let ready = match stage {
             pair::Stage::Typing | pair::Stage::Trying(_) => true,
@@ -1297,7 +1299,9 @@ impl Wireless {
         if !ready || pin.is_empty() {
             return;
         }
-        let Some(d) = self.devs[usize::from(i)] else { return };
+        let Some(d) = self.devs[usize::from(i)] else {
+            return;
+        };
         let mut p = [0u8; radio::PIN];
         let len = pin.len().min(radio::PIN);
         p[..len].copy_from_slice(&pin[..len]);

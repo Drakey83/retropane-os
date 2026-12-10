@@ -277,7 +277,9 @@ fn found_in(log: &str) -> Vec<(u8, rp_app::radio::Kind, String)> {
     use rp_app::radio::Kind as K;
     let mut out: Vec<(u8, K, String)> = Vec::new();
     for l in log.lines() {
-        let Some(rest) = l.strip_prefix("bluetooth: found ") else { continue };
+        let Some(rest) = l.strip_prefix("bluetooth: found ") else {
+            continue;
+        };
         let mut parts = rest.splitn(3, ' ');
         let (Some(id), Some(kind), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
@@ -354,7 +356,9 @@ pub fn btpair(root: &Path) -> Result<(), String> {
         let mut w = Radio::new();
         hands.play(
             &mut qmp,
-            &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::Bluetooth))?,
+            &w.tap(rp_app_wireless::Hit::Switch(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
         )?;
         *seen.borrow_mut() = until(&hands, 90, "the radio up", &|l| {
             l.contains("bluetooth: up in ") || l.contains("bluetooth: not started")
@@ -405,7 +409,9 @@ pub fn btpair(root: &Path) -> Result<(), String> {
         at_rest(&hands, "btpair-notice")?;
         hands.play(
             &mut qmp,
-            &w.tap(rp_app_wireless::Hit::PairKey(rp_app_wireless::PairKey::Continue))?,
+            &w.tap(rp_app_wireless::Hit::PairKey(
+                rp_app_wireless::PairKey::Continue,
+            ))?,
         )?;
         *seen.borrow_mut() = until(&hands, 120, "the bond kept", &|l| {
             l.contains("kept on the card, sealed")
@@ -477,13 +483,16 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     // The card: the device key made and one sealed bond, a keyboard, its
     // name kept, opened with the card's own key.
     let bytes = std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()))?;
-    let mut vol = rp_fat::AnyVolume::mount(super::card::Disk(bytes), rp_fat::format::PARTITION_START)
-        .map_err(|e| format!("btpair: the card after: {}", e.name()))?;
+    let mut vol =
+        rp_fat::AnyVolume::mount(super::card::Disk(bytes), rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("btpair: the card after: {}", e.name()))?;
     let mut work = vec![0u8; 64 * 1024];
     let mut read = |path: &str| -> Result<Vec<u8>, String> {
         let mut v = Vec::new();
-        vol.read_range(path, 0, u64::MAX, &mut work, &mut |c| v.extend_from_slice(c))
-            .map_err(|e| format!("btpair: {path} on the card: {}", e.name()))?;
+        vol.read_range(path, 0, u64::MAX, &mut work, &mut |c| {
+            v.extend_from_slice(c)
+        })
+        .map_err(|e| format!("btpair: {path} on the card: {}", e.name()))?;
         Ok(v)
     };
     let key: [u8; rp_bt::bonds::KEY] = read(rp_bt::bonds::KEY_PATH)?

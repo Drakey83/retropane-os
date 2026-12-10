@@ -1185,16 +1185,29 @@ fn r663_mocks() -> Vec<Mock> {
     type Prep = fn(&mut rp_shell::Shell);
     let screens: [(&str, &str, Prep); 5] = [
         ("games", "Home's Games page", |s| {
-            open(s, rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE))
+            open(
+                s,
+                rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE),
+            )
         }),
         ("system", "Home's System page", |s| {
-            open(s, rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + 6))
+            open(
+                s,
+                rp_app_home::Pages::opened(
+                    rp_app::system::System::DEFAULT,
+                    rp_app::INTENT_PAGE + 6,
+                ),
+            )
         }),
         ("tasks", "Tasks' home (its stat tiles)", |s| {
             open(s, tasks(rp_app_tasks::View::Home, b""))
         }),
-        ("contacts", "Contacts' list", |s| open(s, contacts(rp_app_contacts::View::List))),
-        ("calculator", "Calculator", |s| open(s, Calculator::new(Mode::Basic, TODAY))),
+        ("contacts", "Contacts' list", |s| {
+            open(s, contacts(rp_app_contacts::View::List))
+        }),
+        ("calculator", "Calculator", |s| {
+            open(s, Calculator::new(Mode::Basic, TODAY))
+        }),
     ];
     let mut all = Vec::new();
     for (key, what, prep) in screens {

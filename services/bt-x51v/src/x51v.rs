@@ -305,15 +305,7 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
     let mut gpio = Gpio::new(gpio_bus);
     let (mut cpld, _) = Cpld::adopt(bus, table);
     let (work, keep) = scratch.split_at_mut(SCRIPT_ROOM + FAT_ROOM);
-    let mut port = bring_up_on(
-        out,
-        steps,
-        &mut gpio,
-        &mut cpld,
-        work,
-        Power::AsFound,
-        None,
-    )?;
+    let mut port = bring_up_on(out, steps, &mut gpio, &mut cpld, work, Power::AsFound, None)?;
     // FAT's scratch kept for the bond store's files (the test images
     // reach the card through the port)
     port.fat = keep.get_mut(..FAT_ROOM).unwrap_or_default();
@@ -374,7 +366,10 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
     );
     match ready {
         Some(ms) => {
-            let _ = writeln!(out, "  its CTS showed ready {ms} ms after the reset's release (Dell waits 300)");
+            let _ = writeln!(
+                out,
+                "  its CTS showed ready {ms} ms after the reset's release (Dell waits 300)"
+            );
         }
         None => {
             let _ = writeln!(out, "  its CTS never showed ready in Dell's 300 ms");
@@ -592,11 +587,7 @@ pub fn bring_up_script(
     let script = match Script::parse(file) {
         Ok(s) => s,
         Err(e) => {
-            let _ = writeln!(
-                out,
-                "  {}: refused whole ({e:?}), nothing sent",
-                path
-            );
+            let _ = writeln!(out, "  {}: refused whole ({e:?}), nothing sent", path);
             return false;
         }
     };
@@ -671,7 +662,6 @@ pub fn bring_up_on(
         None
     }
 }
-
 
 /// The script stopped: what the line did, and where the radio is now
 /// (the X51v 2026-12-09: no answer to the first command after the

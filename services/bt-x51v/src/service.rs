@@ -335,7 +335,9 @@ impl Service {
                 .position(|s| s.is_some_and(|s| s.found.addr == f.addr));
             let id = match at {
                 Some(i) => {
-                    let Some(s) = self.seen[i].as_mut() else { continue };
+                    let Some(s) = self.seen[i].as_mut() else {
+                        continue;
+                    };
                     if usize::from(s.len) == name.len() {
                         continue;
                     }
@@ -554,8 +556,8 @@ impl Service {
         }
         let (addr, have, cid) = (d.addr, d.have, d.sdp.take());
         if whole
-            && let Some(desc) = rp_bt::sdp::records(&room[..have])
-                .find_map(rp_bt::sdp::hid_report_descriptor)
+            && let Some(desc) =
+                rp_bt::sdp::records(&room[..have]).find_map(rp_bt::sdp::hid_report_descriptor)
         {
             if let Some(mut b) = self.host.bonds.get(&addr).copied() {
                 b.kind = Kind::Controller;

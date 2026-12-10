@@ -3296,7 +3296,6 @@ mod image {
         }
     }
 
-
     /// Bluetooth made ready in its slot (straight in, never on the
     /// stack: the service is 8 KB and the OS's stack 40 KiB under a 22 KB
     /// main frame): the bonds opened with the device key; when one is
@@ -3320,7 +3319,10 @@ mod image {
         let mut files = OsFiles(card);
         b.key = bonds::device_key(&mut files, None);
         let Some(key) = b.key else {
-            let _ = writeln!(RunLog, "bluetooth: no device key: nothing paired, the radio left off");
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: no device key: nothing paired, the radio left off"
+            );
             return Some(b);
         };
         match bonds::load_in(&mut files, &key, b.scratch) {
@@ -3407,8 +3409,13 @@ mod image {
                 let mut files = OsFiles(card);
                 match rp_bt::bonds::Keep::read(&mut files, path.as_str(), b.scratch) {
                     Some(n) => {
-                        rp_bt_x51v::bring_up_script(&mut log, port, path.as_str(), &b.scratch[..n], 5)
-                            && b.svc.start(&mut log, port)
+                        rp_bt_x51v::bring_up_script(
+                            &mut log,
+                            port,
+                            path.as_str(),
+                            &b.scratch[..n],
+                            5,
+                        ) && b.svc.start(&mut log, port)
                     }
                     None => {
                         let _ = writeln!(RunLog, "  {}: not on the card", path.as_str());
@@ -3453,7 +3460,11 @@ mod image {
             let _ = writeln!(
                 RunLog,
                 "bluetooth: the generator {}",
-                if b.rng.is_some() { "seeded" } else { "refused: no pairing" }
+                if b.rng.is_some() {
+                    "seeded"
+                } else {
+                    "refused: no pairing"
+                }
             );
         }
         b.rng.as_mut()
@@ -3484,7 +3495,11 @@ mod image {
             RunLog,
             "bluetooth: {} bonds {}",
             b.svc.host.bonds.iter().count(),
-            if ok { "kept on the card, sealed" } else { "NOT kept: the card refused" }
+            if ok {
+                "kept on the card, sealed"
+            } else {
+                "NOT kept: the card refused"
+            }
         );
         ok
     }
@@ -3677,7 +3692,11 @@ mod image {
             let _ = writeln!(
                 RunLog,
                 "bluetooth: the generator {} beside the search",
-                if b.rng.is_some() { "seeded" } else { "refused: no pairing" }
+                if b.rng.is_some() {
+                    "seeded"
+                } else {
+                    "refused: no pairing"
+                }
             );
         }
         bt_tell(b, shell);

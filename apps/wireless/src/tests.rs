@@ -648,7 +648,11 @@ fn find_switches_bluetooth_on_then_searches() {
 fn a_keyboard_pairs_with_a_fresh_pin_and_a_new_one_after_a_wrong_one() {
     let mut w = Wireless::new(Layout::Tabs, true, true);
     w.radio_note(found(3, b"Keys", radio::Kind::Keyboard));
-    let i = w.devs.iter().position(|d| d.is_some_and(|d| d.id == 3)).unwrap() as u8;
+    let i = w
+        .devs
+        .iter()
+        .position(|d| d.is_some_and(|d| d.id == 3))
+        .unwrap() as u8;
     w.start_pairing(i);
     // the generator's bytes asked as the notice shows; no PIN before them
     assert_eq!(asks(&mut w), [radio::Ask::Random]);
@@ -709,10 +713,18 @@ fn a_headset_tries_each_fixed_pin_once_then_the_owners() {
 #[test]
 fn a_device_the_service_never_named_is_never_paged() {
     let mut w = Wireless::sample(Layout::Tabs);
-    let i = w.devs.iter().position(|d| d.is_some_and(|d| !d.paired && d.kind == Kind::Mouse)).unwrap();
+    let i = w
+        .devs
+        .iter()
+        .position(|d| d.is_some_and(|d| !d.paired && d.kind == Kind::Mouse))
+        .unwrap();
     w.start_pairing(i as u8);
     w.pair_key(PairKey::Continue);
-    assert!(asks(&mut w).iter().all(|a| !matches!(a, radio::Ask::Pair { .. })));
+    assert!(
+        asks(&mut w)
+            .iter()
+            .all(|a| !matches!(a, radio::Ask::Pair { .. }))
+    );
 }
 
 /// emu-today-btpair (2026-12-10): the emulator froze after the switch

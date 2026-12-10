@@ -488,7 +488,10 @@ mod tests {
         let mut f = [0u8; FILE];
         s.seal(&K, &N, &mut f);
         let back = Store::open(&K, &f).unwrap();
-        assert_eq!(back.get(&[1, 2, 3, 4, 5, 6]).unwrap().name(), b"Wireless Controller");
+        assert_eq!(
+            back.get(&[1, 2, 3, 4, 5, 6]).unwrap().name(),
+            b"Wireless Controller"
+        );
         // 31 ASCII bytes then a two-byte character: the character dropped
         // whole, never half
         let mut long = [b'a'; 31].to_vec();

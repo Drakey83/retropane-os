@@ -4175,7 +4175,11 @@ impl Shell {
         }
         // What the program asks of the radios (R667), queued for the OS.
         loop {
-            let ask = self.program.borrow_mut().as_mut().and_then(|p| p.radio_ask());
+            let ask = self
+                .program
+                .borrow_mut()
+                .as_mut()
+                .and_then(|p| p.radio_ask());
             let Some(a) = ask else { break };
             match self.apps.radio.iter_mut().find(|s| s.is_none()) {
                 Some(s) => *s = Some(a),
