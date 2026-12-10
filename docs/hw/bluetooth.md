@@ -4,7 +4,9 @@
 > **Sources:** (D) the owner's A08 ROM (`local/imgfs-a08`, `local/xip-a08`):
 > the registry (`default.hv`), Dell's Bluetooth drivers' names and strings,
 > TI's chip set-up script; read for facts, no code. (M) Intel PXA27x
-> Developer's Manual. Nothing here has been run on the device yet.
+> Developer's Manual. (B) the Widcomm 1.7.1 package made to run on the
+> X51v (R654, the owner's zip, kept in `local/re/bt-widcomm-1.7.1`): its
+> `platform.reg` and install notes; settings only, read 2026-12-09.
 
 ## Bluetooth
 
@@ -109,6 +111,22 @@ set-up is never failed by it. **Built:** `rp-drv-brf6150` (the script
 checked whole, run answer by answer, H4 framed in any split, TI's
 script-name numbers); 9 tests, TI's own script run whole against a model
 radio when the owner's ROM dump is on the PC.
+
+### What Widcomm's port to the X51v sets (2026-12-09, R654, static)
+
+A second stack that ran on this hardware, read for its settings (the
+paired devices and keys in the file are its author's, left out). It
+replaces Microsoft's stack above the same radio and port, so what it
+agrees on is checked twice and what it adds is a lead:
+
+| Fact | Status | Source |
+|---|---|---|
+| The same port: `COM5`, opened at 115,200 baud, 8 bits, no parity, one stop bit, **hardware flow control** (TI's script then raises it, as under Microsoft's stack) | confirmed (static, twice) | (B) `SerialTransport`: Port 5, BaudRate 0x1C200, FlowControl 1; (D) above |
+| The radio set up by **TI's scripts through `TIBinaryParser.dll`** (the same `.bts` format), with a post-set-up script `\windows\TIPostInit.bts` | confirmed (static) | (B) `RadioInitLibrary`, `RadioInitPostLoadScript`; the post-set-up script is in neither the zip nor Dell's A08, L11 or L16 ROM, so Widcomm runs without it |
+| **Wi-Fi coexistence by script**: `TICoexEnable.bts` and `TICoexDisable.bts` named, the feature off (`BtWLANCoexistance` 0) | lead (static) | (B) `RadioWLANCoexEnableScript`; neither script is in the zip or the ROMs; Dell's `BTHCI.dll` sends `0xFE15` instead (above) |
+| **AFH on** (adaptive frequency hopping, Bluetooth 1.2: hops around the Wi-Fi channel) | lead (static) | (B) `EnableAFH` 1. Ours: AFH's channel map from the channel `rp-wifinet` joined (`HCI_Set_AFH_Host_Channel_Classification`), on top of `0xFE15`, a measurement for the Bluetooth work |
+| Power: `PowerOffState` 3, `KeepPowerOnMask` 0x20000000, idle sleep after 3 (`MaxIdleSleep`) | names only (static; units unknown) | (B) `PowerMode`, `MaxIdleSleep` |
+| Up to 7 links at once (`MaxSimultConnections`) | confirmed (static; Bluetooth's limit for one piconet) | (B) |
 
 ## USB host
 
