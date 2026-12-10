@@ -1083,3 +1083,24 @@ the push record (12a736fd) and R658's real cause (db5b28be): the pings
 lost after power save was turned off were the gateway's unanswered ARP
 requests, not power save; 10 of 10 in every phase once answered, and
 59b162d6's "keep power save on" corrected.
+
+### Push 2026-12-09: db5b28be → b91dd931
+
+`cargo xtask ci` passed on b91dd931 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+R660 (b91dd931): the ACX100 passes action frames only in promiscuous
+mode, so an action window (promiscuous with the BSSID and address
+filters) opens around SA Query exchanges; proven in wifistart-125 (our
+query answered in 4.8 ms, the access point's two answered, no
+disassociation).
+
+### Push 2026-12-09: b91dd931 → 43cd806e
+
+`cargo xtask ci` passed on 43cd806e (clean, in the night worktree; an
+earlier run on 7f9b872d failed on a reminder status written "done:",
+fixed in 43cd806e); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it: the push record for db5b28be
+(ca97c7f5); R632, R643, R644 and R652 closed (138786a4, 7f9b872d,
+43cd806e); R647 (cb4e931b): the Wireless app says WPA3 networks join;
+R648 (2cd46e3c): the received level is the descriptor's +0x2C, dBm on a
+provisional scale, and rp-wmrssi to calibrate it.
