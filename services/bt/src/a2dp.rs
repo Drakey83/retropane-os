@@ -139,6 +139,8 @@ pub const STEP: u8 = 4;
 /// Behind real time past this (ms) is congestion as a long queue is: the
 /// headset's buffer (the A50 reports 200 ms) drains while the stream lags.
 pub const LAG_MS: u32 = 60;
+/// How long a bitpool that lagged stays out of reach of climbs (ms).
+pub const CEILING_MS: u32 = 10_000;
 
 /// The bitpool, steered by how long the radio's queue stays long.
 ///
@@ -162,6 +164,11 @@ pub struct Steer {
     /// Since when it has been past [`BACKLOG`] (ms), and the next step's
     /// time.
     long_since: Option<(u32, u32)>,
+    /// The highest bitpool climbs may reach, and until when (ms): under
+    /// the last one that lagged, for [`CEILING_MS`], so the stream doesn't
+    /// bounce off the link's limit (each bounce a burst of lag).
+    ceiling: u8,
+    ceiling_until: u32,
 }
 
 impl Steer {
@@ -175,6 +182,8 @@ impl Steer {
             queued: 0,
             clear_since: None,
             long_since: None,
+            ceiling: max,
+            ceiling_until: 0,
         }
     }
 
@@ -232,6 +241,8 @@ impl Steer {
             match self.long_since {
                 None => self.long_since = Some((ms, ms.wrapping_add(PERSIST_MS))),
                 Some((t, next)) if ms.wrapping_sub(next) < u32::MAX / 2 => {
+                    self.ceiling = self.now.saturating_sub(1).max(self.min);
+                    self.ceiling_until = ms.wrapping_add(CEILING_MS);
                     self.now = self.now.saturating_sub(STEP).max(self.min);
                     self.long_since = Some((t, ms.wrapping_add(REPEAT_MS)));
                 }
@@ -252,7 +263,12 @@ impl Steer {
         match self.clear_since {
             None => self.clear_since = Some(ms),
             Some(t) if ms.wrapping_sub(t) >= CLIMB_MS => {
-                self.now = self.now.saturating_add(STEP).min(self.max);
+                let top = if ms.wrapping_sub(self.ceiling_until) < u32::MAX / 2 {
+                    self.max
+                } else {
+                    self.ceiling
+                };
+                self.now = self.now.saturating_add(STEP).min(top).max(self.now);
                 self.clear_since = Some(ms);
             }
             Some(_) => {}

@@ -2550,8 +2550,14 @@ mod a2dp_link_fit {
         assert_eq!(s.bitpool(), 53 - STEP);
         s.lag(LAG_MS + 1, PERSIST_MS + REPEAT_MS);
         assert_eq!(s.bitpool(), 53 - 2 * STEP);
+        // climbs stop under the last bitpool that lagged (49) for
+        // CEILING_MS, then may try it again
         s.lag(0, 1000);
         s.lag(0, 2000);
-        assert_eq!(s.bitpool(), 53 - STEP);
+        assert_eq!(s.bitpool(), 48);
+        s.lag(0, 3000);
+        assert_eq!(s.bitpool(), 48);
+        s.lag(0, PERSIST_MS + REPEAT_MS + crate::a2dp::CEILING_MS + 1000);
+        assert_eq!(s.bitpool(), 52);
     }
 }

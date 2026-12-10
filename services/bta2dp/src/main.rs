@@ -545,6 +545,7 @@ mod image {
     }
 
     /// HCI's link commands used while music plays.
+    const CHANGE_PACKET_TYPE: u16 = 0x040F;
     const ROLE_DISCOVERY: u16 = 0x0809;
     const SWITCH_ROLE: u16 = 0x080B;
     const WRITE_LINK_POLICY: u16 = 0x080D;
@@ -575,6 +576,10 @@ mod image {
         let [f0, f1] = FLUSH_SLOTS.to_le_bytes();
         // role switch allowed; no hold, sniff or park while music plays
         queue(port, s, WRITE_LINK_POLICY, &[a, b, 1, 0]);
+        // every ACL packet type, the 5-slot DH5 above all (answered by
+        // its event: the types the link now uses)
+        let [t0, t1] = rp_bt::conn::PACKET_TYPES.to_le_bytes();
+        queue(port, s, CHANGE_PACKET_TYPE, &[a, b, t0, t1]);
         queue(port, s, ROLE_DISCOVERY, &[a, b]);
         queue(port, s, WRITE_FLUSH_TIMEOUT, &[a, b, f0, f1]);
         queue(port, s, READ_AFH_ASSESSMENT, &[]);
@@ -670,6 +675,19 @@ mod image {
                     "  link: mode {}, interval {} slots",
                     mode.get(usize::from(p[3])).unwrap_or(&"?"),
                     u16::from_le_bytes([p[4], p[5]])
+                );
+            }
+            0x1D if p.len() >= 5 => {
+                let t = u16::from_le_bytes([p[3], p[4]]);
+                let _ = writeln!(
+                    out,
+                    "  link: packet types {t:#06x} ({:#04x}){}",
+                    p[0],
+                    if t & 0x8000 != 0 {
+                        ", 5-slot DH5 allowed"
+                    } else {
+                        ", no DH5"
+                    }
                 );
             }
             0x1B if p.len() >= 3 => {
@@ -932,11 +950,12 @@ mod image {
             let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
             let now_ms = (us_since(t0) / 1000) as u32;
             if made + CHUNK as u32 > due {
-                let done = serve(out, port, s, 1);
+                // steered by the stream's lag alone: this host's blocking
+                // send takes most completions itself, so the queue the
+                // completions measure looked full for ever and held the
+                // bitpool at 13 on a link at 255 of 255 (bta2dp-0018)
+                let _ = serve(out, port, s, 1);
                 if let Some(st) = s.stream.as_mut() {
-                    if done > 0 {
-                        st.completed(done, now_ms);
-                    }
                     st.lag(0, now_ms);
                 }
                 continue;
