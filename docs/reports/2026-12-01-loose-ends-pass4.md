@@ -1160,3 +1160,17 @@ thread, v0.5 read against Dell's, and Dell's call-audio switch
 same two branches. In it: the community's feedback parked as R663-R666
 (24119dac); romdump reading Dell's WM2003SE update images and Dell's own
 Widcomm 1.5 read (d41d0d00). 90c7fe0c (docs) is not pushed yet.
+
+### Push 2026-12-09: d41d0d00 → 64857caf
+
+`cargo xtask ci` passed on 64857caf (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+Dell's Widcomm 1.5 against v0.5's 1.7.1 (90c7fe0c); ADR-0033 P-S3 and P-S4,
+rp-bthid and rp-bta2dp on one shared host, fork rp-v0.46.0 (e63c7c9a); the
+owed push records (9f0ab481); R669, the generator sampling further apart
+when the core misses a tick and the Bluetooth host draining the line before
+a send, fork rp-v0.47.0 (64857caf). The fork's releases rp-v0.46.0
+(cb4366ffa3) and rp-v0.47.0 (6c599b73a0) were published to
+`Drakey83/retropane-qemu` the same night. emu-bthid, emu-bta2dp and
+emu-btstart pass on rp-v0.47.0; nothing of P-S3 or P-S4 has run on the
+X51v with a device yet (R670).
