@@ -1137,3 +1137,26 @@ over `rp_net::stack`, WPA2 on a transition network (dacfb4e0); the frame
 fix (3c2a6ff3); S3c proven on the X51v with the stack 11.5 of 16 KiB deep
 (3e69aac1); R654's Widcomm settings and speed change (cc646b39, 028ca349);
 the push record for bf569cd7 (37d2103d).
+
+### Push 2026-12-09: 3e69aac1 → c644db32
+
+`cargo xtask ci` passed on c644db32 (in the night worktree); pushed to
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it: WPA2 proven
+on the X51v beside WPA3 (326e1753); the watched idle-power run's results
+and rp-wmstates kept awake (c644db32); the push record for 3e69aac1
+(c405b0ae).
+
+### Push 2026-12-09: c644db32 → 2b59b03f
+
+`cargo xtask ci` passed on 2b59b03f (in the night worktree); pushed to the
+same two branches. In it: R659's idle-power chase and R136's low-power
+screen planned after Bluetooth (0e7fcfc8, 48b1f855); R654's Widcomm port
+thread, v0.5 read against Dell's, and Dell's call-audio switch
+(e5be3ed3, f6273240, 2b59b03f).
+
+### Push 2026-12-09: 2b59b03f → d41d0d00
+
+`cargo xtask ci` passed on d41d0d00 (in the night worktree); pushed to the
+same two branches. In it: the community's feedback parked as R663-R666
+(24119dac); romdump reading Dell's WM2003SE update images and Dell's own
+Widcomm 1.5 read (d41d0d00). 90c7fe0c (docs) is not pushed yet.
