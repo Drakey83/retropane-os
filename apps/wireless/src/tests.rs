@@ -228,7 +228,9 @@ fn a_network_is_judged_as_the_driver_judges_it() {
     assert_eq!(Fit::judge(Security::Wpa2, false), Fit::No11b);
     assert_eq!(Fit::judge(Security::Wep, true), Fit::WepRefused);
     assert_eq!(Fit::judge(Security::Wpa, true), Fit::WpaRefused);
-    assert_eq!(Fit::judge(Security::Wpa3, true), Fit::NoSuite);
+    // WPA3 joins (SAE and PMF, proven on the X51v 2026-12-09, R647)
+    assert_eq!(Fit::judge(Security::Wpa3, true), Fit::Joins);
+    assert_eq!(Fit::judge(Security::Wpa3, false), Fit::No11b);
     assert_eq!(Fit::judge(Security::Other, true), Fit::NoSuite);
 }
 

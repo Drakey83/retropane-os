@@ -77,26 +77,26 @@ pub enum Fit {
     /// WPA with TKIP: refused (not safe).
     WpaRefused,
     /// Its security is one this X51v doesn't have (an account sign-in,
-    /// WPA3 only until SAE is built, other ciphers).
+    /// other ciphers).
     NoSuite,
 }
 
 impl Fit {
     /// Judged as the driver judges (`rp_drv_acx100::frame::Bss`): its
     /// required rates against 802.11b's (`b_joins`), then its security
-    /// (WPA2 only where its RSN element offers CCMP with a password,
-    /// `psk_ccmp`; else [`Security::Other`] or WPA3).
+    /// (WPA2 where its RSN element offers CCMP with a password,
+    /// `psk_ccmp`; WPA3 where it offers SAE with PMF, joined on the X51v
+    /// since 2026-12-09, R643/R644; else [`Security::Other`]).
     #[must_use]
     pub const fn judge(security: Security, b_joins: bool) -> Self {
         if !b_joins {
             return Self::No11b;
         }
         match security {
-            Security::Open | Security::Wpa2 => Self::Joins,
+            Security::Open | Security::Wpa2 | Security::Wpa3 => Self::Joins,
             Security::Wep => Self::WepRefused,
             Security::Wpa => Self::WpaRefused,
-            // SAE isn't built yet (wireless.md's security row).
-            Security::Wpa3 | Security::Other => Self::NoSuite,
+            Security::Other => Self::NoSuite,
         }
     }
 }
@@ -696,9 +696,6 @@ impl Wireless {
             (Fit::No11b, ..) => join(&mut s, &[b"Can't join: it needs 802.11g or newer"]),
             (Fit::WepRefused, ..) => join(&mut s, &[b"Not joined: WEP isn't safe"]),
             (Fit::WpaRefused, ..) => join(&mut s, &[b"Not joined: WPA (TKIP) isn't safe"]),
-            (Fit::NoSuite, ..) if net.security == Security::Wpa3 => {
-                join(&mut s, &[b"Can't join yet: WPA3 only"])
-            }
             (Fit::NoSuite, ..) => join(&mut s, &[b"Can't join: it needs an account sign-in"]),
             (Fit::Joins, true, _) => join(&mut s, &[b"Joined, ", sec]),
             (Fit::Joins, false, true) => join(&mut s, &[b"Saved, ", sec]),
@@ -739,7 +736,7 @@ impl Wireless {
         let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
             (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates", b"HOW"),
             (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
-            (Fit::NoSuite, ..) => (b"Set its router to WPA2 (or WPA2/WPA3) to join", b"HOW"),
+            (Fit::NoSuite, ..) => (b"It needs an account sign-in: not on this X51v", b"HOW"),
             (Fit::Joins, true, _) => (&since[..k], b"LEAVE"),
             (Fit::Joins, false, true) => (b"Joins by itself when near", b"FORGET"),
             (Fit::Joins, false, false) => (b"Its password once; kept on this X51v", b"JOIN"),
