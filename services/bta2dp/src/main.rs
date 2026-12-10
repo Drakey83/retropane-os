@@ -121,10 +121,10 @@ mod image {
     /// What each piece is, as the screen names it.
     const PIECES: [&str; 6] = [
         "1: the chime at 5%",
-        "2: the chime at 10%",
-        "3: the chime at 30%",
-        "4: the song at 30%, our encoder",
-        "5: the song at 30%, ffmpeg's encoder",
+        "2: the song at 30%",
+        "3: the song",
+        "4: the song",
+        "5: the song",
         "6: the chime at 5%",
     ];
 
@@ -183,6 +183,13 @@ mod image {
         /// this side's AVRCP (target: "playing"; controller: its volume).
         avctp: Option<u16>,
         remote: Remote,
+        /// The headset's address (the role switch names it).
+        peer: [u8; 6],
+        /// The link's commands waiting their turn (the radio takes one at a
+        /// time), and the one it is answering.
+        cmds: [(u16, [u8; 7], u8); 8],
+        cmds_len: usize,
+        waiting: Option<u16>,
     }
 
     impl State {
@@ -211,6 +218,10 @@ mod image {
                 ff_at: 0,
                 avctp: None,
                 remote: Remote::new(),
+                peer: [0; 6],
+                cmds: [(0, [0; 7], 0); 8],
+                cmds_len: 0,
+                waiting: None,
             }
         }
     }
@@ -239,11 +250,6 @@ mod image {
         };
         STATE.with(|s| {
             (s.song, s.dump, s.ff) = song(&mut out, &mut port);
-            if s.song.is_some() {
-                // plain stereo first: ffmpeg's frames are plain stereo, and
-                // ours then encode the same way (bta2dp-0010)
-                s.source.prefer_modes(&[2, 1, 4, 8]);
-            }
             run(&mut out, &mut port, s);
         });
         port.leave_as_found(&mut out);
@@ -322,6 +328,7 @@ mod image {
         // counter and the headset's address
         s.ssrc = rt::ticks()
             ^ u32::from_le_bytes([found.addr[0], found.addr[1], found.addr[2], found.addr[3]]);
+        s.peer = found.addr;
 
         // 8. Pairing.
         let _ = writeln!(
@@ -420,6 +427,7 @@ mod image {
     }
 
     fn on_polled(out: &mut dyn Write, port: &mut Uart, s: &mut State, got: &Polled) {
+        on_link_event(out, port, s);
         for note in got.notes.iter().flatten() {
             if let Note::Gone(handle, why) = *note {
                 let _ = writeln!(
@@ -509,6 +517,199 @@ mod image {
         }
     }
 
+    /// HCI's link commands used while music plays.
+    const ROLE_DISCOVERY: u16 = 0x0809;
+    const SWITCH_ROLE: u16 = 0x080B;
+    const WRITE_LINK_POLICY: u16 = 0x080D;
+    const WRITE_FLUSH_TIMEOUT: u16 = 0x0C28;
+    const READ_AFH_ASSESSMENT: u16 = 0x0C48;
+    const WRITE_AFH_ASSESSMENT: u16 = 0x0C49;
+    const READ_LINK_QUALITY: u16 = 0x1403;
+    const READ_RSSI: u16 = 0x1405;
+    const READ_AFH_MAP: u16 = 0x1406;
+    /// A media packet the radio could not deliver in this long (slots of
+    /// 0.625 ms: 150 ms) is dropped, not resent while newer music waits:
+    /// the A50 holds 200 ms (its delay report, bta2dp-0015), so a packet
+    /// later than this plays late anyway.
+    const FLUSH_SLOTS: u16 = 240;
+
+    /// Rule 0 for the link (bta2dp-0016: the A50 got 198 of the 328 kbps
+    /// sent; Windows Mobile on the same X51v and A50 was choppy too). The
+    /// stack's link controls as Widcomm has them (BTM_SetLinkPolicy,
+    /// BTM_SwitchRole, L2CA_FlushChannel in BtCoreIf.dll) and Bluedroid
+    /// uses for A2DP, plus what neither does: the radio's own channel
+    /// assessment turned on where it is off, so adaptive hopping steers
+    /// around the A50's base station and Wi-Fi beside it, and every
+    /// setting's answer shown.
+    fn link_setup(port: &mut Uart, s: &mut State) {
+        let Some(h) = s.host.handle() else { return };
+        let [a, b] = h.to_le_bytes();
+        let [f0, f1] = FLUSH_SLOTS.to_le_bytes();
+        // role switch allowed; no hold, sniff or park while music plays
+        queue(port, s, WRITE_LINK_POLICY, &[a, b, 1, 0]);
+        queue(port, s, ROLE_DISCOVERY, &[a, b]);
+        queue(port, s, WRITE_FLUSH_TIMEOUT, &[a, b, f0, f1]);
+        queue(port, s, READ_AFH_ASSESSMENT, &[]);
+        queue(port, s, READ_AFH_MAP, &[a, b]);
+        link_quality(port, s);
+    }
+
+    /// The link's signal and quality, asked (each piece).
+    fn link_quality(port: &mut Uart, s: &mut State) {
+        let Some(h) = s.host.handle() else { return };
+        let [a, b] = h.to_le_bytes();
+        queue(port, s, READ_RSSI, &[a, b]);
+        queue(port, s, READ_LINK_QUALITY, &[a, b]);
+    }
+
+    /// A link command queued, sent at once if none is waiting.
+    fn queue(port: &mut Uart, s: &mut State, op: u16, params: &[u8]) {
+        if s.cmds_len < s.cmds.len() {
+            let mut p = [0u8; 7];
+            let n = params.len().min(7);
+            p[..n].copy_from_slice(&params[..n]);
+            s.cmds[s.cmds_len] = (op, p, n as u8);
+            s.cmds_len += 1;
+        }
+        pump(port, s);
+    }
+
+    /// The next queued command sent, if the radio is free.
+    fn pump(port: &mut Uart, s: &mut State) {
+        if s.waiting.is_some() || s.cmds_len == 0 {
+            return;
+        }
+        let (op, p, n) = s.cmds[0];
+        s.cmds.copy_within(1..s.cmds_len, 0);
+        s.cmds_len -= 1;
+        s.waiting = Some(op);
+        s.host.command(port, op, &p[..usize::from(n)]);
+    }
+
+    /// The radio's answers about the link, each shown.
+    fn on_link_event(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+        let mut e = [0u8; 24];
+        let n = match s.host.last_event() {
+            Some(ev) if ev.len() >= 3 => {
+                let n = ev.len().min(e.len());
+                e[..n].copy_from_slice(&ev[..n]);
+                n
+            }
+            _ => return,
+        };
+        let (code, p) = (e[1], &e[3..n]);
+        match code {
+            0x0E if p.len() >= 4 => {
+                let op = u16::from_le_bytes([p[1], p[2]]);
+                if Some(op) != s.waiting {
+                    return;
+                }
+                s.waiting = None;
+                link_answer(out, port, s, op, p[3], &p[4..]);
+                pump(port, s);
+            }
+            0x0F if p.len() >= 4 => {
+                let op = u16::from_le_bytes([p[2], p[3]]);
+                if Some(op) != s.waiting {
+                    return;
+                }
+                s.waiting = None;
+                if p[0] != 0 {
+                    let _ = writeln!(out, "  link: command {op:#06x} refused ({:#04x})", p[0]);
+                }
+                pump(port, s);
+            }
+            0x12 if p.len() >= 8 => {
+                let _ = writeln!(
+                    out,
+                    "  link: role {} ({:#04x})",
+                    if p[7] == 0 {
+                        "now the X51v's (master)"
+                    } else {
+                        "the headset's"
+                    },
+                    p[0]
+                );
+            }
+            0x14 if p.len() >= 6 => {
+                let mode = ["active", "hold", "sniff", "park"];
+                let _ = writeln!(
+                    out,
+                    "  link: mode {}, interval {} slots",
+                    mode.get(usize::from(p[3])).unwrap_or(&"?"),
+                    u16::from_le_bytes([p[4], p[5]])
+                );
+            }
+            0x1B if p.len() >= 3 => {
+                let _ = writeln!(out, "  link: packets of up to {} slots allowed", p[2]);
+            }
+            _ => {}
+        }
+    }
+
+    /// One link command's answer.
+    fn link_answer(out: &mut dyn Write, port: &mut Uart, s: &mut State, op: u16, st: u8, r: &[u8]) {
+        if st != 0 {
+            let _ = writeln!(out, "  link: command {op:#06x} refused ({st:#04x})");
+            return;
+        }
+        match op {
+            WRITE_LINK_POLICY => {
+                let _ = writeln!(out, "  link: no power-save pauses while music plays");
+            }
+            ROLE_DISCOVERY if r.len() >= 3 => {
+                if r[2] == 0 {
+                    let _ = writeln!(out, "  link: the X51v leads it (master)");
+                } else {
+                    let _ = writeln!(out, "  link: the headset leads it; asking to switch");
+                    let mut q = [0u8; 7];
+                    q[..6].copy_from_slice(&s.peer);
+                    queue(port, s, SWITCH_ROLE, &q);
+                }
+            }
+            WRITE_FLUSH_TIMEOUT => {
+                let _ = writeln!(
+                    out,
+                    "  link: a packet not delivered in {} ms is dropped, not resent",
+                    u32::from(FLUSH_SLOTS) * 5 / 8
+                );
+            }
+            READ_AFH_ASSESSMENT if !r.is_empty() => {
+                if r[0] == 0 {
+                    let _ = writeln!(
+                        out,
+                        "  link: the radio's channel checks were off: turning on"
+                    );
+                    queue(port, s, WRITE_AFH_ASSESSMENT, &[1]);
+                } else {
+                    let _ = writeln!(out, "  link: the radio checks its channels");
+                }
+            }
+            WRITE_AFH_ASSESSMENT => {
+                let _ = writeln!(out, "  link: channel checks on");
+            }
+            READ_AFH_MAP if r.len() >= 13 => {
+                let used: u32 = r[3..13].iter().map(|b| b.count_ones()).sum();
+                let _ = writeln!(
+                    out,
+                    "  link: hopping {} ({used} of 79 channels in use)",
+                    if r[2] == 1 {
+                        "around busy channels"
+                    } else {
+                        "on every channel"
+                    }
+                );
+            }
+            READ_RSSI if r.len() >= 3 => {
+                let _ = writeln!(out, "    signal {} (0 = ideal)", r[2] as i8);
+            }
+            READ_LINK_QUALITY if r.len() >= 3 => {
+                let _ = writeln!(out, "    link quality {} of 255", r[2]);
+            }
+            _ => {}
+        }
+    }
+
     /// What AVDTP's answer meant.
     fn on_avdtp(out: &mut dyn Write, port: &mut Uart, s: &mut State, note: Av) {
         match note {
@@ -531,6 +732,7 @@ mod image {
                 let _ = writeln!(out, "  streaming");
                 s.stage = Stage::Streaming;
                 s.remote.playing(true);
+                link_setup(port, s);
             }
             Av::Suspended => {
                 let _ = writeln!(out, "  the headset paused the stream");
@@ -665,13 +867,19 @@ mod image {
             let _ = writeln!(out, "  nothing agreed to play");
             return;
         };
+        let piece = s.host.acl_max;
         s.stream = Stream::new(&sbc, s.mtu, s.ssrc).map(|st| {
+            let st = st.with_piece(piece);
             if s.source.scms_t() {
                 st.with_scms_t()
             } else {
                 st
             }
         });
+        let _ = writeln!(
+            out,
+            "  packets sized to fill whole {piece}-byte radio pieces"
+        );
         if s.source.scms_t() {
             let _ = writeln!(out, "  SCMS-T content protection on (it offered it)");
         }
@@ -691,26 +899,54 @@ mod image {
             PIECES.len() as u64 * u64::from(PIECE) * 1000 / 44_100
         });
         let mut named = usize::MAX;
+        let mut skipped = 0u32;
+        let (mut piece_bytes, mut piece_t, mut piece_low, mut piece_high) =
+            (0u64, 0u64, u8::MAX, 0u8);
         while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
             // samples due by now
             let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
+            let now_ms = (us_since(t0) / 1000) as u32;
             if made + CHUNK as u32 > due {
                 let done = serve(out, port, s, 1);
-                if done > 0
-                    && let Some(st) = s.stream.as_mut()
-                {
-                    st.completed(done, (us_since(t0) / 1000) as u32);
+                if let Some(st) = s.stream.as_mut() {
+                    if done > 0 {
+                        st.completed(done, now_ms);
+                    }
+                    st.lag(0, now_ms);
                 }
                 continue;
             }
-            behind_max = behind_max.max(u64::from(due - made) * 1_000_000 / 44_100);
+            let behind_ms = u64::from(due - made) * 1000 / 44_100;
+            behind_max = behind_max.max(behind_ms * 1000);
+            if let Some(st) = s.stream.as_mut() {
+                st.lag(behind_ms as u32, now_ms);
+            }
+            // past what a headset holds, skip ahead rather than play ever
+            // later (counted and shown): the radio stalled
+            if behind_ms > 300 {
+                let skip = (due - made) / CHUNK as u32 * CHUNK as u32;
+                made += skip;
+                skipped += skip;
+                continue;
+            }
             if song.is_some() {
                 let piece = (made / PIECE) as usize;
                 if piece != named
                     && let Some(what) = PIECES.get(piece)
                 {
+                    if named != usize::MAX {
+                        let us = us_since(t0) - piece_t;
+                        let _ = writeln!(
+                            out,
+                            "    sent {} kbps, bitpool {piece_low}-{piece_high}",
+                            (bytes - piece_bytes) * 8 * 1000 / us.max(1)
+                        );
+                    }
+                    (piece_bytes, piece_t, piece_low, piece_high) =
+                        (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
                     let _ = writeln!(out, "  {what}");
+                    link_quality(port, s);
                 }
             }
             for i in 0..CHUNK {
@@ -733,13 +969,9 @@ mod image {
                     phase = phase.wrapping_add(NOTES[note]);
                     let tone = sine(phase) * env / 256;
                     let (a, b) = match piece {
-                        // 2: the chime at 10%
-                        1 => (tone / 10, tone / 10),
-                        // 3: the chime at 30% (silent in bta2dp-0010)
-                        2 => (tone * SONG_LEVEL / 32_767, tone * SONG_LEVEL / 32_767),
-                        // 4: the song, 30%, our encoder (5: ffmpeg's frames,
-                        // these samples unused)
-                        3 | 4 => (l * SONG_LEVEL / 32_767, r * SONG_LEVEL / 32_767),
+                        // 2 to 5: 16 s of the song at 30% (bta2dp-0016:
+                        // first heard, static as the link fell behind)
+                        1..=4 => (l * SONG_LEVEL / 32_767, r * SONG_LEVEL / 32_767),
                         // 1 and 6: the chime at 5%, as heard before
                         _ => (tone * LEVEL / 32_767, tone * LEVEL / 32_767),
                     };
@@ -758,7 +990,8 @@ mod image {
             }
             // piece 5: ffmpeg's next frame instead of ours (128 samples a
             // frame, as CHUNK)
-            let theirs = if song.is_some() && made / PIECE == 4 {
+            let plain = s.sbc.is_some_and(|c| c.freq_mode & 0x0F == 0x02);
+            let theirs = if plain && song.is_some() && made / PIECE == 4 {
                 s.ff.and_then(|f| {
                     let at = s.ff_at;
                     let len = sbc_len(f.get(at..)?)?;
@@ -799,9 +1032,18 @@ mod image {
             push_us += us_since(p0);
             low = low.min(st.bitpool());
             high = high.max(st.bitpool());
+            piece_low = piece_low.min(st.bitpool());
+            piece_high = piece_high.max(st.bitpool());
         }
         let us = us_since(t0).max(1);
         let encode_us = push_us.saturating_sub(send_us);
+        if skipped > 0 {
+            let _ = writeln!(
+                out,
+                "  {} ms skipped (the radio fell more than 300 ms behind)",
+                u64::from(skipped) * 1000 / 44_100
+            );
+        }
         let _ = writeln!(
             out,
             "  {} s played: {made} samples, {packets} packets, {} kbps, bitpool {low}-{high}",

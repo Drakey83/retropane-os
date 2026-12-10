@@ -31,6 +31,9 @@ pub struct Packer {
     /// free) before SBC's, as Android's source sends where a headset
     /// offers it.
     scms_t: bool,
+    /// The radio's ACL piece (bytes; 0 when unknown): packets are sized to
+    /// fill whole pieces, each one a full baseband packet on the air.
+    piece: usize,
 }
 
 impl Packer {
@@ -44,7 +47,40 @@ impl Packer {
             ssrc,
             mtu: mtu as usize,
             scms_t: false,
+            piece: 0,
         }
+    }
+
+    /// The frames' room in one packet for frames of `len` bytes: the MTU's,
+    /// or, with the radio's piece known, the count that wastes least of
+    /// the pieces it takes (L2CAP's 4-byte header counted). The BRF6150's
+    /// 339-byte pieces are DH5 packets: 7 frames of 119 bytes take 851
+    /// bytes, three pieces with the last 44% empty; 5 take 613, two
+    /// pieces 90% full, the air used for music up from 84% to 90%.
+    #[must_use]
+    pub fn room(&self, len: usize) -> usize {
+        let cap = self.mtu.min(MAX_PACKET).saturating_sub(self.header());
+        let most = (cap / len.max(1)).clamp(1, 15);
+        if self.piece == 0 {
+            return cap;
+        }
+        let over = 4 + self.header();
+        let (mut best, mut best_fill) = (most, 0u64);
+        for n in 1..=most {
+            let total = over + n * len;
+            let pieces = total.div_ceil(self.piece);
+            // music bytes per piece's room, in thousandths
+            let fill = (n * len) as u64 * 1000 / (pieces * self.piece) as u64;
+            if fill >= best_fill {
+                (best, best_fill) = (n, fill);
+            }
+        }
+        best * len
+    }
+
+    /// The radio's ACL piece size: packets fill whole pieces.
+    pub const fn set_piece(&mut self, piece: usize) {
+        self.piece = piece;
     }
 
     /// The headers' size: RTP's, SCMS-T's where agreed, SBC's.
@@ -100,6 +136,9 @@ pub const PERSIST_MS: u32 = 200;
 pub const REPEAT_MS: u32 = 50;
 /// One step of the bitpool.
 pub const STEP: u8 = 4;
+/// Behind real time past this (ms) is congestion as a long queue is: the
+/// headset's buffer (the A50 reports 200 ms) drains while the stream lags.
+pub const LAG_MS: u32 = 60;
 
 /// The bitpool, steered by how long the radio's queue stays long.
 ///
@@ -179,6 +218,37 @@ impl Steer {
             self.clear_since = None;
             return;
         }
+        self.clear_for(ms);
+    }
+
+    /// The stream is `behind` ms behind real time at `ms`: past [`LAG_MS`]
+    /// it steps down as a persistent queue does; caught up (under a third
+    /// of it) it may climb. The sender's own measure: a radio whose
+    /// completions are taken by a blocking send (the X51v's) still steers
+    /// (bta2dp-0016 stayed at bitpool 53 while 9.5 s behind).
+    pub fn lag(&mut self, behind: u32, ms: u32) {
+        if behind > LAG_MS {
+            self.clear_since = None;
+            match self.long_since {
+                None => self.long_since = Some((ms, ms.wrapping_add(PERSIST_MS))),
+                Some((t, next)) if ms.wrapping_sub(next) < u32::MAX / 2 => {
+                    self.now = self.now.saturating_sub(STEP).max(self.min);
+                    self.long_since = Some((t, ms.wrapping_add(REPEAT_MS)));
+                }
+                Some(_) => {}
+            }
+            return;
+        }
+        self.long_since = None;
+        if behind > LAG_MS / 3 {
+            self.clear_since = None;
+            return;
+        }
+        self.clear_for(ms);
+    }
+
+    /// Clear at `ms`: a step up each [`CLIMB_MS`] it stays clear.
+    fn clear_for(&mut self, ms: u32) {
         match self.clear_since {
             None => self.clear_since = Some(ms),
             Some(t) if ms.wrapping_sub(t) >= CLIMB_MS => {
@@ -245,6 +315,14 @@ impl Stream {
         self
     }
 
+    /// The radio's ACL piece size (HCI's Read Buffer Size): packets then
+    /// fill whole pieces ([`Packer::room`]).
+    #[must_use]
+    pub const fn with_piece(mut self, piece: usize) -> Self {
+        self.packer.set_piece(piece);
+        self
+    }
+
     /// The bitpool now.
     #[must_use]
     pub const fn bitpool(&self) -> u8 {
@@ -275,7 +353,7 @@ impl Stream {
             ..self.cfg
         };
         let len = cfg.frame_len();
-        let room = self.packer.mtu.min(MAX_PACKET) - self.packer.header();
+        let room = self.packer.room(len);
         if self.count == 15 || self.used + len > room {
             self.flush(send);
         }
@@ -302,7 +380,7 @@ impl Stream {
     /// packed as [`Self::push`] packs its own: the same RTP sequence and
     /// timestamps. A frame longer than a packet is dropped.
     pub fn push_encoded(&mut self, frame: &[u8], send: &mut dyn FnMut(&[u8])) {
-        let room = self.packer.mtu.min(MAX_PACKET) - self.packer.header();
+        let room = self.packer.room(frame.len());
         if frame.len() > room {
             return;
         }
@@ -335,5 +413,10 @@ impl Stream {
     /// The radio reported `n` of this link's packets sent at `ms`.
     pub fn completed(&mut self, n: u16, ms: u32) {
         self.steer.completed(n, ms);
+    }
+
+    /// The stream is `behind` ms behind real time at `ms` ([`Steer::lag`]).
+    pub fn lag(&mut self, behind: u32, ms: u32) {
+        self.steer.lag(behind, ms);
     }
 }

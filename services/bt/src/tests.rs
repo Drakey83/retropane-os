@@ -2519,3 +2519,39 @@ mod acl_long_frames {
         assert!(acl::piece(0x0B, 0x0041, &payload, 339, 0, &mut small).is_none());
     }
 }
+
+mod a2dp_link_fit {
+    use crate::a2dp::{LAG_MS, PERSIST_MS, Packer, REPEAT_MS, STEP, Steer};
+
+    /// With the BRF6150's 339-byte pieces, 119-byte frames (bitpool 53,
+    /// joint stereo) go 5 to a packet (613 bytes with L2CAP's and the
+    /// headers, two pieces 90% full), not 7 (851 bytes, three pieces, the
+    /// last 44% empty); with no piece known, the MTU's whole room.
+    #[test]
+    fn packets_fill_whole_radio_pieces() {
+        let p = Packer::new(895, 1);
+        assert_eq!(p.room(119), 895 - 13);
+        let mut q = Packer::new(895, 1);
+        q.set_piece(339);
+        assert_eq!(q.room(119), 5 * 119);
+        assert!(4 + 13 + q.room(119) <= 2 * 339);
+    }
+
+    /// A stream behind real time past LAG_MS for PERSIST_MS steps the
+    /// bitpool down, then a step each REPEAT_MS while it stays behind;
+    /// caught up for a second it climbs a step. A short lag costs nothing.
+    #[test]
+    fn a_lagging_stream_lowers_its_bitpool_and_climbs_back() {
+        let mut s = Steer::new(2, 53);
+        s.lag(LAG_MS + 1, 0);
+        s.lag(LAG_MS + 1, PERSIST_MS - 1);
+        assert_eq!(s.bitpool(), 53, "a short lag costs nothing");
+        s.lag(LAG_MS + 1, PERSIST_MS);
+        assert_eq!(s.bitpool(), 53 - STEP);
+        s.lag(LAG_MS + 1, PERSIST_MS + REPEAT_MS);
+        assert_eq!(s.bitpool(), 53 - 2 * STEP);
+        s.lag(0, 1000);
+        s.lag(0, 2000);
+        assert_eq!(s.bitpool(), 53 - STEP);
+    }
+}
