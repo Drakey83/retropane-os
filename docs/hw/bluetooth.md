@@ -259,6 +259,15 @@ the touchpad's two fingers (12-bit x and y, from byte 37) and the battery
 trigger and both fingers, 8,557 reports in 56 s, nothing dropped. The
 outgoing-stream echo measured 61-66 kbps out with answers sharing the line.
 
+**Music to the Astro A50, heard on the X51v 2026-12-10 (R670 run 2;
+bta2dp-0005, the owner: "i heard the rising notes").** Found by name, paired,
+the A50 looked this host up twice (SDP, its MTU 48) and our one-record SDP
+server answered (25 and 10 bytes); SBC agreed at 44.1 kHz joint stereo, 16
+blocks, 8 subbands, loudness, bitpool 2-53. Ten seconds played: 440,960
+samples in 403 packets, 277 kbps, the bitpool adapting between 41 and 53,
+the encoder taking 6.2% of the processor, at most 101 ms behind. Whether it
+sounded clean is the owner's to say.
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole
