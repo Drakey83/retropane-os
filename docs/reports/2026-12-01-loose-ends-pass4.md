@@ -1114,3 +1114,15 @@ in 031e4b34); pushed to `fix/core-apps-2026-11-13` and
 driver (`rp_drv_battmeter`, shared with `rp-wifistart`), `rp-power` for
 RetroPane's states and `rp-wmstates` for Windows Mobile's; the push
 records for b91dd931 and 43cd806e (002f1bfc).
+
+### Push 2026-12-09: 031e4b34 → bf569cd7
+
+`cargo xtask ci` passed on bf569cd7 (clean, in the night worktree, with
+xtask rebuilt first: the run on 94f4fb37 used a stale xtask whose
+reviewed-frames list lacked wifistart's `ps_step`); pushed to
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it: ADR-0041
+S2 proven and the emulator's radios (a6b13575, rp-v0.45.0); S3b's radio
+serve and Radio (7c3416e0), the board crate and the service alone
+(a3bea409), proven on the X51v (wifinet-1: the owner's WPA3 network
+joined by SAE, 10 of 10 pings, 98.1% asleep while idle); S3c's sockets
+(`rp_net::stack`, bf569cd7); rustfmt on gpubench (94f4fb37).
