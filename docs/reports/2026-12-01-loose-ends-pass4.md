@@ -1066,3 +1066,11 @@ the push record (1164a163), the rules gate reading past here-document
 bodies (236a54d1, the owner's fix), and R657 (0e65e92a): the ACX100's
 interrupt line on and the processor asleep between frames, idle on the
 network 276-281 mA against Windows Mobile's 341-350; R659 opened.
+
+### Push 2026-12-09: 0e65e92a → 59b162d6
+
+`cargo xtask ci` passed on 59b162d6 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+R658 (59b162d6): power save turned off mid-association measured on the
+X51v (wifistart-111..114); the cause is still open (R660), and power save
+stays on for the whole association, as Windows Mobile does.
