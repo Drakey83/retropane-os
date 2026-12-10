@@ -129,6 +129,22 @@ agrees on is checked twice and what it adds is a lead:
 | Up to 7 links at once (`MaxSimultConnections`) | confirmed (static; Bluetooth's limit for one piconet) | (B) |
 | Widcomm's own speed change, when `ShiftSpeed` and `ShiftCommand` are set (they aren't here: TI's script does it): wait 2 s (100 x 20 ms), write the command, wait 200 ms, then move the port, **never reading the radio's answer** | confirmed (static) | (B) `BTCeStack.dll` `0x110280` (REA, Ghidra 12.1.4). Ours moves the port on `0xFF36`'s answer (`rp-drv-brf6150`, proven on the X51v): no fixed wait, and a radio that refused is seen, not talked past |
 
+### The port's history, from its own thread (2026-12-09, R654, claims)
+
+The MobilitySite thread "Widcomm for Axim x50v and x51v" (85 pages,
+2006-2007; its first post kept as the project's state, read through the
+Internet Archive's 2010-10-27 copy). Claims by its users, not measured by
+us; each is a thing to check on the X51v:
+
+| Claim | Status | Use for us |
+|---|---|---|
+| Two bases: Widcomm 1.5.200 and 1.7.100; the owner's zip is the early 0.03 (1.7.1). The last package, 0.5 (2006-06), added A2DP, HFP/HSP, coexistence and the faster link | claim | 0.5's files are the better reference if they can be found (their hosts are gone) |
+| At 115,200 baud A2DP was impossible; the speed raised later (to TI's 921,600) | claim; matches the script (above) | our link already runs at 921,600 |
+| **A2DP hung at random at 921,600 with hardware flow control**; their fixes: 460,800 baud, or flow control off at 921,600 | claim (a workaround, cause never found) | **P-S4's first check**: a sustained stream at 921,600 with flow control on, counting overruns and stalls. Rule 0: find the cause (the BTUART's automatic RTS/CTS, its FIFO trigger levels, DMA burst against RTS) rather than drop speed or run without flow control, which risks lost bytes |
+| Bluetooth and Wi-Fi together needed a coexistence patch (later folded in) | claim | the `0xFE15` command and AFH's channel map (above) |
+| HFP/HSP needed the question answered whether call audio goes to the radio's PCM port directly or through an SCO driver | open (also our PCM question, ADR-0033 P-S0) | P-S5 |
+| Working on 0.3: DUN, PAN, OBEX, ActiveSync, serial, keyboard; audio not | claim | HID keyboards ran on this radio under Widcomm |
+
 ## USB host
 
 | Fact | Confidence | Evidence |
