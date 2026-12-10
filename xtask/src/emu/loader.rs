@@ -276,30 +276,9 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-wifistart"), &image)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    // A firmware file as the ROM holds one: checksum, length, image.
-    let body: Vec<u8> = (0..43_524u32)
-        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
-        .collect();
-    let mut file = vec![0u8; 4];
-    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    file.extend_from_slice(&body);
-    let sum = file[4..]
-        .iter()
-        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
-    file[..4].copy_from_slice(&sum.to_le_bytes());
+    let (file, radio) = wifi_firmware();
     let mut torn = file.clone();
     torn[20_000] ^= 0x10;
-    // The radio's, the same shape at its ROM size (1,976 B).
-    let rbody: Vec<u8> = (0..1_968u32)
-        .map(|i| (i.wrapping_mul(40_503) >> 8) as u8)
-        .collect();
-    let mut radio = vec![0u8; 4];
-    radio.extend_from_slice(&(rbody.len() as u32).to_le_bytes());
-    radio.extend_from_slice(&rbody);
-    let rsum = radio[4..]
-        .iter()
-        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
-    radio[..4].copy_from_slice(&rsum.to_le_bytes());
     // (name, Wi-Fi on, the firmware, the lines wanted, over the air)
     type Run<'a> = (&'a str, bool, &'a [u8], &'a [&'a str], bool);
     let runs: [Run; 4] = [
@@ -384,29 +363,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         ),
     ];
     for (name, wifi, firmware, wants, over_air) in runs {
-        let blank = rp_fat::format::build(&rp_fat::format::Image {
-            total_sectors: (SD_IMAGE_BYTES / 512) as u32,
-            sectors_per_cluster: 8,
-            files: &[],
-            blocked_clusters: &[],
-            ballast: 0,
-        });
-        let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
-            .map_err(|e| format!("wifistart card: {}", e.name()))?;
-        vol.put(
-            "RetroPane/wifi/acx100_dl.bin",
-            firmware,
-            &mut vec![0u8; 64 * 1024],
-        )
-        .map_err(|e| format!("wifistart card: {}", e.name()))?;
-        vol.put(
-            "RetroPane/wifi/maxim_radio_dl.bin",
-            &radio,
-            &mut vec![0u8; 64 * 1024],
-        )
-        .map_err(|e| format!("wifistart card: {}", e.name()))?;
-        let sd = scratch(root, "wifistart-card.img")?;
-        std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+        let sd = wifi_card(root, firmware, &radio, "wifistart-card.img")?;
         let mut args = wm_cpld_table_args_wifi(wifi);
         if wifi {
             args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
@@ -484,6 +441,167 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
     }
     eprintln!(
         "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain, RetroPane-AP joined (JOIN, authentication, association); over the air, RetroPane-WPA2 joined, the 4-way handshake checked on both sides and frames sealed each way and by the group key, then an address by DHCP (Rapid Commit), the gateway by ARP and a 600-byte ping chained across receive blocks, all sealed, and the power-save step's pings through rp-wifi's link; a damaged file refused whole before the chip; back at the loader each time"
+    );
+    Ok(())
+}
+
+/// The two firmware files as the ROM holds them (checksum, length, image)
+/// over seeded bytes, at their ROM sizes (43,532 B and 1,976 B): the real
+/// ones are the user's, never in the repository.
+fn wifi_firmware() -> (Vec<u8>, Vec<u8>) {
+    // A firmware file as the ROM holds one: checksum, length, image.
+    let body: Vec<u8> = (0..43_524u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let mut file = vec![0u8; 4];
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend_from_slice(&body);
+    let sum = file[4..]
+        .iter()
+        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+    file[..4].copy_from_slice(&sum.to_le_bytes());
+    // The radio's, the same shape at its ROM size (1,976 B).
+    let rbody: Vec<u8> = (0..1_968u32)
+        .map(|i| (i.wrapping_mul(40_503) >> 8) as u8)
+        .collect();
+    let mut radio = vec![0u8; 4];
+    radio.extend_from_slice(&(rbody.len() as u32).to_le_bytes());
+    radio.extend_from_slice(&rbody);
+    let rsum = radio[4..]
+        .iter()
+        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+    radio[..4].copy_from_slice(&rsum.to_le_bytes());
+    (file, radio)
+}
+
+/// A FAT card holding the firmware files (`firmware` the MAC's), written
+/// to the emulator's scratch as `name`.
+fn wifi_card(root: &Path, firmware: &[u8], radio: &[u8], name: &str) -> Result<PathBuf, String> {
+    let blank = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("{name}: {}", e.name()))?;
+    vol.put(
+        "RetroPane/wifi/acx100_dl.bin",
+        firmware,
+        &mut vec![0u8; 64 * 1024],
+    )
+    .map_err(|e| format!("{name}: {}", e.name()))?;
+    vol.put(
+        "RetroPane/wifi/maxim_radio_dl.bin",
+        radio,
+        &mut vec![0u8; 64 * 1024],
+    )
+    .map_err(|e| format!("{name}: {}", e.name()))?;
+    let sd = scratch(root, name)?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    Ok(sd)
+}
+
+/// The Wi-Fi service alone (`rp-wifinet`, ADR-0041 S3) under the loader:
+/// `rp_wifi::radio::Radio` and `rp_wifi::session::Session` with no test
+/// steps of their own. Two runs:
+///
+/// - Wi-Fi handed over off: the chip is not touched.
+/// - On, over the air to xtask's RetroPane-WPA2 (air.rs): the chip up,
+///   the network heard, WPA2 joined, keyed and addressed by the session,
+///   the gateway by ARP, 10 pings of 600 bytes, then 10 s idle served from
+///   the interrupt line with the ring never unread past R3's 100 ms.
+pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
+        return Err(format!(
+            "wifinet: the emulator has no ACX100 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-wifinet.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-wifinet"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let (file, radio) = wifi_firmware();
+    let sd = wifi_card(root, &file, &radio, "wifinet-card.img")?;
+    // (name, Wi-Fi on, the lines wanted)
+    let runs: [(&str, bool, &[&str]); 2] = [
+        (
+            "off",
+            false,
+            &["Wi-Fi is off (GPIO89 1): the chip is not touched"],
+        ),
+        (
+            "on, over the air",
+            true,
+            &[
+                "  powered and running (GPIO89 0)",
+                "  no network file: the emulator's test networks",
+                "  both firmwares checked whole",
+                "the interrupt line taken",
+                "  heard \"RetroPane-WPA2\" on channel 6, WPA2, level 80 (-60 dBm)",
+                "  WPA2 (PSK): joined at ",
+                "address 192.168.80.23 at ",
+                "  gateway 192.168.80.1 at [02, 52, 50, 00, 00, 02]",
+                "  pings answered 10 of 10",
+                "(R3: under 100000)",
+                "chip errors 0; still up true",
+            ],
+        ),
+    ];
+    for (name, wifi, wants) in runs {
+        let mut args = wm_cpld_table_args_wifi(wifi);
+        if wifi {
+            args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
+            args.extend(super::air::air_args());
+        }
+        let ap = wifi.then(|| std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(90))));
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                // the generator isn't run here; the pings and the 10 s idle
+                // at real time
+                timeout: BOOT_TIMEOUT + Duration::from_secs(if wifi { 60 } else { 20 }),
+            },
+        );
+        let seen = ap.map(|t| t.join().unwrap_or_default());
+        let output = output.map_err(|e| match &seen {
+            Some(s) => format!("{e}\n    RetroPane-WPA2 saw: {:?}", s.lines),
+            None => e,
+        })?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("wifinet: no run log after the image returned")?;
+        for want in wants.iter().chain(&["RETROPANE-WIFINET-OK"]) {
+            if !log.contains(want) {
+                return Err(format!(
+                    "wifinet (Wi-Fi {name}): no {want:?} in the run log (RetroPane-WPA2 saw {:?}):{log}",
+                    seen.as_ref().map(|s| &s.lines)
+                ));
+            }
+        }
+        if !wifi && log.contains("step 4 of") {
+            return Err(format!("wifinet (Wi-Fi off): the chip was touched:{log}"));
+        }
+    }
+    eprintln!(
+        "    wifi service OK: Wi-Fi off, the chip untouched; on, rp-wifi's Radio brought the chip up and heard RetroPane-WPA2, its Session joined, keyed and addressed it (DHCP), the gateway answered ARP and 10 pings of 600 bytes, and 10 s idle was served from the chip's interrupt line with the ring never unread 100 ms; back at the loader each time"
     );
     Ok(())
 }

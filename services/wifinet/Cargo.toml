@@ -1,0 +1,27 @@
+[package]
+name = "rp-wifinet"
+description = "ADR-0041 S3: the Wi-Fi service as the OS will run it, alone: the chip up through rp-wifi's Radio, the owner's network joined by rp-wifi's Session (open, WPA2 or WPA3), an address, the gateway pinged, then an idle served from the chip's interrupt line with the processor asleep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-crypto = { path = "../../kernel/crypto" }
+rp-wlan = { path = "../wlan" }
+rp-net = { path = "../net" }
+rp-wifi = { path = "../wifi" }
+rp-wifi-x51v = { path = "../wifi-x51v" }
+
+[lints]
+workspace = true

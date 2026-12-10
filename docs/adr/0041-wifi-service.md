@@ -75,13 +75,26 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   announced, then the link; every ending named (`Down`). Host-tested end
   to end against `rp_wlan`'s access point side: open, WPA2 and WPA3 (SAE
   with hash-to-element, the IGTK handed out). **Built 2026-12-09.**
-- **S3b.** The board side (`rp-wifi-x51v`, as `rp-audio-x51v` is audio's):
-  the chip's bring-up, scan and JOIN from `rp-wifistart`'s proven steps,
-  the session driven from the chip's interrupt line (R3), and the shell
-  (the Today image) carrying the stack's packets over Wi-Fi as it does
-  over the dock's relay today; WPA3's management frames once joined (a
-  protected deauthentication opened by `rp_wlan::pmf`, an unprotected one
-  checked by SA Query as `rp-wifistart`'s R655 (5) step does; the session
-  ignores an unprotected one under PMF until then, and ends an open or
-  WPA2 session on any).
+- **S3b. The air and the board.** `rp_wifi::radio::serve` gives the
+  session every finished send, the receive ring drained (at most 32
+  frames a call, the rest at once after) and the clock, handing payloads
+  and events on in order; pure over an `Air` trait and host-tested.
+  `Radio` is the ACX100 as that air with `rp-wifistart`'s proven
+  bring-up (nothing in it is the X51v's). The X51v's wiring is
+  `rp-wifi-x51v` (as `rp-audio-x51v` is audio's): its pins, the card's
+  firmware and network files, ADR-0029's generator, and the secret each
+  network needs (WPA3's SAE commit when offered, else WPA2's PSK, open;
+  WEP and WPA refused). `rp-wifinet` is the service alone: the chip up,
+  the network heard, joined, keyed and addressed by the session, the
+  gateway pinged, then 10 s idle served from GPIO107 (`emu-wifinet`
+  passes). **Built 2026-12-09.** Left: the X51v run; WPA3's management
+  frames once joined (a protected deauthentication opened by
+  `rp_wlan::pmf`, an unprotected one checked by SA Query as
+  `rp-wifistart`'s R655 (5) step does; the session ignores an
+  unprotected one under PMF until then, and ends an open or WPA2 session
+  on any).
+- **S3c.** The stack's sockets over the session (TCP, UDP, DNS, ICMP
+  answered), then the shell (the Today image) carrying the Weather app's
+  requests over Wi-Fi as it does over the dock's relay today (HTTPS waits
+  on TLS, the owner's sheet item 10).
 - **S4.** Winsock in the CE Personality over S3's sockets.

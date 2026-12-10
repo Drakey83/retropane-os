@@ -1,0 +1,24 @@
+[package]
+name = "rp-wifi-x51v"
+description = "The X51v's Wi-Fi wiring for the Wi-Fi service (ADR-0041 S3b): the ACX100's reset, interrupt line and power bits, its firmware and network files on the card, ADR-0029's generator, and the secret a network needs (open, WPA2's PSK or WPA3's SAE commit); shared by the Wi-Fi images and, later, the shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-wifi = { path = "../wifi" }
+rp-wlan = { path = "../wlan" }
+rp-crypto = { path = "../../kernel/crypto" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-fat = { path = "../../kernel/fat" }
+
+[lints]
+workspace = true

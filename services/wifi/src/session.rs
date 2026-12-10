@@ -465,7 +465,7 @@ impl<'a> Session<'a> {
                 let sae_used = !matches!(sae, Sae::None);
                 self.phase = match *psk {
                     None => Phase::Address {
-                        link: Link::new(self.sta, self.bss.bssid, Keys::Open, now),
+                        link: Link::new(self.sta, self.bss.bssid, Keys::Open, now * 1000),
                         dhcp: None,
                         hs: None,
                     },
@@ -517,7 +517,8 @@ impl<'a> Session<'a> {
                         pairwise: ccmp::Key::new(&k.tk, 0),
                         group: ccmp::Key::new(&k.gtk, k.gtk_id),
                     },
-                    now,
+                    // the link's ring clock counts microseconds
+                    now * 1000,
                 );
                 link.set_seq(self.seq);
                 Phase::Address {

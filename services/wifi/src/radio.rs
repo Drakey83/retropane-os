@@ -80,7 +80,7 @@ pub fn first<A: Air>(
     carry(air, a, (&[], out), to, counts);
 }
 
-/// Serves `s` once at `now` (us): every finished send, then the ring to
+/// Serves `s` once at `now` (ms, the session's clock): every finished send, then the ring to
 /// empty (at most [`MAX_TAKEN`]), then the clock. `rx` holds a received
 /// frame, `out` what is sent; `to` takes each payload for the stack and
 /// each event, in the order they happened.

@@ -1630,6 +1630,17 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // ADR-0041 S3: the Wi-Fi service alone (the radio, the session, the
+    // board's files and generator, the console); set at its first build,
+    // + ~10%.
+    Budget {
+        image: "rp-wifinet",
+        // 216.7 KiB measured (SAE's and CCMP's code the most of it)
+        max_load: 240 * 1024,
+        // 33.6 KiB measured: the frame buffers and the held lines
+        max_zero: 38 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-wifistart",
         max_load: 328 * 1024,
