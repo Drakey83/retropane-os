@@ -541,6 +541,7 @@ mod image {
     /// assessment turned on where it is off, so adaptive hopping steers
     /// around the A50's base station and Wi-Fi beside it, and every
     /// setting's answer shown.
+    #[inline(never)]
     fn link_setup(port: &mut Uart, s: &mut State) {
         let Some(h) = s.host.handle() else { return };
         let [a, b] = h.to_le_bytes();
@@ -555,6 +556,7 @@ mod image {
     }
 
     /// The link's signal and quality, asked (each piece).
+    #[inline(never)]
     fn link_quality(port: &mut Uart, s: &mut State) {
         let Some(h) = s.host.handle() else { return };
         let [a, b] = h.to_le_bytes();
@@ -563,6 +565,7 @@ mod image {
     }
 
     /// A link command queued, sent at once if none is waiting.
+    #[inline(never)]
     fn queue(port: &mut Uart, s: &mut State, op: u16, params: &[u8]) {
         if s.cmds_len < s.cmds.len() {
             let mut p = [0u8; 7];
@@ -575,6 +578,7 @@ mod image {
     }
 
     /// The next queued command sent, if the radio is free.
+    #[inline(never)]
     fn pump(port: &mut Uart, s: &mut State) {
         if s.waiting.is_some() || s.cmds_len == 0 {
             return;
@@ -587,6 +591,7 @@ mod image {
     }
 
     /// The radio's answers about the link, each shown.
+    #[inline(never)]
     fn on_link_event(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
         let mut e = [0u8; 24];
         let n = match s.host.last_event() {
@@ -648,6 +653,7 @@ mod image {
     }
 
     /// One link command's answer.
+    #[inline(never)]
     fn link_answer(out: &mut dyn Write, port: &mut Uart, s: &mut State, op: u16, st: u8, r: &[u8]) {
         if st != 0 {
             let _ = writeln!(out, "  link: command {op:#06x} refused ({st:#04x})");
