@@ -269,6 +269,7 @@ impl<'a> Session<'a> {
 
     /// A frame the chip received, at `now` ms (opened in place once
     /// keyed): what to do.
+    #[inline(never)]
     pub fn on_frame(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
         // once joined, the access point sending us away ends it (open and
         // WPA2; under WPA3's protected management frames an unprotected
@@ -355,6 +356,7 @@ impl<'a> Session<'a> {
 
     /// A request of the join's finished (`acked` by the access point or
     /// not), at `now` ms.
+    #[inline(never)]
     pub fn on_sent(&mut self, acked: bool, now: u64, out: &mut [u8]) -> Act {
         if let Phase::Joining { join, .. } = &mut self.phase {
             let d = join.on_sent(acked, now as u32, out);
@@ -366,6 +368,7 @@ impl<'a> Session<'a> {
     /// Time passing (`now` ms): the join's and DHCP's retries, the
     /// handshake's limit, the address's start and announcement. Called
     /// until it says [`Act::Wait`].
+    #[inline(never)]
     pub fn on_tick(&mut self, now: u64, out: &mut [u8]) -> Act {
         if let Some((id, reason, first, last)) = self.query {
             if now.saturating_sub(first) >= SA_QUERY_MAX_MS {

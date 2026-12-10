@@ -87,6 +87,9 @@ pub const REVIEWED: &[&str] = &[
     // here for the run, each step's code once; the serving loop is
     // `serve_until`, never inlined, in its own frame.
     "rp-wifinet: rp_wifinet::image::run",
+    // its session made into its static slot once (Session::start inlined
+    // there); the frame is gone before the ring is served.
+    "rp-wifinet: <rp_hal_pxa27x::global::Slot<rp_wifi::session::Session>>::put_with::<rp_wifinet::image::run::{closure#10}>",
     "rp-cftime: rp_cftime::image::run",
     "rp-storfast: rp_storfast::image::run",
     "rp-noise: rp_noise::image::main",

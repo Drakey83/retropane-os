@@ -201,14 +201,14 @@ mod image {
                 (&mut rx[..], &mut out[..]),
                 &mut |o| {
                     if let Out::Payload(t, p) = o {
-                        NET.with(|net| net.input(t, p, now));
+                        net_input(t, p, now);
                     }
                     met |= want(o);
                 },
                 counts,
             );
             // the stack's packets out through the session
-            while let Some((mac, t, n)) = NET.with(|net| net.poll(now, &mut pkt[..])) {
+            while let Some((mac, t, n)) = net_poll(now, &mut pkt[..]) {
                 if let Some(m) = s.send(mac, t, &pkt[..n], &mut out[..]) {
                     let _ = r.send(&out[..m]);
                 }
@@ -219,6 +219,134 @@ mod image {
             }
             nap(NAP_US);
         }
+    }
+
+    /// Step 7's name lookup and web page over the stack, with random
+    /// values from `r16`. Never inlined: its locals stay off `run`'s
+    /// frame, which the join's deepest path (SAE) runs through.
+    #[inline(never)]
+    fn fetch<B: rp_hal_api::RegisterBus>(
+        out: &mut Log<'_, '_>,
+        (r, s): (&mut Radio<B>, &mut Session<'_>),
+        (bufs, t0, counts): (&mut Bufs, u32, &mut Counts),
+        gw: [u8; 4],
+        r16: [u8; 32],
+    ) {
+        let id = u16::from_le_bytes([r16[0], r16[1]]);
+        let case = u64::from_le_bytes([
+            r16[2], r16[3], r16[4], r16[5], r16[6], r16[7], r16[8], r16[9],
+        ]);
+        // ports from the dynamic range (RFC 6335), random
+        let dport = 49_152 | u16::from_le_bytes([r16[10], r16[11]]) & 0x3FFF;
+        let tport = 49_152 | u16::from_le_bytes([r16[12], r16[13]]) & 0x3FFF;
+        let iss = u32::from_le_bytes([r16[14], r16[15], r16[16], r16[17]]);
+        let lookup_t0 = rt::ticks();
+        let mut name = None;
+        if NET
+            .with(|n| n.resolve("example.com", (id, case, dport)))
+            .is_ok()
+        {
+            let limit = us_since(t0) / 1000 + 4 * ANSWER_MS;
+            serve_until(
+                r,
+                s,
+                (&mut *bufs, t0, &mut *counts),
+                limit,
+                &mut |_| false,
+                &mut |n| {
+                    name = n.resolved();
+                    name.is_some()
+                },
+            );
+        }
+        let _ = match name {
+            Some(Ok(a)) => writeln!(
+                out,
+                "  example.com is {}.{}.{}.{} ({} us)",
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                us_since(lookup_t0)
+            ),
+            other => writeln!(out, "  example.com not looked up: {other:?}"),
+        };
+        let page_t0 = rt::ticks();
+        let (mut bytes, mut first) = (0usize, [0u8; 40]);
+        let mut first_n = 0;
+        let mut sent = false;
+        let mut done = false;
+        if let Some(c) = NET.with(|n| n.connect((gw, 80), tport, iss)) {
+            let mut ask = [0u8; 64];
+            let mut w = Cursor(&mut ask, 0);
+            let _ = write!(
+                w,
+                "GET / HTTP/1.0\r\nHost: {}.{}.{}.{}\r\n\r\n",
+                gw[0], gw[1], gw[2], gw[3]
+            );
+            let asked = w.1;
+            let limit = us_since(t0) / 1000 + 3 * ANSWER_MS;
+            serve_until(
+                r,
+                s,
+                (&mut *bufs, t0, &mut *counts),
+                limit,
+                &mut |_| false,
+                &mut |n| {
+                    let Some(t) = n.tcp(c) else { return true };
+                    if !sent && t.state() == State::Established {
+                        sent = t.write(&ask[..asked]) == asked;
+                    }
+                    let mut b = [0u8; 256];
+                    loop {
+                        let k = t.read(&mut b);
+                        if k == 0 {
+                            break;
+                        }
+                        let room = (first.len() - first_n).min(k);
+                        first[first_n..first_n + room].copy_from_slice(&b[..room]);
+                        first_n += room;
+                        bytes += k;
+                    }
+                    // the page ends when the router closes its side
+                    if matches!(t.state(), State::CloseWait | State::Closed(_)) {
+                        t.close();
+                        done = true;
+                    }
+                    done
+                },
+            );
+            NET.with(|n| n.release(c));
+        }
+        let line = first[..first_n]
+            .split(|&b| b == b'\r' || b == b'\n')
+            .next()
+            .unwrap_or(&[]);
+        let _ = writeln!(
+            out,
+            "  the router's page: {bytes} bytes in {} us, \"{}\"{}",
+            us_since(page_t0),
+            core::str::from_utf8(line).unwrap_or("?"),
+            if done { "" } else { " (not finished)" }
+        );
+    }
+
+    static BSS: rt::Slot<Bss> = rt::Slot::new();
+    static SESSION: rt::Slot<Session<'static>> = rt::Slot::new();
+
+    /// A payload into the stack. Never inlined, like [`net_poll`]: the
+    /// stack's frames are live only while it runs, not reserved in
+    /// `serve_until`'s beside the session's (the X51v's run measured
+    /// 12.8 KiB deep with them together, 2026-12-09).
+    #[inline(never)]
+    fn net_input(t: u16, p: &[u8], now: u64) {
+        NET.with(|net| net.input(t, p, now));
+    }
+
+    /// The stack's next packet into `pkt`.
+    #[inline(never)]
+    fn net_poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
+        NET.with(|net| net.poll(now, pkt))
     }
 
     /// A writer into a fixed buffer (the request's line).
@@ -551,13 +679,29 @@ mod image {
         }
         let t0 = rt::ticks();
         let mut counts = Counts::default();
-        let (mut s, a) = Session::start(
-            (sta, &bss, our_rsn),
-            secret,
-            (snonce, xid, None),
-            0,
-            &mut bufs.out,
-        );
+        // the network and the session in static slots, off `run`'s frame
+        // (1.6 KiB that the join's deepest path otherwise carries: the
+        // X51v measured 12.4 KiB deep with it there, 2026-12-09)
+        let Some(bss) = BSS.put_with(|| bss) else {
+            return;
+        };
+        let bss: &'static Bss = bss;
+        let mut a = None;
+        let Some(s) = SESSION.put_with(|| {
+            let (s, first) = Session::start(
+                (sta, bss, our_rsn),
+                secret,
+                (snonce, xid, None),
+                0,
+                &mut bufs.out,
+            );
+            a = Some(first);
+            s
+        }) else {
+            return;
+        };
+        let Some(a) = a else { return };
+        let mut s = s;
         radio::first(&mut r, a, &bufs.out, &mut |_| {}, &mut counts);
         let mut joined_ms = None;
         let mut lease = None;
@@ -703,104 +847,13 @@ mod image {
             n.set_mac(sta);
             n.set_lease(Some(l));
         });
-        let mut draw16 = || rng.as_mut().map_or([0x52; 32], Generator::bytes32);
-        let r16 = draw16();
-        let id = u16::from_le_bytes([r16[0], r16[1]]);
-        let case = u64::from_le_bytes([
-            r16[2], r16[3], r16[4], r16[5], r16[6], r16[7], r16[8], r16[9],
-        ]);
-        // ports from the dynamic range (RFC 6335), random
-        let dport = 49_152 | u16::from_le_bytes([r16[10], r16[11]]) & 0x3FFF;
-        let tport = 49_152 | u16::from_le_bytes([r16[12], r16[13]]) & 0x3FFF;
-        let iss = u32::from_le_bytes([r16[14], r16[15], r16[16], r16[17]]);
-        let lookup_t0 = rt::ticks();
-        let mut name = None;
-        if NET
-            .with(|n| n.resolve("example.com", (id, case, dport)))
-            .is_ok()
-        {
-            let limit = us_since(t0) / 1000 + 4 * ANSWER_MS;
-            serve_until(
-                &mut r,
-                &mut s,
-                (bufs, t0, &mut counts),
-                limit,
-                &mut |_| false,
-                &mut |n| {
-                    name = n.resolved();
-                    name.is_some()
-                },
-            );
-        }
-        let _ = match name {
-            Some(Ok(a)) => writeln!(
-                out,
-                "  example.com is {}.{}.{}.{} ({} us)",
-                a[0],
-                a[1],
-                a[2],
-                a[3],
-                us_since(lookup_t0)
-            ),
-            other => writeln!(out, "  example.com not looked up: {other:?}"),
-        };
-        let page_t0 = rt::ticks();
-        let (mut bytes, mut first) = (0usize, [0u8; 40]);
-        let mut first_n = 0;
-        let mut sent = false;
-        let mut done = false;
-        if let Some(c) = NET.with(|n| n.connect((gw, 80), tport, iss)) {
-            let mut ask = [0u8; 64];
-            let mut w = Cursor(&mut ask, 0);
-            let _ = write!(
-                w,
-                "GET / HTTP/1.0\r\nHost: {}.{}.{}.{}\r\n\r\n",
-                gw[0], gw[1], gw[2], gw[3]
-            );
-            let asked = w.1;
-            let limit = us_since(t0) / 1000 + 3 * ANSWER_MS;
-            serve_until(
-                &mut r,
-                &mut s,
-                (bufs, t0, &mut counts),
-                limit,
-                &mut |_| false,
-                &mut |n| {
-                    let Some(t) = n.tcp(c) else { return true };
-                    if !sent && t.state() == State::Established {
-                        sent = t.write(&ask[..asked]) == asked;
-                    }
-                    let mut b = [0u8; 256];
-                    loop {
-                        let k = t.read(&mut b);
-                        if k == 0 {
-                            break;
-                        }
-                        let room = (first.len() - first_n).min(k);
-                        first[first_n..first_n + room].copy_from_slice(&b[..room]);
-                        first_n += room;
-                        bytes += k;
-                    }
-                    // the page ends when the router closes its side
-                    if matches!(t.state(), State::CloseWait | State::Closed(_)) {
-                        t.close();
-                        done = true;
-                    }
-                    done
-                },
-            );
-            NET.with(|n| n.release(c));
-        }
-        let line = first[..first_n]
-            .split(|&b| b == b'\r' || b == b'\n')
-            .next()
-            .unwrap_or(&[]);
-        let _ = writeln!(
+        let r16 = rng.as_mut().map_or([0x52; 32], Generator::bytes32);
+        fetch(
             out,
-            "  the router's page: {bytes} bytes in {} us, \"{}\"{}",
-            us_since(page_t0),
-            core::str::from_utf8(line).unwrap_or("?"),
-            if done { "" } else { " (not finished)" }
+            (&mut r, &mut s),
+            (&mut *bufs, t0, &mut counts),
+            gw,
+            r16,
         );
         // the idle: the ring served from the line, the processor asleep
         NAPS.with(|n| *n = (0, 0, 0, 0));

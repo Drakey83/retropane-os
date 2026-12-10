@@ -77,8 +77,11 @@ pub struct Stack<const N: usize, const TX: usize, const RX: usize> {
     socks: [Option<Tcp<TX, RX>>; N],
     query: Option<Query>,
     resolved: Option<Result<Ip, Error>>,
-    /// An echo answer waiting: to whom, the packet, its length.
-    echo: Option<(Ip, [u8; ECHO_MAX], usize)>,
+    /// An echo answer waiting: to whom and its length; the packet in
+    /// `echo_buf` (built there, never on the stack: the X51v's run
+    /// measured it, 2026-12-09).
+    echo: Option<(Ip, usize)>,
+    echo_buf: [u8; ECHO_MAX],
     id: u16,
     /// What it has done.
     pub stats: Stats,
@@ -100,6 +103,7 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
             query: None,
             resolved: None,
             echo: None,
+            echo_buf: [0; ECHO_MAX],
             id: 1,
             stats: Stats {
                 taken: 0,
@@ -222,12 +226,11 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
                     && !broadcast
                     && self.echo.is_none()
                 {
-                    let mut b = [0u8; ECHO_MAX];
                     self.id = self.id.wrapping_add(1);
-                    if let Some(n) =
-                        ip::echo(&mut b, (l.addr, p.src), true, (ident, seq), self.id, data)
+                    let b = &mut self.echo_buf;
+                    if let Some(n) = ip::echo(b, (l.addr, p.src), true, (ident, seq), self.id, data)
                     {
-                        self.echo = Some((p.src, b, n));
+                        self.echo = Some((p.src, n));
                         self.stats.echoed += 1;
                     }
                 }
@@ -301,11 +304,10 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
     pub fn poll(&mut self, now: u64, out: &mut [u8]) -> Option<(Mac, u16, usize)> {
         let l = self.lease?;
         // an echo answer first
-        if let Some((to, b, n)) = &self.echo {
-            let (to, n) = (*to, *n);
+        if let Some((to, n)) = self.echo {
             match self.hop(to, now) {
                 Ok(mac) if n <= out.len() => {
-                    out[..n].copy_from_slice(&b[..n]);
+                    out[..n].copy_from_slice(&self.echo_buf[..n]);
                     self.echo = None;
                     return Some((mac, ethertype::IPV4, n));
                 }

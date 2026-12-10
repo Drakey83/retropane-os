@@ -109,7 +109,12 @@ computes (`Link::due_us`), not a polling interval someone can raise.
   step 7 looks a name up and reads the gateway's web page over TCP; the
   emulator's access point answers both (`emu-wifinet` passed
   2026-12-09). The stack lives in a `static` built at compile time, so its
-  sockets' 13 KiB never pass through the stack. Then the shell (the Today image) carrying the Weather app's
+  sockets' 13 KiB never pass through the stack. **Proven on the X51v
+  2026-12-09** (wifinet-2 to -5, the owner's network): example.com looked
+  up through the router in 63 to 103 ms, the router's page read over our
+  TCP (345 bytes, its 301), 10 of 10 pings, 98% asleep while idle; the
+  deepest stack 11.5 of 16 KiB once the session, the stack's calls and
+  step 7 kept their own frames (12.8 KiB before). Then the shell (the Today image) carrying the Weather app's
   requests over Wi-Fi as it does over the dock's relay today (HTTPS waits
   on TLS, the owner's sheet item 10).
 - **S4.** Winsock in the CE Personality over S3's sockets.

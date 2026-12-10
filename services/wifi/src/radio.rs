@@ -84,6 +84,7 @@ pub fn first<A: Air>(
 /// empty (at most [`MAX_TAKEN`]), then the clock. `rx` holds a received
 /// frame, `out` what is sent; `to` takes each payload for the stack and
 /// each event, in the order they happened.
+#[inline(never)]
 pub fn serve<A: Air>(
     air: &mut A,
     s: &mut Session<'_>,
