@@ -12,8 +12,11 @@
 //!   stored size, name VA, data VA).
 //! * Module sections live at `o32_dataptr`. Sections flagged
 //!   `IMAGE_SCN_COMPRESSED`, and files whose stored size differs from their
-//!   real size, use Windows CE's ROM compression, which romdump does not
-//!   implement. On the X51v the main XIP (0x23) is entirely uncompressed.
+//!   real size, use Windows CE's ROM compression ([`crate::cecompr`]).
+//!   On the X51v the main XIP (0x23) is entirely uncompressed; WM2003 images
+//!   (the X50v's A04) compress most files and many sections.
+//! * WM2003 images don't keep the `ROMHDR`'s image offset at 0x48: it is
+//!   found from its virtual address instead ([`Xip::parse`]).
 
 use crate::Error;
 use crate::bytes::{slice, u16_at, u32_at};
@@ -32,8 +35,11 @@ pub struct XipSection {
     pub offset: usize,
     /// Stored length.
     pub len: usize,
-    /// Stored with ROM compression (not supported).
+    /// Stored with ROM compression.
     pub compressed: bool,
+    /// The section's size in memory (`o32_vsize`), the most a compressed
+    /// one expands to.
+    pub real: usize,
 }
 
 /// What an XIP entry is.
@@ -81,7 +87,15 @@ impl<'a> Xip<'a> {
         if slice(image, 0x40, 4)? != b"ECEC" {
             return Err(Error::Format("not an XIP image (no ECEC signature)".into()));
         }
+        let va = u32_at(image, 0x44)?;
         let rh = u32_at(image, 0x48)? as usize;
+        let placed = u32::try_from(rh)
+            .is_ok_and(|r| u32_at(image, rh + 0x08).is_ok_and(|pf| pf.checked_add(r) == Some(va)));
+        let rh = if placed {
+            rh
+        } else {
+            Self::find_romhdr(image, va)?
+        };
         if rh + ROMHDR_SIZE > image.len() {
             return Err(Error::Truncated(rh));
         }
@@ -123,6 +137,7 @@ impl<'a> Xip<'a> {
             let mut sections = Vec::with_capacity(objcnt);
             for j in 0..objcnt {
                 let o = o32 + j * O32_SIZE;
+                let vsize = u32_at(image, o)? as usize;
                 let psize = u32_at(image, o + 8)? as usize;
                 let dataptr = u32_at(image, o + 12)?;
                 let flags = u32_at(image, o + 20)?;
@@ -131,6 +146,7 @@ impl<'a> Xip<'a> {
                     offset,
                     len: psize,
                     compressed: flags & SCN_COMPRESSED != 0,
+                    real: vsize,
                 });
             }
             items.push(XipItem {
@@ -153,6 +169,21 @@ impl<'a> Xip<'a> {
         Ok(Self { image, items })
     }
 
+    /// The `ROMHDR`'s image offset from its virtual address `va`: the
+    /// offset `o` where the header's `physfirst` (+8) is `va - o`, the
+    /// image's base address.
+    fn find_romhdr(image: &[u8], va: u32) -> Result<usize, Error> {
+        (0x80..image.len().saturating_sub(ROMHDR_SIZE))
+            .step_by(4)
+            .find(|&o| {
+                u32::try_from(o).is_ok_and(|o32| {
+                    va.checked_sub(o32)
+                        .is_some_and(|base| u32_at(image, o + 8).is_ok_and(|pf| pf == base))
+                })
+            })
+            .ok_or_else(|| Error::Format(format!("ROMHDR at {va:#x} not found")))
+    }
+
     /// Finds an item by name, case-insensitively.
     #[must_use]
     pub fn find(&self, name: &str) -> Option<&XipItem> {
@@ -169,19 +200,22 @@ impl<'a> Xip<'a> {
                 real,
                 stored,
             } => {
-                if real != stored {
-                    return Err(Error::Format("ROM-compressed file (unsupported)".into()));
+                let data = slice(self.image, *offset, *stored)?;
+                if real == stored {
+                    Ok(data.to_vec())
+                } else {
+                    crate::cecompr::decompress(data, *real)
                 }
-                Ok(slice(self.image, *offset, *real)?.to_vec())
             }
             XipKind::Module { header, sections } => {
                 let bodies = sections
                     .iter()
                     .map(|s| {
+                        let data = slice(self.image, s.offset, s.len)?;
                         if s.compressed {
-                            Err(Error::Format("ROM-compressed section (unsupported)".into()))
+                            crate::cecompr::decompress(data, s.real)
                         } else {
-                            Ok(slice(self.image, s.offset, s.len)?.to_vec())
+                            Ok(data.to_vec())
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -206,6 +240,7 @@ mod tests {
         let mut d = vec![0u8; 0x1000];
         d[0x40..0x44].copy_from_slice(b"ECEC");
         let rh = 0x100;
+        put(&mut d, 0x44, BASE + rh as u32);
         put(&mut d, 0x48, rh as u32);
         put(&mut d, rh + 0x08, BASE);
         put(&mut d, rh + 0x10, 1);
@@ -255,11 +290,20 @@ mod tests {
     }
 
     #[test]
-    fn compressed_items_are_reported_not_misread() {
+    fn damaged_compressed_items_are_reported_not_misread() {
         let d = image(true);
         let xip = Xip::parse(&d).unwrap();
         assert!(xip.extract(xip.find("f.txt").unwrap()).is_err());
         assert!(xip.extract(xip.find("m.dll").unwrap()).is_err());
+    }
+
+    #[test]
+    fn finds_the_romhdr_when_its_offset_is_not_kept() {
+        // WM2003 (Dell's X50v A04): 0x48 holds no offset.
+        let mut d = image(false);
+        put(&mut d, 0x48, 0);
+        let xip = Xip::parse(&d).unwrap();
+        assert_eq!(xip.extract(xip.find("f.txt").unwrap()).unwrap(), b"abc");
     }
 
     #[test]

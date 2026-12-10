@@ -25,6 +25,13 @@ Verified on LennySh WM6.1 A08 and L11 images: all 1,025 / 997 items extract.
 and the kernel XIP (type `0x22`, 25 modules) then read as on the X51v. Its
 update-loader XIP isn't placed yet (skipped with a note).
 
+**Dell's WM2003SE update images** (`ROM/English/Axim*_A0x*.IMG` inside the
+system updates such as R101809, first read 2026-12-09): the file is XORed
+with a 64-byte key (found from the image's own padding, `src/dellimg.rs`),
+then flat XIP regions one after another. Their files and many module
+sections use Windows CE's ROM compression: 4 KiB LZX blocks behind a table
+of 3-byte offsets (`src/cecompr.rs`). `romdump flat` lists or extracts them.
+
 ## Usage
 
 ```bash
@@ -33,6 +40,8 @@ cargo run -p romdump -- list    local/rom/image.nb0
 cargo run -p romdump -- extract local/rom/image.nb0 local/drivers ddi_2700g.dll libGLES_CL.dll
 cargo run -p romdump -- extract local/rom/image.nb0 local/imgfs        # everything
 cargo run -p romdump -- header  local/rom/image.nb0 ddi_2700g.dll
+cargo run -p romdump -- flat    local/rom/AximX50v_A04EN.IMG                 # list
+cargo run -p romdump -- flat    local/rom/AximX50v_A04EN.IMG local/x50v-a04  # extract
 ```
 
 **Keep all input and output under `local/`** (it's git-ignored). ROM images and

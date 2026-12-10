@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 pub mod bytes;
+pub mod cecompr;
+pub mod dellimg;
 pub mod flash;
 pub mod imgfs;
 pub mod nb0;

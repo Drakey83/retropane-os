@@ -5,6 +5,8 @@
 //! romdump list    <image.nb0>                  every file and module (IMGFS and XIP)
 //! romdump extract <image.nb0> <out> [names…]   extract files/modules (all if no names)
 //! romdump header  <image.nb0> <module>         hex dump of an IMGFS module's header blob
+//! romdump flat    <rom> <out> [names…]          a flat ROM of XIP regions (Dell's WM2003
+//!                                              .IMG unscrambled first): list, or extract
 //! ```
 
 #![forbid(unsafe_code)]
@@ -14,13 +16,14 @@ use std::process::ExitCode;
 
 use romdump::imgfs::{Imgfs, Kind};
 use romdump::xip::{Xip, XipKind};
-use romdump::{Error, flash, nb0, pe};
+use romdump::{Error, dellimg, flash, nb0, pe};
 
 const USAGE: &str = "usage:
   romdump info    <image.nb0>
   romdump list    <image.nb0>
   romdump extract <image.nb0> <out-dir> [name ...]
-  romdump header  <image.nb0> <module>";
+  romdump header  <image.nb0> <module>
+  romdump flat    <rom|dell.IMG> [<out-dir> [name ...]]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +34,8 @@ fn main() -> ExitCode {
             Rom::load(image).and_then(|r| r.extract(out, names))
         }
         ["header", image, module] => Rom::load(image).and_then(|r| r.header(module)),
+        ["flat", image] => flat(image, None, &[]),
+        ["flat", image, out, ref names @ ..] => flat(image, Some(out), names),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -43,6 +48,65 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Lists (no `out`) or extracts a flat ROM's XIP regions: every module and
+/// file, or only `names`. A Dell `.IMG` is unscrambled first.
+fn flat(path: &str, out: Option<&str>, names: &[&str]) -> Result<(), Error> {
+    let raw = std::fs::read(path)?;
+    let rom = if dellimg::is_dell(&raw) {
+        raw
+    } else {
+        let rom = dellimg::unscramble(&raw);
+        if !dellimg::is_dell(&rom) {
+            return Err(Error::Format(
+                "neither a flat Dell ROM nor a Dell .IMG".into(),
+            ));
+        }
+        rom
+    };
+    if let Some(out) = out {
+        std::fs::create_dir_all(out)?;
+    }
+    let (mut done, mut failed) = (0, 0);
+    for start in dellimg::regions(&rom) {
+        let xip = match Xip::parse(&rom[start..]) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("romdump: region at {start:#x}: {e}");
+                continue;
+            }
+        };
+        for item in &xip.items {
+            if !names.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&item.name)) {
+                continue;
+            }
+            let Some(out) = out else {
+                let (kind, size) = match &item.kind {
+                    XipKind::Module { sections, .. } => {
+                        ("module", sections.iter().map(|s| s.real).sum::<usize>())
+                    }
+                    XipKind::File { real, .. } => ("file", *real),
+                };
+                println!("{start:#09x} {kind:6} {size:9} {}", item.name);
+                continue;
+            };
+            match xip.extract(item) {
+                Ok(bytes) => {
+                    std::fs::write(Path::new(out).join(&item.name), bytes)?;
+                    done += 1;
+                }
+                Err(e) => {
+                    eprintln!("romdump: {}: {e}", item.name);
+                    failed += 1;
+                }
+            }
+        }
+    }
+    if out.is_some() {
+        println!("{done} extracted, {failed} failed");
+    }
+    Ok(())
 }
 
 /// A loaded image and its partitions.
