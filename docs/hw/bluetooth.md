@@ -145,6 +145,37 @@ us; each is a thing to check on the X51v:
 | HFP/HSP needed the question answered whether call audio goes to the radio's PCM port directly or through an SCO driver | open (also our PCM question, ADR-0033 P-S0) | P-S5 |
 | Working on 0.3: DUN, PAN, OBEX, ActiveSync, serial, keyboard; audio not | claim | HID keyboards ran on this radio under Widcomm |
 
+### The v0.5 package read against Dell's (2026-12-09, R654; REA and a script diff, static)
+
+The package itself (`BroadcomBluetoothStackX51V05.zip`, 3.3 MB, the thread's last release),
+`BTSpeedSwitcher.zip` and Menneisyys' `FlowControlHack.reg` were fetched through the
+Internet Archive (the hosts are long gone); the two separate patches (`Coexistance3.zip`,
+`hfphsp.zip`) were not archived, but 0.38 folded both in. Kept under `local/re/bt-widcomm-0.5/`.
+
+| Finding | Status | Source |
+|---|---|---|
+| **v0.5 does not use the X51v's own radio script.** It ships HTC's `MkSpk100.bts` ("HTC_P10.3", 2005-02, the same BRF6150 2.12 ROM) where Dell's ROM has TI's `TIInit_3_3_48.bts` ("P3.12", 2005-04). Same 47-ish commands, but 14 of the ROM patch writes (`0xFF05`, TI's firmware fixes in the radio's RAM) differ: a different, earlier patch set | confirmed (both scripts listed with `bts.py`, diffed) | (D) and the package |
+| **HTC's script drives HTC's own call codec**: six `0xFE0E` writes over the radio's I2C pins to a TLV320AIC1110 (address `0x71`), a part the X51v doesn't have. Dell's script sends none | confirmed (the script's own comments) | as above |
+| HTC's script never raises the baud rate; Widcomm sends `0xFF36` itself from the registry (`ShiftCommand` = `36 FF 04 00 10 0E 00`, 921,600; `ShiftSpeed`). **BTSpeedSwitcher only rewrites those two values** to 460,800; the FlowControl fix sets `FlowControl=0` | confirmed (registry in the CAB, the tool's strings, the .reg) | the package |
+| Extra in HTC's: `0xFE02 01` "change to long buffers" then `HCI_Read_Buffer_Size` ("specific demand from Widcomm"); `0xFF1D` "power level 7"; `0xFE24 01 01` (unknown); `0xFE15` sent once, fixed "Wi-Fi on" | confirmed (script) | as above |
+| Dell sends `0xFE15` live, on/off as Wi-Fi changes (above), where HTC's script pins it on | confirmed | (D) `BTHCI.dll` and the script |
+| **Call audio routing**: v0.5's `MkSpk_PCM_Routing.dll` (`SetAudioRouting(on)`) opens `WAV1:` and sends Dell's audio driver its private request `0x1D000C` with sub-codes `0x75` and `0x74`. In Dell's `wavedev.dll` (A08) `0x75` calls the codec object's method at vtable `+0x34` (both on and off take the same path) and `0x74` returns 8, not supported. So the X51v's call audio goes radio PCM → the WM8750 via Dell's audio driver, switched by that one method | confirmed (code, both sides); what `+0x34` writes to the WM8750 is the next read | REA: `MkSpk_PCM_Routing` `0x101008`; `wavedev` `0x2460c58`, `0x2463ea4` |
+| v0.5's defaults: the serial port service with **authentication and encryption off**, discoverable | confirmed (registry) | the package |
+| `brcmradioinit.dll` is Broadcom-radio code (mini-driver download, BD_ADDR write), unused on the TI radio | confirmed (strings) | the package |
+
+**Rule 0, what we take** (Claude's call, the owner's delegation 2026-11-30):
+
+- *Theirs:* another phone's script and codec writes, an older radio patch, the speed fixed in the registry and lowered or run without flow control when A2DP hung, coexistence pinned on, security off.
+- *Dell's:* the right script for this board and live coexistence, inside a polling thread.
+- *Ours:*
+  1. **Dell's P3.12 script**, the board's own and the newer patch set, with HTC's codec writes left out. HTC's `0xFE15` line is not ours: it is sent live.
+  2. **Coexistence from the Wi-Fi service's own state** (we know the radio's power exactly, no polling): `0xFE15` on every Wi-Fi on/off, and when a Wi-Fi channel is known, AFH's channel map (`HCI_Set_AFH_Host_Channel_Classification`) marks that channel's 22 MHz bad. Both vendors use only the first.
+  3. **Long buffers tried and measured**: `0xFE02 01`, then `HCI_Read_Buffer_Size` before and after. Keep it if the ACL buffers grow and A2DP's throughput rises (P-S4).
+  4. **Transmit power per link from RSSI** (`HCI_Read_RSSI`; TI's power-table commands) instead of HTC's fixed level 7: range when needed, battery the rest of the time (R659).
+  5. **921,600 baud with flow control kept on.** The A2DP hang goes to P-S4's first check: count overruns and stalls in a long stream and find the cause in our BTUART/DMA driver. Neither of their workarounds (half the speed, or no flow control) is acceptable.
+  6. **Call audio**: read what Dell's codec method `+0x34` writes (its WM8750 registers) and do that from our audio service when a hands-free link opens (P-S5).
+  7. **Security**: PIN pairing on links we start or the owner allows; R11's profile list. The serial port is never offered on the built-in radio.
+
 ## USB host
 
 | Fact | Confidence | Evidence |
