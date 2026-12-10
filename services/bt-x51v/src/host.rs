@@ -56,6 +56,8 @@ pub struct Polled {
     pub data: Option<(u16, usize)>,
     /// The radio's buffers this packet freed.
     pub completed: u16,
+    /// A voice (SCO) packet came: [`Host::voice`] reads it (P-S5).
+    pub voice: bool,
 }
 
 /// The host's state for one link.
@@ -71,6 +73,9 @@ pub struct Host {
     /// The last packet from the radio.
     pub pkt: [u8; PACKET],
     out: [u8; 300],
+    /// The last packet `poll` read, when an event: its length in `pkt`
+    /// (0 otherwise), for an inquiry beside the links.
+    last: usize,
     acl: [u8; 300],
     /// The link's handle, once connected.
     pub handle: Option<u16>,
@@ -92,6 +97,44 @@ impl Default for Host {
     }
 }
 
+#[cfg(target_os = "none")]
+impl Host {
+    /// Made straight into `slot` (its 3 KB of buffers never on the stack:
+    /// the OS's service, R667).
+    pub fn make(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Host {
+            links: Links::new(),
+            bonds: rp_bt::bonds::Store::new(),
+            l2cap: Link::new(Transport::BuiltIn),
+            frames: Reassembly::new(),
+            pkt: @each 0,
+            out: @each 0,
+            last: 0,
+            acl: @each 0,
+            handle: None,
+            acl_max: 0,
+            credits: 0,
+            echo_back: 0,
+            echo_bytes: 0,
+            echo_refused: 0,
+        })
+    }
+
+    /// Back to nothing connected, the bonds and buffers kept.
+    pub fn reset(&mut self) {
+        self.links = Links::new();
+        self.l2cap = Link::new(Transport::BuiltIn);
+        self.frames.clear();
+        self.last = 0;
+        self.handle = None;
+        self.acl_max = 0;
+        self.credits = 0;
+        self.echo_back = 0;
+        self.echo_bytes = 0;
+        self.echo_refused = 0;
+    }
+}
+
 impl Host {
     /// Nothing connected (built at compile time: its buffers belong in a
     /// `static`).
@@ -104,6 +147,7 @@ impl Host {
             frames: Reassembly::new(),
             pkt: [0; PACKET],
             out: [0; 300],
+            last: 0,
             acl: [0; 300],
             handle: None,
             acl_max: 0,
@@ -245,26 +289,8 @@ impl Host {
         frame: &mut [u8; FRAME],
     ) -> bool {
         let _ = writeln!(out, "  {PIN_NOTICE}");
-        let mut p = [0u8; 16];
-        let len = pin.len().min(16);
-        p[..len].copy_from_slice(&pin[..len]);
-        self.links.pair(Some(Pairing {
-            addr: Some(f.addr),
-            pin: p,
-            len: len as u8,
-        }));
-        let n = match self
-            .links
-            .connect(&f.addr, f.scan_mode, Some(f.clock), &mut self.out)
-        {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = writeln!(out, "  could not page it: {e:?}");
-                return false;
-            }
-        };
-        if port.send(&self.out[..n]).is_err() {
-            let _ = writeln!(out, "  the radio is gone");
+        if let Err(why) = self.page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin) {
+            let _ = writeln!(out, "  {why}");
             return false;
         }
         let t0 = rt::ticks();
@@ -312,6 +338,76 @@ impl Host {
             us_since(t0) / 1_000_000
         );
         false
+    }
+
+    /// Pages `addr` to pair with `pin`, without waiting: the link's
+    /// progress (connected, bonded, secure, refused, gone) comes through
+    /// [`Host::poll`]'s notes. Pairing stays open to `addr` alone until
+    /// [`Host::end_pairing`].
+    pub fn page_to_pair(
+        &mut self,
+        port: &mut Uart,
+        addr: &Addr,
+        scan_mode: u8,
+        clock: u16,
+        pin: &[u8],
+    ) -> Result<(), &'static str> {
+        let mut p = [0u8; 16];
+        let len = pin.len().min(16);
+        p[..len].copy_from_slice(&pin[..len]);
+        self.links.pair(Some(Pairing {
+            addr: Some(*addr),
+            pin: p,
+            len: len as u8,
+        }));
+        let n = self
+            .links
+            .connect(addr, scan_mode, Some(clock), &mut self.out)
+            .map_err(|_| "could not page it")?;
+        port.send(&self.out[..n]).map_err(|_| "the radio is gone")
+    }
+
+    /// Pairing closed: only bonded devices are taken again.
+    pub fn end_pairing(&mut self) {
+        self.links.pair(None);
+    }
+
+    /// The last packet [`Host::poll`] read, when it was an event (H4 `04`
+    /// first): an inquiry under way reads its results from it.
+    #[must_use]
+    pub fn last_event(&self) -> Option<&[u8]> {
+        (self.last > 0 && self.pkt[0] == h4::EVENT).then(|| &self.pkt[..self.last])
+    }
+
+    /// The voice packet the last poll read (without H4's type byte: its
+    /// handle, length and samples; `rp_bt::sco::read`), P-S5.
+    #[must_use]
+    pub fn voice(&self) -> Option<&[u8]> {
+        (self.last > 0 && self.pkt[0] == h4::SCO).then(|| &self.pkt[1..self.last])
+    }
+
+    /// Sends one voice packet (`rp_bt::sco::packet`'s bytes), P-S5. The
+    /// BRF6150 keeps no SCO flow control by default: the caller paces the
+    /// packets at the voice's own rate.
+    pub fn send_voice(&mut self, port: &mut Uart, packet: &[u8]) {
+        let n = packet.len().min(self.acl.len() - 1);
+        self.acl[0] = h4::SCO;
+        self.acl[1..=n].copy_from_slice(&packet[..n]);
+        let _ = port.send(&self.acl[..=n]);
+    }
+
+    /// Sends an HCI command (its answer comes through [`poll`](Self::poll)
+    /// and [`last_event`](Self::last_event)).
+    pub fn command(&mut self, port: &mut Uart, opcode: u16, params: &[u8]) {
+        if let Some(n) = rp_drv_brf6150::command(opcode, params, &mut self.out) {
+            let _ = port.send(&self.out[..n]);
+        }
+    }
+
+    /// The link's ACL handle, once connected.
+    #[must_use]
+    pub fn handle(&self) -> Option<u16> {
+        self.handle
     }
 
     /// Asks the device for a channel to `psm`: this host's CID.
@@ -374,14 +470,17 @@ impl Host {
     /// answers sent), signalling to L2CAP once the link is secure, any
     /// other whole frame into `frame` for the caller. `None` when nothing
     /// came.
+    #[inline(never)]
     pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
         let n = match port.framed(&mut self.pkt, ms) {
             Ok(Some(n)) => n,
             _ => return None,
         };
         let mut got = Polled::default();
+        self.last = 0;
         match self.pkt[0] {
             h4::EVENT => {
+                self.last = n;
                 got.completed = completed(&self.pkt[..n]);
                 self.credits = self.credits.saturating_add(got.completed);
                 let mut k = 0;
@@ -406,6 +505,10 @@ impl Host {
                         _ => {}
                     }
                 }
+            }
+            h4::SCO => {
+                self.last = n;
+                got.voice = true;
             }
             h4::ACL => {
                 let pkt = self.pkt;

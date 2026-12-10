@@ -990,8 +990,20 @@ pub const BUDGETS: &[Budget] = &[
         // store (ChaCha20-Poly1305, FAT writes), the pointer on the cursor
         // plane; the Bluetooth crates built for size (8.7 KB less than at
         // level 3; the service made in its slot, never on the 40 KiB stack);
-        // 1,439,892 B measured (+54,156).
-        max_load: 1410 * 1024,
+        // 1,439,892 B measured (+54,156). 1433 KiB the same day (Claude's
+        // call, the same delegation, R667): pairing inside the OS, from the
+        // Wireless app: the search (inquiry and names) and the pairing
+        // without blocking, the app-to-radio link through the shell, the
+        // radio switched on and off within a run (the bring-up split in
+        // two, the BTUART given back), ADR-0029's generator (source A's
+        // pool and its health tests, 5 KB), the bond's name, the store read
+        // and sealed through the radio's scratch; every new part out of
+        // line and built for size; 1,466,908 B measured (+27,016). 1438
+        // KiB the same day (Claude's call, R667): the generator seeded a
+        // slice a pass beside the search (quality audit C113), and a
+        // controller paired in the OS reading its SDP record into its bond
+        // (its layout); 1,471,160 B measured.
+        max_load: 1438 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1066,8 +1078,12 @@ pub const BUDGETS: &[Budget] = &[
         // 319 KiB on 2026-12-10 (Claude's call, the same delegation,
         // R667): Bluetooth input's state in a slot (the host's packet and
         // frame, four bonds with their descriptors, the port's framer),
-        // 7.5 KB; 326,156 B measured.
-        max_zero: 319 * 1024,
+        // 7.5 KB; 326,156 B measured. 321 KiB the same day (Claude's
+        // call, R667's pairing): the search's 16 devices and their
+        // numbers in the slot, the generator, the app link's queue;
+        // 328,500 B measured. 322 KiB with the seeding's state (its pool)
+        // and the SDP read's place; 328,692 B measured.
+        max_zero: 322 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1607,7 +1623,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-btstart",
         max_load: 88 * 1024,
-        max_zero: 20 * 1024,
+        // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
+        // script read under the bring-up (the stack rule); 24,480 B.
+        max_zero: 24 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up
@@ -1633,6 +1651,17 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-bta2dp",
         max_load: 148 * 1024,
         max_zero: 24 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Bluetooth's call audio step (ADR-0033 P-S5): rp-bta2dp's host,
+    // RFCOMM, the audio gateway (rp_bt::hfp), the voice link and its
+    // tone and level (rp_bt::sco). Set at its first build (2026-12-10,
+    // test image; Claude's call): 131,496 B measured, 24,480 B zeroed
+    // (the 20 KiB stack), +~10%.
+    Budget {
+        image: "rp-bthfp",
+        max_load: 144 * 1024,
+        max_zero: 27 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's power on its own (R667): bring_up with Dell's power-up

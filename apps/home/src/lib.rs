@@ -692,6 +692,8 @@ impl Pages {
         };
         let mut d = [0u8; 4];
         match self.page {
+            // R663: a line that only restates the page goes in the plain look.
+            GAMES if kit::plain() => {}
             GAMES => put(b"Half-Life, in Game Mode"),
             APPLICATIONS => {
                 put(num(PROGRAMS.len(), &mut d));
@@ -717,6 +719,7 @@ impl Pages {
                 put(b" ");
                 put(num(usize::from(dt.day), &mut d));
             }
+            _ if kit::plain() => {}
             _ => put(b"Status, and all of Settings"),
         }
         *out = Text::of(&b[..n]);

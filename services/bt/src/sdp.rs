@@ -267,6 +267,22 @@ pub fn psm(record: &[u8]) -> Option<u16> {
     })
 }
 
+/// A record's RFCOMM server channel (a headset's hands-free or headset
+/// service), from its protocol list's RFCOMM entry (UUID 0x0003).
+pub fn rfcomm_channel(record: &[u8]) -> Option<u8> {
+    let Element::Seq(protos) = attribute(record, attr::PROTOCOLS)? else {
+        return None;
+    };
+    items(protos).find_map(|p| {
+        let Ok(Element::Seq(p)) = p else { return None };
+        let mut f = items(p);
+        match (f.next()?, f.next()?) {
+            (Ok(Element::Uuid(0x0003)), Ok(Element::Uint(n))) => u8::try_from(n).ok(),
+            _ => None,
+        }
+    })
+}
+
 /// A HID record's report descriptor: the first entry of type `0x22` in
 /// its descriptor list.
 pub fn hid_report_descriptor(record: &[u8]) -> Option<&[u8]> {

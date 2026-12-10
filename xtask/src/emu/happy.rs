@@ -136,7 +136,7 @@ impl Model {
 /// own, with the owner's `valve` and the emulator's end on its line) when
 /// both are here, else the probe as Half-Life's file, written to `sd`.
 /// What the game is.
-fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
+fn card(root: &Path, sd: &Path, more: &[(&str, Vec<u8>)]) -> Result<&'static str, String> {
     let built = crate::osbuild::dir(root);
     let mut files = Vec::new();
     files_under(&built, "", &mut files);
@@ -197,6 +197,9 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
         }
         put(name, &data)?;
     }
+    for (name, data) in more {
+        put(name, data)?;
+    }
     // The clock at noon, as every walk-through card's (`apps::NOON`):
     // without a time file the build's minute started it, and a build made
     // at 6:02 PM went dark two minutes in, mid-check.
@@ -212,6 +215,294 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
     }
     std::fs::write(sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
     Ok(game)
+}
+
+/// The Wireless app as the OS shows it, played beside the emulator (as
+/// [`Model`] is Settings): where each target is drawn.
+struct Radio {
+    app: Box<rp_app_wireless::Wireless>,
+    cx: rp_app::Ctx<'static>,
+}
+
+impl Radio {
+    /// Opened from Settings' Bluetooth row: its Bluetooth page, the radio
+    /// off (nothing bonded on the card).
+    fn new() -> Self {
+        let mut app = Box::new(rp_app_wireless::Wireless::new(
+            rp_app_wireless::Layout::Tabs,
+            false,
+            false,
+        ));
+        app.show_tab(rp_app_wireless::Radio::Bluetooth);
+        app.radio_note(rp_app::radio::Note::Radios {
+            wifi: false,
+            bt: false,
+        });
+        let mut m = Self {
+            app,
+            cx: crate::app_mockups::mock_ctx(),
+        };
+        m.draw();
+        m
+    }
+
+    fn draw(&mut self) {
+        let mut f = Box::new(rp_draw::Frame::new());
+        self.app.draw(&mut f, &self.cx);
+    }
+
+    /// The radios' word, given to the model as the OS gives it.
+    fn note(&mut self, n: rp_app::radio::Note) {
+        self.app.radio_note(n);
+        self.draw();
+    }
+
+    /// `h`'s tap, played on the model too.
+    fn tap(&mut self, h: rp_app_wireless::Hit) -> Result<[Input; 2], String> {
+        let r = self
+            .app
+            .spot(h)
+            .ok_or_else(|| format!("btpair: Wireless drew no {h:?}"))?;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        self.app.event(rp_app::Event::PenDown { x, y }, &self.cx);
+        self.app.event(rp_app::Event::PenUp { x, y }, &self.cx);
+        self.draw();
+        Ok(tap(r))
+    }
+}
+
+/// The devices the run log names (`bluetooth: found <id> <kind> "<name>"`),
+/// last word for each.
+fn found_in(log: &str) -> Vec<(u8, rp_app::radio::Kind, String)> {
+    use rp_app::radio::Kind as K;
+    let mut out: Vec<(u8, K, String)> = Vec::new();
+    for l in log.lines() {
+        let Some(rest) = l.strip_prefix("bluetooth: found ") else { continue };
+        let mut parts = rest.splitn(3, ' ');
+        let (Some(id), Some(kind), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(id) = id.parse::<u8>() else { continue };
+        let kind = match kind {
+            "Some(Keyboard)" => K::Keyboard,
+            "Some(Mouse)" => K::Mouse,
+            "Some(Controller)" => K::Controller,
+            "Some(Audio)" => K::Headset,
+            _ => K::Other,
+        };
+        let name = name.trim_matches('"').to_string();
+        out.retain(|d| d.0 != id);
+        out.push((id, kind, name));
+    }
+    out
+}
+
+/// R667's pairing inside the OS, end to end in the emulator: the OS card
+/// with TI's script and nothing bonded (no device key either), the fork's
+/// radio off at the hand-over with its made-up devices in pairing mode.
+/// Settings' Bluetooth row opens Wireless; Find devices switches the radio
+/// on (Dell's power-up, TI's script) and searches; the keyboard found is
+/// tapped, the notice passed: the OS seeds ADR-0029's generator, the app
+/// shows the PIN it drew and asks the OS to pair; the keyboard (any 16
+/// digits, as the fork's) pairs, the OS makes the device key, seals the
+/// bond with its name and keeps it on the card, and opens HID's channels.
+/// The card's store is opened afterwards with the card's own key.
+pub fn btpair(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "btpair: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    crate::osbuild::build(root)?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let sd = scratch(root, "btpair-card.img")?;
+    card(
+        root,
+        &sd,
+        &[("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script())],
+    )?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "btpair-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // Settings, then its Bluetooth row: Wireless on its Bluetooth page.
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+        let line = "program: Settings read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "btpair-settings")?;
+        let mut m = Model::new(rp_app::system::System {
+            wallpapers: 10,
+            ..rp_app::system::System::DEFAULT
+        });
+        hands.play(
+            &mut qmp,
+            &m.tap(Hit::Applet(rp_app_settings::BLUETOOTH_APPLET))?,
+        )?;
+        let line = "program: Wireless read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "btpair-wireless")?;
+        // The switch: the radio on (Dell's power-up, TI's script); then
+        // Find devices: the search and its end.
+        let mut w = Radio::new();
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::Bluetooth))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 90, "the radio up", &|l| {
+            l.contains("bluetooth: up in ") || l.contains("bluetooth: not started")
+        })?;
+        w.note(rp_app::radio::Note::Radios {
+            wifi: false,
+            bt: true,
+        });
+        at_rest(&hands, "btpair-on")?;
+        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+        *seen.borrow_mut() = until(&hands, 90, "the search's end", &|l| {
+            l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
+        })?;
+        if !seen.borrow().contains("bluetooth: up in ") {
+            return Err("btpair: the radio never came up for the search".into());
+        }
+        for (id, kind, name) in found_in(&seen.borrow()) {
+            let mut n = [0u8; 32];
+            let len = name.len().min(32);
+            n[..len].copy_from_slice(&name.as_bytes()[..len]);
+            w.note(rp_app::radio::Note::Found {
+                id,
+                name: n,
+                len: len as u8,
+                kind,
+                paired: false,
+                connected: false,
+            });
+        }
+        w.note(rp_app::radio::Note::SearchDone);
+        let i = (0..rp_app_wireless::DEVS as u8)
+            .find(|&i| {
+                w.app
+                    .dev(i)
+                    .is_some_and(|d| d.kind == rp_app_wireless::Kind::Keyboard)
+            })
+            .ok_or_else(|| format!("btpair: no keyboard found:\n{}", seen.borrow()))?;
+        at_rest(&hands, "btpair-found")?;
+        // The keyboard: the notice, the generator's bytes, Continue.
+        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
+        *seen.borrow_mut() = until(&hands, 60, "the generator", &|l| {
+            l.contains("bluetooth: the generator ")
+        })?;
+        if !seen.borrow().contains("bluetooth: the generator seeded") {
+            return Err(format!("btpair: the generator refused:\n{}", seen.borrow()));
+        }
+        w.note(rp_app::radio::Note::Random([0x5A; 32]));
+        at_rest(&hands, "btpair-notice")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::PairKey(rp_app_wireless::PairKey::Continue))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 120, "the bond kept", &|l| {
+            l.contains("kept on the card, sealed")
+                || l.contains("bluetooth: PairFailed")
+                || l.contains("NOT kept")
+        })?;
+        at_rest(&hands, "btpair-paired")?;
+        Ok(())
+    };
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=bt",
+            "-serial",
+            "chardev:bt",
+            "-icount",
+            "shift=0",
+        ]
+        .map(String::from),
+    );
+    // `RP_EMU_NO_ICOUNT=1`: the guest on its own thread, QEMU's monitor
+    // alive however busy the guest is (a stall then shows its registers)
+    if std::env::var_os("RP_EMU_NO_ICOUNT").is_some() {
+        args.retain(|a| a != "-icount" && a != "shift=0");
+    }
+    // `RP_EMU_ASM=<file>`: QEMU's log for a frozen run: by default every
+    // block the guest runs, logged once as it is translated (the log's end
+    // is the code that was new when it froze); `RP_EMU_D` other `-d` flags
+    // (`int`: every exception entry, an interrupt storm's signature)
+    if let Ok(file) = std::env::var("RP_EMU_ASM") {
+        let flags = std::env::var("RP_EMU_D").unwrap_or_else(|_| "in_asm,nochain".into());
+        args.extend(["-d".into(), flags, "-D".into(), file]);
+    }
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(1800),
+        },
+    )
+    .map_err(|e| format!("{e}\nbtpair: the run log so far:\n{}", seen.borrow()))?;
+    let log = seen.borrow().clone();
+    std::fs::write(emu_dir(root)?.join("btpair-runlog.txt"), &log)
+        .map_err(|e| format!("btpair: the run log: {e}"))?;
+    for want in [
+        "bluetooth: no device key: nothing paired, the radio left off",
+        "bluetooth: asked Power(true)",
+        "bluetooth: asked Search",
+        "  powered up by Dell's sequence",
+        "bluetooth: asked Random",
+        "bluetooth: asked Pair",
+        "bluetooth: Paired(",
+        "kept on the card, sealed",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("btpair: no {want:?} in the run log:\n{log}"));
+        }
+    }
+    // The card: the device key made and one sealed bond, a keyboard, its
+    // name kept, opened with the card's own key.
+    let bytes = std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(super::card::Disk(bytes), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("btpair: the card after: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    let mut read = |path: &str| -> Result<Vec<u8>, String> {
+        let mut v = Vec::new();
+        vol.read_range(path, 0, u64::MAX, &mut work, &mut |c| v.extend_from_slice(c))
+            .map_err(|e| format!("btpair: {path} on the card: {}", e.name()))?;
+        Ok(v)
+    };
+    let key: [u8; rp_bt::bonds::KEY] = read(rp_bt::bonds::KEY_PATH)?
+        .try_into()
+        .map_err(|_| "btpair: the device key isn't 32 bytes".to_string())?;
+    let file = read(rp_bt::bonds::PATH)?;
+    let store = rp_bt::bonds::Store::open(&key, &file)
+        .map_err(|e| format!("btpair: the card's store refused: {e:?}"))?;
+    let bonds: Vec<_> = store.iter().collect();
+    match bonds[..] {
+        [b] if b.kind == rp_bt::bonds::Kind::Keyboard && !b.name().is_empty() => {
+            eprintln!(
+                "    btpair OK: Wireless found the keyboard, the OS seeded the generator, paired with the app's PIN, made the device key and kept the bond sealed with its name \"{}\"",
+                String::from_utf8_lossy(b.name())
+            );
+            Ok(())
+        }
+        _ => Err(format!("btpair: the card's store holds {bonds:?}")),
+    }
 }
 
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
@@ -563,7 +854,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     let sd = scratch(root, "happy-card.img")?;
-    let game = card(root, &sd)?;
+    let game = card(root, &sd, &[])?;
     eprintln!("    happy: Half-Life's file is {game}");
     let hands = Hands {
         root,

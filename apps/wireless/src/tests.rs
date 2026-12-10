@@ -612,3 +612,126 @@ mod pairing {
         assert_eq!(f.stage(), Stage::Notice);
     }
 }
+
+/// The radio service's word for a device (R667's link).
+fn found(id: u8, name: &[u8], kind: radio::Kind) -> radio::Note {
+    let mut n = [0u8; 32];
+    n[..name.len()].copy_from_slice(name);
+    radio::Note::Found {
+        id,
+        name: n,
+        len: name.len() as u8,
+        kind,
+        paired: false,
+        connected: false,
+    }
+}
+
+fn asks(w: &mut Wireless) -> Vec<radio::Ask> {
+    core::iter::from_fn(|| w.radio_ask()).collect()
+}
+
+#[test]
+fn find_switches_bluetooth_on_then_searches() {
+    let mut w = Wireless::new(Layout::Tabs, false, false);
+    w.show_tab(Radio::Bluetooth);
+    w.key(Key::SoftLeft);
+    assert_eq!(asks(&mut w), [radio::Ask::Power(true), radio::Ask::Search]);
+    assert!(w.searching());
+    w.radio_note(radio::Note::SearchDone);
+    assert!(!w.searching());
+    // nothing asked twice
+    assert!(w.radio_ask().is_none());
+}
+
+#[test]
+fn a_keyboard_pairs_with_a_fresh_pin_and_a_new_one_after_a_wrong_one() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    w.radio_note(found(3, b"Keys", radio::Kind::Keyboard));
+    let i = w.devs.iter().position(|d| d.is_some_and(|d| d.id == 3)).unwrap() as u8;
+    w.start_pairing(i);
+    // the generator's bytes asked as the notice shows; no PIN before them
+    assert_eq!(asks(&mut w), [radio::Ask::Random]);
+    w.pair_key(PairKey::Continue);
+    assert!(asks(&mut w).is_empty());
+    w.radio_note(radio::Note::Random([7; 32]));
+    w.pair_key(PairKey::Continue);
+    let a = asks(&mut w);
+    let [radio::Ask::Pair { id: 3, pin, len }] = a[..] else {
+        panic!("{a:?}")
+    };
+    let first = pin;
+    assert_eq!(usize::from(len), pair::MAX_PIN);
+    assert!(pin[..usize::from(len)].iter().all(u8::is_ascii_digit));
+    // the PIN refused: a new one comes from new bytes, never the old
+    w.radio_note(radio::Note::WrongPin);
+    assert_eq!(asks(&mut w), [radio::Ask::Random]);
+    w.radio_note(radio::Note::Random([9; 32]));
+    w.pair_key(PairKey::Again);
+    let a = asks(&mut w);
+    let [radio::Ask::Pair { id: 3, pin, .. }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_ne!(pin, first);
+    w.radio_note(radio::Note::Paired);
+    assert_eq!(w.pairing().map(|p| p.2), Some(pair::Stage::Paired));
+    assert!(w.devs[usize::from(i)].is_some_and(|d| d.paired));
+}
+
+#[test]
+fn a_headset_tries_each_fixed_pin_once_then_the_owners() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    w.radio_note(found(1, b"A50", radio::Kind::Headset));
+    w.start_pairing(0);
+    w.pair_key(PairKey::Continue);
+    for want in pair::FIXED {
+        let a = asks(&mut w);
+        let [radio::Ask::Pair { id: 1, pin, len }] = a[..] else {
+            panic!("{a:?}")
+        };
+        assert_eq!(&pin[..usize::from(len)], want);
+        w.radio_note(radio::Note::WrongPin);
+    }
+    // the owner's own: nothing sent until PAIR
+    w.pair_key(PairKey::Digit(b'4'));
+    w.pair_key(PairKey::Digit(b'2'));
+    assert!(asks(&mut w).is_empty());
+    w.pair_key(PairKey::Send);
+    let a = asks(&mut w);
+    let [radio::Ask::Pair { pin, len, .. }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_eq!(&pin[..usize::from(len)], b"42");
+    w.pair_key(PairKey::Cancel);
+    assert_eq!(asks(&mut w), [radio::Ask::Stop]);
+}
+
+#[test]
+fn a_device_the_service_never_named_is_never_paged() {
+    let mut w = Wireless::sample(Layout::Tabs);
+    let i = w.devs.iter().position(|d| d.is_some_and(|d| !d.paired && d.kind == Kind::Mouse)).unwrap();
+    w.start_pairing(i as u8);
+    w.pair_key(PairKey::Continue);
+    assert!(asks(&mut w).iter().all(|a| !matches!(a, radio::Ask::Pair { .. })));
+}
+
+/// emu-today-btpair (2026-12-10): the emulator froze after the switch
+/// powered the radio up from the OS's Wireless: the page with the radio on
+/// and nothing found drawn and walked, every step bounded.
+#[test]
+fn the_radio_switched_on_with_nothing_found_draws_and_walks() {
+    let mut w = Wireless::new(Layout::Tabs, false, false);
+    w.show_tab(Radio::Bluetooth);
+    draw(&mut w);
+    let _ = tap_hit(&mut w, Hit::Switch(Radio::Bluetooth));
+    w.radio_note(rp_app::radio::Note::Radios {
+        wifi: false,
+        bt: true,
+    });
+    for k in [Key::Down, Key::Down, Key::Up, Key::Left, Key::Right] {
+        draw(&mut w);
+        w.event(Event::Key(k), &ctx());
+    }
+    draw(&mut w);
+    assert!(w.spot(Hit::Pair).is_some());
+}

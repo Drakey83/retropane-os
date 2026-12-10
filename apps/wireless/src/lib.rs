@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, tint};
+use rp_app::radio;
 use rp_app::scroll::{Answer, List};
 use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, MARGIN, Program, Rect, Reply, W, WIDE};
 
@@ -190,11 +191,17 @@ pub struct Dev {
     pub connected: bool,
     /// Battery percent, where it reports one.
     pub battery: Option<u8>,
+    /// The radio service's number for it ([`rp_app::radio::Note::Found`]);
+    /// [`NO_ID`] for a device the service never named (the samples).
+    pub id: u8,
 }
+
+/// A device the radio service hasn't named.
+pub const NO_ID: u8 = 0xFF;
 
 /// What a tap or the D-pad's centre can hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Hit {
+pub enum Hit {
     /// A radio's switch.
     Switch(Radio),
     /// Layout B's chip.
@@ -241,6 +248,13 @@ pub struct Wireless {
     fresh: Option<[u8; 32]>,
     /// The owner's own PIN sent (PAIR pressed).
     sent: bool,
+    /// What to ask the radios next (taken by the shell), oldest first.
+    asks: [Option<radio::Ask>; 4],
+    /// The pairing's stage and PIN the radio was last asked to pair with:
+    /// asked once each.
+    paged: Option<(pair::Stage, [u8; radio::PIN], u8)>,
+    /// A search under way.
+    searching: bool,
 }
 
 fn name32(s: &[u8]) -> ([u8; 32], u8) {
@@ -290,6 +304,7 @@ impl Dev {
             paired,
             connected,
             battery,
+            id: NO_ID,
         }
     }
 
@@ -348,6 +363,9 @@ impl Wireless {
             pairing: None,
             fresh: None,
             sent: false,
+            asks: [None; 4],
+            paged: None,
+            searching: false,
         }
     }
 
@@ -392,6 +410,20 @@ impl Wireless {
     /// down).
     pub fn start_at(&mut self, px: i32) {
         self.start = Some(px);
+    }
+
+    /// Where `h` was last drawn on the screen (the emulator's walk taps
+    /// it, as Settings' `spot`).
+    #[must_use]
+    pub fn spot(&self, h: Hit) -> Option<Rect> {
+        self.hits.find(h)
+    }
+
+    /// The device kept at place `i`, if any (the emulator's walk finds the
+    /// one it pairs).
+    #[must_use]
+    pub fn dev(&self, i: u8) -> Option<&Dev> {
+        self.devs.get(usize::from(i))?.as_ref()
     }
 
     /// The Bluetooth page shown first (layout B), for its mock-up.
@@ -484,6 +516,9 @@ impl Wireless {
             .find(|d| d.name() == dev.name())
         {
             d.kind = dev.kind;
+            if dev.id != NO_ID {
+                d.id = dev.id;
+            }
             d.paired |= dev.paired;
             d.connected = dev.connected;
             d.battery = dev.battery.or(d.battery);
@@ -840,7 +875,10 @@ impl Wireless {
     fn tap(&mut self, h: Hit) -> Reply {
         match h {
             Hit::Switch(Radio::WiFi) => self.wifi = !self.wifi,
-            Hit::Switch(Radio::Bluetooth) => self.bt = !self.bt,
+            Hit::Switch(Radio::Bluetooth) => {
+                self.bt = !self.bt;
+                self.ask(radio::Ask::Power(self.bt));
+            }
             Hit::Chip(r) => {
                 if self.tab != r {
                     self.show_tab(r);
@@ -854,7 +892,8 @@ impl Wireless {
                 }
             }
             Hit::PairKey(k) => self.pair_key(k),
-            Hit::Dock | Hit::Pair => {}
+            Hit::Pair => self.search(),
+            Hit::Dock => {}
         }
         Reply::Redraw
     }
@@ -912,6 +951,14 @@ impl Wireless {
                 Reply::Redraw
             }
             Key::SoftRight => Reply::Close,
+            // Find on the Bluetooth page
+            Key::SoftLeft
+                if self.pairing.is_none()
+                    && (self.layout == Layout::OnePage || self.tab == Radio::Bluetooth) =>
+            {
+                self.search();
+                Reply::Redraw
+            }
             Key::SoftLeft | Key::App => Reply::Nothing,
         }
     }
@@ -1057,6 +1104,17 @@ impl Program for Wireless {
         self.ring(f);
     }
 
+    fn radio_ask(&mut self) -> Option<radio::Ask> {
+        let a = self.asks[0].take();
+        self.asks.rotate_left(1);
+        a
+    }
+
+    fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
+        self.radio_note(n);
+        Reply::Redraw
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if let Event::Key(k) = e {
             return self.key(k);
@@ -1120,6 +1178,14 @@ impl Wireless {
         if let Some(d) = self.devs.get(usize::from(i)).copied().flatten() {
             self.pairing = Some((i, pair::Flow::new(d.kind)));
             self.sent = false;
+            self.paged = None;
+            if self.searching {
+                self.searching = false;
+                self.ask(radio::Ask::Stop);
+            }
+            if d.kind == Kind::Keyboard && self.fresh.is_none() {
+                self.ask(radio::Ask::Random);
+            }
             self.focus.clear();
             self.list.top();
         }
@@ -1162,6 +1228,11 @@ impl Wireless {
             }
             PairResult::TimedOut => flow.timed_out(),
         }
+        let keyboard = self.devs[usize::from(*i)].is_some_and(|d| d.kind == Kind::Keyboard);
+        if r == PairResult::WrongPin && keyboard && self.fresh.is_none() {
+            self.ask(radio::Ask::Random);
+        }
+        self.page();
     }
 
     /// A key on the pairing page.
@@ -1204,6 +1275,95 @@ impl Wireless {
         }
         if !used {
             self.fresh = fresh;
+        }
+        if k == PairKey::Cancel {
+            self.ask(radio::Ask::Stop);
+        }
+        self.page();
+    }
+
+    /// The radio asked to pair when the flow has a PIN to try that it
+    /// wasn't yet asked with: a keyboard's shown PIN, each fixed PIN of a
+    /// headset or mouse, the owner's own once PAIR is pressed.
+    fn page(&mut self) {
+        let Some((i, flow)) = self.pairing else { return };
+        let stage = flow.stage();
+        let ready = match stage {
+            pair::Stage::Typing | pair::Stage::Trying(_) => true,
+            pair::Stage::AskPin => self.sent,
+            _ => false,
+        };
+        let pin = flow.pin();
+        if !ready || pin.is_empty() {
+            return;
+        }
+        let Some(d) = self.devs[usize::from(i)] else { return };
+        let mut p = [0u8; radio::PIN];
+        let len = pin.len().min(radio::PIN);
+        p[..len].copy_from_slice(&pin[..len]);
+        let key = (stage, p, len as u8);
+        if self.paged == Some(key) || d.id == NO_ID {
+            return;
+        }
+        self.paged = Some(key);
+        self.ask(radio::Ask::Pair {
+            id: d.id,
+            pin: p,
+            len: len as u8,
+        });
+    }
+
+    /// Looks for devices in pairing mode (the radio switched on first).
+    fn search(&mut self) {
+        if !self.bt {
+            self.bt = true;
+            self.ask(radio::Ask::Power(true));
+        }
+        self.searching = true;
+        self.ask(radio::Ask::Search);
+    }
+
+    /// A question for the radios, queued for the shell.
+    fn ask(&mut self, a: radio::Ask) {
+        if let Some(s) = self.asks.iter_mut().find(|s| s.is_none()) {
+            *s = Some(a);
+        }
+    }
+
+    /// Whether a search is under way.
+    #[must_use]
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    /// The radios' word, as the OS's radio service sends it.
+    pub fn radio_note(&mut self, n: radio::Note) {
+        match n {
+            radio::Note::Radios { wifi, bt } => self.radios(wifi, bt),
+            radio::Note::Found {
+                id,
+                name,
+                len,
+                kind,
+                paired,
+                connected,
+            } => {
+                let kind = match kind {
+                    radio::Kind::Keyboard => Kind::Keyboard,
+                    radio::Kind::Mouse | radio::Kind::Controller => Kind::Mouse,
+                    radio::Kind::Headset => Kind::Headset,
+                    radio::Kind::Other => Kind::Other,
+                };
+                let shown = &name[..usize::from(len).min(32)];
+                let mut d = Dev::new(shown, kind, paired, connected, None);
+                d.id = id;
+                self.found(d);
+            }
+            radio::Note::SearchDone => self.searching = false,
+            radio::Note::Random(b) => self.random(b),
+            radio::Note::Paired => self.pair_result(PairResult::Paired),
+            radio::Note::WrongPin => self.pair_result(PairResult::WrongPin),
+            radio::Note::TimedOut => self.pair_result(PairResult::TimedOut),
         }
     }
 

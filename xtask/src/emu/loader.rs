@@ -732,7 +732,7 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
 /// user's, never in the repository): a vendor command and its answer, the
 /// serial change to 921,600 with flow control, a pause, HCI Reset and its
 /// answer, and a comment.
-fn ti_script() -> Vec<u8> {
+pub(super) fn ti_script() -> Vec<u8> {
     let action = |kind: u16, d: &[u8]| {
         let mut a = kind.to_le_bytes().to_vec();
         a.extend_from_slice(&(d.len() as u16).to_le_bytes());
@@ -1167,6 +1167,121 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
     }
     eprintln!(
         "    bt a2dp OK: a headset found by its class, paired with its fixed PIN, the link encrypted, its sink found over SDP, SBC agreed with a bitpool range over AVDTP, the chime streamed for 10 s and the stream closed; back at the loader"
+    );
+    Ok(())
+}
+
+/// Bluetooth's call audio step (`rp-bthfp`, ADR-0033 P-S5) under the
+/// loader, on the fork's headset as a hands-free unit (rp-v0.49.0): paired
+/// with "0000", its Handsfree record read for RFCOMM channel 1, RFCOMM's
+/// session and channel opened with credits, the service level connection
+/// made by rp-bt's gateway (the headset's AT script, then its volume and
+/// battery), an eSCO voice link made, 30 s of the 1 kHz tone at 5% sent
+/// as HCI voice packets while the model's microphone answers each packet
+/// with a 440 Hz tone at twice the RMS it just heard: so the image's
+/// measured microphone level (about 1,638) proves its own tone arrived at
+/// its level, both ways at 8,000 samples a second.
+pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "bthfp: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-bthfp.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-bthfp"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = bt_card(root, &ti_script(), "bthfp-card.img")?;
+    let wants: &[&str] = &[
+        "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
+        "  the link is authenticated and encrypted",
+        "  its hands-free service on RFCOMM channel 1",
+        "  RFCOMM's session open",
+        "  RFCOMM channel 1 open",
+        "  the service level connection is up",
+        "  its speaker volume set to 9 of 15",
+        "  an eSCO link, handle 0x020, air coding CVSD",
+        "step 12 of 12: 30 seconds of a 1 kHz tone at 5% volume",
+        "  the headset's battery: ",
+        "  radio events in the call:",
+        "  the link closed",
+    ];
+    let mut args = super::wm_cpld_table_args_radios(false, true);
+    args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
+    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            // the inquiry's 5 s and the call's 30 s
+            timeout: BOOT_TIMEOUT + Duration::from_secs(150),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("bthfp: no run log after the image returned")?;
+    for want in wants.iter().chain(&["RETROPANE-BTHFP-OK"]) {
+        if !log.contains(want) {
+            return Err(format!("bthfp: no {want:?} in the run log:{log}"));
+        }
+    }
+    // both ways at the voice's rate, and the microphone at the level the
+    // model's rule gives back for a 5% tone that arrived whole
+    let number_after = |key: &str| -> Option<u32> {
+        let at = log.find(key)? + key.len();
+        log[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .ok()
+    };
+    let sent = number_after("voice packets (").unwrap_or(0);
+    // "..., heard <packets> (<samples> samples a second)"
+    let heard = log.find("), heard ").and_then(|at| {
+        let rest = &log[at + 2..];
+        let open = rest.find('(')? + 1;
+        rest[open..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
+    });
+    let rms = number_after("the microphone: RMS ").unwrap_or(0);
+    if !(7_600..=8_400).contains(&sent) || !heard.is_some_and(|h| (7_600..=8_400).contains(&h)) {
+        return Err(format!(
+            "bthfp: voice not at 8,000 samples a second each way (sent {sent}, heard {heard:?}):{log}"
+        ));
+    }
+    if !(1_474..=1_802).contains(&rms) {
+        return Err(format!(
+            "bthfp: the microphone's RMS {rms} isn't the model's 2 x the tone's (about 1,638):{log}"
+        ));
+    }
+    for line in log.lines().filter(|l| {
+        l.contains("voice packets") || l.contains("the microphone:") || l.contains("battery")
+            || l.contains("radio events")
+    }) {
+        eprintln!("    {}", line.trim());
+    }
+    eprintln!(
+        "    bt hfp OK: a headset paired, its hands-free service found over SDP, RFCOMM and the service level connection made by the gateway, an eSCO voice link carried over HCI both ways at 8,000 samples a second, the microphone at the level the tone arrived at; back at the loader"
     );
     Ok(())
 }

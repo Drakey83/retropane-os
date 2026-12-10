@@ -1085,6 +1085,9 @@ pub fn mocks() -> Vec<Mock> {
                 name: Box::leak(format!("{}{suffix}", m.name).into_boxed_str()),
                 what: m.what,
                 prepare: Box::new(move |s| {
+                    // R663's switch back to the signed-off look; its own
+                    // "after" mock-ups set it again.
+                    rp_app::kit::set_plain(false);
                     // (The look first too: what a program is lent while it
                     // is prepared, a map's colours, follows it.)
                     s.set_appearance(look);
@@ -1171,6 +1174,51 @@ fn banner(s: &mut rp_shell::Shell, task: bool) {
 fn base() -> Vec<Mock> {
     let mut all = base_apps();
     all.extend(backdrop_mocks());
+    all.extend(r663_mocks());
+    all
+}
+
+/// R663 (community feedback the owner adopted 2026-12-09): each screen
+/// with a decorative accent bar or a title-restating line, before (as
+/// signed off) and after (`kit::set_plain`), for his sign-off of the look.
+fn r663_mocks() -> Vec<Mock> {
+    type Prep = fn(&mut rp_shell::Shell);
+    let screens: [(&str, &str, Prep); 5] = [
+        ("games", "Home's Games page", |s| {
+            open(s, rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE))
+        }),
+        ("system", "Home's System page", |s| {
+            open(s, rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + 6))
+        }),
+        ("tasks", "Tasks' home (its stat tiles)", |s| {
+            open(s, tasks(rp_app_tasks::View::Home, b""))
+        }),
+        ("contacts", "Contacts' list", |s| open(s, contacts(rp_app_contacts::View::List))),
+        ("calculator", "Calculator", |s| open(s, Calculator::new(Mode::Basic, TODAY))),
+    ];
+    let mut all = Vec::new();
+    for (key, what, prep) in screens {
+        for (when, plain) in [("before", false), ("after", true)] {
+            all.push(Mock {
+                name: Box::leak(format!("r663-{key}-{when}").into_boxed_str()),
+                what: Box::leak(
+                    format!(
+                        "R663, {what}, {when}: {}",
+                        if plain {
+                            "no accent bar beside the title or on cards, no line restating the title"
+                        } else {
+                            "as signed off, with the title's accent bar"
+                        }
+                    )
+                    .into_boxed_str(),
+                ),
+                prepare: Box::new(move |s| {
+                    rp_app::kit::set_plain(plain);
+                    prep(s);
+                }),
+            });
+        }
+    }
     all
 }
 

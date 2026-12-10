@@ -3819,6 +3819,10 @@ mod image {
         }
         let mut prev = rt::last_irq_cycles();
         let mut missed = 0u32;
+        // misses in a row: the ticks stopped only when 100 come with no
+        // sample between (a total failed whole seeds under a busy patch;
+        // rp_wifi_x51v::Seeding's fix, 2026-12-10)
+        let mut in_row = 0u32;
         // ticks between samples: 1, doubled (to 16) at each miss, so a core
         // that can't take every tick (a busy bus; the emulator, whose time is
         // the PC's) still samples; a sample across k ticks holds at least one
@@ -3836,16 +3840,18 @@ mod image {
             if !wait(&mut line) {
                 // a match already past: resynchronised, not counted
                 missed += 1;
+                in_row += 1;
                 step = (step * 2).min(16);
                 rt::irq_disable();
                 at = ost.count(CH).wrapping_add(2);
                 ost.arm_match(CH, at);
                 line.done();
                 rt::irq_enable();
-                ok = missed < 100 && wait(&mut line);
+                ok = in_row < 100 && wait(&mut line);
                 prev = rt::last_irq_cycles();
                 continue;
             }
+            in_row = 0;
             let c = rt::last_irq_cycles();
             pool.add(c.wrapping_sub(prev) as u16);
             prev = c;

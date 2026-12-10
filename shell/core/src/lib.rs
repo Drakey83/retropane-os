@@ -4003,6 +4003,45 @@ impl Shell {
         }
     }
 
+    /// The radios' word for the open program (R667: a device found, a
+    /// pairing's end, the generator's bytes); its screen redrawn when it
+    /// answers. Nothing open: dropped (the service stops by itself).
+    #[inline(never)]
+    pub fn radio_note(&mut self, n: rp_app::radio::Note) {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let reply = {
+            let cx = rp_app::Ctx {
+                fonts: &fonts,
+                look: &look,
+                now: self.program_now(),
+                pics: self.app_pics,
+                forecast: &self.forecast[..usize::from(self.forecast_n)],
+                us: self.region.month_first,
+                clock12: self.region.clock12,
+                utc_offset: self.utc_offset,
+                shapes: &self.shapes,
+                clip: &self.clip,
+                pim: Some(&self.apps.store),
+                ms: self.now,
+            };
+            let mut p = self.program.borrow_mut();
+            match p.as_mut() {
+                Some(p) => self.owning(|| p.radio(n, &cx)),
+                None => rp_app::Reply::Nothing,
+            }
+        };
+        if reply != rp_app::Reply::Nothing {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// Whether a program is open (the radio service stops a search or a
+    /// pairing once it is closed).
+    #[must_use]
+    pub fn program_open(&self) -> bool {
+        self.program.borrow().is_some()
+    }
+
     /// The open program's body for its question in flight (a `PUT` to the
     /// PC or a `CARDPUT`): its bytes from `at` into `out`, how many (0: no
     /// more).
@@ -4133,6 +4172,15 @@ impl Shell {
         let tone = self.program.borrow_mut().as_mut().and_then(|p| p.sound());
         if let Some(t) = tone {
             self.play_tone(t);
+        }
+        // What the program asks of the radios (R667), queued for the OS.
+        loop {
+            let ask = self.program.borrow_mut().as_mut().and_then(|p| p.radio_ask());
+            let Some(a) = ask else { break };
+            match self.apps.radio.iter_mut().find(|s| s.is_none()) {
+                Some(s) => *s = Some(a),
+                None => break,
+            }
         }
         self.program_keyboard();
         self.reminders_follow();

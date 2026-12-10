@@ -22,8 +22,11 @@
 
 use rp_bt::allow::psm;
 use rp_bt::bonds::Kind;
-use rp_bt::conn::Note;
+use rp_bt::conn::{Note, reason};
+use rp_bt::event::Found;
+use rp_bt::inquiry::{Do, Inquiry};
 use rp_bt::{Addr, hidp, l2cap};
+use rp_drv_brf6150::Port;
 use rp_hid::Layout;
 use rp_hid::keymap::{Action, Keys};
 
@@ -64,6 +67,61 @@ pub enum Event {
     Refused(Addr, u8),
     /// A report passed over (malformed for its layout).
     BadReport,
+    /// A device found by the search, or its name come: its number
+    /// ([`Service::seen`]).
+    Found(u8),
+    /// The search ended.
+    SearchDone,
+    /// The search refused by the radio: its status.
+    SearchFailed(u8),
+    /// The pairing asked bonded with this device, its link secure (the
+    /// caller saves the store).
+    Paired(Addr),
+    /// The pairing asked ended without a bond.
+    PairFailed(Fail),
+    /// A controller paired just now: its report descriptor read by SDP
+    /// and kept in its bond (the caller saves the store again).
+    Described(Addr),
+}
+
+/// Why a pairing ended without a bond.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fail {
+    /// The device refused the PIN (authentication failed).
+    WrongPin,
+    /// No answer, the link gone or the radio refused the page.
+    TimedOut,
+}
+
+/// A device the search found, as the app knows it.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    /// What it answered.
+    pub found: Found,
+    /// Its name (the first `len` bytes; empty while unknown).
+    pub name: [u8; 32],
+    /// The name's length.
+    pub len: u8,
+    /// Its kind, where this X51v has a profile for it.
+    pub kind: Option<Kind>,
+}
+
+/// Devices a search keeps numbers for.
+pub const SEEN: usize = 16;
+
+/// A pairing gives up after this long (ms): a keyboard's PIN typed slowly
+/// included.
+pub const PAIR_MS: u32 = 60_000;
+
+/// HCI_Inquiry_Cancel.
+const INQUIRY_CANCEL: u16 = 0x0402;
+
+/// The pairing under way.
+#[derive(Clone, Copy)]
+struct Paging {
+    addr: Addr,
+    kind: Kind,
+    since: u32,
 }
 
 /// The device on the link.
@@ -78,6 +136,14 @@ struct Dev {
     /// direction next repeats.
     buttons: u32,
     dir: Option<(Action, u32)>,
+    /// Paired just now: this host opens HID's channels (a device opens
+    /// them itself only when it reconnects).
+    opens: bool,
+    /// A controller paired just now: SDP's channel, the bytes of its
+    /// record read so far (in the caller's room) and the request's id.
+    sdp: Option<u16>,
+    have: usize,
+    tid: u16,
 }
 
 /// The service: the host, its frame and the device on the link.
@@ -88,6 +154,13 @@ pub struct Service {
     dev: Option<Dev>,
     /// Reports read.
     pub reports: u32,
+    /// The search: its inquiry, whether it runs, the devices numbered.
+    inq: Inquiry,
+    searching: bool,
+    seen: [Option<Seen>; SEEN],
+    cmd: [u8; 32],
+    /// The pairing asked.
+    paging: Option<Paging>,
 }
 
 impl Default for Service {
@@ -105,6 +178,231 @@ impl Service {
             frame: [0; FRAME],
             dev: None,
             reports: 0,
+            inq: Inquiry::new(),
+            searching: false,
+            seen: [None; SEEN],
+            cmd: [0; 32],
+            paging: None,
+        }
+    }
+
+    /// Made straight into `slot` (8 KB: never on the OS's stack).
+    #[cfg(target_os = "none")]
+    pub fn make(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Service {
+            host: @with Host::make,
+            frame: @each 0,
+            dev: None,
+            reports: 0,
+            inq: Inquiry::new(),
+            searching: false,
+            seen: [None; SEEN],
+            cmd: @each 0,
+            paging: None,
+        })
+    }
+
+    /// Back to nothing connected, the bonds kept (the radio powered down
+    /// or about to come up again): the small state reset where it is.
+    #[cfg(target_os = "none")]
+    #[inline(never)]
+    pub fn reset(&mut self) {
+        self.host.reset();
+        self.dev = None;
+        self.inq = Inquiry::new();
+        self.searching = false;
+        self.seen = [None; SEEN];
+        self.paging = None;
+    }
+
+    /// Looks for devices in pairing mode (an inquiry, 6.4 s, then their
+    /// names): each one as [`Event::Found`] from [`Service::poll`], then
+    /// [`Event::SearchDone`]. The X51v stays connectable only: searching
+    /// never makes it discoverable. `false` if the radio refused at once.
+    #[inline(never)]
+    pub fn search(&mut self, port: &mut Uart) -> bool {
+        self.inq = Inquiry::new();
+        self.seen = [None; SEEN];
+        self.searching = true;
+        let d = self.inq.start(&mut self.cmd);
+        self.act_inquiry(port, d, &mut |_| {})
+    }
+
+    /// The search or the pairing under way stopped (the app's Cancel, or
+    /// the app closed).
+    #[inline(never)]
+    pub fn stop(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart) {
+        if self.searching {
+            self.searching = false;
+            if let Some(n) = rp_bt::command(INQUIRY_CANCEL, &[], &mut self.cmd) {
+                let _ = port.send(&self.cmd[..n]);
+            }
+        }
+        if self.paging.take().is_some() {
+            self.host.end_pairing();
+            if self.dev.is_none() {
+                self.host.disconnect(out, port);
+            }
+        }
+    }
+
+    /// Pairs with device `id` of the search using `pin`, without waiting:
+    /// [`Event::Paired`] or [`Event::PairFailed`] from [`Service::poll`].
+    #[inline(never)]
+    pub fn pair(&mut self, port: &mut Uart, id: u8, pin: &[u8], now: u32) -> bool {
+        let Some(s) = self.seen(id).copied() else {
+            return false;
+        };
+        let Some(kind) = s.kind else { return false };
+        if self.searching {
+            self.searching = false;
+            if let Some(n) = rp_bt::command(INQUIRY_CANCEL, &[], &mut self.cmd) {
+                let _ = port.send(&self.cmd[..n]);
+            }
+        }
+        let f = s.found;
+        if self
+            .host
+            .page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin)
+            .is_err()
+        {
+            return false;
+        }
+        self.paging = Some(Paging {
+            addr: f.addr,
+            kind,
+            since: now,
+        });
+        true
+    }
+
+    /// Device `id` of the search.
+    #[must_use]
+    pub fn seen(&self, id: u8) -> Option<&Seen> {
+        self.seen.get(usize::from(id))?.as_ref()
+    }
+
+    /// Whether a search runs.
+    #[must_use]
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    /// Whether a pairing is under way.
+    #[must_use]
+    pub fn pairing(&self) -> bool {
+        self.paging.is_some()
+    }
+
+    /// What the inquiry asked done; `false` when it failed.
+    #[inline(never)]
+    fn act_inquiry(&mut self, port: &mut Uart, d: Do, note: &mut dyn FnMut(Event)) -> bool {
+        match d {
+            Do::Send(n) => {
+                if port.send(&self.cmd[..n]).is_err() {
+                    self.searching = false;
+                    note(Event::SearchFailed(0xFF));
+                    return false;
+                }
+                // a name asked: the one before it may have come
+                self.report_found(note);
+            }
+            Do::Done => {
+                self.searching = false;
+                self.report_found(note);
+                note(Event::SearchDone);
+            }
+            Do::Failed(s) => {
+                self.searching = false;
+                note(Event::SearchFailed(s));
+                return false;
+            }
+            Do::Changed => self.report_found(note),
+            Do::Wait => {}
+        }
+        true
+    }
+
+    /// Each device new to the list, or newly named, numbered and noted.
+    #[inline(never)]
+    fn report_found(&mut self, note: &mut dyn FnMut(Event)) {
+        for dv in self.inq.devices() {
+            let f = dv.found;
+            let name = dv.name().map_or(&[][..], str::as_bytes);
+            let at = self
+                .seen
+                .iter()
+                .position(|s| s.is_some_and(|s| s.found.addr == f.addr));
+            let id = match at {
+                Some(i) => {
+                    let Some(s) = self.seen[i].as_mut() else { continue };
+                    if usize::from(s.len) == name.len() {
+                        continue;
+                    }
+                    let n = name.len().min(32);
+                    s.name[..n].copy_from_slice(&name[..n]);
+                    s.len = n as u8;
+                    i
+                }
+                None => {
+                    let Some(i) = self.seen.iter().position(Option::is_none) else {
+                        continue;
+                    };
+                    let mut s = Seen {
+                        found: f,
+                        name: [0; 32],
+                        len: 0,
+                        kind: Kind::of_class(f.class),
+                    };
+                    let n = name.len().min(32);
+                    s.name[..n].copy_from_slice(&name[..n]);
+                    s.len = n as u8;
+                    self.seen[i] = Some(s);
+                    i
+                }
+            };
+            note(Event::Found(id as u8));
+        }
+    }
+
+    /// The pairing's end, from a link's note.
+    #[inline(never)]
+    fn pair_note(&mut self, n: &Note, note: &mut dyn FnMut(Event)) {
+        let Some(p) = self.paging else { return };
+        match *n {
+            Note::Secure(_, a) if a == p.addr => {
+                self.paging = None;
+                self.host.end_pairing();
+                // the bond kept as its kind (conn kept it as a keyboard),
+                // with the name its search answered
+                if let Some(mut b) = self.host.bonds.get(&a).copied() {
+                    b.kind = p.kind;
+                    if let Some(s) = self.seen.iter().flatten().find(|s| s.found.addr == a) {
+                        b.set_name(&s.name[..usize::from(s.len)]);
+                    }
+                    self.host.bonds.add(b);
+                }
+                note(Event::Paired(a));
+            }
+            Note::Refused(a, why) if a == p.addr => {
+                self.paging = None;
+                self.host.end_pairing();
+                note(Event::PairFailed(if why == reason::AUTH_FAILED {
+                    Fail::WrongPin
+                } else {
+                    Fail::TimedOut
+                }));
+            }
+            Note::Gone(_, why) => {
+                self.paging = None;
+                self.host.end_pairing();
+                note(Event::PairFailed(if why == reason::AUTH_FAILED {
+                    Fail::WrongPin
+                } else {
+                    Fail::TimedOut
+                }));
+            }
+            _ => {}
         }
     }
 
@@ -133,32 +431,47 @@ impl Service {
 
     /// One packet from the radio, if any, at `now` (ms): the OS's actions
     /// to `act`, what happened to `note`. Also repeats a held stick.
+    #[inline(never)]
     pub fn poll(
         &mut self,
         port: &mut Uart,
+        room: &mut [u8],
         now: u32,
         act: &mut dyn FnMut(Action),
         note: &mut dyn FnMut(Event),
     ) {
         self.repeat(now, act);
+        if let Some(p) = self.paging
+            && now.wrapping_sub(p.since) > PAIR_MS
+        {
+            self.paging = None;
+            self.host.end_pairing();
+            note(Event::PairFailed(Fail::TimedOut));
+        }
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {
+            if self.searching {
+                let d = self.inq.on_tick(now, &mut self.cmd);
+                self.act_inquiry(port, d, note);
+            }
             return;
         };
+        if self.searching
+            && let Some(e) = self.host.last_event()
+        {
+            let d = self.inq.on_event(e, now, &mut self.cmd);
+            self.act_inquiry(port, d, note);
+        }
+        let mut just_paired = None;
         for n in got.notes.into_iter().flatten() {
+            if let (Note::Secure(_, a), Some(p)) = (n, self.paging)
+                && a == p.addr
+            {
+                just_paired = Some(a);
+            }
+            self.pair_note(&n, note);
             match n {
                 Note::Secure(_, a) => {
-                    let kind = self.host.bonds.get(&a).map_or(Kind::Keyboard, |b| b.kind);
-                    let layout = self.layout(&a, kind);
-                    self.dev = Some(Dev {
-                        addr: a,
-                        kind,
-                        layout,
-                        keys: Keys::new(),
-                        control: None,
-                        interrupt: None,
-                        buttons: 0,
-                        dir: None,
-                    });
+                    let kind = self.on_secure(a, just_paired == Some(a));
                     note(Event::Connected(a, kind));
                 }
                 Note::Gone(..) => {
@@ -170,12 +483,118 @@ impl Service {
                 _ => {}
             }
         }
+        // paired just now: a controller's SDP record first (its report
+        // descriptor, kept in the bond: it never needs SDP again), then
+        // HID's control channel, then (once it is open) the interrupt one
+        if let Some(d) = self.dev.as_ref()
+            && d.opens
+            && just_paired.is_some()
+        {
+            let first = if d.kind == Kind::Controller {
+                psm::SDP
+            } else {
+                psm::HID_CONTROL
+            };
+            let _ = self.host.open(port, first);
+        }
         for c in got.channels.into_iter().flatten() {
             self.on_channel(port, c);
         }
         if let Some((cid, len)) = got.data {
-            self.on_data(cid, len, now, act, note);
+            if self.dev.as_ref().is_some_and(|d| d.sdp == Some(cid)) {
+                self.sdp_piece(port, room, len, note);
+            } else {
+                self.on_data(cid, len, now, act, note);
+            }
         }
+    }
+
+    /// Asks the device's SDP server for its HID record (`cont` empty at
+    /// first, then the continuation it gave), as rp-bthid does.
+    #[inline(never)]
+    fn ask_sdp(&mut self, port: &mut Uart, cont: &[u8]) {
+        let Some(d) = self.dev.as_mut() else { return };
+        let Some(c) = d.sdp else { return };
+        d.tid = d.tid.wrapping_add(1);
+        let mut req = [0u8; 40];
+        if let Ok(n) = rp_bt::sdp::request(d.tid, rp_bt::sdp::uuid::HID, 600, cont, &mut req) {
+            self.host.send_on(port, c, &req[..n]);
+        }
+    }
+
+    /// One SDP answer (in the frame): its piece kept in `room`, the next
+    /// asked for, or the whole record read: the report descriptor into the
+    /// bond and the layout, SDP closed and HID opened. A record too big for
+    /// `room` or malformed leaves the boot protocol's layout.
+    #[inline(never)]
+    fn sdp_piece(
+        &mut self,
+        port: &mut Uart,
+        room: &mut [u8],
+        len: usize,
+        note: &mut dyn FnMut(Event),
+    ) {
+        let Some(d) = self.dev.as_mut() else { return };
+        let mut cont = [0u8; 17];
+        let mut cn = 0;
+        let mut whole = false;
+        match rp_bt::sdp::response(&self.frame[..len], d.tid) {
+            Ok((piece, c)) if d.have + piece.len() <= room.len() && c.len() <= cont.len() => {
+                room[d.have..d.have + piece.len()].copy_from_slice(piece);
+                d.have += piece.len();
+                cont[..c.len()].copy_from_slice(c);
+                cn = c.len();
+                whole = cn == 0;
+            }
+            _ => d.have = 0,
+        }
+        if cn > 0 {
+            self.ask_sdp(port, &cont[..cn]);
+            return;
+        }
+        let (addr, have, cid) = (d.addr, d.have, d.sdp.take());
+        if whole
+            && let Some(desc) = rp_bt::sdp::records(&room[..have])
+                .find_map(rp_bt::sdp::hid_report_descriptor)
+        {
+            if let Some(mut b) = self.host.bonds.get(&addr).copied() {
+                b.kind = Kind::Controller;
+                let _ = b.set_descriptor(desc);
+                self.host.bonds.add(b);
+            }
+            if let (Ok(l), Some(d)) = (Layout::parse(desc), self.dev.as_mut()) {
+                d.layout = l;
+            }
+            note(Event::Described(addr));
+        }
+        if let Some(c) = cid {
+            self.host.close(port, c);
+        }
+        let _ = self.host.open(port, psm::HID_CONTROL);
+    }
+
+    /// A bonded device's link secure: it becomes the device on the link,
+    /// its kind given back. Its own frame: a device with its layout is
+    /// 2 KB, kept out of the poll's (the stack rule).
+    #[inline(never)]
+    fn on_secure(&mut self, a: Addr, opens: bool) -> Kind {
+        let kind = self.host.bonds.get(&a).map_or(Kind::Keyboard, |b| b.kind);
+        let layout = self.layout(&a, kind);
+        self.dev = Some(Dev {
+            addr: a,
+            kind,
+            layout,
+            keys: Keys::new(),
+            control: None,
+            interrupt: None,
+            buttons: 0,
+            dir: None,
+            opens,
+            sdp: None,
+            have: 0,
+            tid: 0,
+        });
+        kind
     }
 
     /// Its layout: the bond's descriptor (a controller), else the boot
@@ -196,11 +615,16 @@ impl Service {
         }
     }
 
+    #[inline(never)]
     fn on_channel(&mut self, port: &mut Uart, c: l2cap::Note) {
         let Some(d) = self.dev.as_mut() else { return };
         match c {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_CONTROL => {
                 d.control = Some(cid);
+                if d.opens {
+                    d.opens = false;
+                    let _ = self.host.open(port, psm::HID_INTERRUPT);
+                }
                 // a keyboard or mouse with no descriptor kept speaks the
                 // boot protocol, which every one must
                 if d.kind != Kind::Controller {
@@ -210,7 +634,19 @@ impl Service {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_INTERRUPT => {
                 d.interrupt = Some(cid);
             }
+            l2cap::Note::Opened { cid, psm, .. } if psm == psm::SDP => {
+                d.sdp = Some(cid);
+                d.have = 0;
+                self.ask_sdp(port, &[]);
+            }
+            // no SDP: the boot protocol's layout stands, HID opened
+            l2cap::Note::Refused { psm, .. } if psm == psm::SDP => {
+                let _ = self.host.open(port, psm::HID_CONTROL);
+            }
             l2cap::Note::Closed { cid } => {
+                if d.sdp == Some(cid) {
+                    d.sdp = None;
+                }
                 if d.control == Some(cid) {
                     d.control = None;
                 }
@@ -222,6 +658,7 @@ impl Service {
         }
     }
 
+    #[inline(never)]
     fn on_data(
         &mut self,
         cid: u16,

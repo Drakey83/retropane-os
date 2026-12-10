@@ -163,6 +163,9 @@ pub(crate) struct Apps {
     /// alarm's next ring is due: the image sounds it once
     /// ([`Shell::take_chime`]).
     chime: Option<Sound>,
+    /// What the open program asked of the radios, oldest first, for the
+    /// OS's radio service ([`Shell::take_radio_ask`], R667).
+    pub(crate) radio: [Option<rp_app::radio::Ask>; 4],
     /// The banner's first alert ringing as an alarm (R411).
     ringing: Option<Ringing>,
     /// An alert's sound has just come up: worked out by the shell (it
@@ -188,6 +191,7 @@ impl Apps {
             snoozed: [(NO_DUE, 0); DUE_MAX],
             n_snoozed: 0,
             chime: None,
+            radio: [None; 4],
             ringing: None,
             sound_due: false,
             press: None,
@@ -516,6 +520,15 @@ impl Shell {
     /// notification system"; the banner was silent).
     pub fn take_chime(&mut self) -> Option<Sound> {
         self.apps.chime.take()
+    }
+
+    /// The open program's next question for the radios (R667: the
+    /// Wireless app's switch, search and pairing), taken: the OS's radio
+    /// service does it in its own loop and answers by [`Shell::radio_note`].
+    pub fn take_radio_ask(&mut self) -> Option<rp_app::radio::Ask> {
+        let a = self.apps.radio[0].take();
+        self.apps.radio.rotate_left(1);
+        a
     }
 
     /// A program's Sound row tapped (R411 "tap to hear"): its tone once,

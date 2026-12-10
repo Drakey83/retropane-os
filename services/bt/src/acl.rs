@@ -67,6 +67,16 @@ pub struct Reassembly<const N: usize> {
     dropping: bool,
 }
 
+impl<const N: usize> Reassembly<N> {
+    /// Nothing being joined (a link gone), the buffer kept as it is.
+    pub fn clear(&mut self) {
+        self.have = 0;
+        self.want = None;
+        self.handle = 0;
+        self.dropping = false;
+    }
+}
+
 impl<const N: usize> Default for Reassembly<N> {
     fn default() -> Self {
         Self::new()

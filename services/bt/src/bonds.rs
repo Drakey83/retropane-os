@@ -25,7 +25,12 @@ pub const MAX: usize = 4;
 /// `rp-hid` reads at most this much).
 pub const DESC_MAX: usize = 256;
 /// The file's first bytes and version.
-pub const MAGIC: &[u8; 8] = b"RPBOND1\0";
+/// Version 2 (R667) keeps each device's name, for the Wireless app's
+/// list; a version 1 file is another store's (refused whole, the radio
+/// left off until a pairing makes a new one).
+pub const MAGIC: &[u8; 8] = b"RPBOND2\0";
+/// The longest name kept (UTF-8, cut at a character's start).
+pub const NAME: usize = 32;
 /// The device key's length (ChaCha20's).
 pub const KEY: usize = 32;
 /// The nonce's length.
@@ -34,8 +39,10 @@ pub const NONCE: usize = 12;
 pub const TAG: usize = 16;
 
 /// One record's length in the sealed body: address, link key, kind,
-/// descriptor length, descriptor.
-const RECORD: usize = 6 + 16 + 1 + 2 + DESC_MAX;
+/// descriptor length, descriptor, name length, name.
+const RECORD: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
+/// Where a record's name starts.
+const NAME_AT: usize = 25 + DESC_MAX;
 /// The sealed body's length: a used mask, then the records.
 const BODY: usize = 1 + MAX * RECORD;
 /// The whole file's length.
@@ -55,6 +62,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind a Class of Device names, if this X51v has a profile for
+    /// it: major class 5 (peripheral) with the keyboard bit a keyboard,
+    /// the pointer bit alone a mouse, a joystick or gamepad minor class a
+    /// controller (a PS4 controller says `0x002508`); major class 4 (audio)
+    /// a headset.
+    #[must_use]
+    pub const fn of_class(class: u32) -> Option<Self> {
+        match ((class >> 8) & 0x1F, (class >> 6) & 3, (class >> 2) & 0xF) {
+            (5, 1 | 3, _) => Some(Self::Keyboard),
+            (5, 2, _) => Some(Self::Mouse),
+            (5, 0, 1 | 2) => Some(Self::Controller),
+            (4, _, _) => Some(Self::Audio),
+            _ => None,
+        }
+    }
+
     const fn code(self) -> u8 {
         match self {
             Self::Keyboard => 1,
@@ -88,6 +111,10 @@ pub struct Bond {
     pub desc_len: u16,
     /// Its report descriptor.
     pub desc: [u8; DESC_MAX],
+    /// Its name's length.
+    pub name_len: u8,
+    /// Its name (what its inquiry answered).
+    pub name: [u8; NAME],
 }
 
 impl Bond {
@@ -100,6 +127,8 @@ impl Bond {
             kind,
             desc_len: 0,
             desc: [0; DESC_MAX],
+            name_len: 0,
+            name: [0; NAME],
         }
     }
 
@@ -107,6 +136,23 @@ impl Bond {
     #[must_use]
     pub fn descriptor(&self) -> &[u8] {
         &self.desc[..usize::from(self.desc_len).min(DESC_MAX)]
+    }
+
+    /// Its name (empty when none was kept).
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        &self.name[..usize::from(self.name_len).min(NAME)]
+    }
+
+    /// Keeps `n` as its name, cut to [`NAME`] bytes at a character's start.
+    pub fn set_name(&mut self, n: &[u8]) {
+        let mut len = n.len().min(NAME);
+        while len > 0 && len < n.len() && n[len] & 0xC0 == 0x80 {
+            len -= 1;
+        }
+        self.name = [0; NAME];
+        self.name[..len].copy_from_slice(&n[..len]);
+        self.name_len = len as u8;
     }
 
     /// Keeps `d` as its descriptor; `false` (nothing kept) if longer than
@@ -231,7 +277,9 @@ impl Store {
             r[6..22].copy_from_slice(&b.key);
             r[22] = b.kind.code();
             r[23..25].copy_from_slice(&b.desc_len.to_le_bytes());
-            r[25..].copy_from_slice(&b.desc);
+            r[25..NAME_AT].copy_from_slice(&b.desc);
+            r[NAME_AT] = b.name_len;
+            r[NAME_AT + 1..].copy_from_slice(&b.name);
         }
         let t = rp_crypto::aead::seal(key, nonce, head, body);
         tag.copy_from_slice(&t);
@@ -241,19 +289,40 @@ impl Store {
     /// byte of it is read.
     #[inline(never)]
     pub fn open(key: &[u8; KEY], file: &[u8]) -> Result<Self, Refused> {
-        if file.len() != FILE || &file[..MAGIC.len()] != MAGIC {
+        let mut f = [0u8; FILE];
+        if file.len() != FILE {
             return Err(Refused::NotOurs);
         }
-        let (head, rest) = file.split_at(MAGIC.len() + NONCE);
+        f.copy_from_slice(file);
+        let s = Self::open_in(key, &mut f);
+        f.fill(0);
+        s
+    }
+
+    /// [`Store::open`] decrypting in `file` itself (its body left as
+    /// plaintext, then wiped): no second copy on the stack (the record's
+    /// name made the copy and the store a 4.2 KB frame, the stack rule).
+    #[inline(never)]
+    pub fn open_in(key: &[u8; KEY], file: &mut [u8; FILE]) -> Result<Self, Refused> {
+        if &file[..MAGIC.len()] != MAGIC {
+            return Err(Refused::NotOurs);
+        }
+        let (head, rest) = file.split_at_mut(MAGIC.len() + NONCE);
         let mut nonce = [0u8; NONCE];
         nonce.copy_from_slice(&head[MAGIC.len()..]);
-        let mut body = [0u8; BODY];
-        body.copy_from_slice(&rest[..BODY]);
+        let (body, tag_bytes) = rest.split_at_mut(BODY);
         let mut tag = [0u8; TAG];
-        tag.copy_from_slice(&rest[BODY..]);
-        if !rp_crypto::aead::open(key, &nonce, head, &mut body, &tag) {
+        tag.copy_from_slice(tag_bytes);
+        if !rp_crypto::aead::open(key, &nonce, head, body, &tag) {
             return Err(Refused::NotGenuine);
         }
+        let s = Self::read_body(body);
+        body.fill(0);
+        s
+    }
+
+    /// The records from a decrypted body.
+    fn read_body(body: &[u8]) -> Result<Self, Refused> {
         let mut s = Self::new();
         if body[0] >> MAX != 0 {
             return Err(Refused::Malformed);
@@ -272,11 +341,14 @@ impl Store {
             b.addr.copy_from_slice(&r[..6]);
             b.key.copy_from_slice(&r[6..22]);
             b.desc_len = desc_len;
-            b.desc.copy_from_slice(&r[25..]);
+            b.desc.copy_from_slice(&r[25..NAME_AT]);
+            if usize::from(r[NAME_AT]) > NAME {
+                return Err(Refused::Malformed);
+            }
+            b.name_len = r[NAME_AT];
+            b.name.copy_from_slice(&r[NAME_AT + 1..]);
             s.bonds[i] = Some(b);
         }
-        // the plaintext copy wiped: it held link keys
-        body.fill(0);
         Ok(s)
     }
 }
@@ -344,19 +416,54 @@ pub fn device_key(keep: &mut dyn Keep, fresh: Option<Fresh<'_>>) -> Option<[u8; 
 #[inline(never)]
 pub fn load(keep: &mut dyn Keep, key: &[u8; KEY]) -> Result<Store, Refused> {
     let mut f = [0u8; FILE];
-    match keep.read(PATH, &mut f) {
+    load_in(keep, key, &mut f)
+}
+
+/// [`load`] reading into `room` (its first [`FILE`] bytes; the OS lends
+/// its radio's scratch so the file is never on its stack), wiped after.
+/// A `room` too small refuses as if the file weren't ours.
+#[inline(never)]
+pub fn load_in(keep: &mut dyn Keep, key: &[u8; KEY], room: &mut [u8]) -> Result<Store, Refused> {
+    let Some(f) = room
+        .get_mut(..FILE)
+        .and_then(|r| <&mut [u8; FILE]>::try_from(r).ok())
+    else {
+        return Err(Refused::NotOurs);
+    };
+    let s = match keep.read(PATH, f) {
         None => Ok(Store::new()),
-        Some(FILE) => Store::open(key, &f),
+        Some(FILE) => Store::open_in(key, f),
         Some(_) => Err(Refused::NotOurs),
-    }
+    };
+    f.fill(0);
+    s
 }
 
 /// The store written under `key` with a fresh `nonce`.
 #[inline(never)]
 pub fn save(keep: &mut dyn Keep, store: &Store, key: &[u8; KEY], nonce: &[u8; NONCE]) -> bool {
     let mut f = [0u8; FILE];
-    store.seal(key, nonce, &mut f);
-    keep.write(PATH, &f)
+    save_in(keep, store, key, nonce, &mut f)
+}
+
+/// [`save`] sealing into `room` (its first [`FILE`] bytes, as
+/// [`load_in`]); `false` if `room` is too small.
+#[inline(never)]
+pub fn save_in(
+    keep: &mut dyn Keep,
+    store: &Store,
+    key: &[u8; KEY],
+    nonce: &[u8; NONCE],
+    room: &mut [u8],
+) -> bool {
+    let Some(f) = room
+        .get_mut(..FILE)
+        .and_then(|r| <&mut [u8; FILE]>::try_from(r).ok())
+    else {
+        return false;
+    };
+    store.seal(key, nonce, f);
+    keep.write(PATH, f)
 }
 
 #[cfg(test)]
@@ -370,6 +477,43 @@ mod tests {
         let mut b = Bond::new([1, 2, 3, 4, 5, 6], [0xAA; 16], Kind::Controller);
         assert!(b.set_descriptor(&[0x05, 0x01, 0x09, 0x05]));
         b
+    }
+
+    #[test]
+    fn names_are_kept_and_cut_at_a_character() {
+        let mut b = pad();
+        b.set_name("Wireless Controller".as_bytes());
+        let mut s = Store::new();
+        s.add(b);
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let back = Store::open(&K, &f).unwrap();
+        assert_eq!(back.get(&[1, 2, 3, 4, 5, 6]).unwrap().name(), b"Wireless Controller");
+        // 31 ASCII bytes then a two-byte character: the character dropped
+        // whole, never half
+        let mut long = [b'a'; 31].to_vec();
+        long.extend_from_slice("é".as_bytes());
+        b.set_name(&long);
+        assert_eq!(b.name(), &[b'a'; 31]);
+        assert!(core::str::from_utf8(b.name()).is_ok());
+    }
+
+    #[test]
+    fn a_version_1_file_or_a_long_name_is_refused() {
+        let mut s = Store::new();
+        s.add(pad());
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let mut old = f;
+        old[..8].copy_from_slice(b"RPBOND1\0");
+        assert_eq!(Store::open(&K, &old), Err(Refused::NotOurs));
+        // a genuine file whose name length breaks the rule
+        let mut bad = s;
+        if let Some(b) = bad.bonds[0].as_mut() {
+            b.name_len = NAME as u8 + 1;
+        }
+        bad.seal(&K, &N, &mut f);
+        assert_eq!(Store::open(&K, &f), Err(Refused::Malformed));
     }
 
     #[test]

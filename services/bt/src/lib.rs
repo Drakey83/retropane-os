@@ -71,6 +71,7 @@ pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
 pub mod rfcomm;
+pub mod sco;
 pub mod sdp;
 
 /// A device's address (BD_ADDR), in the order HCI carries it (least

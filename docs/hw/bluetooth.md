@@ -283,6 +283,58 @@ time for now (the host's one link); `emu-today-bt` proves the whole path
 in the emulator: a bonded keyboard reconnects with no prompt and drives
 the Start menu to "Back to loader".
 
+**Pairing inside the OS (R667, the Wireless app).** The app never holds
+the radio, an address or a key: it names what it wants
+(`rp_app::radio::Ask`: the switch, Find devices, pair device `id` with a
+PIN, stop, fresh bytes) and the shell hands each to the OS's loop, which
+does it without blocking and answers with `rp_app::radio::Note`s (the
+radios' state, each device found and numbered, the search's end, the
+generator's bytes, paired, wrong PIN, no answer). Find devices powers the
+radio up when it is off (Dell's sequence, TI's script; the X51v stays
+connectable only, never discoverable) and runs an inquiry with names
+(`rp_bt::inquiry`, fed from the host's last event each pass); each device
+is numbered once by address. Pairing a keyboard draws its 16-digit PIN in
+the app from ADR-0029's generator, seeded from source A on the first need
+(2 s; quality audit C113); a headset or mouse tries the fixed PINs, then
+the owner's own. The OS pages the device with the PIN (`Host::page_to_pair`,
+pairing open to that address alone), and once the link is authenticated
+and encrypted keeps the bond as its kind with the name its search
+answered (the store's version 2, `RPBOND2`, keeps a 32-byte name), makes
+the device key on the first pairing, seals the store with a fresh nonce
+and writes it through the radio's scratch (never the OS's stack), then
+opens HID's two channels itself (a device opens them only when it
+reconnects). A pairing gives up after 60 s; closing the app stops a search
+or a pairing. The switch off stops the service, powers the radio down by
+Dell's sequence and gives the BTUART back with its clock off
+(`rt::give_btuart`), so it can come up again in the same run.
+`emu-today-btpair` walks it on the OS card in the emulator: **not passing yet** (it reaches the search, then the generator inside rp-today freezes the emulator: quality audit C114).
+
+**Call audio (P-S5, `rp-bthfp`).** The audio gateway side of HFP 1.7 and
+HSP, the voice carried over HCI (Rule 0 6 above). The headset's
+Handsfree record (or, failing that, its Headset record) gives its RFCOMM
+server channel (`rp_bt::sdp::rfcomm_channel`); RFCOMM's session opens
+with credit-based flow (PN asked with CL 0xF), the channel with SABM and
+MSC, and `rp_bt::hfp::Ag` answers the headset's AT commands (the service
+level connection, its volume, its battery). The voice link is asked as
+eSCO first (`HCI_Setup_Synchronous_Connection`, 8,000 bytes a second
+each way, 16-bit linear PCM, CVSD on air: the 0x0060 TI's script writes
+with `0x0C26`), plain SCO (`HCI_Add_SCO_Connection`) only if refused.
+Voice packets go both ways as H4 type 0x03 (`rp_bt::sco`), 24 samples
+(3 ms) a packet, paced at the voice's own rate since the BRF6150 keeps no
+SCO flow control by default. The test plays a 1 kHz tone at 5% for 30 s,
+measures the microphone, and counts and times every radio event in the
+call (the 20-30 s click a user reported on Dell's ROM). **Open until the
+X51v answers:** whether the BRF6150 hands SCO to HCI at all with TI's
+script as it is: its `0xFE08` (fourteen bytes, `00 08 00 01 01 00 10 00 ff
+00 10 10 ff 00`) sets the voice path with undocumented fields; if no
+voice comes over HCI the image says so, and that answers P-S0's PCM
+question. `emu-bthfp` runs it against the fork's headset (rp-v0.49.0):
+**passed 2026-12-10**, the service level connection made, an eSCO link,
+9,999 voice packets each way at 7,999 samples a second, the microphone at
+RMS 1,637 (the model answers at twice the 819 the tone arrives at: the
+tone whole), the battery read (70%). The emulator proves our side only;
+the X51v's radio and the A50 are the device run's (R670 step 6).
+
 The emulator (the fork's `x51v-brf6150`, rp-v0.46.0) models one connection
 to device 0 (the keyboard, or with the chardev id `btpad` a controller)
 or device 1 (the headset): legacy pairing (the keyboard takes any 16

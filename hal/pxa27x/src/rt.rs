@@ -486,6 +486,17 @@ pub fn take_ffuart() -> Option<Mmio> {
     Some(unsafe { Mmio::new(base, UART_WINDOW) })
 }
 
+/// The BTUART's bank given back (the radio powered down: R667's switch),
+/// its clock off; [`take_btuart`] hands it out again. Taking the bank by
+/// value is the proof no other owner holds it.
+pub fn give_btuart(bus: Mmio) {
+    drop(bus);
+    disable_clock(CKEN_BTUART);
+    // SAFETY: single core; the bank's only owner was given back above, and
+    // no interrupt handler touches the flag.
+    unsafe { core::ptr::addr_of_mut!(BTUART_TAKEN).write(false) };
+}
+
 /// Hands out the BTUART register bank once, its clock on (the Bluetooth
 /// radio's port; `rp-btstart`). The same rules as [`take_ffuart`].
 pub fn take_btuart() -> Option<Mmio> {
@@ -592,6 +603,13 @@ pub fn clock_enables() -> u32 {
     // SAFETY: CKEN is the clock manager's clock enable register, identity-
     // mapped; a read has no side effect.
     unsafe { (va(CKEN) as *const u32).read_volatile() }
+}
+
+/// Disables a peripheral clock (`CKEN` bit `bit`): its unit idle.
+pub fn disable_clock(bit: u32) {
+    let cken = va(CKEN) as *mut u32;
+    // SAFETY: as `enable_clock`.
+    unsafe { cken.write_volatile(cken.read_volatile() & !(1 << bit)) }
 }
 
 /// Enables a peripheral clock (`CKEN` bit `bit`).

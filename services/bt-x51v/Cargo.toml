@@ -23,6 +23,8 @@ rp-drv-brf6150 = { path = "../../drivers/brf6150" }
 rp-fat = { path = "../../kernel/fat" }
 # the OS service's reports into the OS's actions (R667)
 rp-hid = { path = "../hid" }
+# the service made straight into the OS's slot (in_place!, the stack rule)
+rp-hal-mem = { path = "../../hal/mem" }
 
 [lints]
 workspace = true

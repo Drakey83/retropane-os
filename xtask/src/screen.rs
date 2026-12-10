@@ -89,7 +89,13 @@ impl Monitor {
             .set_nonblocking(false)
             .map_err(|e| e.to_string())?;
         writeln!(self.stream, "{cmd}").map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // 5 s; `RP_MONITOR_SECS` longer, to tell a slow guest (QEMU's
+        // main loop starved under `-icount`) from a frozen one
+        let secs = std::env::var("RP_MONITOR_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let deadline = Instant::now() + Duration::from_secs(secs);
         let mut got = Vec::new();
         let mut buf = [0u8; 512];
         while Instant::now() < deadline {

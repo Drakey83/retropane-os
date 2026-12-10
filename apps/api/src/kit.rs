@@ -12,6 +12,31 @@ use rp_draw::{Argb, Cmd, Font, Frame, PanelArt, Rect};
 
 use crate::{Ctx, MARGIN, W, WIDE};
 
+/// R663 (community feedback the owner adopted 2026-12-09): no decorative
+/// accent bars, and no line under a title that only restates it. Off (the
+/// look he signed off before) until he signs off R663's before/after
+/// mock-ups, which the PC renders both ways by switching this (the X51v's
+/// ARMv5 has no atomics, and its programs keep the signed-off look until
+/// then); on his yes the default flips and the switch goes.
+#[cfg(target_has_atomic = "8")]
+static PLAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// R663's plain look on or off (the mock-ups' before/after, PC only).
+pub fn set_plain(on: bool) {
+    #[cfg(target_has_atomic = "8")]
+    PLAIN.store(on, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_has_atomic = "8"))]
+    let _ = on;
+}
+
+/// Whether R663's plain look is on: no title bar, no app-tinted cards.
+pub fn plain() -> bool {
+    #[cfg(target_has_atomic = "8")]
+    return PLAIN.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_has_atomic = "8"))]
+    false
+}
+
 /// Text.
 pub const TEXT: Argb = theme(0xFFF0_F2F4);
 /// Secondary text: labels, hints, times.
@@ -316,7 +341,7 @@ pub fn round_rect(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb) {
 pub fn tinted(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb, strength: u8) {
     panel(f, cx, r);
     let w = if strength > 0x80 { 6 } else { 4 };
-    if r.h > 16 {
+    if r.h > 16 && !plain() {
         f.push(Cmd::Fill {
             r: Rect::new(r.x + 6, r.y + 7, w, r.h - 14),
             color: c | 0xFF00_0000,
@@ -512,12 +537,17 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
         W,
         TITLE_BAND + BAND_TUCK,
     );
-    if let Some((y, h)) = cut(8, 30) {
-        f.push(Cmd::Fill {
-            r: Rect::new(MARGIN, y, 4, h),
-            color: tint,
-        });
-    }
+    let x = if plain() {
+        MARGIN
+    } else {
+        if let Some((y, h)) = cut(8, 30) {
+            f.push(Cmd::Fill {
+                r: Rect::new(MARGIN, y, 4, h),
+                color: tint,
+            });
+        }
+        MARGIN + 14
+    };
     let room = WIDE - 14 - crate::menu::MORE.w - 8;
     // A line whose baseline is above the top is under the title bar whole.
     for (y, font, c, t) in [
@@ -525,7 +555,7 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
         (64, cx.fonts.ui, DIM, summary),
     ] {
         if let Ok(b) = u16::try_from(top + y) {
-            fitted(f, MARGIN + 14, b, font, c, t, room);
+            fitted(f, x, b, font, c, t, room);
         }
     }
 }
@@ -967,9 +997,14 @@ pub fn foot_tabs(f: &mut Frame, cx: &Ctx, words: &[&[u8]], chosen: usize, c: Arg
 /// in the numerals' font.
 pub fn stat(f: &mut Frame, cx: &Ctx, r: Rect, label: &[u8], value: &[u8], c: Argb) {
     panel(f, cx, r);
-    colour_bar(f, r, c);
-    text(f, r.x + 16, r.y + 22, cx.fonts.label, DIM, label);
-    text(f, r.x + 16, r.y + r.h - 10, cx.fonts.num, TEXT, value);
+    let x = if plain() {
+        r.x + 10
+    } else {
+        colour_bar(f, r, c);
+        r.x + 16
+    };
+    text(f, x, r.y + 22, cx.fonts.label, DIM, label);
+    text(f, x, r.y + r.h - 10, cx.fonts.num, TEXT, value);
 }
 
 /// An accent as a picture painted for this look should use it (pictures

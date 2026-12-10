@@ -50,7 +50,7 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // rp-v0.48.0 (2026-12-10, R667): a bonded keyboard (chardev id btbond)
 // that pages the host once page scan is on, is authenticated with its kept
 // key, opens HID's channels itself and types (emu-today-bt).
-pub const QEMU_RELEASE: &str = "rp-v0.48.0";
+pub const QEMU_RELEASE: &str = "rp-v0.49.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -178,7 +178,7 @@ pub use apps::apps;
 mod game;
 pub use game::{game, game_xash, rec_slice, rec_video};
 mod happy;
-pub use happy::happy;
+pub use happy::{btpair, happy};
 mod rec;
 pub use rec::{rec, replay};
 mod dock;
@@ -331,9 +331,16 @@ fn check_wsl_release() -> Result<(), String> {
         .get_or_init(|| {
             let bin = wsl_qemu();
             let Some(dir) = wsl_source_dir(&bin) else {
-                return Err(format!(
-                    "the WSL emulator {bin} isn't at <source>/build/qemu-system-arm: its release can't be read (quality audit C41); set {ANY_EMU_ENV}=1 to run on it anyway"
-                ));
+                let msg = format!(
+                    "the WSL emulator {bin} isn't at <source>/build/qemu-system-arm: its release can't be read (quality audit C41)"
+                );
+                // the switch the message offers is honoured here too (a
+                // copy kept for a bisection has no source tree)
+                if std::env::var_os(ANY_EMU_ENV).is_some() {
+                    eprintln!("    WARNING: {msg}; running anyway ({ANY_EMU_ENV})");
+                    return Ok(());
+                }
+                return Err(format!("{msg}; set {ANY_EMU_ENV}=1 to run on it anyway"));
             };
             let out = wsl_bash(&format!("git -C {dir} describe --tags --dirty"))
                 .output()

@@ -1,0 +1,19 @@
+[package]
+name = "rp-bthfp"
+description = "Bluetooth call audio's step (ADR-0033 P-S5): a headset paired, its hands-free service found over SDP, RFCOMM and the service level connection opened as the audio gateway, a voice link (eSCO first, SCO as fallback) carried over HCI, a 1 kHz tone played to its speaker at 5% while its microphone is measured, and every radio event counted for the reported 20-30 s click"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-bt = { path = "../bt" }
+rp-bt-x51v = { path = "../bt-x51v" }
+rp-image = { path = "../../boot/image" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+
+[lints]
+workspace = true

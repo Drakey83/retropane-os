@@ -288,6 +288,7 @@ dependencies = [
  "rp-drv-sdcard",
  "rp-fat",
  "rp-hal-api",
+ "rp-hal-mem",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-hid",
@@ -295,6 +296,18 @@ dependencies = [
 
 [[package]]
 name = "rp-bta2dp"
+version = "0.0.0"
+dependencies = [
+ "rp-bt",
+ "rp-bt-x51v",
+ "rp-drv-mbx-display",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
+name = "rp-bthfp"
 version = "0.0.0"
 dependencies = [
  "rp-bt",
@@ -1445,6 +1458,7 @@ dependencies = [
  "rp-bt",
  "rp-bt-x51v",
  "rp-capture",
+ "rp-crypto",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-cf",
@@ -1481,6 +1495,7 @@ dependencies = [
  "rp-touch-cal",
  "rp-vram-map",
  "rp-weather",
+ "rp-wifi-x51v",
 ]
 
 [[package]]

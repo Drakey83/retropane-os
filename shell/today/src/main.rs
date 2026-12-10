@@ -3238,28 +3238,29 @@ mod image {
     /// place.
     struct Bt {
         svc: rp_bt_x51v::service::Service,
+        /// The radio's port while it is powered.
         port: Option<rp_bt_x51v::Uart>,
         /// The pointer's picture is in the chip's memory.
         arrow: bool,
         /// The pointer is on the cursor plane.
         shown: bool,
+        /// TI's script and FAT's room, lent at each power-up.
+        scratch: &'static mut [u8],
+        /// The device key, once read or made (the first pairing makes it).
+        key: Option<[u8; rp_bt::bonds::KEY]>,
+        /// ADR-0029's generator, seeded at its first need (2 s of the
+        /// 32 kHz crystal's ticks): a keyboard's PIN, the device key, each
+        /// save's nonce.
+        rng: Option<rp_crypto::drbg::Generator>,
+        /// The generator's seeding under way, a slice a pass (quality
+        /// audit C113): started with a search, done long before a
+        /// keyboard can be tapped.
+        seeding: Option<rp_wifi_x51v::Seeding>,
+        /// The open program was told the radios' state.
+        told: bool,
     }
 
-    /// The service made into `slot` in a frame of its own (gone before
-    /// the radio's deeper calls); not a `const` written in, which kept the
-    /// whole 6.5 KB value in the image.
-    #[inline(never)]
-    #[optimize(size)]
-    fn bt_make(slot: &mut Option<Bt>) {
-        *slot = Some(Bt {
-            svc: rp_bt_x51v::service::Service::new(),
-            port: None,
-            arrow: false,
-            shown: false,
-        });
-    }
-
-    static BT: rt::Slot<Option<Bt>> = rt::Slot::new();
+    static BT: rt::Slot<Bt> = rt::Slot::new();
 
     /// The OS's own card as Bluetooth's files (`rp_bt::bonds::Keep`): the
     /// sealed bonds and TI's set-up script, through the image's card and
@@ -3295,70 +3296,135 @@ mod image {
         }
     }
 
-    /// Bluetooth started in `slot` when a bond is kept: the bonds opened
-    /// with the device key, the radio powered up by Dell's sequence and
-    /// set up by TI's script, page scan on. Nothing kept (or the store
-    /// refused whole), the radio isn't touched and `slot` stays empty.
+
+    /// Bluetooth made ready in its slot (straight in, never on the
+    /// stack: the service is 8 KB and the OS's stack 40 KiB under a 22 KB
+    /// main frame): the bonds opened with the device key; when one is
+    /// kept the radio powered up by Dell's sequence, set up by TI's script
+    /// and page scan on. Nothing kept (or the store refused whole), the
+    /// radio isn't touched until the Wireless app switches it on or pairs.
     /// What happened goes to the run log.
     #[inline(never)]
     #[optimize(size)]
     fn bt_start(
-        slot: &mut Option<Bt>,
         card: &mut Option<(Card, u32)>,
         gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
         cpld: Option<&mut rp_bt_x51v::BoardCpld>,
-    ) {
+    ) -> Option<&'static mut Bt> {
         use rp_bt::bonds;
-        let mut files = OsFiles(card);
-        let Some(key) = bonds::device_key(&mut files, None) else {
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: no device key: nothing paired, the radio left off"
-            );
-            return;
+        let (Some(cpld), Some(room)) = (cpld, rp_hal_x51v::devices::take_scratch()) else {
+            let _ = writeln!(RunLog, "bluetooth: no CPLD or scratch memory: no Bluetooth");
+            return None;
         };
-        let store = match bonds::load(&mut files, &key) {
-            Ok(s) if !s.is_empty() => s,
-            Ok(_) => {
-                let _ = writeln!(RunLog, "bluetooth: no bonds: the radio left off");
-                return;
-            }
+        let b = bt_make(room)?;
+        let mut files = OsFiles(card);
+        b.key = bonds::device_key(&mut files, None);
+        let Some(key) = b.key else {
+            let _ = writeln!(RunLog, "bluetooth: no device key: nothing paired, the radio left off");
+            return Some(b);
+        };
+        match bonds::load_in(&mut files, &key, b.scratch) {
+            Ok(s) => b.svc.host.bonds = s,
             Err(why) => {
                 let _ = writeln!(
                     RunLog,
-                    "bluetooth: {} refused whole ({why:?}): the radio left off",
+                    "bluetooth: {} refused whole ({why:?}): the radio left off; a pairing makes a new store",
                     bonds::PATH
                 );
-                return;
+                return Some(b);
             }
-        };
-        let (Some(cpld), Some(scratch)) = (cpld, rp_hal_x51v::devices::take_scratch()) else {
-            let _ = writeln!(RunLog, "bluetooth: no CPLD or scratch memory");
-            return;
-        };
-        let t0 = rt::ticks();
+        }
+        if b.svc.host.bonds.is_empty() {
+            let _ = writeln!(RunLog, "bluetooth: no bonds: the radio left off");
+            return Some(b);
+        }
+        bt_power(b, true, gpio, cpld, card);
+        Some(b)
+    }
+
+    /// The slot filled, straight in (its own frame: the inquiry's 1.3 KB
+    /// list made beside the load and the bring-up, never under them).
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_make(room: &'static mut [u8]) -> Option<&'static mut Bt> {
+        BT.put_in(|m| {
+            rp_hal_mem::in_place!(m, Bt {
+                svc: @with rp_bt_x51v::service::Service::make,
+                port: None,
+                arrow: false,
+                shown: false,
+                scratch: room,
+                key: None,
+                rng: None,
+                seeding: None,
+                told: false,
+            })
+        })
+    }
+
+    /// The radio powered up (Dell's sequence, TI's script, page scan) or
+    /// down (the service stopped, Dell's sequence reversed, the BTUART
+    /// given back with its clock off). `true` when it is as asked.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_power(
+        b: &mut Bt,
+        on: bool,
+        gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+        cpld: &mut rp_bt_x51v::BoardCpld,
+        card: &mut Option<(Card, u32)>,
+    ) -> bool {
         let mut log = RunLog;
-        bt_make(slot);
-        let Some(b) = slot.as_mut() else { return };
-        b.svc.host.bonds = store;
-        b.port = rp_bt_x51v::bring_up_on(
+        if !on {
+            if let Some(mut port) = b.port.take() {
+                b.svc.stop(&mut log, &mut port);
+                rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
+                rt::give_btuart(port.uart.into_inner());
+                let _ = writeln!(RunLog, "bluetooth: powered down");
+            }
+            b.svc.reset();
+            return true;
+        }
+        if b.port.is_some() {
+            return true;
+        }
+        let t0 = rt::ticks();
+        b.svc.reset();
+        // The bring-up's two halves called from here, TI's script read
+        // between them from this frame: under the bring-up the card's
+        // read was the OS's deepest stack path (the stack rule).
+        let path = rp_bt_x51v::bring_up_port(
             &mut log,
             5,
             &mut gpio.borrow_mut(),
             cpld,
-            scratch,
             rp_bt_x51v::Power::Up,
-            Some(&mut files),
+            &mut b.port,
         );
-        let up = match b.port.as_mut() {
-            Some(port) => b.svc.start(&mut log, port),
-            None => false,
+        let up = match (path, b.port.as_mut()) {
+            (Some(path), Some(port)) => {
+                let _ = writeln!(RunLog, "step 4 of 5: TI's script from the card");
+                let mut files = OsFiles(card);
+                match rp_bt::bonds::Keep::read(&mut files, path.as_str(), b.scratch) {
+                    Some(n) => {
+                        rp_bt_x51v::bring_up_script(&mut log, port, path.as_str(), &b.scratch[..n], 5)
+                            && b.svc.start(&mut log, port)
+                    }
+                    None => {
+                        let _ = writeln!(RunLog, "  {}: not on the card", path.as_str());
+                        false
+                    }
+                }
+            }
+            _ => false,
         };
         if !up {
+            if let Some(port) = b.port.take() {
+                rt::give_btuart(port.uart.into_inner());
+            }
             rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
-            *slot = None;
             let _ = writeln!(RunLog, "bluetooth: not started; powered down");
-            return;
+            return false;
         }
         let _ = writeln!(
             RunLog,
@@ -3366,10 +3432,315 @@ mod image {
             rt::ticks().wrapping_sub(t0) / TICKS_MS,
             b.svc.host.bonds.iter().count()
         );
+        true
     }
 
-    /// A Bluetooth device's action as the shell's input (`rp_hid`'s keymap
-    /// to `rp_shell::hwkeys`); the shell's answer, as a key's.
+    /// ADR-0029's generator: the slices' seeding finished now, or seeded
+    /// whole (2 s) if none was started (quality audit C113).
+    #[inline(never)]
+    fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
+        if b.rng.is_none() {
+            let mut log = RunLog;
+            // the slices' seeding finished now if one is under way (the
+            // bytes asked before it was done), else the whole of it
+            b.rng = match b.seeding.take() {
+                Some(mut s) => {
+                    s.run(u32::MAX, &mut log);
+                    s.finish(&mut log)
+                }
+                None => rp_wifi_x51v::generator(&mut log),
+            };
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the generator {}",
+                if b.rng.is_some() { "seeded" } else { "refused: no pairing" }
+            );
+        }
+        b.rng.as_mut()
+    }
+
+    /// The bond store written to the card, sealed under the device key
+    /// (made now at the first pairing) with a fresh nonce.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_save(b: &mut Bt, card: &mut Option<(Card, u32)>) -> bool {
+        use rp_bt::bonds;
+        let mut files = OsFiles(card);
+        if b.key.is_none() {
+            let Some(rng) = bt_rng(b) else { return false };
+            b.key = bonds::device_key(&mut files, Some(&mut |k: &mut [u8]| rng.fill(k)));
+        }
+        let Some(key) = b.key else {
+            let _ = writeln!(RunLog, "bluetooth: no device key: the bond not kept");
+            return false;
+        };
+        let mut nonce = [0u8; bonds::NONCE];
+        match bt_rng(b) {
+            Some(rng) => rng.fill(&mut nonce),
+            None => return false,
+        }
+        let ok = bonds::save_in(&mut files, &b.svc.host.bonds, &key, &nonce, b.scratch);
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: {} bonds {}",
+            b.svc.host.bonds.iter().count(),
+            if ok { "kept on the card, sealed" } else { "NOT kept: the card refused" }
+        );
+        ok
+    }
+
+    /// The open program asks the radios (the Wireless app, R667).
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_ask(
+        b: &mut Bt,
+        a: rp_app::radio::Ask,
+        shell: &mut Shell,
+        gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+        cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        card: &mut Option<(Card, u32)>,
+        now: u32,
+    ) {
+        use rp_app::radio::{Ask, Note};
+        let _ = writeln!(RunLog, "bluetooth: asked {a:?}");
+        match a {
+            Ask::Power(on) => {
+                let Some(cpld) = cpld else { return };
+                bt_power(b, on, gpio, cpld, card);
+                shell.radio_note(Note::Radios {
+                    wifi: false,
+                    bt: b.port.is_some(),
+                });
+            }
+            Ask::Search => {
+                let up = match cpld {
+                    Some(c) => bt_power(b, true, gpio, c, card),
+                    None => false,
+                };
+                let Some(port) = b.port.as_mut().filter(|_| up) else {
+                    shell.radio_note(Note::SearchDone);
+                    return;
+                };
+                if !b.svc.search(port) {
+                    shell.radio_note(Note::SearchDone);
+                }
+                // the generator seeded beside the search (C113), ready
+                // for a keyboard's PIN before one can be tapped
+                if b.rng.is_none() && b.seeding.is_none() {
+                    b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
+                }
+            }
+            Ask::Pair { id, pin, len } => {
+                let pin = &pin[..usize::from(len).min(pin.len())];
+                let ok = match b.port.as_mut() {
+                    Some(port) => b.svc.pair(port, id, pin, now),
+                    None => false,
+                };
+                if !ok {
+                    shell.radio_note(Note::TimedOut);
+                }
+            }
+            Ask::Stop => {
+                let mut log = RunLog;
+                if let Some(port) = b.port.as_mut() {
+                    b.svc.stop(&mut log, port);
+                }
+            }
+            Ask::Random => {
+                let mut r = [0u8; 32];
+                if let Some(rng) = bt_rng(b) {
+                    rng.fill(&mut r);
+                    shell.radio_note(Note::Random(r));
+                }
+            }
+        }
+    }
+
+    /// The service's events since the last pass, for the open program and
+    /// the run log; a pairing's bond saved.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_events(
+        b: &mut Bt,
+        evs: &[Option<rp_bt_x51v::service::Event>],
+        shell: &mut Shell,
+        card: &mut Option<(Card, u32)>,
+        ms: u32,
+    ) {
+        use rp_app::radio::Note;
+        use rp_bt_x51v::service::{Event, Fail};
+        for e in evs.iter().flatten() {
+            if !matches!(e, Event::Found(_)) {
+                let _ = writeln!(RunLog, "bluetooth: {e:?} at {ms} ms");
+            }
+            match *e {
+                Event::Found(id) => {
+                    let Some(s) = b.svc.seen(id) else { continue };
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: found {id} {:?} \"{}\"",
+                        s.kind,
+                        core::str::from_utf8(&s.name[..usize::from(s.len)]).unwrap_or("")
+                    );
+                    let paired = b.svc.host.bonds.get(&s.found.addr).is_some();
+                    shell.radio_note(Note::Found {
+                        id,
+                        name: s.name,
+                        len: s.len,
+                        kind: radio_kind(s.kind),
+                        paired,
+                        connected: false,
+                    });
+                }
+                Event::SearchDone | Event::SearchFailed(_) => shell.radio_note(Note::SearchDone),
+                Event::Paired(_) => {
+                    bt_save(b, card);
+                    shell.radio_note(Note::Paired);
+                }
+                Event::PairFailed(Fail::WrongPin) => shell.radio_note(Note::WrongPin),
+                Event::PairFailed(Fail::TimedOut) => shell.radio_note(Note::TimedOut),
+                // a controller's descriptor kept in its bond: saved again,
+                // so it reconnects with its layout and no SDP
+                Event::Described(_) => {
+                    bt_save(b, card);
+                }
+                Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
+            }
+        }
+    }
+
+    /// What a Bluetooth pass gave the loop.
+    #[derive(Default)]
+    struct BtPass {
+        /// A device's key or button was used.
+        input: bool,
+        /// Back to the loader asked.
+        back: bool,
+        /// An action the loop carries out (a program, a change, a game).
+        act: Option<Action>,
+        /// The shell's screen to draw.
+        redraw: bool,
+    }
+
+    /// One pass of Bluetooth in the OS's loop: at most one packet from
+    /// the radio (a device's keys into the shell), the service's events
+    /// to the open program, and the program's asks done.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_pass(
+        b: &mut Bt,
+        shell: &mut Shell,
+        gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+        mut cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        card: &mut Option<(Card, u32)>,
+        ms: u32,
+    ) -> BtPass {
+        let mut out = BtPass::default();
+        let mut evs = [None; 6];
+        if let Some(port) = b.port.as_mut() {
+            let mut k = 0;
+            // a controller's SDP record collects in the scratch's last
+            // 8 KB, clear of the script and the store at its start
+            let at = b.scratch.len().saturating_sub(8192);
+            b.svc.poll(
+                port,
+                &mut b.scratch[at..],
+                ms,
+                &mut |a| {
+                    out.input = true;
+                    match bt_action(shell, a) {
+                        Action::BackToLoader => out.back = true,
+                        a @ (Action::OpenProgram(_)
+                        | Action::Changed(_)
+                        | Action::Game(_)
+                        | Action::Recorder(_)) => out.act = Some(a),
+                        Action::Redraw => out.redraw = true,
+                        _ => {}
+                    }
+                },
+                &mut |e| {
+                    if let Some(s) = evs.get_mut(k) {
+                        *s = Some(e);
+                        k += 1;
+                    }
+                },
+            );
+        }
+        bt_events(b, &evs, shell, card, ms);
+        // ~3 ms of the generator's seeding a pass (96 of the 32 kHz
+        // crystal's ticks), so the screen keeps moving (C113)
+        if let Some(s) = b.seeding.as_mut()
+            && s.run(96, &mut RunLog)
+            && let Some(s) = b.seeding.take()
+        {
+            b.rng = s.finish(&mut RunLog);
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the generator {} beside the search",
+                if b.rng.is_some() { "seeded" } else { "refused: no pairing" }
+            );
+        }
+        bt_tell(b, shell);
+        while let Some(a) = shell.take_radio_ask() {
+            bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
+        }
+        out
+    }
+
+    /// A bond's kind as the app names it.
+    fn radio_kind(k: Option<rp_bt::bonds::Kind>) -> rp_app::radio::Kind {
+        use rp_app::radio::Kind as R;
+        use rp_bt::bonds::Kind as B;
+        match k {
+            Some(B::Keyboard) => R::Keyboard,
+            Some(B::Mouse) => R::Mouse,
+            Some(B::Controller) => R::Controller,
+            Some(B::Audio) => R::Headset,
+            None => R::Other,
+        }
+    }
+
+    /// A program opened: told the radios' state and the devices paired
+    /// (numbered past the search's); closed: a search or a pairing
+    /// stopped.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_tell(b: &mut Bt, shell: &mut Shell) {
+        use rp_app::radio::Note;
+        let open = shell.program_open();
+        if open == b.told {
+            return;
+        }
+        b.told = open;
+        if !open {
+            let mut log = RunLog;
+            if let Some(port) = b.port.as_mut()
+                && (b.svc.searching() || b.svc.pairing())
+            {
+                b.svc.stop(&mut log, port);
+            }
+            return;
+        }
+        shell.radio_note(Note::Radios {
+            wifi: false,
+            bt: b.port.is_some(),
+        });
+        let connected = b.svc.connected().map(|c| c.0);
+        for (i, bond) in b.svc.host.bonds.iter().enumerate() {
+            let mut name = [0u8; 32];
+            let n = bond.name().len().min(32);
+            name[..n].copy_from_slice(&bond.name()[..n]);
+            shell.radio_note(Note::Found {
+                id: 0x80 + i as u8,
+                name,
+                len: n as u8,
+                kind: radio_kind(Some(bond.kind)),
+                paired: true,
+                connected: connected == Some(bond.addr),
+            });
+        }
+    }
+
     #[inline(never)]
     fn bt_action(shell: &mut Shell, a: rp_hid::keymap::Action) -> Action {
         use rp_hid::keymap::Action as K;
@@ -5172,11 +5543,7 @@ mod image {
             }
         };
         // Bluetooth input (R667): up only when a device is bonded.
-        let Some(bt) = BT.put_in(|m| m.write(None)) else {
-            crash(format_args!("started twice"))
-        };
-        bt_start(
-            bt,
+        let mut bt = bt_start(
             card,
             &gpio,
             match audio.as_mut() {
@@ -5810,33 +6177,29 @@ mod image {
                 keys_irq.done();
             }
             // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
-            // R667): at most one packet a pass, its actions as a button's.
-            if let Some(b) = bt.as_mut()
-                && let Some(port) = b.port.as_mut()
-            {
-                let ms = now_ms as u32;
-                b.svc.poll(
-                    port,
-                    ms,
-                    &mut |a| {
-                        input_ms = now_ms;
-                        match bt_action(shell, a) {
-                            Action::BackToLoader => back = true,
-                            a @ (Action::OpenProgram(_)
-                            | Action::Changed(_)
-                            | Action::Game(_)
-                            | Action::Recorder(_)) => key_act = a,
-                            Action::Redraw => key_redraw = true,
-                            _ => {}
-                        }
-                    },
-                    &mut |e| {
-                        let _ = writeln!(RunLog, "bluetooth: {e:?} at {ms} ms");
-                    },
-                );
-                let at = shell.pointer();
-                let (engine, mem) = gfx.two_d().parts();
-                bt_pointer(b, at, &mut engine.regs, mem);
+            // R667): at most one packet a pass, its actions as a button's;
+            // the Wireless app's asks and the radio's answers. Out of
+            // main's frame (`bt_pass`): in it, R667 grew main by 1.8 KB and
+            // the OS's deepest path past the stack rule.
+            if let Some(b) = bt.as_mut() {
+                let c = match audio.as_mut() {
+                    Some((a, _)) => a.board_mut().cpld.as_mut(),
+                    None => spare_cpld.as_mut(),
+                };
+                let got = bt_pass(b, shell, &gpio, c, card, now_ms as u32);
+                if got.input {
+                    input_ms = now_ms;
+                }
+                back |= got.back;
+                if let Some(a) = got.act {
+                    key_act = a;
+                }
+                key_redraw |= got.redraw;
+                if b.port.is_some() {
+                    let at = shell.pointer();
+                    let (engine, mem) = gfx.two_d().parts();
+                    bt_pointer(b, at, &mut engine.regs, mem);
+                }
             }
             if key_redraw {
                 pending.get_or_insert(rt::ticks());
@@ -6604,7 +6967,7 @@ mod image {
                         None => spare_cpld.as_mut(),
                     };
                     if let Some(c) = c {
-                        rp_bt_x51v::power_down(&mut gpio.borrow_mut(), c);
+                        bt_power(b, false, &gpio, c, card);
                     }
                     let _ = writeln!(
                         RunLog,
@@ -6612,7 +6975,7 @@ mod image {
                         b.svc.reports
                     );
                 }
-                *bt = None;
+                drop(bt.take());
                 // Sound down, the board's two bits as they were found.
                 if let Some((mut a, _)) = audio.take() {
                     let _ = a.down();

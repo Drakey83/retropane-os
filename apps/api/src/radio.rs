@@ -1,0 +1,89 @@
+//! The radios, as an app asks the OS about them (ADR-0033 R6, R667): the
+//! Wireless app names what it wants ([`Ask`], taken by the shell after each
+//! event), the OS's radio service does it in its own loop, never blocking
+//! the app, and answers with [`Note`]s. An app never holds an address, a
+//! link key or the radio: it knows devices by the service's `id`.
+//!
+//! Windows Mobile's Bluetooth Manager called the Widcomm stack's blocking
+//! API from its own thread; here the app is a model the OS feeds, so a
+//! search or a pairing never stops the screen.
+
+/// A PIN's most digits (Bluetooth's legacy PIN: 16 bytes).
+pub const PIN: usize = 16;
+
+/// What an app asks of the radios.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ask {
+    /// Bluetooth on or off (the app's switch).
+    Power(bool),
+    /// Look for devices in pairing mode; each comes as [`Note::Found`],
+    /// then [`Note::SearchDone`]. The radio stays connectable only: the
+    /// X51v is never made discoverable.
+    Search,
+    /// Pair with device `id` (its [`Note::Found`]) using `pin` (the
+    /// first `len` bytes).
+    Pair {
+        /// The service's number for the device.
+        id: u8,
+        /// The PIN.
+        pin: [u8; PIN],
+        /// Its length.
+        len: u8,
+    },
+    /// Stop the search or the pairing under way.
+    Stop,
+    /// Fresh bytes from the OS's generator (a keyboard's PIN).
+    Random,
+}
+
+/// A device's kind as the radio service reads its class.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// A keyboard.
+    Keyboard,
+    /// A mouse or other pointer.
+    Mouse,
+    /// A game controller.
+    Controller,
+    /// Headphones or a headset.
+    Headset,
+    /// Anything else.
+    Other,
+}
+
+/// What the radios tell an app.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Note {
+    /// The radios as they are now.
+    Radios {
+        /// Wi-Fi on.
+        wifi: bool,
+        /// Bluetooth on.
+        bt: bool,
+    },
+    /// A device found, or one already paired.
+    Found {
+        /// The service's number for it.
+        id: u8,
+        /// Its name (the first `len` bytes; empty while unknown).
+        name: [u8; 32],
+        /// The name's length.
+        len: u8,
+        /// Its kind.
+        kind: Kind,
+        /// Paired already.
+        paired: bool,
+        /// Connected now.
+        connected: bool,
+    },
+    /// The search ended.
+    SearchDone,
+    /// Fresh bytes from the generator (asked by [`Ask::Random`]).
+    Random([u8; 32]),
+    /// The pairing asked: bonded (the bond kept, sealed, on the card).
+    Paired,
+    /// The device refused the PIN.
+    WrongPin,
+    /// The device stopped answering.
+    TimedOut,
+}

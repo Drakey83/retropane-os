@@ -29,6 +29,7 @@ pub mod desktop;
 pub mod files;
 pub mod kit;
 pub mod menu;
+pub mod radio;
 pub mod scroll;
 pub mod system;
 pub mod timepad;
@@ -364,9 +365,9 @@ impl<const N: usize> Text<N> {
 /// apart from its shell refuses to open rather than read a wrong shape.
 pub struct Opening {
     /// The shell's [`Opening::layout`].
-    pub layout: [u32; 6],
+    pub layout: [u32; 7],
     /// The program's own, written when it refuses (the shell logs both).
-    pub theirs: [u32; 6],
+    pub theirs: [u32; 7],
     /// Today, days since 1970 (the app's first screen).
     pub today: i32,
     /// What the opening is for: [`INTENT_NEW`] (the Today screen's Note
@@ -385,7 +386,7 @@ pub struct Opening {
 impl Opening {
     /// The sizes of the types the shell and a program share.
     #[must_use]
-    pub const fn layout() -> [u32; 6] {
+    pub const fn layout() -> [u32; 7] {
         [
             core::mem::size_of::<Frame>() as u32,
             core::mem::size_of::<Ctx>() as u32,
@@ -393,6 +394,7 @@ impl Opening {
             core::mem::size_of::<Fonts>() as u32,
             core::mem::size_of::<rp_draw::Cmd>() as u32,
             core::mem::size_of::<Look>() as u32,
+            core::mem::size_of::<radio::Note>() as u32,
         ]
     }
 
@@ -401,7 +403,7 @@ impl Opening {
     pub const fn new(today: i32) -> Self {
         Self {
             layout: Self::layout(),
-            theirs: [0; 6],
+            theirs: [0; 7],
             today,
             intent: 0,
             program: None,
@@ -584,6 +586,16 @@ pub trait Program {
     /// or changed elsewhere): the program's page shows them.
     fn system(&mut self, s: &system::System) -> Reply {
         let _ = s;
+        Reply::Nothing
+    }
+    /// What the app asks of the radios, if anything (taken: the shell
+    /// hands it to the OS's radio service after each event).
+    fn radio_ask(&mut self) -> Option<radio::Ask> {
+        None
+    }
+    /// What the radios say (a device found, a pairing's end, the
+    /// generator's bytes).
+    fn radio(&mut self, _n: radio::Note, _cx: &Ctx) -> Reply {
         Reply::Nothing
     }
     /// A question for the network, if the app has one (taken: asked once).

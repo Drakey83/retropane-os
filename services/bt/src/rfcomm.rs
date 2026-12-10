@@ -251,7 +251,7 @@ impl<'s> Mux<'s> {
     /// A session; `initiator` if this side opens it (sends SABM on DLCI
     /// 0); `servers`, the server channels (1-30) a peer may open here.
     #[must_use]
-    pub fn new(initiator: bool, servers: &'s [u8]) -> Self {
+    pub const fn new(initiator: bool, servers: &'s [u8]) -> Self {
         Self {
             initiator,
             open: false,

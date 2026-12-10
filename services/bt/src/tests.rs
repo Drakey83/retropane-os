@@ -2072,3 +2072,97 @@ mod a2dp_stream {
         assert!(Stream::new(&Sbc { min: 60, ..JOINT }, 672, 1).is_none());
     }
 }
+
+mod sco_link {
+    use crate::sco::{self, Level, Link, Tone};
+    use crate::sdp;
+
+    #[test]
+    fn setup_asks_8000_bytes_a_second_each_way_linear_pcm_and_every_packet_type() {
+        let p = sco::setup(0x0042);
+        assert_eq!(&p[0..2], &[0x42, 0x00]);
+        assert_eq!(u32::from_le_bytes(p[2..6].try_into().unwrap()), 8_000);
+        assert_eq!(u32::from_le_bytes(p[6..10].try_into().unwrap()), 8_000);
+        assert_eq!(u16::from_le_bytes([p[12], p[13]]), 0x0060);
+        assert_eq!(u16::from_le_bytes([p[15], p[16]]), 0x003F);
+        assert_eq!(sco::add_sco(0x0042), [0x42, 0x00, 0xE0, 0x00]);
+    }
+
+    #[test]
+    fn completion_gives_the_link_or_the_refusal_and_refuses_short_bytes() {
+        let mut p = [0u8; 17];
+        p[1..3].copy_from_slice(&0x1003u16.to_le_bytes());
+        p[9] = 2;
+        p[16] = 2;
+        assert_eq!(
+            sco::complete(&p),
+            Some(Ok(Link {
+                handle: 0x003,
+                esco: true,
+                air: 2
+            }))
+        );
+        p[0] = 0x1E;
+        assert_eq!(sco::complete(&p), Some(Err(0x1E)));
+        assert_eq!(sco::complete(&p[..16]), None);
+    }
+
+    #[test]
+    fn a_packet_round_trips_and_never_passes_255_bytes_or_its_buffer() {
+        let samples: Vec<i16> = (0..300).map(|i| (i * 97 - 9000) as i16).collect();
+        let mut out = [0u8; 300];
+        let (n, took) = sco::packet(0x0F07, &samples, &mut out);
+        assert_eq!((n, took), (3 + 254, 127));
+        let (h, data) = sco::read(&out[..n]).unwrap();
+        assert_eq!(h, 0x0F07);
+        let back: Vec<i16> = data
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(back, samples[..127]);
+        let mut small = [0u8; 9];
+        assert_eq!(sco::packet(1, &samples, &mut small), (9, 3));
+        assert_eq!(sco::packet(1, &samples, &mut [0u8; 2]), (0, 0));
+        // a length past the bytes, or an odd one, is refused
+        assert_eq!(sco::read(&[1, 0, 4, 0, 0]), None);
+        assert_eq!(sco::read(&[1, 0, 1, 0]), None);
+        assert_eq!(sco::read(&[1, 0]), None);
+    }
+
+    #[test]
+    fn the_tone_matches_a_float_sine_and_the_level_reads_it() {
+        let mut t = Tone::new(1_000, 16_000);
+        let mut lv = Level::default();
+        for i in 0..8_000u32 {
+            let s = t.next();
+            let want = 16_000.0 * (2.0 * std::f64::consts::PI * 1_000.0 * f64::from(i) / 8_000.0).sin();
+            assert!((f64::from(s) - want).abs() <= 2.0, "sample {i}: {s} against {want}");
+            lv.add(&s.to_le_bytes());
+        }
+        assert_eq!(lv.samples, 8_000);
+        // a sine's RMS is its peak over the square root of 2
+        assert!((i32::from(lv.rms()) - 11_314).abs() <= 3, "{}", lv.rms());
+        assert!(lv.peak >= 15_998);
+        assert_eq!(Level::default().rms(), 0);
+        // the extremes never overflow
+        let mut lv = Level::default();
+        lv.add(&i16::MIN.to_le_bytes());
+        assert_eq!((lv.peak, lv.rms()), (32_768, 32_768));
+    }
+
+    #[test]
+    fn a_headsets_rfcomm_channel_is_read_from_its_record() {
+        // a record's contents (as `records` gives it): ProtocolDescriptorList
+        // ((L2CAP), (RFCOMM, 3))
+        let record = [
+            0x09, 0x00, 0x04, 0x35, 0x0C, 0x35, 0x03, 0x19, 0x01, 0x00, 0x35, 0x05, 0x19, 0x00,
+            0x03, 0x08, 0x03,
+        ];
+        assert_eq!(sdp::rfcomm_channel(&record), Some(3));
+        assert_eq!(sdp::psm(&record), None);
+        assert_eq!(sdp::rfcomm_channel(&record[..10]), None);
+        let mut lists = vec![0x35, 0x13, 0x35, 0x11];
+        lists.extend_from_slice(&record);
+        assert_eq!(sdp::records(&lists).find_map(sdp::rfcomm_channel), Some(3));
+    }
+}

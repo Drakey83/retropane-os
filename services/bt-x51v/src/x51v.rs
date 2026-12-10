@@ -304,15 +304,20 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
     };
     let mut gpio = Gpio::new(gpio_bus);
     let (mut cpld, _) = Cpld::adopt(bus, table);
-    bring_up_on(
+    let (work, keep) = scratch.split_at_mut(SCRIPT_ROOM + FAT_ROOM);
+    let mut port = bring_up_on(
         out,
         steps,
         &mut gpio,
         &mut cpld,
-        scratch,
+        work,
         Power::AsFound,
         None,
-    )
+    )?;
+    // FAT's scratch kept for the bond store's files (the test images
+    // reach the card through the port)
+    port.fat = keep.get_mut(..FAT_ROOM).unwrap_or_default();
+    Some(port)
 }
 
 /// The board's CPLD as every program takes it.
@@ -351,12 +356,30 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
     }
     rt::delay_us(300);
     cpld.set(RESET_REG, RESET_BIT);
-    rt::delay_us(300_000);
+    // Dell's 300 ms kept whole, the radio's CTS (GPIO 44, low = ready to
+    // take bytes) read each millisecond meanwhile: when it first shows
+    // ready is what a shorter wait would be measured against (quality
+    // audit C113), without changing the wait itself
+    let mut ready = None;
+    for ms in 0..300u32 {
+        if ready.is_none() && gpio.levels()[1] & 1 << (44 - 32) == 0 {
+            ready = Some(ms);
+        }
+        rt::delay_us(1_000);
+    }
     let _ = writeln!(
         out,
         "  powered up by Dell's sequence: CPLD 0x16 bit 3, 0x10 bit 2, the 32 kHz clock out (OSCC 0x{:08X}), 0x18 bit 0",
         rt::oscc()
     );
+    match ready {
+        Some(ms) => {
+            let _ = writeln!(out, "  its CTS showed ready {ms} ms after the reset's release (Dell waits 300)");
+        }
+        None => {
+            let _ = writeln!(out, "  its CTS never showed ready in Dell's 300 ms");
+        }
+    }
 }
 
 /// Dell's power-down (bluetooth.md): the reset held, the second stage off,
@@ -384,20 +407,19 @@ pub fn powered(cpld: &BoardCpld) -> bool {
         .all(|&(reg, bit)| cpld.shadow(reg) & bit != 0)
 }
 
-/// [`bring_up`] with the board's parts lent by the caller (the OS owns
-/// them) and `scratch` for TI's script and FAT (at least 96 KiB). With
-/// `files`, TI's script is read through them (the OS's own card); else
-/// the card is taken here.
+/// Steps 1 to 3 of the bring-up into `slot`: the power (`power`), the
+/// BTUART, the radio reset and its version read; the path of TI's script
+/// for that version, or `None` once the reason is on `out` (`slot` may
+/// hold the port even then: drop it).
 #[inline(never)]
-pub fn bring_up_on(
+pub fn bring_up_port(
     out: &mut dyn Write,
     steps: u32,
     gpio: &mut Gpio<Mmio>,
     cpld: &mut BoardCpld,
-    scratch: &'static mut [u8],
     power: Power,
-    files: Option<&mut dyn rp_bt::bonds::Keep>,
-) -> Option<Uart> {
+    slot: &mut Option<Uart>,
+) -> Option<Path> {
     // 1. Power.
     let _ = writeln!(out, "step 1 of {steps}: power");
     let on = powered(cpld);
@@ -416,6 +438,9 @@ pub fn bring_up_on(
         }
         power_up(out, gpio, cpld);
     }
+    // powered up just now: the power-up's own reset release and its 300 ms
+    // are the radio's fresh start, so step 3 doesn't reset it again
+    let fresh = !on;
 
     // 2. The port.
     let _ = writeln!(out, "step 2 of {steps}: the BTUART");
@@ -441,7 +466,9 @@ pub fn bring_up_on(
     for (pin, f) in PINS {
         gpio.set_function(pin, f);
     }
-    let mut port = Uart {
+    // made straight into the caller's place (the OS's slot: its framer is
+    // 1 KB, never on the stack twice)
+    *slot = Some(Uart {
         uart: PxaUart::new(bt),
         framer: Framer::default(),
         link: rp_drv_brf6150::ll::Link::new(),
@@ -451,7 +478,8 @@ pub fn bring_up_on(
         ready: None,
         card: None,
         fat: &mut [],
-    };
+    });
+    let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);
     let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");
 
@@ -462,14 +490,27 @@ pub fn bring_up_on(
     // and waits 300 ms), its power left as found: Windows Mobile's radio
     // answered nothing at any speed (the X51v, 2026-12-09), and after a
     // reset a BRF6150 speaks at 115,200, awake.
-    cpld.clear(RESET_REG, RESET_BIT);
-    rt::delay_us(10_000);
-    cpld.set(RESET_REG, RESET_BIT);
-    rt::delay_us(300_000);
-    let _ = writeln!(
-        out,
-        "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
-    );
+    //
+    // Iterate (quality audit C113): this reset is for a radio found on (the
+    // one Windows Mobile left mute); the OS's first build ran it after
+    // Dell's power-up too, which had just released the reset, so a switch
+    // on waited 610 ms of its 0.7 s twice over. A radio powered up this run
+    // starts fresh already: one reset, not two, the same state.
+    if fresh {
+        let _ = writeln!(
+            out,
+            "  the radio just reset by the power-up: not reset again"
+        );
+    } else {
+        cpld.clear(RESET_REG, RESET_BIT);
+        rt::delay_us(10_000);
+        cpld.set(RESET_REG, RESET_BIT);
+        rt::delay_us(300_000);
+        let _ = writeln!(
+            out,
+            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
+        );
+    }
     let mut buf = [0u8; 260];
     let t0 = rt::ticks();
     // The radio at the reset's 115,200 baud, or as Windows Mobile left it
@@ -489,7 +530,7 @@ pub fn bring_up_on(
         let how = if asleep { "woken first" } else { "as found" };
         let fl = if flow { "flow" } else { "no flow" };
         let msr = port.uart.modem_status();
-        let r = ask(&mut port, hci::RESET, &mut buf);
+        let r = ask(port, hci::RESET, &mut buf);
         let lsr = port.uart.line_status();
         let _ = writeln!(
             out,
@@ -516,7 +557,7 @@ pub fn bring_up_on(
         let _ = writeln!(out, "  no answer to HCI Reset at any speed");
         return None;
     }
-    let v = match ask(&mut port, hci::READ_LOCAL_VERSION, &mut buf) {
+    let v = match ask(port, hci::READ_LOCAL_VERSION, &mut buf) {
         Ok(v) if v.len() >= 8 => [v[0], v[3], v[4], v[5], v[6], v[7]],
         other => {
             let _ = writeln!(out, "  no version: {other:?}");
@@ -533,7 +574,78 @@ pub fn bring_up_on(
         v[1],
         us_since(t0)
     );
+    let mut path = Path::new();
+    let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
+    Some(path)
+}
 
+/// Steps 4 and 5 of the bring-up: TI's script `file` (read from `path`)
+/// checked whole, then run on `port`. `false` once the reason is on `out`.
+#[inline(never)]
+pub fn bring_up_script(
+    out: &mut dyn Write,
+    port: &mut Uart,
+    path: &str,
+    file: &[u8],
+    steps: u32,
+) -> bool {
+    let script = match Script::parse(file) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(
+                out,
+                "  {}: refused whole ({e:?}), nothing sent",
+                path
+            );
+            return false;
+        }
+    };
+    let _ = writeln!(
+        out,
+        "  {}: {} bytes, {} actions, checked whole",
+        path,
+        file.len(),
+        script.actions().count()
+    );
+
+    // 5. The script run.
+    let _ = writeln!(out, "step 5 of {steps}: the script run");
+    let t0 = rt::ticks();
+    match run(&script, port) {
+        Ok(n) => {
+            let _ = writeln!(
+                out,
+                "  set up: {n} commands answered as the script waits, in {} us",
+                us_since(t0)
+            );
+            true
+        }
+        Err(e) => {
+            stopped(out, port, e, t0);
+            false
+        }
+    }
+}
+
+/// [`bring_up`] with the board's parts lent by the caller (the OS owns
+/// them) and `scratch` for TI's script and FAT (at least 96 KiB, lent:
+/// the OS powers the radio up again with the same). With `files`, TI's
+/// script is read through them; else the card is taken here. The OS
+/// calls the two halves itself ([`bring_up_port`], [`bring_up_script`]),
+/// reading the script from its own shallower frame.
+#[inline(never)]
+pub fn bring_up_on(
+    out: &mut dyn Write,
+    steps: u32,
+    gpio: &mut Gpio<Mmio>,
+    cpld: &mut BoardCpld,
+    scratch: &mut [u8],
+    power: Power,
+    files: Option<&mut dyn rp_bt::bonds::Keep>,
+) -> Option<Uart> {
+    let mut slot = None;
+    let path = bring_up_port(out, steps, gpio, cpld, power, &mut slot)?;
+    let port = slot.as_mut()?;
     // 4. TI's script from the card, checked whole.
     let _ = writeln!(out, "step 4 of {steps}: TI's script from the card");
     if scratch.len() < SCRIPT_ROOM + FAT_ROOM {
@@ -542,8 +654,6 @@ pub fn bring_up_on(
     }
     let (file, rest) = scratch.split_at_mut(SCRIPT_ROOM);
     let (fat, _) = rest.split_at_mut(FAT_ROOM);
-    let mut path = Path::new();
-    let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
     let got = match files {
         Some(f) => f.read(path.as_str(), file).ok_or("not on the card"),
         None => read_file(&mut port.card, path.as_str(), file, fat),
@@ -555,44 +665,13 @@ pub fn bring_up_on(
             return None;
         }
     };
-    let script = match Script::parse(&file[..len]) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(
-                out,
-                "  {}: refused whole ({e:?}), nothing sent",
-                path.as_str()
-            );
-            return None;
-        }
-    };
-    let _ = writeln!(
-        out,
-        "  {}: {len} bytes, {} actions, checked whole",
-        path.as_str(),
-        script.actions().count()
-    );
-
-    // 5. The script run.
-    let _ = writeln!(out, "step 5 of {steps}: the script run");
-    let t0 = rt::ticks();
-    match run(&script, &mut port) {
-        Ok(n) => {
-            let _ = writeln!(
-                out,
-                "  set up: {n} commands answered as the script waits, in {} us",
-                us_since(t0)
-            );
-            // FAT's scratch kept for the bond store's files
-            port.fat = fat;
-            Some(port)
-        }
-        Err(e) => {
-            stopped(out, &mut port, e, t0);
-            None
-        }
+    if bring_up_script(out, port, path.as_str(), &file[..len], steps) {
+        slot
+    } else {
+        None
     }
 }
+
 
 /// The script stopped: what the line did, and where the radio is now
 /// (the X51v 2026-12-09: no answer to the first command after the
@@ -640,8 +719,9 @@ fn stopped(out: &mut dyn Write, port: &mut Uart, e: Error, t0: u32) {
     }
 }
 
-/// A path built on the stack.
-struct Path {
+/// A path built on the stack (TI's script's, named by the radio's
+/// version).
+pub struct Path {
     b: [u8; 64],
     n: usize,
 }
@@ -650,7 +730,9 @@ impl Path {
     const fn new() -> Self {
         Self { b: [0; 64], n: 0 }
     }
-    fn as_str(&self) -> &str {
+    /// The path.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
     }
 }
