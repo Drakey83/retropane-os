@@ -1729,8 +1729,13 @@ mod image {
         let ms = || us_since(t0) / 1000;
         let all = [0xFFu8; 6];
         let mut dh = [0u8; dhcp::MAX_LEN];
-        let mut pkt = [0u8; dhcp::MAX_LEN + ip::HEADER + ip::UDP];
-        let mut tx = [0u8; dhcp::MAX_LEN + ip::HEADER + ip::UDP + 24 + 8 + ccmp::OVERHEAD];
+        // R662: the gateway's ping carries PING_DATA bytes, so the send
+        // crosses three chained blocks (R627) and the echo comes back
+        // chained across the receive blocks: both chains checked on every
+        // join, in the emulator and on the X51v
+        const PKT: usize = PING_DATA + ip::HEADER + 8;
+        let mut pkt = [0u8; PKT];
+        let mut tx = [0u8; PKT + 24 + 8 + ccmp::OVERHEAD];
         let mut seq: u16 = 200;
         let mut id: u16 = 1;
         // any value not repeated soon: it matches answers, it guards nothing
@@ -2013,7 +2018,7 @@ mod image {
                         gw_mac = Some(m);
                         id += 1;
                         if let Some(p) =
-                            ip::echo(&mut pkt, (l.addr, g), false, (0x5250, 1), id, b"RetroPane")
+                            ip::echo(&mut pkt, (l.addr, g), false, (0x5250, 1), id, &GW_PING)
                             && send_sealed(
                                 (chip, area, pause),
                                 &mut pairwise,
@@ -2042,8 +2047,9 @@ mod image {
                     };
                     if let Ok((67, 68, m)) = ip::parse_udp(&p) {
                         d = c.on_packet(m, ms(), &mut dh);
-                    } else if let (Ok((true, 0x5250, 1, b"RetroPane")), Some(l)) =
+                    } else if let (Ok((true, 0x5250, 1, echoed)), Some(l)) =
                         (ip::parse_echo(&p), lease)
+                        && echoed == GW_PING
                         && Some(p.src) == l.router
                     {
                         let _ = writeln!(
@@ -2341,6 +2347,20 @@ mod image {
         let mut rx = [0u8; 1600];
         let mut pkt = [0u8; 64];
         let mut tx = [0u8; 128];
+        let mut reply = [0u8; 128];
+        // ADR-0041 S2: every frame of this step goes through the Wi-Fi
+        // service's link layer (`rp_wifi::Link`), which answers ARP for
+        // our address on every frame it opens, group frames included
+        // (R661); the keys are lent to it for the step and come back
+        let keys = match (
+            core::mem::replace(key, Lk::Open),
+            core::mem::replace(gkey, Lk::Open),
+        ) {
+            (Lk::Ccmp(pairwise), Lk::Ccmp(group)) => rp_wifi::Keys::Ccmp { pairwise, group },
+            _ => rp_wifi::Keys::Open,
+        };
+        let mut link = rp_wifi::Link::new(sta, bss.bssid, keys, 0);
+        link.set_address(Some(me));
         let base = rp_drv_acx100::coexist::options(false);
         let mut n: u16 = 100;
         // the association ID (setting 0x000A, Windows Mobile's
@@ -2395,7 +2415,8 @@ mod image {
             // station's mode changes only by a frame it sends; the
             // firmware sends none when the word clears, wifistart-96: 4 of
             // 10 pings after)
-            *seq = (*seq + 1) & 0xFFF;
+            *seq = (link.seq() + 1) & 0xFFF;
+            link.set_seq(*seq);
             let mut null = [0u8; 24];
             null[0] = 0x48;
             null[1] = 0x01 | if word & 7 != 0 { 0x10 } else { 0 };
@@ -2443,14 +2464,10 @@ mod image {
                 n += 1;
                 let t0 = rt::ticks();
                 let sent = ip::echo(&mut pkt, (me, gw), false, (0x5250, n), n, b"RetroPane")
-                    .is_some_and(|p| {
-                        send_sealed(
-                            (chip, area, pause),
-                            key,
-                            &mut tx,
-                            (&sta, &bss.bssid, seq),
-                            (&gw_mac, ccmp::snap::IPV4, &pkt[..p]),
-                        )
+                    .and_then(|p| link.send(gw_mac, ccmp::snap::IPV4, &pkt[..p], &mut tx).ok())
+                    .is_some_and(|l| {
+                        let (rate, short) = data_rate(l);
+                        matches!(chip.tx_send(area, &tx[..l], rate, short, pause), Ok(true))
                     });
                 let mut answered = false;
                 txr[2] += u32::from(sent);
@@ -2472,11 +2489,9 @@ mod image {
                         }
                         Err(_) => break,
                     };
-                    // R658 census: every frame the ping window took
+                    // R658 census: every frame the ping window took (each
+                    // one read, the echo answered or not: R661)
                     census[0] += 1;
-                    if answered {
-                        continue;
-                    }
                     let fr = &mut rx[..len];
                     if fr.first().is_some_and(|&b| b == 0x80) {
                         census[1] += 1;
@@ -2508,7 +2523,7 @@ mod image {
                         }
                         mgmt_n += 1;
                     }
-                    let Some((da, ap)) = ccmp::from_ds(fr) else {
+                    let Some((da, _)) = ccmp::from_ds(fr) else {
                         continue;
                     };
                     if da == sta {
@@ -2518,47 +2533,36 @@ mod image {
                     } else {
                         census[6] += 1;
                     }
-                    // R658: group frames opened with the group key too, so
-                    // the gateway's ARP requests for us are answered (ours
-                    // went unanswered in this step: the gateway's entry
-                    // for us expired and our replies had nowhere to go)
+                    // R661 (ADR-0041 S2): the link opens it (the group key
+                    // for group frames) and answers an ARP request for our
+                    // address itself
                     let group = da[0] & 1 != 0;
-                    if (da != sta && !group)
-                        || ap != bss.bssid
-                        || (fr[1] & 0x40 == 0 && key.sealed())
-                    {
-                        continue;
-                    }
-                    let opened = if group { gkey.open(fr) } else { key.open(fr) };
-                    let Ok(r) = opened else {
-                        census[3] += u32::from(!group);
+                    let Ok(r) = link.receive(fr, &mut reply) else {
+                        census[3] += u32::from(!group && da == sta);
                         continue;
                     };
                     census[4] += u32::from(!group);
-                    if let Some((ccmp::snap::ARP, a)) = ccmp::snap::parse(&fr[r.clone()])
-                        && let Some(a) = rp_net::arp::Arp::parse(a)
-                    {
-                        if a.op == 1 && a.tpa == me {
+                    if let Some(l) = r.reply {
+                        let (rate, short) = data_rate(l);
+                        let _ = chip.tx_send(area, &reply[..l], rate, short, pause);
+                    }
+                    let Some((ethertype, body)) = r.deliver else {
+                        continue;
+                    };
+                    if ethertype == ccmp::snap::ARP {
+                        if let Some(a) = rp_net::arp::Arp::parse(&fr[body])
+                            && a.op == 1
+                            && a.tpa == me
+                        {
                             arp_n[usize::from(group)] += 1;
                         }
-                        if let Some(ans) = a.answer(sta, me) {
-                            let mut b = [0u8; rp_net::arp::LEN];
-                            ans.write(&mut b);
-                            let _ = send_sealed(
-                                (chip, area, pause),
-                                key,
-                                &mut tx,
-                                (&sta, &bss.bssid, seq),
-                                (&a.sha, ccmp::snap::ARP, &b),
-                            );
-                        }
                         continue;
                     }
-                    if group {
+                    if group || answered {
                         continue;
                     }
-                    if let Some((ccmp::snap::IPV4, p)) = ccmp::snap::parse(&fr[r])
-                        && let Ok(p) = ip::parse(p)
+                    if ethertype == ccmp::snap::IPV4
+                        && let Ok(p) = ip::parse(&fr[body])
                         && let Ok((true, 0x5250, s, _)) = ip::parse_echo(&p)
                         && s == n
                     {
@@ -2708,6 +2712,14 @@ mod image {
                 r.get(got / 2).copied().unwrap_or(0),
                 r.last().copied().unwrap_or(0),
             );
+        }
+        // the link's counts, then the keys and the sequence back for the
+        // steps after
+        let _ = writeln!(out, "  the link (rp-wifi): {:?}", link.stats);
+        *seq = link.seq();
+        if let rp_wifi::Keys::Ccmp { pairwise, group } = link.into_keys() {
+            *key = Lk::Ccmp(pairwise);
+            *gkey = Lk::Ccmp(group);
         }
     }
 
@@ -3880,6 +3892,20 @@ mod image {
     /// CPLD `0x1E`'s AUX mux (Dell's `battdrvr` owns those bits), so by the
     /// board-bit rule it runs only with the owner watching (R656).
     const METER_ON: bool = false;
+    /// The gateway ping's payload (R662): 600 bytes, three chained
+    /// blocks each way.
+    const PING_DATA: usize = 600;
+    /// Its bytes ("RetroPane " over and over), in read-only memory.
+    const GW_PING: [u8; PING_DATA] = {
+        let mut a = [0u8; PING_DATA];
+        let mut i = 0;
+        while i < PING_DATA {
+            a[i] = b"RetroPane "[i % 10];
+            i += 1;
+        }
+        a
+    };
+
     /// The battery meter (`rp_drv_battmeter`, shared with `rp-power`).
     type Meter = rp_drv_battmeter::Meter<Mmio, Mmio, Mmio, rp_drv_cpld::handover::Table<'static>>;
 

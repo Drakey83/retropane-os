@@ -76,6 +76,12 @@ pub const REVIEWED: &[&str] = &[
     // layer's texels written and a renderer (~5 KiB) made here, set-up;
     // the timed frames run in `full` and the renderer's own functions.
     "rp-gpubench: rp_gpubench::image::e2_draw",
+    // rp-wifistart's power-save step (ADR-0041 S2, 2026-12-09): the
+    // link layer (`rp_wifi::Link`, its two CCMP keys ~1 KiB) and a frame
+    // buffer live here for the step; its loop waits on the chip (5 ms naps,
+    // PC Card bus cycles of ~1 us each), so a stall a local is far below
+    // 0.01% of a pass.
+    "rp-wifistart: rp_wifistart::image::ps_step::<rp_hal_pxa27x::Mmio, rp_wifistart::image::Tee>",
     "rp-cftime: rp_cftime::image::run",
     "rp-storfast: rp_storfast::image::run",
     "rp-noise: rp_noise::image::main",

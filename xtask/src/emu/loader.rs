@@ -229,7 +229,8 @@ pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
         let on = [
             "  power step 2: CPLD 0x1C bit 0x0001 set",
             "  power step 5: CPLD 0x10 bit 0x0008 set",
-            "  GPIO89 (reset) 1",
+            // R649: low while the chip runs (the X51v with Wi-Fi on)
+            "  GPIO89 (reset) 0",
             "  window +0x00: 0x",
             "  register 0x900 through the pair: 0x8400104C (the ACX100's ID",
         ];
@@ -317,28 +318,29 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
             true,
             &file,
             &[
-                "power bits all set, GPIO89 (reset) 1",
+                "power bits all set, GPIO89 (reset) 0",
                 "RetroPane/wifi/acx100_dl.bin: 43532 bytes, image 43524 bytes, checksum and length true",
                 "  the ACX100's ID",
                 "  firmware up: reset, 43524 bytes downloaded and read back the same",
                 // the firmware's own words before the host lays the map
-                "  code ends 0xA000, queues 0x0-0x0, pool 0x0-0x14000",
-                "  radio up: 1968 bytes at 0xA000, read back the same",
+                // (R649: the X51v's chip, code to 0xAA00, pool to 0xFD44)
+                "  code ends 0xAA00, queues 0x0-0x0, pool 0x0-0xFD44",
+                "  radio up: 1968 bytes at 0xAA00, read back the same",
                 // Windows Mobile's bring-up: WEP 1 KiB, the templates'
-                // 0x260 bytes, the rings from 0xA660, the pool on 256
-                "16 to send at 0xA660, 32 to receive at 0xA960, blocks from 0x12000",
-                "  map: 0 A000 A000 A400 A400 A660 A660 AFF0 B000 14000",
-                "  heard \"RetroPane-AP\" listening on 6: channel 6, open, up to 11000 kbit/s, signal 60",
-                "  probe request sent on 11 (1400 bytes in 6 chained blocks, 1 Mbit/s)",
-                // the model gathers it along its chain, refusing a broken one
-                // (result FF), the chain's format Windows Mobile's (R627)
-                "  the probe's send finished: result [00, 00, 00, 00], 32 blocks free again",
-                "  scan done: 1 networks (0 new from the probe), 0 other frames",
+                // 0x260 bytes, the rings from 0xB060, the pool on 256
+                "16 to send at 0xB060, 32 to receive at 0xB360, blocks from 0xDD40",
+                "  map: 0 AA00 AA00 AE00 AE00 B060 B060 B9F0 BA00 FD44",
+                // the level at the descriptor's +0x2C and the header's +6
+                // (R648), each received frame chained in 256-byte blocks
+                "  heard \"RetroPane-AP\" 02:52:50:00:00:01 listening on 6: channel 6, open, up to 11000 kbit/s, level 80 (-60 dBm, provisional); R648: header +4..+8 [00, 00, 50, 00], descriptor +2B 00 +2C 50",
+                // the scan ends once the network is heard (R652), so no
+                // probe is sent here (R662: the chained send's check)
+                "  scan done: 1 networks ",
                 // JOIN in Windows Mobile's layout, open authentication and
                 // association answered by the model's access point
-                "step 8 of 10: joining RetroPane-AP",
+                "step 8 of 11: joining RetroPane-AP",
                 "  joined RetroPane-AP on channel 6: association ID 1, 2 requests",
-                "step 9 of 10: the keys and a sealed frame",
+                "step 9 of 11: the keys and a sealed frame",
                 "  open network: no keys, nothing sealed",
             ],
             false,
@@ -351,20 +353,25 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
             true,
             &file,
             &[
-                "  heard \"RetroPane-WPA2\" listening on 6: channel 6, WPA2, up to 11000 kbit/s, signal 60",
-                "step 8 of 10: joining RetroPane-WPA2",
+                "  heard \"RetroPane-WPA2\" 02:52:50:00:00:02 listening on 6: channel 6, WPA2, up to 11000 kbit/s, level 80 (-60 dBm, provisional)",
+                "step 8 of 11: joining RetroPane-WPA2",
                 "  joined RetroPane-WPA2 on channel 6: association ID 1, 2 requests",
-                "step 9 of 10: the keys and a sealed frame",
+                "step 9 of 11: the keys and a sealed frame",
                 "  keys agreed in ",
                 ", group key 1",
                 "  sealed ping answered sealed, a group frame opened",
                 // rp-net over the sealed link: DHCP with Rapid Commit (two
                 // messages), the address announced, the gateway by ARP, a ping
-                "step 10 of 10: an address and a ping",
+                "step 10 of 11: an address and a ping",
                 "  address 192.168.80.23/24 in ",
                 " us (1 DHCP messages sent)",
                 "  gateway 192.168.80.1 at 02:52:50:00:00:02",
+                // R662: 600 bytes each way, chained across blocks
                 "  ping to the gateway answered in ",
+                // ADR-0041 S2: the power-save step through rp-wifi's link
+                "  power save off: power block ",
+                "pings answered 10 of 10",
+                "  the link (rp-wifi): Stats { delivered: ",
             ],
             true,
         ),
@@ -422,10 +429,22 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 input: Some((&frame, "RPL END")),
                 during: None,
                 then: None,
-                timeout: BOOT_TIMEOUT + Duration::from_secs(30),
+                // over the air the image goes on to R655's measures (about
+                // a minute of pings, idles and bursts at real time)
+                timeout: BOOT_TIMEOUT + Duration::from_secs(if over_air { 140 } else { 30 }),
             },
-        )?;
+        );
         let seen = ap.map(|t| t.join().unwrap_or_default());
+        // a run that never returned says what the access point saw (its
+        // last lines are where the image stopped talking)
+        let output = output.map_err(|e| match &seen {
+            Some(s) => format!(
+                "{e}
+    RetroPane-WPA2 saw: {:?}",
+                s.lines
+            ),
+            None => e,
+        })?;
         let log = output
             .rsplit_once("RPL LOG")
             .map(|(_, l)| l)
@@ -464,7 +483,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain, RetroPane-AP joined (JOIN, authentication, association); over the air, RetroPane-WPA2 joined, the 4-way handshake checked on both sides and frames sealed each way and by the group key, then an address by DHCP (Rapid Commit), the gateway by ARP and a ping, all sealed; a damaged file refused whole before the chip; back at the loader each time"
+        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain, RetroPane-AP joined (JOIN, authentication, association); over the air, RetroPane-WPA2 joined, the 4-way handshake checked on both sides and frames sealed each way and by the group key, then an address by DHCP (Rapid Commit), the gateway by ARP and a 600-byte ping chained across receive blocks, all sealed, and the power-save step's pings through rp-wifi's link; a damaged file refused whole before the chip; back at the loader each time"
     );
     Ok(())
 }

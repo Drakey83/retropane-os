@@ -36,7 +36,11 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // devices in range and their names (emu-btstart step 7, rp-bt).
 // rp-v0.44.0 (2026-12-09): the BRF6150 sleeps by TI's HCILL after
 // 200 ms idle once set up (emu-btstart's idle before step 7).
-pub const QEMU_RELEASE: &str = "rp-v0.44.0";
+// rp-v0.45.0 (2026-12-09, R649): the radios as the X51v showed them:
+// GPIO89 the ACX100's active-high reset, the chip's memory map, received
+// frames chained in blocks, the level byte; the BRF6150 silent until its
+// reset line is pulsed, Hardware Error 0x06 after 0xFF36.
+pub const QEMU_RELEASE: &str = "rp-v0.45.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.

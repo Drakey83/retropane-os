@@ -143,17 +143,12 @@ pub(crate) fn wpa2_ap(limit: Duration) -> Seen {
     let mut ap = Ap::new();
     let mut inbuf = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut finished_at = None;
+    // the access point serves until the emulator closes the air (the
+    // image's later steps, R655's measures and the power-save step through
+    // rp-wifi's link, ADR-0041 S2, keep pinging it), or the limit
     while Instant::now() < deadline {
-        if finished_at.is_some_and(|t: Instant| t.elapsed() > Duration::from_millis(500)) {
-            seen.done = true;
-            break;
-        }
         match s.read(&mut chunk) {
-            Ok(0) => {
-                seen.lines.push("the emulator closed the air".into());
-                break;
-            }
+            Ok(0) => break,
             Ok(n) => inbuf.extend_from_slice(&chunk[..n]),
             Err(e)
                 if matches!(
@@ -183,10 +178,8 @@ pub(crate) fn wpa2_ap(limit: Duration) -> Seen {
                 break;
             }
         }
-        if ap.finished && finished_at.is_none() {
-            finished_at = Some(Instant::now());
-        }
     }
+    seen.done = ap.finished;
     seen
 }
 
@@ -446,7 +439,8 @@ impl Ap {
             seen.lines.push("an IPv4 packet unread".into());
             return;
         };
-        let mut out = [0u8; 600];
+        // room for the gateway's 600-byte ping and its echo (R662)
+        let mut out = [0u8; 1600];
         if let Ok((68, 67, req)) = ip::parse_udp(&p) {
             let Some(ans) = dhcp_answer(req) else {
                 seen.lines.push("a DHCP message unanswered".into());
