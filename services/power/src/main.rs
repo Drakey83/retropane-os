@@ -18,7 +18,10 @@
 //! 3. Busy: the same with the processor running flat out (what a wait
 //!    that spins costs: the kernel's idle checked by difference).
 //! 4. The backlight at 100, 70, 40, 20, 5 and 0 percent, asleep.
-//! 5. The power cable back in.
+//! 5. The parts, asleep with the light off: turbo off, the 104 MHz point,
+//!    the 2700G's core clocks stopped (R659: Windows Mobile idles at 50 mA
+//!    with its light off, ours at 218).
+//! 6. The power cable back in.
 //!
 //! Wi-Fi, Bluetooth and sound are as Windows Mobile left them (switch
 //! Wi-Fi off in Windows Mobile before the run for the "no Wi-Fi" figure).
@@ -37,10 +40,11 @@ mod image {
     use core::fmt::Write;
 
     use rp_drv_cpld::Cpld;
-    use rp_drv_mbx_display::Display;
     use rp_drv_mbx_display::console::Console;
+    use rp_drv_mbx_display::{Display, clock};
     use rp_drv_pxa_gpio::Gpio;
     use rp_drv_pxa_pwm::Backlight;
+    use rp_hal_pxa27x::clocks;
     use rp_hal_pxa27x::{Mmio, rt};
     use rp_hal_x51v::MBX_VRAM_SIZE;
     use rp_hal_x51v::devices;
@@ -52,7 +56,7 @@ mod image {
     type Meter = rp_drv_battmeter::Meter<Mmio, Mmio, Mmio, rp_drv_cpld::handover::Table<'static>>;
 
     /// Steps shown on the screen (the label-the-screen rule).
-    const STEPS: u32 = 5;
+    const STEPS: u32 = 6;
     /// How long each state is held (the first second not counted: the
     /// state settles).
     const HOLD_US: u64 = 10_000_000;
@@ -122,7 +126,8 @@ mod image {
         let Some((regs, vram)) = rp_image::take_mbx() else {
             rp_image::fail("no display")
         };
-        let (plane, _) = Display::new(regs).adopt(MBX_VRAM_SIZE as usize);
+        let mut disp = Display::new(regs);
+        let (plane, _) = disp.adopt(MBX_VRAM_SIZE as usize);
         let end = plane.offset + plane.stride * usize::from(plane.height);
         let mut con = Console::new(
             &mut vram[plane.offset..end],
@@ -185,12 +190,19 @@ mod image {
             light.fade_to(level, &mut |us| sleep(us));
             *r = hold(&mut m, sleep);
         }
+        // R659's idle gap (ours 218 mA asleep with the light off, Windows
+        // Mobile 50): the parts one at a time, asleep, the light off.
+        let _ = writeln!(
+            out,
+            "step 5 of {STEPS}: the parts, asleep, the backlight off (10 s each)"
+        );
+        let parts = parts(&mut m, &mut disp);
         light.fade_to(found, &mut |us| sleep(us));
         let mv = m.battery_mv(&mut settle);
 
         let _ = writeln!(
             out,
-            "step 5 of {STEPS}: >>> PLUG THE DOCK'S POWER CABLE BACK IN NOW <<<"
+            "step 6 of {STEPS}: >>> PLUG THE DOCK'S POWER CABLE BACK IN NOW <<<"
         );
         let back = m.wait_cable(true, 1800, &mut settle);
         let _ = writeln!(
@@ -201,6 +213,9 @@ mod image {
         let _ = writeln!(out, "  busy, backlight {found}%: {busy:?}");
         for (r, level) in lit.iter().zip(LEVELS) {
             let _ = writeln!(out, "  backlight {level}%, asleep: {r:?}");
+        }
+        for (name, r) in PARTS.iter().zip(parts) {
+            let _ = writeln!(out, "  backlight 0%, asleep, {name}: {r:?}");
         }
         let _ = writeln!(
             out,
@@ -214,6 +229,38 @@ mod image {
             m.last.0
         );
         finish()
+    }
+
+    /// The states of step 5, each adding one part to the one before.
+    const PARTS: [&str; 4] = [
+        "turbo on (as the OS idles today)",
+        "turbo off while asleep (ADR-0031 rule 2)",
+        "the 104 MHz point",
+        "104 MHz and the 2700G's core clocks stopped",
+    ];
+
+    /// Step 5: the backlight already at 0 (the last level of step 4). The
+    /// clocks are saved first and put back after, the 2700G's core clocks
+    /// only through `clock::stop_whole` (no core register touched while
+    /// they are off; the display keeps scanning, rp-gpubench run WG).
+    fn parts<B: rp_hal_api::RegisterBus>(
+        m: &mut Meter,
+        disp: &mut Display<B>,
+    ) -> [(u32, u32, u32, u32); 4] {
+        let mut r = [(0u32, 0u32, 0u32, 0u32); 4];
+        r[0] = hold(m, sleep);
+        clocks::save();
+        clocks::set_turbo(false);
+        r[1] = hold(m, sleep);
+        let slow = clocks::POINTS[0].1;
+        if clocks::change(slow) {
+            r[2] = hold(m, sleep);
+            let stopped = clock::stop_whole(disp.regs());
+            r[3] = hold(m, sleep);
+            stopped.resume();
+        }
+        clocks::restore_saved();
+        r
     }
 
     fn finish() -> ! {
