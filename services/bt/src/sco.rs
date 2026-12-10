@@ -140,8 +140,8 @@ impl Level {
 
     /// A packet's samples' bytes added.
     pub fn add(&mut self, bytes: &[u8]) {
-        for c in bytes.chunks_exact(2) {
-            let s = i16::from_le_bytes([c[0], c[1]]);
+        for &c in bytes.as_chunks::<2>().0 {
+            let s = i16::from_le_bytes(c);
             let m = s.unsigned_abs();
             self.peak = self.peak.max(m);
             self.sum += u64::from(m) * u64::from(m);
@@ -198,7 +198,7 @@ impl Tone {
     }
 
     /// The next sample.
-    pub fn next(&mut self) -> i16 {
+    pub fn sample(&mut self) -> i16 {
         let p = self.phase;
         self.phase = p.wrapping_add(self.step);
         // 128 steps a turn: the quarter and its index

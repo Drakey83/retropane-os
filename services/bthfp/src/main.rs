@@ -343,7 +343,7 @@ mod image {
             let due = us_since(t0) * u64::from(sco::RATE) / 1_000_000;
             while made + PACKET_SAMPLES as u64 <= due {
                 for p in &mut pcm {
-                    *p = tone.next();
+                    *p = tone.sample();
                 }
                 let (n, _) = sco::packet(link.handle, &pcm, &mut pkt);
                 s.host.send_voice(port, &pkt[..n]);

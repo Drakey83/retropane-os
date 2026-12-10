@@ -2116,8 +2116,10 @@ mod sco_link {
         let (h, data) = sco::read(&out[..n]).unwrap();
         assert_eq!(h, 0x0F07);
         let back: Vec<i16> = data
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| i16::from_le_bytes(c))
             .collect();
         assert_eq!(back, samples[..127]);
         let mut small = [0u8; 9];
@@ -2134,7 +2136,7 @@ mod sco_link {
         let mut t = Tone::new(1_000, 16_000);
         let mut lv = Level::default();
         for i in 0..8_000u32 {
-            let s = t.next();
+            let s = t.sample();
             let want =
                 16_000.0 * (2.0 * std::f64::consts::PI * 1_000.0 * f64::from(i) / 8_000.0).sin();
             assert!(
