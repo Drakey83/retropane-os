@@ -1135,6 +1135,8 @@ pub fn mocks() -> Vec<Mock> {
     all.extend(crate::games_mockups::mocks());
     // The carousel's new pages (crate::ring_pages_mockups).
     all.extend(crate::ring_pages_mockups::mocks());
+    // R664 and R665: the plain switcher and Today's plug-ins.
+    all.extend(crate::switcher_mockups::mocks());
     all
 }
 

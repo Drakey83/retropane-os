@@ -246,17 +246,37 @@ impl Hands<'_> {
 
     /// A button pressed and let go, until the screen answers it, held in
     /// the PC's time (an idle image's clock moves only when it wakes).
+    ///
+    /// Pressed again only once the image has had both 4 s of the PC's time
+    /// and 2 s of its own with no answer on the screen (R646, 2026-12-10:
+    /// under load a press the image answered after the PC's 4 s was
+    /// pressed a second time, and a second Calendar press turned
+    /// Calendar's view; a slow image's time runs behind the PC's, so the
+    /// PC's clock alone can't say the press went unseen).
     pub(crate) fn press_key(&self, qmp: &mut crate::screen::Qmp, code: &str) -> Result<(), String> {
         let before = self.dump("key")?;
         for _ in 0..4 {
             qmp.key(code, true)?;
             poll_pause(Duration::from_millis(120));
             qmp.key(code, false)?;
-            let deadline = Instant::now() + Duration::from_secs(4);
-            while Instant::now() < deadline {
+            // The image's clock read over a connection of its own each
+            // time: the monitor takes one client at a time, and the
+            // screenshots need it between reads.
+            let guest = || -> Result<u32, String> {
+                let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+                super::audio::GuestClock::start(&mut mon, "apps: a button").map(|c| c.last)
+            };
+            let t0 = guest()?;
+            let pc = Instant::now() + Duration::from_secs(4);
+            loop {
                 poll_pause(Duration::from_millis(150));
                 if self.dump("key")? != before {
                     return self.hold(GAP_MS);
+                }
+                // 2 s of the image's own time: 6,500,000 ticks of OSCR0
+                // (3.25 MHz), past its wrap
+                if Instant::now() >= pc && guest()?.wrapping_sub(t0) >= 6_500_000 {
+                    break;
                 }
             }
         }

@@ -49,6 +49,7 @@ mod settings_place_mockups;
 mod size;
 mod spot;
 mod stacks;
+mod switcher_mockups;
 mod symbols;
 mod trace;
 mod ui_preview;
