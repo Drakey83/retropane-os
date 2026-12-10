@@ -212,10 +212,8 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
     /// The current now (the mux already on it): eight conversions' mean,
     /// in mA and raw, the touch chip powered down after.
     pub fn sample(&mut self) -> (u32, u16) {
-        let cmd = rp_drv_tsc2046::command_single(
-            rp_drv_tsc2046::single::AUX,
-            rp_drv_tsc2046::PD_REF_ON,
-        );
+        let cmd =
+            rp_drv_tsc2046::command_single(rp_drv_tsc2046::single::AUX, rp_drv_tsc2046::PD_REF_ON);
         let _ = self.convert(cmd);
         let mut sum = 0u32;
         for _ in 0..8 {
