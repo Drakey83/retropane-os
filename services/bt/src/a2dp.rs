@@ -201,8 +201,10 @@ impl Steer {
 
     /// A packet handed to the radio.
     pub const fn sent(&mut self) {
+        // the queue's own check (completed) restarts the climb while
+        // packets wait; a send alone doesn't, or a stream steered by its
+        // lag never climbs (bta2dp-0018 to -0020: held at 13, then 9)
         self.queued = self.queued.saturating_add(1);
-        self.clear_since = None;
     }
 
     /// Packets at the radio now.

@@ -2561,3 +2561,28 @@ mod a2dp_link_fit {
         assert_eq!(s.bitpool(), 52);
     }
 }
+
+mod a2dp_climb_while_sending {
+    use crate::a2dp::{CLIMB_MS, STEP, Steer};
+
+    /// The real loop: a packet sent every 15 ms, the stream keeping up
+    /// between them. The bitpool climbs a step each CLIMB_MS from its
+    /// floor to the top (sending alone never holds it down).
+    #[test]
+    fn a_stream_keeping_up_climbs_while_it_sends() {
+        let mut s = Steer::new(2, 53);
+        // pushed down to 9 by a lagging start
+        for t in 0..12u32 {
+            s.lag(500, t * 100);
+        }
+        assert!(s.bitpool() <= 13);
+        let low = s.bitpool();
+        let mut ms = 20_000;
+        for _ in 0..(20 * CLIMB_MS / 15) {
+            s.sent();
+            s.lag(0, ms);
+            ms += 15;
+        }
+        assert_eq!(s.bitpool(), 53, "from {low} by {STEP} each {CLIMB_MS} ms");
+    }
+}

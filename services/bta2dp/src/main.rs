@@ -966,7 +966,8 @@ mod image {
                 }
                 continue;
             }
-            let behind_ms = u64::from(due - made) * 1000 / 44_100;
+            // the head start is not lag
+            let behind_ms = u64::from(due.saturating_sub(LEAD + made)) * 1000 / 44_100;
             behind_max = behind_max.max(behind_ms * 1000);
             if let Some(st) = s.stream.as_mut() {
                 st.lag(behind_ms as u32, now_ms);
