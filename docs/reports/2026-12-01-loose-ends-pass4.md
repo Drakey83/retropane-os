@@ -1074,3 +1074,12 @@ pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 R658 (59b162d6): power save turned off mid-association measured on the
 X51v (wifistart-111..114); the cause is still open (R660), and power save
 stays on for the whole association, as Windows Mobile does.
+
+### Push 2026-12-09: 59b162d6 → db5b28be
+
+`cargo xtask ci` passed on db5b28be (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the push record (12a736fd) and R658's real cause (db5b28be): the pings
+lost after power save was turned off were the gateway's unanswered ARP
+requests, not power save; 10 of 10 in every phase once answered, and
+59b162d6's "keep power save on" corrected.
