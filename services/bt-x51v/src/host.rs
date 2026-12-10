@@ -109,6 +109,15 @@ pub struct Host {
     /// L2CAP frames that couldn't be cut into ACL pieces and went unsent
     /// (callers show it: never silent again).
     pub unsent: u32,
+    /// Where sends spend their time (R670, bta2dp-0021: the link carried
+    /// 230 of its 723 kbps): waiting for a free radio buffer (all, and
+    /// the longest), on the serial line, and the radio's reports of sent
+    /// pieces (how many, and the pieces they freed).
+    pub wait_us: u64,
+    pub wait_max_us: u32,
+    pub line_us: u64,
+    pub reports: u32,
+    pub freed: u32,
 }
 
 /// HCI Read and Write Class of Device.
@@ -155,6 +164,11 @@ impl Host {
             held_len: 0,
             held_lost: 0,
             unsent: 0,
+            wait_us: 0,
+            wait_max_us: 0,
+            line_us: 0,
+            reports: 0,
+            freed: 0,
         })
     }
 
@@ -200,6 +214,11 @@ impl Host {
             held_len: 0,
             held_lost: 0,
             unsent: 0,
+            wait_us: 0,
+            wait_max_us: 0,
+            line_us: 0,
+            reports: 0,
+            freed: 0,
         }
     }
 
@@ -566,6 +585,8 @@ impl Host {
                 if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
                     let freed = completed(&self.pkt[..m]);
                     if freed > 0 {
+                        self.reports = self.reports.saturating_add(1);
+                        self.freed = self.freed.saturating_add(u32::from(freed));
                         self.credits = self.credits.saturating_add(freed);
                     } else {
                         // anything else is kept for `poll`, in order
@@ -573,8 +594,13 @@ impl Host {
                     }
                 }
             }
+            let waited = us_since(t0);
+            self.wait_us += waited;
+            self.wait_max_us = self.wait_max_us.max(waited as u32);
             self.credits = self.credits.saturating_sub(1);
+            let t1 = rt::ticks();
             let _ = port.send(&self.acl[..n]);
+            self.line_us += us_since(t1);
             k += 1;
         }
     }
@@ -598,6 +624,10 @@ impl Host {
             h4::EVENT => {
                 self.last = n;
                 got.completed = completed(&self.pkt[..n]);
+                if got.completed > 0 {
+                    self.reports = self.reports.saturating_add(1);
+                    self.freed = self.freed.saturating_add(u32::from(got.completed));
+                }
                 self.credits = self.credits.saturating_add(got.completed);
                 let mut k = 0;
                 let pkt = self.pkt;

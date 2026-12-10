@@ -988,12 +988,25 @@ mod image {
                 {
                     if named != usize::MAX {
                         let us = us_since(t0) - piece_t;
+                        let h = &s.host;
                         let _ = writeln!(
                             out,
                             "    sent {} kbps, bitpool {piece_low}-{piece_high}",
                             (bytes - piece_bytes) * 8 * 1000 / us.max(1)
                         );
+                        let _ = writeln!(
+                            out,
+                            "    radio: waited {}% for a buffer (longest {} ms), line {}%, {} reports freeing {}.{} each",
+                            h.wait_us * 100 / us.max(1),
+                            h.wait_max_us / 1000,
+                            h.line_us * 100 / us.max(1),
+                            h.reports,
+                            h.freed / h.reports.max(1),
+                            h.freed * 10 / h.reports.max(1) % 10
+                        );
                     }
+                    let h = &mut s.host;
+                    (h.wait_us, h.wait_max_us, h.line_us, h.reports, h.freed) = (0, 0, 0, 0, 0);
                     (piece_bytes, piece_t, piece_low, piece_high) =
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
