@@ -2077,7 +2077,7 @@ mod image {
         (sta, bss): ([u8; 6], &frame::Bss),
         meter: &mut Option<Meter>,
     ) {
-        let (Some((a, mut p, g)), Some((gw, gw_mac))) =
+        let (Some((a, mut p, mut g)), Some((gw, gw_mac))) =
             (KEPT.with(Option::take), GW.with(Option::take))
         else {
             return;
@@ -2088,7 +2088,7 @@ mod image {
             (chip, area, rings, next),
             pause,
             (sta, bss),
-            &mut p,
+            (&mut p, &mut g),
             (a, gw, gw_mac),
             &mut seq,
             meter,
@@ -2232,7 +2232,7 @@ mod image {
         ),
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        key: &mut Lk,
+        (key, gkey): (&mut Lk, &mut Lk),
         (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
         seq: &mut u16,
         meter: &mut Option<Meter>,
@@ -2262,12 +2262,17 @@ mod image {
         // R658 (b): off, on, off as before, then on and off once more with
         // the firmware's WAKE command (0x10, Windows Mobile's interrupt
         // start sends it) after the settings: which pings come back
+        // (WAKE ruled out in wifistart-111..114.) Then the receive
+        // filter's address match (first word bit 0x10, which the doze
+        // routines `FUN_00001f88`/`FUN_00001fca` clear and rebuild) opened
+        // to every address, then put back: replies appearing only when
+        // open mean our own address match is what doze broke
         for (label, word, wake) in [
-            ("power save off", base, false),
-            ("power save on", base | 7, false),
-            ("off again", base, false),
-            ("on again", base | 7, false),
-            ("off with WAKE", base, true),
+            ("power save off", base, 0u8),
+            ("power save on", base | 7, 0),
+            ("off again", base, 0),
+            ("off, every address", base, 1),
+            ("off, filter back", base, 2),
         ] {
             // the power block (setting 0x0002, Windows Mobile's
             // `FUN_024ef398`/`FUN_024f23b8`): 0x80 on (0 off), listen
@@ -2280,9 +2285,10 @@ mod image {
                 &[if on { 0x80 } else { 0 }, 0, 1, 0x1E, 0, 0],
             );
             let read = set_options(chip, pause, word);
-            if wake {
-                let w = chip.command(rp_drv_acx100::cmd::WAKE, &[], &mut [], 100, pause);
-                let _ = writeln!(out, "  {label}: WAKE sent: {w:?}");
+            if wake != 0 {
+                let w = if wake == 1 { 0x2800 } else { 0x2810 };
+                let f = chip.rx_config([w, 0x0F58], pause);
+                let _ = writeln!(out, "  {label}: receive filter {w:04X}/0F58: {f:?}");
             }
             // the access point told which: a null-data frame to it with the
             // power-management bit as the mode (802.11-2020 11.2.3: a
@@ -2321,6 +2327,18 @@ mod image {
             let mut rtt = [0u32; 10];
             let mut got = 0usize;
             let mut which = 0u16;
+            // taken, beacons, data to us, to us but not opened, opened
+            // then broadcast/multicast data, data to other stations
+            let mut census = [0u32; 7];
+            // our beacons: our bit clear, set
+            let mut tim = [0u32; 2];
+            // ARP requests for our address: unicast, broadcast
+            let mut arp_n = [0u32; 2];
+            // the pings' sends: acknowledged, not, handed to the chip
+            let mut txr = [0u32; 3];
+            // management frames to us (their first byte), up to four
+            let mut mgmt = [0u8; 4];
+            let mut mgmt_n = 0usize;
             for ping in 0..10 {
                 n += 1;
                 let t0 = rt::ticks();
@@ -2335,9 +2353,11 @@ mod image {
                         )
                     });
                 let mut answered = false;
+                txr[2] += u32::from(sent);
                 while sent && us_since(t0) < 300_000 {
                     while let Ok(Some(t)) = chip.tx_done(area, pause) {
                         rate_done(&t);
+                        txr[usize::from(t.result[0] != 0)] += 1;
                     }
                     let len = match chip.rx_take(rings.rx_desc(*next), pause) {
                         Ok(Some(f)) => {
@@ -2352,19 +2372,91 @@ mod image {
                         }
                         Err(_) => break,
                     };
+                    // R658 census: every frame the ping window took
+                    census[0] += 1;
                     if answered {
                         continue;
                     }
                     let fr = &mut rx[..len];
+                    if fr.first().is_some_and(|&b| b == 0x80) {
+                        census[1] += 1;
+                        // our access point's beacon: its traffic map (TIM,
+                        // element 5) holding our association ID's bit means
+                        // it counts us asleep with frames held for us
+                        if fr.len() > 36 && fr[16..22] == bss.bssid {
+                            let mut at = 36;
+                            while at + 2 <= fr.len() {
+                                let (id, l) = (fr[at], usize::from(fr[at + 1]));
+                                if at + 2 + l > fr.len() {
+                                    break;
+                                }
+                                if id == 5 && l >= 4 {
+                                    let e = &fr[at + 2..at + 2 + l];
+                                    let n1 = usize::from(e[2] & 0xFE);
+                                    let byte = usize::from(aid / 8);
+                                    let set = byte >= n1
+                                        && byte - n1 < l - 3
+                                        && e[3 + byte - n1] & (1 << (aid % 8)) != 0;
+                                    tim[usize::from(set)] += 1;
+                                }
+                                at += 2 + l;
+                            }
+                        }
+                    } else if fr.len() >= 10 && fr[0] & 0x0C == 0 && fr[4..10] == sta {
+                        if mgmt_n < mgmt.len() {
+                            mgmt[mgmt_n] = fr[0];
+                        }
+                        mgmt_n += 1;
+                    }
                     let Some((da, ap)) = ccmp::from_ds(fr) else {
                         continue;
                     };
-                    if da != sta || ap != bss.bssid || (fr[1] & 0x40 == 0 && key.sealed()) {
+                    if da == sta {
+                        census[2] += 1;
+                    } else if da[0] & 1 != 0 {
+                        census[5] += 1;
+                    } else {
+                        census[6] += 1;
+                    }
+                    // R658: group frames opened with the group key too, so
+                    // the gateway's ARP requests for us are answered (ours
+                    // went unanswered in this step: the gateway's entry
+                    // for us expired and our replies had nowhere to go)
+                    let group = da[0] & 1 != 0;
+                    if (da != sta && !group)
+                        || ap != bss.bssid
+                        || (fr[1] & 0x40 == 0 && key.sealed())
+                    {
                         continue;
                     }
-                    let Ok(r) = key.open(fr) else {
+                    let opened = if group { gkey.open(fr) } else { key.open(fr) };
+                    let Ok(r) = opened else {
+                        census[3] += u32::from(!group);
                         continue;
                     };
+                    census[4] += u32::from(!group);
+                    if let Some((ccmp::snap::ARP, a)) = ccmp::snap::parse(&fr[r.clone()])
+                        && let Some(a) = rp_net::arp::Arp::parse(a)
+                    {
+                        if a.op == 1 && a.tpa == me {
+                            arp_n[usize::from(group)] += 1;
+                        }
+                        if let Some(ans) = a.answer(sta, me) {
+                            let mut b = [0u8; rp_net::arp::LEN];
+                            ans.write(&mut b);
+                            let _ = send_sealed(
+                                (chip, area, pause),
+                                key,
+                                &mut tx,
+                                (&sta, &bss.bssid, seq),
+                                (&a.sha, ccmp::snap::ARP, &b),
+                            );
+                        }
+                        continue;
+                    }
+                    if group {
+                        continue;
+                    }
                     if let Some((ccmp::snap::IPV4, p)) = ccmp::snap::parse(&fr[r])
                         && let Ok(p) = ip::parse(p)
                         && let Ok((true, 0x5250, s, _)) = ip::parse_echo(&p)
@@ -2426,6 +2518,82 @@ mod image {
                 core::str::from_utf8(&marks).unwrap_or("?")
             );
             doze_state(out, chip, pause, label);
+            let mut ring = [0u8; 16];
+            for (i, c) in ring.iter_mut().enumerate().take(usize::from(rings.rx_n)) {
+                let mut b = [0u8; 1];
+                let _ = chip.read_bytes(
+                    rings.rx_desc(i as u16) + rp_drv_acx100::rx::CTL as u32,
+                    &mut b,
+                    pause,
+                );
+                *c = b[0];
+            }
+            let _ = writeln!(
+                out,
+                "  {label}: frames in the ping window: taken {}, beacons {}, data to us {}, not opened {}, opened {}, group data {}, others' data {}; ring next {} of {}, gate {:?}, dropped {}; ring controls {ring:02X?}; pings sent {}, acknowledged {}, not {}; management to us {mgmt_n} {:02X?}; our access point's beacons: our bit clear {}, set {}; ARP requests for us: unicast {}, broadcast {} (answered)",
+                census[0],
+                census[1],
+                census[2],
+                census[3],
+                census[4],
+                census[5],
+                census[6],
+                *next,
+                rings.rx_n,
+                chip.gate_counts(),
+                chip.rx_dropped(),
+                txr[2],
+                txr[0],
+                txr[1],
+                &mgmt[..mgmt_n.min(4)],
+                tim[0],
+                tim[1],
+                arp_n[0],
+                arp_n[1]
+            );
+            // R658: pings unanswered: a PS-Poll (the access point hands
+            // over one frame it holds for a dozing station); data to us in
+            // the next 300 ms means it still counts us asleep
+            if got == 0 {
+                let mut poll = [0u8; 16];
+                poll[0] = 0xA4;
+                poll[2..4].copy_from_slice(&(aid | 0xC000).to_le_bytes());
+                poll[4..10].copy_from_slice(&bss.bssid);
+                poll[10..16].copy_from_slice(&sta);
+                let mut held = [0u32; 3];
+                for _ in 0..3 {
+                    let sent = chip.tx_send(area, &poll, 10, false, pause);
+                    let t = rt::ticks();
+                    while us_since(t) < 100_000 {
+                        let f = match chip.rx_take(rings.rx_desc(*next), pause) {
+                            Ok(Some(f)) => f,
+                            Ok(None) => {
+                                nap(2_000);
+                                continue;
+                            }
+                            Err(_) => break,
+                        };
+                        let len = chip.rx_frame(&f, &mut rx, pause).unwrap_or(0);
+                        let _ = chip.rx_give_back(&f, pause);
+                        *next = (*next + 1) % rings.rx_n;
+                        if let Some((da, _)) = ccmp::from_ds(&mut rx[..len])
+                            && da == sta
+                        {
+                            held[0] += 1;
+                            held[1] += u32::from(rx[1] & 0x20 != 0);
+                        }
+                    }
+                    held[2] += u32::from(sent == Ok(true));
+                    while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                        rate_done(&t);
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "  {label}: 3 PS-Polls sent ({} taken): data to us after them {}, of which marked more-data {}",
+                    held[2], held[0], held[1]
+                );
+            }
             let r = &mut rtt[..got];
             r.sort_unstable();
             let avg = if got > 0 {
