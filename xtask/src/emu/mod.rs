@@ -4857,7 +4857,7 @@ mod tests",
     #[test]
     fn today_presses_wait_for_the_screen() {
         let src = sources();
-        let start = src.find("pub fn boot_loader_today").expect("today");
+        let start = src.find("pub fn boot_loader_today(").expect("today");
         let body = &src[start..];
         let body = &body[..body.find("\n}\n").expect("end")];
         assert_eq!(
