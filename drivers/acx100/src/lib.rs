@@ -176,15 +176,27 @@ pub mod scan {
     /// The receive configuration Windows Mobile sets before a scan
     /// (`FUN_024f06d8(.., 0x10, 0xED4)`, then `FUN_024f1bf8`).
     pub const RX_CONFIG: [u16; 2] = [0x0010, 0x0ED4];
-    /// Ours (rule 0): Windows Mobile's less control frames (`0x80`: ACK,
-    /// RTS, CTS, which the MAC answers itself and the host never reads).
+    /// The station's filter once associated: the firmware's own words
+    /// (read back when the host never sets them, wifistart-111), set by
+    /// the host so the word the firmware keeps for it (`0x9F08`) is known.
     /// The first word `0x10` takes only frames to this station's address
-    /// (and broadcasts: beacons); the second, by acx-mac80211's names
-    /// (Claim): association `0x800`, authentication `0x400`, beacons
-    /// `0x200`, data `0x40`, management `0x10`, probe responses `0x4`.
-    /// Unfiltered, a busy channel's every frame filled the 16-descriptor
-    /// ring in under a second and the firmware stopped (wifistart-28).
-    pub const RX_FILTER: [u16; 2] = [0x0010, 0x0E54];
+    /// (and broadcasts); the second, by acx-mac80211's names (Claim):
+    /// association `0x800`, authentication `0x400`, beacons `0x200`,
+    /// contention-free `0x100`, data `0x40`, management `0x10`, probe
+    /// requests `0x8`. Unfiltered, a busy channel's every frame filled the
+    /// 16-descriptor ring in under a second and the firmware stopped
+    /// (wifistart-28).
+    pub const RX_FILTER: [u16; 2] = [0x2810, 0x0F58];
+    /// The action window (R660, wifistart-122..125): this MAC (2002)
+    /// passes no action frame (subtype 13, PMF's SA Query among them)
+    /// unless promiscuous (first word `0x0008`, acx-mac80211's name,
+    /// Claim): the access point's queries and answers were lost without
+    /// it and arrived with it. `0x0020` keeps it to our network (358
+    /// frames in 2 s against 521 wide open and 237 shut, wifistart-124).
+    /// Opened only for an SA Query exchange, which our own query or
+    /// association starts, then [`RX_FILTER`] again: the battery pays for
+    /// it seconds at a time, not always.
+    pub const ACTION_WINDOW: [u16; 2] = [0x2838, 0x0F58];
     /// The probe request template's command and its fixed parameter
     /// size (`FUN_024f3228`: 0x5E bytes, a 16-bit length then the frame).
     pub const PROBE_TEMPLATE: u16 = 0x16;

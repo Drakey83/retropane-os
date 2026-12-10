@@ -2105,6 +2105,32 @@ mod image {
         );
         if p.sealed() {
             rx_filter_other(out, chip, pause);
+            // R660: what each filter costs, 2 s each (frames taken, from
+            // other networks, to other stations); the last one stays set
+            // for the SA Query step
+            for (label, w) in [
+                ("ours (2810/0F79)", [0x2810u16, 0x0F79u16]),
+                ("promiscuous (2818/0F79)", [0x2818, 0x0F79]),
+                (
+                    "promiscuous, our network only (2838/0F79)",
+                    [0x2838, 0x0F79],
+                ),
+            ] {
+                filter_cost(
+                    out,
+                    (chip, area, rings, next),
+                    buf,
+                    pause,
+                    (sta, bss),
+                    label,
+                    w,
+                );
+            }
+            // the action window (Claude's call): promiscuous on our
+            // network only, opened just for the SA Query exchanges, which
+            // only our own query or association starts; then ours again
+            let f = chip.rx_config(rp_drv_acx100::scan::ACTION_WINDOW, pause);
+            let _ = writeln!(out, "  the action window opened: {f:?}");
             sa_query_step(
                 out,
                 (chip, area, rings, next),
@@ -2113,6 +2139,8 @@ mod image {
                 (sta, bss),
                 &mut p,
             );
+            let f = chip.rx_config(rp_drv_acx100::scan::RX_FILTER, pause);
+            let _ = writeln!(out, "  the action window closed: {f:?}");
         }
         if let Some(m) = meter {
             let _ = writeln!(
@@ -2156,6 +2184,65 @@ mod image {
         );
     }
 
+    /// R660: frames taken in 2 s with the receive filter `w`: all, from
+    /// other networks (address 3 not our access point's), unicast to
+    /// other stations, and action frames to us.
+    #[inline(never)]
+    fn filter_cost<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        label: &str,
+        w: [u16; 2],
+    ) {
+        let set = chip.rx_config(w, pause);
+        let t = rt::ticks();
+        let mut n = [0u32; 4];
+        while us_since(t) < 2_000_000 {
+            while let Ok(Some(d)) = chip.tx_done(area, pause) {
+                rate_done(&d);
+            }
+            let got = match chip.rx_take(rings.rx_desc(*next), pause) {
+                Ok(Some(f)) => {
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                    got
+                }
+                Ok(None) => {
+                    nap(2_000);
+                    continue;
+                }
+                Err(_) => break,
+            };
+            n[0] += 1;
+            if got < 22 {
+                continue;
+            }
+            if buf[16..22] != bss.bssid && buf[10..16] != bss.bssid && buf[4..10] != bss.bssid {
+                n[1] += 1;
+            }
+            if buf[4] & 1 == 0 && buf[4..10] != sta {
+                n[2] += 1;
+            }
+            if buf[0] == 0xD0 && buf[4..10] == sta {
+                n[3] += 1;
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  filter {label}: set {set:?}; in 2 s: {} frames, {} from other networks, {} to other stations, {} action frames to us",
+            n[0], n[1], n[2], n[3]
+        );
+    }
+
     /// R658 (a): the receive filter (setting 0x10) read back (we never set
     /// it: the firmware's own), then the same with bit 0 added, acx-
     /// mac80211's "other frames" (Claim): the MAC is from 2002, before
@@ -2184,11 +2271,17 @@ mod image {
         let Some([w1, w2]) = was else {
             return;
         };
-        let set = chip.rx_config([w1, w2 | 0x0001], pause);
+        // R660: wifistart-121 showed the access point's SA Query requests
+        // never arrive (its status-30 answer, then its protected
+        // disassociation, reason 2, arrived): action frames (subtype 13,
+        // newer than this 2002 MAC) are dropped by the hardware filter.
+        // acx-mac80211's names (Claim): first word 0x0008 promiscuous;
+        // second 0x0001 other frames, 0x0020 broken frames
+        let set = chip.rx_config([w1, w2 | 0x0021], pause);
         let now = read(chip, pause);
         let _ = writeln!(
             out,
-            "  the receive filter with bit 0 (\"other frames\"): set {set:?}, reads {now:04X?}"
+            "  the receive filter with other and broken frames: set {set:?}, reads {now:04X?}"
         );
     }
 
@@ -2256,7 +2349,7 @@ mod image {
         // keeps for the host (0x9F08, read 0 when never set) is the one
         // `FUN_00001fca` rebuilds the MAC's receive control from when
         // doze ends
-        let f = chip.rx_config([0x2810, 0x0F58], pause);
+        let f = chip.rx_config(rp_drv_acx100::scan::RX_FILTER, pause);
         let _ = writeln!(out, "  the receive filter set to 2810/0F58: {f:?}");
         doze_state(out, chip, pause, "before the phases");
         // R658 (b): off, on, off as before, then on and off once more with
@@ -2847,12 +2940,19 @@ mod image {
         // after 500 ms unanswered, an association request while associated:
         // the access point refuses it (status 30) and queries us itself
         let mut reassoc = false;
-        while us_since(t0) < 2_000_000 {
-            if !reassoc && us_since(t0) > 500_000 {
+        let mut ours_answered = false;
+        let mut theirs = 0u32;
+        while us_since(t0) < 2_500_000 {
+            if !reassoc && (us_since(t0) > 500_000 || ours_answered) {
                 reassoc = true;
                 let _ = writeln!(
                     out,
-                    "  SA Query {id:#06X}: no answer in 500 ms; associating again to draw the access point's"
+                    "  SA Query {id:#06X}: {}; associating again to draw the access point's",
+                    if ours_answered {
+                        "answered"
+                    } else {
+                        "no answer in 500 ms"
+                    }
                 );
                 seq = (seq + 1) & 0xFFF;
                 if let Some(n) = frame::assoc_request(&sta, bss, true, 10, seq, &mut tx) {
@@ -2911,7 +3011,7 @@ mod image {
                     Ok(r) => {
                         let _ = writeln!(
                             out,
-                            "  the access point's protected {} opened: reason {:02X?}",
+                            "  the access point's protected {} opened: reason {:02X?} (we were let go)",
                             if buf[0] == 0xA0 {
                                 "disassociation"
                             } else {
@@ -2927,13 +3027,13 @@ mod image {
                 continue;
             }
             match sa_query_in(&mut buf[..got], &sta, bss, pairwise) {
-                Some((true, q)) if q == id => {
+                Some((true, q)) if q == id && !ours_answered => {
                     let _ = writeln!(
                         out,
-                        "  SA Query {id:#06X}: the access point's protected answer in {} us",
+                        "  SA Query {id:#06X}: the access point's protected answer in {} us; now an association request, so the access point queries us",
                         us_since(t0)
                     );
-                    return;
+                    ours_answered = true;
                 }
                 Some((false, q)) => {
                     let ok = sa_query_out(
@@ -2943,12 +3043,16 @@ mod image {
                         (&sta, bss, &mut seq),
                         (true, q),
                     );
+                    theirs += 1;
                     let _ = writeln!(out, "  the access point's SA Query {q:#06X} answered: {ok}");
                 }
                 _ => {}
             }
         }
-        let _ = writeln!(out, "  SA Query: 2 s over");
+        let _ = writeln!(
+            out,
+            "  SA Query: 2.5 s over: ours answered {ours_answered}, the access point's answered {theirs}"
+        );
     }
 
     /// `payload` of `ethertype` to `da`, in a data frame sealed with `key`

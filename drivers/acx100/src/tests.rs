@@ -1200,3 +1200,18 @@ fn the_option_word_leaves_sealing_to_the_host() {
         assert_eq!(o & 0x7, 0, "power save stays off");
     }
 }
+
+#[test]
+fn action_frames_pass_only_in_the_action_window_and_it_stays_on_our_network() {
+    // R660 (wifistart-122..125): this MAC passes action frames only when
+    // promiscuous (0x0008); the window keeps the BSSID filter (0x0020) and
+    // the station's own address filter (0x0010); the everyday filter is
+    // never promiscuous (the battery pays for every frame taken)
+    let [w1, w2] = crate::scan::ACTION_WINDOW;
+    assert_eq!(w1 & 0x0038, 0x0038);
+    let [f1, f2] = crate::scan::RX_FILTER;
+    assert_eq!(f1 & 0x0008, 0);
+    assert_eq!(f1 & 0x0010, 0x0010);
+    // the frame kinds are the same in both: only the address match opens
+    assert_eq!(w2, f2);
+}
