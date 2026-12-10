@@ -215,6 +215,12 @@ pub struct Host {
     /// Bytes the radio reported sent (each piece's L2CAP bytes, kept
     /// until its report): the link's delivery rate for `rp_bt::a2dp::Rate`.
     pub delivered: u64,
+    /// Time the radio had pieces to send (handed over, not yet reported
+    /// sent; µs): the link's rate is `delivered` over this, so a pause of
+    /// this side's, the radio left idle, never reads as a slow link
+    /// (bta2dp-0024). See [`Host::busy_us`].
+    busy_us: u64,
+    busy_from: u32,
     flight: [u16; FLIGHT],
     flight_at: usize,
     flight_len: usize,
@@ -274,6 +280,8 @@ impl Host {
             reports: 0,
             freed: 0,
             delivered: 0,
+            busy_us: 0,
+            busy_from: 0,
             flight: [0; FLIGHT],
             flight_at: 0,
             flight_len: 0,
@@ -328,6 +336,8 @@ impl Host {
             reports: 0,
             freed: 0,
             delivered: 0,
+            busy_us: 0,
+            busy_from: 0,
             flight: [0; FLIGHT],
             flight_at: 0,
             flight_len: 0,
@@ -891,9 +901,23 @@ impl Host {
             // more in flight than any radio holds: the oldest counted sent
             self.landed(1);
         }
+        if self.flight_len == 0 {
+            self.busy_from = rt::ticks();
+        }
         let at = (self.flight_at + self.flight_len) % FLIGHT;
         self.flight[at] = bytes.min(usize::from(u16::MAX)) as u16;
         self.flight_len += 1;
+    }
+
+    /// The time the radio has had pieces to send, to now (µs).
+    #[must_use]
+    pub fn busy_us(&self) -> u64 {
+        self.busy_us
+            + if self.flight_len > 0 {
+                us_since(self.busy_from)
+            } else {
+                0
+            }
     }
 
     /// The radio reported `n` pieces sent: their bytes delivered.
@@ -905,6 +929,9 @@ impl Host {
             self.delivered += u64::from(self.flight[self.flight_at]);
             self.flight_at = (self.flight_at + 1) % FLIGHT;
             self.flight_len -= 1;
+            if self.flight_len == 0 {
+                self.busy_us += us_since(self.busy_from);
+            }
         }
     }
 

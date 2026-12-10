@@ -959,8 +959,8 @@ mod image {
         });
         let mut named = usize::MAX;
         let mut skipped = 0u32;
-        let (mut window_t, mut window_wait, mut window_sent) =
-            (0u32, s.host.wait_us, s.host.delivered);
+        let (mut window_t, mut window_wait, mut window_sent, mut window_busy) =
+            (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
         let mut rate = Rate::new();
         if let Some(st) = s.stream.as_mut() {
             st.set_bitpool(START_BITPOOL);
@@ -992,7 +992,10 @@ mod image {
             if now_ms.wrapping_sub(window_t) >= BUSY_WINDOW_MS {
                 let w = u64::from(now_ms - window_t).max(1);
                 let pct = ((s.host.wait_us - window_wait) / w / 10) as u32;
-                let bps = ((s.host.delivered - window_sent) * 8 * 1000 / w) as u32;
+                // the link's rate while the radio had pieces to send (a
+                // pause of ours leaves it idle: not a slow link; bta2dp-0024)
+                let busy = (s.host.busy_us() - window_busy).max(1);
+                let bps = ((s.host.delivered - window_sent) * 8 * 1_000_000 / busy) as u32;
                 if let Some(st) = s.stream.as_mut() {
                     let b = rate.window(
                         st.bitpool(),
@@ -1005,7 +1008,8 @@ mod image {
                     );
                     st.set_bitpool(b);
                 }
-                (window_t, window_wait, window_sent) = (now_ms, s.host.wait_us, s.host.delivered);
+                (window_t, window_wait, window_sent, window_busy) =
+                    (now_ms, s.host.wait_us, s.host.delivered, s.host.busy_us());
             }
             // past what a headset holds, skip ahead rather than play ever
             // later (counted and shown): the radio stalled

@@ -2769,6 +2769,14 @@ mod a2dp_rate_sim {
 
     /// `cap(ms)`: the link's rate then (bytes a millisecond).
     fn run(secs: u32, cap: &dyn Fn(u32) -> f64) -> Out {
+        run_host(secs, cap, &|_| false)
+    }
+
+    /// [`run`] with `frozen(ms)`: the X51v itself busy then (a card log's
+    /// write, a burst of control messages), sending nothing while the
+    /// radio keeps draining (bta2dp-0024: the card log's writes took up to
+    /// 137 ms, one at each piece's start).
+    fn run_host(secs: u32, cap: &dyn Fn(u32) -> f64, frozen: &dyn Fn(u32) -> bool) -> Out {
         let sbc = Sbc {
             freq_mode: 0x21,
             blocks_bands: 0x15,
@@ -2790,10 +2798,15 @@ mod a2dp_rate_sim {
         let (mut made, mut skipped) = (0u32, 0u32);
         let (mut delivered, mut blocked) = (0u64, 0u32);
         let (mut win_t, mut win_d, mut win_b) = (0u32, 0u64, 0u32);
+        // ms the radio had pieces to send (as the image's `Host::busy_us`)
+        let (mut busy, mut win_busy) = (0u32, 0u32);
         let mut bitpools = Vec::new();
         let mut phase = 0u32;
         for ms in 0..secs * 1000 {
             // the radio drains
+            if !radio.is_empty() {
+                busy += 1;
+            }
             budget += cap(ms);
             while let Some(&(b, smp)) = radio.front() {
                 if budget < b as f64 {
@@ -2812,7 +2825,28 @@ mod a2dp_rate_sim {
                 let Some(p) = pending.pop_front() else { break };
                 radio.push_back(p);
             }
-            if !pending.is_empty() {
+            // the rate control's window, as the X51v's send loop runs it: when
+            // the host is free again and before it catches up (the image
+            // checks the window as the first chunk falls due, still behind)
+            if !frozen(ms) && ms >= 500 && ms - win_t >= BUSY_WINDOW_MS {
+                let w = ms - win_t;
+                let d_bps =
+                    ((delivered - win_d) * 8 * 1000 / u64::from((busy - win_busy).max(1))) as u32;
+                let pct = (blocked - win_b) * 100 / w;
+                let due = ms * 441 / 10;
+                let behind = due.saturating_sub(made) * 1000 / 44_100;
+                let now = st.bitpool();
+                let (lo, hi) = st.range();
+                let b = rate.window(now, (lo, hi), d_bps, pct, behind, ms, &|b| st.bps_of(b));
+                st.set_bitpool(b);
+                bitpools.push(b);
+                (win_t, win_d, win_b, win_busy) = (ms, delivered, blocked, busy);
+            } else if ms < 500 {
+                (win_t, win_d, win_b, win_busy) = (ms, delivered, blocked, busy);
+            }
+            if frozen(ms) {
+                // the host busy: nothing handed over this millisecond
+            } else if !pending.is_empty() {
                 blocked += 1;
             } else {
                 let due = ms * 441 / 10 + 4410;
@@ -2862,22 +2896,6 @@ mod a2dp_rate_sim {
                 } else {
                     underrun += 1;
                 }
-            }
-            // the rate control's window
-            if ms >= 500 && ms - win_t >= BUSY_WINDOW_MS {
-                let w = ms - win_t;
-                let d_bps = ((delivered - win_d) * 8 * 1000 / u64::from(w)) as u32;
-                let pct = (blocked - win_b) * 100 / w;
-                let due = ms * 441 / 10;
-                let behind = due.saturating_sub(made) * 1000 / 44_100;
-                let now = st.bitpool();
-                let (lo, hi) = st.range();
-                let b = rate.window(now, (lo, hi), d_bps, pct, behind, ms, &|b| st.bps_of(b));
-                st.set_bitpool(b);
-                bitpools.push(b);
-                (win_t, win_d, win_b) = (ms, delivered, blocked);
-            } else if ms < 500 {
-                (win_t, win_d, win_b) = (ms, delivered, blocked);
             }
         }
         Out {
@@ -2961,6 +2979,39 @@ mod a2dp_rate_sim {
         });
         assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
         println!("wandering: {:?}", o.bitpools);
+    }
+
+    /// bta2dp-0024: the A50's link free (the radio waited 0% for a buffer
+    /// and delivered all it was given), the X51v itself pausing about
+    /// 300 ms at the start of every 4 s piece (the radio's signal and link
+    /// quality read, the card log's lines written: its trace shows each cut
+    /// at a piece's start, 12 to 2 at 4.01 s). A lag the host made
+    /// with the radio idle is no measure of the link: the stream catches up
+    /// at full quality (the run sank to bitpool 2-3, the music muffled).
+    #[test]
+    fn the_hosts_own_pauses_never_cost_quality_on_a_free_link() {
+        let o = run_host(30, &|ms| if ms < 300 { 0.0 } else { kbps(700.0) }, &|ms| {
+            ms >= 300 && ms % 4000 < 300
+        });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        assert_eq!(settled(&o), 53, "{:?}", o.bitpools);
+        assert!(
+            o.bitpools.iter().all(|&b| b >= START_BITPOOL),
+            "quality cut for the host's own pauses: {:?}",
+            o.bitpools
+        );
+    }
+
+    /// The same pauses on a link the radio does fill (220 kbps): quality set
+    /// by the link, as without them.
+    #[test]
+    fn the_hosts_own_pauses_on_a_busy_link_keep_its_level() {
+        let o = run_host(30, &|ms| if ms < 300 { 0.0 } else { kbps(220.0) }, &|ms| {
+            ms >= 300 && ms % 4000 < 300
+        });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        let b = settled(&o);
+        assert!((24..=36).contains(&b), "settled at {b}: {:?}", o.bitpools);
     }
 
     /// A slow link (150 kbps): lower quality, still no gap.

@@ -298,6 +298,37 @@ the owner's song against its source): SBC tricks were worth about 1 dB of
 noise-to-mask, the link's rate many times that; 32 kHz scored worse;
 our encoder beat ffmpeg's at the same rate.
 
+**Run 24 (bta2dp-0024, 2026-12-10 evening): paired, played, and the
+quality sank for this side's own pauses.** With the page retry and the
+fixed PINs in, the A50 paired on the first page, encrypted, agreed SBC
+(bitpool 2-53), opened AVRCP (it keeps its own volume) and played all six
+pieces to the end; signal ideal, link quality 235-255. But the bitpool
+fell from 33 to 25 and 12 in the set-up's first two seconds, to 2 at the
+song's start (4.01 s) and again at 8.10 s, crept back only to 11 by 23 s:
+the owner heard the song "very far away, very low quality, ... muffled".
+The radio was never the limit: in every song piece it waited 0% for a
+buffer and delivered all it was given. The packet trace off the card
+(`sent.bin`, each packet's media time and bitpool) put every cut at a
+piece's start, where the image reads the radio's signal and link quality
+and writes its log lines to the card (up to 137 ms a write): the stream
+paused, the radio drained and idled, then the catch-up filled it. The
+window holding the pause measured "delivered" over the whole half second,
+idle time included, and `Rate` fitted the quality to that. **Fixed (rule 0,
+BBR's own rules, which the first version left out):** the link's rate is
+the bytes delivered over the time the radio had pieces to send (the host's
+`busy_us`: from a piece handed to an empty radio to the report that
+empties it), so an idle radio never reads as a slow link; and a window in
+which no send waited for the radio is app-limited: its sample may raise
+the estimate, never lower it, its lag is caught up rather than cut, and a
+probe in it is not judged failed. `a2dp_rate_sim` now checks the window as
+the image does (when the sender wakes, before it catches up) and pauses
+the sender 300 ms at every piece: before the fix it reproduced the run
+(53 cut to 40 at every pause on a free link, 22 to 7 on a busy one); after
+it, no cut on a free link and the busy link's level kept, the six earlier
+cases unchanged. Why ours beats the usual: Bluedroid and PulseAudio cut the
+bitpool on any long queue or late send, the same false reading; ours tells
+this side's pauses from the link's by the radio's own buffer waits.
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole

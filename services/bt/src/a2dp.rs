@@ -220,8 +220,18 @@ impl Rate {
         ms: u32,
         bps_of: &dyn Fn(u8) -> u32,
     ) -> u8 {
-        self.hist[self.at] = delivered_bps;
-        self.at = (self.at + 1) % RATE_WINDOWS;
+        // An app-limited window (BBR's term): sends never waited for the
+        // radio, so the radio wasn't the limit; what it delivered is what
+        // this side gave it (its own stall: the card log written, the
+        // radio's signal read; bta2dp-0024 sank to bitpool 2 at each piece's
+        // start that way). Such a sample may raise the link's rate, never
+        // lower it, and its lag is caught up, not a reason to cut quality.
+        let app_limited = blocked_pct <= BUSY_LOW;
+        let before = self.hist.iter().copied().max().unwrap_or(0);
+        if !app_limited || delivered_bps >= before {
+            self.hist[self.at] = delivered_bps;
+            self.at = (self.at + 1) % RATE_WINDOWS;
+        }
         let btl = self.hist.iter().copied().max().unwrap_or(0);
         let fit = |target: u32| -> u8 {
             let mut b = min;
@@ -246,7 +256,7 @@ impl Rate {
         } else {
             btl
         };
-        if behind_ms > LAG_MS {
+        if behind_ms > LAG_MS && !app_limited {
             self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
             self.streak = false;
             return fit(recent / 100 * 75).min(now);
@@ -263,7 +273,10 @@ impl Rate {
             // the radio took the probe only if it delivered the higher
             // rate: then try again sooner, climbing back fast; else back
             // under what it delivered
-            if blocked_pct <= BUSY_HIGH && delivered_bps >= bps_of(now) / 100 * 95 {
+            // (an app-limited window took it whatever it delivered: the
+            // radio never made a send wait)
+            if app_limited || (blocked_pct <= BUSY_HIGH && delivered_bps >= bps_of(now) / 100 * 95)
+            {
                 self.probe_at = ms.wrapping_add(PROBE_AGAIN_MS);
                 self.streak = true;
                 return now;
