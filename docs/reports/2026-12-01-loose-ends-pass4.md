@@ -1174,3 +1174,19 @@ a send, fork rp-v0.47.0 (64857caf). The fork's releases rp-v0.46.0
 `Drakey83/retropane-qemu` the same night. emu-bthid, emu-bta2dp and
 emu-btstart pass on rp-v0.47.0; nothing of P-S3 or P-S4 has run on the
 X51v with a device yet (R670).
+
+### Push 2026-12-10: 64857caf → db66534d
+
+`cargo xtask ci` passed on db66534d (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the push record for 64857caf (d43e0e3c); R667, bonds kept sealed on the
+card, the radio powered up from off by Dell's sequence and the OS's
+Bluetooth input service, a bonded keyboard reconnecting into the shell
+(73bffc04, 1b6eeafb, d4586698); R667's pairing from the Wireless app inside
+the OS and P-S5's call audio image rp-bthfp, with R668's and R136's desk
+findings and R663's mock-ups (23e2fe72); formatting (ad911627) and clippy's
+lints (db66534d). The fork's release rp-v0.49.0 (222eb63742, the hands-free
+headset) was published to `Drakey83/retropane-qemu` the same night.
+emu-bthfp, emu-today-bt, emu-btpower and emu-bthid pass on rp-v0.49.0;
+`emu-today-btpair` does not yet (quality audit C114). Nothing of R667 or
+P-S5 has run on the X51v yet.
