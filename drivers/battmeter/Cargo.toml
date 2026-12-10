@@ -1,0 +1,18 @@
+[package]
+name = "rp-drv-battmeter"
+description = "The X51v's battery meter: its current, voltage and AUX readings through the TSC2046 and the CPLD's AUX mux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-drv-cpld = { path = "../cpld" }
+rp-drv-pxa-gpio = { path = "../pxa-gpio" }
+rp-drv-pxa-ssp = { path = "../pxa-ssp" }
+rp-drv-tsc2046 = { path = "../tsc2046" }
+
+[lints]
+workspace = true

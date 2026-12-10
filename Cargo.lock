@@ -434,6 +434,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-battmeter"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-cpld",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-ssp",
+ "rp-drv-tsc2046",
+ "rp-hal-api",
+]
+
+[[package]]
 name = "rp-drv-blit2d"
 version = "0.0.0"
 dependencies = [
@@ -1173,6 +1184,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-power"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-battmeter",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-pwm",
+ "rp-hal-api",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
 name = "rp-probe"
 version = "0.0.0"
 dependencies = [
@@ -1491,6 +1517,7 @@ version = "0.0.0"
 dependencies = [
  "rp-crypto",
  "rp-drv-acx100",
+ "rp-drv-battmeter",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",

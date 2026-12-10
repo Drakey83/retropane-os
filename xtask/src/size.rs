@@ -1622,6 +1622,14 @@ pub const BUDGETS: &[Budget] = &[
     // settings read back (236 KiB); the register window dumped (240 KiB);
     // Windows Mobile's register values tried and the beacon test (244 KiB);
     // the interrupt gate and its stress test (248 KiB); its timings (252 KiB); R655's rejoin from the kept SAE key (260 KiB); its rate chooser and send measure (272 KiB); its SA Query (280 KiB); its power-save test (296 KiB), the battery meter's AUX survey (304 KiB); the open link and the sleeping idle (312 KiB).
+    // R659: the battery states (the meter, the backlight, the console);
+    // set at its first build, + ~10%.
+    Budget {
+        image: "rp-power",
+        max_load: 40 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-wifistart",
         max_load: 328 * 1024,

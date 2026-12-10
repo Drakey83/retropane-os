@@ -1,0 +1,22 @@
+[package]
+name = "rp-power"
+description = "R659: the X51v's battery current in each state RetroPane can be in, measured on battery through the battery meter, beside Windows Mobile's figures for the same states"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
+rp-drv-battmeter = { path = "../../drivers/battmeter" }
+
+[lints]
+workspace = true

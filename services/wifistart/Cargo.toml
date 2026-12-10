@@ -18,6 +18,7 @@ rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
 rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
+rp-drv-battmeter = { path = "../../drivers/battmeter" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
