@@ -2587,3 +2587,251 @@ mod a2dp_climb_while_sending {
         assert_eq!(s.bitpool(), 53, "from {low} by {STEP} each {CLIMB_MS} ms");
     }
 }
+
+mod a2dp_busy_steer {
+    use crate::a2dp::{BUSY_HIGH, BUSY_LOW, CEILING_MS, STEP, Steer};
+
+    /// A quiet radio climbs a step each window; a busy one steps down and
+    /// keeps the busy level out of reach for CEILING_MS; between the two
+    /// lines it holds.
+    #[test]
+    fn the_bitpool_follows_the_radios_busyness() {
+        let mut s = Steer::new(2, 53);
+        s.busy(BUSY_HIGH + 1, 0);
+        assert_eq!(s.bitpool(), 53 - STEP);
+        s.busy(BUSY_LOW - 1, 500);
+        assert_eq!(s.bitpool(), 52, "under the level that was busy");
+        s.busy(BUSY_LOW + 1, 1000);
+        assert_eq!(s.bitpool(), 52, "between the lines it holds");
+        s.busy(0, CEILING_MS + 1);
+        assert_eq!(s.bitpool(), 53);
+        let mut t = Steer::new(2, 53);
+        for i in 0..20 {
+            t.busy(BUSY_HIGH + 1, i * 500);
+        }
+        assert_eq!(t.bitpool(), 2);
+        t.lagging(1000);
+        assert_eq!(t.bitpool(), 2);
+    }
+}
+
+/// The music path against a simulated radio and headset (R670): the X51v's
+/// loop (100 ms head start, windows of 500 ms after 1.5 s, a skip past
+/// 300 ms behind), the BRF6150's six 339-byte buffers draining at the
+/// link's rate, and an A2DP sink that starts at 200 ms buffered and plays
+/// in real time. Each link must give no gap after the start and a bitpool
+/// whose stream fills most of what the link carries.
+mod a2dp_rate_sim {
+    use crate::a2dp::{BUSY_WINDOW_MS, Rate, START_BITPOOL, Stream};
+    use crate::avdtp::Sbc;
+
+    struct Out {
+        underrun_ms: u32,
+        bitpools: Vec<u8>,
+        skipped: u32,
+    }
+
+    /// `cap(ms)`: the link's rate then (bytes a millisecond).
+    fn run(secs: u32, cap: &dyn Fn(u32) -> f64) -> Out {
+        let sbc = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        let mut st = Stream::new(&sbc, 895, 1)
+            .unwrap()
+            .with_piece(339)
+            .with_scms_t();
+        st.set_bitpool(START_BITPOOL);
+        let mut rate = Rate::new();
+        // the radio: pieces queued (bytes, and the packet's samples when
+        // it is the packet's last piece)
+        let mut radio: std::collections::VecDeque<(usize, u32)> = Default::default();
+        let mut pending: std::collections::VecDeque<(usize, u32)> = Default::default();
+        let mut budget = 0f64;
+        let (mut buffered, mut playing, mut underrun) = (0f64, false, 0u32);
+        let (mut made, mut skipped) = (0u32, 0u32);
+        let (mut delivered, mut blocked) = (0u64, 0u32);
+        let (mut win_t, mut win_d, mut win_b) = (0u32, 0u64, 0u32);
+        let mut bitpools = Vec::new();
+        let mut phase = 0u32;
+        for ms in 0..secs * 1000 {
+            // the radio drains
+            budget += cap(ms);
+            while let Some(&(b, smp)) = radio.front() {
+                if budget < b as f64 {
+                    break;
+                }
+                budget -= b as f64;
+                delivered += b as u64;
+                radio.pop_front();
+                buffered += f64::from(smp) * 1000.0 / 44_100.0;
+            }
+            if radio.is_empty() {
+                budget = budget.min(339.0);
+            }
+            // pieces waiting for a buffer go in as buffers free
+            while radio.len() < 6 {
+                let Some(p) = pending.pop_front() else { break };
+                radio.push_back(p);
+            }
+            if !pending.is_empty() {
+                blocked += 1;
+            } else {
+                let due = ms * 441 / 10 + 4410;
+                while pending.is_empty() && made + 128 <= due {
+                    let behind = (due - 4410).saturating_sub(made) * 1000 / 44_100;
+                    if behind > 300 {
+                        let skip = (due - 4410 - made) / 128 * 128;
+                        made += skip;
+                        skipped += skip;
+                        continue;
+                    }
+                    let mut pcm = [0i16; 256];
+                    for i in 0..128 {
+                        phase = phase.wrapping_add(0x0400_0000);
+                        let v = ((phase >> 16) as i16 as i32 / 3 + (i as i32 * 37 % 2000)) as i16;
+                        pcm[2 * i] = v;
+                        pcm[2 * i + 1] = v / 2;
+                    }
+                    made += 128;
+                    st.push(&pcm, &mut |p: &[u8]| {
+                        let frames = usize::from(p[13]);
+                        let total = 4 + p.len();
+                        let pieces = total.div_ceil(339);
+                        for k in 0..pieces {
+                            let b = (total - k * 339).min(339);
+                            let smp = if k + 1 == pieces {
+                                frames as u32 * 128
+                            } else {
+                                0
+                            };
+                            pending.push_back((b, smp));
+                        }
+                    });
+                    while radio.len() < 6 {
+                        let Some(p) = pending.pop_front() else { break };
+                        radio.push_back(p);
+                    }
+                }
+            }
+            // the headset
+            if !playing && buffered >= 200.0 {
+                playing = true;
+            }
+            if playing {
+                if buffered >= 1.0 {
+                    buffered -= 1.0;
+                } else {
+                    underrun += 1;
+                }
+            }
+            // the rate control's window
+            if ms >= 500 && ms - win_t >= BUSY_WINDOW_MS {
+                let w = ms - win_t;
+                let d_bps = ((delivered - win_d) * 8 * 1000 / u64::from(w)) as u32;
+                let pct = (blocked - win_b) * 100 / w;
+                let due = ms * 441 / 10;
+                let behind = due.saturating_sub(made) * 1000 / 44_100;
+                let now = st.bitpool();
+                let (lo, hi) = st.range();
+                let b = rate.window(now, (lo, hi), d_bps, pct, behind, ms, &|b| st.bps_of(b));
+                st.set_bitpool(b);
+                bitpools.push(b);
+                (win_t, win_d, win_b) = (ms, delivered, blocked);
+            } else if ms < 500 {
+                (win_t, win_d, win_b) = (ms, delivered, blocked);
+            }
+        }
+        Out {
+            underrun_ms: underrun,
+            bitpools,
+            skipped,
+        }
+    }
+
+    fn kbps(k: f64) -> f64 {
+        k * 1000.0 / 8.0 / 1000.0
+    }
+
+    fn settled(o: &Out) -> u8 {
+        let tail = &o.bitpools[o.bitpools.len() - 10..];
+        *tail.iter().min().unwrap()
+    }
+
+    /// The link the A50 gave (about 220 kbps), a 300 ms stall at the
+    /// start for the set-up's messages.
+    #[test]
+    fn a_220_kbps_link_plays_without_a_gap_near_its_limit() {
+        let o = run(30, &|ms| if ms < 300 { 0.0 } else { kbps(220.0) });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        let b = settled(&o);
+        assert!((24..=36).contains(&b), "settled at {b}: {:?}", o.bitpools);
+        assert_eq!(o.skipped, 0);
+    }
+
+    /// A free link (a radio alone with the headset): full quality.
+    #[test]
+    fn a_free_link_reaches_full_quality() {
+        let o = run(30, &|ms| if ms < 300 { 0.0 } else { kbps(700.0) });
+        assert_eq!(o.underrun_ms, 0);
+        assert_eq!(settled(&o), 53, "{:?}", o.bitpools);
+    }
+
+    /// The link drops to 150 kbps for 5 s mid-song, then recovers.
+    #[test]
+    fn a_link_that_slows_mid_song_drops_quality_not_sound() {
+        let o = run(40, &|ms| match ms {
+            0..300 => 0.0,
+            12_000..17_000 => kbps(150.0),
+            _ => kbps(300.0),
+        });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        // 38 is 252 kbps: 84% of the 300 the link carries again
+        assert!(
+            settled(&o) >= 37,
+            "recovered to {}: {:?}",
+            settled(&o),
+            o.bitpools
+        );
+    }
+
+    /// The A50 as it likely is: its radio away serving its base station
+    /// 12 ms of every 30 (the link's average 220 kbps carried in bursts),
+    /// after a 600 ms stall at the start.
+    #[test]
+    fn a_bursty_shared_link_plays_without_a_gap() {
+        let o = run(30, &|ms| match ms {
+            0..600 => 0.0,
+            _ if ms % 30 < 12 => 0.0,
+            _ => kbps(220.0) * 30.0 / 18.0,
+        });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        let b = settled(&o);
+        assert!((22..=36).contains(&b), "settled at {b}: {:?}", o.bitpools);
+        println!("bursty: {:?}", o.bitpools);
+    }
+
+    /// The link's rate jumping between 160 and 280 kbps every 200 ms.
+    #[test]
+    fn a_wandering_link_plays_without_a_gap() {
+        let o = run(40, &|ms| {
+            if ms < 300 {
+                return 0.0;
+            }
+            let x = (ms / 200).wrapping_mul(2_654_435_761) >> 16 & 0xFF;
+            kbps(160.0 + 120.0 * f64::from(x) / 255.0)
+        });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        println!("wandering: {:?}", o.bitpools);
+    }
+
+    /// A slow link (150 kbps): lower quality, still no gap.
+    #[test]
+    fn a_slow_link_plays_without_a_gap() {
+        let o = run(30, &|ms| if ms < 300 { 0.0 } else { kbps(150.0) });
+        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        assert!(settled(&o) >= 14, "{:?}", o.bitpools);
+    }
+}

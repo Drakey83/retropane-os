@@ -11,6 +11,9 @@ use core::fmt::Write;
 /// once (the PS4 controller paired at -54 on the X51v, 2026-12-10).
 const NEAR_DBM: i16 = -60;
 
+/// How the emulator's devices are named (docs/hw/emulator.md).
+const EMULATED: &str = "RetroPane ";
+
 use rp_bt::Addr;
 use rp_bt::acl::{self, Reassembly};
 use rp_bt::allow::Transport;
@@ -114,10 +117,20 @@ pub struct Host {
     /// the longest), on the serial line, and the radio's reports of sent
     /// pieces (how many, and the pieces they freed).
     pub wait_us: u64,
+    /// The longest single wait for a buffer (µs).
     pub wait_max_us: u32,
+    /// Time on the serial line (µs).
     pub line_us: u64,
+    /// The radio's sent-piece reports.
     pub reports: u32,
+    /// The pieces those reports freed.
     pub freed: u32,
+    /// Bytes the radio reported sent (each piece's L2CAP bytes, kept
+    /// until its report): the link's delivery rate for `rp_bt::a2dp::Rate`.
+    pub delivered: u64,
+    flight: [u16; FLIGHT],
+    flight_at: usize,
+    flight_len: usize,
 }
 
 /// HCI Read and Write Class of Device.
@@ -130,6 +143,10 @@ pub const CLASS_OF_DEVICE: u32 = 1 << 21 | 1 << 19 | 1 << 8 | 5 << 2;
 /// The largest ACL piece this host sends: a radio offering more is used
 /// at this size (the BRF6150 offers 339).
 pub const ACL_MAX: usize = 1021;
+
+/// Pieces whose sizes are kept until the radio reports them sent (more
+/// than any radio's buffers).
+const FLIGHT: usize = 16;
 
 /// Room for packets that came during a send's wait.
 const HELD: usize = 2048;
@@ -169,6 +186,10 @@ impl Host {
             line_us: 0,
             reports: 0,
             freed: 0,
+            delivered: 0,
+            flight: [0; FLIGHT],
+            flight_at: 0,
+            flight_len: 0,
         })
     }
 
@@ -219,6 +240,10 @@ impl Host {
             line_us: 0,
             reports: 0,
             freed: 0,
+            delivered: 0,
+            flight: [0; FLIGHT],
+            flight_at: 0,
+            flight_len: 0,
         }
     }
 
@@ -345,7 +370,14 @@ impl Host {
                 // far (the A50 answered at -66 to -73 dBm, a neighbor's
                 // speaker at -73 to -82: signal alone can't tell them
                 // apart, the X51v 2026-12-10)
-                if dv.name().is_some_and(|n| named.contains(&n)) {
+                // the emulator's made-up devices ("RetroPane Keyboard",
+                // "RetroPane Headset", docs/hw/emulator.md) stand in for
+                // the test's own: a list naming only the owner's devices
+                // left emu-bta2dp and emu-bthid finding nothing
+                if dv
+                    .name()
+                    .is_some_and(|n| named.contains(&n) || n.starts_with(EMULATED))
+                {
                     let _ = writeln!(out, "  that's the one asked for: taken");
                     return Some(Found {
                         addr: f.addr,
@@ -585,6 +617,7 @@ impl Host {
                 if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
                     let freed = completed(&self.pkt[..m]);
                     if freed > 0 {
+                        self.landed(freed);
                         self.reports = self.reports.saturating_add(1);
                         self.freed = self.freed.saturating_add(u32::from(freed));
                         self.credits = self.credits.saturating_add(freed);
@@ -601,6 +634,7 @@ impl Host {
             let t1 = rt::ticks();
             let _ = port.send(&self.acl[..n]);
             self.line_us += us_since(t1);
+            self.flew(n.saturating_sub(5));
             k += 1;
         }
     }
@@ -625,6 +659,7 @@ impl Host {
                 self.last = n;
                 got.completed = completed(&self.pkt[..n]);
                 if got.completed > 0 {
+                    self.landed(got.completed);
                     self.reports = self.reports.saturating_add(1);
                     self.freed = self.freed.saturating_add(u32::from(got.completed));
                 }
@@ -702,6 +737,29 @@ impl Host {
             _ => {}
         }
         Some(got)
+    }
+
+    /// A piece of `bytes` handed to the radio.
+    fn flew(&mut self, bytes: usize) {
+        if self.flight_len == FLIGHT {
+            // more in flight than any radio holds: the oldest counted sent
+            self.landed(1);
+        }
+        let at = (self.flight_at + self.flight_len) % FLIGHT;
+        self.flight[at] = bytes.min(usize::from(u16::MAX)) as u16;
+        self.flight_len += 1;
+    }
+
+    /// The radio reported `n` pieces sent: their bytes delivered.
+    fn landed(&mut self, n: u16) {
+        for _ in 0..n {
+            if self.flight_len == 0 {
+                return;
+            }
+            self.delivered += u64::from(self.flight[self.flight_at]);
+            self.flight_at = (self.flight_at + 1) % FLIGHT;
+            self.flight_len -= 1;
+        }
     }
 
     /// The first `m` bytes of `pkt` kept for `poll`, or counted lost.

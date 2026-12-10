@@ -70,7 +70,7 @@ pub const NOTES: [u32; 4] = [
 mod image {
     use core::fmt::Write;
 
-    use rp_bt::a2dp::Stream;
+    use rp_bt::a2dp::{BUSY_WINDOW_MS, Rate, START_BITPOOL, Stream};
     use rp_bt::allow::psm;
     use rp_bt::avdtp::{Note as Av, Sbc, Source};
     use rp_bt::avrcp::{Note as Rc, Remote};
@@ -946,6 +946,14 @@ mod image {
         });
         let mut named = usize::MAX;
         let mut skipped = 0u32;
+        let (mut window_t, mut window_wait, mut window_sent) =
+            (0u32, s.host.wait_us, s.host.delivered);
+        let mut rate = Rate::new();
+        if let Some(st) = s.stream.as_mut() {
+            st.set_bitpool(START_BITPOOL);
+        }
+        let mut piece_wait = s.host.wait_us;
+        let mut piece_delivered = s.host.delivered;
         let (mut piece_bytes, mut piece_t, mut piece_low, mut piece_high) =
             (0u64, 0u64, u8::MAX, 0u8);
         while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
@@ -957,26 +965,41 @@ mod image {
             let due = (us_since(t0) * 44_100 / 1_000_000) as u32 + LEAD;
             let now_ms = (us_since(t0) / 1000) as u32;
             if made + CHUNK as u32 > due {
-                // steered by the stream's lag alone: this host's blocking
-                // send takes most completions itself, so the queue the
-                // completions measure looked full for ever and held the
-                // bitpool at 13 on a link at 255 of 255 (bta2dp-0018)
+                // ahead of real time: the radio's packets served while
+                // the next chunk isn't due
                 let _ = serve(out, port, s, 1);
-                if let Some(st) = s.stream.as_mut() {
-                    st.lag(0, now_ms);
-                }
                 continue;
             }
             // the head start is not lag
             let behind_ms = u64::from(due.saturating_sub(LEAD + made)) * 1000 / 44_100;
             behind_max = behind_max.max(behind_ms * 1000);
-            if let Some(st) = s.stream.as_mut() {
-                st.lag(behind_ms as u32, now_ms);
+            // rate control each half second (rp_bt::a2dp::Rate, BBR's
+            // way): the link's delivered rate, the share of the window
+            // sends waited for a radio buffer, the lag
+            if now_ms.wrapping_sub(window_t) >= BUSY_WINDOW_MS {
+                let w = u64::from(now_ms - window_t).max(1);
+                let pct = ((s.host.wait_us - window_wait) / w / 10) as u32;
+                let bps = ((s.host.delivered - window_sent) * 8 * 1000 / w) as u32;
+                if let Some(st) = s.stream.as_mut() {
+                    let b = rate.window(
+                        st.bitpool(),
+                        st.range(),
+                        bps,
+                        pct,
+                        behind_ms as u32,
+                        now_ms,
+                        &|b| st.bps_of(b),
+                    );
+                    st.set_bitpool(b);
+                }
+                (window_t, window_wait, window_sent) = (now_ms, s.host.wait_us, s.host.delivered);
             }
             // past what a headset holds, skip ahead rather than play ever
             // later (counted and shown): the radio stalled
             if behind_ms > 300 {
-                let skip = (due - made) / CHUNK as u32 * CHUNK as u32;
+                // to real time, as the PC's simulation does; the head
+                // start refills as the stream runs
+                let skip = due.saturating_sub(LEAD + made) / CHUNK as u32 * CHUNK as u32;
                 made += skip;
                 skipped += skip;
                 continue;
@@ -991,13 +1014,14 @@ mod image {
                         let h = &s.host;
                         let _ = writeln!(
                             out,
-                            "    sent {} kbps, bitpool {piece_low}-{piece_high}",
-                            (bytes - piece_bytes) * 8 * 1000 / us.max(1)
+                            "    sent {} kbps, the radio delivered {} kbps, bitpool {piece_low}-{piece_high}",
+                            (bytes - piece_bytes) * 8 * 1000 / us.max(1),
+                            (h.delivered - piece_delivered) * 8 * 1000 / us.max(1)
                         );
                         let _ = writeln!(
                             out,
                             "    radio: waited {}% for a buffer (longest {} ms), line {}%, {} reports freeing {}.{} each",
-                            h.wait_us * 100 / us.max(1),
+                            (h.wait_us - piece_wait) * 100 / us.max(1),
                             h.wait_max_us / 1000,
                             h.line_us * 100 / us.max(1),
                             h.reports,
@@ -1006,7 +1030,9 @@ mod image {
                         );
                     }
                     let h = &mut s.host;
-                    (h.wait_us, h.wait_max_us, h.line_us, h.reports, h.freed) = (0, 0, 0, 0, 0);
+                    (h.wait_max_us, h.line_us, h.reports, h.freed) = (0, 0, 0, 0);
+                    piece_wait = h.wait_us;
+                    piece_delivered = h.delivered;
                     (piece_bytes, piece_t, piece_low, piece_high) =
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;

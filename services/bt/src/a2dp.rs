@@ -135,6 +135,166 @@ pub const PERSIST_MS: u32 = 100;
 /// While it stays past [`BACKLOG`], one more step this often (ms): the
 /// whole range, 53 to 18, in about half a second.
 pub const REPEAT_MS: u32 = 50;
+/// Rate control as BBR does it for the internet (Cardwell et al., 2016),
+/// fitted to A2DP: each window the link's delivery rate is measured, the
+/// bottleneck is the best of the last [`RATE_WINDOWS`], and the bitpool is
+/// the highest whose stream fits [`HEADROOM`]% of it; every
+/// [`PROBE_EVERY_MS`] one window probes 15% higher and keeps it if the
+/// radio absorbed it; a stream falling behind drops at once to 70%.
+/// Android's and Windows Mobile's sources step a fixed amount on a full
+/// queue and bounce off the link's limit (bta2dp-0016 to -0022 here: the
+/// A50 tinny at a floor, or cutting out at the ceiling); this one goes
+/// straight to the level the link carries and holds it.
+#[derive(Clone, Copy, Debug)]
+pub struct Rate {
+    hist: [u32; RATE_WINDOWS],
+    at: usize,
+    probe_at: u32,
+    probing: bool,
+    /// The last probe was taken: the next climbs further.
+    streak: bool,
+    /// The last bitpool a probe failed at, and until when (ms) probes stop
+    /// halfway to it: a binary search for the link's edge instead of
+    /// re-trying a level that failed (the simulated shared link swung
+    /// between 25 and 39 without it).
+    failed: u8,
+    failed_until: u32,
+    /// The window after a failed probe: its backlog still draining, not a
+    /// reason to step down again.
+    settle: bool,
+}
+
+/// How long a failed probe's level is remembered (ms).
+pub const FAILED_MS: u32 = 8_000;
+
+/// Windows the bottleneck is the best of (2 s of 500 ms windows).
+pub const RATE_WINDOWS: usize = 4;
+/// How often a window probes for more (ms).
+pub const PROBE_EVERY_MS: u32 = 3_000;
+/// After a probe the radio took, the next one this soon (ms).
+pub const PROBE_AGAIN_MS: u32 = 1_000;
+/// The share of the bottleneck sent (%): room for the headset's own
+/// pauses (the A50 shares its radio with its base station).
+pub const HEADROOM: u32 = 85;
+/// The bitpool a stream starts at before any measure: A2DP's middle
+/// quality for 44.1 kHz joint stereo (35), less a step for the basic-rate
+/// link the X51v's radio has (about 220 kbps with the A50, bta2dp-0021).
+pub const START_BITPOOL: u8 = 33;
+
+impl Default for Rate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Rate {
+    /// No measure yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            hist: [0; RATE_WINDOWS],
+            at: 0,
+            probe_at: 0,
+            probing: false,
+            streak: false,
+            failed: 0,
+            failed_until: 0,
+            // the start's set-up stall leaves a backlog, not a rate
+            settle: true,
+        }
+    }
+
+    /// One window's measures at `ms`: the stream's bits a second the radio
+    /// delivered, the share (%) of the window sends waited for a free
+    /// radio buffer, how far behind real time the stream is; `now` the
+    /// bitpool in use, `bps_of` a bitpool's stream rate (headers
+    /// counted). The bitpool to use next, in `min..=max`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn window(
+        &mut self,
+        now: u8,
+        (min, max): (u8, u8),
+        delivered_bps: u32,
+        blocked_pct: u32,
+        behind_ms: u32,
+        ms: u32,
+        bps_of: &dyn Fn(u8) -> u32,
+    ) -> u8 {
+        self.hist[self.at] = delivered_bps;
+        self.at = (self.at + 1) % RATE_WINDOWS;
+        let btl = self.hist.iter().copied().max().unwrap_or(0);
+        let fit = |target: u32| -> u8 {
+            let mut b = min;
+            for c in min..=max {
+                if bps_of(c) <= target {
+                    b = c;
+                }
+            }
+            b
+        };
+        let probed = self.probing;
+        self.probing = false;
+        // nothing delivered yet (a stall at the start): no measure, hold
+        if btl == 0 {
+            return now;
+        }
+        // backed up: fit what this window delivered (the best of the last
+        // windows still remembers a faster link: the simulated slowdown
+        // ran the headset dry with it)
+        let recent = if delivered_bps > 0 {
+            delivered_bps
+        } else {
+            btl
+        };
+        if behind_ms > LAG_MS {
+            self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
+            self.streak = false;
+            return fit(recent / 100 * 75).min(now);
+        }
+        if blocked_pct > BUSY_HIGH && !probed {
+            if core::mem::take(&mut self.settle) {
+                return now;
+            }
+            self.streak = false;
+            self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
+            return fit(recent / 100 * HEADROOM).min(now.saturating_sub(1).max(min));
+        }
+        if probed {
+            // the radio took the probe only if it delivered the higher
+            // rate: then try again sooner, climbing back fast; else back
+            // under what it delivered
+            if blocked_pct <= BUSY_HIGH && delivered_bps >= bps_of(now) / 100 * 95 {
+                self.probe_at = ms.wrapping_add(PROBE_AGAIN_MS);
+                self.streak = true;
+                return now;
+            }
+            // a failed probe has just measured the link: 95% of it
+            self.streak = false;
+            self.failed = now;
+            self.failed_until = ms.wrapping_add(FAILED_MS);
+            self.settle = true;
+            self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
+            return fit(recent / 100 * 95).min(now.saturating_sub(1).max(min));
+        }
+        if ms.wrapping_sub(self.probe_at) < u32::MAX / 2 && now < max {
+            self.probing = true;
+            let remembered = self.failed > now && self.failed_until.wrapping_sub(ms) < u32::MAX / 2;
+            if remembered {
+                // halfway to the level that failed; next to it, hold
+                if self.failed <= now + 1 {
+                    self.probing = false;
+                    self.probe_at = self.failed_until;
+                    return now;
+                }
+                return now + (self.failed - now) / 2;
+            }
+            let gain = if self.streak { 130 } else { 115 };
+            return fit(bps_of(now) / 100 * gain).max(now + 1).min(max);
+        }
+        now
+    }
+}
+
 /// One step of the bitpool.
 pub const STEP: u8 = 4;
 /// Behind real time past this (ms) is congestion as a long queue is: the
@@ -149,6 +309,13 @@ pub const LAG_MS: u32 = 80;
 /// How long a bitpool that lagged stays out of reach of climbs (ms): the
 /// level found is held, re-tried after half a minute.
 pub const CEILING_MS: u32 = 30_000;
+/// Busier than this (% of a window waiting for a radio buffer): a step
+/// down. Quieter than [`BUSY_LOW`]: a step up.
+pub const BUSY_HIGH: u32 = 40;
+/// See [`BUSY_HIGH`].
+pub const BUSY_LOW: u32 = 20;
+/// The window [`Steer::busy`] is read over (ms).
+pub const BUSY_WINDOW_MS: u32 = 500;
 /// A stream behind by no more than this (ms) counts as keeping up.
 pub const KEPT_UP_MS: u32 = LAG_MS / 2;
 
@@ -201,6 +368,17 @@ impl Steer {
     #[must_use]
     pub const fn bitpool(&self) -> u8 {
         self.now
+    }
+
+    /// The bitpool set from outside (clamped to the range).
+    pub fn set(&mut self, b: u8) {
+        self.now = b.clamp(self.min, self.max);
+    }
+
+    /// The agreed range.
+    #[must_use]
+    pub const fn range(&self) -> (u8, u8) {
+        (self.min, self.max)
     }
 
     /// A packet handed to the radio.
@@ -269,6 +447,36 @@ impl Steer {
             return;
         }
         self.clear_for(ms);
+    }
+
+    /// The radio's busyness over the last window (`pct`: the share of
+    /// time sends waited for a free radio buffer) at `ms`: past
+    /// [`BUSY_HIGH`] a step down, and that level out of reach for
+    /// [`CEILING_MS`]; under [`BUSY_LOW`] a step up. The link's headroom
+    /// read directly, before any lag reaches the listener (bta2dp-0022:
+    /// 0% at bitpool 9, about 20% at the 225 kbps that lagged, where lag
+    /// steering had already starved the A50).
+    pub fn busy(&mut self, pct: u32, ms: u32) {
+        if pct > BUSY_HIGH {
+            self.ceiling = self.now.saturating_sub(1).max(self.min);
+            self.ceiling_until = ms.wrapping_add(CEILING_MS);
+            self.now = self.now.saturating_sub(STEP).max(self.min);
+        } else if pct < BUSY_LOW {
+            let top = if ms.wrapping_sub(self.ceiling_until) < u32::MAX / 2 {
+                self.max
+            } else {
+                self.ceiling
+            };
+            self.now = self.now.saturating_add(STEP).min(top).max(self.now);
+        }
+    }
+
+    /// A lagging stream's emergency step down (no climb, no ceiling: a
+    /// stall, not the link's rate, may cause it).
+    pub fn lagging(&mut self, behind: u32) {
+        if behind > LAG_MS {
+            self.now = self.now.saturating_sub(STEP).max(self.min);
+        }
     }
 
     /// Clear at `ms`: a step up each [`CLIMB_MS`] it stays clear.
@@ -356,6 +564,33 @@ impl Stream {
     #[must_use]
     pub const fn bitpool(&self) -> u8 {
         self.steer.bitpool()
+    }
+
+    /// The bitpool set (within the agreed range) by the caller's rate
+    /// control ([`Rate`]).
+    pub fn set_bitpool(&mut self, b: u8) {
+        self.steer.set(b);
+    }
+
+    /// The agreed bitpool range.
+    #[must_use]
+    pub const fn range(&self) -> (u8, u8) {
+        self.steer.range()
+    }
+
+    /// The stream's rate at bitpool `b` (bits a second, as the radio
+    /// carries it: SBC's frames and each packet's RTP, SCMS-T and L2CAP
+    /// headers).
+    #[must_use]
+    pub fn bps_of(&self, b: u8) -> u32 {
+        let cfg = rp_sbc::Config {
+            bitpool: b,
+            ..self.cfg
+        };
+        let len = cfg.frame_len().max(1);
+        let n = (self.packer.room(len) / len).max(1);
+        let bytes = n * len + self.packer.header() + 4;
+        (bytes as u64 * 8 * 44_100 / (cfg.samples() * n) as u64) as u32
     }
 
     /// The mixer's samples (interleaved stereo): every whole frame encoded,
@@ -447,5 +682,15 @@ impl Stream {
     /// The stream is `behind` ms behind real time at `ms` ([`Steer::lag`]).
     pub fn lag(&mut self, behind: u32, ms: u32) {
         self.steer.lag(behind, ms);
+    }
+
+    /// The radio's busyness over a window ([`Steer::busy`]).
+    pub fn busy(&mut self, pct: u32, ms: u32) {
+        self.steer.busy(pct, ms);
+    }
+
+    /// An emergency step down ([`Steer::lagging`]).
+    pub fn lagging(&mut self, behind: u32) {
+        self.steer.lagging(behind);
     }
 }

@@ -214,14 +214,45 @@ fn song_for_an_outside_decoder() {
     let bitpool: u8 = std::env::var("RP_SBC_BITPOOL").ok().and_then(|b| b.parse().ok()).unwrap_or(53);
     let d = std::fs::read(inp).unwrap();
     let pcm: Vec<i16> = d.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-    let cfg = Config::from_a2dp(0x21, 0x15, bitpool).unwrap();
+    // the A2DP settings' two bytes (rate and mode, blocks bands and
+    // allocation), hex, for the PC's comparison of settings at one bitrate
+    let byte = |k: &str, d: u8| {
+        std::env::var(k).ok().and_then(|v| u8::from_str_radix(&v, 16).ok()).unwrap_or(d)
+    };
+    let cfg = Config::from_a2dp(byte("RP_SBC_MODE", 0x21), byte("RP_SBC_BLOCKS", 0x15), bitpool).unwrap();
     let mut enc = Encoder::new();
     let mut out = Vec::new();
     let mut frame = [0u8; MAX_FRAME];
+    // RP_SBC_VBR=k: each frame's bitpool from its demand (the loudness
+    // bit need its scale factors give), within k of the average, a bit
+    // reservoir holding the average at the bitpool asked for
+    let vbr: Option<i32> = std::env::var("RP_SBC_VBR").ok().and_then(|v| v.parse().ok());
+    let (mut avg_d, mut reservoir) = (0f64, 0f64);
+    const OFF: [i32; 8] = [-2, 0, 0, 0, 0, 0, 0, 1];
     for chunk in pcm.chunks_exact(2 * cfg.samples()) {
         // the X51v's level: 30%
         let c: Vec<i16> = chunk.iter().map(|&v| (i32::from(v) * 9830 / 32_767) as i16).collect();
-        let n = enc.encode(&cfg, &c, &mut frame).unwrap();
+        let mut fc = cfg;
+        if let Some(k) = vbr {
+            let mut probe = enc.clone();
+            probe.encode(&cfg, &c, &mut frame).unwrap();
+            // scale factors: after the header and the join byte
+            let mut d = 0f64;
+            for i in 0..16 {
+                let b = frame[5 + i / 2];
+                let sf = i32::from(if i % 2 == 0 { b >> 4 } else { b & 15 });
+                let l = if sf == 0 { -5 } else { sf - OFF[i % 8] };
+                let need = if l > 0 { l / 2 } else { l };
+                d += f64::from(need.max(0));
+            }
+            avg_d = if avg_d == 0.0 { d.max(1.0) } else { avg_d * 0.98 + d * 0.02 };
+            let b = f64::from(bitpool);
+            let want = b * d / avg_d.max(1.0) + reservoir * 0.05;
+            let bp = want.round().clamp(b - f64::from(k), b + f64::from(k)).clamp(2.0, 53.0);
+            reservoir += b - bp;
+            fc.bitpool = bp as u8;
+        }
+        let n = enc.encode(&fc, &c, &mut frame).unwrap();
         out.extend_from_slice(&frame[..n]);
     }
     std::fs::write(outp, out).unwrap();

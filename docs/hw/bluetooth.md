@@ -268,6 +268,36 @@ samples in 403 packets, 277 kbps, the bitpool adapting between 41 and 53,
 the encoder taking 6.2% of the processor, at most 101 ms behind. Whether it
 sounded clean: the owner, "sounded fine".
 
+**What the A50's link carries, and how the music fits it (R670 runs
+bta2dp-0006 to -0022, 2026-12-10).** Until 24aa4bea no music packet
+reached the A50 at all: the host's ACL piece buffer was 300 bytes, under
+the BRF6150's 339-byte pieces (Read Buffer Size: 339 bytes, 6 buffers), and
+every L2CAP frame past 295 bytes was dropped unsent. Fixed, the link to
+the A50 delivered 198-231 kbps however it was asked (link quality 235-255,
+AFH on, every packet type up to DH5 allowed): a third of what basic-rate
+DH5 carries on other hardware (630-700 kbps). The likeliest reading, not
+proven: the A50 time-shares its radio with its own base station, and a
+phone reaches it on EDR (2-3 Mb/s), where the same share carries 2-3 times
+more. Windows Mobile on this X51v was choppy to the same headset (the
+owner, 2026-12-10). A fixed bitpool does not fit that link: 53 (328 kbps)
+stalls and gaps, 13 plays thin. **Ours (rule 0): `rp_bt::a2dp::Rate`**,
+rate control in BBR's way rather than SBC's usual fixed or
+lag-stepped bitpool: every 500 ms it takes the bytes the radio reported
+sent (each piece's size kept until its Number Of Completed Packets), keeps
+the best of the last four windows as the link's rate, sends 85% of it,
+probes 15% higher every 3 s (30% after a probe that held, and only halfway
+to a level that failed in the last 8 s), steps down to what the last window
+delivered when sends waited on the radio over 40% of it, and brakes to 75%
+of it when the music falls 80 ms behind (past 300 ms it skips to real time).
+Checked on the PC against a simulated radio (`a2dp_rate_sim`: 6 buffers of
+339 bytes, a headset holding 200 ms): no gap at 150, 220 or 700 kbps, a
+link that falls from 300 to 150 kbps and back, one sharing its time in 12
+ms of every 30, and one wandering between 160 and 280 kbps every 200 ms;
+settled bitpools 24-36 at 220 kbps, 53 at 700. The encoder lab (local,
+the owner's song against its source): SBC tricks were worth about 1 dB of
+noise-to-mask, the link's rate many times that; 32 kHz scored worse;
+our encoder beat ffmpeg's at the same rate.
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole

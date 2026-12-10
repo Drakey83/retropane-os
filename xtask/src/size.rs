@@ -1086,7 +1086,14 @@ pub const BUDGETS: &[Budget] = &[
         // numbers in the slot, the generator, the app link's queue;
         // 328,500 B measured. 322 KiB with the seeding's state (its pool)
         // and the SDP read's place; 328,692 B measured.
-        max_zero: 322 * 1024,
+        // 324 KiB the same day (Claude's call, the same delegation,
+        // R670): the Bluetooth host's ACL piece buffer at a radio's full
+        // 1,021 bytes (it was 300, under the BRF6150's 339 pieces, and no
+        // long frame was ever sent), the send-time measures and the
+        // delivered-byte ring the music's rate control reads; 331,612 B
+        // measured. Missed for six commits: `cargo xtask load` checks only
+        // the image it sends (R672), so rp-today's size went unseen.
+        max_zero: 324 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
