@@ -1057,3 +1057,12 @@ the battery meter and its on-battery readings (76c325e5, 7b57a306), the
 stack rule's fixes (32f4209a), rp-wmudp's window (e8377209), and the
 Windows Mobile comparison with rp-wifistart on an open network
 (c28fc9e8: ours 3.5 Mbit/s against 2.2-2.8).
+
+### Push 2026-12-09: c28fc9e8 → 0e65e92a
+
+`cargo xtask ci` passed on 0e65e92a (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the push record (1164a163), the rules gate reading past here-document
+bodies (236a54d1, the owner's fix), and R657 (0e65e92a): the ACX100's
+interrupt line on and the processor asleep between frames, idle on the
+network 276-281 mA against Windows Mobile's 341-350; R659 opened.
