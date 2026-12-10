@@ -211,27 +211,46 @@ fn song_for_an_outside_decoder() {
     let (Ok(inp), Ok(outp)) = (std::env::var("RP_SBC_SONG"), std::env::var("RP_SBC_OUT")) else {
         return;
     };
-    let bitpool: u8 = std::env::var("RP_SBC_BITPOOL").ok().and_then(|b| b.parse().ok()).unwrap_or(53);
+    let bitpool: u8 = std::env::var("RP_SBC_BITPOOL")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(53);
     let d = std::fs::read(inp).unwrap();
-    let pcm: Vec<i16> = d.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let pcm: Vec<i16> = d
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
     // the A2DP settings' two bytes (rate and mode, blocks bands and
     // allocation), hex, for the PC's comparison of settings at one bitrate
     let byte = |k: &str, d: u8| {
-        std::env::var(k).ok().and_then(|v| u8::from_str_radix(&v, 16).ok()).unwrap_or(d)
+        std::env::var(k)
+            .ok()
+            .and_then(|v| u8::from_str_radix(&v, 16).ok())
+            .unwrap_or(d)
     };
-    let cfg = Config::from_a2dp(byte("RP_SBC_MODE", 0x21), byte("RP_SBC_BLOCKS", 0x15), bitpool).unwrap();
+    let cfg = Config::from_a2dp(
+        byte("RP_SBC_MODE", 0x21),
+        byte("RP_SBC_BLOCKS", 0x15),
+        bitpool,
+    )
+    .unwrap();
     let mut enc = Encoder::new();
     let mut out = Vec::new();
     let mut frame = [0u8; MAX_FRAME];
     // RP_SBC_VBR=k: each frame's bitpool from its demand (the loudness
     // bit need its scale factors give), within k of the average, a bit
     // reservoir holding the average at the bitpool asked for
-    let vbr: Option<i32> = std::env::var("RP_SBC_VBR").ok().and_then(|v| v.parse().ok());
+    let vbr: Option<i32> = std::env::var("RP_SBC_VBR")
+        .ok()
+        .and_then(|v| v.parse().ok());
     let (mut avg_d, mut reservoir) = (0f64, 0f64);
     const OFF: [i32; 8] = [-2, 0, 0, 0, 0, 0, 0, 1];
     for chunk in pcm.chunks_exact(2 * cfg.samples()) {
         // the X51v's level: 30%
-        let c: Vec<i16> = chunk.iter().map(|&v| (i32::from(v) * 9830 / 32_767) as i16).collect();
+        let c: Vec<i16> = chunk
+            .iter()
+            .map(|&v| (i32::from(v) * 9830 / 32_767) as i16)
+            .collect();
         let mut fc = cfg;
         if let Some(k) = vbr {
             let mut probe = enc.clone();
@@ -245,10 +264,17 @@ fn song_for_an_outside_decoder() {
                 let need = if l > 0 { l / 2 } else { l };
                 d += f64::from(need.max(0));
             }
-            avg_d = if avg_d == 0.0 { d.max(1.0) } else { avg_d * 0.98 + d * 0.02 };
+            avg_d = if avg_d == 0.0 {
+                d.max(1.0)
+            } else {
+                avg_d * 0.98 + d * 0.02
+            };
             let b = f64::from(bitpool);
             let want = b * d / avg_d.max(1.0) + reservoir * 0.05;
-            let bp = want.round().clamp(b - f64::from(k), b + f64::from(k)).clamp(2.0, 53.0);
+            let bp = want
+                .round()
+                .clamp(b - f64::from(k), b + f64::from(k))
+                .clamp(2.0, 53.0);
             reservoir += b - bp;
             fc.bitpool = bp as u8;
         }
