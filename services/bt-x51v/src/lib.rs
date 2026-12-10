@@ -55,6 +55,8 @@ impl fmt::Display for Shown<'_> {
 
 #[cfg(target_os = "none")]
 mod x51v;
+/// The device database's quirk bits (Android's interop list), as [`host::quirks`] returns them.
+pub use rp_devdb::quirk;
 #[cfg(target_os = "none")]
 pub use x51v::*;
 #[cfg(target_os = "none")]

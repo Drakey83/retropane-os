@@ -25,10 +25,16 @@ pub const MAX: usize = 4;
 /// `rp-hid` reads at most this much).
 pub const DESC_MAX: usize = 256;
 /// The file's first bytes and version.
-/// Version 2 (R667) keeps each device's name, for the Wireless app's
-/// list; a version 1 file is another store's (refused whole, the radio
-/// left off until a pairing makes a new one).
-pub const MAGIC: &[u8; 8] = b"RPBOND2\0";
+/// Version 3 (R670) keeps a controller's vendor and product IDs (its
+/// Device ID record), so a reconnect finds its map in the controller list
+/// with no SDP. A version 2 file (R667: each device's name) still opens,
+/// its devices' IDs unknown, and is written as version 3 at the next
+/// save: no device has to be paired again. A version 1 file is another
+/// store's (refused whole, the radio left off until a pairing makes a new
+/// one).
+pub const MAGIC: &[u8; 8] = b"RPBOND3\0";
+/// Version 2's first bytes.
+const MAGIC_V2: &[u8; 8] = b"RPBOND2\0";
 /// The longest name kept (UTF-8, cut at a character's start).
 pub const NAME: usize = 32;
 /// The device key's length (ChaCha20's).
@@ -39,14 +45,19 @@ pub const NONCE: usize = 12;
 pub const TAG: usize = 16;
 
 /// One record's length in the sealed body: address, link key, kind,
-/// descriptor length, descriptor, name length, name.
-const RECORD: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
+/// descriptor length, descriptor, name length, name, then (version 3)
+/// vendor and product IDs.
+const RECORD: usize = RECORD_V2 + 4;
+const RECORD_V2: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
 /// Where a record's name starts.
 const NAME_AT: usize = 25 + DESC_MAX;
 /// The sealed body's length: a used mask, then the records.
 const BODY: usize = 1 + MAX * RECORD;
+const BODY_V2: usize = 1 + MAX * RECORD_V2;
 /// The whole file's length.
 pub const FILE: usize = MAGIC.len() + NONCE + BODY + TAG;
+/// A version 2 file's length.
+const FILE_V2: usize = MAGIC.len() + NONCE + BODY_V2 + TAG;
 
 /// What a bond is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,6 +126,9 @@ pub struct Bond {
     pub name_len: u8,
     /// Its name (what its inquiry answered).
     pub name: [u8; NAME],
+    /// Its Device ID's vendor and product (a controller's: the
+    /// controller list's key), once read.
+    pub ids: Option<(u16, u16)>,
 }
 
 impl Bond {
@@ -129,6 +143,7 @@ impl Bond {
             desc: [0; DESC_MAX],
             name_len: 0,
             name: [0; NAME],
+            ids: None,
         }
     }
 
@@ -279,7 +294,11 @@ impl Store {
             r[23..25].copy_from_slice(&b.desc_len.to_le_bytes());
             r[25..NAME_AT].copy_from_slice(&b.desc);
             r[NAME_AT] = b.name_len;
-            r[NAME_AT + 1..].copy_from_slice(&b.name);
+            r[NAME_AT + 1..RECORD_V2].copy_from_slice(&b.name);
+            // 0:0 for none (no maker has vendor ID 0)
+            let (v, p) = b.ids.unwrap_or((0, 0));
+            r[RECORD_V2..RECORD_V2 + 2].copy_from_slice(&v.to_le_bytes());
+            r[RECORD_V2 + 2..].copy_from_slice(&p.to_le_bytes());
         }
         let t = rp_crypto::aead::seal(key, nonce, head, body);
         tag.copy_from_slice(&t);
@@ -290,11 +309,11 @@ impl Store {
     #[inline(never)]
     pub fn open(key: &[u8; KEY], file: &[u8]) -> Result<Self, Refused> {
         let mut f = [0u8; FILE];
-        if file.len() != FILE {
+        let Some(to) = f.get_mut(..file.len()) else {
             return Err(Refused::NotOurs);
-        }
-        f.copy_from_slice(file);
-        let s = Self::open_in(key, &mut f);
+        };
+        to.copy_from_slice(file);
+        let s = Self::open_in(key, &mut f[..file.len()]);
         f.fill(0);
         s
     }
@@ -303,26 +322,29 @@ impl Store {
     /// plaintext, then wiped): no second copy on the stack (the record's
     /// name made the copy and the store a 4.2 KB frame, the stack rule).
     #[inline(never)]
-    pub fn open_in(key: &[u8; KEY], file: &mut [u8; FILE]) -> Result<Self, Refused> {
-        if &file[..MAGIC.len()] != MAGIC {
-            return Err(Refused::NotOurs);
-        }
+    pub fn open_in(key: &[u8; KEY], file: &mut [u8]) -> Result<Self, Refused> {
+        // the version by its first bytes, and its length must agree
+        let record = match (file.get(..MAGIC.len()), file.len()) {
+            (Some(m), FILE) if m == MAGIC => RECORD,
+            (Some(m), FILE_V2) if m == MAGIC_V2 => RECORD_V2,
+            _ => return Err(Refused::NotOurs),
+        };
         let (head, rest) = file.split_at_mut(MAGIC.len() + NONCE);
         let mut nonce = [0u8; NONCE];
         nonce.copy_from_slice(&head[MAGIC.len()..]);
-        let (body, tag_bytes) = rest.split_at_mut(BODY);
+        let (body, tag_bytes) = rest.split_at_mut(1 + MAX * record);
         let mut tag = [0u8; TAG];
         tag.copy_from_slice(tag_bytes);
         if !rp_crypto::aead::open(key, &nonce, head, body, &tag) {
             return Err(Refused::NotGenuine);
         }
-        let s = Self::read_body(body);
+        let s = Self::read_body(body, record);
         body.fill(0);
         s
     }
 
-    /// The records from a decrypted body.
-    fn read_body(body: &[u8]) -> Result<Self, Refused> {
+    /// The records from a decrypted body of `record`-byte records.
+    fn read_body(body: &[u8], record: usize) -> Result<Self, Refused> {
         let mut s = Self::new();
         if body[0] >> MAX != 0 {
             return Err(Refused::Malformed);
@@ -331,7 +353,7 @@ impl Store {
             if body[0] & 1 << i == 0 {
                 continue;
             }
-            let r = &body[1 + i * RECORD..1 + (i + 1) * RECORD];
+            let r = &body[1 + i * record..1 + (i + 1) * record];
             let kind = Kind::from_code(r[22]).ok_or(Refused::Malformed)?;
             let desc_len = u16::from_le_bytes([r[23], r[24]]);
             if usize::from(desc_len) > DESC_MAX {
@@ -346,7 +368,11 @@ impl Store {
                 return Err(Refused::Malformed);
             }
             b.name_len = r[NAME_AT];
-            b.name.copy_from_slice(&r[NAME_AT + 1..]);
+            b.name.copy_from_slice(&r[NAME_AT + 1..RECORD_V2]);
+            if let [v0, v1, p0, p1] = r[RECORD_V2..] {
+                let (v, p) = (u16::from_le_bytes([v0, v1]), u16::from_le_bytes([p0, p1]));
+                b.ids = (v != 0).then_some((v, p));
+            }
             s.bonds[i] = Some(b);
         }
         Ok(s)
@@ -432,7 +458,8 @@ pub fn load_in(keep: &mut dyn Keep, key: &[u8; KEY], room: &mut [u8]) -> Result<
     };
     let s = match keep.read(PATH, f) {
         None => Ok(Store::new()),
-        Some(FILE) => Store::open_in(key, f),
+        // this version, or version 2 (opened, written as 3 at the next save)
+        Some(n @ (FILE | FILE_V2)) => Store::open_in(key, &mut f[..n]),
         Some(_) => Err(Refused::NotOurs),
     };
     f.fill(0);
@@ -499,6 +526,67 @@ mod tests {
         b.set_name(&long);
         assert_eq!(b.name(), &[b'a'; 31]);
         assert!(core::str::from_utf8(b.name()).is_ok());
+    }
+
+    /// A version 2 store (R667's, before IDs) as it was written, opened:
+    /// its bonds whole, no IDs; saved again as version 3 with an ID added,
+    /// read back with it. Its tag still guards it (a byte changed is
+    /// refused), and a version's magic on the other's length isn't ours.
+    #[test]
+    fn a_version_2_store_opens_and_is_written_as_version_3() {
+        let mut s = Store::new();
+        let mut p = pad();
+        p.ids = Some((0x054C, 0x09CC));
+        s.add(p);
+        s.add(Bond::new([9; 6], [0x55; 16], Kind::Keyboard));
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        // version 2's body: the v3 body decrypted, each record cut to v2's
+        let mut body = [0u8; BODY_V2];
+        {
+            let mut plain = f;
+            let tag: [u8; TAG] = f[FILE - TAG..].try_into().unwrap();
+            let (head, rest) = plain.split_at_mut(MAGIC.len() + NONCE);
+            let (b3, _) = rest.split_at_mut(BODY);
+            assert!(rp_crypto::aead::open(&K, &N, head, b3, &tag));
+            body[0] = b3[0];
+            for i in 0..MAX {
+                body[1 + i * RECORD_V2..1 + (i + 1) * RECORD_V2]
+                    .copy_from_slice(&b3[1 + i * RECORD..1 + i * RECORD + RECORD_V2]);
+            }
+        }
+        let mut v2 = [0u8; FILE_V2];
+        v2[..8].copy_from_slice(MAGIC_V2);
+        v2[8..8 + NONCE].copy_from_slice(&N);
+        {
+            let (head, rest) = v2.split_at_mut(MAGIC.len() + NONCE);
+            let (b2, tag) = rest.split_at_mut(BODY_V2);
+            b2.copy_from_slice(&body);
+            tag.copy_from_slice(&rp_crypto::aead::seal(&K, &N, head, b2));
+        }
+        let back = Store::open(&K, &v2).unwrap();
+        let mut want = s;
+        if let Some(b) = want.bonds[0].as_mut() {
+            b.ids = None;
+        }
+        assert_eq!(back.bonds, want.bonds);
+        // written again: version 3, the ID kept
+        let mut again = back;
+        if let Some(b) = again.bonds[0].as_mut() {
+            b.ids = Some((0x054C, 0x09CC));
+        }
+        again.seal(&K, &N, &mut f);
+        assert_eq!(&f[..8], MAGIC);
+        assert_eq!(Store::open(&K, &f).unwrap().bonds, s.bonds);
+        let mut bad = v2;
+        bad[40] ^= 1;
+        assert_eq!(Store::open(&K, &bad), Err(Refused::NotGenuine));
+        let mut mixed = f;
+        mixed[..8].copy_from_slice(MAGIC_V2);
+        assert_eq!(Store::open(&K, &mixed), Err(Refused::NotOurs));
+        let mut mixed = v2;
+        mixed[..8].copy_from_slice(MAGIC);
+        assert_eq!(Store::open(&K, &mixed), Err(Refused::NotOurs));
     }
 
     #[test]

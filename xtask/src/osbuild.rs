@@ -239,6 +239,19 @@ pub fn build(root: &Path) -> Result<(), String> {
             files.push((name, part));
         }
     }
+    // Bluetooth's device lists (R670, R674): the controller list and
+    // Android's quirk list, packed from the downloads under `local/dl`
+    // with their notices beside them; without the downloads, said
+    let lists = crate::devdb::card_files(root)?;
+    match &lists {
+        Some((f, line)) => {
+            eprintln!("{line}");
+            files.extend(f.iter().cloned());
+        }
+        None => eprintln!(
+            "    no Bluetooth device lists (download them into local/dl, then `cargo xtask devdb`): controllers keep the PS4's button order"
+        ),
+    }
     // Half-Life, when built (`cargo xtask xash-os`, O4c-8): the runner's
     // user build as the desktop icon's game file, and its folder with the
     // modules linked for Game Mode's pool. Never the bare kit's folder: its

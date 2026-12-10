@@ -56,7 +56,21 @@ pub enum Page {
     /// Screen & region: the screen's alignment and the test tools (Start's
     /// three moved here, One Settings).
     Screen,
+    /// About: the OS's version and the credits it owes (the kit's About
+    /// page, as every app's).
+    About,
 }
+
+/// What the OS owes, on its About page: the icons' artist (his
+/// permission, 2026-10-17) and the two Bluetooth device lists it reads
+/// from the card, by name and licence (their notices beside them in
+/// RetroPane/bt).
+pub const CREDITS: [&[u8]; 4] = [
+    b"Weather icons by VClouds",
+    b"Controller list: SDL_GameControllerDB (zlib)",
+    b"Bluetooth quirks: Android Open Source Project",
+    b"  (Apache 2.0; notices in RetroPane/bt)",
+];
 
 /// One applet: its name, the line under it, its group, and its page if
 /// it is built (or, for an app's own settings, the place it opens).
@@ -132,9 +146,9 @@ const APPLETS: [Applet; 14] = [
     },
     Applet {
         name: b"About",
-        note: b"RetroPane's version",
+        note: b"Version, credits",
         group: 1,
-        page: None,
+        page: Some(Page::About),
         opens: None,
     },
     Applet {
@@ -2250,6 +2264,7 @@ impl Program for Settings {
             Page::Own => self.own_page(f, cx),
             Page::Background => self.background(f, cx),
             Page::Screen => self.screen_page(f, cx),
+            Page::About => rp_app::menu::about(f, cx, b"RetroPane OS", tint::WEATHER, &CREDITS),
         }
         self.ring(f);
         self.next_thumb();

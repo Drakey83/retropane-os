@@ -185,6 +185,8 @@ mod image {
         /// this side's AVRCP (target: "playing"; controller: its volume).
         avctp: Option<u16>,
         remote: Remote,
+        /// The headset's known quirks (`rp_bt_x51v::quirk`).
+        quirks: u32,
         /// One chunk of samples on its way to the encoder (here, not in
         /// the play loop's frame).
         pcm: [i16; 2 * CHUNK],
@@ -223,6 +225,7 @@ mod image {
                 ff_at: 0,
                 avctp: None,
                 remote: Remote::new(),
+                quirks: 0,
                 pcm: [0; 2 * CHUNK],
                 peer: [0; 6],
                 cmds: [(0, [0; 7], 0); 8],
@@ -342,14 +345,16 @@ mod image {
             "step 8 of {STEPS}: pairing (a headset's fixed PIN {}; the link is still encrypted)",
             core::str::from_utf8(HEADSET_PIN).unwrap_or("?")
         );
-        if !s.host.pair(
-            out,
-            port,
-            &found,
-            &rp_bt_x51v::FIXED_PINS,
-            PAIR_MS,
-            &mut s.frame,
-        ) {
+        // the device's known quirks (Android's interop list, on the card);
+        // one that mustn't be guessed at gets 0000 alone
+        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
+        s.quirks = q;
+        let pins: &[&[u8]] = if q & rp_bt_x51v::quirk::NO_AUTO_PAIRING != 0 {
+            &rp_bt_x51v::FIXED_PINS[..1]
+        } else {
+            &rp_bt_x51v::FIXED_PINS
+        };
+        if !s.host.pair(out, port, &found, pins, PAIR_MS, &mut s.frame) {
             return;
         }
 
@@ -831,6 +836,10 @@ mod image {
                     // can report, its volume where the headset keeps it
                     s.avctp = Some(cid);
                     s.remote = Remote::new();
+                    if s.quirks & rp_bt_x51v::quirk::NO_ABSOLUTE_VOLUME != 0 {
+                        // its volume kept ours: the PCM scaled
+                        s.remote.refuse_absolute();
+                    }
                     s.remote.playing(s.stage == Stage::Streaming);
                     let State { host, remote, .. } = s;
                     remote.begin(&mut |b| host.send_on(port, cid, b));

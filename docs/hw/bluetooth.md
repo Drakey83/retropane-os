@@ -457,10 +457,36 @@ carries a one-row list in SDL's form for it: the check expects the PIN
 fallback, the Device ID, the list's name and the game's names for its
 buttons.
 
+Since (same day, rp-v0.51.0 and rp-v0.52.0):
+
+- **A headset with only the Headset profile** (HSP, no hands-free record):
+  rp-bthfp asks for its headset service and gives it a voice link
+  (`emu-bthfp`'s second run, fork id `bthsp`).
+- **Android's quirks acted on.** In the images: no absolute volume (the PCM
+  kept scaled here), no HF indicators (the bit left out of `+BRSF`, the
+  line up at `+CMER`), a keyboard with a fixed PIN given the fixed ones,
+  and a device that mustn't be guessed at given 0000 alone. Each Bluetooth
+  check's card carries a list naming the emulated headset, and the check
+  expects the lookup's line (the headset's two quirks; none for the
+  keyboard and controller). rp-bt's tests cover both switches.
+- **The OS uses the controller list.** After the HID record, the OS asks
+  for the Device ID record on the same SDP channel and keeps the IDs in
+  the bond: bond store version 3, 4 bytes more a device. Version 2 files
+  still open, their IDs unknown, and are written as version 3 at the next
+  save, so nothing has to be paired again. On every connect it streams
+  `pads.rpdb` from the card for the controller's map. A listed
+  controller's own A is Enter, B Back, Start Start, Guide the program
+  switcher, and its D-pad or left stick the directions, whatever their
+  button numbers. An unlisted one keeps the PS4's order, as before.
+  `emu-today-btpad`: the fork's bonded controller (`btpadbond`)
+  reconnects and presses buttons that are Start and A only through the
+  list (Back and nothing in the PS4's order), and the check passes only
+  if the Start menu reaches "Back to loader".
+- **The OS pages a missed device again.** The Wireless app's pairing
+  retries on the same silent statuses, up to 10 pages, as the images do.
+
 Not yet: a mouse (the boot protocol's mouse layout exists; no image step
-pairs one), a headset with only the Headset profile (HSP), a bonded device
-reconnecting by itself to a test image (the OS does, R667), and the quirks
-acted on in the images (the roadmap's "Every classic Bluetooth device").
+pairs one).
 
 ## USB host
 

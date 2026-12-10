@@ -1014,8 +1014,16 @@ pub const BUDGETS: &[Budget] = &[
         // call): a voice link a secure headset asks for itself (its
         // button) accepted, and a voice link's completion kept out of the
         // link table (a plain SCO call's end no longer drops the headset);
-        // 1,474,664 B measured.
-        max_load: 1441 * 1024,
+        // 1,474,664 B measured. 1448 KiB the same day (same call, R670:
+        // every classic device): the OS reads a controller's Device ID
+        // after its HID record and keeps it in a version 3 bond (version 2
+        // still opened), streams the controller list from the card on each
+        // connect (`bt_map`, 1.6 KB with its log lines) and maps a listed
+        // controller's buttons by name (`mapped`, 1.3 KB, the list's
+        // `Pad::apply` inlined), and Wireless's pairing pages a missed
+        // device again; measured symbol by symbol, nothing else pulled in;
+        // 1,481,640 B measured.
+        max_load: 1448 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1661,10 +1669,13 @@ pub const BUDGETS: &[Budget] = &[
     // zeroed (2026-12-10, test image; Claude's call): the controller's
     // Device ID read from SDP and the controller list (SDL_GameControllerDB
     // packed, rp-devdb) streamed from the card, its map applied to each
-    // report; 195,112 B and 24,536 B measured.
+    // report; 195,112 B and 24,536 B measured. 200 KiB the same day (test
+    // image; Claude's call): Android's interop list streamed from the card
+    // for the device found, its quirks shown and a fixed-PIN keyboard or a
+    // no-guessing device acted on; 200,988 B measured.
     Budget {
         image: "rp-bthid",
-        max_load: 196 * 1024,
+        max_load: 200 * 1024,
         max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },

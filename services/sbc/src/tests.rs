@@ -217,8 +217,10 @@ fn song_for_an_outside_decoder() {
         .unwrap_or(53);
     let d = std::fs::read(inp).unwrap();
     let pcm: Vec<i16> = d
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     // the A2DP settings' two bytes (rate and mode, blocks bands and
     // allocation), hex, for the PC's comparison of settings at one bitrate

@@ -778,10 +778,14 @@ impl<const R: usize> Scan<R> {
     }
 }
 
+/// A table read front to back: each call hands every piece to the given
+/// function in turn; false if the file couldn't be read.
+pub type Stream<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&[u8])) -> bool;
+
 /// The controller with `vendor` and `product` in a table that `stream`
 /// feeds piece by piece (false: the file couldn't be read).
 pub fn find_pad_streamed(
-    stream: &mut dyn FnMut(&mut dyn FnMut(&[u8])) -> bool,
+    stream: Stream<'_>,
     vendor: u16,
     product: u16,
 ) -> Result<Option<Pad>, Error> {
@@ -803,10 +807,7 @@ pub fn find_pad_streamed(
 }
 
 /// [`quirks`] from a table that `stream` feeds piece by piece.
-pub fn quirks_streamed(
-    stream: &mut dyn FnMut(&mut dyn FnMut(&[u8])) -> bool,
-    d: &Known<'_>,
-) -> Result<u32, Error> {
+pub fn quirks_streamed(stream: Stream<'_>, d: &Known<'_>) -> Result<u32, Error> {
     let mut scan = Scan::<QUIRK_RECORD>::new(KIND_QUIRKS);
     let mut bits = 0;
     let ok = stream(&mut |piece| {

@@ -18,7 +18,9 @@
 pub const LINE: usize = 64;
 
 /// This gateway's features (+BRSF): HF indicators (bit 10) only.
-pub const AG_FEATURES: u16 = 1 << 10;
+pub const AG_FEATURES: u16 = HF_INDICATORS;
+/// The HF indicators feature bit (in both sides' +BRSF).
+const HF_INDICATORS: u16 = 1 << 10;
 /// The HF indicator for the battery (Bluetooth's assigned number 2).
 const IND_BATTERY: u32 = 2;
 
@@ -49,6 +51,8 @@ pub struct Ag {
     /// The headset's features (+BRSF), once said.
     hf: Option<u32>,
     connected: bool,
+    /// HF indicators in this gateway's features ([`Ag::without_indicators`]).
+    indicators: bool,
 }
 
 impl Default for Ag {
@@ -87,6 +91,22 @@ impl Ag {
             spilling: false,
             hf: None,
             connected: false,
+            indicators: true,
+        }
+    }
+
+    /// HF indicators left out of this gateway's features (a headset known
+    /// to fail with them: Android's interop list): no `+BIND`, and the
+    /// service level connection is up at `+CMER`.
+    pub fn without_indicators(&mut self) {
+        self.indicators = false;
+    }
+
+    fn features(&self) -> u16 {
+        if self.indicators {
+            AG_FEATURES
+        } else {
+            AG_FEATURES & !HF_INDICATORS
         }
     }
 
@@ -144,8 +164,14 @@ impl Ag {
                 return error(send);
             };
             self.hf = Some(f);
-            reply(send, &[b"+BRSF: ", digits(u32::from(AG_FEATURES), &mut d)]);
+            reply(
+                send,
+                &[b"+BRSF: ", digits(u32::from(self.features()), &mut d)],
+            );
             return ok(send);
+        }
+        if !self.indicators && (c.starts_with(b"+BIND") || c.starts_with(b"+BIEV")) {
+            return error(send);
         }
         match c {
             b"+CIND=?" => {
@@ -182,7 +208,8 @@ impl Ag {
             // 3,0,0,1: indicator events on. With HF indicators the line
             // is up after +BIND; without, here (HFP 1.7, 4.2.1).
             ok(send);
-            let hf_ind = self.hf.is_some_and(|f| f & 1 << 8 != 0);
+            // indicators in use only when both sides have them
+            let hf_ind = self.indicators && self.hf.is_some_and(|f| f & 1 << 8 != 0);
             return if v.ends_with(b",1") && !hf_ind {
                 self.up()
             } else {

@@ -422,6 +422,9 @@ commands:
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
                 drives the Start menu (rp-today, R667)
+  emu-today-btpad  the OS's controller list: a bonded controller reconnects,
+                its map found by its Device ID, and its listed Start and A
+                drive the Start menu (rp-today, R670)
   emu-today-btpair  pairing inside the OS: the OS card, Settings' Bluetooth
                 row, Wireless finds the keyboard and pairs it with the PIN
                 the app drew, the bond sealed on the card (R667; ~5 min)
@@ -656,6 +659,7 @@ fn main() -> ExitCode {
         | "emu-bthfp"
         | "emu-btpower"
         | "emu-today-bt"
+        | "emu-today-btpad"
         | "emu-today-btpair"
         | "emu-kernel-loader"
         | "emu-display-cal"
@@ -1330,6 +1334,7 @@ fn run_step(step: &str) -> Result {
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
+        "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
@@ -1415,6 +1420,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
+                ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),

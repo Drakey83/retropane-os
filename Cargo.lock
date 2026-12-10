@@ -280,6 +280,7 @@ name = "rp-bt-x51v"
 version = "0.0.0"
 dependencies = [
  "rp-bt",
+ "rp-devdb",
  "rp-drv-brf6150",
  "rp-drv-cpld",
  "rp-drv-pxa-gpio",
@@ -1467,6 +1468,7 @@ dependencies = [
  "rp-bt-x51v",
  "rp-capture",
  "rp-crypto",
+ "rp-devdb",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-cf",

@@ -26,6 +26,7 @@ use rp_bt::conn::{Note, reason};
 use rp_bt::event::Found;
 use rp_bt::inquiry::{Do, Inquiry};
 use rp_bt::{Addr, hidp, l2cap};
+use rp_devdb::Target;
 use rp_drv_brf6150::Port;
 use rp_hid::Layout;
 use rp_hid::keymap::{Action, Keys};
@@ -122,6 +123,13 @@ struct Paging {
     addr: Addr,
     kind: Kind,
     since: u32,
+    /// The page's scan mode and clock, and the PIN: a page that met
+    /// silence is sent again (the A50 missed its first, bta2dp-0023).
+    scan_mode: u8,
+    clock: u16,
+    pin: [u8; 16],
+    len: u8,
+    pages: u32,
 }
 
 /// The device on the link.
@@ -144,6 +152,13 @@ struct Dev {
     sdp: Option<u16>,
     have: usize,
     tid: u16,
+    /// Its Device ID record asked for (after the HID record).
+    asking_ids: bool,
+    /// The controller list's map for it ([`Service::set_map`]), the axes
+    /// its layout has, and the mapped buttons held.
+    map: Option<rp_devdb::Pad>,
+    axes: rp_hid::Axes,
+    held: u32,
 }
 
 /// The service: the host, its frame and the device on the link.
@@ -268,10 +283,18 @@ impl Service {
         {
             return false;
         }
+        let mut kept = [0u8; 16];
+        let len = pin.len().min(kept.len());
+        kept[..len].copy_from_slice(&pin[..len]);
         self.paging = Some(Paging {
             addr: f.addr,
             kind,
             since: now,
+            scan_mode: f.scan_mode,
+            clock: f.clock,
+            pin: kept,
+            len: len as u8,
+            pages: 1,
         });
         true
     }
@@ -369,9 +392,29 @@ impl Service {
 
     /// The pairing's end, from a link's note.
     #[inline(never)]
-    fn pair_note(&mut self, n: &Note, note: &mut dyn FnMut(Event)) {
+    fn pair_note(&mut self, port: &mut Uart, n: &Note, note: &mut dyn FnMut(Event)) {
         let Some(p) = self.paging else { return };
         match *n {
+            // no answer (silence, never a refusal): paged again at once,
+            // within the pairing's minute (the radio's page is 5.12 s)
+            Note::Refused(a, why)
+                if a == p.addr && crate::retry_page(why) && p.pages < crate::PAGES =>
+            {
+                let pin = &p.pin[..usize::from(p.len)];
+                if self
+                    .host
+                    .page_to_pair(port, &a, p.scan_mode, p.clock, pin)
+                    .is_ok()
+                {
+                    if let Some(q) = self.paging.as_mut() {
+                        q.pages += 1;
+                    }
+                } else {
+                    self.paging = None;
+                    self.host.end_pairing();
+                    note(Event::PairFailed(Fail::TimedOut));
+                }
+            }
             Note::Secure(_, a) if a == p.addr => {
                 self.paging = None;
                 self.host.end_pairing();
@@ -470,7 +513,7 @@ impl Service {
             {
                 just_paired = Some(a);
             }
-            self.pair_note(&n, note);
+            self.pair_note(port, &n, note);
             match n {
                 Note::Secure(_, a) => {
                     let kind = self.on_secure(a, just_paired == Some(a));
@@ -511,15 +554,21 @@ impl Service {
         }
     }
 
-    /// Asks the device's SDP server for its HID record (`cont` empty at
-    /// first, then the continuation it gave), as rp-bthid does.
+    /// Asks the device's SDP server for its HID record, then its Device ID
+    /// record (`cont` empty at first, then the continuation it gave), as
+    /// rp-bthid does.
     #[inline(never)]
     fn ask_sdp(&mut self, port: &mut Uart, cont: &[u8]) {
         let Some(d) = self.dev.as_mut() else { return };
         let Some(c) = d.sdp else { return };
         d.tid = d.tid.wrapping_add(1);
+        let class = if d.asking_ids {
+            rp_bt::sdp::uuid::DEVICE_ID
+        } else {
+            rp_bt::sdp::uuid::HID
+        };
         let mut req = [0u8; 40];
-        if let Ok(n) = rp_bt::sdp::request(d.tid, rp_bt::sdp::uuid::HID, 600, cont, &mut req) {
+        if let Ok(n) = rp_bt::sdp::request(d.tid, class, 600, cont, &mut req) {
             self.host.send_on(port, c, &req[..n]);
         }
     }
@@ -554,8 +603,21 @@ impl Service {
             self.ask_sdp(port, &cont[..cn]);
             return;
         }
-        let (addr, have, cid) = (d.addr, d.have, d.sdp.take());
-        if whole
+        let (addr, have, asking_ids) = (d.addr, d.have, d.asking_ids);
+        if asking_ids {
+            // its Device ID record: the IDs (the controller list's key)
+            // into the bond, kept for reconnects; none, the PS4's order
+            let ids = if whole {
+                rp_bt::sdp::records(&room[..have]).find_map(rp_bt::sdp::device_ids)
+            } else {
+                None
+            };
+            if let Some(mut b) = self.host.bonds.get(&addr).copied() {
+                b.ids = ids;
+                self.host.bonds.add(b);
+            }
+            note(Event::Described(addr));
+        } else if whole
             && let Some(desc) =
                 rp_bt::sdp::records(&room[..have]).find_map(rp_bt::sdp::hid_report_descriptor)
         {
@@ -567,8 +629,15 @@ impl Service {
             if let (Ok(l), Some(d)) = (Layout::parse(desc), self.dev.as_mut()) {
                 d.layout = l;
             }
-            note(Event::Described(addr));
+            // then its Device ID record, on the same channel
+            if let Some(d) = self.dev.as_mut() {
+                d.asking_ids = true;
+                d.have = 0;
+            }
+            self.ask_sdp(port, &[]);
+            return;
         }
+        let cid = self.dev.as_mut().and_then(|d| d.sdp.take());
         if let Some(c) = cid {
             self.host.close(port, c);
         }
@@ -595,8 +664,23 @@ impl Service {
             sdp: None,
             have: 0,
             tid: 0,
+            asking_ids: false,
+            map: None,
+            axes: rp_hid::Axes::default(),
+            held: 0,
         });
         kind
+    }
+
+    /// The controller list's map for the controller on the link at `a`
+    /// (the caller found it on the card by the bond's IDs; `None`: not in
+    /// the list, its buttons read in the PS4's order).
+    pub fn set_map(&mut self, a: &Addr, map: Option<rp_devdb::Pad>) {
+        if let Some(d) = self.dev.as_mut().filter(|d| d.addr == *a) {
+            d.axes = d.layout.axes();
+            d.map = map;
+            d.held = 0;
+        }
     }
 
     /// Its layout: the bond's descriptor (a controller), else the boot
@@ -690,7 +774,9 @@ impl Service {
             }
         };
         self.reports += 1;
-        if d.kind == Kind::Controller {
+        if d.kind == Kind::Controller && d.map.is_some() {
+            mapped(d, &st, now, act);
+        } else if d.kind == Kind::Controller {
             pad(d, &st, now, act);
         } else {
             d.keys.report(&st, now, act);
@@ -719,6 +805,63 @@ impl Service {
     }
 }
 
+/// The standard controls the OS acts on (Claude's call, the owner's
+/// delegation 2026-11-30: as the PS4 order above, by the controller list's
+/// names, so any listed controller's own A is Enter whatever its button
+/// number): A Enter, B Back, Start Start, Guide the program switcher.
+const MAPPED: [(Target, Action); 4] = [
+    (Target::A, Action::Enter),
+    (Target::B, Action::Back),
+    (Target::Start, Action::Start),
+    (Target::Guide, Action::SwitchApps),
+];
+
+/// A listed controller's report through its map: the D-pad, or else the
+/// left stick, as a direction (once, then repeating while held), and each
+/// standard button pressed.
+fn mapped(d: &mut Dev, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)) {
+    let Some(map) = d.map.as_ref() else { return };
+    let g = map.apply(&d.axes, st);
+    // the stick's travel past a quarter of its range counts (as `STICK`)
+    let (x, y) = (i32::from(g.axes[0]), i32::from(g.axes[1]));
+    let far = |v: i32| v.abs() >= 16384;
+    let dir = if g.held(Target::DpUp) {
+        Some(Action::Up)
+    } else if g.held(Target::DpDown) {
+        Some(Action::Down)
+    } else if g.held(Target::DpLeft) {
+        Some(Action::Left)
+    } else if g.held(Target::DpRight) {
+        Some(Action::Right)
+    } else if !far(x) && !far(y) {
+        None
+    } else if x.abs() > y.abs() {
+        Some(if x < 0 { Action::Left } else { Action::Right })
+    } else {
+        Some(if y < 0 { Action::Up } else { Action::Down })
+    };
+    held_direction(d, dir, now, act);
+    let pressed = g.buttons & !d.held;
+    for (t, a) in MAPPED {
+        if pressed & (1 << t as u32) != 0 {
+            act(a);
+        }
+    }
+    d.held = g.buttons;
+}
+
+/// A direction's first action, then its repeat timer (both kinds of pad).
+fn held_direction(d: &mut Dev, dir: Option<Action>, now: u32, act: &mut dyn FnMut(Action)) {
+    match (dir, d.dir) {
+        (None, _) => d.dir = None,
+        (Some(a), Some((b, _))) if a == b => {}
+        (Some(a), _) => {
+            act(a);
+            d.dir = Some((a, now.wrapping_add(STICK_FIRST)));
+        }
+    }
+}
+
 /// A controller's report as the D-pad's actions: the left stick's
 /// direction (once, then repeating while held) and each button pressed.
 fn pad(d: &mut Dev, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)) {
@@ -730,14 +873,7 @@ fn pad(d: &mut Dev, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)) {
     } else {
         Some(if y < 0 { Action::Up } else { Action::Down })
     };
-    match (dir, d.dir) {
-        (None, _) => d.dir = None,
-        (Some(a), Some((b, _))) if a == b => {}
-        (Some(a), _) => {
-            act(a);
-            d.dir = Some((a, now.wrapping_add(STICK_FIRST)));
-        }
-    }
+    held_direction(d, dir, now, act);
     let pressed = st.buttons & !d.buttons;
     for (bit, a) in BUTTONS {
         if pressed & bit != 0 {

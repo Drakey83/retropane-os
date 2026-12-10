@@ -1,0 +1,43 @@
+RetroPane OS: Bluetooth device lists
+====================================
+
+RetroPane's Bluetooth service reads two lists from the card's
+RetroPane/bt folder. Both are other projects' work, repacked by
+`cargo xtask devdb` into RetroPane's own table format (changed: only the
+rows and sections the X51v can use are kept, and their text turned into
+fixed-size records).
+
+pads.rpdb: SDL_GameControllerDB
+  The game controller mappings of SDL (Simple DirectMedia Layer).
+  https://github.com/mdqinc/SDL_GameControllerDB
+  Licence: zlib (below). This is an altered version of the original:
+  repacked, Windows rows only.
+
+quirks.rpdb: Android's Bluetooth interop database
+  interop_database.conf from the Android Open Source Project's Bluetooth
+  module (packages/modules/Bluetooth).
+  Copyright The Android Open Source Project.
+  Licence: Apache License 2.0 (LICENSE-APACHE-2.0.txt, beside this file).
+  Changed: repacked, the classic Bluetooth sections only.
+
+----------------------------------------------------------------------
+SDL_GameControllerDB's licence
+----------------------------------------------------------------------
+
+Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.

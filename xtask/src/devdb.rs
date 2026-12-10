@@ -21,8 +21,67 @@ const QUIRKS_IN: &str = "local/dl/aosp-interop/interop_database.conf";
 const OUT: &str = "local/devdb";
 const CARD: &str = "RetroPane/bt";
 
+/// The two lists' notices (`third_party/devdb`), carried to the card
+/// beside the tables: SDL_GameControllerDB's zlib notice and Android's
+/// Apache 2.0 licence.
+pub const NOTICES: [&str; 2] = ["NOTICE.txt", "LICENSE-APACHE-2.0.txt"];
+
+/// Files for the card: each one's path there and its bytes.
+pub type CardFiles = Vec<(String, Vec<u8>)>;
+
+/// Both tables packed from the downloads and checked as the device reads
+/// them: the card's files (`RetroPane/bt/<name>`, the tables and their
+/// notices), and a line on each table. `None` when the downloads aren't
+/// here (they're kept under `local/dl`, never in the repo).
+pub fn card_files(root: &Path) -> Result<Option<(CardFiles, String)>, String> {
+    if !root.join(PADS_IN).is_file() || !root.join(QUIRKS_IN).is_file() {
+        return Ok(None);
+    }
+    let (pads, quirks, line) = pack(root)?;
+    let mut files = vec![
+        (format!("{CARD}/pads.rpdb"), pads),
+        (format!("{CARD}/quirks.rpdb"), quirks),
+    ];
+    for n in NOTICES {
+        let p = root.join("third_party/devdb").join(n);
+        files.push((
+            format!("{CARD}/{n}"),
+            std::fs::read(&p).map_err(|e| format!("devdb: {}: {e}", p.display()))?,
+        ));
+    }
+    Ok(Some((files, line)))
+}
+
 /// Packs both tables; with `put`, sends them to the card.
 pub fn run(root: &Path, put: bool) -> Result<(), String> {
+    let (pads, quirks, line) = pack(root)?;
+    let dir = root.join(OUT);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, t) in [("pads.rpdb", &pads), ("quirks.rpdb", &quirks)] {
+        let p = dir.join(name);
+        std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    eprintln!("{line}");
+    if put {
+        for name in ["pads.rpdb", "quirks.rpdb"] {
+            let local = dir.join(name);
+            crate::usb::put(
+                root,
+                &local.to_string_lossy(),
+                Some(&format!("{CARD}/{name}")),
+            )?;
+        }
+        for n in NOTICES {
+            let local = root.join("third_party/devdb").join(n);
+            crate::usb::put(root, &local.to_string_lossy(), Some(&format!("{CARD}/{n}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Both tables from the downloads, each opened as the device opens it
+/// before it is used; and their report lines.
+fn pack(root: &Path) -> Result<(Vec<u8>, Vec<u8>, String), String> {
     let read = |p: &str| {
         std::fs::read_to_string(root.join(p)).map_err(|e| {
             format!("devdb: {p}: {e} (the downloads are kept under local/dl, not in the repo)")
@@ -53,31 +112,13 @@ pub fn run(root: &Path, put: bool) -> Result<(), String> {
         rp_devdb::QUIRK_RECORD,
         "quirks",
     )?;
-    let dir = root.join(OUT);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, t) in [("pads.rpdb", &pads), ("quirks.rpdb", &quirks)] {
-        let p = dir.join(name);
-        std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    eprintln!(
-        "    pads.rpdb: {n_pads} controllers, {} B ({})",
+    let line = format!(
+        "    pads.rpdb: {n_pads} controllers, {} B ({})
+    quirks.rpdb: {n_quirks} entries, {} B ({})",
         pads.len(),
-        pads_rep.line()
-    );
-    eprintln!(
-        "    quirks.rpdb: {n_quirks} entries, {} B ({})",
+        pads_rep.line(),
         quirks.len(),
         quirks_rep.line()
     );
-    if put {
-        for name in ["pads.rpdb", "quirks.rpdb"] {
-            let local = dir.join(name);
-            crate::usb::put(
-                root,
-                &local.to_string_lossy(),
-                Some(&format!("{CARD}/{name}")),
-            )?;
-        }
-    }
-    Ok(())
+    Ok((pads, quirks, line))
 }

@@ -121,6 +121,32 @@ fn every_built_page_is_reached_by_the_stylus_and_back() {
     assert_eq!(changes(&mut s), [Change::OwnWallpaper(3)]);
 }
 
+/// About (R674): reached by the stylus, drawn as every app's About page,
+/// its Back soft key home again; its credits name
+/// the icons' artist and both Bluetooth lists with their licences.
+#[test]
+fn about_shows_the_credits_and_goes_back() {
+    let mut s = app();
+    let at = APPLETS.iter().position(|a| a.name == b"About").unwrap() as u8;
+    assert_eq!(tap_hit(&mut s, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(s.page(), Page::About);
+    draw(&mut s);
+    assert_eq!(s.softkeys(), ("Back", ""));
+    assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
+    assert_eq!(s.page(), Page::Home);
+    let all: Vec<u8> = CREDITS.concat();
+    let has = |w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    for w in [
+        &b"VClouds"[..],
+        b"SDL_GameControllerDB",
+        b"zlib",
+        b"Android",
+        b"Apache 2.0",
+    ] {
+        assert!(has(w), "{}", std::string::String::from_utf8_lossy(w));
+    }
+}
+
 #[test]
 fn a_not_yet_applet_says_so_through_the_shell() {
     let mut s = app();

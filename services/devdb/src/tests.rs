@@ -70,12 +70,14 @@ fn a_ps4_report_reads_as_the_standard_controls() {
     let p = find_pad(&mut reader(&t), t.len() as u32, 0x054C, 0x09CC)
         .unwrap()
         .unwrap();
-    let mut s = State::default();
     // cross (button 2), R1 (button 6); the D-pad right; left stick full
     // left, right stick centred, left trigger full
-    s.buttons = 1 << 1 | 1 << 5;
-    s.hat = 2;
-    s.axes = [0, 128, 128, 255, 0, 128, 0, 0];
+    let mut s = State {
+        buttons: 1 << 1 | 1 << 5,
+        hat: 2,
+        axes: [0, 128, 128, 255, 0, 128, 0, 0],
+        ..State::default()
+    };
     let g = p.apply(&ps4_axes(), &s);
     assert!(g.held(Target::A) && g.held(Target::RightShoulder) && g.held(Target::DpRight));
     assert!(!g.held(Target::B) && !g.held(Target::DpUp) && !g.held(Target::DpDown));
@@ -109,9 +111,11 @@ fn an_inverted_axis_reads_inverted() {
 #[test]
 fn an_unlisted_pad_gets_the_standard_layout() {
     let p = Pad::standard();
-    let mut s = State::default();
-    s.buttons = 1;
-    s.hat = 0;
+    let s = State {
+        buttons: 1,
+        hat: 0,
+        ..State::default()
+    };
     let g = p.apply(&ps4_axes(), &s);
     assert!(g.held(Target::A) && g.held(Target::DpUp));
     assert_eq!(p.name(), "Standard layout");

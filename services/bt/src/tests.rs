@@ -1371,6 +1371,24 @@ mod headset_control {
         assert_eq!(notes, [Note::Connected, Note::Battery(73)]);
     }
 
+    /// A headset Android's list says fails with HF indicators: the
+    /// gateway leaves the bit out of +BRSF, so an HFP 1.7 headset's line is
+    /// up at +CMER; a +BIND it sends anyway is ERROR, never half-set.
+    #[test]
+    fn hf_indicators_left_out_for_a_listed_headset() {
+        let mut ag = Ag::new();
+        ag.without_indicators();
+        let (out, notes) = talk(
+            &mut ag,
+            b"AT+BRSF=256\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\rAT+BIND=2\rAT+BIEV=2,73\r",
+            7,
+        );
+        assert!(out.starts_with("\r\n+BRSF: 0\r\n\r\nOK\r\n"), "{out}");
+        assert_eq!(notes, [Note::Connected]);
+        assert!(ag.connected());
+        assert_eq!(out.matches("ERROR").count(), 2, "{out}");
+    }
+
     #[test]
     fn the_battery_extension_most_headsets_speak_is_read() {
         let mut ag = Ag::new();
@@ -2010,6 +2028,21 @@ mod remote_control {
         let mut sent = Vec::new();
         r.set_volume(200, &mut |b: &[u8]| sent.push(b.to_vec()));
         assert_eq!(sent[0].last(), Some(&0x7F), "clamped to 127");
+    }
+
+    /// A headset Android's list says mishandles absolute volume: it
+    /// offers volume events, and they're passed over; the PCM stays scaled
+    /// here and nothing is registered.
+    #[test]
+    fn absolute_volume_refused_for_a_listed_headset_stays_ours() {
+        let mut r = Remote::new();
+        r.refuse_absolute();
+        r.begin(&mut |_| {});
+        let (n, out) = send_to(&mut r, &resp(1, 0xC, 0x10, &[3, 2, 0x01, 0x0D]));
+        assert_eq!((n, out.len()), (Note::Nothing, 0));
+        let mut sent = Vec::new();
+        r.set_volume(50, &mut |b: &[u8]| sent.push(b.to_vec()));
+        assert!(sent.is_empty() && !r.absolute());
     }
 
     #[test]

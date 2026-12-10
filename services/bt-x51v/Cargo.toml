@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rp-bt = { path = "../bt" }
+rp-devdb = { path = "../devdb" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-api = { path = "../../hal/api" }

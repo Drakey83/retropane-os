@@ -3470,6 +3470,55 @@ mod image {
         b.rng.as_mut()
     }
 
+    /// The controller list (SDL_GameControllerDB, packed by `cargo xtask
+    /// devdb`) on the card.
+    const PADS_PATH: &str = "RetroPane/bt/pads.rpdb";
+
+    /// The controller at `a`'s map from the controller list, by its bond's
+    /// IDs, streamed from the card a piece at a time (the list is 87 KB;
+    /// no buffer for it). Not listed, no IDs, or no list: its buttons in
+    /// the PS4's order, as before.
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_map(b: &mut Bt, card: &mut Option<(Card, u32)>, a: rp_bt::Addr) {
+        let Some((v, p)) = b.svc.host.bonds.get(&a).and_then(|d| d.ids) else {
+            b.svc.set_map(&a, None);
+            return;
+        };
+        let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
+            let Some((c, start)) = card.as_mut() else {
+                return false;
+            };
+            rp_hal_x51v::cardsink::settle_sd();
+            let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
+                return false;
+            };
+            rp_today::cardread::with(|scratch| {
+                vol.read_range(PADS_PATH, 0, u64::MAX, scratch, &mut |chunk| each(chunk))
+                    .is_ok()
+            })
+        };
+        let map = rp_devdb::find_pad_streamed(&mut stream, v, p)
+            .ok()
+            .flatten();
+        match &map {
+            Some(m) => {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: controller {v:04x}:{p:04x} in the list: {}",
+                    m.name()
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: controller {v:04x}:{p:04x} not in the list: the PS4's order"
+                );
+            }
+        }
+        b.svc.set_map(&a, map);
+    }
+
     /// The bond store written to the card, sealed under the device key
     /// (made now at the first pairing) with a fresh nonce.
     #[inline(never)]
@@ -3614,11 +3663,14 @@ mod image {
                 }
                 Event::PairFailed(Fail::WrongPin) => shell.radio_note(Note::WrongPin),
                 Event::PairFailed(Fail::TimedOut) => shell.radio_note(Note::TimedOut),
-                // a controller's descriptor kept in its bond: saved again,
-                // so it reconnects with its layout and no SDP
-                Event::Described(_) => {
+                // a controller's descriptor and IDs kept in its bond: saved
+                // again, so it reconnects with its layout and no SDP; its
+                // map found in the controller list
+                Event::Described(a) => {
                     bt_save(b, card);
+                    bt_map(b, card, a);
                 }
+                Event::Connected(a, rp_bt::bonds::Kind::Controller) => bt_map(b, card, a),
                 Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
             }
         }

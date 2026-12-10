@@ -274,12 +274,18 @@ mod image {
         };
         // a keyboard's one PIN, or a controller's fixed ones in turn
         // (0000 first: a controller wanting 1234 or 8888 pairs untyped)
+        // (a keyboard Android's list knows has a fixed PIN gets those
+        // too; a device that mustn't be guessed at, 0000 alone)
+        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
         let typed: [&[u8]; 1] = [&pin[..len]];
-        let pins: &[&[u8]] = if s.kind == Kind::Keyboard {
-            &typed
-        } else {
-            &rp_bt_x51v::FIXED_PINS
-        };
+        let pins: &[&[u8]] =
+            if s.kind == Kind::Keyboard && q & rp_bt_x51v::quirk::FIXED_PIN_KEYBOARD == 0 {
+                &typed
+            } else if q & rp_bt_x51v::quirk::NO_AUTO_PAIRING != 0 {
+                &rp_bt_x51v::FIXED_PINS[..1]
+            } else {
+                &rp_bt_x51v::FIXED_PINS
+            };
         if !s.host.pair(out, port, &found, pins, PAIR_MS, &mut s.frame) {
             return;
         }

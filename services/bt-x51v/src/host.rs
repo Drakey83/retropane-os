@@ -49,6 +49,93 @@ pub struct Found<K> {
     pub clock: u16,
     /// What the caller's `pick` made of its class.
     pub kind: K,
+    /// Its name as its inquiry answered (cut at a character's end to 32
+    /// bytes; empty if it gave none).
+    pub name: [u8; 32],
+    /// Its name's length in `name`.
+    pub name_len: u8,
+}
+
+impl<K> Found<K> {
+    fn new(f: &rp_bt::event::Found, kind: K, name: Option<&str>) -> Self {
+        let mut n = [0u8; 32];
+        let mut len = 0;
+        for c in name.unwrap_or("").chars() {
+            let w = c.len_utf8();
+            if len + w > n.len() {
+                break;
+            }
+            c.encode_utf8(&mut n[len..]);
+            len += w;
+        }
+        Self {
+            addr: f.addr,
+            scan_mode: f.scan_mode,
+            clock: f.clock,
+            kind,
+            name: n,
+            name_len: len as u8,
+        }
+    }
+
+    /// Its name's bytes.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        &self.name[..usize::from(self.name_len)]
+    }
+}
+
+/// Android's interop list, packed (`cargo xtask devdb`), on the card.
+pub const QUIRKS_PATH: &str = "RetroPane/bt/quirks.rpdb";
+
+/// The quirks Android's interop list knows for `f` (and its Device ID
+/// `ids`, where read), the list streamed from the card ([`QUIRKS_PATH`]),
+/// each named in the log; 0 with no list or none known. Android reads the
+/// same list at pairing; ours carries only its classic Bluetooth rows.
+#[inline(never)]
+pub fn quirks<K>(
+    out: &mut dyn Write,
+    port: &mut Uart,
+    f: &Found<K>,
+    ids: Option<(u16, u16)>,
+) -> u32 {
+    let Some(mut card) = port.card() else {
+        return 0;
+    };
+    let mut addr = f.addr;
+    // ours least significant byte first (HCI's order), the list's most
+    addr.reverse();
+    let known = rp_devdb::Known {
+        addr: Some(addr),
+        name: Some(f.name()).filter(|n| !n.is_empty()),
+        ids,
+        maker: None,
+    };
+    let mut feed = |g: &mut dyn FnMut(&[u8])| card.stream(QUIRKS_PATH, g);
+    match rp_devdb::quirks_streamed(&mut feed, &known) {
+        Ok(0) => {
+            let _ = writeln!(out, "  no known quirks (Android's list)");
+            0
+        }
+        Ok(bits) => {
+            let _ = write!(out, "  known quirks (Android's list):");
+            for (i, n) in rp_devdb::quirk::NAMES.iter().enumerate() {
+                if bits & 1 << i != 0 {
+                    let _ = write!(out, " {n};");
+                }
+            }
+            let _ = writeln!(out);
+            bits
+        }
+        Err(rp_devdb::Error::Read) => {
+            let _ = writeln!(out, "  no quirk list on the card ({QUIRKS_PATH})");
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(out, "  the quirk list ({QUIRKS_PATH}) refused: {e:?}");
+            0
+        }
+    }
 }
 
 /// What one packet from the radio brought.
@@ -379,26 +466,13 @@ impl Host {
                     .is_some_and(|n| named.contains(&n) || n.starts_with(EMULATED))
                 {
                     let _ = writeln!(out, "  that's the one asked for: taken");
-                    return Some(Found {
-                        addr: f.addr,
-                        scan_mode: f.scan_mode,
-                        clock: f.clock,
-                        kind,
-                    });
+                    return Some(Found::new(f, kind, dv.name()));
                 }
                 if !named.is_empty() {
                     continue;
                 }
                 if best.as_ref().is_none_or(|(_, r)| rssi > *r) {
-                    best = Some((
-                        Found {
-                            addr: f.addr,
-                            scan_mode: f.scan_mode,
-                            clock: f.clock,
-                            kind,
-                        },
-                        rssi,
-                    ));
+                    best = Some((Found::new(f, kind, dv.name()), rssi));
                 }
             }
             if let Some((_, r)) = &best

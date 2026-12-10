@@ -248,14 +248,18 @@ mod image {
             "step 8 of {STEPS}: pairing (a headset's fixed PIN {}; the link is still encrypted)",
             core::str::from_utf8(HEADSET_PIN).unwrap_or("?")
         );
-        if !s.host.pair(
-            out,
-            port,
-            &found,
-            &rp_bt_x51v::FIXED_PINS,
-            PAIR_MS,
-            &mut s.frame,
-        ) {
+        // the device's known quirks (Android's interop list, on the card);
+        // one that mustn't be guessed at gets 0000 alone
+        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
+        if q & rp_bt_x51v::quirk::NO_HF_INDICATORS != 0 {
+            s.ag.without_indicators();
+        }
+        let pins: &[&[u8]] = if q & rp_bt_x51v::quirk::NO_AUTO_PAIRING != 0 {
+            &rp_bt_x51v::FIXED_PINS[..1]
+        } else {
+            &rp_bt_x51v::FIXED_PINS
+        };
+        if !s.host.pair(out, port, &found, pins, PAIR_MS, &mut s.frame) {
             return;
         }
 

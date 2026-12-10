@@ -95,6 +95,8 @@ pub struct Remote {
     absolute: bool,
     /// Our volume-changed registration is waiting (its label).
     watching: Option<u8>,
+    /// Absolute volume refused ([`Remote::refuse_absolute`]).
+    never_absolute: bool,
 }
 
 impl Default for Remote {
@@ -136,7 +138,15 @@ impl Remote {
             playing: false,
             absolute: false,
             watching: None,
+            never_absolute: false,
         }
+    }
+
+    /// Absolute volume never used with this headset (one known to
+    /// mishandle it: Android's interop list): its volume stays ours, the
+    /// PCM scaled.
+    pub fn refuse_absolute(&mut self) {
+        self.never_absolute = true;
     }
 
     /// Whether the headset keeps the volume itself.
@@ -326,7 +336,8 @@ impl Remote {
         match (ops[3], ct, params) {
             (pdu::GET_CAPABILITIES, ctype::STABLE, [3, n, events @ ..]) => {
                 let events = &events[..usize::from(*n).min(events.len())];
-                if events.contains(&event::VOLUME_CHANGED) && !self.absolute {
+                if events.contains(&event::VOLUME_CHANGED) && !self.absolute && !self.never_absolute
+                {
                     self.absolute = true;
                     self.watch(send);
                     return Note::AbsoluteVolume;
