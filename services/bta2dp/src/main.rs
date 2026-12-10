@@ -183,6 +183,9 @@ mod image {
         /// this side's AVRCP (target: "playing"; controller: its volume).
         avctp: Option<u16>,
         remote: Remote,
+        /// One chunk of samples on its way to the encoder (here, not in
+        /// the play loop's frame).
+        pcm: [i16; 2 * CHUNK],
         /// The headset's address (the role switch names it).
         peer: [u8; 6],
         /// The link's commands waiting their turn (the radio takes one at a
@@ -218,6 +221,7 @@ mod image {
                 ff_at: 0,
                 avctp: None,
                 remote: Remote::new(),
+                pcm: [0; 2 * CHUNK],
                 peer: [0; 6],
                 cmds: [(0, [0; 7], 0); 8],
                 cmds_len: 0,
@@ -417,7 +421,30 @@ mod image {
         s.host.disconnect(out, port);
     }
 
+    /// The stream made for the agreed settings, sized to the radio's
+    /// pieces, SCMS-T where agreed (its 4 KB built here, not in the play
+    /// loop's frame).
+    #[inline(never)]
+    fn start_stream(s: &mut State, sbc: &Sbc, piece: usize) {
+        let scms_t = s.source.scms_t();
+        s.stream = Stream::new(sbc, s.mtu, s.ssrc).map(|st| {
+            let st = st.with_piece(piece);
+            if scms_t { st.with_scms_t() } else { st }
+        });
+    }
+
+    /// One chunk encoded and its packets sent (the encoder's frame kept
+    /// out of the play loop's, under the 4 KiB review line).
+    #[inline(never)]
+    fn push(st: &mut Stream, pcm: &[i16], theirs: Option<&[u8]>, send: &mut dyn FnMut(&[u8])) {
+        match theirs {
+            Some(frame) => st.push_encoded(frame, send),
+            None => st.push(pcm, send),
+        }
+    }
+
     /// One packet from the radio served.
+    #[inline(never)]
     fn serve(out: &mut dyn Write, port: &mut Uart, s: &mut State, ms: u32) -> u16 {
         let Some(got) = s.host.poll(port, ms, &mut s.frame) else {
             return 0;
@@ -874,14 +901,7 @@ mod image {
             return;
         };
         let piece = s.host.acl_max;
-        s.stream = Stream::new(&sbc, s.mtu, s.ssrc).map(|st| {
-            let st = st.with_piece(piece);
-            if s.source.scms_t() {
-                st.with_scms_t()
-            } else {
-                st
-            }
-        });
+        start_stream(s, &sbc, piece);
         let _ = writeln!(
             out,
             "  packets sized to fill whole {piece}-byte radio pieces"
@@ -893,7 +913,6 @@ mod image {
             let _ = writeln!(out, "  rp-sbc can't encode the agreed settings");
             return;
         }
-        let mut pcm = [0i16; 2 * CHUNK];
         let (mut made, mut phase) = (0u32, 0u32);
         let (mut packets, mut bytes) = (0u32, 0u64);
         let (mut push_us, mut send_us) = (0u64, 0u64);
@@ -981,8 +1000,8 @@ mod image {
                         // 1 and 6: the chime at 5%, as heard before
                         _ => (tone * LEVEL / 32_767, tone * LEVEL / 32_767),
                     };
-                    pcm[2 * i] = a as i16;
-                    pcm[2 * i + 1] = b as i16;
+                    s.pcm[2 * i] = a as i16;
+                    s.pcm[2 * i + 1] = b as i16;
                     continue;
                 }
                 let note = (n / NOTE_SAMPLES) as usize % NOTES.len();
@@ -991,8 +1010,8 @@ mod image {
                 let env = (NOTE_SAMPLES - into) as i32 * 256 / NOTE_SAMPLES as i32;
                 phase = phase.wrapping_add(NOTES[note]);
                 let v = sine(phase) * LEVEL / 32_767 * env / 256;
-                pcm[2 * i] = v as i16;
-                pcm[2 * i + 1] = v as i16;
+                s.pcm[2 * i] = v as i16;
+                s.pcm[2 * i + 1] = v as i16;
             }
             // piece 5: ffmpeg's next frame instead of ours (128 samples a
             // frame, as CHUNK)
@@ -1013,6 +1032,7 @@ mod image {
                 stream,
                 dump,
                 dumped,
+                pcm,
                 ..
             } = s;
             let Some(st) = stream.as_mut() else { break };
@@ -1031,10 +1051,7 @@ mod image {
                 packets += 1;
                 bytes += pkt.len() as u64;
             };
-            match theirs {
-                Some(frame) => st.push_encoded(frame, &mut send),
-                None => st.push(&pcm, &mut send),
-            }
+            push(st, &pcm[..], theirs, &mut send);
             push_us += us_since(p0);
             low = low.min(st.bitpool());
             high = high.max(st.bitpool());
