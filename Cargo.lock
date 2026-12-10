@@ -269,6 +269,7 @@ name = "rp-bt"
 version = "0.0.0"
 dependencies = [
  "rp-audio",
+ "rp-crypto",
  "rp-drv-pxa-i2s",
  "rp-hal-api",
  "rp-sbc",
@@ -289,6 +290,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
+ "rp-hid",
 ]
 
 [[package]]
@@ -309,6 +311,7 @@ version = "0.0.0"
 dependencies = [
  "rp-bt",
  "rp-bt-x51v",
+ "rp-crypto",
  "rp-drv-brf6150",
  "rp-drv-mbx-display",
  "rp-hal-pxa27x",
@@ -316,6 +319,20 @@ dependencies = [
  "rp-hid",
  "rp-image",
  "rp-wifi-x51v",
+]
+
+[[package]]
+name = "rp-btpower"
+version = "0.0.0"
+dependencies = [
+ "rp-bt-x51v",
+ "rp-drv-brf6150",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
 ]
 
 [[package]]

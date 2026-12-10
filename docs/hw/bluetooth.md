@@ -229,6 +229,29 @@ pieces and put back together):
   radio's queue steered it, the encoder's and the sending's share of the
   processor (ADR-0033 R5's cost question, R636), and how far behind real
   time it fell.
+- **`rp-btpower` (R667, 8 steps).** What the OS needs to use Bluetooth
+  with no Windows Mobile to switch it on: the radio powered up from off
+  by Dell's sequence above (never run by our code before: watched, board
+  bits), set up by TI's script and its address read, powered down by
+  Dell's sequence and checked silent (no answer to HCI Reset), then up
+  once more so a second power-up is shown too; left as found.
+  `bring_up_on` takes the board's parts from its caller (the OS owns
+  them) and powers the radio up itself when asked (`Power::Up`); the
+  test images keep `Power::AsFound`.
+
+**Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
+bonds (address, link key, kind, and a controller's report descriptor up
+to 256 bytes, so a reconnecting controller needs no SDP), sealed whole
+with ChaCha20-Poly1305 in `RetroPane/bt/bonds.bin`, the file's header
+bound in as associated data and a fresh nonce from ADR-0029's generator
+each write, under a device key of 32 random bytes in
+`RetroPane/bt/device.key` (made once; a key file of the wrong length is
+never replaced). A file that doesn't open is refused whole (not ours,
+not genuine, malformed) and nothing in it is used. Windows Mobile's
+Widcomm keeps link keys in the registry in the clear (platform.reg);
+ours are sealed, and a copied card's bonds are useless without the key.
+Until the OS lives in flash the key sits on the same card (R671).
+`rp-bthid` keeps its bond there after its channels open.
 
 The emulator (the fork's `x51v-brf6150`, rp-v0.46.0) models one connection
 to device 0 (the keyboard, or with the chardev id `btpad` a controller)

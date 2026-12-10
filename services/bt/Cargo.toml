@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 rp-sbc = { path = "../sbc" }
+# the bond store sealed (ADR-0033 R6): ChaCha20-Poly1305
+rp-crypto = { path = "../../kernel/crypto" }
 
 [dev-dependencies]
 # the headset chain's test: the mixer's ring read by software into a stream

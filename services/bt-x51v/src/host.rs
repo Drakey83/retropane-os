@@ -10,7 +10,7 @@ use core::fmt::Write;
 use rp_bt::Addr;
 use rp_bt::acl::{self, Reassembly};
 use rp_bt::allow::Transport;
-use rp_bt::conn::{self, Bonds, Links, Note, Pairing};
+use rp_bt::conn::{self, Links, Note, Pairing};
 use rp_bt::inquiry::{Do, Inquiry};
 use rp_bt::l2cap::{self, Link};
 use rp_drv_brf6150::{Error, Port, h4, hci};
@@ -30,19 +30,6 @@ const READ_BUFFER_SIZE: u16 = 0x1005;
 const EV_COMPLETED: u8 = 0x13;
 /// HCI_Disconnect's reason: the user ended the connection.
 const USER_ENDED: u8 = 0x13;
-
-/// The one bond of a run, in memory only (bonds on the card come with
-/// ADR-0033 R6's encrypted store).
-pub struct Ram(pub Option<(Addr, [u8; 16])>);
-
-impl Bonds for Ram {
-    fn key(&self, a: &Addr) -> Option<[u8; 16]> {
-        self.0.and_then(|(b, k)| (b == *a).then_some(k))
-    }
-    fn keep(&mut self, a: &Addr, k: &[u8; 16]) {
-        self.0 = Some((*a, *k));
-    }
-}
 
 /// A device found by [`Host::find`].
 #[derive(Clone, Copy, Debug)]
@@ -75,8 +62,9 @@ pub struct Polled {
 pub struct Host {
     /// The links (pairing, authentication, encryption).
     pub links: Links<2>,
-    /// The bond made, in memory only.
-    pub bonds: Ram,
+    /// The bonds (ADR-0033 R6's store: loaded from the card and saved by
+    /// the caller, [`rp_bt::bonds::load`] and [`rp_bt::bonds::save`]).
+    pub bonds: rp_bt::bonds::Store,
     /// L2CAP's channels on the link.
     pub l2cap: Link<4>,
     frames: Reassembly<FRAME>,
@@ -111,7 +99,7 @@ impl Host {
     pub const fn new() -> Self {
         Self {
             links: Links::new(),
-            bonds: Ram(None),
+            bonds: rp_bt::bonds::Store::new(),
             l2cap: Link::new(Transport::BuiltIn),
             frames: Reassembly::new(),
             pkt: [0; PACKET],

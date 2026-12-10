@@ -1603,10 +1603,12 @@ pub const BUDGETS: &[Budget] = &[
     // image; Claude's call): 123,216 B measured, 20,424 B zeroed, +~10%.
     // 156 KiB (2026-12-09, test image; Claude's call): a game controller
     // (its SDP record read into a layout, its reports shown) and step 11's
-    // echo stream; 141,804 B measured.
+    // echo stream; 141,804 B measured. 188 KiB (2026-12-10, test image;
+    // Claude's call): the bond sealed on the card (ADR-0033 R6: FAT's
+    // writes, ChaCha20-Poly1305); 174,132 B measured.
     Budget {
         image: "rp-bthid",
-        max_load: 156 * 1024,
+        max_load: 188 * 1024,
         max_zero: 24 * 1024,
         device: OnDevice::Returns,
     },
@@ -1617,6 +1619,15 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-bta2dp",
         max_load: 148 * 1024,
+        max_zero: 24 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Bluetooth's power on its own (R667): bring_up with Dell's power-up
+    // and power-down. Set at its first build (2026-12-10, test image;
+    // Claude's call), +~10% over what's measured.
+    Budget {
+        image: "rp-btpower",
+        max_load: 96 * 1024,
         max_zero: 24 * 1024,
         device: OnDevice::Returns,
     },

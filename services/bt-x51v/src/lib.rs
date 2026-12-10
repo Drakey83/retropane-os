@@ -59,6 +59,8 @@ mod x51v;
 pub use x51v::*;
 #[cfg(target_os = "none")]
 pub mod host;
+#[cfg(target_os = "none")]
+pub mod service;
 
 #[cfg(test)]
 mod tests {

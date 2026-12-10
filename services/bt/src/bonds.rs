@@ -1,0 +1,522 @@
+//! The bond store (ADR-0033 R6): the devices paired with this radio, each
+//! with its link key, its kind and (for a controller) its report
+//! descriptor, kept between boots as one sealed file. The file is
+//! ChaCha20-Poly1305 under the device's own key (ADR-0029's random
+//! numbers, made once), a fresh random nonce every time it is written, the
+//! header bound in as associated data: a file changed by anything but this
+//! code (a damaged card, a hand edit, an attacker's swap) fails its tag
+//! and is refused whole, never half read.
+//!
+//! Rule 0. Windows Mobile's Widcomm keeps link keys in the registry in the
+//! clear (the v0.5 package's `platform.reg` carries them,
+//! docs/hw/bluetooth.md); Linux's BlueZ keeps them in plain files under
+//! `/var/lib/bluetooth`, guarded only by file permissions. Ours are
+//! sealed, so a card read on a PC gives nothing, and a bond carries the
+//! controller's layout so a reconnecting controller works at once with no
+//! SDP query (BlueZ queries SDP again on every connection).
+
+use crate::Addr;
+use crate::conn::Bonds;
+
+/// The most devices kept (the radio holds at most three links; one spare
+/// so a fourth can be paired without first forgetting one).
+pub const MAX: usize = 4;
+/// The longest report descriptor kept (a PS4 controller's is 160 bytes;
+/// `rp-hid` reads at most this much).
+pub const DESC_MAX: usize = 256;
+/// The file's first bytes and version.
+pub const MAGIC: &[u8; 8] = b"RPBOND1\0";
+/// The device key's length (ChaCha20's).
+pub const KEY: usize = 32;
+/// The nonce's length.
+pub const NONCE: usize = 12;
+/// The authentication tag's length.
+pub const TAG: usize = 16;
+
+/// One record's length in the sealed body: address, link key, kind,
+/// descriptor length, descriptor.
+const RECORD: usize = 6 + 16 + 1 + 2 + DESC_MAX;
+/// The sealed body's length: a used mask, then the records.
+const BODY: usize = 1 + MAX * RECORD;
+/// The whole file's length.
+pub const FILE: usize = MAGIC.len() + NONCE + BODY + TAG;
+
+/// What a bond is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// A keyboard.
+    Keyboard,
+    /// A mouse.
+    Mouse,
+    /// A game controller.
+    Controller,
+    /// A headset, headphones or a speaker.
+    Audio,
+}
+
+impl Kind {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Keyboard => 1,
+            Self::Mouse => 2,
+            Self::Controller => 3,
+            Self::Audio => 4,
+        }
+    }
+
+    const fn from_code(c: u8) -> Option<Self> {
+        match c {
+            1 => Some(Self::Keyboard),
+            2 => Some(Self::Mouse),
+            3 => Some(Self::Controller),
+            4 => Some(Self::Audio),
+            _ => None,
+        }
+    }
+}
+
+/// One paired device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Bond {
+    /// Its address.
+    pub addr: Addr,
+    /// The link key pairing made.
+    pub key: [u8; 16],
+    /// What it is.
+    pub kind: Kind,
+    /// Its report descriptor's length (0: none kept, the boot protocol).
+    pub desc_len: u16,
+    /// Its report descriptor.
+    pub desc: [u8; DESC_MAX],
+}
+
+impl Bond {
+    /// A bond with no descriptor kept.
+    #[must_use]
+    pub const fn new(addr: Addr, key: [u8; 16], kind: Kind) -> Self {
+        Self {
+            addr,
+            key,
+            kind,
+            desc_len: 0,
+            desc: [0; DESC_MAX],
+        }
+    }
+
+    /// Its descriptor, if one is kept.
+    #[must_use]
+    pub fn descriptor(&self) -> &[u8] {
+        &self.desc[..usize::from(self.desc_len).min(DESC_MAX)]
+    }
+
+    /// Keeps `d` as its descriptor; `false` (nothing kept) if longer than
+    /// [`DESC_MAX`].
+    pub fn set_descriptor(&mut self, d: &[u8]) -> bool {
+        if d.len() > DESC_MAX {
+            return false;
+        }
+        self.desc[..d.len()].copy_from_slice(d);
+        self.desc[d.len()..].fill(0);
+        self.desc_len = d.len() as u16;
+        true
+    }
+}
+
+/// Why a file was refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refused {
+    /// Not this store's length or first bytes (another file, another
+    /// version).
+    NotOurs,
+    /// Its tag doesn't match: changed, damaged, or sealed with another
+    /// device's key.
+    NotGenuine,
+    /// Genuine but its contents break the store's own rules (a kind or
+    /// length out of range): refused, not trusted.
+    Malformed,
+}
+
+/// The paired devices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Store {
+    bonds: [Option<Bond>; MAX],
+    /// Bumped by every change, so a caller knows to write the file.
+    changes: u32,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Store {
+    /// No devices.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bonds: [None; MAX],
+            changes: 0,
+        }
+    }
+
+    /// The devices kept.
+    pub fn iter(&self) -> impl Iterator<Item = &Bond> {
+        self.bonds.iter().flatten()
+    }
+
+    /// The device with address `a`.
+    #[must_use]
+    pub fn get(&self, a: &Addr) -> Option<&Bond> {
+        self.iter().find(|b| b.addr == *a)
+    }
+
+    /// Whether nothing is kept (ADR-0033 R7: the radio stays off).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bonds.iter().all(Option::is_none)
+    }
+
+    /// How many changes since it was made or opened.
+    #[must_use]
+    pub const fn changes(&self) -> u32 {
+        self.changes
+    }
+
+    /// Keeps `b`, in place of a bond with its address, else in a free
+    /// slot, else in place of the first one kept (the oldest).
+    pub fn add(&mut self, b: Bond) {
+        let i = self
+            .bonds
+            .iter()
+            .position(|s| s.is_some_and(|s| s.addr == b.addr))
+            .or_else(|| self.bonds.iter().position(Option::is_none))
+            .unwrap_or_else(|| {
+                self.bonds.rotate_left(1);
+                MAX - 1
+            });
+        self.bonds[i] = Some(b);
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    /// Forgets the device with address `a`; `true` if one was kept.
+    pub fn remove(&mut self, a: &Addr) -> bool {
+        let mut gone = false;
+        for s in &mut self.bonds {
+            if s.is_some_and(|b| b.addr == *a) {
+                *s = None;
+                gone = true;
+            }
+        }
+        if gone {
+            self.changes = self.changes.wrapping_add(1);
+        }
+        gone
+    }
+
+    /// The store sealed into `out` under `key` with `nonce` (fresh random
+    /// bytes each time: never reuse one with the same key).
+    #[inline(never)]
+    pub fn seal(&self, key: &[u8; KEY], nonce: &[u8; NONCE], out: &mut [u8; FILE]) {
+        let (head, rest) = out.split_at_mut(MAGIC.len() + NONCE);
+        head[..MAGIC.len()].copy_from_slice(MAGIC);
+        head[MAGIC.len()..].copy_from_slice(nonce);
+        let (body, tag) = rest.split_at_mut(BODY);
+        body.fill(0);
+        for (i, s) in self.bonds.iter().enumerate() {
+            let Some(b) = s else { continue };
+            body[0] |= 1 << i;
+            let r = &mut body[1 + i * RECORD..1 + (i + 1) * RECORD];
+            r[..6].copy_from_slice(&b.addr);
+            r[6..22].copy_from_slice(&b.key);
+            r[22] = b.kind.code();
+            r[23..25].copy_from_slice(&b.desc_len.to_le_bytes());
+            r[25..].copy_from_slice(&b.desc);
+        }
+        let t = rp_crypto::aead::seal(key, nonce, head, body);
+        tag.copy_from_slice(&t);
+    }
+
+    /// The store from a sealed file, its tag checked under `key` before a
+    /// byte of it is read.
+    #[inline(never)]
+    pub fn open(key: &[u8; KEY], file: &[u8]) -> Result<Self, Refused> {
+        if file.len() != FILE || &file[..MAGIC.len()] != MAGIC {
+            return Err(Refused::NotOurs);
+        }
+        let (head, rest) = file.split_at(MAGIC.len() + NONCE);
+        let mut nonce = [0u8; NONCE];
+        nonce.copy_from_slice(&head[MAGIC.len()..]);
+        let mut body = [0u8; BODY];
+        body.copy_from_slice(&rest[..BODY]);
+        let mut tag = [0u8; TAG];
+        tag.copy_from_slice(&rest[BODY..]);
+        if !rp_crypto::aead::open(key, &nonce, head, &mut body, &tag) {
+            return Err(Refused::NotGenuine);
+        }
+        let mut s = Self::new();
+        if body[0] >> MAX != 0 {
+            return Err(Refused::Malformed);
+        }
+        for i in 0..MAX {
+            if body[0] & 1 << i == 0 {
+                continue;
+            }
+            let r = &body[1 + i * RECORD..1 + (i + 1) * RECORD];
+            let kind = Kind::from_code(r[22]).ok_or(Refused::Malformed)?;
+            let desc_len = u16::from_le_bytes([r[23], r[24]]);
+            if usize::from(desc_len) > DESC_MAX {
+                return Err(Refused::Malformed);
+            }
+            let mut b = Bond::new([0; 6], [0; 16], kind);
+            b.addr.copy_from_slice(&r[..6]);
+            b.key.copy_from_slice(&r[6..22]);
+            b.desc_len = desc_len;
+            b.desc.copy_from_slice(&r[25..]);
+            s.bonds[i] = Some(b);
+        }
+        // the plaintext copy wiped: it held link keys
+        body.fill(0);
+        Ok(s)
+    }
+}
+
+impl Bonds for Store {
+    fn key(&self, a: &Addr) -> Option<[u8; 16]> {
+        self.get(a).map(|b| b.key)
+    }
+
+    /// A pairing's new key: kept as a keyboard until the caller says what
+    /// it is (`add` again with the kind and descriptor).
+    fn keep(&mut self, a: &Addr, k: &[u8; 16]) {
+        let kind = self.get(a).map_or(Kind::Keyboard, |b| b.kind);
+        let mut b = self.get(a).copied().unwrap_or(Bond::new(*a, *k, kind));
+        b.key = *k;
+        self.add(b);
+    }
+}
+
+/// Where the device key is kept (ADR-0029's random numbers, made once).
+pub const KEY_PATH: &str = "RetroPane/bt/device.key";
+/// Where the sealed store is kept.
+pub const PATH: &str = "RetroPane/bt/bonds.bin";
+
+/// Files for the store, as each image reaches its card (a test image
+/// mounts it itself; the OS shares its own mount).
+pub trait Keep {
+    /// The file at `path` into `buf`: its length, or `None` if absent or
+    /// longer than `buf`.
+    fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize>;
+    /// Replaces or creates the file; `false` if it couldn't.
+    fn write(&mut self, path: &str, data: &[u8]) -> bool;
+}
+
+/// Fills its buffer with fresh random bytes (ADR-0029's generator).
+pub type Fresh<'a> = &'a mut dyn FnMut(&mut [u8]);
+
+/// The device key: read, or (with `fresh`, ADR-0029's random bytes) made
+/// and written once. `None` with no key kept and none to make: then there
+/// are no bonds either, and the radio stays off (R7). A key file of the
+/// wrong length is never replaced (that would orphan every bond): `None`.
+#[inline(never)]
+pub fn device_key(keep: &mut dyn Keep, fresh: Option<Fresh<'_>>) -> Option<[u8; KEY]> {
+    let mut k = [0u8; KEY];
+    let mut buf = [0u8; KEY + 1];
+    match keep.read(KEY_PATH, &mut buf) {
+        Some(KEY) => {
+            k.copy_from_slice(&buf[..KEY]);
+            return Some(k);
+        }
+        Some(_) => return None,
+        None => {}
+    }
+    let fill = fresh?;
+    fill(&mut k);
+    if k == [0; KEY] || !keep.write(KEY_PATH, &k) {
+        return None;
+    }
+    Some(k)
+}
+
+/// The store kept under `key`; an empty one if there's no file, and
+/// `Err` (the file left alone, for the caller to report) if there's one
+/// that is refused.
+#[inline(never)]
+pub fn load(keep: &mut dyn Keep, key: &[u8; KEY]) -> Result<Store, Refused> {
+    let mut f = [0u8; FILE];
+    match keep.read(PATH, &mut f) {
+        None => Ok(Store::new()),
+        Some(FILE) => Store::open(key, &f),
+        Some(_) => Err(Refused::NotOurs),
+    }
+}
+
+/// The store written under `key` with a fresh `nonce`.
+#[inline(never)]
+pub fn save(keep: &mut dyn Keep, store: &Store, key: &[u8; KEY], nonce: &[u8; NONCE]) -> bool {
+    let mut f = [0u8; FILE];
+    store.seal(key, nonce, &mut f);
+    keep.write(PATH, &f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K: [u8; KEY] = [7; KEY];
+    const N: [u8; NONCE] = [9; NONCE];
+
+    fn pad() -> Bond {
+        let mut b = Bond::new([1, 2, 3, 4, 5, 6], [0xAA; 16], Kind::Controller);
+        assert!(b.set_descriptor(&[0x05, 0x01, 0x09, 0x05]));
+        b
+    }
+
+    #[test]
+    fn a_sealed_store_opens_as_it_was() {
+        let mut s = Store::new();
+        s.add(pad());
+        s.add(Bond::new([9; 6], [0x55; 16], Kind::Keyboard));
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let back = Store::open(&K, &f).unwrap();
+        assert_eq!(
+            back.get(&[1, 2, 3, 4, 5, 6]).unwrap().descriptor(),
+            &[0x05, 0x01, 0x09, 0x05]
+        );
+        assert_eq!(back.key(&[9; 6]), Some([0x55; 16]));
+        assert_eq!(back.iter().count(), 2);
+    }
+
+    #[test]
+    fn the_file_holds_no_key_in_the_clear() {
+        let mut s = Store::new();
+        s.add(Bond::new([1; 6], [0xAA; 16], Kind::Keyboard));
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        assert!(!f.windows(16).any(|w| w == [0xAA; 16]));
+        assert!(!f.windows(6).any(|w| w == [1; 6]));
+    }
+
+    #[test]
+    fn any_changed_byte_another_key_or_length_is_refused() {
+        let mut s = Store::new();
+        s.add(pad());
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        // every byte after the magic: header (bound in), body, tag
+        for i in MAGIC.len()..FILE {
+            let mut g = f;
+            g[i] ^= 0x01;
+            assert_eq!(Store::open(&K, &g), Err(Refused::NotGenuine), "byte {i}");
+        }
+        assert_eq!(Store::open(&[8; KEY], &f), Err(Refused::NotGenuine));
+        assert_eq!(Store::open(&K, &f[..FILE - 1]), Err(Refused::NotOurs));
+        let mut g = f;
+        g[0] = b'X';
+        assert_eq!(Store::open(&K, &g), Err(Refused::NotOurs));
+    }
+
+    #[test]
+    fn genuine_but_broken_contents_are_refused() {
+        // a kind out of range, sealed with the right key (a bug elsewhere,
+        // or an old version): refused, not half read
+        let mut s = Store::new();
+        s.add(pad());
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let (head, rest) = f.split_at_mut(MAGIC.len() + NONCE);
+        let (body, tag) = rest.split_at_mut(BODY);
+        let mut t = [0u8; TAG];
+        t.copy_from_slice(tag);
+        assert!(rp_crypto::aead::open(&K, &N, head, body, &t));
+        body[1 + 22] = 99;
+        let t = rp_crypto::aead::seal(&K, &N, head, body);
+        tag.copy_from_slice(&t);
+        assert_eq!(Store::open(&K, &f), Err(Refused::Malformed));
+    }
+
+    #[test]
+    fn adding_replaces_its_own_address_then_the_oldest() {
+        let mut s = Store::new();
+        for i in 0..MAX as u8 {
+            s.add(Bond::new([i; 6], [i; 16], Kind::Keyboard));
+        }
+        s.add(Bond::new([0; 6], [0x77; 16], Kind::Mouse));
+        assert_eq!(s.iter().count(), MAX);
+        assert_eq!(s.get(&[0; 6]).unwrap().kind, Kind::Mouse);
+        s.add(Bond::new([0xEE; 6], [1; 16], Kind::Audio));
+        assert_eq!(s.iter().count(), MAX);
+        assert!(s.get(&[0xEE; 6]).is_some());
+        assert!(s.remove(&[0xEE; 6]));
+        assert!(!s.remove(&[0xEE; 6]));
+        assert!(s.changes() >= 6);
+    }
+
+    /// Files in memory.
+    #[derive(Default)]
+    struct Mem(std::vec::Vec<(std::string::String, std::vec::Vec<u8>)>);
+
+    impl Keep for Mem {
+        fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
+            let (_, d) = self.0.iter().find(|(p, _)| p == path)?;
+            buf.get_mut(..d.len())?.copy_from_slice(d);
+            Some(d.len())
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            self.0.retain(|(p, _)| p != path);
+            self.0.push((path.into(), data.to_vec()));
+            true
+        }
+    }
+
+    #[test]
+    fn the_key_is_made_once_and_the_store_kept_under_it() {
+        let mut m = Mem::default();
+        // no key and none to make: nothing (the radio stays off)
+        assert_eq!(device_key(&mut m, None), None);
+        let mut n = 0u8;
+        let mut fresh = |b: &mut [u8]| {
+            n += 1;
+            b.fill(n);
+        };
+        let k = device_key(&mut m, Some(&mut fresh)).unwrap();
+        // made once: the next call reads it, never makes another
+        assert_eq!(device_key(&mut m, Some(&mut fresh)), Some(k));
+        assert_eq!(device_key(&mut m, None), Some(k));
+        assert_eq!(load(&mut m, &k), Ok(Store::new()));
+        let mut s = Store::new();
+        s.add(pad());
+        assert!(save(&mut m, &s, &k, &N));
+        assert_eq!(load(&mut m, &k).unwrap().iter().count(), 1);
+        assert_eq!(load(&mut m, &[2; KEY]), Err(Refused::NotGenuine));
+    }
+
+    #[test]
+    fn a_key_file_of_the_wrong_length_is_never_replaced() {
+        let mut m = Mem::default();
+        assert!(m.write(KEY_PATH, &[1; 5]));
+        let mut fresh = |b: &mut [u8]| b.fill(3);
+        assert_eq!(device_key(&mut m, Some(&mut fresh)), None);
+        let mut b = [0u8; 8];
+        assert_eq!(m.read(KEY_PATH, &mut b), Some(5));
+    }
+
+    #[test]
+    fn a_descriptor_too_long_is_not_kept() {
+        let mut b = Bond::new([1; 6], [2; 16], Kind::Controller);
+        assert!(!b.set_descriptor(&[0; DESC_MAX + 1]));
+        assert!(b.descriptor().is_empty());
+    }
+
+    #[test]
+    fn pairing_keeps_the_key_and_the_kind_already_known() {
+        let mut s = Store::new();
+        s.add(pad());
+        s.keep(&[1, 2, 3, 4, 5, 6], &[0x33; 16]);
+        let b = s.get(&[1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!(b.key, [0x33; 16]);
+        assert_eq!(b.kind, Kind::Controller);
+        assert_eq!(b.descriptor().len(), 4);
+    }
+}

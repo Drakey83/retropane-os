@@ -111,6 +111,7 @@ members = [
     "services/bt-x51v",
     "services/bthid",
     "services/bta2dp",
+    "services/btpower",
     "services/audio",
     "services/audio-s1",
     "services/audio-s2",

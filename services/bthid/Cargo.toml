@@ -17,6 +17,7 @@ rp-hal-x51v = { path = "../../hal/x51v" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-brf6150 = { path = "../../drivers/brf6150" }
 rp-wifi-x51v = { path = "../wifi-x51v" }
+rp-crypto = { path = "../../kernel/crypto" }
 
 [lints]
 workspace = true

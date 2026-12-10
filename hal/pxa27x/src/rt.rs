@@ -613,6 +613,18 @@ pub fn oscc() -> u32 {
     unsafe { (va(0x4130_0008) as *const u32).read_volatile() }
 }
 
+/// Sets `bits` in `OSCC` (the others kept): bit 1 turns the 32.768 kHz
+/// oscillator on (it can't be turned off again until a reset), bit 2
+/// enables its output on GPIO10 (Dell's Bluetooth power-up sets both,
+/// bluetooth.md).
+pub fn oscc_set(bits: u32) {
+    let r = va(0x4130_0008) as *mut u32;
+    // SAFETY: OSCC is the clock manager's oscillator configuration
+    // register, mapped as CKEN is; only the oscillator's on and output
+    // bits are meant here, the rest written back as read.
+    unsafe { r.write_volatile(r.read_volatile() | (bits & 0b110)) }
+}
+
 /// The peripheral clock enables (`CKEN`) set to `value` whole: to put back
 /// what [`clock_enables`] read, after a measurement turned some off
 /// (`rp-glesfeat` test G12: Windows Mobile's set during a render).

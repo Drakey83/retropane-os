@@ -63,8 +63,12 @@ impl BlockDevice for Fed<'_> {
         rt::check_in();
         self.0.read_blocks(lba, buf)
     }
-    fn write_blocks(&mut self, _lba: u32, _buf: &[u8]) -> Result<(), BlockError> {
-        Err(BlockError::ReadOnly)
+    /// Writes only through [`Card`], whose files are the bond store's in
+    /// `RetroPane/bt/` (the shared card: each test writes only in its own
+    /// folder).
+    fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+        rt::check_in();
+        self.0.write_blocks(lba, buf)
     }
 }
 
@@ -93,9 +97,35 @@ pub struct Uart {
     /// A whole packet framed by [`drain`](Self::drain) and still in the
     /// framer, handed on by the next [`framed`](Self::framed).
     ready: Option<usize>,
+    /// The SD card, kept after TI's script was read, and FAT's scratch.
+    card: Option<(Sd, u32)>,
+    fat: &'static mut [u8],
 }
 
 impl Uart {
+    /// The line as a radio fresh from power-up speaks: 115,200 baud with
+    /// flow control, awake, nothing half framed.
+    pub fn serial_reset(&mut self) {
+        self.uart.init(BAUD);
+        self.uart.fifo(true);
+        self.uart.flow(true);
+        self.link = rp_drv_brf6150::ll::Link::new();
+        self.framer = Framer::default();
+        self.ready = None;
+    }
+
+    /// The SD card's files for the bond store (`None` until TI's script
+    /// was read from it).
+    pub fn card(&mut self) -> Option<Card<'_>> {
+        if self.card.is_none() || self.fat.is_empty() {
+            return None;
+        }
+        Some(Card {
+            card: &mut self.card,
+            fat: self.fat,
+        })
+    }
+
     /// A whole packet framed, sleep bytes answered on the way (never
     /// handed on); `None` when `ms` passed first.
     pub fn framed(&mut self, out: &mut [u8], ms: u32) -> Result<Option<usize>, Error> {
@@ -220,6 +250,7 @@ impl Port for Uart {
 /// Sends `opcode` with `params` and waits for its Command Complete: the
 /// answer's return parameters after the status (other packets on the way
 /// are dropped: call it only while nothing else is owed).
+#[inline(never)]
 pub fn ask_with<'b>(
     port: &mut Uart,
     opcode: u16,
@@ -263,29 +294,116 @@ pub fn ask<'b>(port: &mut Uart, opcode: u16, buf: &'b mut [u8]) -> Result<&'b [u
 /// is on `out`.
 #[inline(never)]
 pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
-    let (Some(gpio_bus), Some((bus, table))) = (rt::take_gpio(), devices::take_cpld()) else {
-        let _ = writeln!(out, "GPIO or CPLD unavailable");
+    let (Some(gpio_bus), Some((bus, table)), Some(scratch)) = (
+        rt::take_gpio(),
+        devices::take_cpld(),
+        devices::take_scratch(),
+    ) else {
+        let _ = writeln!(out, "GPIO, CPLD or scratch memory unavailable");
         return None;
     };
     let mut gpio = Gpio::new(gpio_bus);
     let (mut cpld, _) = Cpld::adopt(bus, table);
+    bring_up_on(out, steps, &mut gpio, &mut cpld, scratch, Power::AsFound)
+}
 
-    // 1. Power as found: nothing is switched here.
-    let _ = writeln!(out, "step 1 of {steps}: power as found");
-    let on = POWER_BITS
+/// The board's CPLD as every program takes it.
+pub type BoardCpld = Cpld<Mmio, rp_drv_cpld::handover::Table<'static>>;
+
+/// What step 1 does with the radio's power.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Power {
+    /// Nothing switched: a radio found off is left alone (test images
+    /// under Windows Mobile, which switched it on).
+    AsFound,
+    /// Powered up by Dell's sequence if found off (the OS, and the
+    /// watched power-up test): [`power_up`].
+    Up,
+}
+
+/// Dell's power-up (`BTuartDMA.dll`, bluetooth.md "The radio's power-up
+/// and power-down", static): the BTUART's clock, the two power stages, the
+/// 32 kHz slow clock out on GPIO10, the UART's pins, the reset released,
+/// each with Dell's wait.
+#[inline(never)]
+pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+    rt::enable_clock(rt::CKEN_BTUART);
+    gpio.make_input(42);
+    gpio.make_input(44);
+    rt::delay_us(300);
+    cpld.set(0x16, 0x0008);
+    rt::delay_us(5_000);
+    rt::oscc_set(0b110);
+    gpio.make_output(10, false);
+    gpio.set_function(10, 1);
+    cpld.set(0x10, 0x0004);
+    rt::delay_us(300);
+    for (pin, f) in PINS {
+        gpio.set_function(pin, f);
+    }
+    rt::delay_us(300);
+    cpld.set(RESET_REG, RESET_BIT);
+    rt::delay_us(300_000);
+    let _ = writeln!(
+        out,
+        "  powered up by Dell's sequence: CPLD 0x16 bit 3, 0x10 bit 2, the 32 kHz clock out (OSCC 0x{:08X}), 0x18 bit 0",
+        rt::oscc()
+    );
+}
+
+/// Dell's power-down (bluetooth.md): the reset held, the second stage off,
+/// the UART's pins plain outputs low, the first stage off.
+#[inline(never)]
+pub fn power_down(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+    cpld.clear(RESET_REG, RESET_BIT);
+    rt::delay_us(300);
+    cpld.clear(0x10, 0x0004);
+    rt::delay_us(300);
+    for (pin, _) in PINS {
+        gpio.set_function(pin, 0);
+        gpio.make_output(pin, false);
+    }
+    rt::delay_us(300);
+    cpld.clear(0x16, 0x0008);
+    rt::delay_us(50_000);
+}
+
+/// Whether the radio's power bits and reset are all set.
+#[must_use]
+pub fn powered(cpld: &BoardCpld) -> bool {
+    POWER_BITS
         .iter()
-        .all(|&(reg, bit)| cpld.shadow(reg) & bit != 0);
+        .all(|&(reg, bit)| cpld.shadow(reg) & bit != 0)
+}
+
+/// [`bring_up`] with the board's parts lent by the caller (the OS owns
+/// them) and `scratch` for TI's script and FAT (at least 96 KiB).
+#[inline(never)]
+pub fn bring_up_on(
+    out: &mut dyn Write,
+    steps: u32,
+    gpio: &mut Gpio<Mmio>,
+    cpld: &mut BoardCpld,
+    scratch: &'static mut [u8],
+    power: Power,
+) -> Option<Uart> {
+    // 1. Power.
+    let _ = writeln!(out, "step 1 of {steps}: power");
+    let on = powered(cpld);
     let _ = writeln!(
         out,
         "  power bits and reset {}",
         if on { "all set" } else { "not all set" }
     );
     if !on {
-        let _ = writeln!(
-            out,
-            "  Bluetooth is off: the radio is not touched. Switch Bluetooth on in Windows Mobile before starting the run."
-        );
-        return None;
+        if power == Power::AsFound {
+            let _ = writeln!(
+                out,
+                "  Bluetooth is off: the radio is not touched. Switch Bluetooth on in Windows Mobile before starting the run."
+            );
+            return None;
+        }
+        power_up(out, gpio, cpld);
     }
 
     // 2. The port.
@@ -320,6 +438,8 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
         heard: 0,
         last: [([0; 12], 0); 4],
         ready: None,
+        card: None,
+        fat: &mut [],
     };
     let _ = port.serial(BAUD, true);
     let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");
@@ -405,15 +525,15 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
 
     // 4. TI's script from the card, checked whole.
     let _ = writeln!(out, "step 4 of {steps}: TI's script from the card");
-    let Some(scratch) = devices::take_scratch() else {
-        let _ = writeln!(out, "  no scratch memory");
+    if scratch.len() < SCRIPT_ROOM + FAT_ROOM {
+        let _ = writeln!(out, "  too little scratch memory");
         return None;
-    };
+    }
     let (file, rest) = scratch.split_at_mut(SCRIPT_ROOM);
     let (fat, _) = rest.split_at_mut(FAT_ROOM);
     let mut path = Path::new();
     let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
-    let len = match read_file(path.as_str(), file, fat) {
+    let len = match read_file(&mut port.card, path.as_str(), file, fat) {
         Ok(n) => n,
         Err(why) => {
             let _ = writeln!(out, "  {}: {why}", path.as_str());
@@ -448,6 +568,8 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
                 "  set up: {n} commands answered as the script waits, in {} us",
                 us_since(t0)
             );
+            // FAT's scratch kept for the bond store's files
+            port.fat = fat;
             Some(port)
         }
         Err(e) => {
@@ -530,22 +652,77 @@ impl Write for Path {
     }
 }
 
+/// `f` with the card's volume mounted (the card taken on first use: the
+/// controller can be taken only once a run, so [`Uart`] keeps it).
+fn with_card<R>(
+    card: &mut Option<(Sd, u32)>,
+    fat: &mut [u8],
+    f: impl FnOnce(&mut AnyVolume<Fed<'_>>, &mut [u8]) -> Result<R, &'static str>,
+) -> Result<R, &'static str> {
+    {
+        if card.is_none() {
+            let (mmc, dma) = (
+                rt::take_mmc().ok_or("no SD controller")?,
+                rt::take_dma(rp_hal_pxa27x::dma_map::SD).ok_or("no DMA channel")?,
+            );
+            let mut sd =
+                SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ))
+                    .map_err(|_| "no SD card")?;
+            let block = fat
+                .first_chunk_mut::<{ rp_drv_sdcard::BLOCK }>()
+                .ok_or("no room for a sector")?;
+            sd.read(0, block).map_err(|_| "card read")?;
+            let start = mbr_partitions(block)
+                .and_then(|p| p[0])
+                .map_or(0, |p| p.start);
+            *card = Some((sd, start));
+        }
+        let Some((sd, start)) = card.as_mut() else {
+            return Err("no SD card");
+        };
+        let mut vol = AnyVolume::mount(Fed(sd), *start).map_err(|_| "not FAT or exFAT")?;
+        f(&mut vol, fat)
+    }
+}
+
+/// The SD card as the bond store's files (ADR-0033 R6): [`Uart::card`].
+pub struct Card<'a> {
+    card: &'a mut Option<(Sd, u32)>,
+    fat: &'a mut [u8],
+}
+
+impl rp_bt::bonds::Keep for Card<'_> {
+    fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
+        read_file(self.card, path, buf, self.fat).ok()
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        with_card(self.card, self.fat, |vol, fat| {
+            vol.put(path, data, fat).map_err(|_| "card write")?;
+            Ok(())
+        })
+        .is_ok()
+    }
+}
+
 /// The file at `path` on the SD card into `buf`: its length, or why not.
-fn read_file(path: &str, buf: &mut [u8], fat: &mut [u8]) -> Result<usize, &'static str> {
-    let (mmc, dma) = (
-        rt::take_mmc().ok_or("no SD controller")?,
-        rt::take_dma(rp_hal_pxa27x::dma_map::SD).ok_or("no DMA channel")?,
-    );
-    let mut sd = SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ))
-        .map_err(|_| "no SD card")?;
-    let block = fat
-        .first_chunk_mut::<{ rp_drv_sdcard::BLOCK }>()
-        .ok_or("no room for a sector")?;
-    sd.read(0, block).map_err(|_| "card read")?;
-    let start = mbr_partitions(block)
-        .and_then(|p| p[0])
-        .map_or(0, |p| p.start);
-    let mut vol = AnyVolume::mount(Fed(&mut sd), start).map_err(|_| "not FAT or exFAT")?;
+#[inline(never)]
+fn read_file(
+    card: &mut Option<(Sd, u32)>,
+    path: &str,
+    buf: &mut [u8],
+    fat: &mut [u8],
+) -> Result<usize, &'static str> {
+    with_card(card, fat, |vol, fat| read_into(vol, path, buf, fat))
+}
+
+/// The file at `path` on a mounted volume into `buf`.
+fn read_into(
+    vol: &mut AnyVolume<Fed<'_>>,
+    path: &str,
+    buf: &mut [u8],
+    fat: &mut [u8],
+) -> Result<usize, &'static str> {
     let mut have = 0usize;
     let mut fits = true;
     vol.read_back(path, fat, &mut |piece| {

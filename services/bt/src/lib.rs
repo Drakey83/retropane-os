@@ -63,6 +63,7 @@ pub mod acl;
 pub mod allow;
 pub mod avdtp;
 pub mod avrcp;
+pub mod bonds;
 pub mod conn;
 pub mod event;
 pub mod hfp;

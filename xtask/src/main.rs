@@ -413,6 +413,7 @@ commands:
   emu-btstart   only Bluetooth's first step's check (rp-btstart, TI's script)
   emu-bthid     only Bluetooth's keyboard and controller step's check (rp-bthid, P-S3)
   emu-bta2dp    only Bluetooth's sound step's check (rp-bta2dp, P-S4)
+  emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-kernel-loader the kernel's device build (G5) under the loader
   emu-screen-measure the colorimeter patches' check (rp-screen-measure driven
             by a measurement program: steps on time, the table switched, a
@@ -641,6 +642,7 @@ fn main() -> ExitCode {
         | "emu-btstart"
         | "emu-bthid"
         | "emu-bta2dp"
+        | "emu-btpower"
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
@@ -1309,6 +1311,7 @@ fn run_step(step: &str) -> Result {
         "emu-btstart" => cross().and_then(|()| emu::boot_loader_btstart(&workspace_root())),
         "emu-bthid" => cross().and_then(|()| emu::boot_loader_bthid(&workspace_root())),
         "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
+        "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
@@ -1390,6 +1393,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_btstart", emu::boot_loader_btstart),
                 ("boot_loader_bthid", emu::boot_loader_bthid),
                 ("boot_loader_bta2dp", emu::boot_loader_bta2dp),
+                ("boot_loader_btpower", emu::boot_loader_btpower),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),

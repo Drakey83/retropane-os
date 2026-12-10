@@ -62,6 +62,7 @@ mod image {
     use core::fmt::Write;
 
     use rp_bt::allow::psm;
+    use rp_bt::bonds::{self, Kind as BondKind};
     use rp_bt::conn::Note;
     use rp_bt::{hidp, l2cap, sdp};
     use rp_bt_x51v::host::{FRAME, Host, Polled};
@@ -135,6 +136,8 @@ mod image {
         tid: u16,
         /// The controller's layout, from its report descriptor.
         layout: Option<Layout>,
+        /// The device paired.
+        found: Option<rp_bt::Addr>,
     }
 
     impl State {
@@ -152,6 +155,7 @@ mod image {
                 have: 0,
                 tid: 0,
                 layout: None,
+                found: None,
             }
         }
     }
@@ -214,17 +218,18 @@ mod image {
             return;
         };
         s.kind = found.kind;
+        s.found = Some(found.addr);
 
         // 8. Pairing.
         let _ = writeln!(out, "step 8 of {STEPS}: pairing");
+        // ADR-0029's generator: the keyboard's PIN, the device key (made
+        // once) and the bond file's nonce; no generator, no pairing
+        let Some(mut rng) = rp_wifi_x51v::generator(out) else {
+            let _ = writeln!(out, "  no random numbers: nothing is paired");
+            return;
+        };
         let mut pin = [0u8; 16];
         let len = if s.kind == Kind::Keyboard {
-            // ADR-0029's generator, for the keyboard's PIN alone (a
-            // controller's is fixed): no generator, no pairing
-            let Some(mut rng) = rp_wifi_x51v::generator(out) else {
-                let _ = writeln!(out, "  no random PIN: the keyboard isn't paired");
-                return;
-            };
             pin = keyboard_pin(&rng.bytes32());
             let _ = writeln!(
                 out,
@@ -276,6 +281,7 @@ mod image {
             s.host.disconnect(out, port);
             return;
         }
+        keep_bond(out, port, s, &mut rng);
 
         // 10. Typing, or the controller's buttons.
         let t2 = rt::ticks();
@@ -376,7 +382,9 @@ mod image {
                 }
                 hidp::Msg::Unplug => {
                     let _ = writeln!(out, "  it unplugged itself (the bond ended)");
-                    s.host.bonds.0 = None;
+                    if let Some(a) = s.found {
+                        s.host.bonds.remove(&a);
+                    }
                     s.stage = Stage::Over;
                 }
                 _ => {}
@@ -488,6 +496,72 @@ mod image {
     /// The controller's layout from the SDP lists read so far, into
     /// `s.layout` (its own frame: a layout is 1.5 KiB).
     #[inline(never)]
+    fn keep_bond(
+        out: &mut dyn Write,
+        port: &mut Uart,
+        s: &mut State,
+        rng: &mut rp_crypto::drbg::Generator,
+    ) {
+        let Some(mut card) = port.card() else {
+            let _ = writeln!(out, "  the bond isn't kept: no card");
+            return;
+        };
+        let made = {
+            let mut fresh = |b: &mut [u8]| rng.fill(b);
+            bonds::device_key(&mut card, Some(&mut fresh))
+        };
+        let Some(key) = made else {
+            let _ = writeln!(
+                out,
+                "  the bond isn't kept: {} can't be read or made",
+                bonds::KEY_PATH
+            );
+            return;
+        };
+        // the bonds already kept, this one added (a store that won't
+        // open is left as it is, never overwritten)
+        let mut kept = match bonds::load(&mut card, &key) {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = writeln!(
+                    out,
+                    "  the bond isn't kept: {} refused ({e:?}), left as it is",
+                    bonds::PATH
+                );
+                return;
+            }
+        };
+        for b in s.host.bonds.iter() {
+            kept.add(*b);
+        }
+        let mut nonce = [0u8; bonds::NONCE];
+        rng.fill(&mut nonce);
+        if bonds::save(&mut card, &kept, &key, &nonce) {
+            let _ = writeln!(
+                out,
+                "  the bond kept on the card, sealed ({} kept in {})",
+                kept.iter().count(),
+                bonds::PATH
+            );
+        } else {
+            let _ = writeln!(out, "  the bond isn't kept: the card refused the write");
+        }
+    }
+
+    /// The controller's kind and descriptor put in its bond; `false` if
+    /// the descriptor is too long to keep.
+    #[inline(never)]
+    fn describe_bond(store: &mut bonds::Store, a: &rp_bt::Addr, d: &[u8]) -> bool {
+        let Some(mut b) = store.get(a).copied() else {
+            return true;
+        };
+        b.kind = BondKind::Controller;
+        let kept = b.set_descriptor(d);
+        store.add(b);
+        kept
+    }
+
+    #[inline(never)]
     fn read_layout(out: &mut dyn Write, s: &mut State) {
         s.layout = None;
         let Some(d) = sdp::records(&s.lists[..s.have]).find_map(sdp::hid_report_descriptor) else {
@@ -495,6 +569,12 @@ mod image {
             return;
         };
         let _ = writeln!(out, "  its report descriptor: {} bytes", d.len());
+        // kept with the bond: a reconnecting controller needs no SDP
+        if let Some(a) = s.found
+            && !describe_bond(&mut s.host.bonds, &a, d)
+        {
+            let _ = writeln!(out, "  (longer than the bond keeps: the OS asks SDP again)");
+        }
         match Layout::parse(d) {
             Ok(l) => {
                 let _ = writeln!(

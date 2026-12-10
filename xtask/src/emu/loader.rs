@@ -829,6 +829,8 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  channel 0x0013 open",
                 "  typed: hi",
                 "ended by Esc",
+                // ADR-0033 R6: the bond sealed on the card for the OS
+                "  the bond kept on the card, sealed (1 kept in RetroPane/bt/bonds.bin)",
                 "-byte echoes: ",
                 "  the link closed",
             ],
@@ -843,6 +845,7 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  the link is authenticated and encrypted",
                 "  channel 0x0001 open",
                 "  its report descriptor: 46 bytes",
+                "  the bond kept on the card, sealed (",
                 "  its layout: ",
                 "  channel 0x0011 open",
                 "  channel 0x0013 open",
@@ -895,6 +898,70 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
     }
     eprintln!(
         "    bt hid OK: a keyboard found by its class, paired with a 16-digit random PIN, its link encrypted before HID's channels, the boot protocol answered and \"hi\" typed; a controller paired with its fixed PIN, its layout read from SDP in pieces and its buttons and stick read; the echo stream measured both times; back at the loader each time"
+    );
+    Ok(())
+}
+
+/// Bluetooth's power on its own (`rp-btpower`, R667) under the loader:
+/// the fork's radio off at the hand-over (no `bt-on`), powered up by
+/// Dell's sequence, set up and its address read, powered down and
+/// silent, up once more, left off. The model follows the reset line
+/// (CPLD `0x18` bit 0), not the two power stages: those are proven only on
+/// the X51v (docs/hw/emulator.md).
+pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "btpower: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-btpower.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-btpower"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = bt_card(root, &ti_script(), "btpower-card.img")?;
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(40),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("btpower: no run log after the image returned")?;
+    for want in [
+        "  found off",
+        "  powered up by Dell's sequence",
+        "  set up: ",
+        "  00:52:50:42:54:01",
+        "  silent: no answer to HCI Reset",
+        "  it answered HCI Reset again",
+        "  left off, as found",
+        "RETROPANE-BTPOWER-OK",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("btpower: no {want:?} in the run log:{log}"));
+        }
+    }
+    eprintln!(
+        "    bt power OK: the radio found off, powered up by Dell's sequence, set up and its address read, powered down and silent, up again, left off; back at the loader"
     );
     Ok(())
 }
