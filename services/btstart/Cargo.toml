@@ -7,20 +7,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+rp-bt-x51v = { path = "../bt-x51v" }
+
 [target.'cfg(target_os = "none")'.dependencies]
 rp-image = { path = "../../boot/image" }
-rp-hal-api = { path = "../../hal/api" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
-rp-drv-cpld = { path = "../../drivers/cpld" }
-rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
-rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
-rp-drv-sdcard = { path = "../../drivers/sdcard" }
-rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-brf6150 = { path = "../../drivers/brf6150" }
 rp-bt = { path = "../../services/bt" }
-rp-fat = { path = "../../kernel/fat" }
 
 [lints]
 workspace = true

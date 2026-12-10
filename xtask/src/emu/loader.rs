@@ -639,33 +639,7 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-btstart"), &image)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    // A script in TI's format: a vendor command and its answer, the serial
-    // change to 921,600 with flow control, a pause, HCI Reset and its
-    // answer, and a comment.
-    let action = |kind: u16, d: &[u8]| {
-        let mut a = kind.to_le_bytes().to_vec();
-        a.extend_from_slice(&(d.len() as u16).to_le_bytes());
-        a.extend_from_slice(d);
-        a
-    };
-    let wait = |opcode: u16| {
-        let ev = [4u8, 0x0E, 4, 1, opcode as u8, (opcode >> 8) as u8, 0];
-        let mut d = 1000u32.to_le_bytes().to_vec();
-        d.extend_from_slice(&(ev.len() as u32).to_le_bytes());
-        d.extend_from_slice(&ev);
-        d
-    };
-    let mut script = b"BTSB".to_vec();
-    script.resize(32, 0);
-    script.extend(action(1, &[1, 0x36, 0xFF, 4, 0x00, 0x10, 0x0E, 0x00]));
-    script.extend(action(2, &wait(0xFF36)));
-    let mut serial = 921_600u32.to_le_bytes().to_vec();
-    serial.extend_from_slice(&1u32.to_le_bytes());
-    script.extend(action(3, &serial));
-    script.extend(action(4, &10u32.to_le_bytes()));
-    script.extend(action(1, &[1, 0x03, 0x0C, 0]));
-    script.extend(action(2, &wait(0x0C03)));
-    script.extend(action(6, b"a comment, never sent"));
+    let script = ti_script();
     let cut = &script[..script.len() - 30];
     let runs: [(&str, bool, &[u8], &[&str]); 3] = [
         (
@@ -711,23 +685,7 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
         ),
     ];
     for (name, bt, file, wants) in runs {
-        let blank = rp_fat::format::build(&rp_fat::format::Image {
-            total_sectors: (SD_IMAGE_BYTES / 512) as u32,
-            sectors_per_cluster: 8,
-            files: &[],
-            blocked_clusters: &[],
-            ballast: 0,
-        });
-        let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
-            .map_err(|e| format!("btstart card: {}", e.name()))?;
-        vol.put(
-            "RetroPane/bt/TIInit_3_3_48.bts",
-            file,
-            &mut vec![0u8; 64 * 1024],
-        )
-        .map_err(|e| format!("btstart card: {}", e.name()))?;
-        let sd = scratch(root, "btstart-card.img")?;
-        std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+        let sd = bt_card(root, file, "btstart-card.img")?;
         let mut args = super::wm_cpld_table_args_radios(false, bt);
         if bt {
             args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
@@ -766,6 +724,243 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
     }
     eprintln!(
         "    bt start OK: Bluetooth off, the radio untouched; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read, devices in range listed nearest first and named; a cut script refused whole; back at the loader each time"
+    );
+    Ok(())
+}
+
+/// A script in TI's format for the fork's BRF6150 (the real one is the
+/// user's, never in the repository): a vendor command and its answer, the
+/// serial change to 921,600 with flow control, a pause, HCI Reset and its
+/// answer, and a comment.
+fn ti_script() -> Vec<u8> {
+    let action = |kind: u16, d: &[u8]| {
+        let mut a = kind.to_le_bytes().to_vec();
+        a.extend_from_slice(&(d.len() as u16).to_le_bytes());
+        a.extend_from_slice(d);
+        a
+    };
+    let wait = |opcode: u16| {
+        let ev = [4u8, 0x0E, 4, 1, opcode as u8, (opcode >> 8) as u8, 0];
+        let mut d = 1000u32.to_le_bytes().to_vec();
+        d.extend_from_slice(&(ev.len() as u32).to_le_bytes());
+        d.extend_from_slice(&ev);
+        d
+    };
+    let mut script = b"BTSB".to_vec();
+    script.resize(32, 0);
+    script.extend(action(1, &[1, 0x36, 0xFF, 4, 0x00, 0x10, 0x0E, 0x00]));
+    script.extend(action(2, &wait(0xFF36)));
+    let mut serial = 921_600u32.to_le_bytes().to_vec();
+    serial.extend_from_slice(&1u32.to_le_bytes());
+    script.extend(action(3, &serial));
+    script.extend(action(4, &10u32.to_le_bytes()));
+    script.extend(action(1, &[1, 0x03, 0x0C, 0]));
+    script.extend(action(2, &wait(0x0C03)));
+    script.extend(action(6, b"a comment, never sent"));
+    script
+}
+
+/// A card holding `script` as TI's script, for the Bluetooth images.
+fn bt_card(root: &Path, script: &[u8], name: &str) -> Result<PathBuf, String> {
+    let blank = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("{name}: {}", e.name()))?;
+    vol.put(
+        "RetroPane/bt/TIInit_3_3_48.bts",
+        script,
+        &mut vec![0u8; 64 * 1024],
+    )
+    .map_err(|e| format!("{name}: {}", e.name()))?;
+    let sd = scratch(root, name)?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    Ok(sd)
+}
+
+/// Bluetooth's keyboard and controller step (`rp-bthid`, ADR-0033 P-S3)
+/// under the loader, on the fork's BRF6150 with its connections
+/// (rp-v0.46.0). Two runs:
+///
+/// - The keyboard in range: found by its class; its PIN needs ADR-0029's
+///   generator, which the fork's timer doesn't feed (R669), so it is
+///   refused unpaired, never paired with a weaker PIN. (The model pairs a
+///   keyboard with any 16 digits, types "hi" and Esc, for when it does.)
+/// - A controller in its place (the chardev's id `btpad`): paired with
+///   "0000", its layout read from its SDP record (in ACL pieces), its
+///   buttons and stick shown, the stream measured.
+pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "bthid: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-bthid.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-bthid"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = bt_card(root, &ti_script(), "bthid-card.img")?;
+    let runs: [(&str, &str, &[&str]); 2] = [
+        (
+            "keyboard",
+            "bt",
+            &[
+                "  the radio's address 00:52:50:42:54:01",
+                "  ACL: 8 buffers of 339 bytes",
+                "  a keyboard: 02:52:50:42:4B:01 \"RetroPane Keyboard\" class 002540 -45 dBm",
+                // the fork's 32 kHz ticks don't reach ADR-0029's generator
+                // (R669): with no random PIN the keyboard is never paired
+                "  no random PIN: the keyboard isn't paired",
+            ],
+        ),
+        (
+            "controller",
+            "btpad",
+            &[
+                "  ACL: 8 buffers of 339 bytes",
+                "  a controller: 02:52:50:42:4B:01 \"RetroPane Controller\" class 002508 -45 dBm",
+                "  a controller has no keys: its fixed PIN 0000 (the link is still encrypted)",
+                "  the link is authenticated and encrypted",
+                "  channel 0x0001 open",
+                "  its report descriptor: 46 bytes",
+                "  its layout: ",
+                "  channel 0x0011 open",
+                "  channel 0x0013 open",
+                "  buttons 000000000000001 stick  128  128",
+                "  buttons 000000000000000 stick  255  128",
+                "  buttons 000000000000010 stick  128  128",
+                "-byte echoes: ",
+                "  the link closed",
+            ],
+        ),
+    ];
+    for (name, id, wants) in runs {
+        let mut args = super::wm_cpld_table_args_radios(false, true);
+        args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
+        args.extend([
+            "-chardev".to_string(),
+            format!("x51v-brf6150,id={id}"),
+            "-serial".to_string(),
+            format!("chardev:{id}"),
+        ]);
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                // the generator's 2 s, the inquiry's 5 s, the controller's
+                // 10 s untouched and the stream's 5 s
+                timeout: BOOT_TIMEOUT + Duration::from_secs(90),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("bthid: no run log after the image returned")?;
+        for want in wants.iter().chain(&["RETROPANE-BTHID-OK"]) {
+            if !log.contains(want) {
+                return Err(format!("bthid ({name}): no {want:?} in the run log:{log}"));
+            }
+        }
+    }
+    eprintln!(
+        "    bt hid OK: a keyboard found by its class and refused unpaired without a random PIN (the emulator gives the generator no ticks, R669); a controller paired with its fixed PIN, its layout read from SDP in pieces and its buttons and stick read; the echo stream measured both times; back at the loader each time"
+    );
+    Ok(())
+}
+
+/// Bluetooth's sound step (`rp-bta2dp`, ADR-0033 P-S4) under the loader,
+/// on the fork's BRF6150 with its headset as an A2DP sink (rp-v0.46.0):
+/// the headset found by its class, paired with "0000", the link encrypted,
+/// its AudioSink record read for AVDTP's PSM, SBC agreed with a bitpool
+/// range, the media channel opened and the chime streamed for 10 s (the
+/// model checks every SBC frame's sync and length), the stream closed.
+pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "bta2dp: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-bta2dp.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-bta2dp"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = bt_card(root, &ti_script(), "bta2dp-card.img")?;
+    let wants: &[&str] = &[
+        "  the radio's address 00:52:50:42:54:01",
+        "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
+        "  connected to 02:52:50:53:48:02 (handle 0x010): authenticating",
+        "  the link is authenticated and encrypted",
+        "  an audio sink, AVDTP on PSM 0x0019",
+        "  channel 0x0019 open",
+        "  SBC agreed: rate and mode 0x21, blocks and bands 0x15, bitpool 2-53",
+        "  streaming",
+        "step 11 of 11: a chime for 10 seconds at 5% volume",
+        " s played: ",
+        "  the encoder took ",
+        "  the link closed",
+    ];
+    let mut args = super::wm_cpld_table_args_radios(false, true);
+    args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
+    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            // the inquiry's 5 s and the chime's 10 s
+            timeout: BOOT_TIMEOUT + Duration::from_secs(90),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("bta2dp: no run log after the image returned")?;
+    for want in wants.iter().chain(&["RETROPANE-BTA2DP-OK"]) {
+        if !log.contains(want) {
+            return Err(format!("bta2dp: no {want:?} in the run log:{log}"));
+        }
+    }
+    if log.contains("stopped early") {
+        return Err(format!("bta2dp: the stream stopped early:{log}"));
+    }
+    for line in log.lines().filter(|l| {
+        l.contains("SBC agreed") || l.contains(" s played: ") || l.contains("the encoder took")
+    }) {
+        eprintln!("    {}", line.trim());
+    }
+    eprintln!(
+        "    bt a2dp OK: a headset found by its class, paired with its fixed PIN, the link encrypted, its sink found over SDP, SBC agreed with a bitpool range over AVDTP, the chime streamed for 10 s and the stream closed; back at the loader"
     );
     Ok(())
 }

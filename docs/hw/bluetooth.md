@@ -192,6 +192,64 @@ Dell's `R101809.EXE` (24.86 MB, dl.dell.com, the X50v VGA WM2003SE A04 update, 2
   6. **Call audio: both paths built, measured, the better kept.** Dell's is analog (radio PCM → TLV320AIC1110 → WM8750). Ours by default is digital: the BRF6150 carries SCO voice as HCI packets (`HCI_Write_Voice_Setting`; TI's `0xFE08` picks the voice path), and at 921,600 baud a 64 kbit/s call is under 10% of the link. Our audio service mixes it like any other stream. This needs no answer to the wiring question, works whatever the board did, and lets us use our own echo cancelling and the speaker/headset choice in software. Dell's analog path is the comparison (one run each: noise floor, the 20-30 s click, battery draw); it wins only if it measures better (P-S5).
   7. **Security at least Dell's**: hidden unless pairing, paired devices only, PIN pairing on links we start or the owner allows; R11's profile list. The serial port is never offered on the built-in radio.
 
+### Keyboards, controllers and headsets: the images (2026-12-09, P-S3 and P-S4; emulator only)
+
+Two loader images on one shared host (`rp-bt-x51v`: the radio set up as
+`rp-btstart` proved it, then `host`: the ACL buffers counted, a device
+found by its class, paged and paired, the link authenticated and
+encrypted before any channel, L2CAP answered, frames sent in the radio's
+pieces and put back together):
+
+- **`rp-bthid` (P-S3, 11 steps).** A keyboard (class major 5, minor bits
+  01 or 11) or a game controller (major 5, minor 0001 joystick or 0010
+  gamepad: a PS4 controller says `0x002508`), the nearest first. A
+  keyboard pairs with a fresh 16-digit PIN from ADR-0029's generator,
+  typed on it (Windows Mobile and Widcomm: a PIN the user makes up, often
+  4 digits); a controller and a headset have no keys and answer with
+  their fixed "0000", as on every host, and their link is still
+  encrypted (Windows Mobile never asked that of a HID device). ADR-0033
+  P3's notice shows before every pairing. A keyboard is switched to the
+  boot protocol, which every keyboard must speak, so any keyboard types; a
+  controller's layout is read from its own SDP record into `rp-hid`
+  instead of a table of known controllers, its raw report shown beside
+  it so a layout `rp-hid` can't read still says what it sends. Step 11
+  measures the outgoing stream headphones need with L2CAP's echo (every
+  device must answer it): the largest size the device answers (600, 300
+  or 44 bytes), three in flight, 5 seconds, against A2DP's ~345 kbps, so
+  the half of the sound path a controller can exercise is measured on the
+  X51v before any headset run. Claude's call (the owner's delegation
+  2026-11-30): a game controller is HID input, P3-A's "keyboards, mice".
+- **`rp-bta2dp` (P-S4, 11 steps).** A headset (class major 4 with a
+  headset, hands-free, speaker, headphones, portable, car or hi-fi minor
+  class), paired with "0000", its AudioSink record read for AVDTP's PSM
+  (0x0019 only), SBC agreed over AVDTP as a bitpool range (`rp_bt::avdtp`),
+  the media channel opened and a chime (C, E, G, high C, each fading over
+  half a second) streamed for 10 seconds at 5% of full scale, the
+  owner's test level. Reported: packets, rate, the bitpool's range as the
+  radio's queue steered it, the encoder's and the sending's share of the
+  processor (ADR-0033 R5's cost question, R636), and how far behind real
+  time it fell.
+
+The emulator (the fork's `x51v-brf6150`, rp-v0.46.0) models one connection
+to device 0 (the keyboard, or with the chardev id `btpad` a controller)
+or device 1 (the headset): legacy pairing (the keyboard takes any 16
+digits, the others "0000"), encryption, L2CAP's channels both ways, an SDP
+record (a gamepad descriptor, or an AudioSink), HIDP's SET_PROTOCOL, a
+short script of input reports, echo answers, an A2DP sink accepting
+AVDTP and checking every SBC frame's sync word and length, its ACL
+pieces 100 bytes (reassembly met), Number Of Completed Packets per host
+packet, and the radio waking the host by HCILL's 0x32 when it has
+something to send. Assumed: Read Buffer Size's 339 bytes and 8 buffers
+(the X51v's own numbers come from step 6). ADR-0029's generator gets no
+ticks in the emulator (R669), so `emu-bthid`'s keyboard run checks the
+refusal to pair without a random PIN; the controller run covers pairing,
+SDP, the channels, the reports and the stream end to end.
+
+The owner's test devices (2026-12-09): a PS4 controller (P-S3) and a
+Logitech Astro A50 headset with Bluetooth (P-S4; its Bluetooth may sit in
+its base station, one review says; SBC is mandatory for every A2DP sink,
+so ours fits whatever else it speaks). No Bluetooth keyboard or mouse.
+
 ## USB host
 
 | Fact | Confidence | Evidence |

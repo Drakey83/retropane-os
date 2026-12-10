@@ -1,0 +1,601 @@
+//! The host's link layer for the Bluetooth images (ADR-0033 P-S3, P-S4):
+//! the radio's ACL buffers counted, a device found by its Class of Device,
+//! paged and paired, its link authenticated and encrypted before any
+//! channel, L2CAP's signalling answered, frames sent in the radio's pieces
+//! and put back together, echo answers counted. Moved out of `rp-bthid`
+//! so the keyboard, controller and headset images use one copy.
+
+use core::fmt::Write;
+
+use rp_bt::Addr;
+use rp_bt::acl::{self, Reassembly};
+use rp_bt::allow::Transport;
+use rp_bt::conn::{self, Bonds, Links, Note, Pairing};
+use rp_bt::inquiry::{Do, Inquiry};
+use rp_bt::l2cap::{self, Link};
+use rp_drv_brf6150::{Error, Port, h4, hci};
+use rp_hal_pxa27x::rt;
+
+use crate::{PACKET, Shown, Uart, ask, us_since};
+
+/// One L2CAP frame put back together (the BRF6150's ACL packets are far
+/// smaller; L2CAP's default MTU is 672).
+pub const FRAME: usize = 1024;
+/// ADR-0033 P3's notice (the owner's fix 5), shown before every PIN
+/// pairing on the built-in radio.
+pub const PIN_NOTICE: &str = "Pair somewhere private. Anyone who recorded this pairing can read everything this device ever sends over it: your typing, your passwords and your voice calls.";
+/// HCI_Read_Buffer_Size.
+const READ_BUFFER_SIZE: u16 = 0x1005;
+/// HCI's Number Of Completed Packets event (the radio's buffers freed).
+const EV_COMPLETED: u8 = 0x13;
+/// HCI_Disconnect's reason: the user ended the connection.
+const USER_ENDED: u8 = 0x13;
+
+/// The one bond of a run, in memory only (bonds on the card come with
+/// ADR-0033 R6's encrypted store).
+pub struct Ram(pub Option<(Addr, [u8; 16])>);
+
+impl Bonds for Ram {
+    fn key(&self, a: &Addr) -> Option<[u8; 16]> {
+        self.0.and_then(|(b, k)| (b == *a).then_some(k))
+    }
+    fn keep(&mut self, a: &Addr, k: &[u8; 16]) {
+        self.0 = Some((*a, *k));
+    }
+}
+
+/// A device found by [`Host::find`].
+#[derive(Clone, Copy, Debug)]
+pub struct Found<K> {
+    /// Its address.
+    pub addr: Addr,
+    /// Its page-scan repetition mode, for a short page.
+    pub scan_mode: u8,
+    /// Its clock offset, for a short page.
+    pub clock: u16,
+    /// What the caller's `pick` made of its class.
+    pub kind: K,
+}
+
+/// What one packet from the radio brought.
+#[derive(Default)]
+pub struct Polled {
+    /// The links' notes (connected, bonded, secure, refused, gone).
+    pub notes: [Option<Note>; 4],
+    /// L2CAP's channel notes (opened, closed, refused).
+    pub channels: [Option<l2cap::Note>; 4],
+    /// A whole frame on a channel other than signalling: its CID and
+    /// length (the bytes are in the caller's frame buffer).
+    pub data: Option<(u16, usize)>,
+    /// The radio's buffers this packet freed.
+    pub completed: u16,
+}
+
+/// The host's state for one link.
+pub struct Host {
+    /// The links (pairing, authentication, encryption).
+    pub links: Links<2>,
+    /// The bond made, in memory only.
+    pub bonds: Ram,
+    /// L2CAP's channels on the link.
+    pub l2cap: Link<4>,
+    frames: Reassembly<FRAME>,
+    /// The last packet from the radio.
+    pub pkt: [u8; PACKET],
+    out: [u8; 300],
+    acl: [u8; 300],
+    /// The link's handle, once connected.
+    pub handle: Option<u16>,
+    /// The radio's ACL payload size.
+    pub acl_max: usize,
+    /// The radio's free ACL buffers.
+    pub credits: u16,
+    /// Echo answers seen.
+    pub echo_back: u32,
+    /// Their bytes.
+    pub echo_bytes: u64,
+    /// Signalling commands the device refused.
+    pub echo_refused: u32,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Host {
+    /// Nothing connected (built at compile time: its buffers belong in a
+    /// `static`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            links: Links::new(),
+            bonds: Ram(None),
+            l2cap: Link::new(Transport::BuiltIn),
+            frames: Reassembly::new(),
+            pkt: [0; PACKET],
+            out: [0; 300],
+            acl: [0; 300],
+            handle: None,
+            acl_max: 0,
+            credits: 0,
+            echo_back: 0,
+            echo_bytes: 0,
+            echo_refused: 0,
+        }
+    }
+
+    /// The radio's address and ACL buffers, reported; false if either
+    /// isn't read or the buffers can't carry L2CAP's signalling.
+    #[inline(never)]
+    pub fn start(&mut self, out: &mut dyn Write, port: &mut Uart) -> bool {
+        match ask(port, hci::READ_BD_ADDR, &mut self.pkt) {
+            Ok(b) if b.len() >= 6 => {
+                let mut a = [0u8; 6];
+                a.copy_from_slice(&b[..6]);
+                let _ = writeln!(out, "  the radio's address {}", Shown(&a));
+            }
+            other => {
+                let _ = writeln!(out, "  no address: {other:?}");
+                return false;
+            }
+        }
+        match ask(port, READ_BUFFER_SIZE, &mut self.pkt) {
+            Ok(b) if b.len() >= 7 => {
+                self.acl_max = usize::from(u16::from_le_bytes([b[0], b[1]]));
+                self.credits = u16::from_le_bytes([b[3], b[4]]);
+                let _ = writeln!(
+                    out,
+                    "  ACL: {} buffers of {} bytes",
+                    self.credits, self.acl_max
+                );
+            }
+            other => {
+                let _ = writeln!(out, "  no buffer size: {other:?}");
+                return false;
+            }
+        }
+        if self.acl_max < 48 || self.credits == 0 {
+            let _ = writeln!(out, "  too small to carry L2CAP's signalling");
+            return false;
+        }
+        true
+    }
+
+    /// Up to `looks` inquiries (5.12 s each) until `pick` takes a class:
+    /// the nearest such device (each one `pick` takes is listed as
+    /// `label` names it).
+    #[inline(never)]
+    pub fn find<K: Copy>(
+        out: &mut dyn Write,
+        port: &mut Uart,
+        looks: u32,
+        pick: &dyn Fn(u32) -> Option<K>,
+        label: &dyn Fn(K) -> &'static str,
+    ) -> Option<Found<K>> {
+        let mut buf = [0u8; 260];
+        let mut cmd = [0u8; 16];
+        for look in 1..=looks {
+            let mut q = Inquiry::new();
+            let t0 = rt::ticks();
+            let ms = || (us_since(t0) / 1000) as u32;
+            let mut d = q.start(&mut cmd);
+            loop {
+                match d {
+                    Do::Send(n) => {
+                        if port.send(&cmd[..n]).is_err() {
+                            let _ = writeln!(out, "  the radio is gone");
+                            return None;
+                        }
+                    }
+                    Do::Done => break,
+                    Do::Failed(s) => {
+                        let _ = writeln!(out, "  the inquiry refused: status {s:#04x}");
+                        return None;
+                    }
+                    Do::Changed | Do::Wait => {}
+                }
+                if ms() > 20_000 {
+                    break;
+                }
+                d = match port.packet(&mut buf, 50) {
+                    Ok(n) => q.on_event(&buf[..n], ms(), &mut cmd),
+                    Err(Error::Port) => q.on_tick(ms(), &mut cmd),
+                    Err(e) => {
+                        let _ = writeln!(out, "  receive: {e:?}");
+                        return None;
+                    }
+                };
+            }
+            let mut best = None;
+            for dv in q.devices() {
+                let f = &dv.found;
+                let Some(kind) = pick(f.class) else { continue };
+                let _ = writeln!(
+                    out,
+                    "  a {}: {} \"{}\" class {:06X} {} dBm",
+                    label(kind),
+                    Shown(&f.addr),
+                    dv.name().unwrap_or(""),
+                    f.class,
+                    f.rssi.map_or(0, i16::from)
+                );
+                // the list is nearest first: the first one wins
+                best.get_or_insert(Found {
+                    addr: f.addr,
+                    scan_mode: f.scan_mode,
+                    clock: f.clock,
+                    kind,
+                });
+            }
+            if best.is_some() {
+                return best;
+            }
+            let _ = writeln!(
+                out,
+                "  look {look} of {looks}: {} devices, none of these yet",
+                q.devices().count()
+            );
+        }
+        let _ = writeln!(out, "  none found: is it in pairing mode?");
+        None
+    }
+
+    /// Pages `f` and pairs with `pin`, serving the radio until the link is
+    /// authenticated and encrypted (true) or `limit_ms` passes, the link
+    /// goes or the device refuses (false). `frame` takes any channel data
+    /// meanwhile (there is none before the link is secure).
+    #[inline(never)]
+    pub fn pair<K>(
+        &mut self,
+        out: &mut dyn Write,
+        port: &mut Uart,
+        f: &Found<K>,
+        pin: &[u8],
+        limit_ms: u64,
+        frame: &mut [u8; FRAME],
+    ) -> bool {
+        let _ = writeln!(out, "  {PIN_NOTICE}");
+        let mut p = [0u8; 16];
+        let len = pin.len().min(16);
+        p[..len].copy_from_slice(&pin[..len]);
+        self.links.pair(Some(Pairing {
+            addr: Some(f.addr),
+            pin: p,
+            len: len as u8,
+        }));
+        let n = match self
+            .links
+            .connect(&f.addr, f.scan_mode, Some(f.clock), &mut self.out)
+        {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = writeln!(out, "  could not page it: {e:?}");
+                return false;
+            }
+        };
+        if port.send(&self.out[..n]).is_err() {
+            let _ = writeln!(out, "  the radio is gone");
+            return false;
+        }
+        let t0 = rt::ticks();
+        while us_since(t0) / 1000 < limit_ms {
+            let Some(got) = self.poll(port, 50, frame) else {
+                continue;
+            };
+            for note in got.notes.into_iter().flatten() {
+                match note {
+                    Note::Connected(handle, a) => {
+                        let _ = writeln!(
+                            out,
+                            "  connected to {} (handle {handle:#05x}): authenticating",
+                            Shown(&a)
+                        );
+                    }
+                    Note::Bonded(a) => {
+                        let _ = writeln!(
+                            out,
+                            "  paired with {}: a link key kept (in memory only)",
+                            Shown(&a)
+                        );
+                    }
+                    Note::Secure(..) => {
+                        let _ = writeln!(out, "  the link is authenticated and encrypted");
+                        return true;
+                    }
+                    Note::Refused(a, why) => {
+                        let _ = writeln!(out, "  {} turned away: reason {why:#04x}", Shown(&a));
+                        return false;
+                    }
+                    Note::Gone(handle, why) => {
+                        let _ = writeln!(
+                            out,
+                            "  the link went (handle {handle:#05x}, reason {why:#04x})"
+                        );
+                        return false;
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  not paired in {} s (a wrong PIN, or it left pairing mode)",
+            us_since(t0) / 1_000_000
+        );
+        false
+    }
+
+    /// Asks the device for a channel to `psm`: this host's CID.
+    pub fn open(&mut self, port: &mut Uart, psm: u16) -> Result<u16, l2cap::Error> {
+        let (cid, n) = self.l2cap.connect(psm, &mut self.out)?;
+        let sig = self.out;
+        self.send(port, l2cap::SIGNALLING, &sig[..n]);
+        Ok(cid)
+    }
+
+    /// Closes this host's channel `cid`.
+    pub fn close(&mut self, port: &mut Uart, cid: u16) {
+        if let Ok(n) = self.l2cap.disconnect(cid, &mut self.out) {
+            let sig = self.out;
+            self.send(port, l2cap::SIGNALLING, &sig[..n]);
+        }
+    }
+
+    /// Sends `payload` on the device's channel `cid` of this host's
+    /// channel `ours` (nothing if it isn't open).
+    pub fn send_on(&mut self, port: &mut Uart, ours: u16, payload: &[u8]) {
+        if let Some((remote, _)) = self.l2cap.remote(ours) {
+            self.send(port, remote, payload);
+        }
+    }
+
+    /// Sends one L2CAP frame on the link (to the device's `cid`), in as
+    /// many ACL packets as the radio's size needs, each waiting up to a
+    /// second for a free buffer. Packets read while waiting count their
+    /// freed buffers and echo answers; anything else in them is lost, so
+    /// callers keep their sends inside the radio's buffers.
+    pub fn send(&mut self, port: &mut Uart, cid: u16, payload: &[u8]) {
+        let Some(handle) = self.handle else { return };
+        let mut k = 0;
+        while let Some(n) = acl::piece(handle, cid, payload, self.acl_max, k, &mut self.acl) {
+            let t0 = rt::ticks();
+            while self.credits == 0 && us_since(t0) < 1_000_000 {
+                if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
+                    self.credits = self.credits.saturating_add(completed(&self.pkt[..m]));
+                    let pkt = self.pkt;
+                    if let Ok(a) = acl::read(&pkt[..m])
+                        && let Ok(Some((l2cap::SIGNALLING, p))) = self.frames.push(&a)
+                    {
+                        count_echoes(
+                            &mut self.echo_back,
+                            &mut self.echo_bytes,
+                            &mut self.echo_refused,
+                            p,
+                        );
+                    }
+                }
+            }
+            self.credits = self.credits.saturating_sub(1);
+            let _ = port.send(&self.acl[..n]);
+            k += 1;
+        }
+    }
+
+    /// Reads one packet (waiting up to `ms`): events to the links (their
+    /// answers sent), signalling to L2CAP once the link is secure, any
+    /// other whole frame into `frame` for the caller. `None` when nothing
+    /// came.
+    pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
+        let n = match port.framed(&mut self.pkt, ms) {
+            Ok(Some(n)) => n,
+            _ => return None,
+        };
+        let mut got = Polled::default();
+        match self.pkt[0] {
+            h4::EVENT => {
+                got.completed = completed(&self.pkt[..n]);
+                self.credits = self.credits.saturating_add(got.completed);
+                let mut k = 0;
+                let pkt = self.pkt;
+                let notes = &mut got.notes;
+                let m = self
+                    .links
+                    .event(&pkt[..n], &mut self.bonds, &mut self.out, &mut |note| {
+                        if let Some(s) = notes.get_mut(k) {
+                            *s = Some(note);
+                            k += 1;
+                        }
+                    })
+                    .unwrap_or(0);
+                if m > 0 {
+                    let _ = port.send(&self.out[..m]);
+                }
+                for note in got.notes.iter().flatten() {
+                    match *note {
+                        Note::Connected(h, _) => self.handle = Some(h),
+                        Note::Gone(h, _) if Some(h) == self.handle => self.handle = None,
+                        _ => {}
+                    }
+                }
+            }
+            h4::ACL => {
+                let pkt = self.pkt;
+                let Ok(a) = acl::read(&pkt[..n]) else {
+                    return Some(got);
+                };
+                if Some(a.handle) != self.handle {
+                    return Some(got);
+                }
+                let Ok(Some((cid, payload))) = self.frames.push(&a) else {
+                    return Some(got);
+                };
+                let len = payload.len().min(FRAME);
+                frame[..len].copy_from_slice(&payload[..len]);
+                if cid != l2cap::SIGNALLING {
+                    got.data = Some((cid, len));
+                    return Some(got);
+                }
+                // no channel before the link is secure
+                if !self.links.secure(a.handle) {
+                    return Some(got);
+                }
+                count_echoes(
+                    &mut self.echo_back,
+                    &mut self.echo_bytes,
+                    &mut self.echo_refused,
+                    &frame[..len],
+                );
+                let mut k = 0;
+                let chans = &mut got.channels;
+                let m = self
+                    .l2cap
+                    .signal(&frame[..len], &mut self.out, &mut |note| {
+                        if let Some(s) = chans.get_mut(k) {
+                            *s = Some(note);
+                            k += 1;
+                        }
+                    })
+                    .unwrap_or(0);
+                if m > 0 {
+                    let sig = self.out;
+                    self.send(port, l2cap::SIGNALLING, &sig[..m]);
+                }
+            }
+            _ => {}
+        }
+        Some(got)
+    }
+
+    /// Ends the link (HCI Disconnect, the user's reason).
+    pub fn disconnect(&mut self, out: &mut dyn Write, port: &mut Uart) {
+        if let Some(handle) = self.handle.take() {
+            let [lo, hi] = handle.to_le_bytes();
+            if let Some(n) =
+                rp_drv_brf6150::command(conn::op::DISCONNECT, &[lo, hi, USER_ENDED], &mut self.out)
+            {
+                let _ = port.send(&self.out[..n]);
+            }
+            let _ = writeln!(out, "  the link closed");
+        }
+    }
+
+    /// An echo request of `n` bytes (at most [`FRAME`] less its header)
+    /// sent on signalling with `id`.
+    pub fn echo(&mut self, port: &mut Uart, id: u8, n: usize, buf: &mut [u8; FRAME]) {
+        let n = n.min(FRAME - 4);
+        buf[0] = l2cap::code::ECHO_REQ;
+        buf[1] = id;
+        buf[2..4].copy_from_slice(&(n as u16).to_le_bytes());
+        for (i, x) in buf[4..4 + n].iter_mut().enumerate() {
+            *x = i as u8;
+        }
+        self.send(port, l2cap::SIGNALLING, &buf[..4 + n]);
+    }
+}
+
+/// The buffers a Number Of Completed Packets event freed (0 for any other
+/// packet).
+fn completed(p: &[u8]) -> u16 {
+    let mut n = 0u16;
+    if let [h4::EVENT, EV_COMPLETED, _, count, rest @ ..] = p {
+        for i in 0..usize::from(*count) {
+            if let Some(c) = rest.get(4 * i + 2..4 * i + 4) {
+                n = n.saturating_add(u16::from_le_bytes([c[0], c[1]]));
+            }
+        }
+    }
+    n
+}
+
+/// Echo answers and refusals in a signalling frame, counted.
+fn count_echoes(back: &mut u32, bytes: &mut u64, refused: &mut u32, mut p: &[u8]) {
+    while let [code, _, lo, hi, rest @ ..] = p {
+        let len = usize::from(u16::from_le_bytes([*lo, *hi]));
+        match *code {
+            l2cap::code::ECHO_RSP => {
+                *back += 1;
+                *bytes += len as u64;
+            }
+            l2cap::code::REJECT => *refused += 1,
+            _ => {}
+        }
+        p = rest.get(len..).unwrap_or(&[]);
+    }
+}
+
+/// The stream measurement (ADR-0033 P-S4's question before a headset):
+/// L2CAP echoes sent back to back for `ms`, at most `in_flight`
+/// unanswered, at the largest of `sizes` the device answers; reported
+/// against `need_kbps`. `frame` is the caller's frame buffer.
+#[inline(never)]
+pub fn stream(
+    out: &mut dyn Write,
+    port: &mut Uart,
+    h: &mut Host,
+    (ms, in_flight, sizes, need_kbps): (u64, u32, &[usize], u64),
+    frame: &mut [u8; FRAME],
+    req: &mut [u8; FRAME],
+) {
+    let mut id = 0x80u8;
+    let next = |id: &mut u8| {
+        *id = id.wrapping_add(1).max(0x80);
+        *id
+    };
+    let mut size = 0;
+    for &n in sizes {
+        let (back, refused) = (h.echo_back, h.echo_refused);
+        let i = next(&mut id);
+        h.echo(port, i, n, req);
+        let t0 = rt::ticks();
+        while h.echo_back == back && h.echo_refused == refused && us_since(t0) < 1_000_000 {
+            let _ = h.poll(port, 20, frame);
+        }
+        if h.echo_back > back {
+            size = n;
+            break;
+        }
+        let _ = writeln!(
+            out,
+            "  a {n}-byte echo {}",
+            if h.echo_refused > refused {
+                "refused"
+            } else {
+                "not answered"
+            }
+        );
+    }
+    if size == 0 {
+        let _ = writeln!(out, "  no echo answered: not measured");
+        return;
+    }
+    let (back0, bytes0) = (h.echo_back, h.echo_bytes);
+    let mut sent = 0u32;
+    let t0 = rt::ticks();
+    while us_since(t0) / 1000 < ms && h.handle.is_some() {
+        if sent - (h.echo_back - back0) < in_flight {
+            let i = next(&mut id);
+            h.echo(port, i, size, req);
+            sent += 1;
+        }
+        let _ = h.poll(port, 2, frame);
+    }
+    let us = us_since(t0).max(1);
+    let back = h.echo_back - back0;
+    let out_kbps = u64::from(sent) * size as u64 * 8 * 1000 / us;
+    let back_kbps = (h.echo_bytes - bytes0) * 8 * 1000 / us;
+    let _ = writeln!(
+        out,
+        "  {size}-byte echoes: {sent} sent, {back} answered in {} ms: {out_kbps} kbps out, {back_kbps} kbps back",
+        us / 1000
+    );
+    let _ = writeln!(
+        out,
+        "  headphones need about {need_kbps} kbps out: {} (the answers share the line, so a stream alone gets more)",
+        if out_kbps >= need_kbps {
+            "enough"
+        } else {
+            "short of it"
+        }
+    );
+}

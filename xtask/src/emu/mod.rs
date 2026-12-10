@@ -40,7 +40,11 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // GPIO89 the ACX100's active-high reset, the chip's memory map, received
 // frames chained in blocks, the level byte; the BRF6150 silent until its
 // reset line is pulsed, Hardware Error 0x06 after 0xFF36.
-pub const QEMU_RELEASE: &str = "rp-v0.45.0";
+// rp-v0.46.0 (2026-12-09, ADR-0033 P-S3, P-S4): the BRF6150's connections:
+// one link to a keyboard, a game controller (chardev id `btpad`) or an A2DP
+// headset; legacy pairing, encryption, L2CAP, SDP, HIDP, echo, an AVDTP
+// sink checking every SBC frame (emu-bthid, emu-bta2dp).
+pub const QEMU_RELEASE: &str = "rp-v0.46.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.

@@ -411,6 +411,8 @@ commands:
   emu-wifistart only Wi-Fi's second step's check (rp-wifistart, R569)
   emu-wifinet   only the Wi-Fi service alone (rp-wifinet, ADR-0041 S3)
   emu-btstart   only Bluetooth's first step's check (rp-btstart, TI's script)
+  emu-bthid     only Bluetooth's keyboard and controller step's check (rp-bthid, P-S3)
+  emu-bta2dp    only Bluetooth's sound step's check (rp-bta2dp, P-S4)
   emu-kernel-loader the kernel's device build (G5) under the loader
   emu-screen-measure the colorimeter patches' check (rp-screen-measure driven
             by a measurement program: steps on time, the table switched, a
@@ -637,6 +639,8 @@ fn main() -> ExitCode {
         | "emu-wifistart"
         | "emu-wifinet"
         | "emu-btstart"
+        | "emu-bthid"
+        | "emu-bta2dp"
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
@@ -1303,6 +1307,8 @@ fn run_step(step: &str) -> Result {
         "emu-wifistart" => cross().and_then(|()| emu::boot_loader_wifistart(&workspace_root())),
         "emu-wifinet" => cross().and_then(|()| emu::boot_loader_wifinet(&workspace_root())),
         "emu-btstart" => cross().and_then(|()| emu::boot_loader_btstart(&workspace_root())),
+        "emu-bthid" => cross().and_then(|()| emu::boot_loader_bthid(&workspace_root())),
+        "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
@@ -1382,6 +1388,8 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_wifiprobe", emu::boot_loader_wifiprobe),
                 ("boot_loader_wifistart", emu::boot_loader_wifistart),
                 ("boot_loader_btstart", emu::boot_loader_btstart),
+                ("boot_loader_bthid", emu::boot_loader_bthid),
+                ("boot_loader_bta2dp", emu::boot_loader_bta2dp),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),

@@ -1,0 +1,587 @@
+//! Bluetooth's sound step (ADR-0033 P-S4, docs/hw/bluetooth.md): the
+//! BRF6150 set up as `rp-btstart` proved (`rp-bt-x51v`), then a headset
+//! found by its Class of Device, paired with its fixed PIN, its link
+//! authenticated and encrypted before any channel opens, its A2DP sink
+//! found in its SDP record, SBC agreed over AVDTP (a bitpool range, not one
+//! value), the media channel opened and a quiet chime (5% of full scale,
+//! the owner's test volume) streamed for 10 seconds; what the stream did
+//! (packets, rate, the bitpool's range as the radio's queue steered it,
+//! the encoder's share of the processor) is reported.
+//!
+//! Rule 0 (rp-bt's `avdtp` and `a2dp`, `rp-sbc`):
+//! - Windows Mobile's and Widcomm's sources agree one bitpool for the whole
+//!   stream, so a busy air breaks the sound up or the bitpool stays low all
+//!   the time; ours agrees a range and steps the bitpool down while the
+//!   radio's queue grows and back up once it clears, frame by frame.
+//! - Their packets carry a fixed number of frames; ours fill each packet to
+//!   the headset's channel size (fewer headers on a 1.2 radio's air).
+//! - Their link is unencrypted unless the headset asks; ours is always
+//!   authenticated and encrypted before a channel opens.
+
+#![cfg_attr(target_os = "none", no_std, no_main)]
+#![forbid(unsafe_code)]
+
+/// Printed once everything was reported.
+pub const MARKER: &str = "RETROPANE-BTA2DP-OK";
+
+/// Whether a Class of Device is something to play to: major class 4
+/// (audio/video) with a minor class of headset (1), hands-free (2),
+/// loudspeaker (5), headphones (6), portable audio (7), car audio (8) or
+/// hi-fi (10).
+#[must_use]
+pub const fn is_audio_sink(class: u32) -> bool {
+    (class >> 8) & 0x1F == 4 && matches!((class >> 2) & 0x3F, 1 | 2 | 5 | 6 | 7 | 8 | 10)
+}
+
+/// A headset's PIN: it has no keys, so it answers legacy pairing with its
+/// fixed one, "0000" on nearly every headset.
+pub const HEADSET_PIN: &[u8; 4] = b"0000";
+
+/// The test's level: 5% of full scale (the owner's rule, every device
+/// test at 5%).
+pub const LEVEL: i32 = 32_767 * 5 / 100;
+
+/// One sample of a sine at `phase` (a whole turn is 2^32), in Q15: a
+/// parabola per half turn (about 3% harmonics, plenty for a test chime and
+/// no table).
+#[must_use]
+pub const fn sine(phase: u32) -> i32 {
+    let x = (phase >> 17) as i64; // 0..32767 a turn
+    let half = x & 0x3FFF;
+    let y = (half * (16_384 - half)) >> 11;
+    let y = if y > 32_767 { 32_767 } else { y };
+    if x >= 16_384 { -(y as i32) } else { y as i32 }
+}
+
+/// The chime's notes (C5, E5, G5, C6) as phase steps a sample at 44.1 kHz.
+pub const NOTES: [u32; 4] = [
+    (523.25 * 4_294_967_296.0 / 44_100.0) as u32,
+    (659.26 * 4_294_967_296.0 / 44_100.0) as u32,
+    (783.99 * 4_294_967_296.0 / 44_100.0) as u32,
+    (1046.5 * 4_294_967_296.0 / 44_100.0) as u32,
+];
+
+#[cfg(target_os = "none")]
+mod image {
+    use core::fmt::Write;
+
+    use rp_bt::a2dp::Stream;
+    use rp_bt::allow::psm;
+    use rp_bt::avdtp::{Note as Av, Sbc, Source};
+    use rp_bt::conn::Note;
+    use rp_bt::{l2cap, sdp};
+    use rp_bt_x51v::host::{FRAME, Host, Polled};
+    use rp_bt_x51v::{Uart, bring_up, us_since};
+    use rp_drv_mbx_display::Display;
+    use rp_drv_mbx_display::console::Console;
+    use rp_hal_pxa27x::rt;
+    use rp_hal_x51v::MBX_VRAM_SIZE;
+    use rp_hal_x51v::devices;
+
+    use super::{HEADSET_PIN, LEVEL, MARKER, NOTES, is_audio_sink, sine};
+
+    rp_image::entry!(main);
+
+    /// Steps shown on the screen.
+    const STEPS: u32 = 11;
+    /// How many inquiries look for a headset (5.12 s each).
+    const LOOKS: u32 = 6;
+    /// How long pairing may take.
+    const PAIR_MS: u64 = 60_000;
+    /// How long finding the sink and agreeing the stream may take.
+    const AGREE_MS: u64 = 30_000;
+    /// How long the chime plays.
+    const PLAY_MS: u64 = 10_000;
+    /// Each note's length.
+    const NOTE_SAMPLES: u32 = 44_100 / 2;
+    /// Samples (stereo pairs) made at a time.
+    const CHUNK: usize = 128;
+
+    /// Where the stream is.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Stage {
+        /// The headset's SDP record being read.
+        Describing,
+        /// AVDTP agreeing the stream.
+        Agreeing,
+        /// Streaming.
+        Streaming,
+        /// Over: the link gone, or a refusal.
+        Over,
+    }
+
+    /// The image's state, in a `static`.
+    struct State {
+        host: Host,
+        frame: [u8; FRAME],
+        source: Source,
+        stream: Option<Stream>,
+        stage: Stage,
+        /// This host's CIDs for SDP, AVDTP's signalling and its media.
+        sdp: Option<u16>,
+        sig: Option<u16>,
+        media: Option<u16>,
+        /// The sink's PSM (from its record), the media channel's MTU, the
+        /// agreed settings.
+        avdtp: u16,
+        mtu: u16,
+        sbc: Option<Sbc>,
+        /// SDP's attribute lists as they come, and its transaction.
+        lists: [u8; FRAME],
+        have: usize,
+        tid: u16,
+        /// The stream's random identifier (RTP's SSRC).
+        ssrc: u32,
+    }
+
+    impl State {
+        const fn new() -> Self {
+            Self {
+                host: Host::new(),
+                frame: [0; FRAME],
+                source: Source::new(),
+                stream: None,
+                stage: Stage::Describing,
+                sdp: None,
+                sig: None,
+                media: None,
+                avdtp: 0,
+                mtu: 0,
+                sbc: None,
+                lists: [0; FRAME],
+                have: 0,
+                tid: 0,
+                ssrc: 0,
+            }
+        }
+    }
+
+    static STATE: rt::Global<State> = rt::Global::new(State::new());
+
+    fn main() -> ! {
+        rt::init_mmu();
+        let Some((regs, vram)) = rp_image::take_mbx() else {
+            rp_image::fail("no display")
+        };
+        let (plane, _) = Display::new(regs).adopt(MBX_VRAM_SIZE as usize);
+        let end = plane.offset + plane.stride * usize::from(plane.height);
+        let mut con = Console::new(
+            &mut vram[plane.offset..end],
+            plane.stride,
+            (0, 0),
+            (480, 640),
+            2,
+            (0xFFFF, 0x0000),
+        );
+        let mut out = Tee(&mut con);
+        let _ = writeln!(out, "RetroPane Bluetooth sound");
+        let Some(mut port) = bring_up(&mut out, STEPS) else {
+            finish()
+        };
+        STATE.with(|s| run(&mut out, &mut port, s));
+        finish()
+    }
+
+    /// Steps 6 to 11.
+    #[inline(never)]
+    fn run(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+        // 6. The radio's address and buffers.
+        let _ = writeln!(out, "step 6 of {STEPS}: the radio's address and buffers");
+        if !s.host.start(out, port) {
+            return;
+        }
+
+        // 7. A headset in range.
+        let _ = writeln!(out, "step 7 of {STEPS}: a headset in range");
+        let _ = writeln!(out, "  put the headset in Bluetooth pairing mode now");
+        let pick = |class: u32| is_audio_sink(class).then_some(());
+        let label = |(): ()| "headset";
+        let Some(found) = Host::find(out, port, LOOKS, &pick, &label) else {
+            return;
+        };
+        // RTP's SSRC need only differ from other streams': the cycle
+        // counter and the headset's address
+        s.ssrc = rt::ticks()
+            ^ u32::from_le_bytes([found.addr[0], found.addr[1], found.addr[2], found.addr[3]]);
+
+        // 8. Pairing.
+        let _ = writeln!(
+            out,
+            "step 8 of {STEPS}: pairing (a headset's fixed PIN {}; the link is still encrypted)",
+            core::str::from_utf8(HEADSET_PIN).unwrap_or("?")
+        );
+        if !s
+            .host
+            .pair(out, port, &found, HEADSET_PIN, PAIR_MS, &mut s.frame)
+        {
+            return;
+        }
+
+        // 9. Its sink, from SDP.
+        let _ = writeln!(out, "step 9 of {STEPS}: its A2DP sink");
+        s.stage = Stage::Describing;
+        match s.host.open(port, psm::SDP) {
+            Ok(c) => s.sdp = Some(c),
+            Err(e) => {
+                let _ = writeln!(out, "  SDP's channel: {e:?}");
+                return;
+            }
+        }
+        let t0 = rt::ticks();
+        while s.stage == Stage::Describing && us_since(t0) / 1000 < AGREE_MS {
+            serve(out, port, s, 50);
+        }
+        if s.stage != Stage::Agreeing {
+            let _ = writeln!(out, "  no sink found");
+            s.host.disconnect(out, port);
+            return;
+        }
+
+        // 10. The stream agreed (AVDTP).
+        let _ = writeln!(
+            out,
+            "step 10 of {STEPS}: the stream agreed (AVDTP on PSM {:#06x})",
+            s.avdtp
+        );
+        match s.host.open(port, s.avdtp) {
+            Ok(c) => s.sig = Some(c),
+            Err(e) => {
+                let _ = writeln!(out, "  AVDTP's channel: {e:?}");
+                s.host.disconnect(out, port);
+                return;
+            }
+        }
+        let t1 = rt::ticks();
+        while s.stage == Stage::Agreeing && us_since(t1) / 1000 < AGREE_MS {
+            serve(out, port, s, 50);
+        }
+        if s.stage != Stage::Streaming {
+            let _ = writeln!(out, "  the stream wasn't agreed");
+            s.host.disconnect(out, port);
+            return;
+        }
+
+        // 11. The chime.
+        let _ = writeln!(
+            out,
+            "step 11 of {STEPS}: a chime for 10 seconds at 5% volume (C, E, G, high C)"
+        );
+        play(out, port, s);
+        let State {
+            host, source, sig, ..
+        } = s;
+        if let Some(c) = *sig {
+            source.close(&mut |b| host.send_on(port, c, b));
+            let t2 = rt::ticks();
+            while us_since(t2) < 300_000 {
+                serve(out, port, s, 20);
+            }
+        }
+        s.host.disconnect(out, port);
+    }
+
+    /// One packet from the radio served.
+    fn serve(out: &mut dyn Write, port: &mut Uart, s: &mut State, ms: u32) -> u16 {
+        let Some(got) = s.host.poll(port, ms, &mut s.frame) else {
+            return 0;
+        };
+        on_polled(out, port, s, &got);
+        got.completed
+    }
+
+    fn on_polled(out: &mut dyn Write, port: &mut Uart, s: &mut State, got: &Polled) {
+        for note in got.notes.iter().flatten() {
+            if let Note::Gone(handle, why) = *note {
+                let _ = writeln!(
+                    out,
+                    "  the link went (handle {handle:#05x}, reason {why:#04x})"
+                );
+                s.stage = Stage::Over;
+            }
+        }
+        for note in got.channels.iter().flatten() {
+            on_channel(out, port, s, *note);
+        }
+        let Some((cid, len)) = got.data else { return };
+        if Some(cid) == s.sdp {
+            sdp_piece(out, port, s, len);
+        } else if Some(cid) == s.sig {
+            let State {
+                host,
+                source,
+                frame,
+                sig,
+                ..
+            } = s;
+            let c = sig.unwrap_or(0);
+            let note = source.input(&frame[..len], &mut |b| host.send_on(port, c, b));
+            on_avdtp(out, port, s, note);
+        }
+    }
+
+    /// What AVDTP's answer meant.
+    fn on_avdtp(out: &mut dyn Write, port: &mut Uart, s: &mut State, note: Av) {
+        match note {
+            Av::Configured(c) => {
+                let _ = writeln!(
+                    out,
+                    "  SBC agreed: rate and mode {:#04x}, blocks and bands {:#04x}, bitpool {}-{}",
+                    c.freq_mode, c.blocks_bands, c.min, c.max
+                );
+                s.sbc = Some(c);
+            }
+            Av::MediaChannel => match s.host.open(port, s.avdtp) {
+                Ok(c) => s.media = Some(c),
+                Err(e) => {
+                    let _ = writeln!(out, "  the media channel: {e:?}");
+                    s.stage = Stage::Over;
+                }
+            },
+            Av::Streaming => {
+                let _ = writeln!(out, "  streaming");
+                s.stage = Stage::Streaming;
+            }
+            Av::Suspended => {
+                let _ = writeln!(out, "  the headset paused the stream");
+            }
+            Av::Closed | Av::Failed => {
+                let _ = writeln!(out, "  the stream ended ({note:?})");
+                s.stage = Stage::Over;
+            }
+            Av::Nothing => {}
+        }
+    }
+
+    /// A channel's note: AVDTP's signalling open begins the agreement; the
+    /// media channel open starts the stream.
+    fn on_channel(out: &mut dyn Write, port: &mut Uart, s: &mut State, note: l2cap::Note) {
+        match note {
+            l2cap::Note::Opened { cid, psm, mtu } => {
+                let _ = writeln!(
+                    out,
+                    "  channel {psm:#06x} open (ours {cid:#06x}, its MTU {mtu})"
+                );
+                if Some(cid) == s.sdp {
+                    s.have = 0;
+                    ask_sdp(port, s, &[]);
+                    return;
+                }
+                let State { host, source, .. } = s;
+                if Some(cid) == s.sig {
+                    source.begin(&mut |b| host.send_on(port, cid, b));
+                } else if Some(cid) == s.media {
+                    s.mtu = mtu;
+                    if let Some(c) = s.sig {
+                        source.start(&mut |b| host.send_on(port, c, b));
+                    }
+                }
+            }
+            l2cap::Note::Closed { cid } => {
+                let _ = writeln!(out, "  channel {cid:#06x} closed");
+                if Some(cid) == s.sig || Some(cid) == s.media {
+                    s.stage = Stage::Over;
+                }
+            }
+            l2cap::Note::Refused { psm, result } => {
+                let _ = writeln!(out, "  channel {psm:#06x} refused: {result:#06x}");
+                s.stage = Stage::Over;
+            }
+        }
+    }
+
+    /// Asks the headset's SDP server for its audio sink record.
+    #[inline(never)]
+    fn ask_sdp(port: &mut Uart, s: &mut State, cont: &[u8]) {
+        let Some(c) = s.sdp else { return };
+        s.tid = s.tid.wrapping_add(1);
+        let mut req = [0u8; 40];
+        if let Ok(n) = sdp::request(s.tid, sdp::uuid::AUDIO_SINK, 600, cont, &mut req) {
+            s.host.send_on(port, c, &req[..n]);
+        }
+    }
+
+    /// One SDP answer: kept, the next asked for, or the record read for
+    /// AVDTP's PSM and the channel closed.
+    #[inline(never)]
+    fn sdp_piece(out: &mut dyn Write, port: &mut Uart, s: &mut State, len: usize) {
+        let mut cont = [0u8; 17];
+        let cn = match sdp::response(&s.frame[..len], s.tid) {
+            Ok((piece, c)) if piece.len() <= s.lists.len() - s.have && c.len() <= cont.len() => {
+                s.lists[s.have..s.have + piece.len()].copy_from_slice(piece);
+                s.have += piece.len();
+                cont[..c.len()].copy_from_slice(c);
+                c.len()
+            }
+            other => {
+                let _ = writeln!(out, "  SDP: {:?}", other.map(|_| ()));
+                s.stage = Stage::Over;
+                return;
+            }
+        };
+        if cn > 0 {
+            ask_sdp(port, s, &cont[..cn]);
+            return;
+        }
+        let found = sdp::records(&s.lists[..s.have]).find_map(sdp::psm);
+        if let Some(c) = s.sdp.take() {
+            s.host.close(port, c);
+        }
+        match found {
+            Some(p) if p == psm::AVDTP => {
+                let _ = writeln!(out, "  an audio sink, AVDTP on PSM {p:#06x}");
+                s.avdtp = p;
+                s.stage = Stage::Agreeing;
+            }
+            Some(p) => {
+                let _ = writeln!(out, "  its sink names PSM {p:#06x}, not AVDTP's: refused");
+                s.stage = Stage::Over;
+            }
+            None => {
+                let _ = writeln!(out, "  no audio sink in its records");
+                s.stage = Stage::Over;
+            }
+        }
+    }
+
+    /// Step 11: the chime made at real time (44,100 stereo samples a
+    /// second), encoded, packed and sent; the radio served between chunks.
+    #[inline(never)]
+    fn play(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+        let (Some(sbc), Some(media)) = (s.sbc, s.media) else {
+            let _ = writeln!(out, "  nothing agreed to play");
+            return;
+        };
+        s.stream = Stream::new(&sbc, s.mtu, s.ssrc);
+        if s.stream.is_none() {
+            let _ = writeln!(out, "  rp-sbc can't encode the agreed settings");
+            return;
+        }
+        let mut pcm = [0i16; 2 * CHUNK];
+        let (mut made, mut phase) = (0u32, 0u32);
+        let (mut packets, mut bytes) = (0u32, 0u64);
+        let (mut push_us, mut send_us) = (0u64, 0u64);
+        let (mut low, mut high) = (u8::MAX, 0u8);
+        let mut behind_max = 0u64;
+        let t0 = rt::ticks();
+        while us_since(t0) / 1000 < PLAY_MS && s.stage == Stage::Streaming {
+            // samples due by now
+            let due = (us_since(t0) * 44_100 / 1_000_000) as u32;
+            if made + CHUNK as u32 > due {
+                let done = serve(out, port, s, 1);
+                if done > 0
+                    && let Some(st) = s.stream.as_mut()
+                {
+                    st.completed(done, (us_since(t0) / 1000) as u32);
+                }
+                continue;
+            }
+            behind_max = behind_max.max(u64::from(due - made) * 1_000_000 / 44_100);
+            for i in 0..CHUNK {
+                let n = made + i as u32;
+                let note = (n / NOTE_SAMPLES) as usize % NOTES.len();
+                let into = n % NOTE_SAMPLES;
+                // each note fades out across its half second
+                let env = (NOTE_SAMPLES - into) as i32 * 256 / NOTE_SAMPLES as i32;
+                phase = phase.wrapping_add(NOTES[note]);
+                let v = sine(phase) * LEVEL / 32_767 * env / 256;
+                pcm[2 * i] = v as i16;
+                pcm[2 * i + 1] = v as i16;
+            }
+            made += CHUNK as u32;
+            let State { host, stream, .. } = s;
+            let Some(st) = stream.as_mut() else { break };
+            let p0 = rt::ticks();
+            st.push(&pcm, &mut |pkt| {
+                let s0 = rt::ticks();
+                host.send_on(port, media, pkt);
+                send_us += us_since(s0);
+                packets += 1;
+                bytes += pkt.len() as u64;
+            });
+            push_us += us_since(p0);
+            low = low.min(st.bitpool());
+            high = high.max(st.bitpool());
+        }
+        let us = us_since(t0).max(1);
+        let encode_us = push_us.saturating_sub(send_us);
+        let _ = writeln!(
+            out,
+            "  {} s played: {made} samples, {packets} packets, {} kbps, bitpool {low}-{high}",
+            us / 1_000_000,
+            bytes * 8 * 1000 / us
+        );
+        let _ = writeln!(
+            out,
+            "  the encoder took {}.{}% of the processor, sending {}.{}%; at most {} ms behind",
+            encode_us * 100 / us,
+            encode_us * 1000 / us % 10,
+            send_us * 100 / us,
+            send_us * 1000 / us % 10,
+            behind_max / 1000
+        );
+        if s.stage != Stage::Streaming {
+            let _ = writeln!(out, "  the stream stopped early");
+        }
+    }
+
+    fn finish() -> ! {
+        let _ = writeln!(devices::RunLog, "{MARKER}");
+        if devices::loader_present() {
+            rt::delay_us(3_000_000);
+        }
+        rp_image::finish()
+    }
+
+    /// Writes to the screen and the run log.
+    struct Tee<'a, 'b>(&'a mut Console<'b>);
+
+    impl Write for Tee<'_, '_> {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let _ = self.0.write_str(s);
+            devices::log_write(s.as_bytes());
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::{LEVEL, NOTES, is_audio_sink, sine};
+
+    #[test]
+    fn audio_sinks_are_known_by_their_class() {
+        // a headset (0x240404), headphones (0x240418), a speaker (0x240414)
+        assert!(is_audio_sink(0x0024_0404));
+        assert!(is_audio_sink(0x0024_0418));
+        assert!(is_audio_sink(0x0024_0414));
+        // a microphone (0x240410), a keyboard, a phone
+        assert!(!is_audio_sink(0x0024_0410));
+        assert!(!is_audio_sink(0x0000_2540));
+        assert!(!is_audio_sink(0x005A_020C));
+    }
+
+    #[test]
+    fn the_sine_peaks_and_crosses_where_it_should() {
+        assert_eq!(sine(0), 0);
+        assert!(sine(1 << 30) > 32_000);
+        assert!(sine(3 << 30) < -32_000);
+        assert!(sine(1 << 31).abs() < 64);
+        // no sample past full scale, anywhere in a turn
+        let mut p = 0u32;
+        for _ in 0..4096 {
+            assert!(sine(p).abs() <= 32_767);
+            p = p.wrapping_add(1 << 20);
+        }
+    }
+
+    #[test]
+    fn the_level_is_five_percent_and_the_notes_in_tune() {
+        assert_eq!(LEVEL, 1638);
+        // C5's step: 523.25 Hz of 44.1 kHz of a 2^32 turn
+        let hz = u64::from(NOTES[0]) * 44_100 / (1u64 << 32);
+        assert_eq!(hz, 523);
+    }
+}

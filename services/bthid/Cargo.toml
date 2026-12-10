@@ -1,0 +1,22 @@
+[package]
+name = "rp-bthid"
+description = "Bluetooth's keyboard step (ADR-0033 P-S3): the BRF6150 set up as rp-btstart proved, a keyboard found by its class, paired with a fresh 16-digit PIN typed on it, its link authenticated and encrypted before any channel, HID's two L2CAP channels opened in boot protocol, and its typing shown on the screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-bt = { path = "../bt" }
+rp-bt-x51v = { path = "../bt-x51v" }
+rp-hid = { path = "../hid" }
+rp-image = { path = "../../boot/image" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-wifi-x51v = { path = "../wifi-x51v" }
+
+[lints]
+workspace = true

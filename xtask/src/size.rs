@@ -1597,6 +1597,29 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up
+    // (rp-bt-x51v), ADR-0029's generator, pairing, L2CAP and HIDP, rp-hid's
+    // boot keyboard and keymap. Set at its first build (2026-12-09, test
+    // image; Claude's call): 123,216 B measured, 20,424 B zeroed, +~10%.
+    // 156 KiB (2026-12-09, test image; Claude's call): a game controller
+    // (its SDP record read into a layout, its reports shown) and step 11's
+    // echo stream; 141,804 B measured.
+    Budget {
+        image: "rp-bthid",
+        max_load: 156 * 1024,
+        max_zero: 24 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
+    // A2DP's packer and steering, rp-sbc's encoder. Set at its first build
+    // (2026-12-09, test image; Claude's call): 135,660 B measured, 20,368 B
+    // zeroed, +~10%.
+    Budget {
+        image: "rp-bta2dp",
+        max_load: 148 * 1024,
+        max_zero: 24 * 1024,
+        device: OnDevice::Returns,
+    },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
     // padded probe, 81,616 B measured, +~10%. 120 KiB (2026-12-09, test
     // image; Claude's call): steps 8 and 9, the join and WPA2 (SHA-1,

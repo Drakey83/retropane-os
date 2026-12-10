@@ -1,0 +1,19 @@
+[package]
+name = "rp-bta2dp"
+description = "Bluetooth's sound step (ADR-0033 P-S4): the BRF6150 set up as rp-btstart proved, a headset found by its class, paired, its link authenticated and encrypted before any channel, its A2DP sink found over SDP, SBC agreed over AVDTP with a bitpool range, and a quiet chime streamed for 10 seconds with the bitpool, packets and the encoder's cost measured"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-bt = { path = "../bt" }
+rp-bt-x51v = { path = "../bt-x51v" }
+rp-image = { path = "../../boot/image" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+
+[lints]
+workspace = true
