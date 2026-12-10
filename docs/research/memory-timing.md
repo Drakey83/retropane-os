@@ -374,10 +374,20 @@ All against docs/perf.md and today's probe (`c6ea6bf0+`, 624 MHz):
    The gain is small, and the failure mode is silent corruption that may
    depend on temperature or unit. Only after the chip markings are read,
    and only behind the stress plan (§7).
-3. **Raise the SDRAM clock** (`K2DB2` = 0: 208 MHz). **Impossible**: the
-   PXA270's SDCLK minimum period is 9.6 ns (E), and the chip's limit is
-   133 MHz. The rumoured X50v 150 MHz overclock (W) is outside both specs.
-   Rejected.
+3. **Raise the SDRAM clock** (`K2DB2` = 0: 208 MHz). **Out of both
+   specifications, never tried, and held by the owner's ruling** (R653's
+   recheck, 2026-12-09: this said "Impossible" on the datasheets alone,
+   with no measurement behind it). 208 MHz is twice the PXA270's SDCLK
+   limit (9.6 ns minimum period, E) and 1.56x the chips' 133 MHz rating.
+   Did we do it wrong? `K2DB2` is not the only lever: SDCLK follows
+   CLK_MEM, so a clock set-up with CLK_MEM undivided between 104 and
+   133 MHz would sit inside the chips' rating while still over the
+   PXA270's; nobody has tried one, on the emulator (which doesn't model
+   SDRAM timing) or the X51v. The rumoured X50v 150 MHz overclock (W) is
+   outside both. It stays closed by the owner's 2026-10-19 ruling (SDRAM
+   timings stay Dell's, for any X51v, above), not by a measurement: a
+   reopened ruling would start from an intermediate CLK_MEM behind the
+   stress plan (§7).
 4. **Fewer refreshes.** At most 2% fewer, worth nothing. Rejected.
 5. **PASR/TCSR in sleep.** A real but small battery gain. The kernel must
    pack live pages into the refreshed banks before sleeping, because the

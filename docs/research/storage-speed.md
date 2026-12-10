@@ -374,7 +374,7 @@ MB/s (2x WM's writes).
 | **SD: DMA for transfers over 128 KiB** (more descriptors, or 128 KiB pieces within one command) | **Do**: 1 MiB 1.9 -> ~5.2 MB/s reads | today's quiet PIO fallback |
 | SD: larger commands, read-ahead | **Do** where the caller allows | 0.84 ms per read command, ~5 ms per small write |
 | SD: FAT metadata in fewer, larger writes; FAT cached in RAM; free-cluster map | **Do** (file-system design) | single-block writes cost 10.8 ms |
-| SD: faster card clock | **Impossible** | fixed 19.5 MHz; code 7 is slower |
+| SD: faster card clock | **The controller's ceiling, measured** (R653's recheck, 2026-12-09) | the clock is the fixed 312 MHz peripheral PLL / 16 (M 3.5.4, 15.9.3), no other source feeds the controller; codes 0-6 are divisions of it and code 7 measured 12x slower (B3, P) |
 | SD: High Speed mode (CMD6) | Nothing to gain | needs > 25 MHz |
 | SD: ACMD23 pre-erase | **No gain measured** | keep it (harmless) or drop it; not a lever |
 | SD: CMD23 instead of CMD12 | Negligible | CMD12 costs 13 us |
