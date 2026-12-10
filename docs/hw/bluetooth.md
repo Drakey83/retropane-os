@@ -238,6 +238,13 @@ pieces and put back together):
   `bring_up_on` takes the board's parts from its caller (the OS owns
   them) and powers the radio up itself when asked (`Power::Up`); the
   test images keep `Power::AsFound`.
+  **Passed on the X51v 2026-12-10 (btpower-0001, R670 run 4):** found
+  off; Dell's sequence powered it up, its CTS ready **89 ms** after the
+  reset's release (Dell waits 300); HCI 2, LMP 2, maker 13 (TI),
+  subversion 0x0DB0; TI's script (9,177 B, 95 actions) answered in
+  241 ms, up and set up in 713 ms; its address read (kept in the run log); powered
+  down, silent to HCI Reset; up again (89 ms) and answered; left off as
+  found. The first time our code powered the radio.
 
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
