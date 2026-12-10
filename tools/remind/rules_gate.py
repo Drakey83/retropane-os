@@ -63,15 +63,19 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MIN_TEXT = 60
+# git's options before its command: `-C <dir>`, `-c <key=value>` (a commit
+# written `git -c user.name=x commit` in WSL once passed every rule,
+# 2026-12-10), `--no-pager`, `--git-dir=`, `--work-tree=`, `--bare`
+GITOPTS = r"(?:\s+(?:-C|-c)\s+(?:\"[^\"]*\"|'[^']*'|\S+)|\s+--(?:no-pager|bare|git-dir|work-tree)\S*)*"
 CODE = re.compile(r"\.(rs|py|c|h|s|S|ld|toml|sh|ps1|json)$")
-COMMIT = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+commit\b")
-PUSH = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+push\b")
+COMMIT = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+commit\b")
+PUSH = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+push\b")
 # `git worktree remove`: a worktree's local/ art folders are junctions to
 # the main checkout's (xtask/src/localart.rs, R553), and a forced remove on
 # Windows deletes through them: the owner's wallpapers, icons, maps and
 # concept art were emptied this way on 2026-12-06 and again on 2026-12-07
 # (R591). `cargo xtask worktree-remove` unlinks them first.
-WORKTREE_REMOVE = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+worktree\s+remove\b")
+WORKTREE_REMOVE = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+worktree\s+remove\b")
 
 
 # Never idle on runs (the owner, 2026-12-06, and again 2026-12-07: "youve
@@ -127,7 +131,7 @@ def worktree_verdict(command):
             "`cargo xtask worktree-remove <path>`: it unlinks them, then removes the worktree"
         )
     return None
-ADD = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+(?:add|mv|rm)\s+([^;&|]*)")
+ADD = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+(?:add|mv|rm)\s+([^;&|]*)")
 LINE = re.compile(r"Iterate:\s*(.*)", re.S)
 ATTRIBUTION = re.compile(r"co-authored-by|generated with", re.I)
 ADR_CITED = re.compile(r"ADR-0*(\d{1,4})\b")
@@ -243,8 +247,41 @@ def adrs_needed(paths, rows):
     return need
 
 
-def commit_verdict(command, paths, rows):
-    """None to allow, or the reason to refuse."""
+MSG_FILE = re.compile(r"\scommit\b[^;&|]*?\s(?:-[a-zA-Z]*F|--file)(?:\s+|=)(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+
+
+def message_file(command):
+    """The text of the file a `git commit -F <file>` takes its message from
+    (a WSL path `/mnt/c/...` read as `C:/...`), "" when it names none or
+    `-` (stdin: a heredoc in the command itself), None when it can't be
+    read (then the commit is refused: its message can't be checked). Only
+    the shell's own words count: a script fed on stdin that mentions
+    `git commit -F <file>` names no file (2026-12-10, the gate's own edit
+    refused)."""
+    m = MSG_FILE.search(without_heredocs(command))
+    if not m:
+        return ""
+    path = m.group(1).strip("\"'")
+    if path == "-":
+        return ""
+    wsl = re.match(r"/mnt/([a-zA-Z])/(.*)", path) or re.match(r"/([a-zA-Z])/(.*)", path)
+    if wsl:
+        path = f"{wsl.group(1).upper()}:/{wsl.group(2)}"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def commit_verdict(command, paths, rows, shell=True):
+    """None to allow, or the reason to refuse. `shell`: `command` is a
+    shell command (its -F file read too), not git's message text (whose
+    words may mention -F without naming a file)."""
+    filed = message_file(command) if shell else ""
+    if filed is None:
+        return "the commit's message file can't be read here, so its rules can't be checked: give the message with -m or a heredoc (-F -)"
+    command = command + "\n" + filed
     m = LINE.search(command)
     text = m.group(1).strip().strip("\"'") if m else ""
     has_code = paths is None or any(CODE.search(p) for p in paths)
@@ -725,6 +762,33 @@ def hook(mode):
 
 def self_test():
     long = "Linux ships one upscale table; ours is least-squares per scale, measured on the X51v"
+    # a message in a file (-F), a WSL path read as Windows'
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as fh:
+        fh.write(f"fix\n\nIterate: {long}\n")
+        good = fh.name.replace("\\", "/")
+    wslpath = "/mnt/" + good[0].lower() + good[2:]
+    filed = [
+        (f"git commit -q -F {good}", True),
+        (f"wsl -- bash -c 'git -c a=b commit -q -F {wslpath}'", True),
+        ("git commit -F /nowhere/msg.txt", False),
+        ("git commit -q -F - <<'EOF'\nfix\nEOF", False),
+    ]
+    filed_bad = 0
+    # git's own hook gives the message text: a -F in its words is prose;
+    # and a script on stdin that mentions one names no file
+    if commit_verdict(f"use git commit -F <file>\n\nIterate: {long}", {"x.rs"}, [], shell=False) is not None:
+        filed_bad += 1
+        print("WRONG: a message mentioning -F read as a file")
+    script = f"python - <<'PY'\ns = 'git commit -F <file>'\nPY\ngit commit -q -m 'x\n\nIterate: {long}'"
+    if commit_verdict(script, {"x.rs"}, []) is not None:
+        filed_bad += 1
+        print("WRONG: a script's text read as the shell's -F")
+    for cmd, want in filed:
+        if (commit_verdict(cmd, {"drivers/x.rs"}, []) is None) != want:
+            filed_bad += 1
+            print("WRONG -F:", cmd)
+    os.unlink(good)
     rows = [("drivers/mbx-display/", {22, 34}), ("drivers/mved/", {25})]
     commits = [
         ('git commit -m "fix"', {"drivers/x.rs"}, False),
@@ -776,6 +840,10 @@ def self_test():
         # A quoted folder with a space once let a push past the patterns.
         or not PUSH.search('git -C "C:/a b/wt" push origin x')
         or not COMMIT.search("git -C 'C:/a b' commit -m y")
+        # git's -c options once hid a commit from every rule (2026-12-10)
+        or not COMMIT.search("wsl -- bash -c 'cd x && git -c user.name=a -c user.email=b commit -q -m y'")
+        or not COMMIT.search("git --no-pager -c a=b commit -m y")
+        or not PUSH.search("git -c http.x=y push fork rp-v1")
     ):
         bad += 1
         print("WRONG: missed a commit or push")
@@ -1016,7 +1084,7 @@ def git_hook(mode):
     if mode == "commit-msg":
         with open(sys.argv[2], encoding="utf-8") as fh:
             message = fh.read()
-        reason = commit_verdict(message, set(git("diff", "--cached", "--name-only")), areas())
+        reason = commit_verdict(message, set(git("diff", "--cached", "--name-only")), areas(), shell=False)
     else:
         head = git("rev-parse", "HEAD")[0]
         clean = not git("status", "--porcelain", "--untracked-files=no")
