@@ -100,9 +100,22 @@ pub struct Uart {
     /// The SD card, kept after TI's script was read, and FAT's scratch.
     card: Option<(Sd, u32)>,
     fat: &'static mut [u8],
+    /// The board's parts, kept when [`bring_up`] powered the radio up
+    /// itself, for [`leave_as_found`](Self::leave_as_found).
+    board: Option<(Gpio<Mmio>, BoardCpld)>,
 }
 
 impl Uart {
+    /// The radio powered down again if [`bring_up`] powered it up (a
+    /// test image leaves Bluetooth as Windows Mobile had it); nothing if
+    /// it was found on. Says which on `out`.
+    pub fn leave_as_found(&mut self, out: &mut dyn Write) {
+        if let Some((mut gpio, mut cpld)) = self.board.take() {
+            power_down(&mut gpio, &mut cpld);
+            let _ = writeln!(out, "  the radio powered down again, as found");
+        }
+    }
+
     /// The line as a radio fresh from power-up speaks: 115,200 baud with
     /// flow control, awake, nothing half framed.
     pub fn serial_reset(&mut self) {
@@ -287,8 +300,9 @@ pub fn ask<'b>(port: &mut Uart, opcode: u16, buf: &'b mut [u8]) -> Result<&'b [u
 }
 
 /// Steps 1 to 5 of every Bluetooth image, each labelled `step k of
-/// {steps}` on `out`: the power as found (nothing switched; a radio found
-/// off is left alone), the BTUART, the radio reset by its own line and
+/// {steps}` on `out`: the power (a radio found off powered up by Dell's
+/// sequence, proven on the X51v 2026-12-10, btpower-0001, and powered down
+/// again by [`Uart::leave_as_found`]), the BTUART, the radio reset by its own line and
 /// found at any speed, TI's script from the card checked whole, and the
 /// script run. The port at 921,600 baud, set up; `None` once the reason
 /// is on `out`.
@@ -305,7 +319,18 @@ pub fn bring_up(out: &mut dyn Write, steps: u32) -> Option<Uart> {
     let mut gpio = Gpio::new(gpio_bus);
     let (mut cpld, _) = Cpld::adopt(bus, table);
     let (work, keep) = scratch.split_at_mut(SCRIPT_ROOM + FAT_ROOM);
-    let mut port = bring_up_on(out, steps, &mut gpio, &mut cpld, work, Power::AsFound, None)?;
+    let was_on = powered(&cpld);
+    let Some(mut port) = bring_up_on(out, steps, &mut gpio, &mut cpld, work, Power::Up, None)
+    else {
+        if !was_on && powered(&cpld) {
+            power_down(&mut gpio, &mut cpld);
+            let _ = writeln!(out, "  the radio powered down again, as found");
+        }
+        return None;
+    };
+    if !was_on {
+        port.board = Some((gpio, cpld));
+    }
     // FAT's scratch kept for the bond store's files (the test images
     // reach the card through the port)
     port.fat = keep.get_mut(..FAT_ROOM).unwrap_or_default();
@@ -318,8 +343,8 @@ pub type BoardCpld = Cpld<Mmio, rp_drv_cpld::handover::Table<'static>>;
 /// What step 1 does with the radio's power.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Power {
-    /// Nothing switched: a radio found off is left alone (test images
-    /// under Windows Mobile, which switched it on).
+    /// Nothing switched: a radio found off is left alone (a caller that
+    /// must not power the radio).
     AsFound,
     /// Powered up by Dell's sequence if found off (the OS, and the
     /// watched power-up test): [`power_up`].
@@ -473,6 +498,7 @@ pub fn bring_up_port(
         ready: None,
         card: None,
         fat: &mut [],
+        board: None,
     });
     let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);

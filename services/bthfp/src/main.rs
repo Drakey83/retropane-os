@@ -177,6 +177,7 @@ mod image {
             finish()
         };
         STATE.with(|s| run(&mut out, &mut port, s));
+        port.leave_as_found(&mut out);
         finish()
     }
 

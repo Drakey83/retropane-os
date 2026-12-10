@@ -108,6 +108,7 @@ mod image {
             port.slept,
             port.link.state()
         );
+        port.leave_as_found(&mut out);
         finish()
     }
 
