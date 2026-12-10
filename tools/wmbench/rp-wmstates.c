@@ -10,7 +10,7 @@
  *   4. the backlight full (D0), idle;
  *   5. as found again.
  *
- * Each state 20 s, the battery's current (GetSystemPowerStatusEx2, the
+ * Each state 30 s, the battery's current (GetSystemPowerStatusEx2, the
  * figure Windows Mobile's own gauge gives) read every second; per state
  * the mean of the last 15 readings, the low and the high. Wi-Fi, Bluetooth
  * and sound are as the owner left them (Wi-Fi off for the "no Wi-Fi"
@@ -108,14 +108,19 @@ static long current_ma(void)
     return p.BatteryCurrent;
 }
 
-/* One state, 20 s: a reading a second, idle (Sleep) or busy (a spin);
- * the mean, low and high of the last 15. */
+/* One state, 30 s: a reading a second, idle (Sleep) or busy (a spin);
+ * the mean, low and high of the last 15. The gauge updates about every
+ * 10 s and its first update in a state still shows the state before
+ * (the X51v's run, 2026-12-09), so the first 15 s are left out. The idle
+ * timer is reset each second: without it Windows Mobile's battery
+ * timeout put the device to sleep mid-run. */
 static void state(const char *name, int busy)
 {
-    long r[20], sum = 0, lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
+    long r[30], sum = 0, lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
     int i, n = 0;
-    for (i = 0; i < 20; i++) {
+    for (i = 0; i < 30; i++) {
         DWORD t0 = GetTickCount();
+        SystemIdleTimerReset();
         pump();
         if (busy) {
             while (GetTickCount() - t0 < 1000)
@@ -126,7 +131,7 @@ static void state(const char *name, int busy)
         r[i] = current_ma();
         out("%s %d: %ld mA", name, i + 1, r[i]);
     }
-    for (i = 5; i < 20; i++) {
+    for (i = 15; i < 30; i++) {
         long v = r[i] < 0 ? -r[i] : r[i];
         sum += v;
         if (v < lo) lo = v;
@@ -191,24 +196,24 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
     /* the backlight held on as found while it runs (its timer would turn
      * it off mid-state) */
     req = set_req ? set_req(L"BKL1:", 1 /* D1: on, as found */, 1, NULL, 0) : NULL;
-    show(L"rp-wmstates: step 1 of 5: idle, as found (20 s). Don't touch the X51v.");
+    show(L"rp-wmstates: step 1 of 5: idle, as found (30 s). Don't touch the X51v.");
     state("idle", 0);
-    show(L"rp-wmstates: step 2 of 5: busy, the processor flat out (20 s)");
+    show(L"rp-wmstates: step 2 of 5: busy, the processor flat out (30 s)");
     state("busy", 1);
     if (set_req) {
         HANDLE off;
         if (req && release_req) release_req(req);
         off = set_req(L"BKL1:", 4 /* D4: off */, 1, NULL, 0);
-        show(L"rp-wmstates: step 3 of 5: the backlight off (20 s)");
+        show(L"rp-wmstates: step 3 of 5: the backlight off (30 s)");
         state("backlight-off", 0);
         if (off && release_req) release_req(off);
         req = set_req(L"BKL1:", 0 /* D0: full */, 1, NULL, 0);
-        show(L"rp-wmstates: step 4 of 5: the backlight full (20 s)");
+        show(L"rp-wmstates: step 4 of 5: the backlight full (30 s)");
         state("backlight-full", 0);
         if (req && release_req) release_req(req);
         req = set_req(L"BKL1:", 1, 1, NULL, 0);
     }
-    show(L"rp-wmstates: step 5 of 5: as found again (20 s)");
+    show(L"rp-wmstates: step 5 of 5: as found again (30 s)");
     state("idle-again", 0);
     if (req && release_req) release_req(req);
     out("# done");
