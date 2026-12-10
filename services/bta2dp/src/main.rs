@@ -575,7 +575,6 @@ mod image {
     fn link_setup(port: &mut Uart, s: &mut State) {
         let Some(h) = s.host.handle() else { return };
         let [a, b] = h.to_le_bytes();
-        let [f0, f1] = FLUSH_SLOTS.to_le_bytes();
         // role switch allowed; no hold, sniff or park while music plays
         queue(port, s, WRITE_LINK_POLICY, &[a, b, 1, 0]);
         // every ACL packet type, the 5-slot DH5 above all (answered by
@@ -583,7 +582,9 @@ mod image {
         let [t0, t1] = rp_bt::conn::PACKET_TYPES.to_le_bytes();
         queue(port, s, CHANGE_PACKET_TYPE, &[a, b, t0, t1]);
         queue(port, s, ROLE_DISCOVERY, &[a, b]);
-        queue(port, s, WRITE_FLUSH_TIMEOUT, &[a, b, f0, f1]);
+        // no flush timeout: a dropped packet is a hole the listener hears
+        // (bta2dp-0021 cut in and out); the bitpool's steering keeps the
+        // link under its limit instead
         queue(port, s, READ_AFH_ASSESSMENT, &[]);
         queue(port, s, READ_AFH_MAP, &[a, b]);
         link_quality(port, s);

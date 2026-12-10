@@ -131,7 +131,7 @@ pub const CLIMB_MS: u32 = 500;
 /// BRF6150 needs to send the catch-up a quarter-second stall of the audio
 /// loop hands it (about 12 packets of 880 bytes, 120 to 140 ms of air at
 /// its 600 to 700 kbit/s), shorter than a headset's buffer.
-pub const PERSIST_MS: u32 = 200;
+pub const PERSIST_MS: u32 = 100;
 /// While it stays past [`BACKLOG`], one more step this often (ms): the
 /// whole range, 53 to 18, in about half a second.
 pub const REPEAT_MS: u32 = 50;
@@ -142,9 +142,13 @@ pub const STEP: u8 = 4;
 /// Over a packet's own length at the lowest bitpool (15 frames, 43 ms) and
 /// the radio's six pieces: 60 ms read normal packet timing as lag and held
 /// the bitpool at 13 on a link 17% busy (bta2dp-0019).
-pub const LAG_MS: u32 = 120;
-/// How long a bitpool that lagged stays out of reach of climbs (ms).
-pub const CEILING_MS: u32 = 4_000;
+/// 80 ms since bta2dp-0021: at 120 the stream was 230 ms behind before
+/// the first step down and the A50 cut in and out; a packet at the
+/// bitpools that lag spans under 15 ms.
+pub const LAG_MS: u32 = 80;
+/// How long a bitpool that lagged stays out of reach of climbs (ms): the
+/// level found is held, re-tried after half a minute.
+pub const CEILING_MS: u32 = 30_000;
 /// A stream behind by no more than this (ms) counts as keeping up.
 pub const KEPT_UP_MS: u32 = LAG_MS / 2;
 
@@ -249,7 +253,8 @@ impl Steer {
             match self.long_since {
                 None => self.long_since = Some((ms, ms.wrapping_add(PERSIST_MS))),
                 Some((t, next)) if ms.wrapping_sub(next) < u32::MAX / 2 => {
-                    self.ceiling = self.now.saturating_sub(1).max(self.min);
+                    // a step under the level that lagged
+                    self.ceiling = self.now.saturating_sub(STEP + 1).max(self.min);
                     self.ceiling_until = ms.wrapping_add(CEILING_MS);
                     self.now = self.now.saturating_sub(STEP).max(self.min);
                     self.long_since = Some((t, ms.wrapping_add(REPEAT_MS)));

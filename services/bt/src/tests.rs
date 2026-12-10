@@ -2550,15 +2550,15 @@ mod a2dp_link_fit {
         assert_eq!(s.bitpool(), 53 - STEP);
         s.lag(LAG_MS + 1, PERSIST_MS + REPEAT_MS);
         assert_eq!(s.bitpool(), 53 - 2 * STEP);
-        // climbs stop under the last bitpool that lagged (49) for
+        // climbs stay a step under the last bitpool that lagged (49) for
         // CEILING_MS, then may try it again
         s.lag(0, 1000);
         s.lag(0, 2000);
-        assert_eq!(s.bitpool(), 48);
+        assert_eq!(s.bitpool(), 45);
         s.lag(0, 3000);
-        assert_eq!(s.bitpool(), 48);
+        assert_eq!(s.bitpool(), 45);
         s.lag(0, PERSIST_MS + REPEAT_MS + crate::a2dp::CEILING_MS + 1000);
-        assert_eq!(s.bitpool(), 52);
+        assert_eq!(s.bitpool(), 49);
     }
 }
 
@@ -2577,7 +2577,8 @@ mod a2dp_climb_while_sending {
         }
         assert!(s.bitpool() <= 13);
         let low = s.bitpool();
-        let mut ms = 20_000;
+        // after the lagged level's hold
+        let mut ms = 2_000 + crate::a2dp::CEILING_MS;
         for _ in 0..(20 * CLIMB_MS / 15) {
             s.sent();
             s.lag(0, ms);
