@@ -1190,3 +1190,17 @@ headset) was published to `Drakey83/retropane-qemu` the same night.
 emu-bthfp, emu-today-bt, emu-btpower and emu-bthid pass on rp-v0.49.0;
 `emu-today-btpair` does not yet (quality audit C114). Nothing of R667 or
 P-S5 has run on the X51v yet.
+
+### Push 2026-12-10: db66534d → 6abe3036
+
+`cargo xtask ci` passed on 6abe3036 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the push record and R663's row (b1e2bc71, e9227f9e); C114 closed, the
+emulator's timer model meeting a match equal to the count only after the
+wrap, the fork's rp-v0.50.0 pinned (399247a7); R646's button pressed again
+only after the image's own 2 s, R664's and R665's mock-ups, R668's desk
+step 2, R556 closed (6abe3036). The fork's release rp-v0.50.0 (c5611e5fac)
+was published to `Drakey83/retropane-qemu` the same morning. On it
+emu-today-btpair, emu-bthid, emu-bta2dp, emu-bthfp, emu-btpower,
+emu-btstart, emu-today-bt, emu-today and emu-apps pass, emu-apps three of
+three under load. Nothing of R667 or P-S5 has run on the X51v yet.
