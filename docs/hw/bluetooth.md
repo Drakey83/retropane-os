@@ -127,6 +127,7 @@ agrees on is checked twice and what it adds is a lead:
 | **AFH on** (adaptive frequency hopping, Bluetooth 1.2: hops around the Wi-Fi channel) | lead (static) | (B) `EnableAFH` 1. Ours: AFH's channel map from the channel `rp-wifinet` joined (`HCI_Set_AFH_Host_Channel_Classification`), on top of `0xFE15`, a measurement for the Bluetooth work |
 | Power: `PowerOffState` 3, `KeepPowerOnMask` 0x20000000, idle sleep after 3 (`MaxIdleSleep`) | names only (static; units unknown) | (B) `PowerMode`, `MaxIdleSleep` |
 | Up to 7 links at once (`MaxSimultConnections`) | confirmed (static; Bluetooth's limit for one piconet) | (B) |
+| Widcomm's own speed change, when `ShiftSpeed` and `ShiftCommand` are set (they aren't here: TI's script does it): wait 2 s (100 x 20 ms), write the command, wait 200 ms, then move the port, **never reading the radio's answer** | confirmed (static) | (B) `BTCeStack.dll` `0x110280` (REA, Ghidra 12.1.4). Ours moves the port on `0xFF36`'s answer (`rp-drv-brf6150`, proven on the X51v): no fixed wait, and a radio that refused is seen, not talked past |
 
 ## USB host
 
