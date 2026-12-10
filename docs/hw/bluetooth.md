@@ -164,6 +164,8 @@ Internet Archive (the hosts are long gone); the two separate patches (`Coexistan
 | v0.5's defaults: the serial port service with **authentication and encryption off**, discoverable | confirmed (registry) | the package |
 | `brcmradioinit.dll` is Broadcom-radio code (mini-driver download, BD_ADDR write), unused on the TI radio | confirmed (strings) | the package |
 
+A late user report on v0.5 (page 84, 2008, an X51v on WM6.1 A08): a headset, GPS and TomTom worked at once, but a headset carried a low steady noise and **a quiet click every 20-30 seconds**. A check for P-S5: a periodic event on that period (the radio's temperature recalibration, which TI's script tunes, a sniff or power-table change, or a channel-map update) audible in an SCO stream; our call path must log every such event against the click.
+
 **Rule 0, what we take** (Claude's call, the owner's delegation 2026-11-30):
 
 - *Theirs:* another phone's script and codec writes, an older radio patch, the speed fixed in the registry and lowered or run without flow control when A2DP hung, coexistence pinned on, security off.
