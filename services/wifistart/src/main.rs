@@ -2104,6 +2104,7 @@ mod image {
             meter,
         );
         if p.sealed() {
+            rx_filter_other(out, chip, pause);
             sa_query_step(
                 out,
                 (chip, area, rings, next),
@@ -2126,6 +2127,69 @@ mod image {
             );
         }
         KEPT.with(|k| *k = Some((a, p, g)));
+    }
+
+    /// R658 (b): the firmware's doze state read from chip memory (its
+    /// option handler `FUN_000065ec` and the routines it calls, through
+    /// REA): the flags at `0x9E08` (`0x9E09` is `FUN_00000ee8`'s), the
+    /// doze block at `0x9E0C` (its mode byte, and at `+2` the state
+    /// `FUN_0000228c` steps through 2-4 and clears), the host's receive
+    /// word at `0x9F08`, and the MAC's receive control `0xFFFF01C8`
+    /// (bit `0x10` cleared by the doze routine `FUN_00001f88`).
+    #[inline(never)]
+    fn doze_state<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        pause: &mut dyn FnMut(),
+        label: &str,
+    ) {
+        let mut a = [0u32; 2];
+        let mut h = [0u32; 1];
+        let mut r = [0u32; 1];
+        let ra = chip.read_mem(0x9E08, &mut a, pause);
+        let rh = chip.read_mem(0x9F08, &mut h, pause);
+        let rr = chip.read_mem(0xFFFF_01C8, &mut r, pause);
+        let _ = writeln!(
+            out,
+            "  {label}: the firmware's doze: 9E08 {:08X} 9E0C {:08X} ({ra:?}); host word 9F08 {:08X} ({rh:?}); receive control FFFF01C8 {:08X} ({rr:?})",
+            a[0], a[1], h[0], r[0]
+        );
+    }
+
+    /// R658 (a): the receive filter (setting 0x10) read back (we never set
+    /// it: the firmware's own), then the same with bit 0 added, acx-
+    /// mac80211's "other frames" (Claim): the MAC is from 2002, before
+    /// action frames (subtype 13) were common, so they may be filed
+    /// there and dropped; read back again.
+    #[inline(never)]
+    fn rx_filter_other<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        pause: &mut dyn FnMut(),
+    ) {
+        let read = |chip: &mut Window<B>, pause: &mut dyn FnMut()| {
+            let mut q = [0u8; 8];
+            q[..2].copy_from_slice(&rp_drv_acx100::ie::RX_CONFIG.to_le_bytes());
+            q[2..4].copy_from_slice(&4u16.to_le_bytes());
+            let mut a = [0u32; 2];
+            chip.command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause)
+                .ok()
+                .map(|()| [a[1] as u16, (a[1] >> 16) as u16])
+        };
+        let was = read(chip, pause);
+        let _ = writeln!(
+            out,
+            "  the receive filter as the firmware keeps it: {was:04X?}"
+        );
+        let Some([w1, w2]) = was else {
+            return;
+        };
+        let set = chip.rx_config([w1, w2 | 0x0001], pause);
+        let now = read(chip, pause);
+        let _ = writeln!(
+            out,
+            "  the receive filter with bit 0 (\"other frames\"): set {set:?}, reads {now:04X?}"
+        );
     }
 
     /// The firmware's option word set to `word` (setting 0x15), read back.
@@ -2187,10 +2251,23 @@ mod image {
             out,
             "  the association ID {aid} given to the firmware: {aid_set}"
         );
-        for (label, word) in [
-            ("power save off", base),
-            ("power save on", base | 7),
-            ("off again", base),
+        // R658 (b): the receive filter set by us, to the firmware's own
+        // start-up words (wifistart-111 read 2810/0F58), so the word it
+        // keeps for the host (0x9F08, read 0 when never set) is the one
+        // `FUN_00001fca` rebuilds the MAC's receive control from when
+        // doze ends
+        let f = chip.rx_config([0x2810, 0x0F58], pause);
+        let _ = writeln!(out, "  the receive filter set to 2810/0F58: {f:?}");
+        doze_state(out, chip, pause, "before the phases");
+        // R658 (b): off, on, off as before, then on and off once more with
+        // the firmware's WAKE command (0x10, Windows Mobile's interrupt
+        // start sends it) after the settings: which pings come back
+        for (label, word, wake) in [
+            ("power save off", base, false),
+            ("power save on", base | 7, false),
+            ("off again", base, false),
+            ("on again", base | 7, false),
+            ("off with WAKE", base, true),
         ] {
             // the power block (setting 0x0002, Windows Mobile's
             // `FUN_024ef398`/`FUN_024f23b8`): 0x80 on (0 off), listen
@@ -2203,6 +2280,10 @@ mod image {
                 &[if on { 0x80 } else { 0 }, 0, 1, 0x1E, 0, 0],
             );
             let read = set_options(chip, pause, word);
+            if wake {
+                let w = chip.command(rp_drv_acx100::cmd::WAKE, &[], &mut [], 100, pause);
+                let _ = writeln!(out, "  {label}: WAKE sent: {w:?}");
+            }
             // the access point told which: a null-data frame to it with the
             // power-management bit as the mode (802.11-2020 11.2.3: a
             // station's mode changes only by a frame it sends; the
@@ -2216,11 +2297,31 @@ mod image {
             null[10..16].copy_from_slice(&sta);
             null[16..22].copy_from_slice(&bss.bssid);
             null[22..24].copy_from_slice(&(*seq << 4).to_le_bytes());
+            // the null frame's own result (R658 (b)): acknowledged by the
+            // access point, and in how many tries (the sends before it are
+            // finished first, so the next result is the null's)
+            while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                rate_done(&t);
+            }
             let told = chip.tx_send(area, &null, 10, false, pause);
+            let t_null = rt::ticks();
+            let mut null_result: Option<[u8; 4]> = None;
+            while null_result.is_none() && us_since(t_null) < 100_000 {
+                match chip.tx_done(area, pause) {
+                    Ok(Some(t)) => null_result = Some(t.result),
+                    _ => nap(2_000),
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  {label}: the null frame (PM {}) sent: {told:?}, its result {null_result:02X?} (00 first: acknowledged; second: ACK failures)",
+                u8::from(null[1] & 0x10 != 0)
+            );
             serve_idle((chip, area, rings, next), pause, 300_000);
             let mut rtt = [0u32; 10];
             let mut got = 0usize;
-            for _ in 0..10 {
+            let mut which = 0u16;
+            for ping in 0..10 {
                 n += 1;
                 let t0 = rt::ticks();
                 let sent = ip::echo(&mut pkt, (me, gw), false, (0x5250, n), n, b"RetroPane")
@@ -2271,6 +2372,7 @@ mod image {
                     {
                         rtt[got] = us_since(t0) as u32;
                         got += 1;
+                        which |= 1 << ping;
                         answered = true;
                     }
                 }
@@ -2311,6 +2413,19 @@ mod image {
                     "  {label}: battery current, the link idle: {ma:?} mA (raw {raw:?})"
                 );
             }
+            // ping k answered shows its digit (0 = the tenth), lost a dot
+            let mut marks = [b'.'; 10];
+            for (k, m) in marks.iter_mut().enumerate() {
+                if which & 1 << k != 0 {
+                    *m = b'0' + ((k + 1) % 10) as u8;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  {label}: pings answered, in order: {}",
+                core::str::from_utf8(&marks).unwrap_or("?")
+            );
+            doze_state(out, chip, pause, label);
             let r = &mut rtt[..got];
             r.sort_unstable();
             let avg = if got > 0 {
