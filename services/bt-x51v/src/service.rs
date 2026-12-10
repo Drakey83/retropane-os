@@ -154,9 +154,14 @@ struct Dev {
     tid: u16,
     /// Its Device ID record asked for (after the HID record).
     asking_ids: bool,
-    /// The controller list's map for it ([`Service::set_map`]), the axes
-    /// its layout has, and the mapped buttons held.
-    map: Option<rp_devdb::Pad>,
+}
+
+/// A listed controller's map ([`Service::set_map`]), the axes its layout
+/// has, and the mapped buttons held: kept in the service (in its slot),
+/// not in [`Dev`], which `on_secure` builds in its frame (the stack
+/// rule).
+struct Mapped {
+    pad: rp_devdb::Pad,
     axes: rp_hid::Axes,
     held: u32,
 }
@@ -176,6 +181,8 @@ pub struct Service {
     cmd: [u8; 32],
     /// The pairing asked.
     paging: Option<Paging>,
+    /// The connected controller's map, if listed.
+    map: Option<Mapped>,
 }
 
 impl Default for Service {
@@ -198,6 +205,7 @@ impl Service {
             seen: [None; SEEN],
             cmd: [0; 32],
             paging: None,
+            map: None,
         }
     }
 
@@ -214,6 +222,7 @@ impl Service {
             seen: [None; SEEN],
             cmd: @each 0,
             paging: None,
+            map: None,
         })
     }
 
@@ -650,11 +659,13 @@ impl Service {
     #[inline(never)]
     fn on_secure(&mut self, a: Addr, opens: bool) -> Kind {
         let kind = self.host.bonds.get(&a).map_or(Kind::Keyboard, |b| b.kind);
-        let layout = self.layout(&a, kind);
+        // one layout in this frame: the record made with the boot
+        // keyboard's, then the bond's descriptor parsed into it in place
+        // (two copies, 2.3 KB each, broke the stack rule)
         self.dev = Some(Dev {
             addr: a,
             kind,
-            layout,
+            layout: Layout::boot_keyboard(),
             keys: Keys::new(),
             control: None,
             interrupt: None,
@@ -665,10 +676,9 @@ impl Service {
             have: 0,
             tid: 0,
             asking_ids: false,
-            map: None,
-            axes: rp_hid::Axes::default(),
-            held: 0,
         });
+        self.map = None;
+        self.fill_layout(&a, kind);
         kind
     }
 
@@ -676,29 +686,31 @@ impl Service {
     /// (the caller found it on the card by the bond's IDs; `None`: not in
     /// the list, its buttons read in the PS4's order).
     pub fn set_map(&mut self, a: &Addr, map: Option<rp_devdb::Pad>) {
-        if let Some(d) = self.dev.as_mut().filter(|d| d.addr == *a) {
-            d.axes = d.layout.axes();
-            d.map = map;
-            d.held = 0;
+        if let Some(d) = self.dev.as_ref().filter(|d| d.addr == *a) {
+            let axes = d.layout.axes();
+            self.map = map.map(|pad| Mapped { pad, axes, held: 0 });
         }
     }
 
-    /// Its layout: the bond's descriptor (a controller), else the boot
-    /// protocol by kind.
-    fn layout(&self, a: &Addr, kind: Kind) -> Layout {
-        if let Some(l) = self
+    /// The device's layout, in place: the bond's descriptor (a
+    /// controller), else the boot protocol by kind (a descriptor that won't
+    /// parse leaves the boot protocol's).
+    #[inline(never)]
+    fn fill_layout(&mut self, a: &Addr, kind: Kind) {
+        let Some(d) = self.dev.as_mut() else { return };
+        if let Some(b) = self
             .host
             .bonds
             .get(a)
             .filter(|b| !b.descriptor().is_empty())
-            .and_then(|b| Layout::parse(b.descriptor()).ok())
+            && d.layout.parse_into(b.descriptor()).is_ok()
         {
-            return l;
+            return;
         }
-        match kind {
+        d.layout = match kind {
             Kind::Mouse => Layout::boot_mouse(),
             _ => Layout::boot_keyboard(),
-        }
+        };
     }
 
     #[inline(never)]
@@ -774,8 +786,8 @@ impl Service {
             }
         };
         self.reports += 1;
-        if d.kind == Kind::Controller && d.map.is_some() {
-            mapped(d, &st, now, act);
+        if let (Kind::Controller, Some(m)) = (d.kind, self.map.as_mut()) {
+            mapped(d, m, &st, now, act);
         } else if d.kind == Kind::Controller {
             pad(d, &st, now, act);
         } else {
@@ -819,9 +831,8 @@ const MAPPED: [(Target, Action); 4] = [
 /// A listed controller's report through its map: the D-pad, or else the
 /// left stick, as a direction (once, then repeating while held), and each
 /// standard button pressed.
-fn mapped(d: &mut Dev, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)) {
-    let Some(map) = d.map.as_ref() else { return };
-    let g = map.apply(&d.axes, st);
+fn mapped(d: &mut Dev, m: &mut Mapped, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)) {
+    let g = m.pad.apply(&m.axes, st);
     // the stick's travel past a quarter of its range counts (as `STICK`)
     let (x, y) = (i32::from(g.axes[0]), i32::from(g.axes[1]));
     let far = |v: i32| v.abs() >= 16384;
@@ -841,13 +852,13 @@ fn mapped(d: &mut Dev, st: &rp_hid::State, now: u32, act: &mut dyn FnMut(Action)
         Some(if y < 0 { Action::Up } else { Action::Down })
     };
     held_direction(d, dir, now, act);
-    let pressed = g.buttons & !d.held;
+    let pressed = g.buttons & !m.held;
     for (t, a) in MAPPED {
         if pressed & (1 << t as u32) != 0 {
             act(a);
         }
     }
-    d.held = g.buttons;
+    m.held = g.buttons;
 }
 
 /// A direction's first action, then its repeat timer (both kinds of pad).
