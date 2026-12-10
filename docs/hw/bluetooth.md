@@ -246,6 +246,19 @@ pieces and put back together):
   down, silent to HCI Reset; up again (89 ms) and answered; left off as
   found. The first time our code powered the radio.
 
+**The PS4 controller, passed on the X51v 2026-12-10 (R670 run 1; bthid-0003
+to -0007, the owner: "worked well").** Found by its name ("Wireless
+Controller", -54 dBm), paired with PIN 0000 (legacy), authenticated and
+encrypted, its 356-byte report descriptor read (`rp-hid` now skips the
+77-byte and longer vendor reports instead of refusing the descriptor), the
+bond sealed on the card. Asked for feature report 2, it switches to its
+full report 0x11 (78 bytes): the basic part read by its own descriptor
+(14 buttons, the hat as the D-pad, X/Y and Z/Rz sticks, Rx/Ry triggers),
+the touchpad's two fingers (12-bit x and y, from byte 37) and the battery
+(byte 32) by Sony's layout. Run -0007: every button, direction, stick,
+trigger and both fingers, 8,557 reports in 56 s, nothing dropped. The
+outgoing-stream echo measured 61-66 kbps out with answers sharing the line.
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole
