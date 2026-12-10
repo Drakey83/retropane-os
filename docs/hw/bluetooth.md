@@ -266,7 +266,7 @@ server answered (25 and 10 bytes); SBC agreed at 44.1 kHz joint stereo, 16
 blocks, 8 subbands, loudness, bitpool 2-53. Ten seconds played: 440,960
 samples in 403 packets, 277 kbps, the bitpool adapting between 41 and 53,
 the encoder taking 6.2% of the processor, at most 101 ms behind. Whether it
-sounded clean is the owner's to say.
+sounded clean: the owner, "sounded fine".
 
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
