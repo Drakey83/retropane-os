@@ -2096,3 +2096,58 @@ fn a_run_search_wraps_once_then_says_fragmented() {
         assert_eq!(r, Err(Error::Fragmented), "{fs:?}");
     }
 }
+
+/// Audit C118: `fits` answers what `stage` would, with nothing written, on
+/// FAT and exFAT, empty and fragmented (every other file removed: the free
+/// space is many 64-cluster runs, so a file far under the free total can
+/// still not fit), at sizes either side of each answer's edge.
+#[test]
+fn fits_answers_as_the_staged_write_would() {
+    for (fs, total, cluster) in [
+        (crate::mkfs::Fs::Fat16, 32 * 1024 * 1024 / 512, 2048),
+        (crate::mkfs::Fs::ExFat, 64 * 1024 * 1024 / 512, 4096),
+    ] {
+        let (d, base) = small_fat(fs, total, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        let cb = cluster as usize;
+        let agree = |v: &mut AnyVolume<MemDisk>, scratch: &mut [u8], n: usize| {
+            let before = match v {
+                AnyVolume::Fat(f) => f.device().data.clone(),
+                AnyVolume::ExFat(e) => e.device().data.clone(),
+            };
+            let fits = v.fits(n, scratch).unwrap();
+            let after = match v {
+                AnyVolume::Fat(f) => f.device().data.clone(),
+                AnyVolume::ExFat(e) => e.device().data.clone(),
+            };
+            assert!(before == after, "{fs:?}: fits({n}) wrote to the card");
+            let staged = v.stage("f/x.bin", n, scratch).is_ok();
+            assert_eq!(fits, staged, "{fs:?}: fits({n})");
+            fits
+        };
+        assert!(!agree(&mut v, &mut scratch, 0));
+        assert!(agree(&mut v, &mut scratch, 1));
+        assert!(agree(&mut v, &mut scratch, 1024 * 1024));
+        assert!(!agree(&mut v, &mut scratch, (total as usize) * 512));
+        // Filled with 64-cluster files (the tail with one-cluster ones),
+        // then every other 64-cluster file freed.
+        let run = vec![7u8; 64 * cb];
+        let mut n = 0;
+        while v.put(&format!("a/{n}.bin"), &run, &mut scratch).is_ok() {
+            n += 1;
+        }
+        let mut t = 0;
+        while v.put(&format!("t/{t}.bin"), &run[..cb], &mut scratch).is_ok() {
+            t += 1;
+        }
+        assert!(n > 60, "{fs:?}: {n} files");
+        for k in (0..n).step_by(2) {
+            v.remove(&format!("a/{k}.bin")).unwrap();
+        }
+        // Half the volume free, but in 64-cluster runs.
+        assert!(agree(&mut v, &mut scratch, 64 * cb));
+        assert!(!agree(&mut v, &mut scratch, 64 * cb + 1));
+        assert!(!agree(&mut v, &mut scratch, 4 * 64 * cb));
+    }
+}

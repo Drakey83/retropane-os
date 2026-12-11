@@ -954,6 +954,22 @@ impl<D: BlockDevice> ExVolume<D> {
         self.put_fill(path, Fill::Bytes(data), scratch)
     }
 
+    /// Whether [`Self::stage`] would find room for a file of `bytes` now,
+    /// nothing written ([`crate::Volume::fits`], audit C118).
+    ///
+    /// # Errors
+    /// The device's.
+    #[optimize(size)]
+    pub fn fits(&mut self, bytes: usize, scratch: &mut [u8]) -> Result<bool, Error> {
+        let Ok(need) = u32::try_from(bytes.div_ceil(self.cluster_bytes())) else {
+            return Ok(false);
+        };
+        if need == 0 || need > self.clusters() {
+            return Ok(false);
+        }
+        Ok(self.scan(2, need, scratch)?.0.is_some())
+    }
+
     /// Finds one free run for a file of `bytes` at `path` (its missing
     /// folders made first): its data goes in with [`Self::stage_write`],
     /// a piece at a time, then [`Self::commit`] links it, as FAT's

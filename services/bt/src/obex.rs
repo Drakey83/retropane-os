@@ -507,6 +507,13 @@ pub trait Files {
     fn make_dir(&mut self, dir: &Dir, name: &Name) -> Result<(), Fail>;
     /// Bytes free.
     fn free(&mut self) -> u64;
+    /// Whether a new file of `len` bytes can be written now: checked
+    /// before the owner is asked, so a file that can't be kept is refused
+    /// first (audit C118). A storage that writes a file into one free run
+    /// answers by that search.
+    fn fits(&mut self, len: u64) -> bool {
+        len <= self.free()
+    }
     /// Whether a file's size must be known before it is written (the
     /// OS's card writes a file into one free run found first): a push with
     /// no Length is then refused before the owner is asked (Android's
@@ -1172,7 +1179,7 @@ impl Core {
             Self::reply(&mut self.tx, rsp::FORBIDDEN, send);
             return None;
         }
-        if req.h.length.is_some_and(|l| u64::from(l) > files.free()) {
+        if req.h.length.is_some_and(|l| !files.fits(u64::from(l))) {
             Self::reply(&mut self.tx, rsp::FULL, send);
             return None;
         }

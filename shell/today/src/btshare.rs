@@ -178,9 +178,19 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
     }
 
     fn free(&mut self) -> u64 {
-        // an upper bound (rp-fat keeps no free count): a file past the
-        // real free space is refused when its run is staged (Full)
+        // the volume's size: only the streaming check reads it, and every
+        // push here has a length checked by `fits` first
         self.vol(|v, _, _| Ok(v.bytes())).unwrap_or(0)
+    }
+
+    fn fits(&mut self, len: u64) -> bool {
+        // the question the write asks (one free run that long), before the
+        // owner is asked (audit C118)
+        let Ok(len) = usize::try_from(len) else {
+            return false;
+        };
+        self.vol(|v, scratch, _| v.fits(len, scratch).map_err(|_| Fail::Io))
+            .unwrap_or(false)
     }
 
     fn needs_length(&self) -> bool {

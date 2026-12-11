@@ -1912,6 +1912,26 @@ impl<D: BlockDevice> Volume<D> {
         })
     }
 
+    /// Whether [`Self::stage`] would find room for a file of `bytes` now:
+    /// the same search for one free run, nothing written (audit C118: a
+    /// pushed file checked before its owner is asked, by the question the
+    /// write itself asks, not by a free count that can disagree with it).
+    /// An empty file: `false`, as [`Self::stage`] refuses one.
+    ///
+    /// # Errors
+    /// The device's.
+    #[optimize(size)]
+    pub fn fits(&mut self, bytes: usize, scratch: &mut [u8]) -> Result<bool, Error> {
+        let Ok(need) = u32::try_from(bytes.div_ceil(self.cluster_bytes())) else {
+            return Ok(false);
+        };
+        if need == 0 || need > self.clusters {
+            return Ok(false);
+        }
+        let hint = self.fsinfo_hint()?;
+        Ok(self.find_free_run(hint, need, scratch)?.is_some())
+    }
+
     /// Finds one free run for `path`'s new contents of `bytes`: its data
     /// goes in with [`Self::stage_write`], a piece at a time, then
     /// [`Self::commit`] links it (see [`Staged`]). `path`'s missing folders
@@ -2442,6 +2462,19 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.put(path, data, scratch),
             Self::ExFat(v) => v.put(path, data, scratch),
+        }
+    }
+
+    /// Whether a file of `bytes` would be staged now ([`Volume::fits`],
+    /// [`exfat::ExVolume::fits`]).
+    ///
+    /// # Errors
+    /// The device's.
+    #[optimize(size)]
+    pub fn fits(&mut self, bytes: usize, scratch: &mut [u8]) -> Result<bool, Error> {
+        match self {
+            Self::Fat(v) => v.fits(bytes, scratch),
+            Self::ExFat(v) => v.fits(bytes, scratch),
         }
     }
 
