@@ -105,7 +105,9 @@ fn args_of(s: &str) -> Option<Vec<String>> {
 }
 
 fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {

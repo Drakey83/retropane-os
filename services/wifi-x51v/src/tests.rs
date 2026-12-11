@@ -205,7 +205,10 @@ fn the_power_sequences_follow_the_documented_order() {
         .collect();
     assert_eq!(sets, POWER_BITS);
     assert_eq!(POWER_UP[0], Step::Reset(true));
-    assert!(!POWER_UP.contains(&Step::Reset(false)), "released only after the settle");
+    assert!(
+        !POWER_UP.contains(&Step::Reset(false)),
+        "released only after the settle"
+    );
     let clears: Vec<(usize, u16)> = POWER_DOWN
         .iter()
         .filter_map(|s| match *s {

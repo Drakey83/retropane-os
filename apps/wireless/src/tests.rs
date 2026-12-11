@@ -788,10 +788,18 @@ fn wifi_switch_scans_joins_and_leaves_through_the_os() {
         len: 4,
         addr: [192, 168, 1, 114],
     });
-    let i = w.nets.iter().position(|n| n.is_some_and(|n| n.joined)).unwrap() as u8;
+    let i = w
+        .nets
+        .iter()
+        .position(|n| n.is_some_and(|n| n.joined))
+        .unwrap() as u8;
     assert_eq!(w.addr, Some([192, 168, 1, 114]));
     // LEAVE only on the joined network's details
-    let cafe = w.nets.iter().position(|n| n.is_some_and(|n| n.name() == b"Cafe")).unwrap() as u8;
+    let cafe = w
+        .nets
+        .iter()
+        .position(|n| n.is_some_and(|n| n.name() == b"Cafe"))
+        .unwrap() as u8;
     w.tap(Hit::NetKey(cafe));
     assert!(asks(&mut w).is_empty());
     w.tap(Hit::NetKey(i));
