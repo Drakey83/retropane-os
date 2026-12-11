@@ -674,6 +674,10 @@ pub struct Wireless {
     paged: Option<(pair::Stage, [u8; radio::PIN], u8)>,
     /// A search under way.
     searching: bool,
+    /// The last search's end: how many devices not yet paired it left
+    /// listed (the owner, kit os-0019: "bt find devices ... i push on it and
+    /// have no idea if its working or not").
+    found_last: Option<u8>,
     /// The paired headset asked connected, until the OS says how it went.
     connecting: Option<u8>,
     /// TEST asked of a headset not yet connected: the chime once it is.
@@ -707,6 +711,7 @@ pub struct Wireless {
     hero: Hero,
     /// The Wi-Fi hero's way (the owner's pick of three, 2026-12-11).
     wifi_art: hero::WifiArt,
+    bt_art: hero::BtArt,
     gauge: hero::Gauge,
     /// A file a paired phone or PC offers (R677), and how it is asked.
     offer: Option<offer::Offer>,
@@ -873,6 +878,7 @@ impl Wireless {
             asks: [None; 4],
             paged: None,
             searching: false,
+            found_last: None,
             connecting: None,
             test_owed: None,
             scanning: false,
@@ -889,6 +895,7 @@ impl Wireless {
             minute: 0,
             hero: Hero::Gauge,
             wifi_art: hero::WifiArt::Bars,
+            bt_art: hero::BtArt::Ring,
             gauge: None,
         }
     }
@@ -2294,15 +2301,58 @@ impl Wireless {
         }
         let ry = y + 4 + row as i32 * i32::from(kit::ROW);
         if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+            let mut s = [0u8; 48];
+            // What it is doing, and what it found (a search takes about 10
+            // seconds: Bluetooth's inquiry, 10.24 s).
+            let (title, note, key): (&[u8], &[u8], &[u8]) = if self.searching {
+                (
+                    b"Looking for devices",
+                    b"About 10 seconds: put yours in pairing mode",
+                    b"STOP",
+                )
+            } else {
+                match self.found_last {
+                    Some(0) => (
+                        b"Nothing found",
+                        b"Is it in pairing mode? Tap to look again",
+                        b"FIND",
+                    ),
+                    Some(n) => {
+                        let d = [b'0' + n / 10 % 10, b'0' + n % 10];
+                        let k = if n >= 10 { 0 } else { 1 };
+                        let d = &d[k..];
+                        let w = join(
+                            &mut s,
+                            &[
+                                d,
+                                if n == 1 {
+                                    b" device found: tap it above to pair"
+                                } else {
+                                    b" devices found: tap one above to pair"
+                                },
+                            ],
+                        );
+                        (b"Find devices", &s[..w], b"FIND")
+                    }
+                    None => (b"Find devices", b"Keyboards, mice, headphones", b"FIND"),
+                }
+            };
             kit::row_words(
                 f,
                 cx,
-                r,
+                Rect::new(r.x, r.y, r.w - 92, r.h),
                 0,
-                b"Find devices",
-                b"Keyboards, mice, headphones",
-                b">",
+                title,
+                note,
+                b"",
                 DIM,
+            );
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
+                key,
+                self.searching,
             );
         }
         self.target(Hit::Pair, Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
@@ -2543,6 +2593,11 @@ impl Wireless {
             },
             Hit::PairKey(k) => self.pair_key(k),
             Hit::File(k) => self.file_key(k),
+            // Again while it looks: stop.
+            Hit::Pair if self.searching => {
+                self.searching = false;
+                self.ask(radio::Ask::Stop);
+            }
             Hit::Pair => self.search(),
             Hit::Dock => {}
         }
@@ -3206,6 +3261,7 @@ impl Wireless {
             self.ask(radio::Ask::Power(true));
         }
         self.searching = true;
+        self.found_last = None;
         self.ask(radio::Ask::Search);
     }
 
@@ -3257,7 +3313,13 @@ impl Wireless {
                 }
                 self.found(d);
             }
-            radio::Note::SearchDone => self.searching = false,
+            radio::Note::SearchDone => {
+                if self.searching {
+                    let n = self.devs.iter().flatten().filter(|d| !d.paired).count();
+                    self.found_last = Some(n as u8);
+                }
+                self.searching = false;
+            }
             // a device forgotten: the paired rows go; the ones left come
             // again, numbered afresh
             radio::Note::Forgot => {
@@ -3580,7 +3642,7 @@ pub enum PairResult {
 mod hero;
 mod offer;
 pub mod pair;
-pub use hero::{Hero, WifiArt};
+pub use hero::{BtArt, Hero, WifiArt};
 pub use offer::{FileKey, Look as OfferLook};
 
 #[cfg(test)]

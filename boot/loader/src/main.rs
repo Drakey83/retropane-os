@@ -702,7 +702,9 @@ mod image {
     /// the PC's tools check (those stay in the reply and in the PC's log).
     fn screen_words(reply: &str) -> &str {
         let r = reply.trim_ascii_end();
-        if r.starts_with("RPL OK") && r.contains(" bytes in ") {
+        // a copy's reply: "RPL OK <bytes> bytes in ..." (a digit first;
+        // no substring search: it would bring in core's 7 KB searcher)
+        if r.starts_with("RPL OK ") && r.as_bytes().get(7).is_some_and(u8::is_ascii_digit) {
             "a file copied to the card and checked"
         } else if let Some(rest) = r.strip_prefix("RPL OK ") {
             rest

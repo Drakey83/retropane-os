@@ -47,6 +47,21 @@ pub enum WifiArt {
     Meter,
 }
 
+/// How the Bluetooth page's hero shows the device (the owner, kit
+/// os-0019, 2026-12-11: "bt hero doesnt make sense either"; the ring was
+/// the connected device's battery; three ways for his pick).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BtArt {
+    /// The ring, as before.
+    Ring,
+    /// A battery drawn large, filled to the device's charge, the percent
+    /// under it.
+    Battery,
+    /// No picture: the device's words, its battery as a number and a
+    /// glass meter at the right.
+    Meter,
+}
+
 /// The hero card's height.
 const TALL: u16 = 112;
 /// The numbers' tiles' height.
@@ -279,6 +294,7 @@ impl Wireless {
     fn gauge_hero(&mut self, f: &mut Frame, cx: &Ctx, y: i32, r: Radio, s: &State) -> i32 {
         let t = tint::WEATHER;
         let art = (r == Radio::WiFi).then_some(self.wifi_art);
+        let bt_flat = r == Radio::Bluetooth && self.bt_art != BtArt::Ring;
         // the picture's key: the fan's own (its lit parts), the ring's part
         let key = match art {
             Some(WifiArt::Fan) => 0x8000 | u16::from(s.bars.unwrap_or(0)),
@@ -311,6 +327,8 @@ impl Wireless {
             let dial = Rect::new(hero.x + 8, hero.y + 8, 96, 96);
             if let Some(a) = art {
                 self.wifi_hero(f, cx, hero, dial, a, s);
+            } else if bt_flat {
+                self.bt_hero(f, cx, hero, dial, s);
             } else {
                 if let Some((p, _, _)) = self.gauge {
                     f.push(Cmd::Pic {
@@ -422,6 +440,76 @@ impl Wireless {
     /// The Wi-Fi hero's way ([`WifiArt`]).
     pub fn set_wifi_art(&mut self, a: WifiArt) {
         self.wifi_art = a;
+    }
+
+    /// The Bluetooth hero's way ([`BtArt`]).
+    pub fn set_bt_art(&mut self, a: BtArt) {
+        self.bt_art = a;
+    }
+
+    /// The Bluetooth page's hero by [`BtArt`] (not the ring): the device's
+    /// battery shown as a battery, or as words and a meter.
+    fn bt_hero(&self, f: &mut Frame, cx: &Ctx, hero: Rect, art_r: Rect, s: &State) {
+        // the battery's part of 256 where the device has one (`centre`
+        // holds its percent then)
+        let has = s.part > 0 && s.part < 256 || s.centre.ends_with(b"%");
+        let low = has && s.part < 52;
+        let fill = if low {
+            kit::painted(cx, 0xFFD0_3A2A)
+        } else {
+            kit::painted(cx, FOCUS)
+        };
+        match self.bt_art {
+            BtArt::Ring => {}
+            BtArt::Battery => {
+                if has {
+                    // the body 72 x 36 with its nub, a 3 px glass rim, the
+                    // charge filled inside
+                    let body = Rect::new(art_r.x + 8, art_r.y + 20, 72, 36);
+                    kit::round_rect(f, cx, body, kit::track(cx));
+                    kit::round_rect(
+                        f,
+                        cx,
+                        Rect::new(body.x + body.w, body.y + 11, 6, 14),
+                        kit::track(cx),
+                    );
+                    let inner = Rect::new(body.x + 4, body.y + 4, body.w - 8, body.h - 8);
+                    let w = (u32::from(inner.w) * u32::from(s.part.min(256)) / 256) as u16;
+                    if w > 0 {
+                        kit::round_rect(
+                            f,
+                            cx,
+                            Rect::new(inner.x, inner.y, w.max(4), inner.h),
+                            fill,
+                        );
+                    }
+                    kit::centred(f, art_r, art_r.y + 86, cx.fonts.ui, kit::TEXT, s.centre);
+                } else {
+                    kit::centred(f, art_r, art_r.y + 58, cx.fonts.num, kit::TEXT, s.centre);
+                    kit::centred(f, art_r, art_r.y + 76, cx.fonts.label, DIM, s.under);
+                }
+                words(f, cx, hero, 120, Radio::Bluetooth, s);
+            }
+            BtArt::Meter => {
+                words(f, cx, hero, 16, Radio::Bluetooth, s);
+                if has {
+                    let right = hero.x + hero.w - 16;
+                    kit::right(f, right, hero.y + 52, cx.fonts.ui, kit::TEXT, s.centre);
+                    kit::right(f, right, hero.y + 94, cx.fonts.label, DIM, b"BATTERY");
+                    let track = Rect::new(right - 128, hero.y + 62, 128, 8);
+                    kit::round_rect(f, cx, track, kit::track(cx));
+                    let w = (u32::from(track.w) * u32::from(s.part.min(256)) / 256) as u16;
+                    if w > 0 {
+                        kit::round_rect(
+                            f,
+                            cx,
+                            Rect::new(track.x, track.y, w.max(4), track.h),
+                            fill,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

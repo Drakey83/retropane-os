@@ -152,11 +152,11 @@ pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
 /// its own shade; a set holds both looks' panels, so two shades cost no
 /// more records. Copied freely; the shell keeps the one in use.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2]);
+pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2], bool);
 
 impl Glass {
     /// The approved art (shade 50, transparency 50).
-    pub const APPROVED: Self = Self([None; 2]);
+    pub const APPROVED: Self = Self([None; 2], false);
 
     /// Each look's shade `tints` (dark, light) and the transparency
     /// `level` (each rounded to its ten) from the sets made.
@@ -166,15 +166,31 @@ impl Glass {
         tints: [u8; 2],
         level: u8,
     ) -> Self {
-        Self(tints.map(|tint| match (sets, step(tint), step(level)) {
-            (_, 5, 5) | (None, ..) => None,
-            (Some(s), t, l) => s.get(t * STEPS + l),
-        }))
+        Self(
+            tints.map(|tint| match (sets, step(tint), step(level)) {
+                (_, 5, 5) | (None, ..) => None,
+                (Some(s), t, l) => s.get(t * STEPS + l),
+            }),
+            false,
+        )
+    }
+
+    /// The same, with the desktop's panels drawn in the apps' window glass
+    /// (the owner, kit os-0019: "glass on home screen isnt universal with
+    /// the other glass"; for his pick beside the near-opaque glass).
+    #[must_use]
+    pub const fn thin(self) -> Self {
+        Self(self.0, true)
     }
 
     /// Panel `w` in the look (`light`).
     #[must_use]
     pub fn art(self, w: Which, light: bool) -> &'static PanelArt {
+        let w = match (self.1, w) {
+            (true, Which::Panel) => Which::Window,
+            (true, Which::Pressed) => Which::WindowPressed,
+            (_, w) => w,
+        };
         let i = (w as usize) * 2 + usize::from(light);
         match self.0[usize::from(light)] {
             Some(set) => &set[i],

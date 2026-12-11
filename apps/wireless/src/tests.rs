@@ -1712,7 +1712,8 @@ fn a_switch_pressed_says_the_radio_is_turning_on_until_it_is() {
     let says = |w: &mut Wireless, words: &[u8]| {
         let mut f = Box::new(Frame::new());
         w.draw(&mut f, &ctx());
-        f.cmds().any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
+        f.cmds()
+            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
     };
     let mut w = Wireless::sample(Layout::OnePage);
     w.radios(false, false);
@@ -1728,4 +1729,35 @@ fn a_switch_pressed_says_the_radio_is_turning_on_until_it_is() {
     assert!(w.bt_going == Some(true));
     w.radios(true, true);
     assert!(w.bt_going.is_none());
+}
+
+/// The owner, kit os-0019: "bt find devices ... i push on it and have no
+/// idea if its working or not". Find says it's looking, can be stopped,
+/// and says what it found.
+#[test]
+fn find_says_it_is_looking_and_then_what_it_found() {
+    let says = |w: &mut Wireless, words: &[u8]| {
+        let mut f = Box::new(Frame::new());
+        w.draw(&mut f, &ctx());
+        f.cmds()
+            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text).starts_with(words)))
+    };
+    let mut w = Wireless::sample(Layout::OnePage);
+    w.bt = true;
+    w.searching = false;
+    tap_hit(&mut w, Hit::Pair);
+    assert!(w.searching);
+    assert!(says(&mut w, b"Looking for devices"));
+    assert!(says(&mut w, b"STOP"));
+    w.radio_note(radio::Note::SearchDone);
+    assert!(!w.searching);
+    assert!(!says(&mut w, b"Looking for devices"));
+    assert!(
+        says(&mut w, b"Nothing found")
+            || says(&mut w, b"1 device found")
+            || w.found_last.is_some_and(|n| n > 1)
+    );
+    tap_hit(&mut w, Hit::Pair);
+    tap_hit(&mut w, Hit::Pair);
+    assert!(!w.searching, "tapped again while looking: stopped");
 }

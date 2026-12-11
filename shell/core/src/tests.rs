@@ -8084,3 +8084,66 @@ fn left_and_right_lift_the_carousel_from_today_and_from_a_page() {
     assert_eq!((v.pull, v.focus), (1.0, 4));
     assert_eq!(s.screen(), Screen::Today);
 }
+
+/// A headset connected before an app opens is told to it (the owner, kit
+/// os-0019: the Games page said the sound was on the X51v's speaker with his
+/// headset connected). Forgotten, it isn't.
+#[test]
+fn an_app_opened_hears_the_devices_connected_before_it() {
+    use rp_app::radio::{BtNow, Kind, Note, Now, WifiNow};
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let heard: &'static core::cell::RefCell<std::vec::Vec<Note>> =
+        Box::leak(Box::new(core::cell::RefCell::new(std::vec::Vec::new())));
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.set_radios(Now {
+        wifi: WifiNow::Off,
+        bt: BtNow::On,
+    });
+    let a50 = Note::Found {
+        id: 3,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: true,
+        connected: true,
+    };
+    s.radio_note(Note::Found {
+        id: 3,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: true,
+        connected: false,
+    });
+    s.radio_note(a50);
+    s.radio_note(Note::Found {
+        id: 9,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: false,
+        connected: false,
+    });
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    let got = heard.borrow();
+    assert_eq!(
+        got.iter()
+            .filter(|n| matches!(n, Note::Found { .. }))
+            .count(),
+        1,
+        "{got:?}"
+    );
+    assert!(got.contains(&a50), "the headset as connected: {got:?}");
+    drop(got);
+    s.radio_note(Note::Forgot);
+    heard.borrow_mut().clear();
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    assert!(
+        !heard
+            .borrow()
+            .iter()
+            .any(|n| matches!(n, Note::Found { .. }))
+    );
+}

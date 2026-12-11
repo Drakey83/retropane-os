@@ -1414,6 +1414,47 @@ fn base_apps() -> Vec<Mock> {
         },
         // The Wi-Fi hero redone for the owner's pick (2026-12-11: "a circle
         // like that doesnt make sense for signal strengths").
+        // The Bluetooth hero redone for the owner's pick (kit os-0019,
+        // 2026-12-11: "bt hero doesnt make sense either").
+        // Today as it starts, for its glass beside the apps' (the owner,
+        // kit os-0019: "glass on home screen isnt universal with the other
+        // glass").
+        Mock {
+            name: "home-today-glass",
+            what: "Today as it starts: its cards' glass",
+            prepare: Box::new(|_s| {}),
+        },
+        Mock {
+            name: "home-today-glass-thin",
+            what: "Today with the apps' thin window glass",
+            prepare: Box::new(|s| s.thin_glass()),
+        },
+        Mock {
+            name: "bt-hero-1-ring",
+            what: "Bluetooth hero 1, Ring: as now, the ring filled to the device's battery",
+            prepare: Box::new(|s| {
+                let w = hero_sample(rp_app_wireless::Hero::Gauge, true);
+                open(s, w);
+            }),
+        },
+        Mock {
+            name: "bt-hero-2-battery",
+            what: "Bluetooth hero 2, Battery: a battery drawn large, filled to the device's charge, the percent under it",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, true);
+                w.set_bt_art(rp_app_wireless::BtArt::Battery);
+                open(s, w);
+            }),
+        },
+        Mock {
+            name: "bt-hero-3-meter",
+            what: "Bluetooth hero 3, Words: the device's words, its battery as a number and a meter at the right",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, true);
+                w.set_bt_art(rp_app_wireless::BtArt::Meter);
+                open(s, w);
+            }),
+        },
         Mock {
             name: "wifi-hero-1-fan",
             what: "Wi-Fi hero 1, Fan: the Wi-Fi symbol drawn large, its arcs lit by strength, the word under it",

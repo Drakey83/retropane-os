@@ -1127,6 +1127,11 @@ pub struct Shell {
     card_at: u8,
     /// The radios as the OS hands them over (Today's Wireless card).
     radios: rp_app::radio::Now,
+    /// The paired devices as the radio service last told them (their
+    /// `Note::Found`), told again to each program opened (the owner, kit
+    /// os-0019: the Games page said "the X51v's speaker" with his headset
+    /// connected: an app heard a device only when it changed).
+    devices: [Option<rp_app::radio::Note>; 8],
     /// The Wireless button's first press, waiting for its second (R696).
     wl_first: Option<u32>,
     /// The radios (Wi-Fi, Bluetooth) the Wireless button last turned off.
@@ -1566,6 +1571,7 @@ macro_rules! shell_start {
             feed: core::cell::RefCell::new(today_feed::Feed::new()),
             card_at: 0,
             radios: rp_app::radio::Now::OFF,
+            devices: [None; 8],
             wl_first: None,
             wl_back: (false, false),
             utc_offset: 0,
@@ -3853,6 +3859,34 @@ impl Shell {
         if let WifiNow::Joined { name, len, addr } = now.wifi {
             self.radio_note(Note::WifiJoined { name, len, addr });
         }
+        // and each paired device as last told, connected or not (only
+        // while Bluetooth is on: off, none is)
+        if !matches!(now.bt, BtNow::Off) {
+            for d in self.devices.into_iter().flatten() {
+                self.radio_note(d);
+            }
+        }
+    }
+
+    /// A paired device's note kept for [`Self::tell_radios`]; a forgotten
+    /// one's dropped (the service tells the ones left again).
+    fn keep_device(&mut self, n: rp_app::radio::Note) {
+        use rp_app::radio::Note;
+        match n {
+            Note::Found {
+                id, paired: true, ..
+            } => {
+                let same =
+                    |d: &Option<Note>| matches!(*d, Some(Note::Found { id: i, .. }) if i == id);
+                if let Some(slot) = self.devices.iter_mut().find(|d| same(d)) {
+                    *slot = Some(n);
+                } else if let Some(slot) = self.devices.iter_mut().find(|d| d.is_none()) {
+                    *slot = Some(n);
+                }
+            }
+            Note::Forgot => self.devices = [None; 8],
+            _ => {}
+        }
     }
 
     /// While an app opens out of Today: the card its whole window is drawn
@@ -4215,6 +4249,7 @@ impl Shell {
     /// answers. Nothing open: dropped (the service stops by itself).
     #[inline(never)]
     pub fn radio_note(&mut self, n: rp_app::radio::Note) {
+        self.keep_device(n);
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let reply = {
             let cx = rp_app::Ctx {
