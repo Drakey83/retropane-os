@@ -66,6 +66,23 @@ pub mod service;
 #[cfg(target_os = "none")]
 pub mod sink;
 
+/// A device's address as the log writes it, `AA:BB:CC:DD:EE:FF` (the
+/// derived form wrote six numbers in brackets, and its printer and its
+/// borrowed twin took 2.4 KB of the shell: R690).
+pub struct Hex(pub [u8; 6]);
+
+impl core::fmt::Display for Hex {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        const D: &[u8; 16] = b"0123456789ABCDEF";
+        let mut t = [b':'; 17];
+        for (i, b) in self.0.iter().enumerate() {
+            t[3 * i] = D[usize::from(b >> 4)];
+            t[3 * i + 1] = D[usize::from(b & 15)];
+        }
+        f.write_str(core::str::from_utf8(&t).unwrap_or("?"))
+    }
+}
+
 /// Pages tried before pairing gives up on a device that doesn't answer:
 /// 10 of 5.12 s each, about the minute pairing waits.
 pub const PAGES: u32 = 10;
@@ -104,6 +121,17 @@ pub const FIXED_PINS: [&[u8]; 4] = [b"0000", b"1234", b"1111", b"8888"];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_logged_in_hex() {
+        extern crate std;
+        use std::format;
+        assert_eq!(
+            format!("{}", Hex([0x00, 0x1B, 0xDC, 0x0F, 0xA2, 0x7E])),
+            "00:1B:DC:0F:A2:7E"
+        );
+        assert_eq!(format!("{}", Hex([0xFF; 6])), "FF:FF:FF:FF:FF:FF");
+    }
 
     #[test]
     fn only_silence_is_paged_again_never_a_refusal() {

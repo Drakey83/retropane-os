@@ -58,7 +58,7 @@ const BUTTONS: [(u32, Action); 4] = [
 ];
 
 /// What the service reports for the OS's log.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// A bonded device connected and its link is secure.
     Connected(Addr, Kind),
@@ -99,6 +99,38 @@ pub enum Event {
     FilesChanged(Addr),
     /// A transfer stopped: nothing of it kept.
     TransferStopped(Addr),
+}
+
+use crate::Hex;
+
+/// An event as the run log writes it: its name, the device's address in
+/// hex (written by hand: R690's room).
+impl core::fmt::Debug for Event {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (name, a): (&str, Option<Addr>) = match *self {
+            Event::Connected(a, k) => return write!(f, "Connected({}, {k:?})", Hex(a)),
+            Event::Gone(a) => ("Gone", Some(a)),
+            Event::Refused(a, why) => return write!(f, "Refused({}, {why:#04x})", Hex(a)),
+            Event::BadReport => ("BadReport", None),
+            Event::Found(i) => return write!(f, "Found({i})"),
+            Event::SearchDone => ("SearchDone", None),
+            Event::SearchFailed(s) => return write!(f, "SearchFailed({s:#04x})"),
+            Event::Paired(a) => ("Paired", Some(a)),
+            Event::PairFailed(why) => return write!(f, "PairFailed({why:?})"),
+            Event::Described(a) => ("Described", Some(a)),
+            Event::Streaming(a) => ("Streaming", Some(a)),
+            Event::SinkOver(a, why) => return write!(f, "SinkOver({}, {why})", Hex(a)),
+            Event::Offered(a, len) => return write!(f, "Offered({}, {len:?})", Hex(a)),
+            Event::Received(a, n) => return write!(f, "Received({}, {n})", Hex(a)),
+            Event::Sent(a) => ("Sent", Some(a)),
+            Event::FilesChanged(a) => ("FilesChanged", Some(a)),
+            Event::TransferStopped(a) => ("TransferStopped", Some(a)),
+        };
+        match a {
+            Some(a) => write!(f, "{name}({})", Hex(a)),
+            None => f.write_str(name),
+        }
+    }
 }
 
 /// File transfer on this radio (ADR-0033 P3: not on the built-in radio's
