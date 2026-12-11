@@ -8,5 +8,11 @@ fn main() {
         let dir = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
         println!("cargo:rustc-link-arg-bins=-T{dir}/../../hal/user/user.x");
         println!("cargo:rustc-link-arg-bins=--emit-relocs");
+        // lld's veneers (an ARM tail call into a Thumb function) jump by
+        // distance, so they work wherever the shell loads the app; its
+        // default writes their target's address unrelocated (kit os-0018
+        // crashed in the Pages app on one, 2026-12-11; the packager refuses
+        // them: xtask userimg).
+        println!("cargo:rustc-link-arg-bins=--pic-veneer");
     }
 }

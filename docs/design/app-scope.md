@@ -30,3 +30,5 @@ under "Later". This page is the registry the rules gate reads
 | Calculator | docs/design/calculator-rule0.md | shell/core/src/apps/calculator.rs, apps/calculator/ |
 | Wireless | docs/design/wireless.md | apps/wireless/ |
 | Pages | docs/design/pages-rule0.md | apps/home/ |
+| Settings | docs/design/settings-rule0.md | apps/settings/ |
+| Classic | docs/design/classic-rule0.md | apps/classic/ |

@@ -2378,6 +2378,8 @@ impl Program for Settings {
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        // the target the D-pad is on, followed wherever this draw puts it
+        let held = self.nav.held(&self.focus);
         self.hits.clear();
         self.nav.clear();
         match self.page {
@@ -2389,6 +2391,7 @@ impl Program for Settings {
             Page::About => rp_app::menu::about(f, cx, b"RetroPane OS", tint::WEATHER, &CREDITS),
             Page::Today => self.today_page(f, cx),
         }
+        self.nav.follow(&mut self.focus, held);
         self.ring(f);
         self.next_thumb();
     }
