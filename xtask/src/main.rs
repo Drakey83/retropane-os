@@ -418,6 +418,8 @@ commands:
   emu-btstart   only Bluetooth's first step's check (rp-btstart, TI's script)
   emu-bthid     only Bluetooth's keyboard and controller step's check (rp-bthid, P-S3)
   emu-bta2dp    only Bluetooth's sound step's check (rp-bta2dp, P-S4)
+  emu-bta2dp-song  the same with a 60 s song on the card, as the owner's test
+                runs: bitpool 33 throughout, Wi-Fi coexistence off halfway
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
@@ -656,6 +658,7 @@ fn main() -> ExitCode {
         | "emu-btstart"
         | "emu-bthid"
         | "emu-bta2dp"
+        | "emu-bta2dp-song"
         | "emu-bthfp"
         | "emu-btpower"
         | "emu-today-bt"
@@ -1331,6 +1334,7 @@ fn run_step(step: &str) -> Result {
         "emu-btstart" => cross().and_then(|()| emu::boot_loader_btstart(&workspace_root())),
         "emu-bthid" => cross().and_then(|()| emu::boot_loader_bthid(&workspace_root())),
         "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
+        "emu-bta2dp-song" => cross().and_then(|()| emu::boot_loader_bta2dp_song(&workspace_root())),
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
@@ -1417,6 +1421,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_btstart", emu::boot_loader_btstart),
                 ("boot_loader_bthid", emu::boot_loader_bthid),
                 ("boot_loader_bta2dp", emu::boot_loader_bta2dp),
+                ("boot_loader_bta2dp_song", emu::boot_loader_bta2dp_song),
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),

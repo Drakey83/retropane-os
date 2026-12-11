@@ -70,7 +70,7 @@ pub const NOTES: [u32; 4] = [
 mod image {
     use core::fmt::Write;
 
-    use rp_bt::a2dp::{BUSY_WINDOW_MS, Rate, START_BITPOOL, Stream};
+    use rp_bt::a2dp::{BUSY_WINDOW_MS, HOST_STALL_MS, Stream};
     use rp_bt::allow::psm;
     use rp_bt::avdtp::{Note as Av, Sbc, Source};
     use rp_bt::avrcp::{Note as Rc, Remote};
@@ -114,21 +114,44 @@ mod image {
     const SONG: &str = "RetroPane/bt/song.pcm";
     /// The longest song played: 60 s (10.6 MB).
     const SONG_MS: u64 = 60_000;
-    /// How much of it plays: 20 s, then the chime again.
-    const CLIP: usize = 20 * 44_100 * 4;
+    /// The bitpool for the whole stream, as Android's source sets it for a
+    /// headset on a basic-rate (non-EDR) link: 229 kbps
+    /// (`A2DP_SBC_NON_EDR_MAX_RATE`), fixed from the first note to the last,
+    /// never changed mid-song (its encoder sets it once at the start); 33
+    /// is 225 kbps here, headers counted. bta2dp-0024 to -0026's adaptive
+    /// control started low and sank on false readings: the owner, "it
+    /// should start out playing in high quality and stay there".
+    const FIXED_BITPOOL: u8 = 33;
+    /// The song piece at whose start TI's Wi-Fi coexistence ("Soft
+    /// Gemini") is switched off by Dell's own command (0xFE15, first byte
+    /// 0; Dell's TICoexDisable script): the song's two halves measured
+    /// with it as the radio starts and with it off (Wi-Fi is off here).
+    const COEX_OFF_PIECE: usize = 1 + 7;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
     const LEAD: u32 = 44_100 / 10;
     /// What each piece is, as the screen names it.
-    const PIECES: [&str; 6] = [
-        "1: the chime at 5%",
-        "2: the song at 30%",
-        "3: the song",
-        "4: the song",
-        "5: the song",
-        "6: the chime at 5%",
+    /// Pieces with a song: the chime, the song in 4 s pieces (up to 60 s),
+    /// the chime (the owner: "the sound is played for such a short amount
+    /// of time i can barely judge it").
+    const PIECES: usize = 1 + 15 + 1;
+
+    /// Dell's Soft Gemini disable (TICoexDisable.bts): enable byte 0, then
+    /// its parameters as Dell's script sends them.
+    const COEX_OFF: [u8; 18] = [
+        0x00, 0xE9, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF,
     ];
+
+    /// Piece `n`'s name, as the screen shows it.
+    fn piece_name(out: &mut dyn Write, n: usize, song_pieces: usize) {
+        if n == 0 || n > song_pieces {
+            let _ = writeln!(out, "  {}: the chime at 5%", n + 1);
+        } else {
+            let _ = writeln!(out, "  {}: the song, {}-{} s", n + 1, (n - 1) * 4, n * 4);
+        }
+    }
 
     /// Where the stream is.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -313,7 +336,7 @@ mod image {
             let _ = writeln!(out, "  ffmpeg's frames read: {} KB", f.len() / 1024);
         }
         let pool: &'static [u8] = pool;
-        (pool.get(..(len & !3).min(CLIP)), dump, ff)
+        (pool.get(..len & !3), dump, ff)
     }
 
     /// Steps 6 to 11.
@@ -407,8 +430,8 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: six pieces of 4 s ({} s of song read)",
-                    song.len() / 4 / 44_100
+                    "step 11 of {STEPS}: the chime, {} s of the song, the chime; bitpool {FIXED_BITPOOL} throughout",
+                    (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4
                 );
             }
             None => {
@@ -926,6 +949,46 @@ mod image {
         }
     }
 
+    /// Lines kept while music plays (6 KiB: a 60 s song's are about 4), shown when it ends: a line
+    /// printed as it came scrolls the screen, about 148 ms (R652, Wi-Fi's
+    /// image), and bta2dp-0026 fell up to 346 ms behind at every piece's
+    /// start, where it printed 3 or 4. Past the room, lines are counted.
+    struct Held;
+
+    const HELD_BYTES: usize = 6 * 1024;
+
+    static HELD: rt::Global<([u8; HELD_BYTES], usize, u32)> =
+        rt::Global::new(([0; HELD_BYTES], 0, 0));
+
+    impl Write for Held {
+        fn write_str(&mut self, t: &str) -> core::fmt::Result {
+            HELD.with(|(buf, len, lost)| match buf.get_mut(*len..*len + t.len()) {
+                Some(to) => {
+                    to.copy_from_slice(t.as_bytes());
+                    *len += t.len();
+                }
+                None => *lost += 1,
+            });
+            Ok(())
+        }
+    }
+
+    impl Held {
+        /// The kept lines out to `out`, a line at a time, and emptied.
+        fn emit(out: &mut dyn Write) {
+            HELD.with(|(buf, len, lost)| {
+                for line in buf[..*len].split_inclusive(|&b| b == b'\n') {
+                    let _ = out.write_str(core::str::from_utf8(line).unwrap_or("?\n"));
+                    rt::check_in();
+                }
+                if *lost > 0 {
+                    let _ = writeln!(out, "  ({lost} lines past the room for them)");
+                }
+                (*len, *lost) = (0, 0);
+            });
+        }
+    }
+
     /// Step 11: the chime made at real time (44,100 stereo samples a
     /// second), encoded, packed and sent; the radio served between chunks.
     #[inline(never)]
@@ -954,22 +1017,43 @@ mod image {
         let mut behind_max = 0u64;
         let t0 = rt::ticks();
         let song = s.song;
+        // the song's whole 4 s pieces, at most 15 (60 s)
+        let song_pieces = song.map_or(0, |p| (p.len() / 4 / PIECE as usize).min(PIECES - 2));
         let play_ms = song.map_or(PLAY_MS, |_| {
-            PIECES.len() as u64 * u64::from(PIECE) * 1000 / 44_100
+            // the chime, the song's whole 4 s pieces, the chime
+            (song_pieces as u64 + 2) * u64::from(PIECE) * 1000 / 44_100
         });
         let mut named = usize::MAX;
         let mut skipped = 0u32;
         let (mut window_t, mut window_wait, mut window_sent, mut window_busy) =
             (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
-        let mut rate = Rate::new();
         if let Some(st) = s.stream.as_mut() {
-            st.set_bitpool(START_BITPOOL);
+            let (lo, hi) = st.range();
+            st.set_bitpool(FIXED_BITPOOL.clamp(lo, hi));
         }
         let mut piece_wait = s.host.wait_us;
         let mut piece_delivered = s.host.delivered;
         let (mut piece_bytes, mut piece_t, mut piece_low, mut piece_high) =
             (0u64, 0u64, u8::MAX, 0u8);
+        // The card log held while music plays: a sector written mid-song
+        // stalled the stream up to 137 ms at each piece's start (bta2dp-0024,
+        // -0025: the quality cut for this side's own pause, then a gap). The
+        // lines wait in the run log and go out when the music ends.
+        rp_hal_x51v::cardsink::hold(true);
+        // and every line kept, the screen too (see [`Held`])
+        let shown: &mut dyn Write = out;
+        let mut held = Held;
+        let out: &mut dyn Write = &mut held;
+        // the loop's longest gap between passes: this side's own stalls
+        let (mut last_pass, mut stall_max, mut window_stall) = (rt::ticks(), 0u64, 0u64);
+        let mut stalled_windows = 0u32;
+        // the link measured each half second (the bitpool doesn't move)
+        let (mut link_best, mut busy_sum, mut windows) = (0u32, 0u64, 0u64);
         while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
+            let gap = us_since(last_pass);
+            stall_max = stall_max.max(gap);
+            window_stall = window_stall.max(gap);
+            last_pass = rt::ticks();
             // samples due by now
             // 100 ms ahead of real time from the start: a cushion in the
             // headset's 200 ms for the set-up messages that stall the
@@ -996,17 +1080,18 @@ mod image {
                 // pause of ours leaves it idle: not a slow link; bta2dp-0024)
                 let busy = (s.host.busy_us() - window_busy).max(1);
                 let bps = ((s.host.delivered - window_sent) * 8 * 1_000_000 / busy) as u32;
-                if let Some(st) = s.stream.as_mut() {
-                    let b = rate.window(
-                        st.bitpool(),
-                        st.range(),
-                        bps,
-                        pct,
-                        behind_ms as u32,
-                        now_ms,
-                        &|b| st.bps_of(b),
-                    );
-                    st.set_bitpool(b);
+                // a window this side stalled in measures this side (its
+                // radio reports unread meanwhile), not the link: no decision
+                // (bta2dp-0026: each stall read as a slow link, cut to 5-9)
+                let stalled = window_stall > u64::from(HOST_STALL_MS) * 1000;
+                stalled_windows += u32::from(stalled);
+                window_stall = 0;
+                // the bitpool stays fixed (Android's way): the windows only
+                // measured, the link's best kept for the log
+                if !stalled {
+                    link_best = link_best.max(bps);
+                    busy_sum += u64::from(pct);
+                    windows += 1;
                 }
                 (window_t, window_wait, window_sent, window_busy) =
                     (now_ms, s.host.wait_us, s.host.delivered, s.host.busy_us());
@@ -1023,9 +1108,7 @@ mod image {
             }
             if song.is_some() {
                 let piece = (made / PIECE) as usize;
-                if piece != named
-                    && let Some(what) = PIECES.get(piece)
-                {
+                if piece != named && piece < song_pieces + 2 {
                     if named != usize::MAX {
                         let us = us_since(t0) - piece_t;
                         let h = &s.host;
@@ -1053,7 +1136,16 @@ mod image {
                     (piece_bytes, piece_t, piece_low, piece_high) =
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
-                    let _ = writeln!(out, "  {what}");
+                    piece_name(out, piece, song_pieces);
+                    // one command outstanding at a time: the radio's queue
+                    // is waited for (the queued reads are 4 s old by now)
+                    if piece == COEX_OFF_PIECE && piece <= song_pieces && s.waiting.is_none() {
+                        s.host.command(port, 0xFE15, &COEX_OFF);
+                        let _ = writeln!(
+                            out,
+                            "  Wi-Fi coexistence (TI's Soft Gemini) switched off: Dell's command"
+                        );
+                    }
                     link_quality(port, s);
                 }
             }
@@ -1064,7 +1156,8 @@ mod image {
                 // song, whose packets decode cleanly on the PC)
                 if let Some(p) = song {
                     let piece = (n / PIECE) as usize;
-                    let at = 4 * (n as usize % (p.len() / 4).max(1));
+                    // the song from its first sample in piece 2
+                    let at = 4 * ((n.saturating_sub(PIECE)) as usize % (p.len() / 4).max(1));
                     let (l, r) = p.get(at..at + 4).map_or((0, 0), |b| {
                         (
                             i32::from(i16::from_le_bytes([b[0], b[1]])),
@@ -1076,12 +1169,12 @@ mod image {
                     let env = (NOTE_SAMPLES - into) as i32 * 256 / NOTE_SAMPLES as i32;
                     phase = phase.wrapping_add(NOTES[note]);
                     let tone = sine(phase) * env / 256;
-                    let (a, b) = match piece {
-                        // 2 to 5: 16 s of the song at 30% (bta2dp-0016:
-                        // first heard, static as the link fell behind)
-                        1..=4 => (l * SONG_LEVEL / 32_767, r * SONG_LEVEL / 32_767),
-                        // 1 and 6: the chime at 5%, as heard before
-                        _ => (tone * LEVEL / 32_767, tone * LEVEL / 32_767),
+                    let (a, b) = if (1..=song_pieces).contains(&piece) {
+                        // the song from its start, at 30%
+                        (l * SONG_LEVEL / 32_767, r * SONG_LEVEL / 32_767)
+                    } else {
+                        // the chime at 5%, before and after
+                        (tone * LEVEL / 32_767, tone * LEVEL / 32_767)
                     };
                     s.pcm[2 * i] = a as i16;
                     s.pcm[2 * i + 1] = b as i16;
@@ -1141,6 +1234,20 @@ mod image {
             piece_low = piece_low.min(st.bitpool());
             piece_high = piece_high.max(st.bitpool());
         }
+        rp_hal_x51v::cardsink::hold(false);
+        Held::emit(shown);
+        let out = shown;
+        let _ = writeln!(
+            out,
+            "  this side's longest stall while playing: {} ms ({stalled_windows} windows passed over for one)",
+            stall_max / 1000
+        );
+        let _ = writeln!(
+            out,
+            "  the link: best {} kbps while the radio had pieces to send; sends waited {}% of the time on average",
+            link_best / 1000,
+            busy_sum / windows.max(1)
+        );
         let us = us_since(t0).max(1);
         let encode_us = push_us.saturating_sub(send_us);
         if skipped > 0 {

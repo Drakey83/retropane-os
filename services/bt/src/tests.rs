@@ -2763,6 +2763,8 @@ mod a2dp_rate_sim {
 
     struct Out {
         underrun_ms: u32,
+        /// When each gap began (ms).
+        gaps_at: Vec<u32>,
         bitpools: Vec<u8>,
         skipped: u32,
     }
@@ -2794,7 +2796,10 @@ mod a2dp_rate_sim {
         let mut radio: std::collections::VecDeque<(usize, u32)> = Default::default();
         let mut pending: std::collections::VecDeque<(usize, u32)> = Default::default();
         let mut budget = 0f64;
+        let mut unread = 0u64;
+        let mut stalled = false;
         let (mut buffered, mut playing, mut underrun) = (0f64, false, 0u32);
+        let (mut gaps_at, mut underrun_run) = (Vec::new(), 0u32);
         let (mut made, mut skipped) = (0u32, 0u32);
         let (mut delivered, mut blocked) = (0u64, 0u32);
         let (mut win_t, mut win_d, mut win_b) = (0u32, 0u64, 0u32);
@@ -2803,8 +2808,10 @@ mod a2dp_rate_sim {
         let mut bitpools = Vec::new();
         let mut phase = 0u32;
         for ms in 0..secs * 1000 {
-            // the radio drains
-            if !radio.is_empty() {
+            // the radio drains; its reports of sent pieces are read only
+            // when the host is free (bta2dp-0026: a stall of this side's
+            // left them unread, the radio's busy time running on)
+            if !radio.is_empty() || unread > 0 {
                 busy += 1;
             }
             budget += cap(ms);
@@ -2813,22 +2820,38 @@ mod a2dp_rate_sim {
                     break;
                 }
                 budget -= b as f64;
-                delivered += b as u64;
+                unread += b as u64;
                 radio.pop_front();
                 buffered += f64::from(smp) * 1000.0 / 44_100.0;
             }
-            if radio.is_empty() {
-                budget = budget.min(339.0);
+            if !frozen(ms) {
+                delivered += core::mem::take(&mut unread);
             }
-            // pieces waiting for a buffer go in as buffers free
-            while radio.len() < 6 {
+            if radio.is_empty() {
+                // an idle radio saves no air time: the next piece takes
+                // its own (as the X51v's busy time measures it)
+                budget = 0.0;
+            }
+            // pieces waiting for a buffer go in as buffers free, by the
+            // host (none while it is stalled; a buffer frees as its report
+            // is read)
+            while !frozen(ms) && radio.len() < 6 {
                 let Some(p) = pending.pop_front() else { break };
                 radio.push_back(p);
             }
             // the rate control's window, as the X51v's send loop runs it: when
             // the host is free again and before it catches up (the image
             // checks the window as the first chunk falls due, still behind)
-            if !frozen(ms) && ms >= 500 && ms - win_t >= BUSY_WINDOW_MS {
+            if frozen(ms) {
+                stalled = true;
+            }
+            if !frozen(ms) && ms >= 500 && ms - win_t >= BUSY_WINDOW_MS && stalled {
+                // a window this side stalled in measures this side, not
+                // the link: no decision (the image's HOST_STALL_MS)
+                bitpools.push(st.bitpool());
+                stalled = false;
+                (win_t, win_d, win_b, win_busy) = (ms, delivered, blocked, busy);
+            } else if !frozen(ms) && ms >= 500 && ms - win_t >= BUSY_WINDOW_MS {
                 let w = ms - win_t;
                 let d_bps =
                     ((delivered - win_d) * 8 * 1000 / u64::from((busy - win_busy).max(1))) as u32;
@@ -2840,6 +2863,12 @@ mod a2dp_rate_sim {
                 let b = rate.window(now, (lo, hi), d_bps, pct, behind, ms, &|b| st.bps_of(b));
                 st.set_bitpool(b);
                 bitpools.push(b);
+                if std::env::var_os("RP_RATE_TRACE").is_some() {
+                    println!(
+                        "{ms:6} d {d_bps:6} busy {pct:3}% behind {behind:3} -> {b:2} {}",
+                        rate.why
+                    );
+                }
                 (win_t, win_d, win_b, win_busy) = (ms, delivered, blocked, busy);
             } else if ms < 500 {
                 (win_t, win_d, win_b, win_busy) = (ms, delivered, blocked, busy);
@@ -2894,12 +2923,18 @@ mod a2dp_rate_sim {
                 if buffered >= 1.0 {
                     buffered -= 1.0;
                 } else {
+                    if gaps_at.last().is_none_or(|&g| g + underrun_run != ms) {
+                        gaps_at.push(ms);
+                        underrun_run = 0;
+                    }
+                    underrun_run += 1;
                     underrun += 1;
                 }
             }
         }
         Out {
             underrun_ms: underrun,
+            gaps_at,
             bitpools,
             skipped,
         }
@@ -2907,6 +2942,39 @@ mod a2dp_rate_sim {
 
     fn kbps(k: f64) -> f64 {
         k * 1000.0 / 8.0 / 1000.0
+    }
+
+    /// The highest bitpool whose stream (headers counted) fits `bps`.
+    fn fits(bps: f64) -> u8 {
+        let sbc = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        let st = Stream::new(&sbc, 895, 1)
+            .unwrap()
+            .with_piece(339)
+            .with_scms_t();
+        (2..=53)
+            .filter(|&b| f64::from(st.bps_of(b)) <= bps)
+            .max()
+            .unwrap_or(2)
+    }
+
+    /// From 6 s on, outside `except` (ms ranges), no window's bitpool
+    /// more than 4 under the lowest of the 4 before (a probe's half second
+    /// higher and back is no sag; falling under the recent level is).
+    fn steady(o: &Out, except: &[(u32, u32)]) {
+        let b = &o.bitpools;
+        for i in 4..b.len() {
+            let ms = 500 + i as u32 * BUSY_WINDOW_MS;
+            if ms < 6_000 || except.iter().any(|&(a, c)| (a..c).contains(&ms)) {
+                continue;
+            }
+            let level = *b[i - 4..i].iter().min().unwrap();
+            assert!(b[i] + 4 >= level, "{level} to {} at {ms} ms: {b:?}", b[i]);
+        }
     }
 
     fn settled(o: &Out) -> u8 {
@@ -2923,6 +2991,7 @@ mod a2dp_rate_sim {
         let b = settled(&o);
         assert!((24..=36).contains(&b), "settled at {b}: {:?}", o.bitpools);
         assert_eq!(o.skipped, 0);
+        steady(&o, &[]);
     }
 
     /// A free link (a radio alone with the headset): full quality.
@@ -2931,6 +3000,7 @@ mod a2dp_rate_sim {
         let o = run(30, &|ms| if ms < 300 { 0.0 } else { kbps(700.0) });
         assert_eq!(o.underrun_ms, 0);
         assert_eq!(settled(&o), 53, "{:?}", o.bitpools);
+        steady(&o, &[]);
     }
 
     /// The link drops to 150 kbps for 5 s mid-song, then recovers.
@@ -3000,6 +3070,7 @@ mod a2dp_rate_sim {
             "quality cut for the host's own pauses: {:?}",
             o.bitpools
         );
+        steady(&o, &[]);
     }
 
     /// The same pauses on a link the radio does fill (220 kbps): quality set
@@ -3012,13 +3083,107 @@ mod a2dp_rate_sim {
         assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
         let b = settled(&o);
         assert!((24..=36).contains(&b), "settled at {b}: {:?}", o.bitpools);
+        steady(&o, &[]);
+    }
+
+    /// bta2dp-0025 as the run measured it. The chime's 4 s: the set-up's
+    /// messages sharing the radio, 156 kbps delivered with sends waiting
+    /// 33% (the link about 160). The song: about 180 kbps, but its third
+    /// piece (12-16 s) lost the link 55 ms in every 200 (sends waited 25%
+    /// of the piece, longest 55 ms, link quality once 0; the run fell 241 ms
+    /// behind and the owner heard it cut out). No gap, and within 2 s of the
+    /// set-up's end the quality is at the link's level (the run sat at 7-18
+    /// for 8 s: "started out sounding tinny").
+    #[test]
+    fn a_busy_start_and_a_lossy_piece_neither_gap_nor_linger_low() {
+        let o = run(30, &|ms| match ms {
+            0..300 => 0.0,
+            300..4_000 => kbps(160.0),
+            12_000..16_000 if ms % 200 < 55 => 0.0,
+            12_000..16_000 => kbps(180.0) * 200.0 / 145.0,
+            _ => kbps(180.0),
+        });
+        println!("run 25: {:?}", o.bitpools);
+        assert_eq!(
+            o.underrun_ms, 0,
+            "gaps at {:?}: {:?}",
+            o.gaps_at, o.bitpools
+        );
+        // the link's level: the bitpool whose stream fits 85% of 180 kbps
+        let level = fits(kbps(180.0) * 8000.0 * 0.85);
+        // windows from 500 ms: index 11 is 6 s, 2 s after the set-up
+        let at6 = o.bitpools[11];
+        assert!(
+            at6 + 1 >= level,
+            "at 6 s {at6}, the link's {level}: {:?}",
+            o.bitpools
+        );
+        assert!(
+            settled(&o) + 1 >= level,
+            "the link's {level}: {:?}",
+            o.bitpools
+        );
+        // once at the link's level, no window falls more than 4 below the
+        // one before outside the lossy piece (a quality that keeps sagging
+        // and climbing is heard)
+        steady(&o, &[(11_500, 17_000)]);
+    }
+
+    /// bta2dp-0026 as it ran: a 210 kbps link, the X51v itself stalled
+    /// 150 ms at every piece's start (its lines printed; the run stalled up
+    /// to 346 ms and cut to bitpool 5-9 each time, "muffled and cutting
+    /// out"). A stall of this side's is not the link's: no gap, the quality
+    /// never under the link's level less a step, no sag.
+    #[test]
+    fn the_hosts_stalls_with_reports_unread_cost_no_quality() {
+        let o = run_host(30, &|ms| if ms < 300 { 0.0 } else { kbps(210.0) }, &|ms| {
+            ms >= 4_000 && ms % 4000 < 150
+        });
+        println!("run 26: {:?}", o.bitpools);
+        assert_eq!(
+            o.underrun_ms, 0,
+            "gaps at {:?}: {:?}",
+            o.gaps_at, o.bitpools
+        );
+        let level = fits(kbps(210.0) * 8000.0 * 0.85);
+        assert!(
+            settled(&o) + 2 >= level,
+            "the link's {level}: {:?}",
+            o.bitpools
+        );
+        assert!(
+            o.bitpools[8..].iter().all(|&b| b + 4 >= level),
+            "under the link's {level}: {:?}",
+            o.bitpools
+        );
+        steady(&o, &[]);
+    }
+
+    /// The stream rate of each bitpool (headers counted), for the notes.
+    #[test]
+    #[ignore = "a table, not a check: cargo test -- --ignored --nocapture"]
+    fn bitpool_rates() {
+        let sbc = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        let st = Stream::new(&sbc, 895, 1).unwrap().with_piece(339).with_scms_t();
+        for b in [12, 19, 22, 26, 28, 30, 32, 35, 40, 45, 53] {
+            println!("bitpool {b}: {} kbps", st.bps_of(b) / 1000);
+        }
     }
 
     /// A slow link (150 kbps): lower quality, still no gap.
     #[test]
     fn a_slow_link_plays_without_a_gap() {
         let o = run(30, &|ms| if ms < 300 { 0.0 } else { kbps(150.0) });
-        assert_eq!(o.underrun_ms, 0, "gaps: {:?}", o.bitpools);
+        assert_eq!(
+            o.underrun_ms, 0,
+            "gaps at {:?}: {:?}",
+            o.gaps_at, o.bitpools
+        );
         assert!(settled(&o) >= 14, "{:?}", o.bitpools);
     }
 }

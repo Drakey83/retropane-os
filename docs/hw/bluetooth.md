@@ -278,8 +278,10 @@ AFH on, every packet type up to DH5 allowed): a third of what basic-rate
 DH5 carries on other hardware (630-700 kbps). The likeliest reading, not
 proven: the A50 time-shares its radio with its own base station, and a
 phone reaches it on EDR (2-3 Mb/s), where the same share carries 2-3 times
-more. Windows Mobile on this X51v was choppy to the same headset (the
-owner, 2026-12-10). A fixed bitpool does not fit that link: 53 (328 kbps)
+more. Windows Mobile on this X51v plays music to the same headset
+cleanly, and was choppy only while a demanding game ran (the owner,
+2026-12-10, correcting an earlier note that left the game out): Dell's
+stack carries clean music over this link, the bar ours must meet. A fixed bitpool does not fit that link: 53 (328 kbps)
 stalls and gaps, 13 plays thin. **Ours (rule 0): `rp_bt::a2dp::Rate`**,
 rate control in BBR's way rather than SBC's usual fixed or
 lag-stepped bitpool: every 500 ms it takes the bytes the radio reported
@@ -328,6 +330,104 @@ it, no cut on a free link and the busy link's level kept, the six earlier
 cases unchanged. Why ours beats the usual: Bluedroid and PulseAudio cut the
 bitpool on any long queue or late send, the same false reading; ours tells
 this side's pauses from the link's by the radio's own buffer waits.
+
+**Run 25 (bta2dp-0025, 2026-12-10 evening): much better, but tinny at the
+start and one cut-out.** Paired first try, all six pieces; the song held
+bitpool 7-27 (run 24: 2-8). The owner: "much better in some parts, it did
+cut out in the middle of the song and started out sounding tinny ...
+started sounding better at the end". The log: the chime's piece waited 33%
+for a buffer (the set-up's AVRCP and SDP sharing the radio), the first song
+piece sat at 7-18 and the climb back took 8 s (probes every 3 s); the third
+song piece waited 25% (longest 55 ms, link quality once 0) and fell 241 ms
+behind, past the headset's 200 ms. **Fixed, each case first reproduced in
+`a2dp_rate_sim` and each window's reason traced (`Rate::why`,
+`RP_RATE_TRACE=1`):** an idle radio (sends waited under 5%, the stream
+caught up) climbs every half second at +15% rather than on the 3 s clock;
+a probe holds only if the radio delivered its rate (a probe that used up
+the 100 ms head start was judged held, the next window 165 ms behind); a
+failed probe returns to the level it climbed from, not under it; a busy
+window just past the link's edge steps to 95% of what was delivered, not
+the full 85% headroom; sends waiting count as a slow link only when the
+radio delivered less than the stream needs (a catch-up waits too); and a
+lag brakes only when the link's surplus can't repay it within 1 s, then
+just enough to repay it (a 130 ms lag at the edge an 11% cut, not a fixed
+25%). The simulator also stopped lending an idle radio saved air time (it
+read 450 kbps on a 220 kbps link). Nine cases now pass with no gap and no
+window more than 4 under the level before it (`steady`): run 25's link
+reaches 26 by 4 s and holds 23-27, the 180 kbps link's level. The image
+also holds the card log while music plays (`cardsink::hold`, as Wi-Fi's
+image does: the 137 ms sector writes were the pauses) and lists every
+quality change with its reason after the music.
+
+**Run 26 (bta2dp-0026, 2026-12-10 evening): worse; "muffled and cutting
+out, ... even the beeps sounded much worse".** The quality list showed the
+cause: at every piece's start (4.3, 8.2, 12.2, 20.2 s) the stream fell
+behind (up to 346 ms; 345 ms skipped) with the radio waiting 0%, and the
+lag brake cut to bitpool 5-9. Holding the card log had not removed the
+pause: the image still printed 3-4 lines there, each scrolling the screen
+(about 148 ms a line, R652's measure in Wi-Fi's image). And while this
+side stalled it read none of the radio's sent-piece reports, so `busy_us`
+ran on through the stall and the link read as slow: the simulator, which
+read reports at once, could not see it. The chime: a timed probe at 0.5 s
+took it to 38 during the set-up, sends waiting 51%. **Fixed, run 26 first
+reproduced in `a2dp_rate_sim` (reports read only while the host is free,
+no pieces handed over during a stall; 15 at every stall before):** a
+window the sender itself stalled in (a gap over `HOST_STALL_MS`, 20 ms,
+between passes of its loop) takes no decision; every line printed while
+music plays is kept in memory and shown when it ends (`Held`, as Wi-Fi's
+image keeps its lines), and the image logs its longest stall; the stream
+starts at 26 (under the A50's worst measured link) with no timed probe in
+its first 3 s; and it never falls under the A2DP specification's
+low-quality level, bitpool 19 (`FLOOR_BITPOOL`), unless the lag reaches
+200 ms (`DANGER_MS`). Ten simulated links pass with no gap and no sag; run
+26's holds 26-30.
+
+**What the industry does, researched (2026-12-10 evening, the owner: "i
+asked you to research all of this"; "do they start out sounding terrible
+and then get better?").** They don't. Android's source (`system/bt`,
+android12-release: `stack/a2dp/a2dp_sbc_encoder.cc`, `a2dp_sbc.cc`,
+`btif/src/btif_a2dp_source.cc`): the SBC rate is set once when the stream
+starts, 328 kbps (`A2DP_SBC_DEFAULT_BITRATE`, bitpool 53) to an EDR
+headset and 229 kbps (`A2DP_SBC_NON_EDR_MAX_RATE`) to a basic-rate one,
+and never changed while it plays; no congestion or link-quality path
+touches the bitpool; the encoder runs every 20 ms
+(`A2DP_SBC_ENCODER_INTERVAL_MS`), and a send queue past its limit is
+dropped whole and counted (`tx_queue_dropouts`). PulseAudio and PipeWire
+start at the agreed maximum and step down a fixed amount only when the
+socket backs up (mailing-list patches and a project mirroring PipeWire's
+`a2dp-codec-sbc.c`; PipeWire's own GitLab refused automated reads). Not
+found: TI's documentation of the Bluetooth side of its Wi-Fi coexistence
+("Soft Gemini"; Linux's wl12xx driver has its Wi-Fi side: modes off,
+protective, opportunistic, and how long Wi-Fi may hold the shared antenna
+during Bluetooth traffic), the chip's default for it, and the A50's
+Bluetooth specification (Logitech's pages list only its own wireless).
+Our adaptive `Rate` started low and climbed: the opposite of every stack
+read. **The music image now does as Android does for a basic-rate
+headset: bitpool 33 (225 kbps, headers counted) from the first note to
+the last**, the stall skip (past 300 ms behind) its only safety net; the
+link is measured each half second for the log only. The owner's song
+plays 60 s (the chime, the song in 15 pieces of 4 s, the chime: "the sound
+is played for such a short amount of time i can barely judge it"), and
+halfway through the image sends Dell's own coexistence-off command
+(`0xFE15`, enable byte 0, from Dell's TICoexDisable script; Wi-Fi is off
+in this image) so the two halves measure the link with the radio's
+coexistence as found and off. The A50's link delivered 198-231 kbps in
+earlier runs, just at Android's 229: whether 33 holds without skips, and
+what coexistence costs, are what run 27 measures. `emu-bta2dp-song` runs
+the same on the fork with a made 62 s song. `Rate` and its simulator stay
+in `rp_bt` (unused by the image) until the OS's service is designed.
+
+**Run 27 (bta2dp-0027, 2026-12-10 evening): "sounds great!"** Paired
+first try; the chime, 60 s of the owner's song and the chime played at
+bitpool 33 throughout (sent 222-225 kbps, the radio delivering all of it),
+never behind real time, nothing skipped. Sends waited on the radio only
+during the chime (31% and 15% in the first two pieces, while the A50's
+AVRCP and SDP set-up shared the link); every song piece after waited 0%.
+Switching TI's coexistence off at 28 s changed nothing measurable (the
+waits were already 0%): not this link's limit. The link carried up to
+280 kbps while the radio had pieces to send, room above 33. The image's
+longest stall while playing: 52 ms (10 windows passed over for it), the
+lines held in memory.
 
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up

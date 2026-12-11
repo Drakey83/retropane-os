@@ -162,6 +162,10 @@ pub struct Rate {
     /// The window after a failed probe: its backlog still draining, not a
     /// reason to step down again.
     settle: bool,
+    /// The bitpool a probe climbed from: the level known to fit.
+    good: u8,
+    /// Why the last window chose its bitpool (for the run's log).
+    pub why: &'static str,
 }
 
 /// How long a failed probe's level is remembered (ms).
@@ -176,10 +180,28 @@ pub const PROBE_AGAIN_MS: u32 = 1_000;
 /// The share of the bottleneck sent (%): room for the headset's own
 /// pauses (the A50 shares its radio with its base station).
 pub const HEADROOM: u32 = 85;
-/// The bitpool a stream starts at before any measure: A2DP's middle
-/// quality for 44.1 kHz joint stereo (35), less a step for the basic-rate
-/// link the X51v's radio has (about 220 kbps with the A50, bta2dp-0021).
-pub const START_BITPOOL: u8 = 33;
+/// The share of the link's delivered rate (%) a stream just past its edge
+/// steps down to.
+pub const EDGE_SHARE: u32 = 95;
+/// The bitpool a stream starts at before any measure: under what the
+/// A50's link carried at its worst (198 kbps, bta2dp-0021), so the set-up's
+/// first seconds never wait on the radio (bta2dp-0026 began at 33 and 38,
+/// sends waiting half the chime, "even the beeps sounded much worse"); an
+/// idle radio climbs from it within seconds.
+pub const START_BITPOOL: u8 = 26;
+/// The least the music falls to for a lag the link can still repay: the
+/// A2DP specification's low-quality level for 44.1 kHz joint stereo (19;
+/// middle 35, high 53), under every rate the A50's link has carried.
+/// Under it only when the headset is about to run dry ([`DANGER_MS`]).
+/// bta2dp-0026 fell to 5-9 for a stall of this side's: muffled, worse
+/// than a fixed level.
+pub const FLOOR_BITPOOL: u8 = 19;
+/// A lag this deep (ms) may take the music under [`FLOOR_BITPOOL`]: the
+/// head start (100 ms) and most of the headset's 200 ms spent.
+pub const DANGER_MS: u32 = 200;
+/// A window in which the sender itself stalled this long (ms) measures
+/// the sender, not the link: no decision is taken on it.
+pub const HOST_STALL_MS: u32 = 20;
 
 impl Default for Rate {
     fn default() -> Self {
@@ -194,13 +216,19 @@ impl Rate {
         Self {
             hist: [0; RATE_WINDOWS],
             at: 0,
-            probe_at: 0,
+            // the first timed probe after the set-up's first seconds
+            probe_at: PROBE_EVERY_MS,
             probing: false,
             streak: false,
             failed: 0,
             failed_until: 0,
-            // the start's set-up stall leaves a backlog, not a rate
-            settle: true,
+            // the start judged at once: a busy window counts only when the
+            // radio delivered less than the stream needs, so the set-up's
+            // backlog alone cuts nothing (a 150 kbps link ran dry at 1.5 s
+            // with the first window passed over)
+            settle: false,
+            good: 0,
+            why: "",
         }
     }
 
@@ -211,6 +239,34 @@ impl Rate {
     /// counted). The bitpool to use next, in `min..=max`.
     #[allow(clippy::too_many_arguments)]
     pub fn window(
+        &mut self,
+        now: u8,
+        (min, max): (u8, u8),
+        delivered_bps: u32,
+        blocked_pct: u32,
+        behind_ms: u32,
+        ms: u32,
+        bps_of: &dyn Fn(u8) -> u32,
+    ) -> u8 {
+        let b = self.decide(
+            now,
+            (min, max),
+            delivered_bps,
+            blocked_pct,
+            behind_ms,
+            ms,
+            bps_of,
+        );
+        // never under the floor for a lag the link can still repay
+        let floor = FLOOR_BITPOOL.clamp(min, max).min(now.max(min));
+        if b < floor && behind_ms < DANGER_MS {
+            return floor;
+        }
+        b
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
         &mut self,
         now: u8,
         (min, max): (u8, u8),
@@ -246,6 +302,7 @@ impl Rate {
         self.probing = false;
         // nothing delivered yet (a stall at the start): no measure, hold
         if btl == 0 {
+            self.why = "no measure";
             return now;
         }
         // backed up: fit what this window delivered (the best of the last
@@ -256,54 +313,112 @@ impl Rate {
         } else {
             btl
         };
-        if behind_ms > LAG_MS && !app_limited {
+        // Behind real time is a danger only when the link can't win it
+        // back: the radio's surplus over the stream (delivered while it had
+        // pieces to send, less what the stream needs) repaying the lag
+        // within [`CATCH_UP_MS`]. A lag this side's own pause made, the
+        // radio idle meanwhile, is repaid at once and costs no quality.
+        let need = u64::from(bps_of(now));
+        let surplus = u64::from(delivered_bps).saturating_sub(need);
+        let catching = surplus * u64::from(CATCH_UP_MS) >= u64::from(behind_ms) * need;
+        if behind_ms > LAG_MS && !catching {
             self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
             self.streak = false;
-            return fit(recent / 100 * 75).min(now);
+            self.why = "behind";
+            // just enough under the link to repay the lag within
+            // CATCH_UP_MS (rate r with (link - r) * CATCH_UP_MS = lag * r):
+            // a 130 ms lag at the link's edge an 11% cut, not a fixed 25%
+            // (the simulated A50 fell 32 to 23 after each of this side's
+            // pauses); a deep lag still cuts deep
+            let repay = u64::from(recent) * u64::from(CATCH_UP_MS)
+                / (u64::from(CATCH_UP_MS) + u64::from(behind_ms));
+            return fit(repay as u32).min(now);
         }
-        if blocked_pct > BUSY_HIGH && !probed {
+        // Sends waiting is a slow link only when the radio also delivered
+        // less than the stream needs: a catch-up after this side's own
+        // pause waits too, with the radio carrying all it can (its
+        // delivered rate then the link's, a good sample, not a reason).
+        if blocked_pct > BUSY_HIGH && !probed && delivered_bps < bps_of(now) {
             if core::mem::take(&mut self.settle) {
+                self.why = "settling";
                 return now;
             }
             self.streak = false;
             self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
-            return fit(recent / 100 * HEADROOM).min(now.saturating_sub(1).max(min));
+            // the level the radio backed up at is the link's edge for now:
+            // idle-window climbs stop short of it (as a failed probe's)
+            self.failed = now;
+            self.failed_until = ms.wrapping_add(FAILED_MS);
+            self.why = "radio busy";
+            // just past the link's edge (the stream within 10% of what the
+            // radio delivered): just under it, not a full headroom's drop
+            // (the simulated A50 sagged 33 to 26 at every busy window, the
+            // sound going soft each time); far past it, the headroom
+            let share = if bps_of(now) / 100 * 90 <= recent {
+                EDGE_SHARE
+            } else {
+                HEADROOM
+            };
+            return fit(recent / 100 * share).min(now.saturating_sub(1).max(min));
         }
         if probed {
             // the radio took the probe only if it delivered the higher
             // rate: then try again sooner, climbing back fast; else back
             // under what it delivered
-            // (an app-limited window took it whatever it delivered: the
-            // radio never made a send wait)
-            if app_limited || (blocked_pct <= BUSY_HIGH && delivered_bps >= bps_of(now) / 100 * 95)
-            {
+            // (only by what it delivered: sends need not wait yet while the
+            // stream eats its head start, and the next window is 165 ms
+            // behind; the simulated A50 sank 37 to 22 that way)
+            if blocked_pct <= BUSY_HIGH && delivered_bps >= bps_of(now) / 100 * 95 {
                 self.probe_at = ms.wrapping_add(PROBE_AGAIN_MS);
                 self.streak = true;
+                self.why = "probe held";
                 return now;
             }
-            // a failed probe has just measured the link: 95% of it
+            // a failed probe: back to the level it climbed from, known to
+            // fit (its window's backlog drags what it delivered under the
+            // link's rate: fitting that dropped bta2dp-0025's simulation
+            // from 27 to 18 at every probe, the sound going soft each time);
+            // a link that really slowed shows in the next window
             self.streak = false;
             self.failed = now;
             self.failed_until = ms.wrapping_add(FAILED_MS);
             self.settle = true;
             self.probe_at = ms.wrapping_add(PROBE_EVERY_MS);
-            return fit(recent / 100 * 95).min(now.saturating_sub(1).max(min));
+            let back = if self.good >= min && self.good < now {
+                self.good
+            } else {
+                fit(recent / 100 * 95)
+            };
+            self.why = "probe failed";
+            return back.min(now.saturating_sub(1).max(min));
         }
-        if ms.wrapping_sub(self.probe_at) < u32::MAX / 2 && now < max {
+        // An idle radio (no send waited, the stream caught up) is the link
+        // saying there is room: climb at once rather than on the 3 s clock
+        // (bta2dp-0025 sat at 7-18 for 8 s after the set-up's messages
+        // ended, the song "tinny" at its start).
+        let idle = blocked_pct <= BUSY_LOW / 4 && behind_ms <= KEPT_UP_MS;
+        if (idle || ms.wrapping_sub(self.probe_at) < u32::MAX / 2) && now < max {
             self.probing = true;
+            self.good = now;
             let remembered = self.failed > now && self.failed_until.wrapping_sub(ms) < u32::MAX / 2;
             if remembered {
                 // halfway to the level that failed; next to it, hold
                 if self.failed <= now + 1 {
                     self.probing = false;
                     self.probe_at = self.failed_until;
+                    self.why = "at the edge";
                     return now;
                 }
+                self.why = "probe halfway";
                 return now + (self.failed - now) / 2;
             }
-            let gain = if self.streak { 130 } else { 115 };
+            // an idle radio's climb steps gently each half second; the 3 s
+            // clock's, after a probe that held, further
+            let gain = if self.streak && !idle { 130 } else { 115 };
+            self.why = if idle { "probe, radio idle" } else { "probe" };
             return fit(bps_of(now) / 100 * gain).max(now + 1).min(max);
         }
+        self.why = "hold";
         now
     }
 }
@@ -319,6 +434,8 @@ pub const STEP: u8 = 4;
 /// the first step down and the A50 cut in and out; a packet at the
 /// bitpools that lag spans under 15 ms.
 pub const LAG_MS: u32 = 80;
+/// A lag the link repays within this (ms) is no reason to cut quality.
+pub const CATCH_UP_MS: u32 = 1_000;
 /// How long a bitpool that lagged stays out of reach of climbs (ms): the
 /// level found is held, re-tried after half a minute.
 pub const CEILING_MS: u32 = 30_000;

@@ -1687,11 +1687,16 @@ pub const BUDGETS: &[Budget] = &[
     // writer) and its SDP server: 170,328 B, 24,488 B zeroed. Raised
     // again 2026-12-10 (test image, Claude's call): AVRCP, SCMS-T and the
     // link's set-up and measures while music plays (bta2dp-0017):
-    // 188,028 B.
+    // 188,028 B. Raised again 2026-12-10 evening (test image, Claude's
+    // call): the rate control's floor, stall rule and reasons, the lines
+    // kept while music plays and shown after, the quality changes listed
+    // (bta2dp-0025, -0026): 208,076 B measured. Zeroed raised the same
+    // evening (test image, Claude's call): a 60 s song's lines kept while
+    // it plays, 6 KiB.
     Budget {
         image: "rp-bta2dp",
-        max_load: 196 * 1024,
-        max_zero: 28 * 1024,
+        max_load: 208 * 1024,
+        max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's call audio step (ADR-0033 P-S5): rp-bta2dp's host,

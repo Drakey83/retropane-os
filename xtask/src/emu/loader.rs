@@ -762,8 +762,13 @@ pub(super) fn ti_script() -> Vec<u8> {
 
 /// A card holding `script` as TI's script, for the Bluetooth images.
 fn bt_card(root: &Path, script: &[u8], name: &str) -> Result<PathBuf, String> {
+    bt_card_of(root, script, name, SD_IMAGE_BYTES)
+}
+
+/// [`bt_card`] of `bytes` (a 60 s song needs 10.6 MB).
+fn bt_card_of(root: &Path, script: &[u8], name: &str, bytes: usize) -> Result<PathBuf, String> {
     let blank = rp_fat::format::build(&rp_fat::format::Image {
-        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        total_sectors: (bytes / 512) as u32,
         sectors_per_cluster: 8,
         files: &[],
         blocked_clusters: &[],
@@ -1227,6 +1232,34 @@ fn today_bt_card(root: &Path, release: &Path, pad: bool) -> Result<PathBuf, Stri
 /// range, the media channel opened and the chime streamed for 10 s (the
 /// model checks every SBC frame's sync and length), the stream closed.
 pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
+    bta2dp_run(root, false)
+}
+
+/// [`boot_loader_bta2dp`] with a 60 s song on the card (a made one: a
+/// left and right tone a third apart, sweeping): the owner's test as it
+/// runs on the X51v, the chime, the song's 60 s at bitpool 33 throughout,
+/// TI's Wi-Fi coexistence switched off by Dell's command halfway, the
+/// chime; every line kept while it plays and shown after.
+pub fn boot_loader_bta2dp_song(root: &Path) -> Result<(), String> {
+    bta2dp_run(root, true)
+}
+
+/// A made song, `secs` long: 16-bit little-endian stereo at 44.1 kHz.
+fn made_song(secs: u32) -> Vec<u8> {
+    let n = secs * 44_100;
+    let mut out = Vec::with_capacity(n as usize * 4);
+    for i in 0..n {
+        let t = f64::from(i) / 44_100.0;
+        let f = 330.0 + 110.0 * (t / 8.0).sin();
+        let l = (0.2 * (2.0 * std::f64::consts::PI * f * t).sin() * 32_767.0) as i16;
+        let r = (0.2 * (2.0 * std::f64::consts::PI * f * 1.25 * t).sin() * 32_767.0) as i16;
+        out.extend_from_slice(&l.to_le_bytes());
+        out.extend_from_slice(&r.to_le_bytes());
+    }
+    out
+}
+
+fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
     if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
             "bta2dp: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
@@ -1241,8 +1274,35 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-bta2dp"), &image)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    let sd = bt_card(root, &ti_script(), "bta2dp-card.img")?;
+    let sd = if song {
+        bt_card_of(root, &ti_script(), "bta2dp-song-card.img", 32 * 1024 * 1024)?
+    } else {
+        bt_card(root, &ti_script(), "bta2dp-card.img")?
+    };
     quirks_on_card(&sd, HEADSET_QUIRKS, "bta2dp")?;
+    if song {
+        // 60 s, as the owner's (the image refuses a longer one)
+        card_put(&sd, "RetroPane/bt/song.pcm", &made_song(60), "bta2dp")?;
+    }
+    let step11 = if song {
+        "step 11 of 11: the chime, 60 s of the song, the chime; bitpool 33 throughout"
+    } else {
+        "step 11 of 11: a chime for 10 seconds at 5% volume"
+    };
+    let song_wants: &[&str] = if song {
+        &[
+            "  1: the chime at 5%",
+            "  2: the song, 0-4 s",
+            "  9: the song, 28-32 s",
+            "  Wi-Fi coexistence (TI's Soft Gemini) switched off: Dell's command",
+            "  16: the song, 56-60 s",
+            "  17: the chime at 5%",
+            "  the link: best ",
+            "  this side's longest stall while playing: ",
+        ]
+    } else {
+        &[]
+    };
     let wants: &[&str] = &[
         "  the radio's address 00:52:50:42:54:01",
         "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
@@ -1256,7 +1316,7 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
         "  channel 0x0019 open",
         "  SBC agreed: rate and mode 0x21, blocks and bands 0x15, bitpool 2-53",
         "  streaming",
-        "step 11 of 11: a chime for 10 seconds at 5% volume",
+        step11,
         " s played: ",
         "  the encoder took ",
         "  the link closed",
@@ -1277,24 +1337,35 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
             input: Some((&frame, "RPL END")),
             during: None,
             then: None,
-            // the inquiry's 5 s and the chime's 10 s
-            timeout: BOOT_TIMEOUT + Duration::from_secs(90),
+            // the inquiry's 5 s and the chime's 10 s, or the song's 68 s
+            timeout: BOOT_TIMEOUT + Duration::from_secs(if song { 180 } else { 90 }),
         },
     )?;
     let log = output
         .rsplit_once("RPL LOG")
         .map(|(_, l)| l)
         .ok_or("bta2dp: no run log after the image returned")?;
-    for want in wants.iter().chain(&["RETROPANE-BTA2DP-OK"]) {
+    for want in wants
+        .iter()
+        .chain(song_wants)
+        .chain(&["RETROPANE-BTA2DP-OK"])
+    {
         if !log.contains(want) {
             return Err(format!("bta2dp: no {want:?} in the run log:{log}"));
         }
+    }
+    if log.contains("lines past the room") || log.contains(" ms skipped") {
+        return Err(format!("bta2dp: lines lost or music skipped:{log}"));
     }
     if log.contains("stopped early") {
         return Err(format!("bta2dp: the stream stopped early:{log}"));
     }
     for line in log.lines().filter(|l| {
-        l.contains("SBC agreed") || l.contains(" s played: ") || l.contains("the encoder took")
+        l.contains("SBC agreed")
+            || l.contains(" s played: ")
+            || l.contains("the encoder took")
+            || l.contains("the link: best")
+            || l.contains("longest stall")
     }) {
         eprintln!("    {}", line.trim());
     }
