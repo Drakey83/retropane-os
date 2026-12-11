@@ -70,6 +70,7 @@ pub mod hfp;
 pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
+pub mod obex;
 pub mod rfcomm;
 pub mod sco;
 pub mod sdp;

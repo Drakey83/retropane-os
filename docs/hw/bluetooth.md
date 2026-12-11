@@ -806,6 +806,66 @@ routed to it; M6c the learned level and the safety net in the session;
 M7a the BTUART's DMA sends; M7b the runner's media pump in Game Mode;
 M7c Half-Life on the fork's headset, then the A50.
 
+### File transfer: OBEX Object Push and File Transfer (R677; research and design 2026-12-11)
+
+**What the others do (read, not remembered):**
+- **Windows Mobile on the X51v** (the user manual's page 100): Widcomm's
+  stack offers GOEP and Object Push, no File Transfer; a phone can push one
+  file in, nothing can browse.
+- **BlueZ's obexd** (`obexd/plugins/opp.c`, `ftp.c`, read 2026-12-11):
+  - OPP: a pushed object needs a plain file name (no `/`), a delete
+    refused, the owner's agent asked unless auto-accept is set, the file
+    written to one root folder; a pull gets only the default business card
+    (`text/x-vcard`).
+  - FTP: chosen by the Connect's Target UUID F9EC7BC4-953C-11D2-984E-
+    525400DC9E09; folders listed as `x-obex/folder-listing`; SetPath's flag
+    bit 0 goes up (refused at the root), bit 1 says "don't create"; a name
+    is a plain name; a Put with no body deletes; Action copies (0x00) or
+    moves (0x01) with the DestName checked never to climb past the root.
+    No per-file question: a paired device browses the root freely.
+- **Android** (`BluetoothOppObexServerSession.onPut`, GrapheneOS's mirror
+  of AOSP, read 2026-12-11): a push with no Length is refused (Length
+  Required), no name refused, the type taken from the name's extension and
+  checked against an accept-list, the user asked with a timeout (no answer
+  is a no), a refusal ends the session for every later object, a partial
+  file deleted when a transfer fails. Android has no FTP server at all.
+
+**Ours** (rule 0: what neither does):
+- **Both profiles**, so a phone or a PC can push a file in (OPP) and a PC
+  can browse, take, send, rename and delete (FTP) where Windows Mobile
+  could only receive.
+- **One codec, host-tested** (`rp_bt::obex`): every length checked against
+  the packet, every header's form by its ID's top bits, UTF-16 names
+  converted with unpaired surrogates refused, a packet past the size we
+  advertised refused before it is read (security first: the peer's bytes
+  are input like any other).
+- **Names safe on FAT** (BlueZ checks only `/`): no `/ \ : * ? " < > |`,
+  no control characters, not `.` or `..`, no trailing dot or space, none of
+  DOS's reserved names (CON, NUL, COM1, ...), at most 255 bytes; a pushed
+  file whose name is taken gets "name (2).ext" (Android's way) where FTP
+  replaces, as a PC's copy does.
+- **Asked first, never assumed** (Android's rule kept): an Object Push
+  shows the sender, the name and the size, Accept or Decline, 30 s and no
+  answer is a no; declined, the rest of that session is refused. FTP only
+  from a paired device, and only inside the shared folder, never the OS's
+  own files.
+- **Space checked before a byte is written**: a Length past the free
+  space is refused at once (Database Full); with no Length the write stops
+  when the space ends, and a transfer cut short leaves no partial file.
+- **Storage follows the install** (the owner's hard rule): the received
+  and shared folder is `Bluetooth` on the card the OS runs from, or in the
+  flash store on a flash install; the server reads and writes only through
+  a `Files` trait, so neither the protocol nor its tests assume a card.
+- **Streaming in packets, never a whole file in RAM**: a body goes to the
+  file as it comes; a Get reads the file a packet at a time, and a folder's
+  listing is written entry by entry as the packets go out.
+
+Steps: O1 the codec and both servers on the host with their tests
+(`rp_bt::obex`); O2 SDP records and RFCOMM channels in the OS's service,
+the Files trait on the OS's storage, the Accept/Decline sheet in Wireless;
+O3 the emulator's phone pushing a file and a PC browsing (the fork); O4 a
+device run against a modern phone and Windows 11.
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried
