@@ -1353,3 +1353,11 @@ e404a89a (clean, in the CI checkout); `main`, `fix/core-apps-2026-11-13`
 and `backup/main-2026-12-06` all pushed to it (fast-forwards from
 59494081), the remote confirmed at e404a89ab6fa for all three. This
 record itself goes out with the next push.
+
+**Merge record, 2026-12-11 08:22 CST.** On the owner's "please update the
+documentation on git": the README's status (2026-12-11) and the roadmap's
+Bluetooth and Wi-Fi lines (1b2e6652); `cargo xtask ci` passed on it
+(clean, in the CI checkout); `main`, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06` pushed to it from e404a89a, the remote confirmed
+at 1b2e6652028a for all three. This record and the 07:26 one go out with
+the next push.
