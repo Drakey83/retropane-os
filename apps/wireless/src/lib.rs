@@ -220,6 +220,8 @@ pub enum Hit {
     Pair,
     /// A key on the pairing page.
     PairKey(PairKey),
+    /// A key on the incoming file's part (R677).
+    File(FileKey),
 }
 
 /// Networks and devices kept at most.
@@ -270,6 +272,9 @@ pub struct Wireless {
     /// The hero's way (R681) and its gauge's picture.
     hero: Hero,
     gauge: hero::Gauge,
+    /// A file a paired phone or PC offers (R677), and how it is asked.
+    offer: Option<offer::Offer>,
+    offer_look: OfferLook,
 }
 
 fn name32(s: &[u8]) -> ([u8; 32], u8) {
@@ -391,6 +396,8 @@ impl Wireless {
             nav: Hits::new(),
             focus: Focus::default(),
             pairing: None,
+            offer: None,
+            offer_look: OfferLook::Card,
             fresh: None,
             sent: false,
             asks: [None; 4],
@@ -1019,6 +1026,7 @@ impl Wireless {
             },
             Hit::DevTest(_) => self.ask(radio::Ask::TestSound),
             Hit::PairKey(k) => self.pair_key(k),
+            Hit::File(k) => self.file_key(k),
             Hit::Pair => self.search(),
             Hit::Dock => {}
         }
@@ -1028,10 +1036,11 @@ impl Wireless {
     fn key(&mut self, k: Key) -> Reply {
         match k {
             Key::Up | Key::Down | Key::Left | Key::Right => {
-                // Pairing holds the page: left and right move across its
-                // keypad instead of changing the page.
+                // Pairing (and a file offered) holds the page: left and
+                // right move across its keys instead of changing the page.
                 if self.layout == Layout::Tabs
                     && self.pairing.is_none()
+                    && self.offer.is_none()
                     && matches!(k, Key::Left | Key::Right)
                 {
                     let r = if k == Key::Left {
@@ -1069,6 +1078,16 @@ impl Wireless {
                     None => Reply::Nothing,
                 }
             }
+            // a file offered: the right soft key is the safe answer
+            // (Decline while asked, Done once over), as pairing's Cancel
+            Key::SoftRight if self.offer.is_some() => {
+                self.file_key(if self.offer_over() {
+                    FileKey::Done
+                } else {
+                    FileKey::Decline
+                });
+                Reply::Redraw
+            }
             Key::SoftRight if self.pairing.is_some() => {
                 self.pair_key(if self.pairing_over() {
                     PairKey::Done
@@ -1081,6 +1100,7 @@ impl Wireless {
             // Find on the Bluetooth page
             Key::SoftLeft
                 if self.pairing.is_none()
+                    && self.offer.is_none()
                     && (self.layout == Layout::OnePage || self.tab == Radio::Bluetooth) =>
             {
                 self.search();
@@ -1139,6 +1159,9 @@ impl Program for Wireless {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.offer.is_some() {
+            return ("", if self.offer_over() { "Done" } else { "Decline" });
+        }
         if self.pairing.is_some() {
             return (
                 "",
@@ -1210,6 +1233,14 @@ impl Program for Wireless {
                 );
                 y += 24;
             }
+            if r == Radio::Bluetooth && self.offer.is_some() {
+                // An incoming file takes the Bluetooth page, as pairing.
+                if self.layout == Layout::OnePage {
+                    y = self.radio_part(f, cx, y, r);
+                }
+                y = self.offer_part(f, cx, y);
+                continue;
+            }
             if r == Radio::Bluetooth && self.pairing.is_some() {
                 // Pairing takes the Bluetooth page (its switch stays on
                 // layout A's one page).
@@ -1243,6 +1274,23 @@ impl Program for Wireless {
 
     fn radio(&mut self, n: radio::Note, cx: &Ctx) -> Reply {
         self.minute = cx.now.minute;
+        // an offer the shell says again each pass: redrawn once
+        if let radio::Note::FileOffered {
+            from,
+            from_len,
+            name,
+            name_len,
+            len,
+        } = n
+        {
+            let from = &from[..usize::from(from_len).min(32)];
+            let name = &name[..usize::from(name_len).min(radio::FILE_NAME)];
+            return if self.file_offered(from, name, len) {
+                Reply::Redraw
+            } else {
+                Reply::Nothing
+            };
+        }
         self.radio_note(n);
         Reply::Redraw
     }
@@ -1546,6 +1594,18 @@ impl Wireless {
                 self.joined(b"", 0);
                 self.addr = None;
             }
+            radio::Note::FileOffered {
+                from,
+                from_len,
+                name,
+                name_len,
+                len,
+            } => {
+                let from = &from[..usize::from(from_len).min(32)];
+                let name = &name[..usize::from(name_len).min(radio::FILE_NAME)];
+                self.file_offered(from, name, len);
+            }
+            radio::Note::FileDone { kept } => self.file_done(kept),
         }
     }
 
@@ -1762,8 +1822,10 @@ pub enum PairResult {
 }
 
 mod hero;
+mod offer;
 pub mod pair;
 pub use hero::Hero;
+pub use offer::{FileKey, Look as OfferLook};
 
 #[cfg(test)]
 mod tests;

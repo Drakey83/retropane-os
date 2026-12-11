@@ -52,7 +52,14 @@ pub enum Ask {
     /// Leave the network joined (it stays saved: joined again when the
     /// switch next comes on).
     WifiLeave,
+    /// The owner's answer to [`Note::FileOffered`]: keep the file, or not
+    /// (R677).
+    FileAnswer(bool),
 }
+
+/// The longest file name a [`Note::FileOffered`] carries (a longer one is
+/// cut, its end kept: the extension says what it is).
+pub const FILE_NAME: usize = 48;
 
 /// A network's lock, as its beacon names it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +156,27 @@ pub enum Note {
     },
     /// Wi-Fi is no longer joined (left, out of range, or refused).
     WifiLeft,
+    /// A paired phone or PC offers a file (R677): the owner is asked,
+    /// [`Ask::FileAnswer`]; 30 s with no answer is a no.
+    FileOffered {
+        /// The sender's name (the first `from_len` bytes).
+        from: [u8; 32],
+        /// Its length.
+        from_len: u8,
+        /// The file's name (the first `name_len` bytes, cut at
+        /// [`FILE_NAME`] keeping its end).
+        name: [u8; FILE_NAME],
+        /// Its length.
+        name_len: u8,
+        /// Its bytes, if the sender said (0: not said).
+        len: u32,
+    },
+    /// The file offered is over: kept in the shared Bluetooth folder, or
+    /// not (declined, no answer, or the transfer broke).
+    FileDone {
+        /// Kept whole.
+        kept: bool,
+    },
 }
 
 /// Wi-Fi as Today's Wireless card shows it (R665).

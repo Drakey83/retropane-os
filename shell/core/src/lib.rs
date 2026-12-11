@@ -30,6 +30,7 @@ pub mod apps;
 mod behind;
 mod caps;
 mod cards;
+pub use cards::WIRELESS_PROGRAM;
 pub mod carousel;
 pub mod chart;
 pub mod desktop;

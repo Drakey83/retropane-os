@@ -445,6 +445,20 @@ fn pairing(dev: u8, steps: &[Step]) -> rp_app_wireless::Wireless {
     w
 }
 
+/// R677's incoming file: a phone offers a photo; kept (or not) after.
+fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireless::Wireless {
+    use rp_app_wireless::{Dev, FileKey, Kind, Layout, Wireless};
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.found(Dev::new(b"Pixel 8", Kind::Other, true, true, None));
+    w.offer_look(look);
+    w.file_offered(b"Pixel 8", b"PXL_20261211_081502.jpg", 3_250_585);
+    if let Some(kept) = done {
+        w.file_key(FileKey::Keep);
+        w.file_done(kept);
+    }
+    w
+}
+
 fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
@@ -1375,6 +1389,23 @@ fn base_apps() -> Vec<Mock> {
             name: "wireless-hero-c-tiles-bluetooth",
             what: "Wireless hero, C, the Bluetooth page: its tile lit",
             prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, true))),
+        },
+        // R677 O2c: a file a paired phone offers, asked on the Bluetooth
+        // page; two layouts for the owner's pick, and the result.
+        Mock {
+            name: "r677-offer-a-card",
+            what: "Incoming file, A: a row like a device's, DECLINE and KEEP under it",
+            prepare: Box::new(|s| open(s, offer(rp_app_wireless::OfferLook::Card, None))),
+        },
+        Mock {
+            name: "r677-offer-b-sheet",
+            what: "Incoming file, B: one glass panel, the file's name large",
+            prepare: Box::new(|s| open(s, offer(rp_app_wireless::OfferLook::Sheet, None))),
+        },
+        Mock {
+            name: "r677-offer-kept",
+            what: "Incoming file: kept whole (A's layout)",
+            prepare: Box::new(|s| open(s, offer(rp_app_wireless::OfferLook::Card, Some(true)))),
         },
         // R638: pairing (ADR-0033 P3), the real page at each stage.
         Mock {

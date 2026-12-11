@@ -28,7 +28,7 @@ pub(crate) const DOTS: Rect = Rect::new(
 );
 
 /// The Wireless program's place in the OS's list (`PROGRAMS` in rp-today).
-pub(crate) const WIRELESS_PROGRAM: u8 = 7;
+pub const WIRELESS_PROGRAM: u8 = 7;
 
 impl Shell {
     /// How many cards the slot pages through.

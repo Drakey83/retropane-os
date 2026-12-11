@@ -81,6 +81,29 @@ newer", "Not joined: WEP isn't safe"); a tap opens the row under it with
 the one thing to do (JOIN, FORGET, LEAVE or HOW). The fonts carry ASCII
 only, so notes use commas, not middle dots.
 
+**An incoming file (R677 O2c, built 2026-12-11; off on the built-in
+radio by ADR-0033 P3 until the owner's answer or the dongle).** A paired
+phone or PC offering a file opens Wireless on the Bluetooth page (the
+shell opens program 8 for it and says the offer each pass until it is
+answered), which shows INCOMING FILE in place of the devices, as pairing
+does: the file's name, its size and who sent it, then DECLINE (left, also
+the right soft key) and KEEP. KEEP starts the transfer ("kept only once
+it's whole"); the result (kept in the Bluetooth folder, or not kept)
+waits for DONE. No answer in 30 s is a no (the service's timer). The
+D-pad's left and right stay on the two keys while it shows.
+
+| | Windows Mobile (Beam) | Android | Ours |
+|---|---|---|---|
+| Where it asks | a modal box over any program | a notification, easy to miss | the Bluetooth page, brought forward |
+| Before the answer | the name only | name and size | name, size and the sender's bond name |
+| "Accept all" | a switch that keeps every file unasked | none | none: every file asked |
+| A broken transfer | the part left on the card | the part deleted | nothing written until whole (one staged run) |
+
+Two layouts for the owner's pick: A, a row like a device's with the keys
+under it (`r677-offer-a-card`); B, one glass panel with the name large
+(`r677-offer-b-sheet`); and the result (`r677-offer-kept`), each light and
+dark (`RP_PREVIEW_ONLY=r677-offer cargo xtask ui-preview`).
+
 ## Order
 
 1. **Wi-Fi's chip on the PC:** the memory map read, the queue

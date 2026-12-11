@@ -868,3 +868,72 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     tap_hit(&mut w, Hit::Dev(i));
     assert_eq!(asks(&mut w), [radio::Ask::Disconnect(0x80)]);
 }
+
+fn offer_note(name: &[u8]) -> radio::Note {
+    let mut from = [0u8; 32];
+    from[..7].copy_from_slice(b"Pixel 8");
+    let mut n = [0u8; radio::FILE_NAME];
+    n[..name.len()].copy_from_slice(name);
+    radio::Note::FileOffered {
+        from,
+        from_len: 7,
+        name: n,
+        name_len: name.len() as u8,
+        len: 3_250_585,
+    }
+}
+
+#[test]
+fn a_file_offered_is_asked_once_and_kept_only_on_keep_by_stylus_and_dpad() {
+    for look in [OfferLook::Card, OfferLook::Sheet] {
+        for dpad in [false, true] {
+            let mut w = Wireless::new(Layout::Tabs, true, true);
+            w.offer_look(look);
+            // the shell says it each pass: one redraw, then nothing
+            assert_eq!(w.radio(offer_note(b"a.jpg"), &ctx()), Reply::Redraw);
+            assert_eq!(w.radio(offer_note(b"a.jpg"), &ctx()), Reply::Nothing);
+            assert_eq!(w.tab, Radio::Bluetooth);
+            assert_eq!(w.softkeys(), ("", "Decline"));
+            if dpad {
+                let seen = walk_all(&mut w);
+                assert!(seen.contains(&Hit::File(FileKey::Keep)), "{seen:?}");
+                assert!(seen.contains(&Hit::File(FileKey::Decline)), "{seen:?}");
+            }
+            assert!(asks(&mut w).is_empty(), "nothing answered unasked");
+            tap_hit(&mut w, Hit::File(FileKey::Keep));
+            assert_eq!(asks(&mut w), [radio::Ask::FileAnswer(true)]);
+            // said again in the same pass as the tap: not asked again
+            assert_eq!(w.radio(offer_note(b"a.jpg"), &ctx()), Reply::Nothing);
+            draw(&mut w);
+            assert!(w.hits.find(Hit::File(FileKey::Keep)).is_none());
+            w.radio_note(radio::Note::FileDone { kept: true });
+            tap_hit(&mut w, Hit::File(FileKey::Done));
+            assert!(w.offer.is_none());
+            assert!(asks(&mut w).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_file_declined_asks_no_and_closes() {
+    let mut w = Wireless::new(Layout::OnePage, true, true);
+    w.radio(offer_note(b"b.txt"), &ctx());
+    tap_hit(&mut w, Hit::File(FileKey::Decline));
+    assert_eq!(asks(&mut w), [radio::Ask::FileAnswer(false)]);
+    assert!(w.offer.is_none());
+    // the service's end (no answer in time, or the link lost) while asked
+    w.radio(offer_note(b"c.txt"), &ctx());
+    w.radio_note(radio::Note::FileDone { kept: false });
+    draw(&mut w);
+    assert!(w.hits.find(Hit::File(FileKey::Keep)).is_none());
+    assert!(w.nav.find(Hit::File(FileKey::Done)).is_some());
+    assert_eq!(w.softkeys(), ("", "Done"));
+    // the right soft key closes it, nothing asked
+    w.key(Key::SoftRight);
+    assert!(w.offer.is_none());
+    assert!(asks(&mut w).is_empty());
+    // and Decline by the soft key while asked
+    w.radio(offer_note(b"d.txt"), &ctx());
+    w.key(Key::SoftRight);
+    assert_eq!(asks(&mut w), [radio::Ask::FileAnswer(false)]);
+}

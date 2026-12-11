@@ -3272,6 +3272,10 @@ mod image {
         /// File transfer's work area (R677), beside its session in the
         /// scratch's own end.
         share_work: Option<&'static mut crate::btshare::Work>,
+        /// A file offered (R677), told to the open program each pass
+        /// until the owner answers (the Wireless app opened for it may not
+        /// be up yet when it first comes).
+        file_note: Option<rp_app::radio::Note>,
     }
 
     static BT: rt::Slot<Bt> = rt::Slot::new();
@@ -3415,6 +3419,7 @@ mod image {
                 hs: None,
                 hs_idle: None,
                 share_work: share_work,
+                file_note: None,
             })
         })
     }
@@ -3713,8 +3718,68 @@ mod image {
                     b.svc.disconnect_sink(&mut log, port);
                 }
             }
+            // the owner's answer to a file offered (R677)
+            Ask::FileAnswer(yes) => {
+                b.file_note = None;
+                if rp_bt_x51v::service::FILES {
+                    bt_file_answer(b, yes, shell, card, now);
+                }
+            }
             Ask::WifiPower(_) | Ask::WifiScan | Ask::WifiLeave => {}
         }
+    }
+
+    /// The owner's answer given to the file session, its events told.
+    #[inline(never)]
+    fn bt_file_answer(
+        b: &mut Bt,
+        yes: bool,
+        shell: &mut Shell,
+        card: &mut Option<(Card, u32)>,
+        now: u32,
+    ) {
+        let mut evs = [None; 2];
+        let mut k = 0;
+        if let (Some(port), Some(work)) = (b.port.as_mut(), b.share_work.as_deref_mut()) {
+            let mut shared = crate::btshare::Shared {
+                dev: card.as_mut().map(|(c, s)| (c, *s)),
+                work,
+            };
+            b.svc.share_decide(port, yes, &mut shared, &mut |e| {
+                if let Some(s) = evs.get_mut(k) {
+                    *s = Some(e);
+                    k += 1;
+                }
+            });
+        }
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: the file offered {}",
+            if yes { "accepted" } else { "declined" }
+        );
+        bt_events(b, &evs, shell, card, now);
+    }
+
+    /// A file offered (R677) as the open program's note: the sender's
+    /// bond name, the file's name cut keeping its end (its extension).
+    fn bt_offer_note(b: &Bt, a: rp_bt::Addr, len: Option<u32>) -> Option<rp_app::radio::Note> {
+        use rp_app::radio::{FILE_NAME, Note};
+        let offered = b.svc.offered()?.get();
+        let mut from = [0u8; 32];
+        let who = b.svc.host.bonds.get(&a).map_or(&b"A paired device"[..], |d| d.name());
+        let fl = who.len().min(32);
+        from[..fl].copy_from_slice(&who[..fl]);
+        let mut name = [0u8; FILE_NAME];
+        let cut = offered.len().saturating_sub(FILE_NAME);
+        let nl = offered.len() - cut;
+        name[..nl].copy_from_slice(&offered[cut..]);
+        Some(Note::FileOffered {
+            from,
+            from_len: fl as u8,
+            name,
+            name_len: nl as u8,
+            len: len.unwrap_or(0),
+        })
     }
 
     /// The headset's stream rate: the A2DP SBC this source offers is
@@ -3942,9 +4007,10 @@ mod image {
         shell: &mut Shell,
         card: &mut Option<(Card, u32)>,
         ms: u32,
-    ) {
+    ) -> bool {
         use rp_app::radio::Note;
         use rp_bt_x51v::service::{Event, Fail};
+        let mut open = false;
         for e in evs.iter().flatten() {
             if !matches!(e, Event::Found(_)) {
                 let _ = writeln!(RunLog, "bluetooth: {e:?} at {ms} ms");
@@ -3992,8 +4058,20 @@ mod image {
                 }
                 Event::Streaming(_) | Event::SinkOver(..) => bt_bonds_note(b, shell),
                 Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
-                // file transfer (R677): logged above; the Accept sheet's
-                // ask and its answer come with O2c
+                // file transfer (R677): an offer asked in Wireless (opened
+                // for it), its end told; the rest logged above
+                Event::Offered(a, len) if rp_bt_x51v::service::FILES => {
+                    b.file_note = bt_offer_note(b, a, len);
+                    open = b.file_note.is_some();
+                }
+                Event::Received(..) | Event::TransferStopped(_)
+                    if rp_bt_x51v::service::FILES =>
+                {
+                    b.file_note = None;
+                    shell.radio_note(Note::FileDone {
+                        kept: matches!(e, Event::Received(..)),
+                    });
+                }
                 Event::Offered(..)
                 | Event::Received(..)
                 | Event::Sent(_)
@@ -4001,6 +4079,7 @@ mod image {
                 | Event::TransferStopped(_) => {}
             }
         }
+        open
     }
 
     /// What a Bluetooth pass gave the loop.
@@ -4078,7 +4157,9 @@ mod image {
                 },
             );
         }
-        bt_events(b, &evs, shell, card, ms);
+        if bt_events(b, &evs, shell, card, ms) {
+            out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
+        }
         // ~3 ms of the generator's seeding a pass (96 of the 32 kHz
         // crystal's ticks), so the screen keeps moving (C113)
         if let Some(s) = b.seeding.as_mut()
@@ -4099,6 +4180,11 @@ mod image {
         bt_tell(b, shell);
         while let Some(a) = shell.take_radio_ask() {
             bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
+        }
+        // a file offered, said again until answered (after the asks: an
+        // answer just given is never followed by the question)
+        if let Some(n) = b.file_note {
+            shell.radio_note(n);
         }
         // a headset's learned level changed (M6c: at a pause, the
         // session's end or the game's return, never while music plays):

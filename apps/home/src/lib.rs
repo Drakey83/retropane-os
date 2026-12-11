@@ -387,6 +387,7 @@ impl Air {
             }
             radio::Note::WifiJoined { name, len, .. } => self.net = Some((name, len.min(32))),
             radio::Note::WifiLeft => self.net = None,
+            radio::Note::FileOffered { .. } | radio::Note::FileDone { .. } => {}
             radio::Note::Found {
                 id,
                 name,
