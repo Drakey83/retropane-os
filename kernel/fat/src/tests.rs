@@ -2138,7 +2138,10 @@ fn fits_answers_as_the_staged_write_would() {
             n += 1;
         }
         let mut t = 0;
-        while v.put(&format!("t/{t}.bin"), &run[..cb], &mut scratch).is_ok() {
+        while v
+            .put(&format!("t/{t}.bin"), &run[..cb], &mut scratch)
+            .is_ok()
+        {
             t += 1;
         }
         assert!(n > 60, "{fs:?}: {n} files");
@@ -2149,5 +2152,147 @@ fn fits_answers_as_the_staged_write_would() {
         assert!(agree(&mut v, &mut scratch, 64 * cb));
         assert!(!agree(&mut v, &mut scratch, 64 * cb + 1));
         assert!(!agree(&mut v, &mut scratch, 4 * 64 * cb));
+    }
+}
+
+/// Audit C117: renames and moves on FAT16, FAT32 and exFAT: the contents
+/// never move, the old name goes, long and short names both ways and a
+/// change of case, a folder moved with what it holds (on FAT its `..`
+/// pointed at the new parent), the refusals (taken, missing, a folder
+/// into itself), and a power cut at every write of a rename leaving the
+/// old name or the new (or both) on the whole file, nothing worse.
+#[test]
+fn renames_and_moves_keep_every_file_whole() {
+    fn read(v: &mut AnyVolume<MemDisk>, p: &str) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        v.read_range(p, 0, u64::MAX, &mut [0u8; 512], &mut |c| {
+            out.extend_from_slice(c)
+        })
+        .map(|_| out)
+    }
+    fn damage(v: &mut AnyVolume<MemDisk>, both: bool) -> Health {
+        let mut seen = vec![0u8; 1 << 16];
+        let h = v.check(&mut seen, &mut vec![0u8; 4096]).unwrap();
+        Health {
+            lost: 0,
+            fat_copies_differ: 0,
+            cross_linked: if both { 0 } else { h.cross_linked },
+            size_mismatch: if both { 0 } else { h.size_mismatch },
+            ..h
+        }
+    }
+    fn data(v: &AnyVolume<MemDisk>) -> Vec<u8> {
+        match v {
+            AnyVolume::Fat(f) => f.device().data.clone(),
+            AnyVolume::ExFat(e) => e.device().data.clone(),
+        }
+    }
+    for (fs, total, cluster) in [
+        (crate::mkfs::Fs::Fat16, 32 * 1024 * 1024 / 512, 2048),
+        (crate::mkfs::Fs::Fat32, 64 * 1024 * 1024 / 512, 512),
+        (crate::mkfs::Fs::ExFat, 64 * 1024 * 1024 / 512, 4096),
+    ] {
+        let (d, base) = small_fat(fs, total, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut s = vec![0u8; 4096];
+        let a = pattern(5000, 3);
+        v.put("a.txt", &a, &mut s).unwrap();
+        v.put("keep.txt", b"keep", &mut s).unwrap();
+        // Short to long, long to short, a change of case.
+        v.rename("a.txt", "A Much Longer Name.bin", &mut s).unwrap();
+        assert_eq!(read(&mut v, "a.txt"), Err(Error::NotFound), "{fs:?}");
+        assert_eq!(read(&mut v, "A Much Longer Name.bin"), Ok(a.clone()));
+        v.rename("A Much Longer Name.bin", "b.txt", &mut s).unwrap();
+        v.rename("b.txt", "B.TXT", &mut s).unwrap();
+        let mut names = Vec::new();
+        v.list("", &mut |n, _, _| names.push(n.to_vec())).unwrap();
+        assert!(names.iter().any(|n| n == b"B.TXT"), "{fs:?}: {names:?}");
+        assert!(!names.iter().any(|n| n == b"b.txt"), "{fs:?}");
+        // A file into a folder; a folder with what it holds into another.
+        v.put("D1/inner/f.bin", &pattern(9000, 5), &mut s).unwrap();
+        v.put("D2/x.bin", b"x", &mut s).unwrap();
+        v.rename("B.TXT", "D1/inner/b.txt", &mut s).unwrap();
+        v.rename("D1/inner", "D2/Moved Folder", &mut s).unwrap();
+        assert_eq!(read(&mut v, "D2/Moved Folder/f.bin"), Ok(pattern(9000, 5)));
+        assert_eq!(read(&mut v, "D2/Moved Folder/b.txt"), Ok(a.clone()));
+        assert_eq!(read(&mut v, "D1/inner/f.bin"), Err(Error::NotFound));
+        if let AnyVolume::Fat(f) = &mut v {
+            let d2 = f.resolve_dir("D2").unwrap();
+            let moved = f.resolve_dir("D2/Moved Folder").unwrap();
+            let (lba, _) = f.dir_unit(moved);
+            let mut sec = [0u8; 512];
+            f.dev.read_blocks(lba, &mut sec).unwrap();
+            let up = u32::from(le16(&sec, 32 + 26)) | u32::from(le16(&sec, 32 + 20)) << 16;
+            assert_eq!(up, d2, "{fs:?}: the moved folder's ..");
+        }
+        // Refused, nothing changed.
+        let before = data(&v);
+        assert_eq!(
+            v.rename("keep.txt", "D2/Moved Folder/f.bin", &mut s),
+            Err(Error::Exists)
+        );
+        assert_eq!(
+            v.rename("nothing.txt", "x.txt", &mut s),
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            v.rename("keep.txt", "nowhere/x.txt", &mut s),
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            v.rename("D2", "D2/Moved Folder/D2", &mut s),
+            Err(Error::BadName)
+        );
+        assert_eq!(
+            v.rename("keep.txt", "bad?.txt", &mut s),
+            Err(Error::BadName)
+        );
+        assert!(before == data(&v), "{fs:?}: a refusal wrote");
+        assert!(damage(&mut v, false).clean(), "{fs:?}");
+        assert_eq!(read(&mut v, "keep.txt"), Ok(b"keep".to_vec()));
+        // A power cut at every write of a rename into another folder.
+        let base_img = data(&v);
+        let total_writes = {
+            let mut d = MemDisk::new(base_img.clone());
+            d.writes = 0;
+            let mut w = AnyVolume::mount(d, base).unwrap();
+            let w0 = match &w {
+                AnyVolume::Fat(f) => f.device().writes,
+                AnyVolume::ExFat(e) => e.device().writes,
+            };
+            w.rename("keep.txt", "D2/Kept With A Long Name.txt", &mut s)
+                .unwrap();
+            let w1 = match &w {
+                AnyVolume::Fat(f) => f.device().writes,
+                AnyVolume::ExFat(e) => e.device().writes,
+            };
+            w1 - w0
+        };
+        assert!(total_writes > 0);
+        for fail_at in 0..total_writes {
+            let mut d = MemDisk::new(base_img.clone());
+            d.fail_at = Some(d.writes + fail_at);
+            let mut w = AnyVolume::mount(d, base).unwrap();
+            assert!(
+                w.rename("keep.txt", "D2/Kept With A Long Name.txt", &mut s)
+                    .is_err()
+            );
+            let mut w = AnyVolume::mount(MemDisk::new(data(&w)), base).unwrap();
+            let old = read(&mut w, "keep.txt");
+            let new = read(&mut w, "D2/Kept With A Long Name.txt");
+            for r in [&old, &new] {
+                assert!(
+                    matches!(r, Err(Error::NotFound)) || r.as_deref() == Ok(&b"keep"[..]),
+                    "{fs:?} write {fail_at}: {r:?}"
+                );
+            }
+            assert!(
+                old.is_ok() || new.is_ok(),
+                "{fs:?} write {fail_at}: neither name"
+            );
+            let both = old.is_ok() && new.is_ok();
+            let h = damage(&mut w, both);
+            assert!(h.clean(), "{fs:?} write {fail_at}: {h:?}");
+        }
     }
 }

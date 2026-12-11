@@ -1611,6 +1611,18 @@ impl<D: BlockDevice> Volume<D> {
                 return Err(Error::NotEmpty);
             }
         }
+        self.drop_entries(&file)?;
+        if file.first_cluster != 0 {
+            self.free_chain(file.first_cluster)?;
+        }
+        Ok(())
+    }
+
+    /// Marks `file`'s short entry and its long-name entries before it
+    /// (in its sector, and the sector before in the same cluster) deleted;
+    /// its clusters are left as they are.
+    #[optimize(size)]
+    fn drop_entries(&mut self, file: &File) -> Result<(), Error> {
         self.dev.read_blocks(file.entry_lba, &mut self.buf)?;
         let i = usize::from(file.entry_index) * 32;
         let short: [u8; 11] = self.buf[i..i + 11].try_into().unwrap_or([0; 11]);
@@ -1665,9 +1677,81 @@ impl<D: BlockDevice> Volume<D> {
                 self.dev.write_blocks(lba, &self.buf)?;
             }
         }
-        if file.first_cluster != 0 {
-            self.free_chain(file.first_cluster)?;
+        Ok(())
+    }
+
+    /// Renames or moves the file or folder at `from` to `to` (its folder
+    /// must exist; nothing may be at `to`). Its contents never move: the
+    /// new name's entries are written pointing at the same clusters, with
+    /// the old short entry's attributes and times, then a moved folder's
+    /// `..` is pointed at its new parent, then the old entries are
+    /// deleted, as Linux's vfat does: a power cut between leaves both
+    /// names on one chain (nothing lost; [`Self::check`] reports it as
+    /// cross-linked), never neither. A folder can't move into itself.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`], [`Error::Exists`], [`Error::BadName`] (a bad
+    /// new name, or a folder into itself), [`Error::NoRoom`] (a full fixed
+    /// root), or the device's.
+    #[optimize(size)]
+    pub fn rename(&mut self, from: &str, to: &str, scratch: &mut [u8]) -> Result<(), Error> {
+        let (sdir, sleaf) = self.parent_of(from)?;
+        let (file, is_dir) = match self.find_entry(sdir, sleaf, false) {
+            Ok(f) => (f, false),
+            Err(Error::NotFound) => (self.find_entry(sdir, sleaf, true)?, true),
+            Err(e) => return Err(e),
+        };
+        // The new folder, each step checked not to be the folder moved.
+        let mut parts = components(to)?;
+        let dleaf = parts.next_back().ok_or(Error::BadName)?;
+        let mut ddir = self.root_cluster;
+        for d in parts {
+            ddir = self.lookup_dir(ddir, d)?;
+            if is_dir && ddir == file.first_cluster {
+                return Err(Error::BadName);
+            }
         }
+        check_new_name(dleaf.as_bytes())?;
+        // Taken, unless by this same entry (a change of case).
+        let same = |f: &File| f.entry_lba == file.entry_lba && f.entry_index == file.entry_index;
+        for want_dir in [false, true] {
+            match self.find_entry(ddir, dleaf, want_dir) {
+                Ok(f) if same(&f) => {}
+                Ok(_) => return Err(Error::Exists),
+                Err(Error::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.dev.read_blocks(file.entry_lba, &mut self.buf)?;
+        let i = usize::from(file.entry_index) * 32;
+        let mut old = [0u8; 32];
+        old.copy_from_slice(&self.buf[i..i + 32]);
+        let grown = self.add_entry_as(ddir, dleaf, &old, scratch)?;
+        if is_dir && ddir != sdir {
+            self.point_dotdot(file.first_cluster, ddir)?;
+        }
+        self.drop_entries(&file)?;
+        self.fsinfo_adjust(-i64::from(grown), None)
+    }
+
+    /// Points folder `dir`'s `..` entry at `parent` (0 for the root, as
+    /// the specification has it); a folder without one is left alone.
+    #[optimize(size)]
+    fn point_dotdot(&mut self, dir: u32, parent: u32) -> Result<(), Error> {
+        let (lba, _) = self.dir_unit(dir);
+        self.dev.read_blocks(lba, &mut self.buf)?;
+        let e = &mut self.buf[32..64];
+        if e[..11] != *b"..         " || e[11] & 0x10 == 0 {
+            return Ok(());
+        }
+        let p = if parent == self.root_cluster {
+            0
+        } else {
+            parent
+        };
+        e[20..22].copy_from_slice(&((p >> 16) as u16).to_le_bytes());
+        e[26..28].copy_from_slice(&(p as u16).to_le_bytes());
+        self.dev.write_blocks(lba, &self.buf)?;
         Ok(())
     }
 
@@ -2170,6 +2254,24 @@ impl<D: BlockDevice> Volume<D> {
         size: u32,
         scratch: &mut [u8],
     ) -> Result<u32, Error> {
+        let mut t = [0u8; 32];
+        t[11] = attr;
+        t[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
+        t[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
+        t[28..32].copy_from_slice(&size.to_le_bytes());
+        self.add_entry_as(dir, leaf, &t, scratch)
+    }
+
+    /// [`Self::add_entry`] with the short entry's bytes past its name
+    /// (attributes, times, clusters, size) taken from `template`.
+    #[optimize(size)]
+    fn add_entry_as(
+        &mut self,
+        dir: u32,
+        leaf: &str,
+        template: &[u8; 32],
+        scratch: &mut [u8],
+    ) -> Result<u32, Error> {
         let n = leaf.as_bytes();
         // The short name: the 8.3 form itself, or BASIS~N with long-name
         // entries, N the first free number.
@@ -2198,12 +2300,9 @@ impl<D: BlockDevice> Volume<D> {
         }
 
         let e = &mut entries[count];
+        *e = *template;
         e[..11].copy_from_slice(&short);
-        e[11] = attr;
         e[12] = nt;
-        e[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
-        e[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
-        e[28..32].copy_from_slice(&size.to_le_bytes());
         count += 1;
 
         let mut grown = 0;
@@ -2462,6 +2561,19 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.put(path, data, scratch),
             Self::ExFat(v) => v.put(path, data, scratch),
+        }
+    }
+
+    /// Renames or moves a file or folder ([`Volume::rename`],
+    /// [`exfat::ExVolume::rename`]).
+    ///
+    /// # Errors
+    /// As theirs.
+    #[optimize(size)]
+    pub fn rename(&mut self, from: &str, to: &str, scratch: &mut [u8]) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.rename(from, to, scratch),
+            Self::ExFat(v) => v.rename(from, to, scratch),
         }
     }
 

@@ -300,10 +300,16 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
         })
     }
 
-    fn rename(&mut self, _: &Dir, _: &Name, _: &Dir, _: &Name) -> Result<(), Fail> {
-        // rp-fat has no rename yet (quality audit C117): refused, nothing
-        // changed; the PC sees "not possible" and keeps its copy
-        Err(Fail::Io)
+    fn rename(&mut self, dir: &Dir, name: &Name, to: &Dir, to_name: &Name) -> Result<(), Fail> {
+        // the card's rename (audit C117): new entries on the same clusters,
+        // then the old ones gone; the second path in the read's room (a
+        // read never spans a rename: its file is opened again first)
+        self.vol(|v, scratch, w| {
+            w.rlen = 0;
+            let from = join(&mut w.tmp, dir, Some(name)).ok_or(Fail::Io)?;
+            let dest = join(&mut w.rpath, to, Some(to_name)).ok_or(Fail::Io)?;
+            v.rename(from, dest, scratch).map_err(fail)
+        })
     }
 
     fn copy(&mut self, dir: &Dir, name: &Name, to: &Dir, to_name: &Name) -> Result<(), Fail> {

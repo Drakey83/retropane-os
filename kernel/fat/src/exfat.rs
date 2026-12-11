@@ -1181,6 +1181,84 @@ impl<D: BlockDevice> ExVolume<D> {
         Ok(written)
     }
 
+    /// Renames or moves the file or folder at `from` to `to` (its folder
+    /// must exist; nothing may be at `to`), as [`crate::Volume::rename`]:
+    /// its contents never move; a new set with the new name and the old
+    /// set's attributes, times, sizes and clusters is written, then the
+    /// old set deleted (a cut between leaves both names, both whole). An
+    /// exFAT folder holds no `..`, so a moved folder needs nothing more.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`], [`Error::Exists`], [`Error::BadName`] (a bad
+    /// new name, or a folder into itself), [`Error::Corrupt`] (a set with
+    /// entries past its name, a vendor's, or one changed meanwhile), or
+    /// the device's.
+    ///
+    /// # Panics
+    /// If `scratch` is shorter than a sector.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn rename(&mut self, from: &str, to: &str, scratch: &mut [u8]) -> Result<(), Error> {
+        assert!(scratch.len() >= SECTOR, "scratch must hold a sector");
+        let (sdir, sleaf) = self.parent_of(from)?;
+        let (file, at) = self.find_set(sdir, sleaf)?;
+        if at.count > KEEP {
+            return Err(Error::Corrupt);
+        }
+        // The new folder, each step checked not to be the folder moved.
+        let mut parts = crate::components(to)?;
+        let dleaf = parts.next_back().ok_or(Error::BadName)?;
+        let mut ddir = self.root();
+        for name in parts {
+            let (f, fat) = self.find_set(ddir, name)?;
+            if !f.is_dir {
+                return Err(Error::NotFound);
+            }
+            if file.is_dir && f.first_cluster == file.first_cluster {
+                return Err(Error::BadName);
+            }
+            ddir = self.dir_of(&f)?;
+            if fat.slot + fat.count <= SLOTS && fat.count <= KEEP {
+                ddir.entry = Some((fat.lba, fat.slot));
+            }
+        }
+        crate::check_new_name(dleaf.as_bytes())?;
+        // Taken, unless by this same set (a change of case).
+        match self.find_set(ddir, dleaf) {
+            Ok((_, o)) if o.lba == at.lba && o.slot == at.slot => {}
+            Ok(_) => return Err(Error::Exists),
+            Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        let (mut set, count) = build_set(dleaf.as_bytes(), 0, 0, 0, false);
+        set[0][4..].copy_from_slice(&at.set[0][4..]);
+        let (len, hash) = (set[1][3], [set[1][4], set[1][5]]);
+        set[1] = at.set[1];
+        set[1][3] = len;
+        set[1][4..6].copy_from_slice(&hash);
+        let sum = set_checksum(&set[..count]);
+        set[0][2..4].copy_from_slice(&sum.to_le_bytes());
+        self.set_dirty(true)?;
+        if let Err(e) = self.add_set(ddir, &set[..count], scratch) {
+            if !self.was_dirty {
+                self.set_dirty(false)?;
+            }
+            return Err(e);
+        }
+        // The old set where it was found (a folder grows without moving
+        // what it holds), checked before it goes.
+        self.dev.read_blocks(at.lba, &mut self.buf)?;
+        let o = at.slot * ENTRY;
+        if self.buf[o..o + ENTRY] != at.set[0] {
+            return Err(Error::Corrupt);
+        }
+        self.delete_set(sdir, &at)?;
+        if !self.was_dirty {
+            self.set_dirty(false)?;
+        }
+        Ok(())
+    }
+
     /// Deletes the file, or the empty folder, at `path`: its entry set
     /// first (file entry's sector first, so it vanishes at once), then its
     /// clusters freed in the bitmap; a cut in between leaks space.
