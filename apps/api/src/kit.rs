@@ -13,13 +13,12 @@ use rp_draw::{Argb, Cmd, Font, Frame, PanelArt, Rect};
 use crate::{Ctx, MARGIN, W, WIDE};
 
 /// R663 (community feedback the owner adopted 2026-12-09): no decorative
-/// accent bars, and no line under a title that only restates it. Off (the
-/// look he signed off before) until he signs off R663's before/after
-/// mock-ups, which the PC renders both ways by switching this (the X51v's
-/// ARMv5 has no atomics, and its programs keep the signed-off look until
-/// then); on his yes the default flips and the switch goes.
+/// accent bars, and no line under a title that only restates it. On by
+/// default since the owner's go (2026-12-10, R675: "follow all the
+/// feedback that I got from the community"), on the X51v too; the PC
+/// still switches it off to draw the mock-ups' "before".
 #[cfg(target_has_atomic = "8")]
-static PLAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static PLAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 
 /// R663's plain look on or off (the mock-ups' before/after, PC only).
 pub fn set_plain(on: bool) {
@@ -34,7 +33,7 @@ pub fn plain() -> bool {
     #[cfg(target_has_atomic = "8")]
     return PLAIN.load(core::sync::atomic::Ordering::Relaxed);
     #[cfg(not(target_has_atomic = "8"))]
-    false
+    true
 }
 
 /// Text.
