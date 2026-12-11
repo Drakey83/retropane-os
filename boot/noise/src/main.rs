@@ -456,6 +456,15 @@ mod image {
         let mut found = None;
         for &(ch, mode, count_first) in TIMER_TRIES {
             ost.set_mode(ch, 0);
+            // A match at 10 first, its interrupt off: the sampling re-arms
+            // a match every tick, so a mode passes only if its channel
+            // counts on past one. Without OMCR bit 6 (P) a channel stops at
+            // its match (R651, 2026-12-11: `0x81` passed this probe or not
+            // by the match value the last run left, 5 or 65 counts in
+            // 2 ms, and every run sampled with it missed its first tick
+            // and was refused: the runs alternated).
+            ost.arm_match(ch, 10);
+            ost.disarm_match(ch);
             if count_first {
                 ost.set_count(ch, 0);
                 ost.set_mode(ch, mode);

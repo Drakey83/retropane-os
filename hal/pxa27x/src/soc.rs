@@ -338,8 +338,11 @@ impl Dispatch {
 /// core's and OSCR0's 13 MHz, for measuring jitter between the two
 /// (ADR-0029, `rp-noise`). Channel 4 is the run limit's and is refused.
 /// On the X51v, `OMCR5 = 0x81` with `OSCR5` written before or after it
-/// never counted (2026-10-15, `rp-noise` runs 1 and 2); the emulator
-/// counts with either.
+/// never counted (2026-10-15, `rp-noise` runs 1 and 2); on 2026-12-11 it
+/// counted to the match value a previous run left and stopped there, so
+/// bit 6 (P) is read as "go on counting past a match": without it the
+/// channel stops at its match, at once when that is the reset value 0
+/// (R651). The emulator counts with either.
 pub struct OstChannels<B>(pub B);
 
 impl<B: RegisterBus> OstChannels<B> {
