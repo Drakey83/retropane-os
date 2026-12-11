@@ -141,3 +141,54 @@ pub enum Note {
     /// Wi-Fi is no longer joined (left, out of range, or refused).
     WifiLeft,
 }
+
+/// Wi-Fi as Today's Wireless card shows it (R665).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WifiNow {
+    /// The radio off.
+    Off,
+    /// On, not joined: looking, joining or resting between tries.
+    Looking,
+    /// Joined.
+    Joined {
+        /// The network's name (the first `len` bytes).
+        name: [u8; 32],
+        /// The name's length.
+        len: u8,
+        /// The address it gave.
+        addr: [u8; 4],
+    },
+}
+
+/// Bluetooth as Today's Wireless card shows it (R665).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BtNow {
+    /// The radio off.
+    Off,
+    /// On, nothing connected.
+    On,
+    /// A device connected.
+    Connected {
+        /// Its name (the first `len` bytes).
+        name: [u8; 32],
+        /// The name's length.
+        len: u8,
+    },
+}
+
+/// Both radios now, as the OS hands them to the shell each pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Now {
+    /// Wi-Fi.
+    pub wifi: WifiNow,
+    /// Bluetooth.
+    pub bt: BtNow,
+}
+
+impl Now {
+    /// Both off (the start).
+    pub const OFF: Self = Self {
+        wifi: WifiNow::Off,
+        bt: BtNow::Off,
+    };
+}

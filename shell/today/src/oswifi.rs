@@ -96,6 +96,29 @@ pub struct Wifi {
     joined_at: Option<u64>,
     /// When the join began.
     join_at: u64,
+    /// The address the network gave (while [`Phase::Up`]).
+    addr: [u8; 4],
+}
+
+impl Wifi {
+    /// Wi-Fi as Today's Wireless card shows it (R665).
+    pub fn now(&self) -> rp_app::radio::WifiNow {
+        use rp_app::radio::WifiNow;
+        match (&self.bss, self.phase) {
+            _ if !is_on() => WifiNow::Off,
+            (Some(b), Phase::Up) => {
+                let mut name = [0u8; 32];
+                let n = b.name().len().min(32);
+                name[..n].copy_from_slice(&b.name()[..n]);
+                WifiNow::Joined {
+                    name,
+                    len: n as u8,
+                    addr: self.addr,
+                }
+            }
+            _ => WifiNow::Looking,
+        }
+    }
 }
 
 /// A poll's pause inside a chip command.
@@ -131,6 +154,7 @@ impl Wifi {
             seed: 0,
             joined_at: None,
             join_at: 0,
+            addr: [0; 4],
         }
     }
 
@@ -218,7 +242,9 @@ impl Wifi {
         let mac_len = files.read(board::MAC_FILE, mac_room);
         let radio_len = files.read(board::RADIO_FILE, radio_room);
         let images = match (mac_len, radio_len) {
-            (Some(m), Some(r)) => Image::parse(&mac_room[..m]).ok().zip(Image::parse(&radio_room[..r]).ok()),
+            (Some(m), Some(r)) => Image::parse(&mac_room[..m])
+                .ok()
+                .zip(Image::parse(&radio_room[..r]).ok()),
             _ => None,
         };
         let Some((mac, radio_fw)) = images else {
@@ -370,7 +396,12 @@ impl Wifi {
         let Some(r) = self.radio.as_mut() else { return };
         let at_end = self.room.len() - 2 * MAX_FRAME;
         let buf = &mut self.room[at_end..at_end + MAX_FRAME];
-        let (saved, told, told_n, best) = (&self.saved, &mut self.told, &mut self.told_n, &mut self.best);
+        let (saved, told, told_n, best) = (
+            &self.saved,
+            &mut self.told,
+            &mut self.told_n,
+            &mut self.best,
+        );
         let _ = r.hear(buf, &mut |b, level| {
             if let Some((name, len)) = saved
                 && b.name() == &name[..usize::from(*len)]
@@ -495,7 +526,13 @@ impl Wifi {
         self.join_at = now;
         self.phase = Phase::Join { at: now };
         if let Some(r) = self.radio.as_mut() {
-            radio::first(r, first, &self.room[at_end..], &mut |_| {}, &mut self.counts);
+            radio::first(
+                r,
+                first,
+                &self.room[at_end..],
+                &mut |_| {},
+                &mut self.counts,
+            );
         }
     }
 
@@ -553,6 +590,7 @@ impl Wifi {
                         lease.addr[3],
                         now.saturating_sub(self.join_at)
                     );
+                    self.addr = lease.addr;
                     self.phase = Phase::Up;
                 }
                 Event::Down(d) => {

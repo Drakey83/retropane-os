@@ -1030,7 +1030,11 @@ pub const BUDGETS: &[Budget] = &[
         // measured symbol by symbol), the P-256 and SHA-1/PBKDF2 they call
         // (~25 KB); the control path built for size (opt-level "s", 26 KB
         // less than at 3), the ciphers left at 3; 1,599,460 B measured.
-        max_load: 1562 * 1024,
+        // 1568 KiB on 2026-12-11 (the same call): the plain look's tagline
+        // rule (R663, ~0.8 KB) and Today's card slot (R665: the slot, its
+        // dots, the Wireless card, Settings > Today's cards and its record,
+        // ~3.5 KB); 1,603,816 B measured.
+        max_load: 1568 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

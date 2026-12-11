@@ -251,6 +251,9 @@ fn the_d_pad_reaches_every_target() {
     assert_eq!(s.focus(), Some(Target::Day(2)));
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Agenda));
+    // The slot's dots under it (R665), then the quick row.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Cards));
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Quick(2)));
     s.input(Input::Key(Key::Left));
@@ -7786,4 +7789,53 @@ fn the_dial_maps_paint_colors_and_leaves_identities_and_the_default_alone() {
     assert_eq!(drawn(&mut c).dial(), Some((9, false)));
     assert_eq!(drawn(&mut b).dial(), None);
     assert_eq!(drawn(&mut a).dial(), None);
+}
+
+/// R665: Today's slot pages through the cards chosen, in their order, by
+/// the dots under it (a tap or Enter by the D-pad); the Wireless card
+/// shows the radios the OS hands over and opens Wireless; one card on
+/// hides the dots; the tasks line is only on the agenda.
+#[test]
+fn todays_slot_pages_through_the_chosen_cards() {
+    use rp_app::radio::{BtNow, Now, WifiNow};
+    use rp_app::system::{Change, TodayCard};
+    let mut s = shell(true);
+    s.use_programs(true);
+    assert_eq!(s.today_card(), TodayCard::Agenda);
+    assert!(s.targets().any(|t| t == Target::Cards));
+    assert!(s.targets().any(|t| t == Target::TasksLine));
+    tap_t(&mut s, Target::Cards);
+    assert_eq!(s.today_card(), TodayCard::Wireless);
+    assert!(!s.targets().any(|t| t == Target::TasksLine));
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Axim");
+    let mut dev = [0u8; 32];
+    dev[..3].copy_from_slice(b"A50");
+    let now = Now {
+        wifi: WifiNow::Joined {
+            name,
+            len: 4,
+            addr: [192, 168, 1, 114],
+        },
+        bt: BtNow::Connected { name: dev, len: 3 },
+    };
+    assert!(s.set_radios(now), "a change shown owes a frame");
+    assert!(!s.set_radios(now), "no change, no frame");
+    let t = texts(&drawn(&mut s));
+    assert!(t.iter().any(|x| x == b"WIRELESS"));
+    assert!(t.iter().any(|x| x == b"Axim"));
+    assert!(t.iter().any(|x| x == b"192.168.1.114"));
+    assert!(t.iter().any(|x| x == b"A50"));
+    assert_eq!(tap_t(&mut s, Target::Agenda), Action::OpenProgram(7));
+    // By the D-pad: Enter on the dots turns back to the agenda.
+    s.focus = Some(Target::Cards);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(s.today_card(), TodayCard::Agenda);
+    // Only Wireless on: no dots, the slot is Wireless.
+    let mut only = s.system().today;
+    only.order = [TodayCard::Wireless, TodayCard::Agenda];
+    only.on = [true, false];
+    s.change_system(Change::Today(only));
+    assert_eq!(s.today_card(), TodayCard::Wireless);
+    assert!(!s.targets().any(|t| t == Target::Cards));
 }

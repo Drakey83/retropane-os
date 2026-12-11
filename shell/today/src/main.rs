@@ -3825,9 +3825,17 @@ mod image {
                     b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
                 }
                 let mut files = OsFiles(card);
-                w.ask(a, &mut gpio.borrow_mut(), c, &mut files, fresh, now_ms, &mut |n| {
-                    shell.radio_note(n);
-                });
+                w.ask(
+                    a,
+                    &mut gpio.borrow_mut(),
+                    c,
+                    &mut files,
+                    fresh,
+                    now_ms,
+                    &mut |n| {
+                        shell.radio_note(n);
+                    },
+                );
                 crate::oswifi::set_on(w.on());
                 shell.radio_note(rp_app::radio::Note::Radios {
                     wifi: w.on(),
@@ -3906,6 +3914,37 @@ mod image {
                 paired: true,
                 connected: connected == Some(bond.addr),
             });
+        }
+    }
+
+    /// Both radios as Today's Wireless card shows them (R665): Wi-Fi's
+    /// network joined, Bluetooth's device connected by its bonded name.
+    fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_app::radio::Now {
+        use rp_app::radio::{BtNow, Now, WifiNow};
+        let bt = match b {
+            Some(b) if b.port.is_some() => match b.svc.connected() {
+                Some((addr, _)) => {
+                    let mut name = [0u8; 32];
+                    let n = b
+                        .svc
+                        .host
+                        .bonds
+                        .iter()
+                        .find(|k| k.addr == addr)
+                        .map_or(0, |k| {
+                            let n = k.name().len().min(32);
+                            name[..n].copy_from_slice(&k.name()[..n]);
+                            n
+                        });
+                    BtNow::Connected { name, len: n as u8 }
+                }
+                None => BtNow::On,
+            },
+            _ => BtNow::Off,
+        };
+        Now {
+            wifi: w.map_or(WifiNow::Off, crate::oswifi::Wifi::now),
+            bt,
         }
     }
 
@@ -6401,6 +6440,10 @@ mod image {
                 if wifi_pass(w, bt.as_deref_mut(), shell, &gpio, c, card, now_ms) {
                     key_redraw = true;
                 }
+            }
+            // Today's Wireless card (R665): the radios as they are now.
+            if shell.set_radios(radios_now(wifi.as_deref(), bt.as_deref())) {
+                key_redraw = true;
             }
             if key_redraw {
                 pending.get_or_insert(rt::ticks());

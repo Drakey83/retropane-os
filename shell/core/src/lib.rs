@@ -29,6 +29,7 @@ pub mod align;
 pub mod apps;
 mod behind;
 mod caps;
+mod cards;
 pub mod carousel;
 pub mod chart;
 pub mod desktop;
@@ -767,6 +768,8 @@ pub enum Target {
     Agenda,
     /// The tasks line on the panel's top right (opens Tasks).
     TasksLine,
+    /// The dots under Today's card slot: the next card (R665).
+    Cards,
 }
 
 // ---- Layout (480 x 640, portrait) --------------------------------------
@@ -1105,6 +1108,10 @@ pub struct Shell {
     /// What Today's calendar panel shows, worked from the store when it
     /// changes ([`today_feed`]).
     feed: core::cell::RefCell<today_feed::Feed>,
+    /// Today's card slot's page (R665; taken modulo the cards shown).
+    card_at: u8,
+    /// The radios as the OS hands them over (Today's Wireless card).
+    radios: rp_app::radio::Now,
     /// The device's offset from UTC, minutes (the clock file's).
     utc_offset: i32,
     /// The clipboard programs share.
@@ -1521,6 +1528,8 @@ macro_rules! shell_start {
         rp_hal_mem::in_place!($($how)* Shell {
             apps: apps::Apps::new(),
             feed: core::cell::RefCell::new(today_feed::Feed::new()),
+            card_at: 0,
+            radios: rp_app::radio::Now::OFF,
             utc_offset: 0,
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
             shapes: rp_app::Shapes::new(),
@@ -2714,6 +2723,7 @@ impl Shell {
             Target::Reading(i) => self.reading_rect(i),
             Target::Span(i) => chart::span_chip(i),
             Target::Agenda => CALENDAR_PANEL,
+            Target::Cards => cards::DOTS,
             Target::TasksLine => TASKS_LINE,
         }
     }
@@ -2744,7 +2754,17 @@ impl Shell {
             .chain((0..hero).map(|_| Target::Hero))
             .chain((0..hero * DAY_TILES).map(Target::Day))
             // The tasks line before the panel it lies on.
-            .chain((0..hero).flat_map(|_| [Target::TasksLine, Target::Agenda]))
+            .chain(
+                (0..hero)
+                    .filter(|_| self.today_card() == rp_app::system::TodayCard::Agenda)
+                    .map(|_| Target::TasksLine),
+            )
+            .chain((0..hero).map(|_| Target::Agenda))
+            .chain(
+                (0..hero)
+                    .filter(|_| self.cards() > 1)
+                    .map(|_| Target::Cards),
+            )
             .chain((0..quick).map(Target::Quick))
             .chain((0..tabs).map(Target::Tab))
             .chain(
@@ -3146,6 +3166,16 @@ impl Shell {
             Target::Day(_) => self.open_weather_days(),
             // The calendar panel opens Calendar and its tasks line Tasks
             // (ui.md: each one tap from Today).
+            // Today's slot: each card opens its app (R665).
+            Target::Agenda
+                if self.programs && self.today_card() == rp_app::system::TodayCard::Wireless =>
+            {
+                return Action::OpenProgram(cards::WIRELESS_PROGRAM);
+            }
+            Target::Agenda if self.today_card() == rp_app::system::TodayCard::Wireless => {
+                self.show_notice(not_yet("Wireless"));
+            }
+            Target::Cards => self.next_card(),
             Target::Agenda if self.programs => return Action::OpenProgram(0),
             Target::Agenda => self.show_notice(not_yet("Calendar")),
             Target::TasksLine if self.programs => return Action::OpenProgram(2),
@@ -5477,6 +5507,7 @@ impl Shell {
         let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
         let tint = match self.pressed.or(self.focus)? {
             Target::Hero | Target::Day(_) => Some(tint::WEATHER),
+            Target::Agenda if self.today_card() == rp_app::system::TodayCard::Wireless => None,
             Target::Agenda | Target::SoftLeft if self.programs => app(0),
             Target::TasksLine if self.programs => app(2),
             Target::Quick(0) if self.programs => app(3),
@@ -6081,7 +6112,7 @@ impl Shell {
             self.decorate(f, t);
         }
 
-        self.calendar_panel(f);
+        self.card_slot(f);
 
         // Quick buttons.
         for (i, name) in QUICK.iter().enumerate() {

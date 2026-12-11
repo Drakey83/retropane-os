@@ -59,6 +59,9 @@ pub enum Page {
     /// About: the OS's version and the credits it owes (the kit's About
     /// page, as every app's).
     About,
+    /// Today's cards (R665): which cards Today's slot pages through, and
+    /// in what order.
+    Today,
 }
 
 /// What the OS owes, on its About page: the icons' artist (his
@@ -87,7 +90,7 @@ struct Applet {
 const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 14] = [
+const APPLETS: [Applet; 15] = [
     Applet {
         name: b"Wallpaper",
         note: b"Your picture under the glass",
@@ -100,6 +103,13 @@ const APPLETS: [Applet; 14] = [
         note: b"Behind every app",
         group: 0,
         page: Some(Page::Background),
+        opens: None,
+    },
+    Applet {
+        name: b"Today's cards",
+        note: b"What Today's panel pages through",
+        group: 0,
+        page: Some(Page::Today),
         opens: None,
     },
     Applet {
@@ -211,9 +221,9 @@ pub fn unpack_tile(body: &[u8], scratch: &mut [u8], words: &mut [u32]) -> bool {
 
 /// The Wi-Fi row's applet (it opens Wireless; the emulator's happy path
 /// taps it).
-pub const WIFI_APPLET: u8 = 9;
+pub const WIFI_APPLET: u8 = 10;
 /// The Bluetooth row's applet (Wireless on its Bluetooth page).
-pub const BLUETOOTH_APPLET: u8 = 10;
+pub const BLUETOOTH_APPLET: u8 = 11;
 
 /// The wallpapers' names: the built-in one, then the card pack's ten in
 /// its order (ui.md "Wallpaper provenance": #4, 5, 7, 18, 23, 29, 37, 39,
@@ -300,6 +310,12 @@ pub enum Hit {
     Contrast,
     /// The picture's chips: 0 RetroPane's, 1 the original.
     Picture(u8),
+    /// Today's cards: place `n`'s switch (R665).
+    CardOn(u8),
+    /// Today's cards: place `n` moved up.
+    CardUp(u8),
+    /// Today's cards: place `n` moved down.
+    CardDown(u8),
 }
 
 /// The style tiles' size, and the room between them.
@@ -1229,6 +1245,96 @@ impl Settings {
     /// Screen & region: the screen's alignment, then the test tools
     /// (One Settings, R586: Start's three moved here; the units and dates
     /// are Weather settings' until a region page of its own).
+    /// Today's cards (R665, mock-up C): each card's switch and its place,
+    /// by the D-pad and the stylus alike; the last card on stays on.
+    fn today_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        use rp_app::system::{TODAY_CARDS, TodayCard};
+        kit::large_title(f, cx, 36, b"Today's cards", b"", tint::WEATHER);
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 4;
+        let t = self.sys.today;
+        let rows = TODAY_CARDS as u16;
+        let card = self.card_at(f, cx, y, rows);
+        let key = |row: Rect, k: u16| {
+            Rect::new(
+                row.x + row.w - 12 - 60 - 12 - (2 - k) * 62,
+                row.y + (row.h - 40) / 2,
+                56,
+                40,
+            )
+        };
+        for i in 0..TODAY_CARDS {
+            let c = t.order[i];
+            let note: &[u8] = match c {
+                TodayCard::Agenda => b"Appointments and tasks due",
+                TodayCard::Wireless => b"The network and the device joined",
+            };
+            let row_y = y + 4 + i as i32 * i32::from(kit::ROW);
+            let line = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+            if let Some(r) = card.and_then(|g| g.row(i as u16)) {
+                kit::row_words(f, cx, r, 0, c.name(), note, b"", DIM);
+                // A key only where the card can move (the first has no Up,
+                // the last no Down).
+                for (k, word, can) in [
+                    (0u16, &b"Up"[..], i > 0),
+                    (1, &b"Down"[..], i + 1 < TODAY_CARDS),
+                ] {
+                    if can {
+                        let b = key(r, k);
+                        kit::key(f, cx, b, KeyState::Rest);
+                        kit::centred(f, b, b.y + 27, cx.fonts.label, TEXT, word);
+                    }
+                }
+                switch(f, cx, switch_rect(r), t.on[i]);
+            }
+            let row = Rect::new(line.x, 0, line.w, kit::ROW);
+            let up = key(row, 0);
+            let down = key(row, 1);
+            let sw = switch_rect(row);
+            if i > 0 {
+                self.target(
+                    Hit::CardUp(i as u8),
+                    Rect::new(up.x, 0, up.w, kit::ROW),
+                    row_y,
+                );
+            }
+            if i + 1 < TODAY_CARDS {
+                self.target(
+                    Hit::CardDown(i as u8),
+                    Rect::new(down.x, 0, down.w, kit::ROW),
+                    row_y,
+                );
+            }
+            self.target(
+                Hit::CardOn(i as u8),
+                Rect::new(sw.x - 8, 0, sw.w + 20, kit::ROW),
+                row_y,
+            );
+        }
+        y += i32::from(rows * kit::ROW + 8) + 16;
+        // Where Windows Mobile's own plug-ins will be (ADR-0016): said
+        // once, plainly, so nobody looks for them elsewhere.
+        if let Ok(sy) = u16::try_from(y + 18)
+            && self.list.shows(view, y, 22)
+        {
+            kit::fitted(
+                f,
+                MARGIN + 8,
+                sy,
+                cx.fonts.label,
+                DIM,
+                b"Windows Mobile Today plug-ins join this list",
+                WIDE - 16,
+            );
+        }
+        y += 30;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
     fn screen_page(&mut self, f: &mut Frame, cx: &Ctx) {
         kit::large_title(
             f,
@@ -1691,6 +1797,22 @@ impl Settings {
                 let original = i == 1;
                 if original != self.sys.original {
                     self.queue(Change::Original(original));
+                }
+                Reply::Redraw
+            }
+            Hit::CardOn(n) => {
+                let mut t = self.sys.today;
+                if t.toggle(usize::from(n)) {
+                    self.sys.today = t;
+                    self.queue(Change::Today(t));
+                }
+                Reply::Redraw
+            }
+            Hit::CardUp(n) | Hit::CardDown(n) => {
+                let mut t = self.sys.today;
+                if t.shift(usize::from(n), matches!(h, Hit::CardUp(_))) {
+                    self.sys.today = t;
+                    self.queue(Change::Today(t));
                 }
                 Reply::Redraw
             }
@@ -2265,6 +2387,7 @@ impl Program for Settings {
             Page::Background => self.background(f, cx),
             Page::Screen => self.screen_page(f, cx),
             Page::About => rp_app::menu::about(f, cx, b"RetroPane OS", tint::WEATHER, &CREDITS),
+            Page::Today => self.today_page(f, cx),
         }
         self.ring(f);
         self.next_thumb();

@@ -76,6 +76,34 @@ suggestion especially with using rule 0 mentality."
   [weather-flows.md](weather-flows.md) (both drafts for a vote,
   2026-10-30).
 
+## Today's card slot (R665, built 2026-12-11)
+
+The community asked where Today plug-ins would go (Starwind, 2026-12-09).
+Windows Mobile stacked its Today items as rows until the screen ran out,
+so a fifth plug-in pushed the rest off. SPB Mobile Shell and Android page
+their widgets by a swipe, but on our Today a swipe already turns the
+carousel. **Built (Claude's call, the owner's delegation 2026-11-30;
+mock-up A's slot with C's list, `xtask/src/switcher_mockups.rs`):**
+
+- Modern's glass panel under the forecast is a **slot**: it pages through
+  the cards chosen in **Settings > Today's cards**, in the order set
+  there. A row of dots under the panel shows the page, and a tap on them
+  (or Enter by the D-pad) turns to the next card. Each card opens its
+  app at a tap. The dots show only when more than one card is on.
+- The cards today: **Agenda** (the day's appointments and the tasks due,
+  as before) and **Wireless** (the network joined with its address, and
+  the Bluetooth device connected).
+- The settings page has a switch per card and Up and Down keys. The last
+  card on can't be switched off, so the slot is never empty. The choice
+  is kept in `RPSYS/SYSTEM.RPS`; a record from before reads as the
+  default (both cards on, Agenda first).
+- Windows Mobile's own Today plug-ins join the list as cards once the
+  compatibility layer runs them (ADR-0016). Their own drawing is framed
+  as a card, as mock-up A shows.
+- Classic's home is the icon desktop the owner voted for (C1-C10), with
+  no agenda rows; the settings page serves both desktops. The owner's
+  look pick of A, B or C stays on his sheet.
+
 ## The Classic desktop (owner, 2026-10-30)
 
 The owner kept the Classic weather widget (weather-flows.md, screen 8)

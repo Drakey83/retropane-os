@@ -307,13 +307,19 @@ impl TodayCards {
 
     /// The cards shown, in order.
     pub fn shown(&self) -> impl Iterator<Item = TodayCard> + '_ {
-        self.order.iter().zip(self.on).filter(|(_, o)| *o).map(|(c, _)| *c)
+        self.order
+            .iter()
+            .zip(self.on)
+            .filter(|(_, o)| *o)
+            .map(|(c, _)| *c)
     }
 
     /// The place `at` switched on or off; the last card on stays on (the
     /// slot is never empty). Whether it changed.
     pub fn toggle(&mut self, at: usize) -> bool {
-        let Some(&o) = self.on.get(at) else { return false };
+        let Some(&o) = self.on.get(at) else {
+            return false;
+        };
         if o && self.on.iter().filter(|o| **o).count() == 1 {
             return false;
         }

@@ -150,7 +150,7 @@ fn about_shows_the_credits_and_goes_back() {
 #[test]
 fn a_not_yet_applet_says_so_through_the_shell() {
     let mut s = app();
-    match tap_hit(&mut s, Hit::Applet(5)) {
+    match tap_hit(&mut s, Hit::Applet(6)) {
         Reply::Open(Place::NotYet(n)) => assert_eq!(n.get(), b"Brightness & power"),
         r => panic!("{r:?}"),
     }
@@ -306,7 +306,7 @@ fn the_glass_sliders_on_home_follow_the_pen_and_the_d_pad_at_once() {
 
 #[test]
 fn every_target_on_every_page_is_reached_by_the_d_pad() {
-    for page in [Page::Home, Page::Wallpaper] {
+    for page in [Page::Home, Page::Wallpaper, Page::Today] {
         let mut s = app();
         s.go(page);
         draw(&mut s);
@@ -343,6 +343,13 @@ fn every_target_on_every_page_is_reached_by_the_d_pad() {
                     Hit::Picture(1),
                 ])
                 .collect(),
+            Page::Today => [
+                Hit::CardOn(0),
+                Hit::CardOn(1),
+                Hit::CardDown(0),
+                Hit::CardUp(1),
+            ]
+            .into(),
             _ => (0..TILES as u8).map(Hit::Tile).chain([Hit::Dim]).collect(),
         };
         for h in all {
@@ -1031,4 +1038,30 @@ fn the_contrast_follows_the_d_pad_and_the_pen_in_quarter_steps_and_original_is_a
     assert_eq!(settle(&mut s), [Change::Original(true)]);
     tap_hit(&mut s, Hit::Picture(0));
     assert_eq!(settle(&mut s), [Change::Original(false)]);
+}
+
+/// R665: Today's cards: a switch turns a card off (never the last one
+/// on), Up and Down move it with its switch, each asked of the system at
+/// once; the first card has no Up and the last no Down.
+#[test]
+fn todays_cards_switch_and_move() {
+    use rp_app::system::{TodayCard, TodayCards};
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(2));
+    assert_eq!(s.page(), Page::Today);
+    draw(&mut s);
+    assert!(s.nav.find(Hit::CardUp(0)).is_none());
+    assert!(s.nav.find(Hit::CardDown(1)).is_none());
+    tap_hit(&mut s, Hit::CardOn(0));
+    let mut off = TodayCards::DEFAULT;
+    off.on = [false, true];
+    assert_eq!(changes(&mut s), [Change::Today(off)]);
+    tap_hit(&mut s, Hit::CardOn(1));
+    assert!(changes(&mut s).is_empty(), "the last card on stays on");
+    tap_hit(&mut s, Hit::CardUp(1));
+    let moved = TodayCards {
+        order: [TodayCard::Wireless, TodayCard::Agenda],
+        on: [true, false],
+    };
+    assert_eq!(changes(&mut s), [Change::Today(moved)]);
 }
