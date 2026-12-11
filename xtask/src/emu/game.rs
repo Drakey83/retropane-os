@@ -572,7 +572,12 @@ fn check(
         if headset {
             // M7b: the headset paired and its chime played, then OK twice
             // (the Wireless page, Settings) back to the desktop, at rest
-            super::happy::pair_and_chime(&hands, &mut qmp, &seen)?;
+            super::happy::pair_and_chime(
+                &hands,
+                &mut qmp,
+                &seen,
+                super::happy::classic_settings()?,
+            )?;
             for _ in 0..2 {
                 // the shell's OK box's middle (480 - 46 + 20, 4 + 14)
                 let (x, y) = (454, 18);

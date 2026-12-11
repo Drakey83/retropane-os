@@ -733,3 +733,25 @@ fn the_home_and_start_fit_one_frame_with_room_for_the_keyboard() {
     // The shell's words and its keyboard take the rest (~80).
     assert!(f.len() < rp_draw::MAX_CMDS - 90, "{} commands", f.len());
 }
+
+/// The emulator's walks find Start's Settings row by drawing Start with
+/// no motion (`xtask` `classic_settings`, 2026-12-11): that row is where
+/// the default look's Start comes to rest, and a tap on its middle opens
+/// Settings.
+#[test]
+fn start_settings_row_is_where_the_walks_tap() {
+    let mut still = Classic::new(System {
+        motion: rp_app::system::Motion::None,
+        ..System::DEFAULT
+    });
+    still.start_opened();
+    start_draw(&mut still);
+    let r = still.settings_row().expect("Start drew its Settings row");
+    let mut d = Classic::new(System::DEFAULT);
+    open_start(&mut d);
+    assert_eq!(d.settings_row(), Some(r));
+    assert_eq!(
+        stap(&mut d, r.x + r.w / 2, r.y + r.h / 2),
+        Reply::Open(Place::App(5))
+    );
+}

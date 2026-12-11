@@ -514,17 +514,43 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     }
 }
 
+/// Start's Settings row on Today's desktop: the shell's own menu.
+pub(super) fn today_settings() -> rp_draw::Rect {
+    Shell::menu_entry(11)
+}
+
+/// Start's Settings row on the Classic desktop (a game card starts on
+/// it): Classic's own Start menu, drawn on the PC as the image draws it
+/// at rest (2026-12-11: `emu-game --headset` tapped the shell's row there
+/// and opened another app).
+pub(super) fn classic_settings() -> Result<rp_draw::Rect, String> {
+    use rp_app::desktop::Home;
+    let mut c = Box::new(rp_app_classic::Classic::new(rp_app::system::System {
+        motion: rp_app::system::Motion::None,
+        ..rp_app::system::System::DEFAULT
+    }));
+    let cx = crate::app_mockups::mock_ctx();
+    c.start_opened();
+    let mut f = Box::new(rp_draw::Frame::new());
+    c.start_draw(&mut f, &cx);
+    c.settings_row()
+        .ok_or_else(|| "game: Classic's Start drew no Settings row".to_string())
+}
+
 /// The headset paired from the Wireless page and its test chime played
 /// (`emu-today-btsound`'s steps, shared with `emu-game --xash --headset`):
 /// Start, Settings, Bluetooth, the switch, Pair, the headset, Continue,
-/// Done, its TEST. The run log so far in `seen`.
+/// Done, its TEST. The run log so far in `seen`. `settings`: where
+/// Start's Settings row is on the card's desktop ([`today_settings`] or
+/// [`classic_settings`]).
 pub(super) fn pair_and_chime(
     hands: &Hands,
     qmp: &mut crate::screen::Qmp,
     seen: &std::cell::RefCell<String>,
+    settings: rp_draw::Rect,
 ) -> Result<(), String> {
     hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(11)))?;
+    hands.play(qmp, &tap(settings))?;
     let line = "program: Settings read in";
     *seen.borrow_mut() = until(hands, 60, line, &|l| l.contains(line))?;
     at_rest(hands, "btsound-settings")?;
@@ -667,7 +693,7 @@ pub fn btsound(root: &Path) -> Result<(), String> {
     let run = || -> Result<(), String> {
         at_rest(&hands, "btsound-today")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
-        pair_and_chime(&hands, &mut qmp, &seen)?;
+        pair_and_chime(&hands, &mut qmp, &seen, today_settings())?;
         Ok(())
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);

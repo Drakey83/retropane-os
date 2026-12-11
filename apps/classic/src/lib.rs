@@ -448,6 +448,14 @@ fn ring(f: &mut Frame, r: Option<Rect>) {
 }
 
 impl Classic {
+    /// Where the Start menu's Settings row was last drawn (its main
+    /// page): the emulator's walks tap it on a card that starts on this
+    /// desktop, as on Today's they tap the shell's own row.
+    #[must_use]
+    pub fn settings_row(&self) -> Option<Rect> {
+        self.shits.find(StartHit::Settings)
+    }
+
     /// The desktop as it starts (the kept arrangement comes by
     /// [`Home::restore`]).
     #[must_use]
