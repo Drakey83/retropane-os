@@ -14,7 +14,7 @@
 //! this one, and nothing is dropped).
 
 use crate::l2cap;
-use crate::obex::{self, Event, Files, Profile, Server};
+use crate::obex::{self, Event, Files, Name, Profile, Server};
 use crate::rfcomm::{self, Mux};
 use crate::{allow::psm, sdp};
 
@@ -54,6 +54,8 @@ pub struct Share {
     out_at: u16,
     /// An SDP answer.
     sdp_out: [u8; 680],
+    /// The file offered and waiting for the owner's answer.
+    offer: Option<Name>,
 }
 
 impl Share {
@@ -72,6 +74,7 @@ impl Share {
             out_len: 0,
             out_at: 0,
             sdp_out: @each 0,
+            offer: None,
         })
     }
 
@@ -86,6 +89,13 @@ impl Share {
         self.conn = conn | 1;
         self.out_len = 0;
         self.out_at = 0;
+        self.offer = None;
+    }
+
+    /// The file offered, while the owner is asked.
+    #[must_use]
+    pub const fn offered(&self) -> Option<&Name> {
+        self.offer.as_ref()
     }
 
     /// The peer's link gone: a file half-received thrown away.
@@ -97,6 +107,7 @@ impl Share {
         self.rf = None;
         self.out_len = 0;
         self.out_at = 0;
+        self.offer = None;
     }
 
     /// Whether an OBEX session is open (a transfer may be under way).
@@ -217,6 +228,12 @@ impl Share {
             _ => Got::Nothing,
         };
         self.pump(send);
+        match back {
+            Got::Event(Event::Offer { name, .. }) => self.offer = Some(name),
+            Got::Event(_) => self.offer = None,
+            _ if self.chan.is_none() => self.offer = None,
+            _ => {}
+        }
         back
     }
 
@@ -234,6 +251,7 @@ impl Share {
             *out_at = 0;
         };
         let e = self.obex.decide(accept, files, &mut kept);
+        self.offer = None;
         self.pump(send);
         e
     }

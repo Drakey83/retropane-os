@@ -13,6 +13,8 @@ pub(crate) struct Mem {
     pub(crate) writing: Option<(String, Vec<u8>)>,
     free: u64,
     reading: Option<Vec<u8>>,
+    /// Sizes needed first, as the OS's card.
+    pub(crate) sized: bool,
 }
 
 fn path(dir: &Dir, name: &Name) -> String {
@@ -87,7 +89,11 @@ impl Files for Mem {
     fn free(&mut self) -> u64 {
         self.free
     }
-    fn create(&mut self, dir: &Dir, name: &Name) -> Result<(), Fail> {
+    fn needs_length(&self) -> bool {
+        self.sized
+    }
+
+    fn create(&mut self, dir: &Dir, name: &Name, _len: Option<u32>) -> Result<(), Fail> {
         assert!(self.writing.is_none(), "one file at a time");
         self.writing = Some((path(dir, name), Vec::new()));
         Ok(())
@@ -400,6 +406,32 @@ fn a_push_is_asked_first_and_kept_when_accepted() {
     s.decide(true, &mut m, &mut |r| out.extend_from_slice(r));
     assert_eq!(out[0], rsp::OK);
     assert_eq!(m.files["note (2).txt"], b"hi");
+}
+
+#[test]
+fn a_push_with_no_length_is_refused_unasked_where_sizes_are_needed() {
+    let mut m = Mem::new();
+    m.sized = true;
+    let mut s = push_server(&mut m);
+    let p = pkt(
+        op::PUT | 0x80,
+        &[],
+        &[text(hdr::NAME, "x.txt"), bytes(hdr::END_OF_BODY, b"hi")],
+    );
+    let (r, ev) = ask(&mut s, &mut m, &p);
+    assert_eq!((r[0], ev), (rsp::LENGTH_REQUIRED, None));
+    // with its Length: asked as ever
+    let p = pkt(
+        op::PUT | 0x80,
+        &[],
+        &[
+            text(hdr::NAME, "x.txt"),
+            four(hdr::LENGTH, 2),
+            bytes(hdr::END_OF_BODY, b"hi"),
+        ],
+    );
+    let (_, ev) = ask(&mut s, &mut m, &p);
+    assert!(matches!(ev, Some(Event::Offer { .. })));
 }
 
 #[test]

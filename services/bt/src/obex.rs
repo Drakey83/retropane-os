@@ -317,27 +317,47 @@ impl Dir {
         self.depth == 0
     }
 
-    /// Into `name` (`None` past [`DEPTH`]).
+    /// As deep as a path goes ([`DEPTH`]).
     #[must_use]
-    pub fn child(&self, name: Name) -> Option<Self> {
-        let d = usize::from(self.depth);
-        if d == DEPTH {
-            return None;
-        }
-        let mut out = *self;
-        out.names[d] = name;
-        out.depth += 1;
-        Some(out)
+    pub const fn full(&self) -> bool {
+        self.depth as usize == DEPTH
     }
 
-    /// Up one (`None` at the root).
+    /// Into `name`, in place (`false` past [`DEPTH`]). The server changes
+    /// its folders in place: a path is 2 KB, and each copy of one was a
+    /// stack frame that size on the X51v.
+    pub fn push(&mut self, name: Name) -> bool {
+        let d = usize::from(self.depth);
+        if d == DEPTH {
+            return false;
+        }
+        self.names[d] = name;
+        self.depth += 1;
+        true
+    }
+
+    /// Up one, in place (`false` at the root).
+    pub fn pop(&mut self) -> bool {
+        let Some(d) = self.depth.checked_sub(1) else {
+            return false;
+        };
+        self.names[usize::from(d)] = Name::EMPTY;
+        self.depth = d;
+        true
+    }
+
+    /// Into `name`, as a new path (`None` past [`DEPTH`]).
+    #[must_use]
+    pub fn child(&self, name: Name) -> Option<Self> {
+        let mut out = *self;
+        out.push(name).then_some(out)
+    }
+
+    /// Up one, as a new path (`None` at the root).
     #[must_use]
     pub fn up(&self) -> Option<Self> {
-        let d = self.depth.checked_sub(1)?;
         let mut out = *self;
-        out.names[usize::from(d)] = Name::EMPTY;
-        out.depth = d;
-        Some(out)
+        out.pop().then_some(out)
     }
 }
 
@@ -346,11 +366,19 @@ impl Dir {
 /// never past the root (BlueZ's rule), every element a safe name.
 #[must_use]
 pub fn resolve(from: &Dir, path: &[u8]) -> Option<(Dir, Name)> {
-    let mut d = if path.first() == Some(&b'/') {
-        Dir::ROOT
+    let mut d = Dir::ROOT;
+    resolve_into(&mut d, from, path).map(|n| (d, n))
+}
+
+/// [`resolve`] with the folder written into `d` in place (no path made on
+/// the stack: the server's way); `d` is left as it got when `None`.
+pub fn resolve_into(d: &mut Dir, from: &Dir, path: &[u8]) -> Option<Name> {
+    if path.first() == Some(&b'/') {
+        d.names = [Name::EMPTY; DEPTH];
+        d.depth = 0;
     } else {
-        *from
-    };
+        d.clone_from(from);
+    }
     let parts: [Option<&[u8]>; DEPTH + 2] = {
         let mut a = [None; DEPTH + 2];
         let mut k = 0;
@@ -366,16 +394,19 @@ pub fn resolve(from: &Dir, path: &[u8]) -> Option<(Dir, Name)> {
     let n = parts.iter().flatten().count();
     let (last, folders) = (parts[n.checked_sub(1)?]?, &parts[..n - 1]);
     for p in folders.iter().flatten() {
-        d = if *p == b".." {
-            d.up()?
+        let ok = if *p == b".." {
+            d.pop()
         } else {
-            d.child(Name::new(p).ok()?)?
+            d.push(Name::new(p).ok()?)
         };
+        if !ok {
+            return None;
+        }
     }
     if last == b".." {
         return None;
     }
-    Some((d, Name::new(last).ok()?))
+    Name::new(last).ok()
 }
 
 /// What one folder entry is.
@@ -417,6 +448,50 @@ impl Fail {
     }
 }
 
+/// No storage: every request refused (a caller with no file system at
+/// hand, such as the radio's start, where no session is open).
+pub struct NoFiles;
+
+impl Files for NoFiles {
+    fn entry(&mut self, _: &Dir, _: u32) -> Option<Entry> {
+        None
+    }
+    fn kind(&mut self, _: &Dir, _: &Name) -> Option<bool> {
+        None
+    }
+    fn make_dir(&mut self, _: &Dir, _: &Name) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn free(&mut self) -> u64 {
+        0
+    }
+    fn create(&mut self, _: &Dir, _: &Name, _: Option<u32>) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn write(&mut self, _: &[u8]) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn finish(&mut self) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn discard(&mut self) {}
+    fn open(&mut self, _: &Dir, _: &Name) -> Result<u32, Fail> {
+        Err(Fail::Io)
+    }
+    fn read(&mut self, _: u32, _: &mut [u8]) -> Result<usize, Fail> {
+        Err(Fail::Io)
+    }
+    fn remove(&mut self, _: &Dir, _: &Name) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn rename(&mut self, _: &Dir, _: &Name, _: &Dir, _: &Name) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+    fn copy(&mut self, _: &Dir, _: &Name, _: &Dir, _: &Name) -> Result<(), Fail> {
+        Err(Fail::Io)
+    }
+}
+
 /// The shared folder's storage (the OS's: the card it runs from, or the
 /// flash store; the tests': memory). One file is written at a time.
 pub trait Files {
@@ -432,11 +507,19 @@ pub trait Files {
     fn make_dir(&mut self, dir: &Dir, name: &Name) -> Result<(), Fail>;
     /// Bytes free.
     fn free(&mut self) -> u64;
-    /// Starts writing file `name` in `dir` (replacing one there).
+    /// Whether a file's size must be known before it is written (the
+    /// OS's card writes a file into one free run found first): a push with
+    /// no Length is then refused before the owner is asked (Android's
+    /// rule for every push).
+    fn needs_length(&self) -> bool {
+        false
+    }
+    /// Starts writing file `name` in `dir` (replacing one there), `len`
+    /// bytes long if the sender said.
     ///
     /// # Errors
     /// The storage's.
-    fn create(&mut self, dir: &Dir, name: &Name) -> Result<(), Fail>;
+    fn create(&mut self, dir: &Dir, name: &Name, len: Option<u32>) -> Result<(), Fail>;
     /// More of the file being written.
     ///
     /// # Errors
@@ -760,6 +843,8 @@ struct Core {
     conn: u32,
     peer_max: u16,
     dir: Dir,
+    /// A DestName's folder, resolved in place.
+    dest: Dir,
     state: State,
     /// A push declined: the session's others refused.
     declined: bool,
@@ -779,6 +864,7 @@ impl Server {
                 conn,
                 peer_max: MIN_PACKET as u16,
                 dir: Dir::ROOT,
+                dest: Dir::ROOT,
                 state: State::Idle,
                 declined: false,
                 tx: [0; MAX_PACKET],
@@ -922,6 +1008,7 @@ impl Core {
             conn: 0,
             peer_max: MIN_PACKET as u16,
             dir: Dir::ROOT,
+            dest: Dir::ROOT,
             state: State::Idle,
             declined: false,
             tx: @each 0,
@@ -1089,6 +1176,10 @@ impl Core {
             Self::reply(&mut self.tx, rsp::FULL, send);
             return None;
         }
+        if req.h.length.is_none() && files.needs_length() {
+            Self::reply(&mut self.tx, rsp::LENGTH_REQUIRED, send);
+            return None;
+        }
         if self.offers == Profile::Push && !decided {
             // the owner asked; the packet kept until the answer
             self.state = State::Asking;
@@ -1118,7 +1209,7 @@ impl Core {
             Self::reply(&mut self.tx, rsp::CONFLICT, send);
             return None;
         }
-        if let Err(f) = files.create(&self.dir, &name) {
+        if let Err(f) = files.create(&self.dir, &name, req.h.length) {
             Self::reply(&mut self.tx, f.code(), send);
             return None;
         }
@@ -1294,12 +1385,10 @@ impl Core {
             return rsp::FORBIDDEN;
         }
         if req.flags & 1 != 0 {
-            return match self.dir.up() {
-                Some(d) => {
-                    self.dir = d;
-                    rsp::OK
-                }
-                None => rsp::NOT_FOUND,
+            return if self.dir.pop() {
+                rsp::OK
+            } else {
+                rsp::NOT_FOUND
             };
         }
         let Some(raw) = req.h.name else {
@@ -1312,9 +1401,9 @@ impl Core {
         let Ok(name) = Name::from_utf16(raw) else {
             return rsp::BAD_REQUEST;
         };
-        let Some(into) = self.dir.child(name) else {
+        if self.dir.full() {
             return rsp::FORBIDDEN;
-        };
+        }
         match files.kind(&self.dir, &name) {
             Some(true) => {}
             Some(false) => return rsp::FORBIDDEN,
@@ -1325,7 +1414,7 @@ impl Core {
                 }
             }
         }
-        self.dir = into;
+        self.dir.push(name);
         rsp::OK
     }
 
@@ -1341,12 +1430,12 @@ impl Core {
         let Some(k) = utf16_path(dest, &mut utf8) else {
             return (rsp::BAD_REQUEST, None);
         };
-        let Some((to, to_name)) = resolve(&self.dir, &utf8[..k]) else {
+        let Some(to_name) = resolve_into(&mut self.dest, &self.dir, &utf8[..k]) else {
             return (rsp::FORBIDDEN, None);
         };
         let r = match req.h.action {
-            Some(0) => files.copy(&self.dir, &name, &to, &to_name),
-            Some(1) => files.rename(&self.dir, &name, &to, &to_name),
+            Some(0) => files.copy(&self.dir, &name, &self.dest, &to_name),
+            Some(1) => files.rename(&self.dir, &name, &self.dest, &to_name),
             _ => return (rsp::NOT_IMPLEMENTED, None),
         };
         match r {

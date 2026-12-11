@@ -956,6 +956,25 @@ side: both services found by SDP, a 5 KB push in eight frames kept once
 accepted, a 20 KB Get paced by credits, a link lost mid-push leaving no
 file.
 
+O2b (2026-12-11): the OS's service runs a peer's session (its link's
+notes, channels and frames before the headset's and HID's; an offer
+answered by the owner within 30 s or refused), and the shell's shared
+folder (`shell/today/src/btshare.rs`): `Bluetooth` on the storage the OS
+runs from, a pushed file written into one free run found first from its
+Length and linked only when whole (a push with no Length refused before
+the owner is asked, Android's rule), so a broken transfer leaves nothing.
+**Found while wiring it: ADR-0033 P3** (the owner's vote) keeps the
+built-in radio's PIN pairing to keyboards, mice and headsets, files and
+networking waiting for a secure dongle; R677's design had missed it. So
+file transfer is off on the built-in radio (`rp_bt::allow::files_allowed`,
+a constant: this image carries none of its code, 29 KB), phones and PCs
+aren't paired there, and the question is on the owner's sheet (keep the
+vote, or allow files on the built-in radio knowing its pairing's
+weakness). The stack check caught two more of O1's stack copies (a
+folder path is 2 KB: `action` took a 10 KB frame, `set_path` 6.4 KB);
+paths now change in place and a DestName resolves into the session's own
+folder (rp-today's deepest path 74% again).
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried

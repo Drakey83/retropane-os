@@ -20,7 +20,7 @@
 //! before a parser runs. A controller's layout comes from its bond (read
 //! once at pairing), so a reconnecting controller works at once.
 
-use rp_bt::allow::psm;
+use rp_bt::allow::{Transport, psm};
 use rp_bt::bonds::Kind;
 use rp_bt::conn::{Note, reason};
 use rp_bt::event::Found;
@@ -87,6 +87,39 @@ pub enum Event {
     Streaming(Addr),
     /// A headset's session ended: why, in words.
     SinkOver(Addr, &'static str),
+    /// A phone or a PC offers a file (R677): its name is
+    /// [`Service::offered`], its length if said; the owner answers by
+    /// [`Service::share_decide`] (30 s with no answer is a no).
+    Offered(Addr, Option<u32>),
+    /// A file received whole and kept in the shared folder: its bytes.
+    Received(Addr, u32),
+    /// A file taken whole by the peer.
+    Sent(Addr),
+    /// The peer changed the shared folder (deleted, moved or made).
+    FilesChanged(Addr),
+    /// A transfer stopped: nothing of it kept.
+    TransferStopped(Addr),
+}
+
+/// File transfer on this radio (ADR-0033 P3: not on the built-in radio's
+/// PIN pairing): a constant, so this image carries none of its code while
+/// it is off (29 KB), and every path below it falls away.
+pub const FILES: bool = rp_bt::allow::files_allowed(Transport::BuiltIn);
+
+/// How long the owner has to answer a file offered (Android's and our
+/// design's 30 s; no answer is a no).
+const OFFER_MS: u32 = 30_000;
+
+/// The session's news as the service's event for peer `a`.
+fn share_event(a: Addr, e: rp_bt::obex::Event) -> Event {
+    use rp_bt::obex::Event as E;
+    match e {
+        E::Offer { len, .. } => Event::Offered(a, len),
+        E::Received { len, .. } => Event::Received(a, len),
+        E::Sent { .. } => Event::Sent(a),
+        E::Changed => Event::FilesChanged(a),
+        E::Stopped => Event::TransferStopped(a),
+    }
 }
 
 /// Why a pairing ended without a bond.
@@ -194,6 +227,13 @@ pub struct Service {
     /// A headset's learned level changed in its bond (M6c): the caller
     /// saves the bonds.
     levels_changed: bool,
+    /// The file-sharing session (R677), made by the caller in Bluetooth's
+    /// scratch ([`give_share`](Self::give_share)): only a pointer here.
+    share: Option<&'static mut rp_bt::share::Share>,
+    /// The phone or PC it serves: its link's handle and address.
+    peer: Option<(u16, Addr)>,
+    /// When a file was offered (the owner's 30 s).
+    offer_at: Option<u32>,
 }
 
 impl Default for Service {
@@ -220,6 +260,9 @@ impl Service {
             sink: None,
             told_streaming: false,
             levels_changed: false,
+            share: None,
+            peer: None,
+            offer_at: None,
         }
     }
 
@@ -240,7 +283,95 @@ impl Service {
             sink: None,
             told_streaming: false,
             levels_changed: false,
+            share: None,
+            peer: None,
+            offer_at: None,
         })
+    }
+
+    /// The file-sharing session's room (made once by the caller in a
+    /// scratch region); without it a phone or PC connects and is offered
+    /// nothing.
+    pub fn give_share(&mut self, s: &'static mut rp_bt::share::Share) {
+        self.share = Some(s);
+    }
+
+    /// The file a phone or PC offers, while the owner is asked.
+    #[must_use]
+    pub fn offered(&self) -> Option<&rp_bt::obex::Name> {
+        self.share.as_deref().and_then(rp_bt::share::Share::offered)
+    }
+
+    /// The phone or PC connected for files, if one is.
+    #[must_use]
+    pub fn peer(&self) -> Option<Addr> {
+        self.peer.map(|(_, a)| a)
+    }
+
+    /// The owner's answer to [`Event::Offered`] (`files`: the shared
+    /// folder's storage).
+    #[inline(never)]
+    pub fn share_decide(
+        &mut self,
+        port: &mut Uart,
+        accept: bool,
+        files: &mut dyn rp_bt::obex::Files,
+        note: &mut dyn FnMut(Event),
+    ) {
+        self.offer_at = None;
+        if !FILES {
+            return;
+        }
+        let (Some(s), Some((_, a))) = (self.share.as_deref_mut(), self.peer) else {
+            return;
+        };
+        let host = &mut self.host;
+        let e = s.decide(accept, files, &mut |cid, b| host.send_on(port, cid, b));
+        if let Some(e) = e {
+            note(share_event(a, e));
+        }
+    }
+
+    /// A phone's or PC's link secure: its file session started.
+    #[inline(never)]
+    fn peer_secure(&mut self, h: u16, a: Addr, now: u32) {
+        if !FILES {
+            return;
+        }
+        if let Some(s) = self.share.as_deref_mut() {
+            s.start(true, now ^ 0x4F42_4558);
+        }
+        self.peer = Some((h, a));
+        self.offer_at = None;
+    }
+
+    /// A frame on the peer's file channels.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn share_data(
+        &mut self,
+        port: &mut Uart,
+        cid: u16,
+        len: usize,
+        now: u32,
+        files: &mut dyn rp_bt::obex::Files,
+        note: &mut dyn FnMut(Event),
+    ) {
+        let (Some(s), Some((_, a))) = (self.share.as_deref_mut(), self.peer) else {
+            return;
+        };
+        let host = &mut self.host;
+        let got = s.on_data(cid, &self.frame[..len], files, &mut |c, b| {
+            host.send_on(port, c, b);
+        });
+        match got {
+            rp_bt::share::Got::Event(e) => {
+                self.offer_at = matches!(e, rp_bt::obex::Event::Offer { .. }).then_some(now);
+                note(share_event(a, e));
+            }
+            rp_bt::share::Got::Close(c) => self.host.close(port, c),
+            rp_bt::share::Got::Nothing => {}
+        }
     }
 
     /// The headset's plays since the last time judged and its learned
@@ -453,6 +584,11 @@ impl Service {
             return false;
         };
         let Some(kind) = s.kind else { return false };
+        // a phone or PC: files only where ADR-0033 lets them (not this
+        // built-in radio's PIN pairing, P3)
+        if kind == Kind::Peer && !FILES {
+            return false;
+        }
         if self.searching {
             self.searching = false;
             if let Some(n) = rp_bt::command(INQUIRY_CANCEL, &[], &mut self.cmd) {
@@ -665,6 +801,7 @@ impl Service {
         &mut self,
         port: &mut Uart,
         room: &mut [u8],
+        files: &mut dyn rp_bt::obex::Files,
         now: u32,
         act: &mut dyn FnMut(Action),
         note: &mut dyn FnMut(Event),
@@ -676,6 +813,10 @@ impl Service {
             self.paging = None;
             self.host.end_pairing();
             note(Event::PairFailed(Fail::TimedOut));
+        }
+        // a file offered and not answered in time: a no
+        if FILES && self.offer_at.is_some_and(|t| now.wrapping_sub(t) > OFFER_MS) {
+            self.share_decide(port, false, files, note);
         }
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {
             if self.searching {
@@ -717,6 +858,26 @@ impl Service {
                     self.headset_secure(port, a, now);
                     note(Event::Connected(a, Kind::Audio));
                 }
+                // a phone or PC: its file session (R677), not HID's device
+                Note::Secure(h, a)
+                    if self
+                        .host
+                        .bonds
+                        .get(&a)
+                        .is_some_and(|b| b.kind == Kind::Peer) =>
+                {
+                    self.peer_secure(h, a, now);
+                    note(Event::Connected(a, Kind::Peer));
+                }
+                Note::Gone(h, _) if FILES && self.peer.is_some_and(|(p, _)| p == h) => {
+                    if let Some(s) = self.share.as_deref_mut() {
+                        s.end(files);
+                    }
+                    self.offer_at = None;
+                    if let Some((_, a)) = self.peer.take() {
+                        note(Event::Gone(a));
+                    }
+                }
                 Note::Secure(_, a) => {
                     let kind = self.on_secure(a, just_paired == Some(a));
                     note(Event::Connected(a, kind));
@@ -745,12 +906,27 @@ impl Service {
             let _ = self.host.open(port, first);
         }
         for c in got.channels.into_iter().flatten() {
+            if FILES
+                && self.peer.is_some()
+                && let Some(s) = self.share.as_deref_mut()
+                && s.on_channel(c, files)
+            {
+                continue;
+            }
             if let Some(s) = self.sink.as_mut()
                 && s.on_channel(&mut self.host, port, c)
             {
                 continue;
             }
             self.on_channel(port, c);
+        }
+        if FILES
+            && let Some((cid, len)) = got.data
+            && self.peer.is_some()
+            && self.share.as_deref().is_some_and(|s| s.owns(cid))
+        {
+            self.share_data(port, cid, len, now, files, note);
+            return;
         }
         if let Some((cid, len)) = got.data
             && let Some(s) = self.sink.as_mut()

@@ -189,6 +189,7 @@ fn a_pushed_file_crosses_rfcomm_in_pieces_and_is_kept_once_accepted() {
         })]
     );
     assert!(p.got.is_empty(), "no answer before the owner's");
+    assert_eq!(s.offered(), Some(&Name::new(b"photo.jpg").unwrap()));
     let mut to_p = Vec::new();
     let e = s.decide(true, &mut m, &mut |_, b| to_p.push(b.to_vec()));
     assert_eq!(
@@ -206,6 +207,7 @@ fn a_pushed_file_crosses_rfcomm_in_pieces_and_is_kept_once_accepted() {
     }
     assert_eq!(response(&mut p)[0], rsp::OK);
     assert_eq!(m.files["photo.jpg"], body);
+    assert_eq!(s.offered(), None);
 }
 
 #[test]

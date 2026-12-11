@@ -50,6 +50,18 @@ const BUILT_IN: &[u16] = &[
 /// A dongle's: the same until each further profile is built and reviewed.
 const DONGLE: &[u16] = BUILT_IN;
 
+/// Whether file transfer (OBEX Object Push and File Transfer over RFCOMM,
+/// R677) runs on `t`: a phone or PC paired, its session served. Not on the
+/// built-in radio: ADR-0033 P3 (the owner's vote) keeps PIN pairing to
+/// keyboards, mice and headsets, files and networking waiting for a
+/// secure dongle (a pairing recorded nearby reveals every file the bond
+/// carries). The stack's file session is transport-neutral, ready for
+/// either.
+#[must_use]
+pub const fn files_allowed(t: Transport) -> bool {
+    matches!(t, Transport::Dongle)
+}
+
 /// Whether a channel for `psm` may open on `t`.
 #[must_use]
 pub fn psm_allowed(t: Transport, psm: u16) -> bool {

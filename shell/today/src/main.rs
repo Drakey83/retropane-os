@@ -9,6 +9,9 @@
 mod oswifi;
 
 #[cfg(target_os = "none")]
+mod btshare;
+
+#[cfg(target_os = "none")]
 mod image {
     use core::cell::RefCell;
     use core::fmt::Write;
@@ -3266,6 +3269,9 @@ mod image {
         hs: Option<(rp_audio::chime::Chime<4>, u32, u32)>,
         /// When the headset's last sound ended (its stream paused 5 s on).
         hs_idle: Option<u32>,
+        /// File transfer's work area (R677), beside its session in the
+        /// scratch's own end.
+        share_work: Option<&'static mut crate::btshare::Work>,
     }
 
     static BT: rt::Slot<Bt> = rt::Slot::new();
@@ -3358,6 +3364,43 @@ mod image {
     #[inline(never)]
     #[optimize(size)]
     fn bt_make(room: &'static mut [u8]) -> Option<&'static mut Bt> {
+        // file transfer's session and work area (R677: 28 KB and 7 KB)
+        // carved from the scratch's end, made once in place: the budgeted
+        // RAM holds two pointers
+        // (only where file transfer runs: none of it in this image while
+        // the built-in radio keeps to ADR-0033 P3)
+        let files = rp_bt_x51v::service::FILES;
+        let at = room.len().saturating_sub(if files { SHARE_ROOM } else { 0 });
+        let (room, share_room) = room.split_at_mut(at);
+        let carved = if files {
+            rp_hal_mem::uninit_in::<rp_bt::share::Share>(share_room)
+        } else {
+            None
+        };
+        let (session, work) = match carved {
+            Some((slot, rest)) => (
+                Some(rp_bt::share::Share::make(slot)),
+                rp_hal_mem::uninit_in::<crate::btshare::Work>(rest)
+                    .map(|(w, _)| crate::btshare::Work::make(w)),
+            ),
+            None => (None, None),
+        };
+        let b = bt_make_in(room, work)?;
+        if let Some(s) = session {
+            b.svc.give_share(s);
+        }
+        Some(b)
+    }
+
+    /// File transfer's room at the end of Bluetooth's scratch.
+    const SHARE_ROOM: usize = 64 * 1024;
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn bt_make_in(
+        room: &'static mut [u8],
+        share_work: Option<&'static mut crate::btshare::Work>,
+    ) -> Option<&'static mut Bt> {
         BT.put_in(|m| {
             rp_hal_mem::in_place!(m, Bt {
                 svc: @with rp_bt_x51v::service::Service::make,
@@ -3371,6 +3414,7 @@ mod image {
                 told: false,
                 hs: None,
                 hs_idle: None,
+                share_work: share_work,
             })
         })
     }
@@ -3716,8 +3760,14 @@ mod image {
             && rt::ticks().wrapping_sub(t0) < 400 * 3250
         {
             let ms = rt::ticks() / 3250;
-            b.svc
-                .poll(port, &mut b.scratch[at..], ms, &mut |_| {}, &mut |_| {});
+            b.svc.poll(
+                port,
+                &mut b.scratch[at..],
+                &mut rp_bt::obex::NoFiles,
+                ms,
+                &mut |_| {},
+                &mut |_| {},
+            );
         }
         port.finish_sends();
         let Some(r) = b.svc.hand_out() else {
@@ -3942,6 +3992,13 @@ mod image {
                 }
                 Event::Streaming(_) | Event::SinkOver(..) => bt_bonds_note(b, shell),
                 Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
+                // file transfer (R677): logged above; the Accept sheet's
+                // ask and its answer come with O2c
+                Event::Offered(..)
+                | Event::Received(..)
+                | Event::Sent(_)
+                | Event::FilesChanged(_)
+                | Event::TransferStopped(_) => {}
             }
         }
     }
@@ -3979,9 +4036,27 @@ mod image {
             // a controller's SDP record collects in the scratch's last
             // 8 KB, clear of the script and the store at its start
             let at = b.scratch.len().saturating_sub(8192);
+            // the shared folder (R677), on the storage the OS runs from
+            let mut none = rp_bt::obex::NoFiles;
+            let mut shared;
+            let files: &mut dyn rp_bt::obex::Files = match b
+                .share_work
+                .as_deref_mut()
+                .filter(|_| rp_bt_x51v::service::FILES)
+            {
+                Some(work) => {
+                    shared = crate::btshare::Shared {
+                        dev: card.as_mut().map(|(c, s)| (c, *s)),
+                        work,
+                    };
+                    &mut shared
+                }
+                None => &mut none,
+            };
             b.svc.poll(
                 port,
                 &mut b.scratch[at..],
+                files,
                 ms,
                 &mut |a| {
                     out.input = true;
@@ -4146,7 +4221,8 @@ mod image {
             Some(B::Mouse) => R::Mouse,
             Some(B::Controller) => R::Controller,
             Some(B::Audio) => R::Headset,
-            None => R::Other,
+            // a phone or PC: no use on the built-in radio (ADR-0033 P3)
+            Some(B::Peer) | None => R::Other,
         }
     }
 

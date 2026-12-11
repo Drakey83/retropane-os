@@ -525,6 +525,19 @@ mod tests {
     use super::*;
 
     const K: [u8; KEY] = [7; KEY];
+
+    #[test]
+    fn a_phone_or_pc_is_a_peer_kept_as_code_5_and_files_wait_for_the_dongle() {
+        // a phone (major 2, smartphone) and a laptop (major 1)
+        assert_eq!(Kind::of_class(0x5A_020C), Some(Kind::Peer));
+        assert_eq!(Kind::of_class(0x10_010C), Some(Kind::Peer));
+        assert_eq!(Kind::from_code(Kind::Peer.code()), Some(Kind::Peer));
+        assert_eq!(Kind::Peer.code(), 5);
+        // ADR-0033 P3: not on the built-in radio's PIN pairing
+        use crate::allow::{Transport, files_allowed};
+        assert!(!files_allowed(Transport::BuiltIn));
+        assert!(files_allowed(Transport::Dongle));
+    }
     const N: [u8; NONCE] = [9; NONCE];
 
     fn pad() -> Bond {
