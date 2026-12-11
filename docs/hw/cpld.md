@@ -107,7 +107,7 @@ from its users.
 | `0x18` | `0x0001` | **Bluetooth radio reset, active low** (set = running, cleared first at power-down; bluetooth.md) | `serial32`, `BTuartDMA` | likely | D (static, 2026-10-18) |
 | `0x18` | `0x0002` | **CompactFlash RESET** (set = card held in reset) | `pcc_socket` | likely | D (held 100 ms after power-up); P (attach works through it) |
 | `0x18` | `0x0004` | **Backlight enable** | `Backlight`, `ddi`, `ddi_2700g` | confirmed | D; P (clearing it darkened the panel, setting it lit it again, 2026-10-12) |
-| `0x18` | `0x0008` | display (guess) | `ddi_2700g` | guess | D |
+| `0x18` | `0x0008` | **the external (monitor) output's switch or power** (R668, 2026-12-11): `ddi_2700g` sets it only when its `LCD_CONFIG` word asks for the external head's flag (bit 3), then waits 100 ms, and clears it when that flag goes off (`0x2121bb4` through `0x210f404`, the shadow helper's slot 5 = `0x18`; the same helper's `(5, 4)` is the confirmed backlight bit). Its only writer in the driver. Off under Windows Mobile with no dock (`LCD_CONFIG` bit 3 clear, measured) | `ddi_2700g` | likely | D (REA, 2026-12-11) |
 | `0x1A` | `0x0002` | battery / charger (guess) | `battdrvr` | guess | D |
 | `0x1A` | `0x0008` | notification (guess) | `OemNotify` | guess | D |
 | `0x1C` | `0x0001` | Wi-Fi power sequence step 2 | `pcc_socket`, `tiacxwln` | likely | D; C |

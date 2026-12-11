@@ -117,6 +117,7 @@ Windows Mobile's drivers share one shadow copy per register (RAM
 | `0x16` | 1 | **CF slot power, stage 1** (then `0x10` bit 12, 10 ms apart) | confirmed |
 | `0x18` | 1 | **CF RESET** (set = held in reset) | likely |
 | `0x18` | 2 | **backlight enable** | confirmed |
+| `0x18` | 3 | **external (monitor) output switch or power**: set by Dell's display driver only with its external head on, then 100 ms (R668) | likely |
 | `0x10` | 2 | **Bluetooth power, stage 2** | likely |
 | `0x16` | 3 | **Bluetooth power, stage 1** | likely |
 | `0x18` | 0 | **Bluetooth reset**, active low (set = running) | likely |

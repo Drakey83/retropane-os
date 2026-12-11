@@ -263,8 +263,9 @@
 <rect x="773" y="445" width="52" height="28" rx="3" fill="#9fd39a" stroke="#aaa" stroke-width="0.7"/>
 <text x="799.0" y="457" font-size="8.5" text-anchor="middle">backlight</text>
 <text x="799.0" y="468" font-size="8.5" text-anchor="middle">on</text>
-<rect x="719" y="445" width="52" height="28" rx="3" fill="#f7efc0" stroke="#aaa" stroke-width="0.7"/>
-<text x="745.0" y="463" font-size="9" text-anchor="middle">display</text>
+<rect x="719" y="445" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="745.0" y="457" font-size="8.5" text-anchor="middle">monitor</text>
+<text x="745.0" y="468" font-size="8.5" text-anchor="middle">out</text>
 <rect x="665" y="445" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="611" y="445" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="557" y="445" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>

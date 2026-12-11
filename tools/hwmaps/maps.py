@@ -66,7 +66,7 @@ C = {
     (0x12, 0): ('guess', 'disp seq'), (0x12, 1): ('guess', 'disp seq'), (0x12, 2): ('guess', 'disp seq'), (0x12, 3): ('guess', 'disp seq'),
     (0x14, 1): ('confirmed', 'speaker amp'), (0x14, 2): ('guess', 'periph'), (0x14, 3): ('danger', 'display: DO NOT CLEAR'),
     (0x16, 0): ('confirmed', 'SD power'), (0x16, 1): ('confirmed', 'CF power 1'), (0x16, 2): ('likely', 'Wi-Fi seq 3'), (0x16, 3): ('likely', 'BT power 1'),
-    (0x18, 0): ('likely', 'BT reset (low)'), (0x18, 1): ('likely', 'CF reset'), (0x18, 2): ('confirmed', 'backlight on'), (0x18, 3): ('guess', 'display'),
+    (0x18, 0): ('likely', 'BT reset (low)'), (0x18, 1): ('likely', 'CF reset'), (0x18, 2): ('confirmed', 'backlight on'), (0x18, 3): ('likely', 'monitor out'),
     (0x1A, 1): ('danger', 'battery?: DO NOT CLEAR'), (0x1A, 3): ('guess', 'notify'),
     (0x1C, 0): ('likely', 'Wi-Fi seq 2'), (0x1C, 1): ('confirmed', 'codec power'), (0x1C, 3): ('likely', 'USB / dock'),
     (0x1E, 0): ('confirmed', 'LCD type [read] batt? [write]'), (0x1E, 1): ('confirmed', 'LCD type [read] batt? [write]'), (0x1E, 2): ('guess', 'battery'),
