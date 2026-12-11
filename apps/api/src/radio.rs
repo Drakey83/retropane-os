@@ -32,6 +32,15 @@ pub enum Ask {
     },
     /// Stop the search or the pairing under way.
     Stop,
+    /// Connect paired device `id` (its [`Note::Found`]): a headset the
+    /// OS's sound then plays to (M6); its note comes again, connected,
+    /// once its stream runs, or not connected if it didn't answer.
+    Connect(u8),
+    /// Let paired device `id` go (the sound back to the speaker).
+    Disconnect(u8),
+    /// A short sound in the connected headset (the chime), to hear that
+    /// the OS's sound goes there.
+    TestSound,
     /// Fresh bytes from the OS's generator (a keyboard's PIN).
     Random,
     /// Wi-Fi on or off (the app's switch): on, the OS powers the chip,

@@ -214,6 +214,8 @@ pub enum Hit {
     NetKey(u8),
     /// A device.
     Dev(u8),
+    /// A connected headset's TEST: the chime in it.
+    DevTest(u8),
     /// Find new devices.
     Pair,
     /// A key on the pairing page.
@@ -257,12 +259,17 @@ pub struct Wireless {
     paged: Option<(pair::Stage, [u8; radio::PIN], u8)>,
     /// A search under way.
     searching: bool,
+    /// The paired headset asked connected, until the OS says how it went.
+    connecting: Option<u8>,
     /// A Wi-Fi scan under way (the OS listening channel by channel).
     scanning: bool,
     /// The joined network's address.
     addr: Option<[u8; 4]>,
     /// The clock's minute at the last note (a join's "since").
     minute: u16,
+    /// The hero's way (R681) and its gauge's picture.
+    hero: Hero,
+    gauge: hero::Gauge,
 }
 
 fn name32(s: &[u8]) -> ([u8; 32], u8) {
@@ -389,9 +396,12 @@ impl Wireless {
             asks: [None; 4],
             paged: None,
             searching: false,
+            connecting: None,
             scanning: false,
             addr: None,
             minute: 0,
+            hero: Hero::Gauge,
+            gauge: None,
         }
     }
 
@@ -729,7 +739,10 @@ impl Wireless {
             let (what, note): (&[u8], &[u8]) = if self.scanning {
                 (b"Listening for networks", b"Channel by channel, 1 to 11")
             } else {
-                (b"No networks heard", b"Tap the switch off and on to look again")
+                (
+                    b"No networks heard",
+                    b"Tap the switch off and on to look again",
+                )
             };
             kit::row_words(f, cx, r, 0, what, note, b"", DIM);
         }
@@ -870,9 +883,18 @@ impl Wireless {
                 }
             }
         }
-        let rows = n as u16 + 1;
+        // a connected headset's own row under it: where the sound goes, and
+        // its test (a row of its own, so the D-pad reaches it by Down)
+        let tests = order[..n]
+            .iter()
+            .filter(|&&i| {
+                self.devs[usize::from(i)].is_some_and(|d| d.kind == Kind::Headset && d.connected)
+            })
+            .count();
+        let rows = (n + tests) as u16 + 1;
         let card = self.card(f, cx, y, rows);
-        for (row, &i) in order[..n].iter().enumerate() {
+        let mut row = 0usize;
+        for &i in &order[..n] {
             let Some(d) = self.devs[usize::from(i)] else {
                 continue;
             };
@@ -886,6 +908,7 @@ impl Wireless {
                 };
                 let state: &[u8] = match (d.connected, d.paired) {
                     (true, _) => b", connected",
+                    (false, true) if self.connecting == Some(d.id) => b", connecting",
                     (false, true) => b", paired",
                     (false, false) => b", found",
                 };
@@ -899,6 +922,8 @@ impl Wireless {
                     &mut s,
                     &[kind, if d.kind == Kind::Other { b"" } else { state }],
                 );
+                // a connected headset offers its test, as a found device
+                // offers PAIR
                 let value: &[u8] = if d.paired { bat } else { b"PAIR" };
                 kit::row_words(
                     f,
@@ -912,9 +937,27 @@ impl Wireless {
                 );
             }
             self.target(Hit::Dev(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+            row += 1;
+            if d.kind == Kind::Headset && d.connected {
+                let ty = y + 4 + row as i32 * i32::from(kit::ROW);
+                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                    kit::row_words(
+                        f,
+                        cx,
+                        r,
+                        0,
+                        b"The OS's sound plays here",
+                        b"A chime to hear it",
+                        b"TEST",
+                        FOCUS,
+                    );
+                }
+                self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ty);
+                row += 1;
+            }
         }
-        let ry = y + 4 + n as i32 * i32::from(kit::ROW);
-        if let Some(r) = card.and_then(|c| c.row(n as u16)) {
+        let ry = y + 4 + row as i32 * i32::from(kit::ROW);
+        if let Some(r) = card.and_then(|c| c.row(row as u16)) {
             kit::row_words(
                 f,
                 cx,
@@ -960,11 +1003,21 @@ impl Wireless {
                 }
             }
             Hit::Net(i) => self.open = if self.open == Some(i) { None } else { Some(i) },
-            Hit::Dev(i) => {
-                if self.devs[usize::from(i)].is_some_and(|d| !d.paired) {
-                    self.start_pairing(i);
+            Hit::Dev(i) => match self.devs[usize::from(i)] {
+                Some(d) if !d.paired => self.start_pairing(i),
+                // a paired headset: connected for the OS's sound, or let go
+                // (keyboards and controllers connect by themselves)
+                Some(d) if d.kind == Kind::Headset && d.id != NO_ID => {
+                    if d.connected {
+                        self.ask(radio::Ask::Disconnect(d.id));
+                    } else {
+                        self.connecting = Some(d.id);
+                        self.ask(radio::Ask::Connect(d.id));
+                    }
                 }
-            }
+                _ => {}
+            },
+            Hit::DevTest(_) => self.ask(radio::Ask::TestSound),
             Hit::PairKey(k) => self.pair_key(k),
             Hit::Pair => self.search(),
             Hit::Dock => {}
@@ -1165,6 +1218,10 @@ impl Program for Wireless {
                 }
                 y = self.pair_part(f, cx, y);
                 continue;
+            }
+            // the hero over its radio's page (layout A: one, over both)
+            if self.layout == Layout::Tabs || r == Radio::WiFi {
+                y = self.hero_part(f, cx, y, r);
             }
             y = self.radio_part(f, cx, y, r);
             y = match r {
@@ -1436,6 +1493,10 @@ impl Wireless {
                 let shown = &name[..usize::from(len).min(32)];
                 let mut d = Dev::new(shown, kind, paired, connected, None);
                 d.id = id;
+                // the OS's word on a connection asked: it ran, or it ended
+                if self.connecting == Some(id) {
+                    self.connecting = None;
+                }
                 self.found(d);
             }
             radio::Note::SearchDone => self.searching = false,
@@ -1700,7 +1761,9 @@ pub enum PairResult {
     TimedOut,
 }
 
+mod hero;
 pub mod pair;
+pub use hero::Hero;
 
 #[cfg(test)]
 mod tests;

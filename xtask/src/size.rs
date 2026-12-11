@@ -1033,8 +1033,12 @@ pub const BUDGETS: &[Budget] = &[
         // 1568 KiB on 2026-12-11 (the same call): the plain look's tagline
         // rule (R663, ~0.8 KB) and Today's card slot (R665: the slot, its
         // dots, the Wireless card, Settings > Today's cards and its record,
-        // ~3.5 KB); 1,603,816 B measured.
-        max_load: 1568 * 1024,
+        // ~3.5 KB); 1,603,816 B measured. 1616 KiB on 2026-12-11 (the
+        // same call, M6, the owner's ask for the A50's sound from the OS):
+        // the headset's session in the OS's Bluetooth service, its SBC
+        // encoder, AVDTP's source and AVRCP's volume (the same code rp-bta2dp
+        // proved on the A50; ~44 KB, no second copy); 1,650,044 B measured.
+        max_load: 1616 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1126,7 +1130,10 @@ pub const BUDGETS: &[Budget] = &[
         // 328 KiB on 2026-12-10 (the same call, R681): Wi-Fi's slot (the
         // session, its kept network and its handshake's copy of the
         // router's element) and its ask queue; 334,932 B measured.
-        max_zero: 328 * 1024,
+        // 330 KiB on 2026-12-11 (the same call, M6): the headset's session
+        // (its stream's state and SBC encoder) in Bluetooth's slot and the
+        // chime being sent; 337,540 B measured.
+        max_zero: 330 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

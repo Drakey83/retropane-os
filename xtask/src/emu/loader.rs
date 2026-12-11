@@ -813,7 +813,7 @@ fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result<(), String
 /// `cargo xtask devdb` packs the whole list, onto the card image `sd`:
 /// so each check proves the lookup by the device's address (the list's
 /// order reversed from HCI's).
-fn quirks_on_card(sd: &Path, conf: &str, name: &str) -> Result<(), String> {
+pub(crate) fn quirks_on_card(sd: &Path, conf: &str, name: &str) -> Result<(), String> {
     let (q, rep) = rp_devdb::pack::quirks(conf);
     if rep.kept == 0 {
         return Err(format!(
@@ -827,7 +827,7 @@ fn quirks_on_card(sd: &Path, conf: &str, name: &str) -> Result<(), String> {
 /// The emulated headset's entries in Android's list (by its address's
 /// first four bytes): it has no HF indicators and no AVRCP, so the checks
 /// run as before with the lookup proved.
-const HEADSET_QUIRKS: &str = "[INTEROP_DISABLE_ABSOLUTE_VOLUME]
+pub(crate) const HEADSET_QUIRKS: &str = "[INTEROP_DISABLE_ABSOLUTE_VOLUME]
 02:52:50:53 = Address_Based
 [INTEROP_DISABLE_HF_INDICATOR]
 02:52:50:53 = Address_Based

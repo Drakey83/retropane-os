@@ -825,3 +825,46 @@ fn a_join_before_its_beacon_is_listed() {
     });
     assert!(w.nets().any(|n| n.name() == b"Home" && n.joined && n.saved));
 }
+
+/// M6: a paired headset tapped asks the OS to connect it (shown
+/// connecting until the OS's word), its row then offers TEST (the chime in
+/// it), and tapped again lets it go.
+#[test]
+fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let found = |connected| radio::Note::Found {
+        id: 0x80,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired: true,
+        connected,
+    };
+    w.radio_note(found(false));
+    let i = (0..DEVS as u8)
+        .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
+        .unwrap();
+    tap_hit(&mut w, Hit::Dev(i));
+    assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
+    assert_eq!(w.connecting, Some(0x80));
+    draw(&mut w);
+    assert!(
+        w.hits.find(Hit::DevTest(i)).is_none(),
+        "no test before it connects"
+    );
+    w.radio_note(found(true));
+    assert_eq!(w.connecting, None);
+    // the D-pad reaches TEST too (the owner's rule: every screen by both)
+    assert!(
+        walk(&mut w).contains(&Hit::DevTest(i)),
+        "TEST out of the D-pad's reach"
+    );
+    let _ = asks(&mut w);
+    tap_hit(&mut w, Hit::DevTest(i));
+    assert_eq!(asks(&mut w), [radio::Ask::TestSound]);
+    tap_hit(&mut w, Hit::Dev(i));
+    assert_eq!(asks(&mut w), [radio::Ask::Disconnect(0x80)]);
+}

@@ -63,6 +63,8 @@ pub use x51v::*;
 pub mod host;
 #[cfg(target_os = "none")]
 pub mod service;
+#[cfg(target_os = "none")]
+pub mod sink;
 
 /// Pages tried before pairing gives up on a device that doesn't answer:
 /// 10 of 5.12 s each, about the minute pairing waits.

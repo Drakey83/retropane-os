@@ -403,6 +403,25 @@ enum Step {
 /// Wireless's Bluetooth page (layout B, the owner's pick) pairing device
 /// `dev` (the sample's travel mouse is 2; 4 an unpaired keyboard added
 /// here), after `steps`.
+/// Wireless's sample with hero `h` (R681), its headset connected at 60%,
+/// on the Bluetooth page if `bt`, in the look as it ships (R663's plain).
+fn hero_sample(h: rp_app_wireless::Hero, bt: bool) -> rp_app_wireless::Wireless {
+    use rp_app_wireless::{Dev, Kind, Layout, Radio, Wireless};
+    rp_app::kit::set_plain(true);
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.set_hero(h);
+    w.found(Dev::new(b"Headphones", Kind::Headset, true, true, Some(60)));
+    w.radio_note(rp_app::radio::Note::WifiJoined {
+        name: *b"Home\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        len: 4,
+        addr: [192, 168, 1, 114],
+    });
+    if bt {
+        w.show_tab(Radio::Bluetooth);
+    }
+    w
+}
+
 fn pairing(dev: u8, steps: &[Step]) -> rp_app_wireless::Wireless {
     use rp_app_wireless::{Dev, Kind, Layout, PairKey, PairResult, Radio, Wireless};
     let mut w = Wireless::sample(Layout::Tabs);
@@ -1324,6 +1343,38 @@ fn base_apps() -> Vec<Mock> {
                 w.show_tab(rp_app_wireless::Radio::Bluetooth);
                 open(s, w);
             }),
+        },
+        // R681: the hero's three ways for the owner's pick, each on both
+        // pages, in the look as it ships (no accent bars, R663).
+        Mock {
+            name: "wireless-hero-a-gauge-wifi",
+            what: "Wireless hero, A (the family's, as Tasks): a ring for the joined network's signal, its name, security, address and since; NEARBY, SAVED, CAN JOIN under it",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Gauge, false))),
+        },
+        Mock {
+            name: "wireless-hero-a-gauge-bluetooth",
+            what: "Wireless hero, A, Bluetooth: the ring is the connected headset's battery; CONNECTED, PAIRED, FOUND under it",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Gauge, true))),
+        },
+        Mock {
+            name: "wireless-hero-b-card-wifi",
+            what: "Wireless hero, B: one tall card, the signal's four bars drawn large beside the network's name and details",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Card, false))),
+        },
+        Mock {
+            name: "wireless-hero-b-card-bluetooth",
+            what: "Wireless hero, B, Bluetooth: a battery drawn at the connected headset's level beside its name",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Card, true))),
+        },
+        Mock {
+            name: "wireless-hero-c-tiles-wifi",
+            what: "Wireless hero, C: both radios side by side, this page's tile lit, the other's a tap away",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, false))),
+        },
+        Mock {
+            name: "wireless-hero-c-tiles-bluetooth",
+            what: "Wireless hero, C, the Bluetooth page: its tile lit",
+            prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, true))),
         },
         // R638: pairing (ADR-0033 P3), the real page at each stage.
         Mock {

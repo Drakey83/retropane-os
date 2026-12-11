@@ -52,6 +52,7 @@ mod spot;
 mod stacks;
 mod switcher_mockups;
 mod symbols;
+#[cfg(test)]
 mod taglines;
 mod trace;
 mod ui_preview;
@@ -668,6 +669,7 @@ fn main() -> ExitCode {
         | "emu-today-bt"
         | "emu-today-btpad"
         | "emu-today-btpair"
+        | "emu-today-btsound"
         | "emu-today-wifi"
         | "emu-kernel-loader"
         | "emu-display-cal"
@@ -1345,6 +1347,7 @@ fn run_step(step: &str) -> Result {
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
+        "emu-today-btsound" => cross().and_then(|()| emu::btsound(&workspace_root())),
         "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),

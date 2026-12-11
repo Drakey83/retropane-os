@@ -756,6 +756,56 @@ Since (same day, rp-v0.51.0 and rp-v0.52.0):
 Not yet: a mouse (the boot protocol's mouse layout exists; no image step
 pairs one).
 
+### Sound from the OS, games included (M6, M7; design 2026-12-11)
+
+The test images play from one blocking program: find, pair, then a loop
+that serves the radio and sends music. The OS can't stop its loop for a
+second waiting on the radio, and Game Mode freezes the OS while a game
+runs. What others do (findings, not the answer):
+
+- **Android:** the A2DP source runs in the Bluetooth process. The audio
+  HAL writes into a pipe, and a timer encodes every 20 ms and queues the
+  packets; a queue that grows past its limit drops the oldest. The stack's
+  threads keep running while a game plays, at normal priority.
+- **Linux (PipeWire):** the Bluetooth sink node encodes in its data loop
+  when the socket can take more, and steps the bitpool down when writes
+  back up (our M3 safety net follows it).
+- **Windows Mobile (Widcomm):** the A2DP wave driver hands the mixed sound
+  to the stack's threads at normal priority. Under a heavy game the
+  owner's A50 was choppy (2026-12-10), the threads starved.
+
+**Ours.** M6: the OS's Bluetooth service (`rp_bt_x51v::service`) gets a
+headset session (`sink`), a state machine its poll drives, never waiting:
+a bonded headset is paged (or connects to us), its sink found by SDP, the
+stream agreed by AVDTP, and media sent only when the radio has buffers
+free (`Host::try_send`: a send that would wait is refused, and the music's
+pacing holds the samples instead). The OS's sounds (the reminder chime
+now, every program's later through ADR-0032's mixer) go to the headset
+while one streams, and back to the speaker when it goes. The stream is
+suspended after 5 s with nothing to play (the headset's own power saving)
+and started again at the next sound. M2 (the learned level), M3 (the
+safety net), the settle wait, the channel scores and the delay-report
+rule move from the test image into the same session, so the OS and the
+test image are one code.
+
+M7: Game Mode keeps the OS frozen, so the session's media path is handed
+to the game's runner with the rest of Game Mode's state (the link's
+handle, the media channel, the SBC settings, RTP's sequence and time,
+the level): the runner's mixer (ADR-0032) encodes its output into the
+stream from the audio interrupt, the BTUART's sends go by DMA (run 29:
+the CPU feeding the UART cost 45.7%), and the radio's events are read
+for their freed buffers. Anything else the headset says waits for the
+OS's return, except a suspend or close, which stops the music at once.
+Checked in the emulator with the fork's headset and Half-Life, then on
+the X51v with the A50.
+
+**Steps.** M6a the session and the bonded headset's connection, checked
+by a new emulator walk (`emu-today-bta2dp`: Wireless, the bonded
+headset, the chime heard by the fork's headset); M6b the OS's sounds
+routed to it; M6c the learned level and the safety net in the session;
+M7a the BTUART's DMA sends; M7b the runner's media pump in Game Mode;
+M7c Half-Life on the fork's headset, then the A50.
+
 ## USB host
 
 | Fact | Confidence | Evidence |

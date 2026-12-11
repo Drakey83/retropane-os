@@ -695,6 +695,45 @@ impl Host {
         port.send(&self.out[..n]).map_err(|_| "the radio is gone")
     }
 
+    /// Pages bonded device `addr` to connect, without waiting (M6: a
+    /// headset the OS plays to): its link made secure with the kept key,
+    /// its progress through [`Host::poll`]'s notes as a pairing's. No
+    /// inquiry came first, so the page uses the usual scan mode (R1) and no
+    /// clock offset; a headset that missed it is paged again by the caller.
+    pub fn page_bonded(&mut self, port: &mut Uart, addr: &Addr) -> Result<(), &'static str> {
+        if self.bonds.get(addr).is_none() {
+            return Err("not bonded");
+        }
+        let n = self
+            .links
+            .connect(addr, 1, None, &mut self.out)
+            .map_err(|_| "could not page it")?;
+        port.send(&self.out[..n]).map_err(|_| "the radio is gone")
+    }
+
+    /// Sends `payload` on this host's channel `ours` only if the radio has
+    /// a free buffer for every piece now; `false` (nothing sent) when it
+    /// would have to wait. The OS's loop never waits on the radio (M6):
+    /// the caller keeps the samples and tries again next pass.
+    pub fn try_send_on(&mut self, port: &mut Uart, ours: u16, payload: &[u8]) -> bool {
+        let Some((remote, _)) = self.l2cap.remote(ours) else {
+            return false;
+        };
+        let Some(handle) = self.handle else {
+            return false;
+        };
+        // pieces: L2CAP's 4-byte header and the payload, cut to the radio's size
+        let max = self.acl_max.max(1);
+        let pieces = (payload.len() + 4).div_ceil(max) as u16;
+        if self.credits < self.reserve.saturating_add(pieces)
+            || acl::piece(handle, remote, payload, self.acl_max, 0, &mut self.acl).is_none()
+        {
+            return false;
+        }
+        self.send(port, remote, payload);
+        true
+    }
+
     /// Pairing closed: only bonded devices are taken again.
     pub fn end_pairing(&mut self) {
         self.links.pair(None);

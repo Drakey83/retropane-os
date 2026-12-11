@@ -514,6 +514,199 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     }
 }
 
+/// M6: the OS's sound in a headset, end to end in the emulator: the OS
+/// card with TI's script and Android's quirks list, nothing bonded, the
+/// fork's radio off at the hand-over. Wireless switches the radio on and
+/// searches; the fork's headset is tapped and paired (its notice, then the
+/// fixed PINs); the OS's Bluetooth service takes it as a headset, not a HID
+/// device: its sink found by SDP, the stream agreed by AVDTP and started,
+/// never blocking the loop. The app is told it is connected and shows its
+/// test row; TEST sends the chime to it as its frames come due.
+pub fn btsound(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "btsound: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    crate::osbuild::build(root)?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let sd = scratch(root, "btsound-card.img")?;
+    card(
+        root,
+        &sd,
+        &[("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script())],
+    )?;
+    super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "btsound")?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "btsound-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+        let line = "program: Settings read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "btsound-settings")?;
+        let mut m = Model::new(rp_app::system::System {
+            wallpapers: 10,
+            ..rp_app::system::System::DEFAULT
+        });
+        hands.play(
+            &mut qmp,
+            &m.tap(Hit::Applet(rp_app_settings::BLUETOOTH_APPLET))?,
+        )?;
+        let line = "program: Wireless read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "btsound-wireless")?;
+        let mut w = Radio::new();
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 90, "the radio up", &|l| {
+            l.contains("bluetooth: up in ") || l.contains("bluetooth: not started")
+        })?;
+        w.note(rp_app::radio::Note::Radios {
+            wifi: false,
+            bt: true,
+        });
+        at_rest(&hands, "btsound-on")?;
+        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+        *seen.borrow_mut() = until(&hands, 90, "the search's end", &|l| {
+            l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
+        })?;
+        let mut headset = String::new();
+        for (id, kind, name) in found_in(&seen.borrow()) {
+            let mut n = [0u8; 32];
+            let len = name.len().min(32);
+            n[..len].copy_from_slice(&name.as_bytes()[..len]);
+            if kind == rp_app::radio::Kind::Headset {
+                headset.clone_from(&name);
+            }
+            w.note(rp_app::radio::Note::Found {
+                id,
+                name: n,
+                len: len as u8,
+                kind,
+                paired: false,
+                connected: false,
+            });
+        }
+        w.note(rp_app::radio::Note::SearchDone);
+        let i = (0..rp_app_wireless::DEVS as u8)
+            .find(|&i| {
+                w.app
+                    .dev(i)
+                    .is_some_and(|d| d.kind == rp_app_wireless::Kind::Headset)
+            })
+            .ok_or_else(|| format!("btsound: no headset found:\n{}", seen.borrow()))?;
+        at_rest(&hands, "btsound-found")?;
+        // the headset: its notice, Continue (the fixed PINs in turn)
+        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
+        at_rest(&hands, "btsound-notice")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::PairKey(
+                rp_app_wireless::PairKey::Continue,
+            ))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 180, "the headset's stream", &|l| {
+            l.contains("bluetooth: Streaming(")
+                || l.contains("bluetooth: SinkOver(")
+                || l.contains("bluetooth: PairFailed")
+        })?;
+        if !seen.borrow().contains("bluetooth: Streaming(") {
+            return Err(format!("btsound: no stream:\n{}", seen.borrow()));
+        }
+        // the app as the OS told it: paired, then connected (its bond is
+        // the first, 0x80)
+        w.note(rp_app::radio::Note::Paired);
+        at_rest(&hands, "btsound-paired")?;
+        let mut n = [0u8; 32];
+        let len = headset.len().min(32);
+        n[..len].copy_from_slice(&headset.as_bytes()[..len]);
+        w.note(rp_app::radio::Note::Found {
+            id: 0x80,
+            name: n,
+            len: len as u8,
+            kind: rp_app::radio::Kind::Headset,
+            paired: true,
+            connected: true,
+        });
+        let i = (0..rp_app_wireless::DEVS as u8)
+            .find(|&i| w.app.dev(i).is_some_and(|d| d.connected))
+            .ok_or("btsound: the model has no connected headset")?;
+        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
+        *seen.borrow_mut() = until(&hands, 60, "the test chime", &|l| {
+            l.contains("bluetooth: the chime sent to the headset")
+                || l.contains("bluetooth: no headset streaming")
+        })?;
+        at_rest(&hands, "btsound-tested")?;
+        Ok(())
+    };
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=bt",
+            "-serial",
+            "chardev:bt",
+            "-icount",
+            "shift=0",
+        ]
+        .map(String::from),
+    );
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(1800),
+        },
+    )
+    .map_err(|e| format!("{e}\nbtsound: the run log so far:\n{}", seen.borrow()))?;
+    let log = seen.borrow().clone();
+    std::fs::write(emu_dir(root)?.join("btsound-runlog.txt"), &log)
+        .map_err(|e| format!("btsound: the run log: {e}"))?;
+    for want in [
+        "bluetooth: asked Pair",
+        "bluetooth: Paired(",
+        "bluetooth: the device's known quirks ",
+        "bluetooth: Streaming(",
+        "bluetooth: asked TestSound",
+        "bluetooth: the chime sent to the headset, ",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("btsound: no {want:?} in the run log:\n{log}"));
+        }
+    }
+    if log.contains("HID") && log.contains("interrupt channel") {
+        return Err(format!(
+            "btsound: the headset was taken as a HID device:\n{log}"
+        ));
+    }
+    eprintln!(
+        "    btsound OK: Wireless paired the headset, the OS's Bluetooth service found its sink, agreed and started the stream without blocking, told the app it is connected, and TEST sent the chime to it"
+    );
+    Ok(())
+}
+
 /// R681: the OS's own Wi-Fi, end to end in the emulator: the OS card
 /// with both firmware files (made-up, at the ROM's sizes) and a network
 /// file naming the emulator's test network (its test passphrase, never

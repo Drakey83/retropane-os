@@ -83,6 +83,10 @@ pub enum Event {
     /// A controller paired just now: its report descriptor read by SDP
     /// and kept in its bond (the caller saves the store again).
     Described(Addr),
+    /// A headset's stream runs: the OS's sound goes to it (M6).
+    Streaming(Addr),
+    /// A headset's session ended: why, in words.
+    SinkOver(Addr, &'static str),
 }
 
 /// Why a pairing ended without a bond.
@@ -183,6 +187,10 @@ pub struct Service {
     paging: Option<Paging>,
     /// The connected controller's map, if listed.
     map: Option<Mapped>,
+    /// The headset the OS plays to (M6), from its page to its stream.
+    sink: Option<crate::sink::Sink>,
+    /// The headset's stream reported running (once per start).
+    told_streaming: bool,
 }
 
 impl Default for Service {
@@ -206,6 +214,8 @@ impl Service {
             cmd: [0; 32],
             paging: None,
             map: None,
+            sink: None,
+            told_streaming: false,
         }
     }
 
@@ -223,6 +233,8 @@ impl Service {
             cmd: @each 0,
             paging: None,
             map: None,
+            sink: None,
+            told_streaming: false,
         })
     }
 
@@ -237,6 +249,81 @@ impl Service {
         self.searching = false;
         self.seen = [None; SEEN];
         self.paging = None;
+        self.sink = None;
+        self.told_streaming = false;
+    }
+
+    /// Connects bonded headset `addr` to play the OS's sound to (M6),
+    /// without waiting: [`Event::Streaming`] or [`Event::SinkOver`] from
+    /// [`Service::poll`]. A device already on the link is left alone.
+    #[inline(never)]
+    pub fn connect_sink(&mut self, port: &mut Uart, addr: &Addr, quirks: u32, now: u32) -> bool {
+        if self.dev.is_some() || self.sink.is_some() || self.host.handle().is_some() {
+            return false;
+        }
+        if self.host.page_bonded(port, addr).is_err() {
+            return false;
+        }
+        let ssrc = now ^ u32::from_le_bytes([addr[0], addr[1], addr[2], addr[3]]);
+        // its known quirks (Android's list on the card, read by the OS,
+        // which owns the card)
+        let mut s = crate::sink::Sink::new(*addr, ssrc, now);
+        s.quirks = quirks;
+        self.sink = Some(s);
+        self.told_streaming = false;
+        true
+    }
+
+    /// A headset that connected to us: its known quirks, read by the OS
+    /// when [`Event::Connected`] named it.
+    pub fn set_sink_quirks(&mut self, addr: &Addr, quirks: u32) {
+        if let Some(s) = self.sink.as_mut().filter(|s| s.addr == *addr) {
+            s.quirks = quirks;
+        }
+    }
+
+    /// The headset's session, if one runs.
+    #[must_use]
+    pub fn sink(&self) -> Option<&crate::sink::Sink> {
+        self.sink.as_ref()
+    }
+
+    /// Whether the headset can take a chunk of sound now.
+    #[must_use]
+    pub fn can_play(&self) -> bool {
+        self.sink.as_ref().is_some_and(|s| s.can_take(&self.host))
+    }
+
+    /// `pcm` (interleaved stereo at the agreed rate) to the headset; the
+    /// caller checks [`Service::can_play`] first.
+    pub fn play(&mut self, port: &mut Uart, pcm: &[i16]) {
+        if let Some(s) = self.sink.as_mut() {
+            s.take(&mut self.host, port, pcm);
+        }
+    }
+
+    /// The headset's stream started again (a sound to play).
+    pub fn resume_sound(&mut self, port: &mut Uart) {
+        if let Some(s) = self.sink.as_mut() {
+            s.resume(&mut self.host, port);
+        }
+    }
+
+    /// The headset let go: its stream closed and its link ended (the
+    /// sound back to the speaker), reported as [`Event::SinkOver`].
+    pub fn disconnect_sink(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart) {
+        if let Some(s) = self.sink.as_mut() {
+            s.close(&mut self.host, port);
+            self.host.disconnect(out, port);
+        }
+    }
+
+    /// The headset's stream paused (nothing to play for a while).
+    pub fn pause_sound(&mut self, port: &mut Uart) {
+        if let Some(s) = self.sink.as_mut() {
+            s.pause(&mut self.host, port);
+            self.told_streaming = false;
+        }
     }
 
     /// Looks for devices in pairing mode (an inquiry, 6.4 s, then their
@@ -516,7 +603,13 @@ impl Service {
             self.act_inquiry(port, d, note);
         }
         let mut just_paired = None;
+        if let Some(s) = self.sink.as_mut() {
+            s.completed(got.completed, now);
+        }
         for n in got.notes.into_iter().flatten() {
+            if self.sink_note(port, &n) {
+                continue;
+            }
             if let (Note::Secure(_, a), Some(p)) = (n, self.paging)
                 && a == p.addr
             {
@@ -524,6 +617,24 @@ impl Service {
             }
             self.pair_note(port, &n, note);
             match n {
+                // a headset (paged by the OS, connecting to us, or paired
+                // just now): its session, not HID's device
+                Note::Secure(_, a)
+                    if self
+                        .host
+                        .bonds
+                        .get(&a)
+                        .is_some_and(|b| b.kind == Kind::Audio) =>
+                {
+                    if self.sink.as_ref().is_none_or(|s| s.addr != a) {
+                        self.sink = Some(crate::sink::Sink::new(a, now ^ 0x5249_5450, now));
+                        self.told_streaming = false;
+                    }
+                    if let Some(s) = self.sink.as_mut() {
+                        s.on_secure(&mut self.host, port, now);
+                    }
+                    note(Event::Connected(a, Kind::Audio));
+                }
                 Note::Secure(_, a) => {
                     let kind = self.on_secure(a, just_paired == Some(a));
                     note(Event::Connected(a, kind));
@@ -552,14 +663,77 @@ impl Service {
             let _ = self.host.open(port, first);
         }
         for c in got.channels.into_iter().flatten() {
+            if let Some(s) = self.sink.as_mut()
+                && s.on_channel(&mut self.host, port, c)
+            {
+                continue;
+            }
             self.on_channel(port, c);
         }
+        if let Some((cid, len)) = got.data
+            && let Some(s) = self.sink.as_mut()
+            && s.on_data(&mut self.host, port, cid, &self.frame[..len], room, now)
+        {
+            self.sink_report(note);
+            return;
+        }
+        self.sink_report(note);
         if let Some((cid, len)) = got.data {
             if self.dev.as_ref().is_some_and(|d| d.sdp == Some(cid)) {
                 self.sdp_piece(port, room, len, note);
             } else {
                 self.on_data(cid, len, now, act, note);
             }
+        }
+    }
+
+    /// A link note that is the headset's (its link secure, a page it
+    /// missed, its link gone); `true` when it was.
+    #[inline(never)]
+    fn sink_note(&mut self, port: &mut Uart, n: &Note) -> bool {
+        let Some(s) = self.sink.as_mut() else {
+            return false;
+        };
+        match *n {
+            // no answer: paged again, as a pairing is (the A50 missed its
+            // first page, bta2dp-0023)
+            Note::Refused(a, why)
+                if a == s.addr && crate::retry_page(why) && s.pages < crate::PAGES =>
+            {
+                if self.host.page_bonded(port, &a).is_ok() {
+                    s.pages += 1;
+                } else {
+                    s.give_up("the radio refused the page");
+                }
+                true
+            }
+            Note::Refused(a, _) if a == s.addr => {
+                s.give_up("it didn't answer (off, or out of range)");
+                true
+            }
+            Note::Gone(..) => {
+                self.sink = None;
+                self.told_streaming = false;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The headset's stream reported once it runs, and its end.
+    fn sink_report(&mut self, note: &mut dyn FnMut(Event)) {
+        let Some(s) = self.sink.as_ref() else { return };
+        match s.stage() {
+            crate::sink::Stage::Streaming if !self.told_streaming => {
+                self.told_streaming = true;
+                note(Event::Streaming(s.addr));
+            }
+            crate::sink::Stage::Over => {
+                note(Event::SinkOver(s.addr, s.why()));
+                self.sink = None;
+                self.told_streaming = false;
+            }
+            _ => {}
         }
     }
 

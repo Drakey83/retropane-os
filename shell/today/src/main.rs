@@ -3261,6 +3261,11 @@ mod image {
         seeding: Option<rp_wifi_x51v::Seeding>,
         /// The open program was told the radios' state.
         told: bool,
+        /// A chime going to the headset (M6): its samples made as they
+        /// go, when it began (ms) and the frames sent.
+        hs: Option<(rp_audio::chime::Chime<4>, u32, u32)>,
+        /// When the headset's last sound ended (its stream paused 5 s on).
+        hs_idle: Option<u32>,
     }
 
     static BT: rt::Slot<Bt> = rt::Slot::new();
@@ -3364,6 +3369,8 @@ mod image {
                 rng: None,
                 seeding: None,
                 told: false,
+                hs: None,
+                hs_idle: None,
             })
         })
     }
@@ -3625,7 +3632,182 @@ mod image {
                     shell.radio_note(Note::Random(r));
                 }
             }
+            // M6: a paired headset connected for the OS's sound, or let go
+            Ask::Connect(id) => {
+                let up = match cpld {
+                    Some(c) => bt_power(b, true, gpio, c, card),
+                    None => false,
+                };
+                let bond = b
+                    .svc
+                    .host
+                    .bonds
+                    .iter()
+                    .nth(usize::from(id.wrapping_sub(0x80)))
+                    .map(|d| (d.addr, *d));
+                let ok = match (b.port.is_some() && up && id >= 0x80, bond) {
+                    (true, Some((addr, d))) => {
+                        let q = bt_quirks(card, &addr, d.name());
+                        let Some(port) = b.port.as_mut() else { return };
+                        b.svc.connect_sink(port, &addr, q, now)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    let _ = writeln!(RunLog, "bluetooth: the headset couldn't be paged");
+                    bt_bonds_note(b, shell);
+                }
+            }
+            // the headset's test: the first chime, at the chime's level
+            Ask::TestSound if hs_up(b) => hs_chime(b, 0, CHIME_AMPLITUDE, now),
+            Ask::TestSound => {
+                let _ = writeln!(RunLog, "bluetooth: no headset streaming: no test sound");
+            }
+            Ask::Disconnect(_) => {
+                let mut log = RunLog;
+                if let Some(port) = b.port.as_mut() {
+                    b.svc.disconnect_sink(&mut log, port);
+                }
+            }
             Ask::WifiPower(_) | Ask::WifiScan | Ask::WifiLeave => {}
+        }
+    }
+
+    /// The headset's stream rate: the A2DP SBC this source offers is
+    /// 44.1 kHz only (`rp_bt::avdtp`'s `OUR_SBC`).
+    const HS_RATE: u32 = 44_100;
+    /// Frames sent ahead of real time (100 ms: the radio's slow moments
+    /// covered, well inside the A50's 200 ms buffer).
+    const HS_LEAD: u32 = HS_RATE / 10;
+    /// The stream paused this long after the last sound (ms).
+    const HS_PAUSE_MS: u32 = 5_000;
+
+    /// Whether the OS's sound goes to a headset now (its stream agreed).
+    fn hs_up(b: &Bt) -> bool {
+        b.svc.sink().is_some_and(|s| {
+            matches!(
+                s.stage(),
+                rp_bt_x51v::sink::Stage::Streaming | rp_bt_x51v::sink::Stage::Paused
+            )
+        })
+    }
+
+    /// A chime to the headset (M6b): the stream started if paused, the
+    /// samples made and sent as the loop goes ([`hs_pass`]).
+    fn hs_chime(b: &mut Bt, tone: usize, level: u16, now: u32) {
+        let tone = &rp_audio::chime::TONES[tone.min(5)];
+        b.hs = Some((rp_audio::chime::Chime::new(tone, HS_RATE, level), now, 0));
+        b.hs_idle = None;
+        if let Some(port) = b.port.as_mut() {
+            b.svc.resume_sound(port);
+        }
+    }
+
+    /// One pass of the headset's sound: the frames due by now (plus the
+    /// lead) encoded and sent while the radio has room, never waiting; the
+    /// stream paused once quiet for [`HS_PAUSE_MS`].
+    #[inline(never)]
+    fn hs_pass(b: &mut Bt, now: u32) {
+        let Some(port) = b.port.as_mut() else { return };
+        let Some((chime, start, sent)) = b.hs.as_mut() else {
+            if let Some(t) = b.hs_idle
+                && now.wrapping_sub(t) > HS_PAUSE_MS
+            {
+                b.svc.pause_sound(port);
+                b.hs_idle = None;
+            }
+            return;
+        };
+        let due = now.wrapping_sub(*start).saturating_mul(HS_RATE / 1000) + HS_LEAD;
+        let mut pcm = [0i16; 2 * 128];
+        let mut ended = false;
+        while *sent < due && b.svc.can_play() {
+            for f in pcm.chunks_exact_mut(2) {
+                let v = chime.next().unwrap_or_else(|| {
+                    ended = true;
+                    0
+                });
+                f[0] = v as i16;
+                f[1] = (v >> 16) as i16;
+            }
+            b.svc.play(port, &pcm);
+            *sent += 128;
+            if ended {
+                break;
+            }
+        }
+        if ended {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the chime sent to the headset, {sent} frames"
+            );
+            b.hs = None;
+            b.hs_idle = Some(now);
+        }
+    }
+
+    /// A device's known quirks (Android's interop list on the card, by its
+    /// address and name), 0 if the list isn't there.
+    #[inline(never)]
+    fn bt_quirks(card: &mut Option<(Card, u32)>, addr: &rp_bt::Addr, name: &[u8]) -> u32 {
+        let mut msb = *addr;
+        // ours least significant byte first (HCI's order), the list's most
+        msb.reverse();
+        let known = rp_devdb::Known {
+            addr: Some(msb),
+            name: Some(name).filter(|n| !n.is_empty()),
+            ids: None,
+            maker: None,
+        };
+        let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
+            let Some((c, start)) = card.as_mut() else {
+                return false;
+            };
+            rp_hal_x51v::cardsink::settle_sd();
+            let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
+                return false;
+            };
+            rp_today::cardread::with(|scratch| {
+                vol.read_range(
+                    rp_bt_x51v::host::QUIRKS_PATH,
+                    0,
+                    u64::MAX,
+                    scratch,
+                    &mut |chunk| each(chunk),
+                )
+                .is_ok()
+            })
+        };
+        let q = rp_devdb::quirks_streamed(&mut stream, &known).unwrap_or(0);
+        let _ = writeln!(RunLog, "bluetooth: the device's known quirks {q:#x}");
+        q
+    }
+
+    /// Every bond told to the open program again, each connected or not
+    /// (the headset's connection began or ended, M6).
+    #[inline(never)]
+    fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
+        use rp_app::radio::Note;
+        let connected = b.svc.connected().map(|c| c.0).or(b
+            .svc
+            .sink()
+            .filter(|s| {
+                s.stage() == rp_bt_x51v::sink::Stage::Streaming
+                    || s.stage() == rp_bt_x51v::sink::Stage::Paused
+            })
+            .map(|s| s.addr));
+        for (i, bond) in b.svc.host.bonds.iter().enumerate() {
+            let mut name = [0u8; 32];
+            let n = bond.name().len().min(32);
+            name[..n].copy_from_slice(&bond.name()[..n]);
+            shell.radio_note(Note::Found {
+                id: 0x80 + i as u8,
+                name,
+                len: n as u8,
+                kind: radio_kind(Some(bond.kind)),
+                paired: true,
+                connected: connected == Some(bond.addr),
+            });
         }
     }
 
@@ -3680,6 +3862,14 @@ mod image {
                     bt_map(b, card, a);
                 }
                 Event::Connected(a, rp_bt::bonds::Kind::Controller) => bt_map(b, card, a),
+                // a headset (M6): its quirks for the session; its stream's
+                // start and end told to the program
+                Event::Connected(a, rp_bt::bonds::Kind::Audio) => {
+                    let name = b.svc.host.bonds.get(&a).map(|d| *d);
+                    let q = bt_quirks(card, &a, name.as_ref().map_or(&[][..], |d| d.name()));
+                    b.svc.set_sink_quirks(&a, q);
+                }
+                Event::Streaming(_) | Event::SinkOver(..) => bt_bonds_note(b, shell),
                 Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
             }
         }
@@ -6441,6 +6631,10 @@ mod image {
                     key_redraw = true;
                 }
             }
+            // The headset's sound (M6b): the chime's frames due, sent.
+            if let Some(b) = bt.as_deref_mut() {
+                hs_pass(b, now_ms as u32);
+            }
             // Today's Wireless card (R665): the radios as they are now.
             if shell.set_radios(radios_now(wifi.as_deref(), bt.as_deref())) {
                 key_redraw = true;
@@ -7137,7 +7331,25 @@ mod image {
             // its mixer; ours makes the notes as they go out, in the
             // speaker's loudest band, no file and no mixer
             // (rp_audio::chime).
-            if let Some(sound) = shell.take_chime()
+            // A headset streaming takes the chime (M6b): the speaker stays
+            // quiet, as a phone's does with headphones in.
+            let sound_now = shell.take_chime();
+            let sound_now = match (sound_now, bt.as_deref_mut()) {
+                (Some(sound), Some(b)) if hs_up(b) => {
+                    let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
+                        / 100)
+                        .max(1) as u16;
+                    let _ = writeln!(
+                        RunLog,
+                        "sound: tone {} at {}% to the headset at {now_ms} ms",
+                        sound.tone, sound.level
+                    );
+                    hs_chime(b, usize::from(sound.tone), level, now_ms as u32);
+                    None
+                }
+                (s, _) => s,
+            };
+            if let Some(sound) = sound_now
                 && let Some((a, dma)) = audio.as_mut()
             {
                 let rate = rp_audio::LINK_RATE.hz();

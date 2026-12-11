@@ -1,0 +1,419 @@
+//! A headset the OS plays to (M6, docs/hw/bluetooth.md "Sound from the
+//! OS"): the session from the link's security to a running A2DP stream,
+//! driven by [`crate::service::Service::poll`] and never waiting on the
+//! radio.
+//!
+//! Rule 0. The test images (`rp-bta2dp`) run this as one blocking program:
+//! SDP, then AVDTP, then a loop that sends while it waits for buffers.
+//! Android's stack runs it in threads of its own and Windows Mobile's
+//! Widcomm in the stack's threads, both waiting where the radio is slow.
+//! Ours is a state machine on the OS's own loop: each step taken when its
+//! answer comes, media sent only when the radio has a free buffer for every
+//! piece of the packet ([`crate::host::Host::try_send_on`] refuses the
+//! rest), so the screen never stops for the radio and the music's samples
+//! wait in the stream instead of the CPU waiting on the UART.
+
+use rp_bt::a2dp::Stream;
+use rp_bt::allow::psm;
+use rp_bt::avdtp::{Note as Av, Sbc, Source};
+use rp_bt::avrcp::{Note as Rc, Remote};
+use rp_bt::{Addr, l2cap, sdp};
+
+use crate::Uart;
+use crate::host::Host;
+
+/// Where the session is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    /// Paged, its link not yet secure.
+    Connecting,
+    /// Its SDP record being read for the sink's PSM.
+    Describing,
+    /// AVDTP agreeing the stream.
+    Agreeing,
+    /// The stream agreed and open, paused (nothing to play).
+    Paused,
+    /// The stream running: media is sent.
+    Streaming,
+    /// Over: the link gone, or a refusal (its reason in [`Sink::why`]).
+    Over,
+}
+
+/// The stream's packets are sent at most this many pieces ahead of the
+/// radio: a full packet (an MTU of SBC frames) is about three of the
+/// BRF6150's 339-byte pieces, so two packets in flight keep the air busy
+/// without filling the radio's buffers with music that may yet be late.
+const AHEAD: u16 = 6;
+
+/// One headset's session.
+pub struct Sink {
+    /// The headset.
+    pub addr: Addr,
+    stage: Stage,
+    /// Why it ended, for the OS's log.
+    why: &'static str,
+    /// This host's channels: SDP (ours, to read its record), its SDP to
+    /// us (it looks this host up before agreeing a stream: the A50,
+    /// bta2dp-0003) with its MTU, AVDTP's signalling and media, AVRCP.
+    sdp: Option<u16>,
+    asked: Option<(u16, u16)>,
+    sig: Option<u16>,
+    media: Option<u16>,
+    avctp: Option<u16>,
+    /// The sink's PSM, the media channel's MTU, the agreed settings.
+    avdtp: u16,
+    mtu: u16,
+    sbc: Option<Sbc>,
+    /// SDP's pieces read so far (in the caller's room) and its request.
+    have: usize,
+    tid: u16,
+    ssrc: u32,
+    source: Source,
+    remote: Remote,
+    stream: Option<Stream>,
+    /// The headset's known quirks (`rp_bt_x51v::quirk`).
+    pub quirks: u32,
+    /// Pages sent.
+    pub pages: u32,
+    /// When the session's step began (ms).
+    pub since: u32,
+}
+
+impl Sink {
+    /// A session for `addr`, paged by the caller (`ssrc`: RTP's stream
+    /// id, any value differing from other streams').
+    #[must_use]
+    pub const fn new(addr: Addr, ssrc: u32, now: u32) -> Self {
+        Self {
+            addr,
+            stage: Stage::Connecting,
+            why: "",
+            sdp: None,
+            asked: None,
+            sig: None,
+            media: None,
+            avctp: None,
+            avdtp: 0,
+            mtu: 0,
+            sbc: None,
+            have: 0,
+            tid: 0,
+            ssrc,
+            source: Source::new(),
+            remote: Remote::new(),
+            stream: None,
+            quirks: 0,
+            pages: 1,
+            since: now,
+        }
+    }
+
+    /// Where it is.
+    #[must_use]
+    pub const fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// Why it ended (empty while it runs).
+    #[must_use]
+    pub const fn why(&self) -> &'static str {
+        self.why
+    }
+
+    /// The agreed SBC settings, once agreed.
+    #[must_use]
+    pub const fn sbc(&self) -> Option<Sbc> {
+        self.sbc
+    }
+
+    /// The delay the headset reported (AVDTP 1.3), if it did.
+    #[must_use]
+    pub fn delay_ms(&self) -> Option<u16> {
+        self.source.sink_delay_ms()
+    }
+
+    /// Ended from outside the session (its page refused or unanswered).
+    pub fn give_up(&mut self, why: &'static str) {
+        self.end(why);
+    }
+
+    fn end(&mut self, why: &'static str) {
+        self.stage = Stage::Over;
+        self.why = why;
+    }
+
+    /// Its link secure: its sink asked of its SDP server.
+    pub fn on_secure(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
+        if self.stage != Stage::Connecting {
+            return;
+        }
+        match host.open(port, psm::SDP) {
+            Ok(c) => {
+                self.sdp = Some(c);
+                self.stage = Stage::Describing;
+                self.since = now;
+            }
+            Err(_) => self.end("SDP's channel refused"),
+        }
+    }
+
+    /// A channel's note; `true` when it was the session's.
+    pub fn on_channel(&mut self, host: &mut Host, port: &mut Uart, note: l2cap::Note) -> bool {
+        match note {
+            l2cap::Note::Opened { cid, psm: p, mtu } => {
+                if Some(cid) == self.sdp {
+                    self.have = 0;
+                    self.ask_sdp(host, port, &[]);
+                } else if p == psm::SDP {
+                    self.asked = Some((cid, mtu));
+                } else if p == psm::AVCTP {
+                    // AVRCP: "playing" and its volume (the A50 stops the
+                    // sound when a phone says nothing there, bta2dp-0006)
+                    self.avctp = Some(cid);
+                    self.remote = Remote::new();
+                    if self.quirks & crate::quirk::NO_ABSOLUTE_VOLUME != 0 {
+                        self.remote.refuse_absolute();
+                    }
+                    self.remote.playing(self.stage == Stage::Streaming);
+                    let r = &mut self.remote;
+                    r.begin(&mut |b| host.send_on(port, cid, b));
+                } else if Some(cid) == self.sig {
+                    self.source.begin(&mut |b| host.send_on(port, cid, b));
+                } else if Some(cid) == self.media {
+                    self.mtu = mtu;
+                    self.stream = self
+                        .sbc
+                        .as_ref()
+                        .and_then(|sbc| Stream::new(sbc, mtu, self.ssrc))
+                        .map(|st| {
+                            let st = st.with_piece(host.acl_max);
+                            if self.source.scms_t() {
+                                st.with_scms_t()
+                            } else {
+                                st
+                            }
+                        });
+                    if self.stream.is_none() {
+                        self.end("the agreed settings can't be encoded");
+                    } else if let Some(c) = self.sig {
+                        self.source.start(&mut |b| host.send_on(port, c, b));
+                    }
+                } else {
+                    return false;
+                }
+                true
+            }
+            l2cap::Note::Closed { cid } => {
+                if self.asked.is_some_and(|(c, _)| c == cid) {
+                    self.asked = None;
+                    return true;
+                }
+                if self.avctp == Some(cid) {
+                    self.avctp = None;
+                    return true;
+                }
+                if Some(cid) == self.sig || Some(cid) == self.media {
+                    self.end("its stream's channel closed");
+                    return true;
+                }
+                false
+            }
+            l2cap::Note::Refused { psm: p, .. } => {
+                if p == psm::SDP || p == self.avdtp {
+                    self.end("a channel refused");
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    /// A frame on channel `cid` (`frame`; `room`: the caller's for SDP's
+    /// pieces); `true` when it was the session's.
+    pub fn on_data(
+        &mut self,
+        host: &mut Host,
+        port: &mut Uart,
+        cid: u16,
+        frame: &[u8],
+        room: &mut [u8],
+        now: u32,
+    ) -> bool {
+        if let Some((c, mtu)) = self.asked
+            && c == cid
+        {
+            // its lookup of us: our audio source's record, nothing else
+            let mut rsp = [0u8; 300];
+            if let Ok(n) = sdp::serve(frame, &sdp::SOUND, mtu, &mut rsp) {
+                host.send_on(port, c, &rsp[..n]);
+            }
+            return true;
+        }
+        if Some(cid) == self.sdp {
+            self.sdp_piece(host, port, frame, room, now);
+            return true;
+        }
+        if Some(cid) == self.sig {
+            let c = cid;
+            let note = self.source.input(frame, &mut |b| host.send_on(port, c, b));
+            self.on_avdtp(host, port, note, now);
+            return true;
+        }
+        if Some(cid) == self.avctp {
+            let r = &mut self.remote;
+            if r.input(frame, &mut |b| host.send_on(port, cid, b)) == Rc::AbsoluteVolume {
+                // it keeps the volume: set to half, its own keys the control
+                r.set_volume(0x40, &mut |b| host.send_on(port, cid, b));
+            }
+            return true;
+        }
+        Some(cid) == self.media
+    }
+
+    fn on_avdtp(&mut self, host: &mut Host, port: &mut Uart, note: Av, now: u32) {
+        match note {
+            Av::Configured(c) => self.sbc = Some(c),
+            Av::MediaChannel => match host.open(port, self.avdtp) {
+                Ok(c) => self.media = Some(c),
+                Err(_) => self.end("the media channel refused"),
+            },
+            Av::Streaming => {
+                self.stage = Stage::Streaming;
+                self.since = now;
+                self.remote.playing(true);
+            }
+            Av::Suspended => {
+                self.stage = Stage::Paused;
+                self.since = now;
+                self.remote.playing(false);
+            }
+            Av::Closed => self.end("the headset closed the stream"),
+            Av::Failed => self.end("the stream wasn't agreed"),
+            Av::Nothing => {}
+        }
+    }
+
+    fn ask_sdp(&mut self, host: &mut Host, port: &mut Uart, cont: &[u8]) {
+        let Some(c) = self.sdp else { return };
+        self.tid = self.tid.wrapping_add(1);
+        let mut req = [0u8; 40];
+        if let Ok(n) = sdp::request(self.tid, sdp::uuid::AUDIO_SINK, 600, cont, &mut req) {
+            host.send_on(port, c, &req[..n]);
+        }
+    }
+
+    /// One SDP answer: kept in `room`, the next asked for, or the record
+    /// read for AVDTP's PSM, SDP closed and AVDTP opened.
+    fn sdp_piece(
+        &mut self,
+        host: &mut Host,
+        port: &mut Uart,
+        frame: &[u8],
+        room: &mut [u8],
+        now: u32,
+    ) {
+        let mut cont = [0u8; 17];
+        let cn = match sdp::response(frame, self.tid) {
+            Ok((piece, c)) if piece.len() <= room.len() - self.have && c.len() <= cont.len() => {
+                room[self.have..self.have + piece.len()].copy_from_slice(piece);
+                self.have += piece.len();
+                cont[..c.len()].copy_from_slice(c);
+                c.len()
+            }
+            _ => {
+                self.end("its SDP answer was malformed or too long");
+                return;
+            }
+        };
+        if cn > 0 {
+            self.ask_sdp(host, port, &cont[..cn]);
+            return;
+        }
+        let found = sdp::records(&room[..self.have]).find_map(sdp::psm);
+        if let Some(c) = self.sdp.take() {
+            host.close(port, c);
+        }
+        match found {
+            Some(p) if p == psm::AVDTP => {
+                self.avdtp = p;
+                match host.open(port, p) {
+                    Ok(c) => {
+                        self.sig = Some(c);
+                        self.stage = Stage::Agreeing;
+                        self.since = now;
+                    }
+                    Err(_) => self.end("AVDTP's channel refused"),
+                }
+            }
+            Some(_) => self.end("its sink names another PSM than AVDTP's"),
+            None => self.end("no audio sink in its records"),
+        }
+    }
+
+    /// Whether a chunk can be encoded and sent now: streaming, and the
+    /// radio has room for a packet within [`AHEAD`] pieces.
+    #[must_use]
+    pub fn can_take(&self, host: &Host) -> bool {
+        self.stage == Stage::Streaming
+            && self.stream.is_some()
+            && host.credits >= host.reserve.saturating_add(AHEAD / 2)
+    }
+
+    /// `pcm` (interleaved stereo at the agreed rate) encoded and its full
+    /// packets sent. The caller checks [`Sink::can_take`] first, so the
+    /// host's sends find their buffers free.
+    pub fn take(&mut self, host: &mut Host, port: &mut Uart, pcm: &[i16]) {
+        let (Some(st), Some(c)) = (self.stream.as_mut(), self.media) else {
+            return;
+        };
+        st.push(pcm, &mut |b| {
+            if !host.try_send_on(port, c, b) {
+                // the radio filled between the check and the send: this
+                // packet is dropped, counted by the host's unsent
+                host.unsent = host.unsent.saturating_add(1);
+            }
+        });
+    }
+
+    /// The radio's freed buffers and the time, for the stream's level
+    /// steering (`rp_bt::a2dp::Steer`).
+    pub fn completed(&mut self, n: u16, ms: u32) {
+        if let Some(st) = self.stream.as_mut() {
+            st.completed(n, ms);
+        }
+    }
+
+    /// The stream started again after a pause (a sound to play).
+    pub fn resume(&mut self, host: &mut Host, port: &mut Uart) {
+        if self.stage == Stage::Paused
+            && let Some(c) = self.sig
+        {
+            self.source.start(&mut |b| host.send_on(port, c, b));
+        }
+    }
+
+    /// The stream paused (nothing to play for a while: the headset's own
+    /// power saving), what is left in the packer sent first.
+    pub fn pause(&mut self, host: &mut Host, port: &mut Uart) {
+        if self.stage != Stage::Streaming {
+            return;
+        }
+        if let (Some(st), Some(m)) = (self.stream.as_mut(), self.media) {
+            st.flush(&mut |b| {
+                let _ = host.try_send_on(port, m, b);
+            });
+        }
+        if let Some(c) = self.sig {
+            self.source.suspend(&mut |b| host.send_on(port, c, b));
+        }
+    }
+
+    /// The stream closed and the link let go (the OS turning the sound
+    /// back to the speaker, or the radio going off).
+    pub fn close(&mut self, host: &mut Host, port: &mut Uart) {
+        if let Some(c) = self.sig {
+            self.source.close(&mut |b| host.send_on(port, c, b));
+        }
+        self.end("closed by the OS");
+    }
+}
