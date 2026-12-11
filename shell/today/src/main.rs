@@ -11,6 +11,8 @@ mod oswifi;
 #[cfg(target_os = "none")]
 mod btshare;
 
+mod osbatt;
+
 #[cfg(target_os = "none")]
 mod image {
     use core::cell::RefCell;
@@ -4270,6 +4272,29 @@ mod image {
     /// Wi-Fi's slot.
     static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
 
+    /// A battery reading in the card log (R707), a line a minute: the
+    /// trail to fit the gauge's curve to and to read a drain by.
+    #[inline(never)]
+    fn batt_log(r: crate::osbatt::Reading, now_ms: u64) {
+        let lv = rp_shell::battery_level(u16::try_from(r.mv).unwrap_or(u16::MAX));
+        if r.docked() {
+            let _ = writeln!(
+                RunLog,
+                "battery: {} mV (about {lv}%), on the dock's power, at {} s",
+                r.mv,
+                now_ms / 1000
+            );
+        } else {
+            let _ = writeln!(
+                RunLog,
+                "battery: {} mV (about {lv}%), {} mA from the battery, at {} s",
+                r.mv,
+                r.ma,
+                now_ms / 1000
+            );
+        }
+    }
+
     /// Wi-Fi once round the loop (R681): the Wireless app's asks (taken
     /// here when Bluetooth isn't there to read the queue), then the
     /// service's pass; whether the open program was told something. Out
@@ -6323,6 +6348,7 @@ mod image {
             crash(format_args!("no IRQs"))
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
+        let mut gauge = crate::osbatt::Gauge::new();
         let mut net: Option<Net> = None;
         // Since when the link to the PC has been down (`LINK_GRACE_MS`).
         let mut link_down_since: Option<u64> = None;
@@ -6950,6 +6976,34 @@ mod image {
                     let at = shell.pointer();
                     let (engine, mem) = gfx.two_d().parts();
                     bt_pointer(b, at, &mut engine.regs, mem);
+                }
+            }
+            // The battery (R707): read once a minute in steps, logged, the
+            // status bar's gauge and the low notice.
+            {
+                let c = match audio.as_mut() {
+                    Some((a, _)) => a.board_mut().cpld.as_mut(),
+                    None => spare_cpld.as_mut(),
+                };
+                if let Some(c) = c {
+                    use rp_drv_battmeter::{MUX_BITS, MUX_REG};
+                    let got = gauge.pass(
+                        now_ms,
+                        &mut |m| {
+                            let was = c.shadow(MUX_REG) & MUX_BITS;
+                            c.clear(MUX_REG, MUX_BITS);
+                            c.set(MUX_REG, m & MUX_BITS);
+                            was
+                        },
+                        &mut |cmd| touch.raw(cmd),
+                    );
+                    if let Some(r) = got {
+                        batt_log(r, now_ms);
+                        shell.set_battery(rp_shell::Battery {
+                            mv: u16::try_from(r.mv).unwrap_or(u16::MAX),
+                            docked: r.docked(),
+                        });
+                    }
                 }
             }
             // Wi-Fi (R681): its asks, the scan's channel, the session.

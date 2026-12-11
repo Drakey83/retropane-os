@@ -1254,6 +1254,11 @@ pub struct Shell {
     pressed: Option<Target>,
     time: Time,
     notice: Option<(&'static str, u32)>,
+    /// The battery as last read (R707), `None` until the first reading.
+    battery: Option<Battery>,
+    /// The low-battery notice given (again only after the dock's power or
+    /// a charge).
+    battery_warned: bool,
     now: u32,
     damage: [Rect; MAX_DAMAGE],
     damaged: usize,
@@ -1622,6 +1627,8 @@ macro_rules! shell_start {
             pressed: None,
             time: Time::default(),
             notice: None,
+            battery: None,
+            battery_warned: false,
             now: 0,
             damage: [Rect::default(); MAX_DAMAGE],
             damaged: 0,
@@ -3129,6 +3136,32 @@ impl Shell {
             return Some("the page behind Today");
         }
         None
+    }
+
+    /// The battery as the OS read it (R707): the status bar's gauge
+    /// filled, and below [`BATTERY_LOW_MV`] off the dock's power a notice,
+    /// once per drain.
+    pub fn set_battery(&mut self, b: Battery) {
+        if self.battery == Some(b) {
+            return;
+        }
+        let level = |b: Option<Battery>| b.map(|b| (battery_level(b.mv) / 10, b.docked));
+        if level(self.battery) != level(Some(b)) {
+            self.dirty(TITLE_CLOCK);
+        }
+        self.battery = Some(b);
+        if b.docked || b.mv > BATTERY_LOW_MV + 100 {
+            self.battery_warned = false;
+        } else if b.mv < BATTERY_LOW_MV && !self.battery_warned {
+            self.battery_warned = true;
+            self.show_notice("Battery low: dock it");
+        }
+    }
+
+    /// The battery as last read.
+    #[must_use]
+    pub const fn battery(&self) -> Option<Battery> {
+        self.battery
     }
 
     fn show_notice(&mut self, what: &'static str) {
@@ -5996,16 +6029,33 @@ impl Shell {
         let hm = self.region.time(self.time.hour, self.time.minute, true);
         let w = ui.width(hm.as_bytes());
         f.text(right - w, 25, ui, TEXT, hm.as_bytes());
-        // Battery: not read yet, drawn as an outline.
+        // Battery: an outline, filled to its level once read (R707); on
+        // the dock's power the fill in the focus blue.
         let bx = right - w - 44;
+        let edge = if self.battery.is_some() { TEXT } else { DIM };
         f.push(Cmd::Outline {
             r: Rect::new(bx, 12, 28, 13),
-            color: DIM,
+            color: edge,
         });
         f.push(Cmd::Fill {
             r: Rect::new(bx + 28, 16, 3, 5),
-            color: DIM,
+            color: edge,
         });
+        if let Some(b) = self.battery {
+            let lv = battery_level(b.mv);
+            let fw = (24 * u16::from(lv)).div_ceil(100).max(1);
+            let color = if b.docked {
+                FOCUS
+            } else if b.mv < BATTERY_LOW_MV {
+                0xFFD0_3A2A
+            } else {
+                TEXT
+            };
+            f.push(Cmd::Fill {
+                r: Rect::new(bx + 2, 14, fw, 9),
+                color,
+            });
+        }
         // Online through the dock: a ring with a dot (only when it is).
         let mut lx = bx;
         if self.dock {
@@ -6315,16 +6365,60 @@ pub(crate) fn upper(s: &str) -> Line {
     l
 }
 
+/// The battery as the OS reads it (R707).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    /// Its voltage, mV.
+    pub mv: u16,
+    /// On the dock's power (the battery's current line reads 0).
+    pub docked: bool,
+}
+
+/// Below this, off the dock's power, the low-battery notice (R707): about
+/// 10% of a lithium-ion cell's working range under the X51v's load.
+pub const BATTERY_LOW_MV: u16 = 3_620;
+
+/// A battery's level in percent from its voltage: a lithium-ion cell's
+/// curve under load, straight between these points (R707: a first curve,
+/// to be fitted to the X51v's own drains from the card log's minute
+/// trail; Dell's gauge's curve unread).
+#[must_use]
+pub fn battery_level(mv: u16) -> u8 {
+    const CURVE: [(u16, u8); 8] = [
+        (3_450, 0),
+        (3_620, 10),
+        (3_700, 20),
+        (3_760, 40),
+        (3_830, 60),
+        (3_920, 80),
+        (4_050, 95),
+        (4_150, 100),
+    ];
+    if mv <= CURVE[0].0 {
+        return 0;
+    }
+    for w in CURVE.windows(2) {
+        let ((v0, p0), (v1, p1)) = (w[0], w[1]);
+        if mv <= v1 {
+            let span = u32::from(v1 - v0);
+            let part = u32::from(mv - v0) * u32::from(p1 - p0) / span;
+            return p0 + part as u8;
+        }
+    }
+    100
+}
+
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 36] = [
+pub const NOTICES: [&str; 37] = [
     "40 at most",
     "64 at most",
     "Again: wireless off",
     "Again: wireless on",
     "App stopped: closed",
     "Asking your PC",
+    "Battery low: dock it",
     "Clipboard empty",
     "Keeps one place",
     "Key forgotten",

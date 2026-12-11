@@ -7996,3 +7996,31 @@ fn the_keyboard_button_puts_the_keyboard_away_and_brings_it_back() {
     drawn(&mut s);
     assert!(s.prog_field.is_some(), "the keyboard back");
 }
+
+/// R707 (kit os-0018: the X51v's battery died with no warning and nothing
+/// in the log): the gauge's level from the voltage, and the low notice
+/// once per drain, never on the dock's power.
+#[test]
+fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
+    assert_eq!(battery_level(3_300), 0);
+    assert_eq!(battery_level(4_200), 100);
+    assert!(battery_level(3_800) > battery_level(3_700));
+    let mut s = shell(false);
+    s.set_battery(Battery { mv: 3_900, docked: false });
+    assert_eq!(s.notice(), None);
+    s.set_battery(Battery { mv: 3_600, docked: true });
+    assert_eq!(s.notice(), None, "docked: charging, no warning");
+    s.set_battery(Battery { mv: 3_600, docked: false });
+    assert_eq!(s.notice(), Some("Battery low: dock it"));
+    let f = drawn(&mut s);
+    assert!(f.dirty().iter().any(|d| d.intersect(&TITLE_CLOCK) == TITLE_CLOCK));
+    // the notice gone, the battery lower still: not again
+    s.tick(s.now.wrapping_add(60_000));
+    s.set_battery(Battery { mv: 3_580, docked: false });
+    assert_ne!(s.notice(), Some("Battery low: dock it"));
+    // charged on the dock, then drained again: warned again
+    s.set_battery(Battery { mv: 4_000, docked: true });
+    s.tick(s.now.wrapping_add(60_000));
+    s.set_battery(Battery { mv: 3_590, docked: false });
+    assert_eq!(s.notice(), Some("Battery low: dock it"));
+}

@@ -418,6 +418,13 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
         Step::Wait
     }
 
+    /// One conversion with this control byte as it stands (the battery
+    /// meter's AUX readings, R707); finish with [`Self::read`] to power
+    /// down and re-arm the pen interrupt.
+    pub fn raw(&mut self, control: u8) -> u16 {
+        self.convert(control)
+    }
+
     /// One 12-bit conversion on `ch`, powered down after it.
     pub fn read(&mut self, ch: u8) -> u16 {
         self.read_pd(ch, pd::IDLE)

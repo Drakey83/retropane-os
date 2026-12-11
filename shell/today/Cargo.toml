@@ -34,6 +34,11 @@ rp-pim = { path = "../pim" }
 # App programs loaded from storage (`program`): the kernel's own PE loader.
 rp-kernel-pe = { path = "../../kernel/pe" }
 
+# The touch chip and the battery meter's scales (R707's reading, tested on
+# the PC too).
+rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
+rp-drv-battmeter = { path = "../../drivers/battmeter" }
+
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }
 rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
@@ -56,7 +61,6 @@ rp-kernel-os = { path = "../../kernel/os" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
-rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
