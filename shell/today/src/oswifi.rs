@@ -219,11 +219,12 @@ fn is_saved(saved: &[u32], name: &[u8]) -> bool {
 /// that isn't ours.
 #[optimize(size)]
 fn open_store(files: &mut dyn Files, room: &mut [u8]) -> Option<board::saved::Store> {
-    let key = rp_bt::bonds::device_key(files, None)?;
+    let key = rp_bt::bonds::device_key_read(files)?;
     let room = room.get_mut(..board::saved::FILE + 1)?;
+    // decrypted in place (no copy on the join's deep path to the card)
     let got = files
         .read(board::saved::PATH, room)
-        .and_then(|n| board::saved::Store::open(&key, &room[..n]));
+        .and_then(|n| board::saved::Store::open_in(&key, &mut room[..n]));
     room.fill(0);
     got
 }
@@ -745,12 +746,18 @@ impl Wifi {
             self.forget = None;
             return;
         };
+        // the sealed file edited where it is read (no store on the stack:
+        // this path goes on to the card's write, R681's stack rule)
         let at = self.room.len() - 2 * MAX_FRAME;
-        let mut st = open_store(files, &mut self.room[at..]).unwrap_or_default();
+        let (head, room) = self.room.split_at_mut(at);
+        let Some(file) = room.get_mut(..FILE + 1) else { return };
+        let len = files.read(PATH, file);
+        let Ok(file) = <&mut [u8; FILE]>::try_from(&mut file[..FILE]) else { return };
+        let mut st = board::saved::Edit::open(&key, file, len);
         if let Some(f) = self.forget.take() {
             let was = st.remove(named(&f));
             // the owner's own file: emptied, so it isn't joined again
-            let net_room = &mut self.room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+            let net_room = &mut head[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
             let in_file = files
                 .read(board::NETWORK_FILE, net_room)
                 .and_then(|n| board::network(&net_room[..n]))
@@ -768,26 +775,15 @@ impl Wifi {
             );
         }
         if let Some(n) = self.pending.take() {
-            st.put(n);
+            st.put(&n);
             let t = tag(n.name());
             if let Some(slot) = self.saved.iter_mut().skip(1).find(|s| **s == 0 || **s == t) {
                 *slot = t;
             }
         }
         let nonce: [u8; 12] = draw()[..12].try_into().unwrap_or([0; 12]);
-        let ok = match self.room[at..]
-            .get_mut(..FILE)
-            .and_then(|r| <&mut [u8; FILE]>::try_from(r).ok())
-        {
-            Some(f) => {
-                st.seal(&key, &nonce, f);
-                let ok = files.write(PATH, f);
-                f.fill(0);
-                ok
-            }
-            None => false,
-        };
-        st.wipe();
+        let ok = files.write(PATH, st.seal(&key, &nonce));
+        self.room[at..].fill(0);
         let _ = writeln!(
             RunLog,
             "wi-fi: the saved networks {}",
@@ -886,13 +882,19 @@ impl Wifi {
         files: &mut dyn Files,
         draw: &mut dyn FnMut() -> [u8; 32],
     ) -> Option<Result<(Secret, &'static [u8]), board::Refused>> {
+        // the sealed store's one passphrase, read where the file lies (no
+        // store made on the stack: this path goes on to the card, R681's
+        // stack rule)
         let at = self.room.len() - 2 * MAX_FRAME;
-        if let Some(mut st) = open_store(files, &mut self.room[at..]) {
-            let made = st.get(bss.name()).map(|n| {
-                let pass = n.pass();
-                board::secret(bss, (!pass.is_empty()).then_some(pass), self.sta, draw)
+        let sta = self.sta;
+        if let Some(key) = rp_bt::bonds::device_key_read(files) {
+            let room = &mut self.room[at..];
+            let made = room.get_mut(..board::saved::FILE + 1).and_then(|room| {
+                let n = files.read(board::saved::PATH, room)?;
+                let pass = board::saved::Store::find(&key, &mut room[..n], bss.name())?;
+                Some(board::secret(bss, (!pass.is_empty()).then_some(pass), sta, draw))
             });
-            st.wipe();
+            room.fill(0);
             if made.is_some() {
                 return made;
             }

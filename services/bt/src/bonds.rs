@@ -445,22 +445,42 @@ pub type Fresh<'a> = &'a mut dyn FnMut(&mut [u8]);
 /// wrong length is never replaced (that would orphan every bond): `None`.
 #[inline(never)]
 pub fn device_key(keep: &mut dyn Keep, fresh: Option<Fresh<'_>>) -> Option<[u8; KEY]> {
-    let mut k = [0u8; KEY];
-    let mut buf = [0u8; KEY + 1];
-    match keep.read(KEY_PATH, &mut buf) {
-        Some(KEY) => {
-            k.copy_from_slice(&buf[..KEY]);
-            return Some(k);
-        }
-        Some(_) => return None,
-        None => {}
+    match read_key(keep) {
+        Ok(k) => return Some(k),
+        Err(true) => return None,
+        Err(false) => {}
     }
+    let mut k = [0u8; KEY];
     let fill = fresh?;
     fill(&mut k);
     if k == [0; KEY] || !keep.write(KEY_PATH, &k) {
         return None;
     }
     Some(k)
+}
+
+/// The device key read, never made: `None` with none kept or one of the
+/// wrong length. A reader's call can't reach the card's write, so its
+/// stack path stays shallow (R681's stack rule: the OS's Wi-Fi reads the
+/// key on deep paths).
+#[inline(never)]
+pub fn device_key_read(keep: &mut dyn Keep) -> Option<[u8; KEY]> {
+    read_key(keep).ok()
+}
+
+/// The key file read: `Err(true)` one of the wrong length, `Err(false)`
+/// none.
+fn read_key(keep: &mut dyn Keep) -> Result<[u8; KEY], bool> {
+    let mut buf = [0u8; KEY + 1];
+    match keep.read(KEY_PATH, &mut buf) {
+        Some(KEY) => {
+            let mut k = [0u8; KEY];
+            k.copy_from_slice(&buf[..KEY]);
+            Ok(k)
+        }
+        Some(_) => Err(true),
+        None => Err(false),
+    }
 }
 
 /// The store kept under `key`; an empty one if there's no file, and
@@ -807,6 +827,7 @@ mod tests {
         // made once: the next call reads it, never makes another
         assert_eq!(device_key(&mut m, Some(&mut fresh)), Some(k));
         assert_eq!(device_key(&mut m, None), Some(k));
+        assert_eq!(device_key_read(&mut m), Some(k));
         assert_eq!(load(&mut m, &k), Ok(Store::new()));
         let mut s = Store::new();
         s.add(pad());

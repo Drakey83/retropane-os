@@ -207,8 +207,11 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.rp-usb-msc]
 opt-level = "z"
+# "s", not "z" (R690, 2026-12-11): at "z" the loader's deepest stack path
+# grew past the stack rule's 75% (the loader's main 7,088 -> 9,808 B a
+# frame, the MTP copy's frames ~550 B more): 24,208 B, 73%, at "s".
 [profile.release.package.rp-usb-mtp]
-opt-level = "z"
+opt-level = "s"
 [profile.release.package.rp-drv-cpld]
 opt-level = "z"
 # Bluetooth's control path (ADR-0033, R667): HCI, L2CAP, SDP, pairing,
@@ -271,8 +274,11 @@ opt-level = "z"
 # file systems it links are compiled here, in its crate, so this is what
 # builds them for size. Its hot paths (memcpy, the FIFOs' DMA) don't depend
 # on it.
+# "s", not "z" (R690, 2026-12-11): at "z" the loader's deepest stack path
+# grew past the stack rule's 75% (the loader's main 7,088 -> 9,808 B a
+# frame, the MTP copy's frames ~550 B more): 24,208 B, 73%, at "s".
 [profile.release.package.rp-loader]
-opt-level = "z"
+opt-level = "s"
 # The kernel image's own crate is bring-up and test-harness code (cold); the
 # kernel libraries it links (kernel/mm, kernel/lz4) keep opt-level 3.
 [profile.release.package.rp-kernel]

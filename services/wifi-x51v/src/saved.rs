@@ -205,35 +205,52 @@ impl Store {
     pub fn open(key: &[u8; aead::KEY], file: &[u8]) -> Option<Self> {
         let f: &[u8; FILE] = file.try_into().ok()?;
         let mut copy = *f;
-        let (head, rest) = copy.split_at_mut(MAGIC.len() + NONCE);
-        if &head[..MAGIC.len()] != MAGIC {
-            return None;
-        }
-        let nonce: [u8; NONCE] = head[MAGIC.len()..].try_into().ok()?;
-        let (body, tag) = rest.split_at_mut(BODY);
-        let tag: [u8; TAG] = (&*tag).try_into().ok()?;
-        if !aead::open(key, &nonce, head, body, &tag) {
-            return None;
-        }
-        let mut s = Self::new();
-        let mut k = 0;
-        for e in body.as_chunks::<ENTRY>().0 {
-            let hidden = e[0] & HIDDEN != 0;
-            let (nl, pl) = (usize::from(e[0] & !HIDDEN), usize::from(e[1 + NAME]));
-            if nl == 0 {
-                continue;
+        Self::open_in(key, &mut copy)
+    }
+
+    /// [`Self::open`] in place: `file` decrypted where it lies (no copy
+    /// on the stack: the join's path to the card is deep, R681's stack
+    /// rule), then wiped.
+    #[must_use]
+    pub fn open_in(key: &[u8; aead::KEY], file: &mut [u8]) -> Option<Self> {
+        let got = body_in(key, file).and_then(|body| {
+            let mut s = Self::new();
+            let mut k = 0;
+            for e in body.as_chunks::<ENTRY>().0 {
+                match entry(e) {
+                    Err(()) => return None,
+                    Ok(None) => {}
+                    Ok(Some(n)) => {
+                        s.nets[k] = Some(n);
+                        k += 1;
+                    }
+                }
             }
-            if nl > NAME || pl > PASS {
-                body.fill(0);
+            Some(s)
+        });
+        file.fill(0);
+        got
+    }
+
+    /// The passphrase kept for `name`, read from `file` decrypted in place
+    /// (the caller wipes `file`): no store made, nothing copied (the join
+    /// reads one passphrase; R681's stack rule). `None`: not ours whole,
+    /// or `name` not kept.
+    #[must_use]
+    pub fn find<'f>(key: &[u8; aead::KEY], file: &'f mut [u8], name: &[u8]) -> Option<&'f [u8]> {
+        let body = body_in(key, file)?;
+        let mut at = None;
+        for (i, e) in body.as_chunks::<ENTRY>().0.iter().enumerate() {
+            let nl = usize::from(e[0] & !HIDDEN);
+            if nl > NAME || usize::from(e[1 + NAME]) > PASS {
                 return None;
             }
-            if let Some(n) = Net::new(&e[1..=nl], &e[2 + NAME..2 + NAME + pl]) {
-                s.nets[k] = Some(n.with_hidden(hidden));
-                k += 1;
+            if nl > 0 && &e[1..=nl] == name {
+                at = Some(i);
             }
         }
-        body.fill(0);
-        Some(s)
+        let e = &body[at? * ENTRY..][..ENTRY];
+        Some(&e[2 + NAME..2 + NAME + usize::from(e[1 + NAME])])
     }
 
     /// Every passphrase's bytes wiped.
@@ -247,6 +264,98 @@ impl Store {
         }
         self.nets = [None; MAX];
     }
+}
+
+/// The sealed file edited where it lies (the OS's JOIN and FORGET): opened
+/// in place, entries put and removed in its body, sealed in place under a
+/// fresh nonce. No [`Store`] on the stack: the OS's path from here to the
+/// card's write is deep (R681's stack rule).
+pub struct Edit<'f> {
+    file: &'f mut [u8; FILE],
+}
+
+impl<'f> Edit<'f> {
+    /// `file` (`len` bytes read from the card, `None` if none) opened under
+    /// `key`; one not ours whole is started empty, as a lost store is.
+    #[must_use]
+    pub fn open(key: &[u8; aead::KEY], file: &'f mut [u8; FILE], len: Option<usize>) -> Self {
+        if len != Some(FILE) || body_in(key, file).is_none() {
+            file.fill(0);
+        }
+        Self { file }
+    }
+
+    fn body(&mut self) -> &mut [u8] {
+        &mut self.file[MAGIC.len() + NONCE..][..BODY]
+    }
+
+    /// The network named `name` forgotten, the rest closed up oldest
+    /// first; whether one was.
+    pub fn remove(&mut self, name: &[u8]) -> bool {
+        let body = self.body();
+        let Some(i) = body.as_chunks::<ENTRY>().0.iter().position(|e| {
+            let nl = usize::from(e[0] & !HIDDEN);
+            nl > 0 && nl <= NAME && &e[1..=nl] == name
+        }) else {
+            return false;
+        };
+        body.copy_within((i + 1) * ENTRY.., i * ENTRY);
+        body[BODY - ENTRY..].fill(0);
+        true
+    }
+
+    /// `net` kept newest: one of its name replaced, the oldest given way
+    /// when full ([`Store::put`]'s order).
+    pub fn put(&mut self, net: &Net) {
+        self.remove(net.name());
+        let body = self.body();
+        if body[BODY - ENTRY] != 0 {
+            body.copy_within(ENTRY.., 0);
+            body[BODY - ENTRY..].fill(0);
+        }
+        if let Some(e) = body.as_chunks_mut::<ENTRY>().0.iter_mut().find(|e| e[0] == 0) {
+            e[0] = net.name_len | if net.hidden { HIDDEN } else { 0 };
+            e[1..=NAME].copy_from_slice(&net.name);
+            e[1 + NAME] = net.pass_len;
+            e[2 + NAME..].copy_from_slice(&net.pass);
+        }
+    }
+
+    /// Sealed in place under `key` with `nonce`: the file to write.
+    pub fn seal(self, key: &[u8; aead::KEY], nonce: &[u8; NONCE]) -> &'f [u8; FILE] {
+        let (head, rest) = self.file.split_at_mut(MAGIC.len() + NONCE);
+        head[..MAGIC.len()].copy_from_slice(MAGIC);
+        head[MAGIC.len()..].copy_from_slice(nonce);
+        let (body, tag) = rest.split_at_mut(BODY);
+        tag.copy_from_slice(&aead::seal(key, nonce, head, body));
+        self.file
+    }
+}
+
+/// `file`'s body decrypted in place under `key`, if `file` is ours whole.
+fn body_in<'f>(key: &[u8; aead::KEY], file: &'f mut [u8]) -> Option<&'f mut [u8]> {
+    let f: &mut [u8; FILE] = file.try_into().ok()?;
+    let (head, rest) = f.split_at_mut(MAGIC.len() + NONCE);
+    if &head[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    let nonce: [u8; NONCE] = head[MAGIC.len()..].try_into().ok()?;
+    let (body, tag) = rest.split_at_mut(BODY);
+    let tag: [u8; TAG] = (&*tag).try_into().ok()?;
+    aead::open(key, &nonce, head, body, &tag).then_some(body)
+}
+
+/// One entry read: `Ok(None)` empty, `Err` damaged.
+fn entry(e: &[u8; ENTRY]) -> Result<Option<Net>, ()> {
+    let hidden = e[0] & HIDDEN != 0;
+    let (nl, pl) = (usize::from(e[0] & !HIDDEN), usize::from(e[1 + NAME]));
+    if nl == 0 {
+        return Ok(None);
+    }
+    if nl > NAME || pl > PASS {
+        return Err(());
+    }
+    Ok(Net::new(&e[1..=nl], &e[2 + NAME..2 + NAME + pl]).map(|n| n.with_hidden(hidden)))
 }
 
 #[cfg(test)]
@@ -293,6 +402,64 @@ mod tests {
         assert_eq!(h.name(), &long[..]);
         assert!(!back.get(b"Home").unwrap().hidden());
         assert!(format!("{h:?}").ends_with(", hidden)"));
+    }
+
+    #[test]
+    fn one_passphrase_is_found_in_place_and_a_changed_file_gives_none() {
+        let mut s = Store::new();
+        s.put(net("Home", "correct horse battery"));
+        s.put(net("Cafe", ""));
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let mut g = f;
+        assert_eq!(Store::find(&K, &mut g, b"Home"), Some(&b"correct horse battery"[..]));
+        let mut g = f;
+        assert_eq!(Store::find(&K, &mut g, b"Cafe"), Some(&b""[..]));
+        let mut g = f;
+        assert_eq!(Store::find(&K, &mut g, b"Attic"), None);
+        let mut g = f;
+        g[30] ^= 1;
+        assert_eq!(Store::find(&K, &mut g, b"Home"), None);
+        assert_eq!(Store::find(&[1; aead::KEY], &mut f.clone(), b"Home"), None);
+        let mut g = f;
+        assert_eq!(Store::open_in(&K, &mut g), Some(s));
+        assert!(g.iter().all(|&b| b == 0), "wiped after");
+    }
+
+    #[test]
+    fn an_edit_in_place_seals_what_the_store_would() {
+        // the same edits by Store and by Edit: the same sealed bytes
+        let mut s = Store::new();
+        for i in 0..MAX as u8 {
+            s.put(net(&format!("N{i}"), ""));
+        }
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let mut g = f;
+        let mut e = Edit::open(&K, &mut g, Some(FILE));
+        s.remove(b"N3");
+        assert!(e.remove(b"N3"));
+        assert!(!e.remove(b"N3"));
+        let h = Net::new(b"Attic", b"correct horse").unwrap().with_hidden(true);
+        s.put(h);
+        e.put(&h);
+        s.put(net("Late", "12345678"));
+        e.put(&net("Late", "12345678"));
+        s.put(net("N5", ""));
+        e.put(&net("N5", ""));
+        let sealed = *e.seal(&K, &[3; NONCE]);
+        let mut want = [0u8; FILE];
+        s.seal(&K, &[3; NONCE], &mut want);
+        assert_eq!(sealed, want);
+        assert_eq!(Store::open(&K, &sealed).unwrap(), s);
+        // nothing on the card, or a file not ours: started empty
+        let mut g = [7u8; FILE];
+        let e = Edit::open(&K, &mut g, None);
+        assert_eq!(Store::open(&K, e.seal(&K, &N)).unwrap(), Store::new());
+        let mut g = f;
+        g[40] ^= 1;
+        let e = Edit::open(&K, &mut g, Some(FILE));
+        assert_eq!(Store::open(&K, e.seal(&K, &N)).unwrap(), Store::new());
     }
 
     #[test]

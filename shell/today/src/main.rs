@@ -3340,7 +3340,7 @@ mod image {
         };
         let b = bt_make(room)?;
         let mut files = OsFiles(card);
-        b.key = bonds::device_key(&mut files, None);
+        b.key = bonds::device_key_read(&mut files);
         let Some(key) = b.key else {
             let _ = writeln!(
                 RunLog,
