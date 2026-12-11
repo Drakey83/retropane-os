@@ -439,7 +439,7 @@ is measured yet; no frame rate is promised before the evaluation.
   - [ ] 7d. Collision and movement on the cooked integer hulls
   - [ ] 7f. Sound mixed in integers with iWMMXt into the OS mixer
 - [ ] 7h. **The whole-campaign test** (the owner, 2026-12-11: "make that whole-campaign test", for a frame rate he can honestly advertise; [design/hl-campaign-test.md](design/hl-campaign-test.md)): the owner's real play of all 98 campaign maps on tape (R624), replayed on the X51v with the whole game running, average, 1% low and time under 20 fps per map, chapter and campaign, every kit. Steps:
-  - [ ] 7h1. The streaming replay (`rp_port::tape::Replay` from a file in pieces), guard tests against the whole-tape replay
+  - [x] 7h1. The streaming replay (`rp_port::tape::Stream` over a `Feed`, a window of a few KiB), guard tests against the whole-tape replay *(2026-12-11: every window from 133 B to 4 KiB and pieces from 1 B match the whole tape record for record; a leave names the whole tape's offset; cut and garbage tapes end safely)*
   - [ ] 7h2. The starting save (and the autosaves) kept with the tape when a recording starts
   - [ ] 7h3. The runner's replay mode (`-rpreplay`): game clock from the tape, real frame times by the CPU's timer, writes only in the tape's folder; checked in the emulator on a tape recorded there
   - [ ] 7h4. The campaign manifest and `cargo xtask hl-campaign` (every campaign map covered or said missing; the tapes replayed unattended)

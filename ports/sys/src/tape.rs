@@ -891,6 +891,201 @@ impl<'t> Replay<'t> {
     }
 }
 
+/// Where a [`Stream`] reads its tape from, in order: a file of the card on
+/// the X51v (the whole-campaign test's replay, hl-campaign-test.md), a
+/// slice in a test.
+pub trait Feed {
+    /// The tape's next bytes into `buf`: how many (`0` at its end).
+    fn read(&mut self, buf: &mut [u8]) -> usize;
+}
+
+/// The longest record but the command line: a call byte and at most nine
+/// numbers of at most ten bytes each fall well inside it (a poll's is the
+/// longest, about 25). A stream keeps this much ahead, so no record is cut
+/// by a refill.
+pub const RECORD_MAX: usize = 128;
+
+/// A tape played back from a [`Feed`] through a window of `buf` (a few KiB:
+/// a sitting's tape is several MB, and the game needs the RAM), answering
+/// exactly as [`Replay`] answers the whole tape: each call runs `Replay`'s
+/// own code over the window.
+pub struct Stream<'b, F: Feed> {
+    buf: &'b mut [u8],
+    /// The window's bytes held, and where the next record starts in it.
+    len: usize,
+    p: usize,
+    /// The feed gave its last byte.
+    end: bool,
+    last_us: u64,
+    left: Option<Left>,
+    /// The tape's offset of the window's first byte (for [`Left::at`]).
+    base: usize,
+    feed: F,
+}
+
+impl<'b, F: Feed> Stream<'b, F> {
+    /// The tape from `feed`, through `buf` (at least [`RECORD_MAX`] bytes
+    /// past the command line); `None` without its header.
+    pub fn new(mut feed: F, buf: &'b mut [u8]) -> Option<Self> {
+        if buf.len() < MAGIC.len() + RECORD_MAX {
+            return None;
+        }
+        let mut len = 0;
+        while len < buf.len() {
+            let n = feed.read(&mut buf[len..]);
+            if n == 0 {
+                break;
+            }
+            len += n;
+        }
+        (buf.get(..MAGIC.len()) == Some(&MAGIC[..])).then_some(Self {
+            end: len < buf.len(),
+            buf,
+            len,
+            p: MAGIC.len(),
+            last_us: 0,
+            left: None,
+            base: 0,
+            feed,
+        })
+    }
+
+    /// At least [`RECORD_MAX`] bytes ahead, or all that is left: the read
+    /// part let go, the rest moved to the front, the feed asked for more.
+    fn fill(&mut self) {
+        if self.end || self.len - self.p >= RECORD_MAX {
+            return;
+        }
+        self.buf.copy_within(self.p..self.len, 0);
+        self.base += self.p;
+        self.len -= self.p;
+        self.p = 0;
+        while self.len < self.buf.len() {
+            let n = self.feed.read(&mut self.buf[self.len..]);
+            if n == 0 {
+                self.end = true;
+                break;
+            }
+            self.len += n;
+        }
+    }
+
+    /// `f` run by [`Replay`] over the window, its place carried back.
+    fn run<T>(&mut self, f: impl FnOnce(&mut Replay<'_>) -> T) -> T {
+        self.fill();
+        let mut r = Replay {
+            t: &self.buf[..self.len],
+            p: self.p,
+            last_us: self.last_us,
+            left: self.left,
+        };
+        let out = f(&mut r);
+        self.p = r.p;
+        self.last_us = r.last_us;
+        if self.left.is_none()
+            && let Some(mut l) = r.left
+        {
+            l.at += self.base;
+            self.left = Some(l);
+        }
+        out
+    }
+
+    /// Where the program first left the tape, if it did (its offset in
+    /// the whole tape).
+    #[must_use]
+    pub const fn left(&self) -> Option<Left> {
+        self.left
+    }
+
+    /// Every record read.
+    #[must_use]
+    pub const fn done(&self) -> bool {
+        self.end && self.p >= self.len
+    }
+
+    /// A time (`now_us`, `clock_us`).
+    pub fn time(&mut self) -> Option<u64> {
+        self.run(|r| r.time())
+    }
+
+    /// `input_poll`'s answer.
+    pub fn poll(&mut self) -> Option<Result<Option<Event>, Errno>> {
+        self.run(|r| r.poll())
+    }
+
+    /// The command line, if the tape starts with it and it fits the
+    /// window.
+    pub fn args(&mut self) -> Option<alloc_free::Words<'_>> {
+        self.fill();
+        let mut r = Replay {
+            t: &self.buf[..self.len],
+            p: self.p,
+            last_us: self.last_us,
+            left: self.left,
+        };
+        let from = r.p;
+        r.args()?;
+        let to = r.p;
+        if r.left.is_some() {
+            return None;
+        }
+        self.p = to;
+        // the words again, over the window as it stands
+        let mut again = Replay {
+            t: &self.buf[..self.len],
+            p: from,
+            last_us: 0,
+            left: None,
+        };
+        again.args()
+    }
+
+    /// `stat`'s answer.
+    pub fn stat(&mut self) -> Option<Result<FileStat, Errno>> {
+        self.run(|r| r.stat())
+    }
+
+    /// `dir_next`'s answer.
+    pub fn dir_next(&mut self) -> Option<Result<Option<(usize, bool)>, Errno>> {
+        self.run(|r| r.dir_next())
+    }
+
+    /// Any other call's answer.
+    pub fn answer(&mut self, call: Call) -> Option<Result<u64, Errno>> {
+        self.run(|r| r.answer(call))
+    }
+
+    /// The next record with its answer, whatever its call (see
+    /// [`Replay::next_record`]).
+    pub fn next_record(&mut self) -> Option<Record> {
+        self.run(|r| r.next_record())
+    }
+
+    /// The next record read past (see [`Replay::next_any`]).
+    pub fn next_any(&mut self) -> Option<(Call, bool)> {
+        self.run(|r| r.next_any())
+    }
+}
+
+/// A [`Feed`] over a slice, in pieces of at most `step` bytes a read (the
+/// tests' card: short reads at every edge).
+pub struct SliceFeed<'s> {
+    /// What is left to give.
+    pub rest: &'s [u8],
+    /// The most one read gives.
+    pub step: usize,
+}
+
+impl Feed for SliceFeed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let n = buf.len().min(self.rest.len()).min(self.step.max(1));
+        buf[..n].copy_from_slice(&self.rest[..n]);
+        self.rest = &self.rest[n..];
+        n
+    }
+}
+
 /// The command line's words read from a tape without a heap.
 pub mod alloc_free {
     /// The words, one at a time.
@@ -1122,6 +1317,146 @@ mod tests {
         assert!(r.done());
         assert!(kinds.iter().all(|c| !is_file_call(*c)), "{kinds:?}");
         assert_eq!(kinds.last(), Some(&Call::GfxFrame));
+    }
+
+    /// A long tape with every kind of record (a sitting's, in small): the
+    /// command line, then many frames of the calls `play` makes.
+    fn long_tape() -> Vec<u8> {
+        let mut dev = Dev {
+            us: 1_000_000_000_000,
+        };
+        let mut mem = Mem(Vec::new(), usize::MAX);
+        {
+            let mut t = Taped::new(&mut dev, &mut mem).keeping_files();
+            t.args(&[b"xash", b"-rpdemo", b"c1a0e-sitting", b"+map", b"c1a0e"]);
+            for _ in 0..200 {
+                play(&mut t);
+                t.gfx_frame(&[]).ok();
+            }
+        }
+        mem.0
+    }
+
+    #[test]
+    fn a_streamed_replay_answers_as_the_whole_tape_at_every_window_and_piece() {
+        let tape = long_tape();
+        let mut whole = Replay::new(&tape).unwrap();
+        let words: Vec<Vec<u8>> = whole.args().unwrap().map(<[u8]>::to_vec).collect();
+        let mut want = Vec::new();
+        while let Some(r) = whole.next_record() {
+            want.push(r);
+        }
+        assert!(whole.done() && want.len() > 3_000, "{}", want.len());
+        // windows from the smallest allowed up, pieces from one byte (a
+        // refill's every edge) to more than the window
+        for window in [MAGIC.len() + RECORD_MAX, 200, 333, 4096] {
+            for step in [1, 7, 64, 1000, usize::MAX] {
+                let mut buf = std::vec![0u8; window];
+                let feed = SliceFeed { rest: &tape, step };
+                let mut s = Stream::new(feed, &mut buf).unwrap();
+                let got: Vec<Vec<u8>> = s.args().unwrap().map(<[u8]>::to_vec).collect();
+                assert_eq!(got, words, "window {window}, step {step}");
+                let mut n = 0;
+                while let Some(r) = s.next_record() {
+                    assert_eq!(
+                        Some(&r),
+                        want.get(n),
+                        "record {n}, window {window}, step {step}"
+                    );
+                    n += 1;
+                }
+                assert_eq!(n, want.len(), "window {window}, step {step}");
+                assert!(s.done() && s.left().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_streamed_replay_stops_where_the_program_leaves_and_names_the_whole_tapes_offset() {
+        let tape = long_tape();
+        let mut whole = Replay::new(&tape).unwrap();
+        let mut buf = std::vec![0u8; 256];
+        let mut s = Stream::new(
+            SliceFeed {
+                rest: &tape,
+                step: 50,
+            },
+            &mut buf,
+        )
+        .unwrap();
+        whole.args().unwrap();
+        s.args().unwrap();
+        // well past the first window: the same records, then a call the
+        // tape doesn't hold
+        for _ in 0..1_500 {
+            assert_eq!(s.next_record(), whole.next_record());
+        }
+        assert_eq!(s.answer(Call::SndClose), None);
+        assert_eq!(whole.answer(Call::SndClose), None);
+        assert_eq!(s.left(), whole.left());
+        assert!(s.left().unwrap().at > 256, "the offset in the whole tape");
+        assert_eq!(s.time(), None, "every call after it gets nothing");
+    }
+
+    #[test]
+    fn a_damaged_or_short_tape_streams_safely() {
+        let tape = long_tape();
+        let mut buf = std::vec![0u8; 512];
+        // no header; too small a window
+        assert!(
+            Stream::new(
+                SliceFeed {
+                    rest: &tape[1..],
+                    step: 9
+                },
+                &mut buf
+            )
+            .is_none()
+        );
+        let mut small = std::vec![0u8; RECORD_MAX];
+        assert!(
+            Stream::new(
+                SliceFeed {
+                    rest: &tape,
+                    step: 9
+                },
+                &mut small
+            )
+            .is_none()
+        );
+        // cut anywhere: reading never panics and ends
+        for cut in [6, 40, 41, 300, 1_000, tape.len() - 1] {
+            let mut s = Stream::new(
+                SliceFeed {
+                    rest: &tape[..cut],
+                    step: 13,
+                },
+                &mut buf,
+            )
+            .unwrap();
+            let _ = s.args();
+            let mut n = 0;
+            while s.next_record().is_some() {
+                n += 1;
+                assert!(n < 100_000);
+            }
+        }
+        // garbage after the header: every byte value as a call
+        let mut bad = MAGIC.to_vec();
+        bad.extend((0..=255u8).cycle().take(5_000));
+        let mut s = Stream::new(
+            SliceFeed {
+                rest: &bad,
+                step: 3,
+            },
+            &mut buf,
+        )
+        .unwrap();
+        let mut n = 0;
+        while s.next_any().is_some() {
+            n += 1;
+            assert!(n < 100_000);
+        }
     }
 
     #[test]
