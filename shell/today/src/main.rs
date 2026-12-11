@@ -4091,6 +4091,11 @@ mod image {
             wifi: crate::oswifi::is_on(),
             bt: b.port.is_some(),
         });
+        // the network joined, as Wireless and Home's pages show it (told
+        // only as it happens otherwise)
+        if let rp_app::radio::WifiNow::Joined { name, len, addr } = shell.radios().wifi {
+            shell.radio_note(Note::WifiJoined { name, len, addr });
+        }
         let connected = b.svc.connected().map(|c| c.0);
         for (i, bond) in b.svc.host.bonds.iter().enumerate() {
             let mut name = [0u8; 32];

@@ -570,3 +570,71 @@ fn nothing_drawn_leaves_the_window() {
         }
     }
 }
+
+/// R682: System's Wi-Fi and Bluetooth tiles and Games' ready card read
+/// the radios live: the network joined, the devices connected, the
+/// controller and the headset by name; a row opens Bluetooth.
+#[test]
+fn system_and_games_show_the_radios_as_they_are() {
+    use rp_app::radio::{Kind, Note};
+    let name = |s: &[u8]| {
+        let mut n = [0u8; 32];
+        n[..s.len()].copy_from_slice(s);
+        (n, s.len() as u8)
+    };
+    let mut p = on(SYSTEM);
+    let t = texts(&draw(&mut p));
+    assert!(
+        t.iter().filter(|s| s.as_slice() == b"OFF").count() >= 2,
+        "both off at first"
+    );
+    let cx = ctx(0);
+    p.radio(
+        Note::Radios {
+            wifi: true,
+            bt: true,
+        },
+        &cx,
+    );
+    let (n, len) = name(b"Home");
+    assert_eq!(
+        p.radio(
+            Note::WifiJoined {
+                name: n,
+                len,
+                addr: [192, 168, 1, 9]
+            },
+            &cx
+        ),
+        Reply::Redraw
+    );
+    for (id, s, kind) in [
+        (0x80, &b"Pad"[..], Kind::Controller),
+        (0x81, b"A50", Kind::Headset),
+    ] {
+        let (n, len) = name(s);
+        p.radio(
+            Note::Found {
+                id,
+                name: n,
+                len,
+                kind,
+                paired: true,
+                connected: true,
+            },
+            &cx,
+        );
+    }
+    let t = texts(&draw(&mut p));
+    assert!(t.iter().any(|s| s.as_slice() == b"Home"), "{t:?}");
+    assert!(t.iter().any(|s| s.as_slice() == b"2 DEVICES"), "{t:?}");
+    let mut g = on(GAMES);
+    g.air = p.air;
+    let t = texts(&draw(&mut g));
+    assert!(t.iter().any(|s| s.as_slice() == b"Pad"), "{t:?}");
+    assert!(t.iter().any(|s| s.as_slice() == b"A50"), "{t:?}");
+    assert!(matches!(
+        tap_on(&mut g, Hit::Ready(0)),
+        Reply::Open(Place::Bluetooth)
+    ));
+}

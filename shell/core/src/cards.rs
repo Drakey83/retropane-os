@@ -54,6 +54,12 @@ impl Shell {
         self.dirty(DOTS);
     }
 
+    /// The radios as the OS last saw them.
+    #[must_use]
+    pub const fn radios(&self) -> rp_app::radio::Now {
+        self.radios
+    }
+
     /// The radios as the OS sees them now (each pass; redrawn only on a
     /// change, and only while the Wireless card shows). Whether a frame
     /// is owed.

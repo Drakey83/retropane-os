@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, KeyState, TEXT};
+use rp_app::radio;
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{Change, Name, Place, System};
 use rp_app::{
@@ -179,6 +180,8 @@ pub enum Hit {
     /// System: a status key (Wi-Fi and Bluetooth open Wireless; the
     /// others have no driver yet).
     Status(u8),
+    /// Games' ready card's row `n` (the controller, the sound): Bluetooth.
+    Ready(u8),
     /// System: a SCREEN row (brightness, contrast, look): Settings opens.
     Screen(u8),
     /// System: all of Settings.
@@ -290,6 +293,7 @@ macro_rules! pages_start {
             chosen: None,
             change: None,
             said: $page,
+            air: Air::NONE,
         })
     };
 }
@@ -328,6 +332,82 @@ pub struct Pages {
     change: Option<Change>,
     /// The page last said in the run log ([`Program::log`]).
     said: u8,
+    /// The radios as the OS told them (R682: System's tiles and Games'
+    /// ready card read them live).
+    air: Air,
+}
+
+/// The radios as the OS tells an open program: on or off, the network
+/// joined, and the paired devices connected now.
+#[derive(Clone, Copy)]
+struct Air {
+    wifi: bool,
+    bt: bool,
+    /// The joined network's name.
+    net: Option<([u8; 32], u8)>,
+    /// Paired devices told: id, kind, connected, name.
+    devs: [Option<Told>; 6],
+}
+
+/// A paired device as told: id, kind, connected, name and its length.
+type Told = (u8, radio::Kind, bool, [u8; 32], u8);
+/// A ready card's row: title, note, value, target.
+type ReadyRow<'a> = (&'a [u8], &'a [u8], &'a [u8], Option<Hit>);
+
+impl Air {
+    const NONE: Self = Self {
+        wifi: false,
+        bt: false,
+        net: None,
+        devs: [None; 6],
+    };
+
+    /// The first connected device of `kind`'s name.
+    fn connected(&self, kind: radio::Kind) -> Option<&[u8]> {
+        self.devs
+            .iter()
+            .flatten()
+            .find(|d| d.1 == kind && d.2)
+            .map(|d| &d.3[..usize::from(d.4)])
+    }
+
+    /// How many are connected.
+    fn count(&self) -> u8 {
+        self.devs.iter().flatten().filter(|d| d.2).count() as u8
+    }
+
+    fn note(&mut self, n: radio::Note) -> bool {
+        match n {
+            radio::Note::Radios { wifi, bt } => {
+                self.wifi = wifi;
+                self.bt = bt;
+                if !wifi {
+                    self.net = None;
+                }
+            }
+            radio::Note::WifiJoined { name, len, .. } => self.net = Some((name, len.min(32))),
+            radio::Note::WifiLeft => self.net = None,
+            radio::Note::Found {
+                id,
+                name,
+                len,
+                kind,
+                paired: true,
+                connected,
+            } => {
+                let at = self
+                    .devs
+                    .iter()
+                    .position(|d| d.is_some_and(|d| d.0 == id))
+                    .or_else(|| self.devs.iter().position(Option::is_none));
+                if let Some(k) = at {
+                    self.devs[k] = Some((id, kind, connected, name, len.min(32)));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl Pages {
@@ -492,7 +572,7 @@ impl Pages {
             Hit::Event(_) => open(Place::App(0)),
             Hit::Task(_) => open(Place::App(2)),
             Hit::Status(1) => open(Place::App(rp_app::system::WIRELESS)),
-            Hit::Status(2) => open(Place::Bluetooth),
+            Hit::Status(2) | Hit::Ready(_) => open(Place::Bluetooth),
             Hit::Status(n) => open(Place::NotYet(Name::of(
                 STATUS.get(usize::from(n)).map_or(b"That", |s| s.0),
             ))),
@@ -816,8 +896,49 @@ impl Pages {
             b"Play",
             Hit::Play,
         );
-        Self::section(f, cx, top, 204, b"GAMES");
-        let grid = Rect::new(MARGIN, 228, WIDE, 184);
+        // READY TO PLAY (R682, the owner's "fuller" cards): what a game
+        // will play with, read live from the radios: the controller, where
+        // the sound goes, and Game Mode's memory. A row opens Bluetooth.
+        Self::section(f, cx, top, 204, b"READY TO PLAY");
+        let ready = Rect::new(MARGIN, 228, WIDE, 3 * kit::ROW + 8);
+        self.panel(f, cx, ready);
+        let air = self.air;
+        let pad = air.connected(radio::Kind::Controller);
+        let sound = air.connected(radio::Kind::Headset);
+        let rows: [ReadyRow; 3] = [
+            (
+                b"Controller",
+                pad.unwrap_or(b"None: the X51v's own keys and the screen"),
+                if pad.is_some() { b"CONNECTED" } else { b"PAIR" },
+                Some(Hit::Ready(0)),
+            ),
+            (
+                b"Sound",
+                sound.unwrap_or(b"The X51v's speaker"),
+                if sound.is_some() {
+                    b"HEADSET"
+                } else {
+                    b"SPEAKER"
+                },
+                Some(Hit::Ready(1)),
+            ),
+            (b"Memory", b"Game Mode: all 64 MB to the game", b"", None),
+        ];
+        for (k, (title, note, value, h)) in rows.into_iter().enumerate() {
+            let r = Rect::new(MARGIN, ready.y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
+            if let Some(h) = h {
+                self.spot_at(r, h);
+            }
+            if let Some(sr) = self.screen(r).filter(|sr| sr.h == r.h) {
+                if h.is_some() && self.fsel == h {
+                    kit::key(f, cx, sr, KeyState::On);
+                }
+                kit::row_words(f, cx, sr, 12, title, note, value, DIM);
+            }
+        }
+        let gy = ready.bottom() + 12;
+        Self::section(f, cx, top, gy, b"GAMES");
+        let grid = Rect::new(MARGIN, gy + 24, WIDE, 184);
         self.panel(f, cx, grid);
         for (k, (name, h)) in [
             (&b"Half-Life"[..], Hit::Game(0)),
@@ -1300,7 +1421,29 @@ impl Pages {
     fn system_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         Self::section(f, cx, top, 0, b"STATUS");
         let w = (WIDE - 3 * 8) / 4;
+        let mut b = [0u8; 16];
+        let air = self.air;
         for (k, (name, state)) in STATUS.iter().enumerate() {
+            // Wi-Fi and Bluetooth as they are now (R682); the others say
+            // plainly they have no driver yet.
+            let state: &[u8] = match k {
+                1 if !air.wifi => b"OFF",
+                1 => match &air.net {
+                    Some((n, l)) => &n[..usize::from(*l)],
+                    None => b"ON",
+                },
+                2 if !air.bt => b"OFF",
+                2 => match air.count() {
+                    0 => b"ON",
+                    1 => b"1 DEVICE",
+                    c => {
+                        b[0] = b'0' + c.min(9);
+                        b[1..9].copy_from_slice(b" DEVICES");
+                        &b[..9]
+                    }
+                },
+                _ => state,
+            };
             let r = Rect::new(MARGIN + k as u16 * (w + 8), 24, w, 88);
             let h = Hit::Status(k as u8);
             self.spot_at(r, h);
@@ -1317,15 +1460,20 @@ impl Pages {
                 TEXT,
                 name,
             );
-            let dw = cx.fonts.label.width(state).min(w);
-            Self::text(
+            let dw = cx.fonts.label.width(state).min(w - 8);
+            Self::fitted(
                 f,
                 top,
                 r.x + (w - dw) / 2,
                 r.y + 66,
                 cx.fonts.label,
-                DIM,
+                if matches!(state, b"OFF" | b"NOT YET") {
+                    DIM
+                } else {
+                    kit::painted(cx, FOCUS)
+                },
                 state,
+                w - 8,
             );
         }
         // SCREEN: the picture as it is now, read out (the owner's "fuller"
@@ -1670,6 +1818,14 @@ impl Program for Pages {
             return 0;
         }
         join(out, &[b"on ", PAGES[usize::from(self.page)].as_bytes()])
+    }
+
+    fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
+        if self.air.note(n) && matches!(self.page, GAMES | SYSTEM) {
+            Reply::Redraw
+        } else {
+            Reply::Nothing
+        }
     }
 
     fn system(&mut self, s: &System) -> Reply {

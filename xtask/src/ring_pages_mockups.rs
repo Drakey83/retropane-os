@@ -216,6 +216,72 @@ pub fn mocks() -> Vec<Mock> {
                 }),
             });
         }
+        // R682: Games and System with the radios live (a controller and
+        // the headset connected, Home joined), in the look as it ships.
+        for (page, key, what) in [
+            (
+                rp_app_home::GAMES,
+                "games",
+                "R682, Games fuller: READY TO PLAY reads the controller, where the sound goes and Game Mode's memory live",
+            ),
+            (
+                rp_app_home::SYSTEM,
+                "system",
+                "R682, System fuller: the Wi-Fi tile names the network joined, Bluetooth counts the devices connected",
+            ),
+        ] {
+            all.push(Mock {
+                name: Box::leak(format!("r682-{key}-live{suffix}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    rp_app::kit::set_plain(true);
+                    s.set_appearance(look);
+                    crate::emu::empty_organiser(s);
+                    s.give_pics(crate::emu::preview_pics());
+                    s.open_program(Box::leak(Box::new(Pages::opened(
+                        System::DEFAULT,
+                        rp_app::INTENT_PAGE + page,
+                    ))));
+                    answer_card(s);
+                    live_radios(s);
+                }),
+            });
+        }
     }
     all
+}
+
+/// The radios as a mock-up's OS tells them: both on, Home joined, a
+/// controller and the headset connected.
+fn live_radios(s: &mut rp_shell::Shell) {
+    use rp_app::radio::{Kind, Note};
+    let name = |t: &[u8]| {
+        let mut n = [0u8; 32];
+        n[..t.len()].copy_from_slice(t);
+        (n, t.len() as u8)
+    };
+    s.radio_note(Note::Radios {
+        wifi: true,
+        bt: true,
+    });
+    let (n, len) = name(b"Home");
+    s.radio_note(Note::WifiJoined {
+        name: n,
+        len,
+        addr: [192, 168, 1, 114],
+    });
+    for (id, t, kind) in [
+        (0x80, &b"Wireless Controller"[..], Kind::Controller),
+        (0x81, b"Headphones", Kind::Headset),
+    ] {
+        let (n, len) = name(t);
+        s.radio_note(Note::Found {
+            id,
+            name: n,
+            len,
+            kind,
+            paired: true,
+            connected: true,
+        });
+    }
 }

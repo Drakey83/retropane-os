@@ -630,6 +630,14 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         // the first, 0x80)
         w.note(rp_app::radio::Note::Paired);
         at_rest(&hands, "btsound-paired")?;
+        // the result page's Done: back to the list
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::PairKey(
+                rp_app_wireless::PairKey::Done,
+            ))?,
+        )?;
+        at_rest(&hands, "btsound-list")?;
         let mut n = [0u8; 32];
         let len = headset.len().min(32);
         n[..len].copy_from_slice(&headset.as_bytes()[..len]);
