@@ -4343,13 +4343,30 @@ impl Shell {
     ) -> Option<Action> {
         match e {
             Input::PenDown { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenDown { x, y }))
+                let a = self.program_event(rp_app::Event::PenDown { x, y });
+                self.apps.down_drew = matches!(a, Action::Redraw);
+                Some(a)
             }
             Input::PenMove { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenMove { x, y }))
+                let a = self.program_event(rp_app::Event::PenMove { x, y });
+                self.apps.down_drew |= matches!(a, Action::Redraw);
+                Some(a)
             }
+            // A lift the program answers with nothing, after a touch that
+            // drew (its press shown), is drawn anyway (R688: os-0016 had 4
+            // lifts in apps with no frame after a touch that drew, the
+            // owner's "buttons turning the wrong color randomly"): the
+            // program's press cleared on the lift reaches the screen. The
+            // draw is a difference of the lists, so nothing changed costs
+            // no blits.
             Input::PenUp { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenUp { x, y }))
+                let a = self.program_event(rp_app::Event::PenUp { x, y });
+                Some(if core::mem::take(&mut self.apps.down_drew) && matches!(a, Action::Nothing) {
+                    self.restate();
+                    Action::Redraw
+                } else {
+                    a
+                })
             }
             // The Start key from inside an app (the owner on the X51v,
             // 2026-11-15: "you cannot select the start menu with the

@@ -175,6 +175,9 @@ pub(crate) struct Apps {
     /// down on the banner (its lift is the banner's, wherever it is).
     press: Option<u8>,
     down_on_banner: bool,
+    /// The program's last pen-down changed what it drew (a press shown):
+    /// its lift is drawn whatever the program answers (R688).
+    pub(crate) down_drew: bool,
 }
 
 impl Apps {
@@ -196,6 +199,7 @@ impl Apps {
             sound_due: false,
             press: None,
             down_on_banner: false,
+            down_drew: false,
         }
     }
 

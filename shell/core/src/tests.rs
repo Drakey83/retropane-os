@@ -7839,3 +7839,54 @@ fn todays_slot_pages_through_the_chosen_cards() {
     assert_eq!(s.today_card(), TodayCard::Wireless);
     assert!(!s.targets().any(|t| t == Target::Cards));
 }
+
+/// A program that shows its press while the pen is down, clears it on the
+/// lift and answers the lift with nothing (as a tap that lands on no key).
+struct Presser(bool);
+
+impl rp_app::Program for Presser {
+    fn title(&self) -> &'static str {
+        "Presser"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: if self.0 { 0xFF20_60C0 } else { 0x8040_4040 },
+        });
+    }
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        match e {
+            rp_app::Event::PenDown { .. } => {
+                self.0 = true;
+                rp_app::Reply::Redraw
+            }
+            rp_app::Event::PenUp { .. } => {
+                self.0 = false;
+                rp_app::Reply::Nothing
+            }
+            _ => rp_app::Reply::Nothing,
+        }
+    }
+}
+
+/// R688 (os-0016: 4 lifts in apps with no frame after a touch that drew;
+/// the owner's "buttons turning the wrong color randomly"): a lift after a
+/// touch that drew is drawn whatever the program answers; a lift after a
+/// touch that drew nothing still costs nothing.
+#[test]
+fn a_press_shown_is_never_left_on_the_screen_by_a_silent_lift() {
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Presser(false))));
+    drawn(&mut s);
+    assert_eq!(s.input(Input::PenDown { x: 60, y: 120 }), Action::Redraw);
+    drawn(&mut s);
+    assert_eq!(s.input(Input::PenUp { x: 60, y: 120 }), Action::Redraw, "the press cleared reaches the screen");
+    drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    drawn(&mut s);
+    assert_eq!(s.input(Input::PenDown { x: 60, y: 120 }), Action::Nothing);
+    assert_eq!(s.input(Input::PenUp { x: 60, y: 120 }), Action::Nothing, "nothing drawn, nothing to draw");
+}
