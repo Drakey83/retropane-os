@@ -1288,7 +1288,7 @@ built-in radio by ADR-0033 P3 (a constant: rp-today carries none of it,
 the C115 audit row. The emulator's Half-Life headset walk was still
 converting models. Not yet run on the X51v.
 
-**Push, 2026-12-11 04:19 CST.** `cargo xtask ci` passed on 97ca2c48 (clean,
+**Push, 2026-12-11, between 04:19 and 04:56 CST (the push's own minute wasn't logged).** `cargo xtask ci` passed on 97ca2c48 (clean,
 in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
 `backup/main-2026-12-06`, the remote confirmed at 97ca2c48dca4. In it:
 R673's coexistence (the BRF6150 told Wi-Fi's channel, the ACX100's combo
