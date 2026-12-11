@@ -181,25 +181,36 @@ fn the_softkeys_name_the_pages_beside_and_turn_to_them_today_past_the_ends() {
     assert_eq!(key(&mut p, Key::SoftRight), Reply::Close);
 }
 
+/// R701 (the owner, kit os-0018: a swipe on a page "doesnt bring you to
+/// carousel view, it just goes to the next page"): a swipe lifts the
+/// carousel with the page beside in the glow, Today's way; a short one
+/// does nothing.
 #[test]
-fn a_swipe_turns_the_page_and_a_short_one_does_nothing() {
+fn a_swipe_lifts_the_carousel_on_the_page_beside_and_a_short_one_does_nothing() {
+    let card = |page: u8| Reply::Open(Place::Ring(page + 1));
     let mut p = on(MUSIC);
-    assert_eq!(swipe(&mut p, 400, 200), Reply::Redraw);
-    assert_eq!(p.page(), VIDEOS, "a swipe left shows the page on the right");
-    assert_eq!(swipe(&mut p, 100, 300), Reply::Redraw);
-    assert_eq!(p.page(), MUSIC);
-    swipe(&mut p, 300, 260);
-    assert_eq!(p.page(), MUSIC, "under the swipe's distance");
+    assert_eq!(
+        swipe(&mut p, 400, 200),
+        card(VIDEOS),
+        "a swipe left: the page on the right"
+    );
+    assert_eq!(swipe(&mut p, 100, 300), card(MUSIC - 1));
+    assert_eq!(p.page(), MUSIC, "the page itself unturned");
+    assert_eq!(
+        swipe(&mut p, 300, 260),
+        Reply::Redraw,
+        "under the swipe's distance"
+    );
     let mut p = on(GAMES);
     assert_eq!(
         swipe(&mut p, 100, 300),
-        Reply::Close,
+        Reply::Open(Place::Ring(0)),
         "Today is left of Games"
     );
     let mut p = on(SYSTEM);
     assert_eq!(
         swipe(&mut p, 400, 200),
-        Reply::Close,
+        Reply::Open(Place::Ring(0)),
         "Today is right of System"
     );
 }
@@ -272,12 +283,19 @@ fn every_page_s_every_target_is_reached_by_the_d_pad() {
 }
 
 #[test]
-fn the_d_pad_turns_the_page_past_a_side_s_last_target() {
+fn the_d_pad_past_a_side_s_last_target_lifts_the_carousel() {
     let mut p = on(GAMES);
     assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
     assert_eq!(p.focus(), Some(Hit::Play));
-    // Nothing right of Play: the page on the right.
-    assert_eq!(key(&mut p, Key::Right), Reply::Redraw);
+    // Nothing right of Play: the carousel, the page on the right in the
+    // glow (R701), D-pad and stylus alike.
+    assert_eq!(
+        key(&mut p, Key::Right),
+        Reply::Open(Place::Ring(APPLICATIONS + 1))
+    );
+    assert_eq!(p.page(), GAMES);
+    // The softkeys still turn straight to the page they name.
+    assert_eq!(key(&mut p, Key::SoftRight), Reply::Redraw);
     assert_eq!(p.page(), APPLICATIONS);
 }
 

@@ -1568,11 +1568,10 @@ impl Tasks {
             None => (b"Today", tint::TASKS),
         };
         let find = self.find;
-        let (name, sub): (&[u8], &[u8]) = if find {
-            (b"Search", b"Every list, the done ones too")
-        } else {
-            (name, b"Tap the circle when it's done")
-        };
+        // No line under the title: both only said what the page is (R663,
+        // the community's "useless subtitles/taglines"; the owner
+        // 2026-12-11, "you never fixed this").
+        let (name, sub): (&[u8], &[u8]) = if find { (b"Search", b"") } else { (name, b"") };
         // (A copy: the line is read while the rows are recorded.)
         let (typed, typed_n) = (self.line, self.line_n);
         let q = &typed[..typed_n];
@@ -1770,7 +1769,14 @@ impl Tasks {
             if self.revealed == Some(t.id) {
                 let words: [&[u8]; 3] = [b"TOMORROW", b"NEXT WEEK", b"DELETE"];
                 for (k, w) in words.iter().enumerate() {
-                    let a = Rect::new(r.right() - 3 * 98 + k as u16 * 98, r.y + 4, 94, r.h - 8);
+                    // clear of the card's rounded corner (R705; on the glass,
+                    // so the list scrolls by the 3D core, R702)
+                    let a = Rect::new(
+                        r.right() - kit::CORNER - 3 * 98 + 4 + k as u16 * 98,
+                        r.y + 4,
+                        94,
+                        r.h - 8,
+                    );
                     kit::key(
                         f,
                         cx,
@@ -1811,7 +1817,7 @@ impl Tasks {
                 kit::text(f, tr.x + 70, tr.y + 27, cx.fonts.ui, col, shown);
                 // The whole row is the key: a touch brings the time pad
                 // (to the minute, typed: timepad.rs says whose design).
-                let a = Rect::new(tr.right() - 112, tr.y + 4, 108, 32);
+                let a = Rect::new(tr.right() - kit::CORNER - 108, tr.y + 4, 108, 32);
                 kit::key(f, cx, a, kit::KeyState::Rest);
                 kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"SET TIME");
                 self.time_keys[0] = tr;
@@ -1870,9 +1876,9 @@ impl Tasks {
                     cx.fonts.ui,
                     col,
                     shown,
-                    rr.w - 86 - 120,
+                    rr.w - 86 - 128,
                 );
-                let a = Rect::new(rr.right() - 112, rr.y + 4, 108, 32);
+                let a = Rect::new(rr.right() - kit::CORNER - 108, rr.y + 4, 108, 32);
                 kit::key(f, cx, a, kit::KeyState::Rest);
                 kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"REPEAT...");
                 self.repeat_key = rr;

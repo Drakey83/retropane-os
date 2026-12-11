@@ -2660,3 +2660,324 @@ mod pages_glass {
         }
     }
 }
+
+#[cfg(test)]
+mod wireless_glass {
+    /// R702 (kit os-0018, 2026-12-11: Wireless scrolled at 8-20 fps, its
+    /// list by the 2D path for "glass", reason 9, 1,463 rows drawn a
+    /// frame): both of Wireless's pages keep every Aero card's lit pieces
+    /// in the 3D compose's slots at every scroll.
+    #[test]
+    fn wireless_composes_with_its_glass_at_every_scroll() {
+        use rp_app::Program;
+        use rp_draw::{Cmd, Frame};
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
+        let cx = super::mock_ctx();
+        for bt in [false, true] {
+            let mut w = Box::new(super::hero_sample(rp_app_wireless::Hero::Gauge, bt));
+            let mut f = Box::new(Frame::new());
+            let mut last = None;
+            for k in 0..60 {
+                f.clear();
+                w.draw(&mut f, &cx);
+                let Some((win, off)) = f.moving() else {
+                    panic!("bt {bt}: no moving list (step {k})");
+                };
+                let area = area_of(win).expect("an area");
+                let mut out = [Piece::default(); LITS];
+                if lit_pieces(&f, area, &mut out).is_err() {
+                    // say which: a card cut by the sides, the count, or
+                    // something plain over the glass
+                    let mut inside = false;
+                    let mut why = std::vec::Vec::new();
+                    for c in f.cmds() {
+                        match *c {
+                            Cmd::Moving { .. } if !inside => inside = true,
+                            Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
+                            Cmd::Panel { r, art, .. }
+                                if inside && !r.intersect(&area).is_empty() =>
+                            {
+                                if !art.frost {
+                                    why.push(std::format!("plain panel {r:?}"));
+                                } else if r.x < area.x || r.right() > area.right() {
+                                    why.push(std::format!("card past the sides {r:?} of {area:?}"));
+                                }
+                            }
+                            Cmd::Fill { r, color }
+                                if inside
+                                    && color >> 24 != 0xFF
+                                    && !rp_draw::on_glass(&f, c, r) =>
+                            {
+                                why.push(std::format!(
+                                    "see-through fill off the glass {r:?} {color:08x}"
+                                ));
+                            }
+                            Cmd::HGradient { r, left, right }
+                                if inside
+                                    && (left & right) >> 24 != 0xFF
+                                    && !rp_draw::on_glass(&f, c, r) =>
+                            {
+                                why.push(std::format!("see-through gradient off the glass {r:?}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                    panic!("bt {bt} at scroll {off} (step {k}): {why:?}");
+                }
+                if last == Some(off) && k > 10 {
+                    break;
+                }
+                last = Some(off);
+                w.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
+            }
+        }
+    }
+
+    /// The same through the shell's whole frame while the pen drags the
+    /// list, the Bluetooth page holding the run's search results (kit
+    /// os-0018's scroll was a drag just after a search).
+    #[test]
+    fn wireless_composes_while_the_pen_drags_it() {
+        use rp_app_wireless::{Dev, Kind};
+        use rp_draw::{Cmd, Frame};
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
+        for bt in [false, true] {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            let mut w = super::hero_sample(rp_app_wireless::Hero::Gauge, bt);
+            for (n, k) in [
+                (&b"A50"[..], Kind::Headset),
+                (b"Pixoo-Max", Kind::Headset),
+                (b"DAL-9067", Kind::Other),
+                (b"Pixoo", Kind::Other),
+                (b"", Kind::Mouse),
+            ] {
+                w.found(Dev::new(n, k, false, false, None));
+            }
+            super::open(&mut s, w);
+            for k in 0..40 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.input(rp_shell::Input::PenDown { x: 240, y: 560 });
+            let mut bad = std::vec::Vec::new();
+            for k in 1..=40u16 {
+                s.tick(2_000 + u32::from(k) * 16);
+                s.input(rp_shell::Input::PenMove {
+                    x: 240,
+                    y: 560 - k * 9,
+                });
+                let mut f = Box::new(Frame::new());
+                s.frame(&mut f);
+                let Some((win, off)) = f.moving() else {
+                    continue;
+                };
+                let Some(area) = area_of(win) else { continue };
+                let mut out = [Piece::default(); LITS];
+                if lit_pieces(&f, area, &mut out).is_err() {
+                    let mut inside = false;
+                    let mut why = std::vec::Vec::new();
+                    let mut n = 0;
+                    for c in f.cmds() {
+                        match *c {
+                            Cmd::Moving { .. } if !inside => inside = true,
+                            Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
+                            Cmd::Panel { r, art, .. }
+                                if inside && !r.intersect(&area).is_empty() =>
+                            {
+                                n += 1;
+                                if !art.frost {
+                                    why.push(std::format!("plain panel {r:?}"));
+                                } else if r.x < area.x || r.right() > area.right() {
+                                    why.push(std::format!("card past the sides {r:?} of {area:?}"));
+                                }
+                            }
+                            Cmd::Fill { r, color }
+                                if inside
+                                    && color >> 24 != 0xFF
+                                    && !rp_draw::on_glass(&f, c, r) =>
+                            {
+                                why.push(std::format!(
+                                    "see-through fill off the glass {r:?} {color:08x}"
+                                ));
+                            }
+                            Cmd::HGradient { r, left, right }
+                                if inside
+                                    && (left & right) >> 24 != 0xFF
+                                    && !rp_draw::on_glass(&f, c, r) =>
+                            {
+                                why.push(std::format!("see-through gradient off the glass {r:?}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                    bad.push(std::format!(
+                        "bt {bt} drag step {k} at {off}: {n} cards, {why:?}"
+                    ));
+                }
+            }
+            assert!(bad.is_empty(), "{bad:#?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod every_list_glass {
+    /// R702's class (kit os-0018: app lists scrolled at 8-20 fps by the 2D
+    /// path; Wireless's for its gels on glass): every preview screen with
+    /// a moving list keeps its glass in the 3D compose's pieces while the
+    /// pen drags it.
+    #[test]
+    fn every_app_list_composes_while_the_pen_drags_it() {
+        use rp_draw::Frame;
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
+        let mut bad = std::vec::Vec::new();
+        let mut seen = 0;
+        for m in super::mocks() {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            (m.prepare)(&mut s);
+            for k in 0..30 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.input(rp_shell::Input::PenDown { x: 240, y: 520 });
+            let mut failed = 0;
+            let mut frames = 0;
+            let mut first = std::string::String::new();
+            for k in 1..=30u16 {
+                s.tick(2_000 + u32::from(k) * 16);
+                s.input(rp_shell::Input::PenMove {
+                    x: 240,
+                    y: 520 - k * 8,
+                });
+                let mut f = Box::new(Frame::new());
+                s.frame(&mut f);
+                let Some((win, _)) = f.moving() else { continue };
+                let Some(area) = area_of(win) else { continue };
+                frames += 1;
+                let mut out = [Piece::default(); LITS];
+                if lit_pieces(&f, area, &mut out).is_err() {
+                    if failed == 0 {
+                        first = super::why_glass(&f, area);
+                    }
+                    failed += 1;
+                }
+            }
+            s.input(rp_shell::Input::PenUp { x: 240, y: 280 });
+            if frames > 0 {
+                seen += 1;
+            }
+            if failed > 0 {
+                bad.push(std::format!(
+                    "{}: {failed} of {frames} drag frames: {first}",
+                    m.name
+                ));
+            }
+        }
+        assert!(seen > 20, "only {seen} screens had a moving list");
+        assert!(
+            bad.is_empty(),
+            "{} screens by the 2D path:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+}
+
+/// Why a frame's list glass refuses the 3D compose, said for a test.
+#[cfg(test)]
+fn why_glass(f: &rp_draw::Frame, area: rp_draw::Rect) -> std::string::String {
+    use rp_graphics::compose::{LITS, Piece, lit_pieces_why};
+    let mut out = [Piece::default(); LITS];
+    std::format!("{:?} in {area:?}", lit_pieces_why(f, area, &mut out))
+}
+
+#[cfg(test)]
+mod title_lines {
+    /// R663's class (the owner, 2026-12-11, the community's photo again:
+    /// "you never fixed this"): the line each screen draws under its large
+    /// title, read from the drawn frame (the source scan missed a fixed
+    /// line carried in a variable, Tasks' "Tap the circle when it's done").
+    pub fn lines() -> std::collections::BTreeMap<std::string::String, std::string::String> {
+        use rp_draw::{Cmd, Frame};
+        let mut seen = std::collections::BTreeMap::new();
+        rp_app::kit::set_plain(true);
+        for m in super::mocks() {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            (m.prepare)(&mut s);
+            rp_app::kit::set_plain(true);
+            for k in 0..30 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            for c in f.cmds() {
+                if let Cmd::Text {
+                    x, baseline, text, ..
+                } = *c
+                    && baseline == rp_app::kit::BAND_TOP + 64
+                    && x == rp_app::MARGIN
+                {
+                    let t = std::string::String::from_utf8_lossy(f.text_of(text)).into_owned();
+                    seen.entry(t).or_insert_with(|| m.name.to_string());
+                }
+            }
+        }
+        seen
+    }
+
+    /// Lines under titles that carry no number but are live: a state, a
+    /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
+    /// call, the owner's delegation 2026-11-30); a line not here and with
+    /// no digit is taken for a tagline and fails.
+    const LIVE: [&str; 12] = [
+        "Basic",
+        "Scientific",
+        "Units",
+        "Money",
+        "Tip and split",
+        "Dates",
+        "Nothing today",
+        "On Home, Bluetooth on",
+        "Monday, January 1",
+        "Dentist, Thursday 10:30 AM",
+        "Seattle \u{b7} updated 12:00 PM",
+        "Seattle \u{b7} rain from noon to 5 PM",
+    ];
+    /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
+    /// shipped): R586's Settings places and the Classic switch's sheet.
+    const SHEETS: [&str; 5] = [
+        "r586-",
+        "classic-s0",
+        "r412-settings-page",
+        "r412-built",
+        "v2-",
+    ];
+
+    #[test]
+    fn no_screen_has_a_tagline_under_its_title() {
+        let bad: std::vec::Vec<_> = lines()
+            .into_iter()
+            .filter(|(t, at)| {
+                !t.is_empty()
+                    && !t.bytes().any(|b| b.is_ascii_digit())
+                    && !LIVE.contains(&t.as_str())
+                    && !SHEETS.iter().any(|s| at.starts_with(s))
+            })
+            .collect();
+        assert!(bad.is_empty(), "taglines under titles (R663): {bad:?}");
+    }
+}

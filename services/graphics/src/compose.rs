@@ -694,11 +694,33 @@ pub const fn cut(k: u16) -> i32 {
 /// window, and a quad cut by a side isn't one) or the pieces outnumber
 /// `out`; or if something of the list over a lit piece starts from the
 /// plain backdrop, where the lit piece would lie under it here (R538): a
-/// panel that isn't Aero, or a see-through fill or gradient not wholly on
-/// a panel's glass (`rp_draw::on_glass`: wholly on it the 2D path reads
+/// panel that isn't Aero (a gel), or a see-through fill or gradient, not
+/// wholly on a panel's glass (`rp_draw::on_glass`: wholly on it the 2D path reads
 /// the lit copy under it too, Contacts' dividers and the pages' letter
 /// tiles; across its edge or a corner square, the plain one).
 pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<usize, Why> {
+    lit_pieces_why(frame, area, out).map_err(|_| Why::Glass)
+}
+
+/// What refused a list's glass ([`lit_pieces`]'s [`Why::Glass`]), named
+/// for a test or a log: the kind and its rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlassWhy {
+    /// A gel, fill or gradient starting from the plain backdrop over a
+    /// lit piece.
+    Plain(Rect),
+    /// An Aero panel cut by the area's sides.
+    Side(Rect),
+    /// More pieces than the slots.
+    Slots,
+}
+
+/// [`lit_pieces`] saying what refused.
+pub fn lit_pieces_why(
+    frame: &Frame,
+    area: Rect,
+    out: &mut [Piece; LITS],
+) -> Result<usize, GlassWhy> {
     let (top, bottom) = (i32::from(area.y), i32::from(area.bottom()));
     let (mut n, mut inside) = (0, false);
     for c in frame.cmds() {
@@ -710,13 +732,18 @@ pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<
             Cmd::HGradient { r, left, right } if (left & right) >> 24 != 0xFF => {
                 (!rp_draw::on_glass(frame, c, r)).then_some(r)
             }
-            Cmd::Panel { r, art, .. } if !art.frost => Some(r),
+            // A gel wholly on glass reads the lit glass, as the 2D path
+            // draws it (R702: Wireless's buttons on its cards).
+            Cmd::Panel { r, art, .. } if !art.frost => {
+                (!rp_draw::on_glass(frame, c, r)).then_some(r)
+            }
             _ => None,
         };
-        if let Some(r) = plain.filter(|_| inside)
+        // (an empty one draws nothing: a slider's fill at 0, R702)
+        if let Some(r) = plain.filter(|r| inside && !r.is_empty())
             && out[..n].iter().any(|p| p.meets(r))
         {
-            return Err(Why::Glass);
+            return Err(GlassWhy::Plain(r));
         }
         match *c {
             Cmd::Moving { .. } if !inside => inside = true,
@@ -729,7 +756,7 @@ pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<
                     && !r.intersect(&area).is_empty() =>
             {
                 if r.x < area.x || r.right() > area.right() {
-                    return Err(Why::Glass);
+                    return Err(GlassWhy::Side(r));
                 }
                 let a = cut(art.radius);
                 let (x0, x1) = (i32::from(r.x), i32::from(r.right()));
@@ -746,7 +773,7 @@ pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<
                         continue;
                     }
                     let Some(p) = out.get_mut(n) else {
-                        return Err(Why::Glass);
+                        return Err(GlassWhy::Slots);
                     };
                     // Its edges where the area cuts it.
                     let moved = slope * (f - from);

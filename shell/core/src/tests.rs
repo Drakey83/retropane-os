@@ -8006,21 +8006,81 @@ fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
     assert_eq!(battery_level(4_200), 100);
     assert!(battery_level(3_800) > battery_level(3_700));
     let mut s = shell(false);
-    s.set_battery(Battery { mv: 3_900, docked: false });
+    s.set_battery(Battery {
+        mv: 3_900,
+        docked: false,
+    });
     assert_eq!(s.notice(), None);
-    s.set_battery(Battery { mv: 3_600, docked: true });
+    s.set_battery(Battery {
+        mv: 3_600,
+        docked: true,
+    });
     assert_eq!(s.notice(), None, "docked: charging, no warning");
-    s.set_battery(Battery { mv: 3_600, docked: false });
+    s.set_battery(Battery {
+        mv: 3_600,
+        docked: false,
+    });
     assert_eq!(s.notice(), Some("Battery low: dock it"));
     let f = drawn(&mut s);
-    assert!(f.dirty().iter().any(|d| d.intersect(&TITLE_CLOCK) == TITLE_CLOCK));
+    assert!(
+        f.dirty()
+            .iter()
+            .any(|d| d.intersect(&TITLE_CLOCK) == TITLE_CLOCK)
+    );
     // the notice gone, the battery lower still: not again
     s.tick(s.now.wrapping_add(60_000));
-    s.set_battery(Battery { mv: 3_580, docked: false });
+    s.set_battery(Battery {
+        mv: 3_580,
+        docked: false,
+    });
     assert_ne!(s.notice(), Some("Battery low: dock it"));
     // charged on the dock, then drained again: warned again
-    s.set_battery(Battery { mv: 4_000, docked: true });
+    s.set_battery(Battery {
+        mv: 4_000,
+        docked: true,
+    });
     s.tick(s.now.wrapping_add(60_000));
-    s.set_battery(Battery { mv: 3_590, docked: false });
+    s.set_battery(Battery {
+        mv: 3_590,
+        docked: false,
+    });
     assert_eq!(s.notice(), Some("Battery low: dock it"));
+}
+
+/// R701 (the owner, kit os-0018: "pressing left and right on the dpad or
+/// swiping left and right ... doesnt bring you to carousel view, it just
+/// goes to the next page"): on Today with nothing focused the D-pad's left
+/// and right lift the carousel as a swipe does; a page asking for the ring
+/// (its swipe or the D-pad past its side) lifts it with its card in the
+/// glow.
+#[test]
+fn left_and_right_lift_the_carousel_from_today_and_from_a_page() {
+    for (k, focus) in [(Key::Right, 1usize), (Key::Left, 7)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.tick(10_000);
+        assert_eq!(s.screen(), Screen::Today);
+        s.input(Input::Key(k));
+        let mut t = 10_000;
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        let v = s
+            .carousel_view()
+            .expect("the carousel, not the focus on Start");
+        assert_eq!(v.focus, focus, "{k:?}");
+    }
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.tick(10_000);
+    s.open_place(rp_app::system::Place::Ring(4));
+    let mut t = 10_000;
+    for _ in 0..40 {
+        t += 16;
+        s.tick(t);
+    }
+    let v = s.carousel_view().expect("lifted");
+    assert_eq!((v.pull, v.focus), (1.0, 4));
+    assert_eq!(s.screen(), Screen::Today);
 }

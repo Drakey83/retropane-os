@@ -43,7 +43,7 @@ const MODE_NAMES: [&[u8]; 6] = [
     b"Basic",
     b"Scientific",
     b"Units",
-    b"Money, the ECB's rates",
+    b"Money",
     b"Tip and split",
     b"Dates",
 ];

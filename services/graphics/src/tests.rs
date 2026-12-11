@@ -3680,7 +3680,7 @@ mod moving {
                 color: 0x3050_5866,
             });
         };
-        let cases: [(Over, bool); 8] = [
+        let cases: [(Over, bool); 9] = [
             (&fill(0xFF50_5866), true),
             (&fill(0x3050_5866), true),
             (&fill(0xC050_5866), true),
@@ -3706,10 +3706,23 @@ mod moving {
                 },
                 true,
             ),
+            // A gel wholly on the glass reads the lit glass in both paths
+            // (R702: Wireless's buttons on its cards).
             (
                 &|g, r| {
                     g.push(Cmd::Panel {
                         r,
+                        art: plain,
+                        cut: 0,
+                    })
+                },
+                true,
+            ),
+            // Across the glass's side: the plain backdrop, by the 2D path.
+            (
+                &|g, r| {
+                    g.push(Cmd::Panel {
+                        r: Rect::new(r.x - 40, r.y, r.w, r.h),
                         art: plain,
                         cut: 0,
                     })

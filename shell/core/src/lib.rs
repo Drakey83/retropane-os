@@ -1869,6 +1869,12 @@ impl Shell {
     /// from `y0`.
     fn orb_open(&mut self, y0: Option<u16>) -> Action {
         let card = self.ring_page_shown().map_or(0, |p| usize::from(p) + 1);
+        self.lift_ring(card, y0)
+    }
+
+    /// The carousel lifted with `card` in front and in the glow (0 Today,
+    /// 1 + a page), from wherever the user is; with the stylus from `y0`.
+    pub(crate) fn lift_ring(&mut self, card: usize, y0: Option<u16>) -> Action {
         self.set_pressed(None);
         self.orb_down = None;
         self.today_stroke = None;
@@ -5120,13 +5126,14 @@ impl Shell {
                 // right opens the carousel on Games, past the left on
                 // System (the swipe's two ways, D-pad and stylus
                 // everywhere).
-                if let Some(f) = self.focus
-                    && matches!(k, Key::Left | Key::Right)
+                // Nothing focused yet, the same (R701: the first press had
+                // put the focus on Start, "it just goes to the next page").
+                if matches!(k, Key::Left | Key::Right)
                     && self.screen == Screen::Today
                     && !self.has_desk()
                     && !self.menu_open
                     && self.programs
-                    && self.neighbour(f, k).is_none()
+                    && self.focus.is_none_or(|f| self.neighbour(f, k).is_none())
                 {
                     self.set_focus(None);
                     self.carousel = Some(carousel::Carousel::by_key(k == Key::Right, self.now));

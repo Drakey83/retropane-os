@@ -556,6 +556,14 @@ impl Shell {
                 self.tell_not_yet(b"Pages");
                 Action::Redraw
             }
+            // The carousel on a card (R701), as the orb lifts it.
+            Place::Ring(card) if card <= 7 && self.programs => {
+                self.lift_ring(usize::from(card), None)
+            }
+            Place::Ring(_) => {
+                self.go_today();
+                Action::Redraw
+            }
             Place::Wallpaper if self.programs => {
                 self.intent = rp_app::INTENT_WALLPAPER;
                 Action::OpenProgram(5)

@@ -2752,7 +2752,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                                 // (SPB-7b), one copy as the wallpaper's.
                                 self.frost_under(dst, t);
                             } else {
-                                self.wallpaper(dst, t);
+                                // A gel (a button, a chip) wholly on a
+                                // glass card reads the lit glass under it,
+                                // as a divider does (R702: the plain
+                                // backdrop there cut each streak at the
+                                // button's edge and sent Wireless's
+                                // scroll by the 2D path, `lit_pieces`).
+                                self.see_through(frame, c, r, t, dst);
                             }
                         } else {
                             let c = rp_draw::dialed(color, self.dial_seen.map());

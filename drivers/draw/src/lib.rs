@@ -631,14 +631,26 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
             && p.w >= 2 * art.radius + 2
             && p.h + cut >= 2 * art.radius + 2
         {
-            let a = art.radius;
+            let a = i32::from(art.radius);
             // A panel cut by the window's top (R540) has its top corners
             // above it: they count from its true top, `cut` rows up.
             let top = i32::from(p.y) - i32::from(cut);
             let inside =
                 r.x >= p.x && r.right() <= p.right() && r.y >= p.y && r.bottom() <= p.bottom();
-            let off_corners = (r.x >= p.x + a && r.right() <= p.right() - a)
-                || (i32::from(r.y) >= top + i32::from(a) && r.bottom() <= p.bottom() - a);
+            // Its corners inside the glass's corner cuts (45 degrees, as the
+            // 3D compose's lit pieces have them): across plus down from
+            // each of the panel's corners at least the radius (R702: a row's
+            // highlight inset 6 px in a card's first or last row is on the
+            // glass; the rule had wanted the whole radius on one side).
+            let (l, rt) = (
+                i32::from(r.x) - i32::from(p.x),
+                i32::from(p.right()) - i32::from(r.right()),
+            );
+            let (t, b) = (
+                i32::from(r.y) - top,
+                i32::from(p.bottom()) - i32::from(r.bottom()),
+            );
+            let off_corners = l + t >= a && rt + t >= a && l + b >= a && rt + b >= a;
             on |= inside && off_corners && !r.is_empty();
         }
     }

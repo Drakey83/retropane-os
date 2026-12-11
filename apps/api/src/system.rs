@@ -46,6 +46,11 @@ pub enum Place {
     /// The ring's page `n` beside Today (0 Games ..= 6 System,
     /// docs/design/spb-pages.md SPB-7f): the pages program opened on it.
     Page(u8),
+    /// The carousel lifted with ring card `n` in the glow (0 Today, then
+    /// the pages, Games first): a page's sideways swipe or the D-pad past
+    /// its side, Today's way on every page (R701: the owner, kit os-0018,
+    /// "doesnt bring you to carousel view, it just goes to the next page").
+    Ring(u8),
     /// Wireless on its Bluetooth page (Settings' Bluetooth row; Wi-Fi's
     /// row is [`Place::App`]`(`[`WIRELESS`]`)`, docs/design/wireless.md).
     Bluetooth,

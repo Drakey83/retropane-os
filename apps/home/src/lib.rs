@@ -529,6 +529,20 @@ impl Pages {
         Reply::Redraw
     }
 
+    /// A sideways swipe or the D-pad past a side (R701): the carousel
+    /// lifted with the page beside in the glow (Today past either end),
+    /// Today's way on every page; the softkeys, named for the pages
+    /// beside, still turn straight to them.
+    fn ring(&self, by: i8) -> Reply {
+        let next = i16::from(self.page) + i16::from(by);
+        let card = if (0..PAGES.len() as i16).contains(&next) {
+            next as u8 + 1
+        } else {
+            0
+        };
+        Reply::Open(Place::Ring(card))
+    }
+
     fn go(&mut self, p: u8) {
         if p != self.page {
             self.page = p;
@@ -632,9 +646,10 @@ impl Pages {
                     return Reply::Redraw;
                 }
                 match k {
-                    // Past the last thing on a side: the page beside.
-                    Key::Left => self.turn(-1),
-                    Key::Right => self.turn(1),
+                    // Past the last thing on a side: the carousel, the
+                    // page beside in the glow (R701).
+                    Key::Left => self.ring(-1),
+                    Key::Right => self.ring(1),
                     _ => Reply::Nothing,
                 }
             }
@@ -683,8 +698,9 @@ impl Pages {
                     && s.across
                 {
                     if x.abs_diff(s.x) >= SWIPE {
-                        // A swipe left shows the page on the right.
-                        return self.turn(if x < s.x { 1 } else { -1 });
+                        // A swipe left: the carousel, the page on the
+                        // right in the glow (R701).
+                        return self.ring(if x < s.x { 1 } else { -1 });
                     }
                     return Reply::Redraw;
                 }
@@ -1410,7 +1426,10 @@ impl Pages {
             let (h, lead, title, late) = row(i);
             let r = Rect::new(g.x, g.y + 4 + i as u16 * kit::ROW, g.w, kit::ROW);
             self.spot_at(r, h);
-            if let Some(s) = self.screen(r)
+            // The row's highlight inset in its card, its corners clear of
+            // the card's (R705; on the glass, so a press or the D-pad on
+            // the first or last row keeps the 3D scroll, R702).
+            if let Some(s) = self.screen(Rect::new(r.x + 6, r.y + 2, r.w - 12, r.h - 4))
                 && (self.fsel == Some(h) || self.down == Some(h))
             {
                 kit::key(f, cx, s, self.state(h));
