@@ -265,6 +265,26 @@ impl<B: RegisterBus> Radio<B> {
         Ok(())
     }
 
+    /// Bluetooth on the air beside this radio, or not (R673): the
+    /// firmware's option word with its combo mode bit (Windows Mobile's
+    /// driver sets it the same way on Bluetooth's open and close events,
+    /// docs/hw/acx100.md "Sharing the air"), so the ACX100 yields to the
+    /// BRF6150's signal on their coexistence lines.
+    ///
+    /// # Errors
+    ///
+    /// The chip's, the word unchanged.
+    pub fn share_air(&mut self, bt_on: bool) -> Result<(), Error> {
+        let mut p = self.pause;
+        let mut q = [0u8; 8];
+        q[..2].copy_from_slice(&ie::FEATURE_CONFIG.to_le_bytes());
+        q[2..4].copy_from_slice(&4u16.to_le_bytes());
+        q[4..8].copy_from_slice(&coexist::options(bt_on).to_le_bytes());
+        self.chip
+            .command(cmd::CONFIGURE, &q, &mut [], 100, &mut p)
+            .map(|_| ())
+    }
+
     /// The receiver on `channel`, listening (the start of a scan's dwell:
     /// [`Radio::hear`] then takes what it hears without waiting).
     ///

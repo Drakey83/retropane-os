@@ -975,6 +975,17 @@ folder path is 2 KB: `action` took a 10 KB frame, `set_path` 6.4 KB);
 paths now change in place and a DestName resolves into the session's own
 folder (rp-today's deepest path 74% again).
 
+**Wi-Fi beside it (R673, built 2026-12-11; not yet run on the X51v).**
+The OS's Bluetooth service tells the radio Wi-Fi's state with Dell's
+Soft Gemini command (`0xFE15`, the bytes above, on or off with Wi-Fi's
+power) and then the host's channel map (`0x0C3F`) with the joined
+channel's 22 MHz (+-11 MHz of its centre) left out, so the hops leave
+Wi-Fi's band from the first packet instead of after the radio's own
+assessment (`rp_bt::coex`; at least 56 of 79 channels stay, the
+specification asks 20). One command at a time, the next on the first's
+Command Complete or after 1 s; told again at each power-up. The ACX100's
+side is in [acx100.md](acx100.md) "Sharing the air".
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried

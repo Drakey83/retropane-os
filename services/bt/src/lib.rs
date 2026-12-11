@@ -64,6 +64,7 @@ pub mod allow;
 pub mod avdtp;
 pub mod avrcp;
 pub mod bonds;
+pub mod coex;
 pub mod conn;
 pub mod event;
 pub mod handover;

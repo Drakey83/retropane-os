@@ -234,6 +234,8 @@ pub struct Service {
     peer: Option<(u16, Addr)>,
     /// When a file was offered (the owner's 30 s).
     offer_at: Option<u32>,
+    /// What the radio knows of Wi-Fi on the same band (R673).
+    coex: rp_bt::coex::Coex,
 }
 
 impl Default for Service {
@@ -263,6 +265,7 @@ impl Service {
             share: None,
             peer: None,
             offer_at: None,
+            coex: rp_bt::coex::Coex::new(),
         }
     }
 
@@ -286,7 +289,21 @@ impl Service {
             share: None,
             peer: None,
             offer_at: None,
+            coex: rp_bt::coex::Coex::new(),
         })
+    }
+
+    /// Wi-Fi's state on the shared band (R673): `None` off, `Some(0)` on
+    /// and looking, `Some(c)` joined on channel `c`. The radio is told
+    /// from [`Service::poll`], one command at a time.
+    pub fn wifi_air(&mut self, air: Option<u8>) {
+        self.coex.set(air);
+    }
+
+    /// The radio knows Wi-Fi's state now.
+    #[must_use]
+    pub fn wifi_told(&self) -> bool {
+        self.coex.settled()
     }
 
     /// The file-sharing session's room (made once by the caller in a
@@ -329,6 +346,15 @@ impl Service {
         let e = s.decide(accept, files, &mut |cid, b| host.send_on(port, cid, b));
         if let Some(e) = e {
             note(share_event(a, e));
+        }
+    }
+
+    /// The next coexistence command, if one is due (R673).
+    #[inline(never)]
+    fn coex_step(&mut self, port: &mut Uart, now: u32, completed: Option<u16>) {
+        let mut b = [0u8; 32];
+        if let Some(n) = self.coex.next(now, completed, &mut b) {
+            let _ = port.send(&b[..n]);
         }
     }
 
@@ -430,6 +456,8 @@ impl Service {
     #[inline(never)]
     pub fn reset(&mut self) {
         self.host.reset();
+        // a powered-up radio knows nothing of Wi-Fi: told again
+        self.coex.reset();
         self.dev = None;
         self.inq = Inquiry::new();
         self.searching = false;
@@ -823,12 +851,18 @@ impl Service {
             self.share_decide(port, false, files, note);
         }
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {
+            self.coex_step(port, now, None);
             if self.searching {
                 let d = self.inq.on_tick(now, &mut self.cmd);
                 self.act_inquiry(port, d, note);
             }
             return;
         };
+        let completed = match self.host.last_event().and_then(rp_bt::event::parse) {
+            Some(rp_bt::event::Event::Complete(_, op, _)) => Some(op),
+            _ => None,
+        };
+        self.coex_step(port, now, completed);
         if self.searching
             && let Some(e) = self.host.last_event()
         {

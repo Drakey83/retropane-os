@@ -98,6 +98,9 @@ pub struct Wifi {
     join_at: u64,
     /// The address the network gave (while [`Phase::Up`]).
     addr: [u8; 4],
+    /// What the chip was told of Bluetooth on the air (R673; `None`
+    /// since its bring-up).
+    bt_air: Option<bool>,
 }
 
 impl Wifi {
@@ -155,7 +158,39 @@ impl Wifi {
             joined_at: None,
             join_at: 0,
             addr: [0; 4],
+            bt_air: None,
         }
+    }
+
+    /// Wi-Fi on the band, for Bluetooth's coexistence (R673): `None` off,
+    /// `Some(0)` on and looking on every channel, `Some(c)` joining or
+    /// joined on channel `c`.
+    pub fn air(&self) -> Option<u8> {
+        if self.radio.is_none() {
+            return None;
+        }
+        match (self.phase, &self.bss) {
+            (Phase::Join { .. } | Phase::Up, Some(b)) => Some(b.channel),
+            _ => Some(0),
+        }
+    }
+
+    /// Bluetooth's radio powered or not (R673): the chip's combo mode
+    /// follows, set once per change.
+    pub fn bluetooth(&mut self, on: bool) {
+        if self.bt_air == Some(on) {
+            return;
+        }
+        let Some(r) = self.radio.as_mut() else {
+            return;
+        };
+        self.bt_air = Some(on);
+        let got = r.share_air(on);
+        let _ = writeln!(
+            RunLog,
+            "wi-fi: combo mode {} for Bluetooth on the air: {got:?}",
+            if on { "on" } else { "off" }
+        );
     }
 
     /// Whether the chip is powered and up.
@@ -277,6 +312,8 @@ impl Wifi {
         ) {
             Ok(r) => {
                 self.radio = Some(r);
+                // its option word as the bring-up left it: combo off
+                self.bt_air = Some(false);
                 let _ = writeln!(
                     RunLog,
                     "wi-fi: powered in {powered_us} us ({}), the chip up in {} us",

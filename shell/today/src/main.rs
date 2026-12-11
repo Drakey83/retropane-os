@@ -6887,6 +6887,15 @@ mod image {
                     key_redraw = true;
                 }
             }
+            // the two radios on one band (R673): each told of the other,
+            // once per change (Bluetooth's commands sent from its poll)
+            if let Some(b) = bt.as_deref_mut() {
+                b.svc
+                    .wifi_air(wifi.as_deref().and_then(crate::oswifi::Wifi::air));
+            }
+            if let Some(w) = wifi.as_mut() {
+                w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
+            }
             // The headset's sound (M6b): the chime's frames due, sent.
             if let Some(b) = bt.as_deref_mut() {
                 hs_pass(b, now_ms as u32);
