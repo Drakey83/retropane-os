@@ -1274,3 +1274,16 @@ and learned, kept in the bond), with rp-today's budgets at 1624 KiB loaded
 and 332 KiB zeroed. The emulator's `emu-game --xash --headset` walk had not
 run yet (the night worktree lacked the port's sources; copied from this
 checkout, it runs next). Not yet run on the X51v.
+
+**Push, 2026-12-11 04:07 CST.** `cargo xtask ci` passed on 7e74c3eb (clean,
+in the CI checkout; the first try on 1d8defde stopped at `cargo fmt`,
+fixed by 7e74c3eb); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 7e74c3eb0ac4. In it: the
+xtask toolchain unpack fixed (llvm-objcopy), R677 file transfer O2a-O2c
+(the session, the service and the shell's staged folder, Wireless's
+incoming-file page with two layouts for the owner's pick), all off on the
+built-in radio by ADR-0033 P3 (a constant: rp-today carries none of it,
+1660596 of 1662976 B loaded), O1's 10 KB and 6.4 KB stack frames removed
+(rp-today's deepest path 74%), R682's Music and Videos PLAYS TO row, and
+the C115 audit row. The emulator's Half-Life headset walk was still
+converting models. Not yet run on the X51v.
