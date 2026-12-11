@@ -755,3 +755,48 @@ fn start_settings_row_is_where_the_walks_tap() {
         Reply::Open(Place::App(5))
     );
 }
+
+/// R596, the third time (the owner, 2026-12-11: "the classic weather icon
+/// has reverted to a small weather icon again, this needs to be permanently
+/// fixed"): the 160 px sky is drawn whatever its shape. A square one (the
+/// sun, 160 x 160) was refused by a `p.h <= 150` check and the 66 px one
+/// drawn instead, so the widget shrank on every sunny day.
+#[test]
+fn the_large_widget_draws_the_160_px_sky_whatever_its_shape() {
+    let store = Pics::new(
+        Box::leak(vec![0u32; 160 * 160 + 160 * 100 + 66 * 66].into_boxed_slice()),
+        &[(160, 160, 1), (160, 100, 1), (66, 66, 1)],
+    );
+    let small = store.alloc(66, 66).unwrap();
+    for (w, h) in [(160, 160), (160, 100)] {
+        let big = store.alloc(w, h).unwrap();
+        let mut d = desk();
+        d.weather(&WeatherNow {
+            place: Name::of(b"Perryville"),
+            temp: 59,
+            sky: Name::of(b"Sunny"),
+            high: 68,
+            low: 43,
+            icon: Some(small),
+            big: Some(big),
+            known: true,
+        });
+        let f = draw(&mut d);
+        let drawn: Vec<(u16, u16)> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Pic { pic, .. } => Some((pic.w, pic.h)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            drawn.contains(&(w, h)),
+            "the {w} x {h} sky not drawn: {drawn:?}"
+        );
+        assert!(
+            !drawn.contains(&(66, 66)),
+            "the 66 px sky drawn in its place ({w} x {h})"
+        );
+        store.free(big);
+    }
+}

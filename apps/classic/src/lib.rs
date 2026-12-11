@@ -877,12 +877,18 @@ impl Classic {
                     kit::text(f, r.x + 18, ty, cx.fonts.ui, DIM, &hl[..n]);
                 }
                 // The sky's picture at Hourly's 160 px in the top right,
-                // over the rows above the five days (R544: the 66 px one
-                // was "too small"); the 66 px one until it is decoded.
+                // centred on the 150 rows above the five days (R544: the
+                // 66 px one was "too small"); the 66 px one only until the
+                // big one is made. Any big one is drawn: a size check here
+                // (it was `p.h <= 150`) turned every square sky, the sun's
+                // 160 x 160, into the small one, on every sunny day (R596,
+                // the owner, the third time, 2026-12-11: "this needs to be
+                // permanently fixed"); its rays' clear rows may reach 5
+                // into the margins.
                 match w.big {
-                    Some(p) if p.w <= 176 && p.h <= 150 => {
-                        let room = 150 - p.h;
-                        if let Ok(ty) = i16::try_from(y + i32::from(room / 2)) {
+                    Some(p) => {
+                        let room = 150 - i32::from(p.h);
+                        if let Ok(ty) = i16::try_from(y + room / 2) {
                             f.push(Cmd::Pic {
                                 x: r.right() - 12 - p.w,
                                 y: ty,
