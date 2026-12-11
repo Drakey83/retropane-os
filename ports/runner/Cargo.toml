@@ -54,6 +54,11 @@ rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }
 rp-hal-mem = { path = "../../hal/mem" }
+# a headset's stream the OS hands the game (M7b): the record, the SBC
+# stream, the radio's framer and sleep bytes, the software engine
+rp-bt = { path = "../../services/bt" }
+rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-audio = { path = "../../services/audio" }
 
 [lints]
 workspace = true

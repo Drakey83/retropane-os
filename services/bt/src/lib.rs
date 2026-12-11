@@ -66,6 +66,7 @@ pub mod avrcp;
 pub mod bonds;
 pub mod conn;
 pub mod event;
+pub mod handover;
 pub mod hfp;
 pub mod hidp;
 pub mod inquiry;

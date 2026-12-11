@@ -13,6 +13,8 @@
 
 use rp_hal_api::{Field, RegisterBus};
 
+pub mod dmatx;
+
 /// Register offsets (4-byte stride).
 pub mod reg {
     /// Transmit holding (write) / receive buffer (read) / divisor low (DLAB=1).

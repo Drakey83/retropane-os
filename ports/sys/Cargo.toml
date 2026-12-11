@@ -19,6 +19,9 @@ rp-fat = { path = "../../kernel/fat" }
 rp-audio = { path = "../../services/audio" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }
+# a headset's stream the OS hands the game (M7b): the record, the media
+# pump, SBC's stream
+rp-bt = { path = "../../services/bt" }
 
 [dev-dependencies]
 rp-fat = { path = "../../kernel/fat", features = ["std"] }

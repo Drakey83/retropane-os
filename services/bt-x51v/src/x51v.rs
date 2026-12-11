@@ -11,7 +11,7 @@ use rp_drv_pxa_mmc::PxaMmc;
 use rp_drv_pxa_uart::PxaUart;
 use rp_drv_sdcard::{SdCard, mbr_partitions};
 use rp_fat::AnyVolume;
-use rp_hal_api::{BlockDevice, BlockError, DmaEngine, Width};
+use rp_hal_api::{BlockDevice, BlockError, Width};
 use rp_hal_pxa27x::dma::Dma;
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::devices;
@@ -78,135 +78,27 @@ pub fn us_since(t0: u32) -> u64 {
     u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
 }
 
-/// A send buffer's bytes: a packet of the BTUART's longest (an HCI command
-/// is 260, an ACL piece the radio's 339 plus five; longer ones go by the
-/// CPU).
-const TX_ROOM: usize = 512;
-
-/// The two send buffers, on cache lines (the DMA controller reads memory).
-#[repr(C, align(32))]
-pub struct TxRoom([[u8; TX_ROOM]; 2]);
+use rp_drv_pxa_uart::dmatx::{DmaTx, Room};
 
 /// The two send buffers' place (taken once: the OS's or the test image's
 /// one port).
-static TX_ROOMS: rt::Slot<TxRoom> = rt::Slot::new();
-
-/// The two send buffers, once.
-fn tx_room() -> Option<&'static mut TxRoom> {
-    TX_ROOMS.put_with(|| TxRoom([[0; TX_ROOM]; 2]))
-}
+static TX_ROOMS: rt::Slot<Room> = rt::Slot::new();
 
 /// The BTUART's FIFO as the DMA controller sees it: transmit request 5
 /// (DRCMR5), the THR at the port's physical base, a byte at a time.
-const BTUART_TX: rp_hal_api::Port = rp_hal_api::Port {
+pub const BTUART_TX: rp_hal_api::Port = rp_hal_api::Port {
     request: 5,
     addr: 0x4020_0000,
     width: Width::Byte,
 };
 
-/// Sends waiting on the DMA, at most this long (a 512-byte packet takes
-/// 5.6 ms at 921,600 baud; the radio holding CTS longer is a fault).
-const TX_WAIT_US: u64 = 200_000;
-
-/// The BTUART's sends by DMA (roadmap M7a, docs/hw/bluetooth.md): a packet
-/// copied into one buffer and handed to the channel, the next copied into
-/// the other and queued behind it, so a sender waits only with both in
-/// flight. Dell's `BTUartDMA.dll` sends the same way (a finding); its
-/// receive side by DMA isn't taken (the polled FIFO keeps up).
-pub struct Tx {
-    dma: Dma,
-    room: &'static mut TxRoom,
-    /// The buffer the channel sends now.
-    busy: Option<u8>,
-    /// The buffer waiting behind it, and its length.
-    queued: Option<(u8, u16)>,
-    /// Packets sent by DMA.
-    pub sent: u32,
-    /// Channel faults (bus errors, stalls, a send it refused).
-    pub faults: u32,
+/// The OS timer in microseconds, for the send pair's waits.
+fn now_us() -> u64 {
+    us_since(0)
 }
 
-impl Tx {
-    /// The channel's finished send retired and the queued one started.
-    /// False on a bus error (the queued one dropped).
-    fn poll(&mut self) -> bool {
-        if self.busy.is_some() {
-            match self.dma.done() {
-                None => return true,
-                Some(ok) => {
-                    self.busy = None;
-                    if !ok {
-                        self.faults += 1;
-                        self.queued = None;
-                        return false;
-                    }
-                }
-            }
-        }
-        if let Some((i, n)) = self.queued.take() {
-            self.start(i, usize::from(n));
-        }
-        true
-    }
-
-    fn start(&mut self, i: u8, n: usize) {
-        let buf = &self.room.0[usize::from(i)][..n];
-        if self.dma.arm_to_device(BTUART_TX, buf) {
-            self.busy = Some(i);
-            self.sent += 1;
-        } else {
-            self.faults += 1;
-        }
-    }
-
-    /// Every send finished (bounded): before the CPU writes a byte
-    /// itself, a speed change, or a reset. False if the channel stalled
-    /// (stopped, its bytes counted lost).
-    fn flush(&mut self) -> bool {
-        let t0 = rt::ticks();
-        while self.busy.is_some() || self.queued.is_some() {
-            if !self.poll() {
-                return false;
-            }
-            if us_since(t0) > TX_WAIT_US {
-                self.dma.abort();
-                self.busy = None;
-                self.queued = None;
-                self.faults += 1;
-                return false;
-            }
-        }
-        true
-    }
-
-    /// `bytes` sent: started at once or queued behind the one in flight,
-    /// waiting (bounded) only with both buffers in use.
-    fn send(&mut self, bytes: &[u8]) -> bool {
-        let t0 = rt::ticks();
-        loop {
-            if !self.poll() {
-                return false;
-            }
-            if self.queued.is_none() {
-                break;
-            }
-            if us_since(t0) > TX_WAIT_US {
-                return self.flush();
-            }
-        }
-        let i = match self.busy {
-            Some(b) => 1 - b,
-            None => 0,
-        };
-        self.room.0[usize::from(i)][..bytes.len()].copy_from_slice(bytes);
-        if self.busy.is_some() {
-            self.queued = Some((i, bytes.len() as u16));
-        } else {
-            self.start(i, bytes.len());
-        }
-        true
-    }
-}
+/// The BTUART's sends by DMA (roadmap M7a): `rp_drv_pxa_uart::dmatx`.
+pub type Tx = DmaTx<Dma>;
 
 /// The BTUART as the driver's [`Port`]: bytes polled, packets framed.
 pub struct Uart {
@@ -320,11 +212,17 @@ impl Uart {
         Ok(None)
     }
 
+    /// Every send finished (the line handed to a game, M7b: it sends on
+    /// the same FIFO).
+    pub fn finish_sends(&mut self) {
+        self.flush_tx();
+    }
+
     /// Every DMA send finished before the CPU writes to the FIFO itself
     /// (the two would interleave) or the line changes.
     fn flush_tx(&mut self) {
         if let Some(t) = self.tx.as_mut() {
-            t.flush();
+            t.flush(&mut now_us);
         }
     }
 
@@ -393,10 +291,10 @@ impl Uart {
 impl Port for Uart {
     fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.awake()?;
-        if bytes.len() <= TX_ROOM
+        if Tx::fits(bytes.len())
             && let Some(t) = self.tx.as_mut()
         {
-            return if t.send(bytes) && self.uart.is_alive() {
+            return if t.send(bytes, &mut now_us) && self.uart.is_alive() {
                 Ok(())
             } else {
                 Err(Error::Port)
@@ -672,15 +570,11 @@ pub fn bring_up_port(
         fat: &mut [],
         board: None,
         // sends by DMA when the channel and its buffers are free
-        tx: match (rt::take_dma(rp_hal_pxa27x::dma_map::BTUART), tx_room()) {
-            (Some(dma), Some(room)) => Some(Tx {
-                dma,
-                room,
-                busy: None,
-                queued: None,
-                sent: 0,
-                faults: 0,
-            }),
+        tx: match (
+            rt::take_dma(rp_hal_pxa27x::dma_map::BTUART),
+            TX_ROOMS.put_with(Room::new),
+        ) {
+            (Some(dma), Some(room)) => Some(DmaTx::new(dma, BTUART_TX, room)),
             _ => None,
         },
     });

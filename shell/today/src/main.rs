@@ -3692,6 +3692,70 @@ mod image {
         })
     }
 
+    /// M7b: the headset's stream for a game (`rp_bt::handover`): the OS's
+    /// chime dropped, the stream started if paused (its answer awaited up
+    /// to 400 ms), every send finished; the record's length in `out` (0:
+    /// no headset playing, the game plays to the speaker).
+    #[inline(never)]
+    fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> usize {
+        b.hs = None;
+        b.hs_idle = None;
+        if !hs_up(b) {
+            return 0;
+        }
+        let Some(port) = b.port.as_mut() else {
+            return 0;
+        };
+        b.svc.resume_sound(port);
+        let t0 = rt::ticks();
+        let at = b.scratch.len().saturating_sub(8192);
+        while !b
+            .svc
+            .sink()
+            .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming)
+            && rt::ticks().wrapping_sub(t0) < 400 * 3250
+        {
+            let ms = rt::ticks() / 3250;
+            b.svc
+                .poll(port, &mut b.scratch[at..], ms, &mut |_| {}, &mut |_| {});
+        }
+        port.finish_sends();
+        let Some(r) = b.svc.hand_out() else {
+            let _ = writeln!(
+                RunLog,
+                "game: the headset's stream didn't start: the speaker plays"
+            );
+            return 0;
+        };
+        *out = r;
+        let _ = writeln!(
+            RunLog,
+            "game: the headset's stream handed to the game ({} ms to start)",
+            rt::ticks().wrapping_sub(t0) / 3250
+        );
+        r.len()
+    }
+
+    /// M7b: the headset's stream back from the game: its numbers carried
+    /// on, or closed as the game's record says.
+    #[inline(never)]
+    fn hs_from_game(b: &mut Bt, back: &[u8], now: u32) {
+        let Some(port) = b.port.as_mut() else { return };
+        let ok = b.svc.hand_back(port, back);
+        let stop = rp_bt::handover::Handed::from_bytes(back).and_then(|h| h.stop);
+        let _ = writeln!(
+            RunLog,
+            "game: the headset's stream back from the game ({}; stopped: {stop:?})",
+            if ok {
+                "taken"
+            } else {
+                "NOT taken: the record was refused"
+            }
+        );
+        // paused after the OS's usual quiet
+        b.hs_idle = Some(now);
+    }
+
     /// A chime to the headset (M6b): the stream started if paused, the
     /// samples made and sent as the loop goes ([`hs_pass`]).
     fn hs_chime(b: &mut Bt, tone: usize, level: u16, now: u32) {
@@ -7205,6 +7269,10 @@ mod image {
                                     card: c.identity(),
                                 }
                             });
+                            // M7b: a playing headset's stream handed to
+                            // the game (the runner's sound goes there).
+                            let mut handed = [0u8; rp_bt::handover::LEN];
+                            let handed_len = bt.as_mut().map_or(0, |b| hs_to_game(b, &mut handed));
                             let (outcome, costs) =
                                 rp_kernel_os::run_game(&mut rp_kernel_os::Game {
                                     image: if lent {
@@ -7219,7 +7287,13 @@ mod image {
                                     ask: &mut ask,
                                     power_held: &mut power,
                                     swap,
+                                    handed: &mut handed[..handed_len],
                                 });
+                            if handed_len > 0
+                                && let Some(b) = bt.as_mut()
+                            {
+                                hs_from_game(b, &handed[..handed_len], now_ms as u32);
+                            }
                             log_game(name, &outcome, &costs);
                             rec_after_game(&mut *recording, now_ms);
                             if AUTO_GAME_S > 0 {

@@ -23,10 +23,11 @@ use rp_hal_pxa27x::user::{self, Frame};
 use rp_hal_pxa27x::{cpu, diag, dma_map, iwmmxt, thread};
 use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
-    DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, ICACHE_LOCK_MOST,
-    LOG_MOST, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK,
-    SYS_DMA, SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG,
-    SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, HANDED_MOST,
+    HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
+    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
+    SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
+    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -86,6 +87,9 @@ const BULK_DESCS: usize = (4096 << BULK_ORDER) / 16;
 /// at most 64): the rest is the 2700G feed's (the bare runner's frame
 /// chain at most 12,288, `gdma::BULK_MOST`, split where its pages break).
 const BULK_SD: usize = 128;
+/// The BTUART's sends' part (M7b: a packet of at most 512 bytes, one
+/// descriptor; four leave room for its page split).
+const BULK_BT: usize = 4;
 
 /// Which part of the chain block channel `ch` builds in: its first
 /// descriptor and how many. The audio's ring runs in the channel's own
@@ -93,7 +97,8 @@ const BULK_SD: usize = 128;
 const fn bulk_part(ch: u32) -> Option<(usize, usize)> {
     match ch {
         dma_map::SD => Some((0, BULK_SD)),
-        dma_map::UDC => Some((BULK_SD, BULK_DESCS - BULK_SD)),
+        dma_map::BTUART => Some((BULK_SD, BULK_BT)),
+        dma_map::UDC => Some((BULK_SD + BULK_BT, BULK_DESCS - BULK_SD - BULK_BT)),
         _ => None,
     }
 }
@@ -105,13 +110,18 @@ const fn bulk_part(ch: u32) -> Option<(usize, usize)> {
 const fn chain_allowed(ch: u32, request: Option<u8>) -> bool {
     matches!(
         (ch, request),
-        (dma_map::SD, None | Some(MMC_RX_REQUEST | MMC_TX_REQUEST)) | (dma_map::UDC, None)
+        (dma_map::SD, None | Some(MMC_RX_REQUEST | MMC_TX_REQUEST))
+            | (dma_map::UDC, None)
+            | (dma_map::BTUART, Some(BTUART_TX_REQUEST))
     )
 }
 /// The card's DMA request lines (PXA27x `DRCMR21`, `DRCMR22`;
 /// `rp_drv_pxa_mmc::DREQ_RX`, `DREQ_TX`).
 const MMC_RX_REQUEST: u8 = 21;
 const MMC_TX_REQUEST: u8 = 22;
+/// The BTUART's transmit request line (`DRCMR5`): a headset's media
+/// handed to the game (M7b).
+const BTUART_TX_REQUEST: u8 = 5;
 /// The I2S controller's transmit request line (`DRCMR3`;
 /// `rp_drv_pxa_i2s`'s port): the only one the audio's ring takes.
 const I2S_TX_REQUEST: u8 = 3;
@@ -179,6 +189,12 @@ pub struct Game<'a> {
     /// shell's RAM is frozen: it may reach registers and the shell's stack,
     /// never the RAM the shell was lent.
     pub power_held: &'a mut dyn FnMut() -> bool,
+    /// A record the OS hands the game (a headset's running stream, M7b;
+    /// at most `HANDED_MOST` bytes, a whole number of words; empty for
+    /// none): copied into the kernel before the shell's RAM is frozen,
+    /// read by the game through `SYS_HANDED`, and copied back here, as the
+    /// game left it, after the thaw.
+    pub handed: &'a mut [u8],
     /// The swap file for Game Mode's full tier (the shell finds or makes it
     /// on the card): the shell's compressed RAM written there for the
     /// game's run, its frames the game's. `None`: the fast tier only (the
@@ -437,8 +453,11 @@ static TABLE: Global<Option<&'static mut [u32]>> = Global::new(None);
 /// The game's channels by number: the card's taken when a game first
 /// starts and kept (the shell drives the card without DMA); the audio's
 /// and the 2700G feed's lent from the frozen shell for each game
-/// (`rt::lend_dma`), halted and dropped at its end.
-static CHANNELS: Global<[Option<Dma>; 4]> = Global::new([None, None, None, None]);
+/// (`rt::lend_dma`), halted and dropped at its end; the BTUART's too
+/// (M7b), for a headset's stream handed over.
+static CHANNELS: Global<[Option<Dma>; CHANNELS_N]> = Global::new([const { None }; CHANNELS_N]);
+/// The channels a game may hold: `dma_map`'s 0 to 5 (the BTUART's last).
+const CHANNELS_N: usize = dma_map::BTUART as usize + 1;
 /// The VM is held (inside [`with_vm`]): a fault then can't be resolved
 /// (resolving takes the VM), so the kernel's touch of the game's memory
 /// fails instead (`rt::try_read` gives `None`, the call refuses).
@@ -519,13 +538,42 @@ impl rp_kernel_mm::zpool::Pages for StorePages<'_, '_> {
     }
 }
 
+/// The record handed to the game (`SYS_HANDED`), in words, and how many.
+static HANDED: Global<([u32; HANDED_MOST / 4], usize)> = Global::new(([0; HANDED_MOST / 4], 0));
+
 /// Runs `game` through the mode manager's one way in and one way out (G6's
 /// protocol, `rp-mode`, os-build.md O6): the shell's devices suspended (its
 /// own step), its RAM frozen, the game started in user mode, then watched
 /// every 100 ms (its 5 s watchdog on system calls, Power held 3 s, its
 /// end); everything it held taken back, the shell's RAM thawed and the
-/// shell's devices resumed. Returns when the shell is whole again.
+/// shell's devices resumed. Returns when the shell is whole again. The
+/// record `game.handed` is the game's to read (`SYS_HANDED`), and what it
+/// wrote back is in it afterwards (M7b).
 pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
+    // the record in before anything is frozen, back out after the thaw
+    let words = if game.handed.len() <= HANDED_MOST && game.handed.len() % 4 == 0 {
+        game.handed.len() / 4
+    } else {
+        0
+    };
+    HANDED.with(|h| {
+        h.1 = words;
+        for (w, b) in h.0.iter_mut().zip(game.handed.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*b);
+        }
+    });
+    let r = run_game_in(game);
+    HANDED.with(|h| {
+        for (w, b) in h.0.iter().zip(game.handed.as_chunks_mut::<4>().0).take(h.1) {
+            *b = w.to_le_bytes();
+        }
+        *h = ([0; HANDED_MOST / 4], 0);
+    });
+    r
+}
+
+/// [`run_game`] with the record in place.
+fn run_game_in(game: &mut Game<'_>) -> (Outcome, Costs) {
     if let Err(e) = prepare() {
         return (Outcome::Refused(e), Costs::default());
     }
@@ -1367,7 +1415,15 @@ fn unload_image() {
 /// clocks and channels), its large region in sections, and its first
 /// thread. The sections mapped.
 fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str> {
-    let mask = granted.iter().fold(0u16, |m, d| m | 1 << *d as u32);
+    // M7b: the radio's line only to a game the shell handed a headset's
+    // stream (ADR-0039 rule 10: a game parsing untrusted data gets no
+    // radio it wasn't given a reason for).
+    let handed = HANDED.with(|h| h.1 > 0);
+    let keep = |d: &&Device| **d != Device::BtUart || handed;
+    let mask = granted
+        .iter()
+        .filter(keep)
+        .fold(0u16, |m, d| m | 1 << *d as u32);
     let has = |d: Device| mask & 1 << d as u32 != 0;
     // The chain block first: what a LARGE_ALL region leaves is counted
     // after it.
@@ -1492,7 +1548,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
             // the slot, uncached; the 2700G's megabytes as sections at the
             // large region's top, its memory write-combining (as the bare
             // image's map and Dell's driver had it), its registers device.
-            for d in granted {
+            for d in granted.iter().filter(keep) {
                 let g = d.grant();
                 let prot = if g.write { Prot::RW } else { Prot::R };
                 if g.sections() {
@@ -1587,7 +1643,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
     // The grants' clocks (the session's enables kept, put back whole at
     // the end), then the channels.
     let found = rt::clock_enables();
-    for d in granted {
+    for d in granted.iter().filter(keep) {
         let c = d.grant().cken;
         if c != grants::NO_CLOCK {
             rt::enable_clock(u32::from(c));
@@ -1615,6 +1671,11 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
         }
         if has(Device::MbxRegs) {
             c[dma_map::UDC as usize] = lend(dma_map::UDC);
+        }
+        // M7b: the BTUART's sends, for a headset's stream the shell
+        // handed over (its port's sends finished before the game).
+        if has(Device::BtUart) {
+            c[dma_map::BTUART as usize] = lend(dma_map::BTUART);
         }
     });
     let stack = RUN.with(|r| r.stacks[0].take()).ok_or("no kernel stack")?;
@@ -1745,6 +1806,7 @@ fn on_syscall(f: &mut Frame) {
         SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
         SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
         SYS_LOG => f.set_result(game_log(f.arg(0), f.arg(1))),
+        SYS_HANDED => f.set_result(game_handed(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CHAIN => f.set_result(game_dma_chain(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CTL => f.set_result(game_dma_ctl(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
         _ => f.set_result(ERR | 0xFF),
@@ -2006,6 +2068,26 @@ fn present(va: u32, len: u32) -> bool {
     })
 }
 
+/// `SYS_HANDED`: the OS's record a word at a time (registers only: the
+/// kernel never writes the game's memory for it).
+fn game_handed(op: u32, k: u32, word: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    HANDED.with(|h| {
+        let at = k as usize;
+        match op {
+            HANDED_WORDS => h.1 as u32,
+            HANDED_READ if at < h.1 => h.0[at],
+            HANDED_WRITE if at < h.1 => {
+                h.0[at] = word;
+                0
+            }
+            _ => ERR_BAD_CALL,
+        }
+    })
+}
+
 /// `SYS_LOG`: a line of the game's own memory onto the run log (RAM only:
 /// the card log is the shell's, written after the game from the run log,
 /// so the kernel never drives the card the game holds).
@@ -2139,7 +2221,7 @@ fn game_dma_ctl(r0: u32, a: u32, b: u32, c3: u32) -> u32 {
         return ERR_NOT_YOURS;
     }
     let (op, ch) = (r0 & 0xFF, (r0 >> 8) & 0xFF);
-    if ch as usize >= 4 {
+    if ch as usize >= CHANNELS_N {
         return ERR_NOT_YOURS;
     }
     let ring_op = op != DMA_ABORT;
@@ -2516,7 +2598,7 @@ fn take_back() {
     // ones halted and dropped before the shell, their owner, thaws.
     let (armed, ring) = RUN.with(|r| (core::mem::take(&mut r.armed), r.ring.take()));
     CHANNELS.with(|c| {
-        for ch in [dma_map::SD, dma_map::AUDIO, dma_map::UDC] {
+        for ch in [dma_map::SD, dma_map::AUDIO, dma_map::UDC, dma_map::BTUART] {
             let lent = ch != dma_map::SD;
             let Some(d) = c[ch as usize].as_mut() else {
                 continue;

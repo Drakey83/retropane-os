@@ -48,6 +48,8 @@ pub const PROGRAM: &str = "engine.rpm";
 pub const BANNER: &str = "RetroPane: the module runner (a test image: ADR-0039)";
 
 #[cfg(target_os = "none")]
+mod btline;
+#[cfg(target_os = "none")]
 mod cpu;
 #[cfg(target_os = "none")]
 mod gfx;
@@ -78,6 +80,7 @@ mod image {
     use rp_hal_x51v::devices;
     use rp_port::behind::{self, Behind, Paced};
     use rp_port::files::Files;
+    use rp_port::headset::Headset;
     use rp_port::input::{Input, Pad};
     use rp_port::module::{self, Modules};
     use rp_port::names::Names;
@@ -1451,6 +1454,45 @@ mod image {
     /// recorder runs (`-rpdemo <name>`: `rp-xash/<name>.rpin`).
     static TAPED: rt::Slot<rp_port::tape::Taped<'static, rp_port::tape::FileOut>> = rt::Slot::new();
     static SOUND: rt::Slot<Sound<'static, Dma>> = rt::Slot::new();
+
+    /// M7b: the game's sound to the headset the OS handed over (`h`): the
+    /// mixer over `mem` read by the software engine at 44.1 kHz, the SBC
+    /// stream carrying on the OS's numbers, the radio's line adopted as
+    /// the OS left it. `None` (said why) if any part is missing.
+    #[inline(never)]
+    fn headset_up(
+        uart: &mut impl Write,
+        mem: &'static mut [u8],
+        h: rp_bt::handover::Handed,
+    ) -> Option<&'static mut Headset<'static, super::btline::BtLine>> {
+        let Some(line) = super::btline::BtLine::adopt() else {
+            let _ = writeln!(uart, "sound: the headset's line isn't granted: no sound");
+            return None;
+        };
+        let by_dma = line.by_dma();
+        let Some(sound) = Sound::new(mem, rp_audio::radio::SoftRing::new(), false) else {
+            let _ = writeln!(uart, "sound: no room for the headset's mixer");
+            return None;
+        };
+        let Some(stream) = rp_bt::a2dp::Stream::new(&h.sbc, h.mtu, h.ssrc) else {
+            let _ = writeln!(uart, "sound: the headset's settings refused");
+            return None;
+        };
+        let stream = HS_STREAM.put_with(move || stream)?;
+        let hs = HEADSET.put_with(move || {
+            Headset::new(sound, line, h, stream, rt::hand_back).expect("44.1 kHz stream")
+        })?;
+        let _ = writeln!(
+            uart,
+            "sound: to the headset (sends {})",
+            if by_dma { "by DMA" } else { "by the processor" }
+        );
+        Some(hs)
+    }
+    /// M7b: the game's sound to the headset the OS handed over.
+    static HEADSET: rt::Slot<Headset<'static, super::btline::BtLine>> = rt::Slot::new();
+    /// Its SBC stream (built in place: the encoder's state).
+    static HS_STREAM: rt::Slot<rp_bt::a2dp::Stream> = rt::Slot::new();
     /// The GPIO block: the audio service, the codec's gate and the touch
     /// chip's two lines share it for the whole run.
     static GPIO: rt::Slot<SharedGpio> = rt::Slot::new();
@@ -2034,8 +2076,24 @@ mod image {
             rp_image::fail("no GPIO block")
         };
         let gpio: &'static SharedGpio = gpio;
+        // M7b: a headset's running stream the OS handed the game: the
+        // game's sound goes there (the codec left off).
+        let handed = {
+            let mut b = [0u8; 64];
+            let n = rt::handed(&mut b);
+            (n == rp_bt::handover::LEN)
+                .then(|| rp_bt::handover::Handed::from_bytes(&b[..n]))
+                .flatten()
+        };
+        if let Some(h) = &handed {
+            let _ = writeln!(
+                uart,
+                "sound: the OS handed over the headset's stream (bitpool {}, {} radio buffers free)",
+                h.bitpool, h.credits
+            );
+        }
         let mut audio = match (rt::take_i2c(), rt::take_i2s()) {
-            (Some(i2c), Some(i2s)) if board_found.is_some() => {
+            (Some(i2c), Some(i2s)) if board_found.is_some() && handed.is_none() => {
                 Some(service(gpio, cpld, i2c, i2s, LEVEL))
             }
             _ => None,
@@ -2053,8 +2111,19 @@ mod image {
         let mut scratch = devices::take_scratch();
         // The sound's memory first: the scratch RAM starts on a cache line,
         // as the DMA ring must.
+        let headset = match (handed, scratch.take(), memory_for(SOUND_FOR.0, SOUND_FOR.1)) {
+            (Some(h), Some(ram), Some(bytes)) => {
+                let (mem, rest) = ram.split_at_mut(bytes.next_multiple_of(32));
+                scratch = Some(rest);
+                headset_up(&mut uart, mem, h)
+            }
+            (_, ram, _) => {
+                scratch = ram;
+                None
+            }
+        };
         let voice = match (
-            speaker,
+            if headset.is_some() { None } else { speaker },
             scratch.take(),
             memory_for(SOUND_FOR.0, SOUND_FOR.1),
         ) {
@@ -2407,7 +2476,9 @@ mod image {
                 ""
             }
         );
-        if let Some(v) = voice {
+        if let Some(h) = headset {
+            s.set_sound(h);
+        } else if let Some(v) = voice {
             // R360: the OS mixer's chain the old way, for the A/B against
             // the fused pass (the same samples bit for bit; the mixer's
             // own cycle line at the end says what each costs)

@@ -124,6 +124,9 @@ impl Device {
             // The megabyte holding the 2700G's 128 KiB register block
             // (CS3 + 0x3FE0000): a DMA side (the frame's chain feeds the
             // tile accelerator's window there).
+            // The Bluetooth radio's UART: its FIFO is a DMA side (the
+            // headset's media sent by the BTUART's channel, M7b).
+            Self::BtUart => page(self, 0x4020_0000, true, 7, true),
             Self::MbxRegs => Grant {
                 device: self,
                 phys: 0x0FF0_0000,
@@ -137,7 +140,7 @@ impl Device {
 }
 
 /// Every window, in [`Device`] order.
-pub const ALL: [Device; 12] = [
+pub const ALL: [Device; 13] = [
     Device::Pwm0,
     Device::Ost,
     Device::DmaStatus,
@@ -150,13 +153,14 @@ pub const ALL: [Device; 12] = [
     Device::Cpld,
     Device::Vram,
     Device::MbxRegs,
+    Device::BtUart,
 ];
 
 /// What the port runner is granted (os-build.md O4c): its screen, keys,
 /// stylus, sound, card and board, the clock and the DMA status. Not the
 /// interrupt controller, the clock manager or the memory controller: the
 /// kernel's.
-pub const RUNNER: [Device; 12] = ALL;
+pub const RUNNER: [Device; 13] = ALL;
 
 /// What the G7a probe game is granted: the clock and the DMA status.
 pub const PROBE: [Device; 2] = [Device::Ost, Device::DmaStatus];

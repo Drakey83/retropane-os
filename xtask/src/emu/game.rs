@@ -61,6 +61,9 @@ enum Which {
         /// R570 (b): the game plays a demo for the video's frames
         /// (`-rpdemoshots`), each read off the screen as it is drawn.
         render: bool,
+        /// M7b (`--headset`): the emulator's headset paired and playing
+        /// first, the game's sound handed to it and back.
+        headset: bool,
     },
 }
 
@@ -137,7 +140,19 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
                 .collect(),
             Which::Runner { valve, .. } => valve.clone(),
         };
-        if let Which::Runner { folder, .. } = which {
+        if let Which::Runner {
+            folder, headset, ..
+        } = which
+        {
+            if *headset {
+                // TI's script for the radio (M7b's walk)
+                vol.put(
+                    "RetroPane/bt/TIInit_3_3_48.bts",
+                    &super::loader::ti_script(),
+                    &mut scratch,
+                )
+                .map_err(|e| format!("game: TI's script onto the card: {}", e.name()))?;
+            }
             for (name, bytes) in folder {
                 vol.put(name, bytes, &mut scratch)
                     .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
@@ -355,7 +370,17 @@ pub fn game(root: &Path) -> Result<(), String> {
 /// everything `emu-game` checks of the shell's way back, and of the run:
 /// the runner's banner and clean end, frame rates while it played, and no
 /// error, memory refusal or full run log.
-pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Result<(), String> {
+pub fn game_xash(
+    root: &Path,
+    modules: &[(String, Vec<u8>)],
+    rec: bool,
+    headset: bool,
+) -> Result<(), String> {
+    if headset && !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "emu-game --xash --headset: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
     let game = own_files().ok_or_else(|| {
         format!(
             "emu-game --xash: set {} to the folder that holds the game's `valve`, or copy it to {}",
@@ -393,6 +418,7 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Resul
             valve,
             rec,
             render: false,
+            headset,
         },
         1,
         XASH_LIMIT + 300,
@@ -426,6 +452,47 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Resul
         return Err(format!(
             "emu-game --xash: no frame rate while it played:{log}"
         ));
+    }
+    if headset {
+        // M7b: the stream handed over, the game's mix sent to the headset
+        // by DMA, every send credited, and the stream taken back
+        for want in [
+            "game: the headset's stream handed to the game",
+            "sound: the OS handed over the headset's stream",
+            "sound: to the headset (sends by DMA)",
+            "game: the headset's stream back from the game (taken",
+        ] {
+            if !log.contains(want) {
+                return Err(format!(
+                    "emu-game --xash --headset: no `{want}` in the run log:{log}"
+                ));
+            }
+        }
+        let line = log
+            .lines()
+            .rfind(|l| l.contains("sound: to the headset: "))
+            .ok_or_else(|| format!("emu-game --xash --headset: no headset counts:{log}"))?;
+        let num = |after: &str| -> u64 {
+            line.split(after)
+                .next()
+                .and_then(|h| h.rsplit(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0)
+        };
+        let (frames, sent) = (num(" frames encoded"), num(" packets sent"));
+        // the game played XASH_PLAY seconds: most of them encoded
+        if frames < u64::from(XASH_PLAY) / 2 * 44_100 || sent == 0 {
+            return Err(format!(
+                "emu-game --xash --headset: too little sent ({line})"
+            ));
+        }
+        if let Some(l) = log
+            .lines()
+            .rfind(|l| l.contains("sound: the headset's line: "))
+        {
+            eprintln!("    {}", l.trim());
+        }
+        eprintln!("    {}", line.trim());
     }
     for l in log.lines().filter(|l| l.contains("heap:")).take(3) {
         eprintln!("    {}", l.trim());
@@ -466,6 +533,10 @@ fn check(
     let disk = card(root, &release, which)?;
     let sd = scratch(root, "game-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let headset = matches!(which, Which::Runner { headset: true, .. });
+    if headset {
+        super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "game")?;
+    }
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
@@ -498,6 +569,42 @@ fn check(
             return Err("game: the desktop never came to rest".into());
         }
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        if headset {
+            // M7b: the headset paired and its chime played, then OK twice
+            // (the Wireless page, Settings) back to the desktop, at rest
+            super::happy::pair_and_chime(&hands, &mut qmp, &seen)?;
+            for _ in 0..2 {
+                // the shell's OK box's middle (480 - 46 + 20, 4 + 14)
+                let (x, y) = (454, 18);
+                hands.play(
+                    &mut qmp,
+                    &[
+                        rp_shell::Input::PenDown { x, y },
+                        rp_shell::Input::PenUp { x, y },
+                    ],
+                )?;
+                hands.hold(2000)?;
+            }
+            let mut still = 0;
+            for _ in 0..60 {
+                hands.hold(1000)?;
+                let now = hands.dump("game-up")?;
+                still = if below_bar_differ(&now, &before) == 0 {
+                    still + 1
+                } else {
+                    0
+                };
+                before = now;
+                if still >= 3 {
+                    break;
+                }
+            }
+            if still < 3 {
+                return Err(
+                    "game --headset: the desktop never came to rest after the pairing".into(),
+                );
+            }
+        }
         let tap = |r: rp_draw::Rect| {
             let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
             [
@@ -621,6 +728,19 @@ fn check(
         *seen.borrow_mut() = ram_log(root, hands.wsl)?;
         Ok(())
     };
+    // M7b: the radio and the emulator's headset on the BTUART
+    let mut extra: Vec<String> = if headset {
+        let mut a = super::wm_cpld_table_args_radios(false, false);
+        a.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+        a
+    } else {
+        Vec::new()
+    };
+    extra.extend(["-icount", "shift=0"].map(String::from));
+    if render {
+        extra.extend(["-d", "guest_errors"].map(String::from));
+    }
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
     let mut input = rp_loadproto::control_frame(&format!("name {NAME}"));
     input.extend(rp_loadproto::frame(&payload));
     boot(
@@ -633,11 +753,7 @@ fn check(
             steps: &[],
             // A render reports the 2700G model's refusals (a TA scene
             // refused never says done: the first renders' blank frames).
-            extra: if render {
-                &["-icount", "shift=0", "-d", "guest_errors"]
-            } else {
-                &["-icount", "shift=0"]
-            },
+            extra: &extra,
             input: Some((&input, rp_today::MARKER)),
             during: Some(&run),
             then: None,
@@ -1230,6 +1346,7 @@ fn run_card(
             valve,
             rec: false,
             render: true,
+            headset: false,
         },
         1,
         XASH_LIMIT + 300,

@@ -1,0 +1,194 @@
+//! The game's mixer into a handed headset stream, the radio a fake line.
+
+extern crate std;
+
+use super::*;
+use crate::sound::memory_for;
+use rp_bt::avdtp::Sbc;
+use rp_bt::handover::Stop;
+use std::collections::VecDeque;
+use std::vec::Vec;
+
+/// A radio that frees each piece at once (or holds them) and can say
+/// things of its own.
+#[derive(Default)]
+struct Radio {
+    sent: Vec<Vec<u8>>,
+    inbox: VecDeque<Vec<u8>>,
+    /// Freed buffers reported for each piece sent.
+    frees: bool,
+}
+
+impl Line for &mut Radio {
+    fn send(&mut self, p: &[u8]) -> bool {
+        self.sent.push(p.to_vec());
+        if self.frees {
+            // Number Of Completed Packets: one, for handle 0x010
+            self.inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, 1, 0]);
+        }
+        true
+    }
+    fn packet(&mut self, out: &mut [u8]) -> Option<usize> {
+        let p = self.inbox.pop_front()?;
+        out[..p.len()].copy_from_slice(&p);
+        Some(p.len())
+    }
+}
+
+fn handed() -> Handed {
+    Handed {
+        handle: 0x010,
+        media: (0x0041, 0x0045),
+        sig: 0x0044,
+        mtu: 895,
+        acl_max: 339,
+        credits: 8,
+        reserve: 2,
+        sbc: Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        },
+        bitpool: 53,
+        scms_t: false,
+        ssrc: 0x1234_5678,
+        seq: 65_534,
+        stamp: 1000,
+        stop: None,
+    }
+}
+
+fn tone(n: usize) -> Vec<i16> {
+    (0..n)
+        .flat_map(|i| {
+            let v = ((i as f32 * 440.0 * core::f32::consts::TAU / 44_100.0).sin() * 8000.0) as i16;
+            [v, v]
+        })
+        .collect()
+}
+
+/// The RTP sequence numbers of the media packets sent (first pieces only).
+fn seqs(sent: &[Vec<u8>]) -> Vec<u16> {
+    sent.iter()
+        .filter(|p| p[2] >> 4 & 3 == 2)
+        .map(|p| u16::from_be_bytes([p[11], p[12]]))
+        .collect()
+}
+
+#[test]
+fn the_game_s_mix_reaches_the_headset_at_its_pace_carrying_on_its_numbers() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio {
+        frees: true,
+        ..Radio::default()
+    };
+    let mut hs = Headset::new(sound, &mut radio, h, &mut stream, |_| true).unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100 * 2);
+    let mut fed = 0;
+    for ms in (0..=2_000u32).step_by(5) {
+        let room = hs.room(ms).unwrap() as usize;
+        let n = room.min(pcm.len() / 2 - fed);
+        if n > 0 {
+            fed += hs.write(&pcm[2 * fed..2 * (fed + n)], ms).unwrap() as usize;
+        }
+        hs.pump(ms);
+    }
+    // two seconds encoded at 44.1 kHz (the last wake's few ms aside)
+    assert!((88_000..=88_200).contains(&hs.frames), "{}", hs.frames);
+    let back = hs.hand_back();
+    assert_eq!(back.stop, None);
+    assert_eq!(hs.media().dropped, 0);
+    // RTP carried on from the OS's numbers, through the wrap, no gap
+    let s = seqs(&radio.sent);
+    assert!(s.len() > 100, "{}", s.len());
+    for (k, q) in s.iter().enumerate() {
+        assert_eq!(*q, 65_534u16.wrapping_add(k as u16));
+    }
+    assert_eq!(back.seq, 65_534u16.wrapping_add(s.len() as u16));
+    // every piece on our handle, to the headset's media channel first
+    assert!(
+        radio
+            .sent
+            .iter()
+            .all(|p| p[0] == 0x02 && p[1] == 0x10 && p.len() <= 5 + 339)
+    );
+    let first = radio.sent.iter().find(|p| p[2] >> 4 & 3 == 2).unwrap();
+    assert_eq!(&first[7..9], &[0x41, 0]);
+}
+
+#[test]
+fn a_full_radio_drops_never_waits_and_the_headset_s_signal_stops_it() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    // a radio that never frees its buffers: six for media, then drops
+    let mut radio = Radio::default();
+    let mut hs = Headset::new(sound, &mut radio, h, &mut stream, |_| true).unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(4_410);
+    hs.write(&pcm, 0).unwrap();
+    for ms in (0..=500u32).step_by(10) {
+        hs.pump(ms);
+    }
+    assert!(hs.media().dropped > 0);
+    let sent = radio_count(&hs);
+    // the headset suspends: the music stops at once, nothing more sent
+    hs.line
+        .inbox
+        .push_back(std::vec![0x02, 0x10, 0x20, 6, 0, 2, 0, 0x44, 0, 0x30, 0x09]);
+    hs.line
+        .inbox
+        .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, 6, 0]);
+    for ms in (500..=1_000u32).step_by(10) {
+        hs.pump(ms);
+    }
+    assert_eq!(radio_count(&hs), sent);
+    assert_eq!(hs.hand_back().stop, Some(Stop::Asked));
+    // the game's end hands the record back through its call
+    BACK.with(|b| b.borrow_mut().clear());
+    hs.back = |b| {
+        BACK.with(|k| k.borrow_mut().extend_from_slice(b));
+        true
+    };
+    hs.shut();
+    let got = BACK.with(|b| b.borrow().clone());
+    assert_eq!(Handed::from_bytes(&got), Some(hs.hand_back()));
+    // the freed buffers still counted for the OS: the six media took
+    // back, beside the two kept for the signalling
+    assert_eq!(hs.hand_back().credits, 8);
+}
+
+std::thread_local! {
+    static BACK: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+fn radio_count(hs: &Headset<'_, &mut Radio>) -> usize {
+    hs.line.sent.len()
+}
+
+#[test]
+fn a_rate_the_engine_can_t_pace_is_refused() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = Handed {
+        sbc: Sbc {
+            freq_mode: 0x11,
+            ..handed().sbc
+        },
+        ..handed()
+    };
+    // (the encoder built for 44.1 kHz: the record's rate is what's checked)
+    let mut stream = Stream::new(&handed().sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio::default();
+    assert!(Headset::new(sound, &mut radio, h, &mut stream, |_| true).is_none());
+}

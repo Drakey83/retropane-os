@@ -1234,7 +1234,8 @@ fn run_step(step: &str) -> Result {
                 emu::game_xash(
                     &workspace_root(),
                     &set.files,
-                    args().nth(3).as_deref() == Some("--rec"),
+                    args().skip(3).any(|a| a == "--rec"),
+                    args().skip(3).any(|a| a == "--headset"),
                 )
             })
         }

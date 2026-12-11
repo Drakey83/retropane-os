@@ -514,6 +514,125 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     }
 }
 
+/// The headset paired from the Wireless page and its test chime played
+/// (`emu-today-btsound`'s steps, shared with `emu-game --xash --headset`):
+/// Start, Settings, Bluetooth, the switch, Pair, the headset, Continue,
+/// Done, its TEST. The run log so far in `seen`.
+pub(super) fn pair_and_chime(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    seen: &std::cell::RefCell<String>,
+) -> Result<(), String> {
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(11)))?;
+    let line = "program: Settings read in";
+    *seen.borrow_mut() = until(hands, 60, line, &|l| l.contains(line))?;
+    at_rest(hands, "btsound-settings")?;
+    let mut m = Model::new(rp_app::system::System {
+        wallpapers: 10,
+        ..rp_app::system::System::DEFAULT
+    });
+    hands.play(qmp, &m.tap(Hit::Applet(rp_app_settings::BLUETOOTH_APPLET))?)?;
+    let line = "program: Wireless read in";
+    *seen.borrow_mut() = until(hands, 60, line, &|l| l.contains(line))?;
+    at_rest(hands, "btsound-wireless")?;
+    let mut w = Radio::new();
+    hands.play(
+        qmp,
+        &w.tap(rp_app_wireless::Hit::Switch(
+            rp_app_wireless::Radio::Bluetooth,
+        ))?,
+    )?;
+    *seen.borrow_mut() = until(hands, 90, "the radio up", &|l| {
+        l.contains("bluetooth: up in ") || l.contains("bluetooth: not started")
+    })?;
+    w.note(rp_app::radio::Note::Radios {
+        wifi: false,
+        bt: true,
+    });
+    at_rest(hands, "btsound-on")?;
+    hands.play(qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+    *seen.borrow_mut() = until(hands, 90, "the search's end", &|l| {
+        l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
+    })?;
+    let mut headset = String::new();
+    for (id, kind, name) in found_in(&seen.borrow()) {
+        let mut n = [0u8; 32];
+        let len = name.len().min(32);
+        n[..len].copy_from_slice(&name.as_bytes()[..len]);
+        if kind == rp_app::radio::Kind::Headset {
+            headset.clone_from(&name);
+        }
+        w.note(rp_app::radio::Note::Found {
+            id,
+            name: n,
+            len: len as u8,
+            kind,
+            paired: false,
+            connected: false,
+        });
+    }
+    w.note(rp_app::radio::Note::SearchDone);
+    let i = (0..rp_app_wireless::DEVS as u8)
+        .find(|&i| {
+            w.app
+                .dev(i)
+                .is_some_and(|d| d.kind == rp_app_wireless::Kind::Headset)
+        })
+        .ok_or_else(|| format!("btsound: no headset found:\n{}", seen.borrow()))?;
+    at_rest(hands, "btsound-found")?;
+    // the headset: its notice, Continue (the fixed PINs in turn)
+    hands.play(qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
+    at_rest(hands, "btsound-notice")?;
+    hands.play(
+        qmp,
+        &w.tap(rp_app_wireless::Hit::PairKey(
+            rp_app_wireless::PairKey::Continue,
+        ))?,
+    )?;
+    *seen.borrow_mut() = until(hands, 180, "the headset's stream", &|l| {
+        l.contains("bluetooth: Streaming(")
+            || l.contains("bluetooth: SinkOver(")
+            || l.contains("bluetooth: PairFailed")
+    })?;
+    if !seen.borrow().contains("bluetooth: Streaming(") {
+        return Err(format!("btsound: no stream:\n{}", seen.borrow()));
+    }
+    // the app as the OS told it: paired, then connected (its bond is
+    // the first, 0x80)
+    w.note(rp_app::radio::Note::Paired);
+    at_rest(hands, "btsound-paired")?;
+    // the result page's Done: back to the list
+    hands.play(
+        qmp,
+        &w.tap(rp_app_wireless::Hit::PairKey(
+            rp_app_wireless::PairKey::Done,
+        ))?,
+    )?;
+    at_rest(hands, "btsound-list")?;
+    let mut n = [0u8; 32];
+    let len = headset.len().min(32);
+    n[..len].copy_from_slice(&headset.as_bytes()[..len]);
+    w.note(rp_app::radio::Note::Found {
+        id: 0x80,
+        name: n,
+        len: len as u8,
+        kind: rp_app::radio::Kind::Headset,
+        paired: true,
+        connected: true,
+    });
+    let i = (0..rp_app_wireless::DEVS as u8)
+        .find(|&i| w.app.dev(i).is_some_and(|d| d.connected))
+        .ok_or("btsound: the model has no connected headset")?;
+    hands.play(qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
+    *seen.borrow_mut() = until(hands, 60, "the test chime", &|l| {
+        l.contains("bluetooth: the chime sent to the headset")
+            || l.contains("bluetooth: no headset streaming")
+    })?;
+    at_rest(hands, "btsound-tested")?;
+    Ok(())
+}
+
 /// M6: the OS's sound in a headset, end to end in the emulator: the OS
 /// card with TI's script and Android's quirks list, nothing bonded, the
 /// fork's radio off at the hand-over. Wireless switches the radio on and
@@ -548,116 +667,7 @@ pub fn btsound(root: &Path) -> Result<(), String> {
     let run = || -> Result<(), String> {
         at_rest(&hands, "btsound-today")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
-        hands.play(&mut qmp, &tap(rp_shell::START))?;
-        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
-        let line = "program: Settings read in";
-        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
-        at_rest(&hands, "btsound-settings")?;
-        let mut m = Model::new(rp_app::system::System {
-            wallpapers: 10,
-            ..rp_app::system::System::DEFAULT
-        });
-        hands.play(
-            &mut qmp,
-            &m.tap(Hit::Applet(rp_app_settings::BLUETOOTH_APPLET))?,
-        )?;
-        let line = "program: Wireless read in";
-        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
-        at_rest(&hands, "btsound-wireless")?;
-        let mut w = Radio::new();
-        hands.play(
-            &mut qmp,
-            &w.tap(rp_app_wireless::Hit::Switch(
-                rp_app_wireless::Radio::Bluetooth,
-            ))?,
-        )?;
-        *seen.borrow_mut() = until(&hands, 90, "the radio up", &|l| {
-            l.contains("bluetooth: up in ") || l.contains("bluetooth: not started")
-        })?;
-        w.note(rp_app::radio::Note::Radios {
-            wifi: false,
-            bt: true,
-        });
-        at_rest(&hands, "btsound-on")?;
-        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
-        *seen.borrow_mut() = until(&hands, 90, "the search's end", &|l| {
-            l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
-        })?;
-        let mut headset = String::new();
-        for (id, kind, name) in found_in(&seen.borrow()) {
-            let mut n = [0u8; 32];
-            let len = name.len().min(32);
-            n[..len].copy_from_slice(&name.as_bytes()[..len]);
-            if kind == rp_app::radio::Kind::Headset {
-                headset.clone_from(&name);
-            }
-            w.note(rp_app::radio::Note::Found {
-                id,
-                name: n,
-                len: len as u8,
-                kind,
-                paired: false,
-                connected: false,
-            });
-        }
-        w.note(rp_app::radio::Note::SearchDone);
-        let i = (0..rp_app_wireless::DEVS as u8)
-            .find(|&i| {
-                w.app
-                    .dev(i)
-                    .is_some_and(|d| d.kind == rp_app_wireless::Kind::Headset)
-            })
-            .ok_or_else(|| format!("btsound: no headset found:\n{}", seen.borrow()))?;
-        at_rest(&hands, "btsound-found")?;
-        // the headset: its notice, Continue (the fixed PINs in turn)
-        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
-        at_rest(&hands, "btsound-notice")?;
-        hands.play(
-            &mut qmp,
-            &w.tap(rp_app_wireless::Hit::PairKey(
-                rp_app_wireless::PairKey::Continue,
-            ))?,
-        )?;
-        *seen.borrow_mut() = until(&hands, 180, "the headset's stream", &|l| {
-            l.contains("bluetooth: Streaming(")
-                || l.contains("bluetooth: SinkOver(")
-                || l.contains("bluetooth: PairFailed")
-        })?;
-        if !seen.borrow().contains("bluetooth: Streaming(") {
-            return Err(format!("btsound: no stream:\n{}", seen.borrow()));
-        }
-        // the app as the OS told it: paired, then connected (its bond is
-        // the first, 0x80)
-        w.note(rp_app::radio::Note::Paired);
-        at_rest(&hands, "btsound-paired")?;
-        // the result page's Done: back to the list
-        hands.play(
-            &mut qmp,
-            &w.tap(rp_app_wireless::Hit::PairKey(
-                rp_app_wireless::PairKey::Done,
-            ))?,
-        )?;
-        at_rest(&hands, "btsound-list")?;
-        let mut n = [0u8; 32];
-        let len = headset.len().min(32);
-        n[..len].copy_from_slice(&headset.as_bytes()[..len]);
-        w.note(rp_app::radio::Note::Found {
-            id: 0x80,
-            name: n,
-            len: len as u8,
-            kind: rp_app::radio::Kind::Headset,
-            paired: true,
-            connected: true,
-        });
-        let i = (0..rp_app_wireless::DEVS as u8)
-            .find(|&i| w.app.dev(i).is_some_and(|d| d.connected))
-            .ok_or("btsound: the model has no connected headset")?;
-        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
-        *seen.borrow_mut() = until(&hands, 60, "the test chime", &|l| {
-            l.contains("bluetooth: the chime sent to the headset")
-                || l.contains("bluetooth: no headset streaming")
-        })?;
-        at_rest(&hands, "btsound-tested")?;
+        pair_and_chime(&hands, &mut qmp, &seen)?;
         Ok(())
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);

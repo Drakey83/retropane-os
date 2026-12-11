@@ -309,6 +309,35 @@ impl Service {
         }
     }
 
+    /// The headset's running stream handed to Game Mode's game (M7b,
+    /// `rp_bt::handover`): the record's bytes, `None` unless it streams.
+    #[must_use]
+    pub fn hand_out(&self) -> Option<[u8; rp_bt::handover::LEN]> {
+        self.sink
+            .as_ref()?
+            .hand_out(&self.host)
+            .map(|h| h.to_bytes())
+    }
+
+    /// The stream back from the game (its record's bytes as the game
+    /// left them); false if they don't read as a record (the stream then
+    /// closed: nothing is guessed).
+    pub fn hand_back(&mut self, port: &mut Uart, bytes: &[u8]) -> bool {
+        let Some(s) = self.sink.as_mut() else {
+            return false;
+        };
+        match rp_bt::handover::Handed::from_bytes(bytes) {
+            Some(back) => {
+                s.hand_back(&mut self.host, port, &back);
+                true
+            }
+            None => {
+                s.close(&mut self.host, port);
+                false
+            }
+        }
+    }
+
     /// The headset let go: its stream closed and its link ended (the
     /// sound back to the speaker), reported as [`Event::SinkOver`].
     pub fn disconnect_sink(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart) {

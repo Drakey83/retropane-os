@@ -497,8 +497,19 @@ pub fn give_btuart(bus: Mmio) {
     unsafe { core::ptr::addr_of_mut!(BTUART_TAKEN).write(false) };
 }
 
+/// No record is handed to a bare image (Game Mode's game only, M7b).
+pub fn handed(_out: &mut [u8; 64]) -> usize {
+    0
+}
+
+/// Nothing to hand back in a bare image.
+pub fn hand_back(_bytes: &[u8]) -> bool {
+    false
+}
+
 /// Hands out the BTUART register bank once, its clock on (the Bluetooth
 /// radio's port; `rp-btstart`). The same rules as [`take_ffuart`].
+#[must_use]
 pub fn take_btuart() -> Option<Mmio> {
     // SAFETY: single core, IRQs masked by `_start` and not yet re-enabled, so
     // nothing can race this read-modify-write of the flag.

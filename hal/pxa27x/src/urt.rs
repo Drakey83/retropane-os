@@ -290,6 +290,24 @@ pub fn take_ffuart() -> Option<Mmio> {
     None
 }
 
+/// The BTUART (granted for a headset's stream the OS handed over, M7b):
+/// the radio's line as the OS left it, its clock on.
+#[must_use]
+pub fn take_btuart() -> Option<Mmio> {
+    window(7, 0x4020_0000, 0x40)
+}
+
+/// The record the OS handed the game (a headset's running stream, M7b):
+/// its length in `out` (0 with none).
+pub fn handed(out: &mut [u8; 64]) -> usize {
+    sys::handed(out)
+}
+
+/// The record for the OS after the game written back. False if refused.
+pub fn hand_back(bytes: &[u8]) -> bool {
+    sys::hand_back(bytes)
+}
+
 /// The keypad controller.
 #[must_use]
 pub fn take_keypad() -> Option<Mmio> {

@@ -401,3 +401,19 @@ fn hopping_is_kept_off_wifis_channel_and_nowhere_else() {
         assert!(79 - (bad(&coexist::afh_map(Some(ch))).len() - 1) >= 20);
     }
 }
+
+#[test]
+fn a_packet_half_read_is_partial_until_whole_and_a_sleep_byte_never_is() {
+    let mut f = Framer::<64>::default();
+    assert!(!f.partial());
+    for b in [h4::EVENT, 0x13, 5, 1, 0x10, 0, 1] {
+        assert_eq!(f.push(b), Ok(None));
+        assert!(f.partial());
+    }
+    assert_eq!(f.push(0), Ok(Some(8)));
+    assert!(!f.partial());
+    assert_eq!(f.push(ll::SLEEP_IND), Ok(Some(1)));
+    assert!(!f.partial());
+    assert_eq!(f.push(h4::ACL), Ok(None));
+    assert!(f.partial());
+}

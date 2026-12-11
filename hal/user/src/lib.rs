@@ -134,6 +134,23 @@ pub const SYS_DMA_CHAIN: u32 = 18;
 /// and give the ring's physical base (to read the position from the
 /// status page with no call).
 pub const SYS_DMA_CTL: u32 = 19;
+/// Game Mode's game only (M7b): the record the OS handed the game (a
+/// headset's running stream, `rp_bt::handover`), a word at a time, so the
+/// kernel never writes the game's memory: `r0` [`HANDED_READ`] with `r1`
+/// the word's index answers it (or an error past the record's end, or
+/// with none handed); [`HANDED_WRITE`] with `r1` the index and `r2` the
+/// word sets it in the record handed back to the OS after the game;
+/// [`HANDED_WORDS`] answers its length in words (0: none).
+pub const SYS_HANDED: u32 = 20;
+/// [`SYS_HANDED`]: a word read.
+pub const HANDED_READ: u32 = 0;
+/// [`SYS_HANDED`]: a word written back.
+pub const HANDED_WRITE: u32 = 1;
+/// [`SYS_HANDED`]: the record's length in words.
+pub const HANDED_WORDS: u32 = 2;
+/// The longest record (bytes).
+pub const HANDED_MOST: usize = 64;
+
 /// [`SYS_DMA_CTL`]: stop the channel.
 pub const DMA_ABORT: u32 = 0;
 /// [`SYS_DMA_CTL`]: start the ring.
@@ -153,7 +170,7 @@ pub const DMA_RING_BASE: u32 = 5;
 /// into this page of the game's (`rp_hal_x51v`'s `CPLD_TABLE_WORDS` words
 /// at offset 0) at the start and back at the end, so the board's state the
 /// game left is the OS's again. Its own page, after the device windows.
-pub const BOARD_VA: usize = GRANT_VA + 12 * 4096;
+pub const BOARD_VA: usize = GRANT_VA + 13 * 4096;
 /// The board page's word holding the large region's mapped length from
 /// [`LARGE_SECTIONS`] (the kernel sizes it by the memory free at the
 /// game's start, O4c-6), after the CPLD's table.
@@ -289,6 +306,38 @@ pub fn dma_chain(channel: u32, chain: *const u32, count: u32) -> u32 {
 #[must_use]
 pub fn dma_ctl(op: u32, a: u32, b: u32, c: u32) -> u32 {
     arch::syscall(SYS_DMA_CTL, op, a, b, c)
+}
+
+/// The record the OS handed this game ([`SYS_HANDED`]) copied into
+/// `out`: its length in bytes (0 with none). Words are read only below
+/// the count, so every answer is data.
+pub fn handed(out: &mut [u8; HANDED_MOST]) -> usize {
+    let words = arch::syscall(SYS_HANDED, HANDED_WORDS, 0, 0, 0) as usize;
+    if words > HANDED_MOST / 4 {
+        return 0;
+    }
+    for (k, w) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .take(words)
+        .enumerate()
+    {
+        *w = arch::syscall(SYS_HANDED, HANDED_READ, k as u32, 0, 0).to_le_bytes();
+    }
+    4 * words
+}
+
+/// `bytes` (a whole number of words, at most the handed record's) written
+/// into the record the OS reads after the game. False if refused.
+pub fn hand_back(bytes: &[u8]) -> bool {
+    if !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    bytes.as_chunks::<4>().0.iter().enumerate().all(|(k, w)| {
+        let v = u32::from_le_bytes(*w);
+        arch::syscall(SYS_HANDED, HANDED_WRITE, k as u32, v, 0) == 0
+    })
 }
 
 /// The game thread this code runs on (0 the first), from its stack.
@@ -438,6 +487,9 @@ pub enum Device {
     /// The megabyte holding the 2700G's registers (a section,
     /// [`grants::MBX_REGS_VA`]).
     MbxRegs = 11,
+    /// The BTUART (the Bluetooth radio's line): its FIFO a DMA side, for
+    /// a headset's stream the OS hands the game (M7b).
+    BtUart = 12,
 }
 
 impl Device {

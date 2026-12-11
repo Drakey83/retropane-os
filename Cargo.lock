@@ -1198,6 +1198,7 @@ name = "rp-port"
 version = "0.0.0"
 dependencies = [
  "rp-audio",
+ "rp-bt",
  "rp-drv-pxa-keypad",
  "rp-fat",
  "rp-hal-api",
@@ -1233,8 +1234,11 @@ dependencies = [
 name = "rp-port-runner"
 version = "0.0.0"
 dependencies = [
+ "rp-audio",
  "rp-audio-x51v",
+ "rp-bt",
  "rp-drv-blit2d",
+ "rp-drv-brf6150",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-mbx3d",

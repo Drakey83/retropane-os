@@ -418,6 +418,61 @@ impl Sink {
         }
     }
 
+    /// The running stream for Game Mode's game (M7b): `None` unless it
+    /// streams now with every part known. The OS stops sending while the
+    /// game holds it.
+    #[must_use]
+    pub fn hand_out(&self, host: &Host) -> Option<rp_bt::handover::Handed> {
+        if self.stage != Stage::Streaming {
+            return None;
+        }
+        let (st, sbc, media, sig) = (self.stream.as_ref()?, self.sbc?, self.media?, self.sig?);
+        let (remote, _) = host.l2cap.remote(media)?;
+        let (seq, stamp) = st.rtp();
+        Some(rp_bt::handover::Handed {
+            handle: host.handle?,
+            media: (remote, media),
+            sig,
+            mtu: self.mtu,
+            acl_max: u16::try_from(host.acl_max).ok()?,
+            credits: host.credits,
+            reserve: host.reserve,
+            sbc,
+            bitpool: st.bitpool(),
+            scms_t: self.source.scms_t(),
+            ssrc: self.ssrc,
+            seq,
+            stamp,
+            stop: None,
+        })
+    }
+
+    /// The stream back from the game: RTP carries on from its numbers,
+    /// the radio's buffers as the game left them. Its stop, if any: the
+    /// link gone (the session over, the host's link let go), or the
+    /// headset's signal that the game's pump saw and couldn't answer (the
+    /// stream closed, so the headset and this session agree again; the
+    /// next sound pages it).
+    pub fn hand_back(&mut self, host: &mut Host, port: &mut Uart, back: &rp_bt::handover::Handed) {
+        host.credits = back.credits;
+        if let Some(st) = self.stream.as_mut() {
+            st.set_rtp((back.seq, back.stamp));
+        }
+        match back.stop {
+            None => {}
+            Some(rp_bt::handover::Stop::Gone) => {
+                if host.handle == Some(back.handle) {
+                    host.handle = None;
+                }
+                self.end("its link went during a game");
+            }
+            Some(rp_bt::handover::Stop::Asked | rp_bt::handover::Stop::Line) => {
+                self.close(host, port);
+                self.why = "its signal came during a game: closed to agree again";
+            }
+        }
+    }
+
     /// The stream closed and the link let go (the OS turning the sound
     /// back to the speaker, or the radio going off).
     pub fn close(&mut self, host: &mut Host, port: &mut Uart) {

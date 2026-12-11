@@ -144,7 +144,14 @@ impl Dma {
         let Ok(len) = u32::try_from(len) else {
             return false;
         };
-        if (addr | len) & (cpu::LINE - 1) != 0 || len == 0 {
+        // A send only reads memory: on a line, any length (a UART's
+        // packet, M7b), as the bare engine.
+        let lines = if to_device {
+            addr & (cpu::LINE - 1) == 0
+        } else {
+            (addr | len) & (cpu::LINE - 1) == 0
+        };
+        if !lines || len == 0 {
             return false;
         }
         let cmd = DCMD_SIZE32 | width(port.width);

@@ -567,6 +567,13 @@ impl<const N: usize> Framer<N> {
         &self.buf[..self.n]
     }
 
+    /// A packet begun and not yet whole (a line handed on should finish
+    /// it first: the next reader would start mid-packet).
+    #[must_use]
+    pub fn partial(&self) -> bool {
+        self.n > 0 && self.whole() != Some(self.n)
+    }
+
     /// The whole packet's length, once its header is in.
     fn whole(&self) -> Option<usize> {
         let b = &self.buf[..self.n];

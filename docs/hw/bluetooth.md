@@ -820,6 +820,40 @@ passes (run 29: no overrun at 921,600). The emulator fork models DMAE
 and the transmit request (its 16550 keeps only IER's low four bits; the
 fork keeps bits 6-7 itself, docs/hw/emulator.md).
 
+**M7b, a game's sound to the headset (2026-12-11).** What the others do
+(findings): Windows Mobile hands a game's mix to Widcomm's stack, which
+runs beside the game in threads at normal priority; under a heavy game
+those threads starve and the A50 skipped (the owner, 2026-12-10).
+Android keeps its Bluetooth stack in its own process and the mixer's
+output thread feeds it through a socket, at real-time priority; Linux's
+BlueZ is the same shape (PipeWire's sink in its own thread). All three
+keep a whole stack running beside the game. **Ours:** Game Mode freezes
+the OS, so nothing of the stack runs; the shell hands the game the
+headset's *running* stream instead, as a 40-byte record
+(`rp_bt::handover`: the connection's handle, the media and signalling
+channels, the agreed SBC settings and level, the radio's free buffers,
+RTP's sequence and stamp), through the kernel's `SYS_HANDED` a word at a
+time (the kernel never writes the game's memory). The runner's mixer is
+unchanged: a software engine (`rp_audio::radio::SoftRing`) reads its ring
+at 44.1 kHz on the OS timer exactly as the codec's DMA would, and what it
+reads is encoded (`rp_bt::a2dp::Stream`, carrying on the OS's numbers so
+the headset sees one stream) and cut into the radio's ACL pieces only
+while the radio has a buffer free (`rp_bt::handover::Media`: a full radio
+drops a packet, never waits). The radio's events are read for their freed
+buffers; anything else the headset says (a suspend, a close, the link
+lost) stops the music at once and is handed back for the OS to finish.
+The line is the BTUART as the OS left it, sends by DMA on the BTUART's
+channel lent through the kernel (`rp_drv_pxa_uart::dmatx`, one code for
+the OS and the game), TI's sleep bytes answered as the OS's port does.
+The kernel grants the BTUART's page only to a game it handed a record
+(ADR-0039 rule 10). At the game's end the line is left with every send
+finished and the radio awake, and the record goes back: the shell's
+stream carries on (and pauses 5 s later, as after any sound). The shell
+starts a paused stream before the game (up to 400 ms) so the game never
+waits on the headset. Not run on the X51v yet; `cargo xtask emu-game
+--xash --headset` pairs the fork's headset, plays Half-Life to it and
+checks the stream comes back.
+
 **Steps.** M6a the session and the bonded headset's connection, checked
 by a new emulator walk (`emu-today-bta2dp`: Wireless, the bonded
 headset, the chime heard by the fork's headset); M6b the OS's sounds

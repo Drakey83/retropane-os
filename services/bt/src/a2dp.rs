@@ -689,6 +689,20 @@ impl Stream {
         self.packer.scms_t = true;
     }
 
+    /// RTP's sequence number and timestamp next (a stream handed to
+    /// Game Mode's runner and back carries on from them, M7b).
+    #[must_use]
+    pub const fn rtp(&self) -> (u16, u32) {
+        (self.packer.seq, self.packer.stamp)
+    }
+
+    /// Carries on from another stream's RTP (`rtp`): the headset sees one
+    /// stream with no gap in its numbers.
+    pub const fn set_rtp(&mut self, (seq, stamp): (u16, u32)) {
+        self.packer.seq = seq;
+        self.packer.stamp = stamp;
+    }
+
     /// [`with_piece`](Self::with_piece) on a stream in its place.
     pub const fn set_piece(&mut self, piece: usize) {
         self.packer.set_piece(piece);

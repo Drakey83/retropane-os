@@ -129,6 +129,12 @@ impl<'a, R: DmaRing> Sound<'a, R> {
         self.open.ok_or(Errno::BadHandle)
     }
 
+    /// The mixer's ring (what the engine reads), and the engine: a
+    /// software engine reads one with the other (a headset, M7b).
+    pub fn ring_and_dma(&mut self) -> (&[u8], &mut R) {
+        (self.mixer.ring(), &mut self.dma)
+    }
+
     /// The mixer's counts (late wakes, dry streams, stops), for a log.
     #[must_use]
     pub fn stats(&self) -> rp_audio::mixer::Stats {

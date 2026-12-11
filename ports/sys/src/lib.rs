@@ -24,6 +24,7 @@ pub mod behind;
 pub mod clock;
 pub mod files;
 pub mod gfx;
+pub mod headset;
 pub mod input;
 pub mod module;
 pub mod names;
