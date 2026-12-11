@@ -630,6 +630,10 @@ fn check(
         // the card as the kernel started it again after the first game, and
         // the tier goes out under a new key.
         for round in 1..=rounds {
+            // The shell's "game: " lines before the press: a press that
+            // starts nothing is said in two minutes, not after the game's
+            // whole limit (R686: a press that missed waited it out).
+            let games_before = ram_log(root, hands.wsl)?.matches("game: ").count();
             // The key pressed, seen once (its label on the key's glass, no
             // pill: the owner 2026-12-04), well before a hold's menu.
             hands.play(&mut qmp, &[rp_shell::Input::PenDown { x, y }])?;
@@ -665,13 +669,21 @@ fn check(
             }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
-            for _ in 0..round_secs {
+            for s in 0..round_secs {
                 hands.hold(1000)?;
                 let log = ram_log(root, hands.wsl)?;
                 out = log.matches("game: Game Mode out").count() >= round;
+                let started = log.matches("game: ").count() > games_before;
                 *seen.borrow_mut() = log;
                 if out {
                     break;
+                }
+                if !started && s >= 120 {
+                    let _ = hands.dump("game-not-started");
+                    return Err(format!(
+                        "game: round {round}: Half-Life's press started nothing in 120 s (no new `game: ` line; the screen in apps-game-not-started.ppm):\n{}",
+                        seen.borrow()
+                    ));
                 }
             }
             if !out {
