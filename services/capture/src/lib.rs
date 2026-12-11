@@ -346,6 +346,13 @@ pub struct Recorder<'a> {
     part: Option<(u32, usize)>,
     /// Picture words this frame may still define (`usize::MAX`: no limit).
     budget: usize,
+    /// The first frame recorded: until one is wholly defined within a
+    /// frame's share, frames define and aren't recorded (os-0016: the
+    /// first frame defined every font, image, art and picture at once,
+    /// the screen frozen 4.6 s as the recording began).
+    armed: bool,
+    /// Frames that only defined, before the first recorded.
+    pub arming: u32,
 }
 
 /// A picture's words, for the recorder: `f` is given them (the store's
@@ -384,6 +391,8 @@ impl<'a> Recorder<'a> {
             waited: 0,
             part: None,
             budget: usize::MAX,
+            armed: false,
+            arming: 0,
         })
     }
 
@@ -397,6 +406,8 @@ impl<'a> Recorder<'a> {
         self.pics.fill(0);
         self.last = 0;
         self.last_screen = false;
+        self.armed = false;
+        self.arming = 0;
         self.t = t;
         self.stopped = None;
         self.frames = 0;
@@ -478,7 +489,9 @@ impl<'a> Recorder<'a> {
         // A capture's frames show nothing, so defining them whole costs no
         // visible stutter.
         let layers = f.cmds().any(|c| matches!(c, Cmd::Layers { .. }));
-        self.budget = if screen && !layers {
+        // Before the first frame recorded, every frame's share (a frame not
+        // recorded yet carries no state to lose).
+        self.budget = if !layers && (screen || !self.armed) {
             PIC_WORDS_A_FRAME
         } else {
             usize::MAX
@@ -488,11 +501,15 @@ impl<'a> Recorder<'a> {
                 self.stopped = Some(s);
                 return;
             }
+            Ok(false) if !self.armed => {
+                self.arming += 1;
+                return;
+            }
             Ok(false) => {
                 self.waited += 1;
                 return;
             }
-            Ok(true) => {}
+            Ok(true) => self.armed = true,
         }
         let ids = Ids {
             fonts: &self.fonts,
@@ -591,6 +608,19 @@ impl<'a> Recorder<'a> {
     ) -> Result<bool, Stop> {
         let mut whole = true;
         for (_, c) in f.cmds().enumerate().filter(|(i, _)| !hide.contains(i)) {
+            // A font, image or art not defined yet waits for a frame with
+            // share left, and is charged to the share as a picture is.
+            let known = match *c {
+                Cmd::Text { font, .. } => Some(self.fonts.find(core::ptr::from_ref(font) as usize).is_some()),
+                Cmd::Image { img, .. } => Some(self.images.find(core::ptr::from_ref(img) as usize).is_some()),
+                Cmd::Panel { art, .. } => Some(self.arts.find(core::ptr::from_ref(art) as usize).is_some()),
+                _ => None,
+            };
+            if known == Some(false) && self.budget == 0 {
+                whole = false;
+                continue;
+            }
+            let before = self.def_bytes;
             match *c {
                 Cmd::Text { font, .. } => self.font(font, sink)?,
                 Cmd::Image { img, .. } => {
@@ -601,6 +631,10 @@ impl<'a> Recorder<'a> {
                     whole &= self.pic(pic, pics, sink);
                 }
                 _ => {}
+            }
+            if known == Some(false) {
+                let words = usize::try_from((self.def_bytes - before) / 4).unwrap_or(usize::MAX);
+                self.budget = self.budget.saturating_sub(words);
             }
         }
         Ok(whole)

@@ -316,11 +316,13 @@ fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
         });
         rec.frame(33 * n, &f, 0..0, &words, &mut file);
     }
+    // Before the first frame recorded they arm (not counted as waits).
     assert_eq!(
-        rec.waited as usize,
+        rec.arming as usize,
         need - 1,
-        "frames waited while defining"
+        "frames that only defined before the first recorded"
     );
+    assert_eq!(rec.waited, 0);
     assert_eq!(rec.frames, 3, "recorded once the picture was whole");
     rec.end(1000, &mut file);
     let mut p = Player::new(&file).unwrap();
@@ -496,4 +498,39 @@ fn after_a_game_only_a_changed_picture_is_defined_again() {
     let keys: Vec<u32> = defined.iter().map(|d| d.0).collect();
     assert_eq!(keys, [a.key(), b.key(), b.key()], "a once, b twice");
     assert!(defined[2].1.iter().all(|&x| x == 0x00AB_CDEF));
+}
+
+/// os-0016: a recording begun on a screen with many fonts, images and
+/// arts defined them all in its first frame (the screen frozen 4.6 s); now
+/// the first frames define a share each, fonts and arts charged to it, and
+/// the recording begins with the first frame wholly defined.
+#[test]
+fn a_recording_begins_by_defining_a_share_a_frame_never_all_at_once() {
+    static PX: [u32; 4096] = [0xFF12_3456; 4096];
+    static IMGS: [Image; 6] = [
+        Image { w: 64, h: 64, px: &PX },
+        Image { w: 64, h: 64, px: &PX },
+        Image { w: 64, h: 64, px: &PX },
+        Image { w: 64, h: 64, px: &PX },
+        Image { w: 64, h: 64, px: &PX },
+        Image { w: 64, h: 64, px: &PX },
+    ];
+    let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+    let mut defined = Vec::new();
+    for n in 0..8u64 {
+        let mut f = Frame::new();
+        for img in &IMGS {
+            f.push(Cmd::Image { x: 0, y: 0, img });
+        }
+        let before = rec.def_bytes;
+        rec.frame(33 * n, &f, 0..0, &none, &mut file);
+        defined.push(rec.def_bytes - before);
+    }
+    assert!(rec.arming >= 2, "armed over frames: {}", rec.arming);
+    assert!(rec.frames >= 1, "recorded once whole");
+    let most = (crate::PIC_WORDS_A_FRAME * 4) as u64 + 4096 * 4 + 64;
+    assert!(defined.iter().all(|&b| b <= most), "a share a frame (one image may cross it): {defined:?}");
 }
