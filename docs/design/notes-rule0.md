@@ -158,6 +158,40 @@ Pocket Notes' own `.pwi` file (typed text and ink with pen widths and
 colours, a recording inside), which is wm-compat.md's step W3 (read on
 the PC side first, from a file copied off a Windows Mobile device).
 
+## WM parity
+
+Windows Mobile 5's Notes on the X51v (its menus, dialogs and help:
+`shellresapps.dll.0409.mui` and `notes.htm` from the owner's A08 ROM, read
+into `local/research/`, findings only here),
+every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). Ours may show it better or in another place; it may never
+be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| A new note, handwritten or typed | New; Writing or Typing mode | built | apps/notes/src/lib.rs, apps/notes/src/doc.rs |
+| Drawing in a note | Draw | built | apps/notes/src/lib.rs |
+| Which mode a new note starts in | Options > Default mode | pending |  |
+| A new note from a template (meeting notes, phone memo, to do) | Options > Default template; New from template | pending |  |
+| Handwriting turned into text | Tools > Recognize | pending |  |
+| Zoomed in and out | Zoom 100%, 200% | pending |  |
+| Undo and redo | Edit > Undo, Redo | built | apps/notes/src/lib.rs |
+| Cut, copy and paste, select all | Edit > Cut, Copy, Paste, Select All | pending |  |
+| Today's date put in a note | Insert Date | pending |  |
+| A voice note recorded, alone or inside a note, and played | Recording toolbar; Voice Note | pending |  |
+| What the Record button does from any screen | Options > Record button action | pending |  |
+| The notes listed, sorted by name, date, size or type (ours: a grid of cards, pinned first) | Sort By | pending |  |
+| Folders: notes kept in them, folders made, renamed and deleted | Folders; Add/Delete Folders | pending |  |
+| A note renamed or moved to a folder | Rename/Move | pending |  |
+| A copy of a note made | Create Copy | pending |  |
+| A note deleted, or several | Delete | built | apps/notes/src/lib.rs |
+| A note sent by e-mail | Send | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent note exist yet |  |
+| A note beamed | Beam File | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
+| Where notes are kept: main memory or the card | Options > Save to | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format |  |
+| Pocket Notes' own files (.pwi) read and written; rich text (.rtf) and text (.txt) saved | Save As types | pending |  |
+| Notes from the PC kept and sent back (ours: text and Markdown export, text import) | ActiveSync's Notes | built | apps/notes/src/export.rs, apps/notes/src/import.rs |
+
 ## What would overturn it
 
 - Ink feeling laggy on the device past one frame: then strokes are drawn

@@ -120,6 +120,36 @@ tick it off with a satisfying tap.
   task's UID. Proof: `tasks_are_imported_from_the_cards_list_and_exported_whole_in_pieces`;
   on the emulator, `emu-apps` exports to the card and reads the file back.
 
+## WM parity
+
+Windows Mobile 5's Tasks on the X51v (its menus, dialogs and help:
+`outres.dll.0409.mui` and `tasks.htm` from the owner's A08 ROM, read into
+`local/research/`, findings only here), every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). Ours may show it better or in another place; it may never
+be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| A new task by its subject, typed in a bar above the list (ours: quick add, its date, priority, list and repeat understood) | New Task; Tasks entry bar | built | apps/tasks/src/lib.rs |
+| Priority high, normal or low, shown on the task | Priority | built | apps/tasks/src/lib.rs |
+| A due date, shown in the list | Due; Show start and due dates | built | apps/tasks/src/lib.rs |
+| A start date, shown in the list | Starts; Show start and due dates | pending |  |
+| Repeating tasks, fixed or after done | Occurs; Edit Pattern | built | shell/pim/src/repeat.rs, apps/tasks/src/lib.rs |
+| A reminder, with a sound | Reminder | built | shell/pim/src/remind.rs, apps/tasks/src/lib.rs |
+| A reminder set for every new task | Options > Set reminders for new items | pending |  |
+| Marked complete by its box, and back to not done | Complete; Change a completed task to incomplete | built | apps/tasks/src/lib.rs |
+| Only the active or the completed tasks shown (ours: the smart tiles and the done list) | Filter > Active Tasks, Completed Tasks | built | apps/tasks/src/lib.rs |
+| Categories given to a task; the list shown by category (ours: lists with colours; categories kept from WM files) | Categories; Filter | pending |  |
+| Sorted by status, priority, subject, start or due date (ours: by urgency) | Sort By | pending |  |
+| Private tasks (sensitivity) | Sensitivity | pending |  |
+| Notes written on a task | Notes tab | pending |  |
+| A copy of a task made | Create Copy | pending |  |
+| Delete a task | Delete Task | built | apps/tasks/src/lib.rs |
+| Beam a task | Beam Task | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
+| Find a task by its words | Locate a task (Search) | built | apps/tasks/src/lib.rs |
+| Tasks from the PC's Outlook kept and sent back (ours: .ics files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/todo.rs, apps/tasks/src/lib.rs |
+
 ## What would overturn it
 
 - Swipes misfiring with the stylus on the real panel: then the swipe

@@ -183,6 +183,45 @@ fixed 0adbd838).
 - **Not yet:** the form showing the new fields; the ringtone per contact
   (WM kept it on the device, not in the vCard); the ActiveSync wire (W5).
 
+## WM parity
+
+Windows Mobile 5's Contacts on the X51v (its menus, dialogs and help:
+`outres.dll.0409.mui` and `cntcs.htm` from the owner's A08 ROM, read into
+`local/research/`, findings only here), every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). The resource file is shared with WM's phone edition; its
+phone-only parts (SIM contacts, calls, speed dial, text messages, a ring
+tone per contact) aren't the X51v's and have no row. Ours may show it
+better or in another place; it may never be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| The contacts listed by name, a letter's index to jump | Contacts list; ABC tabs | built | apps/contacts/src/lib.rs |
+| The list by company instead | View > By Company | pending |  |
+| Names only, more to a screen | Options > Show contact names only | pending |  |
+| Find a contact by typing any part | Find a contact | built | apps/contacts/src/lib.rs |
+| A contact's summary: its numbers, e-mail and address, each acted on | Summary tab | built | apps/contacts/src/lib.rs |
+| Name in parts: title, first, middle, last, suffix | Confirm Name | pending |  |
+| A picture | Picture | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs |
+| Company, department, job title and office | Company; Department; Title; Office location | pending |  |
+| Phone numbers of every kind (work, home, mobile, car, pager, fax, assistant's and more), formatted for their country | Work tel, Home tel, Mobile tel and the rest | built | shell/pim/src/phone.rs, apps/contacts/src/lib.rs |
+| Several e-mail addresses | E-mail, E-mail2, E-mail3 | built | apps/contacts/src/lib.rs |
+| Instant messaging addresses | IM | pending |  |
+| Home, work and other addresses in parts (street, city, state, ZIP, country) | Confirm Address | pending |  |
+| A web page | Web page | built | apps/contacts/src/lib.rs |
+| Birthday and anniversary (birthdays on Calendar's days) | Birthday; Anniversary | built | shell/pim/src/birthdays.rs, apps/contacts/src/lib.rs |
+| Spouse, children, assistant and manager | Spouse; Children; Assistant; Manager | pending |  |
+| Categories given to a contact; the list shown by category | Categories; Filter | pending |  |
+| Notes written on a contact | Notes tab | pending |  |
+| A copy of a contact made | Copy Contact | pending |  |
+| Delete a contact, or several | Delete Contact | built | apps/contacts/src/lib.rs |
+| Send a contact by e-mail | Send Contact | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) |  |
+| Beam a contact | Beam Contact | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
+| Find someone in the company's directory | Company Directory | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the owner can create, and a server to test against |  |
+| The area code for new numbers (ours: the region's country, numbers formatted as typed) | Options > Country/Region | built | shell/pim/src/phone.rs |
+| Contacts from the PC's Outlook kept and sent back (ours: vCard 3 and 4 files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/vcard.rs, apps/contacts/src/io.rs |
+| The Contacts button opens Contacts | Program button | built | shell/core/src/lib.rs |
+
 ## What would overturn it
 
 - The favourites grid pushing the list too far down for him: then it

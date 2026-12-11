@@ -75,6 +75,25 @@ Get a right answer fast, see how you got it, and do the everyday sums
 | Chips and cards as rounded shapes of one colour, no glass art inside (the owner, 2026-11-14: "a box on top of the button") | owner 2026-11-14 | built | apps/api/src/kit.rs, shell/core/src/panel_art.rs |
 | Its own program, loaded when opened and released when left | owner 2026-11-14 | built | apps/calculator/src/main.rs, shell/today/src/program.rs |
 
+## WM parity
+
+Windows Mobile 5's Calculator on the X51v (its help: `calc.htm` from the
+owner's A08 ROM, read into `local/research/`, findings only here),
+every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). Ours may show it better or in another place; it may never
+be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| Add, subtract, multiply and divide | Basic keys | built | shell/pim/src/expr.rs, apps/calculator/src/lib.rs |
+| Clear the calculation or the number shown | C | built | apps/calculator/src/lib.rs |
+| The last digit taken back | The Back arrow | built | apps/calculator/src/lib.rs |
+| Reciprocal, percent, square root, the sign changed | 1/X; %; square root; +/- | built | apps/calculator/src/lib.rs |
+| A number added to memory, memory recalled and cleared, its M mark | M+; MR; MC | built | apps/calculator/src/lib.rs |
+| A number stored in memory, replacing what it held | The box left of the entry (MS) | pending |  |
+| Numbers typed from the keyboard as well as the keys | Input Panel | built | apps/calculator/src/lib.rs |
+
 ## What would overturn it
 
 - The owner preferring immediate execution as on WM: a setting, with

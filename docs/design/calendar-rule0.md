@@ -230,6 +230,50 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   device (R566, a look question). Each becomes a field of ours when a screen
   needs it; until then nothing is lost.
 
+## WM parity
+
+Windows Mobile 5's Calendar on the X51v (its menus, dialogs and help:
+`outres.dll.0409.mui` and `clndr.htm` from the owner's A08 ROM, read into
+`local/research/`, findings only here), every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). Ours may show it better or in another place; it may never
+be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| The agenda: the coming appointments as a list | Agenda view | built | apps/calendar/src/lib.rs |
+| A day's appointments by the hour | Day view | built | apps/calendar/src/lib.rs |
+| A week at a glance | Week view | built | apps/calendar/src/lib.rs |
+| A month at a glance, busy days marked | Month view | built | apps/calendar/src/lib.rs |
+| A year at a glance, a day opened from it | Year view | pending |  |
+| Lunar dates beside the days (the Chinese, Korean and Vietnamese calendars: the international rule) | Lunar view | pending |  |
+| Back to today in one tap (ours: the Today softkey) | Go to Today | built | apps/calendar/src/lib.rs |
+| Go to any date, picked | Go to Date | pending |  |
+| A new appointment: subject, location, start and end, all day | New Appointment | built | apps/calendar/src/lib.rs |
+| Repeating appointments, the pattern shown in words | Occurs; Edit Pattern | built | shell/pim/src/repeat.rs, apps/calendar/src/lib.rs |
+| A reminder before it, with a sound and snooze | Reminder | built | shell/pim/src/remind.rs, services/audio/src/chime.rs, apps/calendar/src/lib.rs |
+| Categories given to an appointment, chosen from a list or new | Categories | pending |  |
+| Busy, free, tentative or out of office shown and chosen | Status | pending |  |
+| Private appointments (sensitivity) | Sensitivity | pending |  |
+| Notes written on an appointment | Notes tab | pending |  |
+| Attendees: required and optional, a meeting request sent to them | Attendees; Send meeting request | pending |  |
+| A meeting request answered: accept, tentative, decline, propose a new time; reply and forward | Messaging's meeting request | pending |  |
+| Delete an appointment, and only one day of a repeat or the series | Delete Appointment; All or One | pending |  |
+| Copy an appointment (cut, copy, paste) | Edit > Cut, Copy, Paste | pending |  |
+| Beam an appointment | Beam Appointment | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
+| Out of Office (the Exchange server's) | Tools > Out of Office | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the owner can create, and a server to test against |  |
+| Show only some categories | Filter | pending |  |
+| Which view it opens in | Options > Start in | pending |  |
+| The week's first day chosen (ours: the region's by default) | Options > 1st day of week | pending |  |
+| A week of five or seven days | Options > Week view | pending |  |
+| Half-hour slots in the day | Options > Show half hour slots | pending |  |
+| Week numbers shown | Options > Show week numbers | pending |  |
+| A reminder set for every new appointment, its time chosen | Options > Set reminders for new items | built | apps/calendar/src/lib.rs |
+| Icons on an appointment for its reminder, repeat, notes, location, attendees and privacy | Options > Show icons | pending |  |
+| Appointments from the PC's Outlook kept and sent back (ours: .ics files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/ics.rs, apps/calendar/src/files.rs |
+| Birthdays from Contacts on their days | Contacts' Birthday | built | shell/pim/src/birthdays.rs, apps/calendar/src/lib.rs |
+| Tasks' due dates on the days (WM listed tasks apart) | Tasks | built | apps/calendar/src/lib.rs |
+
 ## What would overturn it
 
 - The owner finding the week strip or the zoom slower to use than plain
