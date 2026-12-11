@@ -10487,7 +10487,9 @@ mod image {
                     list_rounds = 0;
                 } else if shell.screen() == rp_shell::Screen::Program
                     && let Some(st) = gfx.compose_stats()
-                    && st.why == Some(rp_graphics::compose::Why::Memory)
+                    // Any refusal for room (R581: since 8eb8be23 named each
+                    // room check, none is `Why::Memory`, and this never ran)
+                    && st.why.is_some_and(rp_graphics::compose::Why::room)
                     && st.skipped != list_room_seen
                     && list_rounds < 2
                     && let Some(pc) = pc
