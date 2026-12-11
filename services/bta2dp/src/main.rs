@@ -318,7 +318,7 @@ mod image {
         afh_seeded: bool,
         /// The channel scores read at the start, and the channels given.
         scores: Option<[u8; 79]>,
-        afh_given: u32,
+        afh_given: [u8; 10],
     }
 
     impl State {
@@ -361,7 +361,7 @@ mod image {
                 afh_used: 0,
                 afh_seeded: false,
                 scores: None,
-                afh_given: 0,
+                afh_given: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
             }
         }
     }
@@ -751,8 +751,8 @@ mod image {
         };
         if let Some(sc) = s.scores {
             let seed = channels::seed(&sc);
-            s.afh_given = channels::count(&seed) as u32;
-            if s.afh_given < channels::N as u32 {
+            s.afh_given = seed;
+            if channels::count(&seed) < channels::N {
                 queue(port, s, SET_AFH_HOST_CLASS, &seed);
                 s.afh_seeded = true;
             }
@@ -952,15 +952,22 @@ mod image {
                 let used: u32 = r[3..13].iter().map(|b| b.count_ones()).sum();
                 s.afh.copy_from_slice(&r[3..13]);
                 s.afh_used = used;
-                let _ = writeln!(
+                let _ = write!(
                     out,
-                    "  link: hopping {} ({used} of 79 channels in use)",
+                    "  link: hopping {} ({used} of 79 channels in use):",
                     if r[2] == 1 {
                         "around busy channels"
                     } else {
                         "on every channel"
                     }
                 );
+                // which ones (bit n: 2402 + n MHz), to line slow pieces up
+                // with the channels in use (bta2dp-0046's kept scores: the
+                // top 30 channels and 2436-2441 MHz always busy)
+                for b in &r[3..13] {
+                    let _ = write!(out, " {b:02X}");
+                }
+                let _ = writeln!(out);
             }
             READ_RSSI if r.len() >= 3 => {
                 let _ = writeln!(out, "    signal {} (0 = ideal)", r[2] as i8);
@@ -1692,7 +1699,7 @@ mod image {
         // the channel map this connection learned, for the next one
         if s.afh_used >= AFH_MIN {
             let mut sc = s.scores.unwrap_or([255; 79]);
-            rp_bt::a2dp::channels::learn(&mut sc, &s.afh);
+            rp_bt::a2dp::channels::learn(&mut sc, &s.afh_given, &s.afh);
             let kept = card.write(SCORES_FILE, &sc);
             let good = rp_bt::a2dp::channels::count(&rp_bt::a2dp::channels::seed(&sc));
             let _ = writeln!(

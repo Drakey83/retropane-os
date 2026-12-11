@@ -1008,16 +1008,25 @@ pub mod level {
 /// the cut-outs grew as it did (bta2dp-0037 to -0040). Ours keeps a score
 /// per channel, three quarters of the last plus a quarter of this
 /// connection's verdict, and starts each connection on the channels
-/// scored good, never fewer than [`SEED_MIN`] (twice the specification's
-/// floor of 20), the best of the rest added: a channel two connections
-/// clean is back.
+/// scored good only, never fewer than [`SEED_MIN`] (the specification's
+/// floor of 20). bta2dp-0047 started on 40, nine of them padding the
+/// scores called poor: the base station took packets half the time until
+/// the radio had dropped them (8 s), then not a wait to the end. Only the
+/// channels given are judged; one left out has no evidence against it, so
+/// its score drifts back toward good and it is offered again about five
+/// connections on (the ratchet that padding stopped, stopped without
+/// starting the music on known-bad channels).
 pub mod channels {
     /// Channels in the band.
     pub const N: usize = 79;
     /// A score at or over this is a good channel.
     pub const GOOD: u8 = 128;
-    /// The fewest channels a connection starts with.
-    pub const SEED_MIN: usize = 40;
+    /// The fewest channels a connection starts with (the specification's
+    /// minimum for an adaptive map).
+    pub const SEED_MIN: usize = 20;
+    /// Where a channel left out drifts to, a quarter of the way each
+    /// connection: just over [`GOOD`], so it is offered again.
+    const DRIFT_TO: u16 = 160;
 
     fn bit(map: &[u8; 10], c: usize) -> bool {
         map[c / 8] >> (c % 8) & 1 == 1
@@ -1030,10 +1039,20 @@ pub mod channels {
         core::array::from_fn(|c| if bit(map, c) { 192 } else { 64 })
     }
 
-    /// This connection's map learned into the scores.
-    pub fn learn(scores: &mut [u8; N], map: &[u8; 10]) {
+    /// This connection's map (`used`) learned into the scores, judging
+    /// only the channels it was `given`.
+    pub fn learn(scores: &mut [u8; N], given: &[u8; 10], used: &[u8; 10]) {
         for (c, s) in scores.iter_mut().enumerate() {
-            let v = u16::from(*s) * 3 / 4 + if bit(map, c) { 64 } else { 0 };
+            let v = u16::from(*s);
+            let v = if !bit(given, c) {
+                if v < DRIFT_TO {
+                    v + (DRIFT_TO - v).div_ceil(4)
+                } else {
+                    v
+                }
+            } else {
+                v * 3 / 4 + if bit(used, c) { 64 } else { 0 }
+            };
             *s = v.min(255) as u8;
         }
     }
@@ -1081,24 +1100,29 @@ pub mod channels {
         }
 
         #[test]
-        fn never_fewer_than_forty_and_bit_79_clear() {
-            let s = from_map(&map_of(0..20));
+        fn the_good_ones_only_never_under_twenty_and_bit_79_clear() {
+            // 31 good: those 31, no padding (bta2dp-0047)
+            let s = from_map(&map_of(0..31));
             let m = seed(&s);
+            assert_eq!(count(&m), 31);
+            assert!((0..31).all(|c| bit(&m, c)));
+            // 12 good: padded to 20 with the best of the rest
+            let m = seed(&from_map(&map_of(0..12)));
             assert_eq!(count(&m), SEED_MIN);
+            assert!((0..12).all(|c| bit(&m, c)));
             assert_eq!(m[9] & 0x80, 0);
-            // the good ones all in
-            assert!((0..20).all(|c| bit(&m, c)));
         }
 
         /// The ratchet the A50's runs showed, run again: each connection
         /// learning a map a little smaller than it was given. Ours never
-        /// falls under forty, and a channel clean twice is back.
+        /// falls under twenty, a channel left out is offered again, and
+        /// a channel clean twice is back.
         #[test]
         fn no_ratchet() {
             let mut s = [255u8; N];
             for _ in 0..10 {
                 let given = seed(&s);
-                assert!(count(&given) >= SEED_MIN);
+                assert!(count(&given) >= 40, "{}", count(&given));
                 // the radio drops 3 more of what it was given
                 let mut got = given;
                 let mut dropped = 0;
@@ -1108,13 +1132,26 @@ pub mod channels {
                         dropped += 1;
                     }
                 }
-                learn(&mut s, &got);
+                learn(&mut s, &given, &got);
+            }
+            // left out: the worst score (20, always busy) offered again in
+            // five connections, a mildly poor one (108) in two
+            for (from, want) in [(20u8, 5), (108, 2)] {
+                let mut s = [192u8; N];
+                s[0] = from;
+                let mut back = 0;
+                while !bit(&seed(&s), 0) {
+                    let given = seed(&s);
+                    learn(&mut s, &given, &given);
+                    back += 1;
+                }
+                assert_eq!(back, want, "from {from}");
             }
             // a busy channel clean in two later connections is good again
             let mut s = from_map(&map_of(10..79));
             assert!(s[0] < GOOD);
-            learn(&mut s, &map_of(0..79));
-            learn(&mut s, &map_of(0..79));
+            learn(&mut s, &map_of(0..79), &map_of(0..79));
+            learn(&mut s, &map_of(0..79), &map_of(0..79));
             assert!(s[0] >= GOOD);
         }
 
