@@ -5299,7 +5299,8 @@ mod image {
         clock::civil(minutes.div_euclid(24 * 60)).0 as u16
     }
 
-    /// Windows Mobile's virtual keys for the D-pad and Home (docs/hw/keypad.md).
+    /// Windows Mobile's virtual keys for the D-pad, Home and the program and
+    /// Wireless buttons (docs/hw/keypad.md).
     fn key_of(vk: u8) -> Option<Key> {
         Some(match vk {
             0x26 => Key::Up,
@@ -5313,6 +5314,9 @@ mod image {
             0xC1 => Key::Calendar,
             0xC2 => Key::Contacts,
             0xC5 => Key::Record,
+            // VK_APP6: the Wireless button on the side (R696; Windows
+            // Mobile's Button 6, Dell's "Wireless Power").
+            0xC6 => Key::Wireless,
             _ => return None,
         })
     }
@@ -5727,6 +5731,9 @@ mod image {
         shell.give_pics(pics);
         shell.use_programs(true);
         shell.use_recorder(true);
+        // Every call into an app's code guarded (R694): a fault in an app
+        // closes the app, not the OS.
+        shell.set_guard(rt::guarded);
         let t0 = rt::ticks();
         let glass = GLASS_ARTS
             .put_in(rp_shell::glass::Grid::new_in)
@@ -6572,6 +6579,17 @@ mod image {
             (Zone::new(), Zone::new(), Zone::new(), Zone::new());
         loop {
             rt::check_in();
+            // An app that faulted since the last pass: closed, and logged
+            // with where (R694).
+            if let Some(title) = shell.app_fault() {
+                let (kind, pc) = rt::guarded_fault();
+                let _ = writeln!(
+                    RunLog,
+                    "app fault: {title} took a {} at {pc:#010x}; closed, the OS goes on",
+                    kind.name()
+                );
+                pending.get_or_insert(rt::ticks());
+            }
             let t = rt::ticks();
             sub_ms += t.wrapping_sub(last_ticks);
             last_ticks = t;
@@ -7285,7 +7303,15 @@ mod image {
                     opening.system = shell.system();
                     match loaded {
                         Some(Ok(entry)) => {
-                            rt::call_program(entry as usize, prog_slot, &mut opening);
+                            if !rt::call_program(entry as usize, prog_slot, &mut opening) {
+                                let (kind, pc) = rt::guarded_fault();
+                                let _ = writeln!(
+                                    RunLog,
+                                    "app fault: opening took a {} at {pc:#010x}; not opened",
+                                    kind.name()
+                                );
+                                opening.program = None;
+                            }
                             match opening.program.take() {
                                 Some(p) => {
                                     let _ = writeln!(
@@ -8242,7 +8268,15 @@ mod image {
                         Some(Ok(entry)) => {
                             let mut opening = rp_app::Opening::new(shell.today_days());
                             opening.system = shell.system();
-                            rt::call_program(entry as usize, desk_slot, &mut opening);
+                            if !rt::call_program(entry as usize, desk_slot, &mut opening) {
+                                let (kind, pc) = rt::guarded_fault();
+                                let _ = writeln!(
+                                    RunLog,
+                                    "app fault: opening took a {} at {pc:#010x}; not opened",
+                                    kind.name()
+                                );
+                                opening.desktop = None;
+                            }
                             match opening.desktop.take() {
                                 Some(d) => {
                                     shell.set_desktop(Some(d));
@@ -9963,7 +9997,19 @@ mod image {
                                 opening.system = shell.system();
                                 let held = match loaded {
                                     Some(Ok(entry)) => {
-                                        rt::call_program(entry as usize, prog_slot, &mut opening);
+                                        if !rt::call_program(
+                                            entry as usize,
+                                            prog_slot,
+                                            &mut opening,
+                                        ) {
+                                            let (kind, pc) = rt::guarded_fault();
+                                            let _ = writeln!(
+                                                RunLog,
+                                                "app fault: opening took a {} at {pc:#010x}; not opened",
+                                                kind.name()
+                                            );
+                                            opening.program = None;
+                                        }
                                         opening.program.take().is_some_and(|p| shell.hold_behind(p))
                                     }
                                     _ => false,

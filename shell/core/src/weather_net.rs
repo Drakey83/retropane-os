@@ -11,6 +11,7 @@
 //! The same asks will go over TLS from the device itself once it is live
 //! (quality audit C95); only the transport changes, every reader stays.
 
+use rp_app::Program as _;
 use rp_weather::Line;
 
 use rp_weather::settings::{Provider, Station};

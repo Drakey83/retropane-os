@@ -1833,7 +1833,11 @@ fn the_wallpaper_comparison_switches_depth_and_shows_the_wallpaper_alone() {
 /// runs over that list, in rp-today, with the real font).
 #[test]
 fn every_notice_shown_is_listed() {
-    let src = [include_str!("lib.rs"), include_str!("weather_settings.rs")];
+    let src = [
+        include_str!("lib.rs"),
+        include_str!("weather_settings.rs"),
+        include_str!("wireless_key.rs"),
+    ];
     for text in src {
         for part in text.split("show_notice(\"").skip(1) {
             let n = part.split('"').next().unwrap_or("");
@@ -7897,4 +7901,98 @@ fn a_press_shown_is_never_left_on_the_screen_by_a_silent_lift() {
         Action::Nothing,
         "nothing drawn, nothing to draw"
     );
+}
+
+/// What a program heard from the radios (the test of R700's fix).
+struct Listener(&'static core::cell::RefCell<std::vec::Vec<rp_app::radio::Note>>);
+
+impl rp_app::Program for Listener {
+    fn title(&self) -> &'static str {
+        "Listener"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn radio(&mut self, n: rp_app::radio::Note, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.0.borrow_mut().push(n);
+        rp_app::Reply::Nothing
+    }
+}
+
+/// An app opened while the radios are on hears so at once: each radio's
+/// state and the network joined (the owner, kit os-0018, 2026-12-11:
+/// Wireless showed both off while Today's card showed them on). With both
+/// off it hears that, and nothing joined.
+#[test]
+fn an_app_opened_hears_the_radios_as_they_are() {
+    use rp_app::radio::{BtNow, Note, Now, WifiNow};
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Axim");
+    let heard: &'static core::cell::RefCell<std::vec::Vec<Note>> =
+        Box::leak(Box::new(core::cell::RefCell::new(std::vec::Vec::new())));
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.set_radios(Now {
+        wifi: WifiNow::Joined {
+            name,
+            len: 4,
+            addr: [192, 168, 1, 114],
+        },
+        bt: BtNow::On,
+    });
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    assert_eq!(
+        heard.borrow().as_slice(),
+        &[
+            Note::Radios {
+                wifi: true,
+                bt: true
+            },
+            Note::WifiJoined {
+                name,
+                len: 4,
+                addr: [192, 168, 1, 114]
+            },
+        ]
+    );
+    let heard: &'static core::cell::RefCell<std::vec::Vec<Note>> =
+        Box::leak(Box::new(core::cell::RefCell::new(std::vec::Vec::new())));
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    assert_eq!(
+        heard.borrow().as_slice(),
+        &[Note::Radios {
+            wifi: false,
+            bt: false
+        }]
+    );
+}
+
+/// The keyboard's own button (the owner, kit os-0018, 2026-12-11: "the
+/// keyboard should have a clickable place that allows you to close it"):
+/// in the middle of the bottom bar while a program has a field; a tap puts
+/// the keyboard away with the field still the program's, another brings
+/// it back; with no field, no button.
+#[test]
+fn the_keyboard_button_puts_the_keyboard_away_and_brings_it_back() {
+    let mut s = contacts_shell();
+    assert!(
+        !s.targets().any(|t| t == Target::Keys),
+        "no field, no button"
+    );
+    ada_to_her_number(&mut s);
+    assert!(s.targets().any(|t| t == Target::Keys));
+    assert!(s.prog_field.is_some());
+    tap_t(&mut s, Target::Keys);
+    drawn(&mut s);
+    assert_eq!(s.prog_field, None, "the keyboard away");
+    assert!(s.targets().any(|t| t == Target::Keys), "its button stays");
+    tap_t(&mut s, Target::Keys);
+    drawn(&mut s);
+    assert!(s.prog_field.is_some(), "the keyboard back");
 }

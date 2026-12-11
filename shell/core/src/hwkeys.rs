@@ -15,6 +15,7 @@
 //! wrong.
 
 use super::{Action, Input, Key, Screen, Shell, Target};
+use rp_app::Program as _;
 
 /// One keyboard action.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

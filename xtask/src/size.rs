@@ -1073,7 +1073,14 @@ pub const BUDGETS: &[Budget] = &[
         // won back (the radio asks' log form by hand, the saved list as
         // marks); 1,651,196 B measured. R690's next step (image::main's
         // cold parts split out and built for size) is the shrink owed.
-        max_load: 1616 * 1024,
+        // 1632 KiB on 2026-12-11 (the same call; the owner on kit os-0018:
+        // "fix the crash and make it restart instead of dying", and his
+        // reports from the run): every call into an app guarded (a fault
+        // closes the app, the OS goes on: the runtime's guarded call, the
+        // shell's Guarded wrapper, ~4.5 KB), the Wireless button (R696),
+        // the radios told to an app as it opens, the keyboard's own button;
+        // 1,660,728 B measured before the last two. R690's shrink still owed.
+        max_load: 1632 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1174,7 +1181,9 @@ pub const BUDGETS: &[Budget] = &[
         // handed to a game and the kernel's copy of it, the headset's play
         // judge and learned level in its session; 338,844 B measured with
         // M7b alone.
-        max_zero: 332 * 1024,
+        // 333 KiB on 2026-12-11 (the same call): the guard's record, the
+        // Wireless button's and the keyboard button's state; 340,024 B.
+        max_zero: 333 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1781,7 +1790,10 @@ pub const BUDGETS: &[Budget] = &[
     // (the 20 KiB stack), +~10%.
     Budget {
         image: "rp-bthfp",
-        max_load: 144 * 1024,
+        // 145 KiB on 2026-12-11 (test image, Claude's call): the runtime's
+        // abort and undefined entries ask whether a guarded call is armed
+        // (R694, 20 B); 147,476 B measured.
+        max_load: 145 * 1024,
         max_zero: 27 * 1024,
         device: OnDevice::Returns,
     },

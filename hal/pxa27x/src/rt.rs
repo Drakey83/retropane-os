@@ -225,6 +225,13 @@ rp_undef_entry:
     strne   r0, [sp, #20]
     ldmfdne sp!, {{r0-r3, r12, pc}}^
     ldmfd   sp!, {{r0-r3, r12, lr}}
+    @ Inside a guarded call (R694, `guarded`): its catcher decides.
+    ldr     r1, =rp_guard
+    ldr     r1, [r1]
+    cmp     r1, #0
+    bxne    r1
+    .global rp_undef_report
+rp_undef_report:
 "#,
     fp_asm!(keep r1),
     r#"
@@ -277,6 +284,14 @@ rp_dabt_entry:
     cmp     r0, #0
     strne   r0, [sp, #20]
     ldmfdne sp!, {{r0-r3, r12, pc}}^
+    @ Unresolved, inside a guarded call (R694, `guarded`): its catcher
+    @ decides.
+    ldr     r3, =rp_guard
+    ldr     r3, [r3, #4]
+    cmp     r3, #0
+    bxne    r3
+    .global rp_abort_report
+rp_abort_report:
     mrs     r2, spsr                    @ unresolved: the faulting mode and
     ldr     r3, =rp_fault_spsr          @ flags for the report (C44: only
     str     r2, [r3]                    @ the undefined entry kept them)
@@ -2656,6 +2671,145 @@ pub fn fault_probe(addr: usize) -> u32 {
     unsafe { (addr as *const u32).read_volatile() }
 }
 
+core::arch::global_asm!(
+    r#"
+    .section .text.rp_guard, "ax"
+    .arm
+    @ rp_guard_call(call, context): `call(context)` with the fault path
+    @ armed to come back here (R694): 1 when it returned, 0 when it
+    @ faulted. Kept for the way back: the callee-saved registers and the
+    @ return on the stack, the stack's place and the CPSR in
+    @ rp_guard_record; armed by the catchers' addresses in rp_guard, which
+    @ the exception entries test (so an image without guarded calls links
+    @ none of this).
+    .global rp_guard_call
+rp_guard_call:
+    stmfd   sp!, {{r4-r11, lr}}
+    ldr     r2, =rp_guard_record
+    mrs     r3, cpsr
+    stmia   r2, {{r3, sp}}
+    ldr     r2, =rp_guard
+    adr     r3, rp_guard_undef
+    adr     r12, rp_guard_abort
+    stmia   r2, {{r3, r12}}             @ armed
+    mov     r3, r0
+    mov     r0, r1
+    blx     r3
+    mov     r0, #1
+    @ The way out either way: disarmed, r0 the answer.
+rp_guard_out:
+    ldr     r2, =rp_guard
+    mov     r3, #0
+    mov     r12, #0
+    stmia   r2, {{r3, r12}}             @ disarmed
+    ldmfd   sp!, {{r4-r11, pc}}
+    @ An undefined instruction inside (undefined mode, the faulting
+    @ registers live, lr past the instruction): caught when it came from
+    @ SVC mode, else reported as before.
+rp_guard_undef:
+    mrs     r0, spsr
+    and     r1, r0, #0x1F
+    cmp     r1, #0x13
+    bne     rp_undef_report
+    mov     r1, #1
+    sub     r2, lr, #4
+    b       1f
+    @ An abort inside (abort mode, r0-r3, r12 and the pc stacked, r12 the
+    @ kind): the stack popped, then as above.
+rp_guard_abort:
+    mrs     r0, spsr
+    and     r1, r0, #0x1F
+    cmp     r1, #0x13
+    bne     rp_abort_report
+    mov     r1, r12
+    ldr     r2, [sp, #20]
+    add     sp, sp, #24
+1:  ldr     r3, =rp_guard_record
+    str     r1, [r3, #8]                @ the kind
+    str     r2, [r3, #12]               @ and the pc
+    bic     r0, r0, #0x20               @ resume in ARM state
+    msr     spsr_cxsf, r0
+    adr     lr, rp_guard_resume
+    movs    pc, lr
+    @ Back in SVC mode: the stack and interrupt mask as at the call.
+rp_guard_resume:
+    ldr     r2, =rp_guard_record
+    ldmia   r2, {{r3, sp}}
+    msr     cpsr_c, r3
+    mov     r0, #0
+    b       rp_guard_out
+    .ltorg
+    "#
+);
+
+/// The catchers while a guarded call is armed (R694): the undefined
+/// entry's, the abort entry's; 0 when none is. Tested by the exception
+/// entries, written by `rp_guard_call` only.
+#[unsafe(export_name = "rp_guard")]
+static mut GUARD_ARMED: [u32; 2] = [0; 2];
+
+/// The guarded call's way back and its last fault: the CPSR and the
+/// stack's place at the call, the fault's kind (the entries' numbers) and
+/// pc.
+#[unsafe(export_name = "rp_guard_record")]
+static mut GUARD: [u32; 4] = [0; 4];
+
+unsafe extern "C" {
+    fn rp_guard_call(call: extern "C" fn(*mut u8), context: *mut u8) -> u32;
+}
+
+/// Runs the closure `context` points at (a `&mut dyn FnMut()`).
+extern "C" fn guard_trampoline(context: *mut u8) {
+    // SAFETY: `guarded` passes a pointer to its `&mut dyn FnMut()`, alive
+    // for the whole call.
+    let f = unsafe { &mut *context.cast::<&mut dyn FnMut()>() };
+    f();
+}
+
+/// Runs `f` so that a fault inside it (a data or prefetch abort, an
+/// undefined instruction, in SVC mode) returns `false` here instead of
+/// ending the image (R694; the owner, 2026-12-11: "make it restart instead
+/// of dying"): the stack goes back to where it was at the call, the
+/// callee-saved registers and the interrupt mask with it. What `f` had
+/// under way is abandoned: no destructor of its frames runs, so the caller
+/// must never call into what faulted again (`rp_app::guard::Guarded`).
+/// A guarded call inside another runs unguarded: the outer one covers it.
+/// Faults in IRQ or FIQ handlers, and the run limit, still end the image.
+pub fn guarded(f: &mut dyn FnMut()) -> bool {
+    // SAFETY: a plain read; only this thread writes it.
+    if unsafe { core::ptr::addr_of!(GUARD_ARMED[0]).read_volatile() } != 0 {
+        f();
+        return true;
+    }
+    let mut f = f;
+    let context = core::ptr::addr_of_mut!(f).cast::<u8>();
+    // SAFETY: `rp_guard_call` saves what AAPCS asks a callee to keep,
+    // calls the trampoline with `context` (alive across the call) and
+    // returns 1; on a fault the exception entries resume at
+    // `rp_guard_resume`, which restores exactly that saved state and
+    // returns 0 from the same call, so the Rust caller sees an ordinary
+    // return either way.
+    unsafe { rp_guard_call(guard_trampoline, context) != 0 }
+}
+
+/// The last fault a guarded call caught: its kind and the faulting pc.
+#[must_use]
+pub fn guarded_fault() -> (Fault, u32) {
+    // SAFETY: plain reads of the record.
+    let (kind, pc) = unsafe {
+        (
+            core::ptr::addr_of!(GUARD[2]).read_volatile(),
+            core::ptr::addr_of!(GUARD[3]).read_volatile(),
+        )
+    };
+    let kind = match kind {
+        1 => Fault::Undefined,
+        3 => Fault::PrefetchAbort,
+        _ => Fault::DataAbort,
+    };
+    (kind, pc)
+}
+
 /// Calls an app program's entry (`rp_hal_user::app_entry!`) with `arg`:
 /// first writes back and discards the caches over `image` (the program's
 /// bytes just written there are code now), then calls `entry` as
@@ -2667,10 +2821,13 @@ pub fn fault_probe(addr: usize) -> u32 {
 /// from the same sources in the same build, its `A` the caller's. In the
 /// test stage the program shares the shell's address space (quality audit
 /// C99); under the kernel it is a process instead (ADR-0016).
-pub fn call_program<A>(entry: usize, image: &[u8], arg: &mut A) {
+///
+/// The call is [`guarded`] (R694): a fault in the program's start returns
+/// `false`, and the caller treats the program as not opened.
+pub fn call_program<A>(entry: usize, image: &[u8], arg: &mut A) -> bool {
     let at = image.as_ptr() as usize;
     if entry < at || entry >= at + image.len() {
-        return;
+        return false;
     }
     crate::cpu::clean_invalidate_range(at as u32, image.len() as u32);
     // SAFETY: `entry` lies inside `image`, which holds a relocated program
@@ -2679,7 +2836,7 @@ pub fn call_program<A>(entry: usize, image: &[u8], arg: &mut A) {
     // discarded, so the CPU fetches what was written.
     let f: extern "Rust" fn(&mut A) =
         unsafe { core::mem::transmute::<usize, extern "Rust" fn(&mut A)>(entry) };
-    f(arg);
+    guarded(&mut || f(arg))
 }
 
 /// Jumps to `addr` to exercise the fault path's prefetch abort: an

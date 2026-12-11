@@ -2,6 +2,7 @@
 //! to the keyboard.
 
 use super::{Shell, keyboard};
+use rp_app::Program as _;
 
 impl Shell {
     /// The keyboard's shift as the open program says its caret wants it

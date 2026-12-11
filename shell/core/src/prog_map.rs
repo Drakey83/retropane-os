@@ -24,6 +24,7 @@
 //! layer buffer); the shell keeps the state, asks the relay and colours the
 //! layers into the program's picture.
 
+use rp_app::Program as _;
 use rp_weather::mapcard::Key;
 
 use super::Shell;

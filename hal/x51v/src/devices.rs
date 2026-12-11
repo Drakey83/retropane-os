@@ -893,6 +893,40 @@ pub fn set_board_record(b: &crate::board::Board) {
 #[unsafe(link_section = ".data")]
 static mut LOADER_FRESH: bool = true;
 
+/// The card's OS across the loader's returns (R694), in its `.data` as
+/// [`LOADER_FRESH`]: whether the run just started is RetroPane from the
+/// card, and how many times the loader has started it again after a crash
+/// since HaRET.
+#[unsafe(link_section = ".data")]
+static mut CARD_OS: [u32; 2] = [0, 0];
+
+/// The most restarts after a crash, from one HaRET start: a crash that
+/// comes back each time stops at the crash screen, not in a loop.
+pub const CARD_OS_RESTARTS: u32 = 3;
+
+/// Marks the run being started as the card's OS, or not (the loader, at
+/// every image's start).
+pub fn set_card_os_run(card: bool) {
+    // SAFETY: single core; the loader's own `.data`.
+    unsafe { core::ptr::addr_of_mut!(CARD_OS[0]).write_volatile(u32::from(card)) };
+}
+
+/// After a crash: whether the run that crashed was the card's OS and may be
+/// started again (the restart's number, 1 to [`CARD_OS_RESTARTS`]); each
+/// call that answers counts one.
+pub fn card_os_restart() -> Option<u32> {
+    // SAFETY: single core; the loader's own `.data`.
+    unsafe {
+        let card = core::ptr::addr_of!(CARD_OS[0]).read_volatile() != 0;
+        let n = core::ptr::addr_of!(CARD_OS[1]).read_volatile();
+        if !card || n >= CARD_OS_RESTARTS {
+            return None;
+        }
+        core::ptr::addr_of_mut!(CARD_OS[1]).write_volatile(n + 1);
+        Some(n + 1)
+    }
+}
+
 /// Whether this is the resident loader's first start since HaRET loaded it
 /// (Windows Mobile's board), not a return from an image. True once.
 pub fn loader_first_start() -> bool {

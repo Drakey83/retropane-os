@@ -271,7 +271,11 @@ guess.
 shows that it started (the screen changes, or the spinner after 300 ms).
 
 **Motion** (decided targets, workload-brief.md: 60 fps when the finger
-drives it, 30 for the task switcher and the sky, W3 within ~250 ms):
+drives it, 30 for the task switcher and the sky, W3 within ~250 ms;
+the owner, 2026-12-11, kit os-0018: "os should be a steady 60 for any
+places without animation and fall back to 30 is the animations are
+heavy": a steady 60 fps for scrolling, drags and every answer to a touch,
+30 only as the floor of heavy animations):
 transitions 150-250 ms, eased out; nothing animates when nothing changes;
 every effect can be turned off in Settings (decided, ui.md), and then a
 change is instant, not slower.

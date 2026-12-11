@@ -152,15 +152,19 @@ impl Wireless {
                             }
                             None => 0,
                         };
-                        c[0] = b'0' + j.bars.min(4);
                         let hn = join(h, &[j.name()]);
                         State {
                             head: &h[..hn],
                             note: &a[..k],
                             more: &b[..m],
                             part: u16::from(j.bars.min(4)) * 64,
-                            centre: &c[..1],
-                            under: b"OF 4",
+                            // the signal as bars with its word, not "4 OF 4"
+                            // (the owner, kit os-0018, 2026-12-11: "what
+                            // does this wifi 4 of 4 mean?")
+                            centre: b"",
+                            // inside the ring: the bars over the word
+                            // (EXCELLENT ran across the ring's edge)
+                            under: b"SIGNAL",
                             bars: Some(j.bars),
                             nums,
                         }
@@ -281,8 +285,16 @@ impl Wireless {
                     pic: p,
                 });
             }
-            kit::centred(f, dial, dial.y + 58, cx.fonts.num, kit::TEXT, s.centre);
-            kit::centred(f, dial, dial.y + 76, cx.fonts.label, DIM, s.under);
+            match (s.centre.is_empty(), s.bars) {
+                (true, Some(n)) => {
+                    big_bars(f, cx, Rect::new(dial.x + 26, dial.y + 26, 44, 32), n);
+                    kit::centred(f, dial, dial.y + 76, cx.fonts.label, DIM, s.under);
+                }
+                _ => {
+                    kit::centred(f, dial, dial.y + 58, cx.fonts.num, kit::TEXT, s.centre);
+                    kit::centred(f, dial, dial.y + 76, cx.fonts.label, DIM, s.under);
+                }
+            }
             words(f, cx, hero, 120, r, s);
         }
         let ty = y + i32::from(TALL) + 8;

@@ -27,6 +27,7 @@ pub mod aurora;
 pub mod clock;
 pub mod desktop;
 pub mod files;
+pub mod guard;
 pub mod kit;
 pub mod menu;
 pub mod radio;

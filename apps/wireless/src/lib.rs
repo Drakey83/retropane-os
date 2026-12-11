@@ -199,6 +199,33 @@ pub struct Dev {
 /// A device the radio service hasn't named.
 pub const NO_ID: u8 = 0xFF;
 
+/// The key on a device's own rows under it (CONNECT, DISCONNECT, TEST,
+/// FORGET): one width, room for DISCONNECT's word.
+const SUB_KEY: u16 = 132;
+
+/// One of a device's own rows under it: its words indented as the others,
+/// its key at the right (the owner's photo: these rows each looked
+/// different, one key's word past its edge).
+fn sub_key(f: &mut Frame, cx: &Ctx, r: Rect, note: &[u8], key: &[u8]) {
+    kit::row_words(
+        f,
+        cx,
+        Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
+        12,
+        note,
+        b"",
+        b"",
+        DIM,
+    );
+    kit::gel(
+        f,
+        cx,
+        Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
+        key,
+        false,
+    );
+}
+
 /// What a tap or the D-pad's centre can hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -370,6 +397,11 @@ struct Pinging {
     done: bool,
     /// The address typed isn't one.
     bad: bool,
+    /// The keyboard up for the address: from the page's opening until
+    /// DONE or PING sends it, again when the field is tapped (the owner,
+    /// kit os-0018, 2026-12-11: DONE sent the ping and left the keyboard
+    /// up with no way to close it, over the echoes).
+    typing: bool,
 }
 
 /// A dotted IPv4 address read: four numbers 0-255, nothing else.
@@ -1194,6 +1226,8 @@ impl Wireless {
         let Some(p) = self.pinging.as_mut() else {
             return;
         };
+        // sent: the keyboard goes, the echoes show whole
+        p.typing = false;
         if p.replies.is_some() && !p.done {
             return;
         }
@@ -2089,7 +2123,10 @@ impl Wireless {
                 let kind: &[u8] = match d.kind {
                     Kind::Keyboard => b"Keyboard",
                     Kind::Mouse => b"Mouse",
-                    Kind::Headset => b"Headphones",
+                    // headphones, a headset, a speaker or a car's: what
+                    // the class says is sound, never "headphones" for a
+                    // speaker (the owner's photo: the Pixoo-Max)
+                    Kind::Headset => b"Audio",
                     Kind::Other => b"No use here yet",
                 };
                 let state: &[u8] = match (d.connected, d.paired) {
@@ -2105,10 +2142,25 @@ impl Wireless {
                     Some(v) => percent(v, &mut p),
                     None => b"",
                 };
-                let k = join(
-                    &mut s,
-                    &[kind, if d.kind == Kind::Other { b"" } else { state }],
-                );
+                // A device that sent no name is titled by its kind, its
+                // state under it (the owner's photo: a row with only
+                // "Mouse, paired" under an empty title).
+                let nameless = d.name().is_empty();
+                let k = if nameless {
+                    let st = state.strip_prefix(b", ").unwrap_or(state);
+                    let mut cap = [0u8; 24];
+                    let n = st.len().min(cap.len());
+                    cap[..n].copy_from_slice(&st[..n]);
+                    if n > 0 {
+                        cap[0] = cap[0].to_ascii_uppercase();
+                    }
+                    join(&mut s, &[&cap[..n]])
+                } else {
+                    join(
+                        &mut s,
+                        &[kind, if d.kind == Kind::Other { b"" } else { state }],
+                    )
+                };
                 // a connected headset offers its test, as a found device
                 // offers PAIR
                 let value: &[u8] = if d.paired { bat } else { b"PAIR" };
@@ -2117,7 +2169,7 @@ impl Wireless {
                     cx,
                     r,
                     0,
-                    d.name(),
+                    if nameless { kind } else { d.name() },
                     &s[..k],
                     value,
                     if d.paired { DIM } else { FOCUS },
@@ -2133,14 +2185,14 @@ impl Wireless {
                     let ky = y + 4 + row as i32 * i32::from(kit::ROW);
                     if let Some(r) = card.and_then(|c| c.row(row as u16)) {
                         let (note, link): (&[u8], &[u8]) = if d.connected {
-                            (b"The OS's sound plays here", b"DISCONNECT")
+                            (b"Disconnect: sound back to the X51v", b"DISCONNECT")
                         } else {
-                            (b"The OS's sound to it", b"CONNECT")
+                            (b"Connect: the OS's sound plays here", b"CONNECT")
                         };
                         kit::row_words(
                             f,
                             cx,
-                            Rect::new(r.x, r.y, r.w - 112, r.h),
+                            Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
                             12,
                             note,
                             b"",
@@ -2150,7 +2202,7 @@ impl Wireless {
                         kit::gel(
                             f,
                             cx,
-                            Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+                            Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
                             link,
                             !d.connected,
                         );
@@ -2164,16 +2216,7 @@ impl Wireless {
                 if d.kind == Kind::Headset && d.id != NO_ID && !d.connected {
                     let ky = y + 4 + row as i32 * i32::from(kit::ROW);
                     if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                        kit::row_words(
-                            f,
-                            cx,
-                            r,
-                            0,
-                            b"Test its sound",
-                            b"Connects it, then a chime",
-                            b"TEST",
-                            FOCUS,
-                        );
+                        sub_key(f, cx, r, b"Test: connects it, then a chime", b"TEST");
                     }
                     self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
                     row += 1;
@@ -2183,7 +2226,7 @@ impl Wireless {
                     kit::row_words(
                         f,
                         cx,
-                        Rect::new(r.x, r.y, r.w - 112, r.h),
+                        Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
                         12,
                         b"Forget: pair it again to use it",
                         b"",
@@ -2193,7 +2236,7 @@ impl Wireless {
                     kit::gel(
                         f,
                         cx,
-                        Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+                        Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
                         b"FORGET",
                         false,
                     );
@@ -2204,16 +2247,7 @@ impl Wireless {
             if d.kind == Kind::Headset && d.connected {
                 let ty = y + 4 + row as i32 * i32::from(kit::ROW);
                 if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                    kit::row_words(
-                        f,
-                        cx,
-                        r,
-                        0,
-                        b"The OS's sound plays here",
-                        b"A chime to hear it",
-                        b"TEST",
-                        FOCUS,
-                    );
+                    sub_key(f, cx, r, b"Test: a chime to hear it", b"TEST");
                 }
                 self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ty);
                 row += 1;
@@ -2322,6 +2356,7 @@ impl Wireless {
                     replies: None,
                     done: false,
                     bad: false,
+                    typing: true,
                 };
                 // the router to start with: the first thing to ping
                 if let Some(r) = self.info.map(|i| i.router).filter(|r| *r != [0; 4]) {
@@ -2334,7 +2369,11 @@ impl Wireless {
                 self.focus.clear();
                 self.list.top();
             }
-            Hit::PingField => {}
+            Hit::PingField => {
+                if let Some(p) = self.pinging.as_mut() {
+                    p.typing = true;
+                }
+            }
             Hit::PingGo => self.ping_go(),
             Hit::AddrOpen(i) => {
                 let Some(net) = self.nets[usize::from(i)] else {
@@ -2660,11 +2699,15 @@ impl Program for Wireless {
         } else if self.addressing.is_some_and(|a| a.by_hand || a.at >= 3) {
             Some(rp_app::Field::Number)
         } else {
-            self.pinging.map(|_| rp_app::Field::Number)
+            self.pinging
+                .filter(|p| p.typing)
+                .map(|_| rp_app::Field::Number)
         }
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        // the target the D-pad is on, followed wherever this draw puts it
+        let held = self.nav.held(&self.focus);
         self.hits.clear();
         self.nav.clear();
         let mut s = [0u8; 64];
@@ -2770,6 +2813,7 @@ impl Program for Wireless {
         }
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.nav.follow(&mut self.focus, held);
 
         self.ring(f);
     }

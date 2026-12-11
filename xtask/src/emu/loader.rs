@@ -2813,6 +2813,16 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
                 "crash {switch}: went through a watchdog reset instead of back to the loader"
             ));
         }
+        // R694: before its own crash, each fault kind inside a guarded
+        // call came back as a fault, and the image went on.
+        let guard = "guarded calls (R694): data abort caught true, prefetch abort caught true \
+                     (PrefetchAbort at 0x80000000), undefined caught true (Undefined), a clean \
+                     call returned true, the caller's values kept true";
+        if !log.contains(guard) {
+            return Err(format!(
+                "crash {switch}: a fault in a guarded call did not come back as one (R694):{log}"
+            ));
+        }
         // The SPSR names the mode the fault came from (quality audit C44:
         // the abort entries reported 0, on the X51v): an image runs in SVC
         // or SYS mode.

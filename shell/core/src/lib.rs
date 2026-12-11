@@ -55,6 +55,7 @@ pub use weather_net::{Ask, Question};
 
 pub use weather_app::{LAYER_MARGIN, Motion, PageView, picture_rows};
 
+use rp_app::Program as _;
 use rp_draw::pics::Pic;
 use rp_draw::{Argb, Cmd, Font, Frame, Image, Rect};
 pub use rp_touch_cal::Calibration;
@@ -571,6 +572,10 @@ pub enum Key {
     /// The Record button: opens Notes on a new note (Windows Mobile's
     /// opens Notes recording one; ours has no voice notes yet).
     Record,
+    /// The Wireless button on the side: pressed twice within 5 seconds,
+    /// all wireless off or on, as Windows Mobile's (R696,
+    /// [`wireless_key`]).
+    Wireless,
 }
 
 impl Key {
@@ -587,6 +592,7 @@ impl Key {
             Self::Calendar => "Calendar",
             Self::Contacts => "Contacts",
             Self::Record => "Record",
+            Self::Wireless => "Wireless",
         }
     }
 }
@@ -716,6 +722,12 @@ pub enum Target {
     /// pages, a tap or Enter lifts the ring, a drag up lifts it with the
     /// stylus.
     Orb,
+    /// The keyboard's own button, in the middle of the bottom bar while a
+    /// program has a field (the owner, kit os-0018, 2026-12-11: "the
+    /// keyboard should have a clickable place that allows you to close
+    /// it"; Windows Mobile's input panel button sat in the same place): a
+    /// tap or Enter puts the keyboard away, another brings it back.
+    Keys,
     /// A Start menu entry.
     Menu(u8),
     /// The Today screen's weather hero (opens the Weather app).
@@ -861,6 +873,8 @@ fn window_shaped(r: Rect) -> Rect {
 /// The carousel orb's target: 40 x 40 in the bar's middle, its picture
 /// (34 px) centred in it.
 const ORB: Rect = Rect::new(W / 2 - 20, H - 40, 40, 40);
+/// [`Target::Keys`]: the middle of the bottom bar, between the softkeys.
+const KEYS: Rect = Rect::new(W / 2 - 36, H - 40, 72, 40);
 
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
@@ -1113,6 +1127,10 @@ pub struct Shell {
     card_at: u8,
     /// The radios as the OS hands them over (Today's Wireless card).
     radios: rp_app::radio::Now,
+    /// The Wireless button's first press, waiting for its second (R696).
+    wl_first: Option<u32>,
+    /// The radios (Wi-Fi, Bluetooth) the Wireless button last turned off.
+    wl_back: (bool, bool),
     /// The device's offset from UTC, minutes (the clock file's).
     utc_offset: i32,
     /// The clipboard programs share.
@@ -1120,9 +1138,13 @@ pub struct Shell {
     /// Programs' rounded shapes' corners, painted once per colour.
     shapes: rp_app::Shapes,
     /// The app program open, if any ([`Screen::Program`]).
-    program: core::cell::RefCell<Option<&'static mut dyn rp_app::Program>>,
+    program: core::cell::RefCell<Option<rp_app::guard::Guarded>>,
     /// A ring page held behind Today for its carousel face ([`behind`]).
-    behind: Option<&'static mut dyn rp_app::Program>,
+    behind: Option<rp_app::guard::Guarded>,
+    /// What every call into an app's code goes through (R694: a fault in
+    /// it closes the app, not the OS): the device's guarded call, set by
+    /// [`Self::set_guard`]; host builds only run the call.
+    guard: rp_app::guard::Guard,
     /// Whether the card question being answered is the page behind's.
     behind_asking: bool,
     /// The desktop when it is a program (Classic, [`desktop`]); `None`:
@@ -1171,6 +1193,9 @@ pub struct Shell {
     tap: Option<(u16, u16)>,
     /// The opening has not had its first step yet.
     prog_fresh: bool,
+    /// Today changed under its closing motion ([`OpenStep`], R703): drawn
+    /// whole as the motion lands.
+    back_stale: bool,
     /// The opening's use of the renderer's two layers (R395): which frame
     /// comes next ([`OpenStep`]); `None` when nothing opens.
     prog_step: Option<OpenStep>,
@@ -1202,6 +1227,11 @@ pub struct Shell {
     /// The field the program's keyboard was set for, and the last
     /// character typed (the automatic capitals).
     prog_field: Option<rp_app::Field>,
+    /// The field the program asks for, shown or not, and whether the
+    /// person put its keyboard away ([`Target::Keys`]); a new field asked
+    /// for brings it back.
+    kb_asked: Option<rp_app::Field>,
+    kb_away: bool,
     prog_last: u8,
     /// A touch that went down on the program's keyboard, and where (its
     /// key is typed on the lift: R416).
@@ -1531,11 +1561,14 @@ macro_rules! shell_start {
             feed: core::cell::RefCell::new(today_feed::Feed::new()),
             card_at: 0,
             radios: rp_app::radio::Now::OFF,
+            wl_first: None,
+            wl_back: (false, false),
             utc_offset: 0,
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
             shapes: rp_app::Shapes::new(),
             program: core::cell::RefCell::new(None),
             behind: None,
+            guard: rp_app::guard::unguarded,
             behind_asking: false,
             desk: core::cell::RefCell::new(None),
             desk_start: false,
@@ -1560,12 +1593,15 @@ macro_rules! shell_start {
             tap: None,
             prog_fresh: false,
             prog_back: false,
+            back_stale: false,
             open_from: None,
             left_app: false,
             last_app: None,
             ptr: pointer::Pointer::new(),
             ptr_pen: false,
             prog_field: None,
+            kb_asked: None,
+            kb_away: false,
             prog_last: b' ',
             kb_touch: None,
             log: [0; LOG_BYTES],
@@ -1804,6 +1840,12 @@ impl Shell {
             .iter()
             .position(|&n| n == t)
             .map(|i| i as u8)
+    }
+
+    /// Whether the keyboard's button shows: a program asks for a field
+    /// and the orb doesn't hold the middle.
+    fn keys_shown(&self) -> bool {
+        self.screen == Screen::Program && self.kb_asked.is_some() && !self.orb_shown()
     }
 
     /// Whether the carousel's orb is in the bar: Modern's Today and the
@@ -2704,6 +2746,7 @@ impl Shell {
             Target::SoftLeft => SOFT_LEFT,
             Target::SoftRight => SOFT_RIGHT,
             Target::Orb => ORB,
+            Target::Keys => KEYS,
             Target::Menu(i) => Self::menu_entry(i),
             Target::Hero => HERO,
             Target::Day(i) => day_rect(i),
@@ -2818,6 +2861,7 @@ impl Shell {
             .chain((0..2).filter(|_| self.chart.is_some()).map(Target::Span))
             .chain([Target::SoftLeft])
             .chain(self.orb_shown().then_some(Target::Orb))
+            .chain(self.keys_shown().then_some(Target::Keys))
             .chain([Target::SoftRight])
             // With the menu open only Start (to close it) and the menu act;
             // with a chart open, Start, its chips and the softkeys.
@@ -3058,6 +3102,35 @@ impl Shell {
         self.show_notice(what);
     }
 
+    /// Every call into an app's code from here goes through `guard`
+    /// (R694; the device's `rt::guarded`).
+    pub fn set_guard(&mut self, guard: rp_app::guard::Guard) {
+        self.guard = guard;
+    }
+
+    /// An app that faulted, closed: the open one (back to Today, a notice
+    /// said) or the page held behind Today (let go; its card keeps the face
+    /// it had). Which, for the run's log; `None` when none faulted. Asked
+    /// every pass (R694).
+    pub fn app_fault(&mut self) -> Option<&'static str> {
+        if self.program.borrow().as_ref().is_some_and(|p| p.fault()) {
+            *self.program.borrow_mut() = None;
+            if let Some(pics) = self.app_pics {
+                pics.free_owned(PROGRAM_PICS);
+            }
+            if self.screen == Screen::Program {
+                self.go_today();
+            }
+            self.show_notice("App stopped: closed");
+            return Some("the open app");
+        }
+        if self.behind.as_ref().is_some_and(|p| p.fault()) {
+            self.drop_behind();
+            return Some("the page behind Today");
+        }
+        None
+    }
+
     fn show_notice(&mut self, what: &'static str) {
         self.notice_not_yet = false;
         self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
@@ -3101,6 +3174,10 @@ impl Shell {
         }
         match t {
             Target::Orb => return self.orb_open(None),
+            Target::Keys => {
+                self.kb_away = !self.kb_away;
+                self.program_keyboard();
+            }
             Target::Bar => {
                 self.set_shade(true);
                 return Action::Redraw;
@@ -3321,6 +3398,36 @@ impl Shell {
         }
     }
 
+    /// [`Target::Keys`]'s picture: a keyboard (its outline, two rows of
+    /// keys and the space bar) over a chevron saying where a tap sends it:
+    /// down while it is up, up while it is away.
+    fn keys_glyph(&self, f: &mut Frame) {
+        let (x, y) = (KEYS.x + (KEYS.w - 30) / 2, KEYS.y + 7);
+        let mut fill = |x: u16, y: u16, w: u16, h: u16| {
+            f.push(Cmd::Fill {
+                r: Rect::new(x, y, w, h),
+                color: TEXT,
+            });
+        };
+        fill(x, y, 30, 1);
+        fill(x, y + 17, 30, 1);
+        fill(x, y, 1, 18);
+        fill(x + 29, y, 1, 18);
+        for row in 0..2 {
+            for k in 0..6 {
+                fill(x + 3 + 4 * k + k, y + 3 + 4 * row, 3, 2);
+            }
+        }
+        fill(x + 8, y + 12, 14, 2);
+        // the chevron, 9 wide, under the keyboard
+        let (cx, cy) = (x + 15, y + 22);
+        for i in 0..5u16 {
+            let dy = if self.kb_away { 4 - i } else { i };
+            fill(cx - 4 + i, cy + dy, 1, 1);
+            fill(cx + 4 - i, cy + dy, 1, 1);
+        }
+    }
+
     /// The softkey bar with labels `(l, r)`.
     fn softkey_bar(&self, f: &mut Frame, (l, r): (&'static str, &'static str)) {
         let ui = self.fonts.ui;
@@ -3344,7 +3451,8 @@ impl Shell {
         // A notice in the middle slot takes the divider's place (the
         // previews' "Key kept" had the line through its words).
         let slot_notice = self.notice().is_some() && self.notice_style == NoticeStyle::Slot;
-        if app && !r.is_empty() && !orb && !slot_notice {
+        let keys = self.keys_shown();
+        if app && !r.is_empty() && !orb && !slot_notice && !keys {
             f.push(Cmd::Fill {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
                 color: if solid {
@@ -3360,6 +3468,11 @@ impl Shell {
         self.centred(f, SOFT_RIGHT, H - 14, ui, TEXT, r.as_bytes());
         self.decorate(f, Target::SoftLeft);
         self.decorate(f, Target::SoftRight);
+        if keys && !slot_notice {
+            self.press_under(f, Target::Keys);
+            self.keys_glyph(f);
+            self.decorate(f, Target::Keys);
+        }
         if orb {
             self.press_under(f, Target::Orb);
             f.push(Cmd::Image {
@@ -3653,7 +3766,7 @@ impl Shell {
         }
         self.shapes.forget();
         self.prog_map_closed();
-        *self.program.borrow_mut() = Some(p);
+        *self.program.borrow_mut() = Some(rp_app::guard::Guarded::new(p, self.guard));
         self.prog_held = None;
         self.screen = Screen::Program;
         self.prog_field = None;
@@ -3682,7 +3795,25 @@ impl Shell {
             self.prog_step = Some(OpenStep::Capture(0));
             self.prog_fresh = true;
         }
+        self.tell_radios();
         self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The radios as the OS sees them, told to the program just opened (the
+    /// owner, kit os-0018, 2026-12-11: Today's card showed Wi-Fi and
+    /// Bluetooth on, Wireless opened showing both off, so no connection
+    /// card and no DETAILS: an app heard the radios only when they
+    /// changed). Each radio on or off, and the network Wi-Fi has joined.
+    fn tell_radios(&mut self) {
+        use rp_app::radio::{BtNow, Note, WifiNow};
+        let now = self.radios;
+        self.radio_note(Note::Radios {
+            wifi: !matches!(now.wifi, WifiNow::Off),
+            bt: !matches!(now.bt, BtNow::Off),
+        });
+        if let WifiNow::Joined { name, len, addr } = now.wifi {
+            self.radio_note(Note::WifiJoined { name, len, addr });
+        }
     }
 
     /// While an app opens out of Today: the card its whole window is drawn
@@ -3726,7 +3857,13 @@ impl Shell {
     /// version 2): the pad for numbers, ".com" for e-mail, capitals ready
     /// at the start of a name, an address or a sentence.
     fn program_keyboard(&mut self) {
-        let field = self.kb_field();
+        let asked = self.kb_field();
+        if asked != self.kb_asked {
+            // another field (or none): its keyboard comes up
+            self.kb_asked = asked;
+            self.kb_away = false;
+        }
+        let field = asked.filter(|_| !self.kb_away);
         if field != self.prog_field {
             self.prog_field = field;
             self.kb = keyboard::Keyboard {
@@ -4439,7 +4576,9 @@ impl Shell {
                     Key::Left => rp_app::Key::Left,
                     Key::Right => rp_app::Key::Right,
                     Key::Enter => rp_app::Key::Enter,
-                    Key::Home | Key::Calendar | Key::Contacts | Key::Record => return None,
+                    Key::Home | Key::Calendar | Key::Contacts | Key::Record | Key::Wireless => {
+                        return None;
+                    }
                 };
                 Some(self.program_event(rp_app::Event::Key(k)))
             }
@@ -4608,6 +4747,10 @@ impl Shell {
         self.open_from = None;
         if self.align.is_some() {
             return self.align_input(e);
+        }
+        // The Wireless button does its one job from any screen (R696).
+        if e == Input::Key(Key::Wireless) {
+            return self.wireless_button();
         }
         if self.bare {
             // The wallpaper alone: a tap switches the depth, Home goes back.
@@ -5208,7 +5351,21 @@ impl Shell {
         // first frame the list must not change: what changed would not be
         // in layer B, so the opening ends and the screen is drawn whole.
         if let Some(step) = self.prog_step {
+            // Closing to Today: its picture was captured whole; a change
+            // after (the clock's minute, a card's radios) lands with the
+            // motion's end instead of ending it half-way and drawing Today
+            // again (R703).
+            let back_moved = self.prog_back
+                && step != OpenStep::Capture(0)
+                && !(match (self.shown_n, n) {
+                    (Some(m), Some(n)) => last[..m * k] == now[..n * k],
+                    _ => false,
+                } && !marked);
+            if back_moved {
+                self.back_stale = true;
+            }
             let still = step == OpenStep::Capture(0)
+                || self.prog_back
                 || !marked
                     && match (self.shown_n, n) {
                         // The same keys: nothing in the list changed (a
@@ -5257,6 +5414,9 @@ impl Shell {
                         OpenStep::Capture(_) | OpenStep::Show => Some(OpenStep::Show),
                         OpenStep::Land => {
                             self.prog_back = false;
+                            if core::mem::take(&mut self.back_stale) {
+                                f.damage(Rect::new(0, 0, W, H));
+                            }
                             None
                         }
                     };
@@ -6158,9 +6318,12 @@ pub(crate) fn upper(s: &str) -> Line {
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 31] = [
+pub const NOTICES: [&str; 36] = [
     "40 at most",
     "64 at most",
+    "Again: wireless off",
+    "Again: wireless on",
+    "App stopped: closed",
     "Asking your PC",
     "Clipboard empty",
     "Keeps one place",
@@ -6190,6 +6353,8 @@ pub const NOTICES: [&str; 31] = [
     "Pack not on the card",
     "Refreshing",
     "Ten places at most",
+    "Wireless off",
+    "Wireless on",
 ];
 
 /// The notice's area's width.
@@ -6258,3 +6423,4 @@ pub(crate) fn date_line(buf: &mut [u8; 32], t: Time, month_first: bool) -> &[u8]
 
 #[cfg(test)]
 mod tests;
+mod wireless_key;

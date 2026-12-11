@@ -462,7 +462,29 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
 fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
+    // The radios as on the owner's X51v: an app opening hears them from the
+    // OS (R700's fix), so the samples' joined network and headset are the
+    // OS's too, or every preview showed both radios off.
+    shell.set_radios(sample_radios());
     shell.open_program(Box::leak(Box::new(c)));
+}
+
+/// The OS's radios in the previews: Wi-Fi joined to the samples' "Home",
+/// the samples' headset connected.
+fn sample_radios() -> rp_app::radio::Now {
+    use rp_app::radio::{BtNow, Now, WifiNow};
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    let mut dev = [0u8; 32];
+    dev[..10].copy_from_slice(b"Headphones");
+    Now {
+        wifi: WifiNow::Joined {
+            name,
+            len: 4,
+            addr: [192, 168, 1, 114],
+        },
+        bt: BtNow::Connected { name: dev, len: 10 },
+    }
 }
 
 /// R469's Weather in the shared frame, with the pictures the shell lends
@@ -1389,6 +1411,30 @@ fn base_apps() -> Vec<Mock> {
             name: "wireless-hero-c-tiles-bluetooth",
             what: "Wireless hero, C, the Bluetooth page: its tile lit",
             prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, true))),
+        },
+        // R705: the states of the owner's photos (kit os-0018, 2026-12-11):
+        // scrolled, so a card cut at the list's top shows whether it is
+        // cut cleanly under the chips.
+        Mock {
+            name: "r705-wifi-scrolled",
+            what: "Wireless, Wi-Fi joined, scrolled to the connection card: nothing above the list's top",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
+                w.start_at(150);
+                open(s, w);
+            }),
+        },
+        Mock {
+            name: "r705-bluetooth-scrolled",
+            what: "Wireless, Bluetooth with devices (one nameless mouse, a speaker), scrolled: the tiles cut at the list's top",
+            prepare: Box::new(|s| {
+                use rp_app_wireless::{Dev, Kind};
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, true);
+                w.found(Dev::new(b"", Kind::Mouse, true, false, None));
+                w.found(Dev::new(b"Pixoo-Max", Kind::Headset, true, false, None));
+                w.start_at(120);
+                open(s, w);
+            }),
         },
         // R680: a keyboard the community has paired with an X51v, found
         Mock {

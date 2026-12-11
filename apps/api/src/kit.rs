@@ -966,7 +966,17 @@ pub fn card(f: &mut Frame, cx: &Ctx, r: Rect, label: &[u8], c: Argb) {
 /// A gel key with its word (the chosen or main one glows).
 pub fn gel(f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], on: bool) {
     key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
-    centred(f, r, r.y + r.h / 2 + 6, cx.fonts.label, TEXT, word);
+    let y = r.y + r.h / 2 + 6;
+    if on {
+        // White on the bright "on" glass washed out (the owner's photos,
+        // kit os-0018, 2026-12-11: ON and CHECK barely readable): the
+        // word lifted by a dark shadow a pixel down and right, as Aero's
+        // glass buttons set theirs.
+        let w = cx.fonts.label.width(word);
+        let x = r.x + r.w.saturating_sub(w) / 2;
+        f.text(x + 1, y + 1, cx.fonts.label, alpha(0xFF00_1030, 0xB0), word);
+    }
+    centred(f, r, y, cx.fonts.label, TEXT, word);
 }
 
 /// Foot tab `i` of `n` ([`foot_tabs`]' layout: what a tap on one hits).
@@ -1236,6 +1246,56 @@ impl<T: Copy, const N: usize> Hits<T, N> {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.n == 0
+    }
+
+    /// The target `focus` is on, as last drawn: kept before a draw clears
+    /// these, for [`Self::follow`] after it.
+    #[must_use]
+    pub fn held(&self, focus: &Focus) -> Option<T> {
+        let r = focus.rect()?;
+        self.at[..self.n]
+            .iter()
+            .rev()
+            .find(|(t, _)| *t == r)
+            .and_then(|(_, t)| *t)
+    }
+
+    /// After a draw: the focus put back on the target it held, wherever
+    /// the screen now drew it (the owner's photos, kit os-0018,
+    /// 2026-12-11: the ring kept its old place on screen while a card
+    /// above grew, and sat across half of two rows). A target no longer
+    /// drawn leaves the focus on the one nearest its old place, never on
+    /// nothing.
+    pub fn follow(&self, focus: &mut Focus, held: Option<T>)
+    where
+        T: PartialEq,
+    {
+        let Some(old) = focus.rect() else { return };
+        if let Some(r) = held.and_then(|h| self.find(h)) {
+            focus.set(r);
+            return;
+        }
+        if self.rects().any(|r| r == old) {
+            return;
+        }
+        let mid = |r: Rect| {
+            (
+                i32::from(r.x) + i32::from(r.w) / 2,
+                i32::from(r.y) + i32::from(r.h) / 2,
+            )
+        };
+        let (ox, oy) = mid(old);
+        let near = self
+            .rects()
+            .filter(|r| r.w > 0 && r.h > 0)
+            .min_by_key(|&r| {
+                let (x, y) = mid(r);
+                (x - ox).abs() + (y - oy).abs()
+            });
+        match near {
+            Some(r) => focus.set(r),
+            None => focus.clear(),
+        }
     }
 
     /// Forgets those added after the first `n` (a frame that draws two

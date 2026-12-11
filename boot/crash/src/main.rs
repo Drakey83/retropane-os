@@ -135,6 +135,7 @@ mod image {
         );
         if KIND != Kind::Panic {
             rt::init_mmu();
+            guarded_faults();
         }
         if let Some((mut regs, _vram)) = rp_image::take_mbx() {
             if BOARD {
@@ -164,6 +165,31 @@ mod image {
                 spin()
             }
         }
+    }
+
+    /// R694: each fault kind an app can take, inside a guarded call,
+    /// comes back here as `false` (the image goes on to its own crash);
+    /// the line says which did. Then a guarded call that doesn't fault
+    /// says `true`, and this frame's values (kept in callee-saved
+    /// registers across the calls) are as they were.
+    fn guarded_faults() {
+        let canary = core::hint::black_box(0x5AFE_C0DEu32);
+        let data = !rt::guarded(&mut || {
+            let _ = core::hint::black_box(rt::fault_probe(core::hint::black_box(UNMAPPED)));
+        });
+        let prefetch = !rt::guarded(&mut || rt::prefetch_probe(UNMAPPED));
+        let (pk, ppc) = rt::guarded_fault();
+        let undefined = !rt::guarded(&mut || rt::undefined_probe());
+        let (uk, _) = rt::guarded_fault();
+        let mut ran = false;
+        let clean = rt::guarded(&mut || ran = true) && ran;
+        let kept = core::hint::black_box(canary) == 0x5AFE_C0DE;
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "{MARKER}: guarded calls (R694): data abort caught {data}, prefetch abort caught {prefetch} ({} at {ppc:#010x}), undefined caught {undefined} ({}), a clean call returned {clean}, the caller's values kept {kept}",
+            pk.name(),
+            uk.name()
+        );
     }
 
     /// Spins forever, in a frame of its own: the run limit interrupts it

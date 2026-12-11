@@ -15,6 +15,7 @@
 //! is there before the ring first lifts, and again after a game took the
 //! 2700G, at the cost of idle time only (one step a pass while still).
 
+use rp_app::Program as _;
 use rp_draw::{Frame, Rect};
 
 use super::{H, Screen, Shell, W};
@@ -27,7 +28,7 @@ impl Shell {
         if !self.can_hold_behind() {
             return false;
         }
-        self.behind = Some(p);
+        self.behind = Some(rp_app::guard::Guarded::new(p, self.guard));
         true
     }
 

@@ -3651,7 +3651,30 @@ mod image {
         // the new loader from RAM: it started the card's OS, 2026-12-05,
         // once stray bytes no longer stopped the countdown).
         let from_haret = rt::handoff().r0 == 0;
-        let found = if board.first && from_haret {
+        // R694 (the owner, 2026-12-11: "make it restart instead of
+        // dying"): after the card's OS crashed, it is started again the
+        // same way (the crash screen and the countdown first, Record or the
+        // PC still stop it), up to CARD_OS_RESTARTS times from one HaRET
+        // start.
+        let restart = if board.first && from_haret {
+            None
+        } else if last_run.as_ref().is_some_and(|r| r.crashed && !r.handover) {
+            devices::card_os_restart()
+        } else {
+            None
+        };
+        if let Some(n) = restart {
+            let _ = writeln!(
+                log,
+                "RetroPane crashed: starting it again ({n} of {})",
+                devices::CARD_OS_RESTARTS
+            );
+            blog!(
+                "card start: RetroPane crashed, starting it again ({n} of {})",
+                devices::CARD_OS_RESTARTS
+            );
+        }
+        let found = if (board.first && from_haret) || restart.is_some() {
             card_os_read(
                 &mut *lun,
                 &mut *cf,
@@ -4526,6 +4549,7 @@ mod image {
                     // memory and compare with the CRC the sender gave.
                     rp_hal_pxa27x::cpu::clean_invalidate_all();
                     // The card's OS: the CRC taken as it was read.
+                    let from_card = card_crc.is_some();
                     let intact = rp_loadproto::crc32(&dest[..len])
                         == card_crc.take().unwrap_or_else(|| rx.expected_crc());
                     // A fingerprint of what will run, for the PC to compare.
@@ -4574,6 +4598,9 @@ mod image {
                     // image's r0, so only this start hands back (C77).
                     let token = handback::token(rt::ticks());
                     devices::log_start(token);
+                    // Remembered across the run: a crash of the card's OS
+                    // starts it again (R694).
+                    devices::set_card_os_run(from_card && !handover);
                     if handover {
                         devices::log_mark_handover();
                     }

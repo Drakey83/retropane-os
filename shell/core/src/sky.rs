@@ -476,6 +476,14 @@ impl Shell {
         if !self.sky_live() || now.wrapping_sub(self.sky_at) < STEP_MS {
             return false;
         }
+        // Held while an app's window opens or closes over Today: the
+        // motion is drawn from one captured picture, and a sky that moved
+        // under it ended the motion and drew Today again whole (the owner,
+        // kit os-0018, 2026-12-11: "when i press today, it loads the
+        // screen flashes and reloads the screen", on every card page).
+        if self.prog_step.is_some() {
+            return false;
+        }
         self.sky_at = now;
         let w = weather_of(self.sky_now());
         let before = self.cloud_places(w, i64::from(self.sky_n));

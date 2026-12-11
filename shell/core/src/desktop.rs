@@ -16,6 +16,7 @@
 //! ([`rp_app::system::System::with`]) where Windows Mobile kept them as
 //! registry keys any program could write.
 
+use rp_app::Program as _;
 use rp_app::desktop::{Bars, WeatherNow};
 use rp_app::system::{Change, Desktop, Light, Name, Place, System};
 use rp_draw::{Frame, Rect};
@@ -712,7 +713,7 @@ fn app_key(k: Key) -> Option<rp_app::Key> {
         Key::Left => rp_app::Key::Left,
         Key::Right => rp_app::Key::Right,
         Key::Enter => rp_app::Key::Enter,
-        Key::Home | Key::Calendar | Key::Contacts | Key::Record => return None,
+        Key::Home | Key::Calendar | Key::Contacts | Key::Record | Key::Wireless => return None,
     })
 }
 
