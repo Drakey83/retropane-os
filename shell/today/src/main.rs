@@ -3754,8 +3754,16 @@ mod image {
                 let _ = writeln!(
                     RunLog,
                     "bluetooth: a bond forgotten ({}), the store {}",
-                    if linked { "let go first" } else { "not connected" },
-                    if kept { "sealed on the card again" } else { "NOT written" }
+                    if linked {
+                        "let go first"
+                    } else {
+                        "not connected"
+                    },
+                    if kept {
+                        "sealed on the card again"
+                    } else {
+                        "NOT written"
+                    }
                 );
                 shell.radio_note(Note::Forgot);
                 bt_bonds_note(b, shell);
@@ -6137,6 +6145,9 @@ mod image {
         // The page the layer shows, a Reveal under way, a picture replaced
         // and given back once nothing shows it.
         let mut shown_tab: Option<u8> = None;
+        // The plane path off because a page couldn't be held (no room):
+        // the pages drawn on screen 0 until all three are held again.
+        let mut planes_lost = false;
         // A Reveal under way (R470: the app's planes from its first refresh,
         // screen 0 drawn inside the window, the page gliding on its layer),
         // its start (ms, commits), and the openings so far.
@@ -9343,7 +9354,15 @@ mod image {
                             ": not made (no room), the plane path off"
                         }
                     );
-                    pages_lent &= !(1 << i);
+                    // Lent until it is made: a page not made stays lent, so
+                    // the layer's checks below see it as lent, not as lost
+                    // (os-0016, the owner's photos, 2026-12-11: cleared
+                    // here though not made, Hourly was neither held nor
+                    // lent, no layer commit ever ran again, and Weather's
+                    // Now page stayed on the layer over Today)
+                    if pages[i].is_some() {
+                        pages_lent &= !(1 << i);
+                    }
                     pages_check |= pages_lent != 0;
                 }
                 // Radar closed: the wallpaper. Radar open with no map of
@@ -9446,7 +9465,19 @@ mod image {
             let pages_ready = pages.iter().enumerate().all(|(i, p)| {
                 p.is_some() || (!on_radar && pages_lent & 1 << i != 0 && shown_want != Some(i))
             });
-            if let Some(pc) = pc.filter(|_| pages_ready) {
+            // The layer taken down never waits on the pages (os-0016: a page
+            // lost for room held every commit back, the layer's last page
+            // stuck over the screens after it); a page put up does.
+            if planes_lost && pages.iter().all(Option::is_some) {
+                planes_lost = false;
+                shell.use_planes(true);
+                let _ = writeln!(RunLog, "plane path: back on, the three pages held again");
+            }
+            let want_held = shell
+                .page_layer()
+                .is_some_and(|v| pages[usize::from(v.tab)].is_some());
+            let layer_down = shown_tab.is_some() && !want_held;
+            if let Some(pc) = pc.filter(|_| pages_ready || layer_down) {
                 if !gfx.busy() && !gfx.commit_pending() {
                     if gfx.aside_held() {
                         // A frame composed aside (none of ours now): the
@@ -9524,6 +9555,23 @@ mod image {
                                 if let Some((h, _)) = pages[i] {
                                     commit = Some((Some(page_state(h, v)), false, true));
                                     shown_tab = Some(v.tab);
+                                } else {
+                                    // Its page not held (lent, no room to
+                                    // make it): the layer down and the
+                                    // pages drawn on screen 0, never the
+                                    // old page left showing over it
+                                    // (os-0016's first photo: Now over
+                                    // Radar's map)
+                                    if shown_tab.is_some() {
+                                        commit = Some((None, false, true));
+                                        shown_tab = None;
+                                    }
+                                    planes_lost = true;
+                                    shell.use_planes(false);
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "plane path: off, page {i} not held (no room): the pages on screen 0"
+                                    );
                                 }
                             } else {
                                 commit = Some((None, false, true));
