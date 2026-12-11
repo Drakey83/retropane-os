@@ -66,6 +66,49 @@ struct Section<'a> {
     offset: usize,
     size: usize,
     info: usize,
+    link: usize,
+}
+
+/// The ELF's symbol table: SHT_SYMTAB.
+const SHT_SYMTAB: u32 = 2;
+
+/// Whether `name` is a veneer lld inserted that holds its target's
+/// absolute address (`__ARMv5LongLdrPcThunk_`, `__ARMv7ABSLongThunk_`,
+/// ...): --emit-relocs lists no relocation for the linker's own veneers, so
+/// the loader can't fix it and a call through it jumps to the address the
+/// program was linked at (kit os-0018, 2026-12-11: the Pages app crashed on
+/// one). The position-independent ones (`__ARMV5PILongThunk_`, from
+/// `--pic-veneer`) jump by distance and are fine. The part before `Thunk`
+/// is lld's kind; the rest is the target's name, never read.
+fn absolute_veneer(name: &str) -> bool {
+    name.split_once("Thunk")
+        .is_some_and(|(kind, _)| kind.starts_with("__") && !kind.contains("PI"))
+}
+
+/// The names of the ELF's symbols that are [`absolute_veneer`]s.
+fn absolute_veneers<'a>(elf: &'a [u8], secs: &[Section<'_>]) -> Result<Vec<&'a str>, String> {
+    let mut out = Vec::new();
+    for t in secs.iter().filter(|s| s.kind == SHT_SYMTAB) {
+        let names = secs.get(t.link).ok_or("the symbols' names missing")?;
+        let strtab = elf
+            .get(names.offset..names.offset.checked_add(names.size).ok_or("overflow")?)
+            .ok_or("symbol names outside the file")?;
+        let table = elf
+            .get(t.offset..t.offset.checked_add(t.size).ok_or("overflow")?)
+            .ok_or("symbols outside the file")?;
+        for e in table.as_chunks::<16>().0 {
+            let at = u32::from_le_bytes([e[0], e[1], e[2], e[3]]) as usize;
+            let name = strtab
+                .get(at..)
+                .and_then(|s| s.split(|&b| b == 0).next())
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .unwrap_or("");
+            if absolute_veneer(name) {
+                out.push(name);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn u16_at(d: &[u8], at: usize) -> Result<u16, String> {
@@ -126,6 +169,7 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
             offset: h[4] as usize,
             size: h[5] as usize,
             info: h[7] as usize,
+            link: h[6] as usize,
         });
     }
     Ok((entry, out))
@@ -143,6 +187,15 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
 /// As [`package`].
 pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
     let (entry, secs) = sections(elf)?;
+    let bad = absolute_veneers(elf, &secs)?;
+    if !bad.is_empty() {
+        return Err(format!(
+            "{} linker veneer(s) holding an absolute address no relocation lists \
+             (link with --pic-veneer): {}",
+            bad.len(),
+            bad.join(", ")
+        ));
+    }
     let want = [
         (".text", scn::CODE | scn::EXECUTE | scn::READ),
         (".rdata", scn::READ),
@@ -310,6 +363,35 @@ pub fn package_all(release: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use rp_kernel_pe::Image;
+
+    #[test]
+    fn a_veneer_holding_an_absolute_address_is_told_apart() {
+        // lld's absolute kinds (ARMv5's interworking one crashed kit os-0018)
+        for bad in [
+            "__ARMv5LongLdrPcThunk__RNvMs0_NtCs_6rp_pim5store5Store3rec",
+            "__ARMv5ABSLongThunk_x",
+            "__ARMv7ABSLongThunk_x",
+            "__Thumbv7ABSLongThunk_x",
+            "__ARMv4ABSLongBXThunk_x",
+        ] {
+            assert!(absolute_veneer(bad), "{bad}");
+        }
+        // position-independent ones, and names that only look alike (a
+        // target whose own name holds "PI" or "Thunk")
+        for good in [
+            "__ARMV5PILongThunk_x",
+            "__ARMV7PILongThunk_x",
+            "__ThumbV7PILongThunk_x",
+            "__ARMv4PILongBXThunk_x",
+            "main",
+            "R_Thunker",
+            "_RNv3PIck5Thunk",
+        ] {
+            assert!(!absolute_veneer(good), "{good}");
+        }
+        // the target's name never counts: an absolute kind stays one
+        assert!(absolute_veneer("__ARMv5LongLdrPcThunk_PIck"));
+    }
 
     /// A minimal ARM ELF: `.text` at the base's first page with `code`, and
     /// `.rel.text` with `rels` (offset in `.text`, type).
