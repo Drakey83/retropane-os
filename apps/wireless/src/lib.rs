@@ -236,6 +236,46 @@ pub enum Hit {
     JoinShow,
     /// The password page's JOIN.
     JoinGo,
+    /// The connection card's DETAILS (or HIDE).
+    Details,
+    /// The details' RENEW.
+    Renew,
+    /// The details' PING: the ping page.
+    PingOpen,
+    /// The ping page's field.
+    PingField,
+    /// The ping page's PING.
+    PingGo,
+}
+
+/// The details card's rows, PING and RENEW the last two.
+const DETAIL_ROWS: u16 = 12;
+
+/// The ping page (Dell's Ping): an address typed, four echoes.
+#[derive(Clone, Copy)]
+struct Pinging {
+    addr: [u8; 15],
+    alen: u8,
+    /// The answers, once asked.
+    replies: Option<[radio::Echo; 4]>,
+    done: bool,
+    /// The address typed isn't one.
+    bad: bool,
+}
+
+/// A dotted IPv4 address read: four numbers 0-255, nothing else.
+fn parse_ip(s: &[u8]) -> Option<[u8; 4]> {
+    let mut ip = [0u8; 4];
+    let mut parts = s.split(|&c| c == b'.');
+    for slot in &mut ip {
+        let p = parts.next()?;
+        if p.is_empty() || p.len() > 3 || !p.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let v = p.iter().fold(0u16, |a, &d| a * 10 + u16::from(d - b'0'));
+        *slot = u8::try_from(v).ok()?;
+    }
+    parts.next().is_none().then_some(ip)
 }
 
 /// A network being joined from its JOIN: its password typed on the X51v
@@ -288,6 +328,87 @@ fn dotted(ip: [u8; 4], out: &mut [u8; 16]) -> usize {
         m += digits.len();
     }
     m
+}
+
+/// `ip` dotted into `out`: its length.
+fn dotted_in(ip: [u8; 4], out: &mut [u8; 64]) -> usize {
+    let mut d = [0u8; 16];
+    let m = dotted(ip, &mut d);
+    join(out, &[&d[..m]])
+}
+
+/// `ip` dotted, or "None" for zeros.
+fn ip_or_none(ip: [u8; 4], out: &mut [u8; 64]) -> usize {
+    if ip == [0; 4] {
+        join(out, &[b"None"])
+    } else {
+        dotted_in(ip, out)
+    }
+}
+
+/// A link address as six hex pairs.
+fn mac_in(m: [u8; 6], out: &mut [u8; 64]) -> usize {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut n = 0;
+    for (k, b) in m.iter().enumerate() {
+        if k > 0 {
+            out[n] = b':';
+            n += 1;
+        }
+        out[n] = HEX[usize::from(b >> 4)];
+        out[n + 1] = HEX[usize::from(b & 15)];
+        n += 2;
+    }
+    n
+}
+
+/// The signal in a word (Dell's Best, Good, Normal, Poor; the bars'
+/// edges): -55 dBm or better excellent, to -67 good, to -75 fair, to -85
+/// weak, else very weak.
+fn signal_word(dbm: i8) -> &'static [u8] {
+    match dbm {
+        -55..=0 => b"excellent",
+        -67..=-56 => b"good",
+        -75..=-68 => b"fair",
+        -85..=-76 => b"weak",
+        _ => b"very weak",
+    }
+}
+
+/// `s` seconds as "2 h 5 min" (minutes under an hour, "1 min" at least).
+fn span(s: u32, out: &mut [u8]) -> usize {
+    let (h, m) = (s / 3600, (s % 3600) / 60);
+    let mut t = [0u8; 16];
+    let mut u = [0u8; 16];
+    match (h, m) {
+        (0, m) => join(out, &[dec32(m.max(1), &mut t), b" min"]),
+        (h, 0) => join(out, &[dec32(h, &mut t), b" h"]),
+        (h, m) => join(out, &[dec32(h, &mut t), b" h ", dec32(m, &mut u), b" min"]),
+    }
+}
+
+/// `v` in decimal with commas every three digits.
+fn dec32(v: u32, out: &mut [u8; 16]) -> &[u8] {
+    let mut t = [0u8; 16];
+    let mut k = t.len();
+    let mut v = v;
+    let mut digits = 0;
+    loop {
+        if digits > 0 && digits % 3 == 0 {
+            k -= 1;
+            t[k] = b',';
+        }
+        k -= 1;
+        t[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        digits += 1;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = t.len() - k;
+    out[..n].copy_from_slice(&t[k..]);
+    &out[..n]
 }
 
 /// The check's answers in words: each hop's time, or where it stopped
@@ -380,6 +501,12 @@ pub struct Wireless {
     trying: Option<Net>,
     /// Why the last join didn't happen, until the next join.
     refused: Option<radio::WifiWhy>,
+    /// The joined network's details, as the OS last told them.
+    info: Option<radio::WifiInfo>,
+    /// The details card open.
+    details: bool,
+    /// The ping page, open.
+    pinging: Option<Pinging>,
     /// The clock's minute at the last note (a join's "since").
     minute: u16,
     /// The hero's way (R681) and its gauge's picture.
@@ -557,6 +684,9 @@ impl Wireless {
             joining: None,
             trying: None,
             refused: None,
+            info: None,
+            details: false,
+            pinging: None,
             minute: 0,
             hero: Hero::Gauge,
             gauge: None,
@@ -906,6 +1036,88 @@ impl Wireless {
         }
     }
 
+    /// PING on the ping page (or the keyboard's DONE): the address read
+    /// and asked of the OS.
+    fn ping_go(&mut self) {
+        let Some(p) = self.pinging.as_mut() else { return };
+        if p.replies.is_some() && !p.done {
+            return;
+        }
+        match parse_ip(&p.addr[..usize::from(p.alen)]) {
+            Some(ip) => {
+                p.bad = false;
+                p.replies = Some([radio::Echo::Waiting; 4]);
+                p.done = false;
+                self.ask(radio::Ask::WifiPing(ip));
+            }
+            None => p.bad = true,
+        }
+    }
+
+    /// The ping page: the address, PING, then each echo's answer.
+    fn ping_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
+        let Some(p) = self.pinging else { return y };
+        let card = self.card(f, cx, y, 6);
+        if let Some(r) = card.and_then(|c| c.row(0)) {
+            let note: &[u8] = if p.bad {
+                b"Type an address like 192.168.1.1"
+            } else if self.joined_net().is_none() {
+                b"Not connected: join a network first"
+            } else {
+                b"Four echoes, a second apart"
+            };
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, b"Ping an address", note, b"", DIM);
+            let running = p.replies.is_some() && !p.done;
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                if running { b"PINGING" } else { b"PING" },
+                !running,
+            );
+        }
+        self.target(Hit::PingGo, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        if let Some(r) = card.and_then(|c| c.row(1)) {
+            let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
+            kit::pressed(f, cx, field);
+            let a = &p.addr[..usize::from(p.alen)];
+            let (tx, room) = (field.x + 10, field.w - 20);
+            if a.is_empty() {
+                kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"192.168.1.1");
+            } else {
+                kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, a, room);
+            }
+            let cw = cx.fonts.ui.width(a).min(room);
+            f.push(Cmd::Fill {
+                r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
+                color: FOCUS,
+            });
+        }
+        self.target(Hit::PingField, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+        for k in 0..4u16 {
+            let Some(r) = card.and_then(|c| c.row(2 + k)) else {
+                continue;
+            };
+            let mut t = [0u8; 48];
+            let mut d = [0u8; 8];
+            let words: &[u8] = match p.replies.map(|e| e[usize::from(k)]) {
+                None => b"",
+                Some(radio::Echo::Waiting) => b"Waiting...",
+                Some(radio::Echo::Ms(ms)) => {
+                    let n = join(&mut t, &[b"Answered in ", dec16(ms, &mut d), b" ms"]);
+                    &t[..n]
+                }
+                Some(radio::Echo::NoAnswer) => b"No answer in a second",
+                Some(radio::Echo::NoRoute) => b"No route: nothing on the way answered",
+            };
+            let mut l = [0u8; 12];
+            let ln = join(&mut l, &[b"Echo ", &[b'1' + k as u8]]);
+            kit::row_words(f, cx, r, 0, &l[..ln], words, b"", DIM);
+        }
+        y + i32::from(6 * kit::ROW + 8) + 10
+    }
+
     /// JOIN's password page: the network, the password (dots unless
     /// SHOW), SHOW and JOIN, each on its own row.
     fn join_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
@@ -985,7 +1197,7 @@ impl Wireless {
             return y;
         };
         let trying = joined.is_none() && self.trying.is_some();
-        let rows = if joined.is_some() { 2 } else { 1 };
+        let rows = if joined.is_some() { 3 } else { 1 };
         let card = self.card(f, cx, y, rows);
         let mut a = [0u8; 64];
         let note: &[u8] = match (joined, self.addr) {
@@ -1051,8 +1263,127 @@ impl Wireless {
                 Rect::new(MARGIN, 0, WIDE, kit::ROW),
                 y + 4 + i32::from(kit::ROW),
             );
+            if let Some(r) = card.and_then(|c| c.row(2)) {
+                let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+                kit::row_words(
+                    f,
+                    cx,
+                    w,
+                    0,
+                    b"Details",
+                    b"Addresses, channel, signal, the lease",
+                    b"",
+                    DIM,
+                );
+                kit::gel(
+                    f,
+                    cx,
+                    Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                    if self.details { b"HIDE" } else { b"DETAILS" },
+                    false,
+                );
+            }
+            self.target(
+                Hit::Details,
+                Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                y + 4 + 2 * i32::from(kit::ROW),
+            );
         }
-        y + i32::from(rows * kit::ROW + 8) + 10
+        let mut y = y + i32::from(rows * kit::ROW + 8) + 10;
+        if joined.is_some() && self.details {
+            y = self.details_part(f, cx, y);
+        }
+        y
+    }
+
+    /// The joined network's details (Dell's Network Info and Config):
+    /// each a row, RENEW the last.
+    fn details_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
+        let i = self.info.unwrap_or_default();
+        let card = self.card(f, cx, y, DETAIL_ROWS);
+        let mut v = [0u8; 64];
+        for k in 0..DETAIL_ROWS - 2 {
+            let (label, n): (&[u8], usize) = match k {
+                0 => (b"Address", self.addr.map_or(0, |a| dotted_in(a, &mut v))),
+                1 => (b"Subnet mask", dotted_in(i.mask, &mut v)),
+                2 => (b"Router", ip_or_none(i.router, &mut v)),
+                3 => (b"Name servers", {
+                    let mut n = ip_or_none(i.dns[0], &mut v);
+                    if i.dns[1] != [0; 4] {
+                        n += join(&mut v[n..], &[b", "]);
+                        let mut d = [0u8; 16];
+                        let m = dotted(i.dns[1], &mut d);
+                        n += join(&mut v[n..], &[&d[..m]]);
+                    }
+                    n
+                }),
+                4 => (b"This X51v's Wi-Fi address", mac_in(i.mac, &mut v)),
+                5 => (b"Access point", mac_in(i.bssid, &mut v)),
+                6 => (b"Channel and speed", {
+                    let mut t = [0u8; 8];
+                    let mut n = join(&mut v, &[b"Channel ", dec16(u16::from(i.channel), &mut t)]);
+                    let mbps: &[u8] = match i.rate {
+                        0 => b"",
+                        2 => b", 1 Mbit/s",
+                        4 => b", 2 Mbit/s",
+                        11 => b", 5.5 Mbit/s",
+                        _ => b", 11 Mbit/s",
+                    };
+                    n += join(&mut v[n..], &[mbps]);
+                    n
+                }),
+                7 => (b"Signal when joined", {
+                    if i.dbm == 0 {
+                        join(&mut v, &[b"Not known"])
+                    } else {
+                        let mut t = [0u8; 8];
+                        let d = dec16(i.dbm.unsigned_abs().into(), &mut t);
+                        join(&mut v, &[b"-", d, b" dBm, ", signal_word(i.dbm)])
+                    }
+                }),
+                8 => (b"Address lease", {
+                    let mut n = span(i.lease, &mut v);
+                    n += join(&mut v[n..], &[b", "]);
+                    let m = span(i.left, &mut v[n..]);
+                    n += m;
+                    n += join(&mut v[n..], &[b" left"]);
+                    n
+                }),
+                _ => (b"Traffic", {
+                    let mut t = [0u8; 16];
+                    let mut n = join(&mut v, &[dec32(i.sent, &mut t), b" sent, "]);
+                    n += join(&mut v[n..], &[dec32(i.got, &mut t), b" received"]);
+                    if i.dropped + i.refused > 0 {
+                        n += join(&mut v[n..], &[b", ", dec32(i.dropped + i.refused, &mut t), b" lost"]);
+                    }
+                    n
+                }),
+            };
+            if let Some(r) = card.and_then(|c| c.row(k)) {
+                kit::row_words(f, cx, r, 0, label, &v[..n], b"", DIM);
+            }
+        }
+        if let Some(r) = card.and_then(|c| c.row(DETAIL_ROWS - 2)) {
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, b"Ping an address", b"Four echoes, each one's time", b"", DIM);
+            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"PING", false);
+        }
+        self.target(
+            Hit::PingOpen,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from((DETAIL_ROWS - 2) * kit::ROW),
+        );
+        if let Some(r) = card.and_then(|c| c.row(DETAIL_ROWS - 1)) {
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, b"Renew the address", b"Asks the router again now", b"", DIM);
+            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"RENEW", false);
+        }
+        self.target(
+            Hit::Renew,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from((DETAIL_ROWS - 1) * kit::ROW),
+        );
+        y + i32::from(DETAIL_ROWS * kit::ROW + 8) + 10
     }
 
     /// The networks: the joined and saved first, then by signal.
@@ -1463,6 +1794,38 @@ impl Wireless {
                 }
             }
             Hit::JoinGo => self.join_typed(),
+            Hit::Details => {
+                self.details = !self.details;
+                if self.details {
+                    self.ask(radio::Ask::WifiInfo);
+                }
+            }
+            Hit::PingOpen => {
+                let mut p = Pinging {
+                    addr: [0; 15],
+                    alen: 0,
+                    replies: None,
+                    done: false,
+                    bad: false,
+                };
+                // the router to start with: the first thing to ping
+                if let Some(r) = self.info.map(|i| i.router).filter(|r| *r != [0; 4]) {
+                    let mut d = [0u8; 16];
+                    let m = dotted(r, &mut d).min(15);
+                    p.addr[..m].copy_from_slice(&d[..m]);
+                    p.alen = m as u8;
+                }
+                self.pinging = Some(p);
+                self.focus.clear();
+                self.list.top();
+            }
+            Hit::PingField => {}
+            Hit::PingGo => self.ping_go(),
+            Hit::Renew => {
+                if self.joined_net().is_some() {
+                    self.ask(radio::Ask::WifiRenew);
+                }
+            }
             Hit::Link => {
                 if self.joined_net().is_some() {
                     self.disconnect();
@@ -1628,6 +1991,10 @@ impl Wireless {
                 self.join_cancel();
                 Reply::Redraw
             }
+            Key::SoftRight if self.pinging.is_some() => {
+                self.pinging = None;
+                Reply::Redraw
+            }
             Key::SoftRight => Reply::Close,
             // Find on layout B's Bluetooth page
             Key::SoftLeft
@@ -1640,7 +2007,12 @@ impl Wireless {
                 Reply::Redraw
             }
             // Scan: the networks heard again (Wi-Fi switched on first)
-            Key::SoftLeft if self.pairing.is_none() && self.offer.is_none() && self.joining.is_none() => {
+            Key::SoftLeft
+                if self.pairing.is_none()
+                    && self.offer.is_none()
+                    && self.joining.is_none()
+                    && self.pinging.is_none() =>
+            {
                 self.rescan();
                 Reply::Redraw
             }
@@ -1703,6 +2075,9 @@ impl Program for Wireless {
         if self.joining.is_some() {
             return ("", "Cancel");
         }
+        if self.pinging.is_some() {
+            return ("", "Done");
+        }
         if self.pairing.is_some() {
             return (
                 "",
@@ -1726,7 +2101,11 @@ impl Program for Wireless {
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
-        self.joining.map(|_| rp_app::Field::Password)
+        if self.joining.is_some() {
+            Some(rp_app::Field::Password)
+        } else {
+            self.pinging.map(|_| rp_app::Field::Number)
+        }
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
@@ -1797,6 +2176,13 @@ impl Program for Wireless {
                 y = self.pair_part(f, cx, y);
                 continue;
             }
+            if r == Radio::WiFi && self.pinging.is_some() {
+                if self.layout == Layout::OnePage {
+                    y = self.radio_part(f, cx, y, r);
+                }
+                y = self.ping_part(f, cx, y);
+                continue;
+            }
             if r == Radio::WiFi && self.joining.is_some() {
                 // JOIN's password takes the Wi-Fi page, as pairing does
                 // Bluetooth's
@@ -1855,6 +2241,27 @@ impl Program for Wireless {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if let Event::Key(k) = e {
             return self.key(k);
+        }
+        if let Some(p) = self.pinging.as_mut() {
+            match e {
+                Event::Char(c) => {
+                    if usize::from(p.alen) < p.addr.len() && (c.is_ascii_digit() || c == b'.') {
+                        p.addr[usize::from(p.alen)] = c;
+                        p.alen += 1;
+                        p.bad = false;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    p.alen = p.alen.saturating_sub(1);
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.ping_go();
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
         }
         if let Some(j) = self.joining.as_mut() {
             match e {
@@ -2219,6 +2626,15 @@ impl Wireless {
                 self.joined(b"", 0);
                 self.addr = None;
                 self.check = Check::Idle;
+                self.info = None;
+                self.details = false;
+            }
+            radio::Note::WifiInfo(i) => self.info = Some(i),
+            radio::Note::WifiPinged { replies, done } => {
+                if let Some(p) = self.pinging.as_mut() {
+                    p.replies = Some(replies);
+                    p.done = done;
+                }
             }
             radio::Note::WifiChecked {
                 router,

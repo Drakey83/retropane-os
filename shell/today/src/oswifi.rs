@@ -114,6 +114,12 @@ pub struct Wifi {
     lease: Option<rp_net::dhcp::Lease>,
     /// The connection check under way ([`Ask::WifiCheck`]).
     check: Option<rp_net::check::Check>,
+    /// The ping under way ([`Ask::WifiPing`]) and its last told replies.
+    ping: Option<(rp_net::ping::Ping, [rp_net::ping::Reply; rp_net::ping::COUNT])>,
+    /// The joined access point's level when heard (the scan's).
+    level: u8,
+    /// When the address was granted or last renewed (ms).
+    up_at: u64,
 }
 
 impl Wifi {
@@ -209,6 +215,9 @@ impl Wifi {
             bt_air: None,
             lease: None,
             check: None,
+            ping: None,
+            level: 0,
+            up_at: 0,
         }
     }
 
@@ -322,6 +331,33 @@ impl Wifi {
             Ask::WifiJoin => {
                 if self.radio.is_some() && matches!(self.phase, Phase::Rest { .. }) {
                     self.phase = Phase::Rest { until: now };
+                }
+            }
+            Ask::WifiInfo => {
+                if let Some(i) = self.info(now) {
+                    note(Note::WifiInfo(i));
+                }
+            }
+            Ask::WifiPing(to) => match self.lease.filter(|_| self.phase == Phase::Up) {
+                Some(l) => {
+                    let id = u16::from_le_bytes([fresh[0], fresh[1]]);
+                    let p = rp_net::ping::Ping::new(self.sta, l, to, id);
+                    let r = p.replies();
+                    self.ping = Some((p, r));
+                    let _ = writeln!(RunLog, "wi-fi: pinging {}.{}.{}.{}", to[0], to[1], to[2], to[3]);
+                }
+                None => note(Note::WifiPinged {
+                    replies: [rp_app::radio::Echo::NoRoute; 4],
+                    done: true,
+                }),
+            },
+            Ask::WifiRenew => {
+                if let (Some(r), Some(s)) = (self.radio.as_mut(), self.session.as_mut()) {
+                    let at = self.room.len() - MAX_FRAME;
+                    if let rp_wifi::session::Act::Send(n) = s.renew(now, &mut self.room[at..]) {
+                        let _ = rp_wifi::radio::Air::send(r, &self.room[at..at + n]);
+                        let _ = writeln!(RunLog, "wi-fi: renewing the address");
+                    }
                 }
             }
             Ask::WifiCheck => match self.lease.filter(|_| self.phase == Phase::Up) {
@@ -504,6 +540,7 @@ impl Wifi {
         self.bss = None;
         self.lease = None;
         self.check = None;
+        self.ping = None;
     }
 
     /// Once round the shell's loop: the scan's channel heard and moved on,
@@ -545,14 +582,46 @@ impl Wifi {
             Phase::Up => self.serve(now, note),
         }
         if let Phase::Rest { .. } = self.phase
-            && let Some((bss, _)) = self.best.take()
+            && let Some((bss, level)) = self.best.take()
         {
             match draw {
-                Some(d) => self.join(bss, now, files, d),
+                Some(d) => {
+                    self.level = level;
+                    self.join(bss, now, files, d);
+                }
                 // the generator still seeding: the join next pass
-                None => self.best = Some((bss, 0)),
+                None => self.best = Some((bss, level)),
             }
         }
+    }
+
+    /// The joined network's details for the app (`None`: not joined).
+    fn info(&self, now: u64) -> Option<rp_app::radio::WifiInfo> {
+        let (l, b) = (self.lease?, self.bss.as_ref()?);
+        let ip = |a: Option<[u8; 4]>| a.unwrap_or([0; 4]);
+        let link = self.session.as_ref().and_then(|s| s.link()).map(|k| k.stats);
+        let held = (now.saturating_sub(self.up_at) / 1000) as u32;
+        Some(rp_app::radio::WifiInfo {
+            mac: self.sta,
+            bssid: b.bssid,
+            mask: l.mask,
+            router: ip(l.router),
+            dns: [ip(l.dns[0]), ip(l.dns[1])],
+            channel: b.channel,
+            dbm: if self.level > 0 {
+                rp_drv_acx100::level_dbm(self.level).clamp(-128, 0) as i8
+            } else {
+                0
+            },
+            // the X51v is 802.11b: 11 Mbit/s at most, whatever the network offers
+            rate: b.top_rate.min(22),
+            lease: l.secs,
+            left: l.secs.saturating_sub(held),
+            sent: link.map_or(self.counts.sent, |k| k.sent),
+            got: link.map_or(self.counts.delivered, |k| k.delivered),
+            dropped: link.map_or(0, |k| k.dropped),
+            refused: self.counts.refused,
+        })
     }
 
     /// The app's JOIN and FORGET kept on the card: the sealed store opened
@@ -821,6 +890,7 @@ impl Wifi {
         let mut ev = [None; 4];
         let mut k = 0;
         let check = &mut self.check;
+        let ping = &mut self.ping;
         radio::serve(
             r,
             s,
@@ -836,6 +906,9 @@ impl Wifi {
                 Out::Payload(et, p) => {
                     if let Some(c) = check.as_mut() {
                         c.input(et, p, now);
+                    }
+                    if let Some((pg, _)) = ping.as_mut() {
+                        pg.input(et, p, now);
                     }
                 }
             },
@@ -856,6 +929,31 @@ impl Wifi {
                     internet: hop(a.internet),
                 });
                 *check = None;
+            }
+        }
+        if let Some((pg, told)) = ping.as_mut() {
+            while let Some((to, et, n)) = pg.poll(now, rx) {
+                if let Some(m) = s.send(to, et, &rx[..n], out) {
+                    let _ = rp_wifi::radio::Air::send(r, &out[..m]);
+                }
+            }
+            let now_r = pg.replies();
+            let done = pg.done();
+            if now_r != *told || done {
+                *told = now_r;
+                let replies = now_r.map(|e| match e {
+                    rp_net::ping::Reply::Waiting => rp_app::radio::Echo::Waiting,
+                    rp_net::ping::Reply::Ms(ms) => {
+                        rp_app::radio::Echo::Ms(ms.min(u32::from(u16::MAX)) as u16)
+                    }
+                    rp_net::ping::Reply::None => rp_app::radio::Echo::NoAnswer,
+                    rp_net::ping::Reply::NoRoute => rp_app::radio::Echo::NoRoute,
+                });
+                note(Note::WifiPinged { replies, done });
+                if done {
+                    let _ = writeln!(RunLog, "wi-fi: the ping: {now_r:?}");
+                    *ping = None;
+                }
             }
         }
         for e in ev.into_iter().flatten() {
@@ -888,6 +986,10 @@ impl Wifi {
                     );
                     self.addr = lease.addr;
                     self.lease = Some(lease);
+                    self.up_at = now;
+                    if let Some(i) = self.info(now) {
+                        note(Note::WifiInfo(i));
+                    }
                     self.phase = Phase::Up;
                 }
                 Event::Down(d) => {
@@ -896,6 +998,7 @@ impl Wifi {
                     self.bss = None;
                     self.lease = None;
                     self.check = None;
+                    self.ping = None;
                     note(Note::WifiLeft);
                     // the wrong password: said, and not tried every 5 s
                     // until the app asks again (Windows Mobile's "cannot
@@ -960,6 +1063,9 @@ pub fn is_wifi(a: Ask) -> bool {
             | Ask::WifiCheck
             | Ask::WifiSave { .. }
             | Ask::WifiForget { .. }
+            | Ask::WifiInfo
+            | Ask::WifiRenew
+            | Ask::WifiPing(_)
     )
 }
 

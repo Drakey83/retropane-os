@@ -156,7 +156,7 @@ impl Store {
         head[..MAGIC.len()].copy_from_slice(MAGIC);
         head[MAGIC.len()..].copy_from_slice(nonce);
         let (body, tag) = rest.split_at_mut(BODY);
-        for (e, n) in body.chunks_exact_mut(ENTRY).zip(self.nets.iter()) {
+        for (e, n) in body.as_chunks_mut::<ENTRY>().0.iter_mut().zip(self.nets.iter()) {
             if let Some(n) = n {
                 e[0] = n.name_len;
                 e[1..=NAME].copy_from_slice(&n.name);
@@ -185,7 +185,7 @@ impl Store {
         }
         let mut s = Self::new();
         let mut k = 0;
-        for e in body.chunks_exact(ENTRY) {
+        for e in body.as_chunks::<ENTRY>().0 {
             let (nl, pl) = (usize::from(e[0]), usize::from(e[1 + NAME]));
             if nl == 0 {
                 continue;

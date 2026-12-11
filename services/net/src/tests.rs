@@ -350,6 +350,33 @@ fn answers_that_arent_ours_or_are_broken_are_dropped() {
     assert!(matches!(c.on_packet(&ack, 1, &mut out), Do::Bound(_)));
 }
 
+/// Renew IP on demand: one REQUEST to the server before T1, the ACK
+/// starts the lease again; no answer leaves the lease good and T1 still
+/// renews; nothing before it is bound.
+#[test]
+fn renew_now_asks_the_server_once_and_its_ack_starts_the_lease_again() {
+    let srv = Server {
+        rapid: true,
+        lease: 600,
+    };
+    let mut out = [0u8; 400];
+    let (mut c, d) = Client::start(MAC, 7, None, 0, &mut out);
+    assert_eq!(c.renew(10, &mut out), Do::Wait, "not bound yet");
+    let ack = srv.answer(&out[..sent(d).0]).unwrap();
+    c.on_packet(&ack, 0, &mut out);
+    let (n, to) = sent(c.renew(100_000, &mut out));
+    assert_eq!(to, Some(GW));
+    assert_eq!(&out[12..16], &ME, "ciaddr ours");
+    // no answer: the lease holds, nothing resent before T1
+    assert_eq!(c.on_tick(299_999, &mut out), Do::Wait);
+    let ack = srv.answer(&out[..n]).unwrap();
+    assert!(matches!(c.on_packet(&ack, 120_000, &mut out), Do::Bound(_)));
+    // the lease now runs from 120 s: T1 at 420 s, not 300
+    assert_eq!(c.on_tick(419_999, &mut out), Do::Wait);
+    let (_, to) = sent(c.on_tick(420_000, &mut out));
+    assert_eq!(to, Some(GW));
+}
+
 /// An ACK naming no server: renewal at T1 is broadcast, never sent to
 /// 0.0.0.0.
 #[test]

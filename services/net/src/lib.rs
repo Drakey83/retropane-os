@@ -33,6 +33,7 @@ pub mod ip;
 pub mod ip6;
 pub mod mdns;
 pub mod nd;
+pub mod ping;
 pub mod stack;
 pub mod tcp;
 

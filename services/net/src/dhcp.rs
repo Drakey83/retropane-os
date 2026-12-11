@@ -297,6 +297,24 @@ impl Client {
         Do::Bound(lease)
     }
 
+    /// Renew now (Dell's WLAN Utility's Renew IP): a REQUEST to the
+    /// server as at T1; its ACK starts the lease's clock again, a NAK
+    /// starts over. Nothing unless bound. The lease stays good meanwhile:
+    /// with no answer, the usual T1 and T2 follow.
+    pub fn renew(&mut self, now: u64, out: &mut [u8]) -> Do {
+        let State::Bound { lease, at, .. } = self.state else {
+            return Do::Wait;
+        };
+        self.state = State::Bound {
+            lease,
+            at,
+            step: 1,
+            sent: now,
+        };
+        let to = (lease.server != [0; 4]).then_some(lease.server);
+        self.request(lease.addr, None, Some(to), out)
+    }
+
     /// Time passing: retries, renewal and rebinding, the lease's end.
     pub fn on_tick(&mut self, now: u64, out: &mut [u8]) -> Do {
         let wait = |n: u8| RETRY_MS << (n.saturating_sub(1).min(4));

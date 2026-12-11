@@ -3781,7 +3781,10 @@ mod image {
             | Ask::WifiJoin
             | Ask::WifiCheck
             | Ask::WifiSave { .. }
-            | Ask::WifiForget { .. } => {}
+            | Ask::WifiForget { .. }
+            | Ask::WifiInfo
+            | Ask::WifiRenew
+            | Ask::WifiPing(_) => {}
         }
     }
 

@@ -185,18 +185,18 @@ be missing.
 | Disconnect from the network joined (ours: DISCONNECT) | Wireless Manager's button; Dell's Turn Off | built | apps/wireless/src/lib.rs |
 | Remove a saved network's settings (ours: FORGET) | tap-and-hold Remove Settings | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Add a network by hand: its name, hidden or not, its key | Add New; Network Key tab | pending | |
-| Authentication and encryption shown and chosen (Open, Shared, WPA, WPA2; WEP, TKIP, AES) | Network Key tab | pending | |
-| 802.1x network access with an EAP type | 802.1x tab | pending | |
+| Authentication and encryption shown (ours: each network's lock read from its beacon and shown; chosen by hand only for a hidden network, its own row) | Network Key tab | built | apps/wireless/src/lib.rs |
+| 802.1x network access with an EAP type | 802.1x tab | blocked: owner 2026-10-30 R132's choice of rustls for TLS (R642): EAP-PEAP and EAP-TLS run inside TLS, which waits on the owner's yes to download rustls | |
 | Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard | Advanced | pending | |
 | The address by DHCP or set by hand: IP, subnet mask, gateway | Network Adapters > IP Address | pending | |
 | Name servers set by hand (DNS, alternate DNS) | Network Adapters > Name Servers | pending | |
-| The address, mask, gateway and the radio's MAC address shown | Dell's Network Info | pending | |
-| The network's name, mode (infrastructure or ad hoc), channel and transmit rate shown | Dell's Config | pending | |
-| Signal quality as a bar and a word (Best to No Signal) | Dell's Signal Quality | pending | |
-| Status in words (scanning, connecting, connected, not connected, disconnected) | Dell's Status | pending | |
-| Packets received and sent, errors, beacons, bytes | Dell's Receive and Transmit | pending | |
-| Renew the address | Dell's Renew IP | pending | |
-| Ping an address, each reply's time shown | Dell's Ping | pending | |
+| The address, mask, gateway, name servers, the radio's MAC and the access point's shown (ours: DETAILS) | Dell's Network Info | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| The network's name, channel and transmit rate shown (ours: DETAILS; the mode is always infrastructure, ad hoc being its own row) | Dell's Config | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Signal quality as a bar and a word (ours: bars on each network, dBm and excellent to very weak in DETAILS) | Dell's Signal Quality | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Status in words (ours: the title's summary and the connection card: looking, joining, connected, disconnected, why not joined) | Dell's Status | built | apps/wireless/src/lib.rs |
+| Packets received and sent, errors (ours: DETAILS' traffic: sent, received, lost) | Dell's Receive and Transmit | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Renew the address (ours: DETAILS' RENEW) | Dell's Renew IP | built | services/net/src/dhcp.rs, services/wifi/src/session.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Ping an address, each reply's time shown (ours: DETAILS' PING, the router filled in) | Dell's Ping | built | services/net/src/ping.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Power save (on, off, auto) and Wi-Fi off on a low battery | Dell's Power | pending | |
 | Driver, firmware and EEPROM versions | Dell's About | pending | |
 | Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
@@ -209,8 +209,8 @@ be missing.
 | Accept a partnership another device asks for, its passcode | Accept a Bluetooth partnership | pending | |
 | A headset set up for the OS's sound | Set up a Bluetooth-enabled headset | built | apps/wireless/src/lib.rs, services/bt-x51v/src/lib.rs |
 | A hands-free device for calls (HFP, the microphone) | the same, hands-free | pending | |
-| Receive beamed files (accept or decline) | Beam | pending | |
-| Connect to a PC over Bluetooth (sync) | Connect to a PC via Bluetooth | pending | |
-| A phone used as a modem | Bluetooth phone as modem | pending | |
-| Serial ports over Bluetooth | COM Ports tab | pending | |
+| Receive beamed files (accept or decline) | Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: the built-in radio's PIN pairing carries only HID, A2DP, AVRCP, HFP and HSP; files wait for the secure dongle | |
+| Connect to a PC over Bluetooth (sync) | Connect to a PC via Bluetooth | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: no serial ports or networking on the built-in radio's PIN pairing; the dongle's, later | |
+| A phone used as a modem | Bluetooth phone as modem | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: dial-up networking is RFCOMM serial, refused on the built-in radio; the dongle's, later | |
+| Serial ports over Bluetooth | COM Ports tab | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: RFCOMM serial ports are refused on the built-in radio by the allowlist | |
 | Bluetooth's state in the title bar | BTTray | pending | |

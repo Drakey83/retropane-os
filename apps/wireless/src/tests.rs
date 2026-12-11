@@ -1312,3 +1312,129 @@ fn taking_an_ask_empties_its_slot_and_keeps_the_order() {
     assert_eq!(radio::take_ask(&mut q), None);
     assert_eq!(radio::take_ask(&mut []), None);
 }
+
+#[test]
+fn details_open_ask_the_os_show_every_row_and_renew_asks_once() {
+    for layout in [Layout::OnePage, Layout::Tabs] {
+        let mut w = joined_home(layout);
+        tap_hit(&mut w, Hit::Details);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiInfo]);
+        w.radio_note(radio::Note::WifiInfo(radio::WifiInfo {
+            mac: [0, 0x0F, 0x20, 0xAA, 0xBB, 0xCC],
+            mask: [255, 255, 255, 0],
+            router: [192, 168, 1, 1],
+            dns: [[192, 168, 1, 1], [1, 1, 1, 1]],
+            channel: 11,
+            dbm: -50,
+            rate: 22,
+            lease: 86_400,
+            left: 86_000,
+            sent: 1234,
+            got: 4_000_000,
+            ..Default::default()
+        }));
+        let seen = walk(&mut w);
+        assert!(seen.contains(&Hit::Renew), "{layout:?}: RENEW not reached");
+        tap_hit(&mut w, Hit::Renew);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiRenew]);
+        // HIDE closes them; leaving clears them
+        tap_hit(&mut w, Hit::Details);
+        assert!(!w.details);
+        tap_hit(&mut w, Hit::Details);
+        asks(&mut w);
+        w.radio_note(radio::Note::WifiLeft);
+        assert!(!w.details && w.info.is_none());
+    }
+}
+
+#[test]
+fn the_details_words() {
+    let s = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
+    let mut t = [0u8; 16];
+    assert_eq!(s(dec32(0, &mut t)), "0");
+    assert_eq!(s(dec32(999, &mut t)), "999");
+    assert_eq!(s(dec32(1000, &mut t)), "1,000");
+    assert_eq!(s(dec32(4_000_000, &mut t)), "4,000,000");
+    assert_eq!(s(dec32(u32::MAX, &mut t)), "4,294,967,295");
+    let mut o = [0u8; 32];
+    let n = span(86_400, &mut o);
+    assert_eq!(s(&o[..n]), "24 h");
+    let n = span(86_000, &mut o);
+    assert_eq!(s(&o[..n]), "23 h 53 min");
+    let n = span(0, &mut o);
+    assert_eq!(s(&o[..n]), "1 min");
+    let mut v = [0u8; 64];
+    let n = mac_in([0, 0x0F, 0x20, 0xAA, 0xBB, 0xCC], &mut v);
+    assert_eq!(s(&v[..n]), "00:0F:20:AA:BB:CC");
+    let n = ip_or_none([0; 4], &mut v);
+    assert_eq!(s(&v[..n]), "None");
+    // the bars' edges, both sides
+    assert_eq!(signal_word(-55), b"excellent");
+    assert_eq!(signal_word(-56), b"good");
+    assert_eq!(signal_word(-67), b"good");
+    assert_eq!(signal_word(-68), b"fair");
+    assert_eq!(signal_word(-85), b"weak");
+    assert_eq!(signal_word(-86), b"very weak");
+    assert_eq!(signal_word(-128), b"very weak");
+    for d in [-128i8, -1, 0] {
+        assert_eq!(bars_of(i16::from(d)) > 0, d >= -85, "{d}");
+    }
+}
+
+#[test]
+fn ping_starts_at_the_router_reads_the_address_and_shows_each_echo() {
+    let mut w = joined_home(Layout::OnePage);
+    tap_hit(&mut w, Hit::Details);
+    w.radio_note(radio::Note::WifiInfo(radio::WifiInfo {
+        router: [192, 168, 1, 1],
+        ..Default::default()
+    }));
+    asks(&mut w);
+    tap_hit(&mut w, Hit::PingOpen);
+    let p = w.pinging.unwrap();
+    assert_eq!(&p.addr[..usize::from(p.alen)], b"192.168.1.1");
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Number));
+    assert_eq!(w.softkeys(), ("", "Done"));
+    let seen = walk(&mut w);
+    assert!(seen.contains(&Hit::PingGo) && seen.contains(&Hit::PingField), "{seen:?}");
+    // a bad address is said, not sent
+    for _ in 0..11 {
+        w.event(Event::Delete, &ctx());
+    }
+    type_in(&mut w, b"10.0.0");
+    w.event(Event::Done, &ctx());
+    assert!(asks(&mut w).is_empty());
+    assert!(w.pinging.unwrap().bad);
+    // letters aren't typed
+    type_in(&mut w, b"x.5");
+    tap_hit(&mut w, Hit::PingGo);
+    assert_eq!(asks(&mut w), [radio::Ask::WifiPing([10, 0, 0, 5])]);
+    // asked once while it runs
+    tap_hit(&mut w, Hit::PingGo);
+    assert!(asks(&mut w).is_empty());
+    use radio::Echo::*;
+    w.radio_note(radio::Note::WifiPinged {
+        replies: [Ms(3), NoAnswer, Waiting, Waiting],
+        done: false,
+    });
+    draw(&mut w);
+    w.radio_note(radio::Note::WifiPinged {
+        replies: [Ms(3), NoAnswer, Ms(4), Ms(2)],
+        done: true,
+    });
+    assert!(w.pinging.unwrap().done);
+    tap_hit(&mut w, Hit::PingGo);
+    assert_eq!(asks(&mut w).len(), 1, "PING again once done");
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert!(w.pinging.is_none());
+}
+
+#[test]
+fn an_address_is_four_numbers_up_to_255() {
+    assert_eq!(parse_ip(b"192.168.1.1"), Some([192, 168, 1, 1]));
+    assert_eq!(parse_ip(b"0.0.0.0"), Some([0; 4]));
+    assert_eq!(parse_ip(b"255.255.255.255"), Some([255; 4]));
+    for bad in [&b"256.1.1.1"[..], b"1.1.1", b"1.1.1.1.1", b"1..1.1", b"", b"1.1.1.1.", b"0001.1.1.1", b"a.b.c.d"] {
+        assert_eq!(parse_ip(bad), None, "{:?}", core::str::from_utf8(bad));
+    }
+}

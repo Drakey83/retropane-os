@@ -124,6 +124,14 @@ pub enum Ask {
     /// Join the saved network again after [`Ask::WifiLeave`]: it is
     /// listened for and joined when heard.
     WifiJoin,
+    /// The joined network's details ([`Note::WifiInfo`]), Dell's Network
+    /// Info and Config pages.
+    WifiInfo,
+    /// Renew the address now (Dell's Renew IP).
+    WifiRenew,
+    /// Ping an address four times (Dell's Ping); [`Note::WifiPinged`]
+    /// after each answer.
+    WifiPing([u8; 4]),
     /// Check the connection (the owner, 2026-12-11): the router pinged, a
     /// name looked up, the internet pinged; [`Note::WifiChecked`] follows.
     WifiCheck,
@@ -135,6 +143,40 @@ pub enum Ask {
 /// The longest file name a [`Note::FileOffered`] carries (a longer one is
 /// cut, its end kept: the extension says what it is).
 pub const FILE_NAME: usize = 48;
+
+/// The joined network's details.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WifiInfo {
+    /// This X51v's Wi-Fi address (MAC).
+    pub mac: [u8; 6],
+    /// The access point's (BSSID).
+    pub bssid: [u8; 6],
+    /// The subnet mask.
+    pub mask: [u8; 4],
+    /// The router (default gateway); zeros: none named.
+    pub router: [u8; 4],
+    /// The name servers; zeros: none.
+    pub dns: [[u8; 4]; 2],
+    /// The channel.
+    pub channel: u8,
+    /// The signal when joined (dBm; 0: not known).
+    pub dbm: i8,
+    /// The network's fastest rate this X51v can use (Mbit/s x 2, as
+    /// 802.11 counts: 22 is 11 Mbit/s).
+    pub rate: u8,
+    /// The lease's length and what is left of it (s).
+    pub lease: u32,
+    /// Seconds left.
+    pub left: u32,
+    /// Frames sent, received and delivered, dropped, refused by the air.
+    pub sent: u32,
+    /// Received.
+    pub got: u32,
+    /// Dropped.
+    pub dropped: u32,
+    /// Refused by the air.
+    pub refused: u32,
+}
 
 /// Why a join didn't begin.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +192,19 @@ pub enum WifiWhy {
     NotKept,
     /// No key on the card to seal it with.
     NoKey,
+}
+
+/// One echo of a ping.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Echo {
+    /// Not sent yet, or waiting.
+    Waiting,
+    /// Answered in this many ms.
+    Ms(u16),
+    /// No answer in a second.
+    NoAnswer,
+    /// Not sent: nothing on the way answered (no route).
+    NoRoute,
 }
 
 /// One question of the connection check.
@@ -260,6 +315,18 @@ pub enum Note {
     WifiLeft,
     /// A join refused before it began: why, in the app's words.
     WifiRefused(WifiWhy),
+    /// The joined network's details (Dell's WLAN Utility's Network Info
+    /// and Config, Windows Mobile's adapter settings): told on joining
+    /// and on [`Ask::WifiInfo`].
+    WifiInfo(WifiInfo),
+    /// A ping's answers so far ([`Ask::WifiPing`]); `done` once all four
+    /// are in.
+    WifiPinged {
+        /// Each echo's answer.
+        replies: [Echo; 4],
+        /// All four in.
+        done: bool,
+    },
     /// The connection check's answers ([`Ask::WifiCheck`]).
     WifiChecked {
         /// The router's ping.

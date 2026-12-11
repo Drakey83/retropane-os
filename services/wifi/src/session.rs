@@ -473,6 +473,18 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Renew the address now (Dell's Renew IP): the REQUEST sealed into
+    /// `out`; its ACK comes as [`Act::Up`] again. Nothing before the
+    /// address is ours.
+    pub fn renew(&mut self, now: u64, out: &mut [u8]) -> Act {
+        let Phase::Up { dhcp, .. } = &mut self.phase else {
+            return Act::Wait;
+        };
+        let mut msg = [0u8; dhcp::MAX_LEN];
+        let d = dhcp.renew(now, &mut msg);
+        self.dhcp_do(d, &msg, now, out)
+    }
+
     /// A packet of the stack's to `da` (`ethertype`), sealed into `out`:
     /// its length; `None` before the address is ours.
     pub fn send(
