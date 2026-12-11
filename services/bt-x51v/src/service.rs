@@ -815,7 +815,11 @@ impl Service {
             note(Event::PairFailed(Fail::TimedOut));
         }
         // a file offered and not answered in time: a no
-        if FILES && self.offer_at.is_some_and(|t| now.wrapping_sub(t) > OFFER_MS) {
+        if FILES
+            && self
+                .offer_at
+                .is_some_and(|t| now.wrapping_sub(t) > OFFER_MS)
+        {
             self.share_decide(port, false, files, note);
         }
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {

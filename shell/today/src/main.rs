@@ -3374,7 +3374,9 @@ mod image {
         // (only where file transfer runs: none of it in this image while
         // the built-in radio keeps to ADR-0033 P3)
         let files = rp_bt_x51v::service::FILES;
-        let at = room.len().saturating_sub(if files { SHARE_ROOM } else { 0 });
+        let at = room
+            .len()
+            .saturating_sub(if files { SHARE_ROOM } else { 0 });
         let (room, share_room) = room.split_at_mut(at);
         let carved = if files {
             rp_hal_mem::uninit_in::<rp_bt::share::Share>(share_room)
@@ -3766,7 +3768,12 @@ mod image {
         use rp_app::radio::{FILE_NAME, Note};
         let offered = b.svc.offered()?.get();
         let mut from = [0u8; 32];
-        let who = b.svc.host.bonds.get(&a).map_or(&b"A paired device"[..], |d| d.name());
+        let who = b
+            .svc
+            .host
+            .bonds
+            .get(&a)
+            .map_or(&b"A paired device"[..], |d| d.name());
         let fl = who.len().min(32);
         from[..fl].copy_from_slice(&who[..fl]);
         let mut name = [0u8; FILE_NAME];
@@ -4064,9 +4071,7 @@ mod image {
                     b.file_note = bt_offer_note(b, a, len);
                     open = b.file_note.is_some();
                 }
-                Event::Received(..) | Event::TransferStopped(_)
-                    if rp_bt_x51v::service::FILES =>
-                {
+                Event::Received(..) | Event::TransferStopped(_) if rp_bt_x51v::service::FILES => {
                     b.file_note = None;
                     shell.radio_note(Note::FileDone {
                         kept: matches!(e, Event::Received(..)),

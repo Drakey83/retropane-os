@@ -144,7 +144,8 @@ impl Wireless {
 
     /// The offer is over (kept or not): only its result shows.
     pub(crate) fn offer_over(&self) -> bool {
-        self.offer.is_some_and(|o| matches!(o.stage, Stage::Kept | Stage::NotKept))
+        self.offer
+            .is_some_and(|o| matches!(o.stage, Stage::Kept | Stage::NotKept))
     }
 
     /// The question's layout (the mock-ups).
@@ -211,7 +212,11 @@ impl Wireless {
                 let _ = kit::panel_at(f, cx, MARGIN, y, WIDE, h);
                 let r = Rect::new(MARGIN, 0, WIDE, 0);
                 let inner = WIDE - 24;
-                let line = |f: &mut Frame, dy: i32, font: &'static rp_app::Font, c: rp_app::Argb, t: &[u8]| {
+                let line = |f: &mut Frame,
+                            dy: i32,
+                            font: &'static rp_app::Font,
+                            c: rp_app::Argb,
+                            t: &[u8]| {
                     if let Ok(sy) = u16::try_from(y + dy) {
                         if font.width(t) <= inner {
                             kit::centred(f, r, sy, font, c, t);
