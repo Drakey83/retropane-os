@@ -236,6 +236,12 @@ pub enum Hit {
     JoinShow,
     /// The password page's JOIN.
     JoinGo,
+    /// The list's last row: a network added by hand (a hidden one).
+    AddNet,
+    /// The added network's name field.
+    AddName,
+    /// The added network's hidden switch.
+    AddHidden,
     /// The connection card's DETAILS (or HIDE).
     Details,
     /// The details' RENEW.
@@ -249,7 +255,7 @@ pub enum Hit {
 }
 
 /// The details card's rows, PING and RENEW the last two.
-const DETAIL_ROWS: u16 = 12;
+const DETAIL_ROWS: u16 = 13;
 
 /// The ping page (Dell's Ping): an address typed, four echoes.
 #[derive(Clone, Copy)]
@@ -287,12 +293,46 @@ struct Joining {
     plen: u8,
     /// The password shown, not dots.
     show: bool,
+    /// Added by hand: the name typed too (Windows Mobile's Add New).
+    typed: bool,
+    /// Added by hand and hidden: its name asked for by the OS's probes.
+    hidden: bool,
+    /// The field typed into: the name (added by hand) or the password.
+    on_name: bool,
 }
 
 impl Joining {
-    /// Whether JOIN can go: 8 to 63 characters (WPA's rule).
+    /// A network's password page.
+    fn of(net: Net) -> Self {
+        Self {
+            net,
+            pass: [0; radio::PASS],
+            plen: 0,
+            show: false,
+            typed: false,
+            hidden: false,
+            on_name: false,
+        }
+    }
+
+    /// A network added by hand: its name first.
+    fn by_hand() -> Self {
+        Self {
+            typed: true,
+            on_name: true,
+            ..Self::of(Net::new(b"", 0, Security::Wpa2, Fit::Joins))
+        }
+    }
+
+    /// Whether JOIN can go: 8 to 63 characters (WPA's rule); one added by
+    /// hand may be open (no password), its security found when it answers.
     fn ready(&self) -> bool {
-        (8..=radio::PASS).contains(&usize::from(self.plen))
+        let pass = (8..=radio::PASS).contains(&usize::from(self.plen));
+        if self.typed {
+            self.net.len > 0 && (pass || self.plen == 0)
+        } else {
+            pass
+        }
     }
 
     /// The password's bytes wiped.
@@ -1000,6 +1040,11 @@ impl Wireless {
 
     /// JOIN: `net` with `pass`, kept sealed by the OS for next time.
     fn join_now(&mut self, net: Net, pass: &[u8]) {
+        self.join_as(net, pass, false);
+    }
+
+    /// JOIN, a hidden network's name asked for by the OS's probes.
+    fn join_as(&mut self, net: Net, pass: &[u8], hidden: bool) {
         let mut p = radio::Hidden([0u8; radio::PASS]);
         let n = pass.len().min(radio::PASS);
         p.0[..n].copy_from_slice(&pass[..n]);
@@ -1008,6 +1053,7 @@ impl Wireless {
             len: net.len,
             pass: p,
             plen: n as u8,
+            hidden,
         });
         p.0 = [0; radio::PASS];
         core::hint::black_box(&p);
@@ -1025,7 +1071,7 @@ impl Wireless {
             return;
         }
         self.joining = None;
-        self.join_now(j.net, &j.pass[..usize::from(j.plen)]);
+        self.join_as(j.net, &j.pass[..usize::from(j.plen)], j.hidden);
         j.wipe();
     }
 
@@ -1122,15 +1168,56 @@ impl Wireless {
     /// SHOW), SHOW and JOIN, each on its own row.
     fn join_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
         let Some(j) = self.joining else { return y };
-        let card = self.card(f, cx, y, 3);
-        let sec: &[u8] = match j.net.security {
-            Security::Wpa3 => b"WPA3: its password once; kept sealed on this X51v",
-            _ => b"WPA2: its password once; kept sealed on this X51v",
-        };
-        if let Some(r) = card.and_then(|c| c.row(0)) {
-            kit::row_words(f, cx, r, 0, j.net.name(), sec, b"", DIM);
+        // added by hand: the name and the hidden switch above the password
+        let top = if j.typed { 2u16 } else { 0 };
+        let card = self.card(f, cx, y, 3 + top);
+        if j.typed {
+            if let Some(r) = card.and_then(|c| c.row(0)) {
+                let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
+                kit::pressed(f, cx, field);
+                let (tx, room) = (field.x + 10, field.w - 20);
+                if j.net.len == 0 {
+                    kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"Network name");
+                } else {
+                    kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, j.net.name(), room);
+                }
+                if j.on_name {
+                    let cw = cx.fonts.ui.width(j.net.name()).min(room);
+                    f.push(Cmd::Fill {
+                        r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
+                        color: FOCUS,
+                    });
+                }
+            }
+            self.target(Hit::AddName, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+            if let Some(r) = card.and_then(|c| c.row(1)) {
+                let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+                let note: &[u8] = if j.hidden {
+                    b"Asked for by name; only hidden ones are"
+                } else {
+                    b"Its name is broadcast"
+                };
+                kit::row_words(f, cx, w, 0, b"Hidden network", note, b"", DIM);
+                kit::gel(
+                    f,
+                    cx,
+                    Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                    if j.hidden { b"YES" } else { b"NO" },
+                    j.hidden,
+                );
+            }
+            self.target(Hit::AddHidden, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+        } else {
+            let sec: &[u8] = match j.net.security {
+                Security::Wpa3 => b"WPA3: its password once; kept sealed on this X51v",
+                _ => b"WPA2: its password once; kept sealed on this X51v",
+            };
+            if let Some(r) = card.and_then(|c| c.row(0)) {
+                kit::row_words(f, cx, r, 0, j.net.name(), sec, b"", DIM);
+            }
         }
-        if let Some(r) = card.and_then(|c| c.row(1)) {
+        let (y0, y) = (y, y + i32::from(top) * i32::from(kit::ROW));
+        if let Some(r) = card.and_then(|c| c.row(1 + top)) {
             let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
             kit::pressed(f, cx, field);
             let n = usize::from(j.plen);
@@ -1142,19 +1229,22 @@ impl Wireless {
             } else {
                 kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, shown, room);
             }
-            let cw = cx.fonts.ui.width(shown).min(room);
-            f.push(Cmd::Fill {
-                r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
-                color: FOCUS,
-            });
+            if !j.on_name {
+                let cw = cx.fonts.ui.width(shown).min(room);
+                f.push(Cmd::Fill {
+                    r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
+                    color: FOCUS,
+                });
+            }
         }
         self.target(Hit::JoinField, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
-        if let Some(r) = card.and_then(|c| c.row(2)) {
+        if let Some(r) = card.and_then(|c| c.row(2 + top)) {
             let mut c = [0u8; 48];
             let n = join(
                 &mut c,
                 &[match j.plen {
-                    0..=7 => b"At least 8 characters" as &[u8],
+                    0 if j.typed => b"None for an open network" as &[u8],
+                    0..=7 => b"At least 8 characters",
                     _ => b"DONE or JOIN joins it",
                 }],
             );
@@ -1172,7 +1262,7 @@ impl Wireless {
         let ky = y + 4 + 2 * i32::from(kit::ROW);
         self.target(Hit::JoinShow, Rect::new(MARGIN, 0, WIDE - 124, kit::ROW), ky);
         self.target(Hit::JoinGo, Rect::new(MARGIN + WIDE - 124, 0, 124, kit::ROW), ky);
-        y + i32::from(3 * kit::ROW + 8) + 10
+        y0 + i32::from((3 + top) * kit::ROW + 8) + 10
     }
 
     /// The network joined, if any.
@@ -1349,7 +1439,7 @@ impl Wireless {
                     n += join(&mut v[n..], &[b" left"]);
                     n
                 }),
-                _ => (b"Traffic", {
+                9 => (b"Traffic", {
                     let mut t = [0u8; 16];
                     let mut n = join(&mut v, &[dec32(i.sent, &mut t), b" sent, "]);
                     n += join(&mut v[n..], &[dec32(i.got, &mut t), b" received"]);
@@ -1357,6 +1447,12 @@ impl Wireless {
                         n += join(&mut v[n..], &[b", ", dec32(i.dropped + i.refused, &mut t), b" lost"]);
                     }
                     n
+                }),
+                // Dell's About: the driver's and the firmware's versions
+                _ => (b"Wi-Fi chip", {
+                    let fw = &i.firmware[..i.firmware.iter().position(|&b| b == 0).unwrap_or(16)];
+                    let named: &[u8] = if fw.is_empty() { b"not named" } else { fw };
+                    join(&mut v, &[b"TI ACX100, firmware ", named])
                 }),
             };
             if let Some(r) = card.and_then(|c| c.row(k)) {
@@ -1409,7 +1505,9 @@ impl Wireless {
         };
         order[..n].sort_unstable_by_key(|&i| (rank(i), i));
         let rows = n as u16 + u16::from(self.open.is_some_and(|o| order[..n].contains(&o)));
-        let card = self.card(f, cx, y, rows.max(1));
+        // the last row: a network added by hand (Windows Mobile's Add New)
+        let rows = rows.max(1) + 1;
+        let card = self.card(f, cx, y, rows);
         if n == 0
             && let Some(r) = card.and_then(|c| c.row(0))
         {
@@ -1451,7 +1549,13 @@ impl Wireless {
                 row += 1;
             }
         }
-        y + i32::from(rows.max(1) * kit::ROW + 8) + 10
+        if let Some(r) = card.and_then(|c| c.row(rows - 1)) {
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, b"Add a network", b"By its name: a hidden one too", b"", DIM);
+            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"ADD", false);
+        }
+        self.target(Hit::AddNet, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from((rows - 1) * kit::ROW));
+        y + i32::from(rows * kit::ROW + 8) + 10
     }
 
     fn net_row(&self, f: &mut Frame, cx: &Ctx, r: Rect, net: &Net) {
@@ -1774,12 +1878,7 @@ impl Wireless {
                         self.join_now(net, &[]);
                     }
                     (Fit::Joins, false, false) => {
-                        self.joining = Some(Joining {
-                            net,
-                            pass: [0; radio::PASS],
-                            plen: 0,
-                            show: false,
-                        });
+                        self.joining = Some(Joining::of(net));
                         self.focus.clear();
                         self.list.top();
                     }
@@ -1787,13 +1886,33 @@ impl Wireless {
                     _ => {}
                 }
             }
-            Hit::JoinField => {}
+            Hit::JoinField => {
+                if let Some(j) = self.joining.as_mut() {
+                    j.on_name = false;
+                }
+            }
             Hit::JoinShow => {
                 if let Some(j) = self.joining.as_mut() {
                     j.show = !j.show;
                 }
             }
             Hit::JoinGo => self.join_typed(),
+            Hit::AddNet => {
+                self.joining = Some(Joining::by_hand());
+                self.open = None;
+                self.focus.clear();
+                self.list.top();
+            }
+            Hit::AddName => {
+                if let Some(j) = self.joining.as_mut() {
+                    j.on_name = true;
+                }
+            }
+            Hit::AddHidden => {
+                if let Some(j) = self.joining.as_mut() {
+                    j.hidden = !j.hidden;
+                }
+            }
             Hit::Details => {
                 self.details = !self.details;
                 if self.details {
@@ -1837,12 +1956,7 @@ impl Wireless {
                         if t.security == Security::Open {
                             self.join_now(t, &[]);
                         } else {
-                            self.joining = Some(Joining {
-                                net: t,
-                                pass: [0; radio::PASS],
-                                plen: 0,
-                                show: false,
-                            });
+                            self.joining = Some(Joining::of(t));
                             self.focus.clear();
                             self.list.top();
                         }
@@ -2101,8 +2215,8 @@ impl Program for Wireless {
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
-        if self.joining.is_some() {
-            Some(rp_app::Field::Password)
+        if let Some(j) = self.joining {
+            Some(if j.on_name { rp_app::Field::Line } else { rp_app::Field::Password })
         } else {
             self.pinging.map(|_| rp_app::Field::Number)
         }
@@ -2258,6 +2372,29 @@ impl Program for Wireless {
                 }
                 Event::Done => {
                     self.ping_go();
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
+        }
+        if let Some(j) = self.joining.as_mut()
+            && j.on_name
+        {
+            match e {
+                Event::Char(c) => {
+                    if usize::from(j.net.len) < 32 && (0x20..0x7F).contains(&c) {
+                        j.net.name[usize::from(j.net.len)] = c;
+                        j.net.len += 1;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    j.net.len = j.net.len.saturating_sub(1);
+                    return Reply::Redraw;
+                }
+                // the name typed: on to the password
+                Event::Done => {
+                    j.on_name = false;
                     return Reply::Redraw;
                 }
                 _ => {}

@@ -104,6 +104,28 @@ under it (`r677-offer-a-card`); B, one glass panel with the name large
 (`r677-offer-b-sheet`); and the result (`r677-offer-kept`), each light and
 dark (`RP_PREVIEW_ONLY=r677-offer cargo xtask ui-preview`).
 
+### A network added by hand (a hidden one)
+
+Windows Mobile's Add New asks for the name, a "hidden network" box and
+the key on its Network Key tab; Android's Add network asks for the name,
+the security and the password, with "hidden network" under the advanced
+options; iOS's Other... the same. A hidden access point's beacons carry
+no name, so a phone finds it only by asking for it by name: a directed
+probe. Windows Mobile and Android before 2017 sent directed probes for
+every saved network, which tells anyone listening every network the phone
+knows; Android 8 sends them only for networks marked hidden.
+
+| | Windows Mobile | Android | Ours |
+|---|---|---|---|
+| What is asked | name, hidden box, authentication, encryption, key | name, security, password, hidden (advanced) | name, password; hidden asked plainly; the security found from the network's own answer |
+| Probes by name | every saved network | hidden ones only | hidden ones only |
+| Where the hidden mark lives | the registry, plain | the configuration store | the sealed store, the name's length byte's top bit (the file's size unchanged) |
+| Several hidden networks | one directed probe each, every scan | the same | the newest marked hidden, one probe a channel (the shell's RAM holds one name; the saved list holds 4-byte marks) |
+
+Ours asks one thing less (the security comes from the probe's answer,
+as the joins already read it from beacons), leaks no saved network that
+isn't hidden, and keeps the mark sealed with the passphrase.
+
 ## Order
 
 1. **Wi-Fi's chip on the PC:** the memory map read, the queue
@@ -184,7 +206,7 @@ be missing.
 | Connect to a network by tap (ours: JOIN; CONNECT after a disconnect) | Wireless Networks' tap-and-hold Connect | built | apps/wireless/src/lib.rs |
 | Disconnect from the network joined (ours: DISCONNECT) | Wireless Manager's button; Dell's Turn Off | built | apps/wireless/src/lib.rs |
 | Remove a saved network's settings (ours: FORGET) | tap-and-hold Remove Settings | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
-| Add a network by hand: its name, hidden or not, its key | Add New; Network Key tab | pending | |
+| Add a network by hand: its name, hidden or not, its key (ours: the list's last row, ADD: the name, a hidden switch, the password; the security found from its answer) | Add New; Network Key tab | built | apps/wireless/src/lib.rs, services/wifi-x51v/src/saved.rs, shell/today/src/oswifi.rs |
 | Authentication and encryption shown (ours: each network's lock read from its beacon and shown; chosen by hand only for a hidden network, its own row) | Network Key tab | built | apps/wireless/src/lib.rs |
 | 802.1x network access with an EAP type | 802.1x tab | blocked: owner 2026-10-30 R132's choice of rustls for TLS (R642): EAP-PEAP and EAP-TLS run inside TLS, which waits on the owner's yes to download rustls | |
 | Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard | Advanced | pending | |
@@ -198,7 +220,7 @@ be missing.
 | Renew the address (ours: DETAILS' RENEW) | Dell's Renew IP | built | services/net/src/dhcp.rs, services/wifi/src/session.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Ping an address, each reply's time shown (ours: DETAILS' PING, the router filled in) | Dell's Ping | built | services/net/src/ping.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Power save (on, off, auto) and Wi-Fi off on a low battery | Dell's Power | pending | |
-| Driver, firmware and EEPROM versions | Dell's About | pending | |
+| Driver, firmware and EEPROM versions (ours: DETAILS' Wi-Fi chip row: the chip and the firmware's revision, read from the image the OS uploads, so it is what the chip runs; the driver is the OS's own, its version the OS build's; the EEPROM's version waits on which byte Dell reads for it) | Dell's About | built | shell/today/src/oswifi.rs, apps/wireless/src/lib.rs |
 | Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
 | Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | pending | |
 | Add a device: search, pick, passcode | Devices > Add new device | built | apps/wireless/src/lib.rs |

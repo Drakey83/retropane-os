@@ -1200,7 +1200,7 @@ fn join_types_a_password_shows_it_on_ask_and_never_logs_it() {
     assert!(w.joining.unwrap().show);
     w.event(Event::Done, &ctx());
     let a = asks(&mut w);
-    let [radio::Ask::WifiSave { name, len: 4, pass, plen }] = a[..] else {
+    let [radio::Ask::WifiSave { name, len: 4, pass, plen, hidden: false }] = a[..] else {
         panic!("{a:?}")
     };
     assert_eq!(&name[..4], b"Home");
@@ -1208,7 +1208,7 @@ fn join_types_a_password_shows_it_on_ask_and_never_logs_it() {
     // the OS's log line for an ask ("asked {a:?}") never holds it
     let logged = format!("{:?}", a[0]);
     assert!(!logged.contains("115") && !logged.contains("short"), "{logged}");
-    assert!(logged.contains("<hidden>"), "{logged}");
+    assert!(logged.contains("-character password"), "{logged}");
     // the page closed, its copy wiped; the connection card says joining
     assert!(w.joining.is_none());
     assert_eq!(w.trying.map(|t| t.len), Some(4));
@@ -1299,6 +1299,7 @@ fn taking_an_ask_empties_its_slot_and_keeps_the_order() {
         len: 1,
         pass: p,
         plen: 8,
+        hidden: false,
     });
     q[1] = Some(radio::Ask::WifiScan);
     let a = radio::take_ask(&mut q);
@@ -1437,4 +1438,48 @@ fn an_address_is_four_numbers_up_to_255() {
     for bad in [&b"256.1.1.1"[..], b"1.1.1", b"1.1.1.1.1", b"1..1.1", b"", b"1.1.1.1.", b"0001.1.1.1", b"a.b.c.d"] {
         assert_eq!(parse_ip(bad), None, "{:?}", core::str::from_utf8(bad));
     }
+}
+
+#[test]
+fn a_network_added_by_hand_types_its_name_then_its_password_and_may_be_hidden() {
+    let mut w = Wireless::new(Layout::OnePage, true, false);
+    draw(&mut w);
+    let seen = walk(&mut w);
+    assert!(seen.contains(&Hit::AddNet), "ADD reached by the D-pad: {seen:?}");
+    tap_hit(&mut w, Hit::AddNet);
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Line), "the name first, no capitals");
+    // nothing typed: JOIN can't go
+    tap_hit(&mut w, Hit::JoinGo);
+    assert!(asks(&mut w).is_empty());
+    type_in(&mut w, b"Attic");
+    w.event(Event::Done, &ctx());
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Password), "DONE on the name: on to the password");
+    tap_hit(&mut w, Hit::AddHidden);
+    let seen = walk(&mut w);
+    for h in [Hit::AddName, Hit::AddHidden, Hit::JoinField, Hit::JoinGo] {
+        assert!(seen.contains(&h), "{h:?} reached: {seen:?}");
+    }
+    // a short password can't go; an open one (none) can
+    type_in(&mut w, b"short");
+    tap_hit(&mut w, Hit::JoinGo);
+    assert!(asks(&mut w).is_empty());
+    type_in(&mut w, b"er pass");
+    tap_hit(&mut w, Hit::JoinGo);
+    let a = asks(&mut w);
+    let [radio::Ask::WifiSave { name, len: 5, plen: 12, hidden: true, .. }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_eq!(&name[..5], b"Attic");
+    assert!(w.joining.is_none());
+    // back to the name to fix it, then open (no password)
+    tap_hit(&mut w, Hit::AddNet);
+    type_in(&mut w, b"Cafe");
+    tap_hit(&mut w, Hit::JoinField);
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Password));
+    tap_hit(&mut w, Hit::AddName);
+    w.event(Event::Delete, &ctx());
+    assert_eq!(w.joining.unwrap().net.name(), b"Caf");
+    tap_hit(&mut w, Hit::JoinGo);
+    let a = asks(&mut w);
+    assert!(matches!(a[..], [radio::Ask::WifiSave { len: 3, plen: 0, hidden: false, .. }]), "{a:?}");
 }

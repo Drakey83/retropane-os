@@ -46,6 +46,7 @@ pub fn take_ask(queue: &mut [Option<Ask>]) -> Option<Ask> {
         len: 0,
         pass: Hidden([0; PASS]),
         plen: 0,
+        hidden: false,
     });
     core::hint::black_box(&*first);
     *first = None;
@@ -54,7 +55,7 @@ pub fn take_ask(queue: &mut [Option<Ask>]) -> Option<Ask> {
 }
 
 /// What an app asks of the radios.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     /// Bluetooth on or off (the app's switch).
     Power(bool),
@@ -112,6 +113,8 @@ pub enum Ask {
         pass: Hidden<[u8; PASS]>,
         /// Its length (0: open).
         plen: u8,
+        /// A hidden network (added by hand): the OS asks for it by name.
+        hidden: bool,
     },
     /// Forget network `name` (the first `len` bytes): left if joined, its
     /// passphrase removed from the card; never joined by itself again.
@@ -138,6 +141,44 @@ pub enum Ask {
     /// The owner's answer to [`Note::FileOffered`]: keep the file, or not
     /// (R677).
     FileAnswer(bool),
+}
+
+/// An ask as the run log writes it: a network's name as text, never its
+/// password or a PIN (R690: the derived form wrote a name as 32 numbers and
+/// took 8 KB of the shell with the arrays' printers).
+impl core::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        fn name(n: &[u8; 32], len: u8) -> &str {
+            core::str::from_utf8(&n[..usize::from(len).min(32)]).unwrap_or("(not text)")
+        }
+        match *self {
+            Ask::Power(on) => write!(f, "Power({on})"),
+            Ask::Search => f.write_str("Search"),
+            Ask::Pair { id, len, .. } => write!(f, "Pair({id}, a {len}-digit PIN)"),
+            Ask::Stop => f.write_str("Stop"),
+            Ask::Connect(i) => write!(f, "Connect({i})"),
+            Ask::Disconnect(i) => write!(f, "Disconnect({i})"),
+            Ask::Forget(i) => write!(f, "Forget({i})"),
+            Ask::TestSound => f.write_str("TestSound"),
+            Ask::Random => f.write_str("Random"),
+            Ask::WifiPower(on) => write!(f, "WifiPower({on})"),
+            Ask::WifiScan => f.write_str("WifiScan"),
+            Ask::WifiLeave => f.write_str("WifiLeave"),
+            Ask::WifiSave { name: n, len, plen, hidden, .. } => write!(
+                f,
+                "WifiSave(\"{}\", a {plen}-character password{})",
+                name(&n, len),
+                if hidden { ", hidden" } else { "" }
+            ),
+            Ask::WifiForget { name: n, len } => write!(f, "WifiForget(\"{}\")", name(&n, len)),
+            Ask::WifiJoin => f.write_str("WifiJoin"),
+            Ask::WifiInfo => f.write_str("WifiInfo"),
+            Ask::WifiRenew => f.write_str("WifiRenew"),
+            Ask::WifiPing([a, b, c, d]) => write!(f, "WifiPing({a}.{b}.{c}.{d})"),
+            Ask::WifiCheck => f.write_str("WifiCheck"),
+            Ask::FileAnswer(yes) => write!(f, "FileAnswer({yes})"),
+        }
+    }
 }
 
 /// The longest file name a [`Note::FileOffered`] carries (a longer one is
@@ -176,6 +217,9 @@ pub struct WifiInfo {
     pub dropped: u32,
     /// Refused by the air.
     pub refused: u32,
+    /// The firmware the chip runs, its revision as its image names it
+    /// ("Rev 1.10.7.0"), zero-padded; empty if the image names none.
+    pub firmware: [u8; 16],
 }
 
 /// Why a join didn't begin.

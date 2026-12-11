@@ -40,16 +40,22 @@ pub struct Net {
     name_len: u8,
     pass: [u8; PASS],
     pass_len: u8,
+    hidden: bool,
 }
+
+/// The name length byte's top bit: a hidden network (a name is 32 bytes at
+/// most, so the bit is free and the file's size unchanged).
+const HIDDEN: u8 = 0x80;
 
 impl core::fmt::Debug for Net {
     /// The name only: never the passphrase, never its bytes.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "Net({:?}, a passphrase of {} characters)",
+            "Net({:?}, a passphrase of {} characters{})",
             core::str::from_utf8(self.name()).unwrap_or("?"),
-            self.pass_len
+            self.pass_len,
+            if self.hidden { ", hidden" } else { "" }
         )
     }
 }
@@ -69,6 +75,7 @@ impl Net {
             name_len: name.len() as u8,
             pass: [0; PASS],
             pass_len: pass.len() as u8,
+            hidden: false,
         };
         n.name[..name.len()].copy_from_slice(name);
         n.pass[..pass.len()].copy_from_slice(pass);
@@ -85,6 +92,21 @@ impl Net {
     #[must_use]
     pub fn pass(&self) -> &[u8] {
         &self.pass[..usize::from(self.pass_len)]
+    }
+
+    /// Hidden: its access points broadcast no name, so the OS asks for it
+    /// by name (and for no other network: a probe by name tells anyone
+    /// listening which networks this X51v knows).
+    #[must_use]
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Marked hidden (or not).
+    #[must_use]
+    pub fn with_hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -158,7 +180,7 @@ impl Store {
         let (body, tag) = rest.split_at_mut(BODY);
         for (e, n) in body.as_chunks_mut::<ENTRY>().0.iter_mut().zip(self.nets.iter()) {
             if let Some(n) = n {
-                e[0] = n.name_len;
+                e[0] = n.name_len | if n.hidden { HIDDEN } else { 0 };
                 e[1..=NAME].copy_from_slice(&n.name);
                 e[1 + NAME] = n.pass_len;
                 e[2 + NAME..].copy_from_slice(&n.pass);
@@ -186,7 +208,8 @@ impl Store {
         let mut s = Self::new();
         let mut k = 0;
         for e in body.as_chunks::<ENTRY>().0 {
-            let (nl, pl) = (usize::from(e[0]), usize::from(e[1 + NAME]));
+            let hidden = e[0] & HIDDEN != 0;
+            let (nl, pl) = (usize::from(e[0] & !HIDDEN), usize::from(e[1 + NAME]));
             if nl == 0 {
                 continue;
             }
@@ -195,7 +218,7 @@ impl Store {
                 return None;
             }
             if let Some(n) = Net::new(&e[1..=nl], &e[2 + NAME..2 + NAME + pl]) {
-                s.nets[k] = Some(n);
+                s.nets[k] = Some(n.with_hidden(hidden));
                 k += 1;
             }
         }
@@ -240,6 +263,23 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.get(b"Home").unwrap().pass(), b"correct horse battery");
         assert_eq!(back.get(b"Cafe").unwrap().pass(), b"");
+    }
+
+    #[test]
+    fn a_hidden_mark_is_kept_sealed_and_a_32_byte_name_stays_whole() {
+        let mut s = Store::new();
+        let long = [b'n'; NAME];
+        s.put(Net::new(&long, b"").unwrap().with_hidden(true));
+        s.put(net("Home", "correct horse battery"));
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let back = Store::open(&K, &f).unwrap();
+        assert_eq!(back, s);
+        let h = back.get(&long).unwrap();
+        assert!(h.hidden());
+        assert_eq!(h.name(), &long[..]);
+        assert!(!back.get(b"Home").unwrap().hidden());
+        assert!(format!("{h:?}").ends_with(", hidden)"));
     }
 
     #[test]

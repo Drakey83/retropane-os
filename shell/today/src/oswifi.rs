@@ -84,14 +84,19 @@ pub struct Wifi {
     room: &'static mut [u8],
     /// The saved networks' names (never a passphrase): `network.txt`'s,
     /// then the sealed store's (the app's JOIN).
-    saved: [Option<([u8; 32], u8)>; SAVED],
+    saved: [u32; SAVED],
+    /// The firmware's revision, as its image names it (Wireless' details).
+    firmware: [u8; 16],
     /// A network the app joined, kept until the generator seals it on the
     /// card (its passphrase wiped then).
     pending: Option<board::saved::Net>,
     /// A network the app forgot, until the card has it removed.
     forget: Option<([u8; 32], u8)>,
     /// The network joined first when heard (the one the app just joined).
-    prefer: Option<([u8; 32], u8)>,
+    prefer: u32,
+    /// The hidden network kept (the newest marked so): asked for by name on
+    /// each channel of a pass, the only network ever probed for by name.
+    hidden: Option<([u8; 32], u8)>,
     /// Access points told to the app this pass.
     told: [[u8; 6]; HEARD],
     told_n: usize,
@@ -124,6 +129,7 @@ pub struct Wifi {
 
 impl Wifi {
     /// Wi-Fi as Today's Wireless card shows it (R665).
+    #[optimize(size)]
     pub fn now(&self) -> rp_app::radio::WifiNow {
         use rp_app::radio::WifiNow;
         match (&self.bss, self.phase) {
@@ -144,6 +150,7 @@ impl Wifi {
 }
 
 /// A poll's pause inside a chip command.
+#[optimize(size)]
 fn pause() {
     rt::delay_us(20);
     rt::check_in();
@@ -157,11 +164,13 @@ pub use rp_bt::bonds::Keep as Files;
 const SAVED: usize = 1 + board::saved::MAX;
 
 /// `(name, len)` as a name.
+#[optimize(size)]
 fn named(n: &([u8; 32], u8)) -> &[u8] {
     &n.0[..usize::from(n.1).min(32)]
 }
 
 /// `name` as `(name, len)`.
+#[optimize(size)]
 fn name_of(name: &[u8]) -> ([u8; 32], u8) {
     let mut s = [0u8; 32];
     let n = name.len().min(32);
@@ -169,14 +178,43 @@ fn name_of(name: &[u8]) -> ([u8; 32], u8) {
     (s, n as u8)
 }
 
+/// A saved name's mark: FNV-1a, never 0 (an empty slot). The saved list
+/// keeps marks, not names (R690: 297 B of the shell's RAM to 36): a mark
+/// shared by a network not saved only has the OS try it and find no
+/// passphrase for it (the store and `network.txt` are read by name).
+#[optimize(size)]
+fn tag(name: &[u8]) -> u32 {
+    name.iter()
+        .fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+        | 1
+}
+
+/// The revision a firmware image names: "Rev " and the printable text after
+/// it, 16 bytes at most, zero-padded; zeros if it names none.
+#[optimize(size)]
+fn revision(img: &[u8]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    if let Some(at) = img.windows(4).position(|w| w == b"Rev ") {
+        for (o, &b) in out.iter_mut().zip(&img[at..]) {
+            if !(0x20..0x7F).contains(&b) {
+                break;
+            }
+            *o = b;
+        }
+    }
+    out
+}
+
 /// Whether `name` is saved.
-fn is_saved(saved: &[Option<([u8; 32], u8)>], name: &[u8]) -> bool {
-    saved.iter().flatten().any(|s| named(s) == name)
+#[optimize(size)]
+fn is_saved(saved: &[u32], name: &[u8]) -> bool {
+    saved.contains(&tag(name))
 }
 
 /// The sealed store opened with the device key, read into `room` and the
 /// room wiped: `None` with no key or no file (nothing saved), or a file
 /// that isn't ours.
+#[optimize(size)]
 fn open_store(files: &mut dyn Files, room: &mut [u8]) -> Option<board::saved::Store> {
     let key = rp_bt::bonds::device_key(files, None)?;
     let room = room.get_mut(..board::saved::FILE + 1)?;
@@ -190,6 +228,7 @@ fn open_store(files: &mut dyn Files, room: &mut [u8]) -> Option<board::saved::St
 impl Wifi {
     /// The service, the chip down, with `room` ([`ROOM`] bytes) and the
     /// chip's window `bus`.
+    #[optimize(size)]
     pub fn new(room: &'static mut [u8], bus: Mmio) -> Self {
         Self {
             bus: Some(bus),
@@ -199,10 +238,12 @@ impl Wifi {
             best: None,
             phase: Phase::Off,
             room,
-            saved: [None; SAVED],
+            saved: [0; SAVED],
+            firmware: [0; 16],
             pending: None,
             forget: None,
-            prefer: None,
+            prefer: 0,
+            hidden: None,
             told: [[0; 6]; HEARD],
             told_n: 0,
             sta: [0; 6],
@@ -224,6 +265,7 @@ impl Wifi {
     /// Wi-Fi on the band, for Bluetooth's coexistence (R673): `None` off,
     /// `Some(0)` on and looking on every channel, `Some(c)` joining or
     /// joined on channel `c`.
+    #[optimize(size)]
     pub fn air(&self) -> Option<u8> {
         if self.radio.is_none() {
             return None;
@@ -236,6 +278,7 @@ impl Wifi {
 
     /// Bluetooth's radio powered or not (R673): the chip's combo mode
     /// follows, set once per change.
+    #[optimize(size)]
     pub fn bluetooth(&mut self, on: bool) {
         if self.bt_air == Some(on) {
             return;
@@ -253,6 +296,7 @@ impl Wifi {
     }
 
     /// Whether the chip is powered and up.
+    #[optimize(size)]
     pub fn on(&self) -> bool {
         self.radio.is_some()
     }
@@ -292,15 +336,19 @@ impl Wifi {
                 len,
                 pass,
                 plen,
+                hidden,
             } => {
                 let name = &name[..usize::from(len).min(32)];
                 let pass = &pass[..usize::from(plen).min(rp_app::radio::PASS)];
-                match board::saved::Net::new(name, pass) {
+                match board::saved::Net::new(name, pass).map(|n| n.with_hidden(hidden)) {
                     Some(n) => {
+                        if hidden {
+                            self.hidden = Some(name_of(name));
+                        }
                         let _ = writeln!(RunLog, "wi-fi: joining {n:?}, from the app");
                         // sealed on the card once the generator gives a nonce
                         self.pending = Some(n);
-                        self.prefer = Some(name_of(name));
+                        self.prefer = tag(name);
                         if self.phase == Phase::Up || matches!(self.phase, Phase::Join { .. }) {
                             self.leave(note);
                         }
@@ -317,13 +365,15 @@ impl Wifi {
                     self.leave(note);
                     self.phase = Phase::Rest { until: u64::MAX };
                 }
-                for s in self.saved.iter_mut() {
-                    if s.is_some_and(|s| named(&s) == named(&n)) {
-                        *s = None;
-                    }
+                let t = tag(named(&n));
+                for s in self.saved.iter_mut().filter(|s| **s == t) {
+                    *s = 0;
                 }
-                if self.prefer.is_some_and(|p| named(&p) == named(&n)) {
-                    self.prefer = None;
+                if self.prefer == tag(named(&n)) {
+                    self.prefer = 0;
+                }
+                if self.hidden.is_some_and(|h| named(&h) == named(&n)) {
+                    self.hidden = None;
                 }
                 self.forget = Some(n);
             }
@@ -410,7 +460,7 @@ impl Wifi {
         let (radio_room, rest) = rest.split_at_mut(RADIO_ROOM);
         let (net_room, rest) = rest.split_at_mut(NET_ROOM);
         // the saved networks' names; their passphrases wiped at once
-        self.saved = [None; SAVED];
+        self.saved = [0; SAVED];
         self.saved[0] = files
             .read(board::NETWORK_FILE, net_room)
             .and_then(|n| board::network(&net_room[..n]))
@@ -421,13 +471,16 @@ impl Wifi {
                     core::str::from_utf8(ssid).unwrap_or("?"),
                     pass.len()
                 );
-                name_of(ssid)
-            });
+                tag(ssid)
+            })
+            .unwrap_or(0);
         net_room.fill(0);
         if let Some(mut st) = open_store(files, &mut rest[..]) {
             for (slot, n) in self.saved[1..].iter_mut().zip(st.iter()) {
-                *slot = Some(name_of(n.name()));
+                *slot = tag(n.name());
             }
+            // the newest hidden one is asked for by name
+            self.hidden = st.iter().filter(|n| n.hidden()).last().map(|n| name_of(n.name()));
             let _ = writeln!(RunLog, "wi-fi: {} networks joined here before", st.iter().count());
             st.wipe();
         }
@@ -439,6 +492,9 @@ impl Wifi {
                 .zip(Image::parse(&radio_room[..r]).ok()),
             _ => None,
         };
+        // the revision the firmware's image names ("Rev 1.10.7.0" in the
+        // X51v's): read from the bytes uploaded, so it is what the chip runs
+        self.firmware = mac_len.map_or([0; 16], |m| revision(&mac_room[..m]));
         let Some((mac, radio_fw)) = images else {
             let _ = writeln!(
                 RunLog,
@@ -519,6 +575,21 @@ impl Wifi {
         let Some(r) = self.radio.as_mut() else { return };
         if let Err(e) = r.tune(ch) {
             let _ = writeln!(RunLog, "wi-fi: channel {ch} not taken: {e:?}");
+        } else if let Some(h) = self.hidden {
+            // a hidden network's access points answer only a probe naming
+            // it (the X51v's 802.11b rates offered, as the test image's
+            // probes on the X51v were answered)
+            let at = self.room.len() - MAX_FRAME;
+            let out = &mut self.room[at..];
+            if let Some(n) = rp_drv_acx100::frame::probe_request(
+                &self.sta,
+                named(&h),
+                &[0x82, 0x84, 0x8B, 0x96],
+                u16::from(ch),
+                out,
+            ) {
+                let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+            }
         }
         self.phase = Phase::Scan { ch, at: now };
     }
@@ -596,6 +667,7 @@ impl Wifi {
     }
 
     /// The joined network's details for the app (`None`: not joined).
+    #[optimize(size)]
     fn info(&self, now: u64) -> Option<rp_app::radio::WifiInfo> {
         let (l, b) = (self.lease?, self.bss.as_ref()?);
         let ip = |a: Option<[u8; 4]>| a.unwrap_or([0; 4]);
@@ -621,6 +693,7 @@ impl Wifi {
             got: link.map_or(self.counts.delivered, |k| k.delivered),
             dropped: link.map_or(0, |k| k.dropped),
             refused: self.counts.refused,
+            firmware: self.firmware,
         })
     }
 
@@ -674,10 +747,9 @@ impl Wifi {
         }
         if let Some(n) = self.pending.take() {
             st.put(n);
-            if let Some(slot) = self.saved.iter_mut().skip(1).find(|s| {
-                s.is_none_or(|s| named(&s) == n.name())
-            }) {
-                *slot = Some(name_of(n.name()));
+            let t = tag(n.name());
+            if let Some(slot) = self.saved.iter_mut().skip(1).find(|s| **s == 0 || **s == t) {
+                *slot = t;
             }
         }
         let nonce: [u8; 12] = draw()[..12].try_into().unwrap_or([0; 12]);
@@ -708,7 +780,7 @@ impl Wifi {
         let Some(r) = self.radio.as_mut() else { return };
         let at_end = self.room.len() - 2 * MAX_FRAME;
         let buf = &mut self.room[at_end..at_end + MAX_FRAME];
-        let prefer = &self.prefer;
+        let prefer = self.prefer;
         let (saved, told, told_n, best) = (
             &self.saved,
             &mut self.told,
@@ -718,7 +790,7 @@ impl Wifi {
         let _ = r.hear(buf, &mut |b, level| {
             // the network just joined from the app first, then the
             // strongest saved one
-            let rank = |n: &[u8], l: u8| (prefer.as_ref().is_some_and(|p| named(p) == n), l);
+            let rank = |n: &[u8], l: u8| (prefer != 0 && tag(n) == prefer, l);
             if is_saved(saved, b.name())
                 && b.b_joins
                 && best
@@ -758,14 +830,14 @@ impl Wifi {
             RunLog,
             "wi-fi: a scan heard {} access points; the saved network {}",
             self.told_n,
-            match (self.saved.iter().any(Option::is_some), &self.best) {
+            match (self.saved.iter().any(|&s| s != 0), &self.best) {
                 (false, _) => "none on the card",
                 (true, Some(_)) => "heard: joining its strongest",
                 (true, None) => "not heard",
             }
         );
         self.phase = Phase::Rest {
-            until: if self.saved.iter().any(Option::is_some) && self.best.is_none() {
+            until: if self.saved.iter().any(|&s| s != 0) && self.best.is_none() {
                 now + RESCAN_MS
             } else {
                 u64::MAX
@@ -1021,6 +1093,7 @@ impl Wifi {
 }
 
 /// A check's answer as the app names it.
+#[optimize(size)]
 fn hop(a: rp_net::check::Answer) -> Hop {
     use rp_net::check::Answer;
     match a {
@@ -1031,6 +1104,7 @@ fn hop(a: rp_net::check::Answer) -> Hop {
 }
 
 /// A network's lock as the app names it.
+#[optimize(size)]
 fn lock(b: &Bss) -> Lock {
     match b.protection {
         Protection::Open => Lock::Open,
@@ -1042,6 +1116,7 @@ fn lock(b: &Bss) -> Lock {
     }
 }
 
+#[optimize(size)]
 fn us_since(t0: u32) -> u64 {
     u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
 }
@@ -1053,6 +1128,7 @@ static ASKS: rt::Global<[Option<Ask>; 4]> = rt::Global::new([None; 4]);
 static ON: rt::Global<bool> = rt::Global::new(false);
 
 /// Whether `a` is Wi-Fi's.
+#[optimize(size)]
 pub fn is_wifi(a: Ask) -> bool {
     matches!(
         a,
@@ -1070,6 +1146,7 @@ pub fn is_wifi(a: Ask) -> bool {
 }
 
 /// `a` kept for Wi-Fi.
+#[optimize(size)]
 pub fn queue(a: Ask) {
     ASKS.with(|q| {
         if let Some(s) = q.iter_mut().find(|s| s.is_none()) {
@@ -1079,16 +1156,19 @@ pub fn queue(a: Ask) {
 }
 
 /// The oldest Wi-Fi ask.
+#[optimize(size)]
 pub fn take() -> Option<Ask> {
     ASKS.with(|q| rp_app::radio::take_ask(q))
 }
 
 /// Whether Wi-Fi is on.
+#[optimize(size)]
 pub fn is_on() -> bool {
     ON.with(|o| *o)
 }
 
 /// Wi-Fi's on-state recorded (after each ask).
+#[optimize(size)]
 pub fn set_on(on: bool) {
     ON.with(|o| *o = on);
 }
