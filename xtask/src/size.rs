@@ -456,7 +456,12 @@ pub const BUDGETS: &[Budget] = &[
         // 255 -> 258 KiB on 2026-12-08 (the same call): R615, the card
         // log's tail ring and its spill after a note at the run's close;
         // 261,576 B measured, +~1%.
-        max_load: 258 * 1024,
+        // 258 -> 260 KiB on 2026-12-11 (the same call): the loader back
+        // at opt-level "s" (R690 had built it at "z", 258,992 B, but its
+        // main's frame grew 7,088 -> 9,808 B and the deepest stack path
+        // passed the stack rule's 75%); 265,288 B measured. R691: shrink
+        // main's frame so "z" fits the stack, then this comes back down.
+        max_load: 260 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality
