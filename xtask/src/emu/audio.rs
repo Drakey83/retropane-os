@@ -1264,10 +1264,28 @@ pub(crate) fn guest_hold(
     // now (screen.rs, the query drain), so a 150 ms tap overshoots by
     // 15 ms at most, never into the shell's tap-and-hold.
     let step = u64::from(ms / 10).clamp(5, 100);
-    while clock.ms()? < u64::from(ms) {
+    // A guest clock that crawls (moves, so `ms` never calls it stopped)
+    // held the wait forever: R686, emu-game --headset silent 28 minutes
+    // until the emulator's kill. Capped in the PC's time at 30 times the
+    // hold, a minute at least: a loaded host's emulator runs a few times
+    // slower than real time, never thirty.
+    let cap =
+        Instant::now() + Duration::from_millis(u64::from(ms) * 30).max(Duration::from_secs(60));
+    loop {
+        let done = clock.ms()?;
+        if done >= u64::from(ms) {
+            return Ok(());
+        }
+        if Instant::now() > cap {
+            return Err(format!(
+                "{what}: the guest's clock crawled: {done} of {ms} ms in {} s of the PC's time",
+                Duration::from_millis(u64::from(ms) * 30)
+                    .max(Duration::from_secs(60))
+                    .as_secs()
+            ));
+        }
         poll_pause(Duration::from_millis(step));
     }
-    Ok(())
 }
 
 /// The guest's time since [`GuestClock::start`], from its OS timer (OSCR0,
