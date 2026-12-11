@@ -149,45 +149,72 @@ impl Rule {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Zone(u16);
 
+/// `n` bits (at most 9) of the table's stream from bit `at`.
+fn bits(at: usize, n: u32) -> usize {
+    let b = at >> 3;
+    let w = usize::from(table::NAMES[b]) | usize::from(table::NAMES[b + 1]) << 8;
+    (w >> (at & 7)) & ((1 << n) - 1)
+}
+
+/// A zone's header: rule 6 bits, area 4, country 5 + 5, name length 5.
+const HEAD: usize = 25;
+const _: () = assert!(table::BITS < 1 << 16, "a zone's place fits its u16");
+
 /// The zones, in the table's order.
 pub fn all() -> impl Iterator<Item = Zone> {
     let mut at = 0usize;
     core::iter::from_fn(move || {
-        let n = usize::from(*table::NAMES.get(at + 4)?);
+        if at >= table::BITS {
+            return None;
+        }
         let z = Zone(at as u16);
-        at += 5 + n;
+        at += HEAD + 6 * z.len();
         Some(z)
     })
 }
 
 impl Zone {
-    fn entry(self) -> &'static [u8] {
-        let at = usize::from(self.0);
-        let n = usize::from(table::NAMES[at + 4]);
-        &table::NAMES[at..at + 5 + n]
+    fn at(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// Its name's characters past its area.
+    fn len(self) -> usize {
+        bits(self.at() + 20, 5)
+    }
+
+    /// Its name's character `k` past its area.
+    fn char(self, k: usize) -> u8 {
+        table::ALPHA[bits(self.at() + HEAD + 6 * k, 6)]
     }
 
     /// Its rule.
     #[must_use]
     pub fn rule(self) -> Rule {
-        table::RULES[usize::from(self.entry()[0])]
+        table::RULES[bits(self.at(), 6)]
     }
 
     /// Its country (ISO 3166, "--" for UTC).
     #[must_use]
     pub fn country(self) -> [u8; 2] {
-        let e = self.entry();
-        [e[1], e[2]]
+        let letter = |v: usize| if v == 26 { b'-' } else { b'A' + v as u8 };
+        [
+            letter(bits(self.at() + 10, 5)),
+            letter(bits(self.at() + 15, 5)),
+        ]
     }
 
     /// Its tzdata name ("America/New_York") into `out`: the length.
     #[must_use]
     #[inline(never)]
     pub fn name(self, out: &mut [u8]) -> usize {
-        let e = self.entry();
-        let area = table::AREAS[usize::from(e[3])].as_bytes();
+        let area = table::AREAS[bits(self.at() + 6, 4)].as_bytes();
         let mut n = 0;
-        for &c in area.iter().chain(&e[5..]) {
+        for c in area
+            .iter()
+            .copied()
+            .chain((0..self.len()).map(|k| self.char(k)))
+        {
             if let Some(o) = out.get_mut(n) {
                 *o = c;
                 n += 1;
@@ -201,13 +228,12 @@ impl Zone {
     #[must_use]
     #[inline(never)]
     pub fn place(self, out: &mut [u8]) -> usize {
-        let e = &self.entry()[5..];
-        let last = e
-            .iter()
-            .rposition(|&c| c == b'/')
-            .map_or(e, |k| &e[k + 1..]);
+        let len = self.len();
+        let from = (0..len)
+            .rposition(|k| self.char(k) == b'/')
+            .map_or(0, |k| k + 1);
         let mut n = 0;
-        for &c in last {
+        for c in (from..len).map(|k| self.char(k)) {
             if let Some(o) = out.get_mut(n) {
                 *o = if c == b'_' { b' ' } else { c };
                 n += 1;

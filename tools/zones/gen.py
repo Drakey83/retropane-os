@@ -12,7 +12,9 @@ every past change (about 400 KB compiled, glibc and Windows alike); a
 calendar on the X51v needs each zone's rule from now on (past appointments
 it shows were made in their own zone's rule already), so ours keeps one
 14-byte rule per distinct rule (about 80) and a zone's name packed by its
-area: about 9 KB for every zone on Earth.
+area, as one bit stream (R685, 2026-12-11): rule 6 bits, area 4, country
+two 5-bit letters, name length 5, then 6 bits a character from the names'
+own alphabet (54 symbols): about 5.8 KB for every zone on Earth.
 """
 
 import os
@@ -99,7 +101,7 @@ def main():
                 links.append((p[2], p[1], cc_of[p[1]]))
     zones += [("UTC", "Etc/UTC", "--"), ("Etc/UTC", "Etc/UTC", "--")]
     zones += [l for l in links if "/" in l[0] or l[0] in ("GB", "NZ", "PRC", "ROK", "Japan", "Singapore")]
-    rules, index, names = [], {}, bytearray()
+    rules, index, entries = [], {}, []
     skipped = []
     for name, file, cc in zones:
         try:
@@ -112,7 +114,29 @@ def main():
             rules.append(r)
         area = max((k for k, a in enumerate(AREAS) if a and name.startswith(a)), default=0)
         rest = name[len(AREAS[area]):].encode()
-        names += bytes([index[r], ord(cc[0]), ord(cc[1]), area, len(rest)]) + rest
+        entries.append((index[r], area, cc, rest))
+    alpha = sorted({c for *_, rest in entries for c in rest})
+    assert len(rules) <= 64 and len(AREAS) <= 16 and len(alpha) <= 64
+    letter = lambda c: 26 if c == "-" else ord(c) - ord("A")
+    bits = []
+
+    def put(v, n):
+        assert 0 <= v < 1 << n
+        bits.extend((v >> k) & 1 for k in range(n))
+
+    for rule, area, cc, rest in entries:
+        assert len(rest) < 32 and all(c == "-" or "A" <= c <= "Z" for c in cc)
+        put(rule, 6)
+        put(area, 4)
+        put(letter(cc[0]), 5)
+        put(letter(cc[1]), 5)
+        put(len(rest), 5)
+        for c in rest:
+            put(alpha.index(c), 6)
+    total = len(bits)
+    assert total < 1 << 16
+    bits += [0] * (-total % 8 + 8)  # a whole byte past the end: two-byte reads
+    names = bytes(sum(bits[i + k] << k for k in range(8)) for i in range(0, len(bits), 8))
     out = ["//! The time-zone table, made by tools/zones/gen.py from tzdata "
            f"({open(os.path.join(ROOT, 'tzdata.zi')).readline().split()[-1]}): do not edit.",
            "",
@@ -128,7 +152,15 @@ def main():
         out.append(f"    Rule {{ std: {std}, dst: {dst}, on: {e(a)}, off: {e(b)} }},")
     out.append("];")
     out.append("")
-    out.append(f"/// The zones ({len(zones) - len(skipped)}): rule, country (2), area, name length, name.")
+    out.append("/// The names' characters, by their 6-bit code.")
+    out.append(f"pub(super) static ALPHA: [u8; {len(alpha)}] = *b\"{bytes(alpha).decode()}\";")
+    out.append("")
+    out.append("/// The zones' bits in [`NAMES`] (the rest is padding).")
+    out.append(f"pub(super) const BITS: usize = {total};")
+    out.append("")
+    out.append(f"/// The zones ({len(zones) - len(skipped)}), one bit stream, least significant bit first:"
+               " rule 6, area 4, country two letters 5 each (26: '-'), name length 5,"
+               " then the name 6 bits a character ([`ALPHA`]).")
     lines = []
     for i in range(0, len(names), 24):
         lines.append("    " + ", ".join(str(b) for b in names[i:i + 24]) + ",")
@@ -137,7 +169,8 @@ def main():
     out.append("];")
     with open(OUT, "w", newline="\n") as f:
         f.write("\n".join(out) + "\n")
-    print(f"{len(zones) - len(skipped)} zones, {len(rules)} rules, {len(names)} name bytes;"
+    print(f"{len(zones) - len(skipped)} zones, {len(rules)} rules, {len(names)} name bytes"
+          f" ({total} bits);"
           f" {len(rules) * 14 + len(names)} bytes in all")
     for s in skipped:
         print("skipped:", s, file=sys.stderr)
