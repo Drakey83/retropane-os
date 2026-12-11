@@ -1301,3 +1301,10 @@ Half-Life headset walk's Settings row on Classic's own Start (cc74fc73),
 R646 closed, C118 (`fits`) and C117 (rename and move on FAT and exFAT),
 rp-noise's timer probe (a match at 10 first), and the card log's "told
 Wi-Fi" line. Not yet run on the X51v.
+
+**Push, 2026-12-11 05:16 CST.** `cargo xtask ci` passed on 20ef6118 (clean,
+in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 20ef6118b411. In it:
+why cold crates stay at opt-level "s" (Cargo.toml), R685's time-zone
+table as one bit stream (rp-today 2,040 B smaller), the push records
+before it. Not yet run on the X51v.
