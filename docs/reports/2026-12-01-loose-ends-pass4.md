@@ -1224,3 +1224,16 @@ rp-v0.52.0 emu-today-btpad, emu-today-bt, emu-today-btpair, emu-bthid,
 emu-bta2dp, emu-bthfp, emu-btpower and emu-wifistart pass. Nothing of
 R670's new code has run on the X51v yet; the A50 run (24) waits for the
 owner's Ready.
+
+**Push, 2026-12-10 night.** `cargo xtask ci` passed on 3fbe9247 (clean, in
+the night worktree); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it, R670's music runs 26-44 on the X51v with
+the Astro A50 X: the bitpool held fixed from the first note (1e7e3c5b),
+its edge measured (6c597984), the start-and-step and warm-up tries
+(0c8d1dde, 964e5573), then one level a play, learned per headset between
+plays and kept in the sealed bond (version 4), the channel scores kept
+across connections, the radio's queue held to four of six buffers
+(641ce341), and the A50 X's Bluetooth found to live in its HDMI base
+station, which takes packets only part of the time on a perfect link
+(3fbe9247). The emulator's music checks passed on that code; the A50 still
+cuts out on the X51v, as Windows Mobile's own run with the same song does.
