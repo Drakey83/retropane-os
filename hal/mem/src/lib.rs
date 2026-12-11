@@ -15,6 +15,8 @@
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 mod div_arm;
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+mod unaligned_arm;
 pub mod float;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 mod float_arm;

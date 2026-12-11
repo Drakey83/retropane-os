@@ -178,113 +178,113 @@ panic = "abort"
 # ADR-0005 rule 8: cold code is built for size. The bring-up image runs once;
 # hot paths (hal/mem, display fills) keep opt-level 3 in their own crates.
 [profile.release.package.rp-hello]
-opt-level = "s"
+opt-level = "z"
 # The shell describes frames (layout, text, a few hundred commands a frame);
 # the renderers draw them at opt-level 3. Built for size: rp-shell's scene
 # was 33 KB at 3 (2026-10-30, the Weather app), the lean rule.
 [profile.release.package.rp-shell]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-weather]
-opt-level = "s"
+opt-level = "z"
 # The organiser's store, parser and calculator are cold code (a key, a
 # record changed): built for size, the lean rule.
 [profile.release.package.rp-pim]
-opt-level = "s"
+opt-level = "z"
 # Calendar and Contacts describe frames (layout, text, a few hundred
 # commands a frame), as rp-shell does, and their file readers and writers
 # (vCard, iCalendar, time zones, pictures) are cold code: built for size,
 # the lean rule. Calendar was 208 KB at opt-level 3 once it read and wrote
 # .ics files, past the 192 KB a program file may be (2026-11-23).
 [profile.release.package.rp-app-calendar]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-app-contacts]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-drv-sdcard]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-drv-pxa-mmc]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-fat]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-usb-msc]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-usb-mtp]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-drv-cpld]
-opt-level = "s"
+opt-level = "z"
 # Bluetooth's control path (ADR-0033, R667): HCI, L2CAP, SDP, pairing,
 # the bond store and HID's report reading run a few times a second at most
 # (a key, a mouse report), cold beside a frame: built for size in the OS.
 # SBC's encoder, the one hot part, is its own crate (rp-sbc) at level 3.
 [profile.release.package.rp-bt]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-bt-x51v]
 opt-level = "s"
 [profile.release.package.rp-drv-brf6150]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-hid]
-opt-level = "s"
+opt-level = "z"
 # Wi-Fi's control path (ADR-0041, R681): the join, the keys, DHCP, the
 # session's frames and the chip's commands run at an 11 Mbit/s radio's
 # pace, a few hundred frames a second at most; the ciphers and hashes
 # they call stay in rp-crypto at opt-level 3. Built for size: the OS
 # carrying Wi-Fi grew 143 KB at opt-level 3 (2026-12-10).
 [profile.release.package.rp-wifi]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-wlan]
 opt-level = "s"
 [profile.release.package.rp-net]
 opt-level = "s"
 [profile.release.package.rp-wifi-x51v]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-drv-acx100]
 opt-level = "s"
 [profile.release.package.rp-probe]
-opt-level = "s"
+opt-level = "z"
 # The hand-over report runs once and prints a few lines (cold): built for
 # size, 26,712 -> 25,196 B loaded (2026-11-19, R332: 88 B over its budget
 # after the runtime's tick hook and sampler check).
 [profile.release.package.rp-handover]
-opt-level = "s"
+opt-level = "z"
 # The graphics service plans and books frames (which engine, which screen,
 # when, the 3D compose's rows and tiles): control code, the pixels are the
 # engines' and the renderers'. Built for size (ADR-0005 rule 8), so
 # rp-today holds the 3D core's moving lists (R414) inside its image area.
 [profile.release.package.rp-graphics]
-opt-level = "s"
+opt-level = "z"
 # The screen recorder (R554): a frame's list put as bytes and squeezed
 # (a few KB, ~3 KB/s while recording; nothing while not): control code,
 # built for size (ADR-0005 rule 8).
 [profile.release.package.rp-capture]
-opt-level = "s"
+opt-level = "z"
 # The touch calibration's fit runs when the screen is calibrated (cold); a
 # pen sample's mapping is a few multiplies at any level (ADR-0005 rule 8).
 [profile.release.package.rp-touch-cal]
 opt-level = "s"
 # Driver hosts are cold code: calls and button presses (ADR-0005 rule 8).
 [profile.release.package.rp-display-host]
-opt-level = "s"
+opt-level = "z"
 # Game Mode's test game (G7a): a check program, cold, embedded in the test
 # kernel, whose PE cache holds 8 pages.
 [profile.release.package.rp-game-probe]
-opt-level = "s"
+opt-level = "z"
 # The loader is cold code too (it waits on the PC); the generic drivers and
 # file systems it links are compiled here, in its crate, so this is what
 # builds them for size. Its hot paths (memcpy, the FIFOs' DMA) don't depend
 # on it.
 [profile.release.package.rp-loader]
-opt-level = "s"
+opt-level = "z"
 # The kernel image's own crate is bring-up and test-harness code (cold); the
 # kernel libraries it links (kernel/mm, kernel/lz4) keep opt-level 3.
 [profile.release.package.rp-kernel]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-threads]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rp-quantum]
-opt-level = "s"
+opt-level = "z"
 # IPC bookkeeping: table scans unrolled at opt-level 3 cost ~2 KB for no
 # measurable gain (the call path is a few loads and compares).
 [profile.release.package.rp-kernel-ipc]
-opt-level = "s"
+opt-level = "z"
 # Image loading runs once per page per image (cold, ADR-0005 rule 8).
 [profile.release.package.rp-kernel-pe]
-opt-level = "s"
+opt-level = "z"

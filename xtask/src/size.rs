@@ -243,10 +243,13 @@ pub const BUDGETS: &[Budget] = &[
     // freely): O4c-5's checks under the runner's grants (the board page,
     // every megabyte of a region sized by free memory, the run log, the
     // bulk chain and a read of the 2700G's memory, the audio ring, seven
-    // more refusals). 3,428 B measured + ~10%.
+    // more refusals). 3,428 B measured + ~10%. Raised 3776 -> 4416 B on
+    // 2026-12-11 (test image, ratcheted freely): no code of its own
+    // changed; its shared crates at opt-level "z" (R690); 4,012 B
+    // measured + ~10%.
     Budget {
         image: "rp-game-probe",
-        max_load: 3776,
+        max_load: 4416,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
@@ -1050,7 +1053,14 @@ pub const BUDGETS: &[Budget] = &[
         // (a page lost for room takes the layer down and turns the plane
         // path off until the pages are held); 1,662,412 B measured, the
         // replay-and-profile build 1,663,048 B, 72 B past 1624 KiB.
-        max_load: 1626 * 1024,
+        // 1600 KiB on 2026-12-11 (R690, the owner: "we also need to optimize
+        // the shell as it only has 20 bytes of room left"): the size-built
+        // crates moved to opt-level "z" where it measured smaller (29 of
+        // 34; rp-bt-x51v, rp-wlan, rp-net, rp-drv-acx100 and rp-touch-cal
+        // grew at "z" and stay "s"), which links now that hal/mem gives
+        // ARMv5 the run-time ABI's unaligned helpers; 1,634,744 B measured
+        // (27.7 KB less, no code taken out).
+        max_load: 1600 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1741,10 +1751,13 @@ pub const BUDGETS: &[Budget] = &[
     // 214,428 B measured. Raised again 2026-12-10 night (test image,
     // Claude's call): each headset's learned level, the channel scores,
     // the link's measures, and the encoder's measured joint stereo
-    // (bta2dp-0042 to -0045): 223,444 B measured.
+    // (bta2dp-0042 to -0045): 223,444 B measured. 226 KiB on 2026-12-11
+    // (test image, Claude's call): no code of its own changed; the crates
+    // it shares with the shell built at opt-level "z" (R690: the shell
+    // 27.7 KB smaller) cost it 2.4 KB of calls; 230,284 B measured.
     Budget {
         image: "rp-bta2dp",
-        max_load: 224 * 1024,
+        max_load: 226 * 1024,
         max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
