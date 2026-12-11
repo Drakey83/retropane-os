@@ -523,7 +523,22 @@ registry may set 2-250), `MinSupportedBitPool`/`MaxSupportedBitPool`
 `A2DP\Settings` sets **48,000**) and `UseJointStereo`; it imports only
 `BthNsSetService`, `BthGetBasebandConnections` and `BthIsProfileAllowed`
 from the stack (no link settings of its own). About 258-270 kbps: past
-what this radio carries to the A50 steadily. **Ours at 28 played the whole
+what this radio carries to the A50 steadily.
+
+**The A50 X's Bluetooth is in its HDMI base station, not the headset**
+(the owner, 2026-12-10, with Logitech's support page: "the Bluetooth
+receiver is built into the HDMI Base Station", made to mix a phone's
+audio into the console or PC game audio at a desk; no Bluetooth without
+the base powered). The chain is X51v, Bluetooth, the base, the base's own
+link, the headset. Measured from our side (bta2dp-0043): link quality 255
+of 255 and the signal in the ideal range in pieces where the base took
+packets two at a time at about 154 kbps, the radio idle between them; no
+packet given up on, no slot limit. Unplugging the base (bta2dp-0044) is
+no test: the headset has no Bluetooth then. The A50 X is a relay that
+half-listens, the hardest case among the owner's devices, not a
+headset's typical link: the learned level settles it where the base
+plays clean, and an ordinary headset or speaker (its radio in itself)
+is the next device run (R670). **Ours at 28 played the whole
 song clean (run 35); Windows Mobile can't.** The best sound on this link
 is the most quality per bit at a rate it holds, so the fix (ADR-0033 M2):
 one level a play, learned per headset between plays
