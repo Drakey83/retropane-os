@@ -156,6 +156,54 @@ record per network by its name's mark, eight kept, not sealed: nothing
 in it is secret, and the sealed store's format is untouched); FORGET
 removes it with the network.
 
+### Power save (Dell's Power tab)
+
+**What the others do (findings).** Dell's driver keeps one mode in the
+registry (`dot11PowerMode`) and HTC's fixed thresholds
+(`HTCPowerSaveTimeout`, a Tx and an Rx count) for when to doze; it
+refuses to power the radio on a low battery (acx100.md, the bring-up).
+Linux's mac80211 dozes by "dynamic power save": awake on every send,
+asleep again after `dynamic_ps_timeout` (100 ms by default) with no
+traffic, the PM bit told to the access point by a null-data frame
+(802.11-2020 11.2.3). Android turns power save on whenever the screen is
+off and lets a streaming app hold the radio awake (a high-performance
+lock).
+
+**Measured here.** The ACX100's own power save, given the association ID
+(setting `0x000A`), the power block (setting `0x0002`, `80 00 01 1E 00
+00` on) and the option word's bits 0-2, then a null-data frame with the
+PM bit: pings 10 of 10, median 20.7 ms (16.1 awake), ~15 mA less idle on
+battery (wifistart-96..106). The first pings after it is turned off were
+lost until the link answered ARP on group frames (R658 (b), R661, built).
+Our interrupt sleep (R657) already put idle Wi-Fi at 276-281 mA against
+Windows Mobile's 341-350; power save is on top of that.
+
+**Ours.** Three choices on the Wi-Fi page, as Dell's: *Auto* (the
+default), *On*, *Off*.
+- *Auto*: dozes after 2 s with nothing sent by us, and at once when the
+  screen goes off; awake again before the first frame an app sends (the
+  null-data frame first, so the access point delivers what it held).
+  Linux's 100 ms suits a laptop's radio; each change here costs three
+  firmware commands and a frame over the X51v's slow bus, so 2 s keeps a
+  weather fetch's whole exchange (DNS, TCP, TLS, the reply) awake while
+  every idle second still dozes.
+- *On*: dozing whenever joined (sends still go at once; replies wait for
+  the next beacon, about 100 ms).
+- *Off*: never dozes (the lowest latency, for a game on the network).
+- Bluetooth's coexistence bit (R673) and the doze bits live in the same
+  option word: the radio keeps both, so turning Bluetooth on never wakes
+  the Wi-Fi and dozing never drops the coexistence.
+
+**Wi-Fi off on a low battery** waits on the OS reading the battery (the
+roadmap's battery gauge, Phase 3 "RE: power/battery IC ... battery
+gauge"); until then the row stays pending, apart from power save.
+
+**Why ours wins.** Windows Mobile's thresholds are fixed numbers from
+2005; ours dozes on idleness and the screen, wakes before the app's own
+frame (no first reply lost to a dozing radio), keeps Bluetooth's
+coexistence, and sits on an idle draw already ~65 mA under Windows
+Mobile's.
+
 ## Order
 
 1. **Wi-Fi's chip on the PC:** the memory map read, the queue
@@ -249,7 +297,8 @@ be missing.
 | Packets received and sent, errors (ours: DETAILS' traffic: sent, received, lost) | Dell's Receive and Transmit | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Renew the address (ours: DETAILS' RENEW) | Dell's Renew IP | built | services/net/src/dhcp.rs, services/wifi/src/session.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Ping an address, each reply's time shown (ours: DETAILS' PING, the router filled in) | Dell's Ping | built | services/net/src/ping.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
-| Power save (on, off, auto) and Wi-Fi off on a low battery | Dell's Power | pending | |
+| Power save (on, off, auto) | Dell's Power | pending | |
+| Wi-Fi off on a low battery | Dell's driver | pending | |
 | Driver, firmware and EEPROM versions (ours: DETAILS' Wi-Fi chip row: the chip and the firmware's revision, read from the image the OS uploads, so it is what the chip runs; the driver is the OS's own, its version the OS build's; the EEPROM's version waits on which byte Dell reads for it) | Dell's About | built | shell/today/src/oswifi.rs, apps/wireless/src/lib.rs |
 | Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
 | Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | pending | |
