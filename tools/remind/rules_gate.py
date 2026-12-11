@@ -395,6 +395,52 @@ def modern_items(app):
     return []
 
 
+def row_problems(app, sheet, item, status, code, strict):
+    """A build-list or parity row's status checked: built names code that
+    exists; pending only outside strict; blocked names its blocker."""
+    bad = []
+    st = status.strip().lower()
+    if st == "built":
+        paths = [c.strip(" `") for c in code.split(",") if c.strip(" `")]
+        if not paths:
+            bad.append(f"{app}: \"{item}\" is built but names no code")
+        for c in paths:
+            if not os.path.exists(os.path.join(REPO, c.split("#")[0].split(":")[0])):
+                bad.append(f"{app}: \"{item}\" names code {c} that does not exist")
+    elif st == "pending":
+        if strict:
+            bad.append(f"{app}: \"{item}\" is still pending (build it, or block it with its named blocker)")
+    elif not STATUS_BLOCKED.match(status.strip()):
+        bad.append(
+            f"{app}: \"{item}\" has status \"{status}\"; only built, pending, or "
+            "\"blocked: hardware|arch N|owner YYYY-MM-DD <why, 20+ characters>\""
+        )
+    return bad
+
+
+def parity_problems(app, sheet, lines, strict):
+    """The owner's rule since 2026-10-16, repeated 2026-12-11 ("all of the
+    same features, if not more, and also all of the same information"):
+    the sheet's `## WM parity` table lists what the Windows Mobile
+    counterpart offered, a row each, each built, pending or blocked."""
+    start = next((i for i, l in enumerate(lines) if l.strip().lower() == "## wm parity"), None)
+    if start is None:
+        return [
+            f"{app}: {sheet} has no `## WM parity` table (every feature and piece of information "
+            "its Windows Mobile counterpart offered, a row each: the owner's rule since 2026-10-16)"
+        ]
+    rows = table_rows(lines[start + 1 :])
+    if not rows:
+        return [f"{app}: {sheet}'s `## WM parity` table has no rows"]
+    bad = []
+    for cells in rows:
+        if len(cells) < 4:
+            bad.append(f"{app}: WM parity row too short: {cells}")
+            continue
+        bad += row_problems(app, sheet, cells[0], cells[2], cells[3], strict)
+    return bad
+
+
 def scope_problems(app, sheet, strict):
     """The reasons app's sheet fails rule 6 (empty when it passes)."""
     try:
@@ -420,26 +466,29 @@ def scope_problems(app, sheet, strict):
             m = re.match(r"\s*apps-and-packs:\s*(.+)", part, re.I)
             if m:
                 froms.add(norm(m.group(1)))
-        st = status.strip().lower()
-        if st == "built":
-            paths = [c.strip(" `") for c in code.split(",") if c.strip(" `")]
-            if not paths:
-                bad.append(f"{app}: \"{item}\" is built but names no code")
-            for c in paths:
-                if not os.path.exists(os.path.join(REPO, c.split("#")[0].split(":")[0])):
-                    bad.append(f"{app}: \"{item}\" names code {c} that does not exist")
-        elif st == "pending":
-            if strict:
-                bad.append(f"{app}: \"{item}\" is still pending (build it, or block it with its named blocker)")
-        elif not STATUS_BLOCKED.match(status.strip()):
-            bad.append(
-                f"{app}: \"{item}\" has status \"{status}\"; only built, pending, or "
-                "\"blocked: hardware|arch N|owner YYYY-MM-DD <why, 20+ characters>\""
-            )
+        bad += row_problems(app, sheet, item, status, code, strict)
     for want in modern_items(app):
         if want not in froms:
             bad.append(f"{app}: apps-and-packs.md plans \"{want}\" and the build list has no row from it")
-    return bad
+    return bad + parity_problems(app, sheet, lines, strict)
+
+
+# Code that is an app or an OS feature with a Windows Mobile counterpart:
+# a commit touching it needs its row in app-scope.md's registry (Wireless
+# shipped with none, 2026-12-11, and no rule reached it).
+APP_ROOTS = ("apps/", "shell/core/src/apps/", "shell/core/src/weather_app.rs")
+NOT_APPS = ("apps/api/", "apps/README.md")
+
+
+def unregistered(paths, reg):
+    """The app paths in `paths` no registry row covers."""
+    out = []
+    for p in sorted(paths or ()):
+        if p.startswith(NOT_APPS) or not p.startswith(APP_ROOTS):
+            continue
+        if not any(p.startswith(x) for _, _, prefixes in reg for x in prefixes):
+            out.append(p)
+    return out
 
 
 def scope_verdict(paths, strict=False):
@@ -450,7 +499,11 @@ def scope_verdict(paths, strict=False):
         for app, sheet, prefixes in reg
         if paths is None or strict or any(p.startswith(x) for p in paths for x in prefixes)
     ]
-    bad = []
+    bad = [
+        f"{p} is an app's code with no row in docs/design/app-scope.md's registry (its sheet, "
+        "WM parity table included, comes first)"
+        for p in unregistered(paths, reg)
+    ]
     for app, sheet in hit:
         bad += scope_problems(app, sheet, strict)
     if not bad:
@@ -1069,6 +1122,7 @@ def scope_self_test():
     head = nl.join(["| Item | From | Status | Code |", "|---|---|---|---|", ""])
     tape = "| Tape | apps-and-packs: History | built | apps/calc/src/lib.rs |"
     full = nl.join([tape, "| Units | apps-and-packs: Unit conversion | pending | |", ""])
+    parity = nl.join(["", "## WM parity", "", "| WM feature or information | WM's | Status | Code |", "|---|---|---|---|", "| Memory keys | M+ M- MR MC | built | apps/calc/src/lib.rs |", ""])
     cases = [
         ("both rows, one pending, commit", full, False, True),
         ("both rows, one pending, strict", full, True, False),
@@ -1079,6 +1133,9 @@ def scope_self_test():
         ("blocked by a hardware limit", full.replace("| pending |", "| blocked: hardware the X51v has no radio for rates |"), True, True),
         ("blocked by an arch line", full.replace("| pending |", "| blocked: arch 12 the network service is not decided yet |"), True, True),
         ("a Later heading", full + nl + "## Later" + nl + nl + "x" + nl, False, False),
+        ("no WM parity table", full, False, False),
+        ("a parity row built naming no file", full + parity.replace("lib.rs", "nope.rs"), False, False),
+        ("a parity row pending, strict", full + parity.replace("| built | apps/calc/src/lib.rs |", "| pending | |"), True, False),
     ]
     for name, body, strict, want_ok in cases:
         with tempfile.TemporaryDirectory() as d:
@@ -1086,7 +1143,7 @@ def scope_self_test():
                 ("docs/design/apps-and-packs.md", plan),
                 ("docs/design/app-scope.md", reg),
                 ("apps/calc/src/lib.rs", "//"),
-                ("docs/design/calc.md", nl.join(["# Calc", "", "## Build list", "", head + body])),
+                ("docs/design/calc.md", nl.join(["# Calc", "", "## Build list", "", head + body]) + (parity if "WM parity" not in body and name != "no WM parity table" else "")),
             ]
             for rel, text in files:
                 os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
@@ -1098,6 +1155,14 @@ def scope_self_test():
             if (verdict is None) != want_ok or not untouched:
                 bad += 1
                 print("WRONG scope case:", name, verdict)
+            if name == "both rows, one pending, commit":
+                stray = scope_verdict({"apps/wireless/src/lib.rs"})
+                if stray is None or "registry" not in stray:
+                    bad += 1
+                    print("WRONG scope case: an unregistered app passed:", stray)
+                if scope_verdict({"apps/api/src/radio.rs"}) is not None:
+                    bad += 1
+                    print("WRONG scope case: the app API is not an app")
     REPO = saved
     return bad
 
