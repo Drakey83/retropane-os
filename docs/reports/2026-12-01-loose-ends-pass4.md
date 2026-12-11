@@ -1287,3 +1287,17 @@ built-in radio by ADR-0033 P3 (a constant: rp-today carries none of it,
 (rp-today's deepest path 74%), R682's Music and Videos PLAYS TO row, and
 the C115 audit row. The emulator's Half-Life headset walk was still
 converting models. Not yet run on the X51v.
+
+**Push, 2026-12-11 04:19 CST.** `cargo xtask ci` passed on 97ca2c48 (clean,
+in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 97ca2c48dca4. In it:
+R673's coexistence (the BRF6150 told Wi-Fi's channel, the ACX100's combo
+mode), the rules gate's heredoc fix, R651's loop notes.
+
+**Push, 2026-12-11 05:06 CST.** `cargo xtask ci` passed on 28e0fc25 (clean,
+in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 28e0fc25a45a. In it: the
+Half-Life headset walk's Settings row on Classic's own Start (cc74fc73),
+R646 closed, C118 (`fits`) and C117 (rename and move on FAT and exFAT),
+rp-noise's timer probe (a match at 10 first), and the card log's "told
+Wi-Fi" line. Not yet run on the X51v.
