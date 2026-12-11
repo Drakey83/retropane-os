@@ -1316,3 +1316,13 @@ R668 desk steps 4 and 5 (the monitor output's CPLD bit, the sync
 connector's VGA pins as claims), R684's design note, R686 (the Half-Life
 headset walk's 28-minute hang recorded; an emulator walk's hold capped in
 the PC's time). Not yet run on the X51v.
+
+**Push, 2026-12-11 06:28 CST.** `cargo xtask ci` passed on 3623cad0 (clean,
+in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 3623cad0ba34. In it:
+R686's cause and fixes (emu-game leaves Wireless by Home; a press that
+starts no game fails in two minutes), R687 (a return to the Classic
+desktop drawn whole, not from the kept 2D picture: the emulator's
+Half-Life headset walk passed with it). The morning kit os-0016 was
+staged from this commit onto the X51v's card (106 files, the boot files
+this build's). Not yet run on the X51v.
