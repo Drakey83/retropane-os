@@ -697,6 +697,22 @@ mod image {
     #[inline(never)]
     /// A name starting `cf:` goes onto the CF card (`cargo xtask install
     /// cf`: its boot files, which the PC itself may not change).
+    /// A reply to the PC as the X51v's screen shows it: what happened in
+    /// plain words, without the sizes, cluster layout, timings and hashes
+    /// the PC's tools check (those stay in the reply and in the PC's log).
+    fn screen_words(reply: &str) -> &str {
+        let r = reply.trim_ascii_end();
+        if r.starts_with("RPL OK") && r.contains(" bytes in ") {
+            "a file copied to the card and checked"
+        } else if let Some(rest) = r.strip_prefix("RPL OK ") {
+            rest
+        } else if let Some(rest) = r.strip_prefix("RPL ERR ") {
+            rest
+        } else {
+            r
+        }
+    }
+
     fn put_file(
         lun: &mut Lun,
         cf: &mut CfLun,
@@ -4061,7 +4077,10 @@ mod image {
                         t.put_done(&put_seen, &mut *lun, &mut *cf, &mut log);
                     }
                     send(&mut uart, &mut udc, reply.as_str());
-                    let _ = writeln!(log, "{}", reply.as_str().trim_ascii_end());
+                    // The screen gets plain words; the PC keeps the details
+                    // (the owner, 2026-12-11: "the stupid cluster contiguous
+                    // is back again ... stop having it do that").
+                    let _ = writeln!(log, "{}", screen_words(reply.as_str()));
                 }
                 Some(Ok(
                     f @ Frame {
@@ -4541,7 +4560,7 @@ mod image {
                         _ => LoadError::BadCommand.reply(),
                     };
                     send(&mut uart, &mut udc, reply);
-                    let _ = writeln!(log, "{}", reply.trim_ascii_end());
+                    let _ = writeln!(log, "{}", screen_words(reply));
                 }
                 Some(Ok(Frame { len, .. })) => {
                     // Bring-up check: does the image survive the cache flush

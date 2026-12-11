@@ -1703,3 +1703,29 @@ fn an_address_set_by_hand_needs_an_address_and_mask_and_not_the_subnets_ends() {
         })
     );
 }
+
+/// The owner, kit os-0019: "wifi/bt button show no popupscreen of what its
+/// doing when pressed". A switch pressed says what the radio is doing until
+/// the radio service says it's done, and an old word doesn't flip it back.
+#[test]
+fn a_switch_pressed_says_the_radio_is_turning_on_until_it_is() {
+    let says = |w: &mut Wireless, words: &[u8]| {
+        let mut f = Box::new(Frame::new());
+        w.draw(&mut f, &ctx());
+        f.cmds().any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
+    };
+    let mut w = Wireless::sample(Layout::OnePage);
+    w.radios(false, false);
+    tap_hit(&mut w, Hit::Switch(Radio::WiFi));
+    assert!(says(&mut w, b"Turning on: starting the radio"));
+    w.radios(false, false);
+    assert!(w.wifi, "the old word doesn't flip the switch back");
+    assert!(says(&mut w, b"Turning on: starting the radio"));
+    w.radios(true, false);
+    assert!(!says(&mut w, b"Turning on: starting the radio"));
+    assert!(says(&mut w, b"ON"));
+    tap_hit(&mut w, Hit::Switch(Radio::Bluetooth));
+    assert!(w.bt_going == Some(true));
+    w.radios(true, true);
+    assert!(w.bt_going.is_none());
+}

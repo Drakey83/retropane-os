@@ -640,6 +640,12 @@ pub struct Wireless {
     tab: Radio,
     wifi: bool,
     bt: bool,
+    /// A switch pressed and the radio not there yet (the owner, kit
+    /// os-0019: "wifi/bt button show no popupscreen of what its doing when
+    /// pressed"): Wi-Fi's and Bluetooth's wanted state until the radio
+    /// service says it is so.
+    wifi_going: Option<bool>,
+    bt_going: Option<bool>,
     /// The dock's relay is carrying the internet now.
     dock: bool,
     nets: [Option<Net>; NETS],
@@ -846,6 +852,8 @@ impl Wireless {
             tab: Radio::WiFi,
             wifi,
             bt,
+            wifi_going: None,
+            bt_going: None,
             dock: false,
             nets: [None; NETS],
             devs: [None; DEVS],
@@ -1050,8 +1058,15 @@ impl Wireless {
 
     /// The radios switched on or off (the radio service's word).
     pub fn radios(&mut self, wifi: bool, bt: bool) {
-        self.wifi = wifi;
-        self.bt = bt;
+        // While a switch is on its way, the old word doesn't flip it back.
+        if self.wifi_going.is_none_or(|w| w == wifi) {
+            self.wifi_going = None;
+            self.wifi = wifi;
+        }
+        if self.bt_going.is_none_or(|b| b == bt) {
+            self.bt_going = None;
+            self.bt = bt;
+        }
     }
 
     /// The networks kept now.
@@ -1164,11 +1179,21 @@ impl Wireless {
                 },
             ),
         };
+        // On its way: what the radio is doing, said until it's done.
+        let going = match r {
+            Radio::WiFi => self.wifi_going,
+            Radio::Bluetooth => self.bt_going,
+        };
+        let (note, key): (&[u8], &[u8]) = match going {
+            Some(true) => (b"Turning on: starting the radio", b"..."),
+            Some(false) => (b"Turning off", b"..."),
+            None => (note, if on { b"ON" } else { b"OFF" }),
+        };
         if let Some(row) = card.and_then(|c| c.row(0)) {
             let words = Rect::new(row.x, row.y, row.w - 92, row.h);
             kit::row_words(f, cx, words, 0, title, note, b"", DIM);
             let sw = Rect::new(row.x + row.w - 88, row.y + 9, 76, 34);
-            kit::gel(f, cx, sw, if on { b"ON" } else { b"OFF" }, on);
+            kit::gel(f, cx, sw, key, on);
         }
         self.target(Hit::Switch(r), Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
         if r == Radio::WiFi {
@@ -2288,6 +2313,7 @@ impl Wireless {
         match h {
             Hit::Switch(Radio::WiFi) => {
                 self.wifi = !self.wifi;
+                self.wifi_going = Some(self.wifi);
                 self.ask(radio::Ask::WifiPower(self.wifi));
                 if self.wifi {
                     self.scan_begins();
@@ -2466,6 +2492,7 @@ impl Wireless {
             }
             Hit::Switch(Radio::Bluetooth) => {
                 self.bt = !self.bt;
+                self.bt_going = Some(self.bt);
                 self.ask(radio::Ask::Power(self.bt));
             }
             Hit::Chip(r) => {
