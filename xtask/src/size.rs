@@ -1044,8 +1044,13 @@ pub const BUDGETS: &[Budget] = &[
         // its checks, the stream started before the game), the send pair
         // shared with the runner, the learned level held for each play and
         // each play judged and kept in the bond; 1,655,852 B measured with
-        // M7b alone.
-        max_load: 1624 * 1024,
+        // M7b alone. 1626 KiB on 2026-12-11 (the same call, the owner's
+        // kit os-0016 asks): Bluetooth's forget (the shell's half: the bond
+        // out, the store sealed again, the app told) and R688's layer fix
+        // (a page lost for room takes the layer down and turns the plane
+        // path off until the pages are held); 1,662,412 B measured, the
+        // replay-and-profile build 1,663,048 B, 72 B past 1624 KiB.
+        max_load: 1626 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
