@@ -254,6 +254,23 @@ fn tar() -> Command {
     }
 }
 
+/// Every program of the LLVM archive xtask runs (`Toolchain::tool`): the
+/// one list both the unpack and the check that a toolchain is whole read,
+/// so a tool a build starts to use can't be left out of a fresh checkout's
+/// unpack (llvm-objcopy was, 2026-12-11: the Half-Life build stopped in a
+/// new worktree while the old one, unpacked by hand, worked).
+const TOOLS: [&str; 9] = [
+    "clang",
+    "clang++",
+    "ld.lld",
+    "lld",
+    "llvm-ar",
+    "llvm-nm",
+    "llvm-objcopy",
+    "llvm-objdump",
+    "llvm-size",
+];
+
 /// The pinned compiler, downloaded and unpacked on first use (the programs
 /// the build runs and the compiler's headers: 475 MB of the archive's
 /// several GB). `RETROPANE_LLVM=<folder>` uses an LLVM already on the PC
@@ -284,7 +301,7 @@ pub fn toolchain(root: &Path) -> Result<Toolchain, String> {
     let tc = Toolchain {
         bin: home(root).join(a.dir).join("bin"),
     };
-    if tc.tool("clang").is_file() && tc.tool("llvm-ar").is_file() {
+    if TOOLS.iter().all(|t| tc.tool(t).is_file()) {
         return Ok(tc);
     }
     let archive = home(root).join("dl").join(a.file);
@@ -297,26 +314,20 @@ pub fn toolchain(root: &Path) -> Result<Toolchain, String> {
     let mut cmd = tar();
     cmd.arg("-xf").arg(&archive).arg("-C").arg(home(root));
     if cfg!(windows) {
-        for exe in [
-            "clang",
-            "clang++",
-            "ld.lld",
-            "lld",
-            "llvm-ar",
-            "llvm-nm",
-            "llvm-objdump",
-            "llvm-size",
-        ] {
+        for exe in TOOLS {
             cmd.arg(format!("{}/bin/{exe}.exe", a.dir));
         }
         cmd.arg(format!("{}/lib/clang", a.dir));
     } else {
         cmd.arg("--wildcards");
+        // wildcards: `clang` and `lld` are links to their versioned
+        // files there, which come too
         for pat in [
             "bin/clang*",
             "bin/*lld*",
             "bin/llvm-ar",
             "bin/llvm-nm",
+            "bin/llvm-objcopy",
             "bin/llvm-objdump",
             "bin/llvm-size",
             "lib/clang/*",
@@ -325,13 +336,12 @@ pub fn toolchain(root: &Path) -> Result<Toolchain, String> {
         }
     }
     crate::emu::run(&mut cmd)?;
-    if tc.tool("clang").is_file() {
-        Ok(tc)
-    } else {
-        Err(format!(
+    match TOOLS.iter().find(|t| !tc.tool(t).is_file()) {
+        None => Ok(tc),
+        Some(t) => Err(format!(
             "the LLVM archive did not hold {}",
-            tc.tool("clang").display()
-        ))
+            tc.tool(t).display()
+        )),
     }
 }
 
