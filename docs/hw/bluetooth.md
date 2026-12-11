@@ -505,6 +505,23 @@ spells; every change of level is a glitch; Windows Mobile is worse.**
 | 40 | fixed 31, map 20 channels | slow 0-28 s | 612 ms | "3 or 4 times" |
 | 41 | 31, no map given | slow 0-32 s | (several) | "glitching and hitching more and more" |
 | 42 | 31, scored map (40 given; the radio cut to 22) | slow the whole song (2.0 freed per report) | 5,546 ms | "a lot more than normal ... all throughout it" |
+| 43 | 29, measured (failed-contact count, slot events) | slow even at link quality 255; no packets given up | 8,434 ms | "cutting out a lot", "Way worse" |
+| 44 | 29, the base unplugged | not paired: the A50 X's Bluetooth is in the base | - | "bluetooth button isnt working without the base station" |
+| 45 | 27 learned; SNR allocation, measured joint stereo | the chime slow (the headset opening AVRCP and looking us up), the song clean | 336 ms (chime) | "cracked during the first chime ... the entire song ... ran beautifully" |
+| 46 | 27; music waits for the headset's set-up to go quiet | slow 0-16 s and 40-60 s, map 40 to 24 | 2,847 ms | "chime was clean ... 3 times towards the beginning", "alot at the end" |
+| 47 | 25; each piece's map logged | slow 0-8 s until the radio dropped the 9 poor channels the seed had padded in, then 0% waits | 313 ms (this side's start) | "only once ... at the beginning" |
+| 48 | 25; seeded with good channels only (33) | 0% waits every piece | 313 ms (this side's start) | "i dont think there were any cut outs" |
+| 49 | 25; the clock started after the card read | 0-12% waits | **0** | |
+
+Runs 45-49, measured: the music's own encoder is better (on the owner's
+song, ffmpeg's decoder, the noise-to-mask ratio at bitpool 28 from 2.15 dB
+to 0.26 dB, audible coding noise from 23.8% to 18.3% of the song's band
+slices: SNR allocation and joint stereo chosen by each frame's error);
+the start no longer collides with the headset's own set-up; the link
+starts only on channels the kept scores call good (the padding to 40 was
+the slow start: 47's per-piece maps show it ending as the radio dropped
+those channels); and 47-48's 313 ms was this side's clock started before
+the learned level's card read, not the link.
 
 What the runs show, measured: the A50's link runs in two rhythms, one
 buffer freed per report (fast, 260-300 kbps) and two (slow, 170-220
