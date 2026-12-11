@@ -3737,9 +3737,10 @@ mod image {
             }
         }
         if ended {
+            let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the chime sent to the headset, {sent} frames"
+                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults)"
             );
             b.hs = None;
             b.hs_idle = Some(now);

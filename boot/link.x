@@ -63,9 +63,11 @@ SECTIONS
 
     /* Zeroed RAM and stacks: after the loaded bytes. Never loaded, so the
      * raw image ends at .data. */
-    /* On a 16-byte boundary: the most a C object in it asks for (a C
-     * program's big static arrays); a Rust image's ask for less. */
-    .bss ALIGN(16) (NOLOAD) : ALIGN(4) {
+    /* On a cache line (32 bytes): the most anything in it asks for (a
+     * DMA buffer on whole lines, the BTUART's sends, M7a; a C program's
+     * big static arrays ask 16). A smaller start left such a buffer off
+     * its line (lld warned, 2026-12-11). */
+    .bss ALIGN(32) (NOLOAD) : ALIGN(4) {
         __bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);

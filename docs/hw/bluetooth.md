@@ -799,6 +799,27 @@ OS's return, except a suspend or close, which stops the music at once.
 Checked in the emulator with the fork's headset and Half-Life, then on
 the X51v with the A50.
 
+**M7a, the BTUART's sends by DMA (research 2026-12-11).** What Dell's
+`BTUartDMA.dll` does (Ghidra's decompile of the A08 file, local/re; a
+finding, not the answer): it maps the BTUART's receive request (DRCMR4)
+to channel 7 and its transmit request (DRCMR5) to channel 6, each with
+two 2 KB buffers in a descriptor ping-pong; the descriptors move bytes
+(DCMD width 1) in 32-byte bursts with start and end interrupts, and IER
+bit 7 (DMAE) is set with the unit enable. Linux's `8250_pxa` and
+`pxa-uart` never used DMA for this port; Android's TI stack sends by the
+CPU. **Ours:** sends only (the receive side is the radio's few events
+and freed-buffer counts in A2DP: run 29 measured the CPU's cost in the
+sends, 45.7%), one channel from `dma_map`, a packet copied into a
+cache-line-aligned buffer of a pair and handed to the channel, the next
+queued behind it in the other, so the caller never waits on the wire
+unless both are in flight; every byte the CPU writes itself (TI's
+sleep protocol's wake and its answers) waits for the channel to finish
+first, so the two never interleave. Dell's two receive buffers and
+interrupts are left out: the polled loop reads 64 bytes of FIFO between
+passes (run 29: no overrun at 921,600). The emulator fork models DMAE
+and the transmit request (its 16550 keeps only IER's low four bits; the
+fork keeps bits 6-7 itself, docs/hw/emulator.md).
+
 **Steps.** M6a the session and the bonded headset's connection, checked
 by a new emulator walk (`emu-today-bta2dp`: Wireless, the bonded
 headset, the chime heard by the fork's headset); M6b the OS's sounds

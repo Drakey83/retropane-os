@@ -33,6 +33,9 @@ pub mod reg {
 
 /// IER: UART unit enable (PXA-specific).
 pub const IER_UUE: Field = Field::bit(6);
+/// IER: DMA requests enable (PXA-specific): the transmit and receive
+/// FIFOs' requests go to the DMA controller (DRCMR4/5 for the BTUART).
+pub const IER_DMAE: Field = Field::bit(7);
 /// LCR: divisor latch access.
 pub const LCR_DLAB: Field = Field::bit(7);
 /// LCR: word length (0b11 = 8 bits).
@@ -88,6 +91,14 @@ impl<B: RegisterBus> PxaUart<B> {
         self.bus.write32(reg::IER, u32::from(div >> 8));
         self.bus.write32(reg::LCR, LCR_WLS.insert(0, 0b11));
         self.bus.write32(reg::IER, IER_UUE.mask());
+    }
+
+    /// The FIFOs' DMA requests on or off (IER's DMAE, with the unit kept
+    /// enabled and interrupts off, as [`init`](Self::init) leaves them).
+    /// [`init`](Self::init) turns them off.
+    pub fn dma(&mut self, on: bool) {
+        let dmae = if on { IER_DMAE.mask() } else { 0 };
+        self.bus.write32(reg::IER, IER_UUE.mask() | dmae);
     }
 
     /// Sends one byte, waiting (boundedly) for space in the transmitter. If

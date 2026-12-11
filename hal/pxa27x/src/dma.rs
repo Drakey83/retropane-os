@@ -275,10 +275,26 @@ impl Dma {
         let Ok(len) = u32::try_from(len) else {
             return false;
         };
-        let lines = (addr | len) & (cpu::LINE - 1) == 0;
+        // A send only reads memory: its buffer starts on a line (cleaned
+        // whole below) and may end anywhere (a UART's packet, M7a); the
+        // channel's DALGN lets the length be any byte.
+        let lines = if to_device {
+            addr & (cpu::LINE - 1) == 0
+        } else {
+            (addr | len) & (cpu::LINE - 1) == 0
+        };
         if self.armed.is_some() || self.ring.is_some() || !lines || len == 0 {
             return false;
         }
+        let any = read(DALGN);
+        write(
+            DALGN,
+            if len & 7 != 0 {
+                any | 1 << self.ch
+            } else {
+                any & !(1 << self.ch)
+            },
+        );
         let cmd = DCMD_SIZE32 | width(port.width);
         let shape = if to_device {
             Shape {

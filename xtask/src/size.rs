@@ -1132,8 +1132,10 @@ pub const BUDGETS: &[Budget] = &[
         // router's element) and its ask queue; 334,932 B measured.
         // 330 KiB on 2026-12-11 (the same call, M6): the headset's session
         // (its stream's state and SBC encoder) in Bluetooth's slot and the
-        // chime being sent; 337,540 B measured.
-        max_zero: 330 * 1024,
+        // chime being sent; 337,540 B measured. 331 KiB the same night (the
+        // same call, M7a): the BTUART's two 512-byte send buffers on cache
+        // lines and its channel's two descriptors; 338,772 B measured.
+        max_zero: 331 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1672,10 +1674,13 @@ pub const BUDGETS: &[Budget] = &[
     // measured.
     Budget {
         image: "rp-btstart",
-        max_load: 88 * 1024,
+        // 89 KiB on 2026-12-11 (test image, M7a): the sends by DMA (the
+        // send pair, the channel's arming); 90,148 B.
+        max_load: 89 * 1024,
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
-        // script read under the bring-up (the stack rule); 24,480 B.
-        max_zero: 24 * 1024,
+        // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
+        // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
+        max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up

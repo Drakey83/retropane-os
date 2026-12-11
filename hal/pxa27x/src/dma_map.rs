@@ -56,19 +56,25 @@ pub const UDC: u32 = 3;
 /// T2, R465). Its own channel, not the card's: Today plays sound and
 /// reads the card while it uploads pictures.
 pub const UPLOAD: u32 = 4;
+/// The BTUART's sends (`rp_bt_x51v`, roadmap M7a): a packet at a time,
+/// at most 512 bytes, so one descriptor; two let the chain stream as the
+/// others do. Dell's `BTUartDMA.dll` used channel 6 (docs/hw/bluetooth.md):
+/// the number is ours to choose.
+pub const BTUART: u32 = 5;
 
 /// The table.
-pub const MAP: [Assignment; 5] = [
+pub const MAP: [Assignment; 6] = [
     a(SD, "SD card (pxa-mmc)", 32),
     a(AUDIO, "audio ring (pxa-i2s)", 32),
     a(CF, "CompactFlash reads (pxa-pcmcia window)", 32),
     a(UDC, "USB controller, the drive's transfers (pxa-udc)", 8),
     a(UPLOAD, "2700G uploads staged in SRAM (rp_vram_map)", 8),
+    a(BTUART, "Bluetooth's sends (rp_bt_x51v)", 2),
 ];
 
 /// Bytes all chains may take (zeroed RAM in every image using DMA; the
 /// loader's zeroed budget in `xtask/src/size.rs` has room for this much).
-pub const CHAIN_BUDGET: usize = 1792;
+pub const CHAIN_BUDGET: usize = 1824;
 
 /// Descriptors in all chains.
 pub const TOTAL: usize = total();

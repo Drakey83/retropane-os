@@ -11,7 +11,7 @@ use rp_drv_pxa_mmc::PxaMmc;
 use rp_drv_pxa_uart::PxaUart;
 use rp_drv_sdcard::{SdCard, mbr_partitions};
 use rp_fat::AnyVolume;
-use rp_hal_api::{BlockDevice, BlockError};
+use rp_hal_api::{BlockDevice, BlockError, DmaEngine, Width};
 use rp_hal_pxa27x::dma::Dma;
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::devices;
@@ -78,6 +78,136 @@ pub fn us_since(t0: u32) -> u64 {
     u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
 }
 
+/// A send buffer's bytes: a packet of the BTUART's longest (an HCI command
+/// is 260, an ACL piece the radio's 339 plus five; longer ones go by the
+/// CPU).
+const TX_ROOM: usize = 512;
+
+/// The two send buffers, on cache lines (the DMA controller reads memory).
+#[repr(C, align(32))]
+pub struct TxRoom([[u8; TX_ROOM]; 2]);
+
+/// The two send buffers' place (taken once: the OS's or the test image's
+/// one port).
+static TX_ROOMS: rt::Slot<TxRoom> = rt::Slot::new();
+
+/// The two send buffers, once.
+fn tx_room() -> Option<&'static mut TxRoom> {
+    TX_ROOMS.put_with(|| TxRoom([[0; TX_ROOM]; 2]))
+}
+
+/// The BTUART's FIFO as the DMA controller sees it: transmit request 5
+/// (DRCMR5), the THR at the port's physical base, a byte at a time.
+const BTUART_TX: rp_hal_api::Port = rp_hal_api::Port {
+    request: 5,
+    addr: 0x4020_0000,
+    width: Width::Byte,
+};
+
+/// Sends waiting on the DMA, at most this long (a 512-byte packet takes
+/// 5.6 ms at 921,600 baud; the radio holding CTS longer is a fault).
+const TX_WAIT_US: u64 = 200_000;
+
+/// The BTUART's sends by DMA (roadmap M7a, docs/hw/bluetooth.md): a packet
+/// copied into one buffer and handed to the channel, the next copied into
+/// the other and queued behind it, so a sender waits only with both in
+/// flight. Dell's `BTUartDMA.dll` sends the same way (a finding); its
+/// receive side by DMA isn't taken (the polled FIFO keeps up).
+pub struct Tx {
+    dma: Dma,
+    room: &'static mut TxRoom,
+    /// The buffer the channel sends now.
+    busy: Option<u8>,
+    /// The buffer waiting behind it, and its length.
+    queued: Option<(u8, u16)>,
+    /// Packets sent by DMA.
+    pub sent: u32,
+    /// Channel faults (bus errors, stalls, a send it refused).
+    pub faults: u32,
+}
+
+impl Tx {
+    /// The channel's finished send retired and the queued one started.
+    /// False on a bus error (the queued one dropped).
+    fn poll(&mut self) -> bool {
+        if self.busy.is_some() {
+            match self.dma.done() {
+                None => return true,
+                Some(ok) => {
+                    self.busy = None;
+                    if !ok {
+                        self.faults += 1;
+                        self.queued = None;
+                        return false;
+                    }
+                }
+            }
+        }
+        if let Some((i, n)) = self.queued.take() {
+            self.start(i, usize::from(n));
+        }
+        true
+    }
+
+    fn start(&mut self, i: u8, n: usize) {
+        let buf = &self.room.0[usize::from(i)][..n];
+        if self.dma.arm_to_device(BTUART_TX, buf) {
+            self.busy = Some(i);
+            self.sent += 1;
+        } else {
+            self.faults += 1;
+        }
+    }
+
+    /// Every send finished (bounded): before the CPU writes a byte
+    /// itself, a speed change, or a reset. False if the channel stalled
+    /// (stopped, its bytes counted lost).
+    fn flush(&mut self) -> bool {
+        let t0 = rt::ticks();
+        while self.busy.is_some() || self.queued.is_some() {
+            if !self.poll() {
+                return false;
+            }
+            if us_since(t0) > TX_WAIT_US {
+                self.dma.abort();
+                self.busy = None;
+                self.queued = None;
+                self.faults += 1;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `bytes` sent: started at once or queued behind the one in flight,
+    /// waiting (bounded) only with both buffers in use.
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        let t0 = rt::ticks();
+        loop {
+            if !self.poll() {
+                return false;
+            }
+            if self.queued.is_none() {
+                break;
+            }
+            if us_since(t0) > TX_WAIT_US {
+                return self.flush();
+            }
+        }
+        let i = match self.busy {
+            Some(b) => 1 - b,
+            None => 0,
+        };
+        self.room.0[usize::from(i)][..bytes.len()].copy_from_slice(bytes);
+        if self.busy.is_some() {
+            self.queued = Some((i, bytes.len() as u16));
+        } else {
+            self.start(i, bytes.len());
+        }
+        true
+    }
+}
+
 /// The BTUART as the driver's [`Port`]: bytes polled, packets framed.
 pub struct Uart {
     /// The UART.
@@ -103,6 +233,9 @@ pub struct Uart {
     /// The board's parts, kept when [`bring_up`] powered the radio up
     /// itself, for [`leave_as_found`](Self::leave_as_found).
     board: Option<(Gpio<Mmio>, BoardCpld)>,
+    /// The sends by DMA, when the channel and its buffers were free
+    /// (else every byte by the CPU).
+    pub tx: Option<Tx>,
 }
 
 impl Uart {
@@ -110,6 +243,14 @@ impl Uart {
     /// test image leaves Bluetooth as Windows Mobile had it); nothing if
     /// it was found on. Says which on `out`.
     pub fn leave_as_found(&mut self, out: &mut dyn Write) {
+        self.flush_tx();
+        if let Some(t) = self.tx.as_ref() {
+            let _ = writeln!(
+                out,
+                "  sends by DMA: {} packets, {} faults",
+                t.sent, t.faults
+            );
+        }
         if let Some((mut gpio, mut cpld)) = self.board.take() {
             power_down(&mut gpio, &mut cpld);
             let _ = writeln!(out, "  the radio powered down again, as found");
@@ -119,9 +260,11 @@ impl Uart {
     /// The line as a radio fresh from power-up speaks: 115,200 baud with
     /// flow control, awake, nothing half framed.
     pub fn serial_reset(&mut self) {
+        self.flush_tx();
         self.uart.init(BAUD);
         self.uart.fifo(true);
         self.uart.flow(true);
+        self.uart.dma(self.tx.is_some());
         self.link = rp_drv_brf6150::ll::Link::new();
         self.framer = Framer::default();
         self.ready = None;
@@ -166,6 +309,7 @@ impl Uart {
                 if n == 1 {
                     self.slept += 1;
                     if let Some(a) = self.link.on_byte(self.framer.packet()[0]) {
+                        self.flush_tx();
                         self.uart.write_byte(a);
                     }
                     continue;
@@ -176,6 +320,14 @@ impl Uart {
         Ok(None)
     }
 
+    /// Every DMA send finished before the CPU writes to the FIFO itself
+    /// (the two would interleave) or the line changes.
+    fn flush_tx(&mut self) {
+        if let Some(t) = self.tx.as_mut() {
+            t.flush();
+        }
+    }
+
     /// What already waits on the line read before a send, so a sleep
     /// notice the radio sent while nobody listened (a long computation:
     /// the generator's 2 s) is answered before the send wakes it, as
@@ -184,6 +336,10 @@ impl Uart {
     /// crossed the radio's sleep (R669's keyboard run: the connection's
     /// answer was lost).
     fn drain(&mut self) -> Result<(), Error> {
+        // a queued send started as soon as the one before it ends
+        if let Some(t) = self.tx.as_mut() {
+            t.poll();
+        }
         if self.ready.is_none() {
             self.ready = self.next()?;
         }
@@ -209,7 +365,10 @@ impl Uart {
         for _ in 0..3 {
             match self.link.before_send() {
                 Ok(()) => return Ok(()),
-                Err(Some(b)) => self.uart.write_byte(b),
+                Err(Some(b)) => {
+                    self.flush_tx();
+                    self.uart.write_byte(b);
+                }
                 Err(None) => {}
             }
             // the wake's answer read; a packet framed meanwhile is kept
@@ -234,6 +393,16 @@ impl Uart {
 impl Port for Uart {
     fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.awake()?;
+        if bytes.len() <= TX_ROOM
+            && let Some(t) = self.tx.as_mut()
+        {
+            return if t.send(bytes) && self.uart.is_alive() {
+                Ok(())
+            } else {
+                Err(Error::Port)
+            };
+        }
+        self.flush_tx();
         for &b in bytes {
             self.uart.write_byte(b);
         }
@@ -249,9 +418,12 @@ impl Port for Uart {
     }
 
     fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
+        // the bytes sent at the old speed first
+        self.flush_tx();
         self.uart.init(baud);
         self.uart.fifo(true);
         self.uart.flow(flow);
+        self.uart.dma(self.tx.is_some());
         Ok(())
     }
 
@@ -499,10 +671,30 @@ pub fn bring_up_port(
         card: None,
         fat: &mut [],
         board: None,
+        // sends by DMA when the channel and its buffers are free
+        tx: match (rt::take_dma(rp_hal_pxa27x::dma_map::BTUART), tx_room()) {
+            (Some(dma), Some(room)) => Some(Tx {
+                dma,
+                room,
+                busy: None,
+                queued: None,
+                sent: 0,
+                faults: 0,
+            }),
+            _ => None,
+        },
     });
     let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);
-    let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");
+    let _ = writeln!(
+        out,
+        "  {BAUD} baud, 8N1, flow control, FIFO on, sends by {}",
+        if port.tx.is_some() {
+            "DMA (channel 5)"
+        } else {
+            "the CPU"
+        }
+    );
 
     // 3. The radio's version.
     let _ = writeln!(out, "step 3 of {steps}: the radio's version");

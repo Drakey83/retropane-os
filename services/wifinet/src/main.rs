@@ -353,11 +353,10 @@ mod image {
         }
         let t0 = rt::ticks();
         let mut counts = Counts::default();
-        let mut a = None;
         let Some(slot) = SESSION2.put_with(|| None) else {
             return;
         };
-        a = Some(Session::start_in(
+        let a = Some(Session::start_in(
             slot,
             (sta, bss, rsn),
             secret,
@@ -794,11 +793,10 @@ mod image {
             return;
         };
         let bss: &'static Bss = bss;
-        let mut a = None;
         let Some(slot) = SESSION.put_with(|| None) else {
             return;
         };
-        a = Some(Session::start_in(
+        let a = Some(Session::start_in(
             slot,
             (sta, bss, our_rsn),
             secret,
