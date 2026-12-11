@@ -1505,6 +1505,7 @@ dependencies = [
  "rp-kernel-pe",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-net",
  "rp-pim",
  "rp-ring",
  "rp-shell",

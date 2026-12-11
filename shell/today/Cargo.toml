@@ -79,6 +79,8 @@ rp-wifi-x51v = { path = "../../services/wifi-x51v" }
 # The OS's Wi-Fi (ADR-0041 S3, R681): the session and the chip
 rp-wifi = { path = "../../services/wifi" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
+# the connection check (the owner, 2026-12-11)
+rp-net = { path = "../../services/net" }
 
 [lints]
 workspace = true

@@ -159,8 +159,10 @@ dark (`RP_PREVIEW_ONLY=r677-offer cargo xtask ui-preview`).
 | Wi-Fi and Bluetooth switches, each radio's state on Today's Wireless card | wireless.md "The app" | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Networks heard, strongest first, with signal and lock; the saved one joined by itself | wireless.md "Wi-Fi" | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Devices: search, pair by PIN or notice, connect a headset, forget, TEST a headset | wireless.md "Bluetooth" | built | apps/wireless/src/lib.rs, shell/today/src/main.rs |
-| Connection check: the router pinged and a name looked up, both times shown (the owner, 2026-12-11: "the wifi said it was working but i have no way to check it") | the owner 2026-12-11 | pending | |
-| Disconnect from Wi-Fi in one obvious tap, not behind the row (the owner, 2026-12-11) | the owner 2026-12-11 | pending | |
+| Connection check: the router pinged, a name looked up, the internet pinged, each time shown and the hop that failed named (the owner, 2026-12-11: "the wifi said it was working but i have no way to check it") | the owner 2026-12-11 | built | services/net/src/check.rs, shell/today/src/oswifi.rs, apps/wireless/src/lib.rs |
+| Disconnect from Wi-Fi in one obvious tap, not behind the row, and CONNECT to join again (the owner, 2026-12-11) | the owner 2026-12-11 | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| JOIN a network heard: its password typed on the X51v's keyboard (dots, SHOW), kept sealed under the device's key; a wrong password said and not retried every 5 s | WM's network key | built | services/wifi-x51v/src/saved.rs, shell/today/src/oswifi.rs, apps/wireless/src/lib.rs |
+| Every key does something: the Wi-Fi page's Scan softkey rescans (it did nothing; on the one page it searched Bluetooth), HOW keys removed (the details say why) | the owner 2026-12-11 ("buttons do nothing") | built | apps/wireless/src/lib.rs |
 
 ## WM parity
 
@@ -178,10 +180,10 @@ be missing.
 | Each radio switched on and off in one place, its state shown | Wireless Manager | built | apps/wireless/src/lib.rs |
 | Wireless networks heard, with signal and security | Settings > Wi-Fi > Wireless Networks; Dell's Site list | built | apps/wireless/src/lib.rs |
 | A saved network joined by itself when heard | Wi-Fi's preferred networks | built | shell/today/src/oswifi.rs |
-| Rescan for networks on demand | Dell's Rescan | pending | |
-| Connect to a network by tap (Connect in its menu) | Wireless Networks' tap-and-hold Connect | pending | |
-| Disconnect from the network joined | Wireless Manager's button; Dell's Turn Off | pending | |
-| Remove a saved network's settings | tap-and-hold Remove Settings | pending | |
+| Rescan for networks on demand (ours: the Scan softkey) | Dell's Rescan | built | apps/wireless/src/lib.rs |
+| Connect to a network by tap (ours: JOIN; CONNECT after a disconnect) | Wireless Networks' tap-and-hold Connect | built | apps/wireless/src/lib.rs |
+| Disconnect from the network joined (ours: DISCONNECT) | Wireless Manager's button; Dell's Turn Off | built | apps/wireless/src/lib.rs |
+| Remove a saved network's settings (ours: FORGET) | tap-and-hold Remove Settings | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Add a network by hand: its name, hidden or not, its key | Add New; Network Key tab | pending | |
 | Authentication and encryption shown and chosen (Open, Shared, WPA, WPA2; WEP, TKIP, AES) | Network Key tab | pending | |
 | 802.1x network access with an EAP type | 802.1x tab | pending | |

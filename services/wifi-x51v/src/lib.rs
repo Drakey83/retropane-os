@@ -193,6 +193,7 @@ pub fn secret_wpa2(bss: &Bss, pass: &[u8]) -> Result<(Secret, &'static [u8]), Re
     Ok((Secret::Psk(pmk), &frame::STA_RSN[..]))
 }
 
+pub mod saved;
 #[cfg(target_os = "none")]
 mod x51v;
 #[cfg(target_os = "none")]

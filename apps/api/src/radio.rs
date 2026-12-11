@@ -11,6 +11,48 @@
 /// A PIN's most digits (Bluetooth's legacy PIN: 16 bytes).
 pub const PIN: usize = 16;
 
+/// A secret an ask carries (a PIN, a passphrase): its bytes as the
+/// array, but its `Debug` says only that something is there, so the OS's
+/// log line for every ask ("asked {a:?}") never writes it (the Bluetooth
+/// PIN went into the card log in full until 2026-12-11).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Hidden<T>(pub T);
+
+impl<T> core::fmt::Debug for Hidden<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
+impl<T> core::ops::Deref for Hidden<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// A network's longest passphrase (WPA's 63 characters).
+pub const PASS: usize = 63;
+
+/// The oldest ask in `queue` taken, its slot's bytes overwritten first so
+/// a passphrase or PIN it carried isn't left behind in the queue (taking
+/// an `Option` writes only its tag). Each queue an ask passes through
+/// takes it this way: the app's, the shell's, the OS's.
+pub fn take_ask(queue: &mut [Option<Ask>]) -> Option<Ask> {
+    let first = queue.first_mut()?;
+    let a = *first;
+    *first = Some(Ask::WifiSave {
+        name: [0; 32],
+        len: 0,
+        pass: Hidden([0; PASS]),
+        plen: 0,
+    });
+    core::hint::black_box(&*first);
+    *first = None;
+    queue.rotate_left(1);
+    a
+}
+
 /// What an app asks of the radios.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ask {
@@ -26,7 +68,7 @@ pub enum Ask {
         /// The service's number for the device.
         id: u8,
         /// The PIN.
-        pin: [u8; PIN],
+        pin: Hidden<[u8; PIN]>,
         /// Its length.
         len: u8,
     },
@@ -56,6 +98,35 @@ pub enum Ask {
     /// Leave the network joined (it stays saved: joined again when the
     /// switch next comes on).
     WifiLeave,
+    /// Join network `name` (the first `len` bytes) with `pass` (the first
+    /// `plen` bytes; none for an open network), kept sealed on the card
+    /// for next time (the app's JOIN, typed on the X51v): it is listened
+    /// for and joined when heard; [`Note::WifiJoined`] or
+    /// [`Note::WifiRefused`] follows.
+    WifiSave {
+        /// The network's name.
+        name: [u8; 32],
+        /// Its length.
+        len: u8,
+        /// The passphrase.
+        pass: Hidden<[u8; PASS]>,
+        /// Its length (0: open).
+        plen: u8,
+    },
+    /// Forget network `name` (the first `len` bytes): left if joined, its
+    /// passphrase removed from the card; never joined by itself again.
+    WifiForget {
+        /// The network's name.
+        name: [u8; 32],
+        /// Its length.
+        len: u8,
+    },
+    /// Join the saved network again after [`Ask::WifiLeave`]: it is
+    /// listened for and joined when heard.
+    WifiJoin,
+    /// Check the connection (the owner, 2026-12-11): the router pinged, a
+    /// name looked up, the internet pinged; [`Note::WifiChecked`] follows.
+    WifiCheck,
     /// The owner's answer to [`Note::FileOffered`]: keep the file, or not
     /// (R677).
     FileAnswer(bool),
@@ -64,6 +135,33 @@ pub enum Ask {
 /// The longest file name a [`Note::FileOffered`] carries (a longer one is
 /// cut, its end kept: the extension says what it is).
 pub const FILE_NAME: usize = 48;
+
+/// Why a join didn't begin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WifiWhy {
+    /// The network said no to the password (WPA2's handshake never
+    /// finished; WPA3's check failed): not tried again until asked.
+    WrongPassword,
+    /// The passphrase didn't make a key (wrong length or characters).
+    Passphrase,
+    /// The network's security isn't one this X51v joins.
+    Unsupported,
+    /// The card refused the saved file.
+    NotKept,
+    /// No key on the card to seal it with.
+    NoKey,
+}
+
+/// One question of the connection check.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hop {
+    /// Answered in this many ms.
+    Ms(u16),
+    /// No answer.
+    NoAnswer,
+    /// Not asked: an earlier one failed.
+    Skipped,
+}
 
 /// A network's lock, as its beacon names it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,6 +258,17 @@ pub enum Note {
     },
     /// Wi-Fi is no longer joined (left, out of range, or refused).
     WifiLeft,
+    /// A join refused before it began: why, in the app's words.
+    WifiRefused(WifiWhy),
+    /// The connection check's answers ([`Ask::WifiCheck`]).
+    WifiChecked {
+        /// The router's ping.
+        router: Hop,
+        /// A name looked up through the network's name server.
+        lookup: Hop,
+        /// The internet's ping (the name's address).
+        internet: Hop,
+    },
     /// A paired device forgotten ([`Ask::Forget`]): the paired rows shown
     /// are dropped, and the ones left come again as [`Note::Found`].
     Forgot,

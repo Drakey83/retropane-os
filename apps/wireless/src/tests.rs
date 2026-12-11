@@ -794,13 +794,26 @@ fn wifi_switch_scans_joins_and_leaves_through_the_os() {
         .position(|n| n.is_some_and(|n| n.joined))
         .unwrap() as u8;
     assert_eq!(w.addr, Some([192, 168, 1, 114]));
-    // LEAVE only on the joined network's details
+    // an open network's JOIN joins it at once, no password asked;
+    // LEAVE on the joined network's details
     let cafe = w
         .nets
         .iter()
         .position(|n| n.is_some_and(|n| n.name() == b"Cafe"))
         .unwrap() as u8;
     w.tap(Hit::NetKey(cafe));
+    let a = asks(&mut w);
+    let [radio::Ask::WifiSave { name, len: 4, plen: 0, .. }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_eq!(&name[..4], b"Cafe");
+    // the WEP network has nothing to press: the details say why
+    let old_i = w
+        .nets
+        .iter()
+        .position(|n| n.is_some_and(|n| n.name() == b"Old"))
+        .unwrap() as u8;
+    w.tap(Hit::NetKey(old_i));
     assert!(asks(&mut w).is_empty());
     w.tap(Hit::NetKey(i));
     assert_eq!(asks(&mut w), [radio::Ask::WifiLeave]);
@@ -1045,4 +1058,257 @@ fn a_keyboard_the_community_paired_says_known_to_work() {
     assert!(known(b"Kensington KEYFOLIO PRO"));
     assert!(!known(b"Freedom Pro"));
     assert!(!known(b"HB03"));
+}
+
+/// A Wireless page joined to "Home" at 192.168.1.138.
+fn joined_home(layout: Layout) -> Wireless {
+    let mut w = Wireless::new(layout, false, false);
+    w.tap(Hit::Switch(Radio::WiFi));
+    w.radio_note(net_note(b"Home", -50, radio::Lock::Wpa3, true));
+    w.radio_note(radio::Note::ScanDone);
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    w.radio_note(radio::Note::WifiJoined {
+        name,
+        len: 4,
+        addr: [192, 168, 1, 138],
+    });
+    asks(&mut w);
+    w
+}
+
+#[test]
+fn disconnect_and_check_are_one_tap_and_reached_by_both() {
+    for layout in [Layout::OnePage, Layout::Tabs] {
+        let mut w = joined_home(layout);
+        let seen = walk(&mut w);
+        assert!(seen.contains(&Hit::Link), "{layout:?}: DISCONNECT not reached");
+        assert!(seen.contains(&Hit::Check), "{layout:?}: CHECK not reached");
+        // CHECK: one ask, not repeated while it runs
+        tap_hit(&mut w, Hit::Check);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiCheck]);
+        tap_hit(&mut w, Hit::Check);
+        assert!(asks(&mut w).is_empty());
+        w.radio_note(radio::Note::WifiChecked {
+            router: radio::Hop::Ms(3),
+            lookup: radio::Hop::Ms(24),
+            internet: radio::Hop::Ms(19),
+        });
+        assert_eq!(w.check, Check::Done([radio::Hop::Ms(3), radio::Hop::Ms(24), radio::Hop::Ms(19)]));
+        // DISCONNECT, then the same row's CONNECT joins it again
+        tap_hit(&mut w, Hit::Link);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiLeave]);
+        w.radio_note(radio::Note::WifiLeft);
+        assert_eq!(w.check, Check::Idle);
+        draw(&mut w);
+        assert!(w.hits.find(Hit::Check).is_none(), "CHECK shown while not joined");
+        tap_hit(&mut w, Hit::Link);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiJoin]);
+        assert!(w.scanning);
+        let mut name = [0u8; 32];
+        name[..4].copy_from_slice(b"Home");
+        w.radio_note(radio::Note::WifiJoined {
+            name,
+            len: 4,
+            addr: [192, 168, 1, 138],
+        });
+        assert!(w.left.is_none());
+        tap_hit(&mut w, Hit::Link);
+        assert_eq!(asks(&mut w), [radio::Ask::WifiLeave], "{layout:?}");
+    }
+}
+
+#[test]
+fn no_connection_card_without_a_network_or_with_wi_fi_off() {
+    let mut w = Wireless::new(Layout::OnePage, false, false);
+    w.tap(Hit::Switch(Radio::WiFi));
+    draw(&mut w);
+    assert!(w.nav.find(Hit::Link).is_none());
+    let mut w = joined_home(Layout::OnePage);
+    w.tap(Hit::Switch(Radio::WiFi));
+    draw(&mut w);
+    assert!(w.nav.find(Hit::Link).is_none());
+    assert!(w.nav.find(Hit::Check).is_none());
+}
+
+#[test]
+fn the_check_says_where_the_path_stopped() {
+    use radio::Hop::{Ms, NoAnswer, Skipped};
+    let say = |h| {
+        let mut t = [0u8; 80];
+        let n = check_words(h, &mut t);
+        String::from_utf8(t[..n].to_vec()).unwrap()
+    };
+    assert_eq!(say([Ms(3), Ms(24), Ms(19)]), "Router 3 ms, name 24 ms, internet 19 ms");
+    assert_eq!(say([Ms(3), Ms(24), NoAnswer]), "Router 3 ms, name 24 ms, no answer from the internet");
+    assert_eq!(say([Ms(3), NoAnswer, Skipped]), "Router 3 ms, no answer from the name server");
+    assert_eq!(say([NoAnswer, Skipped, Skipped]), "No answer from the router");
+    assert_eq!(say([Skipped, Skipped, Skipped]), "Not connected");
+    assert_eq!(say([Ms(65535), Ms(0), Ms(1000)]), "Router 65535 ms, name 0 ms, internet 1000 ms");
+}
+
+/// A page with Wi-Fi on hearing "Home" (WPA3, not saved) and "Mine"
+/// (saved, not joined).
+fn hearing() -> Wireless {
+    let mut w = Wireless::new(Layout::OnePage, false, false);
+    w.tap(Hit::Switch(Radio::WiFi));
+    w.radio_note(net_note(b"Home", -50, radio::Lock::Wpa3, false));
+    w.radio_note(net_note(b"Mine", -60, radio::Lock::Wpa2, true));
+    w.radio_note(radio::Note::ScanDone);
+    asks(&mut w);
+    w
+}
+
+fn net_i(w: &Wireless, name: &[u8]) -> u8 {
+    w.nets
+        .iter()
+        .position(|n| n.is_some_and(|n| n.name() == name))
+        .unwrap() as u8
+}
+
+fn type_in(w: &mut Wireless, s: &[u8]) {
+    for &c in s {
+        w.event(Event::Char(c), &ctx());
+    }
+}
+
+#[test]
+fn join_types_a_password_shows_it_on_ask_and_never_logs_it() {
+    let mut w = hearing();
+    let home = net_i(&w, b"Home");
+    tap_hit(&mut w, Hit::Net(home));
+    tap_hit(&mut w, Hit::NetKey(home));
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Password));
+    assert_eq!(w.softkeys(), ("", "Cancel"));
+    // the D-pad and the stylus reach the field, SHOW and JOIN
+    let seen = walk(&mut w);
+    for h in [Hit::JoinField, Hit::JoinShow, Hit::JoinGo] {
+        assert!(seen.contains(&h), "{h:?} not reached: {seen:?}");
+    }
+    // under 8 characters JOIN and DONE do nothing
+    type_in(&mut w, b"short");
+    tap_hit(&mut w, Hit::JoinGo);
+    w.event(Event::Done, &ctx());
+    assert!(asks(&mut w).is_empty());
+    assert!(w.joining.is_some());
+    type_in(&mut w, b"er pass");
+    w.event(Event::Delete, &ctx());
+    type_in(&mut w, b"s!");
+    // dots until SHOW
+    assert!(!w.joining.unwrap().show);
+    tap_hit(&mut w, Hit::JoinShow);
+    assert!(w.joining.unwrap().show);
+    w.event(Event::Done, &ctx());
+    let a = asks(&mut w);
+    let [radio::Ask::WifiSave { name, len: 4, pass, plen }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_eq!(&name[..4], b"Home");
+    assert_eq!(&pass[..usize::from(plen)], b"shorter pass!");
+    // the OS's log line for an ask ("asked {a:?}") never holds it
+    let logged = format!("{:?}", a[0]);
+    assert!(!logged.contains("115") && !logged.contains("short"), "{logged}");
+    assert!(logged.contains("<hidden>"), "{logged}");
+    // the page closed, its copy wiped; the connection card says joining
+    assert!(w.joining.is_none());
+    assert_eq!(w.trying.map(|t| t.len), Some(4));
+    assert_eq!(w.keyboard(), None);
+    draw(&mut w);
+    assert!(w.nav.find(Hit::Link).is_some(), "CANCEL while joining");
+}
+
+#[test]
+fn a_wrong_password_is_said_and_try_again_asks_it_once_more() {
+    let mut w = hearing();
+    let home = net_i(&w, b"Home");
+    tap_hit(&mut w, Hit::Net(home));
+    tap_hit(&mut w, Hit::NetKey(home));
+    type_in(&mut w, b"not the one");
+    tap_hit(&mut w, Hit::JoinGo);
+    assert_eq!(asks(&mut w).len(), 1);
+    w.radio_note(radio::Note::WifiLeft);
+    w.radio_note(radio::Note::WifiRefused(radio::WifiWhy::WrongPassword));
+    assert_eq!(w.refused, Some(radio::WifiWhy::WrongPassword));
+    // TRY AGAIN: the password page again, empty
+    tap_hit(&mut w, Hit::Link);
+    let j = w.joining.expect("the page again");
+    assert_eq!(j.plen, 0);
+    assert_eq!(j.net.name(), b"Home");
+    // Cancel closes it, nothing asked
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert!(w.joining.is_none());
+    assert!(asks(&mut w).is_empty());
+}
+
+#[test]
+fn cancel_while_joining_forgets_it() {
+    let mut w = hearing();
+    let home = net_i(&w, b"Home");
+    tap_hit(&mut w, Hit::Net(home));
+    tap_hit(&mut w, Hit::NetKey(home));
+    type_in(&mut w, b"12345678");
+    tap_hit(&mut w, Hit::JoinGo);
+    asks(&mut w);
+    tap_hit(&mut w, Hit::Link);
+    let a = asks(&mut w);
+    assert!(matches!(a[..], [radio::Ask::WifiForget { len: 4, .. }]), "{a:?}");
+    assert!(w.trying.is_none());
+}
+
+#[test]
+fn forget_on_a_saved_network_asks_the_os_and_drops_its_mark() {
+    let mut w = hearing();
+    let mine = net_i(&w, b"Mine");
+    tap_hit(&mut w, Hit::Net(mine));
+    tap_hit(&mut w, Hit::NetKey(mine));
+    let a = asks(&mut w);
+    let [radio::Ask::WifiForget { name, len: 4 }] = a[..] else {
+        panic!("{a:?}")
+    };
+    assert_eq!(&name[..4], b"Mine");
+    assert!(!w.nets[usize::from(mine)].unwrap().saved);
+}
+
+#[test]
+fn scan_rescans_networks_and_find_searches_devices() {
+    let mut w = hearing();
+    assert_eq!(w.softkeys().0, "Scan");
+    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(asks(&mut w), [radio::Ask::WifiScan]);
+    assert!(w.scanning);
+    // Wi-Fi off: Scan switches it on
+    let mut w = Wireless::new(Layout::Tabs, false, false);
+    assert_eq!(w.softkeys().0, "Scan");
+    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    // layout B's Bluetooth page: Find
+    w.tap(Hit::Chip(Radio::Bluetooth));
+    asks(&mut w);
+    assert_eq!(w.softkeys().0, "Find");
+    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert!(asks(&mut w).contains(&radio::Ask::Search));
+}
+
+#[test]
+fn taking_an_ask_empties_its_slot_and_keeps_the_order() {
+    let mut q = [None; 4];
+    let mut p = radio::Hidden([0u8; radio::PASS]);
+    p.0[..8].copy_from_slice(b"secret!!");
+    q[0] = Some(radio::Ask::WifiSave {
+        name: [b'n'; 32],
+        len: 1,
+        pass: p,
+        plen: 8,
+    });
+    q[1] = Some(radio::Ask::WifiScan);
+    let a = radio::take_ask(&mut q);
+    assert!(matches!(a, Some(radio::Ask::WifiSave { plen: 8, .. })));
+    assert_eq!(q[0], Some(radio::Ask::WifiScan));
+    // the slot it left is empty and last (its bytes overwritten by a
+    // zeroed save before it was emptied: unsafe code would be needed to
+    // read them back, and the crate forbids it)
+    assert_eq!(q[3], None);
+    assert_eq!(radio::take_ask(&mut q), Some(radio::Ask::WifiScan));
+    assert_eq!(radio::take_ask(&mut q), None);
+    assert_eq!(radio::take_ask(&mut []), None);
 }

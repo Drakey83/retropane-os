@@ -476,7 +476,11 @@ def scope_problems(app, sheet, strict):
 # Code that is an app or an OS feature with a Windows Mobile counterpart:
 # a commit touching it needs its row in app-scope.md's registry (Wireless
 # shipped with none, 2026-12-11, and no rule reached it).
-APP_ROOTS = ("apps/", "shell/core/src/apps/", "shell/core/src/weather_app.rs")
+# Where apps live: their own programs under apps/ since 2026-11-14, and
+# Weather's page in the shell. shell/core/src/apps/ is the organiser's
+# shared store and reminders, not an app (it refused Wireless's commit,
+# 2026-12-11).
+APP_ROOTS = ("apps/", "shell/core/src/weather_app.rs")
 NOT_APPS = ("apps/api/", "apps/README.md")
 
 
@@ -1163,6 +1167,9 @@ def scope_self_test():
                 if scope_verdict({"apps/api/src/radio.rs"}) is not None:
                     bad += 1
                     print("WRONG scope case: the app API is not an app")
+                if scope_verdict({"shell/core/src/apps/mod.rs"}) is not None:
+                    bad += 1
+                    print("WRONG scope case: the organiser's store is not an app")
     REPO = saved
     return bad
 

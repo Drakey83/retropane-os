@@ -235,6 +235,9 @@ pub enum Field {
     Link,
     /// A typed line read by a parser (quick add, search): no capitals.
     Line,
+    /// A password: no capitals, no suggestions, nothing learned from it;
+    /// the program shows dots unless asked to show it.
+    Password,
 }
 
 /// What the shell should do after an event.

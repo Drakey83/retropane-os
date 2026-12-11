@@ -526,9 +526,7 @@ impl Shell {
     /// Wireless app's switch, search and pairing), taken: the OS's radio
     /// service does it in its own loop and answers by [`Shell::radio_note`].
     pub fn take_radio_ask(&mut self) -> Option<rp_app::radio::Ask> {
-        let a = self.apps.radio[0].take();
-        self.apps.radio.rotate_left(1);
-        a
+        rp_app::radio::take_ask(&mut self.apps.radio)
     }
 
     /// A program's Sound row tapped (R411 "tap to hear"): its tone once,

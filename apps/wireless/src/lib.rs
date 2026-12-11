@@ -226,6 +226,100 @@ pub enum Hit {
     PairKey(PairKey),
     /// A key on the incoming file's part (R677).
     File(FileKey),
+    /// The connection card's DISCONNECT (joined) or CONNECT (left).
+    Link,
+    /// The connection card's CHECK.
+    Check,
+    /// The password page's field (the keyboard to it).
+    JoinField,
+    /// The password page's SHOW or HIDE.
+    JoinShow,
+    /// The password page's JOIN.
+    JoinGo,
+}
+
+/// A network being joined from its JOIN: its password typed on the X51v
+/// (Windows Mobile's network key, typed once and kept).
+#[derive(Clone, Copy)]
+struct Joining {
+    net: Net,
+    pass: [u8; radio::PASS],
+    plen: u8,
+    /// The password shown, not dots.
+    show: bool,
+}
+
+impl Joining {
+    /// Whether JOIN can go: 8 to 63 characters (WPA's rule).
+    fn ready(&self) -> bool {
+        (8..=radio::PASS).contains(&usize::from(self.plen))
+    }
+
+    /// The password's bytes wiped.
+    fn wipe(&mut self) {
+        self.pass = [0; radio::PASS];
+        self.plen = 0;
+        core::hint::black_box(&self.pass);
+    }
+}
+
+/// The connection check as the app shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Check {
+    /// Not asked since the join.
+    Idle,
+    /// Asked; the answers not back.
+    Running,
+    /// The answers.
+    Done([radio::Hop; 3]),
+}
+
+/// `ip` as dotted decimal in `out`: its length.
+fn dotted(ip: [u8; 4], out: &mut [u8; 16]) -> usize {
+    let mut m = 0;
+    for (j, v) in ip.iter().enumerate() {
+        if j > 0 {
+            out[m] = b'.';
+            m += 1;
+        }
+        let mut t = [0u8; 4];
+        let digits = dec(*v, &mut t);
+        out[m..m + digits.len()].copy_from_slice(digits);
+        m += digits.len();
+    }
+    m
+}
+
+/// The check's answers in words: each hop's time, or where it stopped
+/// ("Router 3 ms, name 24 ms, internet 19 ms"; "Router 3 ms, no name
+/// server answer").
+fn check_words(h: [radio::Hop; 3], out: &mut [u8; 80]) -> usize {
+    use radio::Hop;
+    if h[0] == Hop::Skipped {
+        return join(out, &[b"Not connected"]);
+    }
+    let names: [&[u8]; 3] = [b"Router ", b"name ", b"internet "];
+    let fails: [&[u8]; 3] = [
+        b"No answer from the router",
+        b"no answer from the name server",
+        b"no answer from the internet",
+    ];
+    let mut n = 0;
+    for (i, hop) in h.iter().enumerate() {
+        if i > 0 && *hop != Hop::Skipped {
+            n += join(&mut out[n..], &[b", "]);
+        }
+        match hop {
+            Hop::Ms(ms) => {
+                let mut t = [0u8; 8];
+                let d = dec16(*ms, &mut t);
+                n += join(&mut out[n..], &[names[i], d, b" ms"]);
+            }
+            Hop::NoAnswer => n += join(&mut out[n..], &[fails[i]]),
+            Hop::Skipped => {}
+        }
+    }
+    n
 }
 
 /// Networks and devices kept at most.
@@ -275,6 +369,17 @@ pub struct Wireless {
     scanning: bool,
     /// The joined network's address.
     addr: Option<[u8; 4]>,
+    /// The saved network left by DISCONNECT (its name): CONNECT joins it
+    /// again.
+    left: Option<Net>,
+    /// The connection check.
+    check: Check,
+    /// JOIN's password page, open.
+    joining: Option<Joining>,
+    /// A network asked joined (JOIN), until it joins or is refused.
+    trying: Option<Net>,
+    /// Why the last join didn't happen, until the next join.
+    refused: Option<radio::WifiWhy>,
     /// The clock's minute at the last note (a join's "since").
     minute: u16,
     /// The hero's way (R681) and its gauge's picture.
@@ -380,6 +485,24 @@ fn dec(v: u8, out: &mut [u8; 4]) -> &[u8] {
     &out[..=n]
 }
 
+/// `v` in decimal in `out`.
+fn dec16(v: u16, out: &mut [u8; 8]) -> &[u8] {
+    let mut t = [0u8; 5];
+    let mut k = 5;
+    let mut v = v;
+    loop {
+        k -= 1;
+        t[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = 5 - k;
+    out[..n].copy_from_slice(&t[k..]);
+    &out[..n]
+}
+
 /// A percent as digits.
 fn percent(v: u8, out: &mut [u8; 4]) -> &[u8] {
     let v = v.min(100);
@@ -429,6 +552,11 @@ impl Wireless {
             test_owed: None,
             scanning: false,
             addr: None,
+            left: None,
+            check: Check::Idle,
+            joining: None,
+            trying: None,
+            refused: None,
             minute: 0,
             hero: Hero::Gauge,
             gauge: None,
@@ -740,6 +868,193 @@ impl Wireless {
         y
     }
 
+    /// JOIN: `net` with `pass`, kept sealed by the OS for next time.
+    fn join_now(&mut self, net: Net, pass: &[u8]) {
+        let mut p = radio::Hidden([0u8; radio::PASS]);
+        let n = pass.len().min(radio::PASS);
+        p.0[..n].copy_from_slice(&pass[..n]);
+        self.ask(radio::Ask::WifiSave {
+            name: net.name,
+            len: net.len,
+            pass: p,
+            plen: n as u8,
+        });
+        p.0 = [0; radio::PASS];
+        core::hint::black_box(&p);
+        self.trying = Some(net);
+        self.refused = None;
+        self.left = None;
+        self.open = None;
+        self.scanning = true;
+    }
+
+    /// The password page's JOIN (or the keyboard's DONE).
+    fn join_typed(&mut self) {
+        let Some(mut j) = self.joining else { return };
+        if !j.ready() {
+            return;
+        }
+        self.joining = None;
+        self.join_now(j.net, &j.pass[..usize::from(j.plen)]);
+        j.wipe();
+    }
+
+    /// The password page closed, its password wiped.
+    fn join_cancel(&mut self) {
+        if let Some(mut j) = self.joining.take() {
+            j.wipe();
+        }
+    }
+
+    /// JOIN's password page: the network, the password (dots unless
+    /// SHOW), SHOW and JOIN, each on its own row.
+    fn join_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
+        let Some(j) = self.joining else { return y };
+        let card = self.card(f, cx, y, 3);
+        let sec: &[u8] = match j.net.security {
+            Security::Wpa3 => b"WPA3: its password once; kept sealed on this X51v",
+            _ => b"WPA2: its password once; kept sealed on this X51v",
+        };
+        if let Some(r) = card.and_then(|c| c.row(0)) {
+            kit::row_words(f, cx, r, 0, j.net.name(), sec, b"", DIM);
+        }
+        if let Some(r) = card.and_then(|c| c.row(1)) {
+            let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
+            kit::pressed(f, cx, field);
+            let n = usize::from(j.plen);
+            let dots = [b'*'; radio::PASS];
+            let shown: &[u8] = if j.show { &j.pass[..n] } else { &dots[..n] };
+            let (tx, room) = (field.x + 10, field.w - 20);
+            if n == 0 {
+                kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"Password");
+            } else {
+                kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, shown, room);
+            }
+            let cw = cx.fonts.ui.width(shown).min(room);
+            f.push(Cmd::Fill {
+                r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
+                color: FOCUS,
+            });
+        }
+        self.target(Hit::JoinField, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+        if let Some(r) = card.and_then(|c| c.row(2)) {
+            let mut c = [0u8; 48];
+            let n = join(
+                &mut c,
+                &[match j.plen {
+                    0..=7 => b"At least 8 characters" as &[u8],
+                    _ => b"DONE or JOIN joins it",
+                }],
+            );
+            let w = Rect::new(r.x, r.y, r.w - 236, r.h);
+            kit::row_words(f, cx, w, 0, if j.show { b"Shown" } else { b"Hidden" }, &c[..n], b"", DIM);
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 232, r.y + 9, 96, 34),
+                if j.show { b"HIDE" } else { b"SHOW" },
+                false,
+            );
+            kit::gel(f, cx, Rect::new(r.x + r.w - 128, r.y + 9, 116, 34), b"JOIN", j.ready());
+        }
+        let ky = y + 4 + 2 * i32::from(kit::ROW);
+        self.target(Hit::JoinShow, Rect::new(MARGIN, 0, WIDE - 124, kit::ROW), ky);
+        self.target(Hit::JoinGo, Rect::new(MARGIN + WIDE - 124, 0, 124, kit::ROW), ky);
+        y + i32::from(3 * kit::ROW + 8) + 10
+    }
+
+    /// The network joined, if any.
+    fn joined_net(&self) -> Option<Net> {
+        self.nets.iter().flatten().find(|n| n.joined).copied()
+    }
+
+    /// DISCONNECT: the network left, kept for CONNECT.
+    fn disconnect(&mut self) {
+        self.left = self.joined_net();
+        self.ask(radio::Ask::WifiLeave);
+    }
+
+    /// The connection card (the owner, 2026-12-11: "the wifi said it was
+    /// working but i have no way to check it", "there should also be an
+    /// easy way to disconnect"): the network joined and DISCONNECT, then
+    /// CHECK and its three answers; after a DISCONNECT, CONNECT. Each key
+    /// on its own row, the D-pad's Down reaching each.
+    fn link_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
+        let joined = self.joined_net();
+        let Some(net) = joined.or(self.trying).or(self.left).filter(|_| self.wifi) else {
+            return y;
+        };
+        let trying = joined.is_none() && self.trying.is_some();
+        let rows = if joined.is_some() { 2 } else { 1 };
+        let card = self.card(f, cx, y, rows);
+        let mut a = [0u8; 64];
+        let note: &[u8] = match (joined, self.addr) {
+            (Some(_), Some(ip)) => {
+                let mut d = [0u8; 16];
+                let m = dotted(ip, &mut d);
+                let n = join(&mut a, &[b"Connected, address ", &d[..m]]);
+                &a[..n]
+            }
+            (Some(_), None) => b"Connected",
+            (None, _) if trying => match self.refused {
+                Some(radio::WifiWhy::WrongPassword) => b"Not joined: the network said the password is wrong",
+                Some(radio::WifiWhy::Passphrase) => b"Not joined: a password is 8 to 63 characters",
+                Some(radio::WifiWhy::Unsupported) => b"Not joined: its security isn't one this X51v speaks",
+                Some(radio::WifiWhy::NotKept) => b"Not joined: the card couldn't keep it",
+                Some(radio::WifiWhy::NoKey) => b"Not joined: no key to seal it with yet",
+                None => b"Joining: listening for it, then the password",
+            },
+            (None, _) if self.scanning => b"Connecting...",
+            (None, _) => b"Disconnected: CONNECT joins it again",
+        };
+        if let Some(r) = card.and_then(|c| c.row(0)) {
+            let words = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, words, 0, net.name(), note, b"", DIM);
+            let key: &[u8] = match (joined.is_some(), trying, self.refused.is_some()) {
+                (true, ..) => b"DISCONNECT",
+                (false, true, true) => b"TRY AGAIN",
+                (false, true, false) => b"CANCEL",
+                _ => b"CONNECT",
+            };
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                key,
+                joined.is_none(),
+            );
+        }
+        self.target(Hit::Link, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        if joined.is_some() {
+            let mut t = [0u8; 80];
+            let words: &[u8] = match self.check {
+                Check::Idle => b"Router, a name lookup, the internet",
+                Check::Running => b"Checking...",
+                Check::Done(h) => {
+                    let n = check_words(h, &mut t);
+                    &t[..n]
+                }
+            };
+            if let Some(r) = card.and_then(|c| c.row(1)) {
+                let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+                kit::row_words(f, cx, w, 0, b"Connection check", words, b"", DIM);
+                kit::gel(
+                    f,
+                    cx,
+                    Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                    b"CHECK",
+                    self.check != Check::Running,
+                );
+            }
+            self.target(
+                Hit::Check,
+                Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                y + 4 + i32::from(kit::ROW),
+            );
+        }
+        y + i32::from(rows * kit::ROW + 8) + 10
+    }
+
     /// The networks: the joined and saved first, then by signal.
     fn nets_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
         if !self.wifi {
@@ -792,12 +1107,16 @@ impl Wireless {
                 if let Some(r) = card.and_then(|c| c.row(row)) {
                     self.net_detail(f, cx, r, &net);
                 }
+                // a key only where it does something (a network this X51v
+                // can't join says why, with nothing to press)
                 let ky = y + 4 + i32::from(row * kit::ROW);
-                self.target(
-                    Hit::NetKey(i),
-                    Rect::new(MARGIN + WIDE - 120, 0, 120, kit::ROW),
-                    ky,
-                );
+                if net.fit == Fit::Joins || net.joined {
+                    self.target(
+                        Hit::NetKey(i),
+                        Rect::new(MARGIN + WIDE - 120, 0, 120, kit::ROW),
+                        ky,
+                    );
+                }
                 row += 1;
             }
         }
@@ -857,44 +1176,37 @@ impl Wireless {
         };
         if let Some(a) = self.addr.filter(|_| net.joined) {
             let mut d = [0u8; 16];
-            let mut m = 0;
-            for (j, v) in a.iter().enumerate() {
-                if j > 0 {
-                    d[m] = b'.';
-                    m += 1;
-                }
-                let mut t = [0u8; 4];
-                let digits = dec(*v, &mut t);
-                d[m..m + digits.len()].copy_from_slice(digits);
-                m += digits.len();
-            }
+            let m = dotted(a, &mut d);
             k += join(&mut since[k..], &[b", ", &d[..m]]);
         }
         let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
-            (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates", b"HOW"),
-            (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
-            (Fit::NoSuite, ..) => (b"It needs an account sign-in: not on this X51v", b"HOW"),
+            (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates to join it", b""),
+            (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 or WPA3 to join it", b""),
+            (Fit::NoSuite, ..) => (b"It needs an account sign-in: not on this X51v", b""),
             (Fit::Joins, true, _) => (&since[..k], b"LEAVE"),
             (Fit::Joins, false, true) => (b"Joins by itself when near", b"FORGET"),
             (Fit::Joins, false, false) => (b"Its password once; kept on this X51v", b"JOIN"),
         };
+        let room = if key.is_empty() { 0 } else { 112 };
         kit::row_words(
             f,
             cx,
-            Rect::new(r.x, r.y, r.w - 112, r.h),
+            Rect::new(r.x, r.y, r.w - room, r.h),
             12,
             note,
             b"",
             b"",
             DIM,
         );
-        kit::gel(
-            f,
-            cx,
-            Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
-            key,
-            key == b"JOIN",
-        );
+        if !key.is_empty() {
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+                key,
+                key == b"JOIN",
+            );
+        }
     }
 
     /// The devices: paired first, then found; and "find devices".
@@ -1108,8 +1420,87 @@ impl Wireless {
                 }
             }
             Hit::NetKey(i) => {
-                if self.nets[usize::from(i)].is_some_and(|n| n.joined) {
-                    self.ask(radio::Ask::WifiLeave);
+                let Some(net) = self.nets[usize::from(i)] else {
+                    return Reply::Redraw;
+                };
+                match (net.fit, net.joined, net.saved) {
+                    (_, true, _) => self.disconnect(),
+                    // FORGET: never joined by itself again
+                    (_, false, true) => {
+                        self.ask(radio::Ask::WifiForget {
+                            name: net.name,
+                            len: net.len,
+                        });
+                        if let Some(n) = self.nets[usize::from(i)].as_mut() {
+                            n.saved = false;
+                        }
+                        if self.left.is_some_and(|l| l.name() == net.name()) {
+                            self.left = None;
+                        }
+                        self.open = None;
+                    }
+                    (Fit::Joins, false, false) if net.security == Security::Open => {
+                        self.join_now(net, &[]);
+                    }
+                    (Fit::Joins, false, false) => {
+                        self.joining = Some(Joining {
+                            net,
+                            pass: [0; radio::PASS],
+                            plen: 0,
+                            show: false,
+                        });
+                        self.focus.clear();
+                        self.list.top();
+                    }
+                    // not joinable: the details say why; no key
+                    _ => {}
+                }
+            }
+            Hit::JoinField => {}
+            Hit::JoinShow => {
+                if let Some(j) = self.joining.as_mut() {
+                    j.show = !j.show;
+                }
+            }
+            Hit::JoinGo => self.join_typed(),
+            Hit::Link => {
+                if self.joined_net().is_some() {
+                    self.disconnect();
+                } else if let Some(t) = self.trying {
+                    if self.refused.is_some() {
+                        // TRY AGAIN: the password page again (an open
+                        // network straight away)
+                        self.refused = None;
+                        if t.security == Security::Open {
+                            self.join_now(t, &[]);
+                        } else {
+                            self.joining = Some(Joining {
+                                net: t,
+                                pass: [0; radio::PASS],
+                                plen: 0,
+                                show: false,
+                            });
+                            self.focus.clear();
+                            self.list.top();
+                        }
+                    } else {
+                        // CANCEL a join under way: never joined, so not kept
+                        self.ask(radio::Ask::WifiForget {
+                            name: t.name,
+                            len: t.len,
+                        });
+                        self.trying = None;
+                        self.scanning = false;
+                    }
+                } else if self.left.is_some() {
+                    self.ask(radio::Ask::WifiJoin);
+                    self.scanning = true;
+                }
+            }
+            Hit::Check => {
+                if self.joined_net().is_some() && self.check != Check::Running {
+                    self.check = Check::Running;
+                    self.ask(radio::Ask::WifiCheck);
                 }
             }
             Hit::Switch(Radio::Bluetooth) => {
@@ -1233,14 +1624,24 @@ impl Wireless {
                 });
                 Reply::Redraw
             }
+            Key::SoftRight if self.joining.is_some() => {
+                self.join_cancel();
+                Reply::Redraw
+            }
             Key::SoftRight => Reply::Close,
-            // Find on the Bluetooth page
+            // Find on layout B's Bluetooth page
             Key::SoftLeft
                 if self.pairing.is_none()
                     && self.offer.is_none()
-                    && (self.layout == Layout::OnePage || self.tab == Radio::Bluetooth) =>
+                    && self.layout == Layout::Tabs
+                    && self.tab == Radio::Bluetooth =>
             {
                 self.search();
+                Reply::Redraw
+            }
+            // Scan: the networks heard again (Wi-Fi switched on first)
+            Key::SoftLeft if self.pairing.is_none() && self.offer.is_none() && self.joining.is_none() => {
+                self.rescan();
                 Reply::Redraw
             }
             Key::SoftLeft | Key::App => Reply::Nothing,
@@ -1299,6 +1700,9 @@ impl Program for Wireless {
         if self.offer.is_some() {
             return ("", if self.offer_over() { "Done" } else { "Decline" });
         }
+        if self.joining.is_some() {
+            return ("", "Cancel");
+        }
         if self.pairing.is_some() {
             return (
                 "",
@@ -1311,12 +1715,18 @@ impl Program for Wireless {
         }
         match (self.layout, self.tab) {
             (Layout::Tabs, Radio::Bluetooth) => ("Find", "Done"),
+            // Scan rescans the networks (Dell's Rescan); Bluetooth's FIND
+            // is its own row on the one page
             _ => ("Scan", "Done"),
         }
     }
 
     fn accent(&self) -> Option<Argb> {
         Some(tint::WEATHER)
+    }
+
+    fn keyboard(&self) -> Option<rp_app::Field> {
+        self.joining.map(|_| rp_app::Field::Password)
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
@@ -1387,13 +1797,25 @@ impl Program for Wireless {
                 y = self.pair_part(f, cx, y);
                 continue;
             }
+            if r == Radio::WiFi && self.joining.is_some() {
+                // JOIN's password takes the Wi-Fi page, as pairing does
+                // Bluetooth's
+                if self.layout == Layout::OnePage {
+                    y = self.radio_part(f, cx, y, r);
+                }
+                y = self.join_part(f, cx, y);
+                continue;
+            }
             // the hero over its radio's page (layout A: one, over both)
             if self.layout == Layout::Tabs || r == Radio::WiFi {
                 y = self.hero_part(f, cx, y, r);
             }
             y = self.radio_part(f, cx, y, r);
             y = match r {
-                Radio::WiFi => self.nets_part(f, cx, y),
+                Radio::WiFi => {
+                    let y = self.link_part(f, cx, y);
+                    self.nets_part(f, cx, y)
+                }
                 Radio::Bluetooth => self.devs_part(f, cx, y),
             };
         }
@@ -1404,9 +1826,7 @@ impl Program for Wireless {
     }
 
     fn radio_ask(&mut self) -> Option<radio::Ask> {
-        let a = self.asks[0].take();
-        self.asks.rotate_left(1);
-        a
+        radio::take_ask(&mut self.asks)
     }
 
     fn radio(&mut self, n: radio::Note, cx: &Ctx) -> Reply {
@@ -1435,6 +1855,29 @@ impl Program for Wireless {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if let Event::Key(k) = e {
             return self.key(k);
+        }
+        if let Some(j) = self.joining.as_mut() {
+            match e {
+                Event::Char(c) => {
+                    if usize::from(j.plen) < radio::PASS && (0x20..0x7F).contains(&c) {
+                        j.pass[usize::from(j.plen)] = c;
+                        j.plen += 1;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    if j.plen > 0 {
+                        j.plen -= 1;
+                        j.pass[usize::from(j.plen)] = 0;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.join_typed();
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
         }
         if let Event::PenDown { x, y } = e
             && let Some(h @ Hit::Chip(_)) = self.hits.at(x, y)
@@ -1629,9 +2072,21 @@ impl Wireless {
         self.paged = Some(key);
         self.ask(radio::Ask::Pair {
             id: d.id,
-            pin: p,
+            pin: radio::Hidden(p),
             len: len as u8,
         });
+    }
+
+    /// Scan: the networks heard again, Wi-Fi switched on first if off.
+    fn rescan(&mut self) {
+        if self.wifi {
+            self.ask(radio::Ask::WifiScan);
+        } else {
+            self.wifi = true;
+            self.ask(radio::Ask::WifiPower(true));
+        }
+        self.scan_begins();
+        self.scanning = true;
     }
 
     /// Looks for devices in pairing mode (the radio switched on first).
@@ -1744,11 +2199,32 @@ impl Wireless {
                 self.joined(name, self.minute);
                 self.addr = Some(addr);
                 self.scanning = false;
+                self.left = None;
+                self.check = Check::Idle;
+                self.trying = None;
+                self.refused = None;
+            }
+            radio::Note::WifiRefused(why) => {
+                self.refused = Some(why);
+                self.scanning = false;
+                // the network the password was for: not saved after all
+                if let Some(t) = self.trying.or(self.left)
+                    && why == radio::WifiWhy::WrongPassword
+                {
+                    self.left = None;
+                    self.trying = Some(t);
+                }
             }
             radio::Note::WifiLeft => {
                 self.joined(b"", 0);
                 self.addr = None;
+                self.check = Check::Idle;
             }
+            radio::Note::WifiChecked {
+                router,
+                lookup,
+                internet,
+            } => self.check = Check::Done([router, lookup, internet]),
             radio::Note::FileOffered {
                 from,
                 from_len,

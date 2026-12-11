@@ -3775,7 +3775,13 @@ mod image {
                     bt_file_answer(b, yes, shell, card, now);
                 }
             }
-            Ask::WifiPower(_) | Ask::WifiScan | Ask::WifiLeave => {}
+            Ask::WifiPower(_)
+            | Ask::WifiScan
+            | Ask::WifiLeave
+            | Ask::WifiJoin
+            | Ask::WifiCheck
+            | Ask::WifiSave { .. }
+            | Ask::WifiForget { .. } => {}
         }
     }
 
@@ -4257,12 +4263,6 @@ mod image {
 
     /// Wi-Fi's slot.
     static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
-
-    impl crate::oswifi::Files for OsFiles<'_> {
-        fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
-            rp_bt::bonds::Keep::read(self, path, buf)
-        }
-    }
 
     /// Wi-Fi once round the loop (R681): the Wireless app's asks (taken
     /// here when Bluetooth isn't there to read the queue), then the

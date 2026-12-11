@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arp;
+pub mod check;
 pub mod dhcp;
 pub mod dns;
 pub mod ip;
