@@ -824,3 +824,303 @@ impl Stream {
         self.steer.lagging(behind);
     }
 }
+
+/// Each headset's music level, learned between plays (ADR-0033 M2).
+///
+/// Rule 0. Android fixes one rate for every basic-rate headset (229 kbps,
+/// bitpool 33) and never moves it; PipeWire starts at the top and steps
+/// down mid-song when its socket backs up. Neither fits every headset:
+/// the A50 cut out at 33 in its slow spells (bta2dp-0037, -0040), and it
+/// glitched at every change of level mid-song (bta2dp-0039: about twenty
+/// changes, nothing skipped, the owner heard each as a cut-out). Ours
+/// holds one level for a whole play and learns each headset's own best
+/// between plays: two plays in a row clean with room to spare (no
+/// four-second piece with sends waiting [`ROOM_PCT`] or more) earn one
+/// step up; a clean play without that room holds; a step up that fell
+/// behind goes straight back to the level that played clean and waits
+/// [`AFTER_FAILED_STEP`] clean plays before trying it again (a probe each
+/// few plays would be a play with cut-outs each few plays); a play that
+/// fell behind at a level it had held (the air changed) steps two down. Every headset settles
+/// at the highest level its own radio carries steadily, kept with its
+/// pairing (`bonds::Bond::level`), and a new one starts at
+/// [`START_BITPOOL`].
+pub mod level {
+    /// A headset's first play: 28 (195 kbps at 44.1 kHz joint stereo),
+    /// the level the A50 played clean on the X51v's basic-rate radio
+    /// (bta2dp-0035), where Android's 33 cut out (bta2dp-0037) and Windows
+    /// Mobile's 39 skipped "like every 2 seconds" (the owner, 2026-12-10).
+    /// A headset whose link carries more climbs from here.
+    pub const START_BITPOOL: u8 = 28;
+    /// The lowest a headset is taken to (19, about 150 kbps: still
+    /// clearly better than a phone call).
+    pub const FLOOR: u8 = 19;
+    /// A piece with sends waiting this share of its time or more had no
+    /// room to spare.
+    pub const ROOM_PCT: u32 = 30;
+    /// Clean plays in a row that earn a step up.
+    pub const CLEAN_TO_CLIMB: i8 = 2;
+    /// Clean plays waited after a step up fell behind, before trying it
+    /// again.
+    pub const AFTER_FAILED_STEP: i8 = 20;
+    /// The run kept with a level just stepped up to: its first play there
+    /// is a trial.
+    const TRIAL: i8 = i8::MIN;
+
+    /// How a play went.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Play {
+        /// Audio skipped because the radio fell too far behind.
+        pub skipped_ms: u32,
+        /// The worst four-second piece's share of time sends waited for a
+        /// radio buffer.
+        pub worst_wait_pct: u32,
+    }
+
+    /// The level to play at: the learned one, or the start for a headset
+    /// with none, inside what it agreed.
+    #[must_use]
+    pub fn start(kept: (u8, u8), lo: u8, hi: u8) -> u8 {
+        let b = if kept.0 == 0 { START_BITPOOL } else { kept.0 };
+        b.clamp(lo.max(FLOOR.min(hi)), hi)
+    }
+
+    /// The level and clean run to keep after a play at `at`. The run is
+    /// kept as a signed byte: below zero, the clean plays still owed after
+    /// a failed step up.
+    #[must_use]
+    pub fn learn(kept: (u8, u8), at: u8, play: Play, lo: u8, hi: u8) -> (u8, u8) {
+        let floor = lo.max(FLOOR.min(hi));
+        let run = if kept.0 == at { kept.1 as i8 } else { 0 };
+        let trial = run == TRIAL;
+        let run = if trial { 0 } else { run };
+        let keep = |b: u8, r: i8| (b.clamp(floor, hi), r as u8);
+        if play.skipped_ms > 0 {
+            // a step up that failed: back to the level below, plays owed
+            return if trial {
+                keep(at - 1, CLEAN_TO_CLIMB - 1 - AFTER_FAILED_STEP)
+            } else {
+                keep(at.saturating_sub(2), 0)
+            };
+        }
+        if play.worst_wait_pct >= ROOM_PCT {
+            return keep(at, run.min(0));
+        }
+        let run = run.saturating_add(1);
+        if run >= CLEAN_TO_CLIMB && at < hi {
+            keep(at + 1, TRIAL)
+        } else {
+            keep(at, run)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const CLEAN: Play = Play {
+            skipped_ms: 0,
+            worst_wait_pct: 5,
+        };
+        const TIGHT: Play = Play {
+            skipped_ms: 0,
+            worst_wait_pct: 65,
+        };
+        const BEHIND: Play = Play {
+            skipped_ms: 612,
+            worst_wait_pct: 70,
+        };
+
+        #[test]
+        fn a_new_headset_starts_at_31_inside_its_range() {
+            assert_eq!(start((0, 0), 2, 53), 28);
+            assert_eq!(start((0, 0), 2, 25), 25);
+            assert_eq!(start((40, 1), 2, 53), 40);
+            assert_eq!(start((40, 1), 2, 35), 35);
+            // a learned level under the floor is lifted to it
+            assert_eq!(start((5, 0), 2, 53), FLOOR);
+        }
+
+        #[test]
+        fn a_play_behind_steps_down_two_and_clears_the_run() {
+            assert_eq!(learn((31, 1), 31, BEHIND, 2, 53), (29, 0));
+            // a failed step up: back to the clean level, 20 plays owed
+            let k = learn((34, TRIAL as u8), 34, BEHIND, 2, 53);
+            assert_eq!((k.0, k.1 as i8), (33, 1 - AFTER_FAILED_STEP));
+            assert_eq!(learn((20, 0), 20, BEHIND, 2, 53), (FLOOR, 0));
+        }
+
+        #[test]
+        fn two_clean_plays_with_room_climb_one() {
+            let k = learn((0, 0), 31, CLEAN, 2, 53);
+            assert_eq!(k, (31, 1));
+            assert_eq!(learn(k, 31, CLEAN, 2, 53), (32, TRIAL as u8));
+            // the trial play clean: the run starts at one
+            assert_eq!(learn((32, TRIAL as u8), 32, CLEAN, 2, 53), (32, 1));
+            // a clean play at the headset's top holds there
+            assert_eq!(learn((53, 1), 53, CLEAN, 2, 53), (53, 2));
+            // a tight play keeps what's owed
+            assert_eq!(learn((33, (-5i8) as u8), 33, TIGHT, 2, 53).1 as i8, -5);
+        }
+
+        #[test]
+        fn a_clean_play_without_room_holds_and_clears_the_run() {
+            assert_eq!(learn((31, 1), 31, TIGHT, 2, 53), (31, 0));
+        }
+
+        /// The A50's measured plays, in order: the level settles where it
+        /// plays clean and never swings mid-song.
+        #[test]
+        fn settles_at_the_highest_steady_level() {
+            // a headset that carries 33 clean and falls behind at 35
+            let carries = |b: u8| if b <= 33 { CLEAN } else { BEHIND };
+            let mut k = (0u8, 0u8);
+            let mut seen = [0u8; 80];
+            for s in &mut seen {
+                let at = start(k, 2, 53);
+                *s = at;
+                k = learn(k, at, carries(at), 2, 53);
+            }
+            // two plays a step up from the start to the headset's best
+            assert_eq!(
+                seen[..13],
+                [28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34]
+            );
+            // after the one failed step, 33 for the next 20 plays at least
+            assert!(seen[13..34].iter().all(|&b| b == 33));
+            // at most one play in twenty falls behind
+            let behind = seen.iter().filter(|&&b| b > 33).count();
+            assert!(behind <= 4, "{behind} plays behind of 80");
+        }
+    }
+}
+
+/// The hopping channels a connection starts with, learned across
+/// connections (ADR-0033): a score per channel, so a channel busy once
+/// fades back in instead of being banned for good.
+///
+/// Rule 0. The specification has the master build its map from its own
+/// assessment as each connection runs, starting from all 79 channels
+/// every time; Android and BlueZ give the controller no history. On the
+/// X51v the A50's first half minute was slow from a fresh map
+/// (bta2dp-0041: waits 40-76%), and clean from the last connection's map
+/// (bta2dp-0035); but that map, given as the host's classification and
+/// learned on, could only shrink, 29 to 20 channels over six runs, and
+/// the cut-outs grew as it did (bta2dp-0037 to -0040). Ours keeps a score
+/// per channel, three quarters of the last plus a quarter of this
+/// connection's verdict, and starts each connection on the channels
+/// scored good, never fewer than [`SEED_MIN`] (twice the specification's
+/// floor of 20), the best of the rest added: a channel two connections
+/// clean is back.
+pub mod channels {
+    /// Channels in the band.
+    pub const N: usize = 79;
+    /// A score at or over this is a good channel.
+    pub const GOOD: u8 = 128;
+    /// The fewest channels a connection starts with.
+    pub const SEED_MIN: usize = 40;
+
+    fn bit(map: &[u8; 10], c: usize) -> bool {
+        map[c / 8] >> (c % 8) & 1 == 1
+    }
+
+    /// Scores from a single map (the earlier file): its channels good
+    /// (192), the rest bad but one clean connection short of good (64).
+    #[must_use]
+    pub fn from_map(map: &[u8; 10]) -> [u8; N] {
+        core::array::from_fn(|c| if bit(map, c) { 192 } else { 64 })
+    }
+
+    /// This connection's map learned into the scores.
+    pub fn learn(scores: &mut [u8; N], map: &[u8; 10]) {
+        for (c, s) in scores.iter_mut().enumerate() {
+            let v = u16::from(*s) * 3 / 4 + if bit(map, c) { 64 } else { 0 };
+            *s = v.min(255) as u8;
+        }
+    }
+
+    /// The map a connection starts with: every good channel, at least
+    /// [`SEED_MIN`] (the best of the rest, lowest first on a tie), bit 79
+    /// clear as the specification requires.
+    #[must_use]
+    pub fn seed(scores: &[u8; N]) -> [u8; 10] {
+        let mut map = [0u8; 10];
+        let mut n = 0;
+        for (c, &s) in scores.iter().enumerate() {
+            if s >= GOOD {
+                map[c / 8] |= 1 << (c % 8);
+                n += 1;
+            }
+        }
+        while n < SEED_MIN {
+            let best = (0..N)
+                .filter(|&c| !bit(&map, c))
+                .max_by_key(|&c| (scores[c], core::cmp::Reverse(c)));
+            let Some(c) = best else { break };
+            map[c / 8] |= 1 << (c % 8);
+            n += 1;
+        }
+        map
+    }
+
+    /// The channels a map holds.
+    #[must_use]
+    pub fn count(map: &[u8; 10]) -> usize {
+        (0..N).filter(|&c| bit(map, c)).count()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn map_of(chans: core::ops::Range<usize>) -> [u8; 10] {
+            let mut m = [0u8; 10];
+            for c in chans {
+                m[c / 8] |= 1 << (c % 8);
+            }
+            m
+        }
+
+        #[test]
+        fn never_fewer_than_forty_and_bit_79_clear() {
+            let s = from_map(&map_of(0..20));
+            let m = seed(&s);
+            assert_eq!(count(&m), SEED_MIN);
+            assert_eq!(m[9] & 0x80, 0);
+            // the good ones all in
+            assert!((0..20).all(|c| bit(&m, c)));
+        }
+
+        /// The ratchet the A50's runs showed, run again: each connection
+        /// learning a map a little smaller than it was given. Ours never
+        /// falls under forty, and a channel clean twice is back.
+        #[test]
+        fn no_ratchet() {
+            let mut s = [255u8; N];
+            for _ in 0..10 {
+                let given = seed(&s);
+                assert!(count(&given) >= SEED_MIN);
+                // the radio drops 3 more of what it was given
+                let mut got = given;
+                let mut dropped = 0;
+                for c in 0..N {
+                    if dropped < 3 && bit(&got, c) {
+                        got[c / 8] &= !(1 << (c % 8));
+                        dropped += 1;
+                    }
+                }
+                learn(&mut s, &got);
+            }
+            // a busy channel clean in two later connections is good again
+            let mut s = from_map(&map_of(10..79));
+            assert!(s[0] < GOOD);
+            learn(&mut s, &map_of(0..79));
+            learn(&mut s, &map_of(0..79));
+            assert!(s[0] >= GOOD);
+        }
+
+        #[test]
+        fn all_good_gives_every_channel() {
+            assert_eq!(count(&seed(&[255; N])), N);
+        }
+    }
+}

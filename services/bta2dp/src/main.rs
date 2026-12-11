@@ -91,9 +91,11 @@ mod image {
     /// Steps shown on the screen.
     const STEPS: u32 = 11;
     /// How many inquiries look for a headset (5.12 s each).
-    /// Looks (about 10 s each): up to 2 minutes for the device to be put
-    /// in pairing mode.
-    const LOOKS: u32 = 12;
+    /// Looks (about 10 s each): up to 5 minutes for the device to be put
+    /// in pairing mode, the search ending at the first sight of it
+    /// (bta2dp-0028, -0031, -0033 each ended unplayed: 12 looks were too
+    /// tight for the owner to reach the headset).
+    const LOOKS: u32 = 30;
     /// The test's own device, picked by its name (the owner's, R670):
     /// nothing else is paired.
     const NAMED: &[&str] = &["A50"];
@@ -114,48 +116,94 @@ mod image {
     const SONG: &str = "RetroPane/bt/song.pcm";
     /// The longest song played: 60 s (10.6 MB).
     const SONG_MS: u64 = 60_000;
-    /// The chime's bitpool while the headset sets up (its AVRCP and SDP
-    /// share the link: bta2dp-0027's chime waited 31% on the radio at 33):
-    /// Android's level for a basic-rate (non-EDR) headset, 229 kbps
-    /// (`A2DP_SBC_NON_EDR_MAX_RATE`); 33 is 225 kbps here, headers counted.
-    /// bta2dp-0027 played the whole song at 33, clean ("sounds great!").
-    const CHIME_BITPOOL: u8 = 33;
-    /// The headset's own level once its link has settled: the A50's, 42
-    /// (272 kbps), measured by bta2dp-0029: from 16 s after it connected
-    /// it carried 42 to the end with sends waiting 0-8% and no lag (the
-    /// link's best 310 kbps), while in its first 16 s even 38 (252 kbps)
-    /// fell 304 ms behind (delivered 232-255, waits 55-62%: the cut-out
-    /// the owner heard "at the beginning"). The OS learns each headset's
-    /// level and keeps it with its bond (the roadmap's M2).
-    const HEADSET_BITPOOL: u8 = 42;
-    /// Pieces in a row the link must run clear at the safe level before
-    /// the headset's level: sends waiting under [`CLEAR_WAIT_PCT`] of the
-    /// piece and never [`CLEAR_LAG_MS`] behind. One step, once a
-    /// connection (a phone's first burst; Android never steps at all and
-    /// stays at 229 kbps).
-    const SETTLE_PIECES: u32 = 2;
-    const CLEAR_WAIT_PCT: u64 = 5;
-    const CLEAR_LAG_MS: u64 = 50;
-    /// Behind real time by this much at the headset's level, back to the
-    /// safe level before the 300 ms skip (PipeWire's step down on a backed
-    /// up socket, judged by the music's own lag, never by this side's
-    /// pauses); back up after [`SETTLE_PIECES`] clear pieces again.
-    const BACK_OFF_MS: u64 = 100;
-    /// The link warmed before the music: silence sent at the headset's
-    /// level, judged each [`WARM_WINDOW`] samples (2 s), until
-    /// [`SETTLE_PIECES`] windows in a row ran clear; then the music starts
-    /// at the headset's level from its first note. bta2dp-0027 to -0030:
-    /// the A50's link carried 167-255 kbps for its first 8-16 s (sends
-    /// waiting 55-72% on a radio buffer), then 270-310 at 0-8%; run 30's
-    /// chime cut out even at 33 (1,558 ms skipped). Silence costs the
-    /// link the same bytes (SBC's frames are one size at a bitpool), so it
-    /// measures the link exactly, where a gap can't be heard. The OS warms
-    /// a headset's link as it connects (the owner: "start out playing in
-    /// high quality and stay there").
-    const WARM_WINDOW: u32 = 2 * 44_100;
-    /// The warm-up's limit (30 s): past it the music starts at the safe
-    /// level and steps up once clear.
-    const WARM_MAX: u32 = 30 * 44_100;
+    /// Each headset's learned level (`rp_bt::a2dp::level`), as this test
+    /// image keeps it: it pairs afresh each run and keeps no bond, so its
+    /// levels live in their own file, four entries of a headset's address
+    /// hashed (FNV-1a, 4 bytes: no address on the card), its level and
+    /// its run. The OS keeps the same two bytes in the sealed bond
+    /// (`bonds::Bond::level`), on the card for an SD install, in flash for
+    /// a ROM install (R676).
+    const LEVELS_FILE: &str = "RetroPane/bt/levels.bin";
+    const LEVELS: usize = 4;
+    /// A level pinned for one diagnostic run (bta2dp-0044: run 43's 29
+    /// again, the A50's base station unplugged, nothing else changed);
+    /// `None`: the learned level.
+    const PIN_LEVEL: Option<u8> = None;
+
+    /// A headset's address hashed for the levels file.
+    fn addr_hash(a: &[u8; 6]) -> [u8; 4] {
+        let mut h = 0x811C_9DC5u32;
+        for &b in a {
+            h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+        h.to_le_bytes()
+    }
+
+    /// The levels file read (all zero if absent).
+    fn levels_read(port: &mut Uart) -> [u8; 6 * LEVELS] {
+        use rp_bt::bonds::Keep;
+        let mut f = [0u8; 6 * LEVELS];
+        let got = port.card().and_then(|mut c| c.read(LEVELS_FILE, &mut f));
+        if got != Some(f.len()) {
+            f = [0; 6 * LEVELS];
+        }
+        f
+    }
+
+    /// This headset's kept level and run, `(0, 0)` if none.
+    fn level_of(f: &[u8; 6 * LEVELS], h: [u8; 4]) -> (u8, u8) {
+        f.chunks_exact(6)
+            .find(|e| e[..4] == h)
+            .map_or((0, 0), |e| (e[4], e[5]))
+    }
+    /// Dip and recover (the owner chose it, 2026-12-10: "build the
+    /// dip-and-recover version"): bta2dp-0037 played 33 clean but for one
+    /// 4 s spell where the link gave 171 kbps (each report freeing two
+    /// buffers), 937 ms skipped. SBC's level may change frame by frame, so
+    /// the music dips to [`DIP_BITPOOL`] (about 167 kbps) the moment a
+    /// [`DIP_WINDOW_MS`] window has sends waiting over [`DIP_WAIT_PCT`] or
+    /// the music [`DIP_LAG_MS`] behind, long before the headset's 200 ms
+    /// runs out, and returns to the song's level after [`RECOVER_WINDOWS`]
+    /// windows in a row with sends waiting under [`RECOVER_WAIT_PCT`]: a
+    /// few seconds slightly softer instead of a cut-out. It never starts
+    /// low and never climbs above the song's level.
+    const DIP_BITPOOL: u8 = 23;
+    /// Off: bta2dp-0039 dipped about 20 times and skipped nothing, yet
+    /// the owner heard each change of level as a cut-out ("it cut out ...
+    /// 3 times", at the same spots): the A50 glitches when the bitpool
+    /// changes mid-stream (Android never changes it). One level per song.
+    const DIP: bool = false;
+    const DIP_WINDOW_MS: u32 = 250;
+    const DIP_WAIT_PCT: u64 = 50;
+    const DIP_LAG_MS: u64 = 60;
+    const RECOVER_WAIT_PCT: u64 = 15;
+    const RECOVER_WINDOWS: u32 = 4;
+    /// Radio buffers the music leaves free: at most four of the six in
+    /// flight (bta2dp-0034's slow spells came only with every buffer full;
+    /// bta2dp-0036, DH packets only, carried 85 kbps: the DM packets stay).
+    const RESERVE: u16 = 2;
+    /// The hopping map learned on the last connection, kept on the card and
+    /// given to the radio before the first note (HCI 1.2's Set AFH Host
+    /// Channel Classification; the X51v leads the link, so its radio sets
+    /// the map). bta2dp-0029 to -0032: the link was slow for the first
+    /// 4-16 s while the radio still hopped on all 79 channels, fast once
+    /// its map dropped the busy ones (79 to 36 in run 32, the link's waits
+    /// 66% to 0%). A phone relearns the map each connection; this starts
+    /// from what the last one learned.
+    const AFH_FILE: &str = "RetroPane/bt/afh.bin";
+    const SET_AFH_HOST_CLASS: u16 = 0x0C3F;
+    /// The fewest channels a map may keep (Bluetooth's N_min, 20).
+    const AFH_MIN: u32 = 20;
+    /// Each channel's score across connections (`rp_bt::a2dp::channels`):
+    /// 79 bytes, made from [`AFH_FILE`]'s last map the first time.
+    const SCORES_FILE: &str = "RetroPane/bt/afh-scores.bin";
+    /// The longest wait for the link's settings (no power-save pauses, the
+    /// 5-slot packets) to be confirmed before the music starts. bta2dp-0031:
+    /// sent as the stream opened and answered only after it ended (the
+    /// loop, always behind on a slow link, never read the radio's answers),
+    /// the link at 200 kbps throughout, 6,170 ms skipped; bta2dp-0030's
+    /// answers came at 8 s, the moment its link sped up.
+    const SETUP_MS: u64 = 2_000;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
@@ -237,11 +285,24 @@ mod image {
         pcm: [i16; 2 * CHUNK],
         /// The headset's address (the role switch names it).
         peer: [u8; 6],
+        /// This headset's kept level and run, and the level this play is at.
+        level_kept: (u8, u8),
+        level_at: u8,
+        /// The timer when the music started (for the link's event times).
+        t_start: u32,
         /// The link's commands waiting their turn (the radio takes one at a
         /// time), and the one it is answering.
-        cmds: [(u16, [u8; 7], u8); 8],
+        cmds: [(u16, [u8; 10], u8); 8],
         cmds_len: usize,
         waiting: Option<u16>,
+        /// The hopping map last read (79 bits), its channels in use, and
+        /// whether a saved one was given to the radio this connection.
+        afh: [u8; 10],
+        afh_used: u32,
+        afh_seeded: bool,
+        /// The channel scores read at the start, and the channels given.
+        scores: Option<[u8; 79]>,
+        afh_given: u32,
     }
 
     impl State {
@@ -273,9 +334,17 @@ mod image {
                 quirks: 0,
                 pcm: [0; 2 * CHUNK],
                 peer: [0; 6],
-                cmds: [(0, [0; 7], 0); 8],
+                level_kept: (0, 0),
+                level_at: 0,
+                t_start: 0,
+                cmds: [(0, [0; 10], 0); 8],
                 cmds_len: 0,
                 waiting: None,
+                afh: [0; 10],
+                afh_used: 0,
+                afh_seeded: false,
+                scores: None,
+                afh_given: 0,
             }
         }
     }
@@ -452,7 +521,7 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: the link warmed with silence, then the chime and {} s of the song at bitpool {HEADSET_BITPOOL}",
+                    "step 11 of {STEPS}: the link's settings and its saved channel map first, then the chime and {} s of the song at one level",
                     (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4
                 );
             }
@@ -609,6 +678,9 @@ mod image {
     const READ_AFH_ASSESSMENT: u16 = 0x0C48;
     const WRITE_AFH_ASSESSMENT: u16 = 0x0C49;
     const READ_LINK_QUALITY: u16 = 0x1403;
+    /// Packets the radio gave up on (their flush timeout passed): read each
+    /// piece, to set against the slow spells (bta2dp-0043).
+    const READ_FAILED_CONTACT: u16 = 0x1401;
     const READ_RSSI: u16 = 0x1405;
     const READ_AFH_MAP: u16 = 0x1406;
     /// A media packet the radio could not deliver in this long (slots of
@@ -640,6 +712,29 @@ mod image {
         // (bta2dp-0021 cut in and out); the bitpool's steering keeps the
         // link under its limit instead
         queue(port, s, READ_AFH_ASSESSMENT, &[]);
+        // the last connection's map, given before the first note
+        use rp_bt::a2dp::channels;
+        use rp_bt::bonds::Keep;
+        let mut scores = [0u8; channels::N];
+        let mut map = [0u8; 10];
+        let from_scores = port
+            .card()
+            .and_then(|mut c| c.read(SCORES_FILE, &mut scores));
+        s.scores = if from_scores == Some(channels::N) {
+            Some(scores)
+        } else {
+            let got = port.card().and_then(|mut c| c.read(AFH_FILE, &mut map));
+            let used: u32 = map.iter().map(|b| b.count_ones()).sum();
+            (got == Some(10) && used >= AFH_MIN).then(|| channels::from_map(&map))
+        };
+        if let Some(sc) = s.scores {
+            let seed = channels::seed(&sc);
+            s.afh_given = channels::count(&seed) as u32;
+            if s.afh_given < channels::N as u32 {
+                queue(port, s, SET_AFH_HOST_CLASS, &seed);
+                s.afh_seeded = true;
+            }
+        }
         queue(port, s, READ_AFH_MAP, &[a, b]);
         link_quality(port, s);
     }
@@ -651,6 +746,7 @@ mod image {
         let [a, b] = h.to_le_bytes();
         queue(port, s, READ_RSSI, &[a, b]);
         queue(port, s, READ_LINK_QUALITY, &[a, b]);
+        queue(port, s, READ_FAILED_CONTACT, &[a, b]);
         // the hopping map each piece: whether the A50's slow first 15 s
         // (bta2dp-0029, -0030) end as adaptive hopping drops the busy
         // channels (its map starts with all 79)
@@ -661,8 +757,8 @@ mod image {
     #[inline(never)]
     fn queue(port: &mut Uart, s: &mut State, op: u16, params: &[u8]) {
         if s.cmds_len < s.cmds.len() {
-            let mut p = [0u8; 7];
-            let n = params.len().min(7);
+            let mut p = [0u8; 10];
+            let n = params.len().min(10);
             p[..n].copy_from_slice(&params[..n]);
             s.cmds[s.cmds_len] = (op, p, n as u8);
             s.cmds_len += 1;
@@ -712,6 +808,16 @@ mod image {
                     "  link: now {mode} (status {}, every {} ms)",
                     p[0],
                     u32::from(slots) * 5 / 8
+                );
+            }
+            // the longest packet the other side now takes (LMP max slots):
+            // a headset limiting it to 3 or 1 slots cuts the link's rate
+            0x1B if p.len() >= 3 => {
+                let _ = writeln!(
+                    out,
+                    "  link: the headset now takes packets of {} slots at most ({} ms in)",
+                    p[2],
+                    us_since(s.t_start) / 1000
                 );
             }
             0x0E if p.len() >= 4 => {
@@ -817,8 +923,13 @@ mod image {
             WRITE_AFH_ASSESSMENT => {
                 let _ = writeln!(out, "  link: channel checks on");
             }
+            SET_AFH_HOST_CLASS => {
+                let _ = writeln!(out, "  link: the scored channel map given to the radio");
+            }
             READ_AFH_MAP if r.len() >= 13 => {
                 let used: u32 = r[3..13].iter().map(|b| b.count_ones()).sum();
+                s.afh.copy_from_slice(&r[3..13]);
+                s.afh_used = used;
                 let _ = writeln!(
                     out,
                     "  link: hopping {} ({used} of 79 channels in use)",
@@ -834,6 +945,13 @@ mod image {
             }
             READ_LINK_QUALITY if r.len() >= 3 => {
                 let _ = writeln!(out, "    link quality {} of 255", r[2]);
+            }
+            READ_FAILED_CONTACT if r.len() >= 4 => {
+                let _ = writeln!(
+                    out,
+                    "    packets given up on so far: {}",
+                    u16::from_le_bytes([r[2], r[3]])
+                );
             }
             _ => {}
         }
@@ -1053,12 +1171,23 @@ mod image {
             let _ = writeln!(out, "  rp-sbc can't encode the agreed settings");
             return;
         }
+        // the link's settings (queued as the stream opened) confirmed first
+        let w0 = rt::ticks();
+        while (s.waiting.is_some() || s.cmds_len > 0) && us_since(w0) / 1000 < SETUP_MS {
+            let _ = serve(out, port, s, 10);
+        }
+        let _ = writeln!(
+            out,
+            "  the link's settings {} in {} ms",
+            if s.waiting.is_none() && s.cmds_len == 0 {
+                "confirmed"
+            } else {
+                "NOT all confirmed"
+            },
+            us_since(w0) / 1000
+        );
+        s.host.reserve = RESERVE;
         let (mut made, mut phase) = (0u32, 0u32);
-        // the warm-up: on until the link runs clear; `base` the sample
-        // the music starts at
-        let (mut warming, mut base) = (true, 0u32);
-        let (mut warm_clear, mut warm_lag, mut warm_from) = (0u32, 0u64, 0u32);
-        let (mut warm_t, mut warm_wait) = (0u64, 0u64);
         let (mut packets, mut bytes) = (0u32, 0u64);
         let (mut push_us, mut send_us) = (0u64, 0u64);
         let (mut low, mut high) = (u8::MAX, 0u8);
@@ -1073,21 +1202,56 @@ mod image {
         });
         let mut named = usize::MAX;
         let mut skipped = 0u32;
+        let mut worst_wait = 0u32;
         let (mut window_t, mut window_wait, mut window_sent, mut window_busy) =
             (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
         if let Some(st) = s.stream.as_mut() {
             let (lo, hi) = st.range();
-            st.set_bitpool(HEADSET_BITPOOL.clamp(lo, hi));
+            // the headset's level when the last connection's channel map
+            // was given (no slow start to ride out), else the safe level;
+            // one level for the whole song either way
+            // one level for the whole song, the radio's queue kept short
+            // so the link doesn't fall into its slow spells (bta2dp-0035)
+            let kept = level_of(&levels_read(port), addr_hash(&s.peer));
+            s.level_kept = kept;
+            let b = PIN_LEVEL.map_or(rp_bt::a2dp::level::start(kept, lo, hi), |p| p.clamp(lo, hi));
+            st.set_bitpool(b);
+            s.level_at = st.bitpool();
+            if kept.0 == 0 {
+                let _ = writeln!(
+                    out,
+                    "  this headset's learned level: none yet (its first play)"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  this headset's learned level: bitpool {} (run {})",
+                    kept.0, kept.1 as i8
+                );
+            }
+            let _ = writeln!(
+                out,
+                "  bitpool {} for the whole song ({} kbps){}",
+                st.bitpool(),
+                st.bps_of(st.bitpool()) / 1000,
+                if s.afh_seeded {
+                    ": one level the whole play; four radio buffers in flight at most; started on the best scored channels"
+                } else {
+                    ": one level the whole play; four radio buffers in flight at most; all 79 channels (no scores yet)"
+                }
+            );
         }
-        warm_wait = s.host.wait_us;
-        let _ = writeln!(
-            out,
-            "  the link warmed: silence at bitpool {HEADSET_BITPOOL} until it runs clear"
-        );
+        let song_level = s.level_at;
+        s.t_start = rt::ticks();
         let mut piece_wait = s.host.wait_us;
-        // the step to the headset's level: pieces run clear, and whether
-        // it is on; the piece's longest lag
-        let (mut clear, mut up, mut piece_lag) = (0u32, false, 0u64);
+        // whether the song is above the safe level (the safety net's
+        // concern), and the piece's longest lag
+        let mut piece_lag = 0u64;
+        // dip and recover: the quarter-second window, whether dipped, the
+        // clear windows since, the dips and their time
+        let (mut dip_t, mut dip_wait) = (0u32, s.host.wait_us);
+        let (mut dipped, mut clear, mut dips, mut dip_from, mut dipped_ms) =
+            (false, 0u32, 0u32, 0u32, 0u32);
         let mut piece_delivered = s.host.delivered;
         let (mut piece_bytes, mut piece_t, mut piece_low, mut piece_high) =
             (0u64, 0u64, u8::MAX, 0u8);
@@ -1105,9 +1269,13 @@ mod image {
         let mut stalled_windows = 0u32;
         // the link measured each half second (the bitpool doesn't move)
         let (mut link_best, mut busy_sum, mut windows) = (0u32, 0u64, 0u64);
-        while (warming || us_since(t0) / 1000 < play_ms + u64::from(base) * 1000 / 44_100)
-            && s.stage == Stage::Streaming
-        {
+        while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
+            // the radio's answers read on every pass, behind or not: a
+            // loop always behind on a slow link never read them, and the
+            // link's settings never took (bta2dp-0031)
+            while s.host.has_held() {
+                let _ = serve(out, port, s, 0);
+            }
             let gap = us_since(last_pass);
             stall_max = stall_max.max(gap);
             window_stall = window_stall.max(gap);
@@ -1129,20 +1297,54 @@ mod image {
             let behind_ms = u64::from(due.saturating_sub(LEAD + made)) * 1000 / 44_100;
             behind_max = behind_max.max(behind_ms * 1000);
             piece_lag = piece_lag.max(behind_ms);
-            warm_lag = warm_lag.max(behind_ms);
             // the safety net: falling behind at the headset's level, back
             // to the safe one before a skip
-            if up && behind_ms > BACK_OFF_MS {
-                up = false;
-                clear = 0;
+            // dip and recover, judged each quarter second by the time sends
+            // waited for a radio buffer: link time only (this side's own
+            // pauses wait on nothing). bta2dp-0038 also passed over windows
+            // with a pass gap over 20 ms, and a send waiting on a slow
+            // link makes exactly that gap: no dip ever fired, 1,555 ms
+            // skipped
+            if now_ms.wrapping_sub(dip_t) >= DIP_WINDOW_MS {
+                let w = u64::from(now_ms - dip_t).max(1);
+                let wait_pct = (s.host.wait_us - dip_wait) / w / 10;
+                (dip_t, dip_wait) = (now_ms, s.host.wait_us);
                 if let Some(st) = s.stream.as_mut() {
                     let (lo, hi) = st.range();
-                    st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
+                    if DIP && !dipped && (wait_pct > DIP_WAIT_PCT || behind_ms > DIP_LAG_MS) {
+                        dipped = true;
+                        dips += 1;
+                        clear = 0;
+                        dip_from = now_ms;
+                        st.set_bitpool(DIP_BITPOOL.clamp(lo, hi));
+                        let _ = writeln!(
+                            out,
+                            "  dip at {}.{} s: bitpool {} (sends waited {wait_pct}%, {behind_ms} ms behind)",
+                            now_ms / 1000,
+                            now_ms / 100 % 10,
+                            st.bitpool()
+                        );
+                    } else if dipped {
+                        clear = if wait_pct < RECOVER_WAIT_PCT {
+                            clear + 1
+                        } else {
+                            0
+                        };
+                        if clear >= RECOVER_WINDOWS {
+                            dipped = false;
+                            dipped_ms += now_ms - dip_from;
+                            st.set_bitpool(song_level.clamp(lo, hi));
+                            let _ = writeln!(
+                                out,
+                                "  back to bitpool {} at {}.{} s ({} ms dipped)",
+                                st.bitpool(),
+                                now_ms / 1000,
+                                now_ms / 100 % 10,
+                                now_ms - dip_from
+                            );
+                        }
+                    }
                 }
-                let _ = writeln!(
-                    out,
-                    "  bitpool {CHIME_BITPOOL} from here: {behind_ms} ms behind at {HEADSET_BITPOOL}"
-                );
             }
             // rate control each half second (rp_bt::a2dp::Rate, BBR's
             // way): the link's delivered rate, the share of the window
@@ -1180,47 +1382,14 @@ mod image {
                 skipped += skip;
                 continue;
             }
-            // the warm-up judged each window: clear twice in a row, the
-            // music at the headset's level from its first note
-            if warming && made - warm_from >= WARM_WINDOW {
-                let now = us_since(t0);
-                let wait_pct = (s.host.wait_us - warm_wait) * 100 / (now - warm_t).max(1);
-                let ok = wait_pct < CLEAR_WAIT_PCT && warm_lag < CLEAR_LAG_MS;
-                warm_clear = if ok { warm_clear + 1 } else { 0 };
-                let _ = writeln!(
-                    out,
-                    "    warming {} s: sends waited {wait_pct}%, {warm_lag} ms behind{}",
-                    now / 1_000_000,
-                    if ok { ": clear" } else { "" }
-                );
-                (warm_from, warm_t, warm_wait, warm_lag) = (made, now, s.host.wait_us, 0);
-                if warm_clear >= SETTLE_PIECES || made >= WARM_MAX {
-                    warming = false;
-                    base = made;
-                    up = warm_clear >= SETTLE_PIECES;
-                    if up {
-                        let _ = writeln!(
-                            out,
-                            "  the link ran clear after {} s: the music at {HEADSET_BITPOOL} from its first note",
-                            now / 1_000_000
-                        );
-                    } else if let Some(st) = s.stream.as_mut() {
-                        let (lo, hi) = st.range();
-                        st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
-                        let _ = writeln!(
-                            out,
-                            "  the link not clear in {} s: the music at {CHIME_BITPOOL}, stepping up when clear",
-                            now / 1_000_000
-                        );
-                    }
-                }
-            }
-            if song.is_some() && !warming {
-                let piece = ((made - base) / PIECE) as usize;
+            if song.is_some() {
+                let piece = (made / PIECE) as usize;
                 if piece != named && piece < song_pieces + 2 {
                     if named != usize::MAX {
                         let us = us_since(t0) - piece_t;
                         let h = &s.host;
+                        worst_wait =
+                            worst_wait.max(((h.wait_us - piece_wait) * 100 / us.max(1)) as u32);
                         let _ = writeln!(
                             out,
                             "    sent {} kbps, the radio delivered {} kbps, bitpool {piece_low}-{piece_high}",
@@ -1238,16 +1407,6 @@ mod image {
                             h.freed * 10 / h.reports.max(1) % 10
                         );
                     }
-                    // the piece just ended: clear, or not
-                    if named != usize::MAX && !up {
-                        let us = (us_since(t0) - piece_t).max(1);
-                        let wait_pct = (s.host.wait_us - piece_wait) * 100 / us;
-                        clear = if wait_pct < CLEAR_WAIT_PCT && piece_lag < CLEAR_LAG_MS {
-                            clear + 1
-                        } else {
-                            0
-                        };
-                    }
                     piece_lag = 0;
                     let h = &mut s.host;
                     (h.wait_max_us, h.line_us, h.reports, h.freed) = (0, 0, 0, 0);
@@ -1257,32 +1416,11 @@ mod image {
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
                     piece_name(out, piece, song_pieces);
-                    // the headset's level once the link has run clear
-                    if !up && clear >= SETTLE_PIECES {
-                        if let Some(st) = s.stream.as_mut() {
-                            let (lo, hi) = st.range();
-                            let b = HEADSET_BITPOOL.clamp(lo, hi);
-                            up = true;
-                            if b != st.bitpool() {
-                                st.set_bitpool(b);
-                                let _ = writeln!(
-                                    out,
-                                    "  bitpool {b} from here ({} kbps): the link settled",
-                                    st.bps_of(b) / 1000
-                                );
-                            }
-                        }
-                    }
                     link_quality(port, s);
                 }
             }
             for i in 0..CHUNK {
-                if warming {
-                    s.pcm[2 * i] = 0;
-                    s.pcm[2 * i + 1] = 0;
-                    continue;
-                }
-                let n = made + i as u32 - base;
+                let n = made + i as u32;
                 // with a song: six labelled pieces (bta2dp-0009: the A50
                 // played the chime either side of the song and not the
                 // song, whose packets decode cleanly on the PC)
@@ -1324,7 +1462,7 @@ mod image {
             // piece 5: ffmpeg's next frame instead of ours (128 samples a
             // frame, as CHUNK)
             let plain = s.sbc.is_some_and(|c| c.freq_mode & 0x0F == 0x02);
-            let theirs = if plain && song.is_some() && !warming && (made - base) / PIECE == 4 {
+            let theirs = if plain && song.is_some() && made / PIECE == 4 {
                 s.ff.and_then(|f| {
                     let at = s.ff_at;
                     let len = sbc_len(f.get(at..)?)?;
@@ -1367,6 +1505,17 @@ mod image {
             piece_high = piece_high.max(st.bitpool());
         }
         rp_hal_x51v::cardsink::hold(false);
+        s.host.reserve = 0;
+        let _ = writeln!(
+            out,
+            "  dips: {dips}, {} ms in all at bitpool {DIP_BITPOOL}",
+            dipped_ms
+                + if dipped {
+                    (us_since(t0) / 1000) as u32 - dip_from
+                } else {
+                    0
+                }
+        );
         Held::emit(shown);
         let out = shown;
         let _ = writeln!(
@@ -1389,6 +1538,13 @@ mod image {
                 u64::from(skipped) * 1000 / 44_100
             );
         }
+        learn_level(
+            out,
+            port,
+            s,
+            (u64::from(skipped) * 1000 / 44_100) as u32,
+            worst_wait,
+        );
         let _ = writeln!(
             out,
             "  {} s played: {made} samples, {packets} packets, {} kbps, bitpool {low}-{high}",
@@ -1424,6 +1580,52 @@ mod image {
         keep_dump(out, port, s);
     }
 
+    /// This play's result learned into the headset's level and kept.
+    #[inline(never)]
+    fn learn_level(
+        out: &mut dyn Write,
+        port: &mut Uart,
+        s: &mut State,
+        skipped_ms: u32,
+        worst: u32,
+    ) {
+        use rp_bt::a2dp::level;
+        use rp_bt::bonds::Keep;
+        let Some((lo, hi)) = s.stream.as_ref().map(|st| st.range()) else {
+            return;
+        };
+        let play = level::Play {
+            skipped_ms,
+            worst_wait_pct: worst,
+        };
+        let next = level::learn(s.level_kept, s.level_at, play, lo, hi);
+        let h = addr_hash(&s.peer);
+        let mut f = levels_read(port);
+        // this headset's entry, else a free one, else the first
+        let i = f
+            .chunks_exact(6)
+            .position(|e| e[..4] == h)
+            .or_else(|| f.chunks_exact(6).position(|e| e[..4] == [0; 4]))
+            .unwrap_or(0);
+        f[i * 6..i * 6 + 4].copy_from_slice(&h);
+        f[i * 6 + 4] = next.0;
+        f[i * 6 + 5] = next.1;
+        let kept = port.card().is_some_and(|mut c| c.write(LEVELS_FILE, &f));
+        let _ = writeln!(
+            out,
+            "  the level learned: played at {} (skipped {} ms, the worst piece waited {worst}%): the next play at {} (run {}){}",
+            s.level_at,
+            skipped_ms,
+            level::start(next, lo, hi),
+            next.1 as i8,
+            if kept {
+                ""
+            } else {
+                " (the card refused: not kept)"
+            }
+        );
+    }
+
     /// The packets sent, onto the card in the test's own folder.
     #[inline(never)]
     fn keep_dump(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
@@ -1433,6 +1635,20 @@ mod image {
         };
         let n = s.dumped;
         let ok = card.write("RetroPane/bt/sent.bin", &d[..n]);
+        // the channel map this connection learned, for the next one
+        if s.afh_used >= AFH_MIN {
+            let mut sc = s.scores.unwrap_or([255; 79]);
+            rp_bt::a2dp::channels::learn(&mut sc, &s.afh);
+            let kept = card.write(SCORES_FILE, &sc);
+            let good = rp_bt::a2dp::channels::count(&rp_bt::a2dp::channels::seed(&sc));
+            let _ = writeln!(
+                out,
+                "  channel scores kept: this connection used {} of 79; the next starts on {}{}",
+                s.afh_used,
+                good,
+                if kept { "" } else { " (the card refused)" }
+            );
+        }
         let _ = writeln!(
             out,
             "  the packets sent kept on the card: {} KB{}",

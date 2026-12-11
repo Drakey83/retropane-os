@@ -182,6 +182,13 @@ pub struct Host {
     pub acl_max: usize,
     /// The radio's free ACL buffers.
     pub credits: u16,
+    /// Free buffers a send leaves the radio (0: it may fill all of them).
+    /// A stream that keeps every buffer full can drive the radio into a
+    /// slower rhythm (bta2dp-0032, -0034: at 223 kbps the A50's link fell
+    /// to about 200 kbps in spells, each report freeing two buffers; at
+    /// 195 kbps, never full, it never did, bta2dp-0035): the music keeps
+    /// some back, as a router's queue limit against bufferbloat.
+    pub reserve: u16,
     /// Echo answers seen.
     pub echo_back: u32,
     /// Their bytes.
@@ -267,6 +274,7 @@ impl Host {
             handle: None,
             acl_max: 0,
             credits: 0,
+            reserve: 0,
             echo_back: 0,
             echo_bytes: 0,
             echo_refused: 0,
@@ -323,6 +331,7 @@ impl Host {
             handle: None,
             acl_max: 0,
             credits: 0,
+            reserve: 0,
             echo_back: 0,
             echo_bytes: 0,
             echo_refused: 0,
@@ -769,7 +778,7 @@ impl Host {
         }
         while let Some(n) = acl::piece(handle, cid, payload, self.acl_max, k, &mut self.acl) {
             let t0 = rt::ticks();
-            while self.credits == 0 && us_since(t0) < 1_000_000 {
+            while self.credits <= self.reserve && us_since(t0) < 1_000_000 {
                 if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
                     let freed = completed(&self.pkt[..m]);
                     if freed > 0 {
@@ -946,6 +955,12 @@ impl Host {
             }
             _ => self.held_lost = self.held_lost.saturating_add(1),
         }
+    }
+
+    /// Whether packets read while sending wait for [`Self::poll`].
+    #[must_use]
+    pub const fn has_held(&self) -> bool {
+        self.held_len >= 2
     }
 
     /// The oldest kept packet into `pkt`: its length, or `None`.

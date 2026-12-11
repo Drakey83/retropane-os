@@ -32,7 +32,14 @@ pub const DESC_MAX: usize = 256;
 /// save: no device has to be paired again. A version 1 file is another
 /// store's (refused whole, the radio left off until a pairing makes a new
 /// one).
-pub const MAGIC: &[u8; 8] = b"RPBOND3\0";
+///
+/// Version 4 (ADR-0033, M2) keeps each headset's music level: the bitpool
+/// it played steadily and its run of clean plays, so the next song starts
+/// at that headset's own best (a version 2 or 3 file opens with none
+/// learned, and is written as version 4 at the next save).
+pub const MAGIC: &[u8; 8] = b"RPBOND4\0";
+/// Version 3's first bytes.
+const MAGIC_V3: &[u8; 8] = b"RPBOND3\0";
 /// Version 2's first bytes.
 const MAGIC_V2: &[u8; 8] = b"RPBOND2\0";
 /// The longest name kept (UTF-8, cut at a character's start).
@@ -47,17 +54,21 @@ pub const TAG: usize = 16;
 /// One record's length in the sealed body: address, link key, kind,
 /// descriptor length, descriptor, name length, name, then (version 3)
 /// vendor and product IDs.
-const RECORD: usize = RECORD_V2 + 4;
+const RECORD: usize = RECORD_V3 + 2;
+const RECORD_V3: usize = RECORD_V2 + 4;
 const RECORD_V2: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
 /// Where a record's name starts.
 const NAME_AT: usize = 25 + DESC_MAX;
 /// The sealed body's length: a used mask, then the records.
 const BODY: usize = 1 + MAX * RECORD;
 const BODY_V2: usize = 1 + MAX * RECORD_V2;
+const BODY_V3: usize = 1 + MAX * RECORD_V3;
 /// The whole file's length.
 pub const FILE: usize = MAGIC.len() + NONCE + BODY + TAG;
 /// A version 2 file's length.
 const FILE_V2: usize = MAGIC.len() + NONCE + BODY_V2 + TAG;
+/// A version 3 file's length.
+const FILE_V3: usize = MAGIC.len() + NONCE + BODY_V3 + TAG;
 
 /// What a bond is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,6 +140,10 @@ pub struct Bond {
     /// Its Device ID's vendor and product (a controller's: the
     /// controller list's key), once read.
     pub ids: Option<(u16, u16)>,
+    /// Its music level as learned (`rp_bt::a2dp`'s per-headset level):
+    /// the bitpool it played steadily (0: none learned yet) and how many
+    /// plays in a row ran clean at it.
+    pub level: (u8, u8),
 }
 
 impl Bond {
@@ -144,6 +159,7 @@ impl Bond {
             name_len: 0,
             name: [0; NAME],
             ids: None,
+            level: (0, 0),
         }
     }
 
@@ -298,7 +314,9 @@ impl Store {
             // 0:0 for none (no maker has vendor ID 0)
             let (v, p) = b.ids.unwrap_or((0, 0));
             r[RECORD_V2..RECORD_V2 + 2].copy_from_slice(&v.to_le_bytes());
-            r[RECORD_V2 + 2..].copy_from_slice(&p.to_le_bytes());
+            r[RECORD_V2 + 2..RECORD_V3].copy_from_slice(&p.to_le_bytes());
+            r[RECORD_V3] = b.level.0;
+            r[RECORD_V3 + 1] = b.level.1;
         }
         let t = rp_crypto::aead::seal(key, nonce, head, body);
         tag.copy_from_slice(&t);
@@ -326,6 +344,7 @@ impl Store {
         // the version by its first bytes, and its length must agree
         let record = match (file.get(..MAGIC.len()), file.len()) {
             (Some(m), FILE) if m == MAGIC => RECORD,
+            (Some(m), FILE_V3) if m == MAGIC_V3 => RECORD_V3,
             (Some(m), FILE_V2) if m == MAGIC_V2 => RECORD_V2,
             _ => return Err(Refused::NotOurs),
         };
@@ -369,9 +388,12 @@ impl Store {
             }
             b.name_len = r[NAME_AT];
             b.name.copy_from_slice(&r[NAME_AT + 1..RECORD_V2]);
-            if let [v0, v1, p0, p1] = r[RECORD_V2..] {
+            if let [v0, v1, p0, p1] = r[RECORD_V2..record.min(RECORD_V3)] {
                 let (v, p) = (u16::from_le_bytes([v0, v1]), u16::from_le_bytes([p0, p1]));
                 b.ids = (v != 0).then_some((v, p));
+            }
+            if let [l, c] = r[record.min(RECORD_V3)..] {
+                b.level = (l, c);
             }
             s.bonds[i] = Some(b);
         }
@@ -458,8 +480,8 @@ pub fn load_in(keep: &mut dyn Keep, key: &[u8; KEY], room: &mut [u8]) -> Result<
     };
     let s = match keep.read(PATH, f) {
         None => Ok(Store::new()),
-        // this version, or version 2 (opened, written as 3 at the next save)
-        Some(n @ (FILE | FILE_V2)) => Store::open_in(key, &mut f[..n]),
+        // this version, or version 3 or 2 (opened, written as 4 at the next save)
+        Some(n @ (FILE | FILE_V3 | FILE_V2)) => Store::open_in(key, &mut f[..n]),
         Some(_) => Err(Refused::NotOurs),
     };
     f.fill(0);
@@ -504,6 +526,54 @@ mod tests {
         let mut b = Bond::new([1, 2, 3, 4, 5, 6], [0xAA; 16], Kind::Controller);
         assert!(b.set_descriptor(&[0x05, 0x01, 0x09, 0x05]));
         b
+    }
+
+    /// A headset's learned level kept through a seal and an open; a
+    /// version 3 store (before levels) opens with none learned, its IDs
+    /// whole, and is written as version 4.
+    #[test]
+    fn levels_are_kept_and_a_version_3_store_opens_without_one() {
+        let mut s = Store::new();
+        let mut h = Bond::new([4; 6], [0x33; 16], Kind::Audio);
+        h.ids = Some((0x1234, 0x0042));
+        h.level = (35, 3);
+        s.add(h);
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        assert_eq!(
+            Store::open(&K, &f).unwrap().get(&[4; 6]).unwrap().level,
+            (35, 3)
+        );
+        // version 3's body: each record cut to v3's
+        let mut body = [0u8; BODY_V3];
+        {
+            let mut plain = f;
+            let tag: [u8; TAG] = f[FILE - TAG..].try_into().unwrap();
+            let (head, rest) = plain.split_at_mut(MAGIC.len() + NONCE);
+            let (b4, _) = rest.split_at_mut(BODY);
+            assert!(rp_crypto::aead::open(&K, &N, head, b4, &tag));
+            body[0] = b4[0];
+            for i in 0..MAX {
+                body[1 + i * RECORD_V3..1 + (i + 1) * RECORD_V3]
+                    .copy_from_slice(&b4[1 + i * RECORD..1 + i * RECORD + RECORD_V3]);
+            }
+        }
+        let mut v3 = [0u8; FILE_V3];
+        v3[..8].copy_from_slice(MAGIC_V3);
+        v3[8..8 + NONCE].copy_from_slice(&N);
+        {
+            let (head, rest) = v3.split_at_mut(MAGIC.len() + NONCE);
+            let (b3, tag) = rest.split_at_mut(BODY_V3);
+            b3.copy_from_slice(&body);
+            tag.copy_from_slice(&rp_crypto::aead::seal(&K, &N, head, b3));
+        }
+        let back = Store::open(&K, &v3).unwrap();
+        let b = back.get(&[4; 6]).unwrap();
+        assert_eq!((b.ids, b.level), (Some((0x1234, 0x0042)), (0, 0)));
+        // version 3's magic on version 4's length isn't ours
+        let mut wrong = f;
+        wrong[..8].copy_from_slice(MAGIC_V3);
+        assert_eq!(Store::open(&K, &wrong), Err(Refused::NotOurs));
     }
 
     #[test]

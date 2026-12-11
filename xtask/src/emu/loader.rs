@@ -1285,7 +1285,7 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
         card_put(&sd, "RetroPane/bt/song.pcm", &made_song(60), "bta2dp")?;
     }
     let step11 = if song {
-        "step 11 of 11: the link warmed with silence, then the chime and 60 s of the song at bitpool 42"
+        "step 11 of 11: the link's settings and its saved channel map first, then the chime and 60 s of the song at one level"
     } else {
         "step 11 of 11: a chime for 10 seconds at 5% volume"
     };
@@ -1294,9 +1294,9 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
             "  1: the chime at 5%",
             "  2: the song, 0-4 s",
             "  9: the song, 28-32 s",
-            "  the link warmed: silence at bitpool 42 until it runs clear",
-            "  the link ran clear after ",
-            ": the music at 42 from its first note",
+            "  the link's settings confirmed in ",
+            "  this headset's learned level: ",
+            "  the level learned: played at ",
             "  16: the song, 56-60 s",
             "  17: the chime at 5%",
             "  the link: best ",

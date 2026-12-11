@@ -472,6 +472,68 @@ at 33 and steps up when clear. The OS warms a headset's link as it
 connects. Run 31 also reads the hopping map each piece and logs the
 link's power-save mode changes, to name the slow start's cause.
 
+**Run 31 (bta2dp-0031): the cause, ours.** The owner: "took forever to
+start and it still keeps cutting out, it also ended suddenly, that was
+one of our worse runs". The warm-up never ran clear (sends waiting
+63-68% for 30 s, the link about 200 kbps), the music then fell behind
+again, 6,170 ms skipped, and the A50 closed the stream. Every answer to
+the link's settings (no power-save pauses, the 5-slot packets, the role,
+channel checks) appeared only after the stream ended: `Host::send` keeps
+the packets it reads while waiting for a radio buffer for `poll`, and the
+music loop polled only when ahead of real time; on a slow link it is
+never ahead, so the settings never took and the link stayed slow, a lock
+of our own making. Run 30's answers came at 8 s, the moment its link sped
+up; runs 27 and 29 got theirs early, and their links were fast early.
+**Fixed:** the settings confirmed (at most 2 s) before the first note,
+the kept packets served on every pass of the loop, and the warm-up taken
+out (it waited on the wrong thing): the music at the headset's level
+from its first note, the safety net kept. The same class in the other
+images (rp-bthid, rp-bthfp) is checked in the audit (C-row below).
+
+**Runs 32-42 (bta2dp-0032 to -0042, 2026-12-10): the A50's link has slow
+spells; every change of level is a glitch; Windows Mobile is worse.**
+
+| Run | Built | The link | Skipped | The owner |
+|---|---|---|---|---|
+| 32 | settings confirmed (599 ms), 42 with a net back to 33 | slow first 16 s; two steps up each fell back | 983 ms | "still cutting in and out at the beginning ... hitched more closer to the end" |
+| 34 | fixed 33, the map learned (29 channels) | slow at the start and at 52-60 s | 975 ms | "hitched a little at the start ... overall it sounded ok" |
+| 35 | fixed 28, the last map given | sends waiting 0% after the chime | **0** | "no mess ups this entire test" (and "VERY low effort") |
+| 36 | DH packets only (no DM) | 84-90 kbps, waits 85% | 39,456 ms | "supper glitchy": DM's error correction is needed |
+| 37 | 33, at most 4 of 6 radio buffers in flight | one 4 s spell at 171 kbps (16-20 s) | 937 ms | "just one big one" |
+| 38 | dip to 23 on a slow window | no dip fired: its windows were passed over as host stalls | 1,555 ms | "cut out ... 4" |
+| 39 | dip on waits alone | ~20 dips and recoveries | **0** | "cut out ... 3 times", "at the same spots" |
+| 40 | fixed 31, map 20 channels | slow 0-28 s | 612 ms | "3 or 4 times" |
+| 41 | 31, no map given | slow 0-32 s | (several) | "glitching and hitching more and more" |
+| 42 | 31, scored map (40 given; the radio cut to 22) | slow the whole song (2.0 freed per report) | 5,546 ms | "a lot more than normal ... all throughout it" |
+
+What the runs show, measured: the A50's link runs in two rhythms, one
+buffer freed per report (fast, 260-300 kbps) and two (slow, 170-220
+kbps); the share of slow time varies run to run, from none (35) to all
+(42), at the same spot. Run 39 skipped nothing yet the owner heard a
+cut-out at each change of bitpool: **the A50 glitches when the level
+changes mid-stream**, so the level is held for a whole play. A map given
+as the host's classification can only shrink (the radio learns on top of
+it): 29, 25, 24, 21, 20 channels over runs 34-40.
+
+**Windows Mobile, the same X51v, song and A50 (the owner, 2026-12-10):**
+"WM was bad!", "it skipped like every 2 seconds". Dell's `bta2dp.dll`
+(REA, `FUN_022cb918`, static) reads `BitPool` (default **39**; the
+registry may set 2-250), `MinSupportedBitPool`/`MaxSupportedBitPool`
+(14-80 if inconsistent), `SampleRate` (44,100 default; the ROM's
+`A2DP\Settings` sets **48,000**) and `UseJointStereo`; it imports only
+`BthNsSetService`, `BthGetBasebandConnections` and `BthIsProfileAllowed`
+from the stack (no link settings of its own). About 258-270 kbps: past
+what this radio carries to the A50 steadily. **Ours at 28 played the whole
+song clean (run 35); Windows Mobile can't.** The best sound on this link
+is the most quality per bit at a rate it holds, so the fix (ADR-0033 M2):
+one level a play, learned per headset between plays
+(`rp_bt::a2dp::level`: up one after two clean plays with room, back to
+the last clean level after a failed step up with 20 plays owed, two down
+after falling behind at a held level), kept in the sealed bond (version
+4, `bonds::Bond::level`); channel scores across connections, at least 40
+channels given (`rp_bt::a2dp::channels`); and an encoder that spends the
+bits better (next).
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole

@@ -1692,10 +1692,14 @@ pub const BUDGETS: &[Budget] = &[
     // kept while music plays and shown after, the quality changes listed
     // (bta2dp-0025, -0026): 208,076 B measured. Zeroed raised the same
     // evening (test image, Claude's call): a 60 s song's lines kept while
-    // it plays, 6 KiB.
+    // it plays, 6 KiB. Loaded raised again the same evening (test image,
+    // Claude's call): the link's settings confirmed before the first note
+    // and the radio's answers served on every pass (bta2dp-0031: a loop
+    // always behind never read them), the power-save mode shown:
+    // 214,428 B measured.
     Budget {
         image: "rp-bta2dp",
-        max_load: 208 * 1024,
+        max_load: 216 * 1024,
         max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
