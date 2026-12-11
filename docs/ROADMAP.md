@@ -52,14 +52,19 @@ The rules (owner, 2026-10-22):
   claim used in code stays an open quality-audit item wherever it sits.
 - **This section is read at the start of every session (CLAUDE.md).**
 
-**Count (`cargo xtask gate`, 2026-10-29): phases 2, 4, 5: 30 of 30
+**Count (`cargo xtask gate`, 2026-12-11): phases 2, 4, 5: 30 of 30
 architectural lines ticked, 0 partial, 0 open: the gate lifted by the
 owner (phase 4 2026-10-24, phases 2 and 5 2026-10-29).** Phase 5's clock
 lines V2, V13, P1 and P2 (ADR-0035's ladder) ticked 2026-10-29 by the
 owner's rulings (the divide-2 ladder, top rung 149.50 / 2; divide 1 held
 for later); before that, P4 ticked 2026-10-26 by `rp-tabench` run 9, the owner's ruling; V5 ticked 2026-10-25 by P9d and P9e, the owner's ruling; P9 ticked 2026-10-24 by `p9c`, V7 by `wmhop2`: phase 2 complete; P8 by the owner at divide 2 after FT3); phase 4's
-only line (F6) ticked: **phase 4's gate lifted by the owner, 2026-10-24**)**; phase 7: 0 of 2; phase 9:
-2 of 11; the backlog: 24 optimizations (7 ticked, 16 partial, 1 open).
+only line (F6) ticked: **phase 4's gate lifted by the owner, 2026-10-24**)**; phase 7: 0 of 2
+(2 partial, 0 open), gating its own phase; phase 9: 4 of 11 (2 partial, 5
+open), gating its own phase: 2 of 11 on 2026-10-29 (P16 and V4, declined
+by the owner's ruling B7, 2026-10-22), then V5 done and C2 declined
+2026-11-16 (04e48918: run 44's 728 MHz faulted within seconds, the owner
+watching; route B's 663 declined by the owner, "if its dangerous dont do
+it"); the backlog: 24 optimizations (7 ticked, 16 partial, 1 open).
 `cargo xtask ci` prints the count every run, and every summary quotes it.
 
 In order (the gate's own steps; the backlog runs alongside, top first):
