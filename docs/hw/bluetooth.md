@@ -806,6 +806,35 @@ routed to it; M6c the learned level and the safety net in the session;
 M7a the BTUART's DMA sends; M7b the runner's media pump in Game Mode;
 M7c Half-Life on the fork's headset, then the A50.
 
+### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
+
+A community member's thread (Mastodon, March 2025, the owner's link) tried
+keyboards on Windows Mobile 5+ iPAQs (111, 210, hx2495, hx2795b) and Axim
+X50/X51 units, each under its own ROM's stack. Claims, not yet ours to
+trust (verify-yourself rule): each becomes a test step when one is at hand.
+
+| Keyboard | Its radio | iPAQs (WM's stack) | Axim X50/X51 (Dell's Widcomm) |
+|---|---|---|---|
+| Freedom Pro (folding, stand) | Classic, BT 2.0 era | connected | **refused** |
+| Kensington Key Folio K39294 | Classic, BT 2.0 | connected | **refused** |
+| Kensington Key Folio Pro K39357US | Classic | connected | connected, passkey 1234 |
+| Arteck HB030B (sold new today) | Cypress CYW20730: Classic (BT 3.0 HID) and LE | connected | connected (X51v), passkey 1234 |
+
+What it means for us:
+- The two refusals came on every Axim and no iPAQ, so the stack (Dell's
+  Widcomm build) refused them, not the BRF6150: our own stack is the fix.
+  Both go into R678's discovery-and-connect measurement when one can be had
+  (the cause to look for first: the keyboard's PIN or authentication order,
+  its class of device, or a link-key type Widcomm's build rejects, read in
+  the HCI log of our pairing, never guessed).
+- A "Bluetooth 5" keyboard can still be Classic: what matters is a
+  dual-mode chip (as the CYW20730). The device database (Phase 9) gets a
+  "Classic HID: yes/no" fact per model, so the Wireless app can say before
+  pairing whether an LE-only device can ever work (the BRF6150 is BT 1.2:
+  LE-only devices never can).
+- Passkey 1234 is already in our fixed-PIN tries (`pair::Flow`), and a
+  keyboard is offered a fresh 16-digit PIN typed on it, which these accept.
+
 ## USB host
 
 | Fact | Confidence | Evidence |
