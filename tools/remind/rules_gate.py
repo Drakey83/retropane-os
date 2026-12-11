@@ -155,6 +155,27 @@ def native(path):
     return f"{m.group(1).upper()}:/{path[3:]}" if m else path
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def blank_heredocs(command):
+    """`command` with every heredoc's body blanked (spaces, its new lines
+    kept), the same length: text a heredoc feeds a program is data, not
+    the shell's (2026-12-11: a Python string's `(cd $B && ...` was taken
+    for a cd, and the gate failed on the folder `$B`)."""
+    out = list(command)
+    for m in HEREDOC.finditer(command):
+        start = command.find("\n", m.end())
+        if start < 0:
+            continue
+        end = re.compile(r"^\s*" + re.escape(m.group(2)) + r"\s*$", re.M).search(command, start + 1)
+        stop = end.start() if end else len(command)
+        for i in range(start + 1, stop):
+            if out[i] != "\n":
+                out[i] = " "
+    return "".join(out)
+
+
 def acting_dir(command, cwd):
     """Where the command's `git commit` or `git push` runs: the folder of a
     `git -C <dir>` on it, else the `cd`s before it (each from the last),
@@ -164,7 +185,10 @@ def acting_dir(command, cwd):
     end = act.start() if act else len(command)
     seg = command[act.start():act.end()] if act else ""
     m = GIT_C.search(seg)
-    for c in CD.finditer(command[:end]):
+    for c in CD.finditer(blank_heredocs(command)[:end]):
+        # a folder named by a variable can't be followed: not judged
+        if "$" in c.group(1):
+            continue
         here = os.path.join(here, native(c.group(1)))
     if m:
         here = os.path.join(here, native(m.group(1)))
@@ -880,6 +904,10 @@ def self_test():
         ("cd /c/w && git -C ../v commit -m x", "C:/r", "C:/v"),
         ("x <<E\ny\nE\ncd a && echo; cd .. ; git commit -m x", "C:/r", "C:/r"),
         ("python - <<E\nE\ncd /c/w\ngit push", "C:/r", "C:/w"),
+        # a heredoc's body is data: its cd is not the shell's (2026-12-11)
+        ("python - <<'P'\ns = '(cd $B && x)'\nP\ngit commit -m x", "C:/r", "C:/r"),
+        ("python - <<P\n  cd /c/inside\nP\ncd /c/w && git commit -m x", "C:/r", "C:/w"),
+        ("cd $HOME/x && git commit -m y", "C:/r", "C:/r"),
         ("git push", None, ROOT),
     ]
     for cmd, cwd, want in dirs:
