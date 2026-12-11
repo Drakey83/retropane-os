@@ -618,6 +618,37 @@ pub const CLEAR: Argb = 0;
 /// and the 3D core's moving list, whose lit piece spans the whole panel,
 /// 2 to 9 steps of RGB565 from the 2D path's there). One rule for the 2D
 /// path and the list's 3D compose (`rp_graphics::compose::lit_pieces`).
+/// Whether `r` (of the frame's command `c`) lies wholly on a panel or a
+/// fill the frame drew before it: what is under it is then this frame's own
+/// drawing, not the backdrop (R705: a chip on the shade, a translucent fill
+/// over Today, started from the raw wallpaper and showed it at its edges).
+/// With `fills` false, panels only (glass on glass, R705).
+/// `false` for a command that isn't the frame's own.
+#[must_use]
+pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
+    let mut on = false;
+    for (k, clip) in frame.cmds_clipped() {
+        if core::ptr::eq(k, c) {
+            return on;
+        }
+        let p = match *k {
+            Cmd::Panel { r: p, art, .. } => Rect::new(
+                p.x + art.radius,
+                p.y,
+                p.w.saturating_sub(2 * art.radius),
+                p.h,
+            ),
+            Cmd::Fill { r: p, color } if fills && color != CLEAR => p,
+            _ => continue,
+        }
+        .intersect(&clip);
+        if r.x >= p.x && r.right() <= p.right() && r.y >= p.y && r.bottom() <= p.bottom() {
+            on = true;
+        }
+    }
+    false
+}
+
 /// `false` for a command that isn't the frame's own (a panel's parts).
 #[must_use]
 pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {

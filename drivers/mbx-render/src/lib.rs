@@ -2724,10 +2724,19 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn see_through(&mut self, frame: &Frame, c: &Cmd, r: Rect, t: Rect, dst: usize) {
-        let lit = self.floor_lit().is_some()
+        let glass = rp_draw::on_glass(frame, c, r);
+        if glass
+            && self.floor_lit().is_some()
             && self.floor.is_some_and(|(fr, _, _)| fr.intersect(&t) == t)
-            && rp_draw::on_glass(frame, c, r);
-        self.under(dst, t, lit);
+        {
+            self.under(dst, t, true);
+        } else if !glass {
+            self.under(dst, t, false);
+        }
+        // On glass that isn't the window's lit floor (the shade over Today,
+        // a menu, a sheet): the glass is already drawn under it, in order,
+        // and is what shows through (R705: the shade's DARK chip showed the
+        // raw wallpaper at its edges, purple and orange specks).
     }
 
     // Out of line: called from two places in `draw` (under a panel and
@@ -2747,7 +2756,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                         let t = f.intersect(&clip);
                         if t.is_empty() {
                         } else if color == rp_draw::CLEAR {
-                            if art.frost && self.frost_rows == H {
+                            if art.frost && rp_draw::on_drawn(frame, c, r, false) {
+                                // Glass on glass (a pressed key on the
+                                // shade, R705): the glass under it shows,
+                                // not the wallpaper's blur, which there
+                                // showed the sunset through the shade.
+                            } else if art.frost && self.frost_rows == H {
                                 // Aero glass: the wallpaper blurred under it
                                 // (SPB-7b), one copy as the wallpaper's.
                                 self.frost_under(dst, t);
@@ -2766,7 +2780,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                         }
                     }
                     Cmd::Image { x, y, img } => {
-                        if art.frost && self.frost_rows == H {
+                        if art.frost
+                            && self.frost_rows == H
+                            && !rp_draw::on_drawn(frame, c, r, false)
+                        {
                             self.frost_corner(dst, x, y, img, clip);
                         }
                         self.corner(art, x, y, img, clip, dst);

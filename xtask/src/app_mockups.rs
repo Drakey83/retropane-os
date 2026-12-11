@@ -2981,3 +2981,196 @@ mod title_lines {
         assert!(bad.is_empty(), "taglines under titles (R663): {bad:?}");
     }
 }
+
+#[cfg(test)]
+mod layout {
+    //! R705 (the owner's photos, kit os-0018: "some of the os jankyness i
+    //! am talking about, stuff like this is everywhere"): every preview
+    //! screen's drawn frame read for a line through words, words over
+    //! words, and words past the card or button they sit on.
+    use rp_draw::{Cmd, Frame, Rect};
+
+    #[derive(Clone, Debug)]
+    struct Run {
+        at: usize,
+        ink: (i32, i32, i32, i32),
+        pen: (i32, i32),
+        text: std::string::String,
+    }
+
+    fn inside(r: &Rect, x: i32, y: i32) -> bool {
+        x >= i32::from(r.x)
+            && x < i32::from(r.right())
+            && y >= i32::from(r.y)
+            && y < i32::from(r.bottom())
+    }
+
+    /// What's wrong on one frame, each said once.
+    pub fn faults(f: &Frame) -> std::vec::Vec<std::string::String> {
+        let full = Rect::new(0, 0, 480, 640);
+        let mut clip = full;
+        let mut runs: std::vec::Vec<Run> = std::vec::Vec::new();
+        let mut lines: std::vec::Vec<(usize, Rect)> = std::vec::Vec::new();
+        let mut panels: std::vec::Vec<Rect> = std::vec::Vec::new();
+        // what hides what was drawn before it: a panel (glass is frosted,
+        // a gel opaque) or an opaque fill, in draw order
+        let mut covers: std::vec::Vec<(usize, (i32, i32, i32, i32))> = std::vec::Vec::new();
+        let span = |r: Rect| {
+            (
+                i32::from(r.x),
+                i32::from(r.right()),
+                i32::from(r.y),
+                i32::from(r.bottom()),
+            )
+        };
+        for (at, c) in f.cmds().enumerate() {
+            match *c {
+                Cmd::Clip { r } => clip = r.intersect(&full),
+                Cmd::Text {
+                    x,
+                    baseline,
+                    font,
+                    text,
+                    ..
+                } => {
+                    let bytes = f.text_of(text);
+                    let Some((l, r, t, b)) = font.ink(bytes) else {
+                        continue;
+                    };
+                    let (px, py) = (i32::from(x), i32::from(baseline));
+                    let ink = (px + l, px + r, py + t, py + b);
+                    // wholly clipped away: not drawn
+                    let c = (
+                        i32::from(clip.x),
+                        i32::from(clip.right()),
+                        i32::from(clip.y),
+                        i32::from(clip.bottom()),
+                    );
+                    if ink.1 <= c.0 || ink.0 >= c.1 || ink.3 <= c.2 || ink.2 >= c.3 {
+                        continue;
+                    }
+                    runs.push(Run {
+                        at,
+                        ink,
+                        pen: (px, py),
+                        text: std::string::String::from_utf8_lossy(bytes).into_owned(),
+                    });
+                }
+                Cmd::Fill { r, .. } if (r.h <= 2 && r.w >= 8) || (r.w <= 2 && r.h >= 8) => {
+                    let r = r.intersect(&clip);
+                    if !r.is_empty() {
+                        lines.push((at, r));
+                    }
+                }
+                Cmd::Fill { r, color } if color >> 24 == 255 => {
+                    let r = r.intersect(&clip);
+                    if !r.is_empty() {
+                        covers.push((at, span(r)));
+                    }
+                }
+                Cmd::Panel { r, .. } => {
+                    let r = r.intersect(&clip);
+                    if !r.is_empty() {
+                        panels.push(r);
+                        covers.push((at, span(r)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // the box (l, r, t, b) drawn at `a` is hidden where something drawn
+        // after it, up to `b`, covers it
+        let hidden = |a: usize, b: usize, o: (i32, i32, i32, i32)| {
+            covers.iter().any(|&(k, c)| {
+                k > a && k <= b && c.0 <= o.0 && c.1 >= o.1 && c.2 <= o.2 && c.3 >= o.3
+            })
+        };
+        let mut out = std::vec::Vec::new();
+        for t in &runs {
+            let (l, r, top, b) = t.ink;
+            // a line through the words (not an underline at their foot)
+            for &(at, ln) in &lines {
+                let (lx0, lx1, ly0, ly1) = (
+                    i32::from(ln.x),
+                    i32::from(ln.right()),
+                    i32::from(ln.y),
+                    i32::from(ln.bottom()),
+                );
+                let o = (lx0.max(l), lx1.min(r), ly0, ly1);
+                let gone = if at < t.at {
+                    hidden(at, t.at, o)
+                } else {
+                    hidden(t.at, at, (l, r, top, b))
+                };
+                if lx0 < r - 1 && lx1 > l + 1 && ly0 > top + 1 && ly1 < b - 1 && !gone {
+                    out.push(std::format!("a line {ln:?} through {:?}", t.text));
+                }
+            }
+            // past the card or button it sits on: the smallest panel
+            // holding its pen
+            if let Some(p) = panels
+                .iter()
+                .filter(|p| inside(p, t.pen.0 + 1, t.pen.1 - 2))
+                .min_by_key(|p| u32::from(p.w) * u32::from(p.h))
+                && (l < i32::from(p.x) - 1 || r > i32::from(p.right()) + 1)
+            {
+                out.push(std::format!(
+                    "{:?} past its box {p:?} (ink {l}..{r})",
+                    t.text
+                ));
+            }
+        }
+        // words over words (a shadow under its own words is one run)
+        for (i, a) in runs.iter().enumerate() {
+            for bb in &runs[i + 1..] {
+                if a.text == bb.text
+                    && (a.pen.0 - bb.pen.0).abs() <= 2
+                    && (a.pen.1 - bb.pen.1).abs() <= 2
+                {
+                    continue;
+                }
+                let ox = a.ink.1.min(bb.ink.1) - a.ink.0.max(bb.ink.0);
+                let oy = a.ink.3.min(bb.ink.3) - a.ink.2.max(bb.ink.2);
+                let o = (
+                    a.ink.0.max(bb.ink.0),
+                    a.ink.1.min(bb.ink.1),
+                    a.ink.2.max(bb.ink.2),
+                    a.ink.3.min(bb.ink.3),
+                );
+                if ox > 2 && oy > 2 && !hidden(a.at.min(bb.at), a.at.max(bb.at), o) {
+                    out.push(std::format!("{:?} over {:?}", a.text, bb.text));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    #[ignore]
+    fn list_layout_faults() {
+        let mut n = 0;
+        for m in super::mocks() {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            (m.prepare)(&mut s);
+            rp_app::kit::set_plain(true);
+            for k in 0..30 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            for e in faults(&f) {
+                n += 1;
+                std::println!("FAULT {}: {e}", m.name);
+            }
+        }
+        std::println!("FAULTS {n}");
+    }
+}
