@@ -862,10 +862,12 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     tap_hit(&mut w, Hit::DevLink(i));
     assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
     assert_eq!(w.connecting, Some(0x80));
+    // TEST is there before it connects too (it connects first: the
+    // owner, 2026-12-11), so the D-pad's walk below finds it either way
     draw(&mut w);
     assert!(
-        w.hits.find(Hit::DevTest(i)).is_none(),
-        "no test before it connects"
+        w.hits.find(Hit::DevTest(i)).is_some(),
+        "TEST on a paired headset"
     );
     w.radio_note(found(true));
     assert_eq!(w.connecting, None);
@@ -879,6 +881,45 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     assert_eq!(asks(&mut w), [radio::Ask::TestSound]);
     tap_hit(&mut w, Hit::DevLink(i));
     assert_eq!(asks(&mut w), [radio::Ask::Disconnect(0x80)]);
+}
+
+/// The owner, 2026-12-11: a key that plays a chime in the headset. TEST
+/// on a paired headset not yet connected connects it, then the chime once
+/// the OS says it is; nothing if the connection didn't come.
+#[test]
+fn test_on_a_paired_headset_connects_then_chimes() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let found = |connected| radio::Note::Found {
+        id: 0x80,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired: true,
+        connected,
+    };
+    w.radio_note(found(false));
+    let i = (0..DEVS as u8).find(|&i| w.dev(i).is_some()).unwrap();
+    tap_hit(&mut w, Hit::Dev(i));
+    let reach = walk(&mut w);
+    assert!(
+        reach.contains(&Hit::DevTest(i)),
+        "TEST out of the D-pad's reach"
+    );
+    let _ = asks(&mut w);
+    tap_hit(&mut w, Hit::DevTest(i));
+    assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
+    w.radio_note(found(true));
+    assert_eq!(asks(&mut w), [radio::Ask::TestSound]);
+    // a connection that didn't come plays nothing
+    w.radio_note(found(false));
+    draw(&mut w);
+    tap_hit(&mut w, Hit::DevTest(i));
+    assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
+    w.radio_note(found(false));
+    assert!(asks(&mut w).is_empty(), "no chime without the connection");
 }
 
 /// The owner, 2026-12-11: "there is no way to remove bt devices from being

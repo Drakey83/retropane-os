@@ -269,6 +269,8 @@ pub struct Wireless {
     searching: bool,
     /// The paired headset asked connected, until the OS says how it went.
     connecting: Option<u8>,
+    /// TEST asked of a headset not yet connected: the chime once it is.
+    test_owed: Option<u8>,
     /// A Wi-Fi scan under way (the OS listening channel by channel).
     scanning: bool,
     /// The joined network's address.
@@ -424,6 +426,7 @@ impl Wireless {
             paged: None,
             searching: false,
             connecting: None,
+            test_owed: None,
             scanning: false,
             addr: None,
             minute: 0,
@@ -925,7 +928,11 @@ impl Wireless {
             .and_then(|o| self.devs[usize::from(o)])
             .filter(|d| d.paired)
             .map_or(0, |d| {
-                1 + usize::from(d.kind == Kind::Headset && d.id != NO_ID)
+                1 + if d.kind == Kind::Headset && d.id != NO_ID {
+                    1 + usize::from(!d.connected)
+                } else {
+                    0
+                }
             });
         let rows = (n + tests + opened) as u16 + 1;
         let card = self.card(f, cx, y, rows);
@@ -1006,6 +1013,26 @@ impl Wireless {
                         );
                     }
                     self.target(Hit::DevLink(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
+                    row += 1;
+                }
+                // its sound tested (the owner, 2026-12-11: a key that plays
+                // a chime): connected first if it isn't; a connected one has
+                // TEST under its row already
+                if d.kind == Kind::Headset && d.id != NO_ID && !d.connected {
+                    let ky = y + 4 + row as i32 * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                        kit::row_words(
+                            f,
+                            cx,
+                            r,
+                            0,
+                            b"Test its sound",
+                            b"Connects it, then a chime",
+                            b"TEST",
+                            FOCUS,
+                        );
+                    }
+                    self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
                     row += 1;
                 }
                 let ky = y + 4 + row as i32 * i32::from(kit::ROW);
@@ -1127,7 +1154,14 @@ impl Wireless {
                     self.ask(radio::Ask::Forget(d.id));
                 }
             }
-            Hit::DevTest(_) => self.ask(radio::Ask::TestSound),
+            Hit::DevTest(i) => match self.devs[usize::from(i)] {
+                Some(d) if d.paired && !d.connected && d.id != NO_ID => {
+                    self.connecting = Some(d.id);
+                    self.test_owed = Some(d.id);
+                    self.ask(radio::Ask::Connect(d.id));
+                }
+                _ => self.ask(radio::Ask::TestSound),
+            },
             Hit::PairKey(k) => self.pair_key(k),
             Hit::File(k) => self.file_key(k),
             Hit::Pair => self.search(),
@@ -1647,6 +1681,14 @@ impl Wireless {
                 // the OS's word on a connection asked: it ran, or it ended
                 if self.connecting == Some(id) {
                     self.connecting = None;
+                }
+                // TEST asked before it connected: the chime now, or nothing
+                // if the connection didn't come
+                if self.test_owed == Some(id) && paired {
+                    self.test_owed = None;
+                    if connected {
+                        self.ask(radio::Ask::TestSound);
+                    }
                 }
                 self.found(d);
             }
