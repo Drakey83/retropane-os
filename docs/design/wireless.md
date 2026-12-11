@@ -126,6 +126,26 @@ Ours asks one thing less (the security comes from the probe's answer,
 as the joins already read it from beacons), leaks no saved network that
 isn't hidden, and keeps the mark sealed with the passphrase.
 
+### An address set by hand
+
+Windows Mobile's Network Adapters page sets, for the adapter as a whole,
+"Use server-assigned IP address" or a specific address, subnet mask and
+gateway, and on its Name Servers tab DNS, alternate DNS and two WINS
+servers; a change asks for a soft reset to take hold. Android sets it per
+network (IP settings: DHCP or Static: the address, gateway, prefix length,
+DNS 1 and 2) and takes it at the next join.
+
+| | Windows Mobile | Android | Ours (to build) |
+|---|---|---|---|
+| Kept for | the adapter, every network | each network | each network, by its name's mark |
+| Takes hold | after a soft reset | the next join | at once: the network rejoined |
+| A clash with another device | not checked | not checked | the address asked for first (RFC 5227's ARP probe; the DHCP path today only announces its address), a clash said plainly |
+| Name servers | by hand or the server's | the same | the same; by hand on a DHCP network too |
+| WINS | two servers | none | none (no NetBIOS on the X51v) |
+
+Built in the session as a lease that never ends (the DHCP client's bound
+state with the address given), so CHECK, PING and DETAILS work the same.
+
 ## Order
 
 1. **Wi-Fi's chip on the PC:** the memory map read, the queue

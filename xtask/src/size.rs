@@ -1060,7 +1060,15 @@ pub const BUDGETS: &[Budget] = &[
         // grew at "z" and stay "s"), which links now that hal/mem gives
         // ARMv5 the run-time ABI's unaligned helpers; 1,634,744 B measured
         // (27.7 KB less, no code taken out).
-        max_load: 1600 * 1024,
+        // 1616 KiB on 2026-12-11 (Claude's call, the owner's delegation
+        // 2026-11-30; his WM parity asks for Wireless the same day): the
+        // connection check, ping, renew and the details, JOIN with a typed
+        // password kept sealed, ADD with hidden networks probed by name,
+        // the firmware's revision, R688's three fixes (~25 KB), less 8.9 KB
+        // won back (the radio asks' log form by hand, the saved list as
+        // marks); 1,651,196 B measured. R690's next step (image::main's
+        // cold parts split out and built for size) is the shrink owed.
+        max_load: 1616 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
