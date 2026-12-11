@@ -332,7 +332,9 @@ mod image {
     }
 
     static BSS: rt::Slot<Bss> = rt::Slot::new();
-    static SESSION2: rt::Slot<Session<'static>> = rt::Slot::new();
+    // `None` until the session is built in it (`Session::start_in`: no
+    // copy of its ~2 KB on the way, the stack rule)
+    static SESSION2: rt::Slot<Option<Session<'static>>> = rt::Slot::new();
 
     /// Joins `bss` again with `secret` (step 8: WPA2 on a network that
     /// took us by WPA3), up to an address.
@@ -352,17 +354,18 @@ mod image {
         let t0 = rt::ticks();
         let mut counts = Counts::default();
         let mut a = None;
-        let Some(s) = SESSION2.put_with(|| {
-            let (s, first) = Session::start(
-                (sta, bss, rsn),
-                secret,
-                (snonce, xid, None),
-                0,
-                &mut bufs.out,
-            );
-            a = Some(first);
-            s
-        }) else {
+        let Some(slot) = SESSION2.put_with(|| None) else {
+            return;
+        };
+        a = Some(Session::start_in(
+            slot,
+            (sta, bss, rsn),
+            secret,
+            (snonce, xid, None),
+            0,
+            &mut bufs.out,
+        ));
+        let Some(s) = slot.as_mut() else {
             return;
         };
         let Some(a) = a else { return };
@@ -413,7 +416,9 @@ mod image {
             }
         }
     }
-    static SESSION: rt::Slot<Session<'static>> = rt::Slot::new();
+    // `None` until the session is built in it (`Session::start_in`: no
+    // copy of its ~2 KB on the way, the stack rule)
+    static SESSION: rt::Slot<Option<Session<'static>>> = rt::Slot::new();
 
     /// A payload into the stack. Never inlined, like [`net_poll`]: the
     /// stack's frames are live only while it runs, not reserved in
@@ -790,17 +795,18 @@ mod image {
         };
         let bss: &'static Bss = bss;
         let mut a = None;
-        let Some(s) = SESSION.put_with(|| {
-            let (s, first) = Session::start(
-                (sta, bss, our_rsn),
-                secret,
-                (snonce, xid, None),
-                0,
-                &mut bufs.out,
-            );
-            a = Some(first);
-            s
-        }) else {
+        let Some(slot) = SESSION.put_with(|| None) else {
+            return;
+        };
+        a = Some(Session::start_in(
+            slot,
+            (sta, bss, our_rsn),
+            secret,
+            (snonce, xid, None),
+            0,
+            &mut bufs.out,
+        ));
+        let Some(s) = slot.as_mut() else {
             return;
         };
         let Some(a) = a else { return };

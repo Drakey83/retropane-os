@@ -458,6 +458,27 @@ impl Wifi {
         };
     }
 
+    /// The saved network's secret for `bss`: the network file read into
+    /// the room and wiped there. Its own frame: the card's read (FAT's
+    /// mount under it) and the SAE commit's curve work are not under the
+    /// session being built (the stack rule, CI 2026-12-11).
+    #[inline(never)]
+    #[optimize(size)]
+    fn secret(
+        &mut self,
+        bss: &Bss,
+        files: &mut dyn Files,
+        draw: &mut dyn FnMut() -> [u8; 32],
+    ) -> Option<Result<(Secret, &'static [u8]), board::Refused>> {
+        let net_room = &mut self.room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+        let made = files
+            .read(board::NETWORK_FILE, net_room)
+            .and_then(|n| board::network(&net_room[..n]))
+            .map(|(_, pass)| board::secret(bss, Some(pass), self.sta, draw));
+        net_room.fill(0);
+        made
+    }
+
     /// The saved network joined at `bss`: its passphrase read for the
     /// secret and wiped, the session started.
     #[inline(never)]
@@ -470,13 +491,7 @@ impl Wifi {
         draw: &mut dyn FnMut() -> [u8; 32],
     ) {
         let t0 = rt::ticks();
-        let net_room = &mut self.room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
-        let made = files
-            .read(board::NETWORK_FILE, net_room)
-            .and_then(|n| board::network(&net_room[..n]))
-            .map(|(_, pass)| board::secret(&bss, Some(pass), self.sta, draw));
-        net_room.fill(0);
-        let (secret, our_rsn) = match made {
+        let (secret, our_rsn) = match self.secret(&bss, files, draw) {
             Some(Ok(s)) => s,
             Some(Err(why)) => {
                 let _ = writeln!(RunLog, "wi-fi: not joined: {why:?}");
@@ -513,14 +528,14 @@ impl Wifi {
         self.counts = Counts::default();
         let at_end = self.room.len() - MAX_FRAME;
         let out = &mut self.room[at_end..];
-        let (s, first) = Session::start(
+        let first = Session::start_in(
+            &mut self.session,
             (self.sta, &bss, our_rsn),
             secret,
             (snonce, self.xid, None),
             now,
             out,
         );
-        self.session = Some(s);
         self.bss = Some(bss);
         self.joined_at = None;
         self.join_at = now;

@@ -626,13 +626,7 @@ impl Service {
                         .get(&a)
                         .is_some_and(|b| b.kind == Kind::Audio) =>
                 {
-                    if self.sink.as_ref().is_none_or(|s| s.addr != a) {
-                        self.sink = Some(crate::sink::Sink::new(a, now ^ 0x5249_5450, now));
-                        self.told_streaming = false;
-                    }
-                    if let Some(s) = self.sink.as_mut() {
-                        s.on_secure(&mut self.host, port, now);
-                    }
+                    self.headset_secure(port, a, now);
                     note(Event::Connected(a, Kind::Audio));
                 }
                 Note::Secure(_, a) => {
@@ -684,6 +678,20 @@ impl Service {
             } else {
                 self.on_data(cid, len, now, act, note);
             }
+        }
+    }
+
+    /// A headset's link secure: its session (a new one for a new
+    /// headset), told. Its own frame: the session is built here, not in
+    /// [`poll`](Self::poll)'s (the stack rule, CI 2026-12-11).
+    #[inline(never)]
+    fn headset_secure(&mut self, port: &mut Uart, a: Addr, now: u32) {
+        if self.sink.as_ref().is_none_or(|s| s.addr != a) {
+            self.sink = Some(crate::sink::Sink::new(a, now ^ 0x5249_5450, now));
+            self.told_streaming = false;
+        }
+        if let Some(s) = self.sink.as_mut() {
+            s.on_secure(&mut self.host, port, now);
         }
     }
 

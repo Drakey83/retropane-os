@@ -197,6 +197,33 @@ impl<'a> Session<'a> {
         now: u64,
         out: &mut [u8],
     ) -> (Self, Act) {
+        let mut slot = None;
+        let a = Self::start_in(
+            &mut slot,
+            (sta, bss, our_rsn),
+            secret,
+            (snonce, xid, remembered),
+            now,
+            out,
+        );
+        let Some(s) = slot else {
+            unreachable!("start_in fills its slot")
+        };
+        (s, a)
+    }
+
+    /// [`start`](Self::start) into `slot`, built where it is kept: the
+    /// session is ~2 KB, and a copy of it on the way (the tuple, then the
+    /// `Option`) put the OS's join past the stack rule (CI 2026-12-11).
+    #[inline(never)]
+    pub fn start_in(
+        slot: &mut Option<Self>,
+        (sta, bss, our_rsn): (Mac, &Bss, &'a [u8]),
+        secret: Secret,
+        (snonce, xid, remembered): ([u8; 32], u32, Option<Ip>),
+        now: u64,
+        out: &mut [u8],
+    ) -> Act {
         let now32 = now as u32;
         let (join, d, sae, psk) = match secret {
             Secret::Open => {
@@ -212,7 +239,7 @@ impl<'a> Session<'a> {
                 (j, d, Sae::Commit(c), None)
             }
         };
-        let mut s = Self {
+        let s = slot.insert(Self {
             sta,
             bss: *bss,
             our_rsn,
@@ -225,9 +252,20 @@ impl<'a> Session<'a> {
             query: None,
             // from the random transaction ID: not guessable from outside
             query_id: (xid >> 16) as u16,
+        });
+        s.joining(d, now)
+    }
+
+    /// A frame while joining (SAE's commit and confirm, the
+    /// association): its own frame, so the elliptic-curve work under it
+    /// doesn't sit under every other phase's locals (the stack rule).
+    #[inline(never)]
+    fn joining_frame(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
+        let Phase::Joining { join, .. } = &mut self.phase else {
+            return Act::Wait;
         };
-        let a = s.joining(d, now);
-        (s, a)
+        let d = join.on_frame(f, now as u32, out);
+        self.after_join(d, f, now, out)
     }
 
     /// Whether management frames are protected (WPA3: SAE's RSN element
@@ -294,10 +332,7 @@ impl<'a> Session<'a> {
             };
         }
         match &mut self.phase {
-            Phase::Joining { join, .. } => {
-                let d = join.on_frame(f, now as u32, out);
-                self.after_join(d, f, now, out)
-            }
+            Phase::Joining { .. } => self.joining_frame(f, now, out),
             Phase::Keys { .. } => self.keys(f, now, out),
             Phase::Address { link, dhcp, hs } => {
                 let r = match link.receive(f, out) {

@@ -682,6 +682,18 @@ impl Stream {
         self
     }
 
+    /// [`with_scms_t`](Self::with_scms_t) on a stream already in its
+    /// place (a stream is too big to move through a builder's chain on the
+    /// OS's stack).
+    pub const fn set_scms_t(&mut self) {
+        self.packer.scms_t = true;
+    }
+
+    /// [`with_piece`](Self::with_piece) on a stream in its place.
+    pub const fn set_piece(&mut self, piece: usize) {
+        self.packer.set_piece(piece);
+    }
+
     /// The radio's ACL piece size (HCI's Read Buffer Size): packets then
     /// fill whole pieces ([`Packer::room`]).
     #[must_use]

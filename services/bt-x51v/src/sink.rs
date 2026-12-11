@@ -143,6 +143,8 @@ impl Sink {
     }
 
     /// Its link secure: its sink asked of its SDP server.
+    // its own frame: never under the service's poll (the stack rule)
+    #[inline(never)]
     pub fn on_secure(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
         if self.stage != Stage::Connecting {
             return;
@@ -158,6 +160,8 @@ impl Sink {
     }
 
     /// A channel's note; `true` when it was the session's.
+    // its own frame: never under the service's poll (the stack rule)
+    #[inline(never)]
     pub fn on_channel(&mut self, host: &mut Host, port: &mut Uart, note: l2cap::Note) -> bool {
         match note {
             l2cap::Note::Opened { cid, psm: p, mtu } => {
@@ -181,18 +185,20 @@ impl Sink {
                     self.source.begin(&mut |b| host.send_on(port, cid, b));
                 } else if Some(cid) == self.media {
                     self.mtu = mtu;
+                    // built where it is kept, then set there: a builder's
+                    // chain moved it three times through this frame (the
+                    // stack rule, CI 2026-12-11)
                     self.stream = self
                         .sbc
                         .as_ref()
-                        .and_then(|sbc| Stream::new(sbc, mtu, self.ssrc))
-                        .map(|st| {
-                            let st = st.with_piece(host.acl_max);
-                            if self.source.scms_t() {
-                                st.with_scms_t()
-                            } else {
-                                st
-                            }
-                        });
+                        .and_then(|sbc| Stream::new(sbc, mtu, self.ssrc));
+                    let scms = self.source.scms_t();
+                    if let Some(st) = self.stream.as_mut() {
+                        st.set_piece(host.acl_max);
+                        if scms {
+                            st.set_scms_t();
+                        }
+                    }
                     if self.stream.is_none() {
                         self.end("the agreed settings can't be encoded");
                     } else if let Some(c) = self.sig {
@@ -230,6 +236,8 @@ impl Sink {
 
     /// A frame on channel `cid` (`frame`; `room`: the caller's for SDP's
     /// pieces); `true` when it was the session's.
+    // its own frame: never under the service's poll (the stack rule)
+    #[inline(never)]
     pub fn on_data(
         &mut self,
         host: &mut Host,
@@ -362,6 +370,8 @@ impl Sink {
     /// `pcm` (interleaved stereo at the agreed rate) encoded and its full
     /// packets sent. The caller checks [`Sink::can_take`] first, so the
     /// host's sends find their buffers free.
+    // its own frame: never under the service's poll (the stack rule)
+    #[inline(never)]
     pub fn take(&mut self, host: &mut Host, port: &mut Uart, pcm: &[i16]) {
         let (Some(st), Some(c)) = (self.stream.as_mut(), self.media) else {
             return;
