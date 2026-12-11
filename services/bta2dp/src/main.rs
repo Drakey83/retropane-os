@@ -114,19 +114,20 @@ mod image {
     const SONG: &str = "RetroPane/bt/song.pcm";
     /// The longest song played: 60 s (10.6 MB).
     const SONG_MS: u64 = 60_000;
-    /// The bitpool for the whole stream, as Android's source sets it for a
-    /// headset on a basic-rate (non-EDR) link: 229 kbps
-    /// (`A2DP_SBC_NON_EDR_MAX_RATE`), fixed from the first note to the last,
-    /// never changed mid-song (its encoder sets it once at the start); 33
-    /// is 225 kbps here, headers counted. bta2dp-0024 to -0026's adaptive
-    /// control started low and sank on false readings: the owner, "it
-    /// should start out playing in high quality and stay there".
-    const FIXED_BITPOOL: u8 = 33;
-    /// The song piece at whose start TI's Wi-Fi coexistence ("Soft
-    /// Gemini") is switched off by Dell's own command (0xFE15, first byte
-    /// 0; Dell's TICoexDisable script): the song's two halves measured
-    /// with it as the radio starts and with it off (Wi-Fi is off here).
-    const COEX_OFF_PIECE: usize = 1 + 7;
+    /// The chime's bitpool while the headset sets up (its AVRCP and SDP
+    /// share the link: bta2dp-0027's chime waited 31% on the radio at 33):
+    /// Android's level for a basic-rate (non-EDR) headset, 229 kbps
+    /// (`A2DP_SBC_NON_EDR_MAX_RATE`); 33 is 225 kbps here, headers counted.
+    /// bta2dp-0027 played the whole song at 33, clean ("sounds great!").
+    const CHIME_BITPOOL: u8 = 33;
+    /// The song's two steady levels, each held for its half (the owner:
+    /// "start out playing in high quality and stay there", "try higher"):
+    /// 38 (about 252 kbps) for 0-28 s, 42 (about 275 kbps) for 28-60 s.
+    /// bta2dp-0027's link carried up to 280 kbps; which level stays clean
+    /// is the A50's edge, the level the OS then holds for it.
+    const SONG_BITPOOLS: [u8; 2] = [38, 42];
+    /// The first song piece of the second half (28 s).
+    const SECOND_HALF: usize = 1 + 7;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
@@ -137,12 +138,18 @@ mod image {
     /// of time i can barely judge it").
     const PIECES: usize = 1 + 15 + 1;
 
-    /// Dell's Soft Gemini disable (TICoexDisable.bts): enable byte 0, then
-    /// its parameters as Dell's script sends them.
-    const COEX_OFF: [u8; 18] = [
-        0x00, 0xE9, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF,
-    ];
+    /// Piece `n`'s bitpool: the chime's while the headset sets up and at
+    /// the end, else the song half's; within the headset's range.
+    fn piece_bitpool(n: usize, song_pieces: usize, (lo, hi): (u8, u8)) -> u8 {
+        let b = if n == 0 || n > song_pieces {
+            CHIME_BITPOOL
+        } else if n < SECOND_HALF {
+            SONG_BITPOOLS[0]
+        } else {
+            SONG_BITPOOLS[1]
+        };
+        b.clamp(lo, hi)
+    }
 
     /// Piece `n`'s name, as the screen shows it.
     fn piece_name(out: &mut dyn Write, n: usize, song_pieces: usize) {
@@ -430,8 +437,10 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: the chime, {} s of the song, the chime; bitpool {FIXED_BITPOOL} throughout",
-                    (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4
+                    "step 11 of {STEPS}: the chime at bitpool {CHIME_BITPOOL}, {} s of the song at {} then {}, the chime",
+                    (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4,
+                    SONG_BITPOOLS[0],
+                    SONG_BITPOOLS[1]
                 );
             }
             None => {
@@ -1029,7 +1038,7 @@ mod image {
             (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
         if let Some(st) = s.stream.as_mut() {
             let (lo, hi) = st.range();
-            st.set_bitpool(FIXED_BITPOOL.clamp(lo, hi));
+            st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
         }
         let mut piece_wait = s.host.wait_us;
         let mut piece_delivered = s.host.delivered;
@@ -1137,14 +1146,18 @@ mod image {
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
                     piece_name(out, piece, song_pieces);
-                    // one command outstanding at a time: the radio's queue
-                    // is waited for (the queued reads are 4 s old by now)
-                    if piece == COEX_OFF_PIECE && piece <= song_pieces && s.waiting.is_none() {
-                        s.host.command(port, 0xFE15, &COEX_OFF);
-                        let _ = writeln!(
-                            out,
-                            "  Wi-Fi coexistence (TI's Soft Gemini) switched off: Dell's command"
-                        );
+                    // each piece's steady level (it changes only between the
+                    // chime, the song's halves and the closing chime)
+                    if let Some(st) = s.stream.as_mut() {
+                        let b = piece_bitpool(piece, song_pieces, st.range());
+                        if b != st.bitpool() {
+                            st.set_bitpool(b);
+                            let _ = writeln!(
+                                out,
+                                "  bitpool {b} from here ({} kbps)",
+                                st.bps_of(b) / 1000
+                            );
+                        }
                     }
                     link_quality(port, s);
                 }

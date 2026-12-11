@@ -3169,7 +3169,10 @@ mod a2dp_rate_sim {
             min: 2,
             max: 53,
         };
-        let st = Stream::new(&sbc, 895, 1).unwrap().with_piece(339).with_scms_t();
+        let st = Stream::new(&sbc, 895, 1)
+            .unwrap()
+            .with_piece(339)
+            .with_scms_t();
         for b in [12, 19, 22, 26, 28, 30, 32, 35, 40, 45, 53] {
             println!("bitpool {b}: {} kbps", st.bps_of(b) / 1000);
         }
