@@ -1237,8 +1237,8 @@ pub fn boot_loader_bta2dp(root: &Path) -> Result<(), String> {
 
 /// [`boot_loader_bta2dp`] with a 60 s song on the card (a made one: a
 /// left and right tone a third apart, sweeping): the owner's test as it
-/// runs on the X51v, the chime at bitpool 33,
-/// the song's halves at a steady 38 and 42, the
+/// runs on the X51v, the chime and the song at bitpool 33 until the
+/// link has run clear two pieces, then the headset's 42, the
 /// chime; every line kept while it plays and shown after.
 pub fn boot_loader_bta2dp_song(root: &Path) -> Result<(), String> {
     bta2dp_run(root, true)
@@ -1285,7 +1285,7 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
         card_put(&sd, "RetroPane/bt/song.pcm", &made_song(60), "bta2dp")?;
     }
     let step11 = if song {
-        "step 11 of 11: the chime at bitpool 33, 60 s of the song at 38 then 42, the chime"
+        "step 11 of 11: the chime and 60 s of the song, bitpool 33 until the link settles, then 42"
     } else {
         "step 11 of 11: a chime for 10 seconds at 5% volume"
     };
@@ -1294,9 +1294,9 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
             "  1: the chime at 5%",
             "  2: the song, 0-4 s",
             "  9: the song, 28-32 s",
-            "  bitpool 38 from here",
-            "  bitpool 42 from here",
-            "  bitpool 33 from here",
+            // the kbps follows the emulated headset's packet size
+            "  bitpool 42 from here (",
+            "): the link settled",
             "  16: the song, 56-60 s",
             "  17: the chime at 5%",
             "  the link: best ",

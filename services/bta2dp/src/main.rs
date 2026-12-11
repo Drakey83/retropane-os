@@ -120,14 +120,27 @@ mod image {
     /// (`A2DP_SBC_NON_EDR_MAX_RATE`); 33 is 225 kbps here, headers counted.
     /// bta2dp-0027 played the whole song at 33, clean ("sounds great!").
     const CHIME_BITPOOL: u8 = 33;
-    /// The song's two steady levels, each held for its half (the owner:
-    /// "start out playing in high quality and stay there", "try higher"):
-    /// 38 (about 252 kbps) for 0-28 s, 42 (about 275 kbps) for 28-60 s.
-    /// bta2dp-0027's link carried up to 280 kbps; which level stays clean
-    /// is the A50's edge, the level the OS then holds for it.
-    const SONG_BITPOOLS: [u8; 2] = [38, 42];
-    /// The first song piece of the second half (28 s).
-    const SECOND_HALF: usize = 1 + 7;
+    /// The headset's own level once its link has settled: the A50's, 42
+    /// (272 kbps), measured by bta2dp-0029: from 16 s after it connected
+    /// it carried 42 to the end with sends waiting 0-8% and no lag (the
+    /// link's best 310 kbps), while in its first 16 s even 38 (252 kbps)
+    /// fell 304 ms behind (delivered 232-255, waits 55-62%: the cut-out
+    /// the owner heard "at the beginning"). The OS learns each headset's
+    /// level and keeps it with its bond (the roadmap's M2).
+    const HEADSET_BITPOOL: u8 = 42;
+    /// Pieces in a row the link must run clear at the safe level before
+    /// the headset's level: sends waiting under [`CLEAR_WAIT_PCT`] of the
+    /// piece and never [`CLEAR_LAG_MS`] behind. One step, once a
+    /// connection (a phone's first burst; Android never steps at all and
+    /// stays at 229 kbps).
+    const SETTLE_PIECES: u32 = 2;
+    const CLEAR_WAIT_PCT: u64 = 5;
+    const CLEAR_LAG_MS: u64 = 50;
+    /// Behind real time by this much at the headset's level, back to the
+    /// safe level before the 300 ms skip (PipeWire's step down on a backed
+    /// up socket, judged by the music's own lag, never by this side's
+    /// pauses); back up after [`SETTLE_PIECES`] clear pieces again.
+    const BACK_OFF_MS: u64 = 100;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
@@ -137,19 +150,6 @@ mod image {
     /// the chime (the owner: "the sound is played for such a short amount
     /// of time i can barely judge it").
     const PIECES: usize = 1 + 15 + 1;
-
-    /// Piece `n`'s bitpool: the chime's while the headset sets up and at
-    /// the end, else the song half's; within the headset's range.
-    fn piece_bitpool(n: usize, song_pieces: usize, (lo, hi): (u8, u8)) -> u8 {
-        let b = if n == 0 || n > song_pieces {
-            CHIME_BITPOOL
-        } else if n < SECOND_HALF {
-            SONG_BITPOOLS[0]
-        } else {
-            SONG_BITPOOLS[1]
-        };
-        b.clamp(lo, hi)
-    }
 
     /// Piece `n`'s name, as the screen shows it.
     fn piece_name(out: &mut dyn Write, n: usize, song_pieces: usize) {
@@ -437,10 +437,8 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: the chime at bitpool {CHIME_BITPOOL}, {} s of the song at {} then {}, the chime",
-                    (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4,
-                    SONG_BITPOOLS[0],
-                    SONG_BITPOOLS[1]
+                    "step 11 of {STEPS}: the chime and {} s of the song, bitpool {CHIME_BITPOOL} until the link settles, then {HEADSET_BITPOOL}",
+                    (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4
                 );
             }
             None => {
@@ -1041,6 +1039,9 @@ mod image {
             st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
         }
         let mut piece_wait = s.host.wait_us;
+        // the step to the headset's level: pieces run clear, and whether
+        // it is on; the piece's longest lag
+        let (mut clear, mut up, mut piece_lag) = (0u32, false, 0u64);
         let mut piece_delivered = s.host.delivered;
         let (mut piece_bytes, mut piece_t, mut piece_low, mut piece_high) =
             (0u64, 0u64, u8::MAX, 0u8);
@@ -1079,6 +1080,21 @@ mod image {
             // the head start is not lag
             let behind_ms = u64::from(due.saturating_sub(LEAD + made)) * 1000 / 44_100;
             behind_max = behind_max.max(behind_ms * 1000);
+            piece_lag = piece_lag.max(behind_ms);
+            // the safety net: falling behind at the headset's level, back
+            // to the safe one before a skip
+            if up && behind_ms > BACK_OFF_MS {
+                up = false;
+                clear = 0;
+                if let Some(st) = s.stream.as_mut() {
+                    let (lo, hi) = st.range();
+                    st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
+                }
+                let _ = writeln!(
+                    out,
+                    "  bitpool {CHIME_BITPOOL} from here: {behind_ms} ms behind at {HEADSET_BITPOOL}"
+                );
+            }
             // rate control each half second (rp_bt::a2dp::Rate, BBR's
             // way): the link's delivered rate, the share of the window
             // sends waited for a radio buffer, the lag
@@ -1138,6 +1154,17 @@ mod image {
                             h.freed * 10 / h.reports.max(1) % 10
                         );
                     }
+                    // the piece just ended: clear, or not
+                    if named != usize::MAX && !up {
+                        let us = (us_since(t0) - piece_t).max(1);
+                        let wait_pct = (s.host.wait_us - piece_wait) * 100 / us;
+                        clear = if wait_pct < CLEAR_WAIT_PCT && piece_lag < CLEAR_LAG_MS {
+                            clear + 1
+                        } else {
+                            0
+                        };
+                    }
+                    piece_lag = 0;
                     let h = &mut s.host;
                     (h.wait_max_us, h.line_us, h.reports, h.freed) = (0, 0, 0, 0);
                     piece_wait = h.wait_us;
@@ -1146,17 +1173,20 @@ mod image {
                         (bytes, us_since(t0), u8::MAX, 0);
                     named = piece;
                     piece_name(out, piece, song_pieces);
-                    // each piece's steady level (it changes only between the
-                    // chime, the song's halves and the closing chime)
-                    if let Some(st) = s.stream.as_mut() {
-                        let b = piece_bitpool(piece, song_pieces, st.range());
-                        if b != st.bitpool() {
-                            st.set_bitpool(b);
-                            let _ = writeln!(
-                                out,
-                                "  bitpool {b} from here ({} kbps)",
-                                st.bps_of(b) / 1000
-                            );
+                    // the headset's level once the link has run clear
+                    if !up && clear >= SETTLE_PIECES {
+                        if let Some(st) = s.stream.as_mut() {
+                            let (lo, hi) = st.range();
+                            let b = HEADSET_BITPOOL.clamp(lo, hi);
+                            up = true;
+                            if b != st.bitpool() {
+                                st.set_bitpool(b);
+                                let _ = writeln!(
+                                    out,
+                                    "  bitpool {b} from here ({} kbps): the link settled",
+                                    st.bps_of(b) / 1000
+                                );
+                            }
                         }
                     }
                     link_quality(port, s);

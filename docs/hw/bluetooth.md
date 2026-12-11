@@ -429,6 +429,30 @@ waits were already 0%): not this link's limit. The link carried up to
 longest stall while playing: 52 ms (10 windows passed over for it), the
 lines held in memory.
 
+**Runs 28 and 29 (bta2dp-0028, -0029, 2026-12-10 evening): the A50's
+edge.** Run 28 found no headset in pairing mode within its minute (twelve
+looks, three other devices). Run 29 played the chime at 33, the song's
+0-28 s at 38 (252 kbps) and 28-60 s at 42 (272 kbps); the owner: "the
+song cut out but it sounded good", the cut "at the beginning". The log:
+for the song's first 16 s the link delivered 232-255 kbps with sends
+waiting 55-62% on a radio buffer, the music fell behind and 304 ms were
+skipped (the cut-out); from 16 s the same link carried 38 with 0% waits,
+and 42 to the end with 0-8% waits, never behind; the link's best 310 kbps.
+Run 27's chime and first song piece waited the same way (31%, 15%) at 33.
+So the A50's link is slow for about 15 s after it connects (its reports
+then free two buffers each, later one: the headset acknowledging less
+often), then carries a third more. 42 is the A50's level: 45 (292 kbps)
+would sit within 6% of the best. **The design from these runs:** the
+chime and the song start at 33 (Android's level, played clean through
+run 27's whole minute); after two 4 s pieces in a row with sends waiting
+under 5% and the music never 50 ms behind, one step to the headset's
+level (42 for the A50); a safety net drops to 33 at 100 ms behind, before
+the 300 ms skip, and steps back after two clear pieces again. The OS
+learns each headset's level and keeps it with its bond (roadmap M2).
+Sending cost 45.7% of the processor in run 29 (the CPU feeding the
+BTUART), encoding 5.5%: the BTUART's sends go to DMA (roadmap M7, so a
+heavy game can't starve the music).
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole

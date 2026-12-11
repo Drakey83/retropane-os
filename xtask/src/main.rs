@@ -419,7 +419,7 @@ commands:
   emu-bthid     only Bluetooth's keyboard and controller step's check (rp-bthid, P-S3)
   emu-bta2dp    only Bluetooth's sound step's check (rp-bta2dp, P-S4)
   emu-bta2dp-song  the same with a 60 s song on the card, as the owner's test
-                runs: the chime at bitpool 33, the song's halves at 38 and 42
+                runs: bitpool 33 until the link settles, then the headset's 42
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
