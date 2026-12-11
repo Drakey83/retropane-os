@@ -419,6 +419,59 @@ pub const AVRCP_CONTROLLER: Record<'static> = Record {
 /// two roles (ADR-0033 R11: the lookups those profiles need, nothing else).
 pub const SOUND: [Record<'static>; 3] = [A2DP_SOURCE, AVRCP_TARGET, AVRCP_CONTROLLER];
 
+/// The RFCOMM server channel of Object Push (R677; BlueZ obexd's 9).
+pub const PUSH_CHANNEL: u8 = 9;
+/// The RFCOMM server channel of File Transfer (R677; BlueZ obexd's 10).
+pub const BROWSE_CHANNEL: u8 = 10;
+
+/// OBEX Object Push's server (a phone or a PC sending a file in): handle
+/// 0x00010004, class OBEX Object Push, L2CAP then RFCOMM channel
+/// [`PUSH_CHANNEL`] then OBEX, OPP 1.2, named, any format taken (0xFF:
+/// the Accept sheet asks for every file, whatever its type).
+pub const OBJECT_PUSH: Record<'static> = Record {
+    handle: 0x0001_0004,
+    attrs: &[
+        0x09, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x00, 0x04, // the handle
+        0x09, 0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x05, // OBEX Object Push
+        0x09, 0x00, 0x04, 0x35, 0x11, // the protocols:
+        0x35, 0x03, 0x19, 0x01, 0x00, // L2CAP
+        0x35, 0x05, 0x19, 0x00, 0x03, 0x08, PUSH_CHANNEL, // RFCOMM, its channel
+        0x35, 0x03, 0x19, 0x00, 0x08, // OBEX
+        0x09, 0x00, 0x05, 0x35, 0x03, 0x19, 0x10, 0x02, // the public browse group
+        0x09, 0x00, 0x09, 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x05, 0x09, 0x01,
+        0x02, // OPP 1.2
+        0x09, 0x01, 0x00, 0x25, 0x0B, b'O', b'b', b'j', b'e', b'c', b't', b' ', b'P', b'u',
+        b's', b'h', // its name
+        0x09, 0x03, 0x03, 0x35, 0x02, 0x08, 0xFF, // formats: any
+    ],
+    uuids: &[0x1105, 0x0100, 0x0003, 0x0008, 0x1002],
+};
+
+/// OBEX File Transfer's server (a paired PC or phone browsing the shared
+/// folder): handle 0x00010005, class OBEX File Transfer, L2CAP then
+/// RFCOMM channel [`BROWSE_CHANNEL`] then OBEX, FTP 1.2, named.
+pub const FILE_TRANSFER: Record<'static> = Record {
+    handle: 0x0001_0005,
+    attrs: &[
+        0x09, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x00, 0x05, // the handle
+        0x09, 0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x06, // OBEX File Transfer
+        0x09, 0x00, 0x04, 0x35, 0x11, // the protocols:
+        0x35, 0x03, 0x19, 0x01, 0x00, // L2CAP
+        0x35, 0x05, 0x19, 0x00, 0x03, 0x08, BROWSE_CHANNEL, // RFCOMM, its channel
+        0x35, 0x03, 0x19, 0x00, 0x08, // OBEX
+        0x09, 0x00, 0x05, 0x35, 0x03, 0x19, 0x10, 0x02, // the public browse group
+        0x09, 0x00, 0x09, 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x06, 0x09, 0x01,
+        0x02, // FTP 1.2
+        0x09, 0x01, 0x00, 0x25, 0x0D, b'F', b'i', b'l', b'e', b' ', b'T', b'r', b'a', b'n',
+        b's', b'f', b'e', b'r', // its name
+    ],
+    uuids: &[0x1106, 0x0100, 0x0003, 0x0008, 0x1002],
+};
+
+/// Every record this host serves a phone or a PC (ADR-0033 R11: the two
+/// file profiles, nothing else).
+pub const FILES: [Record<'static>; 2] = [OBJECT_PUSH, FILE_TRANSFER];
+
 /// The most UUIDs a search pattern may hold (the specification's 12).
 const MAX_PATTERN: usize = 12;
 

@@ -371,6 +371,16 @@ impl<'s> Mux<'s> {
         Ok(())
     }
 
+    /// The most `channel` takes in one frame (agreed by PN), if open.
+    #[must_use]
+    pub fn n1(&self, channel: u8) -> Option<u16> {
+        self.chans
+            .iter()
+            .flatten()
+            .find(|c| c.dlci >> 1 == channel && c.state == State::Open)
+            .map(|c| c.n1)
+    }
+
     /// Closes `channel` (DISC); the peer's UA ends it.
     pub fn close(&mut self, channel: u8, send: &mut dyn FnMut(&[u8])) {
         if let Some(dlci) = self

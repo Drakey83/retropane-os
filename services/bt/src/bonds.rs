@@ -81,6 +81,8 @@ pub enum Kind {
     Controller,
     /// A headset, headphones or a speaker.
     Audio,
+    /// A phone or a computer: files sent and browsed over OBEX (R677).
+    Peer,
 }
 
 impl Kind {
@@ -88,7 +90,7 @@ impl Kind {
     /// it: major class 5 (peripheral) with the keyboard bit a keyboard,
     /// the pointer bit alone a mouse, a joystick or gamepad minor class a
     /// controller (a PS4 controller says `0x002508`); major class 4 (audio)
-    /// a headset.
+    /// a headset; major class 1 (computer) or 2 (phone) a peer for files.
     #[must_use]
     pub const fn of_class(class: u32) -> Option<Self> {
         match ((class >> 8) & 0x1F, (class >> 6) & 3, (class >> 2) & 0xF) {
@@ -96,6 +98,7 @@ impl Kind {
             (5, 2, _) => Some(Self::Mouse),
             (5, 0, 1 | 2) => Some(Self::Controller),
             (4, _, _) => Some(Self::Audio),
+            (1 | 2, _, _) => Some(Self::Peer),
             _ => None,
         }
     }
@@ -106,6 +109,7 @@ impl Kind {
             Self::Mouse => 2,
             Self::Controller => 3,
             Self::Audio => 4,
+            Self::Peer => 5,
         }
     }
 
@@ -115,6 +119,7 @@ impl Kind {
             2 => Some(Self::Mouse),
             3 => Some(Self::Controller),
             4 => Some(Self::Audio),
+            5 => Some(Self::Peer),
             _ => None,
         }
     }

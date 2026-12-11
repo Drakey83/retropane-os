@@ -937,6 +937,25 @@ the Files trait on the OS's storage, the Accept/Decline sheet in Wireless;
 O3 the emulator's phone pushing a file and a PC browsing (the fork); O4 a
 device run against a modern phone and Windows 11.
 
+O2a (2026-12-11): a phone or a PC is a bond of its own kind (`Kind::Peer`,
+major classes 1 and 2, code 5 in the sealed store); this host's two file
+services are SDP records (Object Push on RFCOMM channel 9, File Transfer on
+10, BlueZ obexd's numbers; any format taken, since the owner is asked for
+every file); `rp_bt::share` is one peer's session: its SDP lookup answered,
+RFCOMM as the responder, one OBEX session on the channel it opens (a second
+closed), and each reply sent in frames of the agreed size only while the
+peer's credits last, the rest waiting in the session (nothing dropped, no
+queue elsewhere). It is made once in place in Bluetooth's scratch (28 KB:
+`rp_hal_mem::uninit_in`), so the OS's budgeted RAM holds a pointer, not
+the session. Found on the way: O1's server copied the 8 KB packet it was
+answering, and read each Get's piece into an 8 KB buffer of its own, both
+on the stack (twice the X51v's 4 KB frame rule; the host tests couldn't
+see it); a request is now read where it lies and a piece read straight into
+the packet being sent. Tested end to end on the host with a phone's RFCOMM
+side: both services found by SDP, a 5 KB push in eight frames kept once
+accepted, a 20 KB Get paced by credits, a link lost mid-push leaving no
+file.
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried

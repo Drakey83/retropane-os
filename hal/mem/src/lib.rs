@@ -319,6 +319,26 @@ pub fn bytes_as_words_mut(bytes: &mut [u8]) -> Option<&mut [u32]> {
     Some(unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), len) })
 }
 
+/// A `T`'s room carved from the start of `bytes` (after the padding its
+/// alignment needs), uninitialised, and the bytes after it; `None` when
+/// they are too few. For a part made once with [`in_place!`] in a scratch
+/// region rather than in a program's zeroed RAM (the shell's file-sharing
+/// session, R677: 28 KB in Bluetooth's scratch, a pointer in the budget).
+pub fn uninit_in<T>(bytes: &mut [u8]) -> Option<(&mut core::mem::MaybeUninit<T>, &mut [u8])> {
+    let pad = bytes.as_ptr().align_offset(core::mem::align_of::<T>());
+    let end = pad.checked_add(core::mem::size_of::<T>())?;
+    if end > bytes.len() {
+        return None;
+    }
+    let (head, rest) = bytes.split_at_mut(end);
+    // SAFETY: `head[pad..]` is `size_of::<T>()` bytes of a valid `&mut
+    // [u8]`, aligned for `T` (`align_offset`), and every bit pattern is a
+    // valid `MaybeUninit<T>`; the result reborrows `bytes` mutably for its
+    // whole lifetime, apart from `rest`.
+    let t = unsafe { &mut *head[pad..].as_mut_ptr().cast::<core::mem::MaybeUninit<T>>() };
+    Some((t, rest))
+}
+
 /// Copies `n` bytes forward. Regions may overlap only if `dst <= src`.
 ///
 /// # Safety
@@ -918,6 +938,29 @@ mod exports {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_is_carved_aligned_from_bytes_or_refused_when_they_are_too_few() {
+        #[repr(align(8))]
+        struct Eight([u64; 3]);
+        let mut words = [0u64; 8];
+        let bytes = &mut bytemuck_free(&mut words)[1..];
+        let len = bytes.len();
+        let (t, rest) = super::uninit_in::<Eight>(bytes).expect("room");
+        assert_eq!(t.as_ptr() as usize % 8, 0);
+        let t = t.write(Eight([1, 2, 3]));
+        assert_eq!(t.0[2], 3);
+        // 7 bytes of padding, 24 of the part
+        assert_eq!(rest.len(), len - 7 - 24);
+        let mut few = [0u64; 3];
+        assert!(super::uninit_in::<Eight>(&mut bytemuck_free(&mut few)[1..]).is_none());
+    }
+
+    fn bytemuck_free(w: &mut [u64]) -> &mut [u8] {
+        let n = w.len() * 8;
+        // SAFETY: the words' own bytes, borrowed mutably with them.
+        unsafe { core::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<u8>(), n) }
+    }
+
     use super::*;
 
     #[test]

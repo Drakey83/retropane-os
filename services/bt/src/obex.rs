@@ -742,8 +742,17 @@ enum State {
     Getting(Get),
 }
 
-/// One OBEX session on one RFCOMM channel.
+/// One OBEX session on one RFCOMM channel: its state beside the packet
+/// being received, so a request is read where it lies (a copy of the 8 KB
+/// packet was an 8 KB stack frame, past the X51v's 4 KB rule).
 pub struct Server {
+    core: Core,
+    rx: [u8; MAX_PACKET],
+    have: usize,
+}
+
+/// A session's state and the packet being sent.
+struct Core {
     offers: Profile,
     /// The peer is paired and allowed to browse.
     trusted: bool,
@@ -754,8 +763,6 @@ pub struct Server {
     state: State,
     /// A push declined: the session's others refused.
     declined: bool,
-    rx: [u8; MAX_PACKET],
-    have: usize,
     tx: [u8; MAX_PACKET],
 }
 
@@ -765,24 +772,53 @@ impl Server {
     #[must_use]
     pub const fn new(offers: Profile, trusted: bool, conn: u32) -> Self {
         Self {
-            offers,
-            trusted,
-            connected: false,
-            conn,
-            peer_max: MIN_PACKET as u16,
-            dir: Dir::ROOT,
-            state: State::Idle,
-            declined: false,
+            core: Core {
+                offers,
+                trusted,
+                connected: false,
+                conn,
+                peer_max: MIN_PACKET as u16,
+                dir: Dir::ROOT,
+                state: State::Idle,
+                declined: false,
+                tx: [0; MAX_PACKET],
+            },
             rx: [0; MAX_PACKET],
             have: 0,
-            tx: [0; MAX_PACKET],
         }
+    }
+
+    /// A session made straight into `slot` (no 19 KB value on the stack:
+    /// the X51v's file-sharing session is made once in a scratch region),
+    /// offering nothing until [`reset`](Self::reset).
+    pub fn make(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Server {
+            core: @with Core::make,
+            rx: @each 0,
+            have: 0,
+        })
+    }
+
+    /// A new channel's session: offering `offers`, `trusted` when the peer
+    /// may browse, `conn` the Connection ID handed out; nothing of the last
+    /// one kept (the buffers are overwritten as they fill).
+    pub fn reset(&mut self, offers: Profile, trusted: bool, conn: u32) {
+        let c = &mut self.core;
+        c.offers = offers;
+        c.trusted = trusted;
+        c.connected = false;
+        c.conn = conn;
+        c.peer_max = MIN_PACKET as u16;
+        c.dir = Dir::ROOT;
+        c.state = State::Idle;
+        c.declined = false;
+        self.have = 0;
     }
 
     /// The folder browsed now.
     #[must_use]
     pub const fn dir(&self) -> &Dir {
-        &self.dir
+        &self.core.dir
     }
 
     /// Bytes from the channel: a whole packet answered (`send`), and what
@@ -800,13 +836,13 @@ impl Server {
     ) -> Result<Option<Event>, Refused> {
         let mut event = None;
         while !bytes.is_empty() {
-            if matches!(self.state, State::Asking) {
+            if matches!(self.core.state, State::Asking) {
                 // only an Abort may come while a push waits: the offer
                 // withdrawn (the owner's sheet closed by the caller)
                 if bytes == [op::ABORT, 0, 3] {
-                    self.state = State::Idle;
+                    self.core.state = State::Idle;
                     self.have = 0;
-                    Self::reply(&mut self.tx, rsp::OK, send);
+                    Core::reply(&mut self.core.tx, rsp::OK, send);
                     return Ok(Some(Event::Stopped));
                 }
                 return self.broken(files);
@@ -829,8 +865,8 @@ impl Server {
                     return self.broken(files);
                 }
                 if self.have == need {
-                    event = self.packet(files, send).or(event);
-                    if !matches!(self.state, State::Asking) {
+                    event = self.core.packet(&self.rx[..need], files, send).or(event);
+                    if !matches!(self.core.state, State::Asking) {
                         self.have = 0;
                     }
                 }
@@ -846,12 +882,12 @@ impl Server {
 
     /// The channel closed: a file half-written thrown away.
     pub fn closed(&mut self, files: &mut dyn Files) {
-        if matches!(self.state, State::Putting { .. }) {
+        if matches!(self.core.state, State::Putting { .. }) {
             files.discard();
         }
-        self.state = State::Idle;
+        self.core.state = State::Idle;
         self.have = 0;
-        self.connected = false;
+        self.core.connected = false;
     }
 
     /// The owner's answer to an [`Event::Offer`].
@@ -861,20 +897,35 @@ impl Server {
         files: &mut dyn Files,
         send: &mut dyn FnMut(&[u8]),
     ) -> Option<Event> {
-        if !matches!(self.state, State::Asking) {
+        if !matches!(self.core.state, State::Asking) {
             return None;
         }
-        self.state = State::Idle;
+        self.core.state = State::Idle;
         if !accept {
-            self.declined = true;
+            self.core.declined = true;
             self.have = 0;
-            Self::reply(&mut self.tx, rsp::FORBIDDEN, send);
+            Core::reply(&mut self.core.tx, rsp::FORBIDDEN, send);
             return Some(Event::Stopped);
         }
         let n = self.have;
         self.have = 0;
-        let p = self.rx;
-        self.put(&p[..n], true, files, send)
+        self.core.put(&self.rx[..n], true, files, send)
+    }
+}
+
+impl Core {
+    fn make(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Core {
+            offers: Profile::Push,
+            trusted: false,
+            connected: false,
+            conn: 0,
+            peer_max: MIN_PACKET as u16,
+            dir: Dir::ROOT,
+            state: State::Idle,
+            declined: false,
+            tx: @each 0,
+        })
     }
 
     fn reply(tx: &mut [u8], code: u8, send: &mut dyn FnMut(&[u8])) {
@@ -886,9 +937,13 @@ impl Server {
         usize::from(self.peer_max).min(MAX_PACKET)
     }
 
-    fn packet(&mut self, files: &mut dyn Files, send: &mut dyn FnMut(&[u8])) -> Option<Event> {
-        let n = self.have;
-        let p = self.rx;
+    fn packet(
+        &mut self,
+        p: &[u8],
+        files: &mut dyn Files,
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Option<Event> {
+        let n = p.len();
         let req = match request(&p[..n]) {
             Ok(r) => r,
             Err(Refused(c)) => {
@@ -1183,17 +1238,21 @@ impl Server {
             return None;
         };
         // room for the body: the packet less its code, length, a Length
-        // header (first packet) and the body header's own three
+        // header (a file's first packet) and the body header's own three;
+        // the body read straight into the packet being sent (an 8 KB
+        // buffer of its own was a frame past the X51v's 4 KB rule)
         let first = match g {
             Get::File { at, .. } => at == 0,
             Get::List(l) => l.part == 0,
         };
-        let head = 3 + if first { 5 } else { 0 } + 3;
+        let has_len = first && matches!(g, Get::File { .. });
+        let head = 3 + if has_len { 5 } else { 0 } + 3;
         let room = max - head;
-        let mut body = [0u8; MAX_PACKET];
+        let body = &mut self.tx[head..head + room];
         let (n, end, g) = match g {
-            Get::File { name, at, len } => match files.read(at, &mut body[..room]) {
+            Get::File { name, at, len } => match files.read(at, body) {
                 Ok(k) => {
+                    let k = k.min(room);
                     let at = at + k as u32;
                     let end = at >= len || k == 0;
                     (k, end, Get::File { name, at, len })
@@ -1205,20 +1264,20 @@ impl Server {
                 }
             },
             Get::List(mut l) => {
-                let k = listing(&mut l, &self.dir, files, &mut body[..room]);
+                let k = listing(&mut l, &self.dir, files, body);
                 (k, l.part == 4 && l.sent == l.len, Get::List(l))
             }
         };
-        let len = match g {
-            Get::File { len, .. } => Some(len),
-            Get::List(_) => None,
-        };
-        let mut o = Out::new(&mut self.tx, if end { rsp::OK } else { rsp::CONTINUE });
-        if first && let Some(l) = len {
-            o.four(hdr::LENGTH, l);
+        let t = &mut self.tx;
+        t[0] = if end { rsp::OK } else { rsp::CONTINUE };
+        t[1..3].copy_from_slice(&((head + n) as u16).to_be_bytes());
+        if has_len && let Get::File { len, .. } = g {
+            t[3] = hdr::LENGTH;
+            t[4..8].copy_from_slice(&len.to_be_bytes());
         }
-        o.bytes(if end { hdr::END_OF_BODY } else { hdr::BODY }, &body[..n]);
-        send(o.done());
+        t[head - 3] = if end { hdr::END_OF_BODY } else { hdr::BODY };
+        t[head - 2..head].copy_from_slice(&((n + 3) as u16).to_be_bytes());
+        send(&t[..head + n]);
         if end {
             self.state = State::Idle;
             if let Get::File { name, .. } = g {
@@ -1458,4 +1517,4 @@ fn listing(l: &mut Listing, dir: &Dir, files: &mut dyn Files, out: &mut [u8]) ->
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

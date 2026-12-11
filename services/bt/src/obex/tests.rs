@@ -7,10 +7,10 @@ use std::vec::Vec;
 
 /// Storage in memory: paths joined by `/` from the root.
 #[derive(Default)]
-struct Mem {
-    files: BTreeMap<String, Vec<u8>>,
+pub(crate) struct Mem {
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
     dirs: Vec<String>,
-    writing: Option<(String, Vec<u8>)>,
+    pub(crate) writing: Option<(String, Vec<u8>)>,
     free: u64,
     reading: Option<Vec<u8>>,
 }
@@ -35,7 +35,7 @@ fn dir_path(dir: &Dir) -> String {
 }
 
 impl Mem {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             free: 1 << 20,
             ..Self::default()
@@ -151,7 +151,7 @@ fn utf16(s: &str) -> Vec<u8> {
     v
 }
 
-fn text(id: u8, s: &str) -> Vec<u8> {
+pub(crate) fn text(id: u8, s: &str) -> Vec<u8> {
     let b = utf16(s);
     let mut v = std::vec![id];
     v.extend(((b.len() + 3) as u16).to_be_bytes());
@@ -159,20 +159,20 @@ fn text(id: u8, s: &str) -> Vec<u8> {
     v
 }
 
-fn bytes(id: u8, b: &[u8]) -> Vec<u8> {
+pub(crate) fn bytes(id: u8, b: &[u8]) -> Vec<u8> {
     let mut v = std::vec![id];
     v.extend(((b.len() + 3) as u16).to_be_bytes());
     v.extend_from_slice(b);
     v
 }
 
-fn four(id: u8, x: u32) -> Vec<u8> {
+pub(crate) fn four(id: u8, x: u32) -> Vec<u8> {
     let mut v = std::vec![id];
     v.extend(x.to_be_bytes());
     v
 }
 
-fn pkt(op: u8, fields: &[u8], hs: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn pkt(op: u8, fields: &[u8], hs: &[Vec<u8>]) -> Vec<u8> {
     let mut v = std::vec![op, 0, 0];
     v.extend_from_slice(fields);
     for h in hs {
@@ -184,7 +184,7 @@ fn pkt(op: u8, fields: &[u8], hs: &[Vec<u8>]) -> Vec<u8> {
     v
 }
 
-fn connect(max: u16, target: bool) -> Vec<u8> {
+pub(crate) fn connect(max: u16, target: bool) -> Vec<u8> {
     let mut f = std::vec![0x10, 0];
     f.extend(max.to_be_bytes());
     let hs = if target {

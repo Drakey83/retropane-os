@@ -11,6 +11,8 @@ publish.workspace = true
 rp-sbc = { path = "../sbc" }
 # the bond store sealed (ADR-0033 R6): ChaCha20-Poly1305
 rp-crypto = { path = "../../kernel/crypto" }
+# the file-sharing session made in place in a scratch region (R677)
+rp-hal-mem = { path = "../../hal/mem" }
 
 [dev-dependencies]
 # the headset chain's test: the mixer's ring read by software into a stream
