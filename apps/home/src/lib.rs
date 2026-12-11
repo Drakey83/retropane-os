@@ -1073,6 +1073,36 @@ impl Pages {
         }
         // Three keys, one target: only the first is the D-pad's.
         self.spots.keep(self.spots.len() - 2);
+        // PLAYS TO (R682, the owner's "fuller" cards): where the sound
+        // goes, read live from the radios (a connected headset, its name,
+        // else the speaker); the row opens Bluetooth.
+        Self::section(f, cx, top, 140, b"PLAYS TO");
+        let to = Rect::new(MARGIN, 164, WIDE, kit::ROW + 8);
+        self.panel(f, cx, to);
+        let air = self.air;
+        let headset = air.connected(radio::Kind::Headset);
+        let row = Rect::new(MARGIN, to.y + 4, WIDE, kit::ROW);
+        let h = Hit::Ready(1);
+        self.spot_at(row, h);
+        if let Some(sr) = self.screen(row).filter(|sr| sr.h == row.h) {
+            if self.fsel == Some(h) {
+                kit::key(f, cx, sr, KeyState::On);
+            }
+            kit::row_words(
+                f,
+                cx,
+                sr,
+                12,
+                b"Sound",
+                headset.unwrap_or(b"The X51v's speaker"),
+                if headset.is_some() {
+                    b"HEADSET"
+                } else {
+                    b"SPEAKER"
+                },
+                DIM,
+            );
+        }
         let k = usize::from(self.page - MUSIC);
         let files = self.files[k];
         let mut d = [0u8; 4];
@@ -1081,8 +1111,9 @@ impl Pages {
             &mut head,
             &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
         );
-        Self::section(f, cx, top, 140, &head[..n]);
-        let y0 = 164;
+        let hy = to.bottom() + 12;
+        Self::section(f, cx, top, hy, &head[..n]);
+        let y0 = hy + 24;
         match files.got {
             Got::Yes if files.n > 0 => {
                 let rows = u16::from(files.n);

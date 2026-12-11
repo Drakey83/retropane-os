@@ -229,6 +229,11 @@ pub fn mocks() -> Vec<Mock> {
                 "system",
                 "R682, System fuller: the Wi-Fi tile names the network joined, Bluetooth counts the devices connected",
             ),
+            (
+                rp_app_home::MUSIC,
+                "music",
+                "R682, Music fuller: PLAYS TO names where the sound goes (the connected headset, else the speaker), live",
+            ),
         ] {
             all.push(Mock {
                 name: Box::leak(format!("r682-{key}-live{suffix}").into_boxed_str()),
