@@ -31,7 +31,9 @@
 
 use rp_hid::{AXES, Axes, HAT_NONE, State};
 
-#[cfg(feature = "pack")]
+// The packer under the crate's own tests too: they check it, and a test
+// run without xtask in the workspace (GitHub's coverage job) has no "pack".
+#[cfg(any(test, feature = "pack"))]
 pub mod pack;
 
 /// A table's first four bytes.
