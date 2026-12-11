@@ -1339,3 +1339,11 @@ restaged from this commit (the card matches the build). GitHub's own
 workflow runs on tonight's pushes were still in progress when this was
 written (07:05); 7e74c3eb's had failed on coverage and the emulator job.
 Not yet run on the X51v.
+
+**Merge record, 2026-12-11 07:21 CST.** On the owner's "push everything
+live": GitHub `main` fast-forwarded from de678cd5 to 59494081 (1,503
+commits; `git merge-base --is-ancestor` checked first, `cargo xtask ci`
+passed on 59494081 in the CI checkout), the remote confirmed at
+59494081c485 by `git ls-remote`. The commits after it on the branch
+(this record and the 07:03 push record) are docs only and go out with the
+next push after CI.
