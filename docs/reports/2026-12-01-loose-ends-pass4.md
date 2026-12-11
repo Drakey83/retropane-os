@@ -1308,3 +1308,11 @@ in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
 why cold crates stay at opt-level "s" (Cargo.toml), R685's time-zone
 table as one bit stream (rp-today 2,040 B smaller), the push records
 before it. Not yet run on the X51v.
+
+**Push, 2026-12-11 05:29 CST.** `cargo xtask ci` passed on 78746ab4 (clean,
+in the CI checkout); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, the remote confirmed at 78746ab49e1a. In it:
+R668 desk steps 4 and 5 (the monitor output's CPLD bit, the sync
+connector's VGA pins as claims), R684's design note, R686 (the Half-Life
+headset walk's 28-minute hang recorded; an emulator walk's hold capped in
+the PC's time). Not yet run on the X51v.
