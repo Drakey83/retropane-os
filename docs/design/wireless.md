@@ -135,16 +135,26 @@ servers; a change asks for a soft reset to take hold. Android sets it per
 network (IP settings: DHCP or Static: the address, gateway, prefix length,
 DNS 1 and 2) and takes it at the next join.
 
-| | Windows Mobile | Android | Ours (to build) |
+| | Windows Mobile | Android | Ours (built 2026-12-11) |
 |---|---|---|---|
 | Kept for | the adapter, every network | each network | each network, by its name's mark |
 | Takes hold | after a soft reset | the next join | at once: the network rejoined |
-| A clash with another device | not checked | not checked | the address asked for first (RFC 5227's ARP probe; the DHCP path today only announces its address), a clash said plainly |
+| A clash with another device | not checked | not checked | the address asked for first (RFC 5227's ARP probe, tuned for Wi-Fi: two probes 300 ms apart, then a second, a clash found in 1.3 s instead of RFC 5227's ~6; the DHCP path today only announces its address), a clash said plainly and not retried |
 | Name servers | by hand or the server's | the same | the same; by hand on a DHCP network too |
 | WINS | two servers | none | none (no NetBIOS on the X51v) |
 
-Built in the session as a lease that never ends (the DHCP client's bound
-state with the address given), so CHECK, PING and DETAILS work the same.
+Built in the session as a lease that never ends (`dhcp::Client::fixed`:
+the DHCP client's bound state with the address given, never renewed), so
+CHECK, PING and DETAILS work the same. The page opens from an open
+network's IP SETTINGS row (a saved or joined one, so a network with no
+DHCP server can be set before it is joined); each field typed on the
+X51v's number keys, DONE to the next, SAVE after the last; a mask that
+isn't ones then zeros, an address at the subnet's ends, a gateway off
+the subnet or a malformed name server is said on the page, not sent.
+Kept in `RetroPane/wifi/address.bin` (`rp_wifi::manual`: a 25-byte
+record per network by its name's mark, eight kept, not sealed: nothing
+in it is secret, and the sealed store's format is untouched); FORGET
+removes it with the network.
 
 ## Order
 
@@ -230,8 +240,8 @@ be missing.
 | Authentication and encryption shown (ours: each network's lock read from its beacon and shown; chosen by hand only for a hidden network, its own row) | Network Key tab | built | apps/wireless/src/lib.rs |
 | 802.1x network access with an EAP type | 802.1x tab | blocked: owner 2026-10-30 R132's choice of rustls for TLS (R642): EAP-PEAP and EAP-TLS run inside TLS, which waits on the owner's yes to download rustls | |
 | Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard | Advanced | pending | |
-| The address by DHCP or set by hand: IP, subnet mask, gateway | Network Adapters > IP Address | pending | |
-| Name servers set by hand (DNS, alternate DNS) | Network Adapters > Name Servers | pending | |
+| The address by DHCP or set by hand: IP, subnet mask, gateway | Network Adapters > IP Address | built | apps/wireless/src/lib.rs, services/wifi/src/session.rs, services/wifi/src/manual.rs, services/net/src/dhcp.rs, shell/today/src/oswifi.rs |
+| Name servers set by hand (DNS, alternate DNS) | Network Adapters > Name Servers | built | apps/wireless/src/lib.rs, services/wifi/src/session.rs, services/wifi/src/manual.rs |
 | The address, mask, gateway, name servers, the radio's MAC and the access point's shown (ours: DETAILS) | Dell's Network Info | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | The network's name, channel and transmit rate shown (ours: DETAILS; the mode is always infrastructure, ad hoc being its own row) | Dell's Config | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Signal quality as a bar and a word (ours: bars on each network, dBm and excellent to very weak in DETAILS) | Dell's Signal Quality | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
