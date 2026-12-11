@@ -540,6 +540,17 @@ fn mac_in(m: [u8; 6], out: &mut [u8; 64]) -> usize {
 /// The signal in a word (Dell's Best, Good, Normal, Poor; the bars'
 /// edges): -55 dBm or better excellent, to -67 good, to -75 fair, to -85
 /// weak, else very weak.
+/// [`signal_word`] in capitals, for a label.
+fn signal_word_caps(dbm: i8) -> &'static [u8] {
+    match dbm {
+        -55..=0 => b"EXCELLENT",
+        -67..=-56 => b"GOOD",
+        -75..=-68 => b"FAIR",
+        -85..=-76 => b"WEAK",
+        _ => b"VERY WEAK",
+    }
+}
+
 fn signal_word(dbm: i8) -> &'static [u8] {
     match dbm {
         -55..=0 => b"excellent",
@@ -688,6 +699,8 @@ pub struct Wireless {
     minute: u16,
     /// The hero's way (R681) and its gauge's picture.
     hero: Hero,
+    /// The Wi-Fi hero's way (the owner's pick of three, 2026-12-11).
+    wifi_art: hero::WifiArt,
     gauge: hero::Gauge,
     /// A file a paired phone or PC offers (R677), and how it is asked.
     offer: Option<offer::Offer>,
@@ -867,6 +880,7 @@ impl Wireless {
             addressing: None,
             minute: 0,
             hero: Hero::Gauge,
+            wifi_art: hero::WifiArt::Bars,
             gauge: None,
         }
     }
@@ -3539,7 +3553,7 @@ pub enum PairResult {
 mod hero;
 mod offer;
 pub mod pair;
-pub use hero::Hero;
+pub use hero::{Hero, WifiArt};
 pub use offer::{FileKey, Look as OfferLook};
 
 #[cfg(test)]

@@ -1412,6 +1412,35 @@ fn base_apps() -> Vec<Mock> {
             what: "Wireless hero, C, the Bluetooth page: its tile lit",
             prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, true))),
         },
+        // The Wi-Fi hero redone for the owner's pick (2026-12-11: "a circle
+        // like that doesnt make sense for signal strengths").
+        Mock {
+            name: "wifi-hero-1-fan",
+            what: "Wi-Fi hero 1, Fan: the Wi-Fi symbol drawn large, its arcs lit by strength, the word under it",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
+                w.set_wifi_art(rp_app_wireless::WifiArt::Fan);
+                open(s, w);
+            }),
+        },
+        Mock {
+            name: "wifi-hero-2-bars",
+            what: "Wi-Fi hero 2, Bars: four signal bars drawn large, the word under them",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
+                w.set_wifi_art(rp_app_wireless::WifiArt::Bars);
+                open(s, w);
+            }),
+        },
+        Mock {
+            name: "wifi-hero-3-meter",
+            what: "Wi-Fi hero 3, Meter: the network's words, the strength's word at the right, a glass meter along the foot",
+            prepare: Box::new(|s| {
+                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
+                w.set_wifi_art(rp_app_wireless::WifiArt::Meter);
+                open(s, w);
+            }),
+        },
         // R705: the states of the owner's photos (kit os-0018, 2026-12-11):
         // scrolled, so a card cut at the list's top shows whether it is
         // cut cleanly under the chips.
