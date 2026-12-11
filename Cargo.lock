@@ -272,6 +272,7 @@ dependencies = [
  "rp-crypto",
  "rp-drv-pxa-i2s",
  "rp-hal-api",
+ "rp-hal-mem",
  "rp-sbc",
 ]
 
