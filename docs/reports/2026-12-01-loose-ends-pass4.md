@@ -1326,3 +1326,16 @@ desktop drawn whole, not from the kept 2D picture: the emulator's
 Half-Life headset walk passed with it). The morning kit os-0016 was
 staged from this commit onto the X51v's card (106 files, the boot files
 this build's). Not yet run on the X51v.
+
+**Push, 2026-12-11 07:03 CST.** `cargo xtask ci` passed on 59494081 (clean,
+in the CI checkout; f8978b70 before it passed too); pushed to
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, the remote
+confirmed at 59494081c485. In it: the emulator rp-v0.53.0 pinned (R684:
+OS timer channels by the X51v's rule, confirmed on the device at 06:15),
+R651's loop result, rp-devdb's tests built without xtask (GitHub's
+coverage job had failed on every run since 304d0c09), and R581's room
+relief running again (dead since 8eb8be23). The morning kit os-0016 was
+restaged from this commit (the card matches the build). GitHub's own
+workflow runs on tonight's pushes were still in progress when this was
+written (07:05); 7e74c3eb's had failed on coverage and the emulator job.
+Not yet run on the X51v.
