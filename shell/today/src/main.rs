@@ -9465,9 +9465,18 @@ mod image {
                 }
             }
             let shown_want = shell.page_layer().map(|v| usize::from(v.tab));
+            // A page refused for room isn't waited on (os-0016 at 63 s: page
+            // 1 refused, Today's commits held back 4.4 s, the sky and every
+            // tap frozen, until the room came back): it is made when room
+            // frees, and the one wanted for the layer but refused takes the
+            // plane path off below, which needs the commit to go through.
+            let refused = |i: usize| page_refused(i as u8, |n| n) > 0;
             let pages_ready = pages.iter().enumerate().all(|(i, p)| {
-                p.is_some() || (!on_radar && pages_lent & 1 << i != 0 && shown_want != Some(i))
+                p.is_some()
+                    || (!on_radar && pages_lent & 1 << i != 0 && shown_want != Some(i))
+                    || (refused(i) && shown_want != Some(i))
             });
+            let want_refused = shown_want.is_some_and(|w| pages[w].is_none() && refused(w));
             // The layer taken down never waits on the pages (os-0016: a page
             // lost for room held every commit back, the layer's last page
             // stuck over the screens after it); a page put up does.
@@ -9480,7 +9489,7 @@ mod image {
                 .page_layer()
                 .is_some_and(|v| pages[usize::from(v.tab)].is_some());
             let layer_down = shown_tab.is_some() && !want_held;
-            if let Some(pc) = pc.filter(|_| pages_ready || layer_down) {
+            if let Some(pc) = pc.filter(|_| pages_ready || layer_down || want_refused) {
                 if !gfx.busy() && !gfx.commit_pending() {
                     if gfx.aside_held() {
                         // A frame composed aside (none of ours now): the
