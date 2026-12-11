@@ -854,6 +854,22 @@ waits on the headset. Not run on the X51v yet; `cargo xtask emu-game
 --xash --headset` pairs the fork's headset, plays Half-Life to it and
 checks the stream comes back.
 
+**M6c, the learned level in the OS (2026-12-11).** Found while building
+M7b: the OS's stream started at the top of the headset's range and
+stepped down mid-sound as its queue backed up (`Steer`, PipeWire's way),
+the pattern the A50 cut out on (Windows Mobile's 39 skipped; each change
+of level heard as a cut-out, bta2dp-0039). The OS now plays as the test
+image does: the headset's learned level from its sealed bond
+(`level::start`: 28 for a headset with none), held for the whole play
+(`Steer::hold`; changed only between sounds), each play judged as it goes
+(`level::Judge`: each 4 s piece's share of time the radio had no free
+buffer while music was due, and audio lost past what the headset holds or
+dropped for a full radio) and learned at the pause, the session's end or
+the game's return (`level::learn`), the bond saved as installed. A game's
+play comes back in the record's spare bytes and teaches the same level.
+A chime alone (under 4 s of music) teaches nothing. The dip (the safety
+net's mid-song step down) stays off, as the owner's ear ruled.
+
 **Steps.** M6a the session and the bonded headset's connection, checked
 by a new emulator walk (`emu-today-bta2dp`: Wireless, the bonded
 headset, the chime heard by the fork's headset); M6b the OS's sounds

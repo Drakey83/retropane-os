@@ -1038,7 +1038,14 @@ pub const BUDGETS: &[Budget] = &[
         // the headset's session in the OS's Bluetooth service, its SBC
         // encoder, AVDTP's source and AVRCP's volume (the same code rp-bta2dp
         // proved on the A50; ~44 KB, no second copy); 1,650,044 B measured.
-        max_load: 1616 * 1024,
+        // 1624 KiB on 2026-12-11 (the same call, M7b and M6c: the owner's
+        // ask for Half-Life's sound on the A50 and a robust headset): the
+        // headset's stream handed to Game Mode's game and back (the record,
+        // its checks, the stream started before the game), the send pair
+        // shared with the runner, the learned level held for each play and
+        // each play judged and kept in the bond; 1,655,852 B measured with
+        // M7b alone.
+        max_load: 1624 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1135,7 +1142,11 @@ pub const BUDGETS: &[Budget] = &[
         // chime being sent; 337,540 B measured. 331 KiB the same night (the
         // same call, M7a): the BTUART's two 512-byte send buffers on cache
         // lines and its channel's two descriptors; 338,772 B measured.
-        max_zero: 331 * 1024,
+        // 332 KiB the same night (the same call, M7b and M6c): the record
+        // handed to a game and the kernel's copy of it, the headset's play
+        // judge and learned level in its session; 338,844 B measured with
+        // M7b alone.
+        max_zero: 332 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

@@ -54,6 +54,8 @@ pub struct Headset<'a, L: Line> {
     pub frames: u64,
     /// Hands the record back to the OS (`rt::hand_back`).
     back: fn(&[u8]) -> bool,
+    /// The play judged as it goes, for the headset's learned level (M6c).
+    judge: rp_bt::a2dp::level::Judge,
 }
 
 impl<'a, L: Line> Headset<'a, L> {
@@ -90,6 +92,7 @@ impl<'a, L: Line> Headset<'a, L> {
             out: [0; PACKET],
             frames: 0,
             back,
+            judge: rp_bt::a2dp::level::Judge::default(),
         })
     }
 
@@ -97,8 +100,11 @@ impl<'a, L: Line> Headset<'a, L> {
     /// buffers, why the music stopped if it did.
     #[must_use]
     pub fn hand_back(&self) -> Handed {
-        self.media
-            .hand_back(self.stream.rtp(), self.stream.bitpool())
+        let mut h = self
+            .media
+            .hand_back(self.stream.rtp(), self.stream.bitpool());
+        h.play = self.judge.play();
+        h
     }
 
     /// The radio's line (to leave it for the OS after the game).
@@ -122,6 +128,7 @@ impl<'a, L: Line> Headset<'a, L> {
         if dma.piece() == 0 {
             // not started: the clock starts with it
             self.clocked = false;
+            self.judge.rest();
             return;
         }
         if !self.clocked {
@@ -134,13 +141,28 @@ impl<'a, L: Line> Headset<'a, L> {
             &mut self.out,
             &mut *self.stream,
         );
-        self.frames += dma.feed(ring, now_ms, &mut |pcm| {
+        // the play judged: the radio full while music was due, and what a
+        // full radio dropped (its share of the frames fed)
+        let full = media.room() == 0;
+        let (mut packets, mut dropped) = (0u32, 0u32);
+        let fed = dma.feed(ring, now_ms, &mut |pcm| {
             if media.stop().is_none() {
                 stream.push(pcm, &mut |p| {
-                    let _ = media.send(p, out, &mut |b| line.send(b));
+                    packets += 1;
+                    if !media.send(p, out, &mut |b| line.send(b)) {
+                        dropped += 1;
+                    }
                 });
             }
         });
+        self.frames += fed;
+        if self.media.stop().is_none() {
+            self.judge.pass(now_ms, full);
+            if dropped > 0 {
+                let lost = fed * u64::from(dropped) / u64::from(packets) * 1000 / 44_100;
+                self.judge.lost(u32::try_from(lost).unwrap_or(u32::MAX));
+            }
+        }
     }
 }
 

@@ -191,6 +191,9 @@ pub struct Service {
     sink: Option<crate::sink::Sink>,
     /// The headset's stream reported running (once per start).
     told_streaming: bool,
+    /// A headset's learned level changed in its bond (M6c): the caller
+    /// saves the bonds.
+    levels_changed: bool,
 }
 
 impl Default for Service {
@@ -216,6 +219,7 @@ impl Service {
             map: None,
             sink: None,
             told_streaming: false,
+            levels_changed: false,
         }
     }
 
@@ -235,7 +239,58 @@ impl Service {
             map: None,
             sink: None,
             told_streaming: false,
+            levels_changed: false,
         })
+    }
+
+    /// The headset's plays since the last time judged and its learned
+    /// level kept in its bond (M6c), with the game's play if one was
+    /// handed back: at a pause, the session's end, the game's return.
+    fn learn_level(&mut self, game: Option<rp_bt::a2dp::level::Play>) {
+        let Some(s) = self.sink.as_mut() else { return };
+        let Some(next) = s.learned(game) else { return };
+        if let Some(mut b) = self.host.bonds.get(&s.addr).copied()
+            && b.level != next
+        {
+            b.level = next;
+            self.host.bonds.add(b);
+            self.levels_changed = true;
+        }
+    }
+
+    /// Whether a headset's learned level changed since the last call: the
+    /// bonds to save (sealed, on the card or in flash as installed).
+    pub fn take_levels_changed(&mut self) -> bool {
+        core::mem::take(&mut self.levels_changed)
+    }
+
+    /// A pass of the OS's music to the headset (M6c's judge): `full` if
+    /// the radio had no buffer for music that was due, `behind` the
+    /// music's lag (ms).
+    pub fn music_pass(&mut self, now: u32, full: bool, behind: u32) {
+        if let Some(s) = self.sink.as_mut() {
+            s.music_pass(now, full, behind);
+        }
+    }
+
+    /// The OS's music ended (a sound over).
+    pub fn music_rest(&mut self) {
+        if let Some(s) = self.sink.as_mut() {
+            s.music_rest();
+        }
+    }
+
+    /// The headset's learned level and clean run (its bond's), if one is
+    /// connected.
+    #[must_use]
+    pub fn learned_level(&self) -> Option<(u8, u8)> {
+        self.sink.as_ref().map(|s| s.kept)
+    }
+
+    /// The level the headset's stream plays at (0 with none).
+    #[must_use]
+    pub fn level_at(&self) -> u8 {
+        self.sink.as_ref().map_or(0, crate::sink::Sink::level_at)
     }
 
     /// Back to nothing connected, the bonds kept (the radio powered down
@@ -249,6 +304,7 @@ impl Service {
         self.searching = false;
         self.seen = [None; SEEN];
         self.paging = None;
+        self.learn_level(None);
         self.sink = None;
         self.told_streaming = false;
     }
@@ -269,6 +325,7 @@ impl Service {
         // which owns the card)
         let mut s = crate::sink::Sink::new(*addr, ssrc, now);
         s.quirks = quirks;
+        s.kept = self.host.bonds.get(addr).map_or((0, 0), |d| d.level);
         self.sink = Some(s);
         self.told_streaming = false;
         true
@@ -329,6 +386,7 @@ impl Service {
         match rp_bt::handover::Handed::from_bytes(bytes) {
             Some(back) => {
                 s.hand_back(&mut self.host, port, &back);
+                self.learn_level(back.play);
                 true
             }
             None => {
@@ -349,6 +407,7 @@ impl Service {
 
     /// The headset's stream paused (nothing to play for a while).
     pub fn pause_sound(&mut self, port: &mut Uart) {
+        self.learn_level(None);
         if let Some(s) = self.sink.as_mut() {
             s.pause(&mut self.host, port);
             self.told_streaming = false;
@@ -716,7 +775,9 @@ impl Service {
     #[inline(never)]
     fn headset_secure(&mut self, port: &mut Uart, a: Addr, now: u32) {
         if self.sink.as_ref().is_none_or(|s| s.addr != a) {
-            self.sink = Some(crate::sink::Sink::new(a, now ^ 0x5249_5450, now));
+            let mut s = crate::sink::Sink::new(a, now ^ 0x5249_5450, now);
+            s.kept = self.host.bonds.get(&a).map_or((0, 0), |d| d.level);
+            self.sink = Some(s);
             self.told_streaming = false;
         }
         if let Some(s) = self.sink.as_mut() {
@@ -749,6 +810,7 @@ impl Service {
                 true
             }
             Note::Gone(..) => {
+                self.learn_level(None);
                 self.sink = None;
                 self.told_streaming = false;
                 false
@@ -767,6 +829,7 @@ impl Service {
             }
             crate::sink::Stage::Over => {
                 note(Event::SinkOver(s.addr, s.why()));
+                self.learn_level(None);
                 self.sink = None;
                 self.told_streaming = false;
             }

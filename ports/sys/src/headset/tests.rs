@@ -57,6 +57,7 @@ fn handed() -> Handed {
         seq: 65_534,
         stamp: 1000,
         stop: None,
+        play: None,
     }
 }
 
@@ -90,9 +91,9 @@ fn the_game_s_mix_reaches_the_headset_at_its_pace_carrying_on_its_numbers() {
     };
     let mut hs = Headset::new(sound, &mut radio, h, &mut stream, |_| true).unwrap();
     hs.open(44_100, 2, 0).unwrap();
-    let pcm = tone(44_100 * 2);
+    let pcm = tone(44_100 * 5);
     let mut fed = 0;
-    for ms in (0..=2_000u32).step_by(5) {
+    for ms in (0..=5_000u32).step_by(5) {
         let room = hs.room(ms).unwrap() as usize;
         let n = room.min(pcm.len() / 2 - fed);
         if n > 0 {
@@ -100,10 +101,13 @@ fn the_game_s_mix_reaches_the_headset_at_its_pace_carrying_on_its_numbers() {
         }
         hs.pump(ms);
     }
-    // two seconds encoded at 44.1 kHz (the last wake's few ms aside)
-    assert!((88_000..=88_200).contains(&hs.frames), "{}", hs.frames);
+    // five seconds encoded at 44.1 kHz (the last wake's few ms aside)
+    assert!((220_300..=220_500).contains(&hs.frames), "{}", hs.frames);
     let back = hs.hand_back();
     assert_eq!(back.stop, None);
+    // a clean play judged for the OS's learned level
+    let p = back.play.unwrap();
+    assert_eq!((p.skipped_ms, p.worst_wait_pct), (0, 0));
     assert_eq!(hs.media().dropped, 0);
     // RTP carried on from the OS's numbers, through the wrap, no gap
     let s = seqs(&radio.sent);

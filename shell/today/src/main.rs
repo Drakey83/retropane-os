@@ -3800,7 +3800,13 @@ mod image {
                 break;
             }
         }
+        // the play judged for the headset's learned level (M6c): the radio
+        // full while music was due, how far the music is behind
+        let behind = due.saturating_sub(HS_LEAD + *sent) / (HS_RATE / 1000);
+        let full = *sent < due && !ended && !b.svc.can_play();
+        b.svc.music_pass(now, full, behind);
         if ended {
+            b.svc.music_rest();
             let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
@@ -4018,6 +4024,19 @@ mod image {
         bt_tell(b, shell);
         while let Some(a) = shell.take_radio_ask() {
             bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
+        }
+        // a headset's learned level changed (M6c: at a pause, the
+        // session's end or the game's return, never while music plays):
+        // the bonds kept
+        if b.svc.take_levels_changed() {
+            let (level, run) = b.svc.learned_level().unwrap_or((0, 0));
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the headset's learned level kept: bitpool {level} (run {}), played at {}",
+                run as i8,
+                b.svc.level_at()
+            );
+            bt_save(b, card);
         }
         out
     }

@@ -24,6 +24,7 @@ fn sample() -> Handed {
         seq: 65_530,
         stamp: 0xFFFF_FF00,
         stop: None,
+        play: None,
     }
 }
 
@@ -39,8 +40,39 @@ fn the_record_reads_back_whole_and_refuses_any_byte_out_of_place() {
         assert_eq!(Handed::from_bytes(&g.to_bytes()), Some(g));
     }
     let good = h.to_bytes();
-    // the wrong version, a spare byte set, a flag or reason unknown
-    for (at, v) in [(2, 2u8), (36, 1), (39, 1), (24, 2), (35, 4), (0, b'X')] {
+    // the game's play reads back, its skip capped at 65.5 s
+    for (ms, pct, back) in [(0, 0, 0), (612, 70, 612), (1_000_000, 100, 65_535)] {
+        let g = Handed {
+            play: Some(crate::a2dp::level::Play {
+                skipped_ms: ms,
+                worst_wait_pct: pct,
+            }),
+            ..h
+        };
+        let r = Handed::from_bytes(&g.to_bytes()).unwrap().play.unwrap();
+        assert_eq!((r.skipped_ms, r.worst_wait_pct), (back, pct));
+    }
+    // the wrong version, a play's byte with no flag, a flag or reason
+    // unknown, a share past 100%
+    let mut over = Handed {
+        play: Some(crate::a2dp::level::Play {
+            skipped_ms: 0,
+            worst_wait_pct: 0,
+        }),
+        ..h
+    }
+    .to_bytes();
+    over[38] = 101;
+    assert_eq!(Handed::from_bytes(&over), None);
+    for (at, v) in [
+        (2, 2u8),
+        (36, 1),
+        (38, 1),
+        (39, 2),
+        (24, 2),
+        (35, 4),
+        (0, b'X'),
+    ] {
         let mut b = good;
         b[at] = v;
         assert_eq!(Handed::from_bytes(&b), None, "byte {at} = {v}");

@@ -95,6 +95,9 @@ pub struct Handed {
     pub stamp: u32,
     /// Why the game's pump stopped (in the record handed back).
     pub stop: Option<Stop>,
+    /// How the game's music played (in the record handed back, M6c): the
+    /// OS learns the headset's level from it as from its own plays.
+    pub play: Option<crate::a2dp::level::Play>,
 }
 
 impl Handed {
@@ -127,6 +130,14 @@ impl Handed {
         put(29, &self.seq.to_le_bytes());
         put(31, &self.stamp.to_le_bytes());
         put(35, &[self.stop.map_or(0, Stop::code)]);
+        if let Some(p) = self.play {
+            let ms = u16::try_from(p.skipped_ms).unwrap_or(u16::MAX);
+            put(36, &ms.to_le_bytes());
+            put(
+                38,
+                &[u8::try_from(p.worst_wait_pct.min(100)).unwrap_or(100), 1],
+            );
+        }
         b
     }
 
@@ -137,9 +148,18 @@ impl Handed {
     #[must_use]
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
         let b: &[u8; LEN] = b.try_into().ok()?;
-        if b[..3] != MAGIC || b[36..].iter().any(|&x| x != 0) {
+        if b[..3] != MAGIC {
             return None;
         }
+        // the game's play: flagged, its share a percentage; none: zeros
+        let play = match b[39] {
+            0 if b[36..39] == [0; 3] => None,
+            1 if b[38] <= 100 => Some(crate::a2dp::level::Play {
+                skipped_ms: u32::from(u16::from_le_bytes([b[36], b[37]])),
+                worst_wait_pct: u32::from(b[38]),
+            }),
+            _ => return None,
+        };
         let u16_at = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
         let u32_at = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
         let h = Self {
@@ -166,6 +186,7 @@ impl Handed {
             seq: u16_at(29),
             stamp: u32_at(31),
             stop: Stop::from(b[35])?,
+            play,
         };
         let sound = h.handle <= 0x0EFF
             && h.mtu > 0
@@ -213,6 +234,11 @@ impl Media {
         h.stamp = stamp;
         h.bitpool = bitpool;
         h
+    }
+
+    /// The pump's own record of the play (the caller's [`Judge`](crate::a2dp::level::Judge)).
+    pub const fn played(&mut self, play: Option<crate::a2dp::level::Play>) {
+        self.h.play = play;
     }
 
     /// Why it stopped, if it has.

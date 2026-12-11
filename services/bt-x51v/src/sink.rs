@@ -77,6 +77,16 @@ pub struct Sink {
     pub pages: u32,
     /// When the session's step began (ms).
     pub since: u32,
+    /// The headset's learned level and clean run (its bond's, M6c): the
+    /// stream plays at `rp_bt::a2dp::level::start` of it, held.
+    pub kept: (u8, u8),
+    /// The level this play is at.
+    level_at: u8,
+    /// This play judged as it goes.
+    judge: rp_bt::a2dp::level::Judge,
+    /// The music's furthest past what the headset holds (ms), counted
+    /// lost once.
+    over: u32,
 }
 
 impl Sink {
@@ -105,7 +115,62 @@ impl Sink {
             quirks: 0,
             pages: 1,
             since: now,
+            kept: (0, 0),
+            level_at: 0,
+            judge: rp_bt::a2dp::level::Judge::DEFAULT,
+            over: 0,
         }
+    }
+
+    /// The learned level held for the play to come (at the stream's start
+    /// and at each resume: never in the middle of a sound).
+    fn hold_level(&mut self) {
+        if let Some(st) = self.stream.as_mut() {
+            let (lo, hi) = st.range();
+            st.hold_bitpool(rp_bt::a2dp::level::start(self.kept, lo, hi));
+            self.level_at = st.bitpool();
+        }
+    }
+
+    /// The level this play is at (0 before the stream).
+    #[must_use]
+    pub const fn level_at(&self) -> u8 {
+        self.level_at
+    }
+
+    /// A pass of the OS's music at `ms`: `full` if the radio had no
+    /// buffer for music that was due, `behind` how far the music is behind
+    /// real time (ms); past what the headset holds is audio lost.
+    pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32) {
+        self.judge.pass(ms, full);
+        let holds = u32::from(self.delay_ms().map_or(300, |d| d.clamp(60, 300)));
+        let over = behind.saturating_sub(holds);
+        if over > self.over {
+            self.judge.lost(over - self.over);
+            self.over = over;
+        }
+    }
+
+    /// The music stopped (the sound ended).
+    pub fn music_rest(&mut self) {
+        self.judge.rest();
+        self.over = 0;
+    }
+
+    /// The level and run learned from the plays since the last call
+    /// (and the game's `game`, if it played), if any taught anything:
+    /// kept here for the next play, for the caller to keep in the bond.
+    pub fn learned(&mut self, game: Option<rp_bt::a2dp::level::Play>) -> Option<(u8, u8)> {
+        let (lo, hi) = self.stream.as_ref()?.range();
+        let mut next = None;
+        for play in [self.judge.play(), game].into_iter().flatten() {
+            let n = rp_bt::a2dp::level::learn(self.kept, self.level_at, play, lo, hi);
+            self.kept = n;
+            next = Some(n);
+        }
+        self.judge = rp_bt::a2dp::level::Judge::DEFAULT;
+        self.over = 0;
+        next
     }
 
     /// Where it is.
@@ -199,6 +264,7 @@ impl Sink {
                             st.set_scms_t();
                         }
                     }
+                    self.hold_level();
                     if self.stream.is_none() {
                         self.end("the agreed settings can't be encoded");
                     } else if let Some(c) = self.sig {
@@ -398,6 +464,8 @@ impl Sink {
         if self.stage == Stage::Paused
             && let Some(c) = self.sig
         {
+            // the level learned from the last plays, between sounds
+            self.hold_level();
             self.source.start(&mut |b| host.send_on(port, c, b));
         }
     }
@@ -444,6 +512,7 @@ impl Sink {
             seq,
             stamp,
             stop: None,
+            play: None,
         })
     }
 

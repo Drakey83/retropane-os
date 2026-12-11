@@ -476,6 +476,10 @@ pub struct Steer {
     /// bounce off the link's limit (each bounce a burst of lag).
     ceiling: u8,
     ceiling_until: u32,
+    /// One level for the whole play (M6c, ADR-0033 M2: the A50 heard each
+    /// change of level as a cut-out, bta2dp-0039): the steering's measures
+    /// go on, the bitpool doesn't move.
+    held: Option<u8>,
 }
 
 impl Steer {
@@ -491,13 +495,25 @@ impl Steer {
             long_since: None,
             ceiling: max,
             ceiling_until: 0,
+            held: None,
         }
     }
 
     /// The bitpool for the next frame.
     #[must_use]
     pub const fn bitpool(&self) -> u8 {
-        self.now
+        match self.held {
+            Some(b) => b,
+            None => self.now,
+        }
+    }
+
+    /// One level held for the whole play (clamped to the range), the
+    /// steering's own changes ignored.
+    pub fn hold(&mut self, b: u8) {
+        let b = b.clamp(self.min, self.max);
+        self.now = b;
+        self.held = Some(b);
     }
 
     /// The bitpool set from outside (clamped to the range).
@@ -728,6 +744,12 @@ impl Stream {
         self.steer.set(b);
     }
 
+    /// One level for the whole play ([`Steer::hold`]): the learned level
+    /// (M6c).
+    pub fn hold_bitpool(&mut self, b: u8) {
+        self.steer.hold(b);
+    }
+
     /// The agreed bitpool range.
     #[must_use]
     pub const fn range(&self) -> (u8, u8) {
@@ -902,6 +924,99 @@ pub mod level {
         pub worst_wait_pct: u32,
     }
 
+    /// The piece a play is judged by (ms of music), as the test image's.
+    pub const PIECE_MS: u32 = 4_000;
+    /// A gap between two passes counted at most this much (a stall of the
+    /// caller's own is not the radio's).
+    const GAP_MS: u32 = 100;
+
+    /// A play judged as it goes, by the OS's session and the game's pump
+    /// alike (M6c): the music's time, what of it was lost, and each
+    /// [`PIECE_MS`] piece's share of time the radio had no free buffer
+    /// while music was due (the test image's "sends waited", for senders
+    /// that never wait: a full radio is the same measure).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Judge {
+        last: Option<(u32, bool)>,
+        piece_ms: u32,
+        piece_full_ms: u32,
+        worst: u32,
+        played_ms: u32,
+        skipped_ms: u32,
+    }
+
+    impl Judge {
+        /// Nothing judged yet (a `const` [`Default`]).
+        pub const DEFAULT: Self = Self {
+            last: None,
+            piece_ms: 0,
+            piece_full_ms: 0,
+            worst: 0,
+            played_ms: 0,
+            skipped_ms: 0,
+        };
+
+        /// A pass at `ms` while music plays: `full` if the radio had no
+        /// buffer for music that was due.
+        pub fn pass(&mut self, ms: u32, full: bool) {
+            if let Some((t, was_full)) = self.last {
+                let d = ms.wrapping_sub(t).min(GAP_MS);
+                self.played_ms = self.played_ms.saturating_add(d);
+                self.piece_ms += d;
+                if was_full {
+                    self.piece_full_ms += d;
+                }
+                if self.piece_ms >= PIECE_MS {
+                    self.close_piece();
+                }
+            }
+            self.last = Some((ms, full));
+        }
+
+        fn close_piece(&mut self) {
+            if let Some(pct) = (self.piece_full_ms * 100).checked_div(self.piece_ms) {
+                self.worst = self.worst.max(pct);
+            }
+            self.piece_ms = 0;
+            self.piece_full_ms = 0;
+        }
+
+        /// The music stopped (a pause): the next pass starts afresh.
+        pub fn rest(&mut self) {
+            self.last = None;
+        }
+
+        /// `ms` of music lost (dropped for a full radio, or fallen past
+        /// what the headset holds).
+        pub fn lost(&mut self, ms: u32) {
+            self.skipped_ms = self.skipped_ms.saturating_add(ms);
+        }
+
+        /// The play, once at least one piece of music played (a chime
+        /// alone teaches nothing).
+        #[must_use]
+        pub fn play(&self) -> Option<Play> {
+            if self.played_ms < PIECE_MS {
+                return None;
+            }
+            let mut j = *self;
+            // a last piece of a second or more counts
+            if j.piece_ms >= PIECE_MS / 4 {
+                j.close_piece();
+            }
+            Some(Play {
+                skipped_ms: j.skipped_ms,
+                worst_wait_pct: j.worst,
+            })
+        }
+
+        /// Music played so far (ms).
+        #[must_use]
+        pub const fn played_ms(&self) -> u32 {
+            self.played_ms
+        }
+    }
+
     /// The level to play at: the learned one, or the start for a headset
     /// with none, inside what it agreed.
     #[must_use]
@@ -955,6 +1070,53 @@ pub mod level {
             skipped_ms: 612,
             worst_wait_pct: 70,
         };
+
+        #[test]
+        fn a_play_is_judged_by_its_worst_piece_and_a_chime_teaches_nothing() {
+            let mut j = Judge::default();
+            // a chime: 1.5 s, full the whole time, nothing learned
+            for ms in (0..1_500).step_by(10) {
+                j.pass(ms, true);
+            }
+            assert_eq!(j.play(), None);
+            j.rest();
+            // 12 s at 20 ms passes: the second piece full 3 s of 4
+            let mut j = Judge::default();
+            for ms in (0..12_000u32).step_by(20) {
+                j.pass(ms, (5_000..8_000).contains(&ms));
+            }
+            let p = j.play().unwrap();
+            assert_eq!(p.skipped_ms, 0);
+            assert!((74..=76).contains(&p.worst_wait_pct), "{p:?}");
+            // a stall of the caller's own counts 100 ms, not as full
+            let mut j = Judge::default();
+            j.pass(0, false);
+            j.pass(10_000, false);
+            assert_eq!(j.played_ms(), 100);
+            // loss is skipped audio
+            j.lost(250);
+            for ms in (10_000..15_000u32).step_by(10) {
+                j.pass(ms, false);
+            }
+            assert_eq!(j.play().unwrap().skipped_ms, 250);
+        }
+
+        #[test]
+        fn a_held_level_never_moves_whatever_the_radio_does() {
+            let mut st = crate::a2dp::Steer::new(2, 53);
+            st.hold(28);
+            for ms in (0..20_000u32).step_by(10) {
+                for _ in 0..4 {
+                    st.sent();
+                }
+                st.completed(0, ms);
+                st.lag(400, ms);
+            }
+            assert_eq!(st.bitpool(), 28);
+            // and clamps into the range
+            st.hold(80);
+            assert_eq!(st.bitpool(), 53);
+        }
 
         #[test]
         fn a_new_headset_starts_at_31_inside_its_range() {
