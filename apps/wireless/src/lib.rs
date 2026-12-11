@@ -216,6 +216,10 @@ pub enum Hit {
     Dev(u8),
     /// A connected headset's TEST: the chime in it.
     DevTest(u8),
+    /// An open paired device's CONNECT or DISCONNECT (a headset's).
+    DevLink(u8),
+    /// An open paired device's FORGET.
+    DevForget(u8),
     /// Find new devices.
     Pair,
     /// A key on the pairing page.
@@ -241,6 +245,8 @@ pub struct Wireless {
     devs: [Option<Dev>; DEVS],
     /// The network whose details are open under its row.
     open: Option<u8>,
+    /// The paired device whose keys are open under its row.
+    dev_open: Option<u8>,
     list: List,
     /// Where the list opens, applied at the first draw (its height known).
     start: Option<i32>,
@@ -402,6 +408,7 @@ impl Wireless {
             nets: [None; NETS],
             devs: [None; DEVS],
             open: None,
+            dev_open: None,
             list: List::new(),
             start: None,
             top: 0,
@@ -912,7 +919,15 @@ impl Wireless {
                 self.devs[usize::from(i)].is_some_and(|d| d.kind == Kind::Headset && d.connected)
             })
             .count();
-        let rows = (n + tests) as u16 + 1;
+        let opened = self
+            .dev_open
+            .filter(|o| order[..n].contains(o))
+            .and_then(|o| self.devs[usize::from(o)])
+            .filter(|d| d.paired)
+            .map_or(0, |d| {
+                1 + usize::from(d.kind == Kind::Headset && d.id != NO_ID)
+            });
+        let rows = (n + tests + opened) as u16 + 1;
         let card = self.card(f, cx, y, rows);
         let mut row = 0usize;
         for &i in &order[..n] {
@@ -960,6 +975,62 @@ impl Wireless {
             }
             self.target(Hit::Dev(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
             row += 1;
+            // an open paired device: its keys, each on a row of its own so
+            // the D-pad reaches each by Down (a headset's CONNECT or
+            // DISCONNECT, then FORGET for any), as a network's under its row
+            if self.dev_open == Some(i) && d.paired {
+                if d.kind == Kind::Headset && d.id != NO_ID {
+                    let ky = y + 4 + row as i32 * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                        let (note, link): (&[u8], &[u8]) = if d.connected {
+                            (b"The OS's sound plays here", b"DISCONNECT")
+                        } else {
+                            (b"The OS's sound to it", b"CONNECT")
+                        };
+                        kit::row_words(
+                            f,
+                            cx,
+                            Rect::new(r.x, r.y, r.w - 112, r.h),
+                            12,
+                            note,
+                            b"",
+                            b"",
+                            DIM,
+                        );
+                        kit::gel(
+                            f,
+                            cx,
+                            Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+                            link,
+                            !d.connected,
+                        );
+                    }
+                    self.target(Hit::DevLink(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
+                    row += 1;
+                }
+                let ky = y + 4 + row as i32 * i32::from(kit::ROW);
+                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                    kit::row_words(
+                        f,
+                        cx,
+                        Rect::new(r.x, r.y, r.w - 112, r.h),
+                        12,
+                        b"Forget: pair it again to use it",
+                        b"",
+                        b"",
+                        DIM,
+                    );
+                    kit::gel(
+                        f,
+                        cx,
+                        Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+                        b"FORGET",
+                        false,
+                    );
+                }
+                self.target(Hit::DevForget(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
+                row += 1;
+            }
             if d.kind == Kind::Headset && d.connected {
                 let ty = y + 4 + row as i32 * i32::from(kit::ROW);
                 if let Some(r) = card.and_then(|c| c.row(row as u16)) {
@@ -1027,9 +1098,20 @@ impl Wireless {
             Hit::Net(i) => self.open = if self.open == Some(i) { None } else { Some(i) },
             Hit::Dev(i) => match self.devs[usize::from(i)] {
                 Some(d) if !d.paired => self.start_pairing(i),
-                // a paired headset: connected for the OS's sound, or let go
-                // (keyboards and controllers connect by themselves)
-                Some(d) if d.kind == Kind::Headset && d.id != NO_ID => {
+                // a paired device: its keys open under it, or close
+                Some(_) => {
+                    self.dev_open = if self.dev_open == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    };
+                }
+                None => {}
+            },
+            // a paired headset: connected for the OS's sound, or let go
+            // (keyboards and controllers connect by themselves)
+            Hit::DevLink(i) => match self.devs[usize::from(i)] {
+                Some(d) if d.paired && d.kind == Kind::Headset && d.id != NO_ID => {
                     if d.connected {
                         self.ask(radio::Ask::Disconnect(d.id));
                     } else {
@@ -1039,6 +1121,12 @@ impl Wireless {
                 }
                 _ => {}
             },
+            Hit::DevForget(i) => {
+                if let Some(d) = self.devs[usize::from(i)].filter(|d| d.paired && d.id != NO_ID) {
+                    self.dev_open = None;
+                    self.ask(radio::Ask::Forget(d.id));
+                }
+            }
             Hit::DevTest(_) => self.ask(radio::Ask::TestSound),
             Hit::PairKey(k) => self.pair_key(k),
             Hit::File(k) => self.file_key(k),
@@ -1563,6 +1651,16 @@ impl Wireless {
                 self.found(d);
             }
             radio::Note::SearchDone => self.searching = false,
+            // a device forgotten: the paired rows go; the ones left come
+            // again, numbered afresh
+            radio::Note::Forgot => {
+                for s in &mut self.devs {
+                    if s.is_some_and(|d| d.paired && d.id != NO_ID) {
+                        *s = None;
+                    }
+                }
+                self.dev_open = None;
+            }
             radio::Note::Random(b) => self.random(b),
             radio::Note::Paired => self.pair_result(PairResult::Paired),
             radio::Note::WrongPin => self.pair_result(PairResult::WrongPin),

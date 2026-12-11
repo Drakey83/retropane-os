@@ -38,6 +38,10 @@ pub enum Ask {
     Connect(u8),
     /// Let paired device `id` go (the sound back to the speaker).
     Disconnect(u8),
+    /// Forget paired device `id`: let go if connected, its bond (link key)
+    /// removed from the sealed store on the card; [`Note::Forgot`] follows,
+    /// then the paired devices left, numbered again.
+    Forget(u8),
     /// A short sound in the connected headset (the chime), to hear that
     /// the OS's sound goes there.
     TestSound,
@@ -156,6 +160,9 @@ pub enum Note {
     },
     /// Wi-Fi is no longer joined (left, out of range, or refused).
     WifiLeft,
+    /// A paired device forgotten ([`Ask::Forget`]): the paired rows shown
+    /// are dropped, and the ones left come again as [`Note::Found`].
+    Forgot,
     /// A paired phone or PC offers a file (R677): the owner is asked,
     /// [`Ask::FileAnswer`]; 30 s with no answer is a no.
     FileOffered {

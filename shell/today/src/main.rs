@@ -3724,6 +3724,42 @@ mod image {
                     b.svc.disconnect_sink(&mut log, port);
                 }
             }
+            // a paired device forgotten (the owner, 2026-12-11: "there is no
+            // way to remove bt devices from being paired"): let go if it is
+            // the connected one, its bond out of the store, the store sealed
+            // on the card again, then the rows left told afresh
+            Ask::Forget(id) => {
+                let addr = b
+                    .svc
+                    .host
+                    .bonds
+                    .iter()
+                    .nth(usize::from(id.wrapping_sub(0x80)))
+                    .map(|d| d.addr)
+                    .filter(|_| id >= 0x80);
+                let Some(addr) = addr else {
+                    let _ = writeln!(RunLog, "bluetooth: forget {id:#04x}: no such bond");
+                    return;
+                };
+                let linked = b.svc.connected().map(|c| c.0) == Some(addr)
+                    || b.svc.sink().is_some_and(|s| s.addr == addr);
+                if linked {
+                    let mut log = RunLog;
+                    if let Some(port) = b.port.as_mut() {
+                        b.svc.disconnect_sink(&mut log, port);
+                    }
+                }
+                let gone = b.svc.host.bonds.remove(&addr);
+                let kept = gone && bt_save(b, card);
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: a bond forgotten ({}), the store {}",
+                    if linked { "let go first" } else { "not connected" },
+                    if kept { "sealed on the card again" } else { "NOT written" }
+                );
+                shell.radio_note(Note::Forgot);
+                bt_bonds_note(b, shell);
+            }
             // the owner's answer to a file offered (R677)
             Ask::FileAnswer(yes) => {
                 b.file_note = None;

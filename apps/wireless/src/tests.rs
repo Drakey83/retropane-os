@@ -847,7 +847,19 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     let i = (0..DEVS as u8)
         .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
         .unwrap();
+    // a tap opens the device's keys (2026-12-11), CONNECT among them
     tap_hit(&mut w, Hit::Dev(i));
+    assert!(asks(&mut w).is_empty(), "a tap on the row only opens it");
+    let reach = walk(&mut w);
+    assert!(
+        reach.contains(&Hit::DevLink(i)),
+        "CONNECT out of the D-pad's reach"
+    );
+    assert!(
+        reach.contains(&Hit::DevForget(i)),
+        "FORGET out of the D-pad's reach"
+    );
+    tap_hit(&mut w, Hit::DevLink(i));
     assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
     assert_eq!(w.connecting, Some(0x80));
     draw(&mut w);
@@ -865,8 +877,56 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     let _ = asks(&mut w);
     tap_hit(&mut w, Hit::DevTest(i));
     assert_eq!(asks(&mut w), [radio::Ask::TestSound]);
-    tap_hit(&mut w, Hit::Dev(i));
+    tap_hit(&mut w, Hit::DevLink(i));
     assert_eq!(asks(&mut w), [radio::Ask::Disconnect(0x80)]);
+}
+
+/// The owner, 2026-12-11: "there is no way to remove bt devices from being
+/// paired". FORGET under an open paired device asks the OS to forget it;
+/// the OS's word drops the paired rows, and the ones left come again.
+#[test]
+fn a_paired_device_is_forgotten_through_the_os() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let note = |id: u8, n: &[u8], kind| {
+        let mut name = [0u8; 32];
+        name[..n.len()].copy_from_slice(n);
+        radio::Note::Found {
+            id,
+            name,
+            len: n.len() as u8,
+            kind,
+            paired: true,
+            connected: false,
+        }
+    };
+    w.radio_note(note(0x80, b"A50", radio::Kind::Headset));
+    w.radio_note(note(0x81, b"PS4", radio::Kind::Controller));
+    let at =
+        |w: &Wireless, n: &[u8]| (0..DEVS as u8).find(|&i| w.dev(i).is_some_and(|d| d.name() == n));
+    let ps4 = at(&w, b"PS4").unwrap();
+    draw(&mut w);
+    assert!(
+        w.hits.find(Hit::DevForget(ps4)).is_none(),
+        "FORGET only once the row is open"
+    );
+    tap_hit(&mut w, Hit::Dev(ps4));
+    draw(&mut w);
+    assert!(
+        w.hits.find(Hit::DevLink(ps4)).is_none(),
+        "a controller connects by itself"
+    );
+    let _ = asks(&mut w);
+    tap_hit(&mut w, Hit::DevForget(ps4));
+    assert_eq!(asks(&mut w), [radio::Ask::Forget(0x81)]);
+    w.radio_note(radio::Note::Forgot);
+    assert!(
+        at(&w, b"PS4").is_none() && at(&w, b"A50").is_none(),
+        "the paired rows dropped"
+    );
+    w.radio_note(note(0x80, b"A50", radio::Kind::Headset));
+    assert!(at(&w, b"A50").is_some() && at(&w, b"PS4").is_none());
+    draw(&mut w);
 }
 
 fn offer_note(name: &[u8]) -> radio::Note {
