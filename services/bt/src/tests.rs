@@ -1532,6 +1532,23 @@ mod a2dp_signalling {
         out
     }
 
+    /// The A50 X's own delay report, as bta2dp-0050 logged it: 200 ms,
+    /// kept, and accepted.
+    #[test]
+    fn a_sinks_delay_report_is_kept() {
+        let mut src = Source::new();
+        assert_eq!(src.sink_delay_ms(), None);
+        let mut got = Vec::new();
+        src.input(&[0x10, 0x0D, 0x04, 0x07, 0xD0], &mut |b| {
+            got.extend_from_slice(b)
+        });
+        assert_eq!(src.sink_delay_ms(), Some(200));
+        assert_eq!(got, [0x12, 0x0D]);
+        // too short: ignored, the last one kept
+        src.input(&[0x20, 0x0D, 0x04], &mut |_| {});
+        assert_eq!(src.sink_delay_ms(), Some(200));
+    }
+
     #[test]
     fn the_best_settings_are_chosen_from_a_sinks_capabilities() {
         // Everything: 44.1 kHz, joint stereo, 16 blocks, 8 subbands, SNR

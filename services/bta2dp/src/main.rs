@@ -1234,6 +1234,21 @@ mod image {
         let (mut push_us, mut send_us) = (0u64, 0u64);
         let (mut low, mut high) = (u8::MAX, 0u8);
         let mut behind_max = 0u64;
+        // how far behind the music may fall before it skips: the sink's
+        // own delay report where it sends one (AVDTP 1.3), else 300 ms.
+        // bta2dp-0050: the A50 reports 200 ms; the music fell 264 ms
+        // behind at 12-16 s, under the fixed 300 ms, so nothing was
+        // counted, and the owner heard it cut out there.
+        let lag_limit = u64::from(s.source.sink_delay_ms().map_or(300, |d| d.clamp(60, 300)));
+        let _ = writeln!(
+            out,
+            "  the headset holds {lag_limit} ms{}",
+            if s.source.sink_delay_ms().is_some() {
+                " (its delay report)"
+            } else {
+                " (no delay report: 300 ms assumed)"
+            }
+        );
         let song = s.song;
         // the song's whole 4 s pieces, at most 15 (60 s)
         let song_pieces = song.map_or(0, |p| (p.len() / 4 / PIECE as usize).min(PIECES - 2));
@@ -1422,7 +1437,7 @@ mod image {
             }
             // past what a headset holds, skip ahead rather than play ever
             // later (counted and shown): the radio stalled
-            if behind_ms > 300 {
+            if behind_ms > lag_limit {
                 // to real time, as the PC's simulation does; the head
                 // start refills as the stream runs
                 let skip = due.saturating_sub(LEAD + made) / CHUNK as u32 * CHUNK as u32;
@@ -1585,7 +1600,7 @@ mod image {
         if skipped > 0 {
             let _ = writeln!(
                 out,
-                "  {} ms skipped (the radio fell more than 300 ms behind)",
+                "  {} ms skipped (the radio fell more than the headset holds behind)",
                 u64::from(skipped) * 1000 / 44_100
             );
         }
@@ -1603,12 +1618,25 @@ mod image {
             }
             skipped - skipped_first
         };
+        // a lag past half what the headset holds is no room to climb
+        let late = behind_max / 1000 > lag_limit / 2;
+        if late {
+            let _ = writeln!(
+                out,
+                "  fell {} ms behind, past half the headset's {lag_limit} ms: no room to climb",
+                behind_max / 1000
+            );
+        }
         learn_level(
             out,
             port,
             s,
             (u64::from(judged) * 1000 / 44_100) as u32,
-            worst_wait,
+            if late {
+                worst_wait.max(u32::from(rp_bt::a2dp::level::ROOM_PCT))
+            } else {
+                worst_wait
+            },
         );
         let _ = writeln!(
             out,

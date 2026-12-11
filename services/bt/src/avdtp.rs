@@ -250,6 +250,8 @@ pub struct Source {
     /// Sinks heard in DISCOVER still to ask about.
     sinks: [u8; 4],
     n_sinks: usize,
+    /// The sink's last delay report, in tenths of a millisecond.
+    delay: Option<u16>,
 }
 
 impl Default for Source {
@@ -275,6 +277,7 @@ impl Source {
             state: State::Idle,
             modes: &MODES,
             scms_t: false,
+            delay: None,
             remote: None,
             config: None,
             waiting: None,
@@ -300,6 +303,14 @@ impl Source {
     #[must_use]
     pub fn scms_t(&self) -> bool {
         self.scms_t
+    }
+
+    /// The sink's delay as it last reported it (AVDTP 1.3's
+    /// DELAY_REPORT), in milliseconds: how much audio it holds before
+    /// playing, so how late a packet may come before it runs dry.
+    #[must_use]
+    pub fn sink_delay_ms(&self) -> Option<u16> {
+        self.delay.map(|d| d / 10)
     }
 
     /// The agreed settings, once configured.
@@ -625,6 +636,11 @@ impl Source {
                 self.reset()
             }
             sig::DELAY_REPORT => {
+                // its SEID, then the delay in tenths of a millisecond,
+                // big-endian
+                if let [_, hi, lo, ..] = *b {
+                    self.delay = Some(u16::from_be_bytes([hi, lo]));
+                }
                 accept(send, &[]);
                 Note::Nothing
             }
