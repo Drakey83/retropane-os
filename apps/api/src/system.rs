@@ -243,6 +243,129 @@ pub struct System {
     /// Windows Mobile's own picture: no curve and no added saturation
     /// (display-calibration.md: "Original stays a choice").
     pub original: bool,
+    /// The cards Today's slot pages through, in order, each on or off
+    /// (R665, Settings > Today's cards).
+    pub today: TodayCards,
+}
+
+/// A card Today's slot can show (R665, the community's "where my Today
+/// Screen plugins would go"). Windows Mobile stacked its Today items as
+/// rows until the screen ran out; SPB Mobile Shell paged widgets. Ours:
+/// Modern's one card slot pages through the cards chosen here, in the
+/// order set (a tap on its dots or the D-pad's Left and Right on it), and
+/// Classic shows them as rows; Windows Mobile's own plug-ins join the list
+/// once the compatibility layer runs them (ADR-0016).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum TodayCard {
+    /// The day's appointments and the tasks due (Calendar and Tasks).
+    Agenda = 0,
+    /// The network joined and the Bluetooth device connected.
+    Wireless = 1,
+}
+
+impl TodayCard {
+    /// Every card, in the default order.
+    pub const ALL: [Self; TODAY_CARDS] = [Self::Agenda, Self::Wireless];
+
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Agenda => b"Agenda",
+            Self::Wireless => b"Wireless",
+        }
+    }
+
+    const fn of(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::Agenda),
+            1 => Some(Self::Wireless),
+            _ => None,
+        }
+    }
+}
+
+/// How many cards there are.
+pub const TODAY_CARDS: usize = 2;
+
+/// Today's cards: their order and which are on (`on[i]` is `order[i]`'s).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TodayCards {
+    /// The cards in the order they page.
+    pub order: [TodayCard; TODAY_CARDS],
+    /// Each place's card shown.
+    pub on: [bool; TODAY_CARDS],
+}
+
+impl TodayCards {
+    /// Every card on, Agenda first (Today as it was before R665).
+    pub const DEFAULT: Self = Self {
+        order: TodayCard::ALL,
+        on: [true; TODAY_CARDS],
+    };
+
+    /// The cards shown, in order.
+    pub fn shown(&self) -> impl Iterator<Item = TodayCard> + '_ {
+        self.order.iter().zip(self.on).filter(|(_, o)| *o).map(|(c, _)| *c)
+    }
+
+    /// The place `at` switched on or off; the last card on stays on (the
+    /// slot is never empty). Whether it changed.
+    pub fn toggle(&mut self, at: usize) -> bool {
+        let Some(&o) = self.on.get(at) else { return false };
+        if o && self.on.iter().filter(|o| **o).count() == 1 {
+            return false;
+        }
+        self.on[at] = !o;
+        true
+    }
+
+    /// The place `at` moved one up (`up`) or down, its switch with it.
+    /// Whether it moved.
+    pub fn shift(&mut self, at: usize, up: bool) -> bool {
+        let to = if up {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1).filter(|&t| t < TODAY_CARDS)
+        };
+        let Some(to) = to.filter(|_| at < TODAY_CARDS) else {
+            return false;
+        };
+        self.order.swap(at, to);
+        self.on.swap(at, to);
+        true
+    }
+
+    /// As kept beside the settings: a mark, then each place's card with
+    /// bit 7 set when it is off, the rest zero.
+    #[must_use]
+    pub fn record(&self) -> [u8; 4] {
+        let mut b = [0xD7, 0, 0, 0];
+        for i in 0..TODAY_CARDS {
+            b[1 + i] = self.order[i] as u8 | if self.on[i] { 0 } else { 0x80 };
+        }
+        b
+    }
+
+    /// A [`Self::record`] read back: `None` unless whole, each card once,
+    /// and one on.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let b = b.get(..4)?;
+        if b[0] != 0xD7 || b[1 + TODAY_CARDS..].iter().any(|&x| x != 0) {
+            return None;
+        }
+        let mut t = Self::DEFAULT;
+        for i in 0..TODAY_CARDS {
+            t.order[i] = TodayCard::of(b[1 + i] & 0x7F)?;
+            t.on[i] = b[1 + i] & 0x80 == 0;
+        }
+        let each_once = TodayCard::ALL
+            .iter()
+            .all(|c| t.order.iter().filter(|o| *o == c).count() == 1);
+        (each_once && t.on.contains(&true)).then_some(t)
+    }
 }
 
 /// The contrast slider's last step (strength 4.00).
@@ -522,6 +645,7 @@ impl System {
         streaks: 50,
         contrast: CONTRAST_DEFAULT,
         original: false,
+        today: TodayCards::DEFAULT,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -576,6 +700,8 @@ impl System {
             Change::Contrast(v) if v > CONTRAST_MAX => return None,
             Change::Contrast(v) => s.contrast = v,
             Change::Original(v) => s.original = v,
+            Change::Today(t) if !t.on.contains(&true) => return None,
+            Change::Today(t) => s.today = t,
         }
         Some(s)
     }
@@ -644,6 +770,7 @@ impl System {
             streaks: 50,
             contrast: CONTRAST_DEFAULT,
             original: false,
+            today: TodayCards::DEFAULT,
         })
     }
 }
@@ -691,11 +818,48 @@ pub enum Change {
     Contrast(u8),
     /// Windows Mobile's own picture on or off.
     Original(bool),
+    /// Today's cards, their order and which are on (R665).
+    Today(TodayCards),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R665: Today's cards toggle (never the last one off), move with
+    /// their switches, keep through their record, and a damaged or
+    /// doubled record is refused.
+    #[test]
+    fn todays_cards_order_switch_and_keep() {
+        let mut t = TodayCards::DEFAULT;
+        {
+            let mut k = t.shown();
+            assert_eq!(
+                (k.next(), k.next(), k.next()),
+                (Some(TodayCard::Agenda), Some(TodayCard::Wireless), None)
+            );
+        }
+        assert!(t.toggle(0));
+        assert!(!t.toggle(1), "the last card on stays on");
+        {
+            let mut k = t.shown();
+            assert_eq!((k.next(), k.next()), (Some(TodayCard::Wireless), None));
+        }
+        assert!(t.shift(1, true));
+        assert_eq!(t.order, [TodayCard::Wireless, TodayCard::Agenda]);
+        assert_eq!(t.on, [true, false]);
+        assert!(!t.shift(0, true) && !t.shift(1, false) && !t.shift(5, true));
+        assert_eq!(TodayCards::of(&t.record()), Some(t));
+        assert_eq!(TodayCards::of(&[0xD7, 0, 0, 0]), None, "Agenda twice");
+        assert_eq!(TodayCards::of(&[0xD7, 0x80, 0x81, 0]), None, "none on");
+        assert_eq!(TodayCards::of(&[0xD5, 0, 1, 0]), None);
+        assert_eq!(TodayCards::of(&[0xD7, 0, 1]), None);
+        let s = System::DEFAULT;
+        let mut off = TodayCards::DEFAULT;
+        off.on = [false; TODAY_CARDS];
+        assert_eq!(s.with(Change::Today(off)), None);
+        assert_eq!(s.with(Change::Today(t)).map(|s| s.today), Some(t));
+    }
 
     #[test]
     fn the_picture_is_checked_and_kept_in_its_own_record() {

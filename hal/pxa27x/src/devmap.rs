@@ -105,6 +105,22 @@ pub const KERNEL_WINDOWS: &[Window] = &[
         len: MIB,
         memory: Memory::Device,
     },
+    // Wi-Fi (PC Card socket 0, the ACX100): its attribute and common
+    // memory windows' first MiB (the X51v HAL hands out 4 KiB of each).
+    // Missing until 2026-12-11: the shell's own Wi-Fi (R681) panicked at
+    // start in the emulator, as socket 1's CF window did on 2026-11-23.
+    Window {
+        phys: 0x2800_0000,
+        virt: 0x9C30_0000,
+        len: MIB,
+        memory: Memory::Device,
+    },
+    Window {
+        phys: 0x2C00_0000,
+        virt: 0x9C40_0000,
+        len: MIB,
+        memory: Memory::Device,
+    },
 ];
 
 /// The physical address behind kernel virtual address `virt` under

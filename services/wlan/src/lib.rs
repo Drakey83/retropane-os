@@ -190,6 +190,9 @@ enum State {
     Done,
 }
 
+/// The longest RSN element: its ID, its length byte and 255 bytes.
+pub const RSN_ELEMENT_MAX: usize = 257;
+
 /// The station's side of one handshake, under key management `K`.
 pub struct Handshake<'a, K: KeyMgmt = Wpa2> {
     pmk: [u8; 32],
@@ -198,8 +201,12 @@ pub struct Handshake<'a, K: KeyMgmt = Wpa2> {
     snonce: [u8; 32],
     /// Our RSN element, as sent in our association request.
     our_rsn: &'a [u8],
-    /// The access point's RSN element, as in its beacon or probe answer.
-    ap_rsn: &'a [u8],
+    /// The access point's RSN element, as in its beacon or probe answer:
+    /// kept whole (a service that joins again holds no borrow of the
+    /// network), at most [`RSN_ELEMENT_MAX`] bytes.
+    ap_rsn: [u8; RSN_ELEMENT_MAX],
+    /// Its length.
+    ap_len: u16,
     anonce: [u8; 32],
     ptk: [u8; 48],
     replay: Option<u64>,
@@ -224,7 +231,7 @@ impl<'a> Handshake<'a> {
         spa: [u8; 6],
         snonce: [u8; 32],
         our_rsn: &'a [u8],
-        ap_rsn: &'a [u8],
+        ap_rsn: &[u8],
     ) -> Self {
         Self::with(pmk, aa, spa, snonce, our_rsn, ap_rsn)
     }
@@ -243,7 +250,7 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
         spa: [u8; 6],
         snonce: [u8; 32],
         our_rsn: &'a [u8],
-        ap_rsn: &'a [u8],
+        ap_rsn: &[u8],
     ) -> Self {
         Self {
             pmk,
@@ -251,7 +258,18 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
             spa,
             snonce,
             our_rsn,
-            ap_rsn,
+            ap_rsn: {
+                let mut k = [0u8; RSN_ELEMENT_MAX];
+                let n = ap_rsn.len().min(RSN_ELEMENT_MAX);
+                k[..n].copy_from_slice(&ap_rsn[..n]);
+                k
+            },
+            // an element longer than any can be (257 bytes) never matches
+            ap_len: if ap_rsn.len() <= RSN_ELEMENT_MAX {
+                ap_rsn.len() as u16
+            } else {
+                u16::MAX
+            },
             anonce: [0; 32],
             ptk: [0; 48],
             replay: None,
@@ -332,7 +350,7 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
         }
         let (rsn, gtk, igtk) = kdes(plain);
         // The RSN element must be byte for byte the advertised one.
-        if rsn != Some(self.ap_rsn) {
+        if rsn != self.ap_rsn.get(..usize::from(self.ap_len)) {
             return Err(Drop::RsnMismatch);
         }
         let Some((gtk_id, gtk)) = gtk else {

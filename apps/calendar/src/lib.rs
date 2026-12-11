@@ -4804,7 +4804,7 @@ impl Calendar {
             cx,
             36,
             b"Search",
-            b"Every appointment kept",
+            kit::tagline(b"Every appointment kept"),
             tint::CALENDAR,
         );
         kit::panel(f, cx, FIND_FIELD);

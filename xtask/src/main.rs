@@ -27,6 +27,7 @@ mod hl_mockups;
 mod hlprep;
 mod localart;
 mod lookcheck;
+mod taglines;
 mod measure;
 mod menu_fit_mockups;
 mod menu_mockups;
@@ -427,6 +428,9 @@ commands:
   emu-today-btpad  the OS's controller list: a bonded controller reconnects,
                 its map found by its Device ID, and its listed Start and A
                 drive the Start menu (rp-today, R670)
+  emu-today-wifi  the OS's own Wi-Fi: Settings' Wi-Fi row, Wireless's switch
+                powers the chip, the OS scans and joins the test network by
+                WPA2 and gets its address; off again (R681; ~5 min)
   emu-today-btpair  pairing inside the OS: the OS card, Settings' Bluetooth
                 row, Wireless finds the keyboard and pairs it with the PIN
                 the app drew, the bond sealed on the card (R667; ~5 min)
@@ -664,6 +668,7 @@ fn main() -> ExitCode {
         | "emu-today-bt"
         | "emu-today-btpad"
         | "emu-today-btpair"
+        | "emu-today-wifi"
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
@@ -1340,6 +1345,7 @@ fn run_step(step: &str) -> Result {
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
+        "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),

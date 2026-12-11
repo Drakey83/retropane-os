@@ -220,6 +220,21 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.rp-hid]
 opt-level = "s"
+# Wi-Fi's control path (ADR-0041, R681): the join, the keys, DHCP, the
+# session's frames and the chip's commands run at an 11 Mbit/s radio's
+# pace, a few hundred frames a second at most; the ciphers and hashes
+# they call stay in rp-crypto at opt-level 3. Built for size: the OS
+# carrying Wi-Fi grew 143 KB at opt-level 3 (2026-12-10).
+[profile.release.package.rp-wifi]
+opt-level = "s"
+[profile.release.package.rp-wlan]
+opt-level = "s"
+[profile.release.package.rp-net]
+opt-level = "s"
+[profile.release.package.rp-wifi-x51v]
+opt-level = "s"
+[profile.release.package.rp-drv-acx100]
+opt-level = "s"
 [profile.release.package.rp-probe]
 opt-level = "s"
 # The hand-over report runs once and prints a few lines (cold): built for

@@ -1,0 +1,625 @@
+//! The OS's Wi-Fi (ADR-0041 S3, R681): the Wireless app's switch powers
+//! the ACX100 by the OS's own sequence, the OS listens for networks a
+//! channel at a time from its own loop, and joins the saved network's
+//! strongest access point once a pass has heard every channel.
+//!
+//! Iterate, don't imitate (rule 0). Windows Mobile powers Wi-Fi only from
+//! its Wireless Manager, and its scan held the caller for the whole
+//! dwell; Linux's mac80211 scans from a work queue and joins the first
+//! good match. Here, measured on the X51v (wifinet-8, 2026-12-10): our
+//! power-up takes 155 ms and the chip's bring-up 359 ms, done once at the
+//! switch; the scan then never waits (each pass takes what the ring holds,
+//! [`DWELL_MS`] a channel, one beacon interval and a margin), so the screen
+//! keeps moving through all 11 channels (1.2 s); and the join goes to the
+//! strongest access point of the saved network, heard on that pass,
+//! instead of the first. The passphrase is read from the card only for the
+//! join's secret and wiped at once; only the name and the passphrase's
+//! length are ever logged.
+//!
+//! The parts proven on the X51v are `rp-wifinet`'s (the session, the
+//! radio, the power sequences); this file is the order the OS runs them
+//! in, the shell's loop calling [`Wifi::pass`] each time round.
+
+use core::fmt::Write;
+
+use rp_app::radio::{Ask, Lock, Note};
+use rp_drv_acx100::frame::{Bss, Protection};
+use rp_drv_acx100::{Image, MAX_FRAME, Window};
+use rp_hal_pxa27x::{Mmio, rt};
+use rp_hal_x51v::devices::RunLog;
+use rp_wifi::radio::{self, Counts, Event, Out, Radio};
+use rp_wifi::session::{Secret, Session};
+use rp_wifi_x51v as board;
+
+/// A channel's listen: one beacon interval (102.4 ms) and a margin. The
+/// test images' 215 ms (two intervals) held the processor; this one
+/// doesn't, so a channel missed is heard on the next pass.
+pub const DWELL_MS: u64 = 110;
+/// The join, the keys and the address must finish in this.
+const UP_MS: u64 = 20_000;
+/// Wi-Fi on and the saved network not heard: listen again after this
+/// (Windows Mobile's preferred-network rescan is 60 s).
+const RESCAN_MS: u64 = 60_000;
+/// A join that failed: tried again after this.
+const RETRY_MS: u64 = 5_000;
+/// Access points told to the app once a pass.
+const HEARD: usize = 24;
+
+/// The room the service takes from the OS's scratch: the two firmwares,
+/// the download's read-back, the network file and the frames.
+pub const ROOM: usize = 160 * 1024;
+const MAC_ROOM: usize = 64 * 1024;
+const RADIO_ROOM: usize = 8 * 1024;
+const BACK_WORDS: usize = 1024;
+const NET_ROOM: usize = 256;
+
+/// Where the service is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// The chip powered down.
+    Off,
+    /// Listening on `ch` since `at` (ms).
+    Scan { ch: u8, at: u64 },
+    /// Joining since `at`.
+    Join { at: u64 },
+    /// Joined, with its address.
+    Up,
+    /// Nothing under way; listen again at `until` (`u64::MAX`: only when
+    /// asked).
+    Rest { until: u64 },
+}
+
+/// The OS's Wi-Fi.
+pub struct Wifi {
+    /// The chip's window while the chip is down.
+    bus: Option<Mmio>,
+    radio: Option<Radio<Mmio>>,
+    session: Option<Session<'static>>,
+    /// The network joined or joining.
+    bss: Option<Bss>,
+    /// The saved network's strongest access point heard this pass, and
+    /// its level.
+    best: Option<(Bss, u8)>,
+    phase: Phase,
+    room: &'static mut [u8],
+    /// The saved network's name (never its passphrase).
+    saved: Option<([u8; 32], u8)>,
+    /// Access points told to the app this pass.
+    told: [[u8; 6]; HEARD],
+    told_n: usize,
+    sta: [u8; 6],
+    counts: Counts,
+    xid: u32,
+    /// The join's seed for the rate chooser.
+    seed: u32,
+    /// When the join was answered, for the log.
+    joined_at: Option<u64>,
+    /// When the join began.
+    join_at: u64,
+}
+
+/// A poll's pause inside a chip command.
+fn pause() {
+    rt::delay_us(20);
+    rt::check_in();
+}
+
+/// The card's files, as the OS reads them (its own card session).
+pub trait Files {
+    /// `path` read whole into `buf`: its length.
+    fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize>;
+}
+
+impl Wifi {
+    /// The service, the chip down, with `room` ([`ROOM`] bytes) and the
+    /// chip's window `bus`.
+    pub fn new(room: &'static mut [u8], bus: Mmio) -> Self {
+        Self {
+            bus: Some(bus),
+            radio: None,
+            session: None,
+            bss: None,
+            best: None,
+            phase: Phase::Off,
+            room,
+            saved: None,
+            told: [[0; 6]; HEARD],
+            told_n: 0,
+            sta: [0; 6],
+            counts: Counts::default(),
+            xid: 0,
+            seed: 0,
+            joined_at: None,
+            join_at: 0,
+        }
+    }
+
+    /// Whether the chip is powered and up.
+    pub fn on(&self) -> bool {
+        self.radio.is_some()
+    }
+
+    /// An ask from the Wireless app.
+    #[allow(clippy::too_many_arguments)]
+    #[optimize(size)]
+    pub fn ask(
+        &mut self,
+        a: Ask,
+        gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+        cpld: &mut board::BoardCpld,
+        files: &mut dyn Files,
+        fresh: [u8; 32],
+        now: u64,
+        note: &mut dyn FnMut(Note),
+    ) {
+        let _ = writeln!(RunLog, "wi-fi: asked {a:?}");
+        match a {
+            Ask::WifiPower(true) => {
+                if self.radio.is_none() {
+                    self.power_up(gpio, cpld, files, fresh, now);
+                }
+            }
+            Ask::WifiPower(false) => self.power_down(gpio, cpld, note),
+            Ask::WifiScan => {
+                if self.radio.is_some() && self.phase != Phase::Up {
+                    self.scan(now);
+                }
+            }
+            Ask::WifiLeave => {
+                self.leave(note);
+                self.phase = Phase::Rest { until: u64::MAX };
+            }
+            _ => {}
+        }
+    }
+
+    /// Powered up by our sequence (unless found running), both firmwares
+    /// read and the chip brought up; then a scan.
+    #[inline(never)]
+    #[optimize(size)]
+    fn power_up(
+        &mut self,
+        gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+        cpld: &mut board::BoardCpld,
+        files: &mut dyn Files,
+        fresh: [u8; 32],
+        now: u64,
+    ) {
+        let t0 = rt::ticks();
+        let was = board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET));
+        if !was && !board::power_up(gpio, cpld) {
+            let _ = writeln!(RunLog, "wi-fi: our power-up left the chip NOT running");
+            board::power_down(gpio, cpld);
+            return;
+        }
+        let powered_us = us_since(t0);
+        let Some(bus) = self.bus.take() else {
+            return;
+        };
+        let (mac_room, rest) = self.room.split_at_mut(MAC_ROOM);
+        let (radio_room, rest) = rest.split_at_mut(RADIO_ROOM);
+        let (net_room, rest) = rest.split_at_mut(NET_ROOM);
+        // the saved network's name; its passphrase wiped at once
+        self.saved = files
+            .read(board::NETWORK_FILE, net_room)
+            .and_then(|n| board::network(&net_room[..n]))
+            .map(|(ssid, pass)| {
+                let mut s = [0u8; 32];
+                s[..ssid.len()].copy_from_slice(ssid);
+                let _ = writeln!(
+                    RunLog,
+                    "wi-fi: the saved network \"{}\", a passphrase of {} characters",
+                    core::str::from_utf8(ssid).unwrap_or("?"),
+                    pass.len()
+                );
+                (s, ssid.len() as u8)
+            });
+        net_room.fill(0);
+        let mac_len = files.read(board::MAC_FILE, mac_room);
+        let radio_len = files.read(board::RADIO_FILE, radio_room);
+        let images = match (mac_len, radio_len) {
+            (Some(m), Some(r)) => Image::parse(&mac_room[..m]).ok().zip(Image::parse(&radio_room[..r]).ok()),
+            _ => None,
+        };
+        let Some((mac, radio_fw)) = images else {
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: the firmware files are missing or damaged ({} and {}): Wi-Fi stays off",
+                board::MAC_FILE,
+                board::RADIO_FILE
+            );
+            self.bus = Some(bus);
+            board::power_down(gpio, cpld);
+            return;
+        };
+        let Some(back) = rp_hal_mem::bytes_as_words_mut(&mut rest[..BACK_WORDS * 4]) else {
+            self.bus = Some(bus);
+            return;
+        };
+        // locally administered, unicast, random each power-up: no device
+        // tracking across networks (Android's and iOS's private address)
+        self.sta = [0x02, fresh[0], fresh[1], fresh[2], fresh[3], fresh[4]];
+        self.xid = u32::from_le_bytes([fresh[5], fresh[6], fresh[7], fresh[8]]);
+        self.seed = self.xid;
+        let t1 = rt::ticks();
+        match Radio::bring_up(
+            Window::new(bus, board::DIRECT_BELOW),
+            (&mac, &radio_fw),
+            back,
+            self.sta,
+            pause,
+        ) {
+            Ok(r) => {
+                self.radio = Some(r);
+                let _ = writeln!(
+                    RunLog,
+                    "wi-fi: powered in {powered_us} us ({}), the chip up in {} us",
+                    if was { "found running" } else { "our sequence" },
+                    us_since(t1)
+                );
+                self.scan(now);
+            }
+            Err((stage, e)) => {
+                let _ = writeln!(RunLog, "wi-fi: the chip stopped at {stage:?}: {e:?}");
+                // the window went with the failed bring-up: the chip
+                // stays down until the OS starts again
+                board::power_down(gpio, cpld);
+            }
+        }
+    }
+
+    /// The session left, the chip's window kept, the power down by our
+    /// sequence.
+    #[optimize(size)]
+    fn power_down(
+        &mut self,
+        gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+        cpld: &mut board::BoardCpld,
+        note: &mut dyn FnMut(Note),
+    ) {
+        self.leave(note);
+        if let Some(r) = self.radio.take() {
+            self.bus = Some(r.into_chip().into_inner());
+            board::power_down(gpio, cpld);
+            let _ = writeln!(RunLog, "wi-fi: powered down");
+        }
+        self.phase = Phase::Off;
+    }
+
+    /// A scan from channel 1.
+    #[optimize(size)]
+    fn scan(&mut self, now: u64) {
+        self.best = None;
+        self.told_n = 0;
+        self.tune(1, now);
+    }
+
+    #[optimize(size)]
+    fn tune(&mut self, ch: u8, now: u64) {
+        let Some(r) = self.radio.as_mut() else { return };
+        if let Err(e) = r.tune(ch) {
+            let _ = writeln!(RunLog, "wi-fi: channel {ch} not taken: {e:?}");
+        }
+        self.phase = Phase::Scan { ch, at: now };
+    }
+
+    /// The network joined left (a sealed goodbye under WPA3), the app told.
+    #[optimize(size)]
+    fn leave(&mut self, note: &mut dyn FnMut(Note)) {
+        if let Some(mut s) = self.session.take() {
+            let at = self.room.len() - MAX_FRAME;
+            let out = &mut self.room[at..];
+            if let Some(n) = s.leave(out)
+                && let Some(r) = self.radio.as_mut()
+            {
+                let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+            }
+            note(Note::WifiLeft);
+            let _ = writeln!(RunLog, "wi-fi: left");
+        }
+        self.bss = None;
+    }
+
+    /// Once round the shell's loop: the scan's channel heard and moved on,
+    /// or the session served. `draw` gives the generator's bytes for a
+    /// join (`None`: not seeded yet, the join waits).
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn pass(
+        &mut self,
+        now: u64,
+        files: &mut dyn Files,
+        draw: Option<&mut dyn FnMut() -> [u8; 32]>,
+        note: &mut dyn FnMut(Note),
+    ) {
+        match self.phase {
+            Phase::Off => {}
+            Phase::Scan { ch, at } => self.hear(ch, at, now, note),
+            Phase::Rest { until } => {
+                if now >= until && self.radio.is_some() {
+                    self.scan(now);
+                }
+            }
+            Phase::Join { at } => {
+                self.serve(now, note);
+                if self.phase == (Phase::Join { at }) && now.saturating_sub(at) > UP_MS {
+                    let _ = writeln!(RunLog, "wi-fi: not up after {UP_MS} ms: {:?}", self.counts);
+                    self.leave(note);
+                    self.phase = Phase::Rest {
+                        until: now + RETRY_MS,
+                    };
+                }
+            }
+            Phase::Up => self.serve(now, note),
+        }
+        if let Phase::Rest { .. } = self.phase
+            && let Some((bss, _)) = self.best.take()
+        {
+            match draw {
+                Some(d) => self.join(bss, now, files, d),
+                // the generator still seeding: the join next pass
+                None => self.best = Some((bss, 0)),
+            }
+        }
+    }
+
+    /// The scan's channel: what the ring holds told; at the dwell's end
+    /// the next channel, or the pass done.
+    #[optimize(size)]
+    fn hear(&mut self, ch: u8, at: u64, now: u64, note: &mut dyn FnMut(Note)) {
+        let Some(r) = self.radio.as_mut() else { return };
+        let at_end = self.room.len() - 2 * MAX_FRAME;
+        let buf = &mut self.room[at_end..at_end + MAX_FRAME];
+        let (saved, told, told_n, best) = (&self.saved, &mut self.told, &mut self.told_n, &mut self.best);
+        let _ = r.hear(buf, &mut |b, level| {
+            if let Some((name, len)) = saved
+                && b.name() == &name[..usize::from(*len)]
+                && b.b_joins
+                && best.as_ref().is_none_or(|(_, l)| level > *l)
+            {
+                *best = Some((*b, level));
+            }
+            if told[..*told_n].contains(&b.bssid) {
+                return;
+            }
+            if let Some(t) = told.get_mut(*told_n) {
+                *t = b.bssid;
+                *told_n += 1;
+            }
+            let mut name = [0u8; 32];
+            let n = b.name().len().min(32);
+            name[..n].copy_from_slice(&b.name()[..n]);
+            note(Note::Net {
+                name,
+                len: n as u8,
+                dbm: rp_drv_acx100::level_dbm(level).clamp(-128, 0) as i8,
+                lock: lock(b),
+                b_joins: b.b_joins,
+                saved: saved
+                    .as_ref()
+                    .is_some_and(|(s, l)| b.name() == &s[..usize::from(*l)]),
+            });
+        });
+        if now.saturating_sub(at) < DWELL_MS {
+            return;
+        }
+        if ch < board::CHANNELS {
+            self.tune(ch + 1, now);
+            return;
+        }
+        note(Note::ScanDone);
+        let _ = writeln!(
+            RunLog,
+            "wi-fi: a scan heard {} access points; the saved network {}",
+            self.told_n,
+            match (&self.saved, &self.best) {
+                (None, _) => "none on the card",
+                (Some(_), Some(_)) => "heard: joining its strongest",
+                (Some(_), None) => "not heard",
+            }
+        );
+        self.phase = Phase::Rest {
+            until: if self.saved.is_some() && self.best.is_none() {
+                now + RESCAN_MS
+            } else {
+                u64::MAX
+            },
+        };
+    }
+
+    /// The saved network joined at `bss`: its passphrase read for the
+    /// secret and wiped, the session started.
+    #[inline(never)]
+    #[optimize(size)]
+    fn join(
+        &mut self,
+        bss: Bss,
+        now: u64,
+        files: &mut dyn Files,
+        draw: &mut dyn FnMut() -> [u8; 32],
+    ) {
+        let t0 = rt::ticks();
+        let net_room = &mut self.room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+        let made = files
+            .read(board::NETWORK_FILE, net_room)
+            .and_then(|n| board::network(&net_room[..n]))
+            .map(|(_, pass)| board::secret(&bss, Some(pass), self.sta, draw));
+        net_room.fill(0);
+        let (secret, our_rsn) = match made {
+            Some(Ok(s)) => s,
+            Some(Err(why)) => {
+                let _ = writeln!(RunLog, "wi-fi: not joined: {why:?}");
+                self.phase = Phase::Rest { until: u64::MAX };
+                return;
+            }
+            None => {
+                let _ = writeln!(RunLog, "wi-fi: the network file is gone: not joined");
+                self.phase = Phase::Rest { until: u64::MAX };
+                return;
+            }
+        };
+        let kind = match secret {
+            Secret::Open => "open",
+            Secret::Psk(_) => "WPA2 (PSK)",
+            Secret::Sae(_) => "WPA3 (SAE)",
+        };
+        let snonce = draw();
+        let Some(r) = self.radio.as_mut() else { return };
+        if let Err(e) = r.join(&bss) {
+            let _ = writeln!(RunLog, "wi-fi: JOIN refused: {e:?}");
+            self.phase = Phase::Rest {
+                until: now + RETRY_MS,
+            };
+            return;
+        }
+        let _ = writeln!(
+            RunLog,
+            "wi-fi: joining \"{}\" on channel {} by {kind} (the secret made in {} us)",
+            core::str::from_utf8(bss.name()).unwrap_or("?"),
+            bss.channel,
+            us_since(t0)
+        );
+        self.counts = Counts::default();
+        let at_end = self.room.len() - MAX_FRAME;
+        let out = &mut self.room[at_end..];
+        let (s, first) = Session::start(
+            (self.sta, &bss, our_rsn),
+            secret,
+            (snonce, self.xid, None),
+            now,
+            out,
+        );
+        self.session = Some(s);
+        self.bss = Some(bss);
+        self.joined_at = None;
+        self.join_at = now;
+        self.phase = Phase::Join { at: now };
+        if let Some(r) = self.radio.as_mut() {
+            radio::first(r, first, &self.room[at_end..], &mut |_| {}, &mut self.counts);
+        }
+    }
+
+    /// The session served: every finished send, the ring to empty, the
+    /// clock; what changed told.
+    #[optimize(size)]
+    fn serve(&mut self, now: u64, note: &mut dyn FnMut(Note)) {
+        let (Some(r), Some(s)) = (self.radio.as_mut(), self.session.as_mut()) else {
+            return;
+        };
+        let at = self.room.len() - 2 * MAX_FRAME;
+        let (rx, out) = self.room[at..].split_at_mut(MAX_FRAME);
+        let mut ev = [None; 4];
+        let mut k = 0;
+        radio::serve(
+            r,
+            s,
+            now,
+            (rx, out),
+            &mut |o| {
+                if let Out::Event(e) = o
+                    && let Some(slot) = ev.get_mut(k)
+                {
+                    *slot = Some(e);
+                    k += 1;
+                }
+            },
+            &mut self.counts,
+        );
+        for e in ev.into_iter().flatten() {
+            match e {
+                Event::Joined(_) => {
+                    if let (Some(r), Some(b)) = (self.radio.as_mut(), self.bss.as_ref()) {
+                        r.joined(b, self.seed);
+                    }
+                    self.joined_at = Some(now);
+                }
+                Event::Up(lease) => {
+                    let Some(b) = self.bss.as_ref() else { continue };
+                    let mut name = [0u8; 32];
+                    let n = b.name().len().min(32);
+                    name[..n].copy_from_slice(&b.name()[..n]);
+                    note(Note::WifiJoined {
+                        name,
+                        len: n as u8,
+                        addr: lease.addr,
+                    });
+                    let _ = writeln!(
+                        RunLog,
+                        "wi-fi: up: joined at {:?} ms, address {}.{}.{}.{} at {} ms",
+                        self.joined_at.map(|j| j.saturating_sub(self.join_at)),
+                        lease.addr[0],
+                        lease.addr[1],
+                        lease.addr[2],
+                        lease.addr[3],
+                        now.saturating_sub(self.join_at)
+                    );
+                    self.phase = Phase::Up;
+                }
+                Event::Down(d) => {
+                    let _ = writeln!(RunLog, "wi-fi: down: {d:?}; {:?}", self.counts);
+                    self.session = None;
+                    self.bss = None;
+                    note(Note::WifiLeft);
+                    self.phase = Phase::Rest {
+                        until: now + RETRY_MS,
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// A network's lock as the app names it.
+fn lock(b: &Bss) -> Lock {
+    match b.protection {
+        Protection::Open => Lock::Open,
+        Protection::Wep => Lock::Wep,
+        Protection::Wpa => Lock::Wpa,
+        Protection::Rsn if b.sae_ccmp => Lock::Wpa3,
+        Protection::Rsn if b.psk_ccmp => Lock::Wpa2,
+        Protection::Rsn => Lock::Other,
+    }
+}
+
+fn us_since(t0: u32) -> u64 {
+    u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
+}
+
+/// The Wireless app's Wi-Fi asks, taken from the shell's one queue by
+/// whichever service reads it and kept here for [`Wifi::ask`].
+static ASKS: rt::Global<[Option<Ask>; 4]> = rt::Global::new([None; 4]);
+/// Whether Wi-Fi is on, for the radios' note Bluetooth sends.
+static ON: rt::Global<bool> = rt::Global::new(false);
+
+/// Whether `a` is Wi-Fi's.
+pub fn is_wifi(a: Ask) -> bool {
+    matches!(a, Ask::WifiPower(_) | Ask::WifiScan | Ask::WifiLeave)
+}
+
+/// `a` kept for Wi-Fi.
+pub fn queue(a: Ask) {
+    ASKS.with(|q| {
+        if let Some(s) = q.iter_mut().find(|s| s.is_none()) {
+            *s = Some(a);
+        }
+    });
+}
+
+/// The oldest Wi-Fi ask.
+pub fn take() -> Option<Ask> {
+    ASKS.with(|q| {
+        let a = q[0].take();
+        q.rotate_left(1);
+        a
+    })
+}
+
+/// Whether Wi-Fi is on.
+pub fn is_on() -> bool {
+    ON.with(|o| *o)
+}
+
+/// Wi-Fi's on-state recorded (after each ask).
+pub fn set_on(on: bool) {
+    ON.with(|o| *o = on);
+}

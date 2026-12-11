@@ -292,7 +292,7 @@ impl Contacts {
             cx,
             36,
             b"Import and export",
-            b"vCard files on the card or your PC",
+            kit::tagline(b"vCard files on the card or your PC"),
             tint::CONTACTS,
         ) + 8;
         let add = |this: &mut Self,
@@ -423,7 +423,7 @@ impl Contacts {
             f,
             cx,
             b"Import contacts",
-            b".vcf files on the card and your PC",
+            kit::tagline(b".vcf files on the card and your PC"),
             tint::CONTACTS,
             &[
                 b"No .vcf file on the card or the PC yet.",

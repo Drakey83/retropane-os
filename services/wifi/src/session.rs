@@ -144,7 +144,9 @@ enum Phase<'a> {
 /// One association of this station with one network.
 pub struct Session<'a> {
     sta: Mac,
-    bss: &'a Bss,
+    /// The network, kept whole (a service that joins again holds no
+    /// borrow of it).
+    bss: Bss,
     our_rsn: &'a [u8],
     snonce: [u8; 32],
     xid: u32,
@@ -189,7 +191,7 @@ impl<'a> Session<'a> {
     /// `frame::STA_RSN_SAE`); `snonce` and `xid` come from ADR-0029's
     /// generator; `remembered` is the last lease's address on this network.
     pub fn start(
-        (sta, bss, our_rsn): (Mac, &'a Bss, &'a [u8]),
+        (sta, bss, our_rsn): (Mac, &Bss, &'a [u8]),
         secret: Secret,
         (snonce, xid, remembered): ([u8; 32], u32, Option<Ip>),
         now: u64,
@@ -212,7 +214,7 @@ impl<'a> Session<'a> {
         };
         let mut s = Self {
             sta,
-            bss,
+            bss: *bss,
             our_rsn,
             snonce,
             xid,

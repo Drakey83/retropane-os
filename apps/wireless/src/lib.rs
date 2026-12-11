@@ -210,6 +210,8 @@ pub enum Hit {
     Dock,
     /// A network.
     Net(u8),
+    /// The key on an open network's details (LEAVE for the joined one).
+    NetKey(u8),
     /// A device.
     Dev(u8),
     /// Find new devices.
@@ -255,6 +257,12 @@ pub struct Wireless {
     paged: Option<(pair::Stage, [u8; radio::PIN], u8)>,
     /// A search under way.
     searching: bool,
+    /// A Wi-Fi scan under way (the OS listening channel by channel).
+    scanning: bool,
+    /// The joined network's address.
+    addr: Option<[u8; 4]>,
+    /// The clock's minute at the last note (a join's "since").
+    minute: u16,
 }
 
 fn name32(s: &[u8]) -> ([u8; 32], u8) {
@@ -324,6 +332,21 @@ fn join(out: &mut [u8], parts: &[&[u8]]) -> usize {
     n
 }
 
+/// A byte as decimal digits.
+fn dec(v: u8, out: &mut [u8; 4]) -> &[u8] {
+    let mut n = 0;
+    if v >= 100 {
+        out[n] = b'0' + v / 100;
+        n += 1;
+    }
+    if v >= 10 {
+        out[n] = b'0' + (v / 10) % 10;
+        n += 1;
+    }
+    out[n] = b'0' + v % 10;
+    &out[..=n]
+}
+
 /// A percent as digits.
 fn percent(v: u8, out: &mut [u8; 4]) -> &[u8] {
     let v = v.min(100);
@@ -366,6 +389,9 @@ impl Wireless {
             asks: [None; 4],
             paged: None,
             searching: false,
+            scanning: false,
+            addr: None,
+            minute: 0,
         }
     }
 
@@ -562,6 +588,7 @@ impl Wireless {
         let n = match (self.wifi, joined) {
             (false, _) => join(out, &[b"Wi-Fi off"]),
             (true, Some(j)) => join(out, &[b"On ", j.name()]),
+            (true, None) if self.scanning => join(out, &[b"Wi-Fi on, looking for networks"]),
             (true, None) if self.dock => join(out, &[b"The dock's internet"]),
             (true, None) => join(out, &[b"Wi-Fi on, not joined"]),
         };
@@ -696,6 +723,16 @@ impl Wireless {
         order[..n].sort_unstable_by_key(|&i| (rank(i), i));
         let rows = n as u16 + u16::from(self.open.is_some_and(|o| order[..n].contains(&o)));
         let card = self.card(f, cx, y, rows.max(1));
+        if n == 0
+            && let Some(r) = card.and_then(|c| c.row(0))
+        {
+            let (what, note): (&[u8], &[u8]) = if self.scanning {
+                (b"Listening for networks", b"Channel by channel, 1 to 11")
+            } else {
+                (b"No networks heard", b"Tap the switch off and on to look again")
+            };
+            kit::row_words(f, cx, r, 0, what, note, b"", DIM);
+        }
         let mut row = 0u16;
         for &i in &order[..n] {
             let Some(net) = self.nets[usize::from(i)] else {
@@ -711,6 +748,12 @@ impl Wireless {
                 if let Some(r) = card.and_then(|c| c.row(row)) {
                     self.net_detail(f, cx, r, &net);
                 }
+                let ky = y + 4 + i32::from(row * kit::ROW);
+                self.target(
+                    Hit::NetKey(i),
+                    Rect::new(MARGIN + WIDE - 120, 0, 120, kit::ROW),
+                    ky,
+                );
                 row += 1;
             }
         }
@@ -760,14 +803,29 @@ impl Wireless {
 
     /// An open network's details: what joining it means, and the key.
     fn net_detail(&self, f: &mut Frame, cx: &Ctx, r: Rect, net: &Net) {
-        let mut since = [0u8; 24];
-        let k = match net.since {
+        let mut since = [0u8; 48];
+        let mut k = match net.since {
             Some(m) => join(
                 &mut since,
                 &[b"Joined since ", rp_app::clock::time(m, cx.clock12).get()],
             ),
             None => join(&mut since, &[b"Joined"]),
         };
+        if let Some(a) = self.addr.filter(|_| net.joined) {
+            let mut d = [0u8; 16];
+            let mut m = 0;
+            for (j, v) in a.iter().enumerate() {
+                if j > 0 {
+                    d[m] = b'.';
+                    m += 1;
+                }
+                let mut t = [0u8; 4];
+                let digits = dec(*v, &mut t);
+                d[m..m + digits.len()].copy_from_slice(digits);
+                m += digits.len();
+            }
+            k += join(&mut since[k..], &[b", ", &d[..m]]);
+        }
         let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
             (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates", b"HOW"),
             (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
@@ -874,7 +932,23 @@ impl Wireless {
 
     fn tap(&mut self, h: Hit) -> Reply {
         match h {
-            Hit::Switch(Radio::WiFi) => self.wifi = !self.wifi,
+            Hit::Switch(Radio::WiFi) => {
+                self.wifi = !self.wifi;
+                self.ask(radio::Ask::WifiPower(self.wifi));
+                if self.wifi {
+                    self.scan_begins();
+                    self.scanning = true;
+                } else {
+                    self.scanning = false;
+                    self.addr = None;
+                    self.joined(b"", 0);
+                }
+            }
+            Hit::NetKey(i) => {
+                if self.nets[usize::from(i)].is_some_and(|n| n.joined) {
+                    self.ask(radio::Ask::WifiLeave);
+                }
+            }
             Hit::Switch(Radio::Bluetooth) => {
                 self.bt = !self.bt;
                 self.ask(radio::Ask::Power(self.bt));
@@ -1110,7 +1184,8 @@ impl Program for Wireless {
         a
     }
 
-    fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
+    fn radio(&mut self, n: radio::Note, cx: &Ctx) -> Reply {
+        self.minute = cx.now.minute;
         self.radio_note(n);
         Reply::Redraw
     }
@@ -1368,6 +1443,48 @@ impl Wireless {
             radio::Note::Paired => self.pair_result(PairResult::Paired),
             radio::Note::WrongPin => self.pair_result(PairResult::WrongPin),
             radio::Note::TimedOut => self.pair_result(PairResult::TimedOut),
+            radio::Note::Net {
+                name,
+                len,
+                dbm,
+                lock,
+                b_joins,
+                saved,
+            } => {
+                let security = match lock {
+                    radio::Lock::Open => Security::Open,
+                    radio::Lock::Wep => Security::Wep,
+                    radio::Lock::Wpa => Security::Wpa,
+                    radio::Lock::Wpa2 => Security::Wpa2,
+                    radio::Lock::Wpa3 => Security::Wpa3,
+                    radio::Lock::Other => Security::Other,
+                };
+                let mut net = Net::new(
+                    &name[..usize::from(len).min(32)],
+                    bars_of(i16::from(dbm)),
+                    security,
+                    Fit::judge(security, b_joins),
+                );
+                net.saved = saved;
+                self.heard(net);
+            }
+            radio::Note::ScanDone => self.scanning = false,
+            radio::Note::WifiJoined { name, len, addr } => {
+                let name = &name[..usize::from(len).min(32)];
+                // a network joined before the scan named it
+                if !self.nets().any(|n| n.name() == name) {
+                    let mut n = Net::new(name, 0, Security::Wpa2, Fit::Joins);
+                    n.saved = true;
+                    self.heard(n);
+                }
+                self.joined(name, self.minute);
+                self.addr = Some(addr);
+                self.scanning = false;
+            }
+            radio::Note::WifiLeft => {
+                self.joined(b"", 0);
+                self.addr = None;
+            }
         }
     }
 

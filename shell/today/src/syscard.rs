@@ -34,7 +34,10 @@ const LEVEL: usize = BACKDROP - 4;
 const GLASS: usize = LEVEL - 4;
 /// The picture's contrast and Original ([`rp_app::system::picture_record`]).
 const PICTURE: usize = GLASS - 4;
-const _: () = assert!(18 + KEEP <= PICTURE);
+/// Today's cards ([`rp_app::system::TodayCards::record`], R665: a record
+/// from before them has zeros there, so the default stands).
+const TODAY: usize = PICTURE - 4;
+const _: () = assert!(18 + KEEP <= TODAY);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[LEVEL..BACKDROP].copy_from_slice(&rp_app::system::light_level_record(s.light_level));
     b[GLASS..LEVEL].copy_from_slice(&rp_app::system::glass_record(s.tints, s.streaks));
     b[PICTURE..GLASS].copy_from_slice(&rp_app::system::picture_record(s.contrast, s.original));
+    b[TODAY..PICTURE].copy_from_slice(&s.today.record());
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -98,6 +102,7 @@ type Sector<'a> = (
     &'a [u8],
     Desk,
     (AppBackground, u8, ([u8; 2], u8), (u8, bool)),
+    rp_app::system::TodayCards,
 );
 
 /// A sector's sequence number, record and desktop bytes, if it is whole.
@@ -122,6 +127,8 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::picture_of(&b[PICTURE..GLASS])
                 .unwrap_or((rp_app::system::CONTRAST_DEFAULT, false)),
         ),
+        rp_app::system::TodayCards::of(&b[TODAY..PICTURE])
+            .unwrap_or(rp_app::system::TodayCards::DEFAULT),
     ))
 }
 
@@ -166,6 +173,7 @@ pub fn open<D: BlockDevice>(
             rec,
             desk,
             (backdrop, light_level, (tints, streaks), (contrast, original)),
+            today,
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
@@ -174,6 +182,7 @@ pub fn open<D: BlockDevice>(
                 streaks,
                 contrast,
                 original,
+                today,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)

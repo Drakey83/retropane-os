@@ -1022,8 +1022,15 @@ pub const BUDGETS: &[Budget] = &[
         // controller's buttons by name (`mapped`, 1.3 KB, the list's
         // `Pad::apply` inlined), and Wireless's pairing pages a missed
         // device again; measured symbol by symbol, nothing else pulled in;
-        // 1,481,640 B measured.
-        max_load: 1448 * 1024,
+        // 1,481,640 B measured. 1562 KiB on 2026-12-10 (Claude's call,
+        // the owner's delegation 2026-11-30; his "wifi button does
+        // nothing", R681): the OS's own Wi-Fi (ADR-0041 S3): rp-wifi's
+        // session and radio, rp-wlan's WPA2 and WPA3 handshakes and SAE,
+        // rp-net's DHCP and ARP, the ACX100 driver and `oswifi` (87 KB
+        // measured symbol by symbol), the P-256 and SHA-1/PBKDF2 they call
+        // (~25 KB); the control path built for size (opt-level "s", 26 KB
+        // less than at 3), the ciphers left at 3; 1,599,460 B measured.
+        max_load: 1562 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1112,7 +1119,10 @@ pub const BUDGETS: &[Budget] = &[
         // the image it sends (R672), so rp-today's size went unseen.
         // 325 KiB the same day (same call): each input layout's 64
         // fields keep their logical maximum; 331,900 B measured.
-        max_zero: 325 * 1024,
+        // 328 KiB on 2026-12-10 (the same call, R681): Wi-Fi's slot (the
+        // session, its kept network and its handshake's copy of the
+        // router's element) and its ask queue; 334,932 B measured.
+        max_zero: 328 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1775,7 +1785,9 @@ pub const BUDGETS: &[Budget] = &[
     },
     Budget {
         image: "rp-wifistart",
-        max_load: 328 * 1024,
+        // 331 KiB on 2026-12-10: Wi-Fi's control path built for size (the
+        // OS's Wi-Fi, R681) inlines differently here; 338,400 B measured.
+        max_load: 331 * 1024,
         // R652: the radio phase's lines held in memory (32 KiB, HELD_BYTES)
         max_zero: 56 * 1024,
         device: OnDevice::Returns,

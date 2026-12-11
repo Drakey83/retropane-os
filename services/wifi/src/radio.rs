@@ -255,30 +255,56 @@ impl<B: RegisterBus> Radio<B> {
         buf: &mut [u8],
         heard: &mut dyn FnMut(&Bss, u8),
     ) -> Result<(), Error> {
-        let mut p = self.pause;
-        self.chip.enable(channel, &mut p)?;
+        self.tune(channel)?;
         let t0 = clock();
         while clock().wrapping_sub(t0) < us {
-            let f = match self.chip.rx_take(self.rings.rx_desc(self.next), &mut p) {
-                Ok(Some(f)) => f,
-                Ok(None) => {
-                    p();
-                    continue;
-                }
-                Err(e) => return Err(e),
+            if self.hear(buf, heard)? == 0 {
+                (self.pause)();
+            }
+        }
+        Ok(())
+    }
+
+    /// The receiver on `channel`, listening (the start of a scan's dwell:
+    /// [`Radio::hear`] then takes what it hears without waiting).
+    ///
+    /// # Errors
+    ///
+    /// The channel not taken.
+    pub fn tune(&mut self, channel: u8) -> Result<(), Error> {
+        let mut p = self.pause;
+        self.chip.enable(channel, &mut p)
+    }
+
+    /// Every frame the receive ring holds now, never waiting: `heard`
+    /// given each network a beacon or probe answer names, and its level.
+    /// How many frames were taken (an OS's scan calls this from its loop
+    /// while the screen keeps drawing, rule 0: Windows Mobile's scan held
+    /// its caller for the whole dwell).
+    ///
+    /// # Errors
+    ///
+    /// The chip's error reading the ring.
+    pub fn hear(&mut self, buf: &mut [u8], heard: &mut dyn FnMut(&Bss, u8)) -> Result<u32, Error> {
+        let mut p = self.pause;
+        let mut n = 0;
+        while n < RECLAIMS {
+            let Some(f) = self.chip.rx_take(self.rings.rx_desc(self.next), &mut p)? else {
+                break;
             };
-            let n = if f.len == 0 {
+            n += 1;
+            let len = if f.len == 0 {
                 0
             } else {
                 self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
             };
-            if let Ok(b) = frame::parse_bss(&buf[..n]) {
+            if let Ok(b) = frame::parse_bss(&buf[..len]) {
                 heard(&b, f.signal);
             }
             let _ = self.chip.rx_give_back(&f, &mut p);
             self.next = (self.next + 1) % self.rings.rx_n;
         }
-        Ok(())
+        Ok(n)
     }
 
     /// JOIN `bss` (the firmware follows it from here); its management
@@ -308,6 +334,12 @@ impl<B: RegisterBus> Radio<B> {
     /// The chip, for what this doesn't cover (power save, measures).
     pub fn chip(&mut self) -> &mut Window<B> {
         &mut self.chip
+    }
+
+    /// The chip's window given back (its power going down: the OS keeps
+    /// the window for the next power-up).
+    pub fn into_chip(self) -> Window<B> {
+        self.chip
     }
 }
 

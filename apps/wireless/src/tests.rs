@@ -747,3 +747,73 @@ fn the_radio_switched_on_with_nothing_found_draws_and_walks() {
     draw(&mut w);
     assert!(w.spot(Hit::Pair).is_some());
 }
+
+fn net_note(name: &[u8], dbm: i8, lock: radio::Lock, saved: bool) -> radio::Note {
+    let mut n = [0u8; 32];
+    n[..name.len()].copy_from_slice(name);
+    radio::Note::Net {
+        name: n,
+        len: name.len() as u8,
+        dbm,
+        lock,
+        b_joins: true,
+        saved,
+    }
+}
+
+/// R681: the switch asks the OS to power Wi-Fi and listen; the networks
+/// it hears fill the list (merged by name, the strongest signal kept); the
+/// saved one joined shows its address; LEAVE on it asks to leave, and the
+/// switch off asks for power off and clears the join.
+#[test]
+fn wifi_switch_scans_joins_and_leaves_through_the_os() {
+    let mut w = Wireless::new(Layout::Tabs, false, false);
+    w.tap(Hit::Switch(Radio::WiFi));
+    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    assert!(w.scanning);
+    w.radio_note(net_note(b"Home", -70, radio::Lock::Wpa3, true));
+    w.radio_note(net_note(b"Home", -50, radio::Lock::Wpa3, true));
+    w.radio_note(net_note(b"Cafe", -80, radio::Lock::Open, false));
+    w.radio_note(net_note(b"Old", -60, radio::Lock::Wep, false));
+    w.radio_note(radio::Note::ScanDone);
+    assert!(!w.scanning);
+    let home = w.nets().find(|n| n.name() == b"Home").copied().unwrap();
+    assert_eq!((home.bars, home.saved, home.fit), (4, true, Fit::Joins));
+    let old = w.nets().find(|n| n.name() == b"Old").unwrap();
+    assert_eq!(old.fit, Fit::WepRefused);
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    w.radio_note(radio::Note::WifiJoined {
+        name,
+        len: 4,
+        addr: [192, 168, 1, 114],
+    });
+    let i = w.nets.iter().position(|n| n.is_some_and(|n| n.joined)).unwrap() as u8;
+    assert_eq!(w.addr, Some([192, 168, 1, 114]));
+    // LEAVE only on the joined network's details
+    let cafe = w.nets.iter().position(|n| n.is_some_and(|n| n.name() == b"Cafe")).unwrap() as u8;
+    w.tap(Hit::NetKey(cafe));
+    assert!(asks(&mut w).is_empty());
+    w.tap(Hit::NetKey(i));
+    assert_eq!(asks(&mut w), [radio::Ask::WifiLeave]);
+    w.radio_note(radio::Note::WifiLeft);
+    assert!(w.nets().all(|n| !n.joined));
+    assert!(w.nets().any(|n| n.name() == b"Home" && n.saved));
+    w.tap(Hit::Switch(Radio::WiFi));
+    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(false)]);
+}
+
+/// A join the scan never named (joined straight from the saved channel)
+/// still shows as a saved, joined row.
+#[test]
+fn a_join_before_its_beacon_is_listed() {
+    let mut w = Wireless::new(Layout::Tabs, true, false);
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    w.radio_note(radio::Note::WifiJoined {
+        name,
+        len: 4,
+        addr: [10, 0, 0, 2],
+    });
+    assert!(w.nets().any(|n| n.name() == b"Home" && n.joined && n.saved));
+}

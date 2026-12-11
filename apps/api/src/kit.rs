@@ -513,6 +513,16 @@ pub fn large_title(
     top + TITLE_BAND
 }
 
+/// A fixed line under a title that only says what the page is (R663: the
+/// community's "the hallmark of AI made UIs ... always completely
+/// needless"): gone in the plain look, the default. A line that tells
+/// something live (a count, a state, an error) or that is needed to act
+/// (where a file goes) is passed as it is, never through this.
+#[must_use]
+pub fn tagline(s: &'static [u8]) -> &'static [u8] {
+    if plain() { b"" } else { s }
+}
+
 /// [`large_title`] with its top at any row, above the screen's top too:
 /// what lies above row 0 is cut (the Weather app's band while it settles
 /// into place, R469's two-step opening; the caller clips under the title

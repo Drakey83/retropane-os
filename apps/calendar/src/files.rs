@@ -272,7 +272,7 @@ impl Calendar {
                 f,
                 cx,
                 b"Import a calendar",
-                b".ics files on the card and your PC",
+                kit::tagline(b".ics files on the card and your PC"),
                 tint::CALENDAR,
                 &[
                     b"No .ics file on the card or the PC yet.",
@@ -287,7 +287,7 @@ impl Calendar {
                 f,
                 cx,
                 b"Export the calendar",
-                b"Every appointment, one .ics file",
+                kit::tagline(b"Every appointment, one .ics file"),
                 tint::CALENDAR,
                 name.get(),
             );
@@ -534,7 +534,7 @@ impl Calendar {
             cx,
             36,
             b"Time zone",
-            b"Times are shown in this zone",
+            kit::tagline(b"Times are shown in this zone"),
             tint::CALENDAR,
         );
         kit::panel(f, cx, FIELD);

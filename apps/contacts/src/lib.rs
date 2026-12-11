@@ -2152,7 +2152,7 @@ impl Contacts {
             } else {
                 b"New contact"
             },
-            self.refused.unwrap_or(b"Typed fields format themselves"),
+            self.refused.unwrap_or(kit::tagline(b"Typed fields format themselves")),
             tint::CONTACTS,
         );
         let ini = Text::<48>::of(self.val(EditField::First));

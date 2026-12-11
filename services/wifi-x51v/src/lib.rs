@@ -45,6 +45,62 @@ pub const DIRECT_BELOW: u32 = 0x400;
 /// the country setting, the international rule).
 pub const CHANNELS: u8 = 11;
 
+/// One step of the chip's power sequence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    /// The reset line (GPIO89) held (`true`) or released.
+    Reset(bool),
+    /// A CPLD bit set: (register, bit).
+    Set(usize, u16),
+    /// A CPLD bit cleared.
+    Clear(usize, u16),
+    /// A wait, in microseconds.
+    Wait(u32),
+}
+
+/// The power-up (docs/hw/cpld.md "Wi-Fi (ACX100) power-up": Dell's and
+/// AxDroid's in the same order): the reset held, the five bits in turn
+/// with their waits (the 5 ms after `0x1C` is Dell's; AxDroid waits
+/// 50 ms, taken: the longer of two agreeing sources until a run measures
+/// the shorter), then 100 ms and the reset released.
+///
+/// Rule 0: Windows Mobile powers the chip only from its Wireless Manager
+/// and every RetroPane Wi-Fi run so far needed it switched on there first;
+/// the OS's own switch powers it here, by the same sequence, and the
+/// power-down below takes it off whenever nothing needs the radio.
+pub const POWER_UP: [Step; 11] = [
+    Step::Reset(true),
+    Step::Wait(1_000),
+    Step::Set(0x02, 0x0040),
+    Step::Wait(1_000),
+    Step::Set(0x1C, 0x0001),
+    Step::Wait(50_000),
+    Step::Set(0x16, 0x0004),
+    Step::Wait(1_000),
+    Step::Set(0x10, 0x2000),
+    Step::Wait(1_000),
+    Step::Set(0x10, 0x0008),
+];
+/// After [`POWER_UP`]: 100 ms, then the reset released.
+pub const POWER_UP_SETTLE_US: u32 = 100_000;
+
+/// The power-down (cpld.md, Dell's): `0x02` bit 6 set, the other four
+/// bits cleared in reverse, ~1 ms between, 5 ms before the last; the reset
+/// held at the end (AxDroid's; Dell leaves it), so a chip half-powered is
+/// never left running.
+pub const POWER_DOWN: [Step; 10] = [
+    Step::Set(0x02, 0x0040),
+    Step::Wait(1_000),
+    Step::Clear(0x10, 0x0008),
+    Step::Wait(1_000),
+    Step::Clear(0x10, 0x2000),
+    Step::Wait(1_000),
+    Step::Clear(0x16, 0x0004),
+    Step::Wait(5_000),
+    Step::Clear(0x1C, 0x0001),
+    Step::Reset(true),
+];
+
 /// Whether the chip is powered and running as Windows Mobile left it: all
 /// five power bits set (`shadow` reads the CPLD's) and the reset line low.
 #[must_use]

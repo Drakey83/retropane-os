@@ -514,6 +514,140 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     }
 }
 
+/// R681: the OS's own Wi-Fi, end to end in the emulator: the OS card
+/// with both firmware files (made-up, at the ROM's sizes) and a network
+/// file naming the emulator's test network (its test passphrase, never
+/// anyone's), Wi-Fi handed over off. Settings' Wi-Fi row opens Wireless;
+/// its switch: the OS powers the chip by its own sequence, brings it up,
+/// scans channels 1-11 from its loop, then joins RetroPane-WPA2 (xtask's
+/// access point, air.rs) by WPA2 once the generator is seeded, and gets
+/// its address by DHCP; the switch again powers it down.
+pub fn wifijoin(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
+        return Err(format!(
+            "wifijoin: the emulator has no ACX100 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    crate::osbuild::build(root)?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let sd = scratch(root, "wifijoin-card.img")?;
+    let (mac, radio) = super::loader::wifi_firmware();
+    card(
+        root,
+        &sd,
+        &[
+            ("RetroPane/wifi/acx100_dl.bin", mac),
+            ("RetroPane/wifi/maxim_radio_dl.bin", radio),
+            (
+                "RetroPane/wifi/network.txt",
+                b"RetroPane-WPA2\r\nretropane-test\r\n".to_vec(),
+            ),
+        ],
+    )?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "wifijoin-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+        let line = "program: Settings read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "wifijoin-settings")?;
+        let mut m = Model::new(rp_app::system::System {
+            wallpapers: 10,
+            ..rp_app::system::System::DEFAULT
+        });
+        hands.play(&mut qmp, &m.tap(Hit::Applet(rp_app_settings::WIFI_APPLET))?)?;
+        let line = "program: Wireless read in";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        at_rest(&hands, "wifijoin-wireless")?;
+        let mut w = Radio::new();
+        w.app.show_tab(rp_app_wireless::Radio::WiFi);
+        w.draw();
+        // the access point on the air from now (the OS took minutes to
+        // get here)
+        let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(240)));
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::WiFi))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 180, "the address", &|l| {
+            l.contains("wi-fi: up: ")
+                || l.contains("wi-fi: not up")
+                || l.contains("wi-fi: not joined")
+                || l.contains("wi-fi: the chip stopped")
+                || l.contains("Wi-Fi stays off")
+        })?;
+        at_rest(&hands, "wifijoin-joined")?;
+        // the switch off: left and powered down
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::WiFi))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 60, "powered down", &|l| {
+            l.contains("wi-fi: powered down")
+        })?;
+        let saw = ap.join().unwrap_or_default();
+        seen.borrow_mut()
+            .push_str(&format!("\n(RetroPane-WPA2 saw {:?})", saw.lines));
+        Ok(())
+    };
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(super::air::air_args());
+    args.extend(["-icount", "shift=0"].map(String::from));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(1800),
+        },
+    )
+    .map_err(|e| format!("{e}\nwifijoin: the run log so far:\n{}", seen.borrow()))?;
+    let log = seen.borrow().clone();
+    std::fs::write(emu_dir(root)?.join("wifijoin-runlog.txt"), &log)
+        .map_err(|e| format!("wifijoin: the run log: {e}"))?;
+    for want in [
+        "wi-fi: asked WifiPower(true)",
+        "wi-fi: the saved network \"RetroPane-WPA2\", a passphrase of 14 characters",
+        "(our sequence), the chip up in ",
+        "wi-fi: a scan heard ",
+        "the saved network heard: joining its strongest",
+        "wi-fi: joining \"RetroPane-WPA2\" on channel 6 by WPA2 (PSK)",
+        "wi-fi: up: ",
+        "address 192.168.80.23",
+        "wi-fi: asked WifiPower(false)",
+        "wi-fi: left",
+        "wi-fi: powered down",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("wifijoin: no {want:?} in the run log:\n{log}"));
+        }
+    }
+    if log.contains("retropane-test") {
+        return Err("wifijoin: the passphrase reached the run log".into());
+    }
+    eprintln!(
+        "    wifijoin OK: Settings' Wi-Fi row opened Wireless; its switch powered the chip by the OS's own sequence and brought it up, the OS scanned channels 1-11 from its loop, joined RetroPane-WPA2 by WPA2 and got 192.168.80.23 by DHCP; the switch off left and powered down; the passphrase never logged"
+    );
+    Ok(())
+}
+
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
 /// to `secs`; the log.
 fn until(

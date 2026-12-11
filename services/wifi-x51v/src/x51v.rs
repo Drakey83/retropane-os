@@ -14,6 +14,40 @@ use rp_hal_pxa27x::{Mmio, rt};
 
 type Sd = SdCard<PxaMmc<Mmio, Dma>>;
 
+/// The board's CPLD as every program takes it.
+pub type BoardCpld = rp_drv_cpld::Cpld<Mmio, rp_drv_cpld::handover::Table<'static>>;
+
+fn play(steps: &[crate::Step], gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) {
+    for s in steps {
+        match *s {
+            crate::Step::Reset(held) => {
+                gpio.make_output(crate::WIFI_RESET, held);
+            }
+            crate::Step::Set(r, b) => cpld.set(r, b),
+            crate::Step::Clear(r, b) => cpld.clear(r, b),
+            crate::Step::Wait(us) => rt::delay_us(us),
+        }
+        rt::check_in();
+    }
+}
+
+/// The chip powered up by [`crate::POWER_UP`] and its reset released;
+/// true if it is then [`crate::running`].
+#[inline(never)]
+pub fn power_up(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) -> bool {
+    play(&crate::POWER_UP, gpio, cpld);
+    rt::delay_us(crate::POWER_UP_SETTLE_US);
+    gpio.make_output(crate::WIFI_RESET, false);
+    rt::delay_us(1_000);
+    crate::running(|r| cpld.shadow(r), gpio.read(crate::WIFI_RESET))
+}
+
+/// The chip powered down by [`crate::POWER_DOWN`], its reset held.
+#[inline(never)]
+pub fn power_down(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) {
+    play(&crate::POWER_DOWN, gpio, cpld);
+}
+
 /// The card read only, each block a watchdog check-in.
 struct Fed<'a>(&'a mut Sd);
 

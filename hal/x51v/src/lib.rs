@@ -211,12 +211,26 @@ mod tests {
             );
         }
         assert!(seen >= 6, "the scan found the hand-outs ({seen})");
-        let cf = region("pcmcia1_cf").unwrap().base;
-        for off in [0x0800_0000u32, 0x0C00_0000] {
-            for at in [cf + off, cf + off + 0xFFC] {
-                assert!(translate(KERNEL_WINDOWS, at).is_some(), "CF window {at:#x}");
+        // Every PC Card socket's attribute and common windows (handed out
+        // from the region's base plus an offset, which the scan above
+        // cannot see: socket 0's Wi-Fi windows were missed that way until
+        // the shell's own Wi-Fi panicked in the emulator, 2026-12-11).
+        let mut sockets = 0;
+        for (i, _) in src.match_indices("region(\"pcmcia") {
+            let rest = &src[i + "region(\"".len()..];
+            let name = &rest[..rest.find('"').unwrap()];
+            let base = region(name).unwrap().base;
+            sockets += 1;
+            for off in [0x0800_0000u32, 0x0C00_0000] {
+                for at in [base + off, base + off + 0xFFC] {
+                    assert!(
+                        translate(KERNEL_WINDOWS, at).is_some(),
+                        "{name}'s window {at:#x} is handed out but not in the kernel map"
+                    );
+                }
             }
         }
+        assert!(sockets >= 2, "both sockets' hand-outs found ({sockets})");
         let cs3 = region("cs3_2700g").unwrap();
         assert!(translate(KERNEL_WINDOWS, cs3.base + cs3.size - 4).is_some());
     }

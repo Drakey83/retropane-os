@@ -153,7 +153,7 @@ impl Tasks {
                     f,
                     cx,
                     b"Import tasks",
-                    b".ics files on the card and your PC",
+                    rp_app::kit::tagline(b".ics files on the card and your PC"),
                     tint::TASKS,
                     &[
                         b"No .ics file on the card or the PC yet.",
@@ -170,7 +170,7 @@ impl Tasks {
                     f,
                     cx,
                     b"Export tasks",
-                    b"every task, as an iCalendar file",
+                    rp_app::kit::tagline(b"every task, as an iCalendar file"),
                     tint::TASKS,
                     name.get(),
                 );

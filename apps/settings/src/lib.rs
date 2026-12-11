@@ -624,7 +624,7 @@ impl Settings {
             cx,
             36,
             b"Settings",
-            b"Everything, in one place",
+            kit::tagline(b"Everything, in one place"),
             tint::WEATHER,
         );
         let view = self.view;
@@ -975,7 +975,7 @@ impl Settings {
             cx,
             36,
             b"Wallpaper",
-            b"Glass panels sit on top",
+            kit::tagline(b"Glass panels sit on top"),
             tint::WEATHER,
         );
         let outer = self.list.window(f, view);
@@ -1235,7 +1235,7 @@ impl Settings {
             cx,
             36,
             b"Screen & region",
-            b"The pen lined up, the test tools",
+            kit::tagline(b"The pen lined up, the test tools"),
             tint::WEATHER,
         );
         let view = self.view;
@@ -1305,7 +1305,7 @@ impl Settings {
             cx,
             36,
             b"App background",
-            b"Behind every app's glass",
+            kit::tagline(b"Behind every app's glass"),
             tint::WEATHER,
         );
         let view = self.view;

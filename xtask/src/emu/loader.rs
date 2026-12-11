@@ -448,7 +448,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
 /// The two firmware files as the ROM holds them (checksum, length, image)
 /// over seeded bytes, at their ROM sizes (43,532 B and 1,976 B): the real
 /// ones are the user's, never in the repository.
-fn wifi_firmware() -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn wifi_firmware() -> (Vec<u8>, Vec<u8>) {
     // A firmware file as the ROM holds one: checksum, length, image.
     let body: Vec<u8> = (0..43_524u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
@@ -507,7 +507,8 @@ fn wifi_card(root: &Path, firmware: &[u8], radio: &[u8], name: &str) -> Result<P
 /// `rp_wifi::radio::Radio` and `rp_wifi::session::Session` with no test
 /// steps of their own. Two runs:
 ///
-/// - Wi-Fi handed over off: the chip is not touched.
+/// - Wi-Fi handed over off, over the air: our own power-up (R681) brings
+///   the chip up, then everything the next run checks.
 /// - On, over the air to xtask's RetroPane-WPA2 (air.rs): the chip up,
 ///   the network heard, WPA2 joined, keyed and addressed by the session,
 ///   the gateway by ARP, 10 pings of 600 bytes, then 10 s idle served from
@@ -532,15 +533,24 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
     // (name, Wi-Fi on, the lines wanted)
     let runs: [(&str, bool, &[&str]); 2] = [
         (
-            "off",
+            "off, over the air",
             false,
-            &["Wi-Fi is off (GPIO89 1): the chip is not touched"],
+            &[
+                "  found off (GPIO89 1)",
+                "  our power-down: off; our power-up: running in ",
+                "the interrupt line taken",
+                "  heard \"RetroPane-WPA2\" on channel 6, WPA2, level 80 (-60 dBm)",
+                "  WPA2 (PSK): joined at ",
+                "  pings answered 10 of 10",
+                "chip errors 0; still up true",
+            ],
         ),
         (
             "on, over the air",
             true,
             &[
-                "  powered and running (GPIO89 0)",
+                "  found powered and running (GPIO89 0)",
+                "  our power-down: off; our power-up: running in ",
                 "  no network file: the emulator's test networks",
                 "  both firmwares checked whole",
                 "the interrupt line taken",
@@ -567,9 +577,9 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
         let mut args = wm_cpld_table_args_wifi(wifi);
         if wifi {
             args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
-            args.extend(super::air::air_args());
         }
-        let ap = wifi.then(|| std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(90))));
+        args.extend(super::air::air_args());
+        let ap = Some(std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(90))));
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = boot(
             root,
@@ -585,13 +595,13 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
                 then: None,
                 // the generator isn't run here; the pings and the 10 s idle
                 // at real time
-                timeout: BOOT_TIMEOUT + Duration::from_secs(if wifi { 60 } else { 20 }),
+                timeout: BOOT_TIMEOUT + Duration::from_secs(60),
             },
         );
         let seen = ap.map(|t| t.join().unwrap_or_default());
         let output = output.map_err(|e| match &seen {
-            Some(s) => format!("{e}\n    RetroPane-WPA2 saw: {:?}", s.lines),
-            None => e,
+            Some(s) => format!("(Wi-Fi {name}) {e}\n    RetroPane-WPA2 saw: {:?}", s.lines),
+            None => format!("(Wi-Fi {name}) {e}"),
         })?;
         let log = output
             .rsplit_once("RPL LOG")
@@ -605,12 +615,9 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
                 ));
             }
         }
-        if !wifi && log.contains("step 4 of") {
-            return Err(format!("wifinet (Wi-Fi off): the chip was touched:{log}"));
-        }
     }
     eprintln!(
-        "    wifi service OK: Wi-Fi off, the chip untouched; on, rp-wifi's Radio brought the chip up and heard RetroPane-WPA2, its Session joined, keyed and addressed it (DHCP), the gateway answered ARP and 10 pings of 600 bytes, rp_net's stack looked a name up and read the gateway's page over TCP, and 10 s idle was served from the chip's interrupt line with the ring never unread 100 ms; back at the loader each time"
+        "    wifi service OK: Wi-Fi off, our power-up brought the chip up and it joined; on, our power-down and power-up first, rp-wifi's Radio brought the chip up and heard RetroPane-WPA2, its Session joined, keyed and addressed it (DHCP), the gateway answered ARP and 10 pings of 600 bytes, rp_net's stack looked a name up and read the gateway's page over TCP, and 10 s idle was served from the chip's interrupt line with the ring never unread 100 ms; back at the loader each time"
     );
     Ok(())
 }

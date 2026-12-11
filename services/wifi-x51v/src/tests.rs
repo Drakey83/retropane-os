@@ -189,3 +189,43 @@ fn wpa2_is_taken_on_a_transition_network_when_asked_for() {
         Some(Refused::Unsupported)
     );
 }
+
+/// The power sequences against docs/hw/cpld.md: every power bit set on
+/// the way up, in the documented order, the reset held throughout and
+/// released only after; on the way down each cleared, the reset held at
+/// the end, `0x1C` last.
+#[test]
+fn the_power_sequences_follow_the_documented_order() {
+    let sets: Vec<(usize, u16)> = POWER_UP
+        .iter()
+        .filter_map(|s| match *s {
+            Step::Set(r, b) => Some((r, b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sets, POWER_BITS);
+    assert_eq!(POWER_UP[0], Step::Reset(true));
+    assert!(!POWER_UP.contains(&Step::Reset(false)), "released only after the settle");
+    let clears: Vec<(usize, u16)> = POWER_DOWN
+        .iter()
+        .filter_map(|s| match *s {
+            Step::Clear(r, b) => Some((r, b)),
+            _ => None,
+        })
+        .collect();
+    let mut back: Vec<(usize, u16)> = POWER_BITS[1..].to_vec();
+    back.reverse();
+    assert_eq!(clears, back);
+    assert_eq!(POWER_DOWN.last(), Some(&Step::Reset(true)));
+    // simulated: every bit set after the way up, none of the four after down
+    let mut shadow = [0u16; 0x20];
+    for s in POWER_UP.iter().chain(POWER_DOWN.iter()) {
+        match *s {
+            Step::Set(r, b) => shadow[r] |= b,
+            Step::Clear(r, b) => shadow[r] &= !b,
+            _ => {}
+        }
+    }
+    assert!(POWER_BITS[1..].iter().all(|&(r, b)| shadow[r] & b == 0));
+    assert!(!running(|r| shadow[r], false));
+}

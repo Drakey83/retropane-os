@@ -335,7 +335,9 @@ pub fn settings_title(f: &mut Frame, cx: &Ctx, app: &[u8], tint: crate::Argb) ->
             n += 1;
         }
     }
-    kit::large_title(f, cx, 36, b"Settings", &s[..n], tint) + 12
+    // R663: what the page is, said again: gone in the plain look
+    let sum: &[u8] = if kit::plain() { b"" } else { &s[..n] };
+    kit::large_title(f, cx, 36, b"Settings", sum, tint) + 12
 }
 
 /// A section's label on the Settings page at `y`: where its rows start.

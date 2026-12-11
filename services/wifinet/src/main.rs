@@ -538,17 +538,32 @@ mod image {
             return;
         };
         let mut gpio = Gpio::new(gpio_bus);
-        let (cpld, _) = Cpld::adopt(bus, table);
+        let (mut cpld, _) = Cpld::adopt(bus, table);
         let reset_high = gpio.read(board::WIFI_RESET);
-        if !board::running(|r| cpld.shadow(r), reset_high) {
-            let _ = writeln!(
-                out,
-                "  Wi-Fi is off (GPIO89 {}): the chip is not touched. Switch Wi-Fi on in Windows Mobile before the run.",
-                u8::from(reset_high)
-            );
+        let was = board::running(|r| cpld.shadow(r), reset_high);
+        let _ = writeln!(
+            out,
+            "  found {} (GPIO89 {})",
+            if was { "powered and running" } else { "off" },
+            u8::from(reset_high)
+        );
+        // R681: the OS's switch powers the chip itself. Off by our
+        // sequence, then on by it, so both directions are proven before
+        // the OS relies on them (docs/hw/cpld.md, Dell's and AxDroid's)
+        board::power_down(&mut gpio, &mut cpld);
+        let off = !board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET));
+        let t0 = rt::ticks();
+        let on = board::power_up(&mut gpio, &mut cpld);
+        let _ = writeln!(
+            out,
+            "  our power-down: {}; our power-up: {} in {} us",
+            if off { "off" } else { "NOT off" },
+            if on { "running" } else { "NOT running" },
+            us_since(t0)
+        );
+        if !on {
             return;
         }
-        let _ = writeln!(out, "  powered and running (GPIO89 0)");
 
         // 2. The files.
         let _ = writeln!(

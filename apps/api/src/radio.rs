@@ -34,6 +34,32 @@ pub enum Ask {
     Stop,
     /// Fresh bytes from the OS's generator (a keyboard's PIN).
     Random,
+    /// Wi-Fi on or off (the app's switch): on, the OS powers the chip,
+    /// listens for networks ([`Note::Net`], then [`Note::ScanDone`]) and
+    /// joins the saved one when it hears it.
+    WifiPower(bool),
+    /// Listen for networks again.
+    WifiScan,
+    /// Leave the network joined (it stays saved: joined again when the
+    /// switch next comes on).
+    WifiLeave,
+}
+
+/// A network's lock, as its beacon names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lock {
+    /// None.
+    Open,
+    /// WEP.
+    Wep,
+    /// WPA (TKIP).
+    Wpa,
+    /// WPA2-Personal.
+    Wpa2,
+    /// WPA3-Personal (or a WPA2/WPA3 network, joined by WPA3).
+    Wpa3,
+    /// Another RSN network (an account sign-in, other ciphers).
+    Other,
 }
 
 /// A device's kind as the radio service reads its class.
@@ -86,4 +112,32 @@ pub enum Note {
     WrongPin,
     /// The device stopped answering.
     TimedOut,
+    /// A network heard (one access point's beacon or probe answer).
+    Net {
+        /// Its name (the first `len` bytes).
+        name: [u8; 32],
+        /// The name's length.
+        len: u8,
+        /// Its signal in dBm.
+        dbm: i8,
+        /// Its lock.
+        lock: Lock,
+        /// Whether it lets an 802.11b device join (its basic rates).
+        b_joins: bool,
+        /// It is the network saved on this X51v.
+        saved: bool,
+    },
+    /// The scan heard every channel.
+    ScanDone,
+    /// The saved network is joined and this X51v has its address.
+    WifiJoined {
+        /// Its name (the first `len` bytes).
+        name: [u8; 32],
+        /// The name's length.
+        len: u8,
+        /// The address the network gave.
+        addr: [u8; 4],
+    },
+    /// Wi-Fi is no longer joined (left, out of range, or refused).
+    WifiLeft,
 }

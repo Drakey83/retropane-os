@@ -6,6 +6,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
+mod oswifi;
+
+#[cfg(target_os = "none")]
 mod image {
     use core::cell::RefCell;
     use core::fmt::Write;
@@ -3309,9 +3312,10 @@ mod image {
         card: &mut Option<(Card, u32)>,
         gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
         cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        room: Option<&'static mut [u8]>,
     ) -> Option<&'static mut Bt> {
         use rp_bt::bonds;
-        let (Some(cpld), Some(room)) = (cpld, rp_hal_x51v::devices::take_scratch()) else {
+        let (Some(cpld), Some(room)) = (cpld, room) else {
             let _ = writeln!(RunLog, "bluetooth: no CPLD or scratch memory: no Bluetooth");
             return None;
         };
@@ -3566,13 +3570,17 @@ mod image {
         now: u32,
     ) {
         use rp_app::radio::{Ask, Note};
+        if crate::oswifi::is_wifi(a) {
+            crate::oswifi::queue(a);
+            return;
+        }
         let _ = writeln!(RunLog, "bluetooth: asked {a:?}");
         match a {
             Ask::Power(on) => {
                 let Some(cpld) = cpld else { return };
                 bt_power(b, on, gpio, cpld, card);
                 shell.radio_note(Note::Radios {
-                    wifi: false,
+                    wifi: crate::oswifi::is_on(),
                     bt: b.port.is_some(),
                 });
             }
@@ -3617,6 +3625,7 @@ mod image {
                     shell.radio_note(Note::Random(r));
                 }
             }
+            Ask::WifiPower(_) | Ask::WifiScan | Ask::WifiLeave => {}
         }
     }
 
@@ -3758,6 +3767,94 @@ mod image {
         out
     }
 
+    /// Wi-Fi's slot.
+    static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
+
+    impl crate::oswifi::Files for OsFiles<'_> {
+        fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
+            rp_bt::bonds::Keep::read(self, path, buf)
+        }
+    }
+
+    /// Wi-Fi once round the loop (R681): the Wireless app's asks (taken
+    /// here when Bluetooth isn't there to read the queue), then the
+    /// service's pass; whether the open program was told something. Out
+    /// of main's frame, as `bt_pass`.
+    #[inline(never)]
+    #[optimize(size)]
+    fn wifi_pass(
+        w: &mut crate::oswifi::Wifi,
+        mut bt: Option<&mut Bt>,
+        shell: &mut Shell,
+        gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+        cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        card: &mut Option<(Card, u32)>,
+        now_ms: u64,
+    ) -> bool {
+        use rp_app::radio::Ask;
+        if bt.is_none() {
+            while let Some(a) = shell.take_radio_ask() {
+                if crate::oswifi::is_wifi(a) {
+                    crate::oswifi::queue(a);
+                }
+            }
+        }
+        let mut told = false;
+        if let Some(c) = cpld {
+            while let Some(a) = crate::oswifi::take() {
+                // fresh bytes for our address: the generator's when it is
+                // seeded, else the clock's (the address is private either
+                // way: locally administered, new each power-up)
+                let mut fresh = [0u8; 32];
+                match bt.as_deref_mut().and_then(|b| b.rng.as_mut()) {
+                    Some(g) => g.fill(&mut fresh),
+                    None => {
+                        for (i, f) in fresh.iter_mut().enumerate() {
+                            *f = (rt::ticks() >> (i % 4 * 8)) as u8 ^ i as u8;
+                            rt::delay_us(1);
+                        }
+                    }
+                }
+                // a join needs the generator: its seeding started now,
+                // in slices beside the scan (C113)
+                if a == Ask::WifiPower(true)
+                    && let Some(b) = bt.as_deref_mut()
+                    && b.rng.is_none()
+                    && b.seeding.is_none()
+                {
+                    b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
+                }
+                let mut files = OsFiles(card);
+                w.ask(a, &mut gpio.borrow_mut(), c, &mut files, fresh, now_ms, &mut |n| {
+                    shell.radio_note(n);
+                });
+                crate::oswifi::set_on(w.on());
+                shell.radio_note(rp_app::radio::Note::Radios {
+                    wifi: w.on(),
+                    bt: bt.as_ref().is_some_and(|b| b.port.is_some()),
+                });
+                told = true;
+            }
+        }
+        let mut files = OsFiles(card);
+        let mut g = bt.and_then(|b| b.rng.as_mut());
+        // the join waits for the generator (seeded beside the scan)
+        let ready = g.is_some();
+        let mut d = || {
+            let mut r = [0u8; 32];
+            if let Some(g) = g.as_mut() {
+                g.fill(&mut r);
+            }
+            r
+        };
+        let draw: Option<&mut dyn FnMut() -> [u8; 32]> = if ready { Some(&mut d) } else { None };
+        w.pass(now_ms, &mut files, draw, &mut |n| {
+            told = true;
+            shell.radio_note(n);
+        });
+        told
+    }
+
     /// A bond's kind as the app names it.
     fn radio_kind(k: Option<rp_bt::bonds::Kind>) -> rp_app::radio::Kind {
         use rp_app::radio::Kind as R;
@@ -3793,7 +3890,7 @@ mod image {
             return;
         }
         shell.radio_note(Note::Radios {
-            wifi: false,
+            wifi: crate::oswifi::is_on(),
             bt: b.port.is_some(),
         });
         let connected = b.svc.connected().map(|c| c.0);
@@ -5613,6 +5710,17 @@ mod image {
                 None
             }
         };
+        // The scratch shared: Wi-Fi's room at its end (R681), the rest
+        // Bluetooth's (its script and store at the start, a controller's
+        // record in its last 8 KB).
+        let (bt_room, wifi_room) = match rp_hal_x51v::devices::take_scratch() {
+            Some(s) => {
+                let at = s.len() - crate::oswifi::ROOM;
+                let (b, w) = s.split_at_mut(at);
+                (Some(b), Some(w))
+            }
+            None => (None, None),
+        };
         // Bluetooth input (R667): up only when a device is bonded.
         let mut bt = bt_start(
             card,
@@ -5621,7 +5729,19 @@ mod image {
                 Some((a, _)) => a.board_mut().cpld.as_mut(),
                 None => spare_cpld.as_mut(),
             },
+            bt_room,
         );
+        // Wi-Fi (R681): the chip left as found until the Wireless app's
+        // switch; its window and room kept for then.
+        let mut wifi = match (wifi_room, rp_hal_x51v::devices::take_wifi()) {
+            (Some(room), Some((_attr, common, _timings))) => {
+                WIFI.put_with(|| crate::oswifi::Wifi::new(room, common))
+            }
+            _ => {
+                let _ = writeln!(RunLog, "wi-fi: no window or room: no Wi-Fi");
+                None
+            }
+        };
         let _ = writeln!(
             RunLog,
             "sound: {} (level {CHIME_LEVEL})",
@@ -6272,6 +6392,16 @@ mod image {
                     bt_pointer(b, at, &mut engine.regs, mem);
                 }
             }
+            // Wi-Fi (R681): its asks, the scan's channel, the session.
+            if let Some(w) = wifi.as_mut() {
+                let c = match audio.as_mut() {
+                    Some((a, _)) => a.board_mut().cpld.as_mut(),
+                    None => spare_cpld.as_mut(),
+                };
+                if wifi_pass(w, bt.as_deref_mut(), shell, &gpio, c, card, now_ms) {
+                    key_redraw = true;
+                }
+            }
             if key_redraw {
                 pending.get_or_insert(rt::ticks());
             }
@@ -6687,7 +6817,10 @@ mod image {
                         // a streak change (their keys hold the strength).
                         | Change::Glass(_)
                         | Change::Tint(_)
-                        | Change::Streaks(_) => {}
+                        | Change::Streaks(_)
+                        // Today's cards (R665): the slot draws them next
+                        // frame; only kept.
+                        | Change::Today(_) => {}
                     }
                     sys.save = true;
                     log_system("changed", &shell.system());
@@ -7047,6 +7180,20 @@ mod image {
                     );
                 }
                 drop(bt.take());
+                // Wi-Fi left and powered down (it is back on at the
+                // switch)
+                if let Some(w) = wifi.as_mut()
+                    && w.on()
+                {
+                    let c = match audio.as_mut() {
+                        Some((a, _)) => a.board_mut().cpld.as_mut(),
+                        None => spare_cpld.as_mut(),
+                    };
+                    if let Some(c) = c {
+                        crate::oswifi::queue(rp_app::radio::Ask::WifiPower(false));
+                        wifi_pass(w, None, shell, &gpio, Some(c), card, now_ms);
+                    }
+                }
                 // Sound down, the board's two bits as they were found.
                 if let Some((mut a, _)) = audio.take() {
                     let _ = a.down();

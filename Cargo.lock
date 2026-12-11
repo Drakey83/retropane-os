@@ -1470,6 +1470,7 @@ dependencies = [
  "rp-crypto",
  "rp-devdb",
  "rp-draw",
+ "rp-drv-acx100",
  "rp-drv-blit2d",
  "rp-drv-cf",
  "rp-drv-cpld",
@@ -1505,6 +1506,7 @@ dependencies = [
  "rp-touch-cal",
  "rp-vram-map",
  "rp-weather",
+ "rp-wifi",
  "rp-wifi-x51v",
 ]
 
@@ -1598,6 +1600,8 @@ version = "0.0.0"
 dependencies = [
  "rp-crypto",
  "rp-drv-acx100",
+ "rp-drv-cpld",
+ "rp-drv-pxa-gpio",
  "rp-drv-pxa-mmc",
  "rp-drv-sdcard",
  "rp-fat",

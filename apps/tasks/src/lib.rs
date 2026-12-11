@@ -947,7 +947,7 @@ impl Tasks {
             cx,
             36,
             b"Lists",
-            b"A name opens its list; the keys change it",
+            kit::tagline(b"A name opens its list; the keys change it"),
             tint::TASKS,
         );
         kit::panel(f, cx, ADD_LINE);

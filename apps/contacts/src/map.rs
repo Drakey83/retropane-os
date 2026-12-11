@@ -300,7 +300,7 @@ pub fn paint_pin(px: &mut [u32], colour: u32) {
 /// copies it).
 pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[u8], city: &[u8]) {
     let (mw, mh) = rp_app::kit::MAP_PIC;
-    kit::large_title(f, cx, 36, name, b"Where they are", tint::CONTACTS);
+    kit::large_title(f, cx, 36, name, kit::tagline(b"Where they are"), tint::CONTACTS);
     let frame = Rect::new(MAP_AT.0 - 4, MAP_AT.1 - 4, mw + 8, mh + 8);
     kit::panel(f, cx, frame);
     let map = Rect::new(MAP_AT.0, MAP_AT.1, mw, mh);

@@ -178,7 +178,7 @@ pub use apps::apps;
 mod game;
 pub use game::{game, game_xash, rec_slice, rec_video};
 mod happy;
-pub use happy::{btpair, happy};
+pub use happy::{btpair, happy, wifijoin};
 mod rec;
 pub use rec::{rec, replay};
 mod dock;
