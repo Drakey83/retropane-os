@@ -1253,3 +1253,13 @@ Object Push and File Transfer servers built and tested on the host (R677
 O1, 4ec14907), and the stack rule's three new frames fixed (65310ba6).
 Nothing of this night's Bluetooth sound or Wi-Fi code has run on the X51v
 yet: the morning kit carries it.
+
+**Push, 2026-12-11 00:41 CST.** `cargo xtask ci` passed on 063fa1e3 (clean,
+in the night worktree); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it, M7a: the BTUART's sends by DMA (one of two
+cache-line buffers handed to channel 5, the next queued behind it, the
+CPU's own bytes held until the channel is done), zeroed RAM on a cache
+line, and the emulator fork's DMAE and transmit request (6ea49c1f8a, not
+yet a release). On that fork build emu-bta2dp (sending 0.8% of the
+processor against 10.3% on rp-v0.52.0), emu-today-btsound (the chime as
+129 DMA packets, no faults) and emu-bthid pass. Not yet run on the X51v.
