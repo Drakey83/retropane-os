@@ -1263,3 +1263,14 @@ line, and the emulator fork's DMAE and transmit request (6ea49c1f8a, not
 yet a release). On that fork build emu-bta2dp (sending 0.8% of the
 processor against 10.3% on rp-v0.52.0), emu-today-btsound (the chime as
 129 DMA packets, no faults) and emu-bthid pass. Not yet run on the X51v.
+
+**Push, 2026-12-11 01:18 CST.** `cargo xtask ci` passed on 68e3b668 (clean,
+in the night worktree); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it, M7b (a game's sound to the headset: the
+shell hands Game Mode's game the running stream as a 40-byte record, the
+runner encodes its mixer and sends by DMA on the BTUART's lent channel) and
+M6c (the headset's learned level held for the whole play, each play judged
+and learned, kept in the bond), with rp-today's budgets at 1624 KiB loaded
+and 332 KiB zeroed. The emulator's `emu-game --xash --headset` walk had not
+run yet (the night worktree lacked the port's sources; copied from this
+checkout, it runs next). Not yet run on the X51v.
