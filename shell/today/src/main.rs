@@ -10354,7 +10354,13 @@ mod image {
                         // While recording, only from a screen kept within
                         // the recording (the replay has none from before).
                         let kept_ok = recording.live.as_ref().is_none_or(|l| l.kept);
-                        let ok = kept_ok && pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                        // Not under the Classic desktop (R687): its card's glass
+                        // and icons come from the 3D compose, which the kept 2D
+                        // copy lacks, so a seeded return showed the wallpaper
+                        // alone until something else redrew.
+                        let ok = kept_ok
+                            && !shell.has_desk()
+                            && pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
                         if let Some(l) = recording.live.as_mut() {
                             l.seed = ok;
                         }
