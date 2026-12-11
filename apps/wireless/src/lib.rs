@@ -344,6 +344,19 @@ fn join(out: &mut [u8], parts: &[&[u8]]) -> usize {
     n
 }
 
+/// Devices the community has paired with an X51v (R680), by a part of the
+/// name they give: a found one says so before the owner pairs it. The
+/// names are the products' (the community's thread); what each sends over
+/// the air is checked when one is found (R680).
+const KNOWN: [&[u8]; 2] = [b"HB030B", b"KeyFolio Pro"];
+
+/// A found device's name holds one of [`KNOWN`] (letters' case ignored).
+fn known(name: &[u8]) -> bool {
+    KNOWN
+        .iter()
+        .any(|k| name.windows(k.len()).any(|w| w.eq_ignore_ascii_case(k)))
+}
+
 /// A byte as decimal digits.
 fn dec(v: u8, out: &mut [u8; 4]) -> &[u8] {
     let mut n = 0;
@@ -684,7 +697,8 @@ impl Wireless {
             Radio::Bluetooth => (
                 b"Bluetooth",
                 if on {
-                    b"Visible while this page is open"
+                    // page scan only (ADR-0033 R6): nobody can find it
+                    b"Hidden: only paired devices connect"
                 } else {
                     b"Off: the radio sleeps"
                 },
@@ -917,6 +931,7 @@ impl Wireless {
                     (true, _) => b", connected",
                     (false, true) if self.connecting == Some(d.id) => b", connecting",
                     (false, true) => b", paired",
+                    (false, false) if known(d.name()) => b", known to work",
                     (false, false) => b", found",
                 };
                 let mut s = [0u8; 64];

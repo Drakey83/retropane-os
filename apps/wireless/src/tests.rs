@@ -937,3 +937,11 @@ fn a_file_declined_asks_no_and_closes() {
     w.key(Key::SoftRight);
     assert_eq!(asks(&mut w), [radio::Ask::FileAnswer(false)]);
 }
+
+#[test]
+fn a_keyboard_the_community_paired_says_known_to_work() {
+    assert!(known(b"Arteck HB030B"));
+    assert!(known(b"Kensington KEYFOLIO PRO"));
+    assert!(!known(b"Freedom Pro"));
+    assert!(!known(b"HB03"));
+}

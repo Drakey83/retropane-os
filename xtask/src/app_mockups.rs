@@ -1390,6 +1390,19 @@ fn base_apps() -> Vec<Mock> {
             what: "Wireless hero, C, the Bluetooth page: its tile lit",
             prepare: Box::new(|s| open(s, hero_sample(rp_app_wireless::Hero::Tiles, true))),
         },
+        // R680: a keyboard the community has paired with an X51v, found
+        Mock {
+            name: "r680-known-to-work",
+            what: "Bluetooth: a found keyboard the community has paired with an X51v says so",
+            prepare: Box::new(|s| {
+                use rp_app_wireless::{Dev, Kind, Layout, Radio, Wireless};
+                let mut w = Wireless::new(Layout::Tabs, true, true);
+                w.show_tab(Radio::Bluetooth);
+                w.found(Dev::new(b"Arteck HB030B", Kind::Keyboard, false, false, None));
+                w.found(Dev::new(b"Freedom Pro", Kind::Keyboard, false, false, None));
+                open(s, w);
+            }),
+        },
         // R677 O2c: a file a paired phone offers, asked on the Bluetooth
         // page; two layouts for the owner's pick, and the result.
         Mock {
