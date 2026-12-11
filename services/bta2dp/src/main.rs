@@ -141,6 +141,21 @@ mod image {
     /// up socket, judged by the music's own lag, never by this side's
     /// pauses); back up after [`SETTLE_PIECES`] clear pieces again.
     const BACK_OFF_MS: u64 = 100;
+    /// The link warmed before the music: silence sent at the headset's
+    /// level, judged each [`WARM_WINDOW`] samples (2 s), until
+    /// [`SETTLE_PIECES`] windows in a row ran clear; then the music starts
+    /// at the headset's level from its first note. bta2dp-0027 to -0030:
+    /// the A50's link carried 167-255 kbps for its first 8-16 s (sends
+    /// waiting 55-72% on a radio buffer), then 270-310 at 0-8%; run 30's
+    /// chime cut out even at 33 (1,558 ms skipped). Silence costs the
+    /// link the same bytes (SBC's frames are one size at a bitpool), so it
+    /// measures the link exactly, where a gap can't be heard. The OS warms
+    /// a headset's link as it connects (the owner: "start out playing in
+    /// high quality and stay there").
+    const WARM_WINDOW: u32 = 2 * 44_100;
+    /// The warm-up's limit (30 s): past it the music starts at the safe
+    /// level and steps up once clear.
+    const WARM_MAX: u32 = 30 * 44_100;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
@@ -437,7 +452,7 @@ mod image {
             Some(song) => {
                 let _ = writeln!(
                     out,
-                    "step 11 of {STEPS}: the chime and {} s of the song, bitpool {CHIME_BITPOOL} until the link settles, then {HEADSET_BITPOOL}",
+                    "step 11 of {STEPS}: the link warmed with silence, then the chime and {} s of the song at bitpool {HEADSET_BITPOOL}",
                     (song.len() / 4 / PIECE as usize).min(PIECES - 2) * 4
                 );
             }
@@ -636,6 +651,10 @@ mod image {
         let [a, b] = h.to_le_bytes();
         queue(port, s, READ_RSSI, &[a, b]);
         queue(port, s, READ_LINK_QUALITY, &[a, b]);
+        // the hopping map each piece: whether the A50's slow first 15 s
+        // (bta2dp-0029, -0030) end as adaptive hopping drops the busy
+        // channels (its map starts with all 79)
+        queue(port, s, READ_AFH_MAP, &[a, b]);
     }
 
     /// A link command queued, sent at once if none is waiting.
@@ -678,6 +697,23 @@ mod image {
         };
         let (code, p) = (e[1], &e[3..n]);
         match code {
+            // the link's power-save mode as the headset or radio sets it
+            0x14 if p.len() >= 6 => {
+                let mode = match p[3] {
+                    0 => "active",
+                    1 => "hold",
+                    2 => "sniff",
+                    3 => "park",
+                    _ => "?",
+                };
+                let slots = u16::from_le_bytes([p[4], p[5]]);
+                let _ = writeln!(
+                    out,
+                    "  link: now {mode} (status {}, every {} ms)",
+                    p[0],
+                    u32::from(slots) * 5 / 8
+                );
+            }
             0x0E if p.len() >= 4 => {
                 let op = u16::from_le_bytes([p[1], p[2]]);
                 if Some(op) != s.waiting {
@@ -1018,6 +1054,11 @@ mod image {
             return;
         }
         let (mut made, mut phase) = (0u32, 0u32);
+        // the warm-up: on until the link runs clear; `base` the sample
+        // the music starts at
+        let (mut warming, mut base) = (true, 0u32);
+        let (mut warm_clear, mut warm_lag, mut warm_from) = (0u32, 0u64, 0u32);
+        let (mut warm_t, mut warm_wait) = (0u64, 0u64);
         let (mut packets, mut bytes) = (0u32, 0u64);
         let (mut push_us, mut send_us) = (0u64, 0u64);
         let (mut low, mut high) = (u8::MAX, 0u8);
@@ -1036,8 +1077,13 @@ mod image {
             (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
         if let Some(st) = s.stream.as_mut() {
             let (lo, hi) = st.range();
-            st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
+            st.set_bitpool(HEADSET_BITPOOL.clamp(lo, hi));
         }
+        warm_wait = s.host.wait_us;
+        let _ = writeln!(
+            out,
+            "  the link warmed: silence at bitpool {HEADSET_BITPOOL} until it runs clear"
+        );
         let mut piece_wait = s.host.wait_us;
         // the step to the headset's level: pieces run clear, and whether
         // it is on; the piece's longest lag
@@ -1059,7 +1105,9 @@ mod image {
         let mut stalled_windows = 0u32;
         // the link measured each half second (the bitpool doesn't move)
         let (mut link_best, mut busy_sum, mut windows) = (0u32, 0u64, 0u64);
-        while us_since(t0) / 1000 < play_ms && s.stage == Stage::Streaming {
+        while (warming || us_since(t0) / 1000 < play_ms + u64::from(base) * 1000 / 44_100)
+            && s.stage == Stage::Streaming
+        {
             let gap = us_since(last_pass);
             stall_max = stall_max.max(gap);
             window_stall = window_stall.max(gap);
@@ -1081,6 +1129,7 @@ mod image {
             let behind_ms = u64::from(due.saturating_sub(LEAD + made)) * 1000 / 44_100;
             behind_max = behind_max.max(behind_ms * 1000);
             piece_lag = piece_lag.max(behind_ms);
+            warm_lag = warm_lag.max(behind_ms);
             // the safety net: falling behind at the headset's level, back
             // to the safe one before a skip
             if up && behind_ms > BACK_OFF_MS {
@@ -1131,8 +1180,43 @@ mod image {
                 skipped += skip;
                 continue;
             }
-            if song.is_some() {
-                let piece = (made / PIECE) as usize;
+            // the warm-up judged each window: clear twice in a row, the
+            // music at the headset's level from its first note
+            if warming && made - warm_from >= WARM_WINDOW {
+                let now = us_since(t0);
+                let wait_pct = (s.host.wait_us - warm_wait) * 100 / (now - warm_t).max(1);
+                let ok = wait_pct < CLEAR_WAIT_PCT && warm_lag < CLEAR_LAG_MS;
+                warm_clear = if ok { warm_clear + 1 } else { 0 };
+                let _ = writeln!(
+                    out,
+                    "    warming {} s: sends waited {wait_pct}%, {warm_lag} ms behind{}",
+                    now / 1_000_000,
+                    if ok { ": clear" } else { "" }
+                );
+                (warm_from, warm_t, warm_wait, warm_lag) = (made, now, s.host.wait_us, 0);
+                if warm_clear >= SETTLE_PIECES || made >= WARM_MAX {
+                    warming = false;
+                    base = made;
+                    up = warm_clear >= SETTLE_PIECES;
+                    if up {
+                        let _ = writeln!(
+                            out,
+                            "  the link ran clear after {} s: the music at {HEADSET_BITPOOL} from its first note",
+                            now / 1_000_000
+                        );
+                    } else if let Some(st) = s.stream.as_mut() {
+                        let (lo, hi) = st.range();
+                        st.set_bitpool(CHIME_BITPOOL.clamp(lo, hi));
+                        let _ = writeln!(
+                            out,
+                            "  the link not clear in {} s: the music at {CHIME_BITPOOL}, stepping up when clear",
+                            now / 1_000_000
+                        );
+                    }
+                }
+            }
+            if song.is_some() && !warming {
+                let piece = ((made - base) / PIECE) as usize;
                 if piece != named && piece < song_pieces + 2 {
                     if named != usize::MAX {
                         let us = us_since(t0) - piece_t;
@@ -1193,7 +1277,12 @@ mod image {
                 }
             }
             for i in 0..CHUNK {
-                let n = made + i as u32;
+                if warming {
+                    s.pcm[2 * i] = 0;
+                    s.pcm[2 * i + 1] = 0;
+                    continue;
+                }
+                let n = made + i as u32 - base;
                 // with a song: six labelled pieces (bta2dp-0009: the A50
                 // played the chime either side of the song and not the
                 // song, whose packets decode cleanly on the PC)
@@ -1235,7 +1324,7 @@ mod image {
             // piece 5: ffmpeg's next frame instead of ours (128 samples a
             // frame, as CHUNK)
             let plain = s.sbc.is_some_and(|c| c.freq_mode & 0x0F == 0x02);
-            let theirs = if plain && song.is_some() && made / PIECE == 4 {
+            let theirs = if plain && song.is_some() && !warming && (made - base) / PIECE == 4 {
                 s.ff.and_then(|f| {
                     let at = s.ff_at;
                     let len = sbc_len(f.get(at..)?)?;

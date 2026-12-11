@@ -453,6 +453,25 @@ Sending cost 45.7% of the processor in run 29 (the CPU feeding the
 BTUART), encoding 5.5%: the BTUART's sends go to DMA (roadmap M7, so a
 heavy game can't starve the music).
 
+**Run 30 (bta2dp-0030): the slow start is the link's, at any level.** The
+owner: "its cutting out A LOT at the beginning even during the beeps, it
+fixes itself though". The chime and the song's first 4 s at 33 got
+167-192 kbps from the link (sends waiting 69-72%), 1,558 ms skipped; from
+8 s waits fell to 3%, the step to 42 came at 12 s and 42 played clean to
+the end (270-275 kbps, 0-7% waits); the link's best 309 kbps. The link
+set-up's answers (policy, DH5, role, hopping map: 44 of 79 channels) came
+in only at 8 s this time (at once in runs 27 and 29). Four runs, one
+pattern: the A50's link is slow for its first 8-16 s of streaming, by a
+varying amount, then fast. **Design (rule 0):** the link warmed with
+silence at the headset's level the moment the stream opens (SBC's frames
+are one size at a bitpool, so silence loads the link as music does, and a
+gap in silence can't be heard), judged each 2 s (sends waiting under 5%,
+never 50 ms behind); after two clear windows the music starts at the
+headset's level from its first note; not clear in 30 s, the music starts
+at 33 and steps up when clear. The OS warms a headset's link as it
+connects. Run 31 also reads the hopping map each piece and logs the
+link's power-save mode changes, to name the slow start's cause.
+
 **Bonds kept on the card (R667, ADR-0033 R6).** `rp_bt::bonds`: up to 4
 bonds (address, link key, kind, and a controller's report descriptor up
 to 256 bytes, so a reconnecting controller needs no SDP), sealed whole
