@@ -252,6 +252,109 @@ pub enum Hit {
     PingField,
     /// The ping page's PING.
     PingGo,
+    /// An open network's IP SETTINGS: its address page.
+    AddrOpen(u8),
+    /// The address page's switch: by DHCP or set by hand.
+    AddrMode,
+    /// One of the address page's fields (see [`ADDR_FIELDS`]).
+    AddrField(u8),
+    /// The address page's SAVE.
+    AddrSave,
+}
+
+/// The address page's fields, in order (Windows Mobile's IP Address and
+/// Name Servers tabs, on one page).
+const ADDR_FIELDS: [(&[u8], &[u8]); 5] = [
+    (b"IP address", b"192.168.1.50"),
+    (b"Subnet mask", b"255.255.255.0"),
+    (b"Gateway", b"192.168.1.1"),
+    (b"Name server", b"Blank: the router's"),
+    (b"Alternate name server", b"Blank: the router's"),
+];
+
+/// A network's address page (Windows Mobile's Network Adapters, kept per
+/// network as Android does): by DHCP or set by hand, and name servers.
+#[derive(Clone, Copy)]
+struct Addressing {
+    name: [u8; 32],
+    len: u8,
+    by_hand: bool,
+    text: [[u8; 15]; 5],
+    lens: [u8; 5],
+    /// The field typed into.
+    at: u8,
+    /// Fields that aren't right, a bit each; `BAD_SUBNET`: the gateway
+    /// isn't on the address's subnet.
+    bad: u8,
+    saved: bool,
+}
+
+/// The gateway is off the address's subnet.
+const BAD_SUBNET: u8 = 0x80;
+
+impl Addressing {
+    fn field(&self, k: usize) -> &[u8] {
+        &self.text[k][..usize::from(self.lens[k])]
+    }
+
+    fn fill(&mut self, a: radio::WifiAddress) {
+        self.by_hand = a.by_hand;
+        for (k, ip) in [a.addr, a.mask, a.router, a.dns[0], a.dns[1]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut d = [0u8; 16];
+            let m = if ip == [0; 4] {
+                0
+            } else {
+                dotted(ip, &mut d).min(15)
+            };
+            self.text[k][..m].copy_from_slice(&d[..m]);
+            self.lens[k] = m as u8;
+        }
+    }
+
+    /// The fields read: the settings, or the bad fields' bits. Blank is
+    /// none, except the address and mask set by hand.
+    fn read(&self) -> Result<radio::WifiAddress, u8> {
+        let mut ip = [[0u8; 4]; 5];
+        let mut bad = 0u8;
+        for (k, slot) in ip.iter_mut().enumerate() {
+            let t = self.field(k);
+            let needed = self.by_hand && k < 2;
+            let used = self.by_hand || k >= 3;
+            if !used || (t.is_empty() && !needed) {
+                continue;
+            }
+            match parse_ip(t) {
+                Some(v) if v != [0; 4] => *slot = v,
+                _ => bad |= 1 << k,
+            }
+        }
+        if self.by_hand && bad & 3 == 0 {
+            let [a, m, g] = [ip[0], ip[1], ip[2]].map(u32::from_be_bytes);
+            // a mask is ones then zeros; the address neither the subnet's
+            // first nor its broadcast
+            let mask_ok = m != 0 && m.leading_ones() + m.trailing_zeros() == 32;
+            if !mask_ok {
+                bad |= 2;
+            } else if a & !m == 0 || a | m == u32::MAX {
+                bad |= 1;
+            } else if ip[2] != [0; 4] && (g & m != a & m || g == a) {
+                bad |= BAD_SUBNET | 4;
+            }
+        }
+        if bad != 0 {
+            return Err(bad);
+        }
+        Ok(radio::WifiAddress {
+            by_hand: self.by_hand,
+            addr: ip[0],
+            mask: ip[1],
+            router: ip[2],
+            dns: [ip[3], ip[4]],
+        })
+    }
 }
 
 /// The details card's rows, PING and RENEW the last two.
@@ -547,6 +650,8 @@ pub struct Wireless {
     details: bool,
     /// The ping page, open.
     pinging: Option<Pinging>,
+    /// The address page, open.
+    addressing: Option<Addressing>,
     /// The clock's minute at the last note (a join's "since").
     minute: u16,
     /// The hero's way (R681) and its gauge's picture.
@@ -727,6 +832,7 @@ impl Wireless {
             info: None,
             details: false,
             pinging: None,
+            addressing: None,
             minute: 0,
             hero: Hero::Gauge,
             gauge: None,
@@ -1177,6 +1283,142 @@ impl Wireless {
         y + i32::from(6 * kit::ROW + 8) + 10
     }
 
+    /// SAVE on the address page (or the keyboard's DONE on its last
+    /// field): the fields checked, then asked of the OS.
+    fn addr_save(&mut self) {
+        let Some(a) = self.addressing.as_mut() else {
+            return;
+        };
+        match a.read() {
+            Ok(set) => {
+                a.bad = 0;
+                a.saved = true;
+                let (name, len) = (a.name, a.len);
+                self.ask(radio::Ask::WifiAddress { name, len, set });
+            }
+            Err(bad) => {
+                a.bad = bad;
+                a.saved = false;
+                // the first bad field typed into next
+                a.at = (bad & 0x1F).trailing_zeros().min(4) as u8;
+            }
+        }
+    }
+
+    /// The address page: by DHCP or by hand, the five fields, SAVE.
+    fn addr_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
+        let Some(a) = self.addressing else { return y };
+        let rows = 2 + ADDR_FIELDS.len() as u16;
+        let card = self.card(f, cx, y, rows);
+        if let Some(r) = card.and_then(|c| c.row(0)) {
+            let mut t = [0u8; 48];
+            let n = join(
+                &mut t,
+                &[b"IP settings: ", &a.name[..usize::from(a.len).min(32)]],
+            );
+            let note: &[u8] = if a.bad & BAD_SUBNET != 0 {
+                b"The gateway isn't on the address's subnet"
+            } else if a.bad != 0 {
+                b"Type an address like 192.168.1.50"
+            } else if a.saved {
+                b"Saved: taken at once if joined"
+            } else {
+                b"Kept for this network"
+            };
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, &t[..n], note, b"", DIM);
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                b"SAVE",
+                true,
+            );
+        }
+        self.target(Hit::AddrSave, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        if let Some(r) = card.and_then(|c| c.row(1)) {
+            let (what, key): (&[u8], &[u8]) = if a.by_hand {
+                (b"Set by hand", b"AUTOMATIC")
+            } else {
+                (b"Automatic, from the router (DHCP)", b"BY HAND")
+            };
+            let w = Rect::new(r.x, r.y, r.w - 140, r.h);
+            kit::row_words(f, cx, w, 0, b"Address", what, b"", DIM);
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                key,
+                false,
+            );
+        }
+        self.target(
+            Hit::AddrMode,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from(kit::ROW),
+        );
+        for (k, (label, hint)) in ADDR_FIELDS.iter().enumerate() {
+            let row = 2 + k as u16;
+            let used = a.by_hand || k >= 3;
+            if let Some(r) = card.and_then(|c| c.row(row)) {
+                let lw = 168;
+                let color = if a.bad & (1 << k) != 0 { FOCUS } else { DIM };
+                kit::row_words(
+                    f,
+                    cx,
+                    Rect::new(r.x, r.y, lw, r.h),
+                    0,
+                    label,
+                    b"",
+                    b"",
+                    color,
+                );
+                let field = Rect::new(r.x + lw, r.y + 7, r.w - lw - 12, r.h - 14);
+                let t = a.field(k);
+                let (tx, room) = (field.x + 10, field.w - 20);
+                if used {
+                    kit::pressed(f, cx, field);
+                }
+                if !used {
+                    kit::text(
+                        f,
+                        tx,
+                        field.y + 24,
+                        cx.fonts.ui,
+                        kit::alpha(DIM, 0x90),
+                        b"From the router",
+                    );
+                } else if t.is_empty() {
+                    kit::text(
+                        f,
+                        tx,
+                        field.y + 24,
+                        cx.fonts.ui,
+                        kit::alpha(DIM, 0x90),
+                        hint,
+                    );
+                } else {
+                    kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, t, room);
+                }
+                if used && usize::from(a.at) == k {
+                    let cw = cx.fonts.ui.width(t).min(room);
+                    f.push(Cmd::Fill {
+                        r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
+                        color: FOCUS,
+                    });
+                }
+            }
+            if used {
+                self.target(
+                    Hit::AddrField(k as u8),
+                    Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                    y + 4 + i32::from(row * kit::ROW),
+                );
+            }
+        }
+        y + i32::from(rows * kit::ROW + 8) + 10
+    }
+
     /// JOIN's password page: the network, the password (dots unless
     /// SHOW), SHOW and JOIN, each on its own row.
     fn join_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32) -> i32 {
@@ -1352,7 +1594,10 @@ impl Wireless {
         let Some(net) = joined.or(self.trying).or(self.left).filter(|_| self.wifi) else {
             return y;
         };
-        let trying = joined.is_none() && self.trying.is_some();
+        // a refusal said while trying; a clash said whoever started the
+        // join (a saved network joins by itself, and isn't tried again)
+        let trying = joined.is_none()
+            && (self.trying.is_some() || self.refused == Some(radio::WifiWhy::Clash));
         let rows = if joined.is_some() { 3 } else { 1 };
         let card = self.card(f, cx, y, rows);
         let mut a = [0u8; 64];
@@ -1374,6 +1619,7 @@ impl Wireless {
                 }
                 Some(radio::WifiWhy::NotKept) => b"Not joined: the card couldn't keep it",
                 Some(radio::WifiWhy::NoKey) => b"Not joined: no key to seal it with yet",
+                Some(radio::WifiWhy::Clash) => b"Not joined: another device has the address set",
                 None => b"Joining: listening for it, then the password",
             },
             (None, _) if self.scanning => b"Connecting...",
@@ -1607,7 +1853,16 @@ impl Wireless {
             core::cmp::Reverse(s)
         };
         order[..n].sort_unstable_by_key(|&i| (rank(i), i));
-        let rows = n as u16 + u16::from(self.open.is_some_and(|o| order[..n].contains(&o)));
+        let open_rows = |o: u8| {
+            // its key row, and IP SETTINGS for one that joins or is joined
+            let ip = self.nets[usize::from(o)].is_some_and(|n| n.fit == Fit::Joins || n.joined);
+            1 + u16::from(ip)
+        };
+        let rows = n as u16
+            + self
+                .open
+                .filter(|o| order[..n].contains(o))
+                .map_or(0, open_rows);
         // the last row: a network added by hand (Windows Mobile's Add New)
         let rows = rows.max(1) + 1;
         let card = self.card(f, cx, y, rows);
@@ -1648,6 +1903,23 @@ impl Wireless {
                         Rect::new(MARGIN + WIDE - 120, 0, 120, kit::ROW),
                         ky,
                     );
+                    row += 1;
+                    // its address and name servers (Windows Mobile's
+                    // Network Adapters, kept per network)
+                    let ky = y + 4 + i32::from(row * kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row)) {
+                        kit::row_words(
+                            f,
+                            cx,
+                            r,
+                            12,
+                            b"IP settings",
+                            b"Its address and name servers",
+                            b">",
+                            DIM,
+                        );
+                    }
+                    self.target(Hit::AddrOpen(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
                 }
                 row += 1;
             }
@@ -2064,6 +2336,41 @@ impl Wireless {
             }
             Hit::PingField => {}
             Hit::PingGo => self.ping_go(),
+            Hit::AddrOpen(i) => {
+                let Some(net) = self.nets[usize::from(i)] else {
+                    return Reply::Redraw;
+                };
+                self.addressing = Some(Addressing {
+                    name: net.name,
+                    len: net.len,
+                    by_hand: false,
+                    text: [[0; 15]; 5],
+                    lens: [0; 5],
+                    at: 3,
+                    bad: 0,
+                    saved: false,
+                });
+                self.ask(radio::Ask::WifiAddressOf {
+                    name: net.name,
+                    len: net.len,
+                });
+                self.focus.clear();
+                self.list.top();
+            }
+            Hit::AddrMode => {
+                if let Some(a) = self.addressing.as_mut() {
+                    a.by_hand = !a.by_hand;
+                    a.bad = 0;
+                    a.saved = false;
+                    a.at = if a.by_hand { 0 } else { 3 };
+                }
+            }
+            Hit::AddrField(k) => {
+                if let Some(a) = self.addressing.as_mut() {
+                    a.at = k.min(4);
+                }
+            }
+            Hit::AddrSave => self.addr_save(),
             Hit::Renew => {
                 if self.joined_net().is_some() {
                     self.ask(radio::Ask::WifiRenew);
@@ -2233,6 +2540,10 @@ impl Wireless {
                 self.pinging = None;
                 Reply::Redraw
             }
+            Key::SoftRight if self.addressing.is_some() => {
+                self.addressing = None;
+                Reply::Redraw
+            }
             Key::SoftRight => Reply::Close,
             // Find on layout B's Bluetooth page
             Key::SoftLeft
@@ -2249,7 +2560,8 @@ impl Wireless {
                 if self.pairing.is_none()
                     && self.offer.is_none()
                     && self.joining.is_none()
-                    && self.pinging.is_none() =>
+                    && self.pinging.is_none()
+                    && self.addressing.is_none() =>
             {
                 self.rescan();
                 Reply::Redraw
@@ -2313,7 +2625,7 @@ impl Program for Wireless {
         if self.joining.is_some() {
             return ("", "Cancel");
         }
-        if self.pinging.is_some() {
+        if self.pinging.is_some() || self.addressing.is_some() {
             return ("", "Done");
         }
         if self.pairing.is_some() {
@@ -2345,6 +2657,8 @@ impl Program for Wireless {
             } else {
                 rp_app::Field::Password
             })
+        } else if self.addressing.is_some_and(|a| a.by_hand || a.at >= 3) {
+            Some(rp_app::Field::Number)
         } else {
             self.pinging.map(|_| rp_app::Field::Number)
         }
@@ -2425,6 +2739,13 @@ impl Program for Wireless {
                 y = self.ping_part(f, cx, y);
                 continue;
             }
+            if r == Radio::WiFi && self.addressing.is_some() {
+                if self.layout == Layout::OnePage {
+                    y = self.radio_part(f, cx, y, r);
+                }
+                y = self.addr_part(f, cx, y);
+                continue;
+            }
             if r == Radio::WiFi && self.joining.is_some() {
                 // JOIN's password takes the Wi-Fi page, as pairing does
                 // Bluetooth's
@@ -2483,6 +2804,38 @@ impl Program for Wireless {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if let Event::Key(k) = e {
             return self.key(k);
+        }
+        if let Some(a) = self.addressing.as_mut() {
+            let k = usize::from(a.at.min(4));
+            match e {
+                Event::Char(c) => {
+                    if (a.by_hand || k >= 3)
+                        && usize::from(a.lens[k]) < 15
+                        && (c.is_ascii_digit() || c == b'.')
+                    {
+                        a.text[k][usize::from(a.lens[k])] = c;
+                        a.lens[k] += 1;
+                        a.bad &= !(1 << k) & !BAD_SUBNET;
+                        a.saved = false;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    a.lens[k] = a.lens[k].saturating_sub(1);
+                    a.saved = false;
+                    return Reply::Redraw;
+                }
+                // DONE: the next field, SAVE after the last
+                Event::Done => {
+                    if k < 4 {
+                        a.at += 1;
+                    } else {
+                        self.addr_save();
+                    }
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
         }
         if let Some(p) = self.pinging.as_mut() {
             match e {
@@ -2895,6 +3248,12 @@ impl Wireless {
                 self.details = false;
             }
             radio::Note::WifiInfo(i) => self.info = Some(i),
+            radio::Note::WifiAddress(set) => {
+                if let Some(a) = self.addressing.as_mut() {
+                    a.fill(set);
+                    a.at = if a.by_hand { 0 } else { 3 };
+                }
+            }
             radio::Note::WifiPinged { replies, done } => {
                 if let Some(p) = self.pinging.as_mut() {
                     p.replies = Some(replies);

@@ -54,7 +54,47 @@ pub enum Down {
     Keys,
     /// No address.
     Address(dhcp::Why),
+    /// The address set by hand is another host's (RFC 5227's probe
+    /// answered): not taken.
+    Clash,
 }
+
+/// A network's address set by hand (Windows Mobile's Network Adapters
+/// page, Android's static IP), kept per network: `addr` instead of DHCP,
+/// `dns` instead of the server's (by hand on a DHCP network too). An
+/// address of zeros is none: `addr` by DHCP, no gateway, the server's name
+/// server (flat, as the app's `WifiAddress` and the card's record: copies,
+/// no options to match, R690's room).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Manual {
+    /// The address (zeros: by DHCP).
+    pub addr: Ip,
+    /// The subnet mask.
+    pub mask: Ip,
+    /// The gateway (zeros: none).
+    pub router: Ip,
+    /// Name servers by hand (zeros: the server's).
+    pub dns: [Ip; 2],
+}
+
+impl Manual {
+    /// Whether the address is set by hand.
+    #[must_use]
+    pub fn by_hand(&self) -> bool {
+        self.addr != [0; 4]
+    }
+}
+
+/// Probes for an address set by hand before it is taken (RFC 5227 says
+/// three, one to two seconds apart, then two seconds: tuned for wired
+/// hubs where hosts start together; on a Wi-Fi link an access point
+/// relays a holder's answer in milliseconds, so two, 300 ms apart, then
+/// a second's wait, find a clash in 1.3 s instead of ~6).
+pub const PROBES: u8 = 2;
+/// The gap between probes, ms.
+pub const PROBE_GAP_MS: u64 = 300;
+/// The wait after the last probe, ms.
+pub const PROBE_WAIT_MS: u64 = 1_000;
 
 /// What the caller does.
 #[derive(Debug, PartialEq, Eq)]
@@ -161,6 +201,11 @@ pub struct Session<'a> {
     query: Option<(u16, u16, u64, u64)>,
     /// The next SA Query's transaction ID.
     query_id: u16,
+    /// The network's address and name servers set by hand.
+    manual: Manual,
+    /// Probes sent for the address set by hand and when the last went
+    /// (ms, low 32 bits: only gaps of a second are timed).
+    probing: (u8, u32),
 }
 
 /// A key no frame is checked by (a unicast deauthentication needs none:
@@ -252,6 +297,8 @@ impl<'a> Session<'a> {
             query: None,
             // from the random transaction ID: not guessable from outside
             query_id: (xid >> 16) as u16,
+            manual: Manual::default(),
+            probing: (0, 0),
         });
         s.joining(d, now)
     }
@@ -272,6 +319,12 @@ impl<'a> Session<'a> {
     /// requires them).
     fn pmf(&self) -> bool {
         self.bss.sae_ccmp && self.our_rsn.get(20).is_some_and(|c| c & 0x40 != 0)
+    }
+
+    /// The network's address and name servers set by hand, taken when the
+    /// address is (set before the keys finish: at the join's start).
+    pub fn set_manual(&mut self, m: Manual) {
+        self.manual = m;
     }
 
     /// Whether the address is ours.
@@ -357,6 +410,17 @@ impl<'a> Session<'a> {
                 if let Some(n) = r.reply {
                     return Act::Send(n);
                 }
+                // probing for the address set by hand: another's answer
+                // or claim is a clash, and it isn't taken
+                if let (true, None, Some((snap::ARP, at))) =
+                    (self.manual.by_hand(), dhcp.as_ref(), r.deliver.clone())
+                {
+                    if Arp::parse(&f[at]).is_some_and(|a| a.clashes(self.sta, self.manual.addr)) {
+                        self.phase = Phase::Down(Down::Clash);
+                        return Act::Down(Down::Clash);
+                    }
+                    return Act::Wait;
+                }
                 let (Some(c), Some((snap::IPV4, at))) = (dhcp.as_mut(), r.deliver) else {
                     return Act::Wait;
                 };
@@ -434,6 +498,7 @@ impl<'a> Session<'a> {
                 }
                 Act::Wait
             }
+            Phase::Address { dhcp: None, .. } if self.manual.by_hand() => self.probe(now, out),
             Phase::Address { dhcp: None, .. } => {
                 let mut msg = [0u8; dhcp::MAX_LEN];
                 let (c, d) = Client::start(self.sta, self.xid, self.remembered, now, &mut msg);
@@ -780,9 +845,59 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// The address set by hand: probed for ([`PROBES`]), then taken as a
+    /// lease that never ends.
+    fn probe(&mut self, now: u64, out: &mut [u8]) -> Act {
+        let m = self.manual;
+        let (n, at) = self.probing;
+        let since = u64::from((now as u32).wrapping_sub(at));
+        if n >= PROBES {
+            if since < PROBE_WAIT_MS {
+                return Act::Wait;
+            }
+            let lease = Lease {
+                addr: m.addr,
+                mask: m.mask,
+                router: (m.router != [0; 4]).then_some(m.router),
+                dns: [None; 2],
+                server: [0; 4],
+                secs: 0,
+                t1: 0,
+                t2: 0,
+            };
+            let c = Client::fixed(self.sta, lease, now);
+            let dhcp::State::Bound { lease, .. } = c.state() else {
+                return Act::Wait;
+            };
+            if let Phase::Address { dhcp, .. } = &mut self.phase {
+                *dhcp = Some(c);
+            }
+            return self.bound(lease);
+        }
+        if n > 0 && since < PROBE_GAP_MS {
+            return Act::Wait;
+        }
+        self.probing = (n + 1, now as u32);
+        let mut b = [0u8; arp::LEN];
+        Arp::probe(self.sta, m.addr).write(&mut b);
+        let Phase::Address { link, .. } = &mut self.phase else {
+            return Act::Wait;
+        };
+        match link.send([0xFF; 6], snap::ARP, &b, out) {
+            Ok(l) => Act::Send(l),
+            Err(_) => Act::Wait,
+        }
+    }
+
     /// The address is ours: the link answers for it, the announcement
-    /// goes next tick.
-    fn bound(&mut self, lease: Lease) -> Act {
+    /// goes next tick. Name servers set by hand take the place of the
+    /// server's (at each renewal too).
+    fn bound(&mut self, mut lease: Lease) -> Act {
+        for (d, m) in lease.dns.iter_mut().zip(self.manual.dns) {
+            if m != [0; 4] {
+                *d = Some(m);
+            }
+        }
         let phase = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys));
         self.phase = match phase {
             Phase::Address {

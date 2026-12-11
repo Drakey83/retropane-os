@@ -185,6 +185,33 @@ impl Client {
         (c, d)
     }
 
+    /// An address set by hand (Windows Mobile's Network Adapters page;
+    /// Android's static IP): bound at once to `lease`, which never runs
+    /// out and is never renewed, so everything that reads a lease (CHECK,
+    /// PING, DETAILS) works the same. `lease`'s times and server are set
+    /// here.
+    #[must_use]
+    pub fn fixed(mac: Mac, mut lease: Lease, now: u64) -> Self {
+        lease.server = [0; 4];
+        (lease.secs, lease.t1, lease.t2) = (u32::MAX, u32::MAX, u32::MAX);
+        Self {
+            mac,
+            xid: 0,
+            state: State::Bound {
+                lease,
+                at: now,
+                step: 0,
+                sent: now,
+            },
+        }
+    }
+
+    /// Whether the address was set by hand ([`Self::fixed`]).
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        matches!(self.state, State::Bound { lease, .. } if lease.secs == u32::MAX && lease.server == [0; 4])
+    }
+
     /// Where it stands.
     #[must_use]
     pub fn state(&self) -> State {
@@ -302,6 +329,10 @@ impl Client {
     /// starts over. Nothing unless bound. The lease stays good meanwhile:
     /// with no answer, the usual T1 and T2 follow.
     pub fn renew(&mut self, now: u64, out: &mut [u8]) -> Do {
+        if self.is_fixed() {
+            // no server to ask: an address set by hand is kept as it is
+            return Do::Wait;
+        }
         let State::Bound { lease, at, .. } = self.state else {
             return Do::Wait;
         };

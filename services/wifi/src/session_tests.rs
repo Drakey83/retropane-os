@@ -666,3 +666,117 @@ fn leaving_sends_a_deauthentication_sealed_under_wpa3_and_clear_otherwise() {
     let n = s.leave(&mut out).unwrap();
     assert_eq!((n, out[0], out[1], out[24]), (26, 0xC0, 0, 3));
 }
+
+const SET: Ip = [192, 168, 80, 50];
+
+fn manual() -> Manual {
+    Manual {
+        addr: SET,
+        mask: [255, 255, 255, 0],
+        router: GW,
+        dns: [[9, 9, 9, 9], [0; 4]],
+    }
+}
+
+#[test]
+fn an_address_set_by_hand_is_probed_then_taken_with_its_name_servers() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    s.set_manual(manual());
+    // two probes 300 ms apart, from no address, for the address set
+    for (i, t) in [(0, 1100u64), (1, 1400)] {
+        let Act::Send(n) = s.on_tick(t, &mut out) else {
+            panic!("probe {i}")
+        };
+        let (et, p) = ours(&out, n, None);
+        assert_eq!(et, snap::ARP, "not DHCP: no DISCOVER");
+        let a = Arp::parse(&p).unwrap();
+        assert_eq!((a.op, a.spa, a.tpa, a.sha), (1, [0; 4], SET, STA));
+        assert_eq!(s.on_tick(t + 100, &mut out), Act::Wait);
+    }
+    // our own probe relayed back by the access point is no clash
+    let mut own = [0u8; arp::LEN];
+    Arp::probe(STA, SET).write(&mut own);
+    let a = s.on_frame(
+        &mut data([0xFF; 6], STA, snap::ARP, &own, None),
+        1450,
+        &mut out,
+    );
+    assert_eq!(a, Act::Wait);
+    assert_eq!(
+        s.on_tick(2399, &mut out),
+        Act::Wait,
+        "a second's wait after the last"
+    );
+    let Act::Up(l) = s.on_tick(2400, &mut out) else {
+        panic!("taken")
+    };
+    assert_eq!(
+        (l.addr, l.mask, l.router),
+        (SET, [255, 255, 255, 0], Some(GW))
+    );
+    assert_eq!(
+        l.dns,
+        [Some([9, 9, 9, 9]), None],
+        "the name server set by hand"
+    );
+    assert!(s.up());
+    // announced, then the gateway's "who has" answered for it
+    let Act::Send(n) = s.on_tick(2410, &mut out) else {
+        panic!("no announcement")
+    };
+    let a = Arp::parse(&ours(&out, n, None).1).unwrap();
+    assert_eq!((a.spa, a.tpa), (SET, SET));
+    // never renewed: a day on, nothing to send
+    assert_eq!(s.on_tick(2410 + 86_400_000, &mut out), Act::Wait);
+    assert_eq!(s.renew(2410 + 86_400_001, &mut out), Act::Wait);
+}
+
+#[test]
+fn an_address_set_by_hand_another_host_answers_for_is_a_clash() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    s.set_manual(manual());
+    let Act::Send(_) = s.on_tick(1100, &mut out) else {
+        panic!("probe")
+    };
+    // the holder answers our probe
+    let held = Arp::probe(STA, SET).answer(GW_MAC, SET).unwrap();
+    let mut r = [0u8; arp::LEN];
+    held.write(&mut r);
+    let a = s.on_frame(&mut data(STA, GW_MAC, snap::ARP, &r, None), 1120, &mut out);
+    assert_eq!(a, Act::Down(Down::Clash));
+    assert_eq!(s.down(), Some(Down::Clash));
+    assert!(!s.up());
+}
+
+#[test]
+fn name_servers_set_by_hand_replace_the_servers_on_a_dhcp_network() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    s.set_manual(Manual {
+        dns: [[0; 4], [1, 1, 1, 1]],
+        ..Manual::default()
+    });
+    let Act::Send(n) = s.on_tick(1100, &mut out) else {
+        panic!("no DISCOVER")
+    };
+    let (t, discover) = ours(&out, n, None);
+    assert_eq!(t, snap::IPV4, "by DHCP");
+    let ack = dhcp_ack(&discover);
+    let a = s.on_frame(
+        &mut data([0xFF; 6], GW_MAC, snap::IPV4, &ack, None),
+        1110,
+        &mut out,
+    );
+    let Act::Up(l) = a else { panic!("{a:?}") };
+    assert_eq!(l.addr, LEASED);
+    assert_eq!(
+        l.dns,
+        [Some(GW), Some([1, 1, 1, 1])],
+        "the server's first, ours second"
+    );
+}

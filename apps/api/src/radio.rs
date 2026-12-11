@@ -138,6 +138,24 @@ pub enum Ask {
     /// Check the connection (the owner, 2026-12-11): the router pinged, a
     /// name looked up, the internet pinged; [`Note::WifiChecked`] follows.
     WifiCheck,
+    /// Network `name`'s address and name servers (Windows Mobile's IP
+    /// Address and Name Servers): kept for it, taken at once if it is
+    /// joined (it is joined again).
+    WifiAddress {
+        /// The network's name.
+        name: [u8; 32],
+        /// Its length.
+        len: u8,
+        /// The settings.
+        set: WifiAddress,
+    },
+    /// Network `name`'s settings, for its page: [`Note::WifiAddress`].
+    WifiAddressOf {
+        /// The network's name.
+        name: [u8; 32],
+        /// Its length.
+        len: u8,
+    },
     /// The owner's answer to [`Note::FileOffered`]: keep the file, or not
     /// (R677).
     FileAnswer(bool),
@@ -182,6 +200,19 @@ impl core::fmt::Debug for Ask {
             Ask::WifiRenew => f.write_str("WifiRenew"),
             Ask::WifiPing([a, b, c, d]) => write!(f, "WifiPing({a}.{b}.{c}.{d})"),
             Ask::WifiCheck => f.write_str("WifiCheck"),
+            Ask::WifiAddress { name: n, len, set } => write!(
+                f,
+                "WifiAddress(\"{}\", {})",
+                name(&n, len),
+                if set.by_hand {
+                    "set by hand"
+                } else {
+                    "by DHCP"
+                }
+            ),
+            Ask::WifiAddressOf { name: n, len } => {
+                write!(f, "WifiAddressOf(\"{}\")", name(&n, len))
+            }
             Ask::FileAnswer(yes) => write!(f, "FileAnswer({yes})"),
         }
     }
@@ -190,6 +221,23 @@ impl core::fmt::Debug for Ask {
 /// The longest file name a [`Note::FileOffered`] carries (a longer one is
 /// cut, its end kept: the extension says what it is).
 pub const FILE_NAME: usize = 48;
+
+/// A network's address and name servers (Windows Mobile's Network
+/// Adapters page; ours kept per network). An address of zeros is none: no
+/// gateway, or the server's name server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WifiAddress {
+    /// The address set by hand (else by DHCP).
+    pub by_hand: bool,
+    /// The address.
+    pub addr: [u8; 4],
+    /// The subnet mask.
+    pub mask: [u8; 4],
+    /// The gateway.
+    pub router: [u8; 4],
+    /// The name servers (by hand on a DHCP network too).
+    pub dns: [[u8; 4]; 2],
+}
 
 /// The joined network's details.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -242,6 +290,8 @@ pub enum WifiWhy {
     NotKept,
     /// No key on the card to seal it with.
     NoKey,
+    /// The address set by hand is another device's: not taken.
+    Clash,
 }
 
 /// One echo of a ping.
@@ -369,6 +419,8 @@ pub enum Note {
     /// and Config, Windows Mobile's adapter settings): told on joining
     /// and on [`Ask::WifiInfo`].
     WifiInfo(WifiInfo),
+    /// A network's address and name servers ([`Ask::WifiAddressOf`]).
+    WifiAddress(WifiAddress),
     /// A ping's answers so far ([`Ask::WifiPing`]); `done` once all four
     /// are in.
     WifiPinged {

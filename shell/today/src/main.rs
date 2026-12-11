@@ -3785,7 +3785,9 @@ mod image {
             | Ask::WifiForget { .. }
             | Ask::WifiInfo
             | Ask::WifiRenew
-            | Ask::WifiPing(_) => {}
+            | Ask::WifiPing(_)
+            | Ask::WifiAddress { .. }
+            | Ask::WifiAddressOf { .. } => {}
         }
     }
 

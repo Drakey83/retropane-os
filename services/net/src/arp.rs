@@ -47,6 +47,22 @@ impl Arp {
         Self::request(sha, spa, spa)
     }
 
+    /// A probe for `tpa` (RFC 5227 §2.1.1): a request from no address,
+    /// asking whether anyone holds `tpa` before we take it.
+    #[must_use]
+    pub fn probe(sha: Mac, tpa: Ip) -> Self {
+        Self::request(sha, [0; 4], tpa)
+    }
+
+    /// Whether this packet, heard while probing for `addr` from `me`,
+    /// says another host holds or wants `addr` (RFC 5227 §2.1.1: it is
+    /// the sender, or another's probe asks for it).
+    #[must_use]
+    pub fn clashes(&self, me: Mac, addr: Ip) -> bool {
+        self.sha != me
+            && (self.spa == addr || (self.op == 1 && self.spa == [0; 4] && self.tpa == addr))
+    }
+
     /// The reply to this request from `(sha, spa)`, if it asks for `spa`.
     #[must_use]
     pub fn answer(&self, sha: Mac, spa: Ip) -> Option<Self> {

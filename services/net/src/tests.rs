@@ -1295,3 +1295,63 @@ mod dns {
         }
     }
 }
+
+#[test]
+fn an_address_set_by_hand_is_bound_at_once_and_never_renewed_or_ended() {
+    let lease = dhcp::Lease {
+        addr: ME,
+        mask: [255, 255, 255, 0],
+        router: Some(GW),
+        dns: [Some([9, 9, 9, 9]), None],
+        server: GW,
+        secs: 60,
+        t1: 30,
+        t2: 50,
+    };
+    let mut c = Client::fixed(MAC, lease, 1_000);
+    assert!(c.is_fixed());
+    let State::Bound { lease: l, .. } = c.state() else {
+        panic!("bound at once")
+    };
+    assert_eq!(
+        (l.addr, l.mask, l.router, l.dns),
+        (ME, lease.mask, Some(GW), lease.dns)
+    );
+    assert_eq!((l.server, l.secs), ([0; 4], u32::MAX), "no server, no end");
+    let mut out = [0u8; 400];
+    // years pass: nothing sent, never expired
+    assert_eq!(c.on_tick(1_000 + 400 * 24 * 3_600_000, &mut out), Do::Wait);
+    assert_eq!(c.renew(5_000, &mut out), Do::Wait, "RENEW keeps it as set");
+    assert!(matches!(c.state(), State::Bound { step: 0, .. }));
+    // a leased client is not fixed
+    let (c, _) = Client::start(MAC, 5, None, 0, &mut out);
+    assert!(!c.is_fixed());
+}
+
+#[test]
+fn a_probe_asks_from_no_address_and_a_clash_is_told_from_our_own_echo() {
+    let other: Mac = [0x02, 0, 0, 0, 0, 9];
+    let p = arp::Arp::probe(MAC, ME);
+    assert_eq!((p.op, p.spa, p.tpa, p.sha), (1, [0; 4], ME, MAC));
+    // our own probe heard back (an access point echoes broadcasts): no clash
+    assert!(!p.clashes(MAC, ME));
+    // another host answering for it, or announcing it: a clash
+    // the host holding it answers our probe (as our stack does for ours),
+    // and that answer is the clash
+    let held = p.answer(other, ME).expect("a holder answers a probe");
+    assert!(held.clashes(MAC, ME));
+    let reply = arp::Arp {
+        op: 2,
+        sha: other,
+        spa: ME,
+        tha: MAC,
+        tpa: [0; 4],
+    };
+    assert!(reply.clashes(MAC, ME));
+    assert!(arp::Arp::announce(other, ME).clashes(MAC, ME));
+    // another host probing for the same address at the same time: a clash
+    assert!(arp::Arp::probe(other, ME).clashes(MAC, ME));
+    // anything about another address: none
+    assert!(!arp::Arp::request(other, GW, [192, 168, 80, 99]).clashes(MAC, ME));
+    assert!(!arp::Arp::probe(other, GW).clashes(MAC, ME));
+}

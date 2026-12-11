@@ -299,6 +299,33 @@ impl Wifi {
         );
     }
 
+    /// The address file read into the network scratch (`None`: not on
+    /// the card).
+    fn read_manual<'r>(
+        room: &'r mut [u8],
+        files: &mut dyn Files,
+    ) -> (&'r mut [u8; rp_wifi::manual::FILE], Option<usize>) {
+        let r = &mut room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+        let n = files.read(rp_wifi::manual::PATH, &mut r[..=rp_wifi::manual::FILE]);
+        let f = <&mut [u8; rp_wifi::manual::FILE]>::try_from(&mut r[..rp_wifi::manual::FILE]);
+        let Ok(f) = f else {
+            unreachable!("NET_ROOM holds the file")
+        };
+        if n.is_none() {
+            f.fill(0);
+        }
+        (f, n)
+    }
+
+    /// Network `name`'s address and name servers kept on the card.
+    #[inline(never)]
+    fn manual_of(&mut self, files: &mut dyn Files, name: &[u8]) -> rp_wifi::session::Manual {
+        let (f, n) = Self::read_manual(&mut self.room, files);
+        n.map_or_else(Default::default, |n| {
+            rp_wifi::manual::find(&f[..n.min(rp_wifi::manual::FILE)], tag(name))
+        })
+    }
+
     /// Whether the chip is powered and up.
     #[optimize(size)]
     pub fn on(&self) -> bool {
@@ -365,6 +392,12 @@ impl Wifi {
             }
             Ask::WifiForget { name, len } => {
                 let n = name_of(&name[..usize::from(len).min(32)]);
+                // its address settings forgotten with it
+                let (f, got) = Self::read_manual(&mut self.room, files);
+                if got == Some(rp_wifi::manual::FILE) && rp_wifi::manual::remove(f, tag(named(&n)))
+                {
+                    let _ = files.write(rp_wifi::manual::PATH, f);
+                }
                 if self.bss.as_ref().is_some_and(|b| b.name() == named(&n)) {
                     self.leave(note);
                     self.phase = Phase::Rest { until: u64::MAX };
@@ -409,6 +442,32 @@ impl Wifi {
                     done: true,
                 }),
             },
+            Ask::WifiAddressOf { name, len } => {
+                let m = self.manual_of(files, &name[..usize::from(len).min(32)]);
+                note(Note::WifiAddress(address_of(m)));
+            }
+            Ask::WifiAddress { name, len, set } => {
+                let name = &name[..usize::from(len).min(32)];
+                let (f, n) = Self::read_manual(&mut self.room, files);
+                // a file of the wrong length is started again, not kept
+                if n.is_some_and(|n| n != rp_wifi::manual::FILE) {
+                    f.fill(0);
+                }
+                rp_wifi::manual::put(f, tag(name), manual_from(set));
+                // (the ask itself is logged above, by hand or not)
+                if !files.write(rp_wifi::manual::PATH, f) {
+                    let _ = writeln!(RunLog, "wi-fi: the address NOT kept: the card refused");
+                    note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
+                }
+                // joined to it (or joining): joined again, so it takes hold
+                // at once (Windows Mobile asked for a soft reset)
+                if self.bss.as_ref().is_some_and(|b| b.name() == name) {
+                    self.leave(note);
+                    if self.radio.is_some() {
+                        self.phase = Phase::Rest { until: now };
+                    }
+                }
+            }
             Ask::WifiRenew => {
                 if let (Some(r), Some(s)) = (self.radio.as_mut(), self.session.as_mut()) {
                     let at = self.room.len() - MAX_FRAME;
@@ -975,6 +1034,12 @@ impl Wifi {
             now,
             out,
         );
+        // its address and name servers set by hand, if any (taken when
+        // the keys are agreed: before any frame of the address's)
+        let m = self.manual_of(files, bss.name());
+        if let Some(s) = self.session.as_mut() {
+            s.set_manual(m);
+        }
         self.bss = Some(bss);
         self.joined_at = None;
         self.join_at = now;
@@ -1123,6 +1188,13 @@ impl Wifi {
                     if wrong {
                         note(Note::WifiRefused(rp_app::radio::WifiWhy::WrongPassword));
                     }
+                    // the address set by hand is another device's: said,
+                    // and not taken again every 5 s
+                    let clash = d == rp_wifi::session::Down::Clash;
+                    if clash {
+                        note(Note::WifiRefused(rp_app::radio::WifiWhy::Clash));
+                    }
+                    let wrong = wrong || clash;
                     self.phase = Phase::Rest {
                         until: if wrong { u64::MAX } else { now + RETRY_MS },
                     };
@@ -1182,7 +1254,31 @@ pub fn is_wifi(a: Ask) -> bool {
             | Ask::WifiInfo
             | Ask::WifiRenew
             | Ask::WifiPing(_)
+            | Ask::WifiAddress { .. }
+            | Ask::WifiAddressOf { .. }
     )
+}
+
+/// Settings kept, as the app reads them (both flat, zeros none).
+fn address_of(m: rp_wifi::session::Manual) -> rp_app::radio::WifiAddress {
+    rp_app::radio::WifiAddress {
+        by_hand: m.by_hand(),
+        addr: m.addr,
+        mask: m.mask,
+        router: m.router,
+        dns: m.dns,
+    }
+}
+
+/// The app's settings as kept: by DHCP, the address part zeroed.
+fn manual_from(a: rp_app::radio::WifiAddress) -> rp_wifi::session::Manual {
+    let h = |ip: [u8; 4]| if a.by_hand { ip } else { [0; 4] };
+    rp_wifi::session::Manual {
+        addr: h(a.addr),
+        mask: h(a.mask),
+        router: h(a.router),
+        dns: a.dns,
+    }
 }
 
 /// `a` kept for Wi-Fi.

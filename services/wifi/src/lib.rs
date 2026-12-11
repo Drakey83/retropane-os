@@ -286,6 +286,7 @@ impl Link {
     }
 }
 
+pub mod manual;
 pub mod radio;
 pub mod session;
 

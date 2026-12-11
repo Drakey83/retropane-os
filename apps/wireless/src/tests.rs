@@ -1573,3 +1573,133 @@ fn a_network_added_by_hand_types_its_name_then_its_password_and_may_be_hidden() 
         "{a:?}"
     );
 }
+
+#[test]
+fn ip_settings_open_from_a_network_fill_from_the_os_check_and_save() {
+    let mut w = joined_home(Layout::OnePage);
+    asks(&mut w);
+    // the joined network's row, open: IP SETTINGS under it, by D-pad too
+    let home = (0..NETS as u8)
+        .find(|&i| w.nets[usize::from(i)].is_some_and(|n| n.joined))
+        .unwrap();
+    w.open = Some(home);
+    let seen = walk(&mut w);
+    assert!(seen.contains(&Hit::AddrOpen(home)), "{seen:?}");
+    tap_hit(&mut w, Hit::AddrOpen(home));
+    let Some(radio::Ask::WifiAddressOf { name, len }) = asks(&mut w).first().copied() else {
+        panic!("the settings asked of the OS")
+    };
+    assert_eq!(&name[..usize::from(len)], b"Home");
+    assert_eq!(w.softkeys(), ("", "Done"));
+    // by DHCP with a name server by hand: only the name servers typed
+    w.radio_note(radio::Note::WifiAddress(radio::WifiAddress {
+        dns: [[9, 9, 9, 9], [0; 4]],
+        ..Default::default()
+    }));
+    let a = w.addressing.unwrap();
+    assert!(!a.by_hand);
+    assert_eq!(a.field(3), b"9.9.9.9");
+    assert_eq!(a.at, 3);
+    let seen = walk(&mut w);
+    assert!(seen.contains(&Hit::AddrMode) && seen.contains(&Hit::AddrSave));
+    assert!(
+        !seen.contains(&Hit::AddrField(0)),
+        "the address is the router's"
+    );
+    assert!(seen.contains(&Hit::AddrField(4)));
+    // set by hand: a bad mask and an off-subnet gateway are said, not sent
+    tap_hit(&mut w, Hit::AddrMode);
+    assert_eq!(w.addressing.unwrap().at, 0);
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Number));
+    type_in(&mut w, b"192.168.1.50");
+    w.event(Event::Done, &ctx());
+    type_in(&mut w, b"255.0.255.0");
+    w.event(Event::Done, &ctx());
+    type_in(&mut w, b"192.168.2.1");
+    tap_hit(&mut w, Hit::AddrSave);
+    assert!(asks(&mut w).is_empty());
+    assert_eq!(w.addressing.unwrap().bad, 2, "the mask");
+    assert_eq!(w.addressing.unwrap().at, 1, "the first bad field next");
+    for _ in 0..15 {
+        w.event(Event::Delete, &ctx());
+    }
+    type_in(&mut w, b"255.255.255.0");
+    tap_hit(&mut w, Hit::AddrSave);
+    assert!(asks(&mut w).is_empty());
+    assert_eq!(w.addressing.unwrap().bad, BAD_SUBNET | 4, "the gateway");
+    draw(&mut w);
+    tap_hit(&mut w, Hit::AddrField(2));
+    for _ in 0..15 {
+        w.event(Event::Delete, &ctx());
+    }
+    type_in(&mut w, b"192.168.1.1");
+    // DONE through the rest saves after the last field
+    w.event(Event::Done, &ctx());
+    w.event(Event::Done, &ctx());
+    w.event(Event::Done, &ctx());
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::WifiAddress {
+            name,
+            len,
+            set: radio::WifiAddress {
+                by_hand: true,
+                addr: [192, 168, 1, 50],
+                mask: [255, 255, 255, 0],
+                router: [192, 168, 1, 1],
+                dns: [[9, 9, 9, 9], [0; 4]],
+            },
+        }]
+    );
+    assert!(w.addressing.unwrap().saved);
+    draw(&mut w);
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert!(w.addressing.is_none());
+}
+
+#[test]
+fn an_address_set_by_hand_needs_an_address_and_mask_and_not_the_subnets_ends() {
+    let mut a = Addressing {
+        name: [0; 32],
+        len: 0,
+        by_hand: true,
+        text: [[0; 15]; 5],
+        lens: [0; 5],
+        at: 0,
+        bad: 0,
+        saved: false,
+    };
+    let set = |a: &mut Addressing, k: usize, t: &[u8]| {
+        a.text[k][..t.len()].copy_from_slice(t);
+        a.lens[k] = t.len() as u8;
+    };
+    assert_eq!(a.read(), Err(3), "blank address and mask");
+    set(&mut a, 0, b"10.0.0.0");
+    set(&mut a, 1, b"255.0.0.0");
+    assert_eq!(a.read(), Err(1), "the subnet's own address");
+    set(&mut a, 0, b"10.255.255.255");
+    assert_eq!(a.read(), Err(1), "its broadcast");
+    set(&mut a, 0, b"10.1.2.3");
+    let ok = a.read().unwrap();
+    assert_eq!(
+        (ok.addr, ok.router, ok.dns),
+        ([10, 1, 2, 3], [0; 4], [[0; 4]; 2]),
+        "no gateway: fine"
+    );
+    set(&mut a, 2, b"10.1.2.3");
+    assert_eq!(a.read(), Err(BAD_SUBNET | 4), "the gateway is not us");
+    set(&mut a, 3, b"1.1.1");
+    set(&mut a, 2, b"10.9.9.9");
+    assert_eq!(a.read(), Err(8), "a bad name server");
+    // automatic: the address fields aren't read at all
+    a.by_hand = false;
+    set(&mut a, 0, b"junk");
+    set(&mut a, 3, b"1.1.1.1");
+    assert_eq!(
+        a.read(),
+        Ok(radio::WifiAddress {
+            dns: [[1, 1, 1, 1], [0; 4]],
+            ..Default::default()
+        })
+    );
+}
