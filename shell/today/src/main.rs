@@ -3276,6 +3276,9 @@ mod image {
         /// until the owner answers (the Wireless app opened for it may not
         /// be up yet when it first comes).
         file_note: Option<rp_app::radio::Note>,
+        /// Wi-Fi's state as last logged told to the radio (R673; the card
+        /// log says what the coexistence settled on).
+        air_logged: Option<Option<u8>>,
     }
 
     static BT: rt::Slot<Bt> = rt::Slot::new();
@@ -3422,6 +3425,7 @@ mod image {
                 hs_idle: None,
                 share_work: share_work,
                 file_note: None,
+                air_logged: None,
             })
         })
     }
@@ -6890,8 +6894,15 @@ mod image {
             // the two radios on one band (R673): each told of the other,
             // once per change (Bluetooth's commands sent from its poll)
             if let Some(b) = bt.as_deref_mut() {
-                b.svc
-                    .wifi_air(wifi.as_deref().and_then(crate::oswifi::Wifi::air));
+                let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
+                b.svc.wifi_air(air);
+                if b.port.is_none() {
+                    b.air_logged = None;
+                } else if b.svc.wifi_told() && b.air_logged != Some(air) {
+                    b.air_logged = Some(air);
+                    // None: Wi-Fi off; Some(0): on, no channel; Some(c)
+                    let _ = writeln!(RunLog, "bluetooth: told Wi-Fi {air:?} at {now_ms} ms");
+                }
             }
             if let Some(w) = wifi.as_mut() {
                 w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
