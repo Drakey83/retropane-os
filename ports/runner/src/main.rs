@@ -1463,6 +1463,7 @@ mod image {
     fn headset_up(
         uart: &mut impl Write,
         mem: &'static mut [u8],
+        hold: &'static mut [u8],
         h: rp_bt::handover::Handed,
     ) -> Option<&'static mut Headset<'static, super::btline::BtLine>> {
         let Some(line) = super::btline::BtLine::adopt() else {
@@ -1480,7 +1481,7 @@ mod image {
         };
         let stream = HS_STREAM.put_with(move || stream)?;
         let hs = HEADSET.put_with(move || {
-            Headset::new(sound, line, h, stream, rt::hand_back).expect("44.1 kHz stream")
+            Headset::new(sound, line, h, stream, hold, rt::hand_back).expect("44.1 kHz stream")
         })?;
         let _ = writeln!(
             uart,
@@ -2114,8 +2115,11 @@ mod image {
         let headset = match (handed, scratch.take(), memory_for(SOUND_FOR.0, SOUND_FOR.1)) {
             (Some(h), Some(ram), Some(bytes)) => {
                 let (mem, rest) = ram.split_at_mut(bytes.next_multiple_of(32));
+                // R699: the packets held for the radio beside it
+                let (hold, rest) =
+                    rest.split_at_mut(rp_port::headset::HELD * rp_port::headset::SLOT);
                 scratch = Some(rest);
-                headset_up(&mut uart, mem, h)
+                headset_up(&mut uart, mem, hold, h)
             }
             (_, ram, _) => {
                 scratch = ram;

@@ -89,7 +89,15 @@ fn the_game_s_mix_reaches_the_headset_at_its_pace_carrying_on_its_numbers() {
         frees: true,
         ..Radio::default()
     };
-    let mut hs = Headset::new(sound, &mut radio, h, &mut stream, |_| true).unwrap();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
     hs.open(44_100, 2, 0).unwrap();
     let pcm = tone(44_100 * 5);
     let mut fed = 0;
@@ -136,14 +144,24 @@ fn a_full_radio_drops_never_waits_and_the_headset_s_signal_stops_it() {
     let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
     // a radio that never frees its buffers: six for media, then drops
     let mut radio = Radio::default();
-    let mut hs = Headset::new(sound, &mut radio, h, &mut stream, |_| true).unwrap();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
     hs.open(44_100, 2, 0).unwrap();
     let pcm = tone(4_410);
     hs.write(&pcm, 0).unwrap();
     for ms in (0..=500u32).step_by(10) {
         hs.pump(ms);
     }
-    assert!(hs.media().dropped > 0);
+    // held until the hold is full, then the oldest dropped (R699)
+    assert_eq!(usize::from(hs.held_most), HELD);
+    assert!(hs.dropped > 0);
     let sent = radio_count(&hs);
     // the headset suspends: the music stops at once, nothing more sent
     hs.line
@@ -194,5 +212,62 @@ fn a_rate_the_engine_can_t_pace_is_refused() {
     // (the encoder built for 44.1 kHz: the record's rate is what's checked)
     let mut stream = Stream::new(&handed().sbc, h.mtu, h.ssrc).unwrap();
     let mut radio = Radio::default();
-    assert!(Headset::new(sound, &mut radio, h, &mut stream, |_| true).is_none());
+    assert!(
+        Headset::new(
+            sound,
+            &mut radio,
+            h,
+            &mut stream,
+            std::vec![0u8; HELD * SLOT].leak(),
+            |_| true
+        )
+        .is_none()
+    );
+}
+
+/// R699 (kit os-0018: Half-Life dropped 43% of its packets for a full
+/// radio): a game whose frames come 50 ms apart, the radio freeing its
+/// buffers only after each, sends every packet, in order, none dropped.
+#[test]
+fn slow_frames_and_a_late_radio_lose_no_packet() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio::default();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100);
+    let mut put = 0;
+    let mut freed_to = 0;
+    for ms in (0..=1_000u32).step_by(50) {
+        put += hs.write(&pcm[put.min(pcm.len())..], ms).unwrap_or(0) as usize * 2;
+        hs.pump(ms);
+        // the frame's end: the radio frees what it was given
+        let now = radio_count(&hs);
+        let n = u16::try_from(now - freed_to).unwrap();
+        if n > 0 {
+            let [lo, hi] = n.to_le_bytes();
+            hs.line
+                .inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, lo, hi]);
+            freed_to = now;
+        }
+    }
+    assert_eq!(hs.dropped, 0, "nothing dropped");
+    assert!(hs.held_most > 0, "the bursts were held, not lost");
+    assert!(
+        hs.media().sent > 30,
+        "a second of music sent: {}",
+        hs.media().sent
+    );
 }

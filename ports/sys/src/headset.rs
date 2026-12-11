@@ -41,6 +41,14 @@ pub trait Line {
 /// The longest H4 packet built or read here.
 const PACKET: usize = 512;
 
+/// A held packet's room: A2DP's largest media packet (an L2CAP MTU of up
+/// to 1,005; the A50's 895) and its length.
+pub const SLOT: usize = 1_024;
+/// Packets held for the radio (R699): about 200 ms of music at bitpool 28,
+/// longer than any slow frame of the game's. The hold's bytes are the
+/// caller's ([`Headset::new`]'s `hold`, `HELD * SLOT`), kept off the stack.
+pub const HELD: usize = 16;
+
 /// The game's sound into a handed headset stream.
 pub struct Headset<'a, L: Line> {
     sound: Sound<'a, SoftRing>,
@@ -56,6 +64,21 @@ pub struct Headset<'a, L: Line> {
     back: fn(&[u8]) -> bool,
     /// The play judged as it goes, for the headset's learned level (M6c).
     judge: rp_bt::a2dp::level::Judge,
+    /// Packets encoded while the radio's buffers were full, oldest first,
+    /// sent as it frees them (R699: kit os-0018's Half-Life dropped 986 of
+    /// 2,297 packets, 43%, for a full radio: each slow frame of the game's
+    /// brought a burst the radio's 6 buffers couldn't take at once, the
+    /// cuts the owner heard). The headset's own buffer plays a late packet
+    /// whole; a dropped one is a gap.
+    held: &'a mut [u8],
+    held_len: [u16; HELD],
+    /// The first held and how many.
+    held_at: u8,
+    held_n: u8,
+    /// The most held at once.
+    pub held_most: u8,
+    /// Packets dropped with the hold full.
+    pub dropped: u32,
 }
 
 impl<'a, L: Line> Headset<'a, L> {
@@ -70,8 +93,12 @@ impl<'a, L: Line> Headset<'a, L> {
         line: L,
         h: Handed,
         stream: &'a mut Stream,
+        hold: &'a mut [u8],
         back: fn(&[u8]) -> bool,
     ) -> Option<Self> {
+        if hold.len() < HELD * SLOT {
+            return None;
+        }
         // 44.1 kHz (A2DP's 0x20) and the engine's pace
         if h.sbc.freq_mode & 0xF0 != 0x20 {
             return None;
@@ -93,6 +120,12 @@ impl<'a, L: Line> Headset<'a, L> {
             frames: 0,
             back,
             judge: rp_bt::a2dp::level::Judge::default(),
+            held: hold,
+            held_len: [0; HELD],
+            held_at: 0,
+            held_n: 0,
+            held_most: 0,
+            dropped: 0,
         })
     }
 
@@ -124,6 +157,19 @@ impl<'a, L: Line> Headset<'a, L> {
         while let Some(n) = self.line.packet(&mut self.out) {
             self.media.heard(&self.out[..n.min(PACKET)]);
         }
+        // what was held goes first, as the radio freed buffers
+        while self.held_n > 0 {
+            let k = usize::from(self.held_at);
+            let len = usize::from(self.held_len[k]);
+            if !self.media.fits(len) {
+                break;
+            }
+            let line = &mut self.line;
+            let buf = &self.held[k * SLOT..k * SLOT + len];
+            self.media.send(buf, &mut self.out, &mut |b| line.send(b));
+            self.held_at = (self.held_at + 1) % HELD as u8;
+            self.held_n -= 1;
+        }
         let (ring, dma) = self.sound.ring_and_dma();
         if dma.piece() == 0 {
             // not started: the clock starts with it
@@ -141,6 +187,14 @@ impl<'a, L: Line> Headset<'a, L> {
             &mut self.out,
             &mut *self.stream,
         );
+        let (held, held_len, held_at, held_n, held_most, gone) = (
+            &mut *self.held,
+            &mut self.held_len,
+            &mut self.held_at,
+            &mut self.held_n,
+            &mut self.held_most,
+            &mut self.dropped,
+        );
         // the play judged: the radio full while music was due, and what a
         // full radio dropped (its share of the frames fed)
         let full = media.room() == 0;
@@ -149,9 +203,29 @@ impl<'a, L: Line> Headset<'a, L> {
             if media.stop().is_none() {
                 stream.push(pcm, &mut |p| {
                     packets += 1;
-                    if !media.send(p, out, &mut |b| line.send(b)) {
-                        dropped += 1;
+                    // in order: straight out only when nothing is held
+                    if *held_n == 0 && media.fits(p.len()) {
+                        media.send(p, out, &mut |b| line.send(b));
+                        return;
                     }
+                    if p.len() > SLOT {
+                        dropped += 1;
+                        *gone += 1;
+                        return;
+                    }
+                    if usize::from(*held_n) == HELD {
+                        // the hold full: the oldest goes (the music keeps
+                        // its place, a gap rather than a growing delay)
+                        *held_at = (*held_at + 1) % HELD as u8;
+                        *held_n -= 1;
+                        dropped += 1;
+                        *gone += 1;
+                    }
+                    let k = (usize::from(*held_at) + usize::from(*held_n)) % HELD;
+                    held[k * SLOT..k * SLOT + p.len()].copy_from_slice(p);
+                    held_len[k] = p.len() as u16;
+                    *held_n += 1;
+                    *held_most = (*held_most).max(*held_n);
                 });
             }
         });
@@ -200,10 +274,11 @@ impl<L: Line> Voice for Headset<'_, L> {
         let m = &self.media;
         let _ = writeln!(
             out,
-            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped for a full radio, {} buffers freed, stopped: {:?}",
+            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped (the hold of {HELD} full), {} held at most for the radio, {} buffers freed, stopped: {:?}",
             self.frames,
             m.sent,
-            m.dropped,
+            self.dropped,
+            self.held_most,
             m.freed,
             m.stop()
         );

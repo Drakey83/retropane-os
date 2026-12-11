@@ -297,6 +297,15 @@ impl Media {
         }
     }
 
+    /// Whether a media packet of `len` bytes would go now: the music not
+    /// stopped and a radio buffer for each of its pieces ([`Self::send`]
+    /// without the drop, for a caller that holds what can't go yet).
+    #[must_use]
+    pub fn fits(&self, len: usize) -> bool {
+        let pieces = acl::pieces(len, usize::from(self.h.acl_max));
+        self.h.stop.is_none() && pieces > 0 && pieces <= usize::from(self.room())
+    }
+
     /// One media packet (RTP and SBC, the stream's) sent in the radio's
     /// pieces through `emit` (each an H4 packet, built in `out`), only if
     /// the radio has a buffer for every piece; else dropped and counted,
