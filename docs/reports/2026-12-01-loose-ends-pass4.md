@@ -1361,3 +1361,10 @@ Bluetooth and Wi-Fi lines (1b2e6652); `cargo xtask ci` passed on it
 `backup/main-2026-12-06` pushed to it from e404a89a, the remote confirmed
 at 1b2e6652028a for all three. This record and the 07:26 one go out with
 the next push.
+
+**Merge record, 2026-12-11 09:28 CST.** On the owner's "Yes, push it":
+the roadmap's gate count brought to 2026-12-11 (0a0ae9a2, with the 07:26
+and 08:22 records); `cargo xtask ci` passed on it (clean, in the CI
+checkout); `main`, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`
+pushed to it from 1b2e6652, the remote confirmed at 0a0ae9a20329 for all
+three. This record goes out with the next push.
