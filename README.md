@@ -28,14 +28,20 @@ and icon packs are swappable from the SD or CF card.
 - **Zero extra hardware:** an X51v, its stock USB cradle, the SD card already in
   it, and a PC. It boots from the SD card and overwrites nothing.
 
-> **Status: Phase 2 (kernel).** No usable OS yet. RetroPane boots on the real
-> X51v from the SD card, and a resident loader takes new builds over USB.
-> The display, SD and SDHC cards (32 GB tested), CompactFlash (as the PC's
-> second drive), USB, touch and the backlight work on the device; audio and
-> keys work in the emulator, with device runs next. The kernel runs processes
-> with protected memory, demand paging,
-> compressed RAM and fast message passing in the emulator. See the
-> [roadmap](docs/ROADMAP.md).
+> **Status (2026-12-11): pre-alpha, not yet for everyday use.** RetroPane
+> boots on the real X51v from the SD card, and a resident loader takes new
+> builds over USB. The whole OS runs from the card in test kits: the Today
+> screen in its Modern and Classic looks, the organiser apps, wallpapers,
+> and Half-Life in Game Mode (in the low-to-mid 20s fps on the X51v so far;
+> the goal is 45 on average). Shown on the device with our own drivers:
+> the display and 2D/3D engine, SD and SDHC cards (32 GB tested),
+> CompactFlash, USB, touch, the backlight and sound; Wi-Fi joining a
+> WPA3 network (2026-12-09) and Bluetooth playing music to a headset and
+> reading a PS4 controller (2026-12-10), each from its own test image.
+> Wi-Fi and Bluetooth from inside the OS, and Half-Life's sound in a
+> headset, pass in the emulator and are in the next device kit. The kernel
+> runs processes with protected memory, demand paging, compressed RAM and
+> fast message passing. See the [roadmap](docs/ROADMAP.md).
 
 <img src="docs/img/emulator-boot-log.png" width="160" alt="RetroPane 26 boot log on the emulated X51v screen">
 
