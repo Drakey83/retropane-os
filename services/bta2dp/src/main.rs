@@ -1234,7 +1234,6 @@ mod image {
         let (mut push_us, mut send_us) = (0u64, 0u64);
         let (mut low, mut high) = (u8::MAX, 0u8);
         let mut behind_max = 0u64;
-        let t0 = rt::ticks();
         let song = s.song;
         // the song's whole 4 s pieces, at most 15 (60 s)
         let song_pieces = song.map_or(0, |p| (p.len() / 4 / PIECE as usize).min(PIECES - 2));
@@ -1286,7 +1285,12 @@ mod image {
             );
         }
         let song_level = s.level_at;
-        s.t_start = rt::ticks();
+        // the music's clock starts here, after every card read: bta2dp-0047
+        // and -0048 started it before the learned level's read (about
+        // 300 ms), so the first note was 313 ms behind and that much of
+        // the chime skipped on a perfect link, and learned as the level's
+        let t0 = rt::ticks();
+        s.t_start = t0;
         let mut piece_wait = s.host.wait_us;
         // whether the song is above the safe level (the safety net's
         // concern), and the piece's longest lag
