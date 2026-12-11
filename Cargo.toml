@@ -172,6 +172,9 @@ debug = true
 [profile.dev]
 panic = "abort"
 
+# Not "z" (tried 2026-12-11 on rp-pim, rp-hid, rp-drv-cpld): at "z" LLVM
+# calls ARM's unaligned-access helpers (__aeabi_uread4/8, __aeabi_uwrite4),
+# which compiler_builtins doesn't give this target, and the link fails.
 # ADR-0005 rule 8: cold code is built for size. The bring-up image runs once;
 # hot paths (hal/mem, display fills) keep opt-level 3 in their own crates.
 [profile.release.package.rp-hello]
