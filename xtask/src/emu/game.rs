@@ -578,18 +578,13 @@ fn check(
                 &seen,
                 super::happy::classic_settings()?,
             )?;
-            for _ in 0..2 {
-                // the shell's OK box's middle (480 - 46 + 20, 4 + 14)
-                let (x, y) = (454, 18);
-                hands.play(
-                    &mut qmp,
-                    &[
-                        rp_shell::Input::PenDown { x, y },
-                        rp_shell::Input::PenUp { x, y },
-                    ],
-                )?;
-                hands.hold(2000)?;
-            }
+            // Home: back to the desktop from Wireless (as emu-happy leaves an
+            // app). Not an OK box: Wireless closes by its Done soft key and
+            // Settings by Close, and two taps where an OK box would be did
+            // nothing, so Half-Life's press landed on Wireless's Bluetooth
+            // switch (R686, run emu-game-headset-6: "asked Power(false)").
+            hands.play(&mut qmp, &[rp_shell::Input::Key(rp_shell::Key::Home)])?;
+            hands.hold(2000)?;
             let mut still = 0;
             for _ in 0..60 {
                 hands.hold(1000)?;
