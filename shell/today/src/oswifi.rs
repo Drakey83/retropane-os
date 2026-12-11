@@ -750,9 +750,13 @@ impl Wifi {
         // this path goes on to the card's write, R681's stack rule)
         let at = self.room.len() - 2 * MAX_FRAME;
         let (head, room) = self.room.split_at_mut(at);
-        let Some(file) = room.get_mut(..FILE + 1) else { return };
+        let Some(file) = room.get_mut(..FILE + 1) else {
+            return;
+        };
         let len = files.read(PATH, file);
-        let Ok(file) = <&mut [u8; FILE]>::try_from(&mut file[..FILE]) else { return };
+        let Ok(file) = <&mut [u8; FILE]>::try_from(&mut file[..FILE]) else {
+            return;
+        };
         let mut st = board::saved::Edit::open(&key, file, len);
         if let Some(f) = self.forget.take() {
             let was = st.remove(named(&f));
@@ -892,7 +896,12 @@ impl Wifi {
             let made = room.get_mut(..board::saved::FILE + 1).and_then(|room| {
                 let n = files.read(board::saved::PATH, room)?;
                 let pass = board::saved::Store::find(&key, &mut room[..n], bss.name())?;
-                Some(board::secret(bss, (!pass.is_empty()).then_some(pass), sta, draw))
+                Some(board::secret(
+                    bss,
+                    (!pass.is_empty()).then_some(pass),
+                    sta,
+                    draw,
+                ))
             });
             room.fill(0);
             if made.is_some() {

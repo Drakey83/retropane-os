@@ -313,7 +313,12 @@ impl<'f> Edit<'f> {
             body.copy_within(ENTRY.., 0);
             body[BODY - ENTRY..].fill(0);
         }
-        if let Some(e) = body.as_chunks_mut::<ENTRY>().0.iter_mut().find(|e| e[0] == 0) {
+        if let Some(e) = body
+            .as_chunks_mut::<ENTRY>()
+            .0
+            .iter_mut()
+            .find(|e| e[0] == 0)
+        {
             e[0] = net.name_len | if net.hidden { HIDDEN } else { 0 };
             e[1..=NAME].copy_from_slice(&net.name);
             e[1 + NAME] = net.pass_len;
@@ -412,7 +417,10 @@ mod tests {
         let mut f = [0u8; FILE];
         s.seal(&K, &N, &mut f);
         let mut g = f;
-        assert_eq!(Store::find(&K, &mut g, b"Home"), Some(&b"correct horse battery"[..]));
+        assert_eq!(
+            Store::find(&K, &mut g, b"Home"),
+            Some(&b"correct horse battery"[..])
+        );
         let mut g = f;
         assert_eq!(Store::find(&K, &mut g, b"Cafe"), Some(&b""[..]));
         let mut g = f;
@@ -440,7 +448,9 @@ mod tests {
         s.remove(b"N3");
         assert!(e.remove(b"N3"));
         assert!(!e.remove(b"N3"));
-        let h = Net::new(b"Attic", b"correct horse").unwrap().with_hidden(true);
+        let h = Net::new(b"Attic", b"correct horse")
+            .unwrap()
+            .with_hidden(true);
         s.put(h);
         e.put(&h);
         s.put(net("Late", "12345678"));
