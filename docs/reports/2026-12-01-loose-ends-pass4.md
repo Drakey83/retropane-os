@@ -1347,3 +1347,9 @@ passed on 59494081 in the CI checkout), the remote confirmed at
 59494081c485 by `git ls-remote`. The commits after it on the branch
 (this record and the 07:03 push record) are docs only and go out with the
 next push after CI.
+
+**Merge record, 2026-12-11 07:26 CST.** `cargo xtask ci` passed on
+e404a89a (clean, in the CI checkout); `main`, `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-06` all pushed to it (fast-forwards from
+59494081), the remote confirmed at e404a89ab6fa for all three. This
+record itself goes out with the next push.
