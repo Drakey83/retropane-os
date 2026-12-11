@@ -7883,10 +7883,18 @@ fn a_press_shown_is_never_left_on_the_screen_by_a_silent_lift() {
     drawn(&mut s);
     assert_eq!(s.input(Input::PenDown { x: 60, y: 120 }), Action::Redraw);
     drawn(&mut s);
-    assert_eq!(s.input(Input::PenUp { x: 60, y: 120 }), Action::Redraw, "the press cleared reaches the screen");
+    assert_eq!(
+        s.input(Input::PenUp { x: 60, y: 120 }),
+        Action::Redraw,
+        "the press cleared reaches the screen"
+    );
     drawn(&mut s);
     s.open_program(Box::leak(Box::new(Plain)));
     drawn(&mut s);
     assert_eq!(s.input(Input::PenDown { x: 60, y: 120 }), Action::Nothing);
-    assert_eq!(s.input(Input::PenUp { x: 60, y: 120 }), Action::Nothing, "nothing drawn, nothing to draw");
+    assert_eq!(
+        s.input(Input::PenUp { x: 60, y: 120 }),
+        Action::Nothing,
+        "nothing drawn, nothing to draw"
+    );
 }

@@ -803,7 +803,15 @@ fn wifi_switch_scans_joins_and_leaves_through_the_os() {
         .unwrap() as u8;
     w.tap(Hit::NetKey(cafe));
     let a = asks(&mut w);
-    let [radio::Ask::WifiSave { name, len: 4, plen: 0, .. }] = a[..] else {
+    let [
+        radio::Ask::WifiSave {
+            name,
+            len: 4,
+            plen: 0,
+            ..
+        },
+    ] = a[..]
+    else {
         panic!("{a:?}")
     };
     assert_eq!(&name[..4], b"Cafe");
@@ -1082,7 +1090,10 @@ fn disconnect_and_check_are_one_tap_and_reached_by_both() {
     for layout in [Layout::OnePage, Layout::Tabs] {
         let mut w = joined_home(layout);
         let seen = walk(&mut w);
-        assert!(seen.contains(&Hit::Link), "{layout:?}: DISCONNECT not reached");
+        assert!(
+            seen.contains(&Hit::Link),
+            "{layout:?}: DISCONNECT not reached"
+        );
         assert!(seen.contains(&Hit::Check), "{layout:?}: CHECK not reached");
         // CHECK: one ask, not repeated while it runs
         tap_hit(&mut w, Hit::Check);
@@ -1094,14 +1105,20 @@ fn disconnect_and_check_are_one_tap_and_reached_by_both() {
             lookup: radio::Hop::Ms(24),
             internet: radio::Hop::Ms(19),
         });
-        assert_eq!(w.check, Check::Done([radio::Hop::Ms(3), radio::Hop::Ms(24), radio::Hop::Ms(19)]));
+        assert_eq!(
+            w.check,
+            Check::Done([radio::Hop::Ms(3), radio::Hop::Ms(24), radio::Hop::Ms(19)])
+        );
         // DISCONNECT, then the same row's CONNECT joins it again
         tap_hit(&mut w, Hit::Link);
         assert_eq!(asks(&mut w), [radio::Ask::WifiLeave]);
         w.radio_note(radio::Note::WifiLeft);
         assert_eq!(w.check, Check::Idle);
         draw(&mut w);
-        assert!(w.hits.find(Hit::Check).is_none(), "CHECK shown while not joined");
+        assert!(
+            w.hits.find(Hit::Check).is_none(),
+            "CHECK shown while not joined"
+        );
         tap_hit(&mut w, Hit::Link);
         assert_eq!(asks(&mut w), [radio::Ask::WifiJoin]);
         assert!(w.scanning);
@@ -1139,12 +1156,27 @@ fn the_check_says_where_the_path_stopped() {
         let n = check_words(h, &mut t);
         String::from_utf8(t[..n].to_vec()).unwrap()
     };
-    assert_eq!(say([Ms(3), Ms(24), Ms(19)]), "Router 3 ms, name 24 ms, internet 19 ms");
-    assert_eq!(say([Ms(3), Ms(24), NoAnswer]), "Router 3 ms, name 24 ms, no answer from the internet");
-    assert_eq!(say([Ms(3), NoAnswer, Skipped]), "Router 3 ms, no answer from the name server");
-    assert_eq!(say([NoAnswer, Skipped, Skipped]), "No answer from the router");
+    assert_eq!(
+        say([Ms(3), Ms(24), Ms(19)]),
+        "Router 3 ms, name 24 ms, internet 19 ms"
+    );
+    assert_eq!(
+        say([Ms(3), Ms(24), NoAnswer]),
+        "Router 3 ms, name 24 ms, no answer from the internet"
+    );
+    assert_eq!(
+        say([Ms(3), NoAnswer, Skipped]),
+        "Router 3 ms, no answer from the name server"
+    );
+    assert_eq!(
+        say([NoAnswer, Skipped, Skipped]),
+        "No answer from the router"
+    );
     assert_eq!(say([Skipped, Skipped, Skipped]), "Not connected");
-    assert_eq!(say([Ms(65535), Ms(0), Ms(1000)]), "Router 65535 ms, name 0 ms, internet 1000 ms");
+    assert_eq!(
+        say([Ms(65535), Ms(0), Ms(1000)]),
+        "Router 65535 ms, name 0 ms, internet 1000 ms"
+    );
 }
 
 /// A page with Wi-Fi on hearing "Home" (WPA3, not saved) and "Mine"
@@ -1200,14 +1232,26 @@ fn join_types_a_password_shows_it_on_ask_and_never_logs_it() {
     assert!(w.joining.unwrap().show);
     w.event(Event::Done, &ctx());
     let a = asks(&mut w);
-    let [radio::Ask::WifiSave { name, len: 4, pass, plen, hidden: false }] = a[..] else {
+    let [
+        radio::Ask::WifiSave {
+            name,
+            len: 4,
+            pass,
+            plen,
+            hidden: false,
+        },
+    ] = a[..]
+    else {
         panic!("{a:?}")
     };
     assert_eq!(&name[..4], b"Home");
     assert_eq!(&pass[..usize::from(plen)], b"shorter pass!");
     // the OS's log line for an ask ("asked {a:?}") never holds it
     let logged = format!("{:?}", a[0]);
-    assert!(!logged.contains("115") && !logged.contains("short"), "{logged}");
+    assert!(
+        !logged.contains("115") && !logged.contains("short"),
+        "{logged}"
+    );
     assert!(logged.contains("-character password"), "{logged}");
     // the page closed, its copy wiped; the connection card says joining
     assert!(w.joining.is_none());
@@ -1251,7 +1295,10 @@ fn cancel_while_joining_forgets_it() {
     asks(&mut w);
     tap_hit(&mut w, Hit::Link);
     let a = asks(&mut w);
-    assert!(matches!(a[..], [radio::Ask::WifiForget { len: 4, .. }]), "{a:?}");
+    assert!(
+        matches!(a[..], [radio::Ask::WifiForget { len: 4, .. }]),
+        "{a:?}"
+    );
     assert!(w.trying.is_none());
 }
 
@@ -1397,7 +1444,10 @@ fn ping_starts_at_the_router_reads_the_address_and_shows_each_echo() {
     assert_eq!(w.keyboard(), Some(rp_app::Field::Number));
     assert_eq!(w.softkeys(), ("", "Done"));
     let seen = walk(&mut w);
-    assert!(seen.contains(&Hit::PingGo) && seen.contains(&Hit::PingField), "{seen:?}");
+    assert!(
+        seen.contains(&Hit::PingGo) && seen.contains(&Hit::PingField),
+        "{seen:?}"
+    );
     // a bad address is said, not sent
     for _ in 0..11 {
         w.event(Event::Delete, &ctx());
@@ -1435,7 +1485,16 @@ fn an_address_is_four_numbers_up_to_255() {
     assert_eq!(parse_ip(b"192.168.1.1"), Some([192, 168, 1, 1]));
     assert_eq!(parse_ip(b"0.0.0.0"), Some([0; 4]));
     assert_eq!(parse_ip(b"255.255.255.255"), Some([255; 4]));
-    for bad in [&b"256.1.1.1"[..], b"1.1.1", b"1.1.1.1.1", b"1..1.1", b"", b"1.1.1.1.", b"0001.1.1.1", b"a.b.c.d"] {
+    for bad in [
+        &b"256.1.1.1"[..],
+        b"1.1.1",
+        b"1.1.1.1.1",
+        b"1..1.1",
+        b"",
+        b"1.1.1.1.",
+        b"0001.1.1.1",
+        b"a.b.c.d",
+    ] {
         assert_eq!(parse_ip(bad), None, "{:?}", core::str::from_utf8(bad));
     }
 }
@@ -1445,15 +1504,26 @@ fn a_network_added_by_hand_types_its_name_then_its_password_and_may_be_hidden() 
     let mut w = Wireless::new(Layout::OnePage, true, false);
     draw(&mut w);
     let seen = walk(&mut w);
-    assert!(seen.contains(&Hit::AddNet), "ADD reached by the D-pad: {seen:?}");
+    assert!(
+        seen.contains(&Hit::AddNet),
+        "ADD reached by the D-pad: {seen:?}"
+    );
     tap_hit(&mut w, Hit::AddNet);
-    assert_eq!(w.keyboard(), Some(rp_app::Field::Line), "the name first, no capitals");
+    assert_eq!(
+        w.keyboard(),
+        Some(rp_app::Field::Line),
+        "the name first, no capitals"
+    );
     // nothing typed: JOIN can't go
     tap_hit(&mut w, Hit::JoinGo);
     assert!(asks(&mut w).is_empty());
     type_in(&mut w, b"Attic");
     w.event(Event::Done, &ctx());
-    assert_eq!(w.keyboard(), Some(rp_app::Field::Password), "DONE on the name: on to the password");
+    assert_eq!(
+        w.keyboard(),
+        Some(rp_app::Field::Password),
+        "DONE on the name: on to the password"
+    );
     tap_hit(&mut w, Hit::AddHidden);
     let seen = walk(&mut w);
     for h in [Hit::AddName, Hit::AddHidden, Hit::JoinField, Hit::JoinGo] {
@@ -1466,7 +1536,16 @@ fn a_network_added_by_hand_types_its_name_then_its_password_and_may_be_hidden() 
     type_in(&mut w, b"er pass");
     tap_hit(&mut w, Hit::JoinGo);
     let a = asks(&mut w);
-    let [radio::Ask::WifiSave { name, len: 5, plen: 12, hidden: true, .. }] = a[..] else {
+    let [
+        radio::Ask::WifiSave {
+            name,
+            len: 5,
+            plen: 12,
+            hidden: true,
+            ..
+        },
+    ] = a[..]
+    else {
         panic!("{a:?}")
     };
     assert_eq!(&name[..5], b"Attic");
@@ -1481,5 +1560,16 @@ fn a_network_added_by_hand_types_its_name_then_its_password_and_may_be_hidden() 
     assert_eq!(w.joining.unwrap().net.name(), b"Caf");
     tap_hit(&mut w, Hit::JoinGo);
     let a = asks(&mut w);
-    assert!(matches!(a[..], [radio::Ask::WifiSave { len: 3, plen: 0, hidden: false, .. }]), "{a:?}");
+    assert!(
+        matches!(
+            a[..],
+            [radio::Ask::WifiSave {
+                len: 3,
+                plen: 0,
+                hidden: false,
+                ..
+            }]
+        ),
+        "{a:?}"
+    );
 }

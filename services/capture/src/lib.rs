@@ -611,9 +611,19 @@ impl<'a> Recorder<'a> {
             // A font, image or art not defined yet waits for a frame with
             // share left, and is charged to the share as a picture is.
             let known = match *c {
-                Cmd::Text { font, .. } => Some(self.fonts.find(core::ptr::from_ref(font) as usize).is_some()),
-                Cmd::Image { img, .. } => Some(self.images.find(core::ptr::from_ref(img) as usize).is_some()),
-                Cmd::Panel { art, .. } => Some(self.arts.find(core::ptr::from_ref(art) as usize).is_some()),
+                Cmd::Text { font, .. } => Some(
+                    self.fonts
+                        .find(core::ptr::from_ref(font) as usize)
+                        .is_some(),
+                ),
+                Cmd::Image { img, .. } => Some(
+                    self.images
+                        .find(core::ptr::from_ref(img) as usize)
+                        .is_some(),
+                ),
+                Cmd::Panel { art, .. } => {
+                    Some(self.arts.find(core::ptr::from_ref(art) as usize).is_some())
+                }
                 _ => None,
             };
             if known == Some(false) && self.budget == 0 {

@@ -4361,12 +4361,14 @@ impl Shell {
             // no blits.
             Input::PenUp { x, y } if area(x, y) => {
                 let a = self.program_event(rp_app::Event::PenUp { x, y });
-                Some(if core::mem::take(&mut self.apps.down_drew) && matches!(a, Action::Nothing) {
-                    self.restate();
-                    Action::Redraw
-                } else {
-                    a
-                })
+                Some(
+                    if core::mem::take(&mut self.apps.down_drew) && matches!(a, Action::Nothing) {
+                        self.restate();
+                        Action::Redraw
+                    } else {
+                        a
+                    },
+                )
             }
             // The Start key from inside an app (the owner on the X51v,
             // 2026-11-15: "you cannot select the start menu with the

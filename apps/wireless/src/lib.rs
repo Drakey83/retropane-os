@@ -1085,7 +1085,9 @@ impl Wireless {
     /// PING on the ping page (or the keyboard's DONE): the address read
     /// and asked of the OS.
     fn ping_go(&mut self) {
-        let Some(p) = self.pinging.as_mut() else { return };
+        let Some(p) = self.pinging.as_mut() else {
+            return;
+        };
         if p.replies.is_some() && !p.done {
             return;
         }
@@ -1130,7 +1132,14 @@ impl Wireless {
             let a = &p.addr[..usize::from(p.alen)];
             let (tx, room) = (field.x + 10, field.w - 20);
             if a.is_empty() {
-                kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"192.168.1.1");
+                kit::text(
+                    f,
+                    tx,
+                    field.y + 24,
+                    cx.fonts.ui,
+                    kit::alpha(DIM, 0x90),
+                    b"192.168.1.1",
+                );
             } else {
                 kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, a, room);
             }
@@ -1140,7 +1149,11 @@ impl Wireless {
                 color: FOCUS,
             });
         }
-        self.target(Hit::PingField, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+        self.target(
+            Hit::PingField,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from(kit::ROW),
+        );
         for k in 0..4u16 {
             let Some(r) = card.and_then(|c| c.row(2 + k)) else {
                 continue;
@@ -1177,9 +1190,24 @@ impl Wireless {
                 kit::pressed(f, cx, field);
                 let (tx, room) = (field.x + 10, field.w - 20);
                 if j.net.len == 0 {
-                    kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"Network name");
+                    kit::text(
+                        f,
+                        tx,
+                        field.y + 24,
+                        cx.fonts.ui,
+                        kit::alpha(DIM, 0x90),
+                        b"Network name",
+                    );
                 } else {
-                    kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, j.net.name(), room);
+                    kit::fitted(
+                        f,
+                        tx,
+                        field.y + 24,
+                        cx.fonts.ui,
+                        kit::TEXT,
+                        j.net.name(),
+                        room,
+                    );
                 }
                 if j.on_name {
                     let cw = cx.fonts.ui.width(j.net.name()).min(room);
@@ -1206,7 +1234,11 @@ impl Wireless {
                     j.hidden,
                 );
             }
-            self.target(Hit::AddHidden, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+            self.target(
+                Hit::AddHidden,
+                Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                y + 4 + i32::from(kit::ROW),
+            );
         } else {
             let sec: &[u8] = match j.net.security {
                 Security::Wpa3 => b"WPA3: its password once; kept sealed on this X51v",
@@ -1225,7 +1257,14 @@ impl Wireless {
             let shown: &[u8] = if j.show { &j.pass[..n] } else { &dots[..n] };
             let (tx, room) = (field.x + 10, field.w - 20);
             if n == 0 {
-                kit::text(f, tx, field.y + 24, cx.fonts.ui, kit::alpha(DIM, 0x90), b"Password");
+                kit::text(
+                    f,
+                    tx,
+                    field.y + 24,
+                    cx.fonts.ui,
+                    kit::alpha(DIM, 0x90),
+                    b"Password",
+                );
             } else {
                 kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, shown, room);
             }
@@ -1237,7 +1276,11 @@ impl Wireless {
                 });
             }
         }
-        self.target(Hit::JoinField, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from(kit::ROW));
+        self.target(
+            Hit::JoinField,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from(kit::ROW),
+        );
         if let Some(r) = card.and_then(|c| c.row(2 + top)) {
             let mut c = [0u8; 48];
             let n = join(
@@ -1249,7 +1292,16 @@ impl Wireless {
                 }],
             );
             let w = Rect::new(r.x, r.y, r.w - 236, r.h);
-            kit::row_words(f, cx, w, 0, if j.show { b"Shown" } else { b"Hidden" }, &c[..n], b"", DIM);
+            kit::row_words(
+                f,
+                cx,
+                w,
+                0,
+                if j.show { b"Shown" } else { b"Hidden" },
+                &c[..n],
+                b"",
+                DIM,
+            );
             kit::gel(
                 f,
                 cx,
@@ -1257,11 +1309,25 @@ impl Wireless {
                 if j.show { b"HIDE" } else { b"SHOW" },
                 false,
             );
-            kit::gel(f, cx, Rect::new(r.x + r.w - 128, r.y + 9, 116, 34), b"JOIN", j.ready());
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 128, r.y + 9, 116, 34),
+                b"JOIN",
+                j.ready(),
+            );
         }
         let ky = y + 4 + 2 * i32::from(kit::ROW);
-        self.target(Hit::JoinShow, Rect::new(MARGIN, 0, WIDE - 124, kit::ROW), ky);
-        self.target(Hit::JoinGo, Rect::new(MARGIN + WIDE - 124, 0, 124, kit::ROW), ky);
+        self.target(
+            Hit::JoinShow,
+            Rect::new(MARGIN, 0, WIDE - 124, kit::ROW),
+            ky,
+        );
+        self.target(
+            Hit::JoinGo,
+            Rect::new(MARGIN + WIDE - 124, 0, 124, kit::ROW),
+            ky,
+        );
         y0 + i32::from((3 + top) * kit::ROW + 8) + 10
     }
 
@@ -1299,9 +1365,13 @@ impl Wireless {
             }
             (Some(_), None) => b"Connected",
             (None, _) if trying => match self.refused {
-                Some(radio::WifiWhy::WrongPassword) => b"Not joined: the network said the password is wrong",
+                Some(radio::WifiWhy::WrongPassword) => {
+                    b"Not joined: the network said the password is wrong"
+                }
                 Some(radio::WifiWhy::Passphrase) => b"Not joined: a password is 8 to 63 characters",
-                Some(radio::WifiWhy::Unsupported) => b"Not joined: its security isn't one this X51v speaks",
+                Some(radio::WifiWhy::Unsupported) => {
+                    b"Not joined: its security isn't one this X51v speaks"
+                }
                 Some(radio::WifiWhy::NotKept) => b"Not joined: the card couldn't keep it",
                 Some(radio::WifiWhy::NoKey) => b"Not joined: no key to seal it with yet",
                 None => b"Joining: listening for it, then the password",
@@ -1444,7 +1514,10 @@ impl Wireless {
                     let mut n = join(&mut v, &[dec32(i.sent, &mut t), b" sent, "]);
                     n += join(&mut v[n..], &[dec32(i.got, &mut t), b" received"]);
                     if i.dropped + i.refused > 0 {
-                        n += join(&mut v[n..], &[b", ", dec32(i.dropped + i.refused, &mut t), b" lost"]);
+                        n += join(
+                            &mut v[n..],
+                            &[b", ", dec32(i.dropped + i.refused, &mut t), b" lost"],
+                        );
                     }
                     n
                 }),
@@ -1461,8 +1534,23 @@ impl Wireless {
         }
         if let Some(r) = card.and_then(|c| c.row(DETAIL_ROWS - 2)) {
             let w = Rect::new(r.x, r.y, r.w - 140, r.h);
-            kit::row_words(f, cx, w, 0, b"Ping an address", b"Four echoes, each one's time", b"", DIM);
-            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"PING", false);
+            kit::row_words(
+                f,
+                cx,
+                w,
+                0,
+                b"Ping an address",
+                b"Four echoes, each one's time",
+                b"",
+                DIM,
+            );
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                b"PING",
+                false,
+            );
         }
         self.target(
             Hit::PingOpen,
@@ -1471,8 +1559,23 @@ impl Wireless {
         );
         if let Some(r) = card.and_then(|c| c.row(DETAIL_ROWS - 1)) {
             let w = Rect::new(r.x, r.y, r.w - 140, r.h);
-            kit::row_words(f, cx, w, 0, b"Renew the address", b"Asks the router again now", b"", DIM);
-            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"RENEW", false);
+            kit::row_words(
+                f,
+                cx,
+                w,
+                0,
+                b"Renew the address",
+                b"Asks the router again now",
+                b"",
+                DIM,
+            );
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                b"RENEW",
+                false,
+            );
         }
         self.target(
             Hit::Renew,
@@ -1551,10 +1654,29 @@ impl Wireless {
         }
         if let Some(r) = card.and_then(|c| c.row(rows - 1)) {
             let w = Rect::new(r.x, r.y, r.w - 140, r.h);
-            kit::row_words(f, cx, w, 0, b"Add a network", b"By its name: a hidden one too", b"", DIM);
-            kit::gel(f, cx, Rect::new(r.x + r.w - 136, r.y + 9, 124, 34), b"ADD", false);
+            kit::row_words(
+                f,
+                cx,
+                w,
+                0,
+                b"Add a network",
+                b"By its name: a hidden one too",
+                b"",
+                DIM,
+            );
+            kit::gel(
+                f,
+                cx,
+                Rect::new(r.x + r.w - 136, r.y + 9, 124, 34),
+                b"ADD",
+                false,
+            );
         }
-        self.target(Hit::AddNet, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4 + i32::from((rows - 1) * kit::ROW));
+        self.target(
+            Hit::AddNet,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from((rows - 1) * kit::ROW),
+        );
         y + i32::from(rows * kit::ROW + 8) + 10
     }
 
@@ -1616,7 +1738,9 @@ impl Wireless {
         }
         let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
             (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates to join it", b""),
-            (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 or WPA3 to join it", b""),
+            (Fit::WepRefused | Fit::WpaRefused, ..) => {
+                (b"Set its router to WPA2 or WPA3 to join it", b"")
+            }
             (Fit::NoSuite, ..) => (b"It needs an account sign-in: not on this X51v", b""),
             (Fit::Joins, true, _) => (&since[..k], b"LEAVE"),
             (Fit::Joins, false, true) => (b"Joins by itself when near", b"FORGET"),
@@ -2216,7 +2340,11 @@ impl Program for Wireless {
 
     fn keyboard(&self) -> Option<rp_app::Field> {
         if let Some(j) = self.joining {
-            Some(if j.on_name { rp_app::Field::Line } else { rp_app::Field::Password })
+            Some(if j.on_name {
+                rp_app::Field::Line
+            } else {
+                rp_app::Field::Password
+            })
         } else {
             self.pinging.map(|_| rp_app::Field::Number)
         }

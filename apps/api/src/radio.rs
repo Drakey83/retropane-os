@@ -164,7 +164,13 @@ impl core::fmt::Debug for Ask {
             Ask::WifiPower(on) => write!(f, "WifiPower({on})"),
             Ask::WifiScan => f.write_str("WifiScan"),
             Ask::WifiLeave => f.write_str("WifiLeave"),
-            Ask::WifiSave { name: n, len, plen, hidden, .. } => write!(
+            Ask::WifiSave {
+                name: n,
+                len,
+                plen,
+                hidden,
+                ..
+            } => write!(
                 f,
                 "WifiSave(\"{}\", a {plen}-character password{})",
                 name(&n, len),

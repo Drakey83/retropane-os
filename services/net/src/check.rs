@@ -230,7 +230,9 @@ impl Check {
                 if p.src != self.server || p.dst != self.lease.addr {
                     return;
                 }
-                let Ok((53, port, msg)) = ip::parse_udp(&p) else { return };
+                let Ok((53, port, msg)) = ip::parse_udp(&p) else {
+                    return;
+                };
                 if port != self.port {
                     return;
                 }
@@ -286,7 +288,14 @@ impl Check {
                 Some(([0xFF; 6], ethertype::ARP, arp::LEN))
             }
             Stage::RouterPing => {
-                let n = ip::echo(out, (me, self.router()), false, (IDENT, seq), self.id, &DATA)?;
+                let n = ip::echo(
+                    out,
+                    (me, self.router()),
+                    false,
+                    (IDENT, seq),
+                    self.id,
+                    &DATA,
+                )?;
                 Some((self.router_mac, ethertype::IPV4, n))
             }
             Stage::NetPing(a) => {

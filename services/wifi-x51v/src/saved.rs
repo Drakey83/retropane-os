@@ -66,7 +66,8 @@ impl Net {
     #[must_use]
     pub fn new(name: &[u8], pass: &[u8]) -> Option<Self> {
         let ok_pass = pass.is_empty()
-            || ((8..=PASS).contains(&pass.len()) && pass.iter().all(|&b| (0x20..0x7F).contains(&b)));
+            || ((8..=PASS).contains(&pass.len())
+                && pass.iter().all(|&b| (0x20..0x7F).contains(&b)));
         if name.is_empty() || name.len() > NAME || !ok_pass {
             return None;
         }
@@ -156,7 +157,11 @@ impl Store {
     /// The network named `name` forgotten (its bytes wiped); whether one
     /// was.
     pub fn remove(&mut self, name: &[u8]) -> bool {
-        let Some(i) = self.nets.iter().position(|n| n.is_some_and(|n| n.name() == name)) else {
+        let Some(i) = self
+            .nets
+            .iter()
+            .position(|n| n.is_some_and(|n| n.name() == name))
+        else {
             return false;
         };
         self.nets[i] = None;
@@ -178,7 +183,12 @@ impl Store {
         head[..MAGIC.len()].copy_from_slice(MAGIC);
         head[MAGIC.len()..].copy_from_slice(nonce);
         let (body, tag) = rest.split_at_mut(BODY);
-        for (e, n) in body.as_chunks_mut::<ENTRY>().0.iter_mut().zip(self.nets.iter()) {
+        for (e, n) in body
+            .as_chunks_mut::<ENTRY>()
+            .0
+            .iter_mut()
+            .zip(self.nets.iter())
+        {
             if let Some(n) = n {
                 e[0] = n.name_len | if n.hidden { HIDDEN } else { 0 };
                 e[1..=NAME].copy_from_slice(&n.name);
@@ -257,7 +267,10 @@ mod tests {
         s.put(net("Cafe", ""));
         let mut f = [0u8; FILE];
         s.seal(&K, &N, &mut f);
-        assert!(!f.windows(7).any(|w| w == b"correct"), "the passphrase in the clear");
+        assert!(
+            !f.windows(7).any(|w| w == b"correct"),
+            "the passphrase in the clear"
+        );
         assert!(!f.windows(4).any(|w| w == b"Home"), "the name in the clear");
         let back = Store::open(&K, &f).unwrap();
         assert_eq!(back, s);

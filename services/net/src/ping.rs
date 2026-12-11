@@ -60,7 +60,11 @@ impl Ping {
     #[must_use]
     pub fn new(me: Mac, lease: Lease, target: Ip, id: u16) -> Self {
         let on_net = (0..4).all(|i| target[i] & lease.mask[i] == lease.addr[i] & lease.mask[i]);
-        let hop = if on_net { target } else { lease.router.unwrap_or(target) };
+        let hop = if on_net {
+            target
+        } else {
+            lease.router.unwrap_or(target)
+        };
         let mut p = Self {
             me,
             lease,
@@ -113,7 +117,8 @@ impl Ping {
                 if p.src != self.target || p.dst != self.lease.addr {
                     return;
                 }
-                if matches!(ip::parse_echo(&p), Ok((true, IDENT, s, d)) if usize::from(s) == k && d == DATA) {
+                if matches!(ip::parse_echo(&p), Ok((true, IDENT, s, d)) if usize::from(s) == k && d == DATA)
+                {
                     self.replies[k] = Reply::Ms(now.saturating_sub(at) as u32);
                     self.out = None;
                 }
@@ -219,7 +224,8 @@ mod tests {
                     let (_, ident, seq, data) = ip::parse_echo(&pk).unwrap();
                     if answers[usize::from(seq)] {
                         let mut r = vec![0u8; 1600];
-                        let m = ip::echo(&mut r, (pk.dst, pk.src), true, (ident, seq), 1, data).unwrap();
+                        let m = ip::echo(&mut r, (pk.dst, pk.src), true, (ident, seq), 1, data)
+                            .unwrap();
                         r.truncate(m);
                         inbox.push((now + delay, et, r));
                     }

@@ -508,12 +508,36 @@ fn after_a_game_only_a_changed_picture_is_defined_again() {
 fn a_recording_begins_by_defining_a_share_a_frame_never_all_at_once() {
     static PX: [u32; 4096] = [0xFF12_3456; 4096];
     static IMGS: [Image; 6] = [
-        Image { w: 64, h: 64, px: &PX },
-        Image { w: 64, h: 64, px: &PX },
-        Image { w: 64, h: 64, px: &PX },
-        Image { w: 64, h: 64, px: &PX },
-        Image { w: 64, h: 64, px: &PX },
-        Image { w: 64, h: 64, px: &PX },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
+        Image {
+            w: 64,
+            h: 64,
+            px: &PX,
+        },
     ];
     let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
     let mut file = Vec::new();
@@ -532,5 +556,8 @@ fn a_recording_begins_by_defining_a_share_a_frame_never_all_at_once() {
     assert!(rec.arming >= 2, "armed over frames: {}", rec.arming);
     assert!(rec.frames >= 1, "recorded once whole");
     let most = (crate::PIC_WORDS_A_FRAME * 4) as u64 + 4096 * 4 + 64;
-    assert!(defined.iter().all(|&b| b <= most), "a share a frame (one image may cross it): {defined:?}");
+    assert!(
+        defined.iter().all(|&b| b <= most),
+        "a share a frame (one image may cross it): {defined:?}"
+    );
 }

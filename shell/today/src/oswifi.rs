@@ -120,7 +120,10 @@ pub struct Wifi {
     /// The connection check under way ([`Ask::WifiCheck`]).
     check: Option<rp_net::check::Check>,
     /// The ping under way ([`Ask::WifiPing`]) and its last told replies.
-    ping: Option<(rp_net::ping::Ping, [rp_net::ping::Reply; rp_net::ping::COUNT])>,
+    ping: Option<(
+        rp_net::ping::Ping,
+        [rp_net::ping::Reply; rp_net::ping::COUNT],
+    )>,
     /// The joined access point's level when heard (the scan's).
     level: u8,
     /// When the address was granted or last renewed (ms).
@@ -184,9 +187,9 @@ fn name_of(name: &[u8]) -> ([u8; 32], u8) {
 /// passphrase for it (the store and `network.txt` are read by name).
 #[optimize(size)]
 fn tag(name: &[u8]) -> u32 {
-    name.iter()
-        .fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-        | 1
+    name.iter().fold(0x811C_9DC5u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    }) | 1
 }
 
 /// The revision a firmware image names: "Rev " and the printable text after
@@ -394,7 +397,11 @@ impl Wifi {
                     let p = rp_net::ping::Ping::new(self.sta, l, to, id);
                     let r = p.replies();
                     self.ping = Some((p, r));
-                    let _ = writeln!(RunLog, "wi-fi: pinging {}.{}.{}.{}", to[0], to[1], to[2], to[3]);
+                    let _ = writeln!(
+                        RunLog,
+                        "wi-fi: pinging {}.{}.{}.{}",
+                        to[0], to[1], to[2], to[3]
+                    );
                 }
                 None => note(Note::WifiPinged {
                     replies: [rp_app::radio::Echo::NoRoute; 4],
@@ -480,8 +487,16 @@ impl Wifi {
                 *slot = tag(n.name());
             }
             // the newest hidden one is asked for by name
-            self.hidden = st.iter().filter(|n| n.hidden()).last().map(|n| name_of(n.name()));
-            let _ = writeln!(RunLog, "wi-fi: {} networks joined here before", st.iter().count());
+            self.hidden = st
+                .iter()
+                .filter(|n| n.hidden())
+                .last()
+                .map(|n| name_of(n.name()));
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: {} networks joined here before",
+                st.iter().count()
+            );
             st.wipe();
         }
         let mac_len = files.read(board::MAC_FILE, mac_room);
@@ -671,7 +686,11 @@ impl Wifi {
     fn info(&self, now: u64) -> Option<rp_app::radio::WifiInfo> {
         let (l, b) = (self.lease?, self.bss.as_ref()?);
         let ip = |a: Option<[u8; 4]>| a.unwrap_or([0; 4]);
-        let link = self.session.as_ref().and_then(|s| s.link()).map(|k| k.stats);
+        let link = self
+            .session
+            .as_ref()
+            .and_then(|s| s.link())
+            .map(|k| k.stats);
         let held = (now.saturating_sub(self.up_at) / 1000) as u32;
         Some(rp_app::radio::WifiInfo {
             mac: self.sta,
@@ -711,10 +730,13 @@ impl Wifi {
     ) {
         use board::saved::{FILE, PATH};
         let fresh = draw();
-        let key = rp_bt::bonds::device_key(files, Some(&mut |k: &mut [u8]| {
-            let n = k.len().min(32);
-            k[..n].copy_from_slice(&fresh[..n]);
-        }));
+        let key = rp_bt::bonds::device_key(
+            files,
+            Some(&mut |k: &mut [u8]| {
+                let n = k.len().min(32);
+                k[..n].copy_from_slice(&fresh[..n]);
+            }),
+        );
         let Some(key) = key else {
             let _ = writeln!(RunLog, "wi-fi: no device key: the network not kept");
             if self.pending.take().is_some() {
@@ -753,7 +775,10 @@ impl Wifi {
             }
         }
         let nonce: [u8; 12] = draw()[..12].try_into().unwrap_or([0; 12]);
-        let ok = match self.room[at..].get_mut(..FILE).and_then(|r| <&mut [u8; FILE]>::try_from(r).ok()) {
+        let ok = match self.room[at..]
+            .get_mut(..FILE)
+            .and_then(|r| <&mut [u8; FILE]>::try_from(r).ok())
+        {
             Some(f) => {
                 st.seal(&key, &nonce, f);
                 let ok = files.write(PATH, f);
@@ -766,7 +791,11 @@ impl Wifi {
         let _ = writeln!(
             RunLog,
             "wi-fi: the saved networks {}",
-            if ok { "kept on the card, sealed" } else { "NOT kept: the card refused" }
+            if ok {
+                "kept on the card, sealed"
+            } else {
+                "NOT kept: the card refused"
+            }
         );
         if !ok {
             note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
