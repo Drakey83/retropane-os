@@ -232,11 +232,17 @@ fn song_for_an_outside_decoder() {
     };
     let cfg = Config::from_a2dp(
         byte("RP_SBC_MODE", 0x21),
-        byte("RP_SBC_BLOCKS", 0x15),
+        byte("RP_SBC_BLOCKS", 0x16),
         bitpool,
     )
     .unwrap();
     let mut enc = Encoder::new();
+    // RP_SBC_JOIN=spec: joint stereo by the specification's test (the
+    // default: each frame's measured error)
+    enc.join = match std::env::var("RP_SBC_JOIN").as_deref() {
+        Ok("spec") => Join::Spec,
+        _ => Join::Error,
+    };
     let mut out = Vec::new();
     let mut frame = [0u8; MAX_FRAME];
     // RP_SBC_VBR=k: each frame's bitpool from its demand (the loudness

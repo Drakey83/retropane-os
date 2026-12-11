@@ -299,10 +299,121 @@ fn scale_of(peak: i32) -> u8 {
     sf
 }
 
+/// Each subband's bit need under `alloc` (the specification's).
+fn needs(scale: &[[u8; SUBBANDS]; 2], ch: usize, alloc: Alloc) -> [[i32; SUBBANDS]; 2] {
+    let mut need = [[0i32; SUBBANDS]; 2];
+    for c in 0..ch {
+        for k in 0..SUBBANDS {
+            let sf = i32::from(scale[c][k]);
+            need[c][k] = match alloc {
+                Alloc::Snr => sf,
+                Alloc::Loudness if sf == 0 => -5,
+                Alloc::Loudness => {
+                    let l = sf - OFFSET8[k];
+                    if l > 0 { l / 2 } else { l }
+                }
+            };
+        }
+    }
+    need
+}
+
+/// One subband sample through the quantiser and back as the decoder
+/// rebuilds it: the error (Q4).
+fn quant_error(v: i32, sf: u8, nb: i32) -> i64 {
+    if nb == 0 {
+        return i64::from(v);
+    }
+    let levels = (1i64 << nb) - 1;
+    let shift = u32::from(sf) + 1 + FRAC;
+    let q = (((i64::from(v) + (1 << shift)) * levels) >> (shift + 1)).clamp(0, levels - 1);
+    // the decoder: ((2q + 1) / levels - 1) × 2^(sf+1)
+    let rec = (((2 * q + 1) << shift) + levels / 2) / levels - (1 << shift);
+    i64::from(v) - rec
+}
+
+/// The joint-stereo mask with the least error the decoder will rebuild,
+/// from the specification's mask, each subband tried the other way in
+/// turn and kept if the frame's whole error falls (the allocation ties
+/// every subband to every other, so each try is judged on the frame).
+///
+/// Rule 0. The specification and every encoder we know (BlueZ's libsbc,
+/// Android's, ffmpeg's, Windows Mobile's `sbc.dll`) choose joint stereo
+/// by the scale factors alone: a guess at the bits, blind to the
+/// allocation that follows, and measured to gain little over plain stereo
+/// (Hoene et al., Tübingen WSI-2009-3). Ours encodes each choice and
+/// measures it: the same frame, the same decoder, less noise.
+fn best_join(
+    sb: &[[[i32; SUBBANDS]; 2]],
+    lr: &[[u8; SUBBANDS]; 2],
+    ms: &[[u8; SUBBANDS]; 2],
+    start: u8,
+    cfg: &Config,
+) -> u8 {
+    let err = |mask: u8| -> i64 {
+        let mut scale = *lr;
+        for k in 0..SUBBANDS - 1 {
+            if mask & (0x80 >> k) != 0 {
+                scale[0][k] = ms[0][k];
+                scale[1][k] = ms[1][k];
+            }
+        }
+        let mut bits = [[0i32; SUBBANDS]; 2];
+        allocate(
+            &needs(&scale, 2, cfg.alloc),
+            2,
+            i32::from(cfg.bitpool),
+            &mut bits,
+        );
+        let mut e = 0i64;
+        for b in sb {
+            for k in 0..SUBBANDS {
+                let (l, r) = (b[0][k], b[1][k]);
+                if mask & (0x80 >> k) != 0 {
+                    // left = mid + side, right = mid - side: twice the
+                    // squared errors of mid and side
+                    let em = quant_error((l + r) >> 1, scale[0][k], bits[0][k]);
+                    let es = quant_error((l - r) >> 1, scale[1][k], bits[1][k]);
+                    e += 2 * (em * em + es * es);
+                } else {
+                    let el = quant_error(l, scale[0][k], bits[0][k]);
+                    let er = quant_error(r, scale[1][k], bits[1][k]);
+                    e += el * el + er * er;
+                }
+            }
+        }
+        e
+    };
+    let (mut mask, mut best) = (start, err(start));
+    for k in 0..SUBBANDS - 1 {
+        let t = mask ^ (0x80 >> k);
+        let e = err(t);
+        if e < best {
+            (mask, best) = (t, e);
+        }
+    }
+    mask
+}
+
+/// How an encoder chooses joint stereo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Join {
+    /// The specification's scale-factor test.
+    Spec,
+    /// The least squared error the decoder rebuilds ([`best_join`]).
+    /// (Weighting each subband's error by its own level, a cheap stand-in
+    /// for masking, measured worse than either: `tools/sbc/quality.py`'s
+    /// noise-to-mask ratio at bitpool 28, 2.20 dB against 1.50 plain and
+    /// 2.15 for the specification's test.)
+    Error,
+}
+
 /// One encoder: the analysis filter's history per channel.
 #[derive(Clone, Debug)]
 pub struct Encoder {
     x: [[i32; TAPS]; 2],
+    /// How joint stereo is chosen each frame.
+    pub join: Join,
 }
 
 impl Default for Encoder {
@@ -325,7 +436,10 @@ impl Encoder {
     /// Silence before.
     #[must_use]
     pub const fn new() -> Self {
-        Self { x: [[0; TAPS]; 2] }
+        Self {
+            x: [[0; TAPS]; 2],
+            join: Join::Error,
+        }
     }
 
     /// One block of one channel through the analysis filter: 8 new
@@ -397,39 +511,39 @@ impl Encoder {
         }
         let mut join = 0u8;
         if cfg.mode == Mode::Joint {
+            // the specification's test: a subband joint when its mid and
+            // side scale factors sum smaller than its left and right
+            let mut ms = [[0u8; SUBBANDS]; 2];
             for k in 0..SUBBANDS - 1 {
                 let (mut pm, mut ps) = (0i32, 0i32);
                 for b in &sb[..blocks] {
                     pm = pm.max(((b[0][k] + b[1][k]) >> 1).abs());
                     ps = ps.max(((b[0][k] - b[1][k]) >> 1).abs());
                 }
-                let (sm, ss) = (scale_of(pm), scale_of(ps));
-                if u32::from(sm) + u32::from(ss) < u32::from(scale[0][k]) + u32::from(scale[1][k]) {
+                ms[0][k] = scale_of(pm);
+                ms[1][k] = scale_of(ps);
+                if u32::from(ms[0][k]) + u32::from(ms[1][k])
+                    < u32::from(scale[0][k]) + u32::from(scale[1][k])
+                {
                     join |= 0x80 >> k;
+                }
+            }
+            if self.join != Join::Spec {
+                join = best_join(&sb[..blocks], &scale, &ms, join, cfg);
+            }
+            for k in 0..SUBBANDS - 1 {
+                if join & (0x80 >> k) != 0 {
                     for b in &mut sb[..blocks] {
                         let (l, r) = (b[0][k], b[1][k]);
                         b[0][k] = (l + r) >> 1;
                         b[1][k] = (l - r) >> 1;
                     }
-                    scale[0][k] = sm;
-                    scale[1][k] = ss;
+                    scale[0][k] = ms[0][k];
+                    scale[1][k] = ms[1][k];
                 }
             }
         }
-        let mut need = [[0i32; SUBBANDS]; 2];
-        for c in 0..ch {
-            for k in 0..SUBBANDS {
-                let sf = i32::from(scale[c][k]);
-                need[c][k] = match cfg.alloc {
-                    Alloc::Snr => sf,
-                    Alloc::Loudness if sf == 0 => -5,
-                    Alloc::Loudness => {
-                        let l = sf - OFFSET8[k];
-                        if l > 0 { l / 2 } else { l }
-                    }
-                };
-            }
-        }
+        let need = needs(&scale, ch, cfg.alloc);
         let mut bits = [[0i32; SUBBANDS]; 2];
         let pool = i32::from(cfg.bitpool);
         if cfg.mode == Mode::Dual {

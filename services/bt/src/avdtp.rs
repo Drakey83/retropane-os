@@ -13,8 +13,13 @@
 //! the sink's own minimum at the bottom, and the encoder may step down
 //! frame by frame while Wi-Fi shares the air and back up after, with no
 //! renegotiation. 44.1 kHz only (ADR-0032: no rate conversion); joint
-//! stereo, 16 blocks, 8 subbands and loudness allocation where the sink
-//! has them (SBC's best), each settled from the sink's capability bits.
+//! stereo, 16 blocks, 8 subbands and SNR allocation where the sink has
+//! them, each settled from the sink's capability bits. SNR allocation, not
+//! loudness: sources by tradition take loudness (Android, BlueZ), but on
+//! a real song through an independent decoder `tools/sbc/quality.py`'s
+//! noise-to-mask ratio at bitpool 28 is 0.71 dB with SNR against 2.15
+//! with loudness (audible noise 18.8% against 23.8%), and every sink must
+//! take both (A2DP's SBC: both allocations mandatory for a sink).
 
 /// Signals (AVDTP's signal identifiers).
 pub mod sig {
@@ -150,7 +155,7 @@ impl Sbc {
         // 8 subbands: every A2DP sink takes them, and `rp-sbc` encodes
         // only those.
         let bands = pick(self.blocks_bands & 0x0C, &[0x04])?;
-        let alloc = pick(self.blocks_bands & 0x03, &[0x01, 0x02])?;
+        let alloc = pick(self.blocks_bands & 0x03, &[0x02, 0x01])?;
         let min = self.min.max(OUR_SBC.min);
         let max = self.max.min(OUR_SBC.max);
         if min > max || self.min < 2 || self.max > 250 {

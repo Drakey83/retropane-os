@@ -1316,7 +1316,7 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
         "  the link is authenticated and encrypted",
         "  an audio sink, AVDTP on PSM 0x0019",
         "  channel 0x0019 open",
-        "  SBC agreed: rate and mode 0x21, blocks and bands 0x15, bitpool 2-53",
+        "  SBC agreed: rate and mode 0x21, blocks and bands 0x16, bitpool 2-53",
         "  streaming",
         step11,
         " s played: ",

@@ -1696,10 +1696,13 @@ pub const BUDGETS: &[Budget] = &[
     // Claude's call): the link's settings confirmed before the first note
     // and the radio's answers served on every pass (bta2dp-0031: a loop
     // always behind never read them), the power-save mode shown:
-    // 214,428 B measured.
+    // 214,428 B measured. Raised again 2026-12-10 night (test image,
+    // Claude's call): each headset's learned level, the channel scores,
+    // the link's measures, and the encoder's measured joint stereo
+    // (bta2dp-0042 to -0045): 223,444 B measured.
     Budget {
         image: "rp-bta2dp",
-        max_load: 216 * 1024,
+        max_load: 224 * 1024,
         max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },

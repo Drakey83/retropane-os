@@ -1534,8 +1534,8 @@ mod a2dp_signalling {
 
     #[test]
     fn the_best_settings_are_chosen_from_a_sinks_capabilities() {
-        // Everything: 44.1 kHz, joint stereo, 16 blocks, 8 subbands,
-        // loudness, the bitpool 2 to 53.
+        // Everything: 44.1 kHz, joint stereo, 16 blocks, 8 subbands, SNR
+        // allocation (measured better than loudness), the bitpool 2 to 53.
         let all = Sbc {
             freq_mode: 0xFF,
             blocks_bands: 0xFF,
@@ -1546,10 +1546,20 @@ mod a2dp_signalling {
             all.choose(),
             Some(Sbc {
                 freq_mode: 0x21,
-                blocks_bands: 0x15,
+                blocks_bands: 0x16,
                 min: 2,
                 max: HIGH_BITPOOL
             })
+        );
+        // A sink offering loudness only (against A2DP, but taken): loudness
+        assert_eq!(
+            Sbc {
+                blocks_bands: 0xFD,
+                ..all
+            }
+            .choose()
+            .map(|c| c.blocks_bands),
+            Some(0x15)
         );
         // A sink with 48 kHz only: no conversion, so none.
         assert_eq!(
@@ -1612,7 +1622,7 @@ mod a2dp_signalling {
         let notes = run(&mut src, &mut h, first);
         let want = Sbc {
             freq_mode: 0x21,
-            blocks_bands: 0x15,
+            blocks_bands: 0x16,
             min: 2,
             max: 53,
         };
@@ -1621,7 +1631,7 @@ mod a2dp_signalling {
         // delay reporting (it offered it in GET_ALL_CAPABILITIES)
         assert_eq!(
             h.configured.as_deref(),
-            Some(&[3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53, 8, 0][..])
+            Some(&[3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x16, 2, 53, 8, 0][..])
         );
         assert_eq!(src.state(), State::Open);
         let s = sent(|s| src.start(s));

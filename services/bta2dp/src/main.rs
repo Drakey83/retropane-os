@@ -204,6 +204,19 @@ mod image {
     /// the link at 200 kbps throughout, 6,170 ms skipped; bta2dp-0030's
     /// answers came at 8 s, the moment its link sped up.
     const SETUP_MS: u64 = 2_000;
+    /// The headset's own set-up settled before the first note: quiet (no
+    /// channel opened or closed, no message on its control or lookup
+    /// channels) for [`QUIET_MS`], at most [`SETTLE_MS`] after the
+    /// stream's start. bta2dp-0045: the A50 X opened AVRCP, set the volume
+    /// and looked this side up over SDP inside the chime's first 4 s, the
+    /// only piece that waited (32%) and the only skip (336 ms, the crack
+    /// the owner heard); every song piece after it clean. A phone never
+    /// meets it (its music starts when someone presses play, seconds after
+    /// the headset connects); Android's A2DP source opens AVRCP at connect
+    /// for the same reason. Ours waits for the quiet itself, measured, not
+    /// a fixed delay: a headset that sets up fast starts fast.
+    const QUIET_MS: u64 = 700;
+    const SETTLE_MS: u64 = 5_000;
     /// Each labelled piece with a song: 4 s.
     const PIECE: u32 = 4 * 44_100;
     /// Samples sent ahead of real time (100 ms).
@@ -290,6 +303,9 @@ mod image {
         level_at: u8,
         /// The timer when the music started (for the link's event times).
         t_start: u32,
+        /// The timer at the headset's last set-up traffic (a channel
+        /// opened or closed, a message not on the media channel).
+        talk_t: u32,
         /// The link's commands waiting their turn (the radio takes one at a
         /// time), and the one it is answering.
         cmds: [(u16, [u8; 10], u8); 8],
@@ -337,6 +353,7 @@ mod image {
                 level_kept: (0, 0),
                 level_at: 0,
                 t_start: 0,
+                talk_t: 0,
                 cmds: [(0, [0; 10], 0); 8],
                 cmds_len: 0,
                 waiting: None,
@@ -579,6 +596,11 @@ mod image {
     }
 
     fn on_polled(out: &mut dyn Write, port: &mut Uart, s: &mut State, got: &Polled) {
+        if got.channels.iter().flatten().next().is_some()
+            || got.data.is_some_and(|(c, _)| Some(c) != s.media)
+        {
+            s.talk_t = rt::ticks();
+        }
         on_link_event(out, port, s);
         for note in got.notes.iter().flatten() {
             if let Note::Gone(handle, why) = *note {
@@ -1186,6 +1208,19 @@ mod image {
             },
             us_since(w0) / 1000
         );
+        // the headset's own set-up (AVRCP, its lookup of us) over first
+        let w1 = rt::ticks();
+        s.talk_t = w1;
+        while us_since(s.talk_t) / 1000 < QUIET_MS && us_since(w1) / 1000 < SETTLE_MS {
+            let _ = serve(out, port, s, 10);
+        }
+        let settled = us_since(s.talk_t) / 1000 >= QUIET_MS;
+        let _ = writeln!(
+            out,
+            "  the headset's own set-up {} after {} ms",
+            if settled { "quiet" } else { "NOT quiet" },
+            us_since(w1) / 1000
+        );
         s.host.reserve = RESERVE;
         let (mut made, mut phase) = (0u32, 0u32);
         let (mut packets, mut bytes) = (0u32, 0u64);
@@ -1202,6 +1237,8 @@ mod image {
         });
         let mut named = usize::MAX;
         let mut skipped = 0u32;
+        // skipped in the first piece, before the headset's set-up was done
+        let mut skipped_first = 0u32;
         let mut worst_wait = 0u32;
         let (mut window_t, mut window_wait, mut window_sent, mut window_busy) =
             (0u32, s.host.wait_us, s.host.delivered, s.host.busy_us());
@@ -1378,6 +1415,9 @@ mod image {
                 // to real time, as the PC's simulation does; the head
                 // start refills as the stream runs
                 let skip = due.saturating_sub(LEAD + made) / CHUNK as u32 * CHUNK as u32;
+                if made < PIECE {
+                    skipped_first += skip;
+                }
                 made += skip;
                 skipped += skip;
                 continue;
@@ -1538,11 +1578,25 @@ mod image {
                 u64::from(skipped) * 1000 / 44_100
             );
         }
+        // the level judges the link: a skip in the first piece while the
+        // headset was still setting up is the set-up's, not the level's
+        let judged = if settled {
+            skipped
+        } else {
+            if skipped_first > 0 {
+                let _ = writeln!(
+                    out,
+                    "  {} ms of it in the first piece, the headset still setting up: not held against the level",
+                    u64::from(skipped_first) * 1000 / 44_100
+                );
+            }
+            skipped - skipped_first
+        };
         learn_level(
             out,
             port,
             s,
-            (u64::from(skipped) * 1000 / 44_100) as u32,
+            (u64::from(judged) * 1000 / 44_100) as u32,
             worst_wait,
         );
         let _ = writeln!(
