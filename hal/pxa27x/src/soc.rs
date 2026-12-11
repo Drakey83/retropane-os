@@ -342,7 +342,10 @@ impl Dispatch {
 /// counted to the match value a previous run left and stopped there, so
 /// bit 6 (P) is read as "go on counting past a match": without it the
 /// channel stops at its match, at once when that is the reset value 0
-/// (R651). The emulator counts with either.
+/// (R651). Confirmed 2026-12-11 with a match at 10 (channels 5, 6, 8, 11
+/// stopped there), and a channel starts only at a count written after its
+/// mode: write `OMCRx` first, then `OSCRx`. The emulator models both
+/// (rp-v0.53.0, R684).
 pub struct OstChannels<B>(pub B);
 
 impl<B: RegisterBus> OstChannels<B> {

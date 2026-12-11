@@ -50,7 +50,11 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // rp-v0.48.0 (2026-12-10, R667): a bonded keyboard (chardev id btbond)
 // that pages the host once page scan is on, is authenticated with its kept
 // key, opens HID's channels itself and types (emu-today-bt).
-pub const QEMU_RELEASE: &str = "rp-v0.52.0";
+// rp-v0.53.0 (2026-12-11, R684): OS timer channels 4-11 by the X51v's rule
+// (no P: stop at the match; a channel starts at an OSCRx write after its
+// OMCRx write) in place of rp-v0.14.0's table (emu-noise); the BTUART's
+// IER UUE/DMAE bits and its transmit DMA request (M7a).
+pub const QEMU_RELEASE: &str = "rp-v0.53.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -2239,46 +2243,61 @@ const RP_BLEND_STAGE_SECONDS: u32 = 15;
 /// already there, and return. The emulator's timing comes from the PC, so
 /// its numbers say nothing about the Axim's noise (docs/hw/emulator.md):
 /// this checks the plumbing only.
-/// The ways rp-noise tries to run an OS timer channel on the 32 kHz clock
-/// must count as they did on the X51v (rp-noise run 3, docs/hw/entropy.md):
-/// only channel 5 with `OMCR5` bit 6 (`0xC1`). Channel 11 with `0x81` isn't
-/// checked: it counted in run 3 and not in run 4. An emulator that counts
-/// every way (rp-v0.13.0 and older) fails here.
+/// The ways rp-noise tries to run an OS timer channel must count as they
+/// did on the X51v with the probe's match at 10 (the card log of
+/// 2026-12-11 06:15, R684): without `OMCRx` bit 6 (P) a channel counts to
+/// its match and stops there; with the count written before the mode it
+/// never starts; `0x01` (no channel counter of its own) doesn't count;
+/// `0xC1` counts on at 32,768 Hz (~65 in 2 ms); `0x82` (1 kHz) counts ~2,
+/// short of its match. An emulator that counts every way past its match
+/// (rp-v0.13.0 and older), or that stops `0x81` before it starts (the table
+/// it modelled from 2026-10-15 to R684), fails here.
 fn noise_timer_ways(log: &str) -> Result<(), String> {
-    const WAYS: &[(&str, bool)] = &[
-        ("channel 5 OMCR 0x81 mode first", false),
-        ("channel 5 OMCR 0x81 counter first", false),
-        ("channel 5 OMCR 0x01 mode first", false),
-        ("channel 5 OMCR 0xc1 mode first", true),
-        ("channel 5 OMCR 0x82 mode first", false),
-        ("channel 5 OMCR 0x84 mode first", false),
-        ("channel 6 OMCR 0x81 mode first", false),
-        ("channel 8 OMCR 0x81 mode first", false),
+    #[derive(Clone, Copy)]
+    enum Want {
+        /// Counted to the probe's match (10) and stopped.
+        AtMatch,
+        /// Never moved.
+        Still,
+        /// Counted on at the 32 kHz clock.
+        Runs,
+        /// The 1 kHz clock's 2 ms (a tick either side for the PC's timing).
+        Slow,
+    }
+    const WAYS: &[(&str, Want)] = &[
+        ("channel 5 OMCR 0x81 mode first", Want::AtMatch),
+        ("channel 5 OMCR 0x81 counter first", Want::Still),
+        ("channel 5 OMCR 0x01 mode first", Want::Still),
+        ("channel 5 OMCR 0xc1 mode first", Want::Runs),
+        ("channel 5 OMCR 0x82 mode first", Want::Slow),
+        ("channel 5 OMCR 0x84 mode first", Want::AtMatch),
+        ("channel 6 OMCR 0x81 mode first", Want::AtMatch),
+        ("channel 8 OMCR 0x81 mode first", Want::AtMatch),
+        ("channel 11 OMCR 0x81 mode first", Want::AtMatch),
     ];
-    for &(way, counts) in WAYS {
+    for &(way, want) in WAYS {
         let prefix = format!("timer: {way}:");
         let line = log
             .lines()
             .find(|l| l.trim_start().starts_with(&prefix))
             .ok_or_else(|| format!("noise: the run log has no `{prefix}`:{log}"))?;
         // "... count {c0} -> {c1} in 2 ms ..."
-        let counted = line
+        let (c0, c1) = line
             .split_once(", count ")
             .and_then(|(_, r)| r.split_once(" in "))
             .and_then(|(r, _)| r.split_once(" -> "))
             .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
-            .map(|(c0, c1)| c1.wrapping_sub(c0))
             .ok_or_else(|| format!("noise: can't read the counts in `{line}`"))?;
-        // 32,768 Hz is ~65 counts in 2 ms; the device's other ways stayed at 0 (runs 3 and 4).
-        let ok = if counts {
-            (40..=100).contains(&counted)
-        } else {
-            counted == 0
+        let counted = c1.wrapping_sub(c0);
+        let (ok, x51v) = match want {
+            Want::AtMatch => (c1 == 10, "counted to its match, 10, and stopped"),
+            Want::Still => (counted == 0, "never counted"),
+            Want::Runs => ((40..=100).contains(&counted), "counted ~65"),
+            Want::Slow => ((1..=4).contains(&counted), "counted ~2"),
         };
         if !ok {
             return Err(format!(
-                "noise: {way} counted {counted} in 2 ms; on the X51v it {} (rp-noise run 3): `{line}`",
-                if counts { "counts ~65" } else { "never counts" }
+                "noise: {way} counted {c0} -> {c1} in 2 ms; on the X51v it {x51v} (2026-12-11, R684): `{line}`"
             ));
         }
     }
