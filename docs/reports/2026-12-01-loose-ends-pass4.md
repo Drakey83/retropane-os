@@ -1237,3 +1237,19 @@ across connections, the radio's queue held to four of six buffers
 station, which takes packets only part of the time on a perfect link
 (3fbe9247). The emulator's music checks passed on that code; the A50 still
 cuts out on the X51v, as Windows Mobile's own run with the same song does.
+
+**Push, 2026-12-11 00:21 CST.** `cargo xtask ci` passed on 65310ba6 (clean,
+in the night worktree); pushed to `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`. In it: the community's plain look on by default
+(e43c20ee), the Wireless app finished and Modern's category cards filled
+out (5dbb3663), the OS's own Wi-Fi in the shell, joining the saved network
+by WPA2/WPA3 and taking an address (dc053e6b; emu-today-wifi passed on
+40f84484), Today's card slot with the agenda and Wireless cards (40f84484),
+the OS's own headset session with the chime routed to it and Wireless's
+hero in three ways for the owner's pick (4a20ad45; emu-today-btsound passed
+on 1c90a1aa), Home's Games and System reading the radios live (2afcbd2f),
+the community's notes on modern keyboards with old PDAs (c83522f4), OBEX
+Object Push and File Transfer servers built and tested on the host (R677
+O1, 4ec14907), and the stack rule's three new frames fixed (65310ba6).
+Nothing of this night's Bluetooth sound or Wi-Fi code has run on the X51v
+yet: the morning kit carries it.
