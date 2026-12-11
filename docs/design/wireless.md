@@ -151,3 +151,64 @@ dark (`RP_PREVIEW_ONLY=r677-offer cargo xtask ui-preview`).
    devices, the mock-ups for the owner.
 4. **The X51v:** one step per kit (the firmware up; a scan; Bluetooth's
    address), each with the owner's ready.
+
+## Build list
+
+| Item | From | Status | Code |
+|---|---|---|---|
+| Wi-Fi and Bluetooth switches, each radio's state on Today's Wireless card | wireless.md "The app" | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Networks heard, strongest first, with signal and lock; the saved one joined by itself | wireless.md "Wi-Fi" | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
+| Devices: search, pair by PIN or notice, connect a headset, forget, TEST a headset | wireless.md "Bluetooth" | built | apps/wireless/src/lib.rs, shell/today/src/main.rs |
+| Connection check: the router pinged and a name looked up, both times shown (the owner, 2026-12-11: "the wifi said it was working but i have no way to check it") | the owner 2026-12-11 | pending | |
+| Disconnect from Wi-Fi in one obvious tap, not behind the row (the owner, 2026-12-11) | the owner 2026-12-11 | pending | |
+
+## WM parity
+
+What Windows Mobile 5 on the X51v and Dell's own utilities offered
+(read 2026-12-11 from the X51v's ROM in `local/imgfs-a08`: the help
+pages `bluetooth.htm` and `connect.htm`, Dell's TI `WLANUtility.exe`
+and Wireless Manager's `wrlsmgr.exe`; the text kept in
+`local/research/`, findings only here), every feature and piece of
+information a row (the owner's rule since 2026-10-16, repeated
+2026-12-11). Ours may show it better or in another place; it may never
+be missing.
+
+| WM feature or information | WM's | Status | Code |
+|---|---|---|---|
+| Each radio switched on and off in one place, its state shown | Wireless Manager | built | apps/wireless/src/lib.rs |
+| Wireless networks heard, with signal and security | Settings > Wi-Fi > Wireless Networks; Dell's Site list | built | apps/wireless/src/lib.rs |
+| A saved network joined by itself when heard | Wi-Fi's preferred networks | built | shell/today/src/oswifi.rs |
+| Rescan for networks on demand | Dell's Rescan | pending | |
+| Connect to a network by tap (Connect in its menu) | Wireless Networks' tap-and-hold Connect | pending | |
+| Disconnect from the network joined | Wireless Manager's button; Dell's Turn Off | pending | |
+| Remove a saved network's settings | tap-and-hold Remove Settings | pending | |
+| Add a network by hand: its name, hidden or not, its key | Add New; Network Key tab | pending | |
+| Authentication and encryption shown and chosen (Open, Shared, WPA, WPA2; WEP, TKIP, AES) | Network Key tab | pending | |
+| 802.1x network access with an EAP type | 802.1x tab | pending | |
+| Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard | Advanced | pending | |
+| The address by DHCP or set by hand: IP, subnet mask, gateway | Network Adapters > IP Address | pending | |
+| Name servers set by hand (DNS, alternate DNS) | Network Adapters > Name Servers | pending | |
+| The address, mask, gateway and the radio's MAC address shown | Dell's Network Info | pending | |
+| The network's name, mode (infrastructure or ad hoc), channel and transmit rate shown | Dell's Config | pending | |
+| Signal quality as a bar and a word (Best to No Signal) | Dell's Signal Quality | pending | |
+| Status in words (scanning, connecting, connected, not connected, disconnected) | Dell's Status | pending | |
+| Packets received and sent, errors, beacons, bytes | Dell's Receive and Transmit | pending | |
+| Renew the address | Dell's Renew IP | pending | |
+| Ping an address, each reply's time shown | Dell's Ping | pending | |
+| Power save (on, off, auto) and Wi-Fi off on a low battery | Dell's Power | pending | |
+| Driver, firmware and EEPROM versions | Dell's About | pending | |
+| Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
+| Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | pending | |
+| Add a device: search, pick, passcode | Devices > Add new device | built | apps/wireless/src/lib.rs |
+| A device's display name changed | the wizard's Display Name; Edit | pending | |
+| Paired devices listed | Devices tab | built | apps/wireless/src/lib.rs |
+| End a partnership (Delete) | tap-and-hold Delete | built | apps/wireless/src/lib.rs, shell/today/src/main.rs |
+| A device's services chosen (which profiles it is used for) | Edit's services list | pending | |
+| Accept a partnership another device asks for, its passcode | Accept a Bluetooth partnership | pending | |
+| A headset set up for the OS's sound | Set up a Bluetooth-enabled headset | built | apps/wireless/src/lib.rs, services/bt-x51v/src/lib.rs |
+| A hands-free device for calls (HFP, the microphone) | the same, hands-free | pending | |
+| Receive beamed files (accept or decline) | Beam | pending | |
+| Connect to a PC over Bluetooth (sync) | Connect to a PC via Bluetooth | pending | |
+| A phone used as a modem | Bluetooth phone as modem | pending | |
+| Serial ports over Bluetooth | COM Ports tab | pending | |
+| Bluetooth's state in the title bar | BTTray | pending | |

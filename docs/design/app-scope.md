@@ -28,3 +28,4 @@ under "Later". This page is the registry the rules gate reads
 | Tasks | docs/design/tasks-rule0.md | shell/core/src/apps/tasks.rs, apps/tasks/ |
 | Notes | docs/design/notes-rule0.md | shell/core/src/apps/notes.rs, apps/notes/ |
 | Calculator | docs/design/calculator-rule0.md | shell/core/src/apps/calculator.rs, apps/calculator/ |
+| Wireless | docs/design/wireless.md | apps/wireless/ |
