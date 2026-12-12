@@ -197,12 +197,21 @@ structures `GetSystemPowerStatusEx2` returns).
 
 ## What's still to read (R741)
 
-The float helpers' arguments (temperature conversion and the curve
-above the top point, from the machine code); the `0,1,1` reading; the
-"hot" and "cold" flags' actions; the notices' thresholds as Windows
-Mobile shows them; the low-power paths (`PowerStateManager.dll`,
-suspend and resume); and every fact above proven on the X51v by a
-watched run (charging state pins against the dock, the charge timer).
+Read since: the notices (OemNotify), the over-temperature sleep, the
+CPU governor, the backup cell's charger. Still open:
+
+- the float helpers' arguments (the thermistor's conversion and the
+  curve above the top point), from the machine code;
+- the `0,1,1` reading: read every pass and never used by this driver;
+- the "hot" (48 °C) and "cold" (-1 °C) flags: set, and no reader found
+  in this driver (they reach Windows' power status, or nothing);
+- what `FUN_023dde24` (a board IOCTL at 20% / 10%) asks the OAL;
+- the governor on external power and at low battery;
+- the low-power paths (`PowerStateManager.dll`, the OAL's suspend and
+  resume, clocks.md section 3);
+- every fact above proven on the X51v by a watched run: the charger's
+  pins as the dock's power goes in and out, the backup cell's reading
+  with the pack out, the governor's speeds against the meter.
 
 ## How we beat it (rule 0, the owner 2026-12-12: best battery life)
 
