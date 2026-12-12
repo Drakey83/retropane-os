@@ -16,11 +16,9 @@
 //! as it changes, and the 5 seconds running out as a bar. Dell's was a
 //! plain dialog of words; ours also takes a tap or the D-pad on either
 //! radio to switch that one alone (Windows Mobile's Wireless Manager's
-//! job, there two screens away). Iterate: Dell's "on"
-//! turned on every radio, whatever was on before; ours turns back on the
-//! radios that were on when the button turned them off (both, when it
-//! never did), so a Bluetooth-only user doesn't find Wi-Fi powered (and
-//! its battery cost) after an off and on.
+//! job, there two screens away). Both radios switch
+//! together, as Dell's did (the owner's ruling, kit os-0022); one radio
+//! alone is the card's keys.
 
 use rp_app::radio::{Ask, BtNow, WifiNow};
 use rp_draw::{Cmd, Frame, Rect};
@@ -100,38 +98,23 @@ pub(crate) enum Press {
     Switch { on: bool, wifi: bool, bt: bool },
 }
 
-/// The press at `now` (ms), the first press's time if one waits, which
-/// radios are on, and which were on when the button last turned them off.
-pub(crate) const fn press(
-    now: u32,
-    first: Option<u32>,
-    on: (bool, bool),
-    back: (bool, bool),
-) -> Press {
-    let any = on.0 || on.1;
+/// The press at `now` (ms), the first press's time if one waits, and
+/// which radios are on (Wi-Fi, Bluetooth). The button switches both
+/// together (the owner, kit os-0022: "still not able to control wifi AND
+/// Bluetooth with the wifi/bluetooth physical button"): both on, a second
+/// press turns both off; otherwise both on. Built first with "on again
+/// brings back only the radios that were on", which left Wi-Fi off for good
+/// whenever the run began with it off (os-0022's log: Bluetooth off, then
+/// Bluetooth alone on, twice).
+pub(crate) const fn press(now: u32, first: Option<u32>, on: (bool, bool)) -> Press {
+    let both = on.0 && on.1;
     match first {
-        Some(t) if now.wrapping_sub(t) <= AGAIN_MS => {
-            if any {
-                Press::Switch {
-                    on: false,
-                    wifi: on.0,
-                    bt: on.1,
-                }
-            } else if back.0 || back.1 {
-                Press::Switch {
-                    on: true,
-                    wifi: back.0,
-                    bt: back.1,
-                }
-            } else {
-                Press::Switch {
-                    on: true,
-                    wifi: true,
-                    bt: true,
-                }
-            }
-        }
-        _ => Press::Asks { off: any },
+        Some(t) if now.wrapping_sub(t) <= AGAIN_MS => Press::Switch {
+            on: !both,
+            wifi: true,
+            bt: true,
+        },
+        _ => Press::Asks { off: both },
     }
 }
 
@@ -147,15 +130,12 @@ impl Shell {
     /// The Wireless button pressed.
     pub(crate) fn wireless_button(&mut self) -> Action {
         let on = self.radios_on();
-        match press(self.now, self.wl_first.take(), on, self.wl_back) {
+        match press(self.now, self.wl_first.take(), on) {
             Press::Asks { .. } => {
                 self.wl_first = Some(self.now);
                 self.wl_show(AGAIN_MS);
             }
             Press::Switch { on, wifi, bt } => {
-                if !on {
-                    self.wl_back = (wifi, bt);
-                }
                 if wifi {
                     self.queue_radio(Ask::WifiPower(on));
                 }
@@ -301,7 +281,7 @@ impl Shell {
         // left; else what the radios are doing.
         let waiting = self.wl_waiting(self.now);
         let words: &[u8] = if waiting {
-            second_press(press(self.now, Some(self.now), on, self.wl_back))
+            second_press(press(self.now, Some(self.now), on))
         } else if self.wl_card.said {
             self.radio_said()
         } else {
@@ -371,62 +351,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_press_only_asks_and_a_second_in_time_switches() {
-        // Wi-Fi on, Bluetooth off: the first press asks to turn it off
-        assert_eq!(
-            press(1_000, None, (true, false), (false, false)),
-            Press::Asks { off: true }
-        );
-        // the second within 5 s turns off what is on
-        assert_eq!(
-            press(5_900, Some(1_000), (true, false), (false, false)),
-            Press::Switch {
-                on: false,
-                wifi: true,
-                bt: false
-            }
-        );
+    fn one_press_only_asks_and_a_second_in_time_switches_both() {
+        // both on: the first press asks to turn them off
+        assert_eq!(press(1_000, None, (true, true)), Press::Asks { off: true });
+        let off = Press::Switch {
+            on: false,
+            wifi: true,
+            bt: true,
+        };
+        let on = Press::Switch {
+            on: true,
+            wifi: true,
+            bt: true,
+        };
+        // the second within 5 s: both off
+        assert_eq!(press(5_900, Some(1_000), (true, true)), off);
         // exactly at the edge still counts; a moment past asks again
-        assert!(matches!(
-            press(6_000, Some(1_000), (true, true), (false, false)),
-            Press::Switch { .. }
-        ));
+        assert_eq!(press(6_000, Some(1_000), (true, true)), off);
         assert_eq!(
-            press(6_001, Some(1_000), (true, true), (false, false)),
+            press(6_001, Some(1_000), (true, true)),
             Press::Asks { off: true }
         );
-    }
-
-    #[test]
-    fn on_again_brings_back_the_radios_that_were_on() {
-        // off by the button with Bluetooth alone on: on again is Bluetooth alone
-        assert_eq!(
-            press(100, Some(0), (false, false), (false, true)),
-            Press::Switch {
-                on: true,
-                wifi: false,
-                bt: true
-            }
-        );
-        // never switched off by the button: both
-        assert_eq!(
-            press(100, Some(0), (false, false), (false, false)),
-            Press::Switch {
-                on: true,
-                wifi: true,
-                bt: true
-            }
-        );
-        assert_eq!(
-            press(0, None, (false, false), (true, true)),
-            Press::Asks { off: false }
-        );
+        // os-0022: Wi-Fi off and Bluetooth on, or both off, or Wi-Fi alone
+        // on: the button brings both on, never one alone
+        for state in [(false, true), (false, false), (true, false)] {
+            assert_eq!(press(0, None, state), Press::Asks { off: false });
+            assert_eq!(press(100, Some(0), state), on, "{state:?}");
+        }
+        // and off again from there turns both off
+        assert_eq!(press(100, Some(0), (true, true)), off);
     }
 
     #[test]
     fn the_clock_wrapping_between_the_presses_still_counts() {
         assert!(matches!(
-            press(500, Some(u32::MAX - 500), (true, true), (false, false)),
+            press(500, Some(u32::MAX - 500), (true, true)),
             Press::Switch { on: false, .. }
         ));
     }

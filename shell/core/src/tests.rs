@@ -8992,8 +8992,8 @@ fn the_wireless_button_shows_its_card() {
     let f = drawn(&mut s);
     assert!(has(&f, b"WIRELESS BUTTON"), "the card is up");
     assert!(
-        has(&f, b"Press again: Wi-Fi off"),
-        "it says what again does"
+        has(&f, b"Press again: Wi-Fi and Bluetooth on"),
+        "it says what again does: Wi-Fi alone on, both come on (kit os-0022)"
     );
     assert!(has(&f, b"WI-FI") && has(&f, b"BLUETOOTH"));
     assert!(has(&f, b"ON") && has(&f, b"OFF"), "each radio's state");
@@ -9034,11 +9034,12 @@ fn the_wireless_button_shows_its_card() {
     s.input(Input::Key(Key::Right));
     s.input(Input::Key(Key::Enter));
     assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
-    // two presses in time: what is on turns off
+    // two presses in time with one radio off: both on (kit os-0022)
     s.input(Input::Key(Key::Wireless));
     s.tick(13_000);
     s.input(Input::Key(Key::Wireless));
-    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(false)));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(true)));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
     assert_eq!(s.take_radio_ask(), None);
     // gone once its time is up, the screen under it drawn again
     s.tick(13_000 + AGAIN_MS + 100);

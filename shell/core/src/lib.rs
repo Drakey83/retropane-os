@@ -1158,8 +1158,6 @@ pub struct Shell {
     bt_signal: Option<u8>,
     /// The Wireless button's first press, waiting for its second (R696).
     wl_first: Option<u32>,
-    /// The radios (Wi-Fi, Bluetooth) the Wireless button last turned off.
-    wl_back: (bool, bool),
     /// The Wireless button's card (R724).
     wl_card: wireless_key::Card,
     /// The device's offset from UTC, minutes (the clock file's).
@@ -1626,7 +1624,6 @@ macro_rules! shell_start {
             devices: [None; 8],
             bt_signal: None,
             wl_first: None,
-            wl_back: (false, false),
             wl_card: wireless_key::Card::default(),
             utc_offset: 0,
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
