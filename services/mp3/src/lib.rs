@@ -408,7 +408,28 @@ pub struct Scales {
     pub long: [u8; 22],
     /// Short blocks' 12 bands by window (the 13th has none: zero).
     pub short: [[u8; 3]; 13],
+    /// MPEG-2: pre-emphasis, set by the scale factors' own coding (MPEG-1
+    /// keeps it in the side information).
+    pub preflag: bool,
+    /// MPEG-2's intensity stereo (the right channel): the scale's step bit.
+    pub intensity_scale: u8,
+    /// MPEG-2: each part's bits a value and its count of values, so
+    /// intensity stereo can tell a part's largest value ("illegal
+    /// position": the bands stay stereo).
+    pub parts: [(u8, u8); 4],
 }
+
+/// MPEG-2's scale factor parts' counts of values (ISO/IEC 13818-3
+/// §2.4.3.2, "nr_of_sfb_block"), by the coding's row, then long, short
+/// and mixed blocks.
+const NR_OF_SFB: [[[u8; 4]; 3]; 6] = [
+    [[6, 5, 5, 5], [9, 9, 9, 9], [6, 9, 9, 9]],
+    [[6, 5, 7, 3], [9, 9, 12, 6], [6, 9, 12, 6]],
+    [[11, 10, 0, 0], [18, 18, 0, 0], [15, 18, 0, 0]],
+    [[7, 7, 7, 0], [12, 12, 12, 0], [6, 15, 12, 0]],
+    [[6, 6, 6, 3], [12, 9, 9, 6], [6, 12, 9, 6]],
+    [[8, 8, 5, 0], [15, 12, 9, 0], [6, 18, 9, 0]],
+];
 
 impl Scales {
     /// MPEG-1's scale factors for granule `gr` from `r`, `first` being
@@ -446,6 +467,58 @@ impl Scales {
                 } else {
                     r.get(n) as u8
                 };
+            }
+        }
+        out
+    }
+
+    /// MPEG-2's (and 2.5's) scale factors from `r`; `intensity_right` for
+    /// the right channel of a frame whose intensity stereo is on, which
+    /// codes them its own way.
+    pub fn read_mpeg2(g: &Granule, intensity_right: bool, r: &mut Bits) -> Self {
+        let sfc = u32::from(g.scalefac_compress);
+        let mut out = Self::default();
+        let (row, slen) = if intensity_right {
+            out.intensity_scale = (sfc & 1) as u8;
+            let i = sfc >> 1;
+            if i < 180 {
+                (3, [i / 36, i % 36 / 6, i % 6, 0])
+            } else if i < 244 {
+                let i = i - 180;
+                (4, [i >> 4 & 3, i >> 2 & 3, i & 3, 0])
+            } else {
+                let i = i - 244;
+                (5, [i / 3, i % 3, 0, 0])
+            }
+        } else if sfc < 400 {
+            (0, [(sfc >> 4) / 5, (sfc >> 4) % 5, sfc >> 2 & 3, sfc & 3])
+        } else if sfc < 500 {
+            let c = sfc - 400;
+            (1, [(c >> 2) / 5, (c >> 2) % 5, c & 3, 0])
+        } else {
+            out.preflag = true;
+            let c = sfc - 500;
+            (2, [c / 3, c % 3, 0, 0])
+        };
+        let block = match (g.block_type, g.mixed) {
+            (2, false) => 1,
+            (2, true) => 2,
+            _ => 0,
+        };
+        // the values in order: long bands, or (band, window) pairs; a
+        // mixed block's first six are long bands 0..6, then short from 3
+        let mut k = 0usize;
+        for (part, (&n, &bits)) in NR_OF_SFB[row][block].iter().zip(&slen).enumerate() {
+            out.parts[part] = (bits as u8, n);
+            for _ in 0..n {
+                let v = r.get(bits) as u8;
+                match block {
+                    0 => out.long[k] = v,
+                    1 => out.short[k / 3][k % 3] = v,
+                    _ if k < 6 => out.long[k] = v,
+                    _ => out.short[3 + (k - 6) / 3][(k - 6) % 3] = v,
+                }
+                k += 1;
             }
         }
         out
@@ -763,6 +836,78 @@ mod tests {
         assert_eq!(
             (m.long[7], m.long[8], m.short[2], m.short[3], m.short[11]),
             (7, 0, [0; 3], [3; 3], [3; 3])
+        );
+    }
+
+    #[test]
+    fn mpeg2_scale_factor_parts_cover_every_band_and_read_as_coded() {
+        // every row's parts cover the bands: 21 long, 12 x 3 short,
+        // 6 long and 9 x 3 short mixed (a mistyped count shows here)
+        for row in NR_OF_SFB {
+            let sum = |b: [u8; 4]| b.iter().map(|&n| u32::from(n)).sum::<u32>();
+            assert_eq!((sum(row[0]), sum(row[1]), sum(row[2])), (21, 36, 33));
+        }
+        // scalefac_compress 0x123 = 291 (< 400): slen [18 / 5, 18 % 5,
+        // 0, 3] = [3, 3, 0, 3], row 0
+        let g = Granule {
+            scalefac_compress: 291,
+            ..Granule::default()
+        };
+        let mut p = Put::new();
+        for k in 0..21u32 {
+            let bits =
+                [3, 3, 0, 3][usize::from(k >= 6) + usize::from(k >= 11) + usize::from(k >= 16)];
+            p.put(k & 7, bits);
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let s = Scales::read_mpeg2(&g, false, &mut r);
+        assert_eq!(r.pos(), 6 * 3 + 5 * 3 + 5 * 3);
+        assert_eq!(
+            (s.long[5], s.long[10], s.long[11], s.long[16], s.long[20]),
+            (5, 2, 0, 0, 4)
+        );
+        assert!(!s.preflag);
+        assert_eq!(s.parts, [(3, 6), (3, 5), (0, 5), (3, 5)]);
+        // 500 and up: pre-emphasis on; 511 -> [3, 2, 0, 0], row 2, short
+        let short = Granule {
+            scalefac_compress: 511,
+            block_type: 2,
+            ..g
+        };
+        let mut p = Put::new();
+        for k in 0..36u32 {
+            p.put(k % 3, if k < 18 { 3 } else { 2 });
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let s = Scales::read_mpeg2(&short, false, &mut r);
+        assert_eq!(r.pos(), 18 * 3 + 18 * 2);
+        assert!(s.preflag);
+        assert_eq!(
+            (s.short[0], s.short[11], s.short[12]),
+            ([0, 1, 2], [0, 1, 2], [0; 3])
+        );
+        // the right channel under intensity stereo: 2 * 100 + 1 -> step 1,
+        // i 100 -> [2, 4, 4, 0], row 3; mixed: 6 long then short from 3
+        let mixed = Granule {
+            scalefac_compress: 201,
+            block_type: 2,
+            mixed: true,
+            ..g
+        };
+        let mut p = Put::new();
+        for k in 0..33u32 {
+            p.put(1, [2, 4, 4][usize::from(k >= 6) + usize::from(k >= 21)]);
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let s = Scales::read_mpeg2(&mixed, true, &mut r);
+        assert_eq!(r.pos(), 6 * 2 + 15 * 4 + 12 * 4);
+        assert_eq!(s.intensity_scale, 1);
+        assert_eq!(
+            (s.long[5], s.long[6], s.short[2], s.short[3], s.short[11]),
+            (1, 0, [0; 3], [1; 3], [1; 3])
         );
     }
 
