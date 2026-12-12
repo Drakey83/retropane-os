@@ -629,11 +629,14 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
 /// card holding a script made here in TI's format (the real one is the
 /// user's, never in the repository). Three runs:
 ///
-/// - Bluetooth handed over off: the radio is not touched.
+/// - Bluetooth handed over off: the radio powered up by Dell's sequence
+///   and down again at the end, as found (R670, 89079d0b: the test images
+///   need no Windows Mobile switch).
 /// - On, the script true: HCI's version names TIInit_3_3_48.bts, the
 ///   script checked whole and run answer by answer, the address read.
 /// - On, the script cut short: refused whole before a byte is sent.
 pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
+    let cut_short = |name: &str| name.ends_with("cut short");
     if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
             "btstart: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
@@ -657,7 +660,10 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
             &script,
             &[
                 "power bits and reset not all set",
-                "Bluetooth is off: the radio is not touched",
+                "  powered up by Dell's sequence: CPLD 0x16 bit 3, 0x10 bit 2",
+                "set up: 2 commands answered as the script waits",
+                "the radio's address 00:52:50:42:54:01",
+                "the radio powered down again, as found",
             ],
         ),
         (
@@ -727,12 +733,14 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
                 ));
             }
         }
-        if name != "on" && log.contains("set up:") {
+        // a script cut short is refused before a byte is sent; the radio
+        // found off is powered up and runs it whole (R670)
+        if cut_short(name) && log.contains("set up:") {
             return Err(format!("btstart (Bluetooth {name}): the script ran:{log}"));
         }
     }
     eprintln!(
-        "    bt start OK: Bluetooth off, the radio untouched; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read, devices in range listed nearest first and named; a cut script refused whole; back at the loader each time"
+        "    bt start OK: found off, the radio powered up, run whole and powered down again; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read, devices in range listed nearest first and named; a cut script refused whole; back at the loader each time"
     );
     Ok(())
 }
