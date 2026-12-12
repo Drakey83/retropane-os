@@ -137,6 +137,27 @@ impl<D: DmaEngine> DmaTx<D> {
         }
     }
 
+    /// The send in flight given up (its channel stopped, counted a fault)
+    /// and the next queued started: for a caller that never waits and
+    /// finds a send that never ends (Game Mode's headset, kit os-0022: a
+    /// send the radio had acknowledged never reported done, and every
+    /// packet after it waited behind it).
+    pub fn give_up_busy(&mut self) {
+        if self.busy.is_some() {
+            self.dma.abort();
+            self.busy = None;
+            self.faults += 1;
+        }
+        let _ = self.poll();
+    }
+
+    /// Packets started so far (a send's progress, for a caller watching
+    /// for one that never ends).
+    #[must_use]
+    pub const fn started(&self) -> u32 {
+        self.sent
+    }
+
     /// Every send finished, waiting at most [`WAIT_US`] by `us` (a clock
     /// in microseconds): before the CPU writes a byte itself, a speed
     /// change, or a reset. False if the channel stalled (stopped, its
@@ -264,6 +285,39 @@ mod tests {
 
     fn room() -> &'static mut Room {
         std::boxed::Box::leak(std::boxed::Box::new(Room::new()))
+    }
+
+    /// Kit os-0022: a send that never ends is given up and the queue
+    /// behind it moves on; with nothing in flight it changes nothing.
+    #[test]
+    fn a_send_given_up_lets_the_queue_go_on() {
+        let mut e = Engine {
+            polls: u32::MAX,
+            ..Engine::default()
+        };
+        let mut t = DmaTx::new(&mut e, PORT, room());
+        let mut us = || 0u64;
+        assert!(t.send(b"stuck", &mut us));
+        assert!(t.send(b"next", &mut us));
+        assert!(t.send(b"last", &mut us));
+        assert_eq!(t.free(), SLOTS - 3);
+        assert!(t.poll());
+        assert_eq!(t.started(), 1, "the first never ends");
+        t.give_up_busy();
+        assert_eq!((t.started(), t.faults), (2, 1), "the next one started");
+        assert_eq!(t.free(), SLOTS - 2);
+        t.give_up_busy();
+        t.give_up_busy();
+        assert!(t.idle());
+        assert_eq!((t.started(), t.faults), (3, 3));
+        t.give_up_busy();
+        assert_eq!(
+            (t.started(), t.faults),
+            (3, 3),
+            "nothing in flight: no change"
+        );
+        drop(t);
+        assert_eq!(e.aborted, 3);
     }
 
     #[test]

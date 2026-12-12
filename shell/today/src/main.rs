@@ -3900,7 +3900,20 @@ mod image {
                 }
             }
             // the headset's test: the first chime, at the chime's level
-            Ask::TestSound if hs_up(b) => hs_chime(b, 0, CHIME_AMPLITUDE, now),
+            Ask::TestSound if hs_up(b) => {
+                // a chime asked over one still playing: how the last went
+                // (kit os-0022: three asked, none logged as sent)
+                if let (Some((_, _, sent)), Some(port)) = (b.hs.as_ref(), b.port.as_ref()) {
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {})",
+                        port.stuck,
+                        port.held_ms,
+                        b.svc.can_play()
+                    );
+                }
+                hs_chime(b, 0, CHIME_AMPLITUDE, now);
+            }
             Ask::TestSound => {
                 let _ = writeln!(RunLog, "bluetooth: no headset streaming: no test sound");
             }
@@ -4177,7 +4190,8 @@ mod image {
             let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults)"
+                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS)",
+                port.stuck, port.held_ms
             );
             b.hs = None;
             b.hs_idle = Some(now);

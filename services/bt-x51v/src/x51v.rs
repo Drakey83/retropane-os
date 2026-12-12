@@ -49,6 +49,10 @@ pub const ANSWER_MS: u32 = 500;
 const SCRIPT_ROOM: usize = 32 * 1024;
 /// The FAT's working room.
 const FAT_ROOM: usize = 64 * 1024;
+/// A send by DMA still not done after this (us) is looked at (a packet
+/// of the radio's 339 bytes takes ~30 ms at 115,200 baud).
+const STUCK_US: u64 = 100_000;
+
 /// How long a wake is waited for before it is sent again (TI's transport
 /// answers within a few ms; Dell's `WakeUpTimer`).
 const WAKE_MS: u32 = 100;
@@ -128,6 +132,15 @@ pub struct Uart {
     /// The sends by DMA, when the channel and its buffers were free
     /// (else every byte by the CPU).
     pub tx: Option<Tx>,
+    /// The send being watched (its count started) and since when (us):
+    /// one that never ends (kit os-0022: the test chimes choppy, then
+    /// never finished) is given up while the radio says it's ready, and
+    /// waited for while it holds the line.
+    watch: (u32, u64),
+    /// Sends given up with the radio ready; ms waited on its CTS.
+    pub stuck: u32,
+    /// See [`Self::stuck`].
+    pub held_ms: u32,
 }
 
 impl Uart {
@@ -264,6 +277,19 @@ impl Uart {
         // a queued send started as soon as the one before it ends
         if let Some(t) = self.tx.as_mut() {
             t.poll();
+            if t.idle() || t.started() != self.watch.0 {
+                self.watch = (t.started(), now_us());
+            } else if now_us().wrapping_sub(self.watch.1) > STUCK_US {
+                // a packet half sent would break the radio's framing: cut
+                // only with its CTS on (the stall ours), else waited for
+                if self.uart.modem_status() & 0x10 != 0 {
+                    self.stuck += 1;
+                    t.give_up_busy();
+                } else {
+                    self.held_ms += (STUCK_US / 1000) as u32;
+                }
+                self.watch = (t.started(), now_us());
+            }
         }
         if self.ready.is_none() {
             self.ready = self.next()?;
@@ -604,6 +630,9 @@ pub fn bring_up_port(
             (Some(dma), Some(room)) => Some(DmaTx::new(dma, BTUART_TX, room)),
             _ => None,
         },
+        watch: (0, 0),
+        stuck: 0,
+        held_ms: 0,
     });
     let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);

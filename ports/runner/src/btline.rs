@@ -28,6 +28,12 @@ const PACKET: usize = 520;
 /// How long a wake of the sleeping radio waits for its answer (ms).
 const WAKE_MS: u32 = 100;
 
+/// A send by DMA still not done after this (us) is given up: a packet of
+/// the radio's 339 bytes takes ~30 ms at 115,200 baud, ~4 ms at 921,600
+/// (kit os-0022: one send never reported done, the radio had heard it, and
+/// Half-Life's sound stopped after 5 packets for the whole game).
+const STUCK_US: u64 = 100_000;
+
 /// The send buffers.
 static ROOM: rt::Slot<Room> = rt::Slot::new();
 
@@ -48,6 +54,14 @@ pub struct BtLine {
     pub slept: u32,
     /// Wakes the radio didn't answer.
     pub lost_wakes: u32,
+    /// The send being watched (its count started) and since when (us).
+    watch: (u32, u64),
+    /// Sends given up, and the radio's CTS (MSR bit 4) at the last.
+    stuck: u32,
+    stuck_msr: u32,
+    /// Time a send waited on the radio's CTS (ms, in steps of the
+    /// watch).
+    held_ms: u32,
 }
 
 impl BtLine {
@@ -67,6 +81,10 @@ impl BtLine {
             heard: 0,
             slept: 0,
             lost_wakes: 0,
+            watch: (0, 0),
+            stuck: 0,
+            stuck_msr: 0,
+            held_ms: 0,
         };
         let dma = l.tx.is_some();
         l.uart.dma(dma);
@@ -171,13 +189,31 @@ impl Line for BtLine {
     fn free(&mut self) -> usize {
         // the DMA's buffers free now; the CPU's own byte sends never wait
         // on a queue (and a line without DMA takes any)
-        match self.tx.as_mut() {
-            Some(t) => {
-                t.poll();
-                t.free()
+        let Some(t) = self.tx.as_mut() else {
+            return usize::MAX;
+        };
+        t.poll();
+        // a send that never ends is given up, so the ones behind it go
+        if t.idle() {
+            self.watch = (t.started(), now_us());
+        } else if t.started() != self.watch.0 {
+            self.watch = (t.started(), now_us());
+        } else if now_us().wrapping_sub(self.watch.1) > STUCK_US {
+            // The radio holding the line (CTS off: its buffers full, the
+            // air shared with Wi-Fi) is waited for, never cut: a packet
+            // half sent would break the radio's framing. With CTS on, the
+            // send is stuck on our side and is given up.
+            let msr = self.uart.modem_status();
+            self.stuck_msr = msr;
+            if msr & 0x10 != 0 {
+                self.stuck += 1;
+                t.give_up_busy();
+            } else {
+                self.held_ms += (STUCK_US / 1000) as u32;
             }
-            None => usize::MAX,
+            self.watch = (t.started(), now_us());
         }
+        t.free()
     }
 
     fn leave(&mut self) {
@@ -188,8 +224,14 @@ impl Line for BtLine {
         let (sent, faults) = self.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
         let _ = writeln!(
             out,
-            "sound: the headset's line: {sent} packets by DMA, {faults} faults; {} bytes heard, {} sleep bytes, {} wakes lost",
-            self.heard, self.slept, self.lost_wakes
+            "sound: the headset's line: {sent} packets by DMA, {faults} faults; {} bytes heard, {} sleep bytes, {} wakes lost; {} sends stuck past {} ms with the radio ready and given up, {} ms waited on the radio's CTS (MSR {:#x} at the last look)",
+            self.heard,
+            self.slept,
+            self.lost_wakes,
+            self.stuck,
+            STUCK_US / 1000,
+            self.held_ms,
+            self.stuck_msr
         );
     }
 
