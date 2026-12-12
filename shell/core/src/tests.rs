@@ -9110,3 +9110,56 @@ fn the_wireless_button_shows_its_card() {
     s.input(Input::PenDown { x: 240, y: 500 });
     assert!(!has(&drawn(&mut s), b"WIRELESS BUTTON"));
 }
+
+/// R746 (the owner, kit os-0023: ALL the panes): the Weather app's pages
+/// and the Start menu over it, in both looks at settings away from the
+/// approved ones: every panel is the settings' own glass (a pane, a key,
+/// the chosen glow), none a fixed art of its own.
+#[test]
+fn every_weather_pane_is_the_one_glass_at_the_settings() {
+    use glass::{GRID, Grid, NO_SET, Which, make};
+    let sets = make(Box::leak(Box::new(Grid {
+        sets: [NO_SET; GRID],
+    })));
+    for page in 0..4u8 {
+        for light in [false, true] {
+            let mut s = weather(page);
+            s.give_glass(Some(sets));
+            let mut sys = s.system();
+            sys.tints = [20, 80];
+            sys.glass = 30;
+            sys.light = if light {
+                rp_app::system::Light::Light
+            } else {
+                rp_app::system::Light::Dark
+            };
+            s.set_system(sys);
+            s.dirty(Rect::new(0, 0, W, H));
+            let f = drawn(&mut s);
+            let own: Vec<*const rp_draw::PanelArt> = [
+                Which::Window,
+                Which::WindowPressed,
+                Which::Key,
+                Which::KeyDown,
+                Which::On,
+            ]
+            .iter()
+            .map(|&w| core::ptr::from_ref(s.glass.art(w, light)))
+            .collect();
+            let mut n = 0;
+            for c in f.cmds() {
+                if let Cmd::Panel { r, art, .. } = *c {
+                    n += 1;
+                    assert!(
+                        own.contains(&core::ptr::from_ref(art)),
+                        "page {page}, light {light}: the panel at {r:?} is not the settings' glass (its body {:08X}, {:?})",
+                        art.rows[32],
+                        art.xf
+                    );
+                    assert_eq!(art.xf.level, 30, "page {page}: the pane at {r:?}");
+                }
+            }
+            assert!(n > 0 || page == 3, "page {page}: panes drawn");
+        }
+    }
+}

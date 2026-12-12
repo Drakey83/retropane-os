@@ -171,3 +171,109 @@ fn today_kept_ahead_under_classic_holds_classic_s_desktop() {
         "the desktop's commands in the frame composed ahead"
     );
 }
+
+/// One glass, all of it, at the settings (the owner, kit os-0023: "ALL of
+/// the glass panes are still not editable in settings and they are not
+/// UNIVERSAL ... I also want ALL of them to be universally edited in REAL
+/// TIME ... for both light and dark mode"). On every home screen and its
+/// menus, in both looks, at settings away from the approved ones: every
+/// panel drawn is the settings' own art (a pane, a key, the chosen glow:
+/// [`crate::glass::Glass::art`]) and carries the settings' transform; no
+/// bar or box is a translucent fill of its own; and a change of the
+/// settings changes every one of them in the very next frame.
+#[test]
+fn every_pane_on_every_home_screen_is_the_one_glass_at_the_settings() {
+    use crate::glass::{GRID, Grid, NO_SET, Which, make};
+    use rp_app::system::Light;
+    let sets = make(Box::leak(Box::new(Grid {
+        sets: [NO_SET; GRID],
+    })));
+    let set = |s: &mut Shell, light: bool, tints: [u8; 2], glass: u8| {
+        let mut sys = s.system();
+        sys.tints = tints;
+        sys.glass = glass;
+        sys.light = if light { Light::Light } else { Light::Dark };
+        s.give_glass(Some(sets));
+        s.set_system(sys);
+    };
+    // the panes of a frame: (place, the art's transform)
+    let panes = |s: &mut Shell, light: bool, what: &str| {
+        let f = drawn(s);
+        let own: std::vec::Vec<*const rp_draw::PanelArt> = [
+            Which::Window,
+            Which::WindowPressed,
+            Which::Key,
+            Which::KeyDown,
+            Which::On,
+        ]
+        .iter()
+        .map(|&w| core::ptr::from_ref(s.glass.art(w, light)))
+        .collect();
+        let bar = rp_app::kit::keep(crate::panel::bar(s.glass, light));
+        let mut seen = std::vec::Vec::new();
+        for (c, clip) in f.cmds_clipped() {
+            match *c {
+                rp_draw::Cmd::Panel { r, art, .. } => {
+                    assert!(
+                        own.contains(&core::ptr::from_ref(art)),
+                        "{what}, light {light}: the panel at {r:?} is not the settings' glass (its body {:08X}, {:?})",
+                        art.rows[32],
+                        art.xf
+                    );
+                    seen.push((r, art.xf));
+                }
+                rp_draw::Cmd::Fill { r, color }
+                | rp_draw::Cmd::HGradient { r, left: color, .. } => {
+                    let v = r.intersect(&clip);
+                    let a = color >> 24;
+                    if (0x10..0xF8).contains(&a) && v.w >= 40 && v.h >= 18 {
+                        assert_eq!(
+                            color, bar,
+                            "{what}, light {light}: a translucent box {color:08X} at {v:?} of its own, not the glass"
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(!seen.is_empty(), "{what}: panes drawn");
+        seen
+    };
+    let mut screens: std::vec::Vec<(&str, Shell)> = std::vec::Vec::new();
+    let mut s = shell(true);
+    drawn(&mut s);
+    screens.push(("Modern Today", s));
+    let mut s = shell(true);
+    drawn(&mut s);
+    tap(&mut s, START);
+    screens.push(("Modern's Start menu", s));
+    screens.push(("Classic's home", classic()));
+    let mut s = classic();
+    tap(&mut s, START);
+    screens.push(("Classic's Start menu", s));
+    for (what, s) in &mut screens {
+        for light in [false, true] {
+            set(s, light, [20, 80], 30);
+            s.dirty(Rect::new(0, 0, crate::W, H));
+            let a = panes(s, light, what);
+            // every pane away from the approved art: none ignores them
+            for (r, xf) in &a {
+                assert!(
+                    xf.level == 30,
+                    "{what}, light {light}: the pane at {r:?} ignores the transparency ({xf:?})"
+                );
+            }
+            // the settings moved: every pane changed in the next frame,
+            // with nothing else asked of the shell (real time)
+            set(s, light, [70, 30], 80);
+            let b = panes(s, light, what);
+            assert_eq!(a.len(), b.len(), "{what}: the same panes");
+            for ((r, x0), (_, x1)) in a.iter().zip(&b) {
+                assert!(
+                    x1.level == 80 && x0 != x1,
+                    "{what}, light {light}: the pane at {r:?} did not follow the settings ({x0:?} then {x1:?})"
+                );
+            }
+        }
+    }
+}

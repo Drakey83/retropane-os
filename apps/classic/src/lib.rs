@@ -825,13 +825,14 @@ impl Classic {
     fn label(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8], on_key: bool) {
         let w = cx.fonts.ui.width(s);
         let x = cell.x + cell.w.saturating_sub(w) / 2;
-        if !on_key {
-            f.push(Cmd::Fill {
-                r: Rect::new(x.saturating_sub(5), y.saturating_sub(16), w + 10, 22),
-                color: keep(0x5800_0000),
-            });
+        // A name over the wallpaper has no box behind it (the owner, kit
+        // os-0021: "big ugly boxes behind other text ... they should ALL
+        // be fixed"; the desktop's names had kept theirs): the shell gives
+        // every word over the wallpaper its glyphs' own soft glow (R722).
+        // On a key the word has its 1 px shadow, as every key's has.
+        if on_key {
+            f.text(x + 1, y + 1, cx.fonts.ui, SHADOW, s);
         }
-        f.text(x + 1, y + 1, cx.fonts.ui, SHADOW, s);
         f.text(x, y, cx.fonts.ui, WHITE, s);
     }
 

@@ -3582,7 +3582,9 @@ impl Shell {
         } else if app {
             (APP_SOFT_LEFT, APP_SOFT_RIGHT)
         } else {
-            (BAR_LEFT, BAR_RIGHT)
+            // over the wallpaper: the one glass, at the settings
+            let c = self.bar_glass();
+            (c, c)
         };
         if !self.desk_bars_drawn.get() {
             f.push(Cmd::HGradient {
@@ -4248,16 +4250,14 @@ impl Shell {
             // light look's keys are its glass, a shade down under the pen;
             // the chosen one is the blue glow in both.
             key: match (light, window) {
-                (true, true) => &panel_art::KEY_LIGHT,
                 (true, false) => panel::art(self.glass, true),
-                (false, _) => &panel_art::KEY,
+                _ => panel::key(self.glass, light),
             },
             key_down: match (light, window) {
-                (true, true) => &panel_art::KEY_LIGHT_DOWN,
                 (true, false) => panel::pressed(self.glass, true),
-                (false, _) => &panel_art::KEY_DOWN,
+                _ => panel::key_down(self.glass, light),
             },
-            on: &panel_art::ON,
+            on: panel::on(self.glass, light),
         }
     }
 
@@ -6122,6 +6122,13 @@ impl Shell {
         Some((r, left, right))
     }
 
+    /// A bar over the wallpaper (Today's title bar and soft keys): the
+    /// one glass's colour at the settings in the look, kept from the light
+    /// look's pass (it is that look's colour already).
+    fn bar_glass(&self) -> Argb {
+        rp_app::kit::keep(panel::bar(self.glass, self.light()))
+    }
+
     fn glass(&self, f: &mut Frame, r: Rect, left: Argb, right: Argb) {
         if self.panels_off {
             return;
@@ -6292,7 +6299,9 @@ impl Shell {
         } else if app {
             (APP_TITLE_LEFT, APP_TITLE_RIGHT)
         } else {
-            (BAR_LEFT, BAR_RIGHT)
+            // over the wallpaper: the one glass, at the settings
+            let c = self.bar_glass();
+            (c, c)
         };
         // A desktop program's glass under both bars (C3), else the
         // shell's.

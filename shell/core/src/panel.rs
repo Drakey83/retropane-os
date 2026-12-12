@@ -97,3 +97,29 @@ fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {
     }
     f.push(Cmd::Panel { r, art, cut: 0 });
 }
+
+/// A key's glass at the settings (a button, a chip, a tile).
+#[must_use]
+pub fn key(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::Key, light)
+}
+
+/// A key's glass under the pen.
+#[must_use]
+pub fn key_down(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::KeyDown, light)
+}
+
+/// The chosen key's glass: the blue glow.
+#[must_use]
+pub fn on(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::On, light)
+}
+
+/// A bar's glass (the title bar and the soft keys over the wallpaper): the
+/// pane's own colour at the settings, edge to edge with no corners.
+#[must_use]
+pub fn bar(g: Glass, light: bool) -> Argb {
+    let art = window(g, light);
+    art.xf.apply(art.rows[32])
+}

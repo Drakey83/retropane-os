@@ -201,7 +201,7 @@ impl Shell {
         if lit {
             f.push(Cmd::Panel {
                 r,
-                art: &super::panel_art::ON,
+                art: super::panel::on(self.glass, self.light()),
                 cut: 0,
             });
         } else if self.light() {
@@ -209,7 +209,7 @@ impl Shell {
         } else {
             f.push(Cmd::Panel {
                 r,
-                art: &super::panel_art::KEY,
+                art: super::panel::key(self.glass, false),
                 cut: 0,
             });
         }

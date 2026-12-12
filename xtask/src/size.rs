@@ -1124,8 +1124,12 @@ pub const BUDGETS: &[Budget] = &[
         // the owner's delegation 2026-11-30; kit os-0022's three reports):
         // R697's read of the video plane off the chip against both bars and
         // the Start menu, R743's watch on the headset's sends with its log
-        // lines; 1,696,008 B measured.
-        max_load: 1657 * 1024,
+        // lines; 1,696,008 B measured. 1672 KiB the same day (Claude's
+        // call, as above; kit os-0023's reports): R743's link policy,
+        // flush and mode changes with their log lines, R697's band clip,
+        // and the one glass for every pane (the keys, the bars and the
+        // desktop's tiles in the settings' sets).
+        max_load: 1672 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

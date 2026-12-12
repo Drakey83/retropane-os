@@ -25,9 +25,13 @@ use rp_draw::{PanelArt, Xf};
 
 use crate::panel_art as pa;
 
-/// The glass panels whose colours follow the settings (the keys and the
-/// chosen glow stay as they are: they are controls, not glass over the
-/// wallpaper).
+/// Every glass pane there is: all of them follow the settings (the
+/// owner, 2026-12-12, kit os-0023: "ALL of them ... universally edited in
+/// REAL TIME ... based on the selections made in settings for both light
+/// and dark mode"; the keys, the chosen glow and the desktop's tiles had
+/// been left out as "controls, not glass": Claude's call, against his
+/// word, undone here). A pane drawn anywhere is one of these, taken from
+/// [`Glass::art`]; the shell's guard test refuses any other.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
     /// The look's glass.
@@ -38,10 +42,16 @@ pub enum Which {
     Window = 2,
     /// An app window's glass under the pen.
     WindowPressed = 3,
+    /// A key (a button, a chip, a tile).
+    Key = 4,
+    /// A key under the pen.
+    KeyDown = 5,
+    /// The chosen key: the blue glow.
+    On = 6,
 }
 
 /// The panels a set holds (each [`Which`] in the dark and light looks).
-pub const PANELS: usize = 8;
+pub const PANELS: usize = 14;
 /// Each slider's steps (0, 10, ..., 100).
 pub const STEPS: usize = 11;
 /// The sets made: every (shade, transparency) pair.
@@ -56,7 +66,35 @@ fn source(i: usize) -> &'static PanelArt {
         4 => &pa::WINDOW_DARK,
         5 => &pa::WINDOW_LIGHT,
         6 => &pa::WINDOW_DARK_PRESSED,
-        _ => &pa::WINDOW_LIGHT_PRESSED,
+        7 => &pa::WINDOW_LIGHT_PRESSED,
+        8 => &pa::KEY,
+        9 => &pa::KEY_LIGHT,
+        10 => &pa::KEY_DOWN,
+        11 => &pa::KEY_LIGHT_DOWN,
+        _ => &pa::ON,
+    }
+}
+
+/// Panel `i`'s transform at the settings: a pane's is [`xf`]; a key takes
+/// the transparency whole and half the shade (at the shade's ends every
+/// pane is one colour: a key at the same share would be the pane's colour
+/// and vanish into it); the chosen glow takes the transparency and keeps
+/// its blue (the accent says "chosen" in every shade).
+#[must_use]
+pub fn xf_of(i: usize, tint: u8, level: u8) -> Xf {
+    let x = xf(tint, level, i % 2 == 1);
+    match i {
+        0..=7 => x,
+        8..=11 => Xf {
+            share: x.share / 2,
+            toward: if x.share / 2 == 0 { 0 } else { x.toward },
+            ..x
+        },
+        _ => Xf {
+            share: 0,
+            toward: 0,
+            ..x
+        },
     }
 }
 
@@ -139,7 +177,7 @@ pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
                 side: src.side,
                 corners: src.corners,
                 frost: src.frost,
-                xf: xf(tint, level, i % 2 == 1),
+                xf: xf_of(i, tint, level),
             };
         }
     }
@@ -184,6 +222,7 @@ impl Glass {
         let w = match w {
             Which::Panel | Which::Window => Which::Window,
             Which::Pressed | Which::WindowPressed => Which::WindowPressed,
+            w => w,
         };
         let i = (w as usize) * 2 + usize::from(light);
         match self.0[usize::from(light)] {
@@ -249,6 +288,31 @@ mod tests {
                     }
                 }
             }
+        }
+        // The keys and the chosen glow follow too (the owner, kit
+        // os-0023: all of them): the transparency whole; a key half the
+        // shade, the glow its own blue.
+        for light in [false, true] {
+            let g = Glass::at(Some(sets), [0, 0], 20);
+            let (pane, key, down, on) = (
+                g.art(Which::Window, light),
+                g.art(Which::Key, light),
+                g.art(Which::KeyDown, light),
+                g.art(Which::On, light),
+            );
+            assert_eq!(key.xf.level, 20);
+            assert_eq!(down.xf.level, 20);
+            assert_eq!(on.xf.level, 20);
+            assert_eq!(key.xf.share, pane.xf.share / 2);
+            assert_eq!(key.xf.toward, pane.xf.toward);
+            assert_eq!(on.xf.share, 0, "the glow keeps its blue");
+            assert!(core::ptr::eq(on.rows, pa::ON.rows));
+            let src = if light { &pa::KEY_LIGHT } else { &pa::KEY };
+            assert!(core::ptr::eq(key.rows, src.rows));
+            // and at the approved settings they are the approved art
+            let g = Glass::at(Some(sets), [50, 50], 50);
+            assert!(core::ptr::eq(g.art(Which::Key, light), src));
+            assert!(core::ptr::eq(g.art(Which::On, light), &pa::ON));
         }
         // Each pair its own records (the renderers key corners by place).
         assert!(!core::ptr::eq(

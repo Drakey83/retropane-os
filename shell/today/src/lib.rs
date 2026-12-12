@@ -2609,6 +2609,126 @@ mod tests {
         assert!(hits >= 4, "cache hits {hits}");
     }
 
+    /// The glass settings changed while Today is up (the owner, kit
+    /// os-0023: "the today weather ... not editable"): on the 2700G's path
+    /// every pane of the very next frame is the new setting's, the weather
+    /// hero's included: the screen matches the CPU's reference drawn fresh
+    /// at each setting, in both looks, with no stale pane from the
+    /// renderer's caches.
+    #[test]
+    fn gpu_today_follows_the_glass_settings_in_the_next_frame() {
+        use rp_draw::{Frame, Renderer};
+        use rp_drv_mbx_display::scanout::mix;
+        use rp_gfx::layer::{Layer, PlaneFormat};
+        use rp_gfx::render::CpuRenderer;
+        use rp_mbx_render::model::{self, Bus, Mem};
+        use rp_mbx_render::{Layout, Mbx2dRenderer, PICTURE_BYTES, STRIDE, STRIDE16};
+        use rp_shell::Shell;
+        use rp_shell::glass::{GRID, Grid, NO_SET, make};
+
+        let mut wall = vec![0u8; W * H * 3 / 2];
+        for (i, b) in wall.iter_mut().enumerate() {
+            *b = (16 + (i * 7 + i / W * 3) % 220) as u8;
+        }
+        let mut wall16 = Vec::with_capacity(W * H);
+        wallpaper_rows(&wall, Depth::Rgb565, &mut WallScratch::new(), |_, row| {
+            wall16.extend_from_slice(row);
+        });
+        let mem = model::memory();
+        let mut gpu = Mbx2dRenderer::new(
+            Bus::new(mem.clone()),
+            Mem(mem.clone()),
+            Layout::X51V,
+            || 0,
+            1,
+        );
+        show_gpu(&mut gpu, &wall, |_| {}, &mut WallScratch::new());
+        gpu.frost_row(0, &[0; W]);
+        gpu.dither = false;
+        let mut work = vec![0u8; PICTURE_BYTES];
+        let mut plane = vec![0u8; PICTURE_BYTES];
+        let (icons, pics) = host_icons_in();
+        gpu.set_pics(pics);
+        let mut shell = Shell::new(shell_fonts(), icons, true);
+        let sets = make(Box::leak(Box::new(Grid {
+            sets: [NO_SET; GRID],
+        })));
+        shell.give_glass(Some(sets));
+        let mut f = Frame::new();
+        let mut settings = vec![None];
+        for light in [false, true] {
+            for (tints, glass) in [
+                ([20u8, 80u8], 30u8),
+                ([80, 20], 90),
+                ([50, 50], 50),
+                ([0, 100], 0),
+            ] {
+                settings.push(Some((light, tints, glass)));
+            }
+        }
+        for (k, set) in settings.into_iter().enumerate() {
+            if let Some((light, tints, glass)) = set {
+                let mut sys = shell.system();
+                sys.tints = tints;
+                sys.glass = glass;
+                sys.light = if light {
+                    rp_app::system::Light::Light
+                } else {
+                    rp_app::system::Light::Dark
+                };
+                shell.set_system(sys);
+            }
+            shell.frame(&mut f);
+            gpu.draw(&f);
+            assert!(gpu.poll());
+            let layer = Layer::in_bytes(&mut work, W as u32, H as u32).unwrap();
+            let mut cpu = CpuRenderer::new(layer, &mut plane, STRIDE, PlaneFormat::Argb8888);
+            cpu.set_pics(pics);
+            // the reference: the same frame (a settings change draws the
+            // whole screen again) by the CPU
+            cpu.draw(&f);
+            let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+            let base = ((scadr & 0x7F_FFFF) * 16) as usize;
+            let m = mem.borrow();
+            let (mut worst, mut over2, mut first) = (0u8, 0usize, None);
+            for y in 0..H {
+                for x in 0..W {
+                    let at = (y * W + x) * 4;
+                    let l = u32::from_le_bytes(plane[at..at + 4].try_into().unwrap());
+                    let s = base + y * STRIDE16 + x * 2;
+                    let g = model::widen(u16::from_le_bytes([m[s], m[s + 1]]));
+                    let p = wall16[y * W + x];
+                    let a = (l >> 24) as u8;
+                    for (sh, bits) in [(16, 5), (8, 6), (0, 5)] {
+                        let want = mix((l >> sh) as u8, (p >> sh) as u8, a);
+                        let lost = 8 - bits;
+                        let lo = ((g >> sh) as u8 >> lost) << lost;
+                        let hi = lo | ((1u8 << lost) - 1);
+                        let d = if want < lo {
+                            lo - want
+                        } else {
+                            want.saturating_sub(hi)
+                        };
+                        worst = worst.max(d);
+                        if d > 2 {
+                            over2 += 1;
+                            first.get_or_insert((x, y, want, lo));
+                        }
+                    }
+                }
+            }
+            // A stale pane is off by tens of levels over thousands of
+            // pixels; the engine's truncating blends by a few (measured:
+            // 4 at worst, under a hundred channels a frame).
+            println!("setting {k} ({set:?}): worst {worst}, {over2} over 2, first {first:?}");
+            assert!(
+                worst <= 6 && over2 < 512,
+                "setting {k} ({set:?}): worst {worst}, {over2} channels off by more than 2, the first at {first:?}"
+            );
+        }
+        assert_eq!(gpu.stalls, 0);
+    }
+
     /// What each frame of opening and closing the Start menu costs the
     /// CPU: atlases built, pictures uploaded, mid-frame waits, words queued.
     #[test]
