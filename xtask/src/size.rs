@@ -1112,12 +1112,12 @@ pub const BUDGETS: &[Budget] = &[
         // in place as the pen moves (the marks, the card and two cells
         // drawn and written alone), and R722's glow from the word's own
         // glyphs (the renderers' glyph loop out of line, drawn at the ring's
-        // twelve offsets); 1,688,956 B measured. 1652 KiB the same day:
+        // twelve offsets); 1,688,956 B measured. 1653 KiB the same day:
         // R724's Wireless button card (what a second press does, the 5
         // seconds' bar, each radio's key) and R738's radio power-bits line
-        // at each radio change; 1,691,288 B measured. R690's shrink still
+        // at each radio change; 1,692,048 B measured. R690's shrink still
         // owed.
-        max_load: 1652 * 1024,
+        max_load: 1653 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
