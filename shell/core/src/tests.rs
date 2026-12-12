@@ -8708,11 +8708,11 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
                 s2.input(Input::PenMove { x: 240, y: 560 });
                 s2.input(Input::PenMove {
                     x: 240,
-                    y: (560 - to).max(0) as u16,
+                    y: 560u16.saturating_sub(to),
                 });
                 s2.input(Input::PenUp {
                     x: 240,
-                    y: (560 - to).max(0) as u16,
+                    y: 560u16.saturating_sub(to),
                 });
                 s2.settle();
             }
