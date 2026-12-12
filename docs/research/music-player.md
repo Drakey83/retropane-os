@@ -192,6 +192,19 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    counting doesn't show: **next, a profile on the X51v by the CPU's own
    event counters** (the probe's `suite::pmu`: cycles, cache misses and
    stalls per stage) before the next rewrite.
+   **Profiled by stage on the X51v, the same night** (the decoder's own
+   stage clock, `Decoder::time_with`; logs local/runs/probe-mp3-2026-12-12c
+   to -f.txt): of 143.8 ms, synthesis 94.5 (its matrix alone 65.0), IMDCT
+   34.0, Huffman 5.2, stereo and alias 4.2, requantization 3.5. Two ideas
+   tried and measured: the synthesis ring kept twice over to drop its wrap
+   (no gain, 93.3: not kept), and **the DCT in 32 bits** (one function per
+   size, fixed arrays; Q23 inputs clamped at 4.0, safe by the bound worked
+   from each value's exact linear form, 50.7 times the input at most):
+   **the matrix 65.0 -> 15.3 ms, a second of sound 94.5 ms, 9.0% of the
+   CPU**. Its accuracy against FFmpeg: 0.06-0.12 of a 16-bit step RMS
+   (the 64-bit one 0.04-0.11; ISO 11172-4's full accuracy is under
+   0.289), at most 1 step on all seven files. Next by the profile: the
+   IMDCT (34 ms) and the window (30 ms).
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

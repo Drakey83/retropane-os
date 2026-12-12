@@ -59,7 +59,11 @@ def main():
         sig = np.sqrt((a[:n] ** 2).mean())
         err = np.sqrt((d**2).mean())
         snr = 20 * np.log10(sig / err) if err > 0 else float("inf")
-        print(f"{name:22} {said} | lead {best}, {n} samples: {snr:6.1f} dB, largest difference {np.abs(d).max():.0f}")
+        # in 16-bit steps: ISO 11172-4's full accuracy is under 1/sqrt(12)
+        # (0.289) RMS against its exact reference; FFmpeg's is rounded too,
+        # so two roundings meet here (two independent ones would give 0.41)
+        print(f"{name:22} {said} | lead {best}, {n} samples: {snr:6.1f} dB, "
+              f"error {err:.3f} of a step RMS, largest difference {np.abs(d).max():.0f}")
         worst = snr if worst is None else min(worst, snr)
     print(f"worst {worst:.1f} dB")
 

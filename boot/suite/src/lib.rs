@@ -1032,6 +1032,35 @@ mod target {
             r.run("mp3_second_128k", 3, &mut || {
                 black_box(decode_hash(dec, pcm, black_box(BENCH)));
             });
+            // where the second goes: one decode timed stage by stage (the
+            // timer read at each stage's end, ~0.1% of the run)
+            dec.time_with(Some(rt::ticks));
+            black_box(decode_hash(dec, pcm, BENCH));
+            let spent = dec.spent();
+            dec.time_with(None);
+            let names = [
+                "mp3_huffman",
+                "mp3_requantize",
+                "mp3_stereo_alias",
+                "mp3_imdct",
+                "mp3_synthesis",
+            ];
+            for (name, t) in names.into_iter().zip(spent) {
+                r.result(name, t, 1);
+            }
+            // the matrix apart: a second of sound is 2,757 time slots
+            // (40 frames, 2 granules, 2 channels, 18 slots)
+            let mut slot = [0i32; 32];
+            for (k, o) in slot.iter_mut().enumerate() {
+                *o = (k as i32 * 7919 % 2001 - 1000) << 18;
+            }
+            let mut v = [0i32; 64];
+            r.run("mp3_matrix_2757", 2, &mut || {
+                for _ in 0..2757 {
+                    rp_mp3::matrix_alone(black_box(&slot), &mut v);
+                }
+                black_box(&v);
+            });
         });
     }
 

@@ -1006,45 +1006,66 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzer
     }
 }
 
-/// Lee's fast DCT-II in place, `x.len()` a power of two up to 32:
-/// x[n] becomes the sum over k of x[k] cos(pi n (2k + 1) / 2N). About 80
-/// multiplies for 32 points, against 1,024 for the sum as written.
-fn dct(x: &mut [i64], tmp: &mut [i64]) {
-    let n = x.len();
-    if n == 1 {
-        return;
-    }
-    let h = n / 2;
-    let c = &dsp_tables::DCT_INV[32 - n..32 - h];
-    for k in 0..h {
-        let (p, q) = (x[k], x[n - 1 - k]);
-        tmp[k] = p + q;
-        tmp[h + k] = ((p - q) * i64::from(c[k]) + (1 << 26)) >> 27;
-    }
-    let (a, b) = tmp[..n].split_at_mut(h);
-    {
-        let (xa, xb) = x.split_at_mut(h);
-        dct(a, xa);
-        dct(b, xb);
-    }
-    for m in 0..h {
-        x[2 * m] = a[m];
-        x[2 * m + 1] = b[m] + b.get(m + 1).copied().unwrap_or(0);
-    }
+/// A butterfly's difference times its Q27 coefficient, rounded: one
+/// 32 x 32 -> 64 multiply (the XScale's SMULL) and a shift.
+fn mulq27(d: i32, c: i32) -> i32 {
+    ((i64::from(d) * i64::from(c) + (1 << 26)) >> 27) as i32
 }
 
+/// Lee's fast DCT-II, in place and in 32 bits, one function per size so
+/// every array's length is known (no bounds checks, no slices): x[n]
+/// becomes the sum over k of x[k] cos(pi n (2k + 1) / 2N). About 80
+/// multiplies for 32 points, against 1,024 for the sum as written. Every
+/// value inside stays within 50.7 times the largest input (the bound
+/// worked from each value's exact linear form, its coefficients' absolute
+/// sum, 2026-12-12), so Q23 inputs clamped to 4.0 (12 dB over full scale)
+/// never overflow: 2^25 x 50.7 < 2^31. In 64 bits with recursion
+/// over slices it took 23.6 us a time slot on the X51v (65 of a second's
+/// 147 ms); the arithmetic is the same, its width halved.
+macro_rules! lee {
+    ($name:ident, $n:literal, $h:literal, $half:ident) => {
+        fn $name(x: &mut [i32; $n]) {
+            let c = &dsp_tables::DCT_INV[32 - $n..32 - $h];
+            let (mut a, mut b) = ([0i32; $h], [0i32; $h]);
+            for k in 0..$h {
+                let (p, q) = (x[k], x[$n - 1 - k]);
+                a[k] = p + q;
+                b[k] = mulq27(p - q, c[k]);
+            }
+            $half(&mut a);
+            $half(&mut b);
+            for m in 0..$h {
+                x[2 * m] = a[m];
+                x[2 * m + 1] = b[m] + if m + 1 < $h { b[m + 1] } else { 0 };
+            }
+        }
+    };
+}
+
+fn dct1(_: &mut [i32; 1]) {}
+lee!(dct2, 2, 1, dct1);
+lee!(dct4, 4, 2, dct2);
+lee!(dct8, 8, 4, dct4);
+lee!(dct16, 16, 8, dct8);
+lee!(dct32, 32, 16, dct16);
+
 /// The synthesis's V vector's 64 from a time slot's 32 subband samples
-/// (Q28 in, Q26 out: two bits of headroom for the sums): V[i] is the
-/// DCT's term 16 + i, the rest by its symmetries (term 32 is zero; term
-/// 64 - n is -term n; term n + 64 is -term n).
+/// (Q28 in, Q23 out: the DCT's headroom): V[i] is the DCT's term 16 + i,
+/// the rest by its symmetries (term 32 is zero; term 64 - n is -term n;
+/// term n + 64 is -term n).
 fn matrix(s: &[i32; 32], v: &mut [i32; 64]) {
-    let mut c = [0i64; 32];
+    let mut c = [0i32; 32];
     for (o, &x) in c.iter_mut().zip(s) {
-        *o = i64::from(x) >> 2;
+        // clamped to 4.0 (only audio clipped beyond hope gets there) and
+        // rounded, not floored (a floor's bias adds up to 32 units over
+        // the sums). Against the 64-bit transform: 0.06-0.12 of a 16-bit
+        // step RMS from FFmpeg, not 0.04-0.11 (ISO 11172-4's full accuracy
+        // is under 0.289), at most 1 step either way
+        let x = x.clamp(-(1 << 30), 1 << 30);
+        *o = (x >> 5) + ((x >> 4) & 1);
     }
-    let mut tmp = [0i64; 32];
-    dct(&mut c, &mut tmp);
-    let term = |n: usize| -> i64 {
+    dct32(&mut c);
+    let term = |n: usize| -> i32 {
         match n {
             0..=31 => c[n],
             32 => 0,
@@ -1053,8 +1074,15 @@ fn matrix(s: &[i32; 32], v: &mut [i32; 64]) {
         }
     };
     for (i, o) in v.iter_mut().enumerate() {
-        *o = sat(term(16 + i));
+        *o = term(16 + i);
     }
+}
+
+/// The synthesis's matrix alone, a time slot's 32 subband samples to V's
+/// 64 (the device benchmark times it apart from the window).
+#[doc(hidden)]
+pub fn matrix_alone(s: &[i32; 32], v: &mut [i32; 64]) {
+    matrix(s, v);
 }
 
 /// One channel's polyphase synthesis state: the standard's V vector as a
@@ -1105,8 +1133,8 @@ impl Synth {
                     sum += i64::from(u0) * i64::from(dsp_tables::WINDOW_D[64 * i + j]);
                     sum += i64::from(u1) * i64::from(dsp_tables::WINDOW_D[64 * i + j + 32]);
                 }
-                // Q26 * Q16 = Q42; full scale 1.0 is 32768
-                let out = (sum + (1 << 26)) >> 27;
+                // Q23 * Q16 = Q39; full scale 1.0 is 32768
+                let out = (sum + (1 << 23)) >> 24;
                 if let Some(p) = pcm.get_mut(32 * ss + j) {
                     *p = out.clamp(-32768, 32767) as i16;
                 }
@@ -1124,7 +1152,14 @@ pub struct Decoder {
     xr: [[i32; 576]; 2],
     overlap: [[i32; 576]; 2],
     synth: [Synth; 2],
+    clock: Option<fn() -> u32>,
+    spent: [u32; STAGES],
 }
+
+/// The stages [`Decoder::spent`] times: scale factors and the spectrum's
+/// Huffman reading; requantization; stereo, reorder and alias reduction;
+/// the IMDCT with its windows and overlap; the polyphase synthesis.
+pub const STAGES: usize = 5;
 
 impl Default for Decoder {
     fn default() -> Self {
@@ -1152,7 +1187,24 @@ impl Decoder {
             xr: [[0; 576]; 2],
             overlap: [[0; 576]; 2],
             synth: [Synth::new(), Synth::new()],
+            clock: None,
+            spent: [0; STAGES],
         }
+    }
+
+    /// A clock (any counter that rises) to time the stages by, or `None`:
+    /// the device's profile of where a second of sound goes. Each stage's
+    /// count starts again from 0.
+    pub fn time_with(&mut self, clock: Option<fn() -> u32>) {
+        self.clock = clock;
+        self.spent = [0; STAGES];
+    }
+
+    /// Each stage's clock counts since [`time_with`](Self::time_with), in
+    /// [`STAGES`]' order.
+    #[must_use]
+    pub const fn spent(&self) -> [u32; STAGES] {
+        self.spent
     }
 
     /// Back to a stream's start (a seek, or a new song).
@@ -1176,7 +1228,19 @@ impl Decoder {
             xr,
             overlap,
             synth,
+            clock,
+            spent,
         } = self;
+        // the clock read at each stage's end, its time added to the stage
+        let clock = *clock;
+        let mut was = clock.map_or(0, |c| c());
+        let mut mark = |stage: usize| {
+            if let Some(c) = clock {
+                let now = c();
+                spent[stage] = spent[stage].wrapping_add(now.wrapping_sub(was));
+                was = now;
+            }
+        };
         let main = reservoir.frame(usize::from(side.main_data_begin), data)?;
         let mut r = Bits::new(main);
         let chans = h.channels();
@@ -1197,7 +1261,9 @@ impl Decoder {
                 };
                 let end = start + usize::from(g.part2_3);
                 nonzero[ch] = spectrum(&h, g, &mut r, end, &mut xr[ch])?;
+                mark(0);
                 requantize(&h, g, &sf, &mut xr[ch], nonzero[ch]);
+                mark(1);
                 if gr == 0 {
                     first[ch] = sf;
                 }
@@ -1210,6 +1276,7 @@ impl Decoder {
                 let g = &side.gr[gr][ch];
                 reorder(&h, g, &mut xr[ch]);
                 alias(g, &mut xr[ch]);
+                mark(2);
                 // a short block's reorder can move lines up to its band's
                 // top; middle/side can light the quieter channel's lines
                 let live = if g.block_type == 2 {
@@ -1218,7 +1285,9 @@ impl Decoder {
                     nonzero[0].max(nonzero[1])
                 };
                 hybrid(g, &mut xr[ch], &mut overlap[ch], live);
+                mark(3);
                 synth[ch].granule(&xr[ch], &mut pcm[ch][gr * 576..]);
+                mark(4);
             }
         }
         Some(Made {
@@ -1236,7 +1305,7 @@ pub mod vector {
     /// The file.
     pub static BENCH: &[u8] = include_bytes!("../data/bench-128k.mp3");
     /// Its PCM's hash (left and right samples in turn, little-endian).
-    pub const BENCH_FNV: u32 = 0x1423_C6D0;
+    pub const BENCH_FNV: u32 = 0x4B31_97B4;
 
     /// `bytes` decoded whole by `d` (from its start): the PCM's FNV-1a hash
     /// and the frames decoded.
@@ -1979,6 +2048,24 @@ mod tests {
     }
 
     #[test]
+    fn the_matrix_never_overflows_at_full_scale() {
+        // every input at i32's ends, in each output's own sign pattern
+        // (the worst for that output) and alternating: overflow panics
+        // in a test build
+        for k in 0..32 {
+            let mut s = [0i32; 32];
+            for (i, o) in s.iter_mut().enumerate() {
+                let c = (core::f64::consts::PI * k as f64 * (2 * i + 1) as f64 / 64.0).cos();
+                *o = if c >= 0.0 { i32::MAX } else { i32::MIN };
+            }
+            let mut v = [0i32; 64];
+            matrix(&s, &mut v);
+            let flip = s.map(|x| if x == i32::MAX { i32::MIN } else { i32::MAX });
+            matrix(&flip, &mut v);
+        }
+    }
+
+    #[test]
     fn the_fast_synthesis_matrix_matches_the_standards_sum() {
         // varied inputs near full scale, and a single subband
         let one = 1i64 << FRAC;
@@ -2006,10 +2093,13 @@ mod tests {
                     .zip(&s)
                     .map(|(&c, &x)| i64::from(x) * i64::from(c))
                     .sum::<i64>()
-                    >> 32;
+                    >> 35;
                 let got = i64::from(fast[i]);
                 assert!(
-                    (got - want).abs() <= 64,
+                    // a quarter of a 16-bit step (2^-17 of full scale): the
+                    // input's rounding (half a unit, 32 times over at most)
+                    // and each level's
+                    (got - want).abs() <= 32,
                     "case {case} V[{i}]: {got} vs {want}"
                 );
             }
