@@ -11,6 +11,11 @@
 //! once a second: a few dozen glyphs, nothing in the frames being timed),
 //! fed by the two kinds of line a program prints about itself
 //! (`rp_port::progress`), so the runner still holds nothing of any game.
+//!
+//! Under the OS (Game Mode, feature `os`) the panel draws nothing: the
+//! game is the owner's play, not a test run, and the screen stays as the
+//! OS handed it until the game's first frame (R717: the panel drawn over
+//! it and redrawn at each step flashed). Its steps still go to the log.
 
 use core::fmt::Write;
 
@@ -57,12 +62,18 @@ struct Panel {
     ticks: u64,
     /// The second the clock shows.
     shown: u32,
+    /// Nothing drawn: Game Mode's game under the OS (R717), where the
+    /// screen stays as the OS handed it until the game's first frame.
+    quiet: bool,
 }
 
 impl Panel {
     /// One part of the panel, cleared, as a console; `None` while the
     /// program has the screen.
     fn part(&mut self, (y, h, scale): (usize, usize, usize), fg: u16) -> Option<Console<'_>> {
+        if self.quiet {
+            return None;
+        }
         let vram = self.chip.as_mut()?;
         let at = self.offset + y * self.stride;
         let rows = vram.get_mut(at..at + h * self.stride)?;
@@ -78,6 +89,9 @@ impl Panel {
 
     /// The whole screen cleared, the title and the clock drawn.
     fn draw_all(&mut self) {
+        if self.quiet {
+            return;
+        }
         let (offset, stride) = (self.offset, self.stride);
         if let Some(vram) = self.chip.as_mut()
             && let Some(fb) = vram.get_mut(offset..offset + stride * SIZE.1)
@@ -140,6 +154,11 @@ pub fn start(first: &'static str, second: &'static str) -> Option<Mmio> {
         last: rt::ticks(),
         ticks: 0,
         shown: 0,
+        // Game Mode's game (the owner's play, kit os-0019: "loader for hl
+        // port glitches flashes on intial load", R717): the test panel
+        // drawn over the OS's screen and redrawn at each of its five
+        // steps was the flash. The steps still go to the log.
+        quiet: cfg!(feature = "os"),
     };
     panel.draw_all();
     PANEL.with(|p| *p = Some(panel));
