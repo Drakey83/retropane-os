@@ -2464,6 +2464,10 @@ mod image {
     /// A big picture's stream read from a card pack (the largest ~170 KB),
     /// and a pack's table.
     const STREAM_BUF: usize = 256 * 1024;
+    /// Today's pictures kept made (R706, R153 step 3: `rp_today::snap`):
+    /// every size the screens show at once, ~1 MB at most (the store's
+    /// shell classes: 250 x2, 160 x6, 66 x8, 40 x16 and their table).
+    const SNAP_BUF: usize = 1280 * 1024;
     use rp_today::PIC_CLASSES;
     /// The keeper's tag while no pack is in yet (apart from every pack).
     const NOT_YET: u8 = 0xFE;
@@ -3199,6 +3203,8 @@ mod image {
     #[derive(Default)]
     struct Batch {
         made: u32,
+        /// Of them, kept made on the card (R706): copied, not made.
+        kept: u32,
         /// Wanted pictures not made (the pack lacks them, or no slot):
         /// said, not silent (R467).
         missing: u32,
@@ -5071,6 +5077,186 @@ mod image {
         );
     }
 
+    /// Today's pictures kept made being written (R706): built into the
+    /// buffer, its run found, its pieces written, linked.
+    enum SnapStep {
+        Idle,
+        Build,
+        Stage(usize, rp_today::snap::Key),
+        Pieces(rp_fat::Staged, u32, usize, rp_today::snap::Key),
+        Commit(rp_fat::Staged, usize, rp_today::snap::Key),
+    }
+
+    /// The key Today's pictures are made under now: the pack's tag, its
+    /// first part's length on the card, the look.
+    fn snap_key_of(
+        card: &mut Card,
+        start: u32,
+        pack: u8,
+        (step, original): (u8, bool),
+    ) -> Option<rp_today::snap::Key> {
+        rp_hal_x51v::cardsink::settle_sd();
+        let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
+        let name = [
+            b'R',
+            b'P',
+            b'I',
+            b'C',
+            b'0' + pack,
+            b'A',
+            b'.',
+            b'P',
+            b'A',
+            b'K',
+        ];
+        let file = core::str::from_utf8(&name).ok()?;
+        let (size, _) = rp_today::cardread::with(|scratch| {
+            vol.read_range(file, 0, 0, scratch, &mut |_| {}).ok()
+        })?;
+        Some(rp_today::snap::Key {
+            pack,
+            file_len: u32::try_from(size).ok()?,
+            step,
+            original,
+        })
+    }
+
+    /// `file` whole into `out` (one read: by DMA, 64 sectors a command):
+    /// its length, or `None` (missing, or larger than `out`).
+    fn read_whole(card: &mut Card, start: u32, file: &str, out: &mut [u8]) -> Option<usize> {
+        rp_hal_x51v::cardsink::settle_sd();
+        let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
+        rp_today::cardread::with(|scratch| {
+            let (mut at, mut over) = (0usize, false);
+            vol.read_range(file, 0, out.len() as u64, scratch, &mut |c| {
+                match out.get_mut(at..at + c.len()) {
+                    Some(o) => o.copy_from_slice(c),
+                    None => over = true,
+                }
+                at += c.len();
+            })
+            .ok()?;
+            (!over && at > 0).then_some(at)
+        })
+    }
+
+    /// One still pass of the kept pictures' write (R706): the file built
+    /// from what the screens show, then its run, a piece (32 KiB), the
+    /// link; each its own pass, so a touch waits ~30 ms at most. A step
+    /// that fails ends it, said in the log.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn snap_write(
+        step: &mut SnapStep,
+        card: &mut Option<(Card, u32)>,
+        shell: &rp_shell::Shell,
+        pics: &rp_draw::pics::Pics<'_>,
+        pack: u8,
+        look: (u8, bool),
+        buf: &mut [u8],
+        key_now: &mut Option<rp_today::snap::Key>,
+        len_now: &mut usize,
+    ) {
+        use rp_shell::Size;
+        let Some((c, start)) = card.as_mut() else {
+            *step = SnapStep::Idle;
+            return;
+        };
+        let t0 = rt::ticks();
+        match core::mem::replace(step, SnapStep::Idle) {
+            SnapStep::Idle => {}
+            SnapStep::Build => {
+                let Some(key) = snap_key_of(c, *start, pack, look) else {
+                    let _ = writeln!(RunLog, "icons: R706 not kept (the pack's file not read)");
+                    return;
+                };
+                let want = shell.wanted();
+                let mut list = [(Size::Hero, 0u8); 88];
+                let mut n = 0;
+                for size in Size::ALL {
+                    for i in 0..22u8 {
+                        if want.has(size, usize::from(i))
+                            && shell.pic(size, usize::from(i)).is_some()
+                        {
+                            list[n] = (size, i);
+                            n += 1;
+                        }
+                    }
+                }
+                // the buffer no longer the file read: never served from
+                *key_now = None;
+                let Some(mut w) = rp_today::snap::Writer::begin(key, n, buf) else {
+                    return;
+                };
+                let mut ok = true;
+                for &(size, i) in &list[..n] {
+                    if let Some(p) = shell.pic(size, usize::from(i)) {
+                        ok &= pics
+                            .read(p, |px| w.add(size, i, p.w, p.h, px).is_some())
+                            .unwrap_or(false);
+                    }
+                }
+                match w.finish().filter(|_| ok) {
+                    Some(len) => *step = SnapStep::Stage(len, key),
+                    None => {
+                        let _ = writeln!(RunLog, "icons: R706 not kept (the pictures don't fit)");
+                    }
+                }
+            }
+            SnapStep::Stage(len, key) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
+                    rp_today::cardread::with(|scratch| {
+                        vol.stage(rp_today::snap::FILE, len, scratch)
+                    })
+                });
+                match got {
+                    Ok(st) => *step = SnapStep::Pieces(st, 0, len, key),
+                    Err(e) => {
+                        let _ = writeln!(RunLog, "icons: R706 not kept ({})", e.name());
+                    }
+                }
+            }
+            SnapStep::Pieces(st, at, len, key) => {
+                let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
+                let from = at as usize * 512;
+                rp_hal_x51v::cardsink::settle_sd();
+                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
+                    vol.stage_write(&st, at, &buf[from..from + n as usize * 512])
+                });
+                match got {
+                    Ok(()) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
+                    Ok(()) => *step = SnapStep::Commit(st, len, key),
+                    Err(e) => {
+                        let _ = writeln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
+                    }
+                }
+            }
+            SnapStep::Commit(st, len, key) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
+                    rp_today::cardread::with(|scratch| {
+                        vol.commit(rp_today::snap::FILE, st, scratch)
+                    })
+                });
+                match got {
+                    Ok(_) => {
+                        // the buffer is the file kept: served from again
+                        (*key_now, *len_now) = (Some(key), len);
+                        let _ = writeln!(
+                            RunLog,
+                            "icons: R706 the pictures shown kept made on the card ({len} bytes, the link in {} us)",
+                            rt::ticks().wrapping_sub(t0) / 13 * 4
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(RunLog, "icons: R706 not kept (the link: {})", e.name());
+                    }
+                }
+            }
+        }
+    }
+
     /// The bytes one background read takes from the card (~30 ms on the
     /// X51v: a pack's 1.9 MB read in 1.4-2.2 s, today-0035/36).
     const PACK_CHUNK: u64 = 32 * 1024;
@@ -5607,6 +5793,8 @@ mod image {
         let def_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(def_words);
         let (stream_words, rest) = rest.split_at_mut(STREAM_BUF / 4);
         let stream_buf: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(stream_words);
+        let (snap_words, rest) = rest.split_at_mut(SNAP_BUF / 4);
+        let snap_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(snap_words);
         let (big_px, rest) = rest.split_at_mut(rp_today::BIG_WORDS);
         let (shrink_words, rest) = rest.split_at_mut(rp_today::Maker::shrink_words());
         let shrink_px: &'static mut [i32] = rp_hal_mem::words_as_i32_mut(shrink_words);
@@ -5868,6 +6056,15 @@ mod image {
         let mut relay_failed = false;
         // The pack chosen other than the default, and its table.
         let mut chosen: Option<(u8, rp_today::PackIndex)> = None;
+        // Today's pictures kept made (R706): read once at start; the key
+        // they were made under (`None`: none usable), the file's length in
+        // `snap_file`, its write a piece a pass, and the look they're made
+        // in (the contrast dial's step, Original).
+        let mut snap_tried = false;
+        let mut snap_key: Option<rp_today::snap::Key> = None;
+        let mut snap_len = 0usize;
+        let mut snap_step = SnapStep::Idle;
+        let mut look_key = (rp_draw::look::DEFAULT_STEP, false);
         let mut icons = rp_shell::Icons::NONE;
         let t0 = rt::ticks();
         if let Some(imgs) = RADAR_IMGS.put_with(|| [rp_today::NO_IMAGE; 3]) {
@@ -6200,6 +6397,7 @@ mod image {
             while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
             wall.set_picture(system.contrast, system.original);
             maker.set_look(system.contrast, system.original);
+            look_key = (system.contrast, system.original);
             shell.set_dial(system.contrast, system.original);
             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
             shell.set_wall_hue(wall.hue());
@@ -8414,7 +8612,10 @@ mod image {
                     wall.set_picture(s.contrast, s.original);
                     if maker.set_look(s.contrast, s.original) {
                         keeper.remake();
+                        // the kept pictures are the old look's
+                        snap_key = None;
                     }
+                    look_key = (s.contrast, s.original);
                     shell.set_dial(s.contrast, s.original);
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
                     shell.set_wall_hue(wall.hue());
@@ -8655,6 +8856,8 @@ mod image {
             let want = shell.icon_pack();
             if want != pack_shown {
                 chosen = None;
+                // kept pictures from another pack: never shown for this one
+                snap_key = snap_key.filter(|k| k.pack == want);
                 if want != 0 {
                     if !card_tried {
                         card_tried = true;
@@ -8713,15 +8916,73 @@ mod image {
                     None if def_index.is_some() => 0,
                     None => NOT_YET,
                 };
+                if !snap_tried && still {
+                    snap_tried = true;
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let t0 = rt::ticks();
+                    let key = card
+                        .as_mut()
+                        .and_then(|(c, start)| snap_key_of(c, *start, pack_shown, look_key));
+                    let len = match (key, card.as_mut()) {
+                        (Some(_), Some((c, start))) => {
+                            read_whole(c, *start, rp_today::snap::FILE, snap_file)
+                        }
+                        _ => None,
+                    };
+                    let n = match (key, len) {
+                        (Some(k), Some(n)) => {
+                            rp_today::snap::Snap::read(&snap_file[..n], k).map(|s| (k, n, s.len()))
+                        }
+                        _ => None,
+                    };
+                    if let Some((k, n, _)) = n {
+                        (snap_key, snap_len) = (Some(k), n);
+                    }
+                    let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                    let _ = match (n, len) {
+                        (Some((_, b, c)), _) => writeln!(
+                            RunLog,
+                            "icons: R706 the kept pictures: {c} read, {b} bytes in {us} us"
+                        ),
+                        (None, Some(_)) => writeln!(
+                            RunLog,
+                            "icons: R706 the kept pictures: none for this pack and look (made again, then kept), in {us} us"
+                        ),
+                        (None, None) => writeln!(
+                            RunLog,
+                            "icons: R706 the kept pictures: none on the card yet, in {us} us"
+                        ),
+                    };
+                }
                 let t_pass = rt::ticks();
                 let mut made = 0u32;
                 let (worst, card_failed) = (&mut batch.worst, &mut batch.card_failed);
+                let snap: Option<rp_today::snap::Snap<'_>> =
+                    snap_key.and_then(|k| rp_today::snap::Snap::read(&snap_file[..snap_len], k));
+                let hit = core::cell::Cell::new(false);
+                let mut last_hit = false;
                 // One picture a pass: a decode at size is ~70 ms on the
                 // X51v (the option C run, 2026-10-31: four a pass held the
-                // screen ~0.17 s), so a touch waits at most one.
-                while made < 1 {
+                // screen ~0.17 s), so a touch waits at most one. A kept
+                // picture is a copy (~1 ms): they go in together.
+                while made < 1 || (last_hit && made < 32) {
                     let def_file: &[u8] = def_file;
+                    hit.set(false);
                     let k = keeper.step(shell, pics, tag, |size, i, p| {
+                        // kept made (R706): straight into the store
+                        if let Some(s) = snap
+                            && let Some((w, h, px)) = s.get(size, i)
+                            && let Some(pic) = p.alloc(w, h)
+                        {
+                            if p.write(pic, |o| rp_today::snap::copy_into(px, o)) {
+                                hit.set(true);
+                                return Some(pic);
+                            }
+                            p.free(pic);
+                        }
                         let mut pic = None;
                         if let Some((n, idx)) = chosen
                             && !*card_failed
@@ -8768,6 +9029,10 @@ mod image {
                         break;
                     }
                     made += 1;
+                    last_hit = hit.get();
+                    if last_hit {
+                        batch.kept += 1;
+                    }
                     match k {
                         rp_today::Kept::Made(..) => batch.made += 1,
                         rp_today::Kept::Missing(..) => batch.missing += 1,
@@ -8805,8 +9070,27 @@ mod image {
                         );
                         cards_line(shell, pics);
                     }
+                    // Some made the long way: what the screens show kept
+                    // made for the next start (R706), written a piece a
+                    // pass while still.
+                    if batch.made > batch.kept && matches!(snap_step, SnapStep::Idle) {
+                        snap_step = SnapStep::Build;
+                    }
                     batch = Batch::default();
                 }
+            }
+            if still {
+                snap_write(
+                    &mut snap_step,
+                    card,
+                    shell,
+                    pics,
+                    pack_shown,
+                    look_key,
+                    snap_file,
+                    &mut snap_key,
+                    &mut snap_len,
+                );
             }
 
             // What the owner sees, by time: each screen and Weather page
