@@ -24,8 +24,8 @@ gauge and the charger's supervisor**. It loops forever, roughly every
 2. Works out the battery type, temperature, voltage and current.
 3. Reads the charger's state pins and the external power pin.
 4. Computes the percentage (its own model, below) and smooths it.
-5. Switches the charger (CPLD `0x1A` bit `0x0002`) and the charge
-   current pin (GPIO68).
+5. Sets the main charge rate (GPIO68) and, every 30 s, the backup
+   cell's charger (CPLD `0x1A` bit `0x0002`).
 6. Raises the low, very low, critical and over-temperature notices.
 
 ## The pins and bits
@@ -36,11 +36,11 @@ gauge and the charger's supervisor**. It loops forever, roughly every
 | Charging | GPIO93 level (`GPLR2` `0xA8E00008` bit 29) | 0 = the charger is charging | D |
 | Charger idle / on battery | GPIO88 level (`GPLR2` bit 24) | with external power in and GPIO93 high: 0 = charge done (the driver shows 100%) | D |
 | Charge current select | GPIO68 output (`GPSR2`/`GPCR2` bit 4) | set only for battery type 3, and cleared above 45.0 °C; clear for the other types | D |
-| **Charger enable** | CPLD `0x1A` bit `0x0002` (shadow slot 6) | 1 = charging allowed. Read from the machine code: `FUN_023e2f8c` passes slot 6, mask 2 to the board-bit set/clear helpers | D (code) |
+| **Backup battery charger (most likely)** | CPLD `0x1A` bit `0x0002` (shadow slot 6) | 1 = charging. Read from the machine code: `FUN_023e2f8c` passes slot 6, mask 2 to the board-bit set/clear helpers; its only caller is the routine that fills Windows' **backup** battery fields (`BackupBatteryVoltage`, `BackupBatteryLifePercent`, `BackupBatteryFlag`, offsets `0x30`, `0x0E`, `0x0D` of the power status at `0xAC006100`) | D (code) |
 
 **Warning (cpld.md, 2026-10-16):** clearing CPLD `0x1A` bit `0x0002` (or `0x14` bit 3: that run cleared both, so which is unknown)
 for 1 s once wedged the X51v into the hardware watchdog. Dell's driver
-does clear it (charge timer ended, see below), so the bit is safe to
+does clear it (the backup cell's charge timer ended, see below), so the bit is safe to
 clear in some state Dell's driver knows and that run didn't (likely:
 external power present versus not). Until a run proves which, our
 code never clears it outside a run built to find out (the board-bit
@@ -99,72 +99,29 @@ and confirm (R741).
 | charge-current cut | 45.0 °C | below 45.0 °C | GPIO68 cleared (slower charging when hot) | D |
 | cold | below -1.0 °C | above -1.0 °C | still to trace (charging below 0 °C damages a lithium cell) | D |
 
-## The charge timer
+## The backup battery and its charge timer
 
-`FUN_023dec30`, every 30 s: when the level is under 100% (or the pack
-just went in on power), the driver turns the charger on (CPLD `0x1A`
-bit 2) and starts a **2.5 h timer** (9,000 s). The charger turns off
-when the timer ends, when the battery is flagged dead, or when a
-reading crosses its limit, and the cycle restarts on the next pass that
-wants it. The RTC going backwards is handled. A full charge therefore
-ends by the charger's own done signal or by the timer, whichever comes
-first.
+The X51v has a small internal backup cell that keeps memory alive while
+the main pack is out. `FUN_023dec30`, every 30 s, fills Windows' backup
+battery fields from the voltage reading (scaled by 0.4019) and charges
+the cell: when its level (10% steps between 1,215 and 1,315 of that
+scale) is under 100%, it sets CPLD `0x1A` bit `0x0002` and starts a
+**2.5 h timer** (9,000 s); the bit is cleared when the timer ends, when
+the main battery is flagged dead (bit `0x40`, so a dying pack isn't
+drained further into the backup), or when the scaled reading is 1,999
+or more. Flags: high at 60% and up, low below 60%, critical below 21%.
+The RTC going backwards is handled. **Still to prove** on the X51v
+(R741): which voltage the scaled reading is (the main pack's reading is
+the same AUX setting, so the backup cell likely shows there only with
+the pack out), and that the bit is the backup cell's charger.
 
-## Dell's CPU speed governor (also in this driver)
-
-`battdrvr.dll` also runs Windows Mobile's automatic CPU speed policy
-(`0x23de5cc`; our clocks.md had it "not found": the OAL only switches
-speed when asked). Read from the code and its tables (`0x23e4154`-
-`0x23e4248`, the decompile's `0x01e6f154`-`0x01e6f248`) | D (code):
-
-- **Sample:** every ~250 ms (`WaitForSingleObject` on its event for 200
-  ms, then `Sleep(50)`), the share of the time idle since the last
-  sample, from `GetIdleTime` and `GetTickCount`.
-- **Steps:** the X51v's model byte (`0xAC00142F` = 2 or 3) gets six
-  steps, OAL speed indexes 1-6 = 104, 208, 312, 416, 520, 624 MHz (the
-  91 MHz index 0 is never chosen). Model 0 stops at 416, model 1 at 520.
-- **Up:** at once when idle falls below 20% (10% at the 520 and 624
-  steps).
-- **Down:** after four samples in a row above 70% idle (208, 312), 65%
-  (416), 55% (520), 30% (624); never below 104.
-- **Floors:** with `0xAC001440`'s bits `0x861` set (bit `0x20`
-  Bluetooth up, `0x40` Wi-Fi up, and two more still to name) the speed
-  never drops below 208 MHz; bit `0x100` floors it at 104.
-- **Manual modes** ("Power" control panel, AximSDK): sub-commands 1-5
-  and 9 of KernelIoControl `0x0101010D` (clocks.md) set a target or turn
-  the automatic mode off (`0xAC001418`); a pending request in
-  `0xAC00141B` is applied on the next sample.
-- **The switch:** KernelIoControl `0x0101010D` with `(index << 16) |
-  0x407` (sub-command 7, set the index now), the OAL then changes the
-  clock, the core voltage pins and the memory timing (clocks.md
-  section 2 and 5).
-
-What still needs reading: whether the steps are skipped on external
-power (`GPIO11`), and what the battery level does to the ceiling.
-
-**Ours against it** (ADR-0031's power states): Dell samples four times a
-second whether anything runs or not, steps one level at a time (five
-steps and over a second from 104 to 624 MHz under a sudden load), and
-holds 208 MHz whenever a radio is on. Ours knows what is about to run
-(a frame due, a game in Game Mode, audio's deadline) and sets the speed
-before the work, not after a quarter second of lag; sleeps the
-processor between events instead of sampling; and keeps each radio's
-floor only while it moves data. The meter (R659) measures each
-choice.
-
-## Its calls into Windows CE
-
-The driver's imports (named from the a08 ROM's `coredll.dll` exports by
-ordinal; the decompile calls them through stubs at `0x01e6f000`): the
-power manager's `SetSystemPowerState`, `GetSystemPowerState`,
-`PowerPolicyNotify`; `KernelIoControl` (the board's IOCTLs); the
-registry; `InterruptInitialize`, `SetInterruptEvent`, `CreateThread`,
-`CeSetThreadPriority`, `WaitForSingleObject`, `Sleep`, `GetIdleTime`;
-`CeSetPowerOnEvent`; the C runtime's software floating point (`__muld`,
-`__divd`, `log`: the thermistor's B-equation, in doubles). The battery
-empty and low callbacks (`0x01e6f338`-`0x01e6f348`) are function pointers
-the driver loads with `LoadLibraryW`/`GetProcAddressW` from another
-module: still to find which.
+**The main charger** has no switch in this driver: the charge itself
+runs in hardware whenever external power is in. The driver reads its
+two state pins (GPIO93 charging, GPIO88 done), sets the charge rate
+(GPIO68, battery type 3 only, cut above 45 °C), shows 99% until done,
+and forces the device to sleep above 63 °C. Whether the hardware also
+stops charging when hot or cold by itself is still to find (the
+charger chip is unidentified).
 
 ## What's still to read (R741)
 
@@ -196,7 +153,7 @@ five-point table per type written for 2005's cells. Ours:
 - **Battery life from the facts:** the power policy knows the
   milliamps of each part (R659's meter work) and the real charge left,
   so it can slow, gate or sleep parts by what each costs.
-- **Safe charging kept:** the temperature limits, the timer and the
-  dead-battery rule are the floor (R740), and a gentler top-off is an
+- **Safe charging kept:** the temperature limits, the backup cell's
+  timer and the dead-battery rule are the floor (R740), and a gentler top-off is an
   option (stop at 80-90% when docked for long, the way modern phones
   protect the cell) for the owner to choose.
