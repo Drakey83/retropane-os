@@ -1130,7 +1130,8 @@ pub fn paint_ring(px: &mut [Argb], size: u16, thick: u16, part: u16, fill: Argb,
             // An integer square root (Newton, three steps from a good guess).
             let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
             for _ in 0..3 {
-                d = (d + d2 / d) / 2;
+                // Never 0: an odd size has a pixel at the very middle.
+                d = ((d + d2 / d) / 2).max(1);
             }
             // Coverage: a pixel's width of blend at each edge.
             let cover = ((outer - d).clamp(0, 16) * (d - inner).clamp(0, 16)) as u32;
@@ -1183,7 +1184,8 @@ pub fn paint_gloss_disc(px: &mut [Argb], size: u16, fill: Argb) {
             let d2 = dx * dx + dy * dy;
             let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
             for _ in 0..3 {
-                d = (d + d2 / d) / 2;
+                // Never 0: an odd size has a pixel at the very middle.
+                d = ((d + d2 / d) / 2).max(1);
             }
             let cover = (r - d).clamp(0, 16) as u32;
             if cover == 0 {
@@ -1772,6 +1774,29 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    extern crate std;
+    use super::{paint_gloss_disc, paint_ring};
+
+    /// An odd size has a pixel at the very middle, zero from the centre:
+    /// the square root's steps divided by it (found by the music
+    /// mock-ups' 25 px hub, 2026-12-12: a divide by zero on the device
+    /// is a stopped program).
+    #[test]
+    fn a_disc_and_a_ring_of_any_size_paint() {
+        for size in 1..=41u16 {
+            let n = usize::from(size) * usize::from(size);
+            let mut px = std::vec![0u32; n];
+            paint_gloss_disc(&mut px, size, 0xFF40_80C0);
+            if size >= 3 {
+                assert_ne!(px[n / 2] >> 24, 0, "a {size} px disc's middle is filled");
+            }
+            paint_ring(&mut px, size, 2, 128, 0xFF40_80C0, 0x4040_80C0);
+        }
     }
 }
 

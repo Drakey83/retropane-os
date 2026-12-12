@@ -1278,12 +1278,15 @@ fn no_apps_band_draws_over_the_title_bar() {
     for clip in [None, Some(rp_draw::Rect::new(0, 0, 480, 640))] {
         let mut f = Box::new(Frame::new());
         f.clip(clip);
+        // Weather's summary is live (the sky now), a variable as in the app:
+        // a fixed line there would be a tagline (R663's guard).
+        let sky: &[u8] = b"Sunny";
         let y = rp_app::kit::large_title(
             &mut f,
             &cx,
             rp_app::kit::BAND_TOP,
             b"Weather",
-            b"Sunny",
+            sky,
             0xFF33_99FF,
         );
         assert_eq!(y, rp_app::kit::BAND_TOP + rp_app::kit::TITLE_BAND);
