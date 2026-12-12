@@ -38,7 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "local" / "music-src"
-OUT = ROOT / "services" / "mp3" / "src" / "huffman_tables.rs"
+OUT = ROOT / "kernel" / "mp3" / "src" / "huffman_tables.rs"
 
 # Each table's values: pairs 0..n by 0..n, or the quadruples (n 16, x 0).
 SIZES = {

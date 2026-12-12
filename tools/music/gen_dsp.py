@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "local" / "music-src"
-OUT = ROOT / "services" / "mp3" / "src" / "dsp_tables.rs"
+OUT = ROOT / "kernel" / "mp3" / "src" / "dsp_tables.rs"
 FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe"
 
 # The alias reduction's coefficients (ISO/IEC 11172-3 table B.9), as

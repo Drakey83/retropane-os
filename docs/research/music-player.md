@@ -124,7 +124,7 @@ accuracy, measured by those RMS and peak bounds, on every vector.
 4. `rp-mp3`: the frame parser, Huffman, requantize, stereo, IMDCT,
    synthesis; host tests against step 3 within the compliance bounds;
    its CPU per second of sound measured on the X51v.
-   *(2026-12-12: `services/mp3` begun: frames found past ID3v2 tags and
+   *(2026-12-12: `services/mp3` (since 2026-12-12 `kernel/mp3`: a dependency-free codec the boot images measure sits with rp-lz4 and rp-crypto, the layering's lowest place for it) begun: frames found past ID3v2 tags and
    taken only when the next frame's header agrees, every header field
    and reserved value, MPEG-1, 2 and 2.5, the side information (long,
    short and mixed blocks) and the bit reservoir, four host tests built
@@ -164,7 +164,7 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    **2026-12-12, measured on the X51v next:** the probe's benchmark suite
    (`boot/suite`, `suite::mp3`; rp-probe on the device and `cargo xtask
    perf`'s ratchet) decodes a second of LAME-made stereo at 128 kbit/s
-   (`services/mp3/data/bench-128k.mp3`, 40 frames, 102.2 dB against
+   (`kernel/mp3/data/bench-128k.mp3`, 40 frames, 102.2 dB against
    FFmpeg), checks its PCM against the hash the PC gets (an integer
    decoder gives the X51v the same bits), then times three decodes:
    `mp3_second_128k`'s ns a run / 1.045 s of sound is the CPU's share at
