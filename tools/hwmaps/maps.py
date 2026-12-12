@@ -16,14 +16,14 @@ CAT = {
 }
 G = {
     0: ('power', 'PWR btn'), 1: ('unknown', 'wake ?'), 3: ('power', 'VID'), 4: ('power', 'VID'),
-    10: ('store', 'BT 32kHz'), 11: ('unknown', 'irq ?'), 12: ('store', 'SD det'), 13: ('store', 'CF det'), 14: ('power', 'USB cbl'),
+    10: ('store', 'BT 32kHz'), 11: ('power', 'ext pwr'), 12: ('store', 'SD det'), 13: ('store', 'CF det'), 14: ('power', 'USB cbl'),
     15: ('power', 'reboot'), 17: ('disp', 'PWM0 BL'), 18: ('disp', '2700G RDY'),
     23: ('touch', 'SSP1 CLK'), 24: ('touch', 'touch CS'), 25: ('touch', 'SSP1 TX'), 26: ('touch', 'SSP1 RX'),
     27: ('store', 'SD WP'), 28: ('audio', 'I2S BCLK'), 29: ('audio', 'I2S DIN'), 30: ('audio', 'I2S DOUT'),
     31: ('audio', 'I2S SYNC'), 32: ('store', 'MMCLK'), 36: ('unknown', 'chg ?'), 38: ('power', 'VID'),
     42: ('store', 'BT RXD'), 43: ('store', 'BT TXD'), 44: ('store', 'BT CTS'), 45: ('store', 'BT RTS'),
-    82: ('audio', 'codec gate'), 83: ('audio', 'HP jack'), 84: ('store', 'CF ready'), 85: ('disp', '2700G irq'),
-    86: ('unknown', 'irq ?'), 87: ('unknown', 'irq ?'), 89: ('store', 'WiFi rst'), 94: ('touch', 'pen'),
+    68: ('power', 'chg rate'), 82: ('audio', 'codec gate'), 83: ('audio', 'HP jack'), 84: ('store', 'CF ready'), 85: ('disp', '2700G irq'),
+    86: ('unknown', 'irq ?'), 87: ('unknown', 'irq ?'), 88: ('power', 'chg done'), 89: ('store', 'WiFi rst'), 93: ('power', 'charging'), 94: ('touch', 'pen'),
     96: ('audio', 'audio on'), 99: ('power', 'board rst'), 107: ('store', 'WiFi irq'), 113: ('audio', 'I2S SYSCLK'),
     117: ('audio', 'I2C SCL'), 118: ('audio', 'I2C SDA'),
 }
@@ -67,7 +67,7 @@ C = {
     (0x14, 1): ('confirmed', 'speaker amp'), (0x14, 2): ('guess', 'periph'), (0x14, 3): ('danger', 'display: DO NOT CLEAR'),
     (0x16, 0): ('confirmed', 'SD power'), (0x16, 1): ('confirmed', 'CF power 1'), (0x16, 2): ('likely', 'Wi-Fi seq 3'), (0x16, 3): ('likely', 'BT power 1'),
     (0x18, 0): ('likely', 'BT reset (low)'), (0x18, 1): ('likely', 'CF reset'), (0x18, 2): ('confirmed', 'backlight on'), (0x18, 3): ('likely', 'monitor out'),
-    (0x1A, 1): ('danger', 'battery?: DO NOT CLEAR'), (0x1A, 3): ('guess', 'notify'),
+    (0x1A, 1): ('danger', 'charger en: DO NOT CLEAR'), (0x1A, 3): ('guess', 'notify'),
     (0x1C, 0): ('likely', 'Wi-Fi seq 2'), (0x1C, 1): ('confirmed', 'codec power'), (0x1C, 3): ('likely', 'USB / dock'),
     (0x1E, 0): ('confirmed', 'LCD type [read] batt? [write]'), (0x1E, 1): ('confirmed', 'LCD type [read] batt? [write]'), (0x1E, 2): ('guess', 'battery'),
     (0x1E, 3): ('likely', 'LCD read enable'),

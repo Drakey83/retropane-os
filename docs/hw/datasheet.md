@@ -63,7 +63,7 @@ alternate function. Directions are as the board uses them.
 | 2 | — | — | not the USB D+ pull-up (tried both ways: the pull-up is hard-wired) | confirmed (negative) | [udc.md](udc.md) |
 | 3, 4, 38 | 0 | out | **core voltage select** (three levels to the regulator: 1050-1574 mV; GPIO3/4 are the power-I2C pins used as plain GPIOs) | likely (code) | [clocks.md](clocks.md) |
 | 10 | 1 | out | **32.768 kHz clock out** (`OSCC` TOUT_EN), most likely the Bluetooth radio's sleep clock | likely | [bluetooth.md](bluetooth.md) |
-| 11 | 0 | in | an interrupt, both edges (SYSINTR 18), and a wake source; device unknown | unknown | [interrupts.md](interrupts.md) |
+| 11 | 0 | in | **external power** (R741: Windows Mobile's battery driver reads it, 0 = power in; the X50v proven, udc.md); an interrupt, both edges (SYSINTR 18), and a wake source | likely (code) | [battery.md](battery.md) |
 | 12 | 0 | in | **SD card detect**, low = card in | confirmed | [sd.md](sd.md) |
 | 13 | 0 | in | **CompactFlash card detect**, low = card in; **sticks at "no card" after a removal until a reset** (use CPLD `0x04` bit 1) | confirmed | [cf.md](cf.md) |
 | 14 | 0 | in | USB cable detect (likely); reads 0 in the cradle | likely | [udc.md](udc.md) |
@@ -81,12 +81,15 @@ alternate function. Directions are as the board uses them.
 | 36 | — | — | **not** the CF reset (AxDroid's guess); a charger/cradle line, perhaps | unknown | [cf.md](cf.md) |
 | 42, 44 | 1 | in | **BTUART** receive (42) and CTS (44), the Bluetooth radio | confirmed (code) | [bluetooth.md](bluetooth.md) |
 | 43, 45 | 2 | out | **BTUART** transmit (43) and RTS (45) | confirmed (code) | [bluetooth.md](bluetooth.md) |
+| 68 | 0 | out | **charge current select** (R741, `battdrvr`: set for battery type 3 only, cleared above 45 °C) | likely (code) | [battery.md](battery.md) |
 | 82 | 0 | out | **codec I2C gate**: high during each codec transfer, low after (never left high: shared) | confirmed | [audio.md](audio.md) |
 | 83 | 0 | in | **headphone jack**, high = plugged in, valid only while the codec is powered and set up | confirmed | [audio.md](audio.md) |
 | 84 | 0 | in | **CF slot powered / ready**, high | confirmed | [cf.md](cf.md) |
 | 85 | 0 | in | **2700G interrupt**, both edges (SYSINTR 27); Windows Mobile's disable leaves it an output driven low: make it an input first | confirmed | [2700g.md](2700g.md), [interrupts.md](interrupts.md) |
 | 86/87 | 0 | in | an interrupt, both edges (SYSINTR 34); device unknown | unknown | [interrupts.md](interrupts.md) |
+| 88 | 0 | in | **charger state**: with power in and GPIO93 high, 0 = charge done (R741, `battdrvr`) | likely (code) | [battery.md](battery.md) |
 | 89 | 0 | out | Wi-Fi reset | likely | [cpld.md](cpld.md) |
+| 93 | 0 | in | **charging**: 0 = the charger is charging (R741, `battdrvr`) | likely (code) | [battery.md](battery.md) |
 | 94 | 0 | in | **touch pen-down**, low while touched (falling edge, SYSINTR 17) | likely | [touch.md](touch.md) |
 | 96 | 0 | in | reads 1 whenever audio is powered (not the jack: measured); both edges, SYSINTR 39 | confirmed (meaning unknown) | [audio.md](audio.md) |
 | 99 | 0 | out | **board reset**: driven high, the board resets (Windows Mobile's software reboot) | likely | [README](README.md) |
@@ -124,6 +127,7 @@ Windows Mobile's drivers share one shadow copy per register (RAM
 | `0x1C` | 1 | **audio codec power** | confirmed |
 | `0x1C` | 3 | **USB / dock**: on in the dock, off out of it (Windows Mobile's shadow, one observation) | likely |
 | `0x1E` | 3 (write) / 1-0 (read) | **LCD type readout**: 0 = 3.7" Sharp VGA (the owner's), 1 and 3 = 3.5" Sharp QVGA, 2 = 3.7" Samsung VGA | confirmed |
+| `0x1A` | 1 | **the charger's enable** (R741, `battdrvr`'s machine code: set to charge, with a 2.5 h timer; [battery.md](battery.md)); clearing it once wedged the X51v (cpld.md `0x14`): never cleared outside a run built for it | likely (Dell's code) |
 | `0x1E` | 2-0 (write) | **the touch controller's AUX switch** (REA #35): `0,1,0` the battery's thermistor (B = 3174 K, 25 °C), `0,0,0` battery voltage, `1,0,0` battery current, `1,1,0` battery type, `0,1,1` unknown; Windows Mobile's battery driver reads each through TSC2046 AUX ([touch.md](touch.md)) | likely (Dell's use) |
 
 Other bits with a likely or guessed owner (Wi-Fi's power sequence,

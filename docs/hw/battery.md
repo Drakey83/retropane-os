@@ -1,0 +1,146 @@
+# Battery and charger (X51v)
+
+How the X51v's battery is read and charged. The source is Windows
+Mobile's battery driver `battdrvr.dll` (a08 ROM), read from its machine
+code and its Ghidra decompile (`local/re/ghidra-c/imgfs-a08_battdrvr.dll`,
+`local/re/cf/battdrvr.dis`; Dell's files stay in local/, paraphrased
+here). Confidence: **D** = Dell's code read (what the driver does, not
+yet proven on our board), **P** = proven on the X51v by our own run.
+Started 2026-12-12 (R741, the owner: "we need to do all of it then and
+make it even better"; "I want to use understanding the way the battery
+works to help us get the best battery life possible").
+
+## Who does what
+
+There is no smart gauge chip: the battery is a plain lithium-ion pack
+with a thermistor and an ID resistor, and **the driver itself is the
+gauge and the charger's supervisor**. It loops forever, roughly every
+3 s (the RTC's seconds, `RCNR` at `0xA8900000`), and in each pass:
+
+1. Reads five analog signals through the touch chip's AUX input, the
+   CPLD `0x1E` switch set to each in turn, 100 ms settle each
+   ([touch.md](touch.md), [cpld.md](cpld.md)) | D; P (the readings,
+   wifistart-104/106)
+2. Works out the battery type, temperature, voltage and current.
+3. Reads the charger's state pins and the external power pin.
+4. Computes the percentage (its own model, below) and smooths it.
+5. Switches the charger (CPLD `0x1A` bit `0x0002`) and the charge
+   current pin (GPIO68).
+6. Raises the low, very low, critical and over-temperature notices.
+
+## The pins and bits
+
+| Signal | Where | Meaning | Conf. |
+|---|---|---|---|
+| External power | GPIO11 level (driver's GPIO table) | 0 = external power in (the dock's power cable) | D; P on the X50v (udc.md) |
+| Charging | GPIO93 level (`GPLR2` `0xA8E00008` bit 29) | 0 = the charger is charging | D |
+| Charger idle / on battery | GPIO88 level (`GPLR2` bit 24) | with external power in and GPIO93 high: 0 = charge done (the driver shows 100%) | D |
+| Charge current select | GPIO68 output (`GPSR2`/`GPCR2` bit 4) | set only for battery type 3, and cleared above 45.0 °C; clear for the other types | D |
+| **Charger enable** | CPLD `0x1A` bit `0x0002` (shadow slot 6) | 1 = charging allowed. Read from the machine code: `FUN_023e2f8c` passes slot 6, mask 2 to the board-bit set/clear helpers | D (code) |
+
+**Warning (cpld.md, 2026-10-16):** clearing CPLD `0x1A` bit `0x0002` (or `0x14` bit 3: that run cleared both, so which is unknown)
+for 1 s once wedged the X51v into the hardware watchdog. Dell's driver
+does clear it (charge timer ended, see below), so the bit is safe to
+clear in some state Dell's driver knows and that run didn't (likely:
+external power present versus not). Until a run proves which, our
+code never clears it outside a run built to find out (the board-bit
+rule).
+
+## The five readings (TSC2046 AUX, `0xE4`/`0xE5`)
+
+| CPLD `0x1E` bits 1,2,4 | Signal | Driver's use | Conf. |
+|---|---|---|---|
+| `0,1,0` | thermistor | temperature in tenths of a degree C (B = 3174 K, touch.md) | D |
+| `0,0,0` | battery voltage | x 1.5 (a divider), in mV | D; P |
+| `1,0,0` | battery current (discharge only; 0 on external power) | the IR-drop correction | D; P |
+| `1,1,0` | battery ID resistor | the type, below | D; P (755 raw on the owner's pack) |
+| `0,1,1` | unknown | read and kept, use not found yet | D |
+
+## Battery types (the ID resistor)
+
+The ID reading, scaled `raw * 30000 / 4096`, picks one of three types
+(anything else: "no battery"). Each type has its own internal
+resistance and voltage-to-percent table:
+
+| Type | ID window (scaled) | Resistance factor | Very low notice below | Critical below | Discharge table points (0.1 mV) |
+|---|---|---|---|---|---|
+| 0 | 3010-4540 | `0xEB` | 25% | 14% | 3.596 3.677 3.697 3.757 3.837 V |
+| 1 | 4550-6270 | `0xFA` | 25% | 14% | 3.519 3.639 3.689 3.739 3.836 V |
+| 3 | 6280-10950 | `0xA5` | 12% | 7% | 3.510 3.673 3.695 3.750 3.850 V |
+
+Type 3 has the lowest resistance, its own low-battery levels (and its "low" flag below 10% where the others have 20%), and is
+the only type that gets GPIO68 (the higher charge current, likely the
+extended 2200 mAh pack; types 0 and 1 the standard 1100 mAh). Which
+type the owner's pack is: from its raw 755 reading, still to scale
+and confirm (R741).
+
+## The percentage (Dell's model)
+
+- **IR correction:** the measured voltage plus current x the type's
+  resistance factor, so a load doesn't read as a lower charge.
+- **Temperature correction:** below 25.0 °C each table point is
+  lowered by (25.0 °C - T) x the type's slope (a cold cell reads low).
+- **Table:** the corrected voltage against the type's five points
+  gives 0, a base, +2, +10, +20 and a fitted curve above the top point (at 4.18 V and above: a straight line toward 100%)
+  (the float helpers' arguments were dropped by the decompiler: still
+  to read from the machine code).
+- **Smoothing:** on battery the shown level falls at most 1% per two
+  passes and never rises; on the charger it rises at most 1% per six
+  passes and shows 99% until the charger says done, then 100%.
+- **Dead:** below 3,450 mV (corrected) the level is forced to 0 and the
+  "battery empty" path runs.
+
+## Temperature limits
+
+| Flag | On | Off | Use | Conf. |
+|---|---|---|---|---|
+| over-temperature | 63.0 °C, two passes in a row | below 60.0 °C | `BatteryOverTempNotification`; the loop's alarm path | D |
+| hot | 48.0 °C | below 48.0 °C | still to trace | D |
+| charge-current cut | 45.0 °C | below 45.0 °C | GPIO68 cleared (slower charging when hot) | D |
+| cold | below -1.0 °C | above -1.0 °C | still to trace (charging below 0 °C damages a lithium cell) | D |
+
+## The charge timer
+
+`FUN_023dec30`, every 30 s: when the level is under 100% (or the pack
+just went in on power), the driver turns the charger on (CPLD `0x1A`
+bit 2) and starts a **2.5 h timer** (9,000 s). The charger turns off
+when the timer ends, when the battery is flagged dead, or when a
+reading crosses its limit, and the cycle restarts on the next pass that
+wants it. The RTC going backwards is handled. A full charge therefore
+ends by the charger's own done signal or by the timer, whichever comes
+first.
+
+## What's still to read (R741)
+
+The float helpers' arguments (temperature conversion and the curve
+above the top point, from the machine code); the `0,1,1` reading; the
+"hot" and "cold" flags' actions; the notices' thresholds as Windows
+Mobile shows them; the low-power paths (`PowerStateManager.dll`,
+suspend and resume); and every fact above proven on the X51v by a
+watched run (charging state pins against the dock, the charge timer).
+
+## How we beat it (rule 0, the owner 2026-12-12: best battery life)
+
+Dell's design is a 3 s polling loop that wakes the processor and reads
+five signals with 500 ms of settling every pass, plus a fixed
+five-point table per type written for 2005's cells. Ours:
+
+- **The gauge sleeps:** read on the minute already (osbatt.rs), each
+  signal only when needed, the settle time measured rather than 100 ms,
+  and the charger's pins as interrupts (GPIO93/88/11 edges) instead of
+  polling, so the processor stays asleep.
+- **Coulomb counting:** the current reading integrated over time gives
+  real milliamp-hours used, with the voltage table only as the anchor
+  at rest; the percentage and "time left" stop jumping with load.
+- **Learned capacity:** each full charge and discharge measures the
+  pack's real capacity (an old pack holds less), kept on the card, so
+  the percentage and time left are true for this battery.
+- **The curve fitted to this cell:** from our own logged drains (C119),
+  not Dell's 2005 table or a textbook.
+- **Battery life from the facts:** the power policy knows the
+  milliamps of each part (R659's meter work) and the real charge left,
+  so it can slow, gate or sleep parts by what each costs.
+- **Safe charging kept:** the temperature limits, the timer and the
+  dead-battery rule are the floor (R740), and a gentler top-off is an
+  option (stop at 80-90% when docked for long, the way modern phones
+  protect the cell) for the owner to choose.

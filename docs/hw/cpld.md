@@ -108,7 +108,7 @@ from its users.
 | `0x18` | `0x0002` | **CompactFlash RESET** (set = card held in reset) | `pcc_socket` | likely | D (held 100 ms after power-up); P (attach works through it) |
 | `0x18` | `0x0004` | **Backlight enable** | `Backlight`, `ddi`, `ddi_2700g` | confirmed | D; P (clearing it darkened the panel, setting it lit it again, 2026-10-12) |
 | `0x18` | `0x0008` | **the external (monitor) output's switch or power** (R668, 2026-12-11): `ddi_2700g` sets it only when its `LCD_CONFIG` word asks for the external head's flag (bit 3), then waits 100 ms, and clears it when that flag goes off (`0x2121bb4` through `0x210f404`, the shadow helper's slot 5 = `0x18`; the same helper's `(5, 4)` is the confirmed backlight bit). Its only writer in the driver. Off under Windows Mobile with no dock (`LCD_CONFIG` bit 3 clear, measured) | `ddi_2700g` | likely | D (REA, 2026-12-11) |
-| `0x1A` | `0x0002` | battery / charger (guess) | `battdrvr` | guess | D |
+| `0x1A` | `0x0002` | **the charger's enable** (R741, read from `battdrvr`'s machine code 2026-12-12: slot 6, mask 2, set when charging starts with a 2.5 h timer, cleared when it ends; [battery.md](battery.md)). See `0x14`'s warning: never cleared outside a run built for it | `battdrvr` | likely (code) | D |
 | `0x1A` | `0x0008` | notification (guess) | `OemNotify` | guess | D |
 | `0x1C` | `0x0001` | Wi-Fi power sequence step 2 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x1C` | `0x0002` | **Audio codec (WM8750) power** | `wavedev` | **confirmed** | D; P (set by Windows Mobile while audio plays; RetroPane's sound with it set, 2026-10-18) |
