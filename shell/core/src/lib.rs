@@ -1064,6 +1064,10 @@ enum Gesture {
     },
     /// Along the chart's line: the marker follows the pen.
     Scrub,
+    /// Across Hourly's graph: the picked hour follows the pen (R698: the
+    /// hour was picked only as the pen lifted, and a stroke along the
+    /// graph turned the page instead).
+    HourScrub,
     /// Down from the chart sheet's top: far enough closes it.
     Sheet {
         /// Where it went down.
@@ -1075,6 +1079,13 @@ enum Gesture {
 /// first draft for R124's measurement (the panel's jitter at rest is 2-3
 /// px after the filter).
 const SLOP: i32 = 8;
+
+/// A stroke from Hourly's graph that passes the slop this soon (ms) is a
+/// flick that turns the page; slower, the hour follows the pen (R698).
+/// Phones' charts in paging views wait for a long press (half a second)
+/// before they scrub, which is the lag the owner saw; here the touch picks
+/// at once and the stroke's own speed tells a flick from a scrub, no wait.
+const FLICK_MS: u32 = 120;
 /// A swipe this far across turns the page.
 const SWIPE_TURN: i32 = 60;
 /// How far past the top a pull must go to refresh (px; T4's 70 px drawn,
@@ -1396,6 +1407,12 @@ pub struct Shell {
     offline_told: bool,
     /// The hour Hourly's card shows.
     hour_pick: u8,
+    /// The press under way went down on Hourly's graph (R698): when (ms)
+    /// and the hour picked before it (a flick there turns the page and
+    /// puts that hour back).
+    graph_press: bool,
+    graph_press_at: u32,
+    graph_before: u8,
     /// The alert's words (R475: a long warning scrolls by stylus and
     /// D-pad; its end was cut off).
     alert_scroll: motion::Scroll,
@@ -1726,6 +1743,9 @@ macro_rules! shell_start {
             prog_turn: false,
             offline_told: false,
             hour_pick: 0,
+            graph_press: false,
+            graph_press_at: 0,
+            graph_before: 0,
             alert_scroll: motion::Scroll::new(0),
             place_menu: false,
             weather_menu: false,
@@ -3663,7 +3683,24 @@ impl Shell {
             }
             Gesture::Pending { x0, y0 } => {
                 let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
-                if dy.abs() >= SLOP && dy.abs() >= dx.abs() && self.tab == weather_app::RADAR {
+                let flick =
+                    dx.abs() >= SLOP && self.now.wrapping_sub(self.graph_press_at) < FLICK_MS;
+                if self.graph_press && flick {
+                    // A quick stroke across the graph turns the page as
+                    // anywhere else: the hour the touch picked put back.
+                    self.graph_press = false;
+                    self.pick_hour(self.graph_before);
+                    self.pen_move(x, y);
+                } else if self.graph_press && !(dy.abs() >= SLOP && dy.abs() >= dx.abs()) {
+                    // Along Hourly's graph: the hour follows the pen from
+                    // the first move; past the slop it's a scrub (up or
+                    // down still scrolls the page).
+                    if dx.abs() >= SLOP {
+                        self.gesture = Gesture::HourScrub;
+                    }
+                    self.hour_to_pen(x);
+                } else if dy.abs() >= SLOP && dy.abs() >= dx.abs() && self.tab == weather_app::RADAR
+                {
                     // The map doesn't scroll: a stroke there is nothing.
                     self.gesture = Gesture::None;
                     self.scroll.release(self.now);
@@ -3678,6 +3715,7 @@ impl Shell {
                 }
             }
             Gesture::Scroll => self.scroll_to_pen(y),
+            Gesture::HourScrub => self.hour_to_pen(x),
             // The chart's own ([`Shell::chart_input`]).
             Gesture::Scrub | Gesture::Sheet { .. } => {}
             Gesture::Swipe { x0, dx } => {
@@ -3687,6 +3725,24 @@ impl Shell {
                     self.dirty(weather_app::TABS);
                 }
             }
+        }
+    }
+
+    /// The picked hour to the one under the pen at `x` on Hourly's graph
+    /// (kept on the graph however far the pen goes).
+    fn hour_to_pen(&mut self, x: u16) {
+        let g = weather_app::HOURLY_GRAPH;
+        let x = x.clamp(g.x, g.x + g.w - 1);
+        if let Some(h) = weather_app::graph_hour(x) {
+            self.pick_hour(h);
+        }
+    }
+
+    /// Hour `h` into Hourly's card, the page redrawn only if it changed.
+    fn pick_hour(&mut self, h: u8) {
+        if self.hour_pick != h {
+            self.hour_pick = h;
+            self.dirty(weather_app::PAGE);
         }
     }
 
@@ -3756,6 +3812,11 @@ impl Shell {
             // picked an hour instead of going back to the loader
             // (emu-today, 2026-10-31).
             Gesture::None | Gesture::Scrub | Gesture::Sheet { .. } => None,
+            // Picked as it moved: the lift is not a tap.
+            Gesture::HourScrub => {
+                self.scroll.release(self.now);
+                Some(Action::Redraw)
+            }
             Gesture::Pending { .. } => {
                 // Still a tap: the scroll lets go where it is.
                 self.scroll.release(self.now);
@@ -5114,6 +5175,15 @@ impl Shell {
                     } else {
                         Gesture::Pending { x0: x, y0: y }
                     };
+                    // On Hourly's graph the hour answers the touch itself,
+                    // in the next frame, not the lift (R698).
+                    self.graph_press = false;
+                    if !moving && let Some(h) = self.graph_hour_at(x, y) {
+                        self.graph_press = true;
+                        self.graph_press_at = self.now;
+                        self.graph_before = self.hour_pick;
+                        self.pick_hour(h);
+                    }
                 } else if self.screen == Screen::Alert && ALERT_BOX.contains_point(x, y) {
                     // The alert's words the same way (R475).
                     let moving = self.alert_scroll.moving();

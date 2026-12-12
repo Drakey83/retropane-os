@@ -975,6 +975,58 @@ fn the_hourly_graph_fits_and_a_tap_on_it_picks_the_hour_for_the_card() {
     assert_eq!(s.hour_pick, 6);
 }
 
+/// R698: a press on Hourly's graph moves the hour at once (not when the pen
+/// lifts), a stroke along it follows the pen and never turns the page, and
+/// a stroke up or down still scrolls.
+#[test]
+fn hourlys_graph_answers_the_press_itself_and_follows_the_pen() {
+    let mut s = weather(1);
+    let _ = drawn(&mut s);
+    let g = weather_app::HOURLY_GRAPH;
+    let y = g.y + 60;
+    let col = |h: u16| 30 + h * 35 + 17;
+    s.input(Input::PenDown { x: col(6), y });
+    assert_eq!(s.hour_pick, 6, "picked as the pen touches");
+    assert!(s.damaged > 0, "the next frame shows it");
+    let _ = drawn(&mut s);
+    // a held pen, then along: a scrub (a flick turns the page)
+    s.now = s.now.wrapping_add(200);
+    for h in [7, 8, 9, 10, 3, 0] {
+        s.input(Input::PenMove { x: col(h), y });
+        assert_eq!(s.hour_pick, h as u8, "follows the pen");
+    }
+    // Past the graph's end it stays on the last hour.
+    s.input(Input::PenMove { x: 479, y });
+    assert_eq!(usize::from(s.hour_pick), weather_app::GRAPH_HOURS_SHOWN - 1);
+    s.input(Input::PenUp { x: 479, y });
+    assert_eq!(
+        s.weather_page().0,
+        1,
+        "a stroke along the graph turns no page"
+    );
+    assert_eq!(usize::from(s.hour_pick), weather_app::GRAPH_HOURS_SHOWN - 1);
+    // A flick across the graph still turns the page, its hour put back.
+    s.input(Input::PenDown { x: col(8), y });
+    s.input(Input::PenMove { x: col(8) - 60, y });
+    s.input(Input::PenUp { x: col(8) - 200, y });
+    assert_eq!(s.weather_page().0, 2, "a flick turns the page");
+    assert_eq!(usize::from(s.hour_pick), weather_app::GRAPH_HOURS_SHOWN - 1);
+    let mut s = weather(1);
+    let _ = drawn(&mut s);
+    // Up or down from the graph still scrolls the page.
+    s.input(Input::PenDown {
+        x: col(2),
+        y: y + 100,
+    });
+    s.input(Input::PenMove {
+        x: col(2),
+        y: y + 40,
+    });
+    s.input(Input::PenMove { x: col(2), y });
+    s.input(Input::PenUp { x: col(2), y });
+    assert_eq!(s.weather_page().0, 1);
+}
+
 #[test]
 fn a_drag_on_a_page_redraws_only_the_page_and_springs_back() {
     // 10 Day fits its page: a drag gives way and springs back.

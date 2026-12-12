@@ -32,3 +32,4 @@ under "Later". This page is the registry the rules gate reads
 | Pages | docs/design/pages-rule0.md | apps/home/ |
 | Settings | docs/design/settings-rule0.md | apps/settings/ |
 | Classic | docs/design/classic-rule0.md | apps/classic/ |
+| Weather | docs/design/weather-rule0.md | shell/core/src/weather_app.rs |

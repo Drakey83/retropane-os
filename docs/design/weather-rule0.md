@@ -198,3 +198,43 @@ soft you lose all of the detail". He chose C, without a loader change:
 4. P5 (depths, each checked on the panel).
 5. P7 (tile and frame cache).
 6. A device run with the targets table filled in from its log.
+
+## Build list
+
+Registered 2026-12-12 (app-scope.md: Weather's page joined the gate's
+registry when R698 touched it). Each row is the sheet's own plan or the
+owner's ruling; apps-and-packs.md has no Weather row of its own (its
+paragraph names the hero and the app: hourly, days ahead, places).
+
+| Item | From | Status | Code |
+|---|---|---|---|
+| Now page: the conditions large, the sky behind | owner 2026-10-16 | built | shell/core/src/weather_app.rs |
+| Hourly page: a graph with the picked hour's card, a 24-hour grid | sheet | built | shell/core/src/weather_app.rs |
+| Hourly's graph answers the touch and follows the pen (R698) | owner 2026-12-11 | built | shell/core/src/lib.rs, shell/core/src/weather_app.rs |
+| 10 Day page | owner 2026-10-16 | built | shell/core/src/weather_app.rs |
+| Radar page | sheet | built | shell/core/src/weather_app.rs |
+| Saved places: add by search, show, remove | owner 2026-10-16 | built | shell/core/src/weather_settings.rs |
+| Units by region (F, mph, inches; metric switch) | owner 2026-10-30 | built | shell/core/src/weather_settings.rs |
+| How often it refreshes; pull down to refresh | sheet | built | shell/core/src/weather_settings.rs, shell/core/src/lib.rs |
+| Weather alerts in force | owner 2026-10-30 | built | shell/core/src/weather_net.rs |
+| Your station's readings and charts (N3, N4) | owner 2026-11-01 | built | shell/core/src/station.rs, shell/core/src/chart.rs |
+| Today's hero and the standby face's weather | owner 2026-10-16 | built | shell/today/src/lib.rs, shell/core/src/standby.rs |
+
+## WM parity
+
+Windows Mobile 5 on the X51v shipped no weather app (weather.md,
+2026-10-16), so its counterpart is the one the owner named as the
+reference for the whole experience: SPB Mobile Shell's weather (memory of
+its features, not re-verified here). Every feature it offered, a row each.
+
+| Feature (SPB Mobile Shell's weather) | Ours | Status | Code |
+|---|---|---|---|
+| Current conditions on the home screen | Today's hero | built | shell/today/src/lib.rs |
+| Current conditions in full | Now page | built | shell/core/src/weather_app.rs |
+| Forecast by the hour | Hourly page, graph and grid | built | shell/core/src/weather_app.rs |
+| Forecast for days ahead | 10 Day page | built | shell/core/src/weather_app.rs |
+| Several cities | Saved places | built | shell/core/src/weather_settings.rs |
+| Units, Celsius or Fahrenheit | Units by region | built | shell/core/src/weather_settings.rs |
+| Update interval and update now | Refresh setting, pull to refresh | built | shell/core/src/weather_settings.rs |
+| Weather on the lock screen | The standby face's weather | built | shell/core/src/standby.rs |
+

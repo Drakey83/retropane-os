@@ -125,6 +125,17 @@ const GRAPH_X0: u16 = 24;
 const HOUR_W: u16 = 36;
 /// Hours on the graph (the mock-up's: now and the next 11).
 const GRAPH_HOURS: usize = 12;
+/// For the tests: the hours Hourly's graph shows.
+#[cfg(test)]
+pub(crate) const GRAPH_HOURS_SHOWN: usize = GRAPH_HOURS;
+/// The hour of Hourly's graph's column at `x`, if `x` is on the graph.
+pub(crate) fn graph_hour(x: u16) -> Option<u8> {
+    let g = HOURLY_GRAPH;
+    (g.x..g.x + g.w)
+        .contains(&x)
+        .then(|| (x.saturating_sub(GRAPH_X0) / HOUR_W).min(GRAPH_HOURS as u16 - 1) as u8)
+}
+
 /// Hourly's graph's picture (its line and the band under it), from the
 /// panel's first inner column and [`GRAPH_CUT`] rows below its top: width,
 /// height (to the band's foot). Painted once a forecast by
@@ -1830,16 +1841,27 @@ impl Shell {
     }
 
     /// The hour at screen (`x`, `y`) on Hourly's graph or grid, if any.
+    /// The hour under `(x, y)` on Hourly's graph alone (not its grid).
+    pub(crate) fn graph_hour_at(&self, x: u16, y: u16) -> Option<u8> {
+        if self.tab != 1 || !self.on_page(x, y) {
+            return None;
+        }
+        let py = i32::from(y) + self.view_off();
+        let g = HOURLY_GRAPH;
+        if (i32::from(g.y)..i32::from(g.y + g.h)).contains(&py) {
+            return graph_hour(x);
+        }
+        None
+    }
+
     pub(crate) fn hour_at(&self, x: u16, y: u16) -> Option<u8> {
         if self.tab != 1 || !self.on_page(x, y) {
             return None;
         }
         // In the page's own rows (it scrolls).
         let py = i32::from(y) + self.view_off();
-        let g = HOURLY_GRAPH;
-        if (i32::from(g.y)..i32::from(g.y + g.h)).contains(&py) && (g.x..g.x + g.w).contains(&x) {
-            let i = (x.saturating_sub(GRAPH_X0) / HOUR_W).min(GRAPH_HOURS as u16 - 1);
-            return Some(i as u8);
+        if let Some(h) = self.graph_hour_at(x, y) {
+            return Some(h);
         }
         let gy = py - i32::from(GRID_Y);
         if gy >= 0 && (16..464).contains(&x) {
