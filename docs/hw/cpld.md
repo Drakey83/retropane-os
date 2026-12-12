@@ -95,7 +95,8 @@ from its users.
 | `0x10` | `0x0008` | Wi-Fi power sequence step 5 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x10` | `0x1000` | **CompactFlash slot power, stage 2** | `pcc_socket` | confirmed | D; P (the slot powers up and stays up) |
 | `0x10` | `0x2000` | Wi-Fi power sequence step 4 | `pcc_socket`, `tiacxwln` | likely | D; C |
-| `0x10` | `0x8000` | cleared by the notification driver (LED or vibration, guess) | `OemNotify` | guess | D |
+| `0x10` | `0x0100`-`0x0800` | **the notification light's pattern** (R741, the OAL's LED call, KernelIoControl `0x0101011B` tag `sDeL`, `nk` `0x8c254524`): written together, then `0x8000` set to show it; code 1/8/9 = `0x0400`, code 7 (battery low) = `0x0500`, any other = none ([battery.md](battery.md)) | OAL, `battdrvr` (via the call) | likely (code) | D |
+| `0x10` | `0x8000` | **the notification light's latch**: cleared, the pattern bits written, then set when a pattern shows (the OAL's LED call); OemNotify clears it | OAL, `OemNotify` | likely (code) | D |
 | `0x12` | `0x0001`-`0x0008` | **LCD panel supplies, sequenced**: `ddi_2700g`'s power-down (`0x1B24568`, REA 2026-10-28) clears bit 2, 1, 0 then 3, 1-30 ms apart, with GPIO 17 / 53 and the panel's serial line on GPIO 114-116 | `ddi`, `ddi_2700g` | likely (code) | D |
 | `0x14` | `0x0002` | **Speaker amplifier** (on only for the speaker; 70 ms to settle) | `wavedev` | **confirmed** | D; P (Windows Mobile measured, `rp-wmaudio`; `rp-tone` run 9 played on the speaker, 2026-10-18) |
 | `0x14` | `0x0004` | peripheral / serial (guess) | `peripheral`, `serial32` | guess | D |
@@ -109,7 +110,7 @@ from its users.
 | `0x18` | `0x0004` | **Backlight enable** | `Backlight`, `ddi`, `ddi_2700g` | confirmed | D; P (clearing it darkened the panel, setting it lit it again, 2026-10-12) |
 | `0x18` | `0x0008` | **the external (monitor) output's switch or power** (R668, 2026-12-11): `ddi_2700g` sets it only when its `LCD_CONFIG` word asks for the external head's flag (bit 3), then waits 100 ms, and clears it when that flag goes off (`0x2121bb4` through `0x210f404`, the shadow helper's slot 5 = `0x18`; the same helper's `(5, 4)` is the confirmed backlight bit). Its only writer in the driver. Off under Windows Mobile with no dock (`LCD_CONFIG` bit 3 clear, measured) | `ddi_2700g` | likely | D (REA, 2026-12-11) |
 | `0x1A` | `0x0002` | **the backup battery's charger, most likely** (R741, read from `battdrvr`'s machine code 2026-12-12: slot 6, mask 2, set by the routine that fills Windows' backup battery fields, with a 2.5 h timer, cleared when it ends; the main pack charges in hardware; [battery.md](battery.md)). See `0x14`'s warning: never cleared outside a run built for it | `battdrvr` | likely (code) | D |
-| `0x1A` | `0x0008` | notification (guess) | `OemNotify` | guess | D |
+| `0x1A` | `0x0008` | **the notification light's power** (R741, the OAL's LED call `nk` `0x8c2536dc`: set for codes 1, 7, 8, 9, cleared otherwise) | OAL, `OemNotify` | likely (code) | D |
 | `0x1C` | `0x0001` | Wi-Fi power sequence step 2 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x1C` | `0x0002` | **Audio codec (WM8750) power** | `wavedev` | **confirmed** | D; P (set by Windows Mobile while audio plays; RetroPane's sound with it set, 2026-10-18) |
 | `0x1C` | `0x0008` | **USB / dock** (AxDroid: "USB power?"): Windows Mobile's shadow read `0x1C` = `000F` docked and `0007` out of the dock, the same session (`rp-wmtones` runs 2 and 3, 2026-10-18) | `usbfndrv` | likely (one observation) | D; C; P |

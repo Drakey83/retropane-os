@@ -123,6 +123,28 @@ and forces the device to sleep above 63 °C. Whether the hardware also
 stops charging when hot or cold by itself is still to find (the
 charger chip is unidentified).
 
+## The low-battery light (the OAL's LED call)
+
+Below 20% (type 3: 10%) the driver sets the notification light's
+pattern through the OAL (`FUN_023dde24`: KernelIoControl `0x0101011B`,
+input `{'sDeL', 7}`; `{'sDeL', 0}` clears it on the charger). The OAL's
+handler (`nk` `0x8c2545fc`, a state machine kept at `0xAC001464`) and
+its writer (`0x8c254524`) drive the light through the CPLD | D (code):
+
+1. CPLD `0x1A` bit `0x0008` on for codes 1, 7, 8, 9 (the light's
+   power), off for the rest (`0x8c2536dc`);
+2. CPLD `0x10` bit `0x8000` cleared;
+3. CPLD `0x10` bits `0x0100`, `0x0200`, `0x0400`, `0x0800` each set or
+   cleared from a pattern row (`0x8c20c960` + row x 16): code 7 (battery
+   low) row 4 = `0x0100` and `0x0400`; codes 1, 8, 9 row 3 = `0x0400`;
+   others row 0 = none;
+4. CPLD `0x10` bit `0x8000` set again when a pattern shows.
+
+So the board's light has a small pattern engine in the CPLD (bits
+8-11, latched by bit 15). Which light and colour each pattern is (the
+notification and charge light, not the radio light of R738, most
+likely) is for a watched run with photos.
+
 ## Dell's CPU speed governor (also in this driver)
 
 `battdrvr.dll` also runs Windows Mobile's automatic CPU speed policy
@@ -205,7 +227,8 @@ CPU governor, the backup cell's charger. Still open:
 - the `0,1,1` reading: read every pass and never used by this driver;
 - the "hot" (48 °C) and "cold" (-1 °C) flags: set, and no reader found
   in this driver (they reach Windows' power status, or nothing);
-- what `FUN_023dde24` (a board IOCTL at 20% / 10%) asks the OAL;
+- the light's codes 1, 8, 9 (who sends them: charging and done, most
+  likely) and what each pattern looks like;
 - the governor on external power and at low battery;
 - the low-power paths (`PowerStateManager.dll`, the OAL's suspend and
   resume, clocks.md section 3);
