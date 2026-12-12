@@ -1424,7 +1424,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
     let ents = s.ents();
     let fire = firers(ents);
     let mut notes = Vec::new();
-    let start = match start_in(nav, entry) {
+    let start = match start_in(s, nav, entry) {
         Some(n) => n,
         None => {
             return Route {
@@ -1630,7 +1630,7 @@ pub fn links(l: &Level) -> Links {
                         // box smaller than the player is never stood in
                         use_only: e.flags() & 2 != 0 || e.get("targetname").is_some() || {
                             let (lo, hi) = l.ent_box(i);
-                            hi[0] - lo[0] < 32.0 || hi[1] - lo[1] < 32.0
+                            hi[0] - lo[0] < 32.0 && hi[1] - lo[1] < 32.0
                         },
                     });
                 }
@@ -1797,14 +1797,24 @@ pub fn entry(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> 
     }
     let lm_there = there.landmarks.get(&link.landmark)?;
     let d = sub(*lm_here?, *lm_there);
-    Some((add(link.bbox.0, d), add(link.bbox.1, d)))
+    // a trigger drawn as a thin wall across a doorway is crossed, not
+    // stood in: grown to a player's width each way along its thin side
+    let (mut lo, mut hi) = (add(link.bbox.0, d), add(link.bbox.1, d));
+    for k in 0..2 {
+        if hi[k] - lo[k] < 64.0 {
+            let m = (lo[k] + hi[k]) / 2.0;
+            lo[k] = m - 32.0;
+            hi[k] = m + 32.0;
+        }
+    }
+    Some((lo, hi))
 }
 
 /// Where in the entry box the player stands: the floor with the most
 /// room inside it (a trigger's box is drawn round the place the player
 /// stands, and may reach a roof or the floor below), its place nearest
 /// the box's middle.
-fn start_in(nav: &Nav, b: (V3, V3)) -> Option<u32> {
+fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3)) -> Option<u32> {
     let c = centre(b);
     let inside: Vec<u32> = nav
         .touching(b)
@@ -1821,14 +1831,29 @@ fn start_in(nav: &Nav, b: (V3, V3)) -> Option<u32> {
             .or_default()
             .push(i);
     }
-    let best = by_floor.values().max_by_key(|v| v.len());
+    // each floor's place nearest the middle; of those, the one he can
+    // get furthest from (a box drawn round a doorway also holds the
+    // tops of its walls, where nobody stands: those reach almost nothing)
+    let mids: Vec<u32> = by_floor
+        .values()
+        .filter_map(|v| {
+            v.iter().copied().min_by(|&a, &b| {
+                let (pa, pb) = (nav.feet(a), nav.feet(b));
+                let da = (pa[0] - c[0]).hypot(pa[1] - c[1]);
+                let db = (pb[0] - c[0]).hypot(pb[1] - c[1]);
+                da.total_cmp(&db)
+            })
+        })
+        .collect();
+    let best = if mids.len() > 1 {
+        mids.iter()
+            .copied()
+            .max_by_key(|&m| reach(s, nav, m).iter().filter(|x| **x).count())
+    } else {
+        mids.first().copied()
+    };
     match best {
-        Some(v) => v.iter().copied().min_by(|&a, &b| {
-            let (pa, pb) = (nav.feet(a), nav.feet(b));
-            let da = (pa[0] - c[0]).hypot(pa[1] - c[1]);
-            let db = (pb[0] - c[0]).hypot(pb[1] - c[1]);
-            da.total_cmp(&db)
-        }),
+        Some(v) => Some(v),
         // no floor in the box (a ride's car is somewhere else when the
         // map starts): the nearest floor to it
         None => nav.near(c, 384.0).first().copied(),
