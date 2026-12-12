@@ -186,7 +186,12 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    still within 1 step of FFmpeg on all seven files, the same dB to the
    tenth. On the X51v (local/runs/probe-mp3-2026-12-12b.txt): **143.1 ms
    a second of sound, 13.7% of the CPU** (from 164.8), the PCM's check
-   matched.
+   matched. The arithmetic counted (synthesis, IMDCT, requantization)
+   comes to about a third of the 89 million cycles a second measured, and
+   the device build calls no 64-bit helpers, so the rest is somewhere
+   counting doesn't show: **next, a profile on the X51v by the CPU's own
+   event counters** (the probe's `suite::pmu`: cycles, cache misses and
+   stalls per stage) before the next rewrite.
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).
