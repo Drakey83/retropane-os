@@ -184,6 +184,11 @@ pub struct Font {
     pub first: u8,
     /// Glyphs from `first`, in order.
     pub glyphs: &'static [Glyph],
+    /// The same font drawn with Aero's glow behind its words
+    /// ([`Frame::glow_words`] swaps a word's font for it), if it has one.
+    pub glow: Option<&'static Font>,
+    /// This is a glowing twin: each word drawn over its glow ([`glow_plate`]).
+    pub glows: bool,
 }
 
 impl Font {
@@ -886,6 +891,78 @@ impl Cmd {
 /// How far a text run's bounds reach past its line box.
 const TEXT_MARGIN: u16 = 4;
 
+/// The pieces of one word's glow ([`glow_plate`]): at most nine.
+pub type GlowPieces = [(Rect, Argb); 9];
+
+/// Aero's glow under a word drawn in a glowing font ([`Font::glows`]):
+/// dark under a light word, light under a dark one, feathered in three
+/// bands round its ink (its ink box and 1 px at the full strength, a band
+/// to 2 px at two thirds, a band to 4 px at a third), inside the word's own
+/// bounds so its damage is unchanged. Windows 7 drew a soft glow under
+/// captions on its transparent frames (DrawThemeTextEx's glow); ours is
+/// up to nine rectangles that never overlap, so every pixel is blended
+/// once (two stacked plates put the 2700G's truncating blends 4 levels
+/// off the CPU's, past the 3 measured for glass on glass, and a single
+/// hard plate read as a box behind each word). No command of its own: the
+/// renderers blend the pieces as the word is drawn, and the shell's
+/// contrast test draws the same. The pieces in `out`; how many.
+#[must_use]
+#[inline(never)]
+pub fn glow_plate(
+    x: u16,
+    baseline: u16,
+    font: &Font,
+    color: Argb,
+    text: &[u8],
+    out: &mut GlowPieces,
+) -> usize {
+    if !font.glows || color >> 24 == 0 {
+        return 0;
+    }
+    let Some((l, r, top, bot)) = font.ink(text) else {
+        return 0;
+    };
+    let (x, b) = (i32::from(x), i32::from(baseline));
+    // the word's lightness (Rec. 601's weights in eighths)
+    let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;
+    let (rgb, a) = if lum >= 0x80 {
+        (0x0000_0000, 0x48)
+    } else {
+        (0x00FF_FFFF, 0x40)
+    };
+    // a box `e` px round the ink: (x0, y0, x1, y1), clamped to the plane
+    let bx = |e: i32| {
+        let x0 = (x + l - e).clamp(0, 0xFFFF);
+        let y0 = (b + top - e).clamp(0, 0xFFFF);
+        (
+            x0,
+            y0,
+            (x + r + e).clamp(x0, 0xFFFF),
+            (b + bot + e).clamp(y0, 0xFFFF),
+        )
+    };
+    let rect = |x0: i32, y0: i32, x1: i32, y1: i32| {
+        Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16)
+    };
+    let mut n = 0;
+    let mut put = |r: Rect, alpha: u32| {
+        if !r.is_empty() {
+            out[n] = (r, alpha << 24 | rgb);
+            n += 1;
+        }
+    };
+    let inner = bx(1);
+    put(rect(inner.0, inner.1, inner.2, inner.3), a);
+    // each band: the ring between box `i` and box `o`, as four strips
+    for (i, o, alpha) in [(inner, bx(2), a * 2 / 3), (bx(2), bx(4), a / 3)] {
+        put(rect(o.0, o.1, o.2, i.1), alpha);
+        put(rect(o.0, i.3, o.2, o.3), alpha);
+        put(rect(o.0, i.1, i.0, i.3), alpha);
+        put(rect(i.2, i.1, o.2, i.3), alpha);
+    }
+    n
+}
+
 /// Commands a frame holds: the busiest frame the shell's tests draw (with a
 /// picture in every slot, as on the X51v) is 168 commands (Hourly scrolled
 /// with the menu open, every hour's chance of rain shown), a quarter spare
@@ -986,6 +1063,23 @@ impl Frame {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.n == 0
+    }
+
+    /// Every word from command `start` drawn with Aero's glow
+    /// ([`glow_plate`]): its font swapped for the font's glowing twin
+    /// ([`Font::glow`]), where it has one, unless `skip` says (a sky's
+    /// glyphs, a word's own shadow). No command added: the list's room and
+    /// every word's bounds stay as they were.
+    pub fn glow_words(&mut self, start: usize, skip: impl Fn(&Font, Argb) -> bool) {
+        for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
+            if let Cmd::Text { font, color, .. } = c
+                && let Some(twin) = font.glow
+                && *color >> 24 >= 0x80
+                && !skip(font, *color)
+            {
+                *font = twin;
+            }
+        }
     }
 
     /// [`Self::map_colors`] for the commands from `start` on (one part of

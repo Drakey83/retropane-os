@@ -18,6 +18,16 @@ static FONT: Font = Font {
     ascent: 10,
     first: 0x20,
     glyphs: &GLYPHS,
+    glow: Some(&FONT_GLOW),
+    glows: false,
+};
+static FONT_GLOW: Font = Font {
+    line: 12,
+    ascent: 10,
+    first: 0x20,
+    glyphs: &GLYPHS,
+    glow: None,
+    glows: true,
 };
 
 /// A picture for every slot: the frame holds as many commands as the
@@ -2067,6 +2077,8 @@ fn page_2d(s: &mut Shell) -> Vec<u32> {
             1 => s.hourly_page(&mut f),
             _ => s.days_page(&mut f),
         }
+        // the look's pass, as the screen's frame and the page's bands run
+        s.look(&mut f);
         r.draw(&f);
     }
     px
@@ -3873,14 +3885,37 @@ fn every_word_reads_in_both_looks() {
             g.set_floor(s.floor());
             s.scene(&mut g);
             s.look(&mut g);
-            // The same frame without its words: what lies behind each.
+            // The same frame without its words: what lies behind each (a
+            // glowing word's glow blended on after, as the renderers blend
+            // it with the word: as commands, nine a word, they overran the
+            // frame's room).
             let mut bare = Frame::new();
             bare.set_floor(s.floor());
-            for c in g.cmds() {
-                if !matches!(c, Cmd::Text { .. }) {
-                    bare.push(*c);
+            let mut glows: Vec<(Rect, Argb, Rect)> = Vec::new();
+            for (c, clip) in g.cmds_clipped() {
+                match *c {
+                    Cmd::Text {
+                        x,
+                        baseline,
+                        font,
+                        color,
+                        text,
+                    } => {
+                        let mut glow = [(Rect::new(0, 0, 0, 0), 0); 9];
+                        let n = rp_draw::glow_plate(
+                            x,
+                            baseline,
+                            font,
+                            color,
+                            g.text_of(text),
+                            &mut glow,
+                        );
+                        glows.extend(glow[..n].iter().map(|&(r, c)| (r, c, clip)));
+                    }
+                    c => bare.push(c),
                 }
             }
+            assert!(!bare.overflowed());
             bare.damage(Rect::new(0, 0, W, H));
             let mut px = vec![0; (w * h) as usize];
             let mut plane = vec![0u8; (w * h * 4) as usize];
@@ -3892,7 +3927,23 @@ fn every_word_reads_in_both_looks() {
             );
             r.set_pics(store());
             r.draw(&bare);
-            let plane = r.plane();
+            let mut plane = r.plane().to_vec();
+            for (gr, gc, clip) in glows {
+                let t = gr.intersect(&clip).intersect(&Rect::new(0, 0, W, H));
+                for yy in t.y..t.y + t.h {
+                    for xx in t.x..t.x + t.w {
+                        let i = (usize::from(yy) * usize::from(W) + usize::from(xx)) * 4;
+                        let p = u32::from_le_bytes([
+                            plane[i],
+                            plane[i + 1],
+                            plane[i + 2],
+                            plane[i + 3],
+                        ]);
+                        plane[i..i + 4].copy_from_slice(&rp_gfx::layer::over(gc, p).to_le_bytes());
+                    }
+                }
+            }
+            let plane = &plane[..];
             let all: Vec<(Cmd, Rect)> = g.cmds_clipped().map(|(c, cl)| (*c, cl)).collect();
             let graph = s.graph();
             for (i, &(ref c, clip)) in all.iter().enumerate() {
@@ -8251,4 +8302,140 @@ fn an_empty_battery_brings_the_face_with_the_light_off() {
     s.input(Input::Key(Key::Down));
     assert!(!s.on_standby());
     assert_eq!(s.backlight_level(), s.system().light_level);
+}
+
+#[test]
+fn the_air_key_changes_when_a_headset_connects_or_goes_and_only_then() {
+    // The owner, kit os-0019: "modern game screen says i was on axim
+    // speakers even when i was on bt headset": the carousel takes its
+    // faces again when this changes.
+    use rp_app::radio::{BtNow, Kind, Note, WifiNow};
+    let mut s = shell(true);
+    s.set_radios(rp_app::radio::Now {
+        wifi: WifiNow::Off,
+        bt: BtNow::On,
+    });
+    let quiet = s.air_key();
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let headset = |connected| Note::Found {
+        id: 3,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: true,
+        connected,
+    };
+    s.radio_note(headset(false));
+    assert_eq!(s.air_key(), quiet, "paired, not connected: the faces stand");
+    s.radio_note(headset(true));
+    let on = s.air_key();
+    assert_ne!(
+        on, quiet,
+        "the headset connected: the faces are taken again"
+    );
+    s.radio_note(headset(true));
+    assert_eq!(s.air_key(), on, "told again, nothing changed");
+    s.radio_note(headset(false));
+    assert_eq!(s.air_key(), quiet, "gone: back as before");
+    s.set_radios(rp_app::radio::Now {
+        wifi: WifiNow::Looking,
+        bt: BtNow::On,
+    });
+    assert_ne!(s.air_key(), quiet, "a radio switched");
+}
+
+#[test]
+fn the_bt_signal_is_kept_for_a_program_opened_later_and_dropped_with_the_link() {
+    use rp_app::radio::{BtNow, Kind, Note, WifiNow};
+    let mut s = shell(true);
+    s.set_radios(rp_app::radio::Now {
+        wifi: WifiNow::Off,
+        bt: BtNow::On,
+    });
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let headset = |connected| Note::Found {
+        id: 3,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: true,
+        connected,
+    };
+    s.radio_note(headset(true));
+    s.radio_note(Note::BtSignal { percent: 64 });
+    let heard = Box::leak(Box::new(std::cell::RefCell::new(Vec::new())));
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    assert!(
+        heard.borrow().contains(&Note::BtSignal { percent: 64 }),
+        "told on opening"
+    );
+    s.radio_note(headset(false));
+    heard.borrow_mut().clear();
+    s.open_program(Box::leak(Box::new(Listener(heard))));
+    assert!(
+        !heard
+            .borrow()
+            .iter()
+            .any(|n| matches!(n, Note::BtSignal { .. })),
+        "the link gone: no signal told"
+    );
+}
+
+#[test]
+fn the_standby_face_shows_the_skys_glyph_and_the_temperature_once_a_forecast_came() {
+    // The owner, 2026-12-11: "outline black and white style set of weather
+    // icons ... along with the temp ... above the clock".
+    let face = |real: bool| {
+        let mut s = shell(true);
+        // the X51v's store: the shell given it, then the pack's pictures
+        // in every slot left (a small picture short of its own slots takes
+        // the next size up: the glyph's slot, unless held from the start)
+        const CLASSES: [(u16, u16, u8); 2] = [
+            (Size::Mid.side(), Size::Mid.side(), 2),
+            (crate::STANDBY_GLYPH, crate::STANDBY_GLYPH, 1),
+        ];
+        let pics: &'static rp_draw::pics::Pics<'static> =
+            Box::leak(Box::new(rp_draw::pics::Pics::new(
+                Box::leak(vec![0; rp_draw::pics::Pics::words(&CLASSES)].into_boxed_slice()),
+                &CLASSES,
+            )));
+        s.give_pics(pics);
+        while pics.alloc(4, 4).is_some() {}
+        assert_eq!(pics.used(), 3, "every slot taken");
+        if real {
+            let mut wx = rp_weather::sample();
+            wx.place = rp_weather::Name::new("Portland");
+            s.set_forecast(wx);
+        }
+        s.set_battery(Battery {
+            mv: 3_850,
+            docked: false,
+            level: 64,
+        });
+        s.input(Input::Key(Key::Down));
+        let now = s.now();
+        s.tick(now + IDLE_BATTERY_MS + 10);
+        assert!(s.on_standby());
+        let mut f = Frame::new();
+        s.frame(&mut f);
+        let pic = f
+            .cmds()
+            .any(|c| matches!(c, Cmd::Pic { y, .. } if *y < 220));
+        let deg = f
+            .cmds()
+            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == [rp_weather::DEG]));
+        (pic, deg)
+    };
+    assert_eq!(
+        face(true),
+        (true, true),
+        "the glyph and the degrees over the time"
+    );
+    assert_eq!(
+        face(false),
+        (false, false),
+        "the built-in sample isn't the sky outside"
+    );
 }

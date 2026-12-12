@@ -22,6 +22,17 @@ pub static UI: Font = Font {
     ascent: 19,
     first: 32,
     glyphs: &UI_GLYPHS,
+    glow: Some(&UI_GLOW),
+    glows: false,
+};
+/// The same, with Aero's glow behind its words (the glass over the wallpaper).
+pub static UI_GLOW: Font = Font {
+    line: 24,
+    ascent: 19,
+    first: 32,
+    glyphs: &UI_GLYPHS,
+    glow: None,
+    glows: true,
 };
 static UI_GLYPHS: [Glyph; 97] = [
     g(0, 0, 0, 0, 4, &[]),
@@ -1294,6 +1305,17 @@ pub static LABEL: Font = Font {
     ascent: 16,
     first: 32,
     glyphs: &LABEL_GLYPHS,
+    glow: Some(&LABEL_GLOW),
+    glows: false,
+};
+/// The same, with Aero's glow behind its words (the glass over the wallpaper).
+pub static LABEL_GLOW: Font = Font {
+    line: 20,
+    ascent: 16,
+    first: 32,
+    glyphs: &LABEL_GLYPHS,
+    glow: None,
+    glows: true,
 };
 static LABEL_GLYPHS: [Glyph; 97] = [
     g(0, 0, 0, 0, 5, &[]),
@@ -2421,6 +2443,17 @@ pub static BIG: Font = Font {
     ascent: 80,
     first: 44,
     glyphs: &BIG_GLYPHS,
+    glow: Some(&BIG_GLOW),
+    glows: false,
+};
+/// The same, with Aero's glow behind its words (the glass over the wallpaper).
+pub static BIG_GLOW: Font = Font {
+    line: 101,
+    ascent: 80,
+    first: 44,
+    glyphs: &BIG_GLYPHS,
+    glow: None,
+    glows: true,
 };
 static BIG_GLYPHS: [Glyph; 133] = [
     g(
@@ -3545,6 +3578,17 @@ pub static NUM: Font = Font {
     ascent: 38,
     first: 37,
     glyphs: &NUM_GLYPHS,
+    glow: Some(&NUM_GLOW),
+    glows: false,
+};
+/// The same, with Aero's glow behind its words (the glass over the wallpaper).
+pub static NUM_GLOW: Font = Font {
+    line: 48,
+    ascent: 38,
+    first: 37,
+    glyphs: &NUM_GLYPHS,
+    glow: None,
+    glows: true,
 };
 static NUM_GLYPHS: [Glyph; 84] = [
     g(
@@ -4053,6 +4097,17 @@ pub static TITLE: Font = Font {
     ascent: 32,
     first: 32,
     glyphs: &TITLE_GLYPHS,
+    glow: Some(&TITLE_GLOW),
+    glows: false,
+};
+/// The same, with Aero's glow behind its words (the glass over the wallpaper).
+pub static TITLE_GLOW: Font = Font {
+    line: 40,
+    ascent: 32,
+    first: 32,
+    glyphs: &TITLE_GLYPHS,
+    glow: None,
+    glows: true,
 };
 static TITLE_GLYPHS: [Glyph; 95] = [
     g(0, 0, 0, 0, 7, &[]),

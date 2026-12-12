@@ -43,7 +43,7 @@
 /// the device out of slots passed every check).
 /// How many of [`PIC_CLASSES`] are the shell's own (the rest are the app
 /// programs', behind the store's wall: `rp_draw::pics::Pics::wall`).
-pub const SHELL_PIC_CLASSES: usize = 6;
+pub const SHELL_PIC_CLASSES: usize = 7;
 // (The app programs' are the kit's whole list.)
 const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len());
 
@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -82,6 +82,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
         rp_shell::chart::CHART_PIC.1,
         1,
     ),
+    // The standby face's sky glyph, its own (64 KB): the pack fills every
+    // hour's slot, one per condition, so a glyph taking a spare there found
+    // none and the face showed no sky (2026-12-11, the owner: "i still dont
+    // see the weather icons").
+    (rp_shell::STANDBY_GLYPH, rp_shell::STANDBY_GLYPH, 1),
     // The app programs' marks, avatars and the card's big avatar
     // (rp_app::kit::PIC_CLASSES, design-language.md version 2).
     rp_app::kit::PIC_CLASSES[0],

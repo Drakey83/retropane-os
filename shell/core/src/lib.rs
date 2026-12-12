@@ -46,6 +46,10 @@ pub mod prog_map;
 pub mod recorder;
 pub mod shade;
 mod standby;
+mod standby_sky;
+/// The standby face's sky glyph's side (px): the picture store gives it a
+/// slot of its own (`rp_today::PIC_CLASSES`).
+pub const STANDBY_GLYPH: u16 = standby_sky::SIDE;
 pub use standby::{IDLE_BATTERY_MS, IDLE_DOCKED_MS, STANDBY_LIGHT};
 pub mod sky;
 pub mod station;
@@ -1134,6 +1138,9 @@ pub struct Shell {
     /// os-0019: the Games page said "the X51v's speaker" with his headset
     /// connected: an app heard a device only when it changed).
     devices: [Option<rp_app::radio::Note>; 8],
+    /// The connected link's signal as last told (a program opened later
+    /// is told it with the devices); dropped once nothing is connected.
+    bt_signal: Option<u8>,
     /// The Wireless button's first press, waiting for its second (R696).
     wl_first: Option<u32>,
     /// The radios (Wi-Fi, Bluetooth) the Wireless button last turned off.
@@ -1270,6 +1277,9 @@ pub struct Shell {
     standby: Option<standby::Standby>,
     /// Standby allowed ([`Shell::allow_standby`]).
     standby_ok: bool,
+    /// The standby face's weather glyph and the sky it shows (made when
+    /// the face first needs it, given back on waking).
+    standby_sky: core::cell::Cell<Option<(Pic, u8)>>,
     /// When the last input came (ms), for standby's idle time.
     last_input: u32,
     now: u32,
@@ -1580,6 +1590,7 @@ macro_rules! shell_start {
             card_at: 0,
             radios: rp_app::radio::Now::OFF,
             devices: [None; 8],
+            bt_signal: None,
             wl_first: None,
             wl_back: (false, false),
             utc_offset: 0,
@@ -1658,6 +1669,7 @@ macro_rules! shell_start {
             align: None,
             standby: None,
             standby_ok: true,
+            standby_sky: core::cell::Cell::new(None),
             last_input: 0,
             wall_plain: false,
             bare: false,
@@ -2650,6 +2662,7 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.home_over(f);
+        Self::glow_pass(f, 0);
         self.contrast_pass(f, 0);
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
         let k = rp_draw::changes::KEY_WORDS;
@@ -3904,7 +3917,41 @@ impl Shell {
             for d in self.devices.into_iter().flatten() {
                 self.radio_note(d);
             }
+            if let Some(percent) = self.bt_signal {
+                self.radio_note(Note::BtSignal { percent });
+            }
         }
+    }
+
+    /// What a page's face shows of the radios, as one number: each
+    /// radio on or off, and each device connected (its kind and name).
+    /// The carousel takes its faces again when it changes (the owner, kit
+    /// os-0019: "modern game screen says i was on axim speakers even when
+    /// i was on bt headset": the Games card's face was taken before the
+    /// headset connected and kept).
+    #[must_use]
+    pub fn air_key(&self) -> u32 {
+        use rp_app::radio::{BtNow, Note, WifiNow};
+        let mut h = 0x811C_9DC5u32;
+        let mut eat = |b: u8| h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        eat(u8::from(!matches!(self.radios.wifi, WifiNow::Off)));
+        eat(u8::from(!matches!(self.radios.bt, BtNow::Off)));
+        for d in self.devices.iter().flatten() {
+            if let Note::Found {
+                name,
+                len,
+                kind,
+                connected: true,
+                ..
+            } = *d
+            {
+                eat(kind as u8 + 1);
+                for &b in &name[..usize::from(len).min(name.len())] {
+                    eat(b);
+                }
+            }
+        }
+        h
     }
 
     /// A paired device's note kept for [`Self::tell_radios`]; a forgotten
@@ -3924,7 +3971,20 @@ impl Shell {
                 }
             }
             Note::Forgot => self.devices = [None; 8],
+            Note::BtSignal { percent } => self.bt_signal = Some(percent),
             _ => {}
+        }
+        let linked = self.devices.iter().flatten().any(|d| {
+            matches!(
+                *d,
+                Note::Found {
+                    connected: true,
+                    ..
+                }
+            )
+        });
+        if !linked && !matches!(n, Note::BtSignal { .. }) {
+            self.bt_signal = None;
         }
     }
 
@@ -4012,6 +4072,15 @@ impl Shell {
     /// The picture store programs paint into (the renderer's own).
     pub fn give_pics(&mut self, pics: &'static rp_draw::pics::Pics<'static>) {
         self.app_pics = Some(pics);
+        // the standby face's glyph's own slot (one of exactly its size, so
+        // a store without one loses nothing), taken first: once the pack's
+        // pictures are in, a card's picture short of its own slots would
+        // take the next size up, this (the owner, 2026-12-11: "i still dont
+        // see the weather icons")
+        self.standby_sky.set(
+            pics.alloc_exact(standby_sky::SIDE, standby_sky::SIDE)
+                .map(|p| (p, 0)),
+        );
     }
 
     /// The Weather app's row-size picture for icon `id` (1-22), lent to
@@ -5419,6 +5488,11 @@ impl Shell {
                 f.map_colors_from(start, |c, text| look_color(c, text, style));
             }
         }
+        // Words on the glass over the wallpaper glow (an app's own window
+        // over its backdrop reads without).
+        if self.screen != Screen::Program {
+            Self::glow_pass(f, 0);
+        }
         // A desktop program's Start menu over everything (after its home
         // and any app).
         if self.desk_start {
@@ -5428,6 +5502,7 @@ impl Shell {
                 let style = self.style_now();
                 f.map_colors_from(start, |c, text| look_color(c, text, style));
             }
+            Self::glow_pass(f, start);
         }
         self.contrast_pass(f, 0);
         // The list kept for the next frame, and a restatement's areas:
@@ -5624,6 +5699,11 @@ impl Shell {
             let style = self.style_now();
             f.map_colors(|c, text| look_color(c, text, style));
         }
+        // the words on the glass over the wallpaper glow (an app's own
+        // window over its backdrop reads without)
+        if self.screen != Screen::Program {
+            Self::glow_pass(f, 0);
+        }
     }
 
     /// The colors drawn from now on through the contrast dial's `step`
@@ -5639,6 +5719,20 @@ impl Shell {
             self.dial_key = dial.map(|_| (step, original));
             self.restated = true;
         }
+    }
+
+    /// The glow behind the words from command `start` ([`Frame::glow_words`]):
+    /// each word's font swapped for its glowing twin (dark under the dark
+    /// look's light words, light under the light look's dark ones). Not
+    /// the sky's glyphs nor the weather's word shadows (they are the
+    /// words' own glow already).
+    fn glow_pass(f: &mut Frame, start: usize) {
+        f.glow_words(start, |font, c| {
+            core::ptr::eq(font, &sky::SKY)
+                || core::ptr::eq(font, &sky::CLOUDS)
+                || c == weather_app::SHADOW_LIGHT
+                || c == weather_app::SHADOW_DARK
+        });
     }
 
     /// The dial's pass over every command from `start` (after the look's):

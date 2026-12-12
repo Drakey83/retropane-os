@@ -14,6 +14,8 @@ static FONT: Font = Font {
     ascent: 16,
     first: 32,
     glyphs: &[],
+    glow: None,
+    glows: false,
 };
 static CORNER: Image = Image {
     w: 0,

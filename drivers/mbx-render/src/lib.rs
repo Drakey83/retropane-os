@@ -2321,7 +2321,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// chunks up; a look switch's new colours push out the old look's pairs
     /// only, never the ones both looks draw with (R172).
     fn atlas(&mut self, font: &'static rp_draw::Font, color: Argb) -> Option<usize> {
-        let key = font as *const rp_draw::Font as usize;
+        let key = font.glyphs.as_ptr() as usize;
         let now = self.frame_no;
         if let Some(k) = self
             .atlases
@@ -2481,7 +2481,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         for c in frame.cmds() {
             match *c {
                 Cmd::Text { font, color, .. } => {
-                    let key = font as *const rp_draw::Font as usize;
+                    let key = font.glyphs.as_ptr() as usize;
                     for a in self.atlases.iter_mut().flatten() {
                         if a.font == key && a.color == color {
                             a.used = now;
@@ -2924,6 +2924,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             } => {
                 if color >> 24 == 0 {
                     return;
+                }
+                // a glowing font's glow under the word first
+                let mut glow = [(Rect::new(0, 0, 0, 0), 0); 9];
+                let n =
+                    rp_draw::glow_plate(x, baseline, font, color, frame.text_of(text), &mut glow);
+                for &(r, c) in &glow[..n] {
+                    self.over(dst, r.intersect(&clip), c);
                 }
                 let Some(k) = self.atlas(font, color) else {
                     return;

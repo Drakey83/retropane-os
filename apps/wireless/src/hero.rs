@@ -16,7 +16,7 @@
 //! battery) before any list, from what the OS's radio service already
 //! sends (no extra radio traffic, no polling).
 
-use super::{Kind, Radio, Security, Wireless, bars, dec, join, percent};
+use super::{Kind, Radio, Security, Wireless, bars, dec, join};
 use rp_app::kit::{self, DIM, FOCUS, tint};
 use rp_app::{Cmd, Ctx, Frame, MARGIN, Pic, Rect, WIDE};
 
@@ -31,36 +31,15 @@ pub enum Hero {
     Tiles,
 }
 
-/// How the Wi-Fi page's hero shows the signal (the owner, kit os-0018,
-/// 2026-12-11: "redo the status hero for wifi, a circle like that doesnt
-/// make sense for signal strengths"; three ways for his pick, the
-/// Bluetooth page keeps its ring for the headset's battery).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WifiArt {
-    /// The Wi-Fi symbol drawn large: the dot and three arcs, lit by
-    /// strength, its word under it.
-    Fan,
-    /// Four signal bars drawn large, the word under them.
-    Bars,
-    /// No picture: the network's words, the strength as a word and a
-    /// number at the right, a glass meter along the card's foot.
-    Meter,
-}
-
-/// How the Bluetooth page's hero shows the device (the owner, kit
-/// os-0019, 2026-12-11: "bt hero doesnt make sense either"; the ring was
-/// the connected device's battery; three ways for his pick).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum BtArt {
-    /// The ring, as before.
-    Ring,
-    /// A battery drawn large, filled to the device's charge, the percent
-    /// under it.
-    Battery,
-    /// No picture: the device's words, its battery as a number and a
-    /// glass meter at the right.
-    Meter,
-}
+// Both radios' heroes show the signal as one family (the owner,
+// 2026-12-11: "Design thiem both together, as both being cohesive
+// icons/singal strenght idicators"; of Ring, Level and Ticks he picked
+// "ring 1"): the same glass well (80 px, its rim light and gloss), an arc
+// round its edge filled clockwise from the top to the signal, the radio's
+// symbol inside at the same size and stroke (the Wi-Fi fan or the
+// Bluetooth rune, about 36 px, 6 px strokes, blue when linked and dim
+// when not), and the percent under it. Windows Mobile shows bars for
+// Wi-Fi and nothing for a Bluetooth link; Android and iOS the same.
 
 /// The hero card's height.
 const TALL: u16 = 112;
@@ -77,10 +56,6 @@ struct State<'a> {
     more: &'a [u8],
     /// The gauge's part of 256.
     part: u16,
-    /// The gauge's centre.
-    centre: &'a [u8],
-    /// Under the centre.
-    under: &'a [u8],
     /// Signal bars (Wi-Fi) or none (Bluetooth).
     bars: Option<u8>,
     /// Three numbers: label and value.
@@ -92,9 +67,8 @@ impl Wireless {
     pub(crate) fn hero_part(&mut self, f: &mut Frame, cx: &Ctx, y: i32, r: Radio) -> i32 {
         let mut a = [0u8; 64];
         let mut b = [0u8; 64];
-        let mut c = [0u8; 8];
         let mut h = [0u8; 32];
-        let s = self.hero_state(cx, r, &mut a, &mut b, &mut c, &mut h);
+        let s = self.hero_state(cx, r, &mut a, &mut b, &mut h);
         match self.hero {
             Hero::Gauge => self.gauge_hero(f, cx, y, r, &s),
             Hero::Card => self.card_hero(f, cx, y, r, &s),
@@ -108,7 +82,6 @@ impl Wireless {
         r: Radio,
         a: &'a mut [u8; 64],
         b: &'a mut [u8; 64],
-        c: &'a mut [u8; 8],
         h: &'a mut [u8; 32],
     ) -> State<'a> {
         match r {
@@ -137,8 +110,6 @@ impl Wireless {
                         },
                         more: b"",
                         part: 0,
-                        centre: b"OFF",
-                        under: b"",
                         bars: Some(0),
                         nums,
                     },
@@ -155,8 +126,6 @@ impl Wireless {
                         },
                         more: b"",
                         part: 0,
-                        centre: b"--",
-                        under: b"",
                         bars: Some(0),
                         nums,
                     },
@@ -192,10 +161,6 @@ impl Wireless {
                             // the signal as bars with its word, not "4 OF 4"
                             // (the owner, kit os-0018, 2026-12-11: "what
                             // does this wifi 4 of 4 mean?")
-                            centre: b"",
-                            // inside the ring: the bars over the word
-                            // (EXCELLENT ran across the ring's edge)
-                            under: b"SIGNAL",
                             bars: Some(j.bars),
                             nums,
                         }
@@ -212,21 +177,19 @@ impl Wireless {
                     (b"FOUND", found),
                 ];
                 // The first connected, a headset before the rest (where the
-                // sound goes), one with a battery before one without.
+                // sound goes).
                 let first = self
                     .devs
                     .iter()
                     .flatten()
                     .filter(|d| d.connected)
-                    .min_by_key(|d| (d.kind != Kind::Headset, d.battery.is_none()));
+                    .min_by_key(|d| d.kind != Kind::Headset);
                 match (self.bt, first) {
                     (false, _) => State {
                         head: b"Off",
                         note: b"The radio sleeps",
                         more: b"",
                         part: 0,
-                        centre: b"OFF",
-                        under: b"",
                         bars: None,
                         nums,
                     },
@@ -239,8 +202,6 @@ impl Wireless {
                         },
                         more: b"",
                         part: 0,
-                        centre: b"--",
-                        under: b"",
                         bars: None,
                         nums,
                     },
@@ -251,10 +212,7 @@ impl Wireless {
                             Kind::Headset => b"The OS's sound plays here",
                             Kind::Other => b"Connected",
                         };
-                        let mut k = join(a, &[kind]);
-                        if d.battery.is_some() && d.kind != Kind::Headset {
-                            k += join(&mut a[k..], &[b", battery"]);
-                        }
+                        let k = join(a, &[kind]);
                         let m = if connected > 1 {
                             let mut t = [0u8; 4];
                             join(
@@ -264,23 +222,14 @@ impl Wireless {
                         } else {
                             0
                         };
-                        let (part, centre, under): (u16, &[u8], &[u8]) = match d.battery {
-                            Some(v) => {
-                                let mut t = [0u8; 4];
-                                let p = percent(v, &mut t);
-                                c[..p.len()].copy_from_slice(p);
-                                (u16::from(v.min(100)) * 256 / 100, &c[..p.len()], b"")
-                            }
-                            None => (256, b"ON", b"CONNECTED"),
-                        };
+                        // linked (the signal is read beside: signal_of)
+                        let part = 256;
                         let hn = join(h, &[d.name()]);
                         State {
                             head: &h[..hn],
                             note: &a[..k],
                             more: &b[..m],
                             part,
-                            centre,
-                            under,
                             bars: None,
                             nums,
                         }
@@ -290,57 +239,16 @@ impl Wireless {
         }
     }
 
-    /// A: the ring, the words beside it, three numbers under.
+    /// A: the picture, the words beside it, three numbers under.
     fn gauge_hero(&mut self, f: &mut Frame, cx: &Ctx, y: i32, r: Radio, s: &State) -> i32 {
         let t = tint::WEATHER;
-        let art = (r == Radio::WiFi).then_some(self.wifi_art);
-        let bt_flat = r == Radio::Bluetooth && self.bt_art != BtArt::Ring;
-        // the picture's key: the fan's own (its lit parts), the ring's part
-        let key = match art {
-            Some(WifiArt::Fan) => 0x8000 | u16::from(s.bars.unwrap_or(0)),
-            _ => s.part,
-        };
-        let want = (key, cx.look.light);
-        if self.gauge.is_none_or(|(_, p, l)| (p, l) != want)
-            && let Some(pics) = cx.pics
-        {
-            if let Some((old, _, _)) = self.gauge.take() {
-                pics.free(old);
-            }
-            self.gauge = match art {
-                Some(WifiArt::Fan) => fan(
-                    pics,
-                    s.bars.unwrap_or(0),
-                    kit::painted(cx, FOCUS),
-                    kit::track(cx),
-                ),
-                Some(_) => None,
-                None => kit::ring(pics, 96, 10, s.part, kit::painted(cx, t), kit::track(cx)),
-            }
-            .map(|p| (p, key, cx.look.light));
-        }
+        self.hero_pic(cx, r, s);
         if self.list.shows(self.view(), y, i32::from(TALL))
             && let Ok(sy) = u16::try_from(y)
         {
             let hero = Rect::new(MARGIN, sy, WIDE, TALL);
             kit::card(f, cx, hero, b"", t);
-            let dial = Rect::new(hero.x + 8, hero.y + 8, 96, 96);
-            if let Some(a) = art {
-                self.wifi_hero(f, cx, hero, dial, a, s);
-            } else if bt_flat {
-                self.bt_hero(f, cx, hero, dial, s);
-            } else {
-                if let Some((p, _, _)) = self.gauge {
-                    f.push(Cmd::Pic {
-                        x: dial.x,
-                        y: dial.y as i16,
-                        pic: p,
-                    });
-                }
-                kit::centred(f, dial, dial.y + 58, cx.fonts.num, kit::TEXT, s.centre);
-                kit::centred(f, dial, dial.y + 76, cx.fonts.label, DIM, s.under);
-                words(f, cx, hero, 120, r, s);
-            }
+            self.art_hero(f, cx, hero, r, s);
         }
         let ty = y + i32::from(TALL) + 8;
         if self.list.shows(self.view(), ty, i32::from(TILE))
@@ -363,12 +271,8 @@ impl Wireless {
         {
             let hero = Rect::new(MARGIN, sy, WIDE, TALL);
             kit::card(f, cx, hero, b"", tint::WEATHER);
-            let art = Rect::new(hero.x + 16, hero.y + 20, 88, 72);
-            match s.bars {
-                Some(n) => big_bars(f, cx, art, n),
-                None => battery(f, cx, art, s),
-            }
-            words(f, cx, hero, 120, r, s);
+            self.hero_pic(cx, r, s);
+            self.art_hero(f, cx, hero, r, s);
         }
         y + i32::from(TALL) + 12
     }
@@ -381,9 +285,8 @@ impl Wireless {
         for (i, r) in [Radio::WiFi, Radio::Bluetooth].into_iter().enumerate() {
             let mut a = [0u8; 64];
             let mut b = [0u8; 64];
-            let mut c = [0u8; 8];
             let mut h = [0u8; 32];
-            let s = self.hero_state(cx, r, &mut a, &mut b, &mut c, &mut h);
+            let s = self.hero_state(cx, r, &mut a, &mut b, &mut h);
             let x = MARGIN + i as u16 * (w + 8);
             if shown && let Ok(sy) = u16::try_from(y) {
                 let tr = Rect::new(x, sy, w, TALL);
@@ -437,203 +340,261 @@ impl Wireless {
         self.hero = h;
     }
 
-    /// The Wi-Fi hero's way ([`WifiArt`]).
-    pub fn set_wifi_art(&mut self, a: WifiArt) {
-        self.wifi_art = a;
+    /// Radio `r`'s link and its signal, percent: Wi-Fi's from the joined
+    /// network's received strength (-90 dBm 0%, -50 dBm 100%, Android's
+    /// span less its 10 dB that 802.11b can't use) or its bars without
+    /// the details; Bluetooth's from the radio's reads (Read RSSI).
+    fn signal_of(&self, r: Radio, s: &State) -> (bool, Option<u8>) {
+        match r {
+            Radio::WiFi => {
+                let joined = self.wifi && self.nets.iter().flatten().any(|n| n.joined);
+                if !joined {
+                    return (false, None);
+                }
+                let dbm = self.info.map(|i| i.dbm).filter(|&d| d != 0);
+                let pct = match dbm {
+                    Some(d) => ((i16::from(d) + 90).clamp(0, 40) * 100 / 40) as u8,
+                    None => s.bars.unwrap_or(0) * 25,
+                };
+                (true, Some(pct))
+            }
+            Radio::Bluetooth => {
+                let linked = s.part > 0;
+                (linked, if linked { self.signal } else { None })
+            }
+        }
     }
 
-    /// The Bluetooth hero's way ([`BtArt`]).
-    pub fn set_bt_art(&mut self, a: BtArt) {
-        self.bt_art = a;
+    /// The hero's picture made for radio `r`'s state, if it changed.
+    fn hero_pic(&mut self, cx: &Ctx, r: Radio, s: &State) {
+        let (linked, pct) = self.signal_of(r, s);
+        let key = 0x8000
+            | u16::from(r == Radio::Bluetooth) << 12
+            | u16::from(linked) << 9
+            | u16::from(pct.is_some()) << 8
+            | u16::from(pct.unwrap_or(0).min(100));
+        let want = (key, cx.look.light);
+        if self.gauge.is_some_and(|(_, p, l)| (p, l) == want) {
+            return;
+        }
+        let Some(pics) = cx.pics else { return };
+        if let Some((old, _, _)) = self.gauge.take() {
+            pics.free(old);
+        }
+        let look = Look {
+            on: kit::painted(cx, FOCUS),
+            off: kit::track(cx),
+            light: cx.look.light,
+        };
+        self.gauge = signal_pic(pics, r, linked, pct, look).map(|p| (p, key, cx.look.light));
     }
 
-    /// The Bluetooth page's hero by [`BtArt`] (not the ring): the device's
-    /// battery shown as a battery, or as words and a meter.
-    fn bt_hero(&self, f: &mut Frame, cx: &Ctx, hero: Rect, art_r: Rect, s: &State) {
-        // the battery's part of 256 where the device has one (`centre`
-        // holds its percent then)
-        let has = s.part > 0 && s.part < 256 || s.centre.ends_with(b"%");
-        let low = has && s.part < 52;
-        let fill = if low {
-            kit::painted(cx, 0xFFD0_3A2A)
+    /// The hero's art, the same for both radios: the well with its gauge
+    /// and symbol at the left, the percent under it (a dim word with no
+    /// link or no read yet), the words beside.
+    fn art_hero(&self, f: &mut Frame, cx: &Ctx, hero: Rect, r: Radio, s: &State) {
+        let art_r = Rect::new(hero.x + 14, hero.y + 6, ART as u16, ART as u16);
+        if let Some((p, _, _)) = self.gauge {
+            f.push(Cmd::Pic {
+                x: art_r.x,
+                y: art_r.y as i16,
+                pic: p,
+            });
+        }
+        let (linked, pct) = self.signal_of(r, s);
+        let mut t = [0u8; 4];
+        let (col, word): (_, &[u8]) = match (linked, pct) {
+            (true, Some(v)) => (kit::TEXT, super::percent(v, &mut t)),
+            (true, None) => (DIM, b"LINKED"),
+            (false, _) if r == Radio::WiFi && !self.wifi => (DIM, b"OFF"),
+            (false, _) => (DIM, b"NO LINK"),
+        };
+        let under = Rect::new(art_r.x, art_r.y, art_r.w, art_r.h);
+        let font = if col == kit::TEXT {
+            cx.fonts.ui
         } else {
-            kit::painted(cx, FOCUS)
+            cx.fonts.label
         };
-        match self.bt_art {
-            BtArt::Ring => {}
-            BtArt::Battery => {
-                if has {
-                    // the body 72 x 36 with its nub, a 3 px glass rim, the
-                    // charge filled inside
-                    let body = Rect::new(art_r.x + 8, art_r.y + 20, 72, 36);
-                    kit::round_rect(f, cx, body, kit::track(cx));
-                    kit::round_rect(
-                        f,
-                        cx,
-                        Rect::new(body.x + body.w, body.y + 11, 6, 14),
-                        kit::track(cx),
-                    );
-                    let inner = Rect::new(body.x + 4, body.y + 4, body.w - 8, body.h - 8);
-                    let w = (u32::from(inner.w) * u32::from(s.part.min(256)) / 256) as u16;
-                    if w > 0 {
-                        kit::round_rect(
-                            f,
-                            cx,
-                            Rect::new(inner.x, inner.y, w.max(4), inner.h),
-                            fill,
-                        );
-                    }
-                    kit::centred(f, art_r, art_r.y + 86, cx.fonts.ui, kit::TEXT, s.centre);
-                } else {
-                    kit::centred(f, art_r, art_r.y + 58, cx.fonts.num, kit::TEXT, s.centre);
-                    kit::centred(f, art_r, art_r.y + 76, cx.fonts.label, DIM, s.under);
-                }
-                words(f, cx, hero, 120, Radio::Bluetooth, s);
-            }
-            BtArt::Meter => {
-                words(f, cx, hero, 16, Radio::Bluetooth, s);
-                if has {
-                    let right = hero.x + hero.w - 16;
-                    kit::right(f, right, hero.y + 52, cx.fonts.ui, kit::TEXT, s.centre);
-                    kit::right(f, right, hero.y + 94, cx.fonts.label, DIM, b"BATTERY");
-                    let track = Rect::new(right - 128, hero.y + 62, 128, 8);
-                    kit::round_rect(f, cx, track, kit::track(cx));
-                    let w = (u32::from(track.w) * u32::from(s.part.min(256)) / 256) as u16;
-                    if w > 0 {
-                        kit::round_rect(
-                            f,
-                            cx,
-                            Rect::new(track.x, track.y, w.max(4), track.h),
-                            fill,
-                        );
-                    }
-                }
-            }
-        }
+        kit::centred(f, under, hero.y + TALL - 9, font, col, word);
+        words(f, cx, hero, 112, r, s);
     }
 }
 
-/// The hero's words right of its art: the radio, the big word, two lines.
-impl Wireless {
-    /// The Wi-Fi page's hero by [`WifiArt`]: the signal shown as signal.
-    fn wifi_hero(&self, f: &mut Frame, cx: &Ctx, hero: Rect, art_r: Rect, art: WifiArt, s: &State) {
-        let bars = s.bars.unwrap_or(0);
-        // the word: from the received strength where the details have
-        // it, else from the bars
-        let dbm = self.info.map(|i| i.dbm).filter(|&d| d != 0 && bars > 0);
-        let word: &[u8] = match (dbm, bars) {
-            (Some(d), _) => super::signal_word_caps(d),
-            (None, 4) => b"EXCELLENT",
-            (None, 3) => b"GOOD",
-            (None, 2) => b"FAIR",
-            (None, 1) => b"WEAK",
-            (None, _) => b"",
-        };
-        match art {
-            WifiArt::Fan => {
-                if let Some((p, _, _)) = self.gauge {
-                    f.push(Cmd::Pic {
-                        x: art_r.x,
-                        y: (art_r.y + 4) as i16,
-                        pic: p,
-                    });
-                }
-                kit::centred(f, art_r, art_r.y + 94, cx.fonts.label, DIM, word);
-                words(f, cx, hero, 120, Radio::WiFi, s);
-            }
-            WifiArt::Bars => {
-                big_bars(f, cx, Rect::new(art_r.x + 14, art_r.y + 12, 68, 60), bars);
-                kit::centred(f, art_r, art_r.y + 94, cx.fonts.label, DIM, word);
-                words(f, cx, hero, 120, Radio::WiFi, s);
-            }
-            WifiArt::Meter => {
-                words(f, cx, hero, 16, Radio::WiFi, s);
-                if bars > 0 || dbm.is_some() {
-                    let right = hero.x + hero.w - 16;
-                    // the strength in dBm, as the details show it
-                    let mut t = [0u8; 16];
-                    let mut dd = [0u8; 4];
-                    let n = match dbm {
-                        Some(d) => {
-                            let v = super::dec(u8::try_from(-i16::from(d)).unwrap_or(0), &mut dd);
-                            join(&mut t, &[b"-", v, b" dBm"])
-                        }
-                        None => 0,
-                    };
-                    kit::right(f, right, hero.y + 52, cx.fonts.ui, kit::TEXT, word);
-                    kit::right(f, right, hero.y + 94, cx.fonts.label, DIM, &t[..n]);
-                    // the meter: a glass track, filled to the strength
-                    // (-90 dBm empty, -40 full; the bars' quarters without
-                    // the details)
-                    // at the right under the word, clear of the network's lines
-                    let track = Rect::new(right - 128, hero.y + 62, 128, 8);
-                    kit::round_rect(f, cx, track, kit::track(cx));
-                    let part = match dbm {
-                        Some(d) => (i32::from(d) + 90).clamp(0, 50) as u16 * 256 / 50,
-                        None => u16::from(bars) * 64,
-                    };
-                    let w = (u32::from(track.w) * u32::from(part) / 256) as u16;
-                    if w > 0 {
-                        kit::round_rect(
-                            f,
-                            cx,
-                            Rect::new(track.x, track.y, w, track.h),
-                            kit::painted(cx, FOCUS),
-                        );
-                    }
-                }
-            }
-        }
+/// The hero's well's side (px): both radios'.
+const ART: i32 = 80;
+
+/// The colors a hero's picture is drawn in.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Lit: the glow's blue.
+    on: crate::Argb,
+    /// Unlit: the track.
+    off: crate::Argb,
+    /// The light look.
+    light: bool,
+}
+
+/// The Bluetooth rune's distance (1/16 px) at `(x, y)` about its centre,
+/// `h` (1/16 px) tall: its six strokes (the stem, the two pointed loops to
+/// the right, the two arms to the left).
+fn rune_d(x: i32, y: i32, h: i32) -> i32 {
+    let (h2, h4, w) = (h / 2, h / 4, h / 4);
+    let pts: [(i32, i32); 6] = [(-w, -h4), (w, h4), (0, h2), (0, -h2), (w, -h4), (-w, h4)];
+    let mut best = i32::MAX;
+    for k in 0..5 {
+        best = best.min(seg_d2(x, y, pts[k], pts[k + 1]));
+    }
+    best.isqrt()
+}
+
+/// The angle of `(x, y)` (y down) clockwise from straight up, in 1/4096
+/// turn (an octant's arctangent to within 0.3 degrees).
+fn turn(x: i32, y: i32) -> i32 {
+    let (ax, ay) = (x.abs(), y.abs());
+    let (lo, hi) = (ax.min(ay), ax.max(ay).max(1));
+    let t = lo * 1024 / hi; // 0..1024
+    // atan(t) in 1/4096 turn: t/8 turn plus 0.0435 t(1 - t)
+    let a = t * 512 / 1024 + 178 * t * (1024 - t) / (1024 * 1024);
+    // from up, clockwise
+    let a = if ax > ay { 1024 - a } else { a };
+    match (x >= 0, y <= 0) {
+        (true, true) => a,
+        (true, false) => 2048 - a,
+        (false, false) => 2048 + a,
+        (false, true) => 4096 - a,
     }
 }
 
-/// The Wi-Fi symbol, 96 x 88: a dot and three arcs opening upward at 90
-/// degrees, the first `lit` (of four) in `on`, the rest in `off`, edges
-/// blended by coverage; drawn once per strength, kept as a picture.
-fn fan(pics: &rp_app::Pics, lit: u8, on: crate::Argb, off: crate::Argb) -> Option<rp_app::Pic> {
-    const W: i32 = 96;
-    const H: i32 = 88;
-    let p = pics.alloc(W as u16, H as u16)?;
+/// A colour at `c` sixteenths of its alpha.
+fn cover(col: crate::Argb, c: i32) -> crate::Argb {
+    if c <= 0 {
+        0
+    } else {
+        (col & 0x00FF_FFFF) | (((col >> 24) * c.min(16) as u32 / 16) << 24)
+    }
+}
+
+/// `top` over `under` (both premultiplied by nothing: straight alpha).
+fn over(top: crate::Argb, under: crate::Argb) -> crate::Argb {
+    let ta = top >> 24;
+    if ta == 0 {
+        return under;
+    }
+    let ua = under >> 24;
+    let oa = ta + ua * (255 - ta) / 255;
+    if oa == 0 {
+        return 0;
+    }
+    let ch = |s: u32| {
+        let (t, u) = ((top >> s) & 0xFF, (under >> s) & 0xFF);
+        // at most 255: the two truncations can round a channel to 256,
+        // which carried into the next and drew white as near black
+        ((t * ta + u * ua * (255 - ta) / 255) / oa).min(255) << s
+    };
+    oa << 24 | ch(16) | ch(8) | ch(0)
+}
+
+/// The Wi-Fi symbol's distance (1/16 px) at `(x, y)` about the well's
+/// centre: the dot at its foot and two arcs opening upward, 45 degrees
+/// either side of upright, with round ends; 36 px across and 32 tall, its
+/// middle on the centre (the rune's twin in size and stroke).
+fn fan_d(x: i32, y: i32) -> i32 {
+    // the arcs' centre: the dot's, 12 px under the well's
+    let (dx, dy) = (x, y - 12 * 16);
+    let d = (dx * dx + dy * dy).isqrt();
+    // the dot, 5 px across: its edge as a stroke's line
+    let mut best = (d - 40 + 16).max(0);
+    for r in [13 * 16, 24 * 16] {
+        let arc = if -dy >= dx.abs() {
+            (d - r).abs()
+        } else {
+            // the nearer end, at 45 degrees
+            let e = r * 181 / 256;
+            to(dx, dy, e, -e).min(to(dx, dy, -e, -e))
+        };
+        best = best.min(arc);
+    }
+    best
+}
+
+/// The distance (1/16 px) between two points' offsets.
+fn to(x: i32, y: i32, ax: i32, ay: i32) -> i32 {
+    let (dx, dy) = (x - ax, y - ay);
+    (dx * dx + dy * dy).isqrt()
+}
+
+/// A hero's picture, [`ART`] square: the glass well, its ring filled to
+/// `pct` (none: unlit), and radio `r`'s symbol (lit
+/// while `linked`). Edges blended by coverage; made once per change (a
+/// few times a minute at most: the signal is told on a move of 3%).
+fn signal_pic(
+    pics: &rp_app::Pics,
+    r: Radio,
+    linked: bool,
+    pct: Option<u8>,
+    look: Look,
+) -> Option<rp_app::Pic> {
+    // the gauge's part of 4096
+    let part = i32::from(pct.unwrap_or(0).min(100)) * 4096 / 100;
+    let p = pics.alloc(ART as u16, ART as u16)?;
+    let mid = ART * 8;
+    // the well's radius, the gauge's band (1/16 px)
+    let (rw, g0, g1) = (39 * 16, 34 * 16, 39 * 16);
+    let well = if look.light { 0x55FF_FFFF } else { 0x40FF_FFFF };
+    let sym_col = if linked { look.on } else { look.off };
     pics.write(p, |px| {
-        // the centre: the dot's, at the foot's middle (in 1/16 px)
-        let (cx0, cy0) = (W * 8, (H - 12) * 16);
-        // each part's band of radii (px): the dot, then the arcs
-        let bands: [(i32, i32); 4] = [(0, 10), (20, 32), (42, 54), (64, 76)];
-        for y in 0..H {
-            for x in 0..W {
-                let dx = x * 16 + 8 - cx0;
-                let dy = cy0 - (y * 16 + 8);
-                let d2 = dx * dx + dy * dy;
-                let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
-                for _ in 0..4 {
-                    d = (d + d2 / d) / 2;
+        for y in 0..ART {
+            for x in 0..ART {
+                let (fx, fy) = (x * 16 + 8 - mid, y * 16 + 8 - mid);
+                let d = (fx * fx + fy * fy).isqrt();
+                let inside = (rw - d + 8).clamp(0, 16);
+                if inside == 0 {
+                    px[(y * ART + x) as usize] = 0;
+                    continue;
                 }
-                let mut out = 0u32;
-                for (k, &(r0, r1)) in bands.iter().enumerate() {
-                    // radial cover: inside r0..r1 with a 1 px blend each side
-                    let inner = if r0 == 0 {
-                        16
-                    } else {
-                        (d - r0 * 16).clamp(0, 16)
-                    };
-                    let outer = (r1 * 16 - d).clamp(0, 16);
-                    let mut c = inner.min(outer);
-                    // the arcs' sides at 45 degrees from upright (the dot whole)
-                    if k > 0 {
-                        let side = ((dy - dx.abs()) * 11 / 16).clamp(0, 16);
-                        c = c.min(side);
-                    }
-                    if c > 0 {
-                        let col = if (k as u8) < lit { on } else { off };
-                        out = (col & 0x00FF_FFFF) | (((col >> 24) * c as u32 / 16) << 24);
-                        break;
-                    }
+                // the well: glass, its rim light, its gloss on top
+                let mut out = cover(well, inside);
+                let lit = |c: i32| cover(look.on, c);
+                let unlit = |c: i32| cover(look.off, c);
+                // the ring, filled clockwise from the top
+                let c = ((d - g0).min(g1 - d) + 8).clamp(0, 16).min(inside);
+                if c > 0 {
+                    let on = turn(fx, fy) < part;
+                    out = over(if on { lit(c) } else { unlit(c) }, out);
                 }
-                px[(y * W + x) as usize] = out;
+                let rim = (d - (rw - 24) + 8).clamp(0, 16).min(inside);
+                out = over(cover(0x70FF_FFFF, rim / 2), out);
+                let (gx, gy) = (fx, fy + 19 * 16);
+                let e = (gx * gx / 3 + gy * gy).isqrt();
+                let g = ((17 * 16 - e) / 14).clamp(0, 16).min(inside);
+                out = over(cover(0x40FF_FFFF, g), out);
+                // the symbol: about 36 px, 6 px strokes
+                let sd = match r {
+                    Radio::WiFi => fan_d(fx, fy),
+                    Radio::Bluetooth => rune_d(fx, fy, 40 * 16),
+                };
+                let sc = (48 + 8 - sd).clamp(0, 16);
+                if sc > 0 {
+                    out = over(cover(sym_col, sc), out);
+                }
+                px[(y * ART + x) as usize] = out;
             }
         }
     });
     Some(p)
+}
+
+/// The squared distance (1/256 px) from point `(x, y)` to segment `a`-`b`
+/// (all in 1/16 px): the nearest point on it first, then the distance. In
+/// 32 bits: the hero's 96 x 88 px keep every product under 2^31 (the
+/// rune's longest segment squared 0.7 M, times a side's 1,024).
+fn seg_d2(x: i32, y: i32, a: (i32, i32), b: (i32, i32)) -> i32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (px, py) = (x - a.0, y - a.1);
+    let len2 = (dx * dx + dy * dy).max(1);
+    let t = (px * dx + py * dy).clamp(0, len2);
+    let (ex, ey) = (px - dx * t / len2, py - dy * t / len2);
+    ex * ex + ey * ey
 }
 
 fn words(f: &mut Frame, cx: &Ctx, hero: Rect, at: u16, r: Radio, s: &State) {
@@ -649,51 +610,98 @@ fn words(f: &mut Frame, cx: &Ctx, hero: Rect, at: u16, r: Radio, s: &State) {
     kit::fitted(f, tx, hero.y + 98, cx.fonts.label, DIM, s.more, tw);
 }
 
-/// The signal's four bars, large, in `r` (the lit ones in the glow's blue).
-fn big_bars(f: &mut Frame, cx: &Ctx, r: Rect, n: u8) {
-    let w = (r.w - 3 * 6) / 4;
-    for k in 0..4u16 {
-        let h = r.h * (k + 1) / 4;
-        let b = Rect::new(r.x + k * (w + 6), r.y + r.h - h, w, h);
-        let c = if k < u16::from(n) {
-            kit::painted(cx, FOCUS)
-        } else {
-            kit::track(cx)
-        };
-        kit::round_rect(f, cx, b, c);
-    }
-}
-
-/// A battery drawn in `r`: its body filled to the device's level (or a
-/// full one for "connected" with no level), the level written under it.
-fn battery(f: &mut Frame, cx: &Ctx, r: Rect, s: &State) {
-    let body = Rect::new(r.x, r.y + 8, r.w - 8, 40);
-    let nub = Rect::new(body.x + body.w, body.y + 12, 6, 16);
-    for g in [0u16, 1] {
-        f.push(Cmd::Outline {
-            r: Rect::new(body.x + g, body.y + g, body.w - 2 * g, body.h - 2 * g),
-            color: DIM,
-        });
-    }
-    f.push(Cmd::Fill { r: nub, color: DIM });
-    let inner = body.w - 8;
-    let fill = u32::from(inner) * u32::from(s.part.min(256)) / 256;
-    if fill > 0 {
-        let c = if s.part < 52 { kit::AMBER } else { kit::DONE };
-        f.push(Cmd::Fill {
-            r: Rect::new(body.x + 4, body.y + 4, fill as u16, body.h - 8),
-            color: kit::painted(cx, c),
-        });
-    }
-    kit::centred(
-        f,
-        Rect::new(r.x, r.y, body.w, r.h),
-        r.y + r.h,
-        cx.fonts.label,
-        DIM,
-        s.centre,
-    );
-}
-
 /// The hero's picture, as the program keeps it.
 pub(crate) type Gauge = Option<(Pic, u16, bool)>;
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+
+    #[test]
+    fn white_over_white_stays_white_at_every_strength() {
+        // The gloss's rings (2026-12-11): a channel rounded to 256 carried
+        // into the next and drew white over white as near black.
+        for a in 1..=255u32 {
+            for b in [0x40u32, 0x55, 0x80, 0xFF] {
+                let o = over(a << 24 | 0x00FF_FFFF, b << 24 | 0x00FF_FFFF);
+                assert_eq!(
+                    o & 0x00FF_FFFF,
+                    0x00FF_FFFF,
+                    "{a:#x} over {b:#x}: {o:#010x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_lights_the_signals_share_of_its_round_for_both_radios() {
+        extern crate std;
+        use std::{boxed::Box, vec};
+        const CLASSES: [(u16, u16, u8); 1] = [(ART as u16, ART as u16, 1)];
+        let pics = rp_app::Pics::new(
+            Box::leak(vec![0; rp_app::Pics::words(&CLASSES)].into_boxed_slice()),
+            &CLASSES,
+        );
+        let (on, off) = (0xFF00_80FF, 0xFF80_8080);
+        let look = Look {
+            on,
+            off,
+            light: true,
+        };
+        for r in [Radio::WiFi, Radio::Bluetooth] {
+            for pct in [0u8, 25, 72, 100] {
+                let p = signal_pic(&pics, r, true, Some(pct), look).unwrap();
+                // the ring's middle (36.5 px out): its lit share
+                let (mut lit, mut all) = (0, 0);
+                pics.read(p, |px| {
+                    for k in 0..720 {
+                        let a = k as f64 * core::f64::consts::TAU / 720.0;
+                        let x = (40.0 + 36.5 * a.sin()) as usize;
+                        let y = (40.0 - 36.5 * a.cos()) as usize;
+                        let c = px[y * ART as usize + x];
+                        if c >> 24 > 0x80 {
+                            all += 1;
+                            // the lit blue against the grey track, under
+                            // the gloss's tint too: by hue
+                            lit += usize::from((c & 0xFF) > (c >> 16 & 0xFF) + 0x30);
+                        }
+                    }
+                });
+                let share = lit * 100 / all.max(1);
+                assert!(
+                    share.abs_diff(usize::from(pct)) <= 3,
+                    "{r:?} {pct}%: {share}% lit"
+                );
+                pics.free(p);
+            }
+        }
+    }
+
+    #[test]
+    fn both_symbols_sit_inside_the_gauge_and_on_the_centre() {
+        // the symbols' ink (stroke reach 3.5 px) within the ring's inside
+        // edge, and their middles within 2 px of the well's
+        for r in [Radio::WiFi, Radio::Bluetooth] {
+            let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for y in -ART / 2..ART / 2 {
+                for x in -ART / 2..ART / 2 {
+                    let (fx, fy) = (x * 16 + 8, y * 16 + 8);
+                    let d = match r {
+                        Radio::WiFi => fan_d(fx, fy),
+                        Radio::Bluetooth => rune_d(fx, fy, 40 * 16),
+                    };
+                    if d < 48 {
+                        let ring = (fx * fx + fy * fy).isqrt();
+                        assert!(ring < 33 * 16, "{r:?} ink at ({x}, {y}) reaches the ring");
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+            }
+            assert!(
+                (x0 + x1).abs() <= 4 && (y0 + y1).abs() <= 4,
+                "{r:?}: {x0}..{x1}, {y0}..{y1}"
+            );
+            assert!(y1 - y0 >= 30, "{r:?} {} px tall", y1 - y0);
+        }
+    }
+}

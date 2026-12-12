@@ -278,21 +278,44 @@ fn backdrop_mocks() -> Vec<Mock> {
             open(s, page);
         }),
     });
-    // R136: the standby screen's clock face, a minute idle on battery.
-    all.push(Mock {
-        name: "standby-face",
-        what: "The standby screen: a minute idle on battery, the light at 5% and the clock face",
-        prepare: Box::new(|s| {
-            s.set_battery(rp_shell::Battery {
-                mv: 3_850,
-                docked: false,
-                level: 64,
-            });
-            s.input(rp_shell::Input::Key(rp_shell::Key::Down));
-            let now = s.now();
-            s.tick(now + rp_shell::IDLE_BATTERY_MS + 10);
-        }),
-    });
+    // R136: the standby screen's clock face, a minute idle on battery: its
+    // sky's outline glyph and the temperature over the time (the owner,
+    // 2026-12-11), in four skies.
+    for (name, what, wmo, night, temp) in [
+        ("standby-face", "partly cloudy", 2u8, false, 72i32),
+        ("standby-face-night", "a clear night", 0, true, 48),
+        ("standby-face-rain", "rain", 63, false, 55),
+        ("standby-face-snow", "snow", 73, false, 28),
+    ] {
+        all.push(Mock {
+            name,
+            what: match what {
+                "partly cloudy" => "The standby screen, a minute idle on battery: the light at 5%, the sky's outline glyph (partly cloudy) and the temperature over the clock",
+                "a clear night" => "The standby screen's glyph for a clear night",
+                "rain" => "The standby screen's glyph for rain",
+                _ => "The standby screen's glyph for snow",
+            },
+            prepare: Box::new(move |s| {
+                s.set_battery(rp_shell::Battery {
+                    mv: 3_850,
+                    docked: false,
+                    level: 64,
+                });
+                // a forecast come for the place (not the built-in sample)
+                let mut wx = rp_weather::sample();
+                wx.place = rp_weather::Name::new("Portland");
+                wx.now.sky.wmo = wmo;
+                wx.now.sky.night = night;
+                wx.now.temp = (((temp - 32) * 50 + 4) / 9) as i16;
+                s.set_forecast(wx);
+                // the picture store the X51v gives the shell at start
+                s.give_pics(crate::emu::preview_pics());
+                s.input(rp_shell::Input::Key(rp_shell::Key::Down));
+                let now = s.now();
+                s.tick(now + rp_shell::IDLE_BATTERY_MS + 10);
+            }),
+        });
+    }
     // The shade's All settings key (One Settings' shortcut), both looks.
     all.push(Mock {
         name: "shade-all-settings",
@@ -425,7 +448,7 @@ fn hero_sample(h: rp_app_wireless::Hero, bt: bool) -> rp_app_wireless::Wireless 
     rp_app::kit::set_plain(true);
     let mut w = Wireless::sample(Layout::Tabs);
     w.set_hero(h);
-    w.found(Dev::new(b"Headphones", Kind::Headset, true, true, Some(60)));
+    w.found(Dev::new(b"Headphones", Kind::Headset, true, true, None));
     w.radio_note(rp_app::radio::Note::WifiJoined {
         name: *b"Home\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
         len: 4,
@@ -434,6 +457,28 @@ fn hero_sample(h: rp_app_wireless::Hero, bt: bool) -> rp_app_wireless::Wireless 
     if bt {
         w.show_tab(Radio::Bluetooth);
     }
+    w
+}
+
+/// A page of the Wireless app (Bluetooth's or Wi-Fi's) at 72% signal: the headphones the one Bluetooth link (the
+/// X51v's radio holds one), Wi-Fi joined at -61 dBm.
+fn signal_sample(bt: bool) -> rp_app_wireless::Wireless {
+    use rp_app_wireless::{Dev, Kind};
+    let mut w = hero_sample(rp_app_wireless::Hero::Gauge, bt);
+    w.found(Dev::new(
+        b"Folding keyboard",
+        Kind::Keyboard,
+        true,
+        false,
+        None,
+    ));
+    w.radio_note(rp_app::radio::Note::BtSignal { percent: 72 });
+    w.radio_note(rp_app::radio::Note::WifiInfo(rp_app::radio::WifiInfo {
+        dbm: -61,
+        channel: 6,
+        rate: 11,
+        ..Default::default()
+    }));
     w
 }
 
@@ -1436,66 +1481,20 @@ fn base_apps() -> Vec<Mock> {
         // glass").
         Mock {
             name: "home-today-glass",
-            what: "Today as it starts: its cards' glass",
+            what: "Today as it starts: its cards in the one glass every screen has",
             prepare: Box::new(|_s| {}),
         },
+        // The owner, 2026-12-11: both heroes designed together as one
+        // family of signal icons; each way shown on both pages.
         Mock {
-            name: "home-today-glass-thin",
-            what: "Today with the apps' thin window glass",
-            prepare: Box::new(|s| s.thin_glass()),
+            name: "signal-ring-wifi",
+            what: "The Wi-Fi hero (the owner's pick, Ring): the glass well, its edge filled clockwise to the signal (72%), the Wi-Fi symbol inside, the percent under",
+            prepare: Box::new(|s| open(s, signal_sample(false))),
         },
         Mock {
-            name: "bt-hero-1-ring",
-            what: "Bluetooth hero 1, Ring: as now, the ring filled to the device's battery",
-            prepare: Box::new(|s| {
-                let w = hero_sample(rp_app_wireless::Hero::Gauge, true);
-                open(s, w);
-            }),
-        },
-        Mock {
-            name: "bt-hero-2-battery",
-            what: "Bluetooth hero 2, Battery: a battery drawn large, filled to the device's charge, the percent under it",
-            prepare: Box::new(|s| {
-                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, true);
-                w.set_bt_art(rp_app_wireless::BtArt::Battery);
-                open(s, w);
-            }),
-        },
-        Mock {
-            name: "bt-hero-3-meter",
-            what: "Bluetooth hero 3, Words: the device's words, its battery as a number and a meter at the right",
-            prepare: Box::new(|s| {
-                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, true);
-                w.set_bt_art(rp_app_wireless::BtArt::Meter);
-                open(s, w);
-            }),
-        },
-        Mock {
-            name: "wifi-hero-1-fan",
-            what: "Wi-Fi hero 1, Fan: the Wi-Fi symbol drawn large, its arcs lit by strength, the word under it",
-            prepare: Box::new(|s| {
-                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
-                w.set_wifi_art(rp_app_wireless::WifiArt::Fan);
-                open(s, w);
-            }),
-        },
-        Mock {
-            name: "wifi-hero-2-bars",
-            what: "Wi-Fi hero 2, Bars: four signal bars drawn large, the word under them",
-            prepare: Box::new(|s| {
-                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
-                w.set_wifi_art(rp_app_wireless::WifiArt::Bars);
-                open(s, w);
-            }),
-        },
-        Mock {
-            name: "wifi-hero-3-meter",
-            what: "Wi-Fi hero 3, Meter: the network's words, the strength's word at the right, a glass meter along the foot",
-            prepare: Box::new(|s| {
-                let mut w = hero_sample(rp_app_wireless::Hero::Gauge, false);
-                w.set_wifi_art(rp_app_wireless::WifiArt::Meter);
-                open(s, w);
-            }),
+            name: "signal-ring-bt",
+            what: "The Bluetooth hero (the owner's pick, Ring): the same well and ring, the Bluetooth symbol inside",
+            prepare: Box::new(|s| open(s, signal_sample(true))),
         },
         // R705: the states of the owner's photos (kit os-0018, 2026-12-11):
         // scrolled, so a card cut at the list's top shows whether it is

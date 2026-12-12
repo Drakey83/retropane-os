@@ -1080,7 +1080,18 @@ pub const BUDGETS: &[Budget] = &[
         // shell's Guarded wrapper, ~4.5 KB), the Wireless button (R696),
         // the radios told to an app as it opens, the keyboard's own button;
         // 1,660,728 B measured before the last two. R690's shrink still owed.
-        max_load: 1632 * 1024,
+        // 1640 KiB on 2026-12-11 (the same call; the owner's picks on kit
+        // os-0019's mock-ups): one glass everywhere with Aero's glow under
+        // the words (glow_plate, the fonts' glowing twins, ~1 KB: every
+        // word at WCAG AA on the thin glass over any wallpaper), the
+        // Bluetooth link's signal read for the hero (~1.2 KB), the page
+        // behind told of radio changes (R699's label), and the standby
+        // face's outline weather glyphs drawn from shapes (~4.5 KB at "z",
+        // no icon files); 1,678,884 B measured. 1644 KiB the same day: the
+        // glow feathered in three bands that never overlap (a single plate
+        // read as a box behind each word; every pixel still blended once),
+        // 1,683,356 B measured. R690's shrink still owed.
+        max_load: 1644 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1292,8 +1303,11 @@ pub const BUDGETS: &[Budget] = &[
         // graphics service, and the 3D list's 2D frames counted by reason
         // (R571); 220,472 B measured. 222 KiB on 2026-12-09 (test image;
         // Claude's call): the contrast dial on the glass panels (R630);
-        // 224,528 B measured.
-        max_load: 222 * 1024,
+        // 224,528 B measured. 224 KiB on 2026-12-11 (test image; Claude's
+        // call): the renderers blend Aero's glow under a glowing font's
+        // words (rp_draw::glow_plate, one glass everywhere); 228,224 B
+        // measured.
+        max_load: 224 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

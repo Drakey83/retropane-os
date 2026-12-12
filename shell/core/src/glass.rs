@@ -152,11 +152,11 @@ pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
 /// its own shade; a set holds both looks' panels, so two shades cost no
 /// more records. Copied freely; the shell keeps the one in use.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2], bool);
+pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2]);
 
 impl Glass {
     /// The approved art (shade 50, transparency 50).
-    pub const APPROVED: Self = Self([None; 2], false);
+    pub const APPROVED: Self = Self([None; 2]);
 
     /// Each look's shade `tints` (dark, light) and the transparency
     /// `level` (each rounded to its ten) from the sets made.
@@ -166,30 +166,24 @@ impl Glass {
         tints: [u8; 2],
         level: u8,
     ) -> Self {
-        Self(
-            tints.map(|tint| match (sets, step(tint), step(level)) {
-                (_, 5, 5) | (None, ..) => None,
-                (Some(s), t, l) => s.get(t * STEPS + l),
-            }),
-            false,
-        )
+        Self(tints.map(|tint| match (sets, step(tint), step(level)) {
+            (_, 5, 5) | (None, ..) => None,
+            (Some(s), t, l) => s.get(t * STEPS + l),
+        }))
     }
 
-    /// The same, with the desktop's panels drawn in the apps' window glass
-    /// (the owner, kit os-0019: "glass on home screen isnt universal with
-    /// the other glass"; for his pick beside the near-opaque glass).
-    #[must_use]
-    pub const fn thin(self) -> Self {
-        Self(self.0, true)
-    }
-
-    /// Panel `w` in the look (`light`).
+    /// Panel `w` in the look (`light`). One glass everywhere (the owner,
+    /// 2026-12-11, on kit os-0019's mock-ups: "The same as all the other
+    /// glass, this is supposed to be universal"): the look's panels (Today,
+    /// the bars, the shade, the menus) are drawn in the apps' window
+    /// glass, Aero's thin glass, so no screen's glass differs from
+    /// another's. `Which::Panel` and `Which::Pressed` remain as the
+    /// callers' words for where a panel is, not a second glass.
     #[must_use]
     pub fn art(self, w: Which, light: bool) -> &'static PanelArt {
-        let w = match (self.1, w) {
-            (true, Which::Panel) => Which::Window,
-            (true, Which::Pressed) => Which::WindowPressed,
-            (_, w) => w,
+        let w = match w {
+            Which::Panel | Which::Window => Which::Window,
+            Which::Pressed | Which::WindowPressed => Which::WindowPressed,
         };
         let i = (w as usize) * 2 + usize::from(light);
         match self.0[usize::from(light)] {
@@ -215,12 +209,12 @@ mod tests {
         for (t, l) in [(50, 50), (47, 54)] {
             assert!(core::ptr::eq(
                 Glass::at(Some(sets), [t, t], l).art(Which::Panel, true),
-                &pa::LIGHT
+                &pa::WINDOW_LIGHT
             ));
         }
         assert!(core::ptr::eq(
             Glass::at(None, [90, 90], 10).art(Which::Pressed, true),
-            &pa::LIGHT_PRESSED
+            &pa::WINDOW_LIGHT_PRESSED
         ));
         // Each look its own shade: the dark look's panels from the dark
         // shade's set, the light look's from the light shade's.
@@ -242,6 +236,8 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 {
+                    // One glass: the look's panels are the window's.
+                    let i = i % 2 + 2;
                     for light in [false, true] {
                         let (a, s) = (g.art(w, light), source(i * 2 + usize::from(light)));
                         // The approved pixels, shared.

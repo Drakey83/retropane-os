@@ -201,6 +201,8 @@ static FONT: Font = Font {
     ascent: 4,
     first: b'A',
     glyphs: &GLYPHS,
+    glow: None,
+    glows: false,
 };
 
 /// A glass panel: rows darkening down, a lit rim, corners of their own.
@@ -1495,6 +1497,8 @@ fn big_font(n: usize, seed: u8) -> &'static Font {
         ascent: 32,
         first: b'A',
         glyphs: std::boxed::Box::leak(glyphs.into_boxed_slice()),
+        glow: None,
+        glows: false,
     }))
 }
 

@@ -14,6 +14,8 @@ static FONT: Font = Font {
     ascent: 8,
     first: b'A',
     glyphs: &[A],
+    glow: None,
+    glows: false,
 };
 
 #[test]
@@ -218,6 +220,8 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
         ascent: 0,
         first: b'A',
         glyphs: &GLYPHS,
+        glow: None,
+        glows: false,
     };
     let mut f = Frame::new();
     f.text(300, 100, &CLOUD, 0xFFFF_FFFF, b"A");
@@ -450,4 +454,112 @@ fn dialed_maps_each_channel_and_keeps_alpha_and_clear() {
     assert!(!d.follow(Some((9, false))));
     assert!(d.follow(None));
     assert_eq!(d.map(), None);
+}
+
+#[test]
+fn a_words_glow_is_nine_pieces_that_never_overlap_inside_its_bounds() {
+    static GLOWING: Font = Font {
+        line: 10,
+        ascent: 8,
+        first: b'A',
+        glyphs: &[A],
+        glow: None,
+        glows: true,
+    };
+    let mut out = [(Rect::new(0, 0, 0, 0), 0); 9];
+    // a plain font, or a clear word: none
+    assert_eq!(glow_plate(50, 40, &FONT, 0xFFFF_FFFF, b"AA", &mut out), 0);
+    assert_eq!(
+        glow_plate(50, 40, &GLOWING, 0x00FF_FFFF, b"AA", &mut out),
+        0
+    );
+    let n = glow_plate(50, 40, &GLOWING, 0xFFFF_FFFF, b"AA", &mut out);
+    assert_eq!(n, 9);
+    let pieces = &out[..n];
+    // dark under a light word, strongest in the middle
+    assert!(pieces.iter().all(|&(_, c)| c & 0x00FF_FFFF == 0));
+    assert!(pieces[0].1 >> 24 > pieces[1].1 >> 24 && pieces[1].1 >> 24 > pieces[5].1 >> 24);
+    // no pixel blended twice
+    for (i, a) in pieces.iter().enumerate() {
+        for b in &pieces[i + 1..] {
+            assert!(a.0.intersect(&b.0).is_empty(), "{a:?} {b:?}");
+        }
+    }
+    // the ink covered by the strongest piece; all inside the word's bounds
+    let (l, r, top, bot) = GLOWING.ink(b"AA").unwrap();
+    let ink = Rect::new(
+        (50 + l) as u16,
+        (40 + top) as u16,
+        (r - l) as u16,
+        (bot - top) as u16,
+    );
+    assert_eq!(pieces[0].0.intersect(&ink), ink);
+    let mut f = Frame::new();
+    f.text(50, 40, &GLOWING, 0xFFFF_FFFF, b"AA");
+    let bounds = f.cmds().next().unwrap().bounds(&f);
+    for &(p, _) in pieces {
+        assert_eq!(p.intersect(&bounds), p, "{p:?} outside {bounds:?}");
+    }
+    // a dark word: a light glow
+    let n = glow_plate(50, 40, &GLOWING, 0xFF10_1010, b"AA", &mut out);
+    assert!(
+        out[..n]
+            .iter()
+            .all(|&(_, c)| c & 0x00FF_FFFF == 0x00FF_FFFF)
+    );
+}
+
+#[test]
+fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
+    static TWIN: Font = Font {
+        line: 10,
+        ascent: 8,
+        first: b'A',
+        glyphs: &[A],
+        glow: None,
+        glows: true,
+    };
+    static PLAIN: Font = Font {
+        line: 10,
+        ascent: 8,
+        first: b'A',
+        glyphs: &[A],
+        glow: Some(&TWIN),
+        glows: false,
+    };
+    let mut f = Frame::new();
+    f.text(0, 20, &PLAIN, 0xFFFF_FFFF, b"A");
+    let start = f.len();
+    f.text(0, 40, &PLAIN, 0xFFFF_FFFF, b"A");
+    f.text(0, 60, &PLAIN, 0x4000_0000, b"A");
+    f.text(0, 80, &PLAIN, 0xFF12_3456, b"A");
+    f.glow_words(start, |_, c| c == 0xFF12_3456);
+    let glows: std::vec::Vec<bool> = f
+        .cmds()
+        .map(|c| matches!(*c, Cmd::Text { font, .. } if font.glows))
+        .collect();
+    assert_eq!(
+        glows,
+        [false, true, false, false],
+        "before start, faint, skipped"
+    );
+    assert_eq!(f.len(), 4);
+}
+
+#[test]
+fn an_exact_allocation_takes_only_a_slot_of_its_size() {
+    use crate::pics::Pics;
+    const CLASSES: [(u16, u16, u8); 2] = [(8, 8, 1), (16, 16, 1)];
+    let pics = Pics::new(
+        std::boxed::Box::leak(std::vec![0; Pics::words(&CLASSES)].into_boxed_slice()),
+        &CLASSES,
+    );
+    // no 12 x 12 slot: none, the 16's left for others
+    assert!(pics.alloc_exact(12, 12).is_none());
+    assert_eq!(pics.used(), 0);
+    let a = pics.alloc_exact(16, 16).expect("its own size");
+    assert!(pics.alloc_exact(16, 16).is_none(), "one of them");
+    pics.free(a);
+    // a plain allocation still takes the next size up
+    assert!(pics.alloc(12, 12).is_some());
 }

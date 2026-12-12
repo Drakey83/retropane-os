@@ -352,6 +352,8 @@ mod tests {
         ascent: 8,
         first: b'A',
         glyphs: &[A, A, A],
+        glow: None,
+        glows: false,
     };
 
     fn keys(f: &Frame) -> std::vec::Vec<u32> {

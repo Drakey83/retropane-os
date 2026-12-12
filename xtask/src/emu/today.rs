@@ -791,6 +791,8 @@ thread_local! {
         classes.push((gw, gh, 1));
         let (cw, ch) = rp_shell::chart::CHART_PIC;
         classes.push((cw, ch, 1));
+        // the standby face's glyph's own slot (rp_today::PIC_CLASSES)
+        classes.push((rp_shell::STANDBY_GLYPH, rp_shell::STANDBY_GLYPH, 1));
         let shell = classes.len();
         // The app programs': exactly the image's (rp_app::kit), behind
         // the same wall, so an app runs out here where it does there.

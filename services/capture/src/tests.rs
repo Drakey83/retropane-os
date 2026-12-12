@@ -30,6 +30,8 @@ fn font() -> &'static Font {
         ascent: 9,
         first: 32,
         glyphs: Box::leak(glyphs.into_boxed_slice()),
+        glow: None,
+        glows: false,
     }))
 }
 

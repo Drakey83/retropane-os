@@ -99,6 +99,16 @@ pub enum Event {
     FilesChanged(Addr),
     /// A transfer stopped: nothing of it kept.
     TransferStopped(Addr),
+    /// The link's signal moved ([`rp_bt::signal`]): its percent, and the
+    /// raw reads it came from (for the mapping's check on the X51v).
+    Signal {
+        /// 0 to 100.
+        percent: u8,
+        /// Read RSSI's dB from the golden range, if this read was it.
+        rssi: Option<i8>,
+        /// Get Link Quality's 0 to 255, if this read was it.
+        quality: Option<u8>,
+    },
 }
 
 use crate::Hex;
@@ -125,6 +135,17 @@ impl core::fmt::Debug for Event {
             Event::Sent(a) => ("Sent", Some(a)),
             Event::FilesChanged(a) => ("FilesChanged", Some(a)),
             Event::TransferStopped(a) => ("TransferStopped", Some(a)),
+            Event::Signal {
+                percent,
+                rssi,
+                quality,
+            } => {
+                // the raw reads as numbers (none: 0x80 and 0x100), not
+                // Option's Debug (the image's room)
+                let r = rssi.map_or(-128, i16::from);
+                let q = quality.map_or(0x100, u16::from);
+                return write!(f, "Signal({percent}%, rssi {r}, quality {q})");
+            }
         };
         match a {
             Some(a) => write!(f, "{name}({})", Hex(a)),
@@ -268,6 +289,8 @@ pub struct Service {
     offer_at: Option<u32>,
     /// What the radio knows of Wi-Fi on the same band (R673).
     coex: rp_bt::coex::Coex,
+    /// The link's signal, read once a second while quiet.
+    signal: rp_bt::signal::Signal,
 }
 
 impl Default for Service {
@@ -298,6 +321,7 @@ impl Service {
             peer: None,
             offer_at: None,
             coex: rp_bt::coex::Coex::new(),
+            signal: rp_bt::signal::Signal::new(),
         }
     }
 
@@ -322,6 +346,7 @@ impl Service {
             peer: None,
             offer_at: None,
             coex: rp_bt::coex::Coex::new(),
+            signal: rp_bt::signal::Signal::new(),
         })
     }
 
@@ -388,6 +413,25 @@ impl Service {
         if let Some(n) = self.coex.next(now, completed, &mut b) {
             let _ = port.send(&b[..n]);
         }
+    }
+
+    /// The link's signal read, if one is due and the radio is quiet: no
+    /// search, no pairing, the coexistence commands settled (one command
+    /// in flight: the BRF6150 grants one credit).
+    #[inline(never)]
+    fn signal_step(&mut self, port: &mut Uart, now: u32) {
+        self.signal.link(self.host.handle());
+        let quiet = !self.searching && self.paging.is_none() && self.coex.settled();
+        let mut b = [0u8; 8];
+        if let Some(n) = self.signal.next(now, quiet, &mut b) {
+            let _ = port.send(&b[..n]);
+        }
+    }
+
+    /// The link's signal as a percent, if a read came.
+    #[must_use]
+    pub fn signal(&self) -> Option<u8> {
+        self.signal.percent()
     }
 
     /// A phone's or PC's link secure: its file session started.
@@ -884,6 +928,7 @@ impl Service {
         }
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {
             self.coex_step(port, now, None);
+            self.signal_step(port, now);
             if self.searching {
                 let d = self.inq.on_tick(now, &mut self.cmd);
                 self.act_inquiry(port, d, note);
@@ -891,10 +936,22 @@ impl Service {
             return;
         };
         let completed = match self.host.last_event().and_then(rp_bt::event::parse) {
-            Some(rp_bt::event::Event::Complete(_, op, _)) => Some(op),
+            Some(rp_bt::event::Event::Complete(_, op, r)) => {
+                if let Some(rd) = self.signal.on_complete(op, r)
+                    && let Some(percent) = rd.percent
+                {
+                    note(Event::Signal {
+                        percent,
+                        rssi: rd.rssi,
+                        quality: rd.quality,
+                    });
+                }
+                Some(op)
+            }
             _ => None,
         };
         self.coex_step(port, now, completed);
+        self.signal_step(port, now);
         if self.searching
             && let Some(e) = self.host.last_event()
         {

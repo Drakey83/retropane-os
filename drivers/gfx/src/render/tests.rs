@@ -19,6 +19,8 @@ static FONT: Font = Font {
     ascent: 4,
     first: b'.',
     glyphs: &[DOT],
+    glow: None,
+    glows: false,
 };
 static ICON: Image = Image {
     w: 2,

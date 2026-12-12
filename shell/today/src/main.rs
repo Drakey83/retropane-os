@@ -1455,6 +1455,9 @@ mod image {
         /// transparency and the streaks (R560). A change leaves every face
         /// to be drawn again behind Today ([`Ring::set_glass`]).
         glass: [u8; 3],
+        /// What the faces show of the radios ([`Shell::air_key`]) when
+        /// they were taken.
+        air: u32,
         /// The focus glow round the card in focus (`rp_ring::halo`).
         halo: Option<Handle>,
         /// Faces kept on the card (R504, `rp_today::facecard`): the next
@@ -1551,6 +1554,7 @@ mod image {
                 wash: None,
                 light: false,
                 glass: [0; 3],
+                air: 0,
                 load_from: None,
                 loading: None,
                 stale: 0,
@@ -1687,6 +1691,26 @@ mod image {
                         RunLog,
                         "carousel: the glass changed (shade {} transparency {} streaks {}): the faces to be taken again",
                         g[0], g[1], g[2]
+                    );
+                }
+            }
+        }
+
+        /// The faces kept up with the radios: a headset or a controller
+        /// connected or gone, a radio switched, and the faces showing them
+        /// (the Games and Music pages' Sound rows) are taken again, as
+        /// [`Self::set_glass`] does for the glass.
+        fn set_air(&mut self, key: u32) {
+            if self.air != key {
+                self.air = key;
+                let held = (0..rp_ring::PAGES)
+                    .filter(|&k| self.faces[k].is_some())
+                    .fold(0u8, |m, k| m | 1 << k);
+                if held != 0 {
+                    self.stale |= held;
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: the radios changed: the faces to be taken again"
                     );
                 }
             }
@@ -4155,6 +4179,8 @@ mod image {
                 | Event::Sent(_)
                 | Event::FilesChanged(_)
                 | Event::TransferStopped(_) => {}
+                // the link's signal (logged above with its raw reads)
+                Event::Signal { percent, .. } => shell.radio_note(Note::BtSignal { percent }),
             }
         }
         open
@@ -10441,6 +10467,7 @@ mod image {
                 }
                 r.set_look(gfx, shell.light());
                 r.set_glass(&shell.system());
+                r.set_air(shell.air_key());
                 r.watch(gfx, shell.ring_page_shown(), &mut gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
             }

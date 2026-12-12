@@ -1749,6 +1749,8 @@ mod clip_tests {
         ascent: 12,
         first: 32,
         glyphs: &GLYPHS,
+        glow: None,
+        glows: false,
     };
 
     fn frame() -> std::boxed::Box<Frame> {

@@ -107,13 +107,6 @@ impl Shell {
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
-    /// Today's glass as the apps' (for the owner's pick, mock-up
-    /// `home-today-glass-thin`).
-    pub fn thin_glass(&mut self) {
-        self.glass = self.glass.thin();
-        self.dirty(Rect::new(0, 0, crate::W, H));
-    }
-
     /// Every glass setting's art ([`crate::glass::make`], once at
     /// start-up): the settings' pair drawn from now on.
     pub fn give_glass(

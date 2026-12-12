@@ -249,6 +249,8 @@ pub static SKY: Font = Font {
     ascent: 20,
     first: b' ',
     glyphs: &GLYPHS,
+    glow: None,
+    glows: false,
 };
 
 const RAIN: u8 = b' ' + 7;
@@ -260,6 +262,8 @@ pub static CLOUDS: Font = Font {
     ascent: 30,
     first: b'A',
     glyphs: &CLOUD_GLYPHS,
+    glow: None,
+    glows: false,
 };
 
 /// A run of particles at x offsets `xs` (ascending, from the run's start):

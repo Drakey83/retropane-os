@@ -14,6 +14,8 @@ static FONT: Font = Font {
     ascent: 16,
     first: 32,
     glyphs: &[],
+    glow: None,
+    glows: false,
 };
 static CORNER: Image = Image {
     w: 0,
@@ -1760,4 +1762,51 @@ fn find_says_it_is_looking_and_then_what_it_found() {
     tap_hit(&mut w, Hit::Pair);
     tap_hit(&mut w, Hit::Pair);
     assert!(!w.searching, "tapped again while looking: stopped");
+}
+
+/// The owner, 2026-12-11: "i said the bluetooth symbol and the signal
+/// strenght percentage". The hero shows the link's signal the radio
+/// service reads, no battery, and drops it once nothing is connected.
+#[test]
+fn the_bluetooth_hero_shows_the_links_signal_percent_and_drops_it_when_gone() {
+    let says = |w: &mut Wireless, words: &[u8]| {
+        let mut f = Box::new(Frame::new());
+        w.draw(&mut f, &ctx());
+        f.cmds()
+            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
+    };
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.show_tab(Radio::Bluetooth);
+    w.radios(true, true);
+    // the X51v's radio holds one link: the sample's keyboard let go
+    w.found(Dev::new(
+        b"Folding keyboard",
+        Kind::Keyboard,
+        true,
+        false,
+        None,
+    ));
+    let cx = ctx();
+    let headset = |connected| {
+        let mut n = [0u8; 32];
+        n[..3].copy_from_slice(b"A50");
+        radio::Note::Found {
+            id: 0x80,
+            name: n,
+            len: 3,
+            kind: radio::Kind::Headset,
+            paired: true,
+            connected,
+        }
+    };
+    let _ = w.radio(headset(true), &cx);
+    assert!(!says(&mut w, b"72%"), "no number before the first read");
+    let _ = w.radio(radio::Note::BtSignal { percent: 72 }, &cx);
+    assert!(says(&mut w, b"72%"));
+    let _ = w.radio(radio::Note::BtSignal { percent: 140 }, &cx);
+    assert!(says(&mut w, b"100%"), "held to 100");
+    let _ = w.radio(headset(false), &cx);
+    assert!(!says(&mut w, b"100%"), "gone: no signal shown");
+    let _ = w.radio(headset(true), &cx);
+    assert!(!says(&mut w, b"100%"), "a new link waits for its own read");
 }

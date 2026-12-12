@@ -165,6 +165,17 @@ impl<'a> Pics<'a> {
     /// that takes it; `None` when every such slot is in use. Its pixels are
     /// cleared (see-through) until written.
     pub fn alloc(&self, w: u16, h: u16) -> Option<Pic> {
+        self.alloc_in(w, h, false)
+    }
+
+    /// Room for a `w` x `h` picture in a slot of exactly that size only
+    /// (a picture holding a slot made for it: never one a larger class
+    /// keeps for others); `None` without one free.
+    pub fn alloc_exact(&self, w: u16, h: u16) -> Option<Pic> {
+        self.alloc_in(w, h, true)
+    }
+
+    fn alloc_in(&self, w: u16, h: u16, exact: bool) -> Option<Pic> {
         let (k, s) = self
             .slots
             .iter()
@@ -176,6 +187,7 @@ impl<'a> Pics<'a> {
                 wall == usize::from(u8::MAX) || (self.owner.get() == 0) == (*k < wall)
             })
             .filter(|(_, s)| !s.used.get() && s.w >= w && s.h >= h)
+            .filter(|(_, s)| !exact || (s.w, s.h) == (w, h))
             .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))?;
         s.used.set(true);
         s.sealed.set(false);

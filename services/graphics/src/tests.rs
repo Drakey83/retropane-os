@@ -2900,6 +2900,8 @@ mod moving {
         ascent: 8,
         first: b'A',
         glyphs: &[DOT, DOT, DOT],
+        glow: None,
+        glows: false,
     };
 
     /// The list's window: off the 4-pixel grid at the top, an odd height.

@@ -208,6 +208,8 @@ impl<'a> Player<'a> {
                         ascent,
                         first,
                         glyphs,
+                        glow: None,
+                        glows: false,
                     })),
                 );
                 None

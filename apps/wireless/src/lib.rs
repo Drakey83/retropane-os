@@ -540,17 +540,6 @@ fn mac_in(m: [u8; 6], out: &mut [u8; 64]) -> usize {
 /// The signal in a word (Dell's Best, Good, Normal, Poor; the bars'
 /// edges): -55 dBm or better excellent, to -67 good, to -75 fair, to -85
 /// weak, else very weak.
-/// [`signal_word`] in capitals, for a label.
-fn signal_word_caps(dbm: i8) -> &'static [u8] {
-    match dbm {
-        -55..=0 => b"EXCELLENT",
-        -67..=-56 => b"GOOD",
-        -75..=-68 => b"FAIR",
-        -85..=-76 => b"WEAK",
-        _ => b"VERY WEAK",
-    }
-}
-
 fn signal_word(dbm: i8) -> &'static [u8] {
     match dbm {
         -55..=0 => b"excellent",
@@ -709,9 +698,9 @@ pub struct Wireless {
     minute: u16,
     /// The hero's way (R681) and its gauge's picture.
     hero: Hero,
-    /// The Wi-Fi hero's way (the owner's pick of three, 2026-12-11).
-    wifi_art: hero::WifiArt,
-    bt_art: hero::BtArt,
+    /// The connected Bluetooth link's signal, percent (the radio
+    /// service's reads; `None` until one comes, or with nothing connected).
+    signal: Option<u8>,
     gauge: hero::Gauge,
     /// A file a paired phone or PC offers (R677), and how it is asked.
     offer: Option<offer::Offer>,
@@ -894,8 +883,7 @@ impl Wireless {
             addressing: None,
             minute: 0,
             hero: Hero::Gauge,
-            wifi_art: hero::WifiArt::Bars,
-            bt_art: hero::BtArt::Ring,
+            signal: None,
             gauge: None,
         }
     }
@@ -1053,6 +1041,7 @@ impl Wireless {
             d.paired |= dev.paired;
             d.connected = dev.connected;
             d.battery = dev.battery.or(d.battery);
+            self.signal_kept();
             return;
         }
         if let Some(s) = self.devs.iter_mut().find(|s| s.is_none()) {
@@ -1060,6 +1049,15 @@ impl Wireless {
         } else if let Some(s) = self.devs.iter_mut().find(|s| s.is_some_and(|d| !d.paired)) {
             // Every place taken: a found device replaces one only found.
             *s = Some(dev);
+        }
+        self.signal_kept();
+    }
+
+    /// The link's signal dropped once nothing is connected (the next
+    /// link's first read comes within a second).
+    fn signal_kept(&mut self) {
+        if !self.bt || !self.devs.iter().flatten().any(|d| d.connected) {
+            self.signal = None;
         }
     }
 
@@ -3281,7 +3279,10 @@ impl Wireless {
     /// The radios' word, as the OS's radio service sends it.
     pub fn radio_note(&mut self, n: radio::Note) {
         match n {
-            radio::Note::Radios { wifi, bt } => self.radios(wifi, bt),
+            radio::Note::Radios { wifi, bt } => {
+                self.radios(wifi, bt);
+                self.signal_kept();
+            }
             radio::Note::Found {
                 id,
                 name,
@@ -3424,6 +3425,7 @@ impl Wireless {
                 self.file_offered(from, name, len);
             }
             radio::Note::FileDone { kept } => self.file_done(kept),
+            radio::Note::BtSignal { percent } => self.signal = Some(percent.min(100)),
         }
     }
 
@@ -3642,7 +3644,7 @@ pub enum PairResult {
 mod hero;
 mod offer;
 pub mod pair;
-pub use hero::{BtArt, Hero, WifiArt};
+pub use hero::Hero;
 pub use offer::{FileKey, Look as OfferLook};
 
 #[cfg(test)]

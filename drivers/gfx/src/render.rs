@@ -613,6 +613,13 @@ impl<'a> CpuRenderer<'a> {
                 color,
                 text,
             } => {
+                // a glowing font's glow under the word first
+                let mut glow = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
+                let n =
+                    rp_draw::glow_plate(x, baseline, font, color, frame.text_of(text), &mut glow);
+                for &(r, c) in &glow[..n] {
+                    self.layer.fill_over(rect(r).intersect(&clip), c);
+                }
                 let mut pen = i32::from(x);
                 for &c in frame.text_of(text) {
                     let Some(g) = font.glyph(c) else {

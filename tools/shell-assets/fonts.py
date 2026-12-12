@@ -87,7 +87,9 @@ def main():
             entries.append(f"    g({w}, {h}, {left}, {top}, {advance}, &[{body}]),")
         n = last - first + 1
         lines.append(f"/// Didact Gothic {px} px" + (f", tracking +{tracking}" if tracking else "") + ".")
-        lines.append(f"pub static {name}: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS }};")
+        lines.append(f"pub static {name}: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: Some(&{name}_GLOW), glows: false }};")
+        lines.append("/// The same, with Aero's glow behind its words (the glass over the wallpaper).")
+        lines.append(f"pub static {name}_GLOW: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: None, glows: true }};")
         lines.append(f"static {name}_GLYPHS: [Glyph; {n}] = [")
         lines.extend(entries)
         lines.append("];")

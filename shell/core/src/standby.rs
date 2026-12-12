@@ -35,7 +35,7 @@ const TIME: u32 = rp_app::kit::keep(0xFFF0_F2F4);
 /// The date's and battery's dim white, kept.
 const DIM: u32 = rp_app::kit::keep(0xFF8C_96A0);
 /// The time's line on the face (its baseline).
-const TIME_Y: u16 = 300;
+const TIME_Y: u16 = 380;
 
 /// The standby state.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,7 +76,8 @@ impl Shell {
         }
     }
 
-    /// Out of standby, everything as it was.
+    /// Out of standby, everything as it was (the face's glyph keeps its own
+    /// slot: [`crate::Shell::give_pics`]).
     pub(crate) fn leave_standby(&mut self) {
         if let Some(s) = self.standby.take()
             && s.face
@@ -140,7 +141,8 @@ impl Shell {
         false
     }
 
-    /// The face: the time large in the middle, the date under it, the
+    /// The face: the weather (its outline glyph and the temperature) over
+    /// the time, the time large in the middle, the date under it, the
     /// battery's level at the foot; black elsewhere. The look's own fonts
     /// (Modern's and Classic's).
     pub(crate) fn standby_scene(&self, f: &mut Frame) {
@@ -159,6 +161,7 @@ impl Shell {
         let mut buf = [0u8; 32];
         let date = super::date_line(&mut buf, t, true);
         self.centred(f, all, TIME_Y + 40, self.fonts.label, DIM, date);
+        self.standby_weather(f);
         if self.battery_empty() {
             self.centred(
                 f,
@@ -173,6 +176,63 @@ impl Shell {
             let words = battery_words(&mut line, b);
             self.centred(f, all, H - 40, self.fonts.ui, DIM, words);
         }
+    }
+}
+
+impl Shell {
+    /// The sky now and the temperature over the time, centred as a pair:
+    /// the glyph at the left, the degrees at its right (only once a
+    /// forecast or the station has given them).
+    fn standby_weather(&self, f: &mut Frame) {
+        let live = self.smart_station();
+        // a forecast come (or kept from the card), or the station: never
+        // the built-in sample's weather passed off as the sky outside
+        let known = self.came_at.is_some()
+            || live.and_then(|n| n.temp).is_some()
+            || self.wx.place != rp_weather::sample().place;
+        if !known {
+            return;
+        }
+        let icon = rp_weather::Icon::of(self.sky_now());
+        // the face's own slot, taken as the store came (or again if the
+        // store was cleared), its pixels redrawn when the sky changes
+        let pic = self.app_pics.and_then(|pics| {
+            let (p, id) = match self.standby_sky.get() {
+                Some((p, id)) if pics.is_live(p) => (p, id),
+                _ => (
+                    pics.alloc(crate::standby_sky::SIDE, crate::standby_sky::SIDE)?,
+                    0,
+                ),
+            };
+            if id == icon.id() {
+                return Some(p);
+            }
+            let p = pics.renew(p)?;
+            let drawn = crate::standby_sky::draw(pics, p, icon, TIME);
+            self.standby_sky
+                .set(Some((p, if drawn { icon.id() } else { 0 })));
+            drawn.then_some(p)
+        });
+        let temp = live.and_then(|n| n.temp).unwrap_or(self.wx.now.temp);
+        let digits = rp_weather::Line::new().num(self.region.degrees(temp));
+        let (num, ui) = (self.fonts.num, self.fonts.ui);
+        let side = crate::standby_sky::SIDE;
+        // the glyph large, the degrees centred under it, the pair over the
+        // time (the owner, 2026-12-11: "the temperaure undeneath the icon")
+        let top = 72;
+        if let Some(p) = pic {
+            f.push(Cmd::Pic {
+                x: (W - side) / 2,
+                y: top,
+                pic: p,
+            });
+        }
+        let tw = num.width(digits.as_bytes()) + ui.width(&[rp_weather::DEG]);
+        let tx = W.saturating_sub(tw) / 2;
+        let base = top as u16 + side + 46;
+        f.text(tx, base, num, TIME, digits.as_bytes());
+        let dx = tx + num.width(digits.as_bytes());
+        f.text(dx, base - 22, ui, TIME, &[rp_weather::DEG]);
     }
 }
 

@@ -462,6 +462,13 @@ pub enum Note {
         /// Kept whole.
         kept: bool,
     },
+    /// The connected Bluetooth link's signal strength moved: 0 to 100
+    /// (the radio service reads it once a second while a device is
+    /// connected; told when it moves by 3 or more).
+    BtSignal {
+        /// The percent.
+        percent: u8,
+    },
 }
 
 /// Wi-Fi as Today's Wireless card shows it (R665).
