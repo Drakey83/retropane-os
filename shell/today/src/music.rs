@@ -1,0 +1,383 @@
+//! The music player's engine (R708 step 5, docs/research/music-player.md):
+//! a song's bytes in, a piece at a time as the card gives them, its sound
+//! out as stereo samples, as the sound's road asks for them. No file is
+//! ever held whole and nothing is allocated: a window of the file, the
+//! decoder (`rp-mp3`, ours), one frame's samples.
+//!
+//! Rule 0 (vendor way; ours; why it wins):
+//! - **Windows Media Player Mobile** and the textbook player read ahead
+//!   through the file system's cache from a thread of their own and decode
+//!   on another. The X51v's OS has one loop, and the card's reads are
+//!   ours to place.
+//! - **Ours** is pulled, never pushed: the sound's road ([`Player::take`])
+//!   says how many samples it can send now, a frame is decoded only then
+//!   (26 ms of sound for about 2 ms of the processor), and the player
+//!   says which bytes of the file it wants next ([`Player::wants`]), so
+//!   the loop reads the card when it suits the loop, a window ahead. A tag
+//!   at the song's start (an album picture of half a megabyte) is stepped
+//!   over by its own length without being read.
+//! - **A bad stretch** (a damaged file, junk between frames) costs its own
+//!   length in silence, never the song: the decoder takes a frame only
+//!   when the next one's header agrees, and a window with no frame in it
+//!   is passed by.
+
+use rp_mp3::{Decoder, find_frame, id3v2_len};
+
+/// The file's bytes held: a 320 kbit/s frame is 1,045 bytes at most, so
+/// this is at least seven frames, a quarter second at the highest rate
+/// and half a second at 128 kbit/s.
+pub const WINDOW: usize = 8192;
+
+/// The longest frame and the next one's header (MPEG-1 at 320 kbit/s and
+/// 32 kHz is 1,441 bytes): the window's tail kept when no frame is found.
+const TAIL: usize = 1448;
+
+/// A song being played.
+pub struct Player {
+    dec: Decoder,
+    win: [u8; WINDOW],
+    /// The window's bytes that are the file's, and the place decoded to.
+    have: usize,
+    at: usize,
+    /// The file's place of the byte after the window's last, and its size.
+    next: u64,
+    size: u64,
+    /// The tag at the file's start has been looked for.
+    begun: bool,
+    pcm: [[i16; 1152]; 2],
+    /// The frame's samples made, how many were given out, its channels.
+    made: usize,
+    given: usize,
+    channels: usize,
+    rate: u32,
+    /// Frames' worth of samples (a channel) given since the song's start.
+    played: u64,
+    /// Frames the decoder could not make (the stream's first, bad data).
+    skipped: u32,
+    ended: bool,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Player {
+    /// No song.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            dec: Decoder::new(),
+            win: [0; WINDOW],
+            have: 0,
+            at: 0,
+            next: 0,
+            size: 0,
+            begun: false,
+            pcm: [[0; 1152]; 2],
+            made: 0,
+            given: 0,
+            channels: 2,
+            rate: 0,
+            played: 0,
+            skipped: 0,
+            ended: true,
+        }
+    }
+
+    /// A song of `size` bytes from its start.
+    pub fn open(&mut self, size: u64) {
+        self.dec.reset();
+        (self.have, self.at, self.next, self.size) = (0, 0, 0, size);
+        (self.made, self.given, self.played, self.skipped) = (0, 0, 0, 0);
+        (self.begun, self.rate, self.ended) = (false, 0, size == 0);
+    }
+
+    /// The file's place wanted next and the room for it, or `None` while
+    /// the window holds enough (or the file is all read). The caller reads
+    /// up to the room's length from that place and says how much it got
+    /// ([`Self::got`]).
+    pub fn wants(&mut self) -> Option<(u64, &mut [u8])> {
+        if self.ended || self.next >= self.size {
+            return None;
+        }
+        // A read is worth its trip to the card only for half a window.
+        if self.have - self.at > WINDOW / 2 {
+            return None;
+        }
+        self.win.copy_within(self.at..self.have, 0);
+        self.have -= self.at;
+        self.at = 0;
+        let room =
+            (WINDOW - self.have).min(usize::try_from(self.size - self.next).unwrap_or(WINDOW));
+        Some((self.next, &mut self.win[self.have..self.have + room]))
+    }
+
+    /// `n` bytes were read into [`Self::wants`]' room (0: the card gave
+    /// none; the song ends there rather than wait for ever).
+    pub fn got(&mut self, n: usize) {
+        let n = n.min(WINDOW - self.have);
+        if n == 0 {
+            self.size = self.next;
+        }
+        self.have += n;
+        self.next += n as u64;
+        if !self.begun && (self.have >= 10 || self.next >= self.size) {
+            self.begun = true;
+            // An ID3v2 tag: stepped over by its own length, unread.
+            let tag = id3v2_len(&self.win[..self.have]) as u64;
+            if tag > 0 {
+                if tag >= self.have as u64 {
+                    self.next = tag.min(self.size);
+                    self.have = 0;
+                } else {
+                    self.at = tag as usize;
+                }
+            }
+        }
+    }
+
+    /// Up to `out.len() / 2` stereo samples (left, right; a mono song on
+    /// both) into `out`: how many pairs. Fewer than asked, with the song
+    /// not [ended](Self::ended): the window needs the file's next bytes
+    /// ([`Self::wants`]).
+    pub fn take(&mut self, out: &mut [i16]) -> usize {
+        let mut n = 0;
+        for pair in out.as_chunks_mut::<2>().0 {
+            if self.given == self.made && !self.frame() {
+                break;
+            }
+            pair[0] = self.pcm[0][self.given];
+            pair[1] = self.pcm[usize::from(self.channels == 2)][self.given];
+            self.given += 1;
+            n += 1;
+        }
+        self.played += n as u64;
+        n
+    }
+
+    /// The next frame decoded into the samples; `false` when the window
+    /// has none whole yet (or the song has ended).
+    fn frame(&mut self) -> bool {
+        while !self.ended && self.begun {
+            let all_read = self.next >= self.size;
+            let Some((start, h)) = find_frame(&self.win[..self.have], self.at) else {
+                // No frame with its follower in what is held: junk, or a
+                // frame cut by the window's end.
+                if all_read {
+                    // The last frame has no follower to agree with it.
+                    if !self.last_frame() {
+                        self.ended = true;
+                    }
+                    return !self.ended;
+                }
+                // Junk is let go as it is found, all but the tail a frame
+                // cut by the window's end could start in: the window then
+                // asks for more ([`Self::wants`]) however little it holds.
+                self.at = self.at.max(self.have.saturating_sub(TAIL));
+                return false;
+            };
+            let end = start + h.len();
+            if end > self.have {
+                if all_read {
+                    self.ended = true;
+                }
+                return false;
+            }
+            self.at = end;
+            if let Some(m) = self.dec.frame(&self.win[start..end], &mut self.pcm) {
+                (self.made, self.given) = (m.samples, 0);
+                (self.channels, self.rate) = (m.channels, m.rate);
+                return true;
+            }
+            self.skipped += 1;
+        }
+        false
+    }
+
+    /// The file's last frame, taken on its header alone (nothing follows
+    /// it to agree): decoded if it is whole.
+    fn last_frame(&mut self) -> bool {
+        let b = &self.win[..self.have];
+        let mut at = self.at;
+        while at + 4 <= b.len() {
+            if let Some(h) = rp_mp3::Header::parse([b[at], b[at + 1], b[at + 2], b[at + 3]])
+                && at + h.len() <= b.len()
+            {
+                let end = at + h.len();
+                self.at = end;
+                if let Some(m) = self.dec.frame(&self.win[at..end], &mut self.pcm) {
+                    (self.made, self.given) = (m.samples, 0);
+                    (self.channels, self.rate) = (m.channels, m.rate);
+                    return true;
+                }
+                self.skipped += 1;
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        self.at = self.have;
+        false
+    }
+
+    /// The song has given its last sample.
+    #[must_use]
+    pub const fn ended(&self) -> bool {
+        self.ended && self.given == self.made
+    }
+
+    /// The song's sample rate (0 before its first frame).
+    #[must_use]
+    pub const fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Samples (a channel) given since the song's start.
+    #[must_use]
+    pub const fn played(&self) -> u64 {
+        self.played
+    }
+
+    /// Frames passed by undecoded.
+    #[must_use]
+    pub const fn skipped(&self) -> u32 {
+        self.skipped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
+
+    /// The whole file decoded at once, as the decoder's own example does:
+    /// what the player is held to.
+    fn whole(b: &[u8]) -> Vec<i16> {
+        let mut d = Decoder::new();
+        let mut pcm = [[0i16; 1152]; 2];
+        let mut out = Vec::new();
+        let mut at = id3v2_len(b);
+        while let Some((start, h)) = find_frame(b, at) {
+            let end = (start + h.len()).min(b.len());
+            if let Some(m) = d.frame(&b[start..end], &mut pcm) {
+                for i in 0..m.samples {
+                    out.push(pcm[0][i]);
+                    out.push(pcm[usize::from(m.channels == 2)][i]);
+                }
+            }
+            at = end;
+        }
+        out
+    }
+
+    /// `file` played through a player fed `piece` bytes a read and asked
+    /// for `ask` pairs a time, as a loop would.
+    fn played(file: &[u8], piece: usize, ask: usize) -> (Vec<i16>, Player) {
+        let mut p = Player::new();
+        p.open(file.len() as u64);
+        let mut out = Vec::new();
+        let mut buf = std::vec![0i16; ask * 2];
+        let mut turns = 0;
+        while !p.ended() {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(piece).min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                p.got(n);
+            }
+            let n = p.take(&mut buf);
+            out.extend_from_slice(&buf[..n * 2]);
+            turns += 1;
+            assert!(turns < 200_000, "the player stopped moving");
+        }
+        (out, p)
+    }
+
+    #[test]
+    fn a_song_in_pieces_is_the_song_whole() {
+        let want = whole(SONG);
+        assert!(want.len() > 2 * 30_000, "the test song decodes");
+        for (piece, ask) in [(WINDOW, 128), (333, 1152)] {
+            let (got, p) = played(SONG, piece, ask);
+            // The last frame has no follower: the whole-file loop leaves it
+            // out, the player plays it.
+            assert!(
+                got.len() >= want.len(),
+                "{piece} {ask}: {} of {}",
+                got.len(),
+                want.len()
+            );
+            assert!(
+                got[..want.len()] == want[..],
+                "{piece} bytes a read, {ask} pairs a take"
+            );
+            assert!(got.len() - want.len() <= 2 * 1152);
+            assert_eq!(p.played(), got.len() as u64 / 2);
+            assert_eq!(p.rate(), 44_100);
+        }
+    }
+
+    #[test]
+    fn a_tag_bigger_than_the_window_is_stepped_over_unread() {
+        // An ID3v2 tag of 300 KB (an album picture), full of frame syncs.
+        let tag = 300_000usize;
+        let mut file = std::vec![0xFFu8; 10 + tag];
+        file[..6].copy_from_slice(b"ID3\x03\x00\x00");
+        for (i, b) in file[6..10].iter_mut().enumerate() {
+            *b = ((tag >> (7 * (3 - i))) & 0x7F) as u8;
+        }
+        file.extend_from_slice(SONG);
+        let mut p = Player::new();
+        p.open(file.len() as u64);
+        let (first, room) = p.wants().expect("the start");
+        assert_eq!(first, 0);
+        let n = room.len();
+        room.copy_from_slice(&file[..n]);
+        p.got(n);
+        let (at, _) = p.wants().expect("the song after the tag");
+        assert_eq!(at, 10 + tag as u64, "the tag's bytes are never read");
+        let (got, _) = played(&file, 2000, 128);
+        let want = whole(SONG);
+        assert!(got[..want.len()] == want[..]);
+    }
+
+    #[test]
+    fn junk_and_a_cut_file_end_the_song_without_a_hang() {
+        // Junk longer than the window before the song, and the song cut
+        // mid-frame: what can be played is, then it ends.
+        let mut file = std::vec![0x55u8; 3 * WINDOW + 17];
+        file.extend_from_slice(&SONG[..SONG.len() / 3]);
+        let (got, p) = played(&file, 1500, 128);
+        assert!(got.len() > 2 * 5_000, "the song after the junk plays");
+        assert!(p.ended());
+        // Nothing at all: an empty file, and one of junk only.
+        let (got, _) = played(&[], 100, 128);
+        assert!(got.is_empty());
+        let (got, _) = played(&[0x55; 20_000], 4096, 128);
+        assert!(got.is_empty());
+        // The card stops giving bytes mid-song: the song ends there.
+        let mut p = Player::new();
+        p.open(SONG.len() as u64);
+        let (_, room) = p.wants().unwrap();
+        let n = room.len();
+        room.copy_from_slice(&SONG[..n]);
+        p.got(n);
+        let mut buf = [0i16; 256];
+        let mut total = 0;
+        for _ in 0..100_000 {
+            if p.wants().is_some() {
+                p.got(0);
+            }
+            total += p.take(&mut buf);
+            if p.ended() {
+                break;
+            }
+        }
+        assert!(p.ended() && total > 0);
+    }
+}

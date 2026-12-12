@@ -35,6 +35,7 @@ mod menu_mockups;
 mod module;
 mod motion;
 mod motion_cost;
+mod music_mockups;
 mod mutants;
 mod osbuild;
 mod perf;

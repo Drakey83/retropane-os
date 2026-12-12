@@ -38,6 +38,9 @@ rp-kernel-pe = { path = "../../kernel/pe" }
 # the PC too).
 rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-battmeter = { path = "../../drivers/battmeter" }
+# The music player's decoder (R708): the engine is tested on the PC too,
+# so every target has it.
+rp-mp3 = { path = "../../kernel/mp3" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }

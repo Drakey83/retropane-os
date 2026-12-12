@@ -119,6 +119,13 @@ accuracy, measured by those RMS and peak bounds, on every vector.
 1. This page. *(2026-12-11)*
 2. Mock-ups: the playing screen in both looks and the Classic widget,
    several each, for the owner's pick (the look is his).
+   *(2026-12-12: drawn by the image's own 2D code, `xtask/src/music_mockups.rs`,
+   sheet `docs/design/mockups/music/music-sheet.jpg`: M1 Record (the
+   song a record whose ring is its progress), M2 Meters (the sound's 32
+   bands with peak caps), M3 Library first (the player a card over the
+   list), W1 and W2 Classic's large and small widgets; light and dark.
+   The meters' numbers are the MP3's own subbands, so they cost no FFT.
+   Waiting for the owner's pick.)*
 3. `xtask music-ref`: Media Foundation's PCM for the test vectors; our
    encoded test tones at 32-320 kbit/s, mono, joint and full stereo.
 4. `rp-mp3`: the frame parser, Huffman, requantize, stereo, IMDCT,
@@ -214,6 +221,13 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    profile: the window (30 ms), then the IMDCT's own fast form.
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
+   *(2026-12-12: the engine begun, `shell/today/src/music.rs`: a song's
+   bytes in as the loop reads them from the card (a window of 8 KiB, a
+   tag at the start stepped over unread), its samples out as the sound's
+   road asks; three host tests on the decoder's own sample file (in
+   pieces it is the song whole; a 300 KB tag; junk, a cut file, a card
+   that stops). Not yet wired to the card, the headset's stream or the
+   page's keys.)*
 6. WMA converted on copy (R719).
 
 ## Sources

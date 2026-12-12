@@ -1511,6 +1511,7 @@ dependencies = [
  "rp-kernel-pe",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-mp3",
  "rp-net",
  "rp-pim",
  "rp-ring",

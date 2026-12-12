@@ -148,6 +148,7 @@ pub mod kept;
 pub mod link;
 pub mod logpace;
 pub mod look;
+pub mod music;
 pub mod organiser;
 pub mod ownwall;
 pub mod program;
