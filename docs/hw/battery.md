@@ -186,8 +186,12 @@ speed when asked). Read from the code and its tables (`0x23e4154`-
   clock, the core voltage pins and the memory timing (clocks.md
   section 2 and 5).
 
-What still needs reading: whether the steps are skipped on external
-power (`GPIO11`), and what the battery level does to the ceiling.
+- **On external power** (GPIO11, automatic mode) the floor is the top
+  step: the X51v runs at 624 MHz the whole time it's on the dock's
+  power. On battery the floor is 208 MHz with a radio on, else 104;
+  while the notification-LED driver works (`0xAC001440` bit `0x80`)
+  the floor is the top step too. In the manual modes the ceiling is
+  208 MHz. The battery level never changes the ceiling.
 
 **Ours against it** (ADR-0031's power states): Dell samples four times a
 second whether anything runs or not, steps one level at a time (five
@@ -242,7 +246,6 @@ CPU governor, the backup cell's charger. Still open:
 - requester 2 (who sends it: not a8's battdrvr or nleddrvr; the OAL
   itself, or a driver through another path) and what each pattern
   looks like (a watched run with photos);
-- the governor on external power and at low battery;
 - the low-power paths (`PowerStateManager.dll`, the OAL's suspend and
   resume, clocks.md section 3);
 - every fact above proven on the X51v by a watched run: the charger's
