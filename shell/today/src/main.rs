@@ -6770,6 +6770,10 @@ mod image {
         let mut trace_end: Option<usize> = None;
         let mut last_line = 0u32;
         let mut trace_due = false;
+        // R697's check of the top bar: when next, what was last logged, how
+        // many lines.
+        let (mut bar_next, mut bar_last, mut bar_logged) =
+            (0u64, None::<(&str, (u32, u32, u32, u32))>, 0u32);
         let mut meant = (0u16, 0u16, 0u16, 0u16, 0u16);
         let mut retire: Option<Handle> = None;
         // A return to Today this frame: whether it could start from the
@@ -10823,6 +10827,68 @@ mod image {
                     && gfx.free_picture(pc, h).is_ok()
                 {
                     retire = None;
+                }
+            }
+
+            // R697 (the owner's kits os-0018 and os-0022: Weather shown
+            // over the Start bar and the Start menu's top, though the shell's
+            // guard test proves it never asks for that): ten times a second, the video plane as the
+            // chip has it, read off its registers, against the bar and the
+            // layer the service believes it shows. A plane over the bar, or
+            // one left on with no layer meant (and no commit on its way), is
+            // logged once each time it starts, with the registers and the
+            // screen, so the run names the cause instead of a guess.
+            if now_ms >= bar_next && !gfx.commit_pending() && !gfx.busy() {
+                bar_next = now_ms + 100;
+                let chip = rp_drv_mbx_display::layers::video_now(&mut gfx.two_d().parts().0.regs);
+                let meant = gfx.layer();
+                let menu = shell.menu_open();
+                let bar = u32::from(rp_shell::SOFTKEYS_TOP);
+                let bad = chip.filter(|c| c.over).and_then(|c| {
+                    if menu {
+                        Some(("OVER THE START MENU", c))
+                    } else if c.win.1 + c.win.3 > bar {
+                        Some(("START BAR COVERED", c))
+                    } else if c.win.1 < u32::from(rp_shell::TITLE_CLOCK.bottom()) {
+                        Some(("TOP BAR COVERED", c))
+                    } else if meant.is_none() {
+                        Some(("LAYER STUCK", c))
+                    } else {
+                        None
+                    }
+                });
+                let key = bad.map(|(w, c)| (w, c.win));
+                if key != bar_last {
+                    bar_last = key;
+                    if let Some((what, c)) = bad
+                        && bar_logged < 16
+                    {
+                        bar_logged += 1;
+                        let _ = write!(
+                            RunLog,
+                            "{what} at {now_ms} ms on {}{}: the chip's video plane at {},{} {}x{} (VSCADR {:#010x} VSADR {:#010x} VSCTRL {:#010x} SSSIZE {:#010x}); the layer meant ",
+                            shell.screen().name(),
+                            if menu { ", the Start menu open" } else { "" },
+                            c.win.0,
+                            c.win.1,
+                            c.win.2,
+                            c.win.3,
+                            c.regs[0],
+                            c.regs[1],
+                            c.regs[2],
+                            c.regs[3],
+                        );
+                        let _ = match meant {
+                            Some(l) => writeln!(
+                                RunLog,
+                                "{},{} {}x{} from row {} (R697)",
+                                l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
+                            ),
+                            None => writeln!(RunLog, "none (R697)"),
+                        };
+                    } else if bad.is_none() && bar_logged > 0 {
+                        let _ = writeln!(RunLog, "top bar clear again at {now_ms} ms (R697)");
+                    }
                 }
             }
 

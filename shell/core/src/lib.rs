@@ -855,6 +855,9 @@ const TASKS_LINE: Rect = Rect::new(
     32,
 );
 const SOFTKEYS: Rect = Rect::new(0, H - 40, W, 40);
+/// The Start bar's top line (the device's R697 check reads the planes
+/// against it).
+pub const SOFTKEYS_TOP: u16 = SOFTKEYS.y;
 const SOFT_LEFT: Rect = Rect::new(0, H - 40, 160, 40);
 const SOFT_RIGHT: Rect = Rect::new(W - 160, H - 40, 160, 40);
 /// Where the "Not yet" notice and the title clock sit.

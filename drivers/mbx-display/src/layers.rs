@@ -833,6 +833,43 @@ pub struct Shown {
     pub out: u32,
 }
 
+/// The video plane as the chip has it now, read off its registers (R697:
+/// what covers the screen, whatever the code meant): `None` when its
+/// stream is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoNow {
+    /// Over the graphics plane (its blend position above the graphics').
+    pub over: bool,
+    /// The window on screen: x, y, w, h.
+    pub win: (u32, u32, u32, u32),
+    /// The raw `VSCADR`, `VSADR`, `VSCTRL` and `SSSIZE`.
+    pub regs: [u32; 4],
+}
+
+/// See [`VideoNow`].
+pub fn video_now<B: RegisterBus>(regs: &mut B) -> Option<VideoNow> {
+    let vscadr = regs.read32(reg::VSCADR);
+    if SCADR_STR_EN.extract(vscadr) == 0 {
+        return None;
+    }
+    let gscadr = regs.read32(crate::reg::GSCADR);
+    let (vsadr, vsctrl, size) = (
+        regs.read32(reg::VSADR),
+        regs.read32(reg::VSCTRL),
+        regs.read32(reg::SSSIZE),
+    );
+    Some(VideoNow {
+        over: SCADR_BLEND_POS.extract(vscadr) > SCADR_BLEND_POS.extract(gscadr),
+        win: (
+            VSADR_X.extract(vsadr),
+            VSADR_Y.extract(vsadr),
+            (size >> 16) + 1,
+            (size & 0xFFFF) + 1,
+        ),
+        regs: [vscadr, vsadr, vsctrl, size],
+    })
+}
+
 /// As [`shown_at`], with each plane's part: why a pixel looks as it does.
 pub fn shown_parts_at<B: RegisterBus>(
     regs: &mut B,
@@ -958,6 +995,37 @@ mod tests {
     /// The panel's pixel rebuilt from the registers: the graphics plane
     /// alone, then a pixel-alpha ARGB4444 video plane over it (the page
     /// layer), outside and inside its window, half and fully opaque.
+    /// R697's read: off, then over the graphics plane at its window, then
+    /// under it, as the registers the driver writes say.
+    #[test]
+    fn video_now_reads_the_plane_as_written() {
+        let g = crate::Plane {
+            format: crate::PixelFormat::Rgb565,
+            width: 480,
+            height: 640,
+            offset: 0,
+            stride: 960,
+        };
+        let mut bus = MockBus::new();
+        for (o, v) in g.registers() {
+            bus.preset(o, v);
+        }
+        bus.preset(reg::VSCADR, 0);
+        assert_eq!(video_now(&mut bus), None, "stream off");
+        let v = VideoPlane::new(VideoFormat::Argb4444, 480, 100, 0xA_0000);
+        for (slot, over) in [(Slot::Middle, true), (Slot::Bottom, false)] {
+            let l = Layer {
+                slot,
+                blend: Blend::PixelAlpha,
+            };
+            for (o, val) in v.registers_scaled(l, false, v.scale_to(480, 100, 0, 20)) {
+                bus.preset(o, val);
+            }
+            let n = video_now(&mut bus).expect("on");
+            assert_eq!((n.over, n.win), (over, (0, 20, 480, 100)));
+        }
+    }
+
     #[test]
     fn shown_at_rebuilds_the_planes_from_the_registers() {
         let mut mem = vec![0u32; 0x4_0000];

@@ -8817,16 +8817,46 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
                 b.is_empty() || b.y >= TITLE.bottom(),
                 "{what}: a picture at {b:?} reaches the top bar"
             );
+            assert!(
+                b.is_empty() || (b.y >= TITLE.bottom() && b.bottom() <= SOFTKEYS.y),
+                "{what}: a picture at {b:?} reaches a bar"
+            );
         }
-        // the page's own layer (on the planes) shown inside its window
+        // the page's own layer (on the planes) shown inside its window,
+        // clear of both bars, and down while the Start menu is open (the
+        // menu is drawn on screen 0, under the layer: R697, kit os-0022)
         if let Some(v) = s.page_layer() {
             assert!(
                 v.win.y >= TITLE.bottom(),
                 "{what}: the page layer's window {:?} reaches the top bar",
                 v.win
             );
+            assert!(
+                v.win.bottom() <= SOFTKEYS.y,
+                "{what}: the page layer's window {:?} reaches the Start bar",
+                v.win
+            );
+            assert!(
+                !s.menu_open(),
+                "{what}: the page layer {:?} up over the open Start menu",
+                v.win
+            );
         }
     }
+    // The pages on the planes, as the X51v has them (the check of the
+    // layer above never ran before: the fixtures drew on screen 0).
+    let weather = |page: u8| {
+        let mut s = weather(page);
+        s.use_planes(true);
+        s.settle();
+        s
+    };
+    let shell = |planes: bool| {
+        let mut s = shell(planes);
+        s.use_planes(true);
+        s
+    };
+    let mut layers_seen = 0;
     let mut s = shell(true);
     drawn(&mut s);
     check(&mut s, "Today");
@@ -8851,6 +8881,7 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
                 s2.settle();
             }
             check(&mut s2, &format!("page {page}, scroll step {i}"));
+            layers_seen += u32::from(s2.page_layer().is_some());
             tap(&mut s2, START);
             check(
                 &mut s2,
@@ -8880,6 +8911,10 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
         s.tick(t0 + k * 16);
         check(&mut s, &format!("closing, {} ms", k * 16));
     }
+    assert!(
+        layers_seen >= 6,
+        "the pages were on the layer: {layers_seen}"
+    );
 }
 
 #[test]
