@@ -141,9 +141,15 @@ its writer (`0x8c254524`) drive the light through the CPLD | D (code):
 4. CPLD `0x10` bit `0x8000` set again when a pattern shows.
 
 So the board's light has a small pattern engine in the CPLD (bits
-8-11, latched by bit 15). Which light and colour each pattern is (the
-notification and charge light, not the radio light of R738, most
-likely) is for a watched run with photos.
+8-11, latched by bit 15). Only two Dell modules ask for it (the tag
+`sDeL` searched in every a08 file): this driver and `nleddrvr.dll`,
+Windows CE's notification-LED driver (IOCTLs `0x1050400`/`0x1050404`:
+one LED, its blink setting kept at `0xAC001478`, `0xAC001440` bit `0x80`
+set while it works). So this is the **notification and charge light**;
+no software in Windows Mobile drives the radio light (R738: its colours
+come from the radio chips themselves, as the Wi-Fi chip's activity pin
+and the Bluetooth chip, docs/hw/acx100.md and bluetooth.md). Which
+colour and blink each pattern is: a watched run with photos.
 
 ## Dell's CPU speed governor (also in this driver)
 
