@@ -613,22 +613,49 @@ impl<'a> CpuRenderer<'a> {
                 color,
                 text,
             } => {
-                // a glowing font's glow under the word first: its own
-                // glyphs, faint, round it (R722)
+                // a glowing font's glow under the word first: each
+                // glyph's glow mask, its own shape (R722)
                 let words = frame.text_of(text);
                 if let Some(gc) = rp_draw::glow_ring(font, color, words) {
-                    for &(dx, dy) in &rp_draw::GLOW_RING {
-                        self.glyphs(
-                            font,
-                            gc,
-                            i32::from(x) + i32::from(dx),
-                            i32::from(baseline) + i32::from(dy),
-                            words,
-                            clip,
-                        );
-                    }
+                    self.glows(font, gc, i32::from(x), i32::from(baseline), words, clip);
                 }
                 self.glyphs(font, color, i32::from(x), i32::from(baseline), words, clip);
+            }
+        }
+    }
+
+    /// `text`'s glyphs' glow masks ([`rp_draw::Glyph::glow_row`]) in
+    /// `color` from pen `x` on baseline `baseline`.
+    fn glows(
+        &mut self,
+        font: &rp_draw::Font,
+        color: Argb,
+        x: i32,
+        baseline: i32,
+        text: &[u8],
+        clip: Rect,
+    ) {
+        let pad = i32::from(rp_draw::GLOW_PAD);
+        let mut pen = x;
+        for &c in text {
+            let Some(g) = font.glyph(c) else {
+                continue;
+            };
+            let gx = pen + i32::from(g.left) - pad;
+            let gy = baseline - i32::from(g.top) - pad;
+            pen += i32::from(g.advance);
+            let gw = usize::from(g.w) + 2 * pad as usize;
+            let mut row = [0u8; 256];
+            let mut y = 0;
+            while g.glow_row(y, &mut row) {
+                let mask = Mask {
+                    cover: &row[..gw],
+                    w: gw as u32,
+                    h: 1,
+                };
+                self.layer
+                    .draw_mask_in(&mask, color, gx, gy + y as i32, clip);
+                y += 1;
             }
         }
     }

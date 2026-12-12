@@ -171,6 +171,61 @@ impl Glyph {
         }
         true
     }
+
+    /// Row `y` of this glyph's glow mask ([`glow_ring`]): a box
+    /// [`GLOW_PAD`] pixels larger on every side, each pixel the alpha the
+    /// ring's strokes at [`GLOW_STROKE`] give together (`1 - (1 - a)...`,
+    /// once, not twelve blends, so the CPU and the 2700G draw the same
+    /// picture and the engine blends once), in 16 steps. `false` past its
+    /// last row or with `out` short (the glow's width is
+    /// `w + 2 * GLOW_PAD`).
+    pub fn glow_row(&self, y: usize, out: &mut [u8]) -> bool {
+        let (w, h) = (usize::from(self.w), usize::from(self.h));
+        let pad = usize::from(GLOW_PAD);
+        let gw = w + 2 * pad;
+        if out.len() < gw || y >= h + 2 * pad || w > 252 {
+            return false;
+        }
+        // the source rows the ring reaches from this one
+        let mut rows = [[0u8; 256]; 2 * GLOW_PAD as usize + 1];
+        let mut have = [false; 2 * GLOW_PAD as usize + 1];
+        for (k, r) in rows.iter_mut().enumerate() {
+            // glow row y sits on glyph row y - pad; offsets -pad..=pad
+            if let Some(sy) = (y + k).checked_sub(2 * pad) {
+                have[k] = sy < h && self.row_into(sy, r);
+            }
+        }
+        for (x, o) in out[..gw].iter_mut().enumerate() {
+            // the share of the light left through each stroke, 16-bit
+            let mut t: u32 = 0xFFFF;
+            for &(dx, dy, wt) in &GLOW_RING {
+                // the stroke at (dx, dy) covers glow pixel (x, y) with the
+                // glyph's pixel at (x - pad - dx, y - pad - dy)
+                let k = (pad as i32 - i32::from(dy)) as usize;
+                let Some(sx) = (x as i32 - pad as i32 - i32::from(dx))
+                    .try_into()
+                    .ok()
+                    .filter(|&sx: &usize| sx < w)
+                else {
+                    continue;
+                };
+                if !have[k] {
+                    continue;
+                }
+                let c = u32::from(rows[k][sx]);
+                if c != 0 {
+                    let a = GLOW_STROKE * u32::from(wt) * c / 255;
+                    t = t * (255 * 255 - a) / (255 * 255);
+                }
+            }
+            // in 16 steps: the 2700G keeps a glow as 4 bpp coverage, and
+            // the CPU draws the same steps (the same picture on both)
+            // (to the nearest step: the faint edge of the fade kept)
+            let a = 255 - (t * 255 + 0x7FFF) / 0xFFFF;
+            *o = ((a + 8) / 17).min(15) as u8 * 17;
+        }
+        true
+    }
 }
 
 /// A font at one size: printable ASCII from `first`, made on the PC.
@@ -899,27 +954,55 @@ const TEXT_MARGIN: u16 = 4;
 /// wallpaper either way.
 pub const GLOW_MAX_INK: i32 = 32;
 
-/// Where a glowing word's glow strokes go, from the word's own place: its
-/// glyphs drawn faintly at each offset under it (the two nearest rings), so
-/// the glow piles up beside the strokes and fades within 2 px.
-pub const GLOW_RING: [(i8, i8); 12] = [
-    (-1, 0),
-    (1, 0),
-    (0, -1),
-    (0, 1),
-    (-1, -1),
-    (1, -1),
-    (-1, 1),
-    (1, 1),
-    (-2, 0),
-    (2, 0),
-    (0, -2),
-    (0, 2),
+/// The glow's shape (R722; the owner, kit os-0021: the shadow "needs to
+/// be more intentional and fade out more gradually"): where each of a
+/// glyph's faint copies goes, from the glyph's own place, and its weight
+/// (255 beside the stroke): a Gaussian of sigma 1.2 px out to 3 px
+/// (`d^2 <= 10`), made offline, so the shadow is darkest against the
+/// strokes and fades smoothly to nothing, the letters' shape kept.
+pub const GLOW_RING: [(i8, i8, u8); 36] = [
+    (-1, 0, 255),
+    (0, -1, 255),
+    (0, 1, 255),
+    (1, 0, 255),
+    (-1, -1, 180),
+    (-1, 1, 180),
+    (1, -1, 180),
+    (1, 1, 180),
+    (-2, 0, 90),
+    (0, -2, 90),
+    (0, 2, 90),
+    (2, 0, 90),
+    (-2, -1, 64),
+    (-2, 1, 64),
+    (-1, -2, 64),
+    (-1, 2, 64),
+    (1, -2, 64),
+    (1, 2, 64),
+    (2, -1, 64),
+    (2, 1, 64),
+    (-2, -2, 22),
+    (-2, 2, 22),
+    (2, -2, 22),
+    (2, 2, 22),
+    (-3, 0, 16),
+    (0, -3, 16),
+    (0, 3, 16),
+    (3, 0, 16),
+    (-3, -1, 11),
+    (-3, 1, 11),
+    (-1, -3, 11),
+    (-1, 3, 11),
+    (1, -3, 11),
+    (1, 3, 11),
+    (3, -1, 11),
+    (3, 1, 11),
 ];
 
 /// Aero's glow under a word drawn in a glowing font ([`Font::glows`]):
-/// the colour each of its [`GLOW_RING`] strokes is drawn in (dark under a
-/// light word, light under a dark one), `None` when the word has no glow.
+/// the colour of each glyph's glow mask ([`Glyph::glow_row`], drawn at the
+/// glyph's place less [`GLOW_PAD`], before the word): black under a light
+/// word, white under a dark one; `None` when the word has no glow.
 /// The glow is the word's own glyphs, so it hugs every letter: the first
 /// build drew rectangles round the ink box (three feathered bands), and on
 /// the X51v every label read as a dark box on its glass (kit os-0021, the
@@ -939,18 +1022,20 @@ pub fn glow_ring(font: &Font, color: Argb, text: &[u8]) -> Option<Argb> {
     // the word's lightness (Rec. 601's weights in eighths)
     let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;
     Some(if lum >= 0x80 {
-        GLOW_DARK << 24
+        0xFF00_0000
     } else {
-        GLOW_LIGHT << 24 | 0x00FF_FFFF
+        0xFFFF_FFFF
     })
 }
 
-/// One dark stroke's alpha: beside a stroke about six overlap (about 70%),
-/// two pixels out one or two (19-34%); the lowest that keeps every word
-/// at WCAG AA over any wallpaper (the shell's test of all 798).
-pub const GLOW_DARK: u32 = 0x30;
-/// One light stroke's alpha (under a dark word).
-pub const GLOW_LIGHT: u32 = 0x30;
+/// How far a glyph's glow reaches past its box, every side.
+pub const GLOW_PAD: u8 = 3;
+
+/// One full-weight copy's alpha in a glow mask ([`Glyph::glow_row`], the
+/// [`GLOW_RING`]'s weights scale it): the lowest that keeps every word at
+/// WCAG AA over any wallpaper against the pixels touching its strokes
+/// (the shell's test of all 798).
+pub const GLOW_STROKE: u32 = 0x48;
 
 /// Commands a frame holds: the busiest frame the shell's tests draw (with a
 /// picture in every slot, as on the X51v) is 168 commands (Hourly scrolled

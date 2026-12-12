@@ -1115,9 +1115,13 @@ pub const BUDGETS: &[Budget] = &[
         // twelve offsets); 1,688,956 B measured. 1653 KiB the same day:
         // R724's Wireless button card (what a second press does, the 5
         // seconds' bar, each radio's key) and R738's radio power-bits line
-        // at each radio change; 1,692,048 B measured. R690's shrink still
-        // owed.
-        max_load: 1653 * 1024,
+        // at each radio change; 1,692,048 B measured. 1655 KiB the same
+        // day: R722's glow made once per glyph as a 4 bpp mask
+        // (`Glyph::glow_row`, the 2700G's coverage blit, the CPU's mask
+        // rows; twelve blends a glyph had drifted from the CPU's picture by
+        // up to 7 and overflowed the text memory); 1,694,036 B measured.
+        // R690's shrink still owed.
+        max_load: 1655 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1226,7 +1230,11 @@ pub const BUDGETS: &[Budget] = &[
         // 3.7-5.6 ms: Half-Life 15.4 fps on the headset against 24.0),
         // right-sized 512 -> 352 B each so six cost 1,088 B, not 2,048;
         // the radio notices' 40 words (R724); 342,200 B measured.
-        max_zero: 335 * 1024,
+        // 337 KiB on 2026-12-12 (the same call; R722): the 2700G keeps 40
+        // text atlases, not 32 (each glowing font's glow is a pair of its
+        // own; 36 is the fewest that keeps the look route's pairs, 40
+        // leaves room for an app's), ~290 B each; 344,536 B measured.
+        max_zero: 337 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1338,9 +1346,12 @@ pub const BUDGETS: &[Budget] = &[
         // 224,528 B measured. 224 KiB on 2026-12-11 (test image; Claude's
         // call): the renderers blend Aero's glow under a glowing font's
         // words (rp_draw::glow_ring, one glass everywhere); 228,224 B
-        // measured.
+        // measured. RAM 58 KiB on 2026-12-12 (Claude's call, the owner's
+        // delegation 2026-11-30; R722): the 2700G renderer keeps 40 text
+        // atlases, not 32 (each glowing font's glow a pair of its own);
+        // 59,352 B measured.
         max_load: 224 * 1024,
-        max_zero: 56 * 1024,
+        max_zero: 58 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),

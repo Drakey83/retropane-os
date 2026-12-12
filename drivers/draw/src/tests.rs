@@ -472,10 +472,20 @@ fn a_words_glow_is_its_own_glyphs_round_it_inside_its_bounds() {
     // dark and faint under a light word, light under a dark one
     let c = glow_ring(&GLOWING, 0xFFFF_FFFF, b"AA").unwrap();
     assert_eq!(c & 0x00FF_FFFF, 0);
-    assert!(
-        c >> 24 <= 0x30,
-        "each stroke faint: they pile up beside the ink"
-    );
+    assert_eq!(c >> 24, 0xFF, "the mask carries the alpha");
+    // the mask: strongest beside a stroke, faint 2 px out, none beyond,
+    // and every row the glyph's width plus the pad each side
+    let g = GLOWING.glyph(b'A').unwrap();
+    let pad = usize::from(GLOW_PAD);
+    let (gw, gh) = (usize::from(g.w) + 2 * pad, usize::from(g.h) + 2 * pad);
+    let mut row = [0u8; 256];
+    let mut rows = 0;
+    while g.glow_row(rows, &mut row) {
+        assert!(row[..gw].iter().all(|&a| a < 255), "never opaque");
+        rows += 1;
+    }
+    assert_eq!(rows, gh);
+    assert!(!g.glow_row(0, &mut [0u8; 2]), "a short row is refused");
     let c = glow_ring(&GLOWING, 0xFF10_1010, b"AA").unwrap();
     assert_eq!(c & 0x00FF_FFFF, 0x00FF_FFFF);
     // every stroke inside the word's bounds (its damage is unchanged)
@@ -483,12 +493,17 @@ fn a_words_glow_is_its_own_glyphs_round_it_inside_its_bounds() {
     let mut f = Frame::new();
     f.text(50, 40, &GLOWING, 0xFFFF_FFFF, b"AA");
     let bounds = f.cmds().next().unwrap().bounds(&f);
-    for &(dx, dy) in &GLOW_RING {
+    for &(dx, dy, _) in &GLOW_RING {
         let x0 = 50 + l + i32::from(dx);
         let y0 = 40 + top + i32::from(dy);
         let ink = Rect::new(x0 as u16, y0 as u16, (r - l) as u16, (bot - top) as u16);
         assert_eq!(ink.intersect(&bounds), ink, "{dx},{dy} outside {bounds:?}");
-        assert!(dx.abs() <= 2 && dy.abs() <= 2, "the glow fades within 2 px");
+        assert!(dx.abs() <= 3 && dy.abs() <= 3, "the glow fades within 3 px");
+    }
+    // the weights fall with distance: a shadow, not an outline
+    for w in GLOW_RING.windows(2) {
+        let d = |(x, y, _): (i8, i8, u8)| i32::from(x).pow(2) + i32::from(y).pow(2);
+        assert!(d(w[0]) <= d(w[1]) && w[0].2 >= w[1].2, "{w:?}");
     }
 }
 

@@ -4005,37 +4005,34 @@ fn every_word_reads_in_both_looks() {
                         color,
                         text,
                     } => {
-                        // the glow: the word's glyphs, faint, at each of
-                        // the ring's offsets (R722), pixel by pixel
+                        // the glow: each glyph's glow mask (R722), pixel
+                        // by pixel, as the renderers draw it
                         let t = g.text_of(text);
                         if let Some(gc) = rp_draw::glow_ring(font, color, t) {
-                            for &(dx, dy) in &rp_draw::GLOW_RING {
-                                let mut pen = i32::from(x) + i32::from(dx);
-                                for &ch in t {
-                                    let Some(gl) = font.glyph(ch) else { continue };
-                                    let gx = pen + i32::from(gl.left);
-                                    let gy =
-                                        i32::from(baseline) + i32::from(dy) - i32::from(gl.top);
-                                    pen += i32::from(gl.advance);
-                                    let mut row = [0u8; 256];
-                                    for yy in 0..usize::from(gl.h) {
-                                        if !glyph_row(gl, yy, &mut row) {
-                                            break;
+                            let pad = i32::from(rp_draw::GLOW_PAD);
+                            let mut pen = i32::from(x);
+                            for &ch in t {
+                                let Some(gl) = font.glyph(ch) else { continue };
+                                let gx = pen + i32::from(gl.left) - pad;
+                                let gy = i32::from(baseline) - i32::from(gl.top) - pad;
+                                pen += i32::from(gl.advance);
+                                let gw = usize::from(gl.w) + 2 * pad as usize;
+                                let mut row = [0u8; 256];
+                                let mut yy = 0;
+                                while gl.glow_row(yy, &mut row) {
+                                    for (xx, &cv) in row[..gw].iter().enumerate() {
+                                        let (px, py) = (gx + xx as i32, gy + yy as i32);
+                                        if cv == 0 || px < 0 || py < 0 {
+                                            continue;
                                         }
-                                        for (xx, &cv) in row[..usize::from(gl.w)].iter().enumerate()
-                                        {
-                                            let (px, py) = (gx + xx as i32, gy + yy as i32);
-                                            if cv == 0 || px < 0 || py < 0 {
-                                                continue;
-                                            }
-                                            let a = (gc >> 24) * u32::from(cv) / 255;
-                                            glows.push((
-                                                Rect::new(px as u16, py as u16, 1, 1),
-                                                a << 24 | (gc & 0x00FF_FFFF),
-                                                clip,
-                                            ));
-                                        }
+                                        let a = (gc >> 24) * u32::from(cv) / 255;
+                                        glows.push((
+                                            Rect::new(px as u16, py as u16, 1, 1),
+                                            a << 24 | (gc & 0x00FF_FFFF),
+                                            clip,
+                                        ));
                                     }
+                                    yy += 1;
                                 }
                             }
                         }
@@ -4128,8 +4125,9 @@ fn every_word_reads_in_both_looks() {
                 }
                 let need = if font.line >= 24 { 3.0 } else { 4.5 };
                 // The background a reader sees the word against: the
-                // pixels beside its strokes (the glow's ring, not ink), the
-                // edge WCAG's contrast is about; the word's whole box held
+                // pixels touching its strokes (within 1 px, diagonals too;
+                // not ink), the edge WCAG's contrast is about, where the
+                // shadow is darkest (it fades over 3 px, R722); the word's whole box held
                 // its glow to a box (R722, kit os-0021).
                 let mut inked = vec![false; W as usize * H as usize];
                 let mut pen = i32::from(x);
@@ -4173,7 +4171,8 @@ fn every_word_reads_in_both_looks() {
                             || ink_at(xx, yy)
                             || !rp_draw::GLOW_RING
                                 .iter()
-                                .any(|&(dx, dy)| ink_at(xx - i32::from(dx), yy - i32::from(dy)))
+                                .filter(|&&(dx, dy, _)| dx * dx + dy * dy <= 2)
+                                .any(|&(dx, dy, _)| ink_at(xx - i32::from(dx), yy - i32::from(dy)))
                         {
                             continue;
                         }
@@ -8715,15 +8714,15 @@ fn no_glow_is_a_box_behind_big_text() {
         rp_draw::glow_ring(&big, 0xFFFF_FFFF, b"72").is_none(),
         "the hero's numerals have none"
     );
-    // the glow is the word's glyphs moved at most 2 px: no box at any size
-    for &(dx, dy) in &rp_draw::GLOW_RING {
-        assert!(dx.abs() <= 2 && dy.abs() <= 2);
+    // the glow is the word's glyphs moved at most 3 px: no box at any size
+    for &(dx, dy, _) in &rp_draw::GLOW_RING {
+        assert!(dx.abs() <= 3 && dy.abs() <= 3);
     }
 }
 
 /// R722 (the owner's photo, kit os-0021: "big ugly boxes behind other
 /// text"): a glowing word drawn by the CPU renderer over a mid grey changes
-/// no pixel farther than 2 px from its own ink, in every font the shell and
+/// no pixel farther than 3 px from its own ink, in every font the shell and
 /// its apps draw with.
 #[test]
 fn a_glow_hugs_its_letters_never_a_box() {
@@ -8769,8 +8768,8 @@ fn a_glow_hugs_its_letters_never_a_box() {
             let (with, ink) = (draw(twin, word), draw(plain, word));
             let grey = 0xFF80_8080u32;
             let near = |x: i32, y: i32| {
-                (-2..=2).any(|dy: i32| {
-                    (-2..=2).any(|dx: i32| {
+                (-3..=3).any(|dy: i32| {
+                    (-3..=3).any(|dx: i32| {
                         let (xx, yy) = (x + dx, y + dy);
                         xx >= 0
                             && yy >= 0
@@ -8788,7 +8787,7 @@ fn a_glow_hugs_its_letters_never_a_box() {
                         glowed += 1;
                         assert!(
                             near(x, y),
-                            "{name} {:?}: glow at {x},{y}, more than 2 px from ink",
+                            "{name} {:?}: glow at {x},{y}, more than 3 px from ink",
                             core::str::from_utf8(word)
                         );
                     }

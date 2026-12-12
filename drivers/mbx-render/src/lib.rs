@@ -98,8 +98,12 @@ const IMAGES: usize = 32;
 // R172's return leg (2026-11-09): Today with the sky and Weather in both
 // looks draw 25 pairs between them, so 16 slots evicted Today's on the way
 // back however small the glyphs. The memory they share (rule 4, 384 KiB
-// since 2026-11-10) is apart; a slot is ~370 bytes of RAM.
-const ATLASES: usize = 32;
+// since 2026-11-10) is apart; a slot is ~370 bytes of RAM. 40 since
+// 2026-12-12 (R722): each glowing font's glow is a pair of its own (its 4
+// bpp masks, black or white), so the look route's pairs grew past 32 and
+// the return to Today evicted two; 36 is the fewest that keeps them all
+// (the look-route test), 40 leaves room for an app's fonts.
+const ATLASES: usize = 40;
 /// The glyph memory is handed out in chunks of this many bytes: an atlas
 /// takes chunks as its glyphs are first drawn (small glyphs packed into its
 /// open chunk, a big one in a run of whole chunks), so a pair holds only the
@@ -2320,8 +2324,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// longest ago (never one this frame draws with) gives its slot and its
     /// chunks up; a look switch's new colours push out the old look's pairs
     /// only, never the ones both looks draw with (R172).
-    fn atlas(&mut self, font: &'static rp_draw::Font, color: Argb) -> Option<usize> {
-        let key = font.glyphs.as_ptr() as usize;
+    ///
+    /// With `glow`, the pair holds the glyphs' glow masks
+    /// ([`rp_draw::Glyph::glow_row`]): keyed apart by the key's low bit
+    /// (a glyph table is never at an odd address).
+    fn atlas(&mut self, font: &'static rp_draw::Font, color: Argb, glow: bool) -> Option<usize> {
+        let key = font.glyphs.as_ptr() as usize | usize::from(glow);
         let now = self.frame_no;
         if let Some(k) = self
             .atlases
@@ -2390,12 +2398,25 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if a.at[idx] != 0 {
             return Some(self.l.glyphs.0 + (usize::from(a.at[idx]) - 1) * 16);
         }
-        let (w, h) = (usize::from(g.w), usize::from(g.h));
-        let cover_w = if g.sub == 0 { w } else { w.saturating_sub(1) };
-        if w == 0 || h == 0 || w > 256 || g.cover.len() < cover_w * h {
+        let glow = a.font & 1 == 1;
+        let pad = if glow {
+            2 * usize::from(rp_draw::GLOW_PAD)
+        } else {
+            0
+        };
+        let (w, h) = (usize::from(g.w) + pad, usize::from(g.h) + pad);
+        let cover_w = if g.sub == 0 {
+            w - pad
+        } else {
+            (w - pad).saturating_sub(1)
+        };
+        if w == pad || h == pad || w > 256 || g.cover.len() < cover_w * (h - pad) {
             return None;
         }
-        let bytes = (w * h * 4).next_multiple_of(16);
+        // a glow mask as 4 bpp coverage, its rows whole words (8 px): an
+        // eighth of a 32-bit glyph's bytes, blended through its colour
+        let stride4 = w.div_ceil(8) * 4;
+        let bytes = if glow { stride4 * h } else { w * h * 4 }.next_multiple_of(16);
         let n = (self.l.glyphs.1 / GCHUNK).min(GCHUNKS);
         let k = bytes.div_ceil(GCHUNK);
         if k > n {
@@ -2445,7 +2466,25 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let (rgb, alpha) = (color & 0x00FF_FFFF, color >> 24);
         let at = self.l.glyphs.0 + off;
         let mut buf = [0u32; CHUNK];
-        if g.sub == 0 {
+        if glow {
+            // pixel 0 in the high nibble (the engine's order, 2700g.md)
+            let mut row = [0u8; 256];
+            for y in 0..h {
+                g.glow_row(y, &mut row);
+                let words = stride4 / 4;
+                for (i, word) in buf[..words].iter_mut().enumerate() {
+                    let mut b = [0u8; 4];
+                    for (j, byte) in b.iter_mut().enumerate() {
+                        let x = (i * 4 + j) * 2;
+                        let hi = row.get(x).copied().filter(|_| x < w).unwrap_or(0) >> 4;
+                        let lo = row.get(x + 1).copied().filter(|_| x + 1 < w).unwrap_or(0) >> 4;
+                        *byte = hi << 4 | lo;
+                    }
+                    *word = u32::from_le_bytes(b);
+                }
+                self.mem.store(at + y * stride4, &buf[..words]);
+            }
+        } else if g.sub == 0 {
             for (i0, cover) in g.cover[..w * h].chunks(CHUNK).enumerate() {
                 for (p, &c) in buf.iter_mut().zip(cover) {
                     *p = div255(alpha * u32::from(c)) << 24 | rgb;
@@ -2480,10 +2519,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let now = self.frame_no;
         for c in frame.cmds() {
             match *c {
-                Cmd::Text { font, color, .. } => {
+                Cmd::Text {
+                    font, color, text, ..
+                } => {
                     let key = font.glyphs.as_ptr() as usize;
+                    // and its glow's pair, black or white at full alpha
+                    let glow = rp_draw::glow_ring(font, color, frame.text_of(text));
                     for a in self.atlases.iter_mut().flatten() {
-                        if a.font == key && a.color == color {
+                        if (a.font == key && a.color == color)
+                            || (Some(a.color) == glow && a.font == key | 1)
+                        {
                             a.used = now;
                         }
                     }
@@ -2929,22 +2974,22 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 // glyphs, faint, round it (R722)
                 let words = frame.text_of(text);
                 if let Some(gc) = rp_draw::glow_ring(font, color, words) {
-                    for &(dx, dy) in &rp_draw::GLOW_RING {
-                        self.glyphs(
-                            dst,
-                            font,
-                            gc,
-                            i32::from(x) + i32::from(dx),
-                            i32::from(baseline) + i32::from(dy),
-                            words,
-                            clip,
-                        );
-                    }
+                    self.glyphs(
+                        dst,
+                        font,
+                        gc,
+                        true,
+                        i32::from(x),
+                        i32::from(baseline),
+                        words,
+                        clip,
+                    );
                 }
                 self.glyphs(
                     dst,
                     font,
                     color,
+                    false,
                     i32::from(x),
                     i32::from(baseline),
                     words,
@@ -2955,37 +3000,65 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 
     /// `text`'s glyphs in `color` from pen `x` on baseline `baseline`, from
-    /// the font's atlas in that colour.
+    /// the font's atlas in that colour; with `glow`, their glow masks
+    /// ([`rp_draw::Glyph::glow_row`]), each [`rp_draw::GLOW_PAD`] up and
+    /// left of its glyph.
     #[allow(clippy::too_many_arguments)]
     fn glyphs(
         &mut self,
         dst: usize,
         font: &'static rp_draw::Font,
         color: Argb,
+        glow: bool,
         x: i32,
         baseline: i32,
         text: &[u8],
         clip: Rect,
     ) {
-        let Some(k) = self.atlas(font, color) else {
+        let Some(k) = self.atlas(font, color, glow) else {
             return;
         };
+        let pad = if glow { rp_draw::GLOW_PAD } else { 0 };
         let mut pen = x;
         for &ch in text {
             let Some(g) = font.glyph(ch) else {
                 continue;
             };
-            let gx = pen + i32::from(g.left);
-            let gy = baseline - i32::from(g.top);
+            let gx = pen + i32::from(g.left) - i32::from(pad);
+            let gy = baseline - i32::from(g.top) - i32::from(pad);
             pen += i32::from(g.advance);
             let idx = usize::from(ch - font.first);
-            let (w, h) = (u16::from(g.w), u16::from(g.h));
+            let p2 = 2 * u16::from(pad);
+            let (w, h) = (u16::from(g.w) + p2, u16::from(g.h) + p2);
             // Uploaded only if some of it shows.
             if let Some((to, sx, sy)) = place(w, h, gx, gy, clip) {
                 let Some(at) = self.glyph_at(k, font, idx) else {
                     continue;
                 };
-                self.blend_from(dst, to, (at, usize::from(w) * 4), sx, sy);
+                if glow {
+                    // its 4 bpp mask through the glow's colour
+                    self.last.px_blend += u32::from(to.w) * u32::from(to.h);
+                    self.last.blits += 1;
+                    if let Some((wd, n)) = cmd::blit(
+                        (Format::BPP32, dst, STRIDE as i32),
+                        (
+                            Format::COVERAGE4,
+                            at,
+                            (usize::from(w).div_ceil(8) * 4) as i32,
+                        ),
+                        (sx, sy),
+                        Self::coords(to),
+                        ROP_SRCCOPY,
+                        OP_BLEND,
+                        color & 0x00FF_FFFF,
+                    ) {
+                        self.submit(&wd[..n]);
+                    } else {
+                        self.refused += 1;
+                    }
+                } else {
+                    self.blend_from(dst, to, (at, usize::from(w) * 4), sx, sy);
+                }
                 let a = u32::from(to.w) * u32::from(to.h);
                 self.last.px_text += a;
                 self.last.px_blend -= a;
