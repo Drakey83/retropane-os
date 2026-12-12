@@ -2468,7 +2468,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let mut buf = [0u32; CHUNK];
         if glow {
             // pixel 0 in the high nibble (the engine's order, 2700g.md)
-            let mut row = [0u8; 256];
+            let mut row = [0u8; rp_draw::GLOW_ROW_MAX];
             for y in 0..h {
                 g.glow_row(y, &mut row);
                 let words = stride4 / 4;

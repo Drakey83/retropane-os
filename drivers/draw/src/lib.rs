@@ -183,11 +183,13 @@ impl Glyph {
         let (w, h) = (usize::from(self.w), usize::from(self.h));
         let pad = usize::from(GLOW_PAD);
         let gw = w + 2 * pad;
-        if out.len() < gw || y >= h + 2 * pad || w > 252 {
+        if out.len() < gw || y >= h + 2 * pad || w > GLOW_MAX_W {
             return false;
         }
-        // the source rows the ring reaches from this one
-        let mut rows = [[0u8; 256]; 2 * GLOW_PAD as usize + 1];
+        // the source rows the ring reaches from this one (seven rows of
+        // the widest glowing glyph: 448 B on the caller's stack, which on
+        // the CPU path is the OS's main loop, CI's stack rule)
+        let mut rows = [[0u8; GLOW_MAX_W]; 2 * GLOW_PAD as usize + 1];
         let mut have = [false; 2 * GLOW_PAD as usize + 1];
         for (k, r) in rows.iter_mut().enumerate() {
             // glow row y sits on glyph row y - pad; offsets -pad..=pad
@@ -953,6 +955,14 @@ const TEXT_MARGIN: u16 = 4;
 /// gadgets' big numerals. The contrast test holds every word over every
 /// wallpaper either way.
 pub const GLOW_MAX_INK: i32 = 32;
+
+/// The widest glyph that glows (px): a glowing font's letters are no
+/// taller than [`GLOW_MAX_INK`], and none of them is twice as wide; a
+/// wider one draws without its glow ([`Glyph::glow_row`] refuses it).
+pub const GLOW_MAX_W: usize = 64;
+
+/// The widest glow mask row ([`Glyph::glow_row`]): a caller's buffer.
+pub const GLOW_ROW_MAX: usize = GLOW_MAX_W + 2 * GLOW_PAD as usize;
 
 /// The glow's shape (R722; the owner, kit os-0021: the shadow "needs to
 /// be more intentional and fade out more gradually"): where each of a

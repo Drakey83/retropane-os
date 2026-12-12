@@ -4685,6 +4685,43 @@ mod image {
 
     /// Both radios as Today's Wireless card shows them (R665): Wi-Fi's
     /// network joined, Bluetooth's device connected by its bonded name.
+    /// Today's Wireless card's radios as they are now (R665), and on a
+    /// change R738's line: the radios' states beside the board's power
+    /// bits, so the owner's photo of the status light names each colour's
+    /// cause. True when the shell's keys need drawing. Its own frame
+    /// (never inlined): two radio states and the line's nine values had
+    /// put 256 B on the OS's deepest stack path (CI's stack rule).
+    #[inline(never)]
+    #[optimize(size)]
+    fn radios_pass(
+        shell: &mut Shell,
+        w: Option<&crate::oswifi::Wifi>,
+        b: Option<&Bt>,
+        cpld: Option<&rp_bt_x51v::BoardCpld>,
+        now_ms: u64,
+    ) -> bool {
+        let radios = radios_now(w, b);
+        let was = shell.radios();
+        let redraw = shell.set_radios(radios);
+        if radios != was
+            && let Some(c) = cpld
+        {
+            let _ = writeln!(
+                RunLog,
+                "radios: wifi {} bt {} at {now_ms} ms; CPLD 0x02 {:04X} 0x10 {:04X} 0x16 {:04X} 0x18 {:04X} 0x1A {:04X} 0x1C {:04X}",
+                !matches!(radios.wifi, rp_app::radio::WifiNow::Off),
+                !matches!(radios.bt, rp_app::radio::BtNow::Off),
+                c.shadow(0x02),
+                c.shadow(0x10),
+                c.shadow(0x16),
+                c.shadow(0x18),
+                c.shadow(0x1A),
+                c.shadow(0x1C)
+            );
+        }
+        redraw
+    }
+
     fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_app::radio::Now {
         use rp_app::radio::{BtNow, Now, WifiNow};
         let bt = match b {
@@ -7568,32 +7605,12 @@ mod image {
                 hs_pass(b, now_ms as u32);
             }
             // Today's Wireless card (R665): the radios as they are now.
-            let radios = radios_now(wifi.as_deref(), bt.as_deref());
-            let was = shell.radios();
-            if shell.set_radios(radios) {
+            let cpld = match audio.as_mut() {
+                Some((a, _)) => a.board_mut().cpld.as_ref(),
+                None => spare_cpld.as_ref(),
+            };
+            if radios_pass(shell, wifi.as_deref(), bt.as_deref(), cpld, now_ms) {
                 key_redraw = true;
-            }
-            // R738: each radio's power bits beside its new state, so the
-            // owner's photo of the status light names each colour's cause
-            if radios != was {
-                let c = match audio.as_mut() {
-                    Some((a, _)) => a.board_mut().cpld.as_ref(),
-                    None => spare_cpld.as_ref(),
-                };
-                if let Some(c) = c {
-                    let _ = writeln!(
-                        RunLog,
-                        "radios: wifi {} bt {} at {now_ms} ms; CPLD 0x02 {:04X} 0x10 {:04X} 0x16 {:04X} 0x18 {:04X} 0x1A {:04X} 0x1C {:04X}",
-                        !matches!(radios.wifi, rp_app::radio::WifiNow::Off),
-                        !matches!(radios.bt, rp_app::radio::BtNow::Off),
-                        c.shadow(0x02),
-                        c.shadow(0x10),
-                        c.shadow(0x16),
-                        c.shadow(0x18),
-                        c.shadow(0x1A),
-                        c.shadow(0x1C)
-                    );
-                }
             }
             if key_redraw {
                 pending.get_or_insert(rt::ticks());

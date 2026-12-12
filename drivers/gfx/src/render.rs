@@ -645,7 +645,7 @@ impl<'a> CpuRenderer<'a> {
             let gy = baseline - i32::from(g.top) - pad;
             pen += i32::from(g.advance);
             let gw = usize::from(g.w) + 2 * pad as usize;
-            let mut row = [0u8; 256];
+            let mut row = [0u8; rp_draw::GLOW_ROW_MAX];
             let mut y = 0;
             while g.glow_row(y, &mut row) {
                 let mask = Mask {
