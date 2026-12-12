@@ -3,7 +3,7 @@ docs/reminders.md (the list's rule: regenerate after each work block).
 
 For each row of the list, its reminder decides:
 - closed (`done ...` / `dropped ...`): the row leaves the list (said);
-- open with a commit named in it (8 hex digits) or a **Built** note:
+- open with a commit named in it (8 hex digits) or a **Built** / Fixed note:
   "built, waiting on his test";
 - open with neither: "not fixed yet".
 
@@ -28,6 +28,9 @@ LIST = ROOT / "docs" / "owner-open-problems.md"
 BUILT = "built, waiting on his test"
 OPEN = "not fixed yet"
 COMMIT = re.compile(r"\b[0-9a-f]{8}\b")
+# A row's own words that it is built and waits on his test ("Fixed in
+# code", R219's and R540's way of saying it).
+BUILT = ("**Built", "**Fixed", "Fixed in code", "Fixed:")
 
 
 def states(text):
@@ -41,7 +44,7 @@ def states(text):
         status = cells[-1].strip()
         body = " | ".join(cells[:-3])
         is_open = status.startswith("open")
-        built = bool(COMMIT.search(body)) or "**Built" in body
+        built = bool(COMMIT.search(body)) or any(m in body for m in BUILT)
         out[m.group(1)] = (is_open, built)
     return out
 
