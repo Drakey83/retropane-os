@@ -128,7 +128,11 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    taken only when the next frame's header agrees, every header field
    and reserved value, MPEG-1, 2 and 2.5, the side information (long,
    short and mixed blocks) and the bit reservoir, four host tests built
-   from the probe's own frame layout; Huffman onward next.)*
+   from the probe's own frame layout; 06a2c3f7 added MPEG-1's scale
+   factors (long, short, mixed, granule 1's reuse). Next: MPEG-2's scale
+   factors, then Huffman (its 32 tables generated from the standard's
+   text by a checked script, never typed by hand), requantize, stereo,
+   IMDCT, synthesis.)*
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).
