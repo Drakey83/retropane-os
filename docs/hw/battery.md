@@ -127,7 +127,13 @@ charger chip is unidentified).
 
 Below 20% (type 3: 10%) the driver sets the notification light's
 pattern through the OAL (`FUN_023dde24`: KernelIoControl `0x0101011B`,
-input `{'sDeL', 7}`; `{'sDeL', 0}` clears it on the charger). The OAL's
+input `{'sDeL', &request}`, the request's first word 7; 0 clears every
+request, on the charger). The OAL keeps one 28-byte request per
+requester (0-7, at `0x8c547500`) and the light shows the winner: the
+number is the requester (1 the notification-LED driver, 7 the battery
+being low; 2 is seen only combined), and 1 together with 2 shows as
+code 8, 1 together with 7 as code 9 (the high byte of `0xAC001464`
+holds the other requester while the notification LED's is on). The OAL's
 handler (`nk` `0x8c2545fc`, a state machine kept at `0xAC001464`) and
 its writer (`0x8c254524`) drive the light through the CPLD | D (code):
 
@@ -233,8 +239,9 @@ CPU governor, the backup cell's charger. Still open:
 - the `0,1,1` reading: read every pass and never used by this driver;
 - the "hot" (48 °C) and "cold" (-1 °C) flags: set, and no reader found
   in this driver (they reach Windows' power status, or nothing);
-- the light's codes 1, 8, 9 (who sends them: charging and done, most
-  likely) and what each pattern looks like;
+- requester 2 (who sends it: not a8's battdrvr or nleddrvr; the OAL
+  itself, or a driver through another path) and what each pattern
+  looks like (a watched run with photos);
 - the governor on external power and at low battery;
 - the low-power paths (`PowerStateManager.dll`, the OAL's suspend and
   resume, clocks.md section 3);
