@@ -123,6 +123,78 @@ and forces the device to sleep above 63 °C. Whether the hardware also
 stops charging when hot or cold by itself is still to find (the
 charger chip is unidentified).
 
+## Dell's CPU speed governor (also in this driver)
+
+`battdrvr.dll` also runs Windows Mobile's automatic CPU speed policy
+(`0x23de5cc`; our clocks.md had it "not found": the OAL only switches
+speed when asked). Read from the code and its tables (`0x23e4154`-
+`0x23e4248`, the decompile's `0x01e6f154`-`0x01e6f248`) | D (code):
+
+- **Sample:** every ~250 ms (`WaitForSingleObject` on its event for 200
+  ms, then `Sleep(50)`), the share of the time idle since the last
+  sample, from `GetIdleTime` and `GetTickCount`.
+- **Steps:** the X51v's model byte (`0xAC00142F` = 2 or 3) gets six
+  steps, OAL speed indexes 1-6 = 104, 208, 312, 416, 520, 624 MHz (the
+  91 MHz index 0 is never chosen). Model 0 stops at 416, model 1 at 520.
+- **Up:** at once when idle falls below 20% (10% at the 520 and 624
+  steps).
+- **Down:** after four samples in a row above 70% idle (208, 312), 65%
+  (416), 55% (520), 30% (624); never below 104.
+- **Floors:** with `0xAC001440`'s bits `0x861` set (bit `0x20`
+  Bluetooth up, `0x40` Wi-Fi up, and two more still to name) the speed
+  never drops below 208 MHz; bit `0x100` floors it at 104.
+- **Manual modes** ("Power" control panel, AximSDK): sub-commands 1-5
+  and 9 of KernelIoControl `0x0101010D` (clocks.md) set a target or turn
+  the automatic mode off (`0xAC001418`); a pending request in
+  `0xAC00141B` is applied on the next sample.
+- **The switch:** KernelIoControl `0x0101010D` with `(index << 16) |
+  0x407` (sub-command 7, set the index now), the OAL then changes the
+  clock, the core voltage pins and the memory timing (clocks.md
+  section 2 and 5).
+
+What still needs reading: whether the steps are skipped on external
+power (`GPIO11`), and what the battery level does to the ceiling.
+
+**Ours against it** (ADR-0031's power states): Dell samples four times a
+second whether anything runs or not, steps one level at a time (five
+steps and over a second from 104 to 624 MHz under a sudden load), and
+holds 208 MHz whenever a radio is on. Ours knows what is about to run
+(a frame due, a game in Game Mode, audio's deadline) and sets the speed
+before the work, not after a quarter second of lag; sleeps the
+processor between events instead of sampling; and keeps each radio's
+floor only while it moves data. The meter (R659) measures each
+choice.
+
+## Its calls into Windows CE
+
+The driver's imports (named from the a08 ROM's `coredll.dll` exports by
+ordinal; the decompile calls them through stubs at `0x01e6f000`): the
+power manager's `SetSystemPowerState`, `GetSystemPowerState`,
+`PowerPolicyNotify`; `KernelIoControl` (the board's IOCTLs); the
+registry; `InterruptInitialize`, `SetInterruptEvent`, `CreateThread`,
+`CeSetThreadPriority`, `WaitForSingleObject`, `Sleep`, `GetIdleTime`;
+`CeSetPowerOnEvent`; the C runtime's software floating point (`__muld`,
+`__divd`, `log`: the thermistor's B-equation, in doubles). The battery
+notices are functions in Dell's `OemNotify.dll` (the board's notice and
+LED driver), loaded by name with `LoadLibraryW`/`GetProcAddressW`
+(names and slots read from the machine code at `0x23de234`-`0x23de2ec`):
+
+| When (the driver's decision) | Calls |
+|---|---|
+| level below 14% (type 3: 7%) | `OemCaution_3` (the critical warning) |
+| level below 25% (type 3: 12%), once until it rises | `OemCaution_1` (the low warning) |
+| level 0 (below 3.45 V corrected): the pack is empty | `CreateBattery0Notify` |
+| otherwise (and on the charger) | `RemoveBattery0Notify` |
+| 63 °C, before the forced sleep | `BatteryOverTempNotification` |
+| power source change | `OemNotifyPowerHandler` (with `PowerPolicyNotify`) |
+
+Also in its strings: `Software\WLAN Utility` `CDisableWLANAutoPowerOff`
+(a Wi-Fi setting it reads), `HTC_LeaveIdleMode`, the registry values
+`PollInterval`, `PollPriority256`, `PddBufferSize`, and the
+`SYSTEM/BatteryAPIsReady` event. Its interface to programs is Windows
+CE's battery driver IOCTLs `0x290400`-`0x290414` (the power status
+structures `GetSystemPowerStatusEx2` returns).
+
 ## What's still to read (R741)
 
 The float helpers' arguments (temperature conversion and the curve
