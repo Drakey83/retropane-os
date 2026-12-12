@@ -155,6 +155,67 @@ the slow frames reported beside the average.
    covered, the report says how much of it is (maps and minutes) and
    claims nothing for the rest.
 
+## As built (2026-12-12, R734)
+
+- **Steps 2 to 5 are built** (commit cd979e8b and the fixes after it):
+  `rp_port::bench` (the replay, the frames, the result line),
+  `Taped::keeping_saves` and `bench::keep_first` (each save a sitting
+  first touches, kept in `/rp-xash/<tape>.save` as it found it; the
+  replay reads and writes only those copies, and a write to a save path
+  spelled any other way is refused and counted), the runner's
+  `-rpreplay <tape>`, and `cargo xtask hl-campaign build | run | report`.
+- **No manifest file yet:** `run` takes the tapes by name, and `report`
+  reads the campaign's maps from the owner's own maps folder (96 `c*`
+  maps in his game, not the 98 written above), so coverage is checked
+  against his game, not a typed list.
+- **Where it runs:** the bench build of the runner on the bare X51v, under
+  the loader, so the runs go on unattended one after another (a run under
+  the OS ends in the OS, which only the owner can leave). Its own modules
+  are in `rp-bench` on the card, so his Game Mode kit in `rp-xash` is
+  never touched. It runs the game as Game Mode does in what it uses: no
+  hot code on the SRAM, no locked I-cache lines (Game Mode has neither).
+  What it does not have is the kernel under it; the same tape replayed
+  in Game Mode (his tap, `-rpreplay` in the OS kit's `args.txt`) checks
+  the difference.
+- **Loads counted apart:** after a map's file opens, frames of 100 ms or
+  more are its load until play's first quicker frame (`LOAD_US`); the
+  stretch before any map is named `menu`. Timedemo and reviewers' tools
+  leave loads out as well; the report gives the loads' time beside the
+  numbers.
+- **The first device replay** (2026-12-12, tape `rec-20261211-145533`):
+  put, load, replay and the run's own end worked unattended, the run
+  returned 0 and the card log closed; its results file was refused (fixed:
+  held open from the replay's start) and its loads were counted as play
+  (fixed above), so its numbers are not used.
+- **Why replays left the tape, and the fixes (2026-12-12, runs 2-5):**
+  the bench build ran out of file handles (16; the engine opens more
+  while it loads: now 24 in the bench build); the engine's save paths
+  are relative to its folder, so the kept saves were never made (paths
+  are now made absolute first); a replay now works in a fresh
+  `/rp-xash/replay.save`, emptied each time, its starting saves copied
+  from the kept folder (else the owner's), a save deleted remembered so
+  it is never copied in again; and a load reads the clock and the sound
+  a different number of times on each run, so the replay keeps to the
+  tape through those: a record of that kind the game didn't ask for is
+  read past, a call of that kind with no record is answered from the
+  replay's own clock (`Stream::lenient`, the counts in the results file).
+  A key press, a mouse move or any other call is never skipped or made
+  up: a replay that differs there still stops.
+- **A load ends when the recording starts:** a sitting taped with
+  `-rpdemo` records each map from its first frame of play, so the map's
+  load runs until the game opens its `.dem` (run 4 counted its last four
+  slow frames as play); a map loaded during a demo's playback uses the
+  frame rule, and a run of 30 quick frames is play even if no `.dem`
+  opens (the attract demo plays from the game's pak).
+- **Run 6 (2026-12-12, all three tapes to their end):** the campaign's
+  covered map c0a0 averages 25.5 fps (1% low 9.2, 27% of its time under
+  20 fps); the Hazard Course's t0a0 33.0 and 28.1 on two sittings; all
+  gameplay together 29.3 fps (3,100 frames in 105.8 s); the menus 44-45,
+  the attract demo about 50. Two counting errors were fixed after it in
+  `Frames` (a stretch's seconds now start at its first frame, and carry
+  through a merge), so its "worst s" of 0 for the demo and two tapes'
+  whole replays is that error, not a stall.
+
 ## What would overturn it
 
 - A replay on the X51v that does not take the same path as the play it

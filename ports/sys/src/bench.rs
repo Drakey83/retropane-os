@@ -25,9 +25,24 @@
 //! whole game running, on the device, and reports the average, the 1% low,
 //! the time under 20 fps and the worst second, map by map.
 
+use core::fmt::Write as _;
+
 use rp_hal_cabi::{Errno, Event, FileStat, Gfx, Module, Sys};
 
-use crate::tape::{Call, Feed, Stream};
+use crate::tape::{Call, Feed, Stream, Sync};
+
+/// Quick frames in a row that end a load waiting on the recording: play (a
+/// loading screen draws a few at most; the attract demo plays from the
+/// game's pak and opens no `.dem`).
+const PLAY_RUN: u64 = 30;
+
+/// A clock read the sitting didn't make, answered this much after the last
+/// time (us): enough that a game waiting on the clock sees it move.
+const FILL_US: u64 = 50;
+
+/// The saves a replay remembers deleting (Half-Life's own clear of its
+/// level files deletes a dozen or so at a new game).
+const GONE: usize = 64;
 
 /// Frame times kept in 1 ms steps; slower frames in the last.
 pub const STEPS: usize = 256;
@@ -35,6 +50,12 @@ pub const STEPS: usize = 256;
 /// A frame slower than this is under 20 fps (the owner's floor,
 /// 2026-11-27).
 pub const SLOW_US: u64 = 50_000;
+
+/// After a map's file opens, frames this slow or slower are its load (the
+/// level built, its models and sounds read while the loading picture
+/// shows), counted apart until the first quicker frame: play starts there.
+/// Timedemo and reviewers' tools leave loads out of a rate as well.
+pub const LOAD_US: u64 = 100_000;
 
 /// One stretch of play's frames, timed: a map's, or the whole replay's.
 #[derive(Clone, Copy)]
@@ -51,6 +72,10 @@ pub struct Frames {
     pub worst_second: Option<(u32, u64)>,
     /// Frames in the second now being counted, and where it began.
     second: (u32, u64),
+    /// Load frames ([`LOAD_US`]), counted apart.
+    pub loads: u32,
+    /// The load frames' time (us).
+    pub load_us: u64,
 }
 
 impl Default for Frames {
@@ -70,11 +95,28 @@ impl Frames {
             hist: [0; STEPS],
             worst_second: None,
             second: (0, 0),
+            loads: 0,
+            load_us: 0,
         }
+    }
+
+    /// A load's frame of `us`, ending `at` us in: counted apart, and the
+    /// seconds of play counted again from its end (a load is never a
+    /// second of play with no frames).
+    pub fn load(&mut self, us: u64, at: u64) {
+        self.loads += 1;
+        self.load_us += us;
+        self.second = (0, at);
     }
 
     /// A frame of `us`, ending `at` us into the stretch.
     pub fn add(&mut self, us: u64, at: u64) {
+        if self.frames == 0 && self.loads == 0 {
+            // a stretch's seconds start at its first frame, never at the
+            // replay's start (a stretch begun late counted the seconds
+            // before it as seconds with no frames)
+            self.second = (0, at.saturating_sub(us));
+        }
         self.frames += 1;
         self.real_us += us;
         if us > SLOW_US {
@@ -131,6 +173,13 @@ impl Frames {
 
     /// `other`'s frames added (a map's into the whole replay's).
     pub fn merge(&mut self, other: &Frames) {
+        if self.frames == 0 {
+            // a stretch taken whole (a demo's play found after its run of
+            // quick frames): its second being counted goes on
+            self.second = other.second;
+        }
+        self.loads += other.loads;
+        self.load_us += other.load_us;
         self.frames += other.frames;
         self.real_us += other.real_us;
         self.slow_us += other.slow_us;
@@ -147,7 +196,7 @@ impl Frames {
 
 /// One stretch's numbers as a line `cargo xtask hl-campaign` reads (the
 /// card log and the tape's `.fps` file): `rp-bench: <name> frames=N
-/// real_ms=N slow_ms=N fps=N.NN low1=N.NN slow=N.N% worst=N@Ns`, then with `hist`
+/// real_ms=N slow_ms=N loads=N load_ms=N fps=N.NN low1=N.NN slow=N.N% worst=N@Ns`, then with `hist`
 /// each millisecond step that has frames (`ms:count`), so a chapter's and
 /// the campaign's 1% low are worked from the frames themselves, never by
 /// averaging maps' lows.
@@ -165,10 +214,12 @@ pub fn line(
     }
     write!(
         w,
-        " frames={} real_ms={} slow_ms={} fps={}.{:02} low1={}.{:02} slow={}.{}%",
+        " frames={} real_ms={} slow_ms={} loads={} load_ms={} fps={}.{:02} low1={}.{:02} slow={}.{}%",
         f.frames,
         f.real_us / 1000,
         f.slow_us / 1000,
+        f.loads,
+        f.load_us / 1000,
         fps / 100,
         fps % 100,
         low / 100,
@@ -243,8 +294,18 @@ pub struct Replaying<'a, 'b> {
     tape: Stream<'b, SysFeed<'a>>,
     /// The CPU's timer in us, never the game's clock.
     ticks: fn() -> u64,
-    /// The saves' folder and the tape's own, for it.
+    /// The saves' folder and the replay's own work folder for it (emptied
+    /// before each replay by the runner: a replay never sees another's).
     saves: (&'b [u8], &'b [u8]),
+    /// The tape's kept starting saves (7h2: never written by a replay),
+    /// read before the owner's own.
+    kept: &'b [u8],
+    /// The latest time given the game (it never goes back).
+    shown_us: u64,
+    /// The saves the game deleted in this replay (FNV-1a of the path
+    /// under the saves' folder): never copied in again.
+    gone: [u32; GONE],
+    gone_n: usize,
     /// The last frame's end (real us), and the replay's start.
     last: u64,
     start: u64,
@@ -259,6 +320,29 @@ pub struct Replaying<'a, 'b> {
     /// Where the run ends once the tape is over (the runner's finish), its
     /// numbers said first; none: the game goes on (the tests).
     stop: Option<fn() -> !>,
+    /// A map's load under way ([`LOAD_US`]): from the start (the engine's
+    /// own) and from each map's file opened.
+    loading: bool,
+    /// This map's load ends when the game starts its recording (its
+    /// `.dem` opened to write: the map is playable, "recording to ..." in
+    /// its log), not at its first quick frame: a loading screen's quick
+    /// frame in the middle had ended four loads early, their last seconds
+    /// counted as play (2026-12-12, every map's four frames of 255 ms+).
+    until_dem: bool,
+    /// The last `.dem` opened was read (a demo playing: its maps load by
+    /// the frame rule), and one has been opened to write.
+    dem_read: bool,
+    dem_written: bool,
+    /// The sitting recorded its play (`-rpdemo`): its maps' loads end at
+    /// the recording's start.
+    records: bool,
+    /// While a load waits for the recording: the quick frames in a row
+    /// since the last long one (play, if [`PLAY_RUN`] come before another
+    /// long frame: a demo playing from the game's pak opens no `.dem`).
+    quick: Frames,
+    /// The results file, held open by the runner: the replay's closeness
+    /// to the tape said there too (the console's log can fill).
+    results: Option<i32>,
     /// Writes to a save that wasn't moved to the tape's folder, refused
     /// (a path spelled unlike the saves' folder: the owner's saves are
     /// never written by a replay, whatever the spelling).
@@ -278,6 +362,10 @@ impl<'a, 'b> Replaying<'a, 'b> {
             tape,
             ticks,
             saves: (&[], &[]),
+            kept: &[],
+            shown_us: 0,
+            gone: [0; GONE],
+            gone_n: 0,
             last: now,
             start: now,
             map: Frames::new(),
@@ -285,6 +373,13 @@ impl<'a, 'b> Replaying<'a, 'b> {
             all: Frames::new(),
             say,
             stop: None,
+            loading: true,
+            until_dem: false,
+            dem_read: false,
+            dem_written: false,
+            records: false,
+            quick: Frames::new(),
+            results: None,
             refused: 0,
         }
     }
@@ -298,17 +393,65 @@ impl<'a, 'b> Replaying<'a, 'b> {
         self
     }
 
+    /// Why the replay is over, on the program's output (the run log):
+    /// every record answered, or where the play left the tape.
+    fn say_over(&mut self) {
+        let mut buf = [0u8; 160];
+        let mut w = Fill {
+            buf: &mut buf,
+            len: 0,
+            cut: false,
+        };
+        let _ = match self.tape.left() {
+            Some(l) => writeln!(
+                w,
+                "rp-bench: the play left its tape at byte {}: the game made {:?}, the tape had {:?}; the numbers up to there stand",
+                l.at, l.made, l.taped
+            ),
+            None => writeln!(w, "rp-bench: the tape is over, every record answered"),
+        };
+        let n = w.len;
+        let _ = self.dev().write(1, &buf[..n]);
+    }
+
     /// The tape is over: every record answered, or the play left it.
     #[must_use]
     pub fn over(&self) -> bool {
         self.tape.done() || self.tape.left().is_some()
     }
 
-    /// The saves' folder `from` (the game's) read and written in `to`
-    /// instead (the tape's own: its kept starting save, R624's 7h2).
+    /// Whether the sitting recorded its play (its command line's
+    /// `-rpdemo`): each map's load then lasts to the recording's start.
     #[must_use]
-    pub fn saves(mut self, from: &'b [u8], to: &'b [u8]) -> Self {
-        self.saves = (from, to);
+    pub fn records(mut self, records: bool) -> Self {
+        self.records = records;
+        self
+    }
+
+    /// The results file (`fd`) the counts of [`Self::lenient`] are said
+    /// into as well as the console, before the whole replay's line.
+    #[must_use]
+    pub fn results(mut self, fd: Option<i32>) -> Self {
+        self.results = fd;
+        self
+    }
+
+    /// Kept to the tape through the game's small differences of timing
+    /// ([`Stream::lenient`]: the whole-campaign test's replays).
+    #[must_use]
+    pub fn lenient(mut self) -> Self {
+        self.tape.lenient();
+        self
+    }
+
+    /// The saves' folder `from` (the game's) read and written in `work`
+    /// instead: each save copied in the first time the game touches it,
+    /// from `kept` (the tape's starting saves, 7h2) if it has it, else from
+    /// `from` (a tape from before saves were kept). `work` starts empty.
+    #[must_use]
+    pub fn saves(mut self, from: &'b [u8], kept: &'b [u8], work: &'b [u8]) -> Self {
+        self.saves = (from, work);
+        self.kept = kept;
         self
     }
 
@@ -337,10 +480,53 @@ impl<'a, 'b> Replaying<'a, 'b> {
         got: Result<T, Errno>,
         from: impl Fn(u64) -> T,
     ) -> Result<T, Errno> {
+        if self.tape.sync(call) == Sync::Fill {
+            // filler the sitting didn't make here: the device's own
+            return got;
+        }
         match self.tape.answer(call) {
             Some(r) => r.map(from),
             None => got,
         }
+    }
+
+    /// A demo's file opened: to write, the map's play has begun (its load
+    /// over); to read, a demo plays (its maps' loads end by the frame rule).
+    fn dem_opened(&mut self, path: &[u8], flags: i32) {
+        let dem = path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(b".dem");
+        if !dem {
+            return;
+        }
+        if flags & rp_hal_cabi::flags::ACCESS != 0 {
+            self.dem_written = true;
+            self.dem_read = false;
+            if self.until_dem {
+                self.until_dem = false;
+                self.loading = false;
+                let q = core::mem::take(&mut self.quick);
+                self.map.loads += u32::try_from(q.frames).unwrap_or(u32::MAX);
+                self.map.load_us += q.real_us;
+            }
+        } else {
+            self.dem_read = true;
+        }
+    }
+
+    /// The clock as the tape tells it: its own record, or for a clock read
+    /// the sitting didn't make here (lenient), the last time a little on
+    /// (a game waiting for the clock to move must see it move); never
+    /// backward. `got` (the device's) once the replay has left the tape.
+    fn taped_time(&mut self, got: u64) -> u64 {
+        let t = if self.tape.sync(Call::Time) == Sync::Fill {
+            self.shown_us.max(self.tape.last_us()) + FILL_US
+        } else {
+            match self.tape.time() {
+                Some(t) => t,
+                None => return got,
+            }
+        };
+        self.shown_us = self.shown_us.max(t);
+        self.shown_us
     }
 
     /// A map's file opened: the last map's frames said, a new map's begun.
@@ -349,23 +535,79 @@ impl<'a, 'b> Replaying<'a, 'b> {
         if self.map.frames > 0 {
             self.end_map();
         }
+        self.loading = true;
+        // a played map whose recording hasn't started: its load lasts to it
+        self.until_dem = self.records && !self.dem_read && !self.dem_written;
+        self.quick = Frames::new();
         let n = name.len().min(24);
         self.map_name.0[..n].copy_from_slice(&name[..n]);
         self.map_name.1 = n as u8;
     }
 
     /// A save the game touches for the first time in this replay: copied
-    /// into the tape's folder first ([`keep_first`]).
+    /// into the work folder first, from the kept start if it holds it,
+    /// else from the owner's; never one the game deleted in this replay.
     fn first_touch(&mut self, path: &[u8]) {
-        let saves = self.saves;
-        keep_first(self.dev(), saves, path);
+        let (from, work) = self.saves;
+        if from.is_empty() || !path.starts_with(from) || self.is_gone(path) {
+            return;
+        }
+        let kept = self.kept;
+        let mut kb = [0u8; PATH];
+        let in_kept = moved((from, kept), path, &mut kb);
+        let src_kept = !kept.is_empty() && !core::ptr::eq(in_kept, path) && {
+            let dev = self.dev();
+            dev.stat(in_kept).is_ok()
+        };
+        let src = if src_kept { in_kept } else { path };
+        copy_in(self.dev(), (from, work), path, src);
+    }
+
+    fn gone_key(&self, path: &[u8]) -> u32 {
+        let rest = path.strip_prefix(self.saves.0).unwrap_or(path);
+        rest.iter().fold(0x811c_9dc5u32, |h, &b| {
+            (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+        })
+    }
+
+    fn is_gone(&self, path: &[u8]) -> bool {
+        let k = self.gone_key(path);
+        self.gone[..self.gone_n].contains(&k)
+    }
+
+    /// A save deleted (or moved away) in this replay: not copied in again.
+    fn mark_gone(&mut self, path: &[u8]) {
+        let (from, _) = self.saves;
+        if from.is_empty() || !path.starts_with(from) || self.is_gone(path) {
+            return;
+        }
+        let k = self.gone_key(path);
+        if self.gone_n < GONE {
+            self.gone[self.gone_n] = k;
+            self.gone_n += 1;
+        }
+    }
+
+    /// A save made again after it was deleted: no longer gone.
+    fn unmark_gone(&mut self, path: &[u8]) {
+        let k = self.gone_key(path);
+        if let Some(i) = self.gone[..self.gone_n].iter().position(|&g| g == k) {
+            self.gone_n -= 1;
+            self.gone[i] = self.gone[self.gone_n];
+        }
     }
 
     fn end_map(&mut self) {
         let m = self.map;
         let (name, n) = self.map_name;
         let say = self.say;
-        say(&name[..usize::from(n)], &m, self.dev());
+        // before any map: the engine's start and its menu
+        let name: &[u8] = if n == 0 {
+            b"menu"
+        } else {
+            &name[..usize::from(n)]
+        };
+        say(name, &m, self.dev());
         self.all.merge(&m);
         self.map = Frames::new();
     }
@@ -384,6 +626,41 @@ fn moved<'p>((from, to): (&[u8], &[u8]), path: &'p [u8], buf: &'p mut [u8; PATH]
     }
 }
 
+/// `path` as the card knows it from its root: a relative one (the engine
+/// opens `valve/save/...` from its base folder) joined to the program's
+/// folder (`cwd`), `\\` read as `/`, `./` dropped; one too long as it is.
+pub fn absolute<'p>(dev: &mut dyn Sys, path: &'p [u8], buf: &'p mut [u8; PATH]) -> &'p [u8] {
+    if path.first() == Some(&b'/') && !path.contains(&b'\\') {
+        return path;
+    }
+    let mut n = 0;
+    if !matches!(path.first(), Some(b'/' | b'\\')) {
+        match dev.cwd(&mut buf[..]) {
+            Some(k) if k < PATH => n = k,
+            _ => return path,
+        }
+        while n > 0 && buf[n - 1] == b'/' {
+            n -= 1;
+        }
+    }
+    for part in path.split(|&b| b == b'/' || b == b'\\') {
+        if part.is_empty() || part == b"." {
+            continue;
+        }
+        if n + 1 + part.len() > PATH {
+            return path;
+        }
+        buf[n] = b'/';
+        buf[n + 1..n + 1 + part.len()].copy_from_slice(part);
+        n += 1 + part.len();
+    }
+    if n == 0 {
+        buf[0] = b'/';
+        n = 1;
+    }
+    &buf[..n]
+}
+
 /// A save under `from` copied into `to` the first time it is touched,
 /// unless `to` has it already (the folder made if it isn't): the save as it
 /// was before the touch. A recording keeps each save its sitting started
@@ -391,15 +668,23 @@ fn moved<'p>((from, to): (&[u8], &[u8]), path: &'p [u8], buf: &'p mut [u8; PATH]
 /// ([`Replaying::saves`]), so the play starts as it did and the owner's own
 /// saves are never written.
 pub fn keep_first(dev: &mut dyn Sys, (from, to): (&[u8], &[u8]), path: &[u8]) {
+    let mut ab = [0u8; PATH];
+    let path = absolute(dev, path, &mut ab);
     if from.is_empty() || !path.starts_with(from) {
         return;
     }
+    copy_in(dev, (from, to), path, path);
+}
+
+/// `path` (under `from`) given its copy under `to` from `src`, unless the
+/// copy is there already.
+fn copy_in(dev: &mut dyn Sys, (from, to): (&[u8], &[u8]), path: &[u8], src: &[u8]) {
     let mut buf = [0u8; PATH];
     let mv = moved((from, to), path, &mut buf);
     if core::ptr::eq(mv, path) || dev.stat(mv).is_ok() {
         return;
     }
-    let Ok(src) = dev.open(path, 0) else { return };
+    let Ok(src) = dev.open(src, 0) else { return };
     let _ = dev.mkdir(to.strip_suffix(b"/").unwrap_or(to));
     let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::TRUNCATE;
     if let Ok(dst) = dev.open(mv, how) {
@@ -445,7 +730,10 @@ impl Sys for Replaying<'_, '_> {
     }
 
     fn open(&mut self, path: &[u8], flags: i32) -> Result<i32, Errno> {
+        let mut ab = [0u8; PATH];
+        let path = absolute(self.dev(), path, &mut ab);
         self.map_opened(path);
+        self.dem_opened(path, flags);
         self.first_touch(path);
         let (saves, mut buf) = (self.saves, [0u8; PATH]);
         let to = moved(saves, path, &mut buf);
@@ -453,7 +741,11 @@ impl Sys for Replaying<'_, '_> {
             self.refused += 1;
             return Err(Errno::Invalid);
         }
-        self.dev().open(to, flags)
+        let r = self.dev().open(to, flags);
+        if r.is_ok() && flags & rp_hal_cabi::flags::CREATE != 0 {
+            self.unmark_gone(path);
+        }
+        r
     }
 
     fn close(&mut self, fd: i32) -> Result<(), Errno> {
@@ -465,13 +757,18 @@ impl Sys for Replaying<'_, '_> {
     }
 
     fn remove(&mut self, path: &[u8]) -> Result<(), Errno> {
+        let mut ab = [0u8; PATH];
+        let path = absolute(self.dev(), path, &mut ab);
         let (saves, mut buf) = (self.saves, [0u8; PATH]);
         let to = moved(saves, path, &mut buf);
         if unmoved_save(saves, to) {
             self.refused += 1;
             return Err(Errno::Invalid);
         }
-        self.dev().remove(to)
+        let r = self.dev().remove(to);
+        // deleted: never copied in from the kept start or the owner again
+        self.mark_gone(path);
+        r
     }
 
     fn grow(&mut self, by: isize) -> Option<usize> {
@@ -492,12 +789,12 @@ impl Sys for Replaying<'_, '_> {
 
     fn now_us(&mut self) -> u64 {
         let got = self.dev().now_us();
-        self.tape.time().unwrap_or(got)
+        self.taped_time(got)
     }
 
     fn clock_us(&mut self) -> u64 {
         let got = self.dev().clock_us();
-        self.tape.time().unwrap_or(got)
+        self.taped_time(got)
     }
 
     fn snd_open(&mut self, rate: u32, channels: u8) -> Result<(), Errno> {
@@ -526,6 +823,8 @@ impl Sys for Replaying<'_, '_> {
     }
 
     fn stat(&mut self, path: &[u8]) -> Result<FileStat, Errno> {
+        let mut ab = [0u8; PATH];
+        let path = absolute(self.dev(), path, &mut ab);
         self.first_touch(path);
         let (saves, mut buf) = (self.saves, [0u8; PATH]);
         self.dev().stat(moved(saves, path, &mut buf))
@@ -542,14 +841,27 @@ impl Sys for Replaying<'_, '_> {
     }
 
     fn mkdir(&mut self, path: &[u8]) -> Result<(), Errno> {
+        let mut ab = [0u8; PATH];
+        let path = absolute(self.dev(), path, &mut ab);
         let (saves, mut buf) = (self.saves, [0u8; PATH]);
         self.dev().mkdir(moved(saves, path, &mut buf))
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        let (mut fa, mut ta) = ([0u8; PATH], [0u8; PATH]);
+        let from = absolute(self.dev(), from, &mut fa);
+        let to = absolute(self.dev(), to, &mut ta);
+        // the file moved is the one the replay sees: copied in first
+        self.first_touch(from);
         let (saves, mut b1, mut b2) = (self.saves, [0u8; PATH], [0u8; PATH]);
-        self.dev()
-            .rename(moved(saves, from, &mut b1), moved(saves, to, &mut b2))
+        let r = self
+            .dev()
+            .rename(moved(saves, from, &mut b1), moved(saves, to, &mut b2));
+        if r.is_ok() {
+            self.mark_gone(from);
+            self.unmark_gone(to);
+        }
+        r
     }
 
     fn dup(&mut self, fd: i32) -> Result<i32, Errno> {
@@ -577,6 +889,10 @@ impl Sys for Replaying<'_, '_> {
         // the device's own presses read (and dropped): the cost counted,
         // the owner's hands never steering a replay
         let got = self.dev().input_poll();
+        if self.tape.sync(Call::Poll) == Sync::Fill {
+            // no press here in the sitting: none now
+            return Ok(None);
+        }
         self.tape.poll().unwrap_or(got)
     }
 
@@ -589,11 +905,33 @@ impl Sys for Replaying<'_, '_> {
         let now = (self.ticks)();
         let us = now.saturating_sub(self.last);
         self.last = now;
-        self.map.add(us, now.saturating_sub(self.start));
+        let at = now.saturating_sub(self.start);
+        if self.loading && self.until_dem && us < LOAD_US {
+            // a quick frame inside a load: play only if a run of them comes
+            self.quick.add(us, at);
+            if self.quick.frames >= PLAY_RUN {
+                self.until_dem = false;
+                self.loading = false;
+                let q = core::mem::take(&mut self.quick);
+                self.map.merge(&q);
+            }
+        } else if self.loading && (self.until_dem || us >= LOAD_US) {
+            if self.quick.frames > 0 {
+                // the quick ones were the loading screen's: load too
+                let q = core::mem::take(&mut self.quick);
+                self.map.loads += u32::try_from(q.frames).unwrap_or(u32::MAX);
+                self.map.load_us += q.real_us;
+            }
+            self.map.load(us, at);
+        } else {
+            self.loading = false;
+            self.map.add(us, at);
+        }
         let r = self.answer(Call::GfxFrame, got, |_| ());
         if self.over()
             && let Some(stop) = self.stop
         {
+            self.say_over();
             self.end();
             stop();
         }
@@ -645,6 +983,23 @@ impl Sys for Replaying<'_, '_> {
     }
 
     fn end(&mut self) {
+        // how near the sitting the replay kept, however it ended
+        let mut buf = [0u8; 160];
+        let mut w = Fill {
+            buf: &mut buf,
+            len: 0,
+            cut: false,
+        };
+        let (skipped, filled) = (self.tape.skipped, self.tape.filled);
+        let _ = writeln!(
+            w,
+            "rp-bench: kept to the tape through {skipped} filler records read past and {filled} filler calls answered without it"
+        );
+        let n = w.len;
+        let _ = self.dev().write(1, &buf[..n]);
+        if let Some(fd) = self.results {
+            let _ = self.dev().write(fd, &buf[..n]);
+        }
         // the last map's frames, then the whole replay's
         if self.map.frames > 0 {
             self.end_map();
@@ -852,8 +1207,11 @@ mod tests {
         )
         .unwrap();
         let _ = stream.args();
-        let mut r =
-            Replaying::new(stream, still, quiet).saves(b"/Ports/valve/save", b"rp-xash/sit1.save");
+        let mut r = Replaying::new(stream, still, quiet).saves(
+            b"/Ports/valve/save",
+            b"",
+            b"rp-xash/sit1.save",
+        );
         // the load menu: his folder listed
         let _ = r.dir_open(b"/Ports/valve/save");
         // loaded: the copy's handle reads his bytes
@@ -896,7 +1254,7 @@ mod tests {
         line(b"c1a0e", &f, true, &mut s).unwrap();
         assert!(
             s.starts_with(
-                "rp-bench: c1a0e frames=100 real_ms=2040 slow_ms=60 fps=49.01 low1=16.52 slow=2.9%"
+                "rp-bench: c1a0e frames=100 real_ms=2040 slow_ms=60 loads=0 load_ms=0 fps=49.01 low1=16.52 slow=2.9%"
             ),
             "{s}"
         );
@@ -909,6 +1267,83 @@ mod tests {
         };
         line(b"c1a0e", &f, false, &mut w).unwrap();
         assert!(w.cut && w.len == 20);
+    }
+
+    /// A map's load (its slow frames after its file opens) is counted
+    /// apart until the first quick frame; a slow frame in play is play.
+    #[test]
+    fn a_maps_load_is_counted_apart_from_its_play() {
+        let mut f = Frames::new();
+        // the load: 3 s, 400 ms; then play: 20 ms frames and one of 200
+        f.load(3_000_000, 3_000_000);
+        f.load(400_000, 3_400_000);
+        let mut at = 3_400_000;
+        for us in [20_000, 20_000, 200_000, 20_000] {
+            at += us;
+            f.add(us, at);
+        }
+        assert_eq!(
+            (f.loads, f.load_us, f.frames, f.real_us),
+            (2, 3_400_000, 4, 260_000)
+        );
+        assert_eq!(f.slow_us, 200_000, "a slow frame in play counts");
+        // no second of play with no frames: the load restarted the count
+        f.add(20_000, at + 1_000_000);
+        assert_eq!(f.worst_second, Some((4, 3_400_000)));
+    }
+
+    /// The engine's relative paths are the card's from its folder: a save
+    /// opened as `valve/save/x` is the saves' folder's, as `/g/valve/save/x`.
+    #[test]
+    fn a_relative_path_is_read_from_the_programs_folder() {
+        struct Cwd;
+        impl Sys for Cwd {
+            fn write(&mut self, _: i32, b: &[u8]) -> Result<usize, Errno> {
+                Ok(b.len())
+            }
+            fn read(&mut self, _: i32, _: &mut [u8]) -> Result<usize, Errno> {
+                Ok(0)
+            }
+            fn open(&mut self, _: &[u8], _: i32) -> Result<i32, Errno> {
+                Err(Errno::NoEntry)
+            }
+            fn close(&mut self, _: i32) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn seek(&mut self, _: i32, by: i64, _: i32) -> Result<i64, Errno> {
+                Ok(by)
+            }
+            fn remove(&mut self, _: &[u8]) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn grow(&mut self, _: isize) -> Option<usize> {
+                None
+            }
+            fn now_us(&mut self) -> u64 {
+                0
+            }
+            fn cwd(&mut self, into: &mut [u8]) -> Option<usize> {
+                into[..7].copy_from_slice(b"/g/game");
+                Some(7)
+            }
+        }
+        let mut b = [0u8; PATH];
+        assert_eq!(
+            absolute(&mut Cwd, b"valve/save/a.sav", &mut b),
+            b"/g/game/valve/save/a.sav"
+        );
+        let mut b = [0u8; PATH];
+        assert_eq!(
+            absolute(&mut Cwd, b"./valve\\save\\a.sav", &mut b),
+            b"/g/game/valve/save/a.sav"
+        );
+        let mut b = [0u8; PATH];
+        assert_eq!(
+            absolute(&mut Cwd, b"/Ports/valve/x", &mut b),
+            b"/Ports/valve/x"
+        );
+        let mut b = [0u8; PATH];
+        assert_eq!(absolute(&mut Cwd, b"\\Ports\\x", &mut b), b"/Ports/x");
     }
 
     /// A timer and a teller of their own for the save tests (the timed
@@ -944,6 +1379,8 @@ mod tests {
         assert_eq!(disk.files[&kept], b"BEFORE", "its start kept");
         // the replay reads the kept start, not his save as it is now
         disk.tape = mem.0;
+        let lvl = b"/g/save/c1a0.hl1".to_vec();
+        disk.files.insert(lvl.clone(), b"HIS LATER PLAY".to_vec());
         let mut buf = [0u8; 300];
         let mut stream = Stream::new(
             SysFeed {
@@ -954,11 +1391,38 @@ mod tests {
         )
         .unwrap();
         let _ = stream.args();
-        let mut r = Replaying::new(stream, still, quiet).saves(b"/g/save", b"rp-xash/sit2.save");
+        let mut r = Replaying::new(stream, still, quiet).saves(
+            b"/g/save",
+            b"rp-xash/sit2.save",
+            b"rp-xash/replay.save",
+        );
         let fd = r.open(&his, 0).unwrap();
         let mut got = [0u8; 16];
         let n = r.read(fd, &mut got).unwrap();
         assert_eq!(&got[..n], b"BEFORE");
+        let _ = r.close(fd);
+        // the replay saves over it: its work copy written
+        let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::TRUNCATE;
+        let fd = r.open(&his, how).unwrap();
+        r.write(fd, b"REPLAYED").unwrap();
+        let _ = r.close(fd);
+        // a level file the game deletes stays deleted: not copied in again
+        // from his folder (Half-Life clears its level files at a new game)
+        let _ = r.remove(&lvl);
+        assert!(r.open(&lvl, 0).is_err(), "deleted in this replay");
+        // made again, it is there
+        let fd = r.open(&lvl, how).unwrap();
+        let _ = r.close(fd);
+        assert!(r.open(&lvl, 0).is_ok());
+        // the kept start and his own untouched: the next replay starts
+        // from BEFORE again
+        assert_eq!(disk.files[&his], b"AFTER", "his save as his play left it");
+        assert_eq!(disk.files[&lvl], b"HIS LATER PLAY", "his level file");
+        assert_eq!(disk.files[&kept], b"BEFORE", "the kept start");
+        assert_eq!(
+            disk.files[&b"rp-xash/replay.save/quick.sav".to_vec()],
+            b"REPLAYED"
+        );
     }
 
     /// The recording's device: a 16 ms frame, a key every third poll.
@@ -1152,8 +1616,11 @@ mod tests {
         assert_eq!(stream.args().map(|w| w.count()), Some(3));
         TICKS.store(0, Ordering::Relaxed);
         SAID.lock().unwrap().clear();
-        let mut r =
-            Replaying::new(stream, ticks, say).saves(b"/Ports/valve/save", b"rp-xash/sit1.save");
+        let mut r = Replaying::new(stream, ticks, say).saves(
+            b"/Ports/valve/save",
+            b"",
+            b"rp-xash/sit1.save",
+        );
         let replayed = play(&mut r, &maps);
         assert_eq!(replayed, recorded, "every answer the play's");
         assert!(r.left().is_none() && r.done());
@@ -1215,5 +1682,146 @@ mod tests {
         assert_eq!(left.taped, Some(Call::Time));
         let _ = r.now_us();
         assert_eq!(r.map.frames, 1, "the frames up to there stand");
+    }
+
+    /// A played map's load lasts until the game starts its recording,
+    /// whatever quick frames its loading screen draws on the way; a
+    /// demo's map (the attract loop's) loads by the frame rule.
+    #[test]
+    fn a_maps_load_lasts_until_its_recording_starts() {
+        static CLOCK: AtomicU64 = AtomicU64::new(0);
+        fn clock() -> u64 {
+            CLOCK.load(Ordering::Relaxed)
+        }
+        let mut dev = Played { us: 0, polls: 0 };
+        let mut mem = Mem(Vec::new());
+        {
+            let mut t = Taped::new(&mut dev, &mut mem);
+            t.args(&[b"xash"]);
+        }
+        let mut card = Card {
+            tape: mem.0,
+            at: 0,
+            us: 0,
+            opened: Vec::new(),
+        };
+        let mut buf = [0u8; 300];
+        let mut stream = Stream::new(
+            SysFeed {
+                sys: &mut card,
+                fd: 9,
+            },
+            &mut buf,
+        )
+        .expect("a tape");
+        stream.args();
+        let mut r = Replaying::new(stream, clock, quiet).lenient().records(true);
+        let frame = |r: &mut Replaying<'_, '_>, ms: u64| {
+            CLOCK.fetch_add(ms * 1000, Ordering::Relaxed);
+            let _ = r.gfx_frame(&[]);
+        };
+        let _ = r.open(b"/Ports/valve/maps/t0a0.bsp", 0);
+        // the load: long, a quick loading-screen frame, long again
+        for ms in [900, 30, 400, 300, 255] {
+            frame(&mut r, ms);
+        }
+        assert_eq!(
+            (r.map.loads, r.map.frames),
+            (5, 0),
+            "all load, the quick one too"
+        );
+        let _ = r.open(b"valve/rec-1.dem", 1 | rp_hal_cabi::flags::CREATE);
+        // play: a slow frame now is play's
+        for ms in [40, 150, 40] {
+            frame(&mut r, ms);
+        }
+        assert_eq!((r.map.loads, r.map.frames), (5, 3));
+        assert_eq!(r.map.slow_us, 150_000, "a slow frame in play counts");
+        // a demo playing from the pak (no .dem opened): a run of quick
+        // frames is its play, the run's own frames with it
+        let _ = r.open(b"/Ports/valve/maps/hldemo2.bsp", 0);
+        assert_eq!(r.map.frames, 0, "a new map");
+        r.dem_written = false;
+        r.until_dem = true;
+        for ms in [700, 30, 600] {
+            frame(&mut r, ms);
+        }
+        for _ in 0..PLAY_RUN + 5 {
+            frame(&mut r, 20);
+        }
+        assert_eq!((r.map.loads, r.map.frames), (3, PLAY_RUN + 5));
+        assert!(
+            r.map.worst_second.is_none_or(|(n, _)| n > 0),
+            "no second before the play counted as one with no frames"
+        );
+        // a demo playing: its map loads by the frame rule
+        let _ = r.open(b"/Ports/valve/hldemo1.dem", 0);
+        let _ = r.open(b"/Ports/valve/maps/hldemo1.bsp", 0);
+        for ms in [500, 20, 300] {
+            frame(&mut r, ms);
+        }
+        assert_eq!((r.map.loads, r.map.frames), (1, 2));
+    }
+
+    /// R734: a lenient replay keeps to the tape when a load reads the
+    /// clock and the sound more or fewer times than the sitting did, and
+    /// still gives every press where the sitting had it; the clock never
+    /// goes back.
+    #[test]
+    fn a_lenient_replay_keeps_to_the_tape_through_filler_and_never_drops_a_press() {
+        let mut dev = Played { us: 0, polls: 0 };
+        let mut mem = Mem(Vec::new());
+        {
+            let mut t = Taped::new(&mut dev, &mut mem);
+            t.args(&[b"xash"]);
+            play(&mut t, &[(b"c2a1", 9)]);
+        }
+        let mut card = Card {
+            tape: mem.0,
+            at: 0,
+            us: 0,
+            opened: Vec::new(),
+        };
+        let mut buf = [0u8; 300];
+        let mut stream = Stream::new(
+            SysFeed {
+                sys: &mut card,
+                fd: 9,
+            },
+            &mut buf,
+        )
+        .expect("a tape");
+        stream.args();
+        let mut r = Replaying::new(stream, still, quiet).lenient();
+        let _ = r.open(b"/Ports/valve/maps/c2a1.bsp", 0);
+        let (mut presses, mut last) = (0, 0u64);
+        for f in 0..9 {
+            // frame 1: no clock read; frame 2: three; others as taped
+            let reads = match f {
+                1 => 0,
+                2 => 3,
+                _ => 1,
+            };
+            for _ in 0..reads {
+                let t = r.now_us();
+                assert!(t >= last, "the clock never goes back");
+                last = t;
+            }
+            // frame 4: an extra poll and sound read before the taped ones
+            if f == 4 {
+                assert_eq!(r.snd_played().ok(), r.snd_played().ok().or(None));
+                let _ = r.input_poll();
+            }
+            if let Ok(Some(e)) = r.input_poll() {
+                assert_eq!(e.code, 7);
+                presses += 1;
+            }
+            let _ = r.snd_room();
+            let _ = r.snd_write(&[0; 64]);
+            let _ = r.gfx_frame(&[]);
+            assert_eq!(r.left(), None, "frame {f} kept to the tape");
+        }
+        assert_eq!(presses, 3, "every taped press given");
+        assert!(r.tape.skipped >= 1 && r.tape.filled >= 3);
     }
 }

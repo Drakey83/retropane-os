@@ -8718,7 +8718,10 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
             }
             check(&mut s2, &format!("page {page}, scroll step {i}"));
             tap(&mut s2, START);
-            check(&mut s2, &format!("page {page}, scroll step {i}, the Start menu open"));
+            check(
+                &mut s2,
+                &format!("page {page}, scroll step {i}, the Start menu open"),
+            );
         }
         // pulled past the top, held
         s.input(Input::PenDown { x: 240, y: 300 });

@@ -97,6 +97,9 @@ pub struct Frames {
     pub hist: BTreeMap<u32, u64>,
     /// The fewest frames in one second, at its fewest.
     pub worst: Option<u32>,
+    /// Map loads' frames (`rp_port::bench::LOAD_US`), counted apart.
+    pub loads: u64,
+    pub load_ms: u64,
 }
 
 impl Frames {
@@ -104,6 +107,8 @@ impl Frames {
         self.frames += o.frames;
         self.real_ms += o.real_ms;
         self.slow_ms += o.slow_ms;
+        self.loads += o.loads;
+        self.load_ms += o.load_ms;
         for (&ms, &k) in &o.hist {
             *self.hist.entry(ms).or_default() += k;
         }
@@ -160,6 +165,8 @@ pub fn parse_line(line: &str) -> Option<(String, Frames)> {
             "frames" => (f.frames, seen) = (v.parse().ok()?, seen | 1),
             "real_ms" => (f.real_ms, seen) = (v.parse().ok()?, seen | 2),
             "slow_ms" => (f.slow_ms, seen) = (v.parse().ok()?, seen | 4),
+            "loads" => f.loads = v.parse().ok()?,
+            "load_ms" => f.load_ms = v.parse().ok()?,
             "worst" => f.worst = v.split_once('@').and_then(|(n, _)| n.parse().ok()),
             "hist" => {
                 for e in v.split(',').filter(|e| !e.is_empty()) {
@@ -181,12 +188,27 @@ pub fn parse_line(line: &str) -> Option<(String, Frames)> {
 pub struct Tape {
     pub maps: Vec<(String, Frames)>,
     pub whole: Option<Frames>,
+    /// How near the sitting the replay kept: filler records read past and
+    /// filler calls answered without the tape (`None`: not said).
+    pub drift: Option<(u64, u64)>,
 }
 
 /// A results file's lines read.
 #[must_use]
 pub fn parse_tape(text: &str) -> Tape {
     let mut t = Tape::default();
+    for l in text.lines() {
+        let Some(rest) = l.trim().strip_prefix("rp-bench: kept to the tape through ") else {
+            continue;
+        };
+        let nums: Vec<u64> = rest
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if let [skipped, filled] = nums[..] {
+            t.drift = Some((skipped, filled));
+        }
+    }
     for (name, f) in text.lines().filter_map(parse_line) {
         if name.starts_with('(') {
             t.whole = Some(f);
@@ -266,6 +288,13 @@ pub fn report(kit: &str, tapes: &[(String, Tape)], all_maps: &[String]) -> Strin
     let line = "|---:|---:|---:|---:|---:|---:|";
     let _ = writeln!(s, "## The campaign (covered maps)\n");
     let _ = writeln!(s, "{head}\n{line}\n| {} |\n", row(&campaign));
+    let _ = writeln!(
+        s,
+        "Map loads, not counted above (the frames of 100 ms or more after a map's file \
+         opens, until play's first quicker frame): {} frames, {}.\n",
+        campaign.loads,
+        secs(campaign.load_ms)
+    );
     let _ = writeln!(s, "## By chapter\n");
     let _ = writeln!(s, "| chapter {head}\n|---{line}");
     for (c, f) in &by_chapter {
@@ -284,7 +313,11 @@ pub fn report(kit: &str, tapes: &[(String, Tape)], all_maps: &[String]) -> Strin
         let _ = writeln!(s, "| {m} | {} |", row(f));
     }
     let _ = writeln!(s, "\n## By tape\n");
-    let _ = writeln!(s, "| tape | maps | {} \n|---|---{line}", &head[2..]);
+    let _ = writeln!(
+        s,
+        "| tape | maps | {}| kept to the tape |\n|---|---{line}---:|",
+        &head[2..head.len() - 1]
+    );
     for (name, t) in tapes {
         let mut f = Frames::default();
         for (_, m) in &t.maps {
@@ -297,13 +330,16 @@ pub fn report(kit: &str, tapes: &[(String, Tape)], all_maps: &[String]) -> Strin
         };
         let _ = writeln!(
             s,
-            "| {name}{ended} | {} | {} |",
+            "| {name}{ended} | {} | {} | {} |",
             t.maps
                 .iter()
                 .map(|(m, _)| m.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            row(&f)
+            row(&f),
+            t.drift.map_or("not said".to_string(), |(sk, fi)| format!(
+                "{sk} read past, {fi} filled"
+            ))
         );
     }
     if outside.frames > 0 {
@@ -450,7 +486,15 @@ pub fn run(root: &Path, tapes: &[String]) -> Result<(), String> {
         std::fs::write(&a, args(t)).map_err(|e| format!("args.txt: {e}"))?;
         let a = a.display().to_string();
         let img = image.display().to_string();
-        let out = results.join(format!("{t}.fps")).display().to_string();
+        let out_path = results.join(format!("{t}.fps"));
+        // this run's numbers, never the last run's: `get` refuses to write
+        // over a file, and a stale one would be reported as this run's
+        // (2026-12-12: every fetch refused, the old files left in place)
+        if out_path.exists() {
+            std::fs::remove_file(&out_path)
+                .map_err(|e| format!("{}: the last run's results: {e}", out_path.display()))?;
+        }
+        let out = out_path.display().to_string();
         let card_fps = format!("rp-xash/{t}.fps");
         let r = step(root, &["put", &a, &format!("{OWN}/args.txt")], None)
             .and_then(|()| step(root, &["load", &img], Some(LIMIT_SECS + 600)))
@@ -526,6 +570,8 @@ mod tests {
             slow_ms,
             hist: hist.iter().copied().collect(),
             worst: Some(10),
+            loads: 0,
+            load_ms: 0,
         }
     }
 
@@ -563,6 +609,9 @@ mod tests {
         let whole = "rp-bench: (the whole replay) frames=1 real_ms=5 slow_ms=0 fps=200.00 low1=181.81 slow=0.0% hist=5:1";
         assert_eq!(parse_line(whole).unwrap().0, "(the whole replay)");
         assert!(parse_line(&l[..l.len() - 5]).is_none(), "cut in its frames");
+        let with_loads = "rp-bench: c0a0 frames=1 real_ms=5 slow_ms=0 loads=3 load_ms=9100 fps=200.00 low1=181.81 slow=0.0% hist=5:1";
+        let got = parse_line(with_loads).unwrap().1;
+        assert_eq!((got.loads, got.load_ms), (3, 9100));
         assert!(parse_line("rp-bench: c1a0e frames=3 real_ms=1").is_none());
         assert!(parse_line("runner: something else").is_none());
     }

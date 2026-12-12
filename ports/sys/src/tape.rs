@@ -939,6 +939,24 @@ pub struct Stream<'b, F: Feed> {
     /// The tape's offset of the window's first byte (for [`Left::at`]).
     base: usize,
     feed: F,
+    /// Filler calls (the clock, the sound's place and room, a poll with
+    /// no event) the game made more or fewer of than the sitting, skipped
+    /// or answered without the tape ([`Self::lenient`]); counted.
+    lenient: bool,
+    /// Filler records of the tape read past.
+    pub skipped: u32,
+    /// Filler calls answered without the tape.
+    pub filled: u32,
+}
+
+/// What a lenient stream does with the game's call (see [`Stream::lenient`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sync {
+    /// The tape's next record is the call's: read it.
+    Taped,
+    /// A filler call the tape has no record for here: answer it without
+    /// the tape.
+    Fill,
 }
 
 impl<'b, F: Feed> Stream<'b, F> {
@@ -965,7 +983,76 @@ impl<'b, F: Feed> Stream<'b, F> {
             left: None,
             base: 0,
             feed,
+            lenient: false,
+            skipped: 0,
+            filled: 0,
         })
+    }
+
+    /// A replay that keeps to the tape through a game's small differences
+    /// of timing (the whole-campaign test, R734): a map's load reads the
+    /// clock and the sound's place a varying number of times (the card's
+    /// speed, the memory's layout, the screen's pumps), and a strict replay
+    /// left its tape there each time (2026-12-12). Filler records the game
+    /// didn't ask for are read past (the clock's kept, so time goes on as
+    /// taped); filler calls the tape has no record for are answered from
+    /// the last (the clock stands still for them). A press is never read
+    /// past: a poll that held an event, and any other call, still has to
+    /// meet its own record.
+    pub fn lenient(&mut self) {
+        self.lenient = true;
+    }
+
+    /// The tape's next record's call and whether it is filler (`Time`,
+    /// the sound's place, room or write, a poll with no event).
+    fn peek(&mut self) -> Option<(Call, bool)> {
+        self.run(|r| {
+            let (p, us, left) = (r.p, r.last_us, r.left);
+            let c = Call::from_u8(*r.t.get(r.p)?)?;
+            let filler = match c {
+                Call::Time | Call::SndRoom | Call::SndWrite | Call::SndPlayed => true,
+                Call::Poll => matches!(r.poll(), Some(Ok(None))),
+                _ => false,
+            };
+            (r.p, r.last_us, r.left) = (p, us, left);
+            Some((c, filler))
+        })
+    }
+
+    /// Before the game's `call` is answered (lenient only): filler
+    /// records ahead of its own read past; `Fill` if the call is filler
+    /// and its record isn't next.
+    pub fn sync(&mut self, call: Call) -> Sync {
+        if !self.lenient || self.left.is_some() {
+            return Sync::Taped;
+        }
+        // at most a load's worth of filler records read past at once
+        for _ in 0..4096 {
+            match self.peek() {
+                Some((c, _)) if c == call => return Sync::Taped,
+                Some((_, true)) => {
+                    if self.next_record().is_none() {
+                        break;
+                    }
+                    self.skipped += 1;
+                }
+                _ => break,
+            }
+        }
+        if matches!(
+            call,
+            Call::Time | Call::SndRoom | Call::SndWrite | Call::SndPlayed | Call::Poll
+        ) {
+            self.filled += 1;
+            return Sync::Fill;
+        }
+        Sync::Taped
+    }
+
+    /// The last time the tape gave (a filler clock read's answer).
+    #[must_use]
+    pub const fn last_us(&self) -> u64 {
+        self.last_us
     }
 
     /// At least [`RECORD_MAX`] bytes ahead, or all that is left: the read

@@ -123,8 +123,13 @@ mod image {
     /// 192 KiB of names (32 bytes each and 56 KiB of their text); what a
     /// run used is in its log.
     const NAMES_ROOM: usize = 320 * 1024;
-    /// Files a program may have open at once.
-    const HANDLES: usize = 16;
+    /// Files a program may have open at once. The bench build (R734)
+    /// has more: a replay holds its own (the tape, its results, a save
+    /// being copied), and the game must find every handle it had in the
+    /// play (a replay that ran out opened none of `custom.hp2` where the
+    /// play had, and left its tape, 2026-12-12). A play that never ran out
+    /// (its log says so) can't take another path for having more.
+    const HANDLES: usize = if cfg!(feature = "bench") { 24 } else { 16 };
     /// Of the scratch RAM: the program-counter samples of a run asked
     /// for with [`SAMPLE_WORD`] (`rt::start_sampling`): 64 Ki samples, a
     /// minute at [`SAMPLE_HZ`].
@@ -1696,6 +1701,10 @@ mod image {
 
     /// 7h2/7h3: where the game writes its saves (`-rpbase`'s folder).
     const SAVES: &[u8] = b"/rp-xash/game/valve/save";
+    /// A replay's own saves' folder, emptied before each replay (R734: a
+    /// replay that found the level files the last replay wrote took
+    /// another path).
+    const WORK: &[u8] = b"/rp-xash/replay.save";
     /// The word that replays a tape: `-rpreplay <name>` plays
     /// `rp-xash/<name>.rpin` again, timed (ports/sys/src/bench.rs).
     const REPLAY_WORD: &[u8] = b"-rpreplay";
@@ -1708,6 +1717,8 @@ mod image {
     static REPLAY_TEXT: rt::Slot<[u8; ARGS_ROOM]> = rt::Slot::new();
     static REPLAY_WINDOW: rt::Slot<[u8; 4096]> = rt::Slot::new();
     static REPLAYING: rt::Slot<rp_port::bench::Replaying<'static, 'static>> = rt::Slot::new();
+    /// The replay's results file, open from its start to its end (-1: none).
+    static REPLAY_FPS: rt::Global<i32> = rt::Global::new(-1);
     /// The replay's microseconds by the CPU's timer, past its wrap.
     static REPLAY_CLOCK: rt::Global<(u32, u64)> = rt::Global::new((0, 0));
 
@@ -1850,13 +1861,10 @@ mod image {
     fn replay_say(map: &[u8], f: &rp_port::bench::Frames, dev: &mut dyn Sys) {
         let _ = rp_port::bench::line(map, f, false, &mut Out);
         let _ = writeln!(Out);
-        let mut path = [0u8; 64];
-        let n = TAPE_NAME.with(|(b, k)| tape_path(&b[..*k], b".fps", &mut path));
-        let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::APPEND;
-        let Ok(fd) = dev.open(&path[..n], how) else {
-            let _ = writeln!(Out, "runner: -rpreplay: the results file refused");
+        let fd = REPLAY_FPS.with(|f| *f);
+        if fd < 0 {
             return;
-        };
+        }
         let mut buf = [0u8; 2400];
         let mut w = rp_port::bench::Fill {
             buf: &mut buf,
@@ -1866,8 +1874,14 @@ mod image {
         let _ = rp_port::bench::line(map, f, true, &mut w);
         let _ = core::fmt::Write::write_char(&mut w, '\n');
         let len = w.len;
-        let _ = dev.write(fd, &buf[..len]);
-        let _ = dev.close(fd);
+        if let Err(e) = dev.write(fd, &buf[..len]) {
+            let _ = writeln!(Out, "runner: -rpreplay: the results file: {e:?}");
+        }
+        // the whole replay's line is the last: the file closed, whole
+        if map.first() == Some(&b'(') {
+            let _ = dev.close(fd);
+            REPLAY_FPS.with(|f| *f = -1);
+        }
     }
 
     /// The tape is over: the replay's numbers are said; the run ends as a
@@ -1880,6 +1894,47 @@ mod image {
         longest_quiet();
         panel::done(b"The replay is over.|Its numbers are in|the card log.");
         rp_image::finish()
+    }
+
+    /// Every file in `dir` removed (its folders left): a replay's work
+    /// folder made fresh. Listed again until none is left, as removing
+    /// while listing may skip names.
+    fn empty_folder(s: &mut dyn Sys, dir: &[u8]) -> u32 {
+        let mut removed = 0;
+        for _ in 0..16 {
+            let Ok(d) = s.dir_open(dir) else {
+                return removed;
+            };
+            let mut names = [([0u8; 64], 0usize); 16];
+            let mut n = 0;
+            let mut name = [0u8; 64];
+            while let Ok(Some((len, folder))) = s.dir_next(d, &mut name) {
+                let entry = &name[..len.min(64)];
+                if !folder && entry != b"." && entry != b".." && n < names.len() {
+                    names[n].0[..entry.len()].copy_from_slice(entry);
+                    names[n].1 = entry.len();
+                    n += 1;
+                }
+            }
+            let _ = s.close(d);
+            if n == 0 {
+                break;
+            }
+            for (nm, len) in &names[..n] {
+                let mut path = [0u8; 160];
+                let total = dir.len() + 1 + len;
+                if total > path.len() {
+                    continue;
+                }
+                path[..dir.len()].copy_from_slice(dir);
+                path[dir.len()] = b'/';
+                path[dir.len() + 1..total].copy_from_slice(&nm[..*len]);
+                if s.remove(&path[..total]).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 
     /// The game's system for a replay: the tape answering what decides
@@ -1897,12 +1952,16 @@ mod image {
         let mut fps = [0u8; 64];
         let fn_len = tape_path(name, b".fps", &mut fps);
         let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::TRUNCATE;
-        if let Ok(f) = s.open(&fps[..fn_len], how) {
-            let _ = s.close(f);
+        match s.open(&fps[..fn_len], how) {
+            Ok(f) => REPLAY_FPS.with(|v| *v = f),
+            Err(e) => {
+                let _ = writeln!(Out, "runner: -rpreplay: the results file refused ({e:?})");
+            }
         }
-        let Some(to) = saves_to(name) else {
+        let Some(kept) = saves_to(name) else {
             rp_image::fail("R734: the replay's saves' folder set twice")
         };
+        let cleared = empty_folder(s, WORK);
         let Some(window) = REPLAY_WINDOW.put_with(|| [0; 4096]) else {
             rp_image::fail("R734: the replay's window taken twice")
         };
@@ -1911,19 +1970,25 @@ mod image {
         else {
             rp_image::fail("the replay's tape does not start as a tape")
         };
-        if stream.args().is_none() {
+        // a sitting that recorded its play: each map's load ends as the
+        // recording starts
+        let Some(records) = stream.args().map(|mut w| w.any(|word| word == b"-rpdemo")) else {
             rp_image::fail("the replay's tape lost its command line")
-        }
+        };
         let _ = writeln!(
             Out,
-            "runner: -rpreplay: replaying rp-xash/{}.rpin, the saves in {}",
+            "runner: -rpreplay: replaying rp-xash/{}.rpin; its starting saves from {} if kept, the replay's own in {} ({cleared} left by the last replay removed)",
             core::str::from_utf8(name).unwrap_or("?"),
-            core::str::from_utf8(to).unwrap_or("?")
+            core::str::from_utf8(kept).unwrap_or("?"),
+            core::str::from_utf8(WORK).unwrap_or("?")
         );
         REPLAY_CLOCK.with(|c| *c = (rt::ticks(), 0));
         let Some(r) = REPLAYING.put_with(|| {
             rp_port::bench::Replaying::new(stream, replay_us, replay_say)
-                .saves(SAVES, to)
+                .lenient()
+                .records(records)
+                .results(Some(REPLAY_FPS.with(|v| *v)).filter(|&f| f >= 0))
+                .saves(SAVES, kept, WORK)
                 .stop_at_end(replay_over)
         }) else {
             rp_image::fail("R734: the replay set up twice")
