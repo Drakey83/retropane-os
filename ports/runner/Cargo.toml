@@ -15,6 +15,9 @@ c = []
 # Game Mode's game under the OS (os-build.md O4c-6): the HAL's and the
 # board's `user` builds, linked as a user image (hal/user/user.x) that
 # `cargo xtask` packages as a PE, its modules in the large region.
+# The bare timed build of the whole-campaign test (R734, `cargo xtask
+# hl-campaign`): its own files in `rp-bench`, the OS's hand-over left alone.
+bench = []
 os = [
     "rp-image/user",
     "rp-hal-pxa27x/user",

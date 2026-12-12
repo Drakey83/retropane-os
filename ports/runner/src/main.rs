@@ -42,6 +42,16 @@
 /// image's flash once RetroPane is installed: ADR-0039 rule 8). The card
 /// is shared: nothing is written outside it by the runner itself.
 pub const FOLDER: &str = "rp-xash";
+/// Where this build's own files are: its modules (linked for its pool),
+/// its `args.txt`, its lock and SRAM lists. The bare bench build
+/// (`cargo xtask hl-campaign`, R734) keeps its own in `rp-bench`, so the
+/// owner's Game Mode kit in [`FOLDER`] is never touched by a timed run;
+/// the game's data, the tapes and the results stay in [`FOLDER`].
+pub const OWN: &str = if cfg!(feature = "bench") {
+    "rp-bench"
+} else {
+    FOLDER
+};
 /// The program module the test image starts.
 pub const PROGRAM: &str = "engine.rpm";
 /// Printed first: what this image is.
@@ -91,7 +101,7 @@ mod image {
     use rp_touch_cal::{Calibration, Sample};
 
     use super::panel;
-    use super::{BANNER, FOLDER, PROGRAM};
+    use super::{BANNER, FOLDER, OWN, PROGRAM};
 
     rp_image::entry!(main);
 
@@ -1481,7 +1491,11 @@ mod image {
         };
         let stream = HS_STREAM.put_with(move || stream)?;
         let hs = HEADSET.put_with(move || {
-            Headset::new(sound, line, h, stream, hold, rt::hand_back).expect("44.1 kHz stream")
+            let mut hs =
+                Headset::new(sound, line, h, stream, hold, rt::hand_back).expect("44.1 kHz stream");
+            // R731: where the headset's time goes, by the CPU's timer
+            hs.clock = Some((rt::ticks, TICKS_1MS));
+            hs
         })?;
         let _ = writeln!(
             uart,
@@ -1657,7 +1671,12 @@ mod image {
             let Some(sys) = s.take() else {
                 rp_image::fail("R624: the tape's system taken twice")
             };
-            rp_port::tape::Taped::new(sys, rp_port::tape::FileOut::new(fd))
+            let t = rp_port::tape::Taped::new(sys, rp_port::tape::FileOut::new(fd));
+            // 7h2: each save the sitting starts from kept beside its tape
+            match saves_to(name) {
+                Some(to) => t.keeping_saves(SAVES, to),
+                None => t,
+            }
         });
         match (taped, s) {
             (Some(t), _) => {
@@ -1673,6 +1692,243 @@ mod image {
             (None, Some(s)) => Err(s),
             (None, None) => rp_image::fail("R624: the tape's system lost"),
         }
+    }
+
+    /// 7h2/7h3: where the game writes its saves (`-rpbase`'s folder).
+    const SAVES: &[u8] = b"/rp-xash/game/valve/save";
+    /// The word that replays a tape: `-rpreplay <name>` plays
+    /// `rp-xash/<name>.rpin` again, timed (ports/sys/src/bench.rs).
+    const REPLAY_WORD: &[u8] = b"-rpreplay";
+    /// The tape's name (a replay's or a recording's) and its saves' folder
+    /// (`/rp-xash/<name>.save`).
+    static TAPE_NAME: rt::Global<([u8; 40], usize)> = rt::Global::new(([0; 40], 0));
+    static SAVES_TO: rt::Slot<([u8; 64], usize)> = rt::Slot::new();
+    /// The replay's start of its tape (its command line) and its window.
+    static REPLAY_HEAD: rt::Slot<[u8; ARGS_ROOM]> = rt::Slot::new();
+    static REPLAY_TEXT: rt::Slot<[u8; ARGS_ROOM]> = rt::Slot::new();
+    static REPLAY_WINDOW: rt::Slot<[u8; 4096]> = rt::Slot::new();
+    static REPLAYING: rt::Slot<rp_port::bench::Replaying<'static, 'static>> = rt::Slot::new();
+    /// The replay's microseconds by the CPU's timer, past its wrap.
+    static REPLAY_CLOCK: rt::Global<(u32, u64)> = rt::Global::new((0, 0));
+
+    /// The word after `word` on the command line, if it is a tape's name
+    /// (1 to 40 bytes, no folder).
+    fn tape_name<'w>(args: &[&'w core::ffi::CStr], word: &[u8]) -> Option<&'w [u8]> {
+        args.iter()
+            .position(|a| a.to_bytes() == word)
+            .and_then(|at| args.get(at + 1))
+            .map(|n| n.to_bytes())
+            .filter(|n| !n.is_empty() && n.len() <= 40 && !n.contains(&b'/'))
+    }
+
+    /// `rp-xash/<name><ext>` into `path`.
+    fn tape_path(name: &[u8], ext: &[u8], path: &mut [u8; 64]) -> usize {
+        let mut n = 0;
+        for part in [FOLDER.as_bytes(), b"/", name, ext] {
+            path[n..n + part.len()].copy_from_slice(part);
+            n += part.len();
+        }
+        n
+    }
+
+    /// The tape's saves' folder, `/rp-xash/<name>.save`, made once.
+    fn saves_to(name: &[u8]) -> Option<&'static [u8]> {
+        let kept = SAVES_TO.put_with(|| {
+            let mut p = [0u8; 64];
+            let mut n = 0;
+            for part in [b"/".as_slice(), FOLDER.as_bytes(), b"/", name, b".save"] {
+                p[n..n + part.len()].copy_from_slice(part);
+                n += part.len();
+            }
+            (p, n)
+        })?;
+        let (p, n) = kept;
+        Some(&p[..*n])
+    }
+
+    /// 7h3: a replay asked for (`-rpreplay <name>`): the command line the
+    /// tape was recorded with put in place of the card's, so the game
+    /// starts as it did (`-rpdemo`'s demo renamed `replay-<name>`, so the
+    /// engine does the same work and the owner's demo is never written
+    /// over); the card's own words (`-rpreplay`, `-rpvol`) after it.
+    /// `false`: no replay asked; a tape asked for and not there stops the
+    /// run (a replay never plays as a game would).
+    fn replay_words(
+        files: &mut Files<'static, Disk, HANDLES>,
+        args: &mut [&'static core::ffi::CStr; rp_hal_cabi::ARGS],
+        arg_count: &mut usize,
+    ) -> bool {
+        let Some(name) = tape_name(&args[..*arg_count], REPLAY_WORD) else {
+            return false;
+        };
+        TAPE_NAME.with(|(b, n)| {
+            b[..name.len()].copy_from_slice(name);
+            *n = name.len();
+        });
+        let mut path = [0u8; 64];
+        let n = tape_path(name, b".rpin", &mut path);
+        let (Some(head), Some(text)) = (
+            REPLAY_HEAD.put_with(|| [0; ARGS_ROOM]),
+            REPLAY_TEXT.put_with(|| [0; ARGS_ROOM]),
+        ) else {
+            rp_image::fail("R734: the replay's buffers taken twice")
+        };
+        let Ok(fd) = files.open(&path[..n]) else {
+            let _ = writeln!(
+                Out,
+                "runner: -rpreplay: {} is not on the card",
+                core::str::from_utf8(&path[..n]).unwrap_or("?")
+            );
+            rp_image::fail("the replay's tape is not on the card")
+        };
+        let got = files.read(fd, head).unwrap_or(0);
+        let _ = files.close(fd);
+        let head: &'static [u8] = &head[..got];
+        let Some(words) = rp_port::tape::Replay::new(head).and_then(|mut r| r.args()) else {
+            rp_image::fail("the replay's tape has no command line")
+        };
+        // the tape's words after the program's name, NUL after each
+        let mut at = 0;
+        let mut renamed = false;
+        let mut fits = true;
+        for (k, w) in words.enumerate() {
+            if k == 0 {
+                continue;
+            }
+            let pre: &[u8] = if renamed { b"replay-" } else { b"" };
+            renamed = w == b"-rpdemo";
+            if at + pre.len() + w.len() + 1 > ARGS_ROOM - 1 {
+                fits = false;
+                break;
+            }
+            text[at..at + pre.len()].copy_from_slice(pre);
+            at += pre.len();
+            text[at..at + w.len()].copy_from_slice(w);
+            at += w.len();
+            text[at] = 0;
+            at += 1;
+        }
+        if !fits {
+            rp_image::fail("the replay's command line is longer than the runner holds")
+        }
+        // the card's words kept, then the tape's in front of them
+        let mut own = [c""; rp_hal_cabi::ARGS];
+        let extra = *arg_count - ARGS.len();
+        own[..extra].copy_from_slice(&args[ARGS.len()..*arg_count]);
+        let text: &'static [u8] = text;
+        let Some(count) = add_words(&text[..=at], args, ARGS.len()) else {
+            rp_image::fail("the replay's command line has more words than the runner holds")
+        };
+        if count + extra > args.len() {
+            rp_image::fail("the replay's command line has more words than the runner holds")
+        }
+        args[count..count + extra].copy_from_slice(&own[..extra]);
+        *arg_count = count + extra;
+        let _ = write!(Out, "runner: -rpreplay: the tape's command line:");
+        for a in &args[ARGS.len()..count] {
+            let _ = write!(Out, " {}", a.to_str().unwrap_or("?"));
+        }
+        let _ = writeln!(Out);
+        true
+    }
+
+    /// The replay's clock: the CPU's timer in microseconds, carried past
+    /// the 32-bit counter's wrap (a sitting runs for hours; the counter
+    /// wraps in 22 minutes). Read every frame, so no wrap is missed.
+    fn replay_us() -> u64 {
+        let now = ticks();
+        REPLAY_CLOCK.with(|(last, total)| {
+            *total += u64::from(now.wrapping_sub(*last));
+            *last = now;
+            *total * 1000 / u64::from(TICKS_1MS)
+        })
+    }
+
+    /// A stretch of the replay timed: its line in the card log, and with
+    /// its frames into `rp-xash/<name>.fps` (what `cargo xtask hl-campaign`
+    /// reads back).
+    fn replay_say(map: &[u8], f: &rp_port::bench::Frames, dev: &mut dyn Sys) {
+        let _ = rp_port::bench::line(map, f, false, &mut Out);
+        let _ = writeln!(Out);
+        let mut path = [0u8; 64];
+        let n = TAPE_NAME.with(|(b, k)| tape_path(&b[..*k], b".fps", &mut path));
+        let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::APPEND;
+        let Ok(fd) = dev.open(&path[..n], how) else {
+            let _ = writeln!(Out, "runner: -rpreplay: the results file refused");
+            return;
+        };
+        let mut buf = [0u8; 2400];
+        let mut w = rp_port::bench::Fill {
+            buf: &mut buf,
+            len: 0,
+            cut: false,
+        };
+        let _ = rp_port::bench::line(map, f, true, &mut w);
+        let _ = core::fmt::Write::write_char(&mut w, '\n');
+        let len = w.len;
+        let _ = dev.write(fd, &buf[..len]);
+        let _ = dev.close(fd);
+    }
+
+    /// The tape is over: the replay's numbers are said; the run ends as a
+    /// program's own end does.
+    fn replay_over() -> ! {
+        let _ = writeln!(
+            Out,
+            "\nrunner: -rpreplay: the tape is over, the replay ended"
+        );
+        longest_quiet();
+        panel::done(b"The replay is over.|Its numbers are in|the card log.");
+        rp_image::finish()
+    }
+
+    /// The game's system for a replay: the tape answering what decides
+    /// the play, the device doing the work, each frame timed; the saves
+    /// read and written in the tape's own folder.
+    fn replay(s: &'static mut dyn Sys) -> &'static mut dyn Sys {
+        let mut path = [0u8; 64];
+        let (name, k) = TAPE_NAME.with(|v| *v);
+        let name = &name[..k];
+        let n = tape_path(name, b".rpin", &mut path);
+        let Ok(fd) = s.open(&path[..n], 0) else {
+            rp_image::fail("the replay's tape is gone from the card")
+        };
+        // its results file begun empty: a replay's numbers are its own
+        let mut fps = [0u8; 64];
+        let fn_len = tape_path(name, b".fps", &mut fps);
+        let how = 1 | rp_hal_cabi::flags::CREATE | rp_hal_cabi::flags::TRUNCATE;
+        if let Ok(f) = s.open(&fps[..fn_len], how) {
+            let _ = s.close(f);
+        }
+        let Some(to) = saves_to(name) else {
+            rp_image::fail("R734: the replay's saves' folder set twice")
+        };
+        let Some(window) = REPLAY_WINDOW.put_with(|| [0; 4096]) else {
+            rp_image::fail("R734: the replay's window taken twice")
+        };
+        let Some(mut stream) =
+            rp_port::tape::Stream::new(rp_port::bench::SysFeed { sys: s, fd }, window)
+        else {
+            rp_image::fail("the replay's tape does not start as a tape")
+        };
+        if stream.args().is_none() {
+            rp_image::fail("the replay's tape lost its command line")
+        }
+        let _ = writeln!(
+            Out,
+            "runner: -rpreplay: replaying rp-xash/{}.rpin, the saves in {}",
+            core::str::from_utf8(name).unwrap_or("?"),
+            core::str::from_utf8(to).unwrap_or("?")
+        );
+        REPLAY_CLOCK.with(|c| *c = (rt::ticks(), 0));
+        let Some(r) = REPLAYING.put_with(|| {
+            rp_port::bench::Replaying::new(stream, replay_us, replay_say)
+                .saves(SAVES, to)
+                .stop_at_end(replay_over)
+        }) else {
+            rp_image::fail("R734: the replay set up twice")
+        };
+        r
     }
 
     /// A C `exit()`: the program's own end, said on the serial line. A
@@ -1721,7 +1977,7 @@ mod image {
         // The names first: the listing holds a handle of its own.
         let mut found = [([0u8; 32], 0usize); 8];
         let mut count = 0;
-        let Ok(dir) = s.dir_open(FOLDER.as_bytes()) else {
+        let Ok(dir) = s.dir_open(OWN.as_bytes()) else {
             return;
         };
         let mut name = [0u8; 64];
@@ -2212,29 +2468,29 @@ mod image {
         // Where the set of modules ends, from the program's own header:
         // the C heap is the pool from there.
         let mut path = [0u8; 64];
-        let len = FOLDER.len() + 1 + PROGRAM.len();
-        path[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
-        path[FOLDER.len()] = b'/';
-        path[FOLDER.len() + 1..len].copy_from_slice(PROGRAM.as_bytes());
+        let len = OWN.len() + 1 + PROGRAM.len();
+        path[..OWN.len()].copy_from_slice(OWN.as_bytes());
+        path[OWN.len()] = b'/';
+        path[OWN.len() + 1..len].copy_from_slice(PROGRAM.as_bytes());
         let Ok(fd) = files.open(&path[..len]) else {
-            let _ = writeln!(uart, "runner: {FOLDER}/{PROGRAM} is not on the card");
+            let _ = writeln!(uart, "runner: {OWN}/{PROGRAM} is not on the card");
             rp_image::fail("the program's module is not on the card")
         };
         // The rest of the command line, if the card has one.
         let mut args = [c""; rp_hal_cabi::ARGS];
         args[..ARGS.len()].copy_from_slice(&ARGS);
         let mut arg_count = ARGS.len();
-        let alen = FOLDER.len() + 1 + ARGS_FILE.len();
+        let alen = OWN.len() + 1 + ARGS_FILE.len();
         let mut apath = [0u8; 64];
-        apath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
-        apath[FOLDER.len()] = b'/';
-        apath[FOLDER.len() + 1..alen].copy_from_slice(ARGS_FILE.as_bytes());
+        apath[..OWN.len()].copy_from_slice(OWN.as_bytes());
+        apath[OWN.len()] = b'/';
+        apath[OWN.len() + 1..alen].copy_from_slice(ARGS_FILE.as_bytes());
         // The I-cache lock list (`lock_icache`), if the kit has one.
-        let llen = FOLDER.len() + 1 + LOCK_FILE.len();
+        let llen = OWN.len() + 1 + LOCK_FILE.len();
         let mut lpath = [0u8; 64];
-        lpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
-        lpath[FOLDER.len()] = b'/';
-        lpath[FOLDER.len() + 1..llen].copy_from_slice(LOCK_FILE.as_bytes());
+        lpath[..OWN.len()].copy_from_slice(OWN.as_bytes());
+        lpath[OWN.len()] = b'/';
+        lpath[OWN.len() + 1..llen].copy_from_slice(LOCK_FILE.as_bytes());
         if let Ok(lfd) = files.open(&lpath[..llen]) {
             let mut raw = [0u8; 8 * LOCK_RANGES];
             let got = files.read(lfd, &mut raw).unwrap_or(0);
@@ -2252,11 +2508,11 @@ mod image {
             );
         }
         // The SRAM's ranges (`sram_map`), if the kit has them.
-        let slen = FOLDER.len() + 1 + SRAM_FILE.len();
+        let slen = OWN.len() + 1 + SRAM_FILE.len();
         let mut spath = [0u8; 64];
-        spath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
-        spath[FOLDER.len()] = b'/';
-        spath[FOLDER.len() + 1..slen].copy_from_slice(SRAM_FILE.as_bytes());
+        spath[..OWN.len()].copy_from_slice(OWN.as_bytes());
+        spath[OWN.len()] = b'/';
+        spath[OWN.len() + 1..slen].copy_from_slice(SRAM_FILE.as_bytes());
         if let Ok(sfd) = files.open(&spath[..slen]) {
             let mut raw = [0u8; 8 * SRAM_RANGES];
             let got = files.read(sfd, &mut raw).unwrap_or(0);
@@ -2314,7 +2570,9 @@ mod image {
         dpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
         dpath[FOLDER.len()] = b'/';
         dpath[FOLDER.len() + 1..dlen].copy_from_slice(DEMO_FILE.as_bytes());
-        if let Ok(dfd) = files.open(&dpath[..dlen])
+        // (never by the bench build: the OS's hand-over is the owner's game's)
+        if !cfg!(feature = "bench")
+            && let Ok(dfd) = files.open(&dpath[..dlen])
             && let Some(text) = DEMO_TEXT.put_with(|| [0; DEMO_ROOM])
         {
             let n = files.read(dfd, &mut text[..DEMO_ROOM - 1]).unwrap_or(0);
@@ -2354,6 +2612,8 @@ mod image {
                 }
             }
         }
+        // 7h3: a replay runs the tape's own command line.
+        let replaying = replay_words(&mut files, &mut args, &mut arg_count);
         panel::foot(|c| {
             let _ = write!(c, "Asked:");
             for a in &args[1..arg_count] {
@@ -2443,7 +2703,7 @@ mod image {
         });
         s.set_modules(Library {
             modules: Modules::new(modules, module::POOL, identity),
-            folder: FOLDER.as_bytes(),
+            folder: OWN.as_bytes(),
             fit,
             hint: code_hint,
         });
@@ -2952,9 +3212,13 @@ mod image {
             || args[..arg_count]
                 .iter()
                 .any(|a| a.to_bytes() == SAMPLE_WORD);
-        let sys: &'static mut dyn Sys = match tape(s, &args[..arg_count]) {
-            Ok(t) => t,
-            Err(s) => s,
+        let sys: &'static mut dyn Sys = if replaying {
+            replay(s)
+        } else {
+            match tape(s, &args[..arg_count]) {
+                Ok(t) => t,
+                Err(s) => s,
+            }
         };
         rp_hal_cabi::start(sys, exit);
         if sampling {

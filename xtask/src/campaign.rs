@@ -1,0 +1,604 @@
+//! `cargo xtask hl-campaign`: the whole-campaign test (the roadmap's 7h4 and
+//! 7h5, R734; design/hl-campaign-test.md). The owner's own play of Half-Life,
+//! taped as he played it (R624's `.rpin`), replayed on the X51v with the
+//! whole game running and timed frame by frame (`rp_port::bench`), then
+//! added up map by map, chapter by chapter and for the campaign.
+//!
+//! - `cargo xtask hl-campaign build`: the bench build of the runner (its own
+//!   files in `rp-bench` on the card, so the owner's Game Mode kit in
+//!   `rp-xash` is never touched) and its modules, linked for the bare pool,
+//!   with the commands that put them on the card.
+//! - `cargo xtask hl-campaign run [tape ...]`: each tape replayed in turn,
+//!   unattended (the loader up): its `args.txt` put, the runner loaded, the
+//!   tape's results (`rp-xash/<tape>.fps`) fetched. No tape named: every
+//!   `.rpin` the card's `rp-xash` holds.
+//! - `cargo xtask hl-campaign report`: the results added up into
+//!   `docs/reports/hl-campaign/<kit>.md`, beside the last kit's.
+//!
+//! Iterate: Xash's `timedemo` and reviewers' benchmarks time a demo of the
+//! server's messages (no AI, physics or scripted scenes) or one stretch of
+//! play that can't be run twice, and report one average. Ours replays the
+//! owner's real play exactly with the whole game running, on the device, and
+//! reports the average, the 1% low and the time under 20 fps worked from
+//! every frame (a chapter's 1% low from its frames, never an average of its
+//! maps'), and says which campaign maps no tape covers.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The kit's folder.
+pub const DIR: &str = "target/hl-campaign";
+/// The bench build's own folder on the card (`rp_port_runner::OWN`).
+pub const OWN: &str = "rp-bench";
+/// The runner's image for the loader.
+pub const IMAGE: &str = "rp-port-runner-bench.bin";
+/// How long a replay may run before the runner ends it (s): a sitting's
+/// tape and its maps' loads.
+const LIMIT_SECS: u32 = 3600;
+
+/// The campaign's chapters, each by the maps' names it starts with, in
+/// play order (longest prefix wins: `c2a4d` is Questionable Ethics, `c2a4`
+/// Residue Processing).
+const CHAPTERS: &[(&str, &[&str])] = &[
+    ("Black Mesa Inbound", &["c0a0"]),
+    ("Anomalous Materials", &["c1a0"]),
+    ("Unforeseen Consequences", &["c1a1"]),
+    ("Office Complex", &["c1a2"]),
+    ("\"We've Got Hostiles\"", &["c1a3"]),
+    ("Blast Pit", &["c1a4"]),
+    ("Power Up", &["c2a1"]),
+    ("On A Rail", &["c2a2"]),
+    ("Apprehension", &["c2a3"]),
+    ("Residue Processing", &["c2a4", "c2a4a", "c2a4b", "c2a4c"]),
+    ("Questionable Ethics", &["c2a4d", "c2a4e", "c2a4f", "c2a4g"]),
+    ("Surface Tension", &["c2a5"]),
+    ("\"Forget About Freeman!\"", &["c3a1"]),
+    ("Lambda Core", &["c3a2"]),
+    ("Xen", &["c4a1"]),
+    ("Gonarch's Lair", &["c4a2"]),
+    (
+        "Interloper",
+        &["c4a1a", "c4a1b", "c4a1c", "c4a1d", "c4a1e", "c4a1f"],
+    ),
+    ("Nihilanth", &["c4a3"]),
+    ("Endgame", &["c5a1"]),
+];
+
+/// A map's chapter, or `None` for a map outside the campaign.
+#[must_use]
+pub fn chapter(map: &str) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for &(name, prefixes) in CHAPTERS {
+        for p in prefixes {
+            if map.starts_with(p) && best.is_none_or(|(_, len)| p.len() > len) {
+                best = Some((name, p.len()));
+            }
+        }
+    }
+    best.map(|(n, _)| n)
+}
+
+/// A campaign map: `c` and a digit, `a` and a digit (`c2a5f`).
+#[must_use]
+pub fn is_campaign(map: &str) -> bool {
+    let b = map.as_bytes();
+    b.len() >= 4 && b[0] == b'c' && b[1].is_ascii_digit() && b[2] == b'a' && b[3].is_ascii_digit()
+}
+
+/// Frames timed: what a result line holds, added up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frames {
+    pub frames: u64,
+    pub real_ms: u64,
+    pub slow_ms: u64,
+    /// Frames by whole millisecond.
+    pub hist: BTreeMap<u32, u64>,
+    /// The fewest frames in one second, at its fewest.
+    pub worst: Option<u32>,
+}
+
+impl Frames {
+    pub fn add(&mut self, o: &Frames) {
+        self.frames += o.frames;
+        self.real_ms += o.real_ms;
+        self.slow_ms += o.slow_ms;
+        for (&ms, &k) in &o.hist {
+            *self.hist.entry(ms).or_default() += k;
+        }
+        self.worst = match (self.worst, o.worst) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
+    /// Frames a second (hundredths).
+    #[must_use]
+    pub fn fps_x100(&self) -> u64 {
+        (self.frames * 100_000)
+            .checked_div(self.real_ms)
+            .unwrap_or(0)
+    }
+
+    /// The 1% low (hundredths): the slowest 1% of frames' average rate,
+    /// each at its millisecond's middle (as `rp_port::bench::Frames`).
+    #[must_use]
+    pub fn low1_x100(&self) -> u64 {
+        let want = self.frames.div_ceil(100).max(1);
+        let (mut n, mut us) = (0u64, 0u64);
+        for (&ms, &k) in self.hist.iter().rev() {
+            let take = k.min(want - n);
+            n += take;
+            us += take * (u64::from(ms) * 1000 + 500);
+            if n >= want {
+                break;
+            }
+        }
+        (n * 100_000_000).checked_div(us).unwrap_or(0)
+    }
+
+    /// The share of real time under 20 fps (tenths of a percent).
+    #[must_use]
+    pub fn slow_permille(&self) -> u64 {
+        (self.slow_ms * 1000).checked_div(self.real_ms).unwrap_or(0)
+    }
+}
+
+/// One result line (`rp-bench: <name> frames=..`): its stretch's name and
+/// frames; `None` for any other line or one cut short.
+#[must_use]
+pub fn parse_line(line: &str) -> Option<(String, Frames)> {
+    let rest = line.trim().strip_prefix("rp-bench: ")?;
+    let at = rest.find(" frames=")?;
+    let name = rest[..at].to_string();
+    let mut f = Frames::default();
+    let mut seen = 0;
+    for kv in rest[at + 1..].split_whitespace() {
+        let (k, v) = kv.split_once('=')?;
+        match k {
+            "frames" => (f.frames, seen) = (v.parse().ok()?, seen | 1),
+            "real_ms" => (f.real_ms, seen) = (v.parse().ok()?, seen | 2),
+            "slow_ms" => (f.slow_ms, seen) = (v.parse().ok()?, seen | 4),
+            "worst" => f.worst = v.split_once('@').and_then(|(n, _)| n.parse().ok()),
+            "hist" => {
+                for e in v.split(',').filter(|e| !e.is_empty()) {
+                    let (ms, k) = e.split_once(':')?;
+                    f.hist.insert(ms.parse().ok()?, k.parse().ok()?);
+                }
+                seen |= 8;
+            }
+            _ => {}
+        }
+    }
+    // a line with its frames whole: every count, and the frames themselves
+    (seen == 15 && f.hist.values().sum::<u64>() == f.frames).then_some((name, f))
+}
+
+/// What a tape's results file says: each map's frames in play order, and
+/// the whole replay's.
+#[derive(Debug, Default)]
+pub struct Tape {
+    pub maps: Vec<(String, Frames)>,
+    pub whole: Option<Frames>,
+}
+
+/// A results file's lines read.
+#[must_use]
+pub fn parse_tape(text: &str) -> Tape {
+    let mut t = Tape::default();
+    for (name, f) in text.lines().filter_map(parse_line) {
+        if name.starts_with('(') {
+            t.whole = Some(f);
+        } else {
+            t.maps.push((name, f));
+        }
+    }
+    t
+}
+
+/// The report for one kit: every tape, map, chapter and the campaign, and
+/// the campaign maps no tape covers (`all_maps`: the owner's maps folder).
+#[must_use]
+pub fn report(kit: &str, tapes: &[(String, Tape)], all_maps: &[String]) -> String {
+    let mut by_map: BTreeMap<String, Frames> = BTreeMap::new();
+    let mut by_chapter: Vec<(&str, Frames)> = Vec::new();
+    let mut campaign = Frames::default();
+    let mut outside = Frames::default();
+    for (_, t) in tapes {
+        for (map, f) in &t.maps {
+            by_map.entry(map.clone()).or_default().add(f);
+            match chapter(map) {
+                Some(c) => {
+                    campaign.add(f);
+                    match by_chapter.iter_mut().find(|(n, _)| *n == c) {
+                        Some((_, cf)) => cf.add(f),
+                        None => by_chapter.push((c, f.clone())),
+                    }
+                }
+                None => outside.add(f),
+            }
+        }
+    }
+    let order = |c: &str| CHAPTERS.iter().position(|(n, _)| *n == c).unwrap_or(99);
+    by_chapter.sort_by_key(|(c, _)| order(c));
+    let row = |f: &Frames| {
+        format!(
+            "{} | {}.{:02} | {}.{:02} | {}.{}% | {} | {}",
+            f.frames,
+            f.fps_x100() / 100,
+            f.fps_x100() % 100,
+            f.low1_x100() / 100,
+            f.low1_x100() % 100,
+            f.slow_permille() / 10,
+            f.slow_permille() % 10,
+            f.worst.map_or("-".into(), |w| w.to_string()),
+            secs(f.real_ms)
+        )
+    };
+    let covered: Vec<&String> = all_maps
+        .iter()
+        .filter(|m| is_campaign(m) && by_map.contains_key(*m))
+        .collect();
+    let missing: Vec<&String> = all_maps
+        .iter()
+        .filter(|m| is_campaign(m) && !by_map.contains_key(*m))
+        .collect();
+    let total = all_maps.iter().filter(|m| is_campaign(m)).count();
+    let mut s = String::new();
+    let _ = writeln!(s, "# Half-Life's whole-campaign test, kit {kit}\n");
+    let _ = writeln!(
+        s,
+        "The owner's own play, taped as he played it, replayed on the X51v with the \
+         whole game running and every frame timed by the CPU's timer \
+         (design/hl-campaign-test.md; `cargo xtask hl-campaign`). The average is all \
+         frames over all real time; the 1% low is the slowest 1% of frames' rate, worked \
+         from the frames themselves; \"under 20\" is the share of real time spent in frames \
+         slower than 20 fps; \"worst s\" is the fewest frames drawn in one second.\n"
+    );
+    let _ = writeln!(
+        s,
+        "**Coverage: {} of the {total} campaign maps in the owner's game.** \
+         The campaign's numbers are for the covered maps only, not the whole game.\n",
+        covered.len()
+    );
+    let head = "| frames | average fps | 1% low | under 20 | worst s | time |";
+    let line = "|---:|---:|---:|---:|---:|---:|";
+    let _ = writeln!(s, "## The campaign (covered maps)\n");
+    let _ = writeln!(s, "{head}\n{line}\n| {} |\n", row(&campaign));
+    let _ = writeln!(s, "## By chapter\n");
+    let _ = writeln!(s, "| chapter {head}\n|---{line}");
+    for (c, f) in &by_chapter {
+        let _ = writeln!(s, "| {c} | {} |", row(f));
+    }
+    let _ = writeln!(s, "\n## By map\n");
+    let _ = writeln!(s, "| map {head}\n|---{line}");
+    let mut maps: Vec<(&String, &Frames)> = by_map.iter().collect();
+    maps.sort_by_key(|(m, _)| {
+        (
+            chapter(m).map_or(99, order),
+            all_maps.iter().position(|a| a == *m).unwrap_or(usize::MAX),
+        )
+    });
+    for (m, f) in maps {
+        let _ = writeln!(s, "| {m} | {} |", row(f));
+    }
+    let _ = writeln!(s, "\n## By tape\n");
+    let _ = writeln!(s, "| tape | maps | {} \n|---|---{line}", &head[2..]);
+    for (name, t) in tapes {
+        let mut f = Frames::default();
+        for (_, m) in &t.maps {
+            f.add(m);
+        }
+        let ended = if t.whole.is_some() {
+            ""
+        } else {
+            " (no end line: cut short)"
+        };
+        let _ = writeln!(
+            s,
+            "| {name}{ended} | {} | {} |",
+            t.maps
+                .iter()
+                .map(|(m, _)| m.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            row(&f)
+        );
+    }
+    if outside.frames > 0 {
+        let _ = writeln!(
+            s,
+            "\nOutside the campaign (menus' maps, the Hazard Course): {} frames, not counted above.",
+            outside.frames
+        );
+    }
+    let _ = writeln!(
+        s,
+        "\n## Not covered yet\n\n{}",
+        if missing.is_empty() {
+            "None: every campaign map is on a tape.".to_string()
+        } else {
+            missing
+                .iter()
+                .map(|m| m.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    s
+}
+
+fn secs(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The kit laid out: the runner's image and its card files (`rp-bench`).
+///
+/// # Errors
+/// A file could not be written.
+pub fn lay_out(
+    root: &Path,
+    runner: &Path,
+    modules: &[(String, Vec<u8>)],
+) -> Result<PathBuf, String> {
+    let dir = root.join(DIR);
+    let card = dir.join("card");
+    let _ = std::fs::remove_dir_all(&card);
+    std::fs::create_dir_all(card.join(OWN)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let image = dir.join(IMAGE);
+    crate::sdkit::raw_binary(runner, &image)?;
+    let elf = dir.join("elf");
+    std::fs::create_dir_all(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+    std::fs::copy(runner, elf.join("rp-port-runner-bench"))
+        .map_err(|e| format!("{}: {e}", runner.display()))?;
+    let mut list = String::from(
+        "The whole-campaign test's bench kit (cargo xtask hl-campaign build).\n\
+         Its own files go into rp-bench on the SD card; the game's data, the tapes and\n\
+         the results stay in rp-xash. No sram.bin and no lock.bin: Game Mode has\n\
+         neither, so the bench runs the game as the owner plays it.\n\n\
+         Through the loader's drive mode (cargo xtask drive rw), then each checked:\n\n",
+    );
+    let mut sums = String::new();
+    for (name, bytes) in modules {
+        let path = card.join(OWN).join(name);
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = writeln!(
+            list,
+            "  copy {} to the X51V SD drive as {OWN}/{name}",
+            path.display()
+        );
+        let _ = writeln!(
+            sums,
+            "  cargo xtask hash {OWN}/{name}   (expect {})",
+            String::from_utf8_lossy(&rp_crypto::hex(&rp_crypto::Sha256::digest(bytes)))
+        );
+    }
+    let _ = write!(
+        list,
+        "{sums}  cargo xtask drive off\n\nThen: cargo xtask hl-campaign run [tape ...]\n"
+    );
+    std::fs::write(dir.join("kit.txt"), &list).map_err(|e| format!("kit.txt: {e}"))?;
+    eprint!("{list}");
+    Ok(image)
+}
+
+/// The words a replay runs with (the bench's `args.txt`): the tape's own
+/// command line comes from the tape.
+#[must_use]
+pub fn args(tape: &str) -> String {
+    format!("-rpreplay {tape} -rplimit {LIMIT_SECS}\n")
+}
+
+/// A tape's name as the runner takes it (1 to 40 bytes, no folder, no
+/// space).
+#[must_use]
+pub fn tape_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+/// This xtask again, for one step (each a device command with its own lock
+/// and log).
+fn step(root: &Path, words: &[&str], wait_secs: Option<u32>) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| format!("xtask: {e}"))?;
+    let mut c = Command::new(me);
+    c.args(words).current_dir(root);
+    if let Some(s) = wait_secs {
+        c.env("RETROPANE_LOG_WAIT_SECS", s.to_string());
+    }
+    eprintln!("==> hl-campaign: cargo xtask {}", words.join(" "));
+    let st = c
+        .status()
+        .map_err(|e| format!("xtask {}: {e}", words.join(" ")))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(format!("xtask {} failed ({st})", words.join(" ")))
+    }
+}
+
+/// Every tape named replayed in turn; each one's results fetched into
+/// `target/hl-campaign/results/`. A tape that fails is said and the next
+/// goes on.
+///
+/// # Errors
+/// No tape to replay, a bad name, or no kit built.
+pub fn run(root: &Path, tapes: &[String]) -> Result<(), String> {
+    let dir = root.join(DIR);
+    let image = dir.join(IMAGE);
+    if !image.exists() {
+        return Err("no bench kit: cargo xtask hl-campaign build first".into());
+    }
+    if tapes.is_empty() {
+        return Err(
+            "usage: cargo xtask hl-campaign run <tape> [tape ...] (rp-xash/<tape>.rpin)".into(),
+        );
+    }
+    let results = dir.join("results");
+    std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
+    let mut failed = Vec::new();
+    for t in tapes {
+        if !tape_ok(t) {
+            return Err(format!("{t}: not a tape's name"));
+        }
+        let a = dir.join("args.txt");
+        std::fs::write(&a, args(t)).map_err(|e| format!("args.txt: {e}"))?;
+        let a = a.display().to_string();
+        let img = image.display().to_string();
+        let out = results.join(format!("{t}.fps")).display().to_string();
+        let card_fps = format!("rp-xash/{t}.fps");
+        let r = step(root, &["put", &a, &format!("{OWN}/args.txt")], None)
+            .and_then(|()| step(root, &["load", &img], Some(LIMIT_SECS + 600)))
+            .and_then(|()| step(root, &["get", &card_fps, &out], None));
+        match r {
+            Ok(()) => eprintln!("==> hl-campaign: {t} replayed, results in {out}"),
+            Err(e) => {
+                eprintln!("==> hl-campaign: {t}: {e}");
+                failed.push(t.clone());
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not replayed: {}", failed.join(", ")))
+    }
+}
+
+/// The report from every results file, into `docs/reports/hl-campaign/<kit>.md`.
+///
+/// # Errors
+/// No results, or the report could not be written.
+pub fn write_report(root: &Path, kit: &str, valve: &Path) -> Result<PathBuf, String> {
+    let results = root.join(DIR).join("results");
+    let mut tapes = Vec::new();
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&results)
+        .map_err(|e| format!("{}: {e}", results.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "fps"))
+        .collect();
+    names.sort();
+    for p in names {
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let name = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        tapes.push((name, parse_tape(&text)));
+    }
+    if tapes.is_empty() {
+        return Err("no results: cargo xtask hl-campaign run first".into());
+    }
+    let maps_dir = valve.join("maps");
+    let mut all: Vec<String> = std::fs::read_dir(&maps_dir)
+        .map_err(|e| format!("{}: {e}", maps_dir.display()))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.strip_suffix(".bsp").map(str::to_string)
+        })
+        .filter(|m| is_campaign(m))
+        .collect();
+    all.sort();
+    let text = report(kit, &tapes, &all);
+    let out = root.join("docs").join("reports").join("hl-campaign");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let path = out.join(format!("{kit}.md"));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    eprintln!("==> hl-campaign: the report: {}", path.display());
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(frames: u64, real_ms: u64, slow_ms: u64, hist: &[(u32, u64)]) -> Frames {
+        Frames {
+            frames,
+            real_ms,
+            slow_ms,
+            hist: hist.iter().copied().collect(),
+            worst: Some(10),
+        }
+    }
+
+    #[test]
+    fn the_chapters_take_the_longest_prefix() {
+        assert_eq!(chapter("c0a0e"), Some("Black Mesa Inbound"));
+        assert_eq!(chapter("c2a4"), Some("Residue Processing"));
+        assert_eq!(chapter("c2a4c"), Some("Residue Processing"));
+        assert_eq!(chapter("c2a4d"), Some("Questionable Ethics"));
+        assert_eq!(chapter("c4a1"), Some("Xen"));
+        assert_eq!(chapter("c4a1c"), Some("Interloper"));
+        assert_eq!(chapter("c4a2b"), Some("Gonarch's Lair"));
+        assert_eq!(chapter("t0a0"), None);
+        assert!(is_campaign("c2a5f") && !is_campaign("t0a0") && !is_campaign("crossfire"));
+    }
+
+    /// The line the device writes (`rp_port::bench::line`) read back exactly;
+    /// a line cut short is refused, never half counted.
+    #[test]
+    fn a_result_line_reads_back_and_a_cut_one_is_refused() {
+        let l = "rp-bench: c1a0e frames=100 real_ms=2040 slow_ms=60 fps=49.01 low1=16.52 slow=2.9% worst=46@1s hist=20:99,60:1";
+        let (name, got) = parse_line(l).unwrap();
+        assert_eq!(name, "c1a0e");
+        assert_eq!(
+            got,
+            Frames {
+                worst: Some(46),
+                ..f(100, 2040, 60, &[(20, 99), (60, 1)])
+            }
+        );
+        assert_eq!(
+            (got.fps_x100(), got.low1_x100(), got.slow_permille()),
+            (4901, 1652, 29)
+        );
+        let whole = "rp-bench: (the whole replay) frames=1 real_ms=5 slow_ms=0 fps=200.00 low1=181.81 slow=0.0% hist=5:1";
+        assert_eq!(parse_line(whole).unwrap().0, "(the whole replay)");
+        assert!(parse_line(&l[..l.len() - 5]).is_none(), "cut in its frames");
+        assert!(parse_line("rp-bench: c1a0e frames=3 real_ms=1").is_none());
+        assert!(parse_line("runner: something else").is_none());
+    }
+
+    /// A chapter's 1% low comes from its frames, not its maps' lows: one
+    /// slow map among fast ones.
+    #[test]
+    fn a_chapters_numbers_come_from_its_frames() {
+        let fast = f(990, 9900, 0, &[(10, 990)]);
+        let slow = f(10, 1000, 1000, &[(100, 10)]);
+        let mut t = Tape::default();
+        t.maps.push(("c1a1".into(), fast.clone()));
+        t.maps.push(("c1a1a".into(), slow.clone()));
+        t.whole = Some(Frames::default());
+        let all: Vec<String> = ["c1a1", "c1a1a", "c1a1b", "t0a0"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let r = report("abc1234", &[("rec-1".into(), t)], &all);
+        // 1000 frames in 10.9 s: 91.74 fps; the slowest 1% (10 frames) at
+        // 100.5 ms: 9.95; a ninth of the time under 20 fps
+        assert!(
+            r.contains("| Unforeseen Consequences | 1000 | 91.74 | 9.95 | 9.1% | 10 | 0:10 |"),
+            "{r}"
+        );
+        assert!(r.contains("**Coverage: 2 of the 3 campaign maps"), "{r}");
+        assert!(r.contains("## Not covered yet\n\nc1a1b"), "{r}");
+    }
+
+    #[test]
+    fn a_replays_words_and_its_tapes_names() {
+        assert_eq!(
+            args("rec-20261211-225851"),
+            "-rpreplay rec-20261211-225851 -rplimit 3600\n"
+        );
+        assert!(tape_ok("rec-20261211-225851"));
+        assert!(!tape_ok("../x") && !tape_ok("a b") && !tape_ok("") && !tape_ok(&"a".repeat(41)));
+    }
+}

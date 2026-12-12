@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod behind;
+pub mod bench;
 pub mod clock;
 pub mod files;
 pub mod gfx;

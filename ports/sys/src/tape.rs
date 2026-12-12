@@ -266,6 +266,9 @@ pub struct Taped<'a, O: TapeOut> {
     records: u64,
     bytes: u64,
     files: bool,
+    /// The saves' folder and the tape's own: each save kept there as it
+    /// was when the sitting first touched it (7h2).
+    saves: (&'a [u8], &'a [u8]),
 }
 
 impl<'a, O: TapeOut> Taped<'a, O> {
@@ -280,7 +283,18 @@ impl<'a, O: TapeOut> Taped<'a, O> {
             records: 0,
             bytes: 0,
             files: false,
+            saves: (&[], &[]),
         }
+    }
+
+    /// Each save in `from` kept in `to` (the tape's own folder) as it was
+    /// when the sitting first touched it: the tape holds only how a file
+    /// read came out, and the game overwrites its saves as it plays, so a
+    /// replay starts from these (the roadmap's 7h2).
+    #[must_use]
+    pub const fn keeping_saves(mut self, from: &'a [u8], to: &'a [u8]) -> Self {
+        self.saves = (from, to);
+        self
     }
 
     /// The file calls' results taped too (a replay that checks them call
@@ -402,6 +416,7 @@ impl<O: TapeOut> Sys for Taped<'_, O> {
     }
 
     fn open(&mut self, path: &[u8], flags: i32) -> Result<i32, Errno> {
+        crate::bench::keep_first(self.inner, self.saves, path);
         let r = self.inner.open(path, flags);
         self.res(Call::Open, r, |fd| fd as u32 as u64)
     }
@@ -417,6 +432,7 @@ impl<O: TapeOut> Sys for Taped<'_, O> {
     }
 
     fn remove(&mut self, path: &[u8]) -> Result<(), Errno> {
+        crate::bench::keep_first(self.inner, self.saves, path);
         let r = self.inner.remove(path);
         self.res(Call::Done, r, |()| 0)
     }
@@ -511,6 +527,8 @@ impl<O: TapeOut> Sys for Taped<'_, O> {
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        crate::bench::keep_first(self.inner, self.saves, from);
+        crate::bench::keep_first(self.inner, self.saves, to);
         let r = self.inner.rename(from, to);
         self.res(Call::Done, r, |()| 0)
     }
@@ -989,6 +1007,11 @@ impl<'b, F: Feed> Stream<'b, F> {
             self.left = Some(l);
         }
         out
+    }
+
+    /// The feed (a replay reaches the device it reads the tape through).
+    pub fn feed_mut(&mut self) -> &mut F {
+        &mut self.feed
     }
 
     /// Where the program first left the tape, if it did (its offset in

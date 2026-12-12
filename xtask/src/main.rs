@@ -8,6 +8,7 @@ mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;
+mod campaign;
 mod capture;
 mod cc;
 mod classic_mockups;
@@ -314,6 +315,10 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
+  hl-campaign build | run <tape> [tape ...] | report  the whole-campaign
+            test (R734): the bench runner and modules (its own files in
+            rp-bench), the owner's taped play replayed and timed on the
+            X51v, the report into docs/reports/hl-campaign/<kit>.md
   xash-profile [samples.bin] [elf folder]  where a run of the port
             runner spent its time: the samples it wrote with -rpsample
             (the kit's run does; `cargo xtask get rp-xash/samples.bin
@@ -606,6 +611,7 @@ fn main() -> ExitCode {
         | "xash-modules"
         | "xash-os"
         | "xash-kit"
+        | "hl-campaign"
         | "emu-xash-kit"
         | "xash-profile"
         | "emu-xash"
@@ -1265,6 +1271,11 @@ fn run_step(step: &str) -> Result {
         "xash-os" => xash_os().map(|_| ()),
         "emu-xash" => emu_xash(),
         "xash-kit" => xash_kit().map(|_| ()),
+        // R734: the whole-campaign test (build, run [tape ...], report)
+        "hl-campaign" => hl_campaign(
+            &args().nth(2).unwrap_or_default(),
+            &args().skip(3).collect::<Vec<_>>(),
+        ),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
@@ -2025,6 +2036,70 @@ fn build_runner(libs: &Path) -> Result<PathBuf> {
         ],
     )?;
     Ok(arm_release(&workspace_root()).join("rp-port-runner"))
+}
+
+/// The runner's bench build (R734): bare, its own files in `rp-bench`.
+fn build_runner_bench(libs: &Path) -> Result<PathBuf> {
+    let mut env = Command::new("");
+    env.env("RP_C_LIBS", libs);
+    cargo_with(
+        &mut env,
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-port-runner",
+            "--features",
+            "c,bench",
+        ],
+    )?;
+    Ok(arm_release(&workspace_root()).join("rp-port-runner"))
+}
+
+/// `cargo xtask hl-campaign build | run [tape ...] | report` (R734,
+/// `campaign`).
+fn hl_campaign(what: &str, rest: &[String]) -> Result {
+    let root = workspace_root();
+    match what {
+        "build" => {
+            let set = xash::modules_as(
+                &root,
+                &arithmetic()?,
+                &build_runner_bench,
+                xashkit::LOW_MEMORY,
+                module::Pool::BARE,
+            )?;
+            for line in &set.lines {
+                eprintln!("    {line}");
+            }
+            campaign::lay_out(
+                &root,
+                &arm_release(&root).join("rp-port-runner"),
+                &set.files,
+            )
+            .map(|_| ())
+        }
+        "run" => campaign::run(&root, rest),
+        "report" => {
+            let kit = git_short(&root)?;
+            campaign::write_report(&root, &kit, &hl_files()?.join("valve")).map(|_| ())
+        }
+        _ => Err("usage: cargo xtask hl-campaign build | run <tape> [tape ...] | report".into()),
+    }
+}
+
+/// The checkout's commit, short.
+fn git_short(root: &Path) -> Result<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--short=8", "HEAD"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The runner as Game Mode's game under the OS (os-build.md O4c-6): the
