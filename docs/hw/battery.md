@@ -94,7 +94,7 @@ and confirm (R741).
 
 | Flag | On | Off | Use | Conf. |
 |---|---|---|---|---|
-| over-temperature | 63.0 °C, two passes in a row | below 60.0 °C | `BatteryOverTempNotification`; the loop's alarm path | D |
+| over-temperature | 63.0 °C, two passes in a row | below 60.0 °C | **the device is forced to sleep**: at the end of that pass the driver waits 3 s (`Sleep(3000)`) then calls `SetSystemPowerState(NULL, POWER_STATE_SUSPEND, POWER_FORCE)` (`0x200000`, `0x1000`, read from the machine code at `0x23e1404`); `BatteryOverTempNotification` names it to the shell | D (code) |
 | hot | 48.0 °C | below 48.0 °C | still to trace | D |
 | charge-current cut | 45.0 °C | below 45.0 °C | GPIO68 cleared (slower charging when hot) | D |
 | cold | below -1.0 °C | above -1.0 °C | still to trace (charging below 0 °C damages a lithium cell) | D |
@@ -109,6 +109,20 @@ reading crosses its limit, and the cycle restarts on the next pass that
 wants it. The RTC going backwards is handled. A full charge therefore
 ends by the charger's own done signal or by the timer, whichever comes
 first.
+
+## Its calls into Windows CE
+
+The driver's imports (named from the a08 ROM's `coredll.dll` exports by
+ordinal; the decompile calls them through stubs at `0x01e6f000`): the
+power manager's `SetSystemPowerState`, `GetSystemPowerState`,
+`PowerPolicyNotify`; `KernelIoControl` (the board's IOCTLs); the
+registry; `InterruptInitialize`, `SetInterruptEvent`, `CreateThread`,
+`CeSetThreadPriority`, `WaitForSingleObject`, `Sleep`, `GetIdleTime`;
+`CeSetPowerOnEvent`; the C runtime's software floating point (`__muld`,
+`__divd`, `log`: the thermistor's B-equation, in doubles). The battery
+empty and low callbacks (`0x01e6f338`-`0x01e6f348`) are function pointers
+the driver loads with `LoadLibraryW`/`GetProcAddressW` from another
+module: still to find which.
 
 ## What's still to read (R741)
 
