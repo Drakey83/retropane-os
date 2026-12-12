@@ -413,14 +413,55 @@ const ROW_H: u16 = 44;
 const LIST_TOP: u16 = START.y + 56 + ROW_H + 4;
 const LIST_VIEW: Rect = Rect::new(START.x, LIST_TOP, START.w, START.y + START.h - LIST_TOP - 6);
 
-/// Every program by name (the Programs page's order).
-fn programs() -> [u8; N_ITEMS] {
+/// A Programs page heading's height.
+const HEAD_H: u16 = 30;
+
+/// The Programs page's folders, in order, and their headings: WM5's
+/// Programs folder with Games apart, and the places (rule 0: WM opened
+/// each folder as its own page; ours heads each in one list, every
+/// program one scroll and one tap away).
+const FOLDERS: [(Kind, &[u8]); 3] = [
+    (Kind::App, b"PROGRAMS"),
+    (Kind::Game, b"GAMES"),
+    (Kind::Place, b"PLACES"),
+];
+
+/// One row of the Programs page: a folder's heading or a program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListRow {
+    Head(usize),
+    Item(u8),
+}
+
+/// The Programs page's rows, top to bottom: each folder's heading, then
+/// its programs by name; each with its top from the list's top. Rows and
+/// the list's whole height.
+fn program_rows() -> ([(u16, ListRow); N_ITEMS + FOLDERS.len()], usize, u16) {
     let mut ids = [0u8; N_ITEMS];
     for (k, id) in ids.iter_mut().enumerate() {
         *id = k as u8;
     }
     ids.sort_unstable_by_key(|&id| ITEMS[usize::from(id)].label);
-    ids
+    let mut rows = [(0u16, ListRow::Head(0)); N_ITEMS + FOLDERS.len()];
+    let (mut n, mut y) = (0, 0u16);
+    for (f, &(kind, _)) in FOLDERS.iter().enumerate() {
+        let mut first = true;
+        for &id in ids
+            .iter()
+            .filter(|&&id| ITEMS[usize::from(id)].kind == kind)
+        {
+            if first {
+                rows[n] = (y, ListRow::Head(f));
+                n += 1;
+                y += HEAD_H;
+                first = false;
+            }
+            rows[n] = (y, ListRow::Item(id));
+            n += 1;
+            y += ROW_H;
+        }
+    }
+    (rows, n, y)
 }
 
 /// The D-pad's arrow `k` from target `from` among `nav` (rectangle,
@@ -1554,14 +1595,12 @@ impl Classic {
             if let Some(r) = self.shits.find(StartHit::Back) {
                 add(r, StartHit::Back);
             }
-            for (k, &id) in programs().iter().enumerate() {
-                let r = Rect::new(
-                    START.x + 8,
-                    LIST_TOP + k as u16 * ROW_H,
-                    START.w - 16,
-                    ROW_H,
-                );
-                add(r, StartHit::Item(id));
+            let (rows, n_rows, _) = program_rows();
+            for &(y, row) in &rows[..n_rows] {
+                if let ListRow::Item(id) = row {
+                    let r = Rect::new(START.x + 8, LIST_TOP + y, START.w - 16, ROW_H);
+                    add(r, StartHit::Item(id));
+                }
             }
         } else {
             for r in self.shits.rects() {
@@ -1992,18 +2031,36 @@ impl Home for Classic {
             let view = LIST_VIEW;
             let outer = self.slist.window(f, view);
             let top = i32::from(view.y) - self.slist.offset();
-            for (k, &id) in programs().iter().enumerate() {
-                let ry = top + k as i32 * i32::from(ROW_H);
-                if !self.slist.shows(view, ry, i32::from(ROW_H)) {
+            let (rows, n_rows, height) = program_rows();
+            for &(y, row) in &rows[..n_rows] {
+                let ry = top + i32::from(y);
+                let h = match row {
+                    ListRow::Head(_) => HEAD_H,
+                    ListRow::Item(_) => ROW_H,
+                };
+                if !self.slist.shows(view, ry, i32::from(h)) {
                     continue;
                 }
                 let Ok(ry) = u16::try_from(ry) else { continue };
-                let it = ITEMS[usize::from(id)];
-                let r = Rect::new(x, ry, iw, ROW_H);
-                self.start_row(f, cx, r, (it.icon, it.label, false), StartHit::Item(id));
+                match row {
+                    ListRow::Head(k) => {
+                        let word = FOLDERS[k].1;
+                        let w = cx.fonts.label.width(word);
+                        kit::text(f, x + 10, ry + 20, cx.fonts.label, DIM, word);
+                        f.push(Cmd::Fill {
+                            r: Rect::new(x + 18 + w, ry + 14, iw.saturating_sub(26 + w), 1),
+                            color: kit::alpha(DIM, 0x60),
+                        });
+                    }
+                    ListRow::Item(id) => {
+                        let it = ITEMS[usize::from(id)];
+                        let r = Rect::new(x, ry, iw, ROW_H);
+                        self.start_row(f, cx, r, (it.icon, it.label, false), StartHit::Item(id));
+                    }
+                }
             }
             f.push(Cmd::Clip { r: outer });
-            self.slist.fit(N_ITEMS as u16 * ROW_H, view.h);
+            self.slist.fit(height, view.h);
         }
         ring(f, self.sfsel.and_then(|h| self.shits.find(h)));
         if off > 0 {

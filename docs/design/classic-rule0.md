@@ -30,7 +30,7 @@ generally documented; to be checked against the X51v's ROM help pages in
 | Tasks due | Today's Tasks item | pending | apps/classic/src/lib.rs |
 | Unread messages | Today's Messaging item | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs his yes) | apps/classic/src/lib.rs |
 | Six recent programs | Start menu's recent row | built | apps/classic/src/lib.rs |
-| Every program by its folder | Start > Programs | pending | apps/classic/src/lib.rs |
+| Every program by its folder | Start > Programs | built | apps/classic/src/lib.rs |
 | Settings, Help, Find | Start menu's foot | built | apps/classic/src/lib.rs |
 | Battery and connection status | Today's title bar icons | built | shell/core/src/lib.rs |
 | A wallpaper behind it | Today's background picture | built | apps/classic/src/lib.rs |

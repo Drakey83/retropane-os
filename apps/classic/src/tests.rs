@@ -802,3 +802,51 @@ fn the_large_widget_draws_the_160_px_sky_whatever_its_shape() {
         store.free(big);
     }
 }
+
+/// WM5's Programs by its folders (R689 parity): each folder headed in one
+/// list, its programs by name under it; every program under its own
+/// heading, the D-pad walking the programs in that order and never
+/// stopping on a heading.
+#[test]
+fn programs_are_headed_by_folder_and_walked_in_that_order() {
+    let (rows, n, height) = program_rows();
+    let mut head = None;
+    let mut order = Vec::new();
+    let mut last_label: Option<&[u8]> = None;
+    for &(_, row) in &rows[..n] {
+        match row {
+            ListRow::Head(k) => {
+                head = Some(FOLDERS[k].0);
+                last_label = None;
+            }
+            ListRow::Item(id) => {
+                let it = ITEMS[usize::from(id)];
+                assert_eq!(Some(it.kind), head, "{:?} under its folder", it.label);
+                assert!(last_label.is_none_or(|l| l < it.label), "by name");
+                last_label = Some(it.label);
+                order.push(id);
+            }
+        }
+    }
+    assert_eq!(order.len(), N_ITEMS, "every program once");
+    let heads = rows[..n]
+        .iter()
+        .filter(|r| matches!(r.1, ListRow::Head(_)))
+        .count();
+    assert_eq!(height, N_ITEMS as u16 * ROW_H + heads as u16 * HEAD_H);
+    // the D-pad's walk: the programs in the list's order
+    let mut d = desk();
+    open_start(&mut d);
+    let (x, y) = mid(d.shits.find(StartHit::Programs).unwrap());
+    stap(&mut d, x, y);
+    let mut seen = Vec::new();
+    for _ in 0..N_ITEMS + 4 {
+        skey(&mut d, Key::Down);
+        if let Some(StartHit::Item(id)) = d.sfsel
+            && seen.last() != Some(&id)
+        {
+            seen.push(id);
+        }
+    }
+    assert_eq!(seen, order);
+}
