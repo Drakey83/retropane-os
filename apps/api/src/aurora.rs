@@ -272,7 +272,6 @@ fn sqrt(n: i32) -> i32 {
 
 /// The first backdrop's falling light at row `y`, x 16: the top lit and
 /// the foot deep (dark look), or the top clear and the foot tinted (light).
-#[cfg_attr(target_os = "none", optimize(size))]
 fn sky(t: [i32; 3], y: i32, light: bool) -> [i32; 3] {
     let (top, mid, bottom): ([i32; 3], [i32; 3], [i32; 3]) = if light {
         // A soft light, not a white one (the owner on the X51v,
@@ -327,7 +326,9 @@ fn sky(t: [i32; 3], y: i32, light: bool) -> [i32; 3] {
 /// point (x16), before any texture. Nothing in it is finer than the grid
 /// (a test holds every style to that: the beads' class).
 // Once a node (4,941 an app's opening): built for size.
-#[cfg_attr(target_os = "none", optimize(size))]
+// Built for speed (R744): every backdrop painted asks this 4,941 times and
+// every style tile about a thousand; it was built for size from its first
+// day with no measure of what that cost.
 fn field(x: i32, y: i32, b: Backdrop) -> [i32; 3] {
     let Backdrop {
         tint, light, style, ..
@@ -571,6 +572,9 @@ struct Grain {
     ring: [[i8; TILE]; 5],
     /// Linen's warp: each column's sum down its thread.
     cols: [i16; TILE],
+    /// The columns a row is made for, from the left ([`W`]; a tile's
+    /// width for [`thumb`], which was making 480 to use 76).
+    width: usize,
 }
 
 /// Frost's blur across and down (of 13).
@@ -588,6 +592,7 @@ impl Grain {
             gain: b.exposure(),
             ring: [[0; TILE]; 5],
             cols: [0; TILE],
+            width: W,
         }
     }
 
@@ -633,7 +638,7 @@ impl Grain {
                 } else {
                     (-51, (-62, 90))
                 };
-                for x in 0..W {
+                for x in 0..self.width {
                     let up = (x + y).is_multiple_of(6);
                     let dn = (x as i32 - yi).rem_euclid(6) == 0;
                     (mul[x], add[x]) = match (up, dn) {
@@ -649,7 +654,7 @@ impl Grain {
                 let k = if light { 30 } else { 61 };
                 let at = |x: i32| noise(x, yi, 7);
                 let mut sum: i32 = (-STROKE / 2..=STROKE / 2).map(at).sum();
-                for x in 0..W {
+                for x in 0..self.width {
                     mul[x] = 0;
                     add[x] = i8of((sum * k) >> 10);
                     let x = x as i32;
@@ -706,7 +711,7 @@ impl Grain {
         }
         if matches!(self.style, Style::Frost | Style::Linen) {
             // The tile, across.
-            for x in TILE..W {
+            for x in TILE..self.width {
                 mul[x] = mul[x - TILE];
                 add[x] = add[x - TILE];
             }
@@ -714,24 +719,168 @@ impl Grain {
         if self.gain != 256 {
             // The backdrop's lightness: the grain's lift with it (its
             // multiply scales with the light it multiplies).
-            for a in add.iter_mut() {
+            for a in &mut add[..self.width] {
                 *a = i8of((i32::from(*a) * self.gain) >> 8);
             }
         }
     }
 }
 
-/// A small picture of `b`, `w` x `h` (`w` even), as a 16-bit picture's
-/// words (two RGB565 pixels a word, the left one low: `Cmd::Pic16`, half a
-/// 32-bit picture's RAM), rows `w / 2` words apart into `out`: the light at
-/// each pixel's place on the screen, dithered as the screen's is, and a
-/// material's grain over it at its real size (a corner of it: a grain
-/// shrunk is no grain). Settings' style tiles.
+/// A tile's light is asked for at every this many of its pixels, each
+/// way, and drawn straight between ([`thumb`]).
+const THUMB_STEP: usize = 4;
+/// How far a square's middle may be from its corners' mean, x 16, before
+/// the square is asked for at every second pixel: two of a channel's 256
+/// levels, a quarter of the coarser channels' step.
+const THUMB_BEND: i32 = 32;
+/// The widest tile [`thumb`] makes (its rows of light are in its frame).
+pub const THUMB_MAX_W: usize = 160;
+
+/// A place's light, x 16, as [`thumb`] keeps it.
+type Light = [i16; 3];
+
+/// A small picture of `b`, `w` x `h` (`w` even, [`THUMB_MAX_W`] at most),
+/// as a 16-bit picture's words (two RGB565 pixels a word, the left one
+/// low: `Cmd::Pic16`, half a 32-bit picture's RAM), rows `w / 2` words
+/// apart into `out`: the light at each pixel's place on the screen,
+/// dithered as the screen's is, and a material's grain over it at its real
+/// size (a corner of it: a grain shrunk is no grain). Settings' style
+/// tiles.
+///
+/// Rule 0 (R744; the owner, kit os-0023: the tiles "take too long to load
+/// when doing the slider"): the first version asked [`field`] for every
+/// pixel, the textbook's way, 7,600 askings a tile: more than the whole
+/// screen's painter makes (its 61 x 81 places), 100-170 ms a tile on the
+/// X51v, so a color drag drew 5 frames a second and the ten tiles took
+/// over a second. A tile is the screen shrunk six times and nothing in a
+/// backdrop is sharp, so the light is asked at every fourth pixel each
+/// way and drawn straight between, as the screen's painter does between
+/// its own places; a square whose middle is not its corners' mean (a
+/// ribbon's edge bends inside it) is asked at every second pixel instead.
+/// The same picture within one step of the dither (the test over every
+/// style), for a seventh to a quarter of the askings.
 pub fn thumb(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
+    const S: usize = THUMB_STEP;
+    const N: usize = THUMB_MAX_W / S + 1;
     let mut grain = Grain::new(b);
     let mut mul = [0i8; W];
     let mut add = [0i8; W];
-    let w = w.clamp(2, W) & !1;
+    let w = w.clamp(2, THUMB_MAX_W) & !1;
+    grain.width = w;
+    let n = w.div_ceil(S);
+    // The light at tile pixel (x, y), on or past the tile's edge too.
+    let at = |x: usize, y: usize| -> Light {
+        let c = field(
+            ((2 * x + 1) * W / (2 * w)).min(W - 1) as i32,
+            ((2 * y + 1) * H / (2 * h)).min(H - 1) as i32,
+            b,
+        );
+        c.map(|v| v.clamp(-32768, 32767) as i16)
+    };
+    let (mut top, mut foot) = ([[0i16; 3]; N], [[0i16; 3]; N]);
+    // A bent square's five more places: the middle, then the middles of
+    // its top, left, right and foot edges.
+    let mut more = [[[0i16; 3]; 5]; N];
+    let mut bent = [false; N];
+    for (k, c) in foot.iter_mut().enumerate().take(n + 1) {
+        *c = at(k * S, 0);
+    }
+    for (y, row) in out.chunks_exact_mut(w / 2).take(h).enumerate() {
+        let fy = y % S;
+        if fy == 0 {
+            top = foot;
+            for (k, c) in foot.iter_mut().enumerate().take(n + 1) {
+                *c = at(k * S, y + S);
+            }
+            for k in 0..n {
+                let (x, half) = (k * S, S / 2);
+                let mid = at(x + half, y + half);
+                bent[k] = (0..3).any(|ch| {
+                    let mean = (i32::from(top[k][ch])
+                        + i32::from(top[k + 1][ch])
+                        + i32::from(foot[k][ch])
+                        + i32::from(foot[k + 1][ch]))
+                        / 4;
+                    (mean - i32::from(mid[ch])).abs() > THUMB_BEND
+                });
+                if bent[k] {
+                    more[k] = [
+                        mid,
+                        at(x + half, y),
+                        at(x, y + half),
+                        at(x + S, y + half),
+                        at(x + half, y + S),
+                    ];
+                }
+            }
+        }
+        if b.style.textured() {
+            grain.row(y, &mut mul, &mut add);
+        }
+        let put = |row: &mut [u32], x: usize, c: [i32; 3]| {
+            let (m, l) = (i32::from(mul[x]), i32::from(add[x]) * 2);
+            let d = i32::from(DITHER[y & 3][x & 3]);
+            // x16, the dither's threshold under the bits kept.
+            let q = |v: i32, lost: i32| {
+                ((v + (v >> 8) * m + l + (d << lost)) >> 4).clamp(0, 255) >> lost
+            };
+            let p = ((q(c[0], 3) << 11) | (q(c[1], 2) << 5) | q(c[2], 3)) as u32;
+            let word = &mut row[x / 2];
+            *word = if x & 1 == 0 {
+                *word & 0xFFFF_0000 | p
+            } else {
+                *word & 0xFFFF | p << 16
+            };
+        };
+        for k in 0..n {
+            let x0 = k * S;
+            // The square's light down its left and right at this row, in
+            // `cols` columns, drawn straight between; `shift` takes the
+            // two scales off (shifts, never a divide: the PXA270 has none).
+            let (edges, cols, shift): ([[i32; 3]; 3], usize, u32) = if bent[k] {
+                let m = &more[k];
+                let grid = [
+                    [top[k], m[1], top[k + 1]],
+                    [m[2], m[0], m[3]],
+                    [foot[k], m[4], foot[k + 1]],
+                ];
+                let (sy, ty) = (fy / 2, (fy % 2) as i32);
+                let mut e = [[0i32; 3]; 3];
+                for (sx, e) in e.iter_mut().enumerate() {
+                    for (ch, v) in e.iter_mut().enumerate() {
+                        *v = i32::from(grid[sy][sx][ch]) * (2 - ty)
+                            + i32::from(grid[sy + 1][sx][ch]) * ty;
+                    }
+                }
+                (e, 2, 2)
+            } else {
+                let fy = fy as i32;
+                let mut e = [[0i32; 3]; 3];
+                for (side, e) in e.iter_mut().enumerate().take(2) {
+                    for (ch, v) in e.iter_mut().enumerate() {
+                        *v = i32::from(top[k + side][ch]) * (S as i32 - fy)
+                            + i32::from(foot[k + side][ch]) * fy;
+                    }
+                }
+                (e, S, 4)
+            };
+            for fx in 0..S.min(w - x0) {
+                let (sx, tx) = (fx / cols, (fx % cols) as i32);
+                let (l, r) = (&edges[sx], &edges[sx + 1]);
+                let c = [0, 1, 2].map(|ch| (l[ch] * (cols as i32 - tx) + r[ch] * tx) >> shift);
+                put(row, x0 + fx, c);
+            }
+        }
+    }
+}
+
+/// [`thumb`] the first way, the light asked at every pixel: what the
+/// quick one is held to.
+#[cfg(test)]
+fn thumb_exact(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
+    let mut grain = Grain::new(b);
+    let mut mul = [0i8; W];
+    let mut add = [0i8; W];
     for (y, row) in out.chunks_exact_mut(w / 2).take(h).enumerate() {
         if b.style.textured() {
             grain.row(y, &mut mul, &mut add);
@@ -747,7 +896,6 @@ pub fn thumb(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
                 );
                 let (m, l) = (i32::from(mul[x]), i32::from(add[x]) * 2);
                 let d = i32::from(DITHER[y & 3][x & 3]);
-                // x16, the dither's threshold under the bits kept.
                 let q = |v: i32, lost: i32| {
                     ((v + (v >> 8) * m + l + (d << lost)) / 16).clamp(0, 255) >> lost
                 };
@@ -1274,6 +1422,54 @@ mod tests {
                 assert_eq!(knee(v, v, light), v);
             }
         }
+    }
+
+    #[test]
+    fn the_quick_tile_is_the_exact_one_within_a_step() {
+        // R744: every style, both looks, dark to light in three colors:
+        // the tile drawn between every fourth pixel's light is the one
+        // asked at every pixel, a step of the 5- or 6-bit channel at
+        // most, and nearly everywhere the same.
+        let (w, h) = (76, 100);
+        let (mut worst, mut off, mut all) = (0i32, 0u32, 0u32);
+        for style in Style::ALL {
+            let was = (worst, off, all);
+            (worst, off, all) = (0, 0, 0);
+            for light in [false, true] {
+                for (lightness, tint) in [(0, TINTS[0]), (LIGHTNESS, TINTS[2]), (100, TINTS[4])] {
+                    {
+                        let b = Backdrop {
+                            tint,
+                            light,
+                            style,
+                            lightness,
+                            streaks: 50,
+                        };
+                        let mut quick = vec![0u32; w / 2 * h];
+                        let mut exact = vec![0u32; w / 2 * h];
+                        thumb(b, w, h, &mut quick);
+                        thumb_exact(b, w, h, &mut exact);
+                        for (q, e) in quick.iter().zip(&exact) {
+                            for half in [0, 16] {
+                                let (q, e) = ((q >> half) as u16, (e >> half) as u16);
+                                for (shift, mask) in [(11, 31), (5, 63), (0, 31)] {
+                                    let d =
+                                        i32::from(q >> shift & mask) - i32::from(e >> shift & mask);
+                                    worst = worst.max(d.abs());
+                                    off += u32::from(d != 0);
+                                    all += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            std::println!("{style:?}: worst {worst}, {off} of {all}");
+            (worst, off, all) = (worst.max(was.0), off + was.1, all + was.2);
+        }
+        std::println!("worst {worst}, {off} of {all} channels differ");
+        assert!(worst <= 1, "a channel {worst} steps off");
+        assert!(off * 25 < all, "{off} of {all} channels differ");
     }
 
     #[test]
