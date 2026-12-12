@@ -249,6 +249,7 @@ dependencies = [
  "rp-kernel-mm",
  "rp-lz4",
  "rp-mbx3d-render",
+ "rp-mp3",
  "rp-vram-map",
 ]
 

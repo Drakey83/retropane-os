@@ -156,6 +156,21 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    blocks (LAME never writes them either), Media Foundation's decode as a
    second reference, free-format streams, and the CPU per second of sound
    on the X51v (the transforms are the direct sums, before the fast ones).
+   **c3aca281, the fast synthesis:** Lee's 32-point DCT and its
+   symmetries (80 multiplies a time slot where the direct sum took 2,048;
+   the synthesis per granule and channel from 46,080 multiplies to about
+   10,700) and the IMDCT skipped for subbands that are silent, still
+   within 1 step of FFmpeg on all seven files (worst 99.6 dB).
+   **2026-12-12, measured on the X51v next:** the probe's benchmark suite
+   (`boot/suite`, `suite::mp3`; rp-probe on the device and `cargo xtask
+   perf`'s ratchet) decodes a second of LAME-made stereo at 128 kbit/s
+   (`services/mp3/data/bench-128k.mp3`, 40 frames, 102.2 dB against
+   FFmpeg), checks its PCM against the hash the PC gets (an integer
+   decoder gives the X51v the same bits), then times three decodes:
+   `mp3_second_128k`'s ns a run / 1.045 s of sound is the CPU's share at
+   that clock. The decoder keeps a granule's spectrum in itself (19 KiB,
+   held by its owner, so no stack frame holds a granule) and reorders
+   short blocks a band at a time (792 bytes, not 2.3 KiB).
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

@@ -891,17 +891,19 @@ pub fn reorder(h: &Header, g: &Granule, xr: &mut [i32; 576]) {
     }
     let short = &huffman_tables::BANDS[h.rate_index()].1;
     let first = if g.mixed { 3 } else { 0 };
-    let from = usize::from(short[first]) * 3;
-    let mut tmp = [0i32; 576];
+    // a band at a time (the widest, 48 kHz's last, is 3 x 66 lines), so
+    // the stack holds 792 bytes, not a whole granule
+    let mut tmp = [0i32; 3 * 66];
     for b in first..13 {
         let (lo, w) = (usize::from(short[b]), usize::from(short[b + 1] - short[b]));
+        let band = &mut xr[3 * lo..3 * (lo + w)];
         for win in 0..3 {
             for j in 0..w {
-                tmp[3 * (lo + j) + win] = xr[3 * lo + win * w + j];
+                tmp[3 * j + win] = band[win * w + j];
             }
         }
+        band.copy_from_slice(&tmp[..3 * w]);
     }
-    xr[from..].copy_from_slice(&tmp[from..]);
 }
 
 /// The alias reduction's butterflies across subband edges (long blocks:
@@ -1098,10 +1100,13 @@ impl Synth {
     }
 }
 
-/// A whole stream's decoder: the reservoir, each channel's overlap and
-/// synthesis, granule 0's scale factors (MPEG-1's reuse). About 15 KiB.
+/// A whole stream's decoder: the reservoir, each channel's spectrum,
+/// overlap and synthesis. About 19 KiB, kept by its owner (a static or the
+/// player's state), so no stack frame holds a granule (the stack rule: no
+/// frame of 4 KiB).
 pub struct Decoder {
     reservoir: Reservoir,
+    xr: [[i32; 576]; 2],
     overlap: [[i32; 576]; 2],
     synth: [Synth; 2],
 }
@@ -1129,9 +1134,17 @@ impl Decoder {
     pub const fn new() -> Self {
         Self {
             reservoir: Reservoir::new(),
+            xr: [[0; 576]; 2],
             overlap: [[0; 576]; 2],
             synth: [Synth::new(), Synth::new()],
         }
+    }
+
+    /// Back to a stream's start (a seek, or a new song).
+    pub fn reset(&mut self) {
+        self.reservoir = Reservoir::new();
+        self.overlap = [[0; 576]; 2];
+        self.synth = [Synth::new(), Synth::new()];
     }
 
     /// One frame (header to its end, `frame.len()` its length) decoded to
@@ -1145,6 +1158,7 @@ impl Decoder {
         let data = frame.get(h.side_at() + h.side_len()..h.len().min(frame.len()))?;
         let Self {
             reservoir,
+            xr,
             overlap,
             synth,
         } = self;
@@ -1153,7 +1167,6 @@ impl Decoder {
         let chans = h.channels();
         let mut first = [Scales::default(); 2];
         for gr in 0..h.granules() {
-            let mut xr = [[0i32; 576]; 2];
             let mut nonzero = [0usize; 2];
             for ch in 0..chans {
                 let g = &side.gr[gr][ch];
@@ -1175,7 +1188,7 @@ impl Decoder {
                 }
             }
             if h.mode == Mode::Joint && h.mode_ext & 2 != 0 {
-                let [l, rr] = &mut xr;
+                let [l, rr] = xr;
                 ms_stereo(l, rr, nonzero[0].max(nonzero[1]));
             }
             for ch in 0..chans {
@@ -1198,6 +1211,44 @@ impl Decoder {
             channels: chans,
             rate: h.rate,
         })
+    }
+}
+
+/// A second of stereo at 128 kbit/s made by LAME from our own test
+/// signal (`services/mp3/data`), and its PCM's FNV-1a hash: the device
+/// benchmark's check (an integer decoder gives the X51v the PC's bits).
+pub mod vector {
+    /// The file.
+    pub static BENCH: &[u8] = include_bytes!("../data/bench-128k.mp3");
+    /// Its PCM's hash (left and right samples in turn, little-endian).
+    pub const BENCH_FNV: u32 = 0xF787_6CCA;
+
+    /// `bytes` decoded whole by `d` (from its start): the PCM's FNV-1a hash
+    /// and the frames decoded.
+    pub fn decode_hash(
+        d: &mut super::Decoder,
+        pcm: &mut [[i16; 1152]; 2],
+        bytes: &[u8],
+    ) -> (u32, u32) {
+        d.reset();
+        let (mut hash, mut frames) = (0x811C_9DC5u32, 0);
+        let mut at = super::id3v2_len(bytes);
+        while let Some((start, h)) = super::find_frame(bytes, at) {
+            let end = (start + h.len()).min(bytes.len());
+            if let Some(m) = d.frame(&bytes[start..end], pcm) {
+                let right = if m.channels == 1 { 0 } else { 1 };
+                for i in 0..m.samples {
+                    for v in [pcm[0][i], pcm[right][i]] {
+                        for b in v.to_le_bytes() {
+                            hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+                        }
+                    }
+                }
+                frames += 1;
+            }
+            at = end;
+        }
+        (hash, frames)
     }
 }
 
@@ -1900,6 +1951,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_benchmark_vector_decodes_to_its_pinned_hash() {
+        let mut d = Decoder::new();
+        let mut pcm = [[0i16; 1152]; 2];
+        let (hash, frames) = vector::decode_hash(&mut d, &mut pcm, vector::BENCH);
+        assert_eq!(frames, 40);
+        assert_eq!(hash, vector::BENCH_FNV, "{hash:#010X}");
+        // again from the start: the same bits
+        assert_eq!(vector::decode_hash(&mut d, &mut pcm, vector::BENCH).0, hash);
     }
 
     #[test]

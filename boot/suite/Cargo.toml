@@ -19,6 +19,7 @@ rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-api = { path = "../../hal/api" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
 rp-vram-map = { path = "../../drivers/vram-map" }
+rp-mp3 = { path = "../../services/mp3" }
 
 [lints]
 workspace = true

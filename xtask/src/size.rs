@@ -329,13 +329,21 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 100 -> 112 KiB on 2026-10-22 (test image): the multiply
         // by multiplier size rows and LZ4's event counts (ADR-0001 "Why,
         // and what was fixed"); 102.3 KiB measured, +~10%.
-        max_load: 112 * 1024,
+        // Ratcheted 112 -> 182 KiB on 2026-12-12 (test image): the music
+        // player's MP3 decoder measured on the X51v (R708 step 4): rp-mp3's
+        // code and tables (Huffman lookups, the transforms' constants, the
+        // compiler-built n^(4/3)) and a second of LAME-made sound (16.7 KB)
+        // checked by hash; 165.7 KiB measured, +~10%.
+        max_load: 182 * 1024,
         // Zeroed RAM ratcheted 20 -> 40 KiB on 2026-10-22 (test image): a
         // 32 KiB stack (the device's runs used 16,076-16,268 of 16 KiB and
         // one crashed); 35.7 KiB measured, +~12%.
         // Ratcheted 40 -> 48 KiB on 2026-10-22 (test image): LZ4's table kept
         // in static memory as the kernel keeps it (8 KiB); 43.7 KiB measured.
-        max_zero: 48 * 1024,
+        // Ratcheted 48 -> 74 KiB on 2026-12-12 (test image): the MP3
+        // decoder's state and a frame's PCM in static memory (24 KiB, so no
+        // stack frame holds them); 67.5 KiB measured, +~10%.
+        max_zero: 74 * 1024,
         device: OnDevice::Returns,
     },
     // Bring-up: the USB link test (ADR-0012 U1): 17.9 KiB measured, +~10%.

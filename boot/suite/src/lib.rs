@@ -1009,6 +1009,32 @@ mod target {
     }
 
     /// The multiply's cost by its multiplier's size: 1,000 dependent
+    /// The music player's MP3 decoder (R708 step 4) on a second of
+    /// LAME-made stereo at 128 kbit/s: its PCM checked against the PC's
+    /// hash (the integer decoder's bits are the same on both), then the
+    /// second decoded three times (40 frames, 1.045 s of sound, with the
+    /// check's hash, about 0.1% more). ns a run / 1.045 s is the share of
+    /// the CPU the player's decoding takes at this clock.
+    #[inline(never)]
+    pub fn mp3(r: &mut Runner) {
+        use rp_mp3::vector::{BENCH, BENCH_FNV, decode_hash};
+        // the decoder and its PCM (24 KiB) in .bss, counted by the
+        // zeroed-RAM budget, not in a stack frame
+        static MP3: rt::Global<(rp_mp3::Decoder, [[i16; 1152]; 2])> =
+            rt::Global::new((rp_mp3::Decoder::new(), [[0; 1152]; 2]));
+        MP3.with(|(dec, pcm)| {
+            let (hash, frames) = decode_hash(dec, pcm, BENCH);
+            r.check(
+                "mp3_pcm",
+                hash == BENCH_FNV && frames == 40,
+                "the PCM's hash",
+            );
+            r.run("mp3_second_128k", 3, &mut || {
+                black_box(decode_hash(dec, pcm, black_box(BENCH)));
+            });
+        });
+    }
+
     /// multiplies a run by `k` of 1, 15, 16, 27 and 32 significant bits
     /// (rp-lz4's hash multiplies by a 32-bit constant: ADR-0001 "Measured
     /// again"). ns per 1,000.
