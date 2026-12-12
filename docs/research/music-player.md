@@ -180,6 +180,13 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    beat, not the design: where the time goes is next, then the hot stage
    rewritten for the XScale (its 16 x 32 multiply-accumulate, the
    synthesis's window as 16-bit pairs).
+   **The IMDCT's mirrored outputs, the same night:** its 36 outputs come
+   in pairs (17 - i is minus i, 35 - i is 18 + i; the short one's alike),
+   so each sum now serves two (324 multiplies a long subband, not 648);
+   still within 1 step of FFmpeg on all seven files, the same dB to the
+   tenth. On the X51v (local/runs/probe-mp3-2026-12-12b.txt): **143.1 ms
+   a second of sound, 13.7% of the CPU** (from 164.8), the PCM's check
+   matched.
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

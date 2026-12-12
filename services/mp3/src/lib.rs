@@ -961,22 +961,37 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzer
             usize::from(g.block_type & 3)
         };
         let mut raw = [0i32; 36];
+        // Half the sums: the IMDCT's outputs mirror in pairs (output
+        // 17 - i is minus output i, 35 - i is output 18 + i; the short
+        // one's 5 - i and 11 - i the same), so each sum serves two
+        // outputs. The mirror's sum is the negated one, where the direct
+        // sum's per-term rounding could differ in a Q28 value's last bit.
+        let win = |s: i64, w: i32| sat(mul30(sat(s >> 18), w) >> 18);
         if bt == 2 {
-            for win in 0..3 {
-                for (i, cos) in IMDCT_SHORT.iter().enumerate() {
-                    let s: i64 = cos
+            for w in 0..3 {
+                let at = 6 + 6 * w;
+                for (i, j) in [(0, 5), (1, 4), (2, 3), (6, 11), (7, 10), (8, 9)] {
+                    let s: i64 = IMDCT_SHORT[i]
                         .iter()
                         .enumerate()
-                        .map(|(k, &c)| mul30(x[3 * k + win], c))
+                        .map(|(k, &c)| mul30(x[3 * k + w], c))
                         .sum();
-                    let v = sat(s >> 18);
-                    raw[6 + 6 * win + i] += sat(mul30(v, WINDOW[2][i]) >> 18);
+                    let m = if i < 6 { -s } else { s };
+                    raw[at + i] += win(s, WINDOW[2][i]);
+                    raw[at + j] += win(m, WINDOW[2][j]);
                 }
             }
         } else {
-            for (i, cos) in IMDCT_LONG.iter().enumerate() {
-                let s: i64 = cos.iter().zip(&x).map(|(&c, &v)| mul30(v, c)).sum();
-                raw[i] = sat(mul30(sat(s >> 18), WINDOW[bt][i]) >> 18);
+            let wb = &WINDOW[bt];
+            for i in (0..9).chain(18..27) {
+                let s: i64 = IMDCT_LONG[i]
+                    .iter()
+                    .zip(&x)
+                    .map(|(&c, &v)| mul30(v, c))
+                    .sum();
+                let (j, m) = if i < 9 { (17 - i, -s) } else { (53 - i, s) };
+                raw[i] = win(s, wb[i]);
+                raw[j] = win(m, wb[j]);
             }
         }
         let keep = &mut overlap[sb * 18..sb * 18 + 18];
@@ -1221,7 +1236,7 @@ pub mod vector {
     /// The file.
     pub static BENCH: &[u8] = include_bytes!("../data/bench-128k.mp3");
     /// Its PCM's hash (left and right samples in turn, little-endian).
-    pub const BENCH_FNV: u32 = 0xF787_6CCA;
+    pub const BENCH_FNV: u32 = 0x1423_C6D0;
 
     /// `bytes` decoded whole by `d` (from its start): the PCM's FNV-1a hash
     /// and the frames decoded.
@@ -1913,6 +1928,54 @@ mod tests {
             100,
         );
         assert_eq!(xr[100], 5);
+    }
+
+    #[test]
+    fn the_mirrored_imdct_matches_every_direct_sum() {
+        use dsp_tables::{IMDCT_LONG, IMDCT_SHORT, WINDOW};
+        let one = 1i64 << FRAC;
+        let win = |s: i64, w: i32| sat(mul30(sat(s >> 18), w) >> 18);
+        for (bt, mixed) in [(0u8, false), (1, false), (3, false), (2, false)] {
+            let g = Granule {
+                block_type: bt,
+                mixed,
+                ..Granule::default()
+            };
+            let mut xr = [0i32; 576];
+            for (k, o) in xr.iter_mut().enumerate() {
+                *o = ((((k as i64 * 7919 + i64::from(bt) * 104_729) % 2001) - 1000) * one / 1500)
+                    as i32;
+            }
+            let x = xr;
+            let mut overlap = [0i32; 576];
+            hybrid(&g, &mut xr, &mut overlap, 576);
+            // the direct sums for subband 4 (even: no inversion), from a
+            // silent overlap
+            let sb = 4;
+            let xs = &x[sb * 18..sb * 18 + 18];
+            let mut raw = [0i32; 36];
+            if bt == 2 {
+                for w in 0..3 {
+                    for (i, cos) in IMDCT_SHORT.iter().enumerate() {
+                        let s: i64 = cos
+                            .iter()
+                            .enumerate()
+                            .map(|(k, &c)| mul30(xs[3 * k + w], c))
+                            .sum();
+                        raw[6 + 6 * w + i] += win(s, WINDOW[2][i]);
+                    }
+                }
+            } else {
+                for (i, cos) in IMDCT_LONG.iter().enumerate() {
+                    let s: i64 = cos.iter().zip(xs).map(|(&c, &v)| mul30(v, c)).sum();
+                    raw[i] = win(s, WINDOW[usize::from(bt)][i]);
+                }
+            }
+            for i in 0..18 {
+                assert!((xr[sb * 18 + i] - raw[i]).abs() <= 2, "{bt} {i}");
+                assert!((overlap[sb * 18 + i] - raw[18 + i]).abs() <= 2, "{bt} {i}");
+            }
+        }
     }
 
     #[test]
