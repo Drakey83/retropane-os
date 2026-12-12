@@ -1120,8 +1120,12 @@ pub const BUDGETS: &[Budget] = &[
         // (`Glyph::glow_row`, the 2700G's coverage blit, the CPU's mask
         // rows; twelve blends a glyph had drifted from the CPU's picture by
         // up to 7 and overflowed the text memory); 1,694,036 B measured.
-        // R690's shrink still owed.
-        max_load: 1655 * 1024,
+        // R690's shrink still owed. 1657 KiB on 2026-12-12 (Claude's call,
+        // the owner's delegation 2026-11-30; kit os-0022's three reports):
+        // R697's read of the video plane off the chip against both bars and
+        // the Start menu, R743's watch on the headset's sends with its log
+        // lines; 1,696,008 B measured.
+        max_load: 1657 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
