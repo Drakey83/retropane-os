@@ -30,7 +30,7 @@ OPEN = "not fixed yet"
 COMMIT = re.compile(r"\b[0-9a-f]{8}\b")
 # A row's own words that it is built and waits on his test ("Fixed in
 # code", R219's and R540's way of saying it).
-BUILT = ("**Built", "**Fixed", "Fixed in code", "Fixed:")
+BUILT_WORDS = ("**Built", "**Fixed", "Fixed in code", "Fixed:")
 
 
 def states(text):
@@ -44,7 +44,7 @@ def states(text):
         status = cells[-1].strip()
         body = " | ".join(cells[:-3])
         is_open = status.startswith("open")
-        built = bool(COMMIT.search(body)) or any(m in body for m in BUILT)
+        built = bool(COMMIT.search(body)) or any(m in body for m in BUILT_WORDS)
         out[m.group(1)] = (is_open, built)
     return out
 
@@ -84,9 +84,13 @@ def main():
 
 
 def _selftest():
+    # the column's words are words (2026-12-12: a list of markers put under
+    # the same name printed the tuple into every built row)
+    assert BUILT == "built, waiting on his test" and OPEN == "not fixed yet"
     rem = "\n".join(
         [
             "| R1 | a thing (d92299f2) | x | device-run | open |",
+            "| R5 | Fixed in code; left: his check | x | device-run | open |",
             "| R2 | another | x | session | open |",
             "| R3 | old | x | session | done abcd1234 |",
             "| R4 | **Built** it | x | device-run | open |",
@@ -99,6 +103,7 @@ def _selftest():
             "| R2 | two | built, waiting on his test |",
             "| R3 | three | not fixed yet |",
             "| R4 | four: a | b | not fixed yet |",
+            "| R5 | five | not fixed yet |",
         ]
     )
     new, gone = regenerate(lst, states(rem))
@@ -107,6 +112,7 @@ def _selftest():
         f"| R1 | one | {BUILT} |",
         f"| R2 | two | {OPEN} |",
         f"| R4 | four: a | b | {BUILT} |",
+        f"| R5 | five | {BUILT} |",
     ], new
     assert gone == ["R3"]
 
