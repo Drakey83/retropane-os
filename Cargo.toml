@@ -195,6 +195,13 @@ opt-level = "z"
 # (vCard, iCalendar, time zones, pictures) are cold code: built for size,
 # the lean rule. Calendar was 208 KB at opt-level 3 once it read and wrote
 # .ics files, past the 192 KB a program file may be (2026-11-23).
+# The apps' kit (rp-app: layout, keys, text, menus) describes frames as
+# rp-shell does, a few hundred commands a frame; the pixels are the
+# renderers'. Built for size (R690, 2026-12-12): rp-today was 8 KB over
+# its budget with R706's kept pictures and R698's hour scrub, and the
+# owner's ruling is to shrink, not raise it.
+[profile.release.package.rp-app]
+opt-level = "z"
 [profile.release.package.rp-app-calendar]
 opt-level = "z"
 [profile.release.package.rp-app-contacts]

@@ -65,6 +65,7 @@ pub struct Writer<'b> {
 
 impl<'b> Writer<'b> {
     /// A file for `key` with room in its table for `count` pictures.
+    #[optimize(size)]
     pub fn begin(key: Key, count: usize, out: &'b mut [u8]) -> Option<Self> {
         if count > MAX {
             return None;
@@ -90,6 +91,7 @@ impl<'b> Writer<'b> {
     /// Condition `icon`'s picture at `size`, `w` x `h`, its pixels `px`:
     /// `None` (nothing written) past the table's room or the buffer's, or
     /// pixels that don't match the size.
+    #[optimize(size)]
     pub fn add(&mut self, size: Size, icon: u8, w: u16, h: u16, px: &[u32]) -> Option<()> {
         let bytes = usize::from(w) * usize::from(h) * 4;
         if self.n >= self.max || px.len() * 4 != bytes {
@@ -113,6 +115,7 @@ impl<'b> Writer<'b> {
 
     /// The file's length, its count written and the last sector's tail
     /// zeroed (`None`: no room for the tail).
+    #[optimize(size)]
     pub fn finish(self) -> Option<usize> {
         self.out[12] = self.n as u8;
         let end = self.at.div_ceil(512) * 512;
@@ -124,6 +127,7 @@ impl<'b> Writer<'b> {
 /// The file's bytes for `key` and `pics` (each: its size, condition,
 /// width, height and pixels) into `out` ([`Writer`] at once): its length,
 /// or `None` if it doesn't fit or a picture's pixels don't match its size.
+#[optimize(size)]
 pub fn write(key: Key, pics: &[(Size, u8, u16, u16, &[u32])], out: &mut [u8]) -> Option<usize> {
     let mut w = Writer::begin(key, pics.len(), out)?;
     for &(size, icon, pw, ph, px) in pics {
@@ -142,6 +146,7 @@ pub struct Snap<'a> {
 impl<'a> Snap<'a> {
     /// The file `b`, if it is one and was made from `key`.
     #[must_use]
+    #[optimize(size)]
     pub fn read(b: &'a [u8], key: Key) -> Option<Self> {
         let h = b.get(..HEAD)?;
         let n = usize::from(h[12]);
@@ -171,6 +176,7 @@ impl<'a> Snap<'a> {
     /// Condition `icon`'s picture at `size`: its width, height and pixels
     /// (little-endian premultiplied ARGB), if kept and sound.
     #[must_use]
+    #[optimize(size)]
     pub fn get(&self, size: Size, icon: usize) -> Option<(u16, u16, &'a [u8])> {
         let code = size_code(size);
         for k in 0..self.n {

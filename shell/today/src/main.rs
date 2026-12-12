@@ -5077,6 +5077,48 @@ mod image {
         );
     }
 
+    /// The kept pictures read at start (R706): their key and the file's
+    /// length in `snap_file`, if the card holds them for this pack and look.
+    #[inline(never)]
+    #[optimize(size)]
+    fn snap_read(
+        card: &mut Option<(Card, u32)>,
+        pack_shown: u8,
+        look_key: (u8, bool),
+        snap_file: &mut [u8],
+    ) -> Option<(rp_today::snap::Key, usize)> {
+        let t0 = rt::ticks();
+        let key = card
+            .as_mut()
+            .and_then(|(c, start)| snap_key_of(c, *start, pack_shown, look_key));
+        let len = match (key, card.as_mut()) {
+            (Some(_), Some((c, start))) => read_whole(c, *start, rp_today::snap::FILE, snap_file),
+            _ => None,
+        };
+        let n = match (key, len) {
+            (Some(k), Some(n)) => {
+                rp_today::snap::Snap::read(&snap_file[..n], k).map(|s| (k, n, s.len()))
+            }
+            _ => None,
+        };
+        let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let _ = match (n, len) {
+            (Some((_, b, c)), _) => writeln!(
+                RunLog,
+                "icons: R706 the kept pictures: {c} read, {b} bytes in {us} us"
+            ),
+            (None, Some(_)) => writeln!(
+                RunLog,
+                "icons: R706 the kept pictures: none for this pack and look (made again, then kept), in {us} us"
+            ),
+            (None, None) => writeln!(
+                RunLog,
+                "icons: R706 the kept pictures: none on the card yet, in {us} us"
+            ),
+        };
+        n.map(|(k, b, _)| (k, b))
+    }
+
     /// Today's pictures kept made being written (R706): built into the
     /// buffer, its run found, its pieces written, linked.
     enum SnapStep {
@@ -5089,6 +5131,8 @@ mod image {
 
     /// The key Today's pictures are made under now: the pack's tag, its
     /// first part's length on the card, the look.
+    #[inline(never)]
+    #[optimize(size)]
     fn snap_key_of(
         card: &mut Card,
         start: u32,
@@ -5123,6 +5167,8 @@ mod image {
 
     /// `file` whole into `out` (one read: by DMA, 64 sectors a command):
     /// its length, or `None` (missing, or larger than `out`).
+    #[inline(never)]
+    #[optimize(size)]
     fn read_whole(card: &mut Card, start: u32, file: &str, out: &mut [u8]) -> Option<usize> {
         rp_hal_x51v::cardsink::settle_sd();
         let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
@@ -5146,6 +5192,7 @@ mod image {
     /// that fails ends it, said in the log.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
+    #[optimize(size)]
     fn snap_write(
         step: &mut SnapStep,
         card: &mut Option<(Card, u32)>,
@@ -8922,40 +8969,9 @@ mod image {
                         card_tried = true;
                         *card = take_card();
                     }
-                    let t0 = rt::ticks();
-                    let key = card
-                        .as_mut()
-                        .and_then(|(c, start)| snap_key_of(c, *start, pack_shown, look_key));
-                    let len = match (key, card.as_mut()) {
-                        (Some(_), Some((c, start))) => {
-                            read_whole(c, *start, rp_today::snap::FILE, snap_file)
-                        }
-                        _ => None,
-                    };
-                    let n = match (key, len) {
-                        (Some(k), Some(n)) => {
-                            rp_today::snap::Snap::read(&snap_file[..n], k).map(|s| (k, n, s.len()))
-                        }
-                        _ => None,
-                    };
-                    if let Some((k, n, _)) = n {
+                    if let Some((k, n)) = snap_read(card, pack_shown, look_key, snap_file) {
                         (snap_key, snap_len) = (Some(k), n);
                     }
-                    let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-                    let _ = match (n, len) {
-                        (Some((_, b, c)), _) => writeln!(
-                            RunLog,
-                            "icons: R706 the kept pictures: {c} read, {b} bytes in {us} us"
-                        ),
-                        (None, Some(_)) => writeln!(
-                            RunLog,
-                            "icons: R706 the kept pictures: none for this pack and look (made again, then kept), in {us} us"
-                        ),
-                        (None, None) => writeln!(
-                            RunLog,
-                            "icons: R706 the kept pictures: none on the card yet, in {us} us"
-                        ),
-                    };
                 }
                 let t_pass = rt::ticks();
                 let mut made = 0u32;
