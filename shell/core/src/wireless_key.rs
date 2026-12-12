@@ -305,11 +305,19 @@ impl Shell {
         } else if self.wl_card.said {
             self.radio_said()
         } else {
-            match on {
-                (false, false) => b"Wireless off",
-                (true, true) => b"Wi-Fi and Bluetooth on",
-                (true, false) => b"Wi-Fi on, Bluetooth off",
-                (false, true) => b"Bluetooth on, Wi-Fi off",
+            match (&self.radios.wifi, &self.radios.bt) {
+                (WifiNow::Joined { name, len, .. }, _) if !on.1 => {
+                    &name[..usize::from(*len).min(name.len())]
+                }
+                (_, BtNow::Connected { name, len }) if !on.0 => {
+                    &name[..usize::from(*len).min(name.len())]
+                }
+                _ => match on {
+                    (false, false) => b"Wireless off",
+                    (true, true) => b"Wi-Fi and Bluetooth on",
+                    (true, false) => b"Wi-Fi on, Bluetooth off",
+                    (false, true) => b"Bluetooth on, Wi-Fi off",
+                },
             }
         };
         f.text(x, CARD.y + 58, ui, TEXT, words);
@@ -336,13 +344,9 @@ impl Shell {
             }
             let name: &[u8] = if i == 0 { b"WI-FI" } else { b"BLUETOOTH" };
             f.text(r.x + 14, r.y + r.h / 2 + 5, label, TEXT, name);
-            let state: &[u8] = match (i, self.radios.wifi, self.radios.bt) {
-                (0, WifiNow::Off, _) | (1, _, BtNow::Off) => b"OFF",
-                (0, WifiNow::Looking, _) => b"ON",
-                (0, WifiNow::Joined { .. }, _) => b"JOINED",
-                (1, _, BtNow::Connected { .. }) => b"CONNECTED",
-                _ => b"ON",
-            };
+            // on or off on the key (its name and the state fit its width);
+            // what it is joined or connected to is the line above's
+            let state: &[u8] = if lit { b"ON" } else { b"OFF" };
             let w = label.width(state);
             f.text(
                 r.x + r.w - 14 - w,
