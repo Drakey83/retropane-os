@@ -61,8 +61,18 @@ pub mod reg {
     pub const IRQ_STATUS: u32 = 0xA4;
     /// The interrupt acknowledge (Likely).
     pub const IRQ_ACK: u32 = 0xAC;
+    /// GPIO direction, a 1 an output (the firmware's own name for the
+    /// block at `0xFFFF0290`: its combo mode writes `0x1E` here; Likely).
+    pub const GPIO_OE: u32 = 0x290;
+    /// GPIO in (the firmware reads bit 1 here, `FUN_00006aee`; Likely).
+    pub const GPIO_IN: u32 = 0x294;
     /// GPIO out: bit 9 set before and after the start (Likely).
     pub const GPIO_OUT: u32 = 0x298;
+    /// [`GPIO_OUT`]'s pin the firmware's main loop blinks (`FUN_00006db8`,
+    /// the pin its EEPROM names at `0xA9F8`): held high while idle, and
+    /// switched every half second there was traffic, unless the option
+    /// word's bit 8 stops it. The X51v's green light (Likely: acx100.md).
+    pub const LIGHT: u32 = 0x20;
     /// Cleared at bit 9 with [`GPIO_OUT`]'s set (Windows Mobile's; Claim).
     pub const GPIO_2A0: u32 = 0x2A0;
     /// The command mailbox's address in chip memory (Likely).
@@ -1126,6 +1136,18 @@ impl<B: RegisterBus> Window<B> {
         self.set(reg::EE_START, 1);
         pause();
         self.write(reg::RESET_808, 0x10000);
+    }
+
+    /// The green light's pin ([`reg::LIGHT`]) made an output if the chip
+    /// left it an input, that pin alone; gives the direction word as it
+    /// was. The firmware blinks the pin by itself (`FUN_00006db8`), and
+    /// Windows Mobile's driver never writes the direction (R738).
+    pub fn light_out(&mut self) -> u32 {
+        let oe = self.read(reg::GPIO_OE);
+        if oe & reg::LIGHT == 0 {
+            self.write(reg::GPIO_OE, oe | reg::LIGHT);
+        }
+        oe
     }
 
     /// The chip started with the MAC's firmware (Windows Mobile's

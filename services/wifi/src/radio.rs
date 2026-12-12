@@ -188,6 +188,9 @@ pub struct Radio<B> {
     rate: Option<RateCtl>,
     pause: fn(),
     errors: u32,
+    /// The chip's pin direction word as the firmware left it, before
+    /// [`setup`] made the light's pin an output (for the log).
+    pub oe_was: u32,
 }
 
 impl<B: RegisterBus> Radio<B> {
@@ -226,7 +229,7 @@ impl<B: RegisterBus> Radio<B> {
             // a refusal leaves the chip's own limit: joins take longer
             let _ = chip.command(cmd::CONFIGURE, &q, &mut [], 100, &mut p);
         }
-        setup(&mut chip, &mut p);
+        let oe_was = setup(&mut chip, &mut p);
         chip.wait_for_interrupts(true);
         chip.interrupts_out(IRQ_WAKE);
         Ok(Self {
@@ -237,6 +240,7 @@ impl<B: RegisterBus> Radio<B> {
             rate: None,
             pause,
             errors: 0,
+            oe_was,
         })
     }
 
@@ -426,7 +430,15 @@ impl<B: RegisterBus> Air for Radio<B> {
 /// Windows Mobile's setup step (`FUN_024f0330`, as `rp-wifistart` runs
 /// it): the option word (host crypto, combo mode off), `0x194 = 0x60`,
 /// and with the EEPROM's byte 3 at 3, `0x288` bit 24 and `0x298` bit 9.
-fn setup<B: RegisterBus>(chip: &mut Window<B>, pause: &mut dyn FnMut()) {
+///
+/// Then the green light (R738). Rule 0: Windows Mobile's driver never
+/// touches the chip's pin direction (no write of `0x290` in it) and no
+/// Dell driver drives a radio light, so the light there is whatever the
+/// firmware's blink reaches. Ours makes sure it reaches it: the pin the
+/// firmware blinks (`rp_drv_acx100::reg::LIGHT`) is made an output if the chip left it
+/// an input, that pin alone, and the word as it was is given back for
+/// the log, so one run says whether that was the cause.
+fn setup<B: RegisterBus>(chip: &mut Window<B>, pause: &mut dyn FnMut()) -> u32 {
     chip.write(0x254, 3);
     chip.write(0x250, 2);
     let mut n = 0;
@@ -446,6 +458,7 @@ fn setup<B: RegisterBus>(chip: &mut Window<B>, pause: &mut dyn FnMut()) {
         let v = chip.read(0x298);
         chip.write(0x298, v | 0x200);
     }
+    chip.light_out()
 }
 
 #[cfg(test)]

@@ -642,7 +642,11 @@ watching.
   bit `0x4000` mid-run is the firmware restarting itself; bit `0x400` the
   info mailbox (address in `0x2A8`, status at `+2` cleared to take it);
   chip memory reads back byte-reversed from the file; under Windows Mobile
-  the dozing chip reads `1` through the slave pair. R655 (2026-12-09):
+  the dozing chip reads `1` through the slave pair. The green light
+  (R738, read 2026-12-12, likely): the firmware blinks its own pin 5
+  (`0x298` bit 5: held while idle, a half-second blink with traffic; the
+  pin block is direction `0x290`, in `0x294`, out `0x298`); the blue one
+  is the Bluetooth chip's own pin. R655 (2026-12-09):
   send results (`+0x26`/`+0x27`) accumulate until the host zeroes them;
   1,400-byte UDP at 11 Mbit/s delivers 3.9 Mbit/s (the air the limit);
   a firmware restart recovers in 0.4 s with no handshake; power save is

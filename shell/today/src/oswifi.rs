@@ -24,7 +24,7 @@ use core::fmt::Write;
 
 use rp_app::radio::{Ask, Hop, Lock, Note};
 use rp_drv_acx100::frame::{Bss, Protection};
-use rp_drv_acx100::{Image, MAX_FRAME, Window};
+use rp_drv_acx100::{Image, MAX_FRAME, Window, reg};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::devices::RunLog;
 use rp_wifi::radio::{self, Counts, Event, Out, Radio};
@@ -37,6 +37,11 @@ use rp_wifi_x51v as board;
 pub const DWELL_MS: u64 = 110;
 /// The join, the keys and the address must finish in this.
 const UP_MS: u64 = 20_000;
+/// How long after a power-up the green light's pin is watched (R738),
+/// and the most lines the watch writes: 30 s holds a scan and a join,
+/// so both an idle chip and one with traffic are seen.
+const LIGHT_WATCH_MS: u64 = 30_000;
+const LIGHT_LINES: u8 = 24;
 /// Wi-Fi on and the saved network not heard: listen again after this
 /// (Windows Mobile's preferred-network rescan is 60 s).
 const RESCAN_MS: u64 = 60_000;
@@ -102,6 +107,10 @@ pub struct Wifi {
     told_n: usize,
     sta: [u8; 6],
     counts: Counts,
+    /// The green light's watch (R738): until when (ms), the pin word
+    /// last seen and the lines left, so one run's log says whether the
+    /// firmware blinks its pin.
+    light: (u64, u32, u8),
     xid: u32,
     /// The join's seed for the rate chooser.
     seed: u32,
@@ -258,6 +267,7 @@ impl Wifi {
             join_at: 0,
             addr: [0; 4],
             bt_air: None,
+            light: (0, 0, 0),
             lease: None,
             check: None,
             ping: None,
@@ -598,7 +608,19 @@ impl Wifi {
             self.sta,
             pause,
         ) {
-            Ok(r) => {
+            Ok(mut r) => {
+                let oe_was = r.oe_was;
+                let c = r.chip();
+                let out = c.read(reg::GPIO_OUT);
+                let _ = writeln!(
+                    RunLog,
+                    "wi-fi: the green light's pin (bit 5): the chip left its direction word {oe_was:04X}, now {:04X}; pins in {:04X}, out {out:04X}, 0x2A0 {:04X}, 0x288 {:08X}",
+                    c.read(reg::GPIO_OE),
+                    c.read(reg::GPIO_IN),
+                    c.read(reg::GPIO_2A0),
+                    c.read(0x288)
+                );
+                self.light = (now + LIGHT_WATCH_MS, out, LIGHT_LINES);
                 self.radio = Some(r);
                 // its option word as the bring-up left it: combo off
                 self.bt_air = Some(false);
@@ -689,6 +711,35 @@ impl Wifi {
         self.ping = None;
     }
 
+    /// The light's pin read while its watch runs, a line each time the
+    /// firmware switches it (a read of one register a pass, for
+    /// [`LIGHT_WATCH_MS`] after each power-up, then nothing).
+    fn light_watch(&mut self, now: u64) {
+        let (until, was, left) = self.light;
+        if left == 0 {
+            return;
+        }
+        let Some(r) = self.radio.as_mut() else {
+            self.light.2 = 0;
+            return;
+        };
+        let out = r.chip().read(reg::GPIO_OUT);
+        if (out ^ was) & reg::LIGHT != 0 {
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: the light's pin went {} at {now} ms (out {out:04X})",
+                if out & reg::LIGHT != 0 { "high" } else { "low" }
+            );
+            self.light = (until, out, left - 1);
+        } else if now >= until {
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: the light's watch ended at {now} ms with {left} of {LIGHT_LINES} lines unused (out {out:04X})"
+            );
+            self.light.2 = 0;
+        }
+    }
+
     /// Once round the shell's loop: the scan's channel heard and moved on,
     /// or the session served. `draw` gives the generator's bytes for a
     /// join (`None`: not seeded yet, the join waits).
@@ -702,6 +753,7 @@ impl Wifi {
         note: &mut dyn FnMut(Note),
     ) {
         let mut draw = draw;
+        self.light_watch(now);
         if (self.pending.is_some() || self.forget.is_some())
             && let Some(d) = draw.as_deref_mut()
         {
