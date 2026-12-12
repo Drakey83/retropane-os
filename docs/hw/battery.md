@@ -246,8 +246,12 @@ CPU governor, the backup cell's charger. Still open:
 - requester 2 (who sends it: not a8's battdrvr or nleddrvr; the OAL
   itself, or a driver through another path) and what each pattern
   looks like (a watched run with photos);
-- the low-power paths (`PowerStateManager.dll`, the OAL's suspend and
-  resume, clocks.md section 3);
+- the OAL's suspend and resume (clocks.md section 3 has the sleep
+  modes; the wake set-up is still unread). `PowerStateManager.dll` is
+  not a power path: it is HTC's media helper, keeping Windows Mobile in
+  "unattended" mode (screen off, music on) while a wired headset or a
+  Bluetooth A2DP headset is connected (its strings; the floor for
+  ours: music keeps playing with the screen off);
 - every fact above proven on the X51v by a watched run: the charger's
   pins as the dock's power goes in and out, the backup cell's reading
   with the pack out, the governor's speeds against the meter.
