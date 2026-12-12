@@ -203,8 +203,15 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    **the matrix 65.0 -> 15.3 ms, a second of sound 94.5 ms, 9.0% of the
    CPU**. Its accuracy against FFmpeg: 0.06-0.12 of a 16-bit step RMS
    (the 64-bit one 0.04-0.11; ISO 11172-4's full accuracy is under
-   0.289), at most 1 step on all seven files. Next by the profile: the
-   IMDCT (34 ms) and the window (30 ms).
+   0.289), at most 1 step on all seven files. Then **the IMDCT as one
+   multiply-accumulate a term** (its cosines in Q28, made by the compiler
+   from the Q30 tables, so a whole sum fits 64 bits for any input:
+   11.76 x 2^31 x 2^28 = 2^62.6): 34.0 -> 24.9 ms, **a second of sound
+   85.3 ms, 8.2% of the CPU** (local/runs/probe-mp3-2026-12-12g.txt), the
+   same accuracy to a thousandth of a step. Its full-scale test found the
+   short windows' overlap and the frequency inversion wrapping at i32's
+   ends (a click where a clip belongs): both saturate now. Next by the
+   profile: the window (30 ms), then the IMDCT's own fast form.
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

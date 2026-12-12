@@ -934,12 +934,33 @@ fn mul30(x: i32, c: i32) -> i64 {
     (i64::from(x) * i64::from(c)) >> 12
 }
 
+/// The IMDCT's cosines in Q28, made by the compiler from the generated
+/// Q30 ones (rounded): a whole sum of products then fits in 64 bits for
+/// any i32 input (the largest row's absolute sum, 11.76, times 2^31 times
+/// 2^28 is 2^62.6), so each term is one multiply-accumulate (the XScale's
+/// SMLAL) with no shift of its own.
+const fn q28<const N: usize, const M: usize>(t: &[[i32; N]; M]) -> [[i32; N]; M] {
+    let mut out = [[0; N]; M];
+    let mut i = 0;
+    while i < M {
+        let mut k = 0;
+        while k < N {
+            out[i][k] = (t[i][k] + 2) >> 2;
+            k += 1;
+        }
+        i += 1;
+    }
+    out
+}
+static IMDCT_LONG28: [[i32; 18]; 36] = q28(&dsp_tables::IMDCT_LONG);
+static IMDCT_SHORT28: [[i32; 6]; 12] = q28(&dsp_tables::IMDCT_SHORT);
+
 /// The IMDCT, windowed by block type, overlapped with the granule before
 /// (`overlap`, kept per channel), and every odd subband's odd samples
 /// negated (the frequency inversion): `xr` becomes 18 time samples for
 /// each of the 32 subbands, subband by subband.
 pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzero: usize) {
-    use dsp_tables::{IMDCT_LONG, IMDCT_SHORT, WINDOW};
+    use dsp_tables::WINDOW;
     // subbands above the last nonzero line transform to nothing: only the
     // overlap moves (most music leaves the top third silent); the alias
     // butterflies reach 8 lines into the subband above, so it stays live
@@ -949,7 +970,11 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzer
         if sb >= live {
             let keep = &mut overlap[sb * 18..sb * 18 + 18];
             for (i, k) in keep.iter_mut().enumerate() {
-                let v = if sb & 1 == 1 && i & 1 == 1 { -*k } else { *k };
+                let v = if sb & 1 == 1 && i & 1 == 1 {
+                    k.saturating_neg()
+                } else {
+                    *k
+                };
                 xr[sb * 18 + i] = v;
                 *k = 0;
             }
@@ -966,28 +991,31 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzer
         // one's 5 - i and 11 - i the same), so each sum serves two
         // outputs. The mirror's sum is the negated one, where the direct
         // sum's per-term rounding could differ in a Q28 value's last bit.
-        let win = |s: i64, w: i32| sat(mul30(sat(s >> 18), w) >> 18);
+        // Q28 x Q28 sums back to Q28, then the window (Q30)
+        let win = |s: i64, w: i32| sat(mul30(sat((s + (1 << 27)) >> 28), w) >> 18);
         if bt == 2 {
             for w in 0..3 {
                 let at = 6 + 6 * w;
                 for (i, j) in [(0, 5), (1, 4), (2, 3), (6, 11), (7, 10), (8, 9)] {
-                    let s: i64 = IMDCT_SHORT[i]
+                    let s: i64 = IMDCT_SHORT28[i]
                         .iter()
                         .enumerate()
-                        .map(|(k, &c)| mul30(x[3 * k + w], c))
+                        .map(|(k, &c)| i64::from(x[3 * k + w]) * i64::from(c))
                         .sum();
                     let m = if i < 6 { -s } else { s };
-                    raw[at + i] += win(s, WINDOW[2][i]);
-                    raw[at + j] += win(m, WINDOW[2][j]);
+                    // the three windows overlap: saturated, not wrapped (a
+                    // full-scale test found the wrap, a click for a clip)
+                    raw[at + i] = raw[at + i].saturating_add(win(s, WINDOW[2][i]));
+                    raw[at + j] = raw[at + j].saturating_add(win(m, WINDOW[2][j]));
                 }
             }
         } else {
             let wb = &WINDOW[bt];
             for i in (0..9).chain(18..27) {
-                let s: i64 = IMDCT_LONG[i]
+                let s: i64 = IMDCT_LONG28[i]
                     .iter()
                     .zip(&x)
-                    .map(|(&c, &v)| mul30(v, c))
+                    .map(|(&c, &v)| i64::from(v) * i64::from(c))
                     .sum();
                 let (j, m) = if i < 9 { (17 - i, -s) } else { (53 - i, s) };
                 raw[i] = win(s, wb[i]);
@@ -998,7 +1026,8 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzer
         for i in 0..18 {
             let mut v = raw[i].saturating_add(keep[i]);
             if sb & 1 == 1 && i & 1 == 1 {
-                v = -v;
+                // saturated: i32::MIN has no positive twin
+                v = v.saturating_neg();
             }
             xr[sb * 18 + i] = v;
             keep[i] = raw[18 + i];
@@ -1305,7 +1334,7 @@ pub mod vector {
     /// The file.
     pub static BENCH: &[u8] = include_bytes!("../data/bench-128k.mp3");
     /// Its PCM's hash (left and right samples in turn, little-endian).
-    pub const BENCH_FNV: u32 = 0x4B31_97B4;
+    pub const BENCH_FNV: u32 = 0xB948_65CA;
 
     /// `bytes` decoded whole by `d` (from its start): the PCM's FNV-1a hash
     /// and the frames decoded.
@@ -2043,6 +2072,31 @@ mod tests {
             for i in 0..18 {
                 assert!((xr[sb * 18 + i] - raw[i]).abs() <= 2, "{bt} {i}");
                 assert!((overlap[sb * 18 + i] - raw[18 + i]).abs() <= 2, "{bt} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_imdct_never_overflows_at_full_scale() {
+        // every line at i32's ends in each row's own sign pattern, long
+        // and short blocks: an overflow panics in a test build
+        for bt in [0u8, 2] {
+            for row in 0..36 {
+                let mut xr = [0i32; 576];
+                for (k, o) in xr.iter_mut().enumerate() {
+                    let c = if bt == 2 {
+                        IMDCT_SHORT28[row % 12][(k % 18) / 3]
+                    } else {
+                        IMDCT_LONG28[row][k % 18]
+                    };
+                    *o = if c >= 0 { i32::MAX } else { i32::MIN };
+                }
+                let g = Granule {
+                    block_type: bt,
+                    ..Granule::default()
+                };
+                let mut overlap = [0i32; 576];
+                hybrid(&g, &mut xr, &mut overlap, 576);
             }
         }
     }
