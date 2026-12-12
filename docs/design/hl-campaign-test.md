@@ -216,6 +216,101 @@ the slow frames reported beside the average.
   through a merge), so its "worst s" of 0 for the demo and two tapes'
   whole replays is that error, not a stall.
 
+## The campaign bot (the owner, 2026-12-12)
+
+The owner, 2026-12-12: "i am not going to finish all of HL on my pda,
+put gordon in god mode and walk through all of the chapters while
+solving the puzzles and killing the bad guys", and "use this Half-Life
+campaign test to see why hl is slower in game mode then just regular".
+The tapes above need a human to play all 96 maps; he won't, so the
+campaign is played by our own bot instead, and its play is what every
+kit replays.
+
+### What others do (findings, not the answer)
+
+- **No bot plays Half-Life's single-player campaign** (searched
+  2026-12-12): the known bots (HPB bot, jk_botti, both Bots-United) are
+  for deathmatch. They walk waypoint graphs, which jk_botti can build by
+  itself from where players walk, and they fight, but they know nothing
+  of buttons, locked doors, lifts or scripted scenes.
+- **Tool-assisted speedruns** (Bunnymod XT's `.hltas` scripts) do finish
+  the whole game from a fixed input file, but only on Valve's GoldSrc
+  builds (BXT patches that exact binary in memory, not Xash), and their
+  routes are built on exploits (bunny hops, gauss boosts, skipped
+  sections): not a player's play, and not drawn as a player sees it.
+- **`timedemo`** (above): client only, no game logic.
+
+### Ours
+
+- **Routes made from the maps, not by hand.** A tool on the PC
+  (`cargo xtask hl-route`) reads each campaign map's BSP from the
+  owner's own game folder: its entities (the start or the landmark it
+  is entered by, the `trigger_changelevel` it leaves by, every
+  `func_button`, `func_door`, `func_plat`, `multisource`,
+  `multi_manager` and the `target` chains between them) and its player
+  hull (`hull 1`, the box the player collides as). It finds the walkable
+  path from the entry to the exit; where a door or lift on the path is
+  opened only by a chain of other entities, it follows the chain back to
+  the button or trigger that starts it and puts that on the route first.
+  The result is each map's route: points to walk to, with what to do at
+  each (use, jump, duck, wait for a lift or a door, wait for a scripted
+  scene to end).
+- **The puzzles the entities can't say** (a crate to push, a ladder to a
+  ledge, the Blast Pit's three systems, the Xen jumps, a lift that must
+  be ridden twice): a short exception file per map, our own data, checked
+  in, written only where the generated route fails on the PC.
+- **The bot plays through the game's own input**, so the whole game runs
+  as for a person: it builds each frame's movement command where the
+  client builds the player's (the engine's `CreateMove`), with
+  `god` on (Gordon can't die; monsters still attack him, and their AI,
+  the physics and the scripted scenes all run). It walks the route,
+  turns to and fires at the nearest hostile it can see (switching
+  weapons when one runs dry, picking up what it passes), and presses
+  use at the route's buttons. Built only into the bench and test
+  builds, never into a kit for play.
+- **Never stuck forever:** if it makes no progress to the next point for
+  10 seconds of game time, it is moved there directly, and the move is
+  counted. The report names every assisted map and how far it was moved;
+  the target is none.
+- **Made on the PC first.** The PC build of the port (`ports/xash/pc`)
+  runs the bot through all 96 maps far faster than the X51v, with the
+  game's frame time fixed, until every map reaches its exit unassisted
+  (or its assist is said). Then the X51v.
+- **Played once, replayed exactly.** On the X51v the bot plays the
+  campaign once per change to the game or the routes, recorded on tape
+  as the owner's sittings were (R624, the starting save at each map
+  kept). Every kit then replays those tapes, so each kit's numbers come
+  from the same frames, and the bot's own cost is not in them. The
+  bot's cost a frame is measured on the recording run and said.
+- **Game Mode against bare, like for like** (the owner's second ask,
+  R734): the same campaign tapes replayed on the bare runner and started
+  by the OS in Game Mode. First the replay in Game Mode is made to keep
+  the game's clock to the tape as the bare one does (in Game Mode it
+  read past about 50,000 clock and sound records and answered about
+  86,000 calls itself, 0-3 bare: that is found and fixed first), so both
+  play exactly the same frames. Then the difference per map, and the
+  stage clock (the game's own `host`, server, client, drawing and sound
+  times, both modes) says where any difference is spent.
+
+### Why ours beats the originals
+
+A deathmatch bot wanders; a TAS skips the game; a timedemo runs no game.
+Ours plays every map of the campaign from its entry to its exit with the
+whole game running, fights what a player fights, is generated from the
+maps themselves (so a mod's maps get routes too), and is replayed frame
+for frame on every kit, in both modes. What it gives up: it moves and
+fights more directly than a person, so it is labelled the bot's play,
+and the owner's own sittings stay usable beside it.
+
+### What would overturn it
+
+- A map whose exit no generated or excepted route reaches without
+  assistance (then the assist is reported, and that map's number is
+  marked).
+- The PC and X51v disagreeing on a route (the game's floating point is
+  emulated on the X51v): routes are checked on the X51v's recording run,
+  where an assist is counted the same way.
+
 ## What would overturn it
 
 - A replay on the X51v that does not take the same path as the play it
