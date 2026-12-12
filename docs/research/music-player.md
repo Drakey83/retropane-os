@@ -137,10 +137,25 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    compared code word by code word (they agree on all 16 pair tables;
    pdmp3's index sends table 33 into table 24, so table B is built from
    the standard's own rule, which puremp3's copy matches), laid out for
-   one or two reads a code word instead of a bit at a time. Next: the
-   granule's regions (the scale factor bands by rate), requantize,
-   stereo, IMDCT, synthesis, then the whole against FFmpeg's and Media
-   Foundation's decodes of LAME-made test files.)*
+   one or two reads a code word instead of a bit at a time; then the
+   spectrum's regions (band edges for all nine rates from three copies,
+   one FFmpeg's own binary), requantization in integers (its tables built
+   by the compiler from exact integer roots), middle/side stereo, the
+   short blocks' reorder, alias reduction, the IMDCT with its windows and
+   overlap, and the polyphase synthesis (cosines and windows computed by
+   `tools/music/gen_dsp.py`; the window D compared across three copies),
+   joined in `Decoder::frame`.)*
+   **2026-12-12, first sound, against FFmpeg's decoder**
+   (`tools/music/compare_mp3.py`, LAME-made files, log
+   local/runs/rp-mp3-vs-ffmpeg-2026-12-12.txt): all seven within 1 step
+   of 65,536 everywhere, 101.1 to 105.1 dB: a 440 Hz tone (128 kbit/s),
+   middle/side stereo (192), a sweep (320), transients forcing 128 short
+   granules (128), mono (64), and MPEG-2 at 22.05 kHz with and without
+   short blocks. Not yet covered: intensity stereo (LAME never writes it;
+   such a frame's right channel above its bound comes out silent), mixed
+   blocks (LAME never writes them either), Media Foundation's decode as a
+   second reference, free-format streams, and the CPU per second of sound
+   on the X51v (the transforms are the direct sums, before the fast ones).
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

@@ -24,6 +24,8 @@
 #![forbid(unsafe_code)]
 
 #[rustfmt::skip]
+mod dsp_tables;
+#[rustfmt::skip]
 mod huffman_tables;
 
 /// MPEG audio's versions.
@@ -859,6 +861,271 @@ pub fn requantize(h: &Header, g: &Granule, sf: &Scales, xr: &mut [i32; 576], non
             }
         }
         b += 1;
+    }
+}
+
+/// An i64 back into i32, saturating.
+fn sat(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN + 1), i64::from(i32::MAX)) as i32
+}
+
+/// 2^31 / sqrt(2), built by the compiler (an exact integer root).
+const HALF_ROOT2: i64 = root(1 << 61, 2) as i64;
+
+/// Middle/side stereo undone on lines `0..upto`: left (M + S) / sqrt(2),
+/// right (M - S) / sqrt(2).
+pub fn ms_stereo(l: &mut [i32; 576], r: &mut [i32; 576], upto: usize) {
+    for (a, b) in l.iter_mut().zip(r.iter_mut()).take(upto) {
+        let (m, s) = (i64::from(*a), i64::from(*b));
+        *a = sat(((m + s) * HALF_ROOT2 + (1 << 30)) >> 31);
+        *b = sat(((m - s) * HALF_ROOT2 + (1 << 30)) >> 31);
+    }
+}
+
+/// Short blocks' lines from the bitstream's order (band, window,
+/// frequency) to the transform's (frequency, then window), so each
+/// subband's 18 lines hold its three windows' six interleaved.
+pub fn reorder(h: &Header, g: &Granule, xr: &mut [i32; 576]) {
+    if g.block_type != 2 {
+        return;
+    }
+    let short = &huffman_tables::BANDS[h.rate_index()].1;
+    let first = if g.mixed { 3 } else { 0 };
+    let from = usize::from(short[first]) * 3;
+    let mut tmp = [0i32; 576];
+    for b in first..13 {
+        let (lo, w) = (usize::from(short[b]), usize::from(short[b + 1] - short[b]));
+        for win in 0..3 {
+            for j in 0..w {
+                tmp[3 * (lo + j) + win] = xr[3 * lo + win * w + j];
+            }
+        }
+    }
+    xr[from..].copy_from_slice(&tmp[from..]);
+}
+
+/// The alias reduction's butterflies across subband edges (long blocks:
+/// all 31; a mixed block's: the first; pure short blocks: none).
+pub fn alias(g: &Granule, xr: &mut [i32; 576]) {
+    let edges = match (g.block_type, g.mixed) {
+        (2, false) => 0,
+        (2, true) => 1,
+        _ => 31,
+    };
+    for sb in 1..=edges {
+        let at = 18 * sb;
+        for i in 0..8 {
+            let (a, b) = (i64::from(xr[at - 1 - i]), i64::from(xr[at + i]));
+            let (cs, ca) = (
+                i64::from(dsp_tables::ALIAS_CS[i]),
+                i64::from(dsp_tables::ALIAS_CA[i]),
+            );
+            xr[at - 1 - i] = sat((a * cs - b * ca) >> 31);
+            xr[at + i] = sat((b * cs + a * ca) >> 31);
+        }
+    }
+}
+
+/// A Q28 value times a Q30 coefficient, kept with 18 extra bits (the
+/// sums below take 18 terms at most without overflow).
+fn mul30(x: i32, c: i32) -> i64 {
+    (i64::from(x) * i64::from(c)) >> 12
+}
+
+/// The IMDCT, windowed by block type, overlapped with the granule before
+/// (`overlap`, kept per channel), and every odd subband's odd samples
+/// negated (the frequency inversion): `xr` becomes 18 time samples for
+/// each of the 32 subbands, subband by subband.
+pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576]) {
+    use dsp_tables::{IMDCT_LONG, IMDCT_SHORT, WINDOW};
+    for sb in 0..32 {
+        let x: [i32; 18] = xr[sb * 18..sb * 18 + 18].try_into().unwrap_or([0; 18]);
+        let bt = if g.mixed && sb < 2 {
+            0
+        } else {
+            usize::from(g.block_type & 3)
+        };
+        let mut raw = [0i32; 36];
+        if bt == 2 {
+            for win in 0..3 {
+                for (i, cos) in IMDCT_SHORT.iter().enumerate() {
+                    let s: i64 = cos
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &c)| mul30(x[3 * k + win], c))
+                        .sum();
+                    let v = sat(s >> 18);
+                    raw[6 + 6 * win + i] += sat(mul30(v, WINDOW[2][i]) >> 18);
+                }
+            }
+        } else {
+            for (i, cos) in IMDCT_LONG.iter().enumerate() {
+                let s: i64 = cos.iter().zip(&x).map(|(&c, &v)| mul30(v, c)).sum();
+                raw[i] = sat(mul30(sat(s >> 18), WINDOW[bt][i]) >> 18);
+            }
+        }
+        let keep = &mut overlap[sb * 18..sb * 18 + 18];
+        for i in 0..18 {
+            let mut v = raw[i].saturating_add(keep[i]);
+            if sb & 1 == 1 && i & 1 == 1 {
+                v = -v;
+            }
+            xr[sb * 18 + i] = v;
+            keep[i] = raw[18 + i];
+        }
+    }
+}
+
+/// One channel's polyphase synthesis state: the standard's V vector as a
+/// ring (a new 64 enter at each time slot, nothing moved).
+pub struct Synth {
+    v: [i32; 1024],
+    at: usize,
+}
+
+impl Default for Synth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Synth {
+    /// Silent.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            v: [0; 1024],
+            at: 0,
+        }
+    }
+
+    /// The 576 samples of a granule's channel (subband-major, from
+    /// [`hybrid`]) made into 576 PCM samples, 16 bits.
+    pub fn granule(&mut self, x: &[i32; 576], pcm: &mut [i16]) {
+        for ss in 0..18 {
+            // the newest 64 enter in front
+            self.at = (self.at + 1024 - 64) & 1023;
+            for (i, n) in dsp_tables::SYNTH_N.iter().enumerate() {
+                let s: i64 = n
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &c)| mul30(x[k * 18 + ss], c))
+                    .sum();
+                self.v[(self.at + i) & 1023] = sat(s >> 18);
+            }
+            // U from V (the standard's 128-step walk), windowed by D,
+            // summed down to 32 samples
+            for j in 0..32 {
+                let mut sum = 0i64;
+                for i in 0..8 {
+                    let u0 = self.v[(self.at + 128 * i + j) & 1023];
+                    let u1 = self.v[(self.at + 128 * i + j + 96) & 1023];
+                    sum += i64::from(u0) * i64::from(dsp_tables::WINDOW_D[64 * i + j]);
+                    sum += i64::from(u1) * i64::from(dsp_tables::WINDOW_D[64 * i + j + 32]);
+                }
+                // Q28 * Q16 = Q44; full scale 1.0 is 32768
+                let out = (sum + (1 << 28)) >> 29;
+                if let Some(p) = pcm.get_mut(32 * ss + j) {
+                    *p = out.clamp(-32768, 32767) as i16;
+                }
+            }
+        }
+    }
+}
+
+/// A whole stream's decoder: the reservoir, each channel's overlap and
+/// synthesis, granule 0's scale factors (MPEG-1's reuse). About 15 KiB.
+pub struct Decoder {
+    reservoir: Reservoir,
+    overlap: [[i32; 576]; 2],
+    synth: [Synth; 2],
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What a frame made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// Samples a channel.
+    pub samples: usize,
+    /// Channels.
+    pub channels: usize,
+    /// The frame's sample rate.
+    pub rate: u32,
+}
+
+impl Decoder {
+    /// A stream's start.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            reservoir: Reservoir::new(),
+            overlap: [[0; 576]; 2],
+            synth: [Synth::new(), Synth::new()],
+        }
+    }
+
+    /// One frame (header to its end, `frame.len()` its length) decoded to
+    /// PCM, a channel each; `None` when it can't be (the stream joined
+    /// mid-way: its first frames' data is behind them; or bad data).
+    /// Intensity stereo is not yet undone (LAME never writes it): such a
+    /// frame's right channel above its bound comes out silent.
+    pub fn frame(&mut self, frame: &[u8], pcm: &mut [[i16; 1152]; 2]) -> Option<Made> {
+        let h = Header::parse(frame.get(..4)?.try_into().ok()?)?;
+        let side = Side::parse(&h, frame.get(h.side_at()..)?)?;
+        let data = frame.get(h.side_at() + h.side_len()..h.len().min(frame.len()))?;
+        let Self {
+            reservoir,
+            overlap,
+            synth,
+        } = self;
+        let main = reservoir.frame(usize::from(side.main_data_begin), data)?;
+        let mut r = Bits::new(main);
+        let chans = h.channels();
+        let mut first = [Scales::default(); 2];
+        for gr in 0..h.granules() {
+            let mut xr = [[0i32; 576]; 2];
+            let mut nonzero = [0usize; 2];
+            for ch in 0..chans {
+                let g = &side.gr[gr][ch];
+                let start = r.pos();
+                let sf = if h.version == Version::Mpeg1 {
+                    Scales::read_mpeg1(g, gr, side.scfsi[ch], &first[ch], &mut r)
+                } else {
+                    Scales::read_mpeg2(
+                        g,
+                        ch == 1 && h.mode == Mode::Joint && h.mode_ext & 1 == 1,
+                        &mut r,
+                    )
+                };
+                let end = start + usize::from(g.part2_3);
+                nonzero[ch] = spectrum(&h, g, &mut r, end, &mut xr[ch])?;
+                requantize(&h, g, &sf, &mut xr[ch], nonzero[ch]);
+                if gr == 0 {
+                    first[ch] = sf;
+                }
+            }
+            if h.mode == Mode::Joint && h.mode_ext & 2 != 0 {
+                let [l, rr] = &mut xr;
+                ms_stereo(l, rr, nonzero[0].max(nonzero[1]));
+            }
+            for ch in 0..chans {
+                let g = &side.gr[gr][ch];
+                reorder(&h, g, &mut xr[ch]);
+                alias(g, &mut xr[ch]);
+                hybrid(g, &mut xr[ch], &mut overlap[ch]);
+                synth[ch].granule(&xr[ch], &mut pcm[ch][gr * 576..]);
+            }
+        }
+        Some(Made {
+            samples: h.samples(),
+            channels: chans,
+            rate: h.rate,
+        })
     }
 }
 
