@@ -1,0 +1,143 @@
+# The music player: research before the build (R708, 2026-12-11)
+
+The owner, 2026-12-11: "actually build a music player app/widget for classic
+and make it look cool with animations, so we can test out bluetooth sound
+outside of games". R708's order (Claude's call, the owner's delegation
+2026-11-30): this page (what WM, Android and Linux do), then mock-ups of both
+looks and the Classic widget for the owner's pick, then our decoder, then the
+app, the widget and the motion at 60 fps, with Bluetooth's sound (R699)
+proved through it. The player is Pages' Music page (`apps/home`, its sheet
+`docs/design/pages-rule0.md`, rows 20-21 and 44-48), not a new program.
+
+## What the owner's music is
+
+Counted in `local/` (file types only, the songs stay local): 27 MP3 and 23
+WMA. Both have to play. (The 2,599 WAV files there are test captures.)
+
+## Windows Media Player 10 Mobile (the X51v's own player)
+
+Shipped with Windows Mobile 5.0 (Microsoft's announcement, 2005-05-10) and
+documented in the WMP Mobile pages of Microsoft's archive:
+
+- **Formats**: WMA, WMV and MP3 ("Formats supported by Windows Media Player
+  Mobile", cc907938).
+- **Library**: music by artist, album, genre and all music; a Now Playing
+  list; playlists and song ratings synced from the PC; on WM5, 5-star
+  ratings set on the device and synced back.
+- **Playback screen**: skinnable (`.skn`, the 10 Mobile release added
+  button functions and an album-art element; the WM5 release a ratings
+  element and the maker's default skin, "About Compatibility" table).
+- **Bluetooth**: WM5 added Bluetooth audio out for native and DirectShow
+  content (the release notes).
+- **Locking**: WM5 keeps the device from locking during playback.
+- **Controls**: play, pause, next, previous, seek bar, volume, shuffle,
+  repeat (rows 47-48 of the sheet). The X51v's hardware keys during
+  playback are not in the documents found: to read from WM on the X51v
+  itself (R708's parity step, the owner's X51v when he is at it), not
+  guessed.
+
+## Android (media3 / ExoPlayer, MediaSession)
+
+- **Gapless**: MP3's encoder delay and padding read from the Xing/LAME
+  "Info" header, so an album's tracks join without a click (media3 release
+  notes); reported broken on some devices across releases (ExoPlayer
+  issue 7182 and its siblings): gapless is a decoder-and-buffer property
+  to test, not a flag.
+- **Audio focus**: a player that loses focus to a call must take it back
+  when the user presses play again (ExoPlayer issue: it waited forever for
+  focus another app never released). Ours: Game Mode and the chime are the
+  only other sound users; the player pauses for a game and resumes only by
+  the user.
+- **"Becoming noisy"**: playback pauses when the headset goes (Android's
+  ACTION_AUDIO_BECOMING_NOISY). Ours: the A2DP link dropping pauses, never
+  falls through to the speaker at full volume.
+- **MediaSession**: one session the lock screen, headset buttons and
+  widgets all talk to. Ours: one player state in the shell that the page,
+  the Classic widget, the standby face (R136) and the headset's AVRCP
+  buttons (later) all read.
+
+## Linux (MPD, libmad, Helix)
+
+- **MPD** keeps a database of tags scanned once and updated by change, so
+  the library opens at once; playback is a daemon apart from any client.
+  Ours: the tags read once into a small index file on the install's own
+  storage (SD install: the card; ROM install: flash, the storage rule),
+  rebuilt only for files whose size or time changed.
+- **libmad** decodes MP3 in fixed point (a 28-bit fraction in 32-bit
+  words, 64-bit accumulations).
+- **RealNetworks Helix MP3** is fixed point for 32-bit cores and assumes a
+  32x32 -> 64 multiply (its notes: ARM assembly wanted for DCT32 and the
+  polyphase filter).
+- **A warning from FFmpeg** (trac ticket 9764): its fixed-point MP3 decoder
+  distorts low-bitrate streams on ARMv4 cores with no FPU, suspected in the
+  MDCT's precision. Our test vectors include low bitrates for that reason.
+
+## Compliance (what "correct" means for an MP3 decoder)
+
+ISO/IEC 11172-4 classes a decoder by its output against the reference
+decoder's: full accuracy (RMS difference under 2^-15 / sqrt(12), every
+sample within 2^-14) or limited accuracy (RMS under about 1.4e-4); embedded
+decoders reach full accuracy with about 32-bit intermediate values (the
+Eilert paper, MMSP 2004). MP3 decoders are not bit-exact to each other;
+R708's "bit-exact against the reference vectors" is read as: full
+accuracy, measured by those RMS and peak bounds, on every vector.
+
+## Ours, and why it beats them (rule 0)
+
+- **The decoder, our own, fixed point on the PXA270.** ARMv5TE's SMULL and
+  SMLAL give the 32x32 -> 64 multiply Helix assumes, and SMLAWx the 32x16
+  one; the XScale's 40-bit accumulator (CP0) the polyphase filter's
+  sums. Precision is chosen per stage by measurement against the
+  compliance bounds, not copied from libmad's one Q28 everywhere: the
+  IMDCT (FFmpeg's weak spot on no-FPU ARM) gets the most bits.
+- **The reference on the PC is Windows' own decoder.** Media Foundation
+  decodes MP3 and WMA on the owner's PC with nothing downloaded; a small
+  xtask step writes its PCM for the test vectors (our own encoded test
+  tones, every bitrate and mode, and the owner's files for local checks
+  only), and our decoder's output is held to the compliance bounds against
+  it.
+- **WMA.** Its format has no public specification. Claude's call (the
+  owner's delegation 2026-11-30): MP3 is built first; WMA files are
+  converted on the PC as they are copied (Media Foundation decodes them;
+  stored as MP3 at the file's own bitrate or higher, the tags kept), so
+  every song the owner has plays from day one with no WMA decoder on the
+  device. An on-device WMA decoder is a later step, its own research page
+  first (R719).
+- **Power.** WMP Mobile decodes on the CPU at full clock. Ours decodes in
+  bursts into a large ring (seconds of PCM) and idles between them, so the
+  CPU can sit in a low clock most of the time (ADR-0031's clocks; the
+  battery rule: at least as good as WM). Measured on battery beside WM.
+- **Gapless and no gaps under load.** The ring is filled ahead by seconds,
+  so a page picture's drawing (R712's 911 ms) or an app opening never
+  starves the sound; tracks join from the LAME header's delay and padding.
+- **One player, every face**: the page, the Classic widget and the
+  standby face read one state; motion at 60 fps (the animation rule), the
+  look the owner picks from the mock-ups.
+
+## Steps
+
+1. This page. *(2026-12-11)*
+2. Mock-ups: the playing screen in both looks and the Classic widget,
+   several each, for the owner's pick (the look is his).
+3. `xtask music-ref`: Media Foundation's PCM for the test vectors; our
+   encoded test tones at 32-320 kbit/s, mono, joint and full stereo.
+4. `rp-mp3`: the frame parser, Huffman, requantize, stereo, IMDCT,
+   synthesis; host tests against step 3 within the compliance bounds;
+   its CPU per second of sound measured on the X51v.
+5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
+   rate control from R699) and the speaker.
+6. WMA converted on copy (R719).
+
+## Sources
+
+- Microsoft, "Microsoft Releases Windows Mobile 5.0" (2005-05-10),
+  news.microsoft.com.
+- Microsoft, "Formats supported by Windows Media Player Mobile" (cc907938)
+  and "Windows Media Player Mobile for Windows Mobile Devices" (cc907953),
+  learn.microsoft.com previous versions.
+- Microsoft, "About Compatibility", Windows Media Player SDK.
+- Android developers, media3 release notes; ExoPlayer issue 7182.
+- FFmpeg trac ticket 9764 (fixed-point MP3 on ARMv4).
+- RealNetworks Helix MP3 decoder, its notes (gitee mirror).
+- Eilert, Ehliar, Liu, "Using low precision floating point numbers to
+  reduce memory cost for MP3 decoding", MMSP 2004.
