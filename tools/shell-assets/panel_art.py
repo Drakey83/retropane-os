@@ -137,14 +137,46 @@ def mix(rgb, w, to=(255, 255, 255)):
     return [rgb[i] * (1 - w) + to[i] * w for i in range(3)]
 
 
+def rim_tones(look):
+    """The straight rims' tones, as `art` draws them: for the top, the
+    bottom and the sides, (outer row, inner row) colours and alphas, the
+    inner side row `None` (the body there)."""
+    edge = look.get("edge", (255, 255, 255))
+    a = look["alpha"]
+    if look.get("chrome"):
+        ra = max(a, 0.92)
+        return {
+            "top": ((CHROME_TOP[0], ra), (CHROME_TOP[1], ra)),
+            "bottom": ((CHROME_BOTTOM[1], ra), (CHROME_BOTTOM[0], ra)),
+            "side": ((CHROME_SIDE, ra), None),
+        }
+    top_lit, bottom_lit, side_lit = 0.8, 0.57, 0.73
+    return {
+        "top": tuple((mix(body(look, 0.0), rim_at(look, y + 0.5, top_lit), edge), a) for y in range(2)),
+        "bottom": tuple((mix(body(look, 1.0), rim_at(look, y + 0.5, bottom_lit), edge), a) for y in range(2)),
+        "side": ((mix(body(look, 0.5), rim_at(look, 0.5, side_lit), edge), a), None),
+    }
+
+
 def corner(look, k):
     """Corner k (0 top left, 1 top right, 2 bottom left, 3 bottom right),
-    K x K, from a rounded rectangle of radius K (the look's own `k`)."""
+    K x K, from a rounded rectangle of radius K (the look's own `k`).
+
+    The rim follows the edge's direction round the curve (the owner,
+    2026-12-12: the straight rim "is stark white and then it turn into the
+    rounded corners suddenly, with no smooth transition"): where the arc
+    meets the top or bottom rim its two rows are exactly that rim's, where
+    it meets the side exactly the side's, and between them each row's
+    colour and alpha ease with the angle (a smoothstep), so the line keeps
+    one brightness profile all the way round."""
     K = look.get("k", globals()["K"])
     ss = 4
     px = []
     left = k % 2 == 0
     top = k < 2
+    tones = rim_tones(look)
+    flat = tones["top" if top else "bottom"]
+    side = tones["side"]
     for y in range(K):
         for x in range(K):
             acc_rgb = [0.0, 0.0, 0.0]
@@ -165,12 +197,17 @@ def corner(look, k):
                     # K rows as they are), rounded as the rows are.
                     f = (y if top else 63 - (K - 1 - y)) / 63
                     rgb = shown(body(look, f))
-                    lit = 0.55 + 0.45 * max(0.0, min(1.0, 1 - (0 if left else 0.5) - (0 if top else 0.7)))
-                    if look.get("chrome"):
-                        rgb = mix(rgb, 1 - smooth(0, RIM, -d), chrome_at(y / K * 0.15 if top else 0.85 + y / K * 0.15))
-                    else:
-                        rgb = mix(rgb, rim_at(look, -d, lit), look.get("edge", (255, 255, 255)))
-                    a = cover * look["alpha"]
+                    a = look["alpha"]
+                    # How far the edge here faces up or down (1) rather
+                    # than sideways (0): the arc's normal's angle.
+                    w = smooth(0.0, 1.0, math.atan2(cy, cx) / (math.pi / 2)) if cx > 0 and cy > 0 else 1.0
+                    row = int(-d)  # 0: the rim's outer row, 1: its inner
+                    if row < 2:
+                        fc, fa = flat[row]
+                        sc, sa = side[row] if side[row] else (rgb, look["alpha"])
+                        rgb = mix(sc, w, fc)
+                        a = sa + (fa - sa) * w
+                    a *= cover
                     for i in range(3):
                         acc_rgb[i] += rgb[i] * a
                     acc_a += a
@@ -193,16 +230,11 @@ def shown(rgb):
 def art(name, look):
     K = look.get("k", globals()["K"])
     rows = [argb(shown(body(look, i / 63)), look["alpha"]) for i in range(64)]
-    top_lit, bottom_lit, side_lit = 0.8, 0.57, 0.73
-    edge = look.get("edge", (255, 255, 255))
-    top = [argb(mix(body(look, 0.0), rim_at(look, y + 0.5, top_lit), edge), look["alpha"]) for y in range(2)]
-    bottom = [argb(mix(body(look, 1.0), rim_at(look, 1.5 - y, bottom_lit), edge), look["alpha"]) for y in range(2)]
-    side = argb(mix(body(look, 0.5), rim_at(look, 0.5, side_lit), edge), look["alpha"])
-    if look.get("chrome"):
-        a = max(look["alpha"], 0.92)
-        top = [argb(c, a) for c in CHROME_TOP]
-        bottom = [argb(c, a) for c in CHROME_BOTTOM]
-        side = argb(CHROME_SIDE, a)
+    tones = rim_tones(look)
+    top = [argb(c, a) for c, a in tones["top"]]
+    # the bottom's rows top to bottom: inner, then outer
+    bottom = [argb(c, a) for c, a in reversed(tones["bottom"])]
+    side = argb(*tones["side"][0])
     corners = [corner(look, k) for k in range(4)]
     out = []
     for k, c in enumerate(corners):
@@ -224,6 +256,7 @@ def art(name, look):
     out.append(f"    side: 0x{side:08X},")
     out.append(f"    corners: [&{name}_C0, &{name}_C1, &{name}_C2, &{name}_C3],")
     out.append(f"    frost: {'true' if look.get('frost') else 'false'},")
+    out.append("    xf: rp_draw::Xf::NONE,")
     out.append("};")
     return out
 
