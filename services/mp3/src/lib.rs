@@ -23,6 +23,9 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+#[rustfmt::skip]
+mod huffman_tables;
+
 /// MPEG audio's versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
@@ -253,14 +256,33 @@ impl<'a> Bits<'a> {
         Self { b, at: 0 }
     }
 
+    /// The next `n` bits (at most 24) without reading them; past the end,
+    /// zeros.
+    #[must_use]
+    pub fn peek(&self, n: u32) -> u32 {
+        debug_assert!(n <= 24);
+        if n == 0 {
+            return 0;
+        }
+        let i = self.at / 8;
+        let byte = |k: usize| u32::from(self.b.get(i + k).copied().unwrap_or(0));
+        let word = byte(0) << 24 | byte(1) << 16 | byte(2) << 8 | byte(3);
+        (word << (self.at % 8)) >> (32 - n)
+    }
+
+    /// `n` bits passed over.
+    pub fn skip(&mut self, n: u32) {
+        self.at += n as usize;
+    }
+
     /// The next `n` bits (at most 32) as a number; past the end, zeros.
     pub fn get(&mut self, n: u32) -> u32 {
-        let mut v = 0u32;
-        for _ in 0..n {
-            let byte = self.b.get(self.at / 8).copied().unwrap_or(0);
-            v = v << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
-            self.at += 1;
+        if n > 24 {
+            let high = self.get(n - 16);
+            return high << 16 | self.get(16);
         }
+        let v = self.peek(n);
+        self.skip(n);
         v
     }
 
@@ -523,6 +545,91 @@ impl Scales {
         }
         out
     }
+}
+
+/// A big-values table's lookup and its linbits (16 to 23 share one
+/// table, as 24 to 31 do; 4 and 14 are unused).
+fn pair_table(t: u8) -> Option<(&'static huffman_tables::Table, u32)> {
+    use huffman_tables as h;
+    Some(match t {
+        1 => (&h::T1, 0),
+        2 => (&h::T2, 0),
+        3 => (&h::T3, 0),
+        5 => (&h::T5, 0),
+        6 => (&h::T6, 0),
+        7 => (&h::T7, 0),
+        8 => (&h::T8, 0),
+        9 => (&h::T9, 0),
+        10 => (&h::T10, 0),
+        11 => (&h::T11, 0),
+        12 => (&h::T12, 0),
+        13 => (&h::T13, 0),
+        15 => (&h::T15, 0),
+        16..=23 => (&h::T16, [1, 2, 3, 4, 6, 8, 10, 13][usize::from(t - 16)]),
+        24..=31 => (&h::T24, [4, 5, 6, 7, 8, 9, 11, 13][usize::from(t - 24)]),
+        _ => return None,
+    })
+}
+
+/// One code word looked up: one read for most, two for the long ones.
+fn lookup(table: &huffman_tables::Table, r: &mut Bits) -> u8 {
+    let (mut width, entries) = *table;
+    let mut base = 0usize;
+    loop {
+        let e = entries
+            .get(base + r.peek(width) as usize)
+            .copied()
+            .unwrap_or(0);
+        if e & 0x8000 == 0 {
+            r.skip(u32::from(e >> 8 & 15));
+            return e as u8;
+        }
+        r.skip(width);
+        width = u32::from(e >> 11 & 15);
+        base = usize::from(e & 0x7FF);
+    }
+}
+
+/// One pair of the big values from table `t`: its linbits and signs
+/// read; table 0 is zeros; `None` for the unused tables 4 and 14.
+pub fn pair(t: u8, r: &mut Bits) -> Option<(i32, i32)> {
+    if t == 0 {
+        return Some((0, 0));
+    }
+    let (table, linbits) = pair_table(t)?;
+    let v = lookup(table, r);
+    let mut one = |mut n: i32| {
+        if linbits > 0 && n == 15 {
+            n += r.get(linbits) as i32;
+        }
+        if n != 0 && r.get(1) == 1 {
+            n = -n;
+        }
+        n
+    };
+    let x = one(i32::from(v >> 4));
+    let y = one(i32::from(v & 15));
+    Some((x, y))
+}
+
+/// One quadruple of the count1 region (v, w, x, y), table A or B, signs
+/// read.
+pub fn quad(b: bool, r: &mut Bits) -> [i32; 4] {
+    let v = lookup(
+        if b {
+            &huffman_tables::T33
+        } else {
+            &huffman_tables::T32
+        },
+        r,
+    );
+    let mut out = [0; 4];
+    for (k, o) in out.iter_mut().enumerate() {
+        if v >> (3 - k) & 1 == 1 {
+            *o = if r.get(1) == 1 { -1 } else { 1 };
+        }
+    }
+    out
 }
 
 /// The bit reservoir: the main data of the frames before, so a frame
@@ -909,6 +1016,107 @@ mod tests {
             (s.long[5], s.long[6], s.short[2], s.short[3], s.short[11]),
             (1, 0, [0; 3], [1; 3], [1; 3])
         );
+    }
+
+    /// A code word from the generated list.
+    fn code(t: u8, v: u8) -> (u32, u32) {
+        let &(_, _, c, n) = huffman_tables::CODES
+            .iter()
+            .find(|e| e.0 == t && e.1 == v)
+            .unwrap();
+        (c, u32::from(n))
+    }
+
+    #[test]
+    fn every_code_word_of_every_table_decodes_back_with_its_signs_and_linbits() {
+        let mut p = Put::new();
+        let mut want = Vec::new();
+        // every value of every table, in the order listed, with signs
+        // and (for the linbits tables) extra bits on the 15s
+        for &(t, v, c, n) in huffman_tables::CODES {
+            if t >= 32 {
+                continue;
+            }
+            for big in [
+                t,
+                if t == 16 {
+                    23
+                } else if t == 24 {
+                    31
+                } else {
+                    t
+                },
+            ] {
+                let linbits = pair_table(big).unwrap().1;
+                p.put(c, u32::from(n));
+                let mut one = |n: i32, k: u32| {
+                    let mut n = n;
+                    if linbits > 0 && n == 15 {
+                        let extra = (k * 7 + 3) & ((1 << linbits) - 1);
+                        p.put(extra, linbits);
+                        n += extra as i32;
+                    }
+                    if n != 0 {
+                        p.put(k & 1, 1);
+                        if k & 1 == 1 {
+                            n = -n;
+                        }
+                    }
+                    n
+                };
+                let x = one(i32::from(v >> 4), u32::from(v));
+                let y = one(i32::from(v & 15), u32::from(v) + 1);
+                want.push((big, x, y));
+            }
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        for (i, &(t, x, y)) in want.iter().enumerate() {
+            assert_eq!(pair(t, &mut r), Some((x, y)), "pair {i}, table {t}");
+        }
+        assert!(r.whole() && r.pos() + 8 > b.len() * 8);
+        // the quadruples, both tables, signs on the ones
+        let mut p = Put::new();
+        let mut want = Vec::new();
+        for b in [false, true] {
+            for v in 0..16u8 {
+                let (c, n) = code(if b { 33 } else { 32 }, v);
+                p.put(c, n);
+                let mut q = [0; 4];
+                for (k, o) in q.iter_mut().enumerate() {
+                    if v >> (3 - k) & 1 == 1 {
+                        let neg = (v as usize + k) & 1;
+                        p.put(neg as u32, 1);
+                        *o = if neg == 1 { -1 } else { 1 };
+                    }
+                }
+                want.push((b, q));
+            }
+        }
+        let bytes = p.done();
+        let mut r = Bits::new(&bytes);
+        for (b, q) in want {
+            assert_eq!(quad(b, &mut r), q);
+        }
+        // table B is the four bits inverted; tables 4 and 14 unused
+        assert_eq!(code(33, 0), (0b1111, 4));
+        assert_eq!(code(33, 15), (0, 4));
+        assert_eq!(pair(4, &mut r), None);
+        assert_eq!(pair(14, &mut r), None);
+    }
+
+    #[test]
+    fn bits_peek_and_get_agree_across_bytes_and_past_the_end() {
+        let b = [0b1010_1100, 0b0101_0011, 0xFF];
+        let mut r = Bits::new(&b);
+        r.skip(3);
+        assert_eq!(r.peek(10), 0b01_1000_1010);
+        assert_eq!(r.get(10), 0b01_1000_1010);
+        assert_eq!(r.get(11), 0b011_1111_1111);
+        assert_eq!(r.get(8), 0, "past the end: zeros");
+        assert!(!r.whole());
+        let mut r = Bits::new(&[0x12, 0x34, 0x56, 0x78, 0x9A]);
+        assert_eq!(r.get(32), 0x1234_5678);
     }
 
     #[test]
