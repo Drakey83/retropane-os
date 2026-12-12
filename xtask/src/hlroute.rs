@@ -836,7 +836,6 @@ impl Nav {
             };
             // the floor reached: level or a step (nearest), else a drop
             // (the highest below), else a jump
-            let mut best: Option<(u32, Act)> = None;
             let mut level: Option<(f32, u32)> = None;
             let mut drop: Option<u32> = None;
             let mut jump: Option<u32> = None;
@@ -853,14 +852,20 @@ impl Nav {
                     jump = Some(b);
                 }
             }
-            if let Some((_, b)) = level {
-                best = Some((b, Act::Walk));
-            } else if let Some(b) = drop {
-                best = Some((b, Act::Drop));
-            }
+            // every way into that column is tried: a blocked step there
+            // must not hide the drop below it or the jump above
             let mut tries = Vec::new();
-            if let Some(t) = best {
-                tries.push(t);
+            if let Some((_, b)) = level {
+                tries.push((b, Act::Walk));
+            }
+            // a drop falls only if no floor of that column is in the way:
+            // none from its floor up to his feet
+            let caught = col.iter().any(|&b| {
+                let f = self.nodes[b as usize].feet;
+                f <= na.feet && drop.is_some_and(|d| f > self.nodes[d as usize].feet)
+            });
+            if let (Some(b), false) = (drop, caught) {
+                tries.push((b, Act::Drop));
             }
             if let Some(b) = jump {
                 tries.push((b, Act::Jump));
