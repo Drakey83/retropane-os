@@ -485,6 +485,12 @@ impl Shell {
     /// then settling, read as two steps). The wallpaper and the tabs never
     /// move: on the planes the page glides on its layer and the band on
     /// screen 0 ([`Self::reveal_dirty`]).
+    /// The band's lift now (tests).
+    #[cfg(test)]
+    pub(crate) fn weather_lift(&self) -> u16 {
+        self.lift()
+    }
+
     pub(crate) fn lift(&self) -> u16 {
         if self.screen != super::Screen::Weather || self.band.is_some() {
             return 0;

@@ -8803,6 +8803,52 @@ fn a_glow_hugs_its_letters_never_a_box() {
 /// Start button, the title, the clock), on Today and on every Weather page,
 /// scrolled to its top, middle, end and pulled past its top, with the Start
 /// menu shut and open, and through the app's opening and closing.
+/// R697, the owner's recording and photos (kits os-0022, os-0023): the
+/// Weather band's glass rode up over the top bar (the Start key and the
+/// title under it) as the app opened and stayed 14 rows over it once
+/// settled. Every frame of the opening, from the tap to settled, and every
+/// page: nothing drawn starts inside the bar and runs on below it (the
+/// bar's own pieces end at its bottom; a whole-screen background starts at
+/// row 0), and the band's lift is seen to happen.
+#[test]
+fn nothing_crosses_the_top_bars_edge_while_weather_opens_or_after() {
+    fn check(s: &mut Shell, what: &str) {
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(s);
+        for (c, clip) in f.cmds_clipped() {
+            let b = c.bounds(&f).intersect(&clip);
+            if b.is_empty() {
+                continue;
+            }
+            assert!(
+                !(b.y > 0 && b.y < TITLE.bottom() && b.bottom() > TITLE.bottom()),
+                "{what}: {c:?} seen at {b:?}, from inside the top bar down past it"
+            );
+        }
+    }
+    let mut s = shell(true);
+    s.use_planes(true);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    assert_eq!(s.screen(), Screen::Weather);
+    let (mut frames, mut lifted) = (0, 0);
+    let mut t = s.now;
+    while frames < 200 {
+        if s.weather_lift() > 0 {
+            lifted += 1;
+        }
+        check(&mut s, &std::format!("opening, frame {frames}"));
+        t += 16;
+        s.tick(t);
+        frames += 1;
+    }
+    assert!(lifted > 0, "the opening's lift was stepped through");
+    for page in 0..4u8 {
+        let mut s = weather(page);
+        check(&mut s, &std::format!("page {page} settled"));
+    }
+}
+
 #[test]
 fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
     fn check(s: &mut Shell, what: &str) {
