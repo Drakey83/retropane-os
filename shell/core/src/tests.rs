@@ -8979,7 +8979,7 @@ fn glyph_row(g: &rp_draw::Glyph, y: usize, row: &mut [u8; 256]) -> bool {
 #[test]
 fn the_wireless_button_shows_its_card() {
     use rp_app::radio::{Ask, BtNow, Now, WifiNow};
-    use wireless_key::{AGAIN_MS, BAR, CARD, radio_key};
+    use wireless_key::{CARD, SHOWN_MS, radio_key};
     let mut s = shell(false);
     s.set_radios(Now {
         wifi: WifiNow::Looking,
@@ -8988,29 +8988,29 @@ fn the_wireless_button_shows_its_card() {
     s.tick(10_000);
     let has = |f: &Frame, w: &[u8]| texts(f).iter().any(|t| t == w);
     assert!(!has(&drawn(&mut s), b"WIRELESS BUTTON"));
+    // one press does its step at once (the owner's cycle, kit os-0023):
+    // Wi-Fi on and Bluetooth off, so Bluetooth on
     s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
+    assert_eq!(s.take_radio_ask(), None);
     let f = drawn(&mut s);
     assert!(has(&f, b"WIRELESS BUTTON"), "the card is up");
-    assert!(
-        has(&f, b"Press again: Wi-Fi and Bluetooth on"),
-        "it says what again does: Wi-Fi alone on, both come on (kit os-0022)"
-    );
+    // the radio's own words as it switches (R724), the next press's
+    // once it is quiet
+    assert!(has(&f, b"Bluetooth: turning on..."), "live words");
+    s.set_radios(Now {
+        wifi: WifiNow::Looking,
+        bt: BtNow::On,
+    });
+    s.tick(10_100);
+    let f = drawn(&mut s);
     assert!(has(&f, b"WI-FI") && has(&f, b"BLUETOOTH"));
-    assert!(has(&f, b"ON") && has(&f, b"OFF"), "each radio's state");
+    assert!(has(&f, b"ON") && !has(&f, b"OFF"), "each radio's state: both on");
     assert!(s.notice().is_none(), "not said twice under the soft keys");
-    // the bar shortens as the 5 seconds run
-    let bar = |f: &Frame| {
-        f.cmds()
-            .find_map(|c| match *c {
-                Cmd::Fill { r, .. } if r.y == BAR.y && r.x == BAR.x && r.h == BAR.h => Some(r.w),
-                _ => None,
-            })
-            .unwrap_or(0)
-    };
-    let full = bar(&f);
-    s.tick(12_500);
-    let half = bar(&drawn(&mut s));
-    assert!(half > 0 && half < full, "{half} of {full}");
+    s.set_radios(Now {
+        wifi: WifiNow::Looking,
+        bt: BtNow::Off,
+    });
     // a tap on Bluetooth switches it alone; the card stays
     let k = radio_key(1);
     s.input(Input::PenDown {
@@ -9034,15 +9034,18 @@ fn the_wireless_button_shows_its_card() {
     s.input(Input::Key(Key::Right));
     s.input(Input::Key(Key::Enter));
     assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
-    // two presses in time with one radio off: both on (kit os-0022)
-    s.input(Input::Key(Key::Wireless));
+    // quick presses go on round the cycle before the radios answer: the
+    // radios still say Wi-Fi on, Bluetooth off
     s.tick(13_000);
     s.input(Input::Key(Key::Wireless));
-    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(true)));
+    s.input(Input::Key(Key::Wireless));
+    s.input(Input::Key(Key::Wireless));
     assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(false)));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(false)));
     assert_eq!(s.take_radio_ask(), None);
     // gone once its time is up, the screen under it drawn again
-    s.tick(13_000 + AGAIN_MS + 100);
+    s.tick(13_000 + SHOWN_MS + 100);
     let f = drawn(&mut s);
     assert!(!has(&f, b"WIRELESS BUTTON"));
     assert!(f.dirty().iter().any(|d| d.intersect(&CARD) == CARD));

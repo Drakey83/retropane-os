@@ -55,66 +55,66 @@ pub(crate) struct Card {
     pub said: bool,
 }
 
-/// What a second press would do, in words.
-const fn second_press(p: Press) -> &'static [u8] {
+/// What the next press does, in words.
+const fn next_words(p: Press) -> &'static [u8] {
     match p {
-        Press::Switch {
-            on: false,
+        Press {
             wifi: true,
-            bt: true,
-        } => b"Press again: Wi-Fi and Bluetooth off",
-        Press::Switch {
-            on: false,
-            wifi: true,
-            ..
-        } => b"Press again: Wi-Fi off",
-        Press::Switch { on: false, .. } => b"Press again: Bluetooth off",
-        Press::Switch {
             on: true,
-            wifi: true,
-            bt: true,
-        } => b"Press again: Wi-Fi and Bluetooth on",
-        Press::Switch {
+        } => b"Next press: Wi-Fi on",
+        Press {
+            wifi: false,
             on: true,
+        } => b"Next press: Bluetooth on",
+        Press {
             wifi: true,
-            ..
-        } => b"Press again: Wi-Fi on",
-        Press::Switch { on: true, .. } => b"Press again: Bluetooth on",
-        Press::Asks { .. } => b"",
+            on: false,
+        } => b"Next press: Wi-Fi off",
+        Press {
+            wifi: false,
+            on: false,
+        } => b"Next press: Bluetooth off",
     }
 }
 
-/// How long the first press waits for the second (Dell's 5 seconds).
+/// Kept so the 5 seconds' bar and older callers still name it; no press
+/// waits for a second any more.
 pub(crate) const AGAIN_MS: u32 = 5_000;
 
-/// What a press of the Wireless button does.
+/// What a press of the Wireless button does: one radio (`wifi`, else
+/// Bluetooth) switched to `on`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Press {
-    /// The first: asks for a second within [`AGAIN_MS`]; `off` says which
-    /// way it would switch.
-    Asks { off: bool },
-    /// The second, in time: these radios (Wi-Fi, Bluetooth) switched to
-    /// `on`.
-    Switch { on: bool, wifi: bool, bt: bool },
+pub(crate) struct Press {
+    pub wifi: bool,
+    pub on: bool,
 }
 
-/// The press at `now` (ms), the first press's time if one waits, and
-/// which radios are on (Wi-Fi, Bluetooth). The button switches both
-/// together (the owner, kit os-0022: "still not able to control wifi AND
-/// Bluetooth with the wifi/bluetooth physical button"): both on, a second
-/// press turns both off; otherwise both on. Built first with "on again
-/// brings back only the radios that were on", which left Wi-Fi off for good
-/// whenever the run began with it off (os-0022's log: Bluetooth off, then
-/// Bluetooth alone on, twice).
-pub(crate) const fn press(now: u32, first: Option<u32>, on: (bool, bool)) -> Press {
-    let both = on.0 && on.1;
-    match first {
-        Some(t) if now.wrapping_sub(t) <= AGAIN_MS => Press::Switch {
-            on: !both,
+/// The press, from which radios are on (Wi-Fi, Bluetooth): the owner's
+/// cycle (kit os-0023, 2026-12-12: "first press turns on wifi and green
+/// LED, second button pressed turns on BT and blue led, 3rd press turn off
+/// wifi and green led, 4th press turn off bt and blue led"). Each press does
+/// one step at once, whichever state it starts from: both off, Wi-Fi on;
+/// Wi-Fi alone, Bluetooth on; both on, Wi-Fi off; Bluetooth alone,
+/// Bluetooth off. (Before: Dell's two presses within 5 s, which showed
+/// nothing on the first press, and the radio lights with it.)
+pub(crate) const fn press(on: (bool, bool)) -> Press {
+    match on {
+        (false, false) => Press {
             wifi: true,
-            bt: true,
+            on: true,
         },
-        _ => Press::Asks { off: both },
+        (true, false) => Press {
+            wifi: false,
+            on: true,
+        },
+        (true, true) => Press {
+            wifi: true,
+            on: false,
+        },
+        (false, true) => Press {
+            wifi: false,
+            on: false,
+        },
     }
 }
 
@@ -129,23 +129,27 @@ impl Shell {
 
     /// The Wireless button pressed.
     pub(crate) fn wireless_button(&mut self) -> Action {
-        let on = self.radios_on();
-        match press(self.now, self.wl_first.take(), on) {
-            Press::Asks { .. } => {
-                self.wl_first = Some(self.now);
-                self.wl_show(AGAIN_MS);
-            }
-            Press::Switch { on, wifi, bt } => {
-                if wifi {
-                    self.queue_radio(Ask::WifiPower(on));
-                }
-                if bt {
-                    self.queue_radio(Ask::Power(on));
-                }
-                self.wl_show(SHOWN_MS);
-            }
-        }
+        // From what the last press asked while the radios catch up (a
+        // radio takes up to a second to switch: quick presses go on round
+        // the cycle, never repeat a step)
+        let now = self.wl_want.unwrap_or_else(|| self.radios_on());
+        let p = press(now);
+        let want = if p.wifi { (p.on, now.1) } else { (now.0, p.on) };
+        self.wl_want = Some(want);
+        self.queue_radio(if p.wifi {
+            Ask::WifiPower(p.on)
+        } else {
+            Ask::Power(p.on)
+        });
+        self.wl_card.said = false;
+        self.wl_show(SHOWN_MS);
         Action::Redraw
+    }
+
+    /// The radios as the cycle has them: what was last asked until the
+    /// radios report it.
+    fn wl_state(&self) -> (bool, bool) {
+        self.wl_want.unwrap_or_else(|| self.radios_on())
     }
 
     /// The card up (or kept up) for `ms` more.
@@ -196,6 +200,9 @@ impl Shell {
 
     /// The radios changed while the card is up: drawn again, kept up.
     pub(crate) fn wl_radios_changed(&mut self) {
+        if self.wl_want == Some(self.radios_on()) {
+            self.wl_want = None;
+        }
         if self.wl_card_up() {
             self.wl_show(SHOWN_MS);
         }
@@ -210,6 +217,7 @@ impl Shell {
             self.queue_radio(Ask::Power(!on.1));
         }
         self.wl_first = None;
+        self.wl_want = None;
         let focus = self.wl_card.focus;
         self.wl_card = Card {
             focus,
@@ -280,8 +288,8 @@ impl Shell {
         // What a second press does, while one is awaited, and the time
         // left; else what the radios are doing.
         let waiting = self.wl_waiting(self.now);
-        let words: &[u8] = if waiting {
-            second_press(press(self.now, Some(self.now), on))
+        let words: &[u8] = if !self.wl_card.said {
+            next_words(press(self.wl_state()))
         } else if self.wl_card.said {
             self.radio_said()
         } else {
@@ -351,42 +359,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_press_only_asks_and_a_second_in_time_switches_both() {
-        // both on: the first press asks to turn them off
-        assert_eq!(press(1_000, None, (true, true)), Press::Asks { off: true });
-        let off = Press::Switch {
-            on: false,
-            wifi: true,
-            bt: true,
-        };
-        let on = Press::Switch {
-            on: true,
-            wifi: true,
-            bt: true,
-        };
-        // the second within 5 s: both off
-        assert_eq!(press(5_900, Some(1_000), (true, true)), off);
-        // exactly at the edge still counts; a moment past asks again
-        assert_eq!(press(6_000, Some(1_000), (true, true)), off);
-        assert_eq!(
-            press(6_001, Some(1_000), (true, true)),
-            Press::Asks { off: true }
-        );
-        // os-0022: Wi-Fi off and Bluetooth on, or both off, or Wi-Fi alone
-        // on: the button brings both on, never one alone
-        for state in [(false, true), (false, false), (true, false)] {
-            assert_eq!(press(0, None, state), Press::Asks { off: false });
-            assert_eq!(press(100, Some(0), state), on, "{state:?}");
+    fn each_press_is_the_next_step_of_the_owners_cycle() {
+        // from both off: Wi-Fi on, Bluetooth on, Wi-Fi off, Bluetooth off
+        let mut on = (false, false);
+        let mut steps = [(false, false); 4];
+        for step in &mut steps {
+            let p = press(on);
+            if p.wifi {
+                on.0 = p.on;
+            } else {
+                on.1 = p.on;
+            }
+            *step = on;
         }
-        // and off again from there turns both off
-        assert_eq!(press(100, Some(0), (true, true)), off);
-    }
-
-    #[test]
-    fn the_clock_wrapping_between_the_presses_still_counts() {
-        assert!(matches!(
-            press(500, Some(u32::MAX - 500), (true, true)),
-            Press::Switch { on: false, .. }
-        ));
+        assert_eq!(
+            steps,
+            [(true, false), (true, true), (false, true), (false, false)]
+        );
+        // and back where it began, whatever state a press finds
+        assert_eq!(
+            press((true, true)),
+            Press {
+                wifi: true,
+                on: false
+            }
+        );
+        assert_eq!(
+            press((false, true)),
+            Press {
+                wifi: false,
+                on: false
+            }
+        );
     }
 }
