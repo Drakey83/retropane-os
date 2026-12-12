@@ -35,7 +35,7 @@ const WAKE_MS: u32 = 100;
 const STUCK_US: u64 = 100_000;
 
 /// The send buffers.
-static ROOM: rt::Slot<Room> = rt::Slot::new();
+static ROOM: [rt::Slot<Room>; 2] = [rt::Slot::new(), rt::Slot::new()];
 
 /// Microseconds on the OS timer (3.25 MHz).
 fn now_us() -> u64 {
@@ -73,8 +73,12 @@ impl BtLine {
     /// granted. `None` if the port isn't granted.
     pub fn adopt() -> Option<Self> {
         let uart = PxaUart::new(rt::take_btuart()?);
-        let tx = match (rt::take_dma(dma_map::BTUART), ROOM.put_with(Room::new)) {
-            (Some(dma), Some(room)) => Some(DmaTx::new(dma, BTUART_TX, room)),
+        let tx = match (
+            rt::take_dma(dma_map::BTUART),
+            ROOM[0].put_with(Room::new),
+            ROOM[1].put_with(Room::new),
+        ) {
+            (Some(dma), Some(a), Some(b)) => Some(DmaTx::new(dma, BTUART_TX, [a, b])),
             _ => None,
         };
         let mut l = Self {

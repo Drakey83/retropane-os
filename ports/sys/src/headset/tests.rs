@@ -512,10 +512,11 @@ fn an_encoder_eating_the_cpu_steps_down_to_the_cheaper_stereo_test() {
     );
 }
 
-/// The radio's line as the X51v's is (`rp_drv_pxa_uart::dmatx`): six
-/// send buffers, one piece on the wire at a time (4 ms at 921,600 baud),
-/// the next started only when the line is looked at ([`Line::free`], a
-/// send), never by a read. The radio behind it is a healthy one: every
+/// The radio's line as the X51v's was in kits os-0022 and os-0023
+/// (`rp_drv_pxa_uart::dmatx` before it sent all it had queued at each
+/// look; the stricter line of the two): six send buffers, one piece on
+/// the wire at a time (4 ms at 921,600 baud), the next started only when
+/// the line is looked at ([`Line::free`], a send), never by a read. The radio behind it is a healthy one: every
 /// piece that reaches it is sent on and its buffer freed at once.
 struct Queued {
     now: std::rc::Rc<core::cell::Cell<u32>>,

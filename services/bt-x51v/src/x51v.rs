@@ -86,7 +86,7 @@ use rp_drv_pxa_uart::dmatx::{DmaTx, Room};
 
 /// The two send buffers' place (taken once: the OS's or the test image's
 /// one port).
-static TX_ROOMS: rt::Slot<Room> = rt::Slot::new();
+static TX_ROOMS: [rt::Slot<Room>; 2] = [rt::Slot::new(), rt::Slot::new()];
 
 /// The BTUART's FIFO as the DMA controller sees it: transmit request 5
 /// (DRCMR5), the THR at the port's physical base, a byte at a time.
@@ -648,9 +648,10 @@ pub fn bring_up_port(
         // sends by DMA when the channel and its buffers are free
         tx: match (
             rt::take_dma(rp_hal_pxa27x::dma_map::BTUART),
-            TX_ROOMS.put_with(Room::new),
+            TX_ROOMS[0].put_with(Room::new),
+            TX_ROOMS[1].put_with(Room::new),
         ) {
-            (Some(dma), Some(room)) => Some(DmaTx::new(dma, BTUART_TX, room)),
+            (Some(dma), Some(a), Some(b)) => Some(DmaTx::new(dma, BTUART_TX, [a, b])),
             _ => None,
         },
         watch: (0, 0),

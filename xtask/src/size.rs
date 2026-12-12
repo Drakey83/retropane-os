@@ -1248,7 +1248,12 @@ pub const BUDGETS: &[Budget] = &[
         // setting too (six more 52 B records in each of 121 sets,
         // 37,752 B; no pixels); 382,296 B measured. R747 shrinks it (the
         // glow needs 11 records, not 242).
-        max_zero: 374 * 1024,
+        // 376 KiB the same day (the same call; R743, his "BT is top
+        // priority"): the radio's send buffers are two of 2,112 B, so a
+        // look at the queue starts everything waiting as one transfer
+        // (one piece a look starved music under an animation), 2,112 B
+        // more.
+        max_zero: 376 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1801,7 +1806,9 @@ pub const BUDGETS: &[Budget] = &[
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,656 B measured.
-        max_zero: 27 * 1024,
+        // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
+        // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
+        max_zero: 29 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up
@@ -1825,7 +1832,9 @@ pub const BUDGETS: &[Budget] = &[
         max_load: 200 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
-        max_zero: 27 * 1024,
+        // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
+        // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
+        max_zero: 29 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
@@ -1858,7 +1867,9 @@ pub const BUDGETS: &[Budget] = &[
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
-        max_zero: 33 * 1024,
+        // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
+        // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
+        max_zero: 35 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's call audio step (ADR-0033 P-S5): rp-bta2dp's host,
@@ -1872,7 +1883,9 @@ pub const BUDGETS: &[Budget] = &[
         // abort and undefined entries ask whether a guarded call is armed
         // (R694, 20 B); 147,476 B measured.
         max_load: 145 * 1024,
-        max_zero: 27 * 1024,
+        // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
+        // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
+        max_zero: 29 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's power on its own (R667): bring_up with Dell's power-up
@@ -1881,7 +1894,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-btpower",
         max_load: 96 * 1024,
-        max_zero: 24 * 1024,
+        // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
+        // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
+        max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },
     // R627 (2026-12-09, test image): the transmit chains and step 7's

@@ -87,8 +87,8 @@ const BULK_DESCS: usize = (4096 << BULK_ORDER) / 16;
 /// at most 64): the rest is the 2700G feed's (the bare runner's frame
 /// chain at most 12,288, `gdma::BULK_MOST`, split where its pages break).
 const BULK_SD: usize = 128;
-/// The BTUART's sends' part (M7b: a packet of at most 512 bytes, one
-/// descriptor; four leave room for its page split).
+/// The BTUART's sends' part (M7b: a buffer of packets, at most 2,112
+/// bytes, one descriptor; four leave room for its page split).
 const BULK_BT: usize = 4;
 
 /// Which part of the chain block channel `ch` builds in: its first

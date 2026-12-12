@@ -56,9 +56,9 @@ pub const UDC: u32 = 3;
 /// T2, R465). Its own channel, not the card's: Today plays sound and
 /// reads the card while it uploads pictures.
 pub const UPLOAD: u32 = 4;
-/// The BTUART's sends (`rp_bt_x51v`, roadmap M7a): a packet at a time,
-/// at most 512 bytes, so one descriptor; two let the chain stream as the
-/// others do. Dell's `BTUartDMA.dll` used channel 6 (docs/hw/bluetooth.md):
+/// The BTUART's sends (`rp_bt_x51v`, roadmap M7a): a buffer of packets
+/// at a time (`rp_drv_pxa_uart::dmatx`, at most 2,112 bytes), so one
+/// descriptor; two let the chain stream as the others do. Dell's `BTUartDMA.dll` used channel 6 (docs/hw/bluetooth.md):
 /// the number is ours to choose.
 pub const BTUART: u32 = 5;
 
