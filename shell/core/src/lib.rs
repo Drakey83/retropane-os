@@ -1157,6 +1157,8 @@ pub struct Shell {
     wl_first: Option<u32>,
     /// The radios (Wi-Fi, Bluetooth) the Wireless button last turned off.
     wl_back: (bool, bool),
+    /// The Wireless button's card (R724).
+    wl_card: wireless_key::Card,
     /// The device's offset from UTC, minutes (the clock file's).
     utc_offset: i32,
     /// The clipboard programs share.
@@ -1622,6 +1624,7 @@ macro_rules! shell_start {
             bt_signal: None,
             wl_first: None,
             wl_back: (false, false),
+            wl_card: wireless_key::Card::default(),
             utc_offset: 0,
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
             shapes: rp_app::Shapes::new(),
@@ -3108,6 +3111,9 @@ impl Shell {
             if self.notice.is_none() {
                 return Action::Redraw;
             }
+        }
+        if self.wl_tick(now_ms) && self.notice.is_none() {
+            return Action::Redraw;
         }
         match self.notice {
             Some((_, until)) if now_ms.wrapping_sub(until) < 1 << 31 => {
@@ -5100,6 +5106,10 @@ impl Shell {
         if let Some(a) = self.shade_input(e) {
             return a;
         }
+        // The Wireless button's card (R724), over everything but the shade.
+        if let Some(a) = self.wl_card_input(e) {
+            return a;
+        }
         // The recorder's saved banner (R554), over the screen and any
         // reminder's banner.
         if !self.menu_open
@@ -6480,6 +6490,8 @@ impl Shell {
         let ui = self.fonts.ui;
         self.banner_scene(f);
         self.rec_banner(f);
+        // The Wireless button's card over both (R724).
+        self.wl_card_scene(f);
         // The shade over the banner (R448).
         self.shade_scene(f);
         if self.menu_open {

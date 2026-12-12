@@ -1377,6 +1377,26 @@ fn r663_mocks() -> Vec<Mock> {
 
 fn base_apps() -> Vec<Mock> {
     vec![
+        // R724 (the owner, kit os-0021): the Wireless button's card, a
+        // press awaiting its second, over Today and over an app.
+        Mock {
+            name: "wireless-card-today",
+            what: "The Wireless button pressed on Today: its card says what a second press does, the 5 seconds' bar, each radio's state",
+            prepare: Box::new(|s| {
+                s.set_radios(sample_radios());
+                s.input(rp_shell::Input::Key(rp_shell::Key::Wireless));
+            }),
+        },
+        Mock {
+            name: "wireless-card-app",
+            what: "The Wireless button pressed over Notes: the card over the app",
+            prepare: Box::new(|s| {
+                s.set_radios(sample_radios());
+                let n = notes(s, rp_app_notes::View::Home);
+                open(s, n);
+                s.input(rp_shell::Input::Key(rp_shell::Key::Wireless));
+            }),
+        },
         // The owner's look sheet of 2026-12-01, items 8 and 9: each option
         // drawn by the shell's own code (`Shell::preview_look`, host only).
         Mock {

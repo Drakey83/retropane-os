@@ -457,7 +457,7 @@ fn dialed_maps_each_channel_and_keeps_alpha_and_clear() {
 }
 
 #[test]
-fn a_words_glow_is_nine_pieces_that_never_overlap_inside_its_bounds() {
+fn a_words_glow_is_its_own_glyphs_round_it_inside_its_bounds() {
     static GLOWING: Font = Font {
         line: 10,
         ascent: 8,
@@ -466,47 +466,30 @@ fn a_words_glow_is_nine_pieces_that_never_overlap_inside_its_bounds() {
         glow: None,
         glows: true,
     };
-    let mut out = [(Rect::new(0, 0, 0, 0), 0); 9];
     // a plain font, or a clear word: none
-    assert_eq!(glow_plate(50, 40, &FONT, 0xFFFF_FFFF, b"AA", &mut out), 0);
-    assert_eq!(
-        glow_plate(50, 40, &GLOWING, 0x00FF_FFFF, b"AA", &mut out),
-        0
+    assert_eq!(glow_ring(&FONT, 0xFFFF_FFFF, b"AA"), None);
+    assert_eq!(glow_ring(&GLOWING, 0x00FF_FFFF, b"AA"), None);
+    // dark and faint under a light word, light under a dark one
+    let c = glow_ring(&GLOWING, 0xFFFF_FFFF, b"AA").unwrap();
+    assert_eq!(c & 0x00FF_FFFF, 0);
+    assert!(
+        c >> 24 <= 0x30,
+        "each stroke faint: they pile up beside the ink"
     );
-    let n = glow_plate(50, 40, &GLOWING, 0xFFFF_FFFF, b"AA", &mut out);
-    assert_eq!(n, 9);
-    let pieces = &out[..n];
-    // dark under a light word, strongest in the middle
-    assert!(pieces.iter().all(|&(_, c)| c & 0x00FF_FFFF == 0));
-    assert!(pieces[0].1 >> 24 > pieces[1].1 >> 24 && pieces[1].1 >> 24 > pieces[5].1 >> 24);
-    // no pixel blended twice
-    for (i, a) in pieces.iter().enumerate() {
-        for b in &pieces[i + 1..] {
-            assert!(a.0.intersect(&b.0).is_empty(), "{a:?} {b:?}");
-        }
-    }
-    // the ink covered by the strongest piece; all inside the word's bounds
+    let c = glow_ring(&GLOWING, 0xFF10_1010, b"AA").unwrap();
+    assert_eq!(c & 0x00FF_FFFF, 0x00FF_FFFF);
+    // every stroke inside the word's bounds (its damage is unchanged)
     let (l, r, top, bot) = GLOWING.ink(b"AA").unwrap();
-    let ink = Rect::new(
-        (50 + l) as u16,
-        (40 + top) as u16,
-        (r - l) as u16,
-        (bot - top) as u16,
-    );
-    assert_eq!(pieces[0].0.intersect(&ink), ink);
     let mut f = Frame::new();
     f.text(50, 40, &GLOWING, 0xFFFF_FFFF, b"AA");
     let bounds = f.cmds().next().unwrap().bounds(&f);
-    for &(p, _) in pieces {
-        assert_eq!(p.intersect(&bounds), p, "{p:?} outside {bounds:?}");
+    for &(dx, dy) in &GLOW_RING {
+        let x0 = 50 + l + i32::from(dx);
+        let y0 = 40 + top + i32::from(dy);
+        let ink = Rect::new(x0 as u16, y0 as u16, (r - l) as u16, (bot - top) as u16);
+        assert_eq!(ink.intersect(&bounds), ink, "{dx},{dy} outside {bounds:?}");
+        assert!(dx.abs() <= 2 && dy.abs() <= 2, "the glow fades within 2 px");
     }
-    // a dark word: a light glow
-    let n = glow_plate(50, 40, &GLOWING, 0xFF10_1010, b"AA", &mut out);
-    assert!(
-        out[..n]
-            .iter()
-            .all(|&(_, c)| c & 0x00FF_FFFF == 0x00FF_FFFF)
-    );
 }
 
 #[test]

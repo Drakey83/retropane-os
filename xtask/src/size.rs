@@ -1090,7 +1090,7 @@ pub const BUDGETS: &[Budget] = &[
         // 1,660,728 B measured before the last two. R690's shrink still owed.
         // 1640 KiB on 2026-12-11 (the same call; the owner's picks on kit
         // os-0019's mock-ups): one glass everywhere with Aero's glow under
-        // the words (glow_plate, the fonts' glowing twins, ~1 KB: every
+        // the words (glow_ring, the fonts' glowing twins, ~1 KB: every
         // word at WCAG AA on the thin glass over any wallpaper), the
         // Bluetooth link's signal read for the hero (~1.2 KB), the page
         // behind told of radio changes (R699's label), and the standby
@@ -1107,7 +1107,17 @@ pub const BUDGETS: &[Budget] = &[
         // tap's answer draws first, R728's one answer to "connected", and
         // R731's DMA sender kept across power-downs (five of the run's six
         // Bluetooth starts had sent by the CPU); 1,686,888 B measured.
-        max_load: 1648 * 1024,
+        // 1650 KiB on 2026-12-12 (Claude's call, the owner's delegation
+        // 2026-11-30; his kit os-0021 reports): R698's Hourly page patched
+        // in place as the pen moves (the marks, the card and two cells
+        // drawn and written alone), and R722's glow from the word's own
+        // glyphs (the renderers' glyph loop out of line, drawn at the ring's
+        // twelve offsets); 1,688,956 B measured. 1652 KiB the same day:
+        // R724's Wireless button card (what a second press does, the 5
+        // seconds' bar, each radio's key) and R738's radio power-bits line
+        // at each radio change; 1,691,288 B measured. R690's shrink still
+        // owed.
+        max_load: 1652 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1327,7 +1337,7 @@ pub const BUDGETS: &[Budget] = &[
         // Claude's call): the contrast dial on the glass panels (R630);
         // 224,528 B measured. 224 KiB on 2026-12-11 (test image; Claude's
         // call): the renderers blend Aero's glow under a glowing font's
-        // words (rp_draw::glow_plate, one glass everywhere); 228,224 B
+        // words (rp_draw::glow_ring, one glass everywhere); 228,224 B
         // measured.
         max_load: 224 * 1024,
         max_zero: 56 * 1024,

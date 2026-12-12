@@ -202,9 +202,19 @@ impl Shell {
         if ms <= DONE_MS {
             self.radio_busy = None;
         }
+        // the Wireless button's card up: said on it, not twice (R724)
+        if self.wl_card_up() {
+            self.wl_said();
+            return;
+        }
         self.notice_not_yet = false;
         self.notice = Some(("", self.now.wrapping_add(ms)));
         self.dirty(self.notice_rect());
+    }
+
+    /// The radio's last words, said on the Wireless button's card.
+    pub(crate) fn radio_said(&self) -> &[u8] {
+        &self.radio_words[..usize::from(self.radio_len)]
     }
 
     /// The radio's words, if the notice up is the radio's.

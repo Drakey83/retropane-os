@@ -613,46 +613,67 @@ impl<'a> CpuRenderer<'a> {
                 color,
                 text,
             } => {
-                // a glowing font's glow under the word first
-                let mut glow = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
-                let n =
-                    rp_draw::glow_plate(x, baseline, font, color, frame.text_of(text), &mut glow);
-                for &(r, c) in &glow[..n] {
-                    self.layer.fill_over(rect(r).intersect(&clip), c);
-                }
-                let mut pen = i32::from(x);
-                for &c in frame.text_of(text) {
-                    let Some(g) = font.glyph(c) else {
-                        continue;
-                    };
-                    let gx = pen + i32::from(g.left);
-                    let gy = i32::from(baseline) - i32::from(g.top);
-                    pen += i32::from(g.advance);
-                    if g.sub == 0 {
-                        let mask = Mask {
-                            cover: g.cover,
-                            w: u32::from(g.w),
-                            h: u32::from(g.h),
-                        };
-                        self.layer.draw_mask_in(&mask, color, gx, gy, clip);
-                        continue;
-                    }
-                    // A glyph moved by quarter pixels (R565): its rows
-                    // mixed one at a time (256 bytes on the stack).
-                    let mut row = [0u8; 256];
-                    for y in 0..usize::from(g.h) {
-                        if !g.row_into(y, &mut row) {
-                            break;
-                        }
-                        let mask = Mask {
-                            cover: &row[..usize::from(g.w)],
-                            w: u32::from(g.w),
-                            h: 1,
-                        };
-                        self.layer
-                            .draw_mask_in(&mask, color, gx, gy + y as i32, clip);
+                // a glowing font's glow under the word first: its own
+                // glyphs, faint, round it (R722)
+                let words = frame.text_of(text);
+                if let Some(gc) = rp_draw::glow_ring(font, color, words) {
+                    for &(dx, dy) in &rp_draw::GLOW_RING {
+                        self.glyphs(
+                            font,
+                            gc,
+                            i32::from(x) + i32::from(dx),
+                            i32::from(baseline) + i32::from(dy),
+                            words,
+                            clip,
+                        );
                     }
                 }
+                self.glyphs(font, color, i32::from(x), i32::from(baseline), words, clip);
+            }
+        }
+    }
+
+    /// `text`'s glyphs in `color` from pen `x` on baseline `baseline`.
+    fn glyphs(
+        &mut self,
+        font: &rp_draw::Font,
+        color: Argb,
+        x: i32,
+        baseline: i32,
+        text: &[u8],
+        clip: Rect,
+    ) {
+        let mut pen = x;
+        for &c in text {
+            let Some(g) = font.glyph(c) else {
+                continue;
+            };
+            let gx = pen + i32::from(g.left);
+            let gy = baseline - i32::from(g.top);
+            pen += i32::from(g.advance);
+            if g.sub == 0 {
+                let mask = Mask {
+                    cover: g.cover,
+                    w: u32::from(g.w),
+                    h: u32::from(g.h),
+                };
+                self.layer.draw_mask_in(&mask, color, gx, gy, clip);
+                continue;
+            }
+            // A glyph moved by quarter pixels (R565): its rows
+            // mixed one at a time (256 bytes on the stack).
+            let mut row = [0u8; 256];
+            for y in 0..usize::from(g.h) {
+                if !g.row_into(y, &mut row) {
+                    break;
+                }
+                let mask = Mask {
+                    cover: &row[..usize::from(g.w)],
+                    w: u32::from(g.w),
+                    h: 1,
+                };
+                self.layer
+                    .draw_mask_in(&mask, color, gx, gy + y as i32, clip);
             }
         }
     }

@@ -78,7 +78,8 @@ impl Shell {
         if shown {
             self.dirty(CALENDAR_PANEL);
         }
-        shown
+        self.wl_radios_changed();
+        shown || self.wl_card_up()
     }
 
     /// The slot: the card shown, and the dots when there are more.

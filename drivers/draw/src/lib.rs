@@ -187,7 +187,7 @@ pub struct Font {
     /// The same font drawn with Aero's glow behind its words
     /// ([`Frame::glow_words`] swaps a word's font for it), if it has one.
     pub glow: Option<&'static Font>,
-    /// This is a glowing twin: each word drawn over its glow ([`glow_plate`]).
+    /// This is a glowing twin: each word drawn over its glow ([`glow_ring`]).
     pub glows: bool,
 }
 
@@ -899,80 +899,58 @@ const TEXT_MARGIN: u16 = 4;
 /// wallpaper either way.
 pub const GLOW_MAX_INK: i32 = 32;
 
-/// The pieces of one word's glow ([`glow_plate`]): at most nine.
-pub type GlowPieces = [(Rect, Argb); 9];
+/// Where a glowing word's glow strokes go, from the word's own place: its
+/// glyphs drawn faintly at each offset under it (the two nearest rings), so
+/// the glow piles up beside the strokes and fades within 2 px.
+pub const GLOW_RING: [(i8, i8); 12] = [
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+    (-1, -1),
+    (1, -1),
+    (-1, 1),
+    (1, 1),
+    (-2, 0),
+    (2, 0),
+    (0, -2),
+    (0, 2),
+];
 
 /// Aero's glow under a word drawn in a glowing font ([`Font::glows`]):
-/// dark under a light word, light under a dark one, feathered in three
-/// bands round its ink (its ink box and 1 px at the full strength, a band
-/// to 2 px at two thirds, a band to 4 px at a third), inside the word's own
-/// bounds so its damage is unchanged. Windows 7 drew a soft glow under
-/// captions on its transparent frames (DrawThemeTextEx's glow); ours is
-/// up to nine rectangles that never overlap, so every pixel is blended
-/// once (two stacked plates put the 2700G's truncating blends 4 levels
-/// off the CPU's, past the 3 measured for glass on glass, and a single
-/// hard plate read as a box behind each word). No command of its own: the
-/// renderers blend the pieces as the word is drawn, and the shell's
-/// contrast test draws the same. The pieces in `out`; how many.
+/// the colour each of its [`GLOW_RING`] strokes is drawn in (dark under a
+/// light word, light under a dark one), `None` when the word has no glow.
+/// The glow is the word's own glyphs, so it hugs every letter: the first
+/// build drew rectangles round the ink box (three feathered bands), and on
+/// the X51v every label read as a dark box on its glass (kit os-0021, the
+/// owner's photo: "big ugly boxes behind other text", R722). Windows 7's
+/// caption glow (DrawThemeTextEx) is likewise shaped by its letters. Both
+/// renderers draw the strokes before the word, so the shell's contrast test
+/// draws exactly what the screen shows.
 #[must_use]
-#[inline(never)]
-pub fn glow_plate(
-    x: u16,
-    baseline: u16,
-    font: &Font,
-    color: Argb,
-    text: &[u8],
-    out: &mut GlowPieces,
-) -> usize {
+pub fn glow_ring(font: &Font, color: Argb, text: &[u8]) -> Option<Argb> {
     if !font.glows || color >> 24 == 0 {
-        return 0;
+        return None;
     }
-    let Some((l, r, top, bot)) = font.ink(text) else {
-        return 0;
-    };
+    let (_, _, top, bot) = font.ink(text)?;
     if bot - top > GLOW_MAX_INK {
-        return 0;
+        return None;
     }
-    let (x, b) = (i32::from(x), i32::from(baseline));
     // the word's lightness (Rec. 601's weights in eighths)
     let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;
-    let (rgb, a) = if lum >= 0x80 {
-        (0x0000_0000, 0x48)
+    Some(if lum >= 0x80 {
+        GLOW_DARK << 24
     } else {
-        (0x00FF_FFFF, 0x40)
-    };
-    // a box `e` px round the ink: (x0, y0, x1, y1), clamped to the plane
-    let bx = |e: i32| {
-        let x0 = (x + l - e).clamp(0, 0xFFFF);
-        let y0 = (b + top - e).clamp(0, 0xFFFF);
-        (
-            x0,
-            y0,
-            (x + r + e).clamp(x0, 0xFFFF),
-            (b + bot + e).clamp(y0, 0xFFFF),
-        )
-    };
-    let rect = |x0: i32, y0: i32, x1: i32, y1: i32| {
-        Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16)
-    };
-    let mut n = 0;
-    let mut put = |r: Rect, alpha: u32| {
-        if !r.is_empty() {
-            out[n] = (r, alpha << 24 | rgb);
-            n += 1;
-        }
-    };
-    let inner = bx(1);
-    put(rect(inner.0, inner.1, inner.2, inner.3), a);
-    // each band: the ring between box `i` and box `o`, as four strips
-    for (i, o, alpha) in [(inner, bx(2), a * 2 / 3), (bx(2), bx(4), a / 3)] {
-        put(rect(o.0, o.1, o.2, i.1), alpha);
-        put(rect(o.0, i.3, o.2, o.3), alpha);
-        put(rect(o.0, i.1, i.0, i.3), alpha);
-        put(rect(i.2, i.1, o.2, i.3), alpha);
-    }
-    n
+        GLOW_LIGHT << 24 | 0x00FF_FFFF
+    })
 }
+
+/// One dark stroke's alpha: beside a stroke about six overlap (about 70%),
+/// two pixels out one or two (19-34%); the lowest that keeps every word
+/// at WCAG AA over any wallpaper (the shell's test of all 798).
+pub const GLOW_DARK: u32 = 0x30;
+/// One light stroke's alpha (under a dark word).
+pub const GLOW_LIGHT: u32 = 0x30;
 
 /// Commands a frame holds: the busiest frame the shell's tests draw (with a
 /// picture in every slot, as on the X51v) is 168 commands (Hourly scrolled
@@ -1077,7 +1055,7 @@ impl Frame {
     }
 
     /// Every word from command `start` drawn with Aero's glow
-    /// ([`glow_plate`]): its font swapped for the font's glowing twin
+    /// ([`glow_ring`]): its font swapped for the font's glowing twin
     /// ([`Font::glow`]), where it has one, unless `skip` says (a sky's
     /// glyphs, a word's own shadow). No command added: the list's room and
     /// every word's bounds stay as they were.

@@ -4005,16 +4005,40 @@ fn every_word_reads_in_both_looks() {
                         color,
                         text,
                     } => {
-                        let mut glow = [(Rect::new(0, 0, 0, 0), 0); 9];
-                        let n = rp_draw::glow_plate(
-                            x,
-                            baseline,
-                            font,
-                            color,
-                            g.text_of(text),
-                            &mut glow,
-                        );
-                        glows.extend(glow[..n].iter().map(|&(r, c)| (r, c, clip)));
+                        // the glow: the word's glyphs, faint, at each of
+                        // the ring's offsets (R722), pixel by pixel
+                        let t = g.text_of(text);
+                        if let Some(gc) = rp_draw::glow_ring(font, color, t) {
+                            for &(dx, dy) in &rp_draw::GLOW_RING {
+                                let mut pen = i32::from(x) + i32::from(dx);
+                                for &ch in t {
+                                    let Some(gl) = font.glyph(ch) else { continue };
+                                    let gx = pen + i32::from(gl.left);
+                                    let gy =
+                                        i32::from(baseline) + i32::from(dy) - i32::from(gl.top);
+                                    pen += i32::from(gl.advance);
+                                    let mut row = [0u8; 256];
+                                    for yy in 0..usize::from(gl.h) {
+                                        if !glyph_row(gl, yy, &mut row) {
+                                            break;
+                                        }
+                                        for (xx, &cv) in row[..usize::from(gl.w)].iter().enumerate()
+                                        {
+                                            let (px, py) = (gx + xx as i32, gy + yy as i32);
+                                            if cv == 0 || px < 0 || py < 0 {
+                                                continue;
+                                            }
+                                            let a = (gc >> 24) * u32::from(cv) / 255;
+                                            glows.push((
+                                                Rect::new(px as u16, py as u16, 1, 1),
+                                                a << 24 | (gc & 0x00FF_FFFF),
+                                                clip,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     c => bare.push(c),
                 }
@@ -4103,9 +4127,56 @@ fn every_word_reads_in_both_looks() {
                     continue;
                 }
                 let need = if font.line >= 24 { 3.0 } else { 4.5 };
+                // The background a reader sees the word against: the
+                // pixels beside its strokes (the glow's ring, not ink), the
+                // edge WCAG's contrast is about; the word's whole box held
+                // its glow to a box (R722, kit os-0021).
+                let mut inked = vec![false; W as usize * H as usize];
+                let mut pen = i32::from(x);
+                for &ch in t {
+                    let Some(gl) = font.glyph(ch) else { continue };
+                    let gx = pen + i32::from(gl.left);
+                    let gy = i32::from(baseline) - i32::from(gl.top);
+                    pen += i32::from(gl.advance);
+                    let mut row = [0u8; 256];
+                    for yy in 0..usize::from(gl.h) {
+                        if !glyph_row(gl, yy, &mut row) {
+                            break;
+                        }
+                        for (xx, &cv) in row[..usize::from(gl.w)].iter().enumerate() {
+                            let (px, py) = (gx + xx as i32, gy + yy as i32);
+                            if cv >= 0x80
+                                && px >= 0
+                                && py >= 0
+                                && px < i32::from(W)
+                                && py < i32::from(H)
+                            {
+                                inked[py as usize * W as usize + px as usize] = true;
+                            }
+                        }
+                    }
+                }
+                let ink_at = |xx: i32, yy: i32| {
+                    xx >= 0
+                        && yy >= 0
+                        && xx < i32::from(W)
+                        && yy < i32::from(H)
+                        && inked[yy as usize * W as usize + xx as usize]
+                };
                 let mut ks: Vec<(f64, Argb, Argb)> = Vec::new();
-                for yy in y0..y1 {
-                    for xx in x0..x1 {
+                for yy in (y0 - 2).max(0)..(y1 + 2).min(i32::from(H)) {
+                    for xx in (x0 - 2).max(0)..(x1 + 2).min(i32::from(W)) {
+                        if xx < i32::from(clip.x)
+                            || yy < i32::from(clip.y)
+                            || xx >= i32::from(clip.x + clip.w)
+                            || yy >= i32::from(clip.y + clip.h)
+                            || ink_at(xx, yy)
+                            || !rp_draw::GLOW_RING
+                                .iter()
+                                .any(|&(dx, dy)| ink_at(xx - i32::from(dx), yy - i32::from(dy)))
+                        {
+                            continue;
+                        }
                         let i = (yy as usize * W as usize + xx as usize) * 4;
                         let p = u32::from_le_bytes([
                             plane[i],
@@ -4118,6 +4189,9 @@ fn every_word_reads_in_both_looks() {
                             ks.push((contrast(over_rgb(color, under), under), under, wall));
                         }
                     }
+                }
+                if ks.is_empty() {
+                    continue;
                 }
                 ks.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let (k, kb, kw) = ks[ks.len() / 10];
@@ -8633,33 +8707,94 @@ fn no_glow_is_a_box_behind_big_text() {
         glows: true,
     };
     let (big, small) = (font(&TALL, 101), font(&SMALL, 24));
-    let mut out = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
     assert!(
-        rp_draw::glow_plate(40, 200, &small, 0xFFFF_FFFF, b"SEATTLE", &mut out) > 0,
+        rp_draw::glow_ring(&small, 0xFFFF_FFFF, b"SEATTLE").is_some(),
         "a caption keeps its glow"
     );
+    assert!(
+        rp_draw::glow_ring(&big, 0xFFFF_FFFF, b"72").is_none(),
+        "the hero's numerals have none"
+    );
+    // the glow is the word's glyphs moved at most 2 px: no box at any size
+    for &(dx, dy) in &rp_draw::GLOW_RING {
+        assert!(dx.abs() <= 2 && dy.abs() <= 2);
+    }
+}
+
+/// R722 (the owner's photo, kit os-0021: "big ugly boxes behind other
+/// text"): a glowing word drawn by the CPU renderer over a mid grey changes
+/// no pixel farther than 2 px from its own ink, in every font the shell and
+/// its apps draw with.
+#[test]
+fn a_glow_hugs_its_letters_never_a_box() {
+    use rp_draw::Renderer;
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
     let s = shell(false);
     let f = s.program_fonts();
-    for (name, font) in [
-        ("ui", f.ui),
-        ("label", f.label),
-        ("big", f.big),
-        ("num", f.num),
-        ("title", f.title),
-        ("the hero's", &big),
-        ("a caption's", &small),
-    ] {
-        for word in [&b"72\xb0"[..], b"Partly cloudy", b"SEATTLE", b"12:00 PM"] {
-            let mut out = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
-            let n = rp_draw::glow_plate(40, 200, font, 0xFFFF_FFFF, word, &mut out);
-            for (r, _) in &out[..n] {
-                assert!(
-                    i32::from(r.h) <= rp_draw::GLOW_MAX_INK + 10,
-                    "{name}: a glow piece {} px tall behind {:?}",
-                    r.h,
-                    core::str::from_utf8(word)
-                );
+    let (w, h) = (240u32, 60u32);
+    let draw = |font: &'static Font, word: &[u8]| -> Vec<u32> {
+        let (mut px, mut plane) = (
+            vec![0u32; (w * h) as usize],
+            vec![0u8; (w * h * 4) as usize],
+        );
+        {
+            let mut r = CpuRenderer::new(
+                Layer::new(&mut px, w, h, w as usize).unwrap(),
+                &mut plane,
+                w as usize * 4,
+                PlaneFormat::Argb8888,
+            );
+            let mut fr = Frame::new();
+            fr.damage(Rect::new(0, 0, w as u16, h as u16));
+            fr.push(Cmd::Fill {
+                r: Rect::new(0, 0, w as u16, h as u16),
+                color: 0xFF80_8080,
+            });
+            fr.text(10, 40, font, 0xFFFF_FFFF, word);
+            r.draw(&fr);
+        }
+        px
+    };
+    for (name, font) in [("ui", f.ui), ("label", f.label), ("title", f.title)] {
+        let Some(twin) = font.glow.or(font.glows.then_some(font)) else {
+            continue;
+        };
+        let plain: &'static Font = Box::leak(Box::new(Font {
+            glow: None,
+            glows: false,
+            ..*twin
+        }));
+        for word in [&b"Contacts"[..], b"Settings", b"Weather"] {
+            let (with, ink) = (draw(twin, word), draw(plain, word));
+            let grey = 0xFF80_8080u32;
+            let near = |x: i32, y: i32| {
+                (-2..=2).any(|dy: i32| {
+                    (-2..=2).any(|dx: i32| {
+                        let (xx, yy) = (x + dx, y + dy);
+                        xx >= 0
+                            && yy >= 0
+                            && (xx as u32) < w
+                            && (yy as u32) < h
+                            && ink[(yy as u32 * w + xx as u32) as usize] != grey
+                    })
+                })
+            };
+            let mut glowed = 0;
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let i = (y as u32 * w + x as u32) as usize;
+                    if with[i] != ink[i] {
+                        glowed += 1;
+                        assert!(
+                            near(x, y),
+                            "{name} {:?}: glow at {x},{y}, more than 2 px from ink",
+                            core::str::from_utf8(word)
+                        );
+                    }
+                }
             }
+            assert!(glowed > 0, "{name}: it glows");
         }
     }
 }
@@ -8785,4 +8920,99 @@ fn hourlys_patches_cover_every_pixel_a_new_hour_changes() {
             );
         }
     }
+}
+
+/// Row `y` of glyph `g`'s coverage into `row`, as the renderers read it: a
+/// plain glyph's own mask, a quarter-pixel one's mixed row.
+fn glyph_row(g: &rp_draw::Glyph, y: usize, row: &mut [u8; 256]) -> bool {
+    if g.sub == 0 {
+        let w = usize::from(g.w);
+        let Some(src) = g.cover.get(y * w..y * w + w) else {
+            return false;
+        };
+        row[..w].copy_from_slice(src);
+        return true;
+    }
+    g.row_into(y, row)
+}
+
+/// R724 (the owner, kit os-0021: "there is still no pop menu that tells you
+/// what pressing the bt/wifi button does while you are pressing this"): the
+/// Wireless button brings up a card over any screen saying what a second
+/// press does, with the time left and each radio's state; a tap or the
+/// D-pad on a radio switches that one alone; the radio's words show on the
+/// card, not twice; it goes when its time is up.
+#[test]
+fn the_wireless_button_shows_its_card() {
+    use rp_app::radio::{Ask, BtNow, Now, WifiNow};
+    use wireless_key::{AGAIN_MS, BAR, CARD, radio_key};
+    let mut s = shell(false);
+    s.set_radios(Now {
+        wifi: WifiNow::Looking,
+        bt: BtNow::Off,
+    });
+    s.tick(10_000);
+    let has = |f: &Frame, w: &[u8]| texts(f).iter().any(|t| t == w);
+    assert!(!has(&drawn(&mut s), b"WIRELESS BUTTON"));
+    s.input(Input::Key(Key::Wireless));
+    let f = drawn(&mut s);
+    assert!(has(&f, b"WIRELESS BUTTON"), "the card is up");
+    assert!(
+        has(&f, b"Press again: Wi-Fi off"),
+        "it says what again does"
+    );
+    assert!(has(&f, b"WI-FI") && has(&f, b"BLUETOOTH"));
+    assert!(has(&f, b"ON") && has(&f, b"OFF"), "each radio's state");
+    assert!(s.notice().is_none(), "not said twice under the soft keys");
+    // the bar shortens as the 5 seconds run
+    let bar = |f: &Frame| {
+        f.cmds()
+            .find_map(|c| match *c {
+                Cmd::Fill { r, .. } if r.y == BAR.y && r.x == BAR.x && r.h == BAR.h => Some(r.w),
+                _ => None,
+            })
+            .unwrap_or(0)
+    };
+    let full = bar(&f);
+    s.tick(12_500);
+    let half = bar(&drawn(&mut s));
+    assert!(half > 0 && half < full, "{half} of {full}");
+    // a tap on Bluetooth switches it alone; the card stays
+    let k = radio_key(1);
+    s.input(Input::PenDown {
+        x: k.x + 10,
+        y: k.y + 10,
+    });
+    s.input(Input::PenUp {
+        x: k.x + 10,
+        y: k.y + 10,
+    });
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
+    assert_eq!(s.take_radio_ask(), None);
+    let f = drawn(&mut s);
+    assert!(has(&f, b"WIRELESS BUTTON"));
+    assert!(
+        has(&f, b"Bluetooth: turning on..."),
+        "the radio's words on the card"
+    );
+    assert!(s.notice().is_none());
+    // the D-pad: Right to Bluetooth, Enter switches it
+    s.input(Input::Key(Key::Right));
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
+    // two presses in time: what is on turns off
+    s.input(Input::Key(Key::Wireless));
+    s.tick(13_000);
+    s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(false)));
+    assert_eq!(s.take_radio_ask(), None);
+    // gone once its time is up, the screen under it drawn again
+    s.tick(13_000 + AGAIN_MS + 100);
+    let f = drawn(&mut s);
+    assert!(!has(&f, b"WIRELESS BUTTON"));
+    assert!(f.dirty().iter().any(|d| d.intersect(&CARD) == CARD));
+    // a tap off the card closes it and goes on to what is under
+    s.input(Input::Key(Key::Wireless));
+    s.input(Input::PenDown { x: 240, y: 500 });
+    assert!(!has(&drawn(&mut s), b"WIRELESS BUTTON"));
 }

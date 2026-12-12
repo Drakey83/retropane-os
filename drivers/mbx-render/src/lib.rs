@@ -2925,37 +2925,70 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 if color >> 24 == 0 {
                     return;
                 }
-                // a glowing font's glow under the word first
-                let mut glow = [(Rect::new(0, 0, 0, 0), 0); 9];
-                let n =
-                    rp_draw::glow_plate(x, baseline, font, color, frame.text_of(text), &mut glow);
-                for &(r, c) in &glow[..n] {
-                    self.over(dst, r.intersect(&clip), c);
-                }
-                let Some(k) = self.atlas(font, color) else {
-                    return;
-                };
-                let mut pen = i32::from(x);
-                for &ch in frame.text_of(text) {
-                    let Some(g) = font.glyph(ch) else {
-                        continue;
-                    };
-                    let gx = pen + i32::from(g.left);
-                    let gy = i32::from(baseline) - i32::from(g.top);
-                    pen += i32::from(g.advance);
-                    let idx = usize::from(ch - font.first);
-                    let (w, h) = (u16::from(g.w), u16::from(g.h));
-                    // Uploaded only if some of it shows.
-                    if let Some((to, sx, sy)) = place(w, h, gx, gy, clip) {
-                        let Some(at) = self.glyph_at(k, font, idx) else {
-                            continue;
-                        };
-                        self.blend_from(dst, to, (at, usize::from(w) * 4), sx, sy);
-                        let a = u32::from(to.w) * u32::from(to.h);
-                        self.last.px_text += a;
-                        self.last.px_blend -= a;
+                // a glowing font's glow under the word first: its own
+                // glyphs, faint, round it (R722)
+                let words = frame.text_of(text);
+                if let Some(gc) = rp_draw::glow_ring(font, color, words) {
+                    for &(dx, dy) in &rp_draw::GLOW_RING {
+                        self.glyphs(
+                            dst,
+                            font,
+                            gc,
+                            i32::from(x) + i32::from(dx),
+                            i32::from(baseline) + i32::from(dy),
+                            words,
+                            clip,
+                        );
                     }
                 }
+                self.glyphs(
+                    dst,
+                    font,
+                    color,
+                    i32::from(x),
+                    i32::from(baseline),
+                    words,
+                    clip,
+                );
+            }
+        }
+    }
+
+    /// `text`'s glyphs in `color` from pen `x` on baseline `baseline`, from
+    /// the font's atlas in that colour.
+    #[allow(clippy::too_many_arguments)]
+    fn glyphs(
+        &mut self,
+        dst: usize,
+        font: &'static rp_draw::Font,
+        color: Argb,
+        x: i32,
+        baseline: i32,
+        text: &[u8],
+        clip: Rect,
+    ) {
+        let Some(k) = self.atlas(font, color) else {
+            return;
+        };
+        let mut pen = x;
+        for &ch in text {
+            let Some(g) = font.glyph(ch) else {
+                continue;
+            };
+            let gx = pen + i32::from(g.left);
+            let gy = baseline - i32::from(g.top);
+            pen += i32::from(g.advance);
+            let idx = usize::from(ch - font.first);
+            let (w, h) = (u16::from(g.w), u16::from(g.h));
+            // Uploaded only if some of it shows.
+            if let Some((to, sx, sy)) = place(w, h, gx, gy, clip) {
+                let Some(at) = self.glyph_at(k, font, idx) else {
+                    continue;
+                };
+                self.blend_from(dst, to, (at, usize::from(w) * 4), sx, sy);
+                let a = u32::from(to.w) * u32::from(to.h);
+                self.last.px_text += a;
+                self.last.px_blend -= a;
             }
         }
     }
