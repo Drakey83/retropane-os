@@ -44,6 +44,11 @@ const CELL: f32 = 16.0;
 const STEP: f32 = 18.0;
 /// A standing jump's height (Half-Life's 45; a crouch jump reaches more).
 const JUMP: f32 = 45.0;
+/// Running speed (`sv_maxspeed`), jump speed up (a 45-unit jump under
+/// `sv_gravity` 800) and gravity.
+const RUN: f32 = 320.0;
+const JUMP_V: f32 = 268.3;
+const GRAVITY: f32 = 800.0;
 /// How near a button's centre the player must be to use it
 /// (`PLAYER_SEARCH_RADIUS`, 64, less a margin).
 const USE_REACH: f32 = 60.0;
@@ -876,6 +881,7 @@ impl Nav {
                 }
             }
         }
+        self.gap_jumps(s, a, out);
         if let Some(x) = self.extra.get(&a) {
             for &(b, act) in x {
                 let d = dist(self.feet(a), self.feet(b));
@@ -885,6 +891,74 @@ impl Nav {
                     _ => d * 1.5,
                 };
                 out.push((b, act, c));
+            }
+        }
+    }
+
+    /// Running jumps over a gap: where the next column holds no floor near
+    /// his height, the nearest floor further on that his jump's arc
+    /// reaches (run 320 units/s, jump 268 up, gravity 800, as the game's
+    /// defaults), the arc checked clear in his hull.
+    fn gap_jumps(&self, s: &dyn Space, a: u32, out: &mut Vec<(u32, Act, f32)>) {
+        let na = self.nodes[a as usize];
+        if na.crouch {
+            return;
+        }
+        for (dx, dy) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            let near = self.cols.get(&(na.cx + dx, na.cy + dy)).is_some_and(|c| {
+                c.iter().any(|&b| {
+                    let f = self.nodes[b as usize].feet;
+                    f >= na.feet - 64.0 && f <= na.feet + STEP
+                })
+            });
+            if near {
+                continue;
+            }
+            let unit = if dx != 0 && dy != 0 {
+                CELL * std::f32::consts::SQRT_2
+            } else {
+                CELL
+            };
+            'out: for k in 3..=13 {
+                let d = unit * k as f32;
+                let t_end = d / RUN;
+                let rise = |t: f32| JUMP_V * t - GRAVITY / 2.0 * t * t;
+                let Some(col) = self.cols.get(&(na.cx + dx * k, na.cy + dy * k)) else {
+                    continue;
+                };
+                for &b in col {
+                    let nb = self.nodes[b as usize];
+                    let up = nb.feet - na.feet;
+                    if nb.crouch || up > rise(t_end).min(JUMP) || up < -200.0 {
+                        continue;
+                    }
+                    // the arc, six samples to the far edge, clear
+                    let pa = self.at(a, 1);
+                    let pb = self.at(b, 1);
+                    for j in 1..=6 {
+                        let f = j as f32 / 6.0;
+                        let z = pa[2] + rise(t_end * f).max(up.min(0.0) * f);
+                        let p = [
+                            pa[0] + (pb[0] - pa[0]) * f,
+                            pa[1] + (pb[1] - pa[1]) * f,
+                            z + 1.0,
+                        ];
+                        if !open(s, s.hit(1, p)) {
+                            continue 'out;
+                        }
+                    }
+                    out.push((b, Act::Jump, d + 64.0));
+                    break 'out;
+                }
             }
         }
     }
@@ -2395,6 +2469,25 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Lift(2)));
+    }
+
+    #[test]
+    fn a_gap_is_jumped_only_as_far_as_the_jump_reaches() {
+        for (gap, ok) in [(128.0, true), (320.0, false)] {
+            let mut b = room(false);
+            // no wall; a pit across the room from x 480 to 480 + gap
+            b.solid[0] = ([0.0, 0.0, -64.0], [0.0, 0.0, -64.0]);
+            b.solid[1] = ([0.0, 0.0, -64.0], [480.0, 512.0, 0.0]);
+            b.solid
+                .push(([480.0 + gap, 0.0, -64.0], [1024.0, 512.0, 0.0]));
+            b.room.0[2] = -600.0;
+            let nav = Nav::build(&b);
+            let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
+            assert_eq!(r.reached, ok, "gap {gap}: {r:?}");
+            if ok {
+                assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Jump));
+            }
+        }
     }
 
     #[test]
