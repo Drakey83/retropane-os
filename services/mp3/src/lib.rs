@@ -189,6 +189,23 @@ impl Header {
         4 + if self.crc { 2 } else { 0 }
     }
 
+    /// The rate's row in the band tables: 44.1, 48, 32 kHz (MPEG-1), then
+    /// MPEG-2's and 2.5's in the same order.
+    #[must_use]
+    pub fn rate_index(&self) -> usize {
+        let base = match self.version {
+            Version::Mpeg1 => 0,
+            Version::Mpeg2 => 3,
+            Version::Mpeg25 => 6,
+        };
+        let full = match self.version {
+            Version::Mpeg1 => self.rate,
+            Version::Mpeg2 => self.rate * 2,
+            Version::Mpeg25 => self.rate * 4,
+        };
+        base + RATES.iter().position(|&r| r == full).unwrap_or(0)
+    }
+
     /// Whether `other` can be the next frame of the same stream.
     #[must_use]
     pub fn agrees(&self, other: &Self) -> bool {
@@ -630,6 +647,63 @@ pub fn quad(b: bool, r: &mut Bits) -> [i32; 4] {
         }
     }
     out
+}
+
+/// One granule's one channel's spectrum read from its Huffman data: the
+/// big values by their three regions' tables, then quadruples until
+/// part 2/3 ends at bit `end` (a quadruple running past it is dropped,
+/// as the standard says). Returns how many lines may be nonzero; the rest
+/// are zero. `None` if the data names an unused table.
+pub fn spectrum(
+    h: &Header,
+    g: &Granule,
+    r: &mut Bits,
+    end: usize,
+    out: &mut [i32; 576],
+) -> Option<usize> {
+    let (long, short) = &huffman_tables::BANDS[h.rate_index()];
+    let edge = |band: usize| usize::from(long[band.min(22)]);
+    let (r1, r2) = if g.block_type != 0 {
+        // window switching: pure short blocks' first region is three short
+        // bands of three windows; the others' eight long bands; no third
+        if g.block_type == 2 && !g.mixed {
+            (usize::from(short[3]) * 3, 576)
+        } else {
+            (edge(8), 576)
+        }
+    } else {
+        let r0 = usize::from(g.region0);
+        (edge(r0 + 1), edge(r0 + usize::from(g.region1) + 2))
+    };
+    let big = (usize::from(g.big_values) * 2).min(576);
+    let mut i = 0;
+    while i < big {
+        let t = g.table[if i < r1 {
+            0
+        } else if i < r2 {
+            1
+        } else {
+            2
+        }];
+        let (x, y) = pair(t, r)?;
+        out[i] = x;
+        out[i + 1] = y;
+        i += 2;
+    }
+    while i + 4 <= 576 && r.pos() < end {
+        let q = quad(g.count1_b, r);
+        if r.pos() > end {
+            break;
+        }
+        out[i..i + 4].copy_from_slice(&q);
+        i += 4;
+    }
+    out[i..].fill(0);
+    // the bits left (stuffing) are passed over
+    if r.pos() < end {
+        r.skip((end - r.pos()) as u32);
+    }
+    Some(i)
 }
 
 /// The bit reservoir: the main data of the frames before, so a frame
@@ -1117,6 +1191,73 @@ mod tests {
         assert!(!r.whole());
         let mut r = Bits::new(&[0x12, 0x34, 0x56, 0x78, 0x9A]);
         assert_eq!(r.get(32), 0x1234_5678);
+    }
+
+    #[test]
+    fn a_granules_spectrum_reads_its_regions_tables_then_quadruples_to_the_end() {
+        // MPEG-1 44.1 kHz, long blocks: region 0 is bands 0 and 1 (8
+        // lines), region 1 bands 2 and 3 (to line 16), region 2 after;
+        // 12 pairs
+        let h = Header::parse([0xFF, 0xFB, 0x90, 0x64]).unwrap();
+        let g = Granule {
+            big_values: 12,
+            table: [1, 5, 24],
+            region0: 1,
+            region1: 1,
+            count1_b: true,
+            ..Granule::default()
+        };
+        let mut p = Put::new();
+        let mut want = [0i32; 576];
+        let mut bits = 0;
+        let mut put = |p: &mut Put, c: u32, n: u32| {
+            p.put(c, n);
+            bits += n;
+        };
+        for k in 0..12usize {
+            let t = if k < 4 {
+                1
+            } else if k < 8 {
+                5
+            } else {
+                24
+            };
+            let v = [0x11u8, 0x01, 0x10, 0x00][k % 4] | if t == 5 { 0x22 } else { 0 };
+            let (c, n) = code(t, v);
+            put(&mut p, c, n);
+            for (j, part) in [v >> 4, v & 15].into_iter().enumerate() {
+                if part != 0 {
+                    put(&mut p, 1, 1);
+                    want[2 * k + j] = -i32::from(part);
+                }
+            }
+        }
+        // two quadruples from table B, then one cut by the end
+        for v in [0b1000u8, 0b0001] {
+            let (c, n) = code(33, v);
+            put(&mut p, c, n);
+            put(&mut p, 0, 1);
+        }
+        want[24] = 1;
+        want[31] = 1;
+        let end = bits as usize;
+        let (c, n) = code(33, 0b1111);
+        p.put(c, n);
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let mut out = [7i32; 576];
+        assert_eq!(spectrum(&h, &g, &mut r, end, &mut out), Some(32));
+        assert_eq!(out, want);
+        assert_eq!(r.pos(), end);
+        // the band edges by rate: 44.1 kHz's band 8 at line 36, 22.05's
+        // at 54, 8 kHz's short band 3 at 24 (72 lines)
+        assert_eq!(huffman_tables::BANDS[0].0[8], 36);
+        assert_eq!(huffman_tables::BANDS[3].0[8], 54);
+        assert_eq!(huffman_tables::BANDS[8].1[3], 24);
+        let lsf = Header::parse([0xFF, 0xF3, 0x80, 0x00]).unwrap();
+        assert_eq!((h.rate_index(), lsf.rate_index()), (0, 3));
+        let low = Header::parse([0xFF, 0xE3, 0x18, 0xC0]).unwrap();
+        assert_eq!(low.rate_index(), 8);
     }
 
     #[test]
