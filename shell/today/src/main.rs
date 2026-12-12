@@ -11,6 +11,7 @@ mod oswifi;
 #[cfg(target_os = "none")]
 mod btshare;
 
+#[cfg(any(target_os = "none", test))]
 mod osbatt;
 
 #[cfg(target_os = "none")]
@@ -291,6 +292,16 @@ mod image {
     const AUTO_GAME_S: u64 = match option_env!("RP_TODAY_AUTO_GAME") {
         Some(v) => parse_u64(v),
         None => 0,
+    };
+    /// The unattended app test (`RP_TODAY_AUTO_APP=<n>`, a test image only,
+    /// never the OS's card kit): app program `n` (of `rp_app::system::APPS`)
+    /// opened 10 s after the start as if its icon were tapped, then the
+    /// loader again 20 s later, so a run on the X51v opens it with its
+    /// owner's own data and the PC reads the log (R714: Calendar faulted on
+    /// the X51v only, not in the emulator).
+    const AUTO_APP: Option<u8> = match option_env!("RP_TODAY_AUTO_APP") {
+        Some(v) => Some(parse_u64(v) as u8),
+        None => None,
     };
     /// How long the unattended game test plays before its Power hold
     /// (`RP_TODAY_AUTO_GAME_END=<s>`, 90 by default; a map's load can take
@@ -4272,11 +4283,39 @@ mod image {
     /// Wi-Fi's slot.
     static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
 
+    /// A fault's address said as an offset into the slot holding it (the
+    /// program's own layout: its file laid out from the slot's start).
+    struct InSlot<'a>(u32, &'a [(&'static str, u32, u32); 2]);
+
+    /// An app that faulted while opening: logged with where (R694, R714),
+    /// one copy of the code for the three places that open one.
+    #[inline(never)]
+    fn opening_fault(slots: &[(&'static str, u32, u32); 2]) {
+        let (kind, pc) = rt::guarded_fault();
+        let _ = writeln!(
+            RunLog,
+            "app fault: opening took a {} at {pc:#010x}{}; not opened",
+            kind.name(),
+            InSlot(pc, slots)
+        );
+    }
+
+    impl core::fmt::Display for InSlot<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            for &(name, base, len) in self.1 {
+                if self.0.wrapping_sub(base) < len {
+                    return write!(f, " ({name} + {:#x})", self.0 - base);
+                }
+            }
+            write!(f, " (no slot)")
+        }
+    }
+
     /// A battery reading in the card log (R707), a line a minute: the
     /// trail to fit the gauge's curve to and to read a drain by.
     #[inline(never)]
-    fn batt_log(r: crate::osbatt::Reading, now_ms: u64) {
-        let lv = rp_shell::battery_level(u16::try_from(r.mv).unwrap_or(u16::MAX));
+    fn batt_log(r: crate::osbatt::Reading, fuel: &rp_drv_battmeter::fuel::Fuel, now_ms: u64) {
+        let lv = fuel.level().unwrap_or(0);
         if r.docked() {
             let _ = writeln!(
                 RunLog,
@@ -4285,11 +4324,13 @@ mod image {
                 now_ms / 1000
             );
         } else {
+            let (mohm, taught) = fuel.resistance();
             let _ = writeln!(
                 RunLog,
-                "battery: {} mV (about {lv}%), {} mA from the battery, at {} s",
+                "battery: {} mV (about {lv}%), {} mA from the battery, {} mV at rest, {mohm} mohm ({taught} learned), at {} s",
                 r.mv,
                 r.ma,
+                fuel.ocv(r.mv, r.ma),
                 now_ms / 1000
             );
         }
@@ -5506,6 +5547,21 @@ mod image {
         // app's: an app opened over it never unloads it.
         let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
         let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
+        // Where each slot starts, so a fault names its offset in the
+        // program's own file (R714: "a DataAbort at 0xa9b6bd5c" alone can't
+        // be found in Calendar's code).
+        let slots = [
+            (
+                "the app's slot",
+                prog_slot.as_ptr() as u32,
+                prog_slot.len() as u32,
+            ),
+            (
+                "the desktop's slot",
+                desk_slot.as_ptr() as u32,
+                desk_slot.len() as u32,
+            ),
+        ];
         let (file_words, rest) = rest.split_at_mut(rp_today::program::GAME_FILE / 4);
         let game_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
@@ -6151,6 +6207,9 @@ mod image {
             (on > 0).then_some((b, on))
         });
         let mut backlight_on = 0u32;
+        // The standby face's slow clock on (R136), and whether turbo was
+        // on before it.
+        let (mut standby_slow, mut turbo_was) = (false, false);
         // The look of the last frame drawn (R442 L4's fade starts at the
         // first frame of a new look); none before the first frame, which
         // never fades (the screen held something else before it: the
@@ -6349,6 +6408,7 @@ mod image {
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
         let mut gauge = crate::osbatt::Gauge::new();
+        let mut fuel = rp_drv_battmeter::fuel::Fuel::new();
         let mut net: Option<Net> = None;
         // Since when the link to the PC has been down (`LINK_GRACE_MS`).
         let mut link_down_since: Option<u64> = None;
@@ -6428,6 +6488,7 @@ mod image {
         // when to go back to the loader after it.
         let mut auto_game = AUTO_GAME_S > 0;
         let mut auto_back_ms: Option<u64> = None;
+        let mut auto_app = AUTO_APP;
         // When a picture was last kept under a moving sky (below).
         let mut kept_moving_ms = 0u64;
         // The local time at `now_ms` 0, in ms: set at the start, and again
@@ -6611,8 +6672,9 @@ mod image {
                 let (kind, pc) = rt::guarded_fault();
                 let _ = writeln!(
                     RunLog,
-                    "app fault: {title} took a {} at {pc:#010x}; closed, the OS goes on",
-                    kind.name()
+                    "app fault: {title} took a {} at {pc:#010x}{}; closed, the OS goes on",
+                    kind.name(),
+                    InSlot(pc, &slots)
                 );
                 pending.get_or_insert(rt::ticks());
             }
@@ -6998,10 +7060,22 @@ mod image {
                         &mut |cmd| touch.raw(cmd),
                     );
                     if let Some(r) = got {
-                        batt_log(r, now_ms);
+                        let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
+                        batt_log(r, &fuel, now_ms);
+                        // Empty (R707): said and on the card at once, so a
+                        // battery that dies after this still leaves its log.
+                        if level == 0 && !r.docked() && !shell.battery_empty() {
+                            let _ = writeln!(
+                                RunLog,
+                                "battery: empty at {} mV at rest",
+                                fuel.ocv(r.mv, r.ma)
+                            );
+                            rp_hal_x51v::cardsink::flush();
+                        }
                         shell.set_battery(rp_shell::Battery {
                             mv: u16::try_from(r.mv).unwrap_or(u16::MAX),
                             docked: r.docked(),
+                            level,
                         });
                     }
                 }
@@ -7242,12 +7316,19 @@ mod image {
             };
             // The unattended game test: the first game as if its icon were
             // tapped, then the loader again once the desktop is back.
-            let act = if act == Action::Nothing && auto_game && now_ms >= AUTO_GAME_S * 1000 {
+            let act = if act == Action::Nothing
+                && now_ms >= 10_000
+                && let Some(n) = auto_app.take()
+            {
+                let _ = writeln!(RunLog, "auto: opens app {n} at {now_ms} ms");
+                auto_back_ms = Some(now_ms + 20_000);
+                Action::OpenProgram(n)
+            } else if act == Action::Nothing && auto_game && now_ms >= AUTO_GAME_S * 1000 {
                 auto_game = false;
                 let _ = writeln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
                 Action::Game(0)
             } else if act == Action::Nothing && auto_back_ms.is_some_and(|t| now_ms >= t) {
-                let _ = writeln!(RunLog, "auto: the game test goes back to the loader");
+                let _ = writeln!(RunLog, "auto: back to the loader");
                 Action::BackToLoader
             } else if act == Action::Nothing
                 && let Some(n) = net.as_mut()
@@ -7358,12 +7439,7 @@ mod image {
                     match loaded {
                         Some(Ok(entry)) => {
                             if !rt::call_program(entry as usize, prog_slot, &mut opening) {
-                                let (kind, pc) = rt::guarded_fault();
-                                let _ = writeln!(
-                                    RunLog,
-                                    "app fault: opening took a {} at {pc:#010x}; not opened",
-                                    kind.name()
-                                );
+                                opening_fault(&slots);
                                 opening.program = None;
                             }
                             match opening.program.take() {
@@ -8323,12 +8399,7 @@ mod image {
                             let mut opening = rp_app::Opening::new(shell.today_days());
                             opening.system = shell.system();
                             if !rt::call_program(entry as usize, desk_slot, &mut opening) {
-                                let (kind, pc) = rt::guarded_fault();
-                                let _ = writeln!(
-                                    RunLog,
-                                    "app fault: opening took a {} at {pc:#010x}; not opened",
-                                    kind.name()
-                                );
+                                opening_fault(&slots);
                                 opening.desktop = None;
                             }
                             match opening.desktop.take() {
@@ -9033,9 +9104,32 @@ mod image {
             // ahead, while still, as for any change of their draw lists (run
             // r184s3c: none was asked, and the light page showed after the
             // switch to dark).
+            // The standby screen (R136, ADR-0031 D2 rule 4: the screen as
+            // good as off, background work only): turbo off while its face
+            // is up, 208 MHz in place of 624 (R659's run power-0002: 6 mA
+            // less asleep), back on at its wake. The 104 MHz point and the
+            // 2700G's clocks stopped wait for their drivers' work (D5).
+            let face = shell.on_standby() && shell.screen() != rp_shell::Screen::Program;
+            if face != standby_slow {
+                standby_slow = face;
+                if face {
+                    turbo_was = rp_hal_pxa27x::clocks::read_clkcfg()
+                        & rp_hal_pxa27x::clocks::clkcfg::T
+                        != 0;
+                    rp_hal_pxa27x::clocks::set_turbo(false);
+                } else if turbo_was {
+                    rp_hal_pxa27x::clocks::set_turbo(true);
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "standby: {} at {now_ms} ms",
+                    if face { "up" } else { "awake" }
+                );
+            }
             if let Some((b, found)) = backlight.as_mut() {
                 let _ = found;
-                let level = u32::from(shell.system().light_level);
+                // the standby screen's level while it is up (R136)
+                let level = u32::from(shell.backlight_level());
                 let want = rp_drv_pxa_pwm::duty_for(level, rp_drv_pxa_pwm::COUNTS);
                 if want != backlight_on {
                     b.set_on(want);
@@ -9762,7 +9856,14 @@ mod image {
                 // CPU ~110 ms, the sky stopping 3-4 steps, the owner's run
                 // of 2026-11-01, today-0048. A page out of date is built
                 // when the app first hands over to it, above.)
+                // The headset's chime playing (R712): its frames go 100 ms
+                // ahead from this loop, so no optional job that holds the
+                // CPU longer runs under it (kit os-0019: Today composed
+                // ahead for 911 ms of CPU as TEST was pressed, the chime
+                // cut up). Each waits for the chime's end, a second at most.
+                let hs_due = bt.as_deref().is_some_and(|b| b.hs.is_some());
                 if pages_check
+                    && !hs_due
                     && commit.is_none()
                     && now_ms.saturating_sub(input_ms) >= HANDS_OFF_MS
                     && !shell.animating()
@@ -9922,6 +10023,7 @@ mod image {
                 }
                 let ahead_key = (now_ms / 60_000, shell.light());
                 if ahead_for != Some(ahead_key)
+                    && !bt.as_deref().is_some_and(|b| b.hs.is_some())
                     && now_ms.saturating_sub(away_quiet_since) >= 1000
                     && commit.is_none()
                     && !revealing
@@ -10056,12 +10158,7 @@ mod image {
                                             prog_slot,
                                             &mut opening,
                                         ) {
-                                            let (kind, pc) = rt::guarded_fault();
-                                            let _ = writeln!(
-                                                RunLog,
-                                                "app fault: opening took a {} at {pc:#010x}; not opened",
-                                                kind.name()
-                                            );
+                                            opening_fault(&slots);
                                             opening.program = None;
                                         }
                                         opening.program.take().is_some_and(|p| shell.hold_behind(p))

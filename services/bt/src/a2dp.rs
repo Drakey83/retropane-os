@@ -771,6 +771,19 @@ impl Stream {
         (bytes as u64 * 8 * 44_100 / (cfg.samples() * n) as u64) as u32
     }
 
+    /// The music one packet carries at the bitpool now, in ms (a held
+    /// packet's share of the lag, for [`Rate`]'s `behind`).
+    #[must_use]
+    pub fn packet_ms(&self) -> u32 {
+        let cfg = rp_sbc::Config {
+            bitpool: self.bitpool(),
+            ..self.cfg
+        };
+        let len = cfg.frame_len().max(1);
+        let n = (self.packer.room(len) / len).max(1);
+        (cfg.samples() * n * 1000 / 44_100) as u32
+    }
+
     /// The mixer's samples (interleaved stereo): every whole frame encoded,
     /// every whole packet sent; the rest kept for the next call.
     pub fn push(&mut self, mut pcm: &[i16], send: &mut dyn FnMut(&[u8])) {

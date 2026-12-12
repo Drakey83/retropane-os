@@ -7998,27 +7998,27 @@ fn the_keyboard_button_puts_the_keyboard_away_and_brings_it_back() {
 }
 
 /// R707 (kit os-0018: the X51v's battery died with no warning and nothing
-/// in the log): the gauge's level from the voltage, and the low notice
-/// once per drain, never on the dock's power.
+/// in the log): the low notice at the gauge's 10% once per drain, never on
+/// the dock's power.
 #[test]
 fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
-    assert_eq!(battery_level(3_300), 0);
-    assert_eq!(battery_level(4_200), 100);
-    assert!(battery_level(3_800) > battery_level(3_700));
     let mut s = shell(false);
     s.set_battery(Battery {
         mv: 3_900,
         docked: false,
+        level: 60,
     });
     assert_eq!(s.notice(), None);
     s.set_battery(Battery {
         mv: 3_600,
         docked: true,
+        level: 8,
     });
     assert_eq!(s.notice(), None, "docked: charging, no warning");
     s.set_battery(Battery {
         mv: 3_600,
         docked: false,
+        level: 8,
     });
     assert_eq!(s.notice(), Some("Battery low: dock it"));
     let f = drawn(&mut s);
@@ -8032,17 +8032,20 @@ fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
     s.set_battery(Battery {
         mv: 3_580,
         docked: false,
+        level: 5,
     });
     assert_ne!(s.notice(), Some("Battery low: dock it"));
     // charged on the dock, then drained again: warned again
     s.set_battery(Battery {
         mv: 4_000,
         docked: true,
+        level: 80,
     });
     s.tick(s.now.wrapping_add(60_000));
     s.set_battery(Battery {
         mv: 3_590,
         docked: false,
+        level: 7,
     });
     assert_eq!(s.notice(), Some("Battery low: dock it"));
 }
@@ -8146,4 +8149,106 @@ fn an_app_opened_hears_the_devices_connected_before_it() {
             .iter()
             .any(|n| matches!(n, Note::Found { .. }))
     );
+}
+
+/// R136 (the owner: "dim the screen and make a clock show up whenever the
+/// pda has been on for a while"): a minute idle on battery the face comes
+/// up with the light at the standby level; the touch that wakes it only
+/// wakes it; on the dock the wait is longer; never without a battery read
+/// (the emulator's and previews' screens are compared).
+#[test]
+fn a_minute_idle_on_battery_brings_the_clock_face_and_a_touch_wakes_it() {
+    let texts = |f: &Frame| -> std::vec::Vec<std::vec::Vec<u8>> {
+        f.cmds()
+            .filter_map(|c| match c {
+                Cmd::Text { text, .. } => Some(f.text_of(*text).to_vec()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut s = shell(false);
+    drawn(&mut s);
+    // no battery read: never
+    s.tick(IDLE_BATTERY_MS + 1_000);
+    assert!(!s.on_standby(), "no meter: no standby");
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.input(Input::Key(Key::Down));
+    let t0 = s.now;
+    s.tick(t0 + IDLE_BATTERY_MS / 2);
+    assert!(!s.on_standby(), "half a minute: not yet");
+    // an input resets the wait
+    s.input(Input::Key(Key::Down));
+    let t1 = s.now;
+    s.tick(t1 + IDLE_BATTERY_MS - 1_000);
+    assert!(!s.on_standby());
+    assert_eq!(s.tick(t1 + IDLE_BATTERY_MS + 10), Action::Redraw);
+    assert!(s.on_standby());
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT);
+    let f = drawn(&mut s);
+    let words = texts(&f);
+    assert!(
+        words.iter().any(|w| w == b"64%"),
+        "the battery on the face: {words:?}"
+    );
+    assert!(
+        words.len() <= 3,
+        "the face is the time, date and battery only: {words:?}"
+    );
+    // the touch that wakes: only wakes
+    let menu_before = s.menu_open;
+    s.input(Input::PenDown { x: 20, y: 620 });
+    s.input(Input::PenUp { x: 20, y: 620 });
+    assert!(!s.on_standby(), "awake");
+    assert_eq!(s.menu_open, menu_before, "the waking tap pressed nothing");
+    assert_eq!(s.backlight_level(), s.system().light_level);
+    // docked: five minutes
+    s.set_battery(Battery {
+        mv: 4_100,
+        docked: true,
+        level: 90,
+    });
+    let t2 = s.now;
+    s.tick(t2 + IDLE_BATTERY_MS * 2);
+    assert!(!s.on_standby(), "docked: longer");
+    s.tick(t2 + IDLE_DOCKED_MS + 10);
+    assert!(s.on_standby());
+    let f = drawn(&mut s);
+    assert!(texts(&f).iter().any(|w| w == b"90%, charging"));
+}
+
+/// R707: the battery empty off the dock: the face at once with its words,
+/// the light off; docked, back to the brightness chosen.
+#[test]
+fn an_empty_battery_brings_the_face_with_the_light_off() {
+    let mut s = shell(false);
+    s.set_battery(Battery {
+        mv: 3_600,
+        docked: false,
+        level: 4,
+    });
+    assert!(!s.on_standby());
+    s.set_battery(Battery {
+        mv: 3_500,
+        docked: false,
+        level: 0,
+    });
+    assert!(s.on_standby(), "at once");
+    assert_eq!(s.backlight_level(), 0);
+    let f = drawn(&mut s);
+    let said = f.cmds().any(|c| {
+        matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"Battery empty: dock to charge")
+    });
+    assert!(said, "the face says it");
+    s.set_battery(Battery {
+        mv: 3_700,
+        docked: true,
+        level: 0,
+    });
+    s.input(Input::Key(Key::Down));
+    assert!(!s.on_standby());
+    assert_eq!(s.backlight_level(), s.system().light_level);
 }

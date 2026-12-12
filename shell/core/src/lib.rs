@@ -45,6 +45,8 @@ pub mod pointer;
 pub mod prog_map;
 pub mod recorder;
 pub mod shade;
+mod standby;
+pub use standby::{IDLE_BATTERY_MS, IDLE_DOCKED_MS, STANDBY_LIGHT};
 pub mod sky;
 pub mod station;
 mod today_feed;
@@ -1264,6 +1266,12 @@ pub struct Shell {
     /// The low-battery notice given (again only after the dock's power or
     /// a charge).
     battery_warned: bool,
+    /// The standby screen (R136), when up.
+    standby: Option<standby::Standby>,
+    /// Standby allowed ([`Shell::allow_standby`]).
+    standby_ok: bool,
+    /// When the last input came (ms), for standby's idle time.
+    last_input: u32,
     now: u32,
     damage: [Rect; MAX_DAMAGE],
     damaged: usize,
@@ -1648,6 +1656,9 @@ macro_rules! shell_start {
             left_today: false,
             from_kept: false,
             align: None,
+            standby: None,
+            standby_ok: true,
+            last_input: 0,
             wall_plain: false,
             bare: false,
             screen: Screen::Today,
@@ -2920,6 +2931,25 @@ impl Shell {
 
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        let entered = self.standby_due(now_ms);
+        if entered {
+            self.enter_standby();
+        }
+        // The face up: only its minute and a notice's end (under the face,
+        // unseen); dimmed over an app, everything ticks as ever (its
+        // timers, its sound's progress).
+        if self.standby.is_some_and(|s| s.face) {
+            if let Some((_, until)) = self.notice
+                && now_ms.wrapping_sub(until) < 1 << 31
+            {
+                self.notice = None;
+            }
+            return if self.standby_tick() || entered {
+                Action::Redraw
+            } else {
+                Action::Nothing
+            };
+        }
         if self.carousel.is_some() && self.screen != Screen::Today {
             self.close_carousel();
         }
@@ -3151,20 +3181,28 @@ impl Shell {
     }
 
     /// The battery as the OS read it (R707): the status bar's gauge
-    /// filled, and below [`BATTERY_LOW_MV`] off the dock's power a notice,
-    /// once per drain.
+    /// filled, and at [`BATTERY_LOW`] off the dock's power a notice, once
+    /// per drain.
     pub fn set_battery(&mut self, b: Battery) {
         if self.battery == Some(b) {
             return;
         }
-        let level = |b: Option<Battery>| b.map(|b| (battery_level(b.mv) / 10, b.docked));
+        let level = |b: Option<Battery>| b.map(|b| (b.level / 10, b.docked));
         if level(self.battery) != level(Some(b)) {
             self.dirty(TITLE_CLOCK);
         }
+        let was_empty = self.battery_empty();
         self.battery = Some(b);
-        if b.docked || b.mv > BATTERY_LOW_MV + 100 {
+        // Empty off the dock (R707: never to the end unwarned): the face at
+        // once, the light off; a touch still wakes it (a gauge still
+        // learning its battery may be early) and the idle brings it back.
+        if self.battery_empty() && !was_empty {
+            self.leave_standby();
+            self.enter_standby();
+        }
+        if b.docked || b.level > BATTERY_LOW + 5 {
             self.battery_warned = false;
-        } else if b.mv < BATTERY_LOW_MV && !self.battery_warned {
+        } else if b.level <= BATTERY_LOW && !self.battery_warned {
             self.battery_warned = true;
             self.show_notice("Battery low: dock it");
         }
@@ -4813,6 +4851,16 @@ impl Shell {
     }
 
     fn input_inner(&mut self, e: Input) -> Action {
+        self.last_input = self.now;
+        // Standby (R136): any key or touch wakes it, and only wakes it (the
+        // touch isn't also a tap on what lies under).
+        if self.standby.is_some() {
+            if matches!(e, Input::PenUp { .. } | Input::Key(_)) {
+                self.leave_standby();
+                return Action::Redraw;
+            }
+            return Action::Nothing;
+        }
         match e {
             Input::PenUp { x, y } => self.tap = Some((x, y)),
             Input::Key(_) => self.tap = None,
@@ -5980,6 +6028,10 @@ impl Shell {
     }
 
     fn scene(&self, f: &mut Frame) {
+        if self.standby.is_some_and(|s| s.face) {
+            self.standby_scene(f);
+            return;
+        }
         if let Some(a) = &self.align {
             self.align_scene(f, a);
             return;
@@ -6084,11 +6136,11 @@ impl Shell {
             color: edge,
         });
         if let Some(b) = self.battery {
-            let lv = battery_level(b.mv);
+            let lv = b.level.min(100);
             let fw = (24 * u16::from(lv)).div_ceil(100).max(1);
             let color = if b.docked {
                 FOCUS
-            } else if b.mv < BATTERY_LOW_MV {
+            } else if lv <= BATTERY_LOW {
                 0xFFD0_3A2A
             } else {
                 TEXT
@@ -6414,41 +6466,13 @@ pub struct Battery {
     pub mv: u16,
     /// On the dock's power (the battery's current line reads 0).
     pub docked: bool,
+    /// Its level, % (the OS's gauge: the voltage corrected for the load,
+    /// `rp_drv_battmeter::fuel`).
+    pub level: u8,
 }
 
-/// Below this, off the dock's power, the low-battery notice (R707): about
-/// 10% of a lithium-ion cell's working range under the X51v's load.
-pub const BATTERY_LOW_MV: u16 = 3_620;
-
-/// A battery's level in percent from its voltage: a lithium-ion cell's
-/// curve under load, straight between these points (R707: a first curve,
-/// to be fitted to the X51v's own drains from the card log's minute
-/// trail; Dell's gauge's curve unread).
-#[must_use]
-pub fn battery_level(mv: u16) -> u8 {
-    const CURVE: [(u16, u8); 8] = [
-        (3_450, 0),
-        (3_620, 10),
-        (3_700, 20),
-        (3_760, 40),
-        (3_830, 60),
-        (3_920, 80),
-        (4_050, 95),
-        (4_150, 100),
-    ];
-    if mv <= CURVE[0].0 {
-        return 0;
-    }
-    for w in CURVE.windows(2) {
-        let ((v0, p0), (v1, p1)) = (w[0], w[1]);
-        if mv <= v1 {
-            let span = u32::from(v1 - v0);
-            let part = u32::from(mv - v0) * u32::from(p1 - p0) / span;
-            return p0 + part as u8;
-        }
-    }
-    100
-}
+/// At or under this level off the dock's power, the low notice (R707).
+pub const BATTERY_LOW: u8 = 10;
 
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two

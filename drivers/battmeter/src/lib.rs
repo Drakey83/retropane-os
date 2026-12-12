@@ -230,6 +230,8 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
     }
 }
 
+pub mod fuel;
+
 #[cfg(test)]
 mod tests {
     use super::{ma, mv};

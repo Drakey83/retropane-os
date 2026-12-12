@@ -79,7 +79,23 @@ pub struct Headset<'a, L: Line> {
     pub held_most: u8,
     /// Packets dropped with the hold full.
     pub dropped: u32,
+    /// The bitpool steered to what the link carries (kit os-0019, the
+    /// owner: "hl sound sounds pretty good on BT but still cuts out"; the
+    /// hold full and 16-29% dropped at the OS's bitpool 28, held the whole
+    /// game): the OS's own rate control, a window each 500 ms.
+    rate: rp_bt::a2dp::Rate,
+    /// The window: its start, bytes the radio took, ms the hold waited.
+    win_t: u32,
+    win_bytes: u64,
+    win_wait: u32,
+    /// The last pass's time and whether the hold had packets then.
+    last_t: u32,
+    /// The lowest bitpool steered to (for the run's log).
+    pub low_bitpool: u8,
 }
+
+/// The rate control's window (the OS's [`rp_bt::a2dp::Rate`]'s).
+const WINDOW_MS: u32 = 500;
 
 impl<'a, L: Line> Headset<'a, L> {
     /// The handed stream `h` (its encoder built in `stream`'s place by
@@ -126,6 +142,12 @@ impl<'a, L: Line> Headset<'a, L> {
             held_n: 0,
             held_most: 0,
             dropped: 0,
+            rate: rp_bt::a2dp::Rate::new(),
+            win_t: 0,
+            win_bytes: 0,
+            win_wait: 0,
+            last_t: 0,
+            low_bitpool: h.bitpool,
         })
     }
 
@@ -166,7 +188,9 @@ impl<'a, L: Line> Headset<'a, L> {
             }
             let line = &mut self.line;
             let buf = &self.held[k * SLOT..k * SLOT + len];
-            self.media.send(buf, &mut self.out, &mut |b| line.send(b));
+            if self.media.send(buf, &mut self.out, &mut |b| line.send(b)) {
+                self.win_bytes += len as u64;
+            }
             self.held_at = (self.held_at + 1) % HELD as u8;
             self.held_n -= 1;
         }
@@ -195,6 +219,7 @@ impl<'a, L: Line> Headset<'a, L> {
             &mut self.held_most,
             &mut self.dropped,
         );
+        let sent = &mut self.win_bytes;
         // the play judged: the radio full while music was due, and what a
         // full radio dropped (its share of the frames fed)
         let full = media.room() == 0;
@@ -205,7 +230,9 @@ impl<'a, L: Line> Headset<'a, L> {
                     packets += 1;
                     // in order: straight out only when nothing is held
                     if *held_n == 0 && media.fits(p.len()) {
-                        media.send(p, out, &mut |b| line.send(b));
+                        if media.send(p, out, &mut |b| line.send(b)) {
+                            *sent += p.len() as u64;
+                        }
                         return;
                     }
                     if p.len() > SLOT {
@@ -230,6 +257,7 @@ impl<'a, L: Line> Headset<'a, L> {
             }
         });
         self.frames += fed;
+        self.steer(now_ms);
         if self.media.stop().is_none() {
             self.judge.pass(now_ms, full);
             if dropped > 0 {
@@ -237,6 +265,52 @@ impl<'a, L: Line> Headset<'a, L> {
                 self.judge.lost(u32::try_from(lost).unwrap_or(u32::MAX));
             }
         }
+    }
+}
+
+impl<L: Line> Headset<'_, L> {
+    /// The window's measures given to the rate control at each 500 ms,
+    /// and its bitpool set: the radio's delivered rate over the time the
+    /// hold had packets waiting (the link's limit while it was the limit),
+    /// the share of the window it waited, and the hold's lag.
+    fn steer(&mut self, now: u32) {
+        #[cfg(test)]
+        if tests::NO_STEER.with(core::cell::Cell::get) {
+            return;
+        }
+        if self.held_n > 0 {
+            self.win_wait += now.wrapping_sub(self.last_t).min(WINDOW_MS);
+        }
+        self.last_t = now;
+        if self.win_t == 0 {
+            self.win_t = now.max(1);
+            return;
+        }
+        let w = now.wrapping_sub(self.win_t);
+        if w < WINDOW_MS {
+            return;
+        }
+        // the link's rate where it was busy; a window it never waited in
+        // shows the rate it took as all it was asked
+        let busy = self.win_wait.max(1);
+        let span = if self.win_wait == 0 { w } else { busy };
+        let d_bps = (self.win_bytes * 8 * 1000 / u64::from(span)) as u32;
+        let pct = self.win_wait * 100 / w;
+        // the hold's packets as time
+        let per = self.stream.packet_ms();
+        // held here is late, not the headset run dry (its own 200 ms
+        // still plays): never the danger that takes the music under the
+        // floor (bitpool 9 in the test of this: muffled, worse than a gap)
+        let behind = (u32::from(self.held_n) * per).min(rp_bt::a2dp::DANGER_MS - 1);
+        let now_b = self.stream.bitpool();
+        let range = self.stream.range();
+        let stream = &*self.stream;
+        let b = self
+            .rate
+            .window(now_b, range, d_bps, pct, behind, now, &|b| stream.bps_of(b));
+        self.stream.set_bitpool(b);
+        self.low_bitpool = self.low_bitpool.min(b);
+        (self.win_t, self.win_bytes, self.win_wait) = (now, 0, 0);
     }
 }
 
@@ -274,12 +348,14 @@ impl<L: Line> Voice for Headset<'_, L> {
         let m = &self.media;
         let _ = writeln!(
             out,
-            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped (the hold of {HELD} full), {} held at most for the radio, {} buffers freed, stopped: {:?}",
+            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped (the hold of {HELD} full), {} held at most for the radio, {} buffers freed, bitpool {} now (lowest {}), stopped: {:?}",
             self.frames,
             m.sent,
             self.dropped,
             self.held_most,
             m.freed,
+            self.stream.bitpool(),
+            self.low_bitpool,
             m.stop()
         );
         self.line.note(out);

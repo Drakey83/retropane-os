@@ -29,6 +29,16 @@ impl Shell {
             return false;
         }
         self.behind = Some(rp_app::guard::Guarded::new(p, self.guard));
+        // The radios and the devices connected told to it as to an app
+        // opened (the owner, kit os-0019: "modern game screen says i was
+        // on axim speakers even when i was on bt headset": the page's face
+        // was drawn by a program that never heard of the headset). Quietly:
+        // Today, on the screen, is not redrawn for it.
+        let _ = self.with_behind(|s| {
+            let marked = s.damaged;
+            s.tell_radios();
+            s.damaged = marked;
+        });
         true
     }
 

@@ -611,22 +611,46 @@ impl<D: BlockDevice> ExVolume<D> {
             if n.name_len != name.len() {
                 continue;
             }
-            // The stored hash is the card's; compare it, then the names.
-            let mut set = Set {
-                e: [[0; ENTRY]; SET_MAX],
-                count: 0,
-            };
-            self.read_set16(n.loc, &mut set)?;
-            if le16(&set.e[1], 4) != want_hash && !same_name(n.name(), name) {
-                continue;
-            }
-            let mut other = [0u16; NAME_UNITS];
-            let nm = n.name;
-            self.upcase16(&nm[..n.name_len], &mut other)?;
-            if other[..n.name_len] == up[..name.len()] {
+            if self.same_upcased(&n, name, &up[..name.len()], want_hash)? {
                 return Ok(true);
             }
         }
+    }
+
+    /// The name hash the card stores in the set at `loc`. Its own frame,
+    /// so the set (608 B) is gone before the name is upcased.
+    #[inline(never)]
+    #[optimize(size)]
+    fn stored_hash(&mut self, loc: u64) -> Result<u16, Error> {
+        let mut set = Set {
+            e: [[0; ENTRY]; SET_MAX],
+            count: 0,
+        };
+        self.read_set16(loc, &mut set)?;
+        Ok(le16(&set.e[1], 4))
+    }
+
+    /// Whether entry `n` names `up` (the wanted name upcased, its hash
+    /// `want_hash`): the stored hash compared first, then the names. Its
+    /// own frame, so the set and the second name buffer (1.1 KB) are not on
+    /// the stack while `name_taken16` walks the folder (the loader's stack
+    /// rule: its MTP copy onto exFAT ran 79% deep).
+    #[inline(never)]
+    #[optimize(size)]
+    fn same_upcased(
+        &mut self,
+        n: &Node,
+        name: &[u16],
+        up: &[u16],
+        want_hash: u16,
+    ) -> Result<bool, Error> {
+        // The stored hash is the card's; compare it, then the names.
+        if self.stored_hash(n.loc)? != want_hash && !same_name(n.name(), name) {
+            return Ok(false);
+        }
+        let mut other = [0u16; NAME_UNITS];
+        self.upcase16(&n.name[..n.name_len], &mut other)?;
+        Ok(other[..n.name_len] == *up)
     }
 
     /// The location naming folder `d` for walks: kept from when it was

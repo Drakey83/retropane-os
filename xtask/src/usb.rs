@@ -1571,6 +1571,16 @@ fn put_parts(root: &Path, dir: &Path, files: Vec<CardFile>) -> Result<(), String
             if std::fs::read(&stamp).is_ok_and(|s| s == digest) {
                 continue;
             }
+            // The card may hold it already, put there another way (a kit
+            // copied in drive mode, R695: the owner waited ~25 minutes while
+            // all ~95 went again): the loader's SHA-256 of its copy, read on
+            // the device in ~90 ms, against ours.
+            if !part.is_empty()
+                && card_holds(root, &name, core::str::from_utf8(&digest).unwrap_or(""))
+            {
+                std::fs::write(&stamp, digest).map_err(|e| format!("{}: {e}", stamp.display()))?;
+                continue;
+            }
             let file = dir.join(&name);
             std::fs::write(&file, part).map_err(|e| format!("{}: {e}", file.display()))?;
             eprintln!("    card file ({what}): {name}, {} bytes", part.len());
@@ -1588,6 +1598,18 @@ fn put_parts(root: &Path, dir: &Path, files: Vec<CardFile>) -> Result<(), String
         }
     }
     Ok(())
+}
+
+/// Whether the card's `name` is these bytes already: the loader's `hash`
+/// (size, CRC-32 and SHA-256 read on the device) against `digest` (hex).
+/// A file it lacks, or any refusal, is not held.
+fn card_holds(root: &Path, name: &str, digest: &str) -> bool {
+    command_reply(root, &format!("hash {name}")).is_ok_and(|r| {
+        r.split_whitespace()
+            .skip_while(|w| *w != "sha256")
+            .nth(1)
+            .is_some_and(|h| h == digest)
+    })
 }
 
 /// Compares the loader's SHA-256 (hex) of what it holds with ours of what

@@ -278,6 +278,21 @@ fn backdrop_mocks() -> Vec<Mock> {
             open(s, page);
         }),
     });
+    // R136: the standby screen's clock face, a minute idle on battery.
+    all.push(Mock {
+        name: "standby-face",
+        what: "The standby screen: a minute idle on battery, the light at 5% and the clock face",
+        prepare: Box::new(|s| {
+            s.set_battery(rp_shell::Battery {
+                mv: 3_850,
+                docked: false,
+                level: 64,
+            });
+            s.input(rp_shell::Input::Key(rp_shell::Key::Down));
+            let now = s.now();
+            s.tick(now + rp_shell::IDLE_BATTERY_MS + 10);
+        }),
+    });
     // The shade's All settings key (One Settings' shortcut), both looks.
     all.push(Mock {
         name: "shade-all-settings",

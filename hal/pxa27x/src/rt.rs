@@ -2684,7 +2684,13 @@ core::arch::global_asm!(
     @ none of this).
     .global rp_guard_call
 rp_guard_call:
-    stmfd   sp!, {{r4-r11, lr}}
+    @ Ten words, not nine: the stack stays 8-byte aligned for the call
+    @ (AAPCS). Nine left every guarded call 4 off, and the XScale faults
+    @ an LDRD or STRD at an address not a multiple of 8 (kit os-0019:
+    @ Calendar's time-zone guess and the Pages program's 64-bit divide,
+    @ never in QEMU, which doesn't check). r3 is scratch: kept for the
+    @ count only.
+    stmfd   sp!, {{r3-r11, lr}}
     ldr     r2, =rp_guard_record
     mrs     r3, cpsr
     stmia   r2, {{r3, sp}}
@@ -2702,7 +2708,7 @@ rp_guard_out:
     mov     r3, #0
     mov     r12, #0
     stmia   r2, {{r3, r12}}             @ disarmed
-    ldmfd   sp!, {{r4-r11, pc}}
+    ldmfd   sp!, {{r3-r11, pc}}
     @ An undefined instruction inside (undefined mode, the faulting
     @ registers live, lr past the instruction): caught when it came from
     @ SVC mode, else reported as before.

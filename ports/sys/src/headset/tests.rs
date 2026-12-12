@@ -271,3 +271,131 @@ fn slow_frames_and_a_late_radio_lose_no_packet() {
         hs.media().sent
     );
 }
+
+/// Kit os-0019 (the owner: "hl sound sounds pretty good on BT but still cuts
+/// out"): the hold full and 16-29% dropped at the OS's bitpool for the
+/// whole game. A link carrying less than the stream steps the bitpool down
+/// to what it carries, and the drops stop.
+#[test]
+fn a_link_slower_than_the_stream_brings_the_bitpool_down() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let mut h = handed();
+    h.bitpool = 28;
+    let start = h.bitpool;
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio::default();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100 * 8);
+    let mut put = 0;
+    let mut freed_to = 0;
+    let mut dropped_late = 0;
+    // the link frees 1 buffer each 20 ms (under bitpool 28's stream, as
+    // the A50 took it in kit os-0019), for 8 seconds
+    for ms in (0..=8_000u32).step_by(20) {
+        put += hs.write(&pcm[put.min(pcm.len())..], ms).unwrap_or(0) as usize * 2;
+        hs.pump(ms);
+        let now = radio_count(&hs);
+        let n = u16::try_from((now - freed_to).min(1)).unwrap();
+        if n > 0 {
+            let [lo, hi] = n.to_le_bytes();
+            hs.line
+                .inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, lo, hi]);
+            freed_to += u32::from(n) as usize;
+        }
+        if ms == 4_000 {
+            dropped_late = hs.dropped;
+        }
+    }
+    assert!(
+        hs.low_bitpool < start,
+        "stepped down from {start}: {}",
+        hs.low_bitpool
+    );
+    assert!(
+        hs.low_bitpool >= rp_bt::a2dp::FLOOR_BITPOOL,
+        "never muffled under the floor: {}",
+        hs.low_bitpool
+    );
+    // without the rate control this link drops 88 of 290 (30%, as the X51v
+    // did): with it, under 10%
+    let sent = hs.media().sent as u32;
+    assert!(
+        hs.dropped * 10 < sent + hs.dropped,
+        "dropped {} of {} ({dropped_late} in the first half)",
+        hs.dropped,
+        sent + hs.dropped
+    );
+}
+
+std::thread_local! {
+    /// The rate control off (to measure what it saves).
+    pub(super) static NO_STEER: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[test]
+fn the_same_link_without_the_rate_control() {
+    NO_STEER.with(|c| c.set(true));
+    a_link_slower_than_the_stream_brings_the_bitpool_down_measured();
+    NO_STEER.with(|c| c.set(false));
+}
+
+fn a_link_slower_than_the_stream_brings_the_bitpool_down_measured() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let mut h = handed();
+    h.bitpool = 28;
+    let start = h.bitpool;
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio::default();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100 * 8);
+    let mut put = 0;
+    let mut freed_to = 0;
+    let mut dropped_late = 0;
+    // the link frees 1 buffer each 20 ms (under bitpool 28's stream, as
+    // the A50 took it in kit os-0019), for 8 seconds
+    for ms in (0..=8_000u32).step_by(20) {
+        put += hs.write(&pcm[put.min(pcm.len())..], ms).unwrap_or(0) as usize * 2;
+        hs.pump(ms);
+        let now = radio_count(&hs);
+        let n = u16::try_from((now - freed_to).min(1)).unwrap();
+        if n > 0 {
+            let [lo, hi] = n.to_le_bytes();
+            hs.line
+                .inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, lo, hi]);
+            freed_to += u32::from(n) as usize;
+        }
+        if ms == 4_000 {
+            dropped_late = hs.dropped;
+        }
+    }
+    std::println!(
+        "unsteered: bitpool {start} -> {}; dropped {dropped_late} then {}; sent {}",
+        hs.low_bitpool,
+        hs.dropped - dropped_late,
+        hs.media().sent
+    );
+}

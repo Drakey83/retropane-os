@@ -261,6 +261,41 @@ fn serial_of(boot: &[u8; 512]) -> u32 {
 }
 
 impl<'s, C: Cards> FatDevice<'s, C> {
+    /// A file `create` began and never finished on slot `i`: its space
+    /// given back. Its own frame, as [`Self::keep_pending`].
+    #[inline(never)]
+    fn drop_pending(&mut self, s: u8, i: usize) {
+        if let Some(p) = self.st.pending[i].take() {
+            let _ = self.with(s, |v, _| v.node_abandon(&p.r));
+        }
+    }
+
+    /// The file `create` reserved, kept until its data is written. Its own
+    /// frame, so the pending record's name (510 B, written twice) is not on
+    /// the stack while `create` reserves the space (the loader's stack rule:
+    /// its MTP copy onto exFAT ran 79% deep).
+    #[inline(never)]
+    fn keep_pending(
+        &mut self,
+        i: usize,
+        r: Reservation,
+        dir: Loc,
+        name: &[u16],
+        hidden: bool,
+        stamps: (Option<Stamp>, Option<Stamp>),
+    ) {
+        let p = self.st.pending[i].insert(Pending {
+            r,
+            dir,
+            name: [0; NAME_UNITS],
+            name_len: name.len(),
+            hidden,
+            created: stamps.0,
+            modified: stamps.1,
+        });
+        p.name[..name.len()].copy_from_slice(name);
+    }
+
     /// Serves `cards`, staging card commands in `scratch` (whole sectors;
     /// 8 KiB or more keeps FAT searches short), with what is known about
     /// them in `st`.
@@ -529,21 +564,9 @@ impl<C: Cards> Device for FatDevice<'_, C> {
         if !rp_fat::node::valid_name(name) {
             return Err(StoreError::BadName);
         }
-        if let Some(p) = self.st.pending[i].take() {
-            let _ = self.with(s, |v, _| v.node_abandon(&p.r));
-        }
+        self.drop_pending(s, i);
         let r = self.with(s, |v, sc| v.node_reserve(dir, new.size, sc))?;
-        let mut p = Pending {
-            r,
-            dir,
-            name: [0; NAME_UNITS],
-            name_len: name.len(),
-            hidden: new.hidden,
-            created: stamps.0,
-            modified: stamps.1,
-        };
-        p.name[..name.len()].copy_from_slice(name);
-        self.st.pending[i] = Some(p);
+        self.keep_pending(i, r, dir, name, new.hidden, stamps);
         Ok(r.temp)
     }
 
