@@ -380,6 +380,78 @@ impl Side {
     }
 }
 
+/// MPEG-1's scale factor lengths by `scalefac_compress` (ISO/IEC 11172-3
+/// §2.4.2.7, "slen1, slen2"): bands below the split, and above.
+const SLEN: [(u8, u8); 16] = [
+    (0, 0),
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (3, 0),
+    (1, 1),
+    (1, 2),
+    (1, 3),
+    (2, 1),
+    (2, 2),
+    (2, 3),
+    (3, 1),
+    (3, 2),
+    (3, 3),
+    (4, 2),
+    (4, 3),
+];
+
+/// One granule's one channel's scale factors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scales {
+    /// Long blocks' 21 bands (the 22nd has none: zero).
+    pub long: [u8; 22],
+    /// Short blocks' 12 bands by window (the 13th has none: zero).
+    pub short: [[u8; 3]; 13],
+}
+
+impl Scales {
+    /// MPEG-1's scale factors for granule `gr` from `r`, `first` being
+    /// granule 0's (reused where `scfsi`'s bit says, in granule 1, for
+    /// blocks not short). The bits read are part 2 of `part2_3`.
+    pub fn read_mpeg1(g: &Granule, gr: usize, scfsi: u8, first: &Self, r: &mut Bits) -> Self {
+        let (s1, s2) = SLEN[usize::from(g.scalefac_compress & 15)];
+        let (s1, s2) = (u32::from(s1), u32::from(s2));
+        let mut out = Self::default();
+        if g.block_type == 2 {
+            let from = if g.mixed {
+                for band in &mut out.long[..8] {
+                    *band = r.get(s1) as u8;
+                }
+                3
+            } else {
+                0
+            };
+            for (band, sf) in out.short.iter_mut().enumerate().take(12).skip(from) {
+                let n = if band < 6 { s1 } else { s2 };
+                for w in sf {
+                    *w = r.get(n) as u8;
+                }
+            }
+            return out;
+        }
+        // the four groups' bands, and their scfsi bits (group 0: bit 3)
+        const GROUPS: [(usize, usize); 4] = [(0, 6), (6, 11), (11, 16), (16, 21)];
+        for (k, &(lo, hi)) in GROUPS.iter().enumerate() {
+            let n = if k < 2 { s1 } else { s2 };
+            let reuse = gr == 1 && scfsi >> (3 - k) & 1 == 1;
+            for band in lo..hi {
+                out.long[band] = if reuse {
+                    first.long[band]
+                } else {
+                    r.get(n) as u8
+                };
+            }
+        }
+        out
+    }
+}
+
 /// The bit reservoir: the main data of the frames before, so a frame
 /// whose data begins in an earlier frame's (`main_data_begin`) is joined
 /// whole. 511 bytes back at most (MPEG-1's nine bits).
@@ -617,6 +689,81 @@ mod tests {
         assert!(a.scalefac_scale && !a.count1_b && !a.preflag);
         // short: refused
         assert!(Side::parse(&h, &b[..16]).is_none());
+    }
+
+    #[test]
+    fn scale_factors_read_long_short_and_mixed_and_granule_1_reuses_as_told() {
+        // scalefac_compress 15: slen 4 below, 3 above
+        let g = Granule {
+            scalefac_compress: 15,
+            ..Granule::default()
+        };
+        let mut p = Put::new();
+        for band in 0..21u32 {
+            p.put(band % 8, if band < 11 { 4 } else { 3 });
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let first = Scales::read_mpeg1(&g, 0, 0, &Scales::default(), &mut r);
+        assert_eq!(r.pos(), 11 * 4 + 10 * 3, "part 2's length");
+        for (band, &sf) in first.long[..21].iter().enumerate() {
+            assert_eq!(usize::from(sf), band % 8);
+        }
+        assert_eq!(first.long[21], 0);
+        // granule 1 reusing groups 0 and 2 (scfsi 1010): only 6..11 and
+        // 16..21 read, as 7s
+        let mut p = Put::new();
+        for band in (6..11).chain(16..21) {
+            p.put(7, if band < 11 { 4 } else { 3 });
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let second = Scales::read_mpeg1(&g, 1, 0b1010, &first, &mut r);
+        assert_eq!(r.pos(), 5 * 4 + 5 * 3);
+        for (band, (&got, &was)) in second.long.iter().zip(&first.long).enumerate() {
+            let read = (6..11).contains(&band) || (16..21).contains(&band);
+            assert_eq!(got, if read { 7 } else { was }, "band {band}");
+        }
+        // short blocks: 6 bands x 3 windows at slen1, 6 x 3 at slen2;
+        // scfsi never applies
+        let short = Granule { block_type: 2, ..g };
+        let mut p = Put::new();
+        for band in 0..12u32 {
+            for w in 0..3 {
+                p.put((band + w) & 7, if band < 6 { 4 } else { 3 });
+            }
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let s = Scales::read_mpeg1(&short, 1, 0b1111, &first, &mut r);
+        assert_eq!(r.pos(), 18 * 4 + 18 * 3);
+        assert_eq!(
+            (s.short[0], s.short[5], s.short[11], s.short[12]),
+            ([0, 1, 2], [5, 6, 7], [3, 4, 5], [0, 0, 0])
+        );
+        assert_eq!(s.long, [0; 22]);
+        // mixed: 8 long bands, then short bands 3..12
+        let mixed = Granule {
+            mixed: true,
+            ..short
+        };
+        let mut p = Put::new();
+        for band in 0..8 {
+            p.put(band, 4);
+        }
+        for band in 3..12u32 {
+            for _ in 0..3 {
+                p.put(band & 7, if band < 6 { 4 } else { 3 });
+            }
+        }
+        let b = p.done();
+        let mut r = Bits::new(&b);
+        let m = Scales::read_mpeg1(&mixed, 0, 0, &Scales::default(), &mut r);
+        assert_eq!(r.pos(), 8 * 4 + 9 * 4 + 18 * 3);
+        assert_eq!(
+            (m.long[7], m.long[8], m.short[2], m.short[3], m.short[11]),
+            (7, 0, [0; 3], [3; 3], [3; 3])
+        );
     }
 
     #[test]
