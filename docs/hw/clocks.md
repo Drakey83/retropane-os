@@ -78,7 +78,7 @@ The other fields are the same in every entry: LCCR3 0x04F00001. MDCNFG 0x0ACB2BC
 |---|---|---|---|
 | Software interface | KernelIoControl 0x0101010D. Input DWORD: low byte = sub-command, bits 31:16 = argument. | AximSDK.dll Get/SetProcessorPowerMode; OAL dispatch table 8c24aa5c | high |
 | Sub-commands | 0 = get mode (1/2/4, +0x10 if automatic). 1 = target idx 2. 2 = per-model middle idx (3/4/5). 3 = target = max idx. 4 = automatic on (0xAC001418=1, the cold-boot default). 5 = automatic off. 7 = set idx (arg) now. 8 = MHz of current idx. 9 = target = arg. | 8c24aa7c table | medium |
-| Load thresholds / sampling period | **not found** in the OAL. Nothing reads the automatic flag outside the IOCTL. The automatic policy probably lives in a user-mode component that was not identified. | | n/a |
+| Load thresholds / sampling period | **Found 2026-12-12 (R741): in `battdrvr.dll`**, a governor thread (`0x23de5cc`), not the OAL. See [battery.md](battery.md) "Dell's CPU speed governor": every ~250 ms the idle share from `GetIdleTime`/`GetTickCount`; a step up at once below 20% idle (10% near the top), a step down after four samples above 70/65/55/30% idle; the speed set through this IOCTL's sub-command 7 | battdrvr `0x23de5cc`-`0x23de9f0`; tables `0x23e4154`-`0x23e4248` | high (code) |
 
 ## 5. MDREFR handling on a frequency change (SRAM routine 8c258bb8)
 1. New DRI = min(current DRI, the entry's DRI). If K0DB4 (bit 29) is clear in the current value and set in the entry, the entry's value is used as the base.
@@ -89,10 +89,10 @@ The other fields are the same in every entry: LCCR3 0x04F00001. MDCNFG 0x0ACB2BC
 ## Not found / open
 - PMIC part, I2C slave address and register bytes: none exist in the OAL. Voltage is set by 3 GPIO VID pins. The voltage each pin pattern produces is unmeasured; the mV labels are Dell's numbers.
 - Oddities: 1470 mV (idx 4/5) gives the same pin pattern as 1364; 1467 gives the same pattern as 1574.
-- The automatic load-based policy constants.
+- ~~The automatic load-based policy constants.~~ Found in `battdrvr.dll` (R741, battery.md).
 - Normal-suspend wake-enable values (computed at runtime).
 - The VA for 0x8A536000 and the board-ID register 0xBB80001E were not resolved through OEMAddressTable.
-- `drivers-a08/PowerStateManager.dll` is HTC "Raphael" code (qtv_mp4_decoder / headset / A2DP hooks) and `battdrvr.dll` is an HTC-style SSP battery driver. Neither touches clock or voltage hardware: neither imports VirtualCopy/MmMapIoSpace, and battdrvr only uses KernelIoControl and GetIdleTime.
+- `drivers-a08/PowerStateManager.dll` is HTC "Raphael" code (qtv_mp4_decoder / headset / A2DP hooks) and `battdrvr.dll` is an HTC-style SSP battery driver. Neither touches clock or voltage hardware: neither imports VirtualCopy/MmMapIoSpace, and battdrvr only uses KernelIoControl and GetIdleTime. (2026-12-12: that KernelIoControl and GetIdleTime are the automatic CPU speed policy itself: battery.md.)
 
 ## 5. Measured on the X51v (`rp-clocks` run F, 2026-10-21)
 
