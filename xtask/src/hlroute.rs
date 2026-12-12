@@ -2049,7 +2049,49 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         ok
     };
     let visits = if only.is_empty() {
-        walk("c0a0", &graph, &mut solve)
+        let mut v = walk("c0a0", &graph, &mut solve);
+        // a map the walk never entered (its way in was a route that
+        // failed, and going back for it was too far) still gets its own
+        // visit: from each map that leads in, to each way out, the first
+        // that reaches its exit (the bot starts it from a save)
+        let entered: HashSet<String> = v.iter().map(|x| x.map.clone()).collect();
+        for m in names.iter().filter(|m| !entered.contains(*m)) {
+            let froms: Vec<String> = graph
+                .iter()
+                .filter(|(_, l)| l.out.iter().any(|k| &k.to == m))
+                .map(|(n, _)| n.clone())
+                .collect();
+            let mut tos: Vec<String> = graph[m]
+                .out
+                .iter()
+                .map(|k| k.to.clone())
+                .filter(|t| graph.contains_key(t))
+                .collect();
+            tos.sort();
+            tos.dedup();
+            let mut pairs = Vec::new();
+            for f in &froms {
+                for t in &tos {
+                    if t != f || tos.len() == 1 {
+                        pairs.push((f.clone(), t.clone()));
+                    }
+                }
+            }
+            let pick = pairs
+                .iter()
+                .find(|(f, t)| solve(m, Some(f), t))
+                .or(pairs.first())
+                .cloned();
+            if let Some((f, t)) = pick {
+                v.push(Visit {
+                    map: m.clone(),
+                    from: Some(f),
+                    to: t,
+                    again: false,
+                });
+            }
+        }
+        v
     } else {
         walk("c0a0", &graph, &mut |_, _, _| true)
             .into_iter()

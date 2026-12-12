@@ -2,9 +2,9 @@
 
 The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "The campaign bot"), worked out from the owner's own maps: each map's collision hulls and its trigger chains. Generated; the routes themselves stay in `target/hl-route` (worked from Valve's maps).
 
-**57 of 95 visits reach their exit** (96 campaign maps, walked from c0a0 through their own level changes).
+**61 of 104 visits reach their exit** (96 campaign maps, walked from c0a0 through their own level changes).
 
-**53 of 96 campaign maps have a route** (a visit that reaches its exit). Never entered by the walk: c1a2d, c1a3a, c1a3b, c1a3c, c1a3d, c2a2b2, c2a2h, c3a2f, c5a1.
+**57 of 96 campaign maps have a route** (a visit that reaches its exit). Never entered by the walk: none.
 
 | # | Map | From | To | Reached | Length | Uses | Moves | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -103,3 +103,12 @@ The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "
 | 92 | c4a1e | c4a1d | c4a1f | **no** | 0 | 0 |  | no way to: touch trigger_once  (aim 1808 -1368 928; from 1112 -1480 -448, 355 of 27570 places reachable, nearest 1608 -1432 -448); nearest 1392 units |
 | 93 | c4a1f | c4a1e | c4a3 | **no** | 0 | 0 |  | no way to: change level (aim 2198 -2345 924; from 680 -2584 -368, 70 of 69257 places reachable, nearest 760 -2536 -368); nearest 1943 units |
 | 94 | c4a3 | c4a1f | c5a1 | **no** | 0 | 0 |  | no way to: change level (aim 1230 1822 3796; from 3048 -1648 -744, 340 of 138196 places reachable, nearest 2888 -1536 -744); nearest 5885 units |
+| 95 | c1a2d | c1a2 | c1a2 | **no** | 0 | 0 |  | at the edge: func_pushable, func_pushable, func_pushable, func_wall; no way to: change level (aim 1472 -1423 -512; from 1318 -1590 -511, 2400 of 3502 places reachable, nearest 1366 -1398 -576); nearest 126 units |
+| 96 | c1a3a | c1a3b | c1a3d | yes | 7206 | 2 | door 7, drop 1, jump 2, lift 2 |  |
+| 97 | c1a3b | c1a3a | c1a3c | **no** | 0 | 0 |  | at the edge: func_ladder, func_wall, func_wall, func_breakable; no way to: change level (aim -928 -1580 368; from 184 -904 640, 233782 of 238931 places reachable, nearest -936 -1576 576); nearest 208 units |
+| 98 | c1a3c | c1a3b | c1a3 | yes | 1837 | 1 | door 3, drop 1, jump 1 |  |
+| 99 | c1a3d | c1a3a | c1a3 | yes | 2729 | 1 | door 4, drop 1, jump 4 |  |
+| 100 | c2a2b2 | c2a2a | c2a2a | yes | 151 | 0 |  |  |
+| 101 | c2a2h | c2a2g | c2a2g | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_button, func_door blast2, func_door blast2, func_button; no way to: change level (aim -54 -416 -620; from -40 -420 -784, 12225 of 14177 places reachable, nearest -56 -420 -784); nearest 164 units |
+| 102 | c3a2f | c3a2c | c3a2c | **no** | 0 | 0 |  | at the edge: func_rotating, func_breakable, func_wall, func_ladder; no way to: change level (aim 416 656 -1748; from -248 -1064 -1792, 1737 of 5879 places reachable, nearest 104 -536 -1792); nearest 1233 units |
+| 103 | c5a1 | c4a3 | c4a3 | **no** | 0 | 0 |  | no way to: change level (aim -2840 3430 -3396; from -2840 3392 -3480, 4 of 193917 places reachable, nearest -2840 3408 -3480); nearest 87 units |
