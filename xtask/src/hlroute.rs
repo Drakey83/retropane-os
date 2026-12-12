@@ -329,10 +329,19 @@ pub enum Kind {
     Ladder,
 }
 
-fn kind(e: &Ent) -> Option<Kind> {
+fn kind(e: &Ent, fired: &HashMap<String, Vec<usize>>) -> Option<Kind> {
     let f = e.flags();
     Some(match e.class() {
         "func_door" | "func_door_rotating" | "momentary_door" => Kind::Door,
+        // spawnflag 1: only a trigger breaks it (shooting doesn't): a
+        // door its chain opens, a wall if nothing fires it
+        "func_breakable" if f & 1 != 0 => {
+            if e.get("targetname").is_some_and(|n| fired.contains_key(n)) {
+                Kind::Door
+            } else {
+                Kind::Wall
+            }
+        }
         "func_breakable" => Kind::Breakable,
         "func_plat" | "func_platrot" => Kind::Lift,
         "func_ladder" => Kind::Ladder,
@@ -401,8 +410,9 @@ const BUCKET: f32 = 256.0;
 impl Level {
     pub fn new(bsp: Bsp) -> Level {
         let mut parts = Vec::new();
+        let fired = firers(&bsp.ents);
         for (i, e) in bsp.ents.iter().enumerate() {
-            let (Some(m), Some(k)) = (e.model(), kind(e)) else {
+            let (Some(m), Some(k)) = (e.model(), kind(e, &fired)) else {
                 continue;
             };
             if m == 0 || m >= bsp.models.len() {
@@ -526,6 +536,8 @@ pub struct Node {
     pub feet: f32,
     /// Only ducked fits here.
     pub crouch: bool,
+    /// The brush entity he stands on (a lift's platform), else `u32::MAX`.
+    pub on: u32,
 }
 
 /// How a step of the route is made.
@@ -718,40 +730,9 @@ impl Nav {
                         }
                     }
                 }
-                Some(Kind::Lift) => {
-                    let ent = &s.ents()[e];
-                    let (lo, hi) = s.ent_box(e);
-                    let h = ent
-                        .get("height")
-                        .and_then(|v| v.trim().parse::<f32>().ok())
-                        .filter(|h| *h != 0.0)
-                        .unwrap_or(hi[2] - lo[2] - 8.0);
-                    let top = hi[2];
-                    let area = ([lo[0], lo[1], top - h - 60.0], [hi[0], hi[1], top + 40.0]);
-                    let set = self.touching(area);
-                    let ups: Vec<u32> = set
-                        .iter()
-                        .copied()
-                        .filter(|&i| (self.nodes[i as usize].feet - top).abs() <= 24.0)
-                        .collect();
-                    let downs: Vec<u32> = set
-                        .iter()
-                        .copied()
-                        .filter(|&i| {
-                            let f = self.nodes[i as usize].feet;
-                            f < top - STEP && f >= top - h - 48.0
-                        })
-                        .collect();
-                    for &a in &ups {
-                        for &b in &downs {
-                            self.link(a, b, Act::Lift(e));
-                            self.link(b, a, Act::Lift(e));
-                        }
-                    }
-                }
                 _ => {
                     if let Some(stops) = rides(s, e) {
-                        self.ride(e, &stops);
+                        self.ride(e, s.ent_box(e), &stops);
                     }
                 }
             }
@@ -760,11 +741,21 @@ impl Nav {
 
     /// Lift moves between every pair of a ride's stops: the floors beside
     /// and under the platform's top at each stop.
-    fn ride(&mut self, e: usize, stops: &[(V3, V3)]) {
+    fn ride(&mut self, e: usize, spawn: (V3, V3), stops: &[(V3, V3)]) {
+        // the platform's floor where it is built: the floors standing on
+        // it (a model's box reaches its rails and machinery too)
+        let mut on: Vec<f32> = self
+            .nodes
+            .iter()
+            .filter(|n| n.on == e as u32)
+            .map(|n| n.feet)
+            .collect();
+        on.sort_by(f32::total_cmp);
+        let top0 = on.get(on.len() / 2).copied().unwrap_or(spawn.1[2]);
         let sets: Vec<Vec<u32>> = stops
             .iter()
             .map(|&(lo, hi)| {
-                let top = hi[2];
+                let top = top0 + (lo[2] - spawn.0[2]);
                 let area = (
                     [lo[0] - 32.0, lo[1] - 32.0, top - 40.0],
                     [hi[0] + 32.0, hi[1] + 32.0, top + 40.0],
@@ -775,6 +766,14 @@ impl Nav {
                     .collect()
             })
             .collect();
+        if std::env::var_os("RP_ROUTE_WHY").is_some() {
+            let sizes: Vec<usize> = sets.iter().map(Vec::len).collect();
+            eprintln!(
+                "      ride {e}: floor {top0:.0} ({} on it), stops {:?}, landings {sizes:?}",
+                on.len(),
+                stops.iter().map(|s| s.0[2] as i32).collect::<Vec<_>>()
+            );
+        }
         for (i, a) in sets.iter().enumerate() {
             for b in sets.iter().skip(i + 1) {
                 for &x in a {
@@ -957,6 +956,19 @@ fn rides(s: &dyn Space, e: usize) -> Option<Vec<(V3, V3)>> {
     let ent = &ents[e];
     let (lo, hi) = s.ent_box(e);
     match ent.class() {
+        "func_plat" | "func_platrot" => {
+            // built at its top (pos1); `height` down to pos2 (a negative
+            // one: up), else its own height less 8
+            let h = ent
+                .get("height")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|h| *h != 0.0)
+                .unwrap_or(hi[2] - lo[2] - 8.0);
+            Some(vec![
+                (lo, hi),
+                (add(lo, [0.0, 0.0, -h]), add(hi, [0.0, 0.0, -h])),
+            ])
+        }
         "func_train" => {
             let o = ent.origin();
             let (mlo, mhi) = (sub(lo, o), sub(hi, o));
@@ -973,6 +985,32 @@ fn rides(s: &dyn Space, e: usize) -> Option<Vec<(V3, V3)>> {
                 let at = sub(pc.origin(), c);
                 stops.push((add(at, mlo), add(at, mhi)));
                 match pc.get("target") {
+                    Some(t) => name = t.to_string(),
+                    None => break,
+                }
+            }
+            (stops.len() >= 2).then_some(stops)
+        }
+        "func_tracktrain" => {
+            // its origin on each path_track, raised by `height`
+            let o = ent.origin();
+            let (mlo, mhi) = (sub(lo, o), sub(hi, o));
+            let up = ent
+                .get("height")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let mut stops = Vec::new();
+            let mut name = ent.get("target")?.to_string();
+            let mut seen = HashSet::new();
+            while seen.insert(name.clone()) && stops.len() < 64 {
+                let Some(pt) = ents.iter().find(|x| {
+                    x.get("targetname") == Some(name.as_str()) && x.class().starts_with("path_")
+                }) else {
+                    break;
+                };
+                let at = add(pt.origin(), [0.0, 0.0, up]);
+                stops.push((add(at, mlo), add(at, mhi)));
+                match pt.get("target") {
                     Some(t) => name = t.to_string(),
                     None => break,
                 }
@@ -1028,11 +1066,16 @@ fn floors(s: &dyn Space, min: V3, max: V3, cx: i32, cy: i32, out: &mut Vec<Node>
             }
             let feet = hi - HALF[3];
             let stand = open(s, s.hit(1, [x, y, feet + HALF[1] + 0.25]));
+            let on = match s.hit(3, [x, y, lo]) {
+                Hit::Ent(e) => e as u32,
+                _ => u32::MAX,
+            };
             out.push(Node {
                 cx,
                 cy,
                 feet,
                 crouch: !stand,
+                on,
             });
         }
         was = now;
@@ -1233,6 +1276,8 @@ pub struct Route {
     pub legs: Vec<Leg>,
     pub reached: bool,
     pub notes: Vec<String>,
+    /// Where he could get, when he didn't reach it (for the picture).
+    pub reach: Option<(Vec<bool>, V3, u32)>,
     /// How near the reachable floor came to the goal (units), if it didn't.
     pub short_by: Option<f32>,
 }
@@ -1308,6 +1353,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes: vec![format!("no floor in the entry box {entry:?}")],
                 short_by: None,
+                reach: None,
             };
         }
     };
@@ -1360,6 +1406,32 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 .filter(|&i| r[i as usize])
                 .map(|i| (dist(nav.feet(i), t.aim), i))
                 .fold((f32::INFINITY, at), |a, b| if b.0 < a.0 { b } else { a });
+            // the moving and breaking parts at the edge of where he can
+            // get, nearest the aim first: what most likely holds him
+            let mut edge: Vec<(f32, String)> = (0..ents.len())
+                .filter(|&e| s.kind_of(e).is_some())
+                .filter_map(|e| {
+                    let (lo, hi) = s.ent_box(e);
+                    let grown = (sub(lo, [48.0; 3]), add(hi, [48.0; 3]));
+                    nav.touching(grown).iter().any(|&i| r[i as usize]).then(|| {
+                        (
+                            dist(centre((lo, hi)), t.aim),
+                            format!(
+                                "{} {}",
+                                ents[e].class(),
+                                ents[e].get("targetname").unwrap_or("")
+                            )
+                            .trim()
+                            .to_string(),
+                        )
+                    })
+                })
+                .collect();
+            edge.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if !edge.is_empty() {
+                let list: Vec<String> = edge.iter().take(4).map(|x| x.1.clone()).collect();
+                notes.push(format!("at the edge: {}", list.join(", ")));
+            }
             let p = nav.feet(best);
             let q = nav.feet(at);
             notes.push(format!(
@@ -1383,6 +1455,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes,
                 short_by: Some(short),
+                reach: Some((r, t.aim, at)),
             };
         };
         // the first locked door on it: its opener goes first
@@ -1436,6 +1509,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
         legs,
         notes,
         short_by: None,
+        reach: None,
     }
 }
 
@@ -1729,6 +1803,113 @@ pub fn route_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> S
     s
 }
 
+/// What stands between where he got and the floors beside it he
+/// couldn't reach: for each such neighbouring pair within a jump's
+/// height, what the move met (the wall, an entity by class and name, or
+/// "too high"), counted, with one place each.
+fn why(s: &dyn Space, nav: &Nav, reach: &[bool]) -> Vec<(usize, String, V3)> {
+    let mut count: BTreeMap<String, (usize, V3)> = BTreeMap::new();
+    for (i, n) in nav.nodes.iter().enumerate() {
+        if !reach[i] {
+            continue;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for &b in nav.cols.get(&(n.cx + dx, n.cy + dy)).into_iter().flatten() {
+                if reach[b as usize] {
+                    continue;
+                }
+                let nb = nav.nodes[b as usize];
+                let d = nb.feet - n.feet;
+                if d.abs() > 200.0 {
+                    continue;
+                }
+                let key = if d > JUMP {
+                    "too high".to_string()
+                } else {
+                    let hull = if n.crouch || nb.crouch { 3 } else { 1 };
+                    let (pa, pb) = (nav.at(i as u32, hull), nav.at(b, hull));
+                    let z = pa[2].max(pb[2]) + 1.0;
+                    let mid = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0, z];
+                    match [mid, [pb[0], pb[1], z]]
+                        .iter()
+                        .map(|&p| s.hit(hull, p))
+                        .find(|h| !open(s, *h))
+                    {
+                        Some(Hit::Solid) => "wall".to_string(),
+                        Some(Hit::Ent(e)) => format!(
+                            "{} {}",
+                            s.ents()[e].class(),
+                            s.ents()[e].get("targetname").unwrap_or("")
+                        ),
+                        _ => format!("open, {:+.0} high", d),
+                    }
+                };
+                let e = count.entry(key).or_insert((0, nav.feet(i as u32)));
+                e.0 += 1;
+            }
+        }
+    }
+    let mut v: Vec<(usize, String, V3)> = count.into_iter().map(|(k, (n, p))| (n, k, p)).collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v
+}
+
+/// A failed route seen from above, a pixel a grid cell, twice size: grey
+/// where he can stand but couldn't get, green where he could (brighter
+/// higher), blue where he started, red the aim.
+fn picture(nav: &Nav, reach: &[bool], aim: V3, from: u32) -> Vec<u8> {
+    let (mut x1, mut y1) = (1, 1);
+    let (mut z0, mut z1) = (f32::INFINITY, f32::NEG_INFINITY);
+    for n in &nav.nodes {
+        x1 = x1.max(n.cx + 1);
+        y1 = y1.max(n.cy + 1);
+        z0 = z0.min(n.feet);
+        z1 = z1.max(n.feet);
+    }
+    let (w, h) = (x1 as usize * 2, y1 as usize * 2);
+    let mut rgb = vec![16u8; w * h * 3];
+    let mut put = |cx: i32, cy: i32, c: [u8; 3]| {
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let (x, y) = (cx as usize * 2 + dx, (y1 - 1 - cy) as usize * 2 + dy);
+                if x < w && y < h {
+                    rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
+                }
+            }
+        }
+    };
+    let mut order: Vec<usize> = (0..nav.nodes.len()).collect();
+    order.sort_by_key(|&i| reach[i]);
+    for i in order {
+        let n = nav.nodes[i];
+        let t = ((n.feet - z0) / (z1 - z0).max(1.0) * 160.0) as u8;
+        put(
+            n.cx,
+            n.cy,
+            if reach[i] {
+                [0, 80 + t, 40]
+            } else {
+                [50 + t / 3, 50 + t / 3, 50 + t / 3]
+            },
+        );
+    }
+    let cell = |p: V3| {
+        (
+            ((p[0] - nav.min[0]) / CELL).floor() as i32,
+            ((p[1] - nav.min[1]) / CELL).floor() as i32,
+        )
+    };
+    let f = nav.nodes[from as usize];
+    let a = cell(aim);
+    for d in -3..=3 {
+        for e in -3..=3 {
+            put(f.cx + d, f.cy + e, [60, 120, 255]);
+            put(a.0 + d, a.1 + e, [255, 40, 40]);
+        }
+    }
+    crate::ui_preview::png_rgb(w as u32, h as u32, &rgb)
+}
+
 /// `cargo xtask hl-route`: every campaign map routed, the routes in
 /// `target/hl-route`, the summary in `docs/reports/hl-campaign/routes.md`.
 pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String> {
@@ -1781,6 +1962,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
                 reached: false,
                 notes: vec!["no entry point (no shared landmark)".into()],
                 short_by: None,
+                reach: None,
             },
         };
         let ok = r.reached;
@@ -1800,6 +1982,17 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
     }
     let out_dir = root.join("target").join("hl-route");
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    // the last run's routes and pictures go: a map whose visits changed
+    // must not leave old files beside the new
+    for f in std::fs::read_dir(&out_dir).into_iter().flatten().flatten() {
+        let p = f.path();
+        if matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("route" | "png")
+        ) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
     let mut rows = Vec::new();
     for (k, v) in visits.iter().enumerate() {
         let l = &levels[&v.map];
@@ -1807,6 +2000,16 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         let built = built_in.get(&v.map).copied().unwrap_or(0.0);
         let r = &routes[&(v.map.clone(), v.from.clone(), v.to.clone())];
         let text = route_text(&v.map, v, nav, &l.bsp.ents, r);
+        if let Some((reach, aim, from)) = &r.reach {
+            let png = picture(nav, reach, *aim, *from);
+            if std::env::var_os("RP_ROUTE_WHY").is_some() {
+                for (n, k, p) in why(l, nav, reach).into_iter().take(8) {
+                    eprintln!("      {n:5} {k} (e.g. {:.0} {:.0} {:.0})", p[0], p[1], p[2]);
+                }
+            }
+            let f = out_dir.join(format!("{k:03}-{}-to-{}.png", v.map, v.to));
+            std::fs::write(&f, png).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
         let f = out_dir.join(format!("{k:03}-{}-to-{}.route", v.map, v.to));
         std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
         let mut acts: BTreeMap<&str, usize> = BTreeMap::new();
