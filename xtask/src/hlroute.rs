@@ -37,9 +37,11 @@ use std::path::Path;
 
 type V3 = [f32; 3];
 
-/// The grid's step (units): the player's box is 32 wide, so a 16-unit
-/// grid puts at least one sample in any gap he fits through.
-const CELL: f32 = 16.0;
+/// The grid's step (units). In his hull a passage he fits through is
+/// only as wide as it is less his own 32 (a 40-wide pipe leaves 8): an
+/// 8-unit grid samples every passage at least 8 wide in the hull, where
+/// 16 (the first try) missed half the narrow pipes and doorways.
+const CELL: f32 = 8.0;
 /// The engine's step height (`sv_stepsize`).
 const STEP: f32 = 18.0;
 /// A standing jump's height (Half-Life's 45; a crouch jump reaches more).
@@ -566,6 +568,8 @@ pub struct Nav {
     pub nodes: Vec<Node>,
     cols: HashMap<(i32, i32), Vec<u32>>,
     extra: HashMap<u32, Vec<(u32, Act)>>,
+    /// `trigger_gravity` zones: the box and the gravity's scale in it.
+    gravity: Vec<((V3, V3), f32)>,
 }
 
 /// Whether the player passes `h` when doors and breakables are counted
@@ -625,10 +629,107 @@ impl Nav {
             nodes,
             cols,
             extra: HashMap::new(),
+            gravity: (0..s.ents().len())
+                .filter(|&e| s.ents()[e].class() == "trigger_gravity")
+                .filter_map(|e| {
+                    let g = s.ents()[e].get("gravity")?.trim().parse::<f32>().ok()?;
+                    (g > 0.05 && g < 1.0).then(|| (s.ent_box(e), g))
+                })
+                .collect(),
         };
         nav.ladders_and_lifts(s);
         nav.swims(s);
+        nav.teleports_and_pushes(s);
         nav
+    }
+
+    /// Xen's ways across: a `trigger_teleport` takes him to its
+    /// `info_teleport_destination` (exactly, as the engine does); a
+    /// `trigger_push` throws him (its speed along its direction, then
+    /// the game's gravity, the flight stepped in his hull until it meets
+    /// something) to the floor he lands on.
+    fn teleports_and_pushes(&mut self, s: &dyn Space) {
+        let ents = s.ents();
+        for e in 0..ents.len() {
+            let ent = &ents[e];
+            match ent.class() {
+                "trigger_teleport" => {
+                    let Some(t) = ent.get("target") else { continue };
+                    let Some(dest) = ents
+                        .iter()
+                        .find(|x| x.get("targetname") == Some(t))
+                        .map(Ent::origin)
+                    else {
+                        continue;
+                    };
+                    // the destination's origin is his (standing) origin
+                    let land = add(dest, [0.0, 0.0, -36.0]);
+                    let Some(&b) = self.near_below(land, 64.0, 128.0).first() else {
+                        continue;
+                    };
+                    for a in self.touching(s.ent_box(e)) {
+                        self.link(a, b, Act::Jump);
+                    }
+                }
+                "trigger_push" => {
+                    let speed = ent
+                        .get("speed")
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .unwrap_or(100.0);
+                    let dir = movedir(ent);
+                    let from = self.touching(s.ent_box(e));
+                    // one flight from the volume's middle floor
+                    let Some(&a0) = from.first() else { continue };
+                    let mut p = self.at(a0, 1);
+                    let mut v = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
+                    let dt = 1.0 / 60.0;
+                    let mut landed = None;
+                    for _ in 0..(60 * 8) {
+                        v[2] -= GRAVITY * dt;
+                        let q = [p[0] + v[0] * dt, p[1] + v[1] * dt, p[2] + v[2] * dt];
+                        if !matches!(s.hit(1, q), Hit::Empty | Hit::Liquid) {
+                            landed = Some(p);
+                            break;
+                        }
+                        p = q;
+                    }
+                    let Some(l) = landed else { continue };
+                    let foot = add(l, [0.0, 0.0, -36.0]);
+                    let Some(&b) = self.near_below(foot, 64.0, 200.0).first() else {
+                        continue;
+                    };
+                    for a in from {
+                        self.link(a, b, Act::Jump);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Gravity's scale at a point (1 outside every zone).
+    fn gravity_at(&self, p: V3) -> f32 {
+        self.gravity
+            .iter()
+            .find(|(b, _)| (0..3).all(|k| p[k] >= b.0[k] - 16.0 && p[k] <= b.1[k] + 16.0))
+            .map_or(1.0, |z| z.1)
+    }
+
+    /// Floors under `p` (his feet) within `r` across and `down` below,
+    /// nearest first.
+    fn near_below(&self, p: V3, r: f32, down: f32) -> Vec<u32> {
+        let mut v: Vec<(f32, u32)> = self
+            .near(p, r + down)
+            .into_iter()
+            .filter_map(|i| {
+                let f = self.feet(i);
+                let across = (f[0] - p[0]).hypot(f[1] - p[1]);
+                (across <= r && f[2] <= p[2] + 24.0 && f[2] >= p[2] - down)
+                    .then(|| (across + (p[2] - f[2]).abs(), i))
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|x| x.1).collect()
     }
 
     /// A node's origin in `hull`.
@@ -826,6 +927,8 @@ impl Nav {
     fn moves(&self, s: &dyn Space, a: u32, out: &mut Vec<(u32, Act, f32)>) {
         out.clear();
         let na = self.nodes[a as usize];
+        // a jump's height: 45, more in a low-gravity zone
+        let top = (JUMP / self.gravity_at(self.at(a, 1))).min(400.0);
         for (dx, dy) in [
             (1, 0),
             (-1, 0),
@@ -853,7 +956,7 @@ impl Nav {
                     }
                 } else if d < -STEP {
                     drop = Some(b);
-                } else if d <= JUMP && jump.is_none() {
+                } else if d <= top && jump.is_none() {
                     jump = Some(b);
                 }
             }
@@ -928,31 +1031,41 @@ impl Nav {
             } else {
                 CELL
             };
-            'out: for k in 3..=13 {
+            // in a low-gravity zone (Xen) the same jump speed carries
+            // him higher and further (the jump's speed is fixed; his
+            // gravity is scaled)
+            let g = GRAVITY * self.gravity_at(self.at(a, 1));
+            let reach = (RUN * 2.0 * JUMP_V / g).clamp(208.0, 1200.0);
+            let (k0, k1) = ((48.0 / unit).ceil() as i32, (reach / unit).floor() as i32);
+            'out: for k in k0..=k1 {
                 let d = unit * k as f32;
                 let t_end = d / RUN;
-                let rise = |t: f32| JUMP_V * t - GRAVITY / 2.0 * t * t;
+                let rise = |t: f32| JUMP_V * t - g / 2.0 * t * t;
                 let Some(col) = self.cols.get(&(na.cx + dx * k, na.cy + dy * k)) else {
                     continue;
                 };
                 for &b in col {
                     let nb = self.nodes[b as usize];
                     let up = nb.feet - na.feet;
-                    if nb.crouch || up > rise(t_end).min(JUMP) || up < -200.0 {
+                    let top = JUMP_V * JUMP_V / (2.0 * g);
+                    if nb.crouch || up > rise(t_end).min(top) || up < -200.0 {
                         continue;
                     }
-                    // the arc, six samples to the far edge, clear
+                    // the arc clear, a sample every 4 units: no wall, and
+                    // no door or breakable (those are crossed on foot,
+                    // where the route can open them first)
                     let pa = self.at(a, 1);
                     let pb = self.at(b, 1);
-                    for j in 1..=6 {
-                        let f = j as f32 / 6.0;
+                    let n = (d / 4.0).ceil() as i32;
+                    for j in 1..=n {
+                        let f = j as f32 / n as f32;
                         let z = pa[2] + rise(t_end * f).max(up.min(0.0) * f);
                         let p = [
                             pa[0] + (pb[0] - pa[0]) * f,
                             pa[1] + (pb[1] - pa[1]) * f,
                             z + 1.0,
                         ];
-                        if !open(s, s.hit(1, p)) {
+                        if !matches!(s.hit(1, p), Hit::Empty | Hit::Liquid) {
                             continue 'out;
                         }
                     }
@@ -1024,6 +1137,27 @@ impl Nav {
         }
         Some((act, cost))
     }
+}
+
+/// An entity's direction of movement, as the engine's `SetMovedir`:
+/// `angles` 0 -1 0 straight up, 0 -2 0 straight down, else from the
+/// pitch and yaw.
+fn movedir(e: &Ent) -> V3 {
+    let a = e.v3("angles").unwrap_or_else(|| {
+        match e.get("angle").and_then(|v| v.trim().parse::<f32>().ok()) {
+            Some(x) if x == -1.0 || x == -2.0 => [0.0, x, 0.0],
+            Some(y) => [0.0, y, 0.0],
+            None => [0.0; 3],
+        }
+    });
+    if a == [0.0, -1.0, 0.0] {
+        return [0.0, 0.0, 1.0];
+    }
+    if a == [0.0, -2.0, 0.0] {
+        return [0.0, 0.0, -1.0];
+    }
+    let (p, y) = (a[0].to_radians(), a[1].to_radians());
+    [p.cos() * y.cos(), p.cos() * y.sin(), -p.sin()]
 }
 
 /// A ride's stops (the platform's box at each): a `func_train` at each
@@ -2073,6 +2207,28 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         routes.insert(key, r);
         ok
     };
+    // RP_ROUTE_PROBE="map x y": what each hull meets down that column
+    if let Some(pr) = std::env::var_os("RP_ROUTE_PROBE") {
+        let pr = pr.to_string_lossy().to_string();
+        let w: Vec<&str> = pr.split_whitespace().collect();
+        if let (Some(l), Some(x), Some(y)) = (
+            w.first().and_then(|m| levels.get(*m)),
+            w.get(1).and_then(|v| v.parse::<f32>().ok()),
+            w.get(2).and_then(|v| v.parse::<f32>().ok()),
+        ) {
+            let (min, max) = l.bounds();
+            let mut last = (None, None);
+            let mut z = max[2];
+            while z > min[2] {
+                let h = (l.hit(1, [x, y, z]), l.hit(3, [x, y, z]));
+                if (Some(h.0), Some(h.1)) != last {
+                    eprintln!("      z {z:6.0}: hull 1 {:?}, hull 3 {:?}", h.0, h.1);
+                    last = (Some(h.0), Some(h.1));
+                }
+                z -= 2.0;
+            }
+        }
+    }
     let visits = if only.is_empty() {
         let mut v = walk("c0a0", &graph, &mut solve);
         // a map the walk never entered (its way in was a route that
@@ -2554,6 +2710,45 @@ mod tests {
             if ok {
                 assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Jump));
             }
+        }
+    }
+
+    #[test]
+    fn a_teleport_and_a_push_carry_him() {
+        for push in [false, true] {
+            let b0 = room(false);
+            let mut b = b0;
+            if push {
+                // a pad that throws him up and over the wall
+                b.ents.push(ent(&[
+                    ("classname", "trigger_push"),
+                    ("speed", "800"),
+                    ("angles", "-60 0 0"),
+                    ("mins", "300 0 0"),
+                    ("maxs", "400 512 64"),
+                ]));
+                b.room.1[2] = 1200.0;
+                b.solid[0].1[2] = 200.0;
+            } else {
+                b.ents.push(ent(&[
+                    ("classname", "trigger_teleport"),
+                    ("target", "there"),
+                    ("mins", "300 0 0"),
+                    ("maxs", "400 512 64"),
+                ]));
+                b.ents.push(ent(&[
+                    ("classname", "info_teleport_destination"),
+                    ("targetname", "there"),
+                    ("origin", "700 256 36"),
+                ]));
+            }
+            let nav = Nav::build(&b);
+            let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
+            assert!(r.reached, "push {push}: {r:?}");
+            assert!(
+                r.legs[0].path.iter().any(|p| p.1 == Act::Jump),
+                "push {push}"
+            );
         }
     }
 

@@ -2,113 +2,113 @@
 
 The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "The campaign bot"), worked out from the owner's own maps: each map's collision hulls and its trigger chains. Generated; the routes themselves stay in `target/hl-route` (worked from Valve's maps).
 
-**61 of 104 visits reach their exit** (96 campaign maps, walked from c0a0 through their own level changes).
+**65 of 104 visits reach their exit** (96 campaign maps, walked from c0a0 through their own level changes).
 
-**57 of 96 campaign maps have a route** (a visit that reaches its exit). Never entered by the walk: none.
+**61 of 96 campaign maps have a route** (a visit that reaches its exit). Never entered by the walk: none.
 
 | # | Map | From | To | Reached | Length | Uses | Moves | Notes |
 |---|---|---|---|---|---|---|---|---|
-| 0 | c0a0 | start | c0a0a | yes | 11403 | 0 |  |  |
-| 1 | c0a0a | c0a0 | c0a0b | yes | 11611 | 0 | jump 1 |  |
-| 2 | c0a0b | c0a0a | c0a0c | **no** | 0 | 0 |  | at the edge: func_door mountain1, func_door mountain1, func_wall, func_wall; no way to: change level (aim -192 -2366 -1540; from -2392 3160 -481, 60332 of 80527 places reachable, nearest 792 -2200 -2000); nearest 1098 units |
-| 3 | c0a0c | c0a0b | c0a0d | **no** | 0 | 0 |  | at the edge: func_door doors2, func_wall, func_door doors2, func_door doors2; no way to: change level (aim 1674 212 1490; from -120 256 1569, 59858 of 70484 places reachable, nearest 1576 208 1306); nearest 208 units |
-| 4 | c0a0d | c0a0c | c0a0e | **no** | 0 | 0 |  | at the edge: func_pushable, func_wall, func_trackautochange goingdown, func_wall; no way to: change level (aim -530 -620 76; from 3496 2160 1569, 40376 of 48587 places reachable, nearest -1080 -624 -13); nearest 557 units |
+| 0 | c0a0 | start | c0a0a | yes | 11405 | 0 |  |  |
+| 1 | c0a0a | c0a0 | c0a0b | yes | 11620 | 0 | jump 1 |  |
+| 2 | c0a0b | c0a0a | c0a0c | **no** | 0 | 0 |  | at the edge: func_door mountain1, func_door mountain1, func_wall, func_wall; no way to: change level (aim -192 -2366 -1540; from -2388 3164 -481, 243707 of 324675 places reachable, nearest 780 -2204 -2000); nearest 1087 units |
+| 3 | c0a0c | c0a0b | c0a0d | **no** | 0 | 0 |  | at the edge: func_door doors2, func_wall, func_door doors2, func_door doors2; no way to: change level (aim 1674 212 1490; from -116 252 1569, 239410 of 283735 places reachable, nearest 1676 308 1347); nearest 172 units |
+| 4 | c0a0d | c0a0c | c0a0e | **no** | 0 | 0 |  | at the edge: func_pushable, func_wall, func_trackautochange goingdown, func_wall; no way to: change level (aim -530 -620 76; from 3492 2164 1569, 162728 of 195418 places reachable, nearest -1084 -620 -13); nearest 561 units |
 | 5 | c0a0e | c0a0d | c1a0 | **no** | 0 | 0 |  | no floor in the entry box ([-580.0, -640.0, 37.0], [-548.0, -608.0, 113.0]) |
-| 6 | c1a0 | c0a0e | c1a0d | yes | 2366 | 0 | door 6 | door doorbars opens by itself or a scene: wait; door doors opens by itself or a scene: wait; door doorbars opens by itself or a scene: wait |
-| 7 | c1a0d | c1a0 | c1a0a | yes | 2581 | 2 | door 6, drop 1 |  |
-| 8 | c1a0a | c1a0d | c1a0b | yes | 6392 | 0 | drop 1, jump 4 |  |
-| 9 | c1a0b | c1a0a | c1a0e | yes | 1866 | 1 | crouch 1, door 2, drop 2, jump 2 |  |
-| 10 | c1a0e | c1a0b | c1a0c | **no** | 0 | 0 |  | at the edge: func_rotating p_1, func_train zap1, func_wall, func_wall; no way to: change level (aim 1668 1074 594; from 1480 -152 -348, 5984 of 19956 places reachable, nearest 1672 808 41); nearest 614 units |
-| 11 | c1a0c | c1a0e | c1a1 | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, func_wall, func_wall; no way to: change level (aim 574 984 -64; from 1800 888 392, 4240 of 12432 places reachable, nearest 1160 824 -344); nearest 668 units |
-| 12 | c1a1 | c1a0c | c1a1a | yes | 6444 | 1 | break 7, climb 1, crouch 1, door 4 |  |
-| 13 | c1a1a | c1a1 | c1a1f | yes | 2499 | 1 | door 2 |  |
-| 14 | c1a1f | c1a1a | c1a1b | **no** | 0 | 0 |  | at the edge: func_breakable, func_breakable, func_breakable, func_breakable; no way to: change level (aim 82 -1104 -160; from -1360 320 -240, 11050 of 23069 places reachable, nearest 80 48 -240); nearest 1155 units |
-| 15 | c1a1b | c1a1f | c1a1c | **no** | 0 | 0 |  | at the edge: func_rotating; no way to: change level (aim 1900 -1124 -168; from -324 -168 -88, 2 of 8916 places reachable, nearest -324 -168 -88); nearest 2422 units |
-| 16 | c1a1c | c1a1b | c1a1d | yes | 9875 | 0 | door 9, drop 1, jump 10, lift 1 |  |
-| 17 | c1a1d | c1a1c | c1a1c | yes | 128 | 0 |  |  |
-| 18 | c1a1c | c1a1d | c1a2 | **no** | 0 | 0 |  | at the edge: func_pushable, func_wall, func_wall, func_door_rotating; no way to: change level (aim -1512 1430 -2595; from -1096 1136 -3040, 5656 of 22341 places reachable, nearest -1096 1424 -3040); nearest 609 units |
-| 19 | c1a2 | c1a1c | c1a2a | yes | 6018 | 3 | break 9, crouch 67, door 7, drop 3, jump 2 |  |
-| 20 | c1a2a | c1a2 | c1a2b | yes | 4466 | 0 | climb 1, jump 1 |  |
-| 21 | c1a2b | c1a2a | c1a2c | yes | 4218 | 0 | break 5, drop 2, jump 2 |  |
-| 22 | c1a2c | c1a2b | c1a2b | yes | 96 | 0 | crouch 6 |  |
-| 23 | c1a2b | c1a2c | c1a3 | **no** | 0 | 0 |  | at the edge: func_button, func_breakable, func_breakable, func_breakable; no way to: change level (aim -386 -1569 1659; from -772 -1592 0, 11386 of 13359 places reachable, nearest -180 -1576 384); nearest 1292 units |
-| 24 | c1a3 | c1a2b | c1a4 | yes | 1891 | 2 | break 6, crouch 2, door 9 |  |
-| 25 | c1a4 | c1a3 | c1a4k | yes | 20373 | 0 | break 4, climb 2, crouch 17, drop 3, jump 2 |  |
-| 26 | c1a4k | c1a4 | c1a4b | **no** | 0 | 0 |  | at the edge: func_wall; no way to: change level (aim -2664 -911 -1662; from -2024 -2335 -3242, 239 of 19992 places reachable, nearest -2072 -2111 -3245); nearest 2073 units |
-| 27 | c1a4b | c1a4k | c1a4d | **no** | 0 | 0 |  | no way to: change level (aim -2649 -786 -1022; from -633 -3556 -1302, 169 of 26120 places reachable, nearest -729 -3460 -1302); nearest 3304 units |
-| 28 | c1a4d | c1a4b | c1a4e | yes | 2849 | 0 | drop 1, jump 3 |  |
+| 6 | c1a0 | c0a0e | c1a0d | yes | 2454 | 0 | door 9, jump 1 | door doors opens by itself or a scene: wait; door doorbars opens by itself or a scene: wait |
+| 7 | c1a0d | c1a0 | c1a0a | yes | 2650 | 2 | door 15, drop 1 |  |
+| 8 | c1a0a | c1a0d | c1a0b | yes | 6201 | 6 | door 31, drop 2 |  |
+| 9 | c1a0b | c1a0a | c1a0e | yes | 1888 | 2 | door 5, drop 1, jump 1 |  |
+| 10 | c1a0e | c1a0b | c1a0c | **no** | 0 | 0 |  | at the edge: func_rotating p_1, func_train zap1, func_wall, func_wall; no way to: change level (aim 1668 1074 594; from 1484 -156 -348, 23715 of 79123 places reachable, nearest 1660 812 41); nearest 612 units |
+| 11 | c1a0c | c1a0e | c1a1 | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, func_wall, func_wall; no way to: change level (aim 574 984 -64; from 1788 900 392, 16297 of 49564 places reachable, nearest 1156 828 -344); nearest 664 units |
+| 12 | c1a1 | c1a0c | c1a1a | yes | 6367 | 1 | break 10, climb 1, crouch 3, door 6 |  |
+| 13 | c1a1a | c1a1 | c1a1f | yes | 2510 | 1 | door 4 |  |
+| 14 | c1a1f | c1a1a | c1a1b | yes | 4532 | 0 | crouch 31, drop 2, jump 1 |  |
+| 15 | c1a1b | c1a1f | c1a1c | **no** | 0 | 0 |  | at the edge: func_rotating; no way to: change level (aim 1900 -1124 -168; from -336 -156 -88, 10 of 35682 places reachable, nearest -312 -164 -88); nearest 2413 units |
+| 16 | c1a1c | c1a1b | c1a1d | yes | 10126 | 0 | break 5, crouch 20, door 10, drop 3, jump 8 |  |
+| 17 | c1a1d | c1a1c | c1a1c | yes | 120 | 0 |  |  |
+| 18 | c1a1c | c1a1d | c1a2 | **no** | 0 | 0 |  | at the edge: func_pushable, func_wall, func_wall, func_door_rotating; no way to: change level (aim -1512 1430 -2595; from -1092 1132 -3040, 22644 of 89585 places reachable, nearest -1100 1428 -3040); nearest 606 units |
+| 19 | c1a2 | c1a1c | c1a2a | yes | 6025 | 3 | break 16, crouch 136, door 12, drop 2, jump 3 |  |
+| 20 | c1a2a | c1a2 | c1a2b | yes | 4540 | 0 | climb 1, jump 1 |  |
+| 21 | c1a2b | c1a2a | c1a2c | yes | 4230 | 0 | break 9, crouch 1, drop 2, jump 2 |  |
+| 22 | c1a2c | c1a2b | c1a2b | yes | 96 | 0 | crouch 12 |  |
+| 23 | c1a2b | c1a2c | c1a3 | **no** | 0 | 0 |  | at the edge: func_button, func_breakable, func_breakable, func_breakable; no way to: change level (aim -386 -1569 1659; from -776 -1596 0, 45738 of 53602 places reachable, nearest -184 -1572 384); nearest 1291 units |
+| 24 | c1a3 | c1a2b | c1a4 | yes | 1876 | 2 | break 11, crouch 1, door 15, drop 1, jump 1 |  |
+| 25 | c1a4 | c1a3 | c1a4k | yes | 19861 | 0 | break 12, climb 1, crouch 32, drop 3, jump 1 |  |
+| 26 | c1a4k | c1a4 | c1a4b | **no** | 0 | 0 |  | at the edge: func_button, func_wall, func_wall, func_wall; no way to: change level (aim -2664 -911 -1662; from -2020 -2331 -3238, 73463 of 79708 places reachable, nearest -2668 -795 -1512); nearest 190 units |
+| 27 | c1a4b | c1a4k | c1a4d | **no** | 0 | 0 |  | no way to: change level (aim -2649 -786 -1022; from -637 -3560 -1302, 729 of 104596 places reachable, nearest -741 -3456 -1302); nearest 3294 units |
+| 28 | c1a4d | c1a4b | c1a4e | yes | 2869 | 0 | drop 1, jump 3 |  |
 | 29 | c1a4e | c1a4d | c1a4d | yes | 192 | 0 |  |  |
-| 30 | c1a4d | c1a4e | c1a4b | yes | 6687 | 0 | climb 2, crouch 2, drop 2, jump 1 |  |
-| 31 | c1a4b | c1a4d | c1a4f | **no** | 0 | 0 |  | at the edge: func_wall, func_door c1a4bdoor3, func_wall, func_wall; no way to: change level (aim 6 813 -1243; from -2649 -1044 -926, 18831 of 26120 places reachable, nearest -265 44 -2418); nearest 1430 units |
-| 32 | c1a4f | c1a4b | c1a4b | yes | 400 | 0 | jump 1 |  |
-| 33 | c1a4b | c1a4f | c1a4i | **no** | 0 | 0 |  | at the edge: func_wall, func_rot_button, func_door c1a4bdoor5, func_wall; no way to: change level (aim -58 -1100 -951; from -297 860 -1267, 18150 of 26120 places reachable, nearest -377 -596 -1382); nearest 736 units |
-| 34 | c1a4i | c1a4b | c1a4g | yes | 1923 | 0 | climb 2, drop 2, jump 1 |  |
-| 35 | c1a4g | c1a4i | c1a4j | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, momentary_rot_button, func_pushable; no way to: change level (aim 2812 -1406 -2548; from -584 -1292 -270, 17702 of 23474 places reachable, nearest 1528 -1324 -2528); nearest 1287 units |
-| 36 | c1a4j | c1a4g | c2a1 | yes | 3186 | 0 | drop 5, jump 2 |  |
-| 37 | c2a1 | c1a4j | c2a1b | yes | 5291 | 0 | drop 1 |  |
-| 38 | c2a1b | c2a1 | c2a1a | yes | 3731 | 1 | climb 2, door 3 |  |
-| 39 | c2a1a | c2a1b | c2a1b | yes | 128 | 0 | crouch 8 |  |
-| 40 | c2a1b | c2a1a | c2a1 | yes | 3967 | 2 | door 2, drop 2, jump 1 |  |
-| 41 | c2a1 | c2a1b | c2a2 | yes | 8706 | 0 | break 3, climb 1, door 5, drop 1, jump 1 |  |
-| 42 | c2a2 | c2a1 | c2a2a | yes | 4163 | 0 | drop 1 |  |
-| 43 | c2a2a | c2a2 | c2a2b1 | yes | 6861 | 0 | drop 2, jump 1, lift 1 |  |
-| 44 | c2a2b1 | c2a2a | c2a2c | yes | 6002 | 0 | climb 1, drop 2, jump 2, lift 1 |  |
-| 45 | c2a2c | c2a2b1 | c2a2d | yes | 3158 | 0 |  |  |
-| 46 | c2a2d | c2a2c | c2a2e | yes | 7895 | 2 | door 7, drop 2, lift 1 |  |
-| 47 | c2a2e | c2a2d | c2a2f | **no** | 0 | 0 |  | at the edge: func_breakable, func_breakable, func_wall, func_trackchange trainlift2; no way to: change level (aim -524 -2836 560; from -136 2160 -628, 24952 of 35974 places reachable, nearest -776 -1936 -628); nearest 1512 units |
-| 48 | c2a2f | c2a2e | c2a2g | **no** | 0 | 0 |  | at the edge: func_ladder, func_rot_button timetrack1switch, func_train flood1a, func_wall; no way to: change level (aim 464 540 -100; from -3080 -1568 -192, 16285 of 20839 places reachable, nearest 456 544 -348); nearest 248 units |
-| 49 | c2a2g | c2a2f | c2a3 | yes | 6838 | 0 | door 4, drop 4, jump 3 | door tblast2 opens by itself or a scene: wait |
-| 50 | c2a3 | c2a2g | c2a3a | yes | 8722 | 0 | door 10, drop 6, jump 5, lift 1 |  |
-| 51 | c2a3a | c2a3 | c2a3b | yes | 7609 | 1 | crouch 14, door 3, drop 1, jump 2 |  |
-| 52 | c2a3b | c2a3a | c2a3c | **no** | 0 | 0 |  | at the edge: func_wall, func_pushable, func_wall, func_train generator; no way to: change level (aim -640 2152 1176; from 1500 1668 912, 13695 of 20592 places reachable, nearest -372 2132 824); nearest 443 units |
-| 53 | c2a3c | c2a3b | c2a3d | yes | 4819 | 1 | crouch 1, door 3, drop 2, jump 2 |  |
-| 54 | c2a3d | c2a3c | c2a3e | yes | 6672 | 1 | jump 1, lift 1 |  |
-| 55 | c2a3e | c2a3d | c2a4 | **no** | 0 | 0 |  | at the edge: func_wall; no way to: change level (aim -2655 128 191; from 1716 -2552 2488, 11094 of 20084 places reachable, nearest 1620 -648 2488); nearest 4915 units |
-| 56 | c2a4 | c2a3e | c2a4a | yes | 5924 | 0 | crouch 31, drop 1, jump 5, lift 2 |  |
-| 57 | c2a4a | c2a4 | c2a4b | yes | 5511 | 0 | break 3, crouch 59, drop 1, jump 1 |  |
-| 58 | c2a4b | c2a4a | c2a4c | **no** | 0 | 0 |  | at the edge: func_conveyor rightconv, func_rot_button, func_conveyor middleconv, func_rot_button; no way to: change level (aim -424 -2624 -392; from 920 88 -188, 13517 of 18502 places reachable, nearest -616 -1704 -944); nearest 1090 units |
-| 59 | c2a4c | c2a4b | c2a4d | **no** | 0 | 0 |  | at the edge: func_wall, func_ladder, func_conveyor, func_conveyor; no way to: change level (aim -48 -2776 -1328; from -1448 -840 -448, 2674 of 29838 places reachable, nearest -552 -1048 -832); nearest 1867 units |
-| 60 | c2a4d | c2a4c | c2a4e | yes | 6330 | 2 | climb 1, door 5, jump 3 |  |
-| 61 | c2a4e | c2a4d | c2a4f | yes | 9297 | 0 | crouch 1, drop 1, jump 4 | the level change is fired by the map itself: wait |
-| 62 | c2a4f | c2a4e | c2a4e | yes | 436 | 0 |  |  |
-| 63 | c2a4e | c2a4f | c2a4g | yes | 3471 | 3 | door 19 |  |
-| 64 | c2a4g | c2a4e | c2a5 | yes | 2022 | 0 | break 6, jump 1 |  |
-| 65 | c2a5 | c2a4g | c2a5w | yes | 8032 | 0 | drop 17, jump 7 |  |
-| 66 | c2a5w | c2a5 | c2a5x | yes | 6358 | 0 | climb 2, crouch 4, drop 1 |  |
-| 67 | c2a5x | c2a5w | c2a5a | yes | 5356 | 0 | break 4, climb 1, crouch 4, drop 1, jump 1 |  |
-| 68 | c2a5a | c2a5x | c2a5b | **no** | 0 | 0 |  | at the edge: func_wall, func_breakable, func_wall, func_door xxx; no way to: change level (aim -1068 824 840; from 792 1032 808, 125678 of 126947 places reachable, nearest -1352 824 817); nearest 285 units |
-| 69 | c2a5b | c2a5a | c2a5c | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; no way to: change level (aim -2056 2432 64; from 344 1096 -110, 72 of 28115 places reachable, nearest -8 1112 -117); nearest 2443 units |
-| 70 | c2a5c | c2a5b | c2a5d | yes | 6057 | 0 | crouch 22, drop 2, jump 7 |  |
-| 71 | c2a5d | c2a5c | c2a5e | yes | 3988 | 0 | crouch 1, door 3, drop 1, lift 1 |  |
-| 72 | c2a5e | c2a5d | c2a5f | yes | 12401 | 2 | break 4, door 10, drop 1, jump 2 |  |
-| 73 | c2a5f | c2a5e | c2a5g | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, func_door pod_pop_1, func_wall; no way to: change level (aim -761 366 -1762; from 568 2668 -1696, 6804 of 46517 places reachable, nearest -616 700 -1536); nearest 429 units |
-| 74 | c2a5g | c2a5f | c3a1 | **no** | 0 | 0 |  | at the edge: func_wall_toggle powerbox_shards, func_door_rotating powerbox_shards, func_wall_toggle powerbox_shards, func_breakable; no way to: change level (aim 2574 2360 -1812; from 1110 -2322 -1808, 28927 of 46103 places reachable, nearest 1766 2350 -1828); nearest 808 units |
-| 75 | c3a1 | c2a5g | c3a1a | yes | 5504 | 0 | climb 1, jump 2 |  |
-| 76 | c3a1a | c3a1 | c3a1b | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_wall, func_wall, func_pushable, func_pushable; no way to: change level (aim -2880 2078 919; from -2136 1148 344, 6111 of 25897 places reachable, nearest -3000 1980 264); nearest 673 units |
-| 77 | c3a1b | c3a1a | c3a2e | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_button, func_door c3a1transdoor, func_door c3a1transdoor, func_button; no way to: change level (aim 868 -524 -132; from -660 1328 -264, 11960 of 12667 places reachable, nearest 860 -528 -352); nearest 220 units |
-| 78 | c3a2e | c3a1b | c3a2 | yes | 5369 | 0 | drop 2, jump 5 |  |
-| 79 | c3a2 | c3a2e | c3a2a | **no** | 0 | 0 |  | at the edge: func_breakable, func_train c3a2lift, func_button, func_door c3a2_ele02; no way to: change level (aim -1008 1152 -250; from 1944 424 128, 8180 of 9335 places reachable, nearest -680 904 0); nearest 481 units |
-| 80 | c3a2a | c3a2 | c3a2b | yes | 1301 | 0 | drop 3, jump 1 |  |
-| 81 | c3a2b | c3a2a | c3a2c | **no** | 0 | 0 |  | at the edge: func_wall p1_status, func_wall, func_rot_button, func_train reactorwater; no way to: change level (aim -400 640 168; from -1024 8 -512, 1176 of 4734 places reachable, nearest 0 360 -488); nearest 818 units |
-| 82 | c3a2c | c3a2b | c3a2d | **no** | 0 | 0 |  | at the edge: func_wall, func_door, func_button, func_breakable; no way to: change level (aim 48 -1096 -1768; from 360 888 -2161, 1127 of 15044 places reachable, nearest 40 504 -2176); nearest 1651 units |
-| 83 | c3a2d | c3a2c | c4a1 | **no** | 0 | 0 |  | at the edge: func_door c3a2d_door3, func_door c3a2d_door3, func_recharge, func_healthcharger; no way to: touch trigger_once c4a1b (aim 1144 268 -236; from 56 -840 -753, 13310 of 14069 places reachable, nearest 1144 56 -256); nearest 213 units |
-| 84 | c4a1 | c3a2d | c4a2 | **no** | 0 | 0 |  | no way to: touch trigger_once  (aim -388 176 -52; from -8 2488 1552, 144 of 106492 places reachable, nearest -88 2408 1552); nearest 2765 units |
-| 85 | c4a2 | c4a1 | c4a2a | yes | 4865 | 0 | drop 1, jump 1 |  |
-| 86 | c4a2a | c4a2 | c4a2b | **no** | 0 | 0 |  | at the edge: func_wall, func_breakable web1e, func_breakable web1g, func_breakable web2; no way to: change level (aim -1140 1584 -420; from 952 -664 94, 21454 of 31208 places reachable, nearest -1144 1576 -648); nearest 228 units |
-| 87 | c4a2b | c4a2a | c4a1a | yes | 2046 | 1 | door 1, drop 5, jump 2 |  |
-| 88 | c4a1a | c4a2b | c4a1b | **no** | 0 | 0 |  | at the edge: func_wall, func_breakable, func_breakable, func_door sp_1; no way to: change level (aim 1782 -2038 724; from -168 -792 0, 76037 of 83097 places reachable, nearest 1352 -840 174); nearest 1387 units |
-| 89 | c4a1b | c4a1a | c4a1c | **no** | 0 | 0 |  | no way to: touch trigger_once c4a1c (aim -759 1508 196; from -632 -2936 80, 49 of 101809 places reachable, nearest -680 -2888 80); nearest 4398 units |
-| 90 | c4a1c | c4a1b | c4a1d | **no** | 0 | 0 |  | no way to: change level (aim 200 -2416 -552; from -1048 -424 -304, 49 of 21395 places reachable, nearest -1000 -472 -304); nearest 2298 units |
-| 91 | c4a1d | c4a1c | c4a1e | yes | 5503 | 0 | crouch 18, drop 1, jump 2, lift 1 |  |
-| 92 | c4a1e | c4a1d | c4a1f | **no** | 0 | 0 |  | no way to: touch trigger_once  (aim 1808 -1368 928; from 1480 -1496 -448, 355 of 27570 places reachable, nearest 1608 -1432 -448); nearest 1392 units |
-| 93 | c4a1f | c4a1e | c4a3 | **no** | 0 | 0 |  | no way to: change level (aim 2198 -2345 924; from 680 -2584 -368, 70 of 69257 places reachable, nearest 760 -2536 -368); nearest 1943 units |
-| 94 | c4a3 | c4a1f | c5a1 | **no** | 0 | 0 |  | no way to: change level (aim 1230 1822 3796; from 3048 -1648 -744, 340 of 138196 places reachable, nearest 2888 -1536 -744); nearest 5885 units |
-| 95 | c1a2d | c1a2 | c1a2 | yes | 93 | 0 | crouch 5 |  |
-| 96 | c1a3a | c1a3b | c1a3d | yes | 7206 | 2 | door 7, drop 1, jump 2, lift 2 |  |
-| 97 | c1a3b | c1a3a | c1a3c | **no** | 0 | 0 |  | at the edge: func_ladder, func_wall, func_wall, func_breakable; no way to: change level (aim -928 -1580 368; from 184 -904 640, 233782 of 238931 places reachable, nearest -936 -1576 576); nearest 208 units |
-| 98 | c1a3c | c1a3b | c1a3 | yes | 1837 | 1 | door 3, drop 1, jump 1 |  |
-| 99 | c1a3d | c1a3a | c1a3 | yes | 2729 | 1 | door 4, drop 1, jump 4 |  |
-| 100 | c2a2b2 | c2a2a | c2a2a | yes | 276 | 0 |  |  |
-| 101 | c2a2h | c2a2g | c2a2g | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_button, func_door blast2, func_door blast2, func_button; no way to: change level (aim -54 -416 -620; from -40 -420 -784, 12225 of 14177 places reachable, nearest -56 -420 -784); nearest 164 units |
-| 102 | c3a2f | c3a2c | c3a2c | **no** | 0 | 0 |  | at the edge: func_rotating, func_breakable, func_wall, func_ladder; no way to: change level (aim 416 656 -1748; from -248 -1064 -1792, 1737 of 5879 places reachable, nearest 104 -536 -1792); nearest 1233 units |
-| 103 | c5a1 | c4a3 | c4a3 | **no** | 0 | 0 |  | no way to: change level (aim -2840 3430 -3396; from -2840 3392 -3480, 4 of 193917 places reachable, nearest -2840 3408 -3480); nearest 87 units |
+| 30 | c1a4d | c1a4e | c1a4b | yes | 6737 | 0 | climb 2, drop 3, jump 1 |  |
+| 31 | c1a4b | c1a4d | c1a4f | **no** | 0 | 0 |  | at the edge: func_wall, func_door c1a4bdoor3, func_wall, func_wall; no way to: change level (aim 6 813 -1243; from -2653 -1048 -926, 75520 of 104596 places reachable, nearest -245 40 -2418); nearest 1429 units |
+| 32 | c1a4f | c1a4b | c1a4b | yes | 504 | 0 | jump 1 |  |
+| 33 | c1a4b | c1a4f | c1a4i | **no** | 0 | 0 |  | at the edge: func_wall, func_rot_button, func_door c1a4bdoor5, func_wall; no way to: change level (aim -58 -1100 -951; from -301 856 -1266, 72785 of 104596 places reachable, nearest -373 -608 -1382); nearest 726 units |
+| 34 | c1a4i | c1a4b | c1a4g | yes | 1887 | 0 | climb 2, drop 2, jump 1 |  |
+| 35 | c1a4g | c1a4i | c1a4j | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, momentary_rot_button, func_pushable; no way to: change level (aim 2812 -1406 -2548; from -596 -1296 -271, 78501 of 93959 places reachable, nearest 1556 -1312 -2544); nearest 1260 units |
+| 36 | c1a4j | c1a4g | c2a1 | yes | 1060 | 0 | drop 3 |  |
+| 37 | c2a1 | c1a4j | c2a1b | yes | 4617 | 0 | drop 1 |  |
+| 38 | c2a1b | c2a1 | c2a1a | yes | 3717 | 1 | climb 2, door 4 |  |
+| 39 | c2a1a | c2a1b | c2a1b | yes | 120 | 0 | crouch 15 |  |
+| 40 | c2a1b | c2a1a | c2a1 | yes | 3691 | 1 | door 4, drop 2 |  |
+| 41 | c2a1 | c2a1b | c2a2 | yes | 8702 | 0 | climb 1, door 9, drop 1, jump 1 |  |
+| 42 | c2a2 | c2a1 | c2a2a | yes | 3964 | 0 | drop 1 |  |
+| 43 | c2a2a | c2a2 | c2a2b1 | yes | 6774 | 0 | lift 1 |  |
+| 44 | c2a2b1 | c2a2a | c2a2c | yes | 6029 | 0 | climb 1, drop 1, jump 1, lift 1 |  |
+| 45 | c2a2c | c2a2b1 | c2a2d | yes | 3163 | 0 |  |  |
+| 46 | c2a2d | c2a2c | c2a2e | yes | 7913 | 2 | door 14, drop 1, jump 1, lift 1 |  |
+| 47 | c2a2e | c2a2d | c2a2f | **no** | 0 | 0 |  | at the edge: func_breakable, func_breakable, func_wall, func_trackchange trainlift2; no way to: change level (aim -524 -2836 560; from -132 2164 -628, 100109 of 143690 places reachable, nearest -764 -1932 -628); nearest 1512 units |
+| 48 | c2a2f | c2a2e | c2a2g | yes | 5134 | 0 | climb 1, drop 1, lift 1 |  |
+| 49 | c2a2g | c2a2f | c2a3 | yes | 7028 | 0 | door 8, drop 2, jump 3 | door tblast2 opens by itself or a scene: wait |
+| 50 | c2a3 | c2a2g | c2a3a | yes | 4630 | 0 | door 6, drop 4 |  |
+| 51 | c2a3a | c2a3 | c2a3b | yes | 7613 | 1 | crouch 27, door 6, drop 1, jump 2 |  |
+| 52 | c2a3b | c2a3a | c2a3c | **no** | 0 | 0 |  | at the edge: func_wall, func_pushable, func_wall, func_train generator; no way to: change level (aim -640 2152 1176; from 1504 1672 912, 54617 of 82049 places reachable, nearest -384 2136 824); nearest 436 units |
+| 53 | c2a3c | c2a3b | c2a3d | yes | 4806 | 1 | break 6, crouch 2, door 6, drop 2, jump 1 |  |
+| 54 | c2a3d | c2a3c | c2a3e | yes | 8596 | 2 | door 7, drop 1, jump 3, lift 1 |  |
+| 55 | c2a3e | c2a3d | c2a4 | **no** | 0 | 0 |  | at the edge: func_wall; no way to: change level (aim -2655 128 191; from 1712 -2548 2488, 44376 of 80836 places reachable, nearest 1616 -644 2488); nearest 4911 units |
+| 56 | c2a4 | c2a3e | c2a4a | yes | 5718 | 0 | crouch 61, drop 1, jump 2, lift 2 |  |
+| 57 | c2a4a | c2a4 | c2a4b | yes | 6361 | 1 | break 6, climb 1, crouch 187, door 5, drop 2, jump 1 |  |
+| 58 | c2a4b | c2a4a | c2a4c | **no** | 0 | 0 |  | at the edge: func_conveyor rightconv, func_rot_button, func_conveyor middleconv, func_rot_button; no way to: change level (aim -424 -2624 -392; from 924 92 -188, 52092 of 73742 places reachable, nearest -612 -1708 -944); nearest 1086 units |
+| 59 | c2a4c | c2a4b | c2a4d | **no** | 0 | 0 |  | at the edge: func_wall, func_ladder, func_conveyor, func_conveyor; no way to: change level (aim -48 -2776 -1328; from -1452 -836 -448, 10704 of 119450 places reachable, nearest -548 -1052 -832); nearest 1862 units |
+| 60 | c2a4d | c2a4c | c2a4e | yes | 6072 | 3 | climb 1, door 27 | door doubledoors opens by itself or a scene: wait |
+| 61 | c2a4e | c2a4d | c2a4f | yes | 4238 | 2 | crouch 3, door 7, drop 1 | the level change is fired by the map itself: wait |
+| 62 | c2a4f | c2a4e | c2a4e | yes | 450 | 0 |  |  |
+| 63 | c2a4e | c2a4f | c2a4g | yes | 3502 | 3 | door 41 |  |
+| 64 | c2a4g | c2a4e | c2a5 | yes | 1913 | 1 | break 13, door 7 |  |
+| 65 | c2a5 | c2a4g | c2a5w | yes | 7919 | 1 | door 7, drop 8, jump 5 |  |
+| 66 | c2a5w | c2a5 | c2a5x | yes | 5467 | 0 | climb 1, crouch 14, drop 1, jump 7 |  |
+| 67 | c2a5x | c2a5w | c2a5a | yes | 5470 | 0 | drop 1, jump 5 |  |
+| 68 | c2a5a | c2a5x | c2a5b | yes | 8740 | 0 | climb 2, crouch 178, drop 6, jump 9 |  |
+| 69 | c2a5b | c2a5a | c2a5c | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_door enddoor, func_breakable, func_tankrocket brad_turret, func_breakable; no way to: change level (aim -2056 2432 64; from 300 1092 -114, 80948 of 112414 places reachable, nearest -2060 2428 -208); nearest 272 units |
+| 70 | c2a5c | c2a5b | c2a5d | yes | 6040 | 0 | crouch 43, drop 1, jump 8 |  |
+| 71 | c2a5d | c2a5c | c2a5e | yes | 4009 | 0 | crouch 1, door 6, drop 1, lift 1 |  |
+| 72 | c2a5e | c2a5d | c2a5f | **no** | 0 | 0 |  | at the edge: func_breakable agrunt_breakout_kill, func_breakable, func_breakable, func_wall; no way to: change level (aim -808 -2448 -1584; from -2556 -908 -2168, 129344 of 1084121 places reachable, nearest -932 -1788 -1696); nearest 681 units |
+| 73 | c2a5f | c2a5e | c2a5g | **no** | 0 | 0 |  | at the edge: func_wall, func_wall, func_door pod_pop_1, func_wall; no way to: change level (aim -761 366 -1762; from 564 2672 -1696, 27163 of 186316 places reachable, nearest -620 688 -1536); nearest 418 units |
+| 74 | c2a5g | c2a5f | c3a1 | **no** | 0 | 0 |  | at the edge: func_wall_toggle powerbox_shards, func_door_rotating powerbox_shards, func_wall_toggle powerbox_shards, func_breakable; no way to: change level (aim 2574 2360 -1812; from 1114 -2318 -1808, 116051 of 184046 places reachable, nearest 1770 2354 -1829); nearest 804 units |
+| 75 | c3a1 | c2a5g | c3a1a | **no** | 0 | 0 |  | at the edge: func_ladder, func_door_rotating sewlid, func_ladder, func_breakable snarkegg5; no way to: change level (aim -2008 12 152; from 832 756 612, 80362 of 87456 places reachable, nearest -1960 12 148); nearest 48 units |
+| 76 | c3a1a | c3a1 | c3a1b | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_wall, func_wall, func_pushable, func_pushable; no way to: change level (aim -2880 2078 919; from -2052 1280 536, 28163 of 103778 places reachable, nearest -2996 1984 270); nearest 666 units |
+| 77 | c3a1b | c3a1a | c3a2e | **no** | 0 | 0 |  | the level change is fired by the map itself: wait; at the edge: func_button, func_door c3a1transdoor, func_door c3a1transdoor, func_button; no way to: change level (aim 868 -524 -132; from -656 1332 -264, 49045 of 51137 places reachable, nearest 864 -524 -352); nearest 220 units |
+| 78 | c3a2e | c3a1b | c3a2 | yes | 5351 | 0 | drop 2, jump 5 |  |
+| 79 | c3a2 | c3a2e | c3a2a | **no** | 0 | 0 |  | at the edge: func_breakable, func_train c3a2lift, func_button, func_door c3a2_ele02; no way to: change level (aim -1008 1152 -250; from 1948 420 128, 32754 of 37295 places reachable, nearest -676 916 0); nearest 478 units |
+| 80 | c3a2a | c3a2 | c3a2b | yes | 1237 | 0 | crouch 19, drop 2, jump 1 |  |
+| 81 | c3a2b | c3a2a | c3a2c | **no** | 0 | 0 |  | at the edge: func_wall p1_status, func_wall, func_rot_button, func_train reactorwater; no way to: change level (aim -400 640 168; from -1020 4 -512, 4731 of 19043 places reachable, nearest -12 356 -481); nearest 808 units |
+| 82 | c3a2c | c3a2b | c3a2d | **no** | 0 | 0 |  | at the edge: func_wall, func_door, func_button, func_breakable; no way to: change level (aim 48 -1096 -1768; from 404 772 -2143, 4527 of 60087 places reachable, nearest 44 500 -2158); nearest 1643 units |
+| 83 | c3a2d | c3a2c | c4a1 | **no** | 0 | 0 |  | at the edge: func_door c3a2d_door3, func_door c3a2d_door3, func_recharge, func_healthcharger; no way to: touch trigger_once c4a1b (aim 1144 268 -236; from -60 -844 -749, 53322 of 56294 places reachable, nearest 1140 60 -256); nearest 209 units |
+| 84 | c4a1 | c3a2d | c4a2 | **no** | 0 | 0 |  | no way to: touch trigger_once  (aim -388 176 -52; from -4 2492 1552, 302820 of 425545 places reachable, nearest 36 1820 1664); nearest 2414 units |
+| 85 | c4a2 | c4a1 | c4a2a | yes | 4897 | 0 | door 5 | door web1g opens by itself or a scene: wait |
+| 86 | c4a2a | c4a2 | c4a2b | **no** | 0 | 0 |  | at the edge: func_wall, func_breakable web1e, func_breakable web1g, func_breakable web2; no way to: change level (aim -1140 1584 -420; from 740 -636 156, 86465 of 125007 places reachable, nearest -1140 1580 -648); nearest 228 units |
+| 87 | c4a2b | c4a2a | c4a1a | yes | 2067 | 1 | door 1, drop 4, jump 1 |  |
+| 88 | c4a1a | c4a2b | c4a1b | **no** | 0 | 0 |  | at the edge: func_wall, func_breakable, func_breakable, func_door sp_1; no way to: change level (aim 1782 -2038 724; from -164 -788 0, 304218 of 332407 places reachable, nearest 1348 -844 173); nearest 1385 units |
+| 89 | c4a1b | c4a1a | c4a1c | **no** | 0 | 0 |  | no way to: touch trigger_once c4a1c (aim -759 1508 196; from -636 -2940 80, 196 of 407343 places reachable, nearest -684 -2884 80); nearest 4394 units |
+| 90 | c4a1c | c4a1b | c4a1d | **no** | 0 | 0 |  | no way to: change level (aim 200 -2416 -552; from -1052 -428 -304, 196 of 85873 places reachable, nearest -996 -476 -304); nearest 2292 units |
+| 91 | c4a1d | c4a1c | c4a1e | yes | 5409 | 0 | crouch 36, drop 1, jump 2, lift 1 |  |
+| 92 | c4a1e | c4a1d | c4a1f | **no** | 0 | 0 |  | at the edge: func_platrot dn_3, func_breakable, func_breakable, func_platrot dn_1; no way to: touch trigger_once  (aim 1808 -1368 928; from 1484 -1492 -448, 107368 of 110215 places reachable, nearest 1260 -844 128); nearest 1102 units |
+| 93 | c4a1f | c4a1e | c4a3 | **no** | 0 | 0 |  | no way to: change level (aim 2198 -2345 924; from 684 -2588 -368, 280 of 276975 places reachable, nearest 764 -2532 -368); nearest 1939 units |
+| 94 | c4a3 | c4a1f | c5a1 | **no** | 0 | 0 |  | no way to: change level (aim 1230 1822 3796; from 3044 -1652 -744, 1320 of 552820 places reachable, nearest 2884 -1532 -744); nearest 5882 units |
+| 95 | c1a2d | c1a2 | c1a2 | yes | 93 | 0 | crouch 10 |  |
+| 96 | c1a3a | c1a3b | c1a3d | yes | 7381 | 2 | door 13, drop 2, jump 3, lift 2 |  |
+| 97 | c1a3b | c1a3a | c1a3c | **no** | 0 | 0 |  | at the edge: func_ladder, func_wall, func_wall, func_breakable; no way to: change level (aim -928 -1580 368; from 188 -900 640, 935176 of 955801 places reachable, nearest -932 -1572 576); nearest 208 units |
+| 98 | c1a3c | c1a3b | c1a3 | yes | 1827 | 1 | door 6, drop 1, jump 1 |  |
+| 99 | c1a3d | c1a3a | c1a3 | yes | 2849 | 1 | door 11, drop 2, jump 4 |  |
+| 100 | c2a2b2 | c2a2a | c2a2a | yes | 307 | 0 |  |  |
+| 101 | c2a2h | c2a2g | c2a2g | yes | 0 | 0 |  | the level change is fired by the map itself: wait |
+| 102 | c3a2f | c3a2c | c3a2c | yes | 412 | 0 | climb 1 |  |
+| 103 | c5a1 | c4a3 | c4a3 | yes | 16 | 0 |  |  |
