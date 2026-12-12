@@ -773,12 +773,9 @@ mod image {
         let Some((c, start)) = card.as_mut() else {
             return;
         };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
+        let Some((kept, freed)) = claims_kept(c, *start) else {
             return;
         };
-        let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
-        let freed = vol.node_recover().ok();
         if kept != Some(0) || freed != Some(0) {
             let _ = writeln!(
                 RunLog,
@@ -787,6 +784,19 @@ mod image {
                 freed.map_or(-1, i64::from)
             );
         }
+    }
+
+    /// [`keep_claims`]'s card work, its volume in this frame alone and the
+    /// log's formatting in the caller's: together they had put Today's
+    /// deepest call path over its stack line (`cargo xtask stacks`,
+    /// 2026-12-12). `None` when the card won't mount.
+    #[inline(never)]
+    #[optimize(size)]
+    fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Option<u32>)> {
+        rp_hal_x51v::cardsink::settle_sd();
+        let mut vol = AnyVolume::mount(&mut *c, start).ok()?;
+        let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
+        Some((kept, vol.node_recover().ok()))
     }
 
     /// The recording on after the game (R570, [`rec_into_game`]): the
@@ -5250,43 +5260,27 @@ mod image {
                     }
                 }
             }
-            SnapStep::Stage(len, key) => {
-                rp_hal_x51v::cardsink::settle_sd();
-                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
-                    rp_today::cardread::with(|scratch| {
-                        vol.stage(rp_today::snap::FILE, len, scratch)
-                    })
-                });
-                match got {
-                    Ok(st) => *step = SnapStep::Pieces(st, 0, len, key),
-                    Err(e) => {
-                        let _ = writeln!(RunLog, "icons: R706 not kept ({})", e.name());
-                    }
+            SnapStep::Stage(len, key) => match snap_card(c, *start, SnapCard::Stage(len)) {
+                Ok(Some(st)) => *step = SnapStep::Pieces(st, 0, len, key),
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = writeln!(RunLog, "icons: R706 not kept ({})", e.name());
                 }
-            }
+            },
             SnapStep::Pieces(st, at, len, key) => {
                 let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
                 let from = at as usize * 512;
-                rp_hal_x51v::cardsink::settle_sd();
-                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
-                    vol.stage_write(&st, at, &buf[from..from + n as usize * 512])
-                });
-                match got {
-                    Ok(()) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
-                    Ok(()) => *step = SnapStep::Commit(st, len, key),
+                let piece = &buf[from..from + n as usize * 512];
+                match snap_card(c, *start, SnapCard::Piece(&st, at, piece)) {
+                    Ok(_) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
+                    Ok(_) => *step = SnapStep::Commit(st, len, key),
                     Err(e) => {
                         let _ = writeln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
                     }
                 }
             }
             SnapStep::Commit(st, len, key) => {
-                rp_hal_x51v::cardsink::settle_sd();
-                let got = AnyVolume::mount(&mut *c, *start).and_then(|mut vol| {
-                    rp_today::cardread::with(|scratch| {
-                        vol.commit(rp_today::snap::FILE, st, scratch)
-                    })
-                });
-                match got {
+                match snap_card(c, *start, SnapCard::Commit(st)) {
                     Ok(_) => {
                         // the buffer is the file kept: served from again
                         (*key_now, *len_now) = (Some(key), len);
@@ -5301,6 +5295,40 @@ mod image {
                     }
                 }
             }
+        }
+    }
+
+    /// One card step of [`snap_write`]'s.
+    enum SnapCard<'a> {
+        /// The file's room made (its bytes).
+        Stage(usize),
+        /// A piece written at a sector of the room.
+        Piece(&'a rp_fat::Staged, u32, &'a [u8]),
+        /// The room linked as the file.
+        Commit(rp_fat::Staged),
+    }
+
+    /// A card step of [`snap_write`]'s, the volume mounted in this frame
+    /// alone (inlined, each step's volume took its own stack: a 4,704 B
+    /// frame, over the stack rule's 4 KiB, 2026-12-12). The stage's
+    /// result when staging; `None` otherwise.
+    #[inline(never)]
+    #[optimize(size)]
+    fn snap_card(
+        c: &mut Card,
+        start: u32,
+        what: SnapCard<'_>,
+    ) -> Result<Option<rp_fat::Staged>, rp_fat::Error> {
+        rp_hal_x51v::cardsink::settle_sd();
+        let mut vol = AnyVolume::mount(&mut *c, start)?;
+        match what {
+            SnapCard::Stage(len) => rp_today::cardread::with(|scratch| {
+                vol.stage(rp_today::snap::FILE, len, scratch).map(Some)
+            }),
+            SnapCard::Piece(st, at, data) => vol.stage_write(st, at, data).map(|()| None),
+            SnapCard::Commit(st) => rp_today::cardread::with(|scratch| {
+                vol.commit(rp_today::snap::FILE, st, scratch).map(|_| None)
+            }),
         }
     }
 
@@ -8780,9 +8808,10 @@ mod image {
                 }
                 // The desktop's arrangement changed (an icon moved, its
                 // widget or size): kept with the settings.
-                let mut b = [0u8; rp_app::desktop::KEEP];
-                if let Some(n) = shell.desk_kept(&mut b) {
-                    sys.desk.b = b;
+                // written in place (it writes only when it returns a
+                // length): no 256-byte copy in main's frame, which sits
+                // under every deepest call path (`cargo xtask stacks`)
+                if let Some(n) = shell.desk_kept(&mut sys.desk.b) {
                     sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
                     sys.save = true;
                 }
