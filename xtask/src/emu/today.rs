@@ -145,6 +145,15 @@ pub(crate) fn today_screens(
                 within
             ));
         }
+        // R726: a word a key drawn after it partly covers
+        if let Some((ink, key, text)) = rp_app::kit::covered_text(&frame) {
+            CLIPPED.lock().unwrap().push(format!(
+                "\"{}\" at {:?} under a key at {:?}",
+                String::from_utf8_lossy(text),
+                ink,
+                key
+            ));
+        }
         if let Some(i) = frame.fill_through_panel() {
             THROUGH
                 .lock()

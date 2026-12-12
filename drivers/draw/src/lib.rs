@@ -891,6 +891,14 @@ impl Cmd {
 /// How far a text run's bounds reach past its line box.
 const TEXT_MARGIN: u16 = 4;
 
+/// The tallest ink a word's glow is drawn under (px). A display numeral's
+/// strokes (Weather's 72°: 6 px and more) read on the glass by themselves,
+/// and its glow, its ink box, read as a dark box behind it (R733, the
+/// owner's photo on kit os-0020); Windows 7 glowed captions, never its
+/// gadgets' big numerals. The contrast test holds every word over every
+/// wallpaper either way.
+pub const GLOW_MAX_INK: i32 = 32;
+
 /// The pieces of one word's glow ([`glow_plate`]): at most nine.
 pub type GlowPieces = [(Rect, Argb); 9];
 
@@ -922,6 +930,9 @@ pub fn glow_plate(
     let Some((l, r, top, bot)) = font.ink(text) else {
         return 0;
     };
+    if bot - top > GLOW_MAX_INK {
+        return 0;
+    }
     let (x, b) = (i32::from(x), i32::from(baseline));
     // the word's lightness (Rec. 601's weights in eighths)
     let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;

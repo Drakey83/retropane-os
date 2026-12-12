@@ -3052,14 +3052,66 @@ fn weathers_band_menu_is_every_apps_with_its_own_rows_and_closes_as_theirs() {
     assert!(!s.weather_menu, "Home closes it");
 }
 
-/// The kit's clipped-text check on a shell frame (R469), as words.
+/// The kit's clipped-text checks on a shell frame (R469, R726), as words:
+/// a text past what holds it, or one a key drawn after it partly covers.
 fn kit_clip(f: &Frame) -> Option<String> {
-    rp_app::kit::clipped_text(f).map(|(ink, within, t)| {
-        format!(
-            "{:?} at {ink:?} past {within:?}",
-            String::from_utf8_lossy(t)
-        )
-    })
+    rp_app::kit::clipped_text(f)
+        .map(|(ink, within, t)| {
+            format!(
+                "{:?} at {ink:?} past {within:?}",
+                String::from_utf8_lossy(t)
+            )
+        })
+        .or_else(|| {
+            rp_app::kit::covered_text(f).map(|(ink, key, t)| {
+                format!(
+                    "{:?} at {ink:?} under a key at {key:?}",
+                    String::from_utf8_lossy(t)
+                )
+            })
+        })
+}
+
+#[test]
+fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
+    // R726 (the owner's photo, kit os-0020): "2 devices found: tap one
+    // above to pa.." ran under its FIND key.
+    let key = Rect::new(300, 200, 132, 34);
+    let mut f = Frame::new();
+    f.text(
+        20,
+        222,
+        &FONT,
+        0xFFFF_FFFF,
+        b"2 devices found: tap one above to pair them now please",
+    );
+    f.push(Cmd::Panel {
+        r: key,
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    let (_, at, t) = rp_app::kit::covered_text(&f).expect("under the key");
+    assert_eq!((at, &t[..2]), (key, &b"2 "[..]));
+    // the key's own word, drawn on it: whole inside, passes; a word
+    // beside it passes
+    let mut f = Frame::new();
+    f.text(20, 222, &FONT, 0xFFFF_FFFF, b"Find");
+    f.push(Cmd::Panel {
+        r: key,
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    f.text(340, 222, &FONT, 0xFFFF_FFFF, b"FIND");
+    assert!(rp_app::kit::covered_text(&f).is_none());
+    // a menu (taller than a key) over words is a layer, not a key
+    let mut f = Frame::new();
+    f.text(20, 222, &FONT, 0xFFFF_FFFF, b"Under a menu");
+    f.push(Cmd::Panel {
+        r: Rect::new(60, 150, 300, 200),
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    assert!(rp_app::kit::covered_text(&f).is_none());
 }
 
 #[test]
@@ -6972,39 +7024,6 @@ fn start_is_tapped_over_the_carousel() {
     assert!(s.menu_open, "and Start opened");
 }
 
-#[test]
-fn the_d_pad_past_todays_last_target_opens_the_carousel_both_ways() {
-    // D-pad and stylus everywhere (the owner, 2026-12-03): the swipe's
-    // carousel by the keys too, Right toward Games, Left toward System.
-    for (k, focus) in [(Key::Right, 1usize), (Key::Left, 7)] {
-        let mut s = shell(true);
-        s.use_programs(true);
-        let mut t = 10_000;
-        s.tick(t);
-        let mut opened = false;
-        for _ in 0..40 {
-            s.input(Input::Key(k));
-            if s.carousel_view().is_some() {
-                opened = true;
-                break;
-            }
-        }
-        assert!(opened, "{k:?} never left Today's targets");
-        for _ in 0..40 {
-            t += 16;
-            s.tick(t);
-        }
-        let v = s.carousel_view().unwrap();
-        assert_eq!((v.pull, v.focus), (1.0, focus), "{k:?}");
-        s.input(Input::Key(Key::Home));
-        for _ in 0..40 {
-            t += 16;
-            s.tick(t);
-        }
-        assert!(s.carousel_view().is_none());
-    }
-}
-
 /// A ring page as a program (its title one of `RING_PAGES`).
 struct RingPage(&'static str);
 impl rp_app::Program for RingPage {
@@ -7200,16 +7219,10 @@ fn a_page_swooped_into_opens_in_place_and_keeps_its_orb() {
     let mut t = 10_000;
     s.tick(t);
     let _ = drawn(&mut s);
-    s.input(Input::Key(Key::Right));
-    let mut opened = false;
-    for _ in 0..40 {
-        s.input(Input::Key(Key::Right));
-        if s.carousel_view().is_some() {
-            opened = true;
-            break;
-        }
-    }
-    assert!(opened);
+    // lifted with Games in the glow (the swipe's way; the D-pad turns
+    // straight to the card, R730)
+    s.open_place(rp_app::system::Place::Ring(1));
+    assert!(s.carousel_view().is_some());
     run_frames(&mut s, &mut t, 40);
     s.input(Input::Key(Key::Enter));
     assert_eq!(
@@ -7376,12 +7389,7 @@ fn the_carousel_s_stage_is_each_look_s_own() {
         let mut t = 10_000;
         s.tick(t);
         let _ = drawn(&mut s);
-        for _ in 0..40 {
-            s.input(Input::Key(Key::Right));
-            if s.carousel_view().is_some() {
-                break;
-            }
-        }
+        s.open_place(rp_app::system::Place::Ring(1));
         assert!(s.carousel_view().is_some());
         run_frames(&mut s, &mut t, 20);
         let mut f = Frame::new();
@@ -8108,22 +8116,23 @@ fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
 /// (its swipe or the D-pad past its side) lifts it with its card in the
 /// glow.
 #[test]
-fn left_and_right_lift_the_carousel_from_today_and_from_a_page() {
-    for (k, focus) in [(Key::Right, 1usize), (Key::Left, 7)] {
+fn left_and_right_turn_to_the_card_beside_and_a_page_s_swipe_lifts_the_carousel() {
+    // The D-pad past Today's side: straight to the card beside, Games on
+    // the right, System on the left (R730, the owner 2026-12-11: "pushing
+    // left and right out of the screen should just switch to a different
+    // card"), no carousel and not the focus on Start.
+    for (k, page) in [(Key::Right, 0u8), (Key::Left, 6)] {
+        let mut want = shell(true);
+        want.use_programs(true);
+        want.tick(10_000);
+        let want = want.open_place(rp_app::system::Place::Page(page));
+        assert_ne!(want, Action::Nothing);
         let mut s = shell(true);
         s.use_programs(true);
         s.tick(10_000);
         assert_eq!(s.screen(), Screen::Today);
-        s.input(Input::Key(k));
-        let mut t = 10_000;
-        for _ in 0..40 {
-            t += 16;
-            s.tick(t);
-        }
-        let v = s
-            .carousel_view()
-            .expect("the carousel, not the focus on Start");
-        assert_eq!(v.focus, focus, "{k:?}");
+        assert_eq!(s.input(Input::Key(k)), want, "{k:?}");
+        assert!(s.carousel_view().is_none(), "{k:?}: no carousel");
     }
     let mut s = shell(true);
     s.use_programs(true);
@@ -8438,4 +8447,167 @@ fn the_standby_face_shows_the_skys_glyph_and_the_temperature_once_a_forecast_cam
         (false, false),
         "the built-in sample isn't the sky outside"
     );
+}
+
+/// R724 (the owner, kit os-0020: "there are no pop up menus that tell you
+/// in real time what the wifi/bt button is doing"): each radio step said
+/// in the OS's notice as it starts and as it ends, a step under way kept up
+/// until its result, a note repeated said nothing, and a bonded device
+/// heard during a search never called "no answer".
+#[test]
+fn the_radios_steps_are_told_as_they_happen_and_only_once() {
+    use rp_app::radio::{Ask, Kind, Note};
+    let mut s = shell(false);
+    s.tick(1000);
+    let words = |s: &Shell| s.radio_words().map(<[u8]>::to_vec);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let head = |connected| Note::Found {
+        id: 0x80,
+        name,
+        len: 3,
+        kind: Kind::Headset,
+        paired: true,
+        connected,
+    };
+    // the radios as first told: nothing said
+    s.radio_note(Note::Radios {
+        wifi: false,
+        bt: false,
+    });
+    assert_eq!(words(&s), None);
+    s.radio_asked(Ask::Power(true));
+    assert_eq!(words(&s).as_deref(), Some(&b"Bluetooth: turning on..."[..]));
+    // still up past a result's two and a half seconds: it takes time
+    assert_eq!(s.tick(4000), s.tick(4000));
+    assert!(words(&s).is_some(), "a step under way stays up");
+    s.radio_note(Note::Radios {
+        wifi: false,
+        bt: true,
+    });
+    assert_eq!(words(&s).as_deref(), Some(&b"Bluetooth on"[..]));
+    // told again as a program opens: nothing new
+    s.radio_note(Note::Radios {
+        wifi: false,
+        bt: true,
+    });
+    assert_eq!(words(&s).as_deref(), Some(&b"Bluetooth on"[..]));
+    // a search, the bonded headset heard during it: no "no answer"
+    s.radio_note(head(false));
+    s.radio_asked(Ask::Search);
+    s.radio_note(head(false));
+    assert_eq!(
+        words(&s).as_deref(),
+        Some(&b"Bluetooth: looking for devices..."[..])
+    );
+    s.radio_note(Note::SearchDone);
+    assert_eq!(words(&s).as_deref(), Some(&b"Bluetooth: search done"[..]));
+    // a connection by name, then its result
+    s.radio_asked(Ask::Connect(0x80));
+    assert_eq!(words(&s).as_deref(), Some(&b"Connecting to A50..."[..]));
+    s.radio_note(head(true));
+    assert_eq!(words(&s).as_deref(), Some(&b"A50 connected"[..]));
+    // told again connected: nothing new; then dropped
+    s.radio_note(head(true));
+    assert_eq!(words(&s).as_deref(), Some(&b"A50 connected"[..]));
+    s.radio_note(head(false));
+    assert_eq!(words(&s).as_deref(), Some(&b"A50 disconnected"[..]));
+    // a connection that never came: said, not left "connecting"
+    s.radio_asked(Ask::Connect(0x80));
+    s.radio_note(head(false));
+    assert_eq!(words(&s).as_deref(), Some(&b"A50: no answer"[..]));
+    // a fixed notice afterwards is its own words again
+    s.radio_note(Note::Radios {
+        wifi: true,
+        bt: true,
+    });
+    assert_eq!(words(&s).as_deref(), Some(&b"Wi-Fi on"[..]));
+}
+
+/// R724: a network joined is said once; told again as each program opens,
+/// or known from the radios' state, it says nothing.
+#[test]
+fn a_wifi_join_is_said_once() {
+    use rp_app::radio::Note;
+    let mut s = shell(false);
+    s.tick(1000);
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    let joined = Note::WifiJoined {
+        name,
+        len: 4,
+        addr: [0; 4],
+    };
+    s.radio_note(joined);
+    assert_eq!(s.radio_words(), Some(&b"Wi-Fi: connected to Home"[..]));
+    s.tick(1000 + 5000);
+    assert_eq!(s.radio_words(), None, "gone after its time");
+    s.radio_note(joined);
+    assert_eq!(s.radio_words(), None, "told again: nothing said");
+}
+
+/// R733 (the owner's photo, kit os-0020: "behind the temp is messed up in
+/// weather"): a word's glow hugs small words and is never a box behind a
+/// big one: over every font the shell and its apps draw with, a word's
+/// glow is no piece taller than the limit plus its feather.
+#[test]
+fn no_glow_is_a_box_behind_big_text() {
+    // glowing fonts at the device's sizes: the caption's (a 20 px glyph)
+    // up to Weather's hero (its 72 px digits, BIG_GLOW's 101 px line)
+    static TALL: [Glyph; 0xB1 - 0x20] = [Glyph {
+        w: 40,
+        h: 72,
+        left: 0,
+        top: 72,
+        advance: 44,
+        cover: &[255; 40 * 72],
+        sub: 0,
+    }; 0xB1 - 0x20];
+    static SMALL: [Glyph; 0xB1 - 0x20] = [Glyph {
+        w: 10,
+        h: 20,
+        left: 0,
+        top: 20,
+        advance: 12,
+        cover: &[255; 10 * 20],
+        sub: 0,
+    }; 0xB1 - 0x20];
+    let font = |glyphs: &'static [Glyph], line| Font {
+        line,
+        ascent: line - 4,
+        first: 0x20,
+        glyphs,
+        glow: None,
+        glows: true,
+    };
+    let (big, small) = (font(&TALL, 101), font(&SMALL, 24));
+    let mut out = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
+    assert!(
+        rp_draw::glow_plate(40, 200, &small, 0xFFFF_FFFF, b"SEATTLE", &mut out) > 0,
+        "a caption keeps its glow"
+    );
+    let s = shell(false);
+    let f = s.program_fonts();
+    for (name, font) in [
+        ("ui", f.ui),
+        ("label", f.label),
+        ("big", f.big),
+        ("num", f.num),
+        ("title", f.title),
+        ("the hero's", &big),
+        ("a caption's", &small),
+    ] {
+        for word in [&b"72\xb0"[..], b"Partly cloudy", b"SEATTLE", b"12:00 PM"] {
+            let mut out = [(rp_draw::Rect::new(0, 0, 0, 0), 0); 9];
+            let n = rp_draw::glow_plate(40, 200, font, 0xFFFF_FFFF, word, &mut out);
+            for (r, _) in &out[..n] {
+                assert!(
+                    i32::from(r.h) <= rp_draw::GLOW_MAX_INK + 10,
+                    "{name}: a glow piece {} px tall behind {:?}",
+                    r.h,
+                    core::str::from_utf8(word)
+                );
+            }
+        }
+    }
 }

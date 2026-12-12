@@ -773,6 +773,62 @@ pub fn row_words(
     }
 }
 
+/// The first text of `f` a key drawn after it partly covers (R726: the
+/// owner's photo, kit os-0020, "the UI is broken with text clipping": a
+/// row's line ran under its FIND key, cut to "tap one above to pa.."):
+/// its ink, the key and its bytes. A key is a panel no bigger than a
+/// row's (56 px tall, 240 wide: a menu or a card over the words is a
+/// layer, not a key); its own word lies wholly inside it. `None` when no
+/// key sits on a word. The host checks of every app screen call it, with
+/// [`clipped_text`].
+#[must_use]
+pub fn covered_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
+    let mut words = [(Rect::new(0, 0, 0, 0), None::<rp_draw::TextRef>); 96];
+    let mut n = 0;
+    let mut clip = Rect::new(0, 0, W, crate::H);
+    for c in f.cmds() {
+        match *c {
+            Cmd::Clip { r } | Cmd::Moving { r, .. } => clip = r,
+            Cmd::Text {
+                x,
+                baseline,
+                font,
+                text,
+                ..
+            } => {
+                let Some((l, r, t, b)) = font.ink(f.text_of(text)) else {
+                    continue;
+                };
+                let (x, y) = (i32::from(x), i32::from(baseline));
+                let (x0, y0) = ((x + l).max(0), (y + t).max(0));
+                let ink = Rect::new(
+                    x0 as u16,
+                    y0 as u16,
+                    (x + r - x0).max(0) as u16,
+                    (y + b - y0).max(0) as u16,
+                )
+                .intersect(&clip);
+                if !ink.is_empty() && n < words.len() {
+                    words[n] = (ink, Some(text));
+                    n += 1;
+                }
+            }
+            Cmd::Panel { r, .. } if r.h <= 56 && r.w <= 240 => {
+                let key = r.intersect(&clip);
+                for &(ink, text) in &words[..n] {
+                    let meets = !ink.intersect(&key).is_empty();
+                    let held = ink.intersect(&key) == ink;
+                    if let (true, false, Some(t)) = (meets, held, text) {
+                        return Some((ink, r, f.text_of(t)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The first text of `f` drawn past what holds it (R469: "a lot of
 /// clipping", the owner 2026-12-03): its ink (from the font's glyph masks),
 /// the box it overflows and its bytes. A text's box is the last panel or
@@ -1125,17 +1181,26 @@ pub fn paint_gloss_disc(px: &mut [Argb], size: u16, fill: Argb) {
                 px[(y * s + x) as usize] = 0;
                 continue;
             }
-            // Top to foot: lit, the colour, shaded; a bright cap above the
-            // middle (the gel highlight).
+            // Top to foot: lit, the colour, gently shaded; the gel's
+            // highlight a soft glow over the top that fades to nothing
+            // (R732: its cap ended in a hard line across the middle and
+            // the foot was shaded 27% to black, so on the X51v a swatch
+            // read as two colours split by a dark band; a swatch is its
+            // colour, whole: the middle third is the fill itself).
             let v = y * 256 / s;
-            let mut c = if v < 128 {
-                mix(fill, 0xFFFF_FFFF, ((128 - v) * 90 / 128) as u8)
+            let mut c = if v < 96 {
+                mix(fill, 0xFFFF_FFFF, ((96 - v) * 60 / 96) as u8)
+            } else if v > 160 {
+                mix(fill, 0xFF00_0000, ((v - 160) * 36 / 96) as u8)
             } else {
-                mix(fill, 0xFF00_0000, ((v - 128) * 70 / 128) as u8)
+                fill
             };
-            let cap = (dx * dx / 2 + (dy + s * 4) * (dy + s * 4)) < (s * 5) * (s * 5) && dy < -s;
-            if cap {
-                c = mix(c, 0xFFFF_FFFF, 46);
+            // the glow: an ellipse over the top quarter, strongest at its
+            // centre, nothing at its edge
+            let (gx, gy) = (dx, dy + s * 4);
+            let e = (gx * gx / 4 + gy * gy) / (s * s).max(1);
+            if e < 16 {
+                c = mix(c, 0xFFFF_FFFF, ((16 - e) * 4) as u8);
             }
             // A thin dark rim.
             if r - d < 20 {
@@ -1847,5 +1912,50 @@ mod clip_tests {
         });
         f.text(30, 205, &FONT, TEXT, b"Half");
         assert!(clipped_text(&f).is_none());
+    }
+}
+
+/// R732 (the owner's photo, kit os-0020: "Color icons are messed up in
+/// notes"): a swatch disc reads as its colour, whole: down its middle no
+/// step between two pixels is a hard edge, and its centre is the fill.
+#[cfg(test)]
+mod swatch_tests {
+    extern crate std;
+    use super::paint_gloss_disc;
+
+    #[test]
+    fn a_swatch_disc_is_its_colour_with_no_band_across_it() {
+        for fill in [
+            0xFF1F_5FD0u32,
+            0xFFD0_2F2F,
+            0xFF2F_A04F,
+            0xFFE0_8A1F,
+            0xFF20_2020,
+        ] {
+            for size in [40u16, 64] {
+                let s = usize::from(size);
+                let mut px = std::vec![0u32; s * s];
+                paint_gloss_disc(&mut px, size, fill);
+                let ch = |c: u32, k: u32| ((c >> k) & 0xFF) as i32;
+                let x = s / 2;
+                for y in 3..s - 4 {
+                    let (a, b) = (px[y * s + x], px[(y + 1) * s + x]);
+                    for k in [0, 8, 16] {
+                        let step = (ch(a, k) - ch(b, k)).abs();
+                        assert!(
+                            step <= 12,
+                            "{fill:08x} at {size}: a step of {step} at row {y}"
+                        );
+                    }
+                }
+                let c = px[(s / 2) * s + x];
+                for k in [0, 8, 16] {
+                    assert!(
+                        (ch(c, k) - ch(fill, k)).abs() <= 6,
+                        "{fill:08x} at {size}: the centre {c:08x} isn't the fill"
+                    );
+                }
+            }
+        }
     }
 }

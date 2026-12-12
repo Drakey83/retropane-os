@@ -462,6 +462,29 @@ fn hero_sample(h: rp_app_wireless::Hero, bt: bool) -> rp_app_wireless::Wireless 
 
 /// A page of the Wireless app (Bluetooth's or Wi-Fi's) at 72% signal: the headphones the one Bluetooth link (the
 /// X51v's radio holds one), Wi-Fi joined at -61 dBm.
+/// The bonded headset as the OS tells it (R724's mock-ups).
+fn headset_note(connected: bool) -> rp_app::radio::Note {
+    let mut name = [0u8; 32];
+    name[..9].copy_from_slice(b"Jabra 45h");
+    rp_app::radio::Note::Found {
+        id: 0x80,
+        name,
+        len: 9,
+        kind: rp_app::radio::Kind::Headset,
+        paired: true,
+        connected,
+    }
+}
+
+/// The radios on and the headset known, not connected (R724).
+fn radio_steps(s: &mut rp_shell::Shell) {
+    s.radio_note(rp_app::radio::Note::Radios {
+        wifi: true,
+        bt: true,
+    });
+    s.radio_note(headset_note(false));
+}
+
 fn signal_sample(bt: bool) -> rp_app_wireless::Wireless {
     use rp_app_wireless::{Dev, Kind};
     let mut w = hero_sample(rp_app_wireless::Hero::Gauge, bt);
@@ -1495,6 +1518,35 @@ fn base_apps() -> Vec<Mock> {
             name: "signal-ring-bt",
             what: "The Bluetooth hero (the owner's pick, Ring): the same well and ring, the Bluetooth symbol inside",
             prepare: Box::new(|s| open(s, signal_sample(true))),
+        },
+        // R724 (the owner, kit os-0020: "there are no pop up menus that
+        // tell you in real time what the wifi/bt button is doing"): the
+        // radios' steps in the OS's notice, on Today and over an app.
+        Mock {
+            name: "r724-today-connecting",
+            what: "Today: a CONNECT tapped, the notice says the step by name as it starts",
+            prepare: Box::new(|s| {
+                radio_steps(s);
+                s.radio_asked(rp_app::radio::Ask::Connect(0x80));
+            }),
+        },
+        Mock {
+            name: "r724-wireless-connected",
+            what: "Wireless open: the headset's stream opened, the notice says it connected",
+            prepare: Box::new(|s| {
+                open(s, signal_sample(true));
+                radio_steps(s);
+                s.radio_asked(rp_app::radio::Ask::Connect(0x80));
+                s.radio_note(headset_note(true));
+            }),
+        },
+        Mock {
+            name: "r724-wireless-turning-on",
+            what: "Wireless open: the Bluetooth switch tapped, the notice says it is turning on until it is on",
+            prepare: Box::new(|s| {
+                open(s, signal_sample(true));
+                s.radio_asked(rp_app::radio::Ask::Power(true));
+            }),
         },
         // R705: the states of the owner's photos (kit os-0018, 2026-12-11):
         // scrolled, so a card cut at the list's top shows whether it is

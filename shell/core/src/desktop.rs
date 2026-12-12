@@ -648,6 +648,12 @@ impl Shell {
 
     /// The notice's words now (a named "Not yet" written out).
     pub(crate) fn notice_words(&self, n: &'static str, out: &mut [u8; 40]) -> usize {
+        // the radios' step (R724)
+        if let Some(w) = self.radio_words() {
+            let k = w.len().min(40);
+            out[..k].copy_from_slice(&w[..k]);
+            return k;
+        }
         if !self.notice_not_yet || n != "Not yet" {
             let k = n.len().min(40);
             out[..k].copy_from_slice(&n.as_bytes()[..k]);

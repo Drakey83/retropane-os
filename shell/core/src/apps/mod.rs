@@ -530,7 +530,10 @@ impl Shell {
     /// Wireless app's switch, search and pairing), taken: the OS's radio
     /// service does it in its own loop and answers by [`Shell::radio_note`].
     pub fn take_radio_ask(&mut self) -> Option<rp_app::radio::Ask> {
-        rp_app::radio::take_ask(&mut self.apps.radio)
+        let a = rp_app::radio::take_ask(&mut self.apps.radio)?;
+        // the step it starts told on whatever screen is up (R724)
+        self.radio_asked(a);
+        Some(a)
     }
 
     /// A program's Sound row tapped (R411 "tap to hear"): its tone once,

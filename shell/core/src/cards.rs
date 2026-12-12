@@ -68,6 +68,12 @@ impl Shell {
             return false;
         }
         self.radios = now;
+        // the network the OS is on is known, not news: a join is said by
+        // its note, as it happens (R724), never again by a state told
+        if let rp_app::radio::WifiNow::Joined { name, len, .. } = now.wifi {
+            let n = usize::from(len).min(name.len());
+            self.radio_net = Some(super::radio_notice::net_hash(&name[..n]));
+        }
         let shown = self.today_card() == TodayCard::Wireless;
         if shown {
             self.dirty(CALENDAR_PANEL);

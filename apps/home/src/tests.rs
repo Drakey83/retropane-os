@@ -285,17 +285,19 @@ fn every_page_s_every_target_is_reached_by_the_d_pad() {
 }
 
 #[test]
-fn the_d_pad_past_a_side_s_last_target_lifts_the_carousel() {
+fn the_d_pad_past_a_side_turns_straight_to_the_card_beside() {
     let mut p = on(GAMES);
     assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
     assert_eq!(p.focus(), Some(Hit::Play));
-    // Nothing right of Play: the carousel, the page on the right in the
-    // glow (R701), D-pad and stylus alike.
-    assert_eq!(
-        key(&mut p, Key::Right),
-        Reply::Open(Place::Ring(APPLICATIONS + 1))
-    );
-    assert_eq!(p.page(), GAMES);
+    // Nothing right of Play: straight to the card on the right (R730, the
+    // owner 2026-12-11; the stylus's swipe keeps the carousel, R701).
+    assert_eq!(key(&mut p, Key::Right), Reply::Redraw);
+    assert_eq!(p.page(), APPLICATIONS);
+    // Past the first card's left: Today.
+    let mut p = on(GAMES);
+    assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
+    assert_eq!(key(&mut p, Key::Left), Reply::Close);
+    let mut p = on(GAMES);
     // The softkeys still turn straight to the page they name.
     assert_eq!(key(&mut p, Key::SoftRight), Reply::Redraw);
     assert_eq!(p.page(), APPLICATIONS);

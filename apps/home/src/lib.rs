@@ -529,7 +529,7 @@ impl Pages {
         Reply::Redraw
     }
 
-    /// A sideways swipe or the D-pad past a side (R701): the carousel
+    /// A sideways swipe (R701; the D-pad turns straight, R730): the carousel
     /// lifted with the page beside in the glow (Today past either end),
     /// Today's way on every page; the softkeys, named for the pages
     /// beside, still turn straight to them.
@@ -646,10 +646,13 @@ impl Pages {
                     return Reply::Redraw;
                 }
                 match k {
-                    // Past the last thing on a side: the carousel, the
-                    // page beside in the glow (R701).
-                    Key::Left => self.ring(-1),
-                    Key::Right => self.ring(1),
+                    // Past the last thing on a side: straight to the card
+                    // beside, Today past either end (R730, the owner,
+                    // 2026-12-11: "pushing left and right out of the
+                    // screen should just switch to a different card"; the
+                    // stylus's swipe still lifts the carousel).
+                    Key::Left => self.turn(-1),
+                    Key::Right => self.turn(1),
                     _ => Reply::Nothing,
                 }
             }

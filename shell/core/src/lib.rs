@@ -43,6 +43,7 @@ pub mod panel;
 mod panel_art;
 pub mod pointer;
 pub mod prog_map;
+pub mod radio_notice;
 pub mod recorder;
 pub mod shade;
 mod standby;
@@ -1268,6 +1269,17 @@ pub struct Shell {
     pressed: Option<Target>,
     time: Time,
     notice: Option<(&'static str, u32)>,
+    /// The radios' step in the notice (R724: its words are made, not a
+    /// fixed text; the notice's own text is empty while they show).
+    radio_words: [u8; radio_notice::WORDS],
+    radio_len: u8,
+    /// The step under way the radio's notice tells (it ends on its result).
+    radio_busy: Option<radio_notice::Busy>,
+    /// The radios as last told (only a change is said).
+    radio_seen: Option<(bool, bool)>,
+    /// The network last said joined (its name's hash: told again as each
+    /// program opens, said once).
+    radio_net: Option<u32>,
     /// The battery as last read (R707), `None` until the first reading.
     battery: Option<Battery>,
     /// The low-battery notice given (again only after the dock's power or
@@ -1652,6 +1664,11 @@ macro_rules! shell_start {
             pressed: None,
             time: Time::default(),
             notice: None,
+            radio_words: [0; radio_notice::WORDS],
+            radio_len: 0,
+            radio_busy: None,
+            radio_seen: None,
+            radio_net: None,
             battery: None,
             battery_warned: false,
             now: 0,
@@ -4357,6 +4374,7 @@ impl Shell {
     /// answers. Nothing open: dropped (the service stops by itself).
     #[inline(never)]
     pub fn radio_note(&mut self, n: rp_app::radio::Note) {
+        self.radio_heard(n);
         self.keep_device(n);
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let reply = {
@@ -5288,9 +5306,19 @@ impl Shell {
                     && self.programs
                     && self.focus.is_none_or(|f| self.neighbour(f, k).is_none())
                 {
+                    // Straight to the card beside, Games on the right,
+                    // System on the left (R730, the owner, 2026-12-11:
+                    // "swiping left and right with the stylus should make
+                    // the os go in carosel mode but ... pushing left and
+                    // right out of the screen should just switch to a
+                    // different card"): the swipe keeps the carousel.
                     self.set_focus(None);
-                    self.carousel = Some(carousel::Carousel::by_key(k == Key::Right, self.now));
-                    return self.carousel_out(carousel::Out::Moved);
+                    let last = rp_app::system::RING_PAGES.len() as u8 - 1;
+                    return self.open_place(rp_app::system::Place::Page(if k == Key::Right {
+                        0
+                    } else {
+                        last
+                    }));
                 }
                 let next = match self.focus {
                     None => Some(if self.menu_open {
@@ -6149,7 +6177,9 @@ impl Shell {
                     r: NOTICE,
                     color: NOTICE_BACK,
                 });
-                self.centred(f, NOTICE, H - 14, self.fonts.ui, TEXT, n.as_bytes());
+                let mut words = [0u8; 40];
+                let k = self.notice_words(n, &mut words);
+                self.centred(f, NOTICE, H - 14, self.fonts.ui, TEXT, &words[..k]);
             }
             return;
         }
