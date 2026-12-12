@@ -226,15 +226,22 @@ impl Uart {
     /// headset among them, sent by the CPU).
     pub fn take_tx(&mut self) -> Option<Tx> {
         self.flush_tx();
-        self.tx.take()
+        let t = self.tx.take();
+        self.uart.dma(false);
+        t
     }
 
     /// A sender kept from an earlier port given to this one, if it has
-    /// none (true when it sends by DMA now).
+    /// none (true when it sends by DMA now). The UART's DMA requests are
+    /// switched to match: a port set up without a sender has them off, and
+    /// a DMA send then waits for a request that never comes (kit os-0021,
+    /// R739: every Bluetooth start after the first sent nothing past TI's
+    /// first script command and failed after 5 s).
     pub fn give_tx(&mut self, kept: &mut Option<Tx>) -> bool {
         if self.tx.is_none() {
             self.tx = kept.take();
         }
+        self.uart.dma(self.tx.is_some());
         self.tx.is_some()
     }
 
