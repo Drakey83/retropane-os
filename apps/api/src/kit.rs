@@ -479,8 +479,11 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
 /// The large title band's height (design-language.md "The large title").
 pub const TITLE_BAND: u16 = 76;
 
-/// The rows of the title band's glass above its top, under the title bar
-/// (its rounded top corners never show).
+/// The rows of the title band's glass above its top. Its square top edge
+/// meets the title bar's: the rows above [`BAND_TOP`] are cut (R697: the
+/// owner's recording on kit os-0022 showed the tuck drawn over the title
+/// bar, the Start key's lower part under the band's glass, on every app;
+/// the bar isn't drawn after the band, so "tucked under" was never so).
 const BAND_TUCK: u16 = 14;
 
 /// R469, the owner's yes 2026-12-03 ("there isnt a universal app design
@@ -538,6 +541,11 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
     // flat gradient beside glass cards was "still not universal"): one
     // panel the screen's width, its top corners tucked under the title
     // bar, so its darkness, frost and streaks are every card's.
+    // Nothing of the band above the title bar's bottom, whatever clip the
+    // caller has set (a nested clip, put back after).
+    let outer = f.clip_now();
+    let under_bar = Rect::new(0, BAND_TOP, W, u16::MAX - BAND_TOP);
+    f.clip(Some(outer.intersect(&under_bar)));
     let _ = panel_at(
         f,
         cx,
@@ -567,6 +575,7 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
             fitted(f, x, b, font, c, t, room);
         }
     }
+    f.clip(Some(outer));
 }
 
 /// A slider: its track `t`, the part up to `v` (0-100) lit, a glass knob

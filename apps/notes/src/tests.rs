@@ -1265,3 +1265,47 @@ fn the_three_dot_menu_opens_a_notes_actions() {
     n.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(n.page, None);
 }
+
+/// R697 (the owner's recording, kits os-0022 and os-0023): no app's band
+/// draws over the title bar, whatever clip the app has set. The band's
+/// glass was tucked 14 rows above its top "under" the bar, but the bar is
+/// drawn first, so the glass covered the Start key's lower part in every
+/// app. Every command the band draws is checked with its clip.
+#[test]
+fn no_apps_band_draws_over_the_title_bar() {
+    let pim = Box::leak(Box::new(core::cell::RefCell::new(None)));
+    let cx = ctx(pim);
+    for clip in [None, Some(rp_draw::Rect::new(0, 0, 480, 640))] {
+        let mut f = Box::new(Frame::new());
+        f.clip(clip);
+        let y = rp_app::kit::large_title(
+            &mut f,
+            &cx,
+            rp_app::kit::BAND_TOP,
+            b"Weather",
+            b"Sunny",
+            0xFF33_99FF,
+        );
+        assert_eq!(y, rp_app::kit::BAND_TOP + rp_app::kit::TITLE_BAND);
+        let mut drawn = 0;
+        for (c, clip) in f.cmds_clipped() {
+            let r = match *c {
+                rp_draw::Cmd::Fill { r, .. } | rp_draw::Cmd::Panel { r, .. } => r,
+                _ => continue,
+            };
+            let seen = r.intersect(&clip);
+            if seen.w == 0 || seen.h == 0 {
+                continue;
+            }
+            drawn += 1;
+            assert!(
+                seen.y >= rp_app::kit::BAND_TOP,
+                "{c:?} shows from row {} in the title bar (clip {clip:?})",
+                seen.y
+            );
+        }
+        assert!(drawn > 0, "the band drew");
+        // and the app's own clip is given back after the band
+        assert_eq!(f.clip_now(), clip.unwrap_or(rp_draw::NO_CLIP));
+    }
+}

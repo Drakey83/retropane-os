@@ -9005,7 +9005,10 @@ fn the_wireless_button_shows_its_card() {
     s.tick(10_100);
     let f = drawn(&mut s);
     assert!(has(&f, b"WI-FI") && has(&f, b"BLUETOOTH"));
-    assert!(has(&f, b"ON") && !has(&f, b"OFF"), "each radio's state: both on");
+    assert!(
+        has(&f, b"ON") && !has(&f, b"OFF"),
+        "each radio's state: both on"
+    );
     assert!(s.notice().is_none(), "not said twice under the soft keys");
     s.set_radios(Now {
         wifi: WifiNow::Looking,
