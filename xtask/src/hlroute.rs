@@ -749,7 +749,40 @@ impl Nav {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(stops) = rides(s, e) {
+                        self.ride(e, &stops);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lift moves between every pair of a ride's stops: the floors beside
+    /// and under the platform's top at each stop.
+    fn ride(&mut self, e: usize, stops: &[(V3, V3)]) {
+        let sets: Vec<Vec<u32>> = stops
+            .iter()
+            .map(|&(lo, hi)| {
+                let top = hi[2];
+                let area = (
+                    [lo[0] - 32.0, lo[1] - 32.0, top - 40.0],
+                    [hi[0] + 32.0, hi[1] + 32.0, top + 40.0],
+                );
+                self.touching(area)
+                    .into_iter()
+                    .filter(|&i| (self.nodes[i as usize].feet - top).abs() <= 24.0)
+                    .collect()
+            })
+            .collect();
+        for (i, a) in sets.iter().enumerate() {
+            for b in sets.iter().skip(i + 1) {
+                for &x in a {
+                    for &y in b {
+                        self.link(x, y, Act::Lift(e));
+                        self.link(y, x, Act::Lift(e));
+                    }
+                }
             }
         }
     }
@@ -912,6 +945,62 @@ impl Nav {
             };
         }
         Some((act, cost))
+    }
+}
+
+/// A ride's stops (the platform's box at each): a `func_train` at each
+/// `path_corner` of its chain (Half-Life centres the train on the
+/// corner), a door that moves up or down and is wide enough to stand on
+/// (64 by 64 or more) at its two ends.
+fn rides(s: &dyn Space, e: usize) -> Option<Vec<(V3, V3)>> {
+    let ents = s.ents();
+    let ent = &ents[e];
+    let (lo, hi) = s.ent_box(e);
+    match ent.class() {
+        "func_train" => {
+            let o = ent.origin();
+            let (mlo, mhi) = (sub(lo, o), sub(hi, o));
+            let c = centre((mlo, mhi));
+            let mut stops = Vec::new();
+            let mut name = ent.get("target")?.to_string();
+            let mut seen = HashSet::new();
+            while seen.insert(name.clone()) && stops.len() < 32 {
+                let Some(pc) = ents.iter().find(|x| {
+                    x.get("targetname") == Some(name.as_str()) && x.class().starts_with("path_")
+                }) else {
+                    break;
+                };
+                let at = sub(pc.origin(), c);
+                stops.push((add(at, mlo), add(at, mhi)));
+                match pc.get("target") {
+                    Some(t) => name = t.to_string(),
+                    None => break,
+                }
+            }
+            (stops.len() >= 2).then_some(stops)
+        }
+        "func_door" => {
+            if hi[0] - lo[0] < 64.0 || hi[1] - lo[1] < 64.0 {
+                return None;
+            }
+            let up = match (ent.get("angle"), ent.v3("angles")) {
+                (Some("-1"), _) => true,
+                (Some("-2"), _) => false,
+                (_, Some(a)) if a[0] <= -89.0 => true,
+                (_, Some(a)) if a[0] >= 89.0 => false,
+                _ => return None,
+            };
+            let lip = ent
+                .get("lip")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let d = (hi[2] - lo[2] - lip).max(0.0) * if up { 1.0 } else { -1.0 };
+            Some(vec![
+                (lo, hi),
+                (add(lo, [0.0, 0.0, d]), add(hi, [0.0, 0.0, d])),
+            ])
+        }
+        _ => None,
     }
 }
 
@@ -1181,7 +1270,7 @@ fn target_for(s: &dyn Space, nav: &Nav, o: Opener) -> Option<Target> {
         Opener::Touch(e) => {
             let b = s.ent_box(e);
             Some(Target {
-                nodes: nav.touching(b).into_iter().collect(),
+                nodes: nav.touching(reachable(b)).into_iter().collect(),
                 aim: centre(b),
                 say: format!(
                     "touch {} {}",
@@ -1193,6 +1282,15 @@ fn target_for(s: &dyn Space, nav: &Nav, o: Opener) -> Option<Target> {
         }
         Opener::Auto => None,
     }
+}
+
+/// A trigger's box grown by what the player reaches without a floor
+/// under him there: a jump up, a dive or a duck down.
+fn reachable(b: (V3, V3)) -> (V3, V3) {
+    (
+        [b.0[0], b.0[1], b.0[2] - 48.0],
+        [b.1[0], b.1[1], b.1[2] + JUMP],
+    )
 }
 
 /// Route a map from `entry` (a point: the landmark's carried position or
@@ -1217,7 +1315,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
     let mut aim = [0.0; 3];
     for &e in exits {
         let b = s.ent_box(e);
-        exit_nodes.extend(nav.touching(b));
+        exit_nodes.extend(nav.touching(reachable(b)));
         aim = centre(b);
     }
     let mut targets = VecDeque::from([Target {
@@ -1468,6 +1566,12 @@ pub fn walk(
                     }
                 }
                 let Some(mut m) = found else { break };
+                // going back more than a few maps for a branch is not how
+                // the campaign is played: the walk ends, and the maps it
+                // never entered are said
+                if back_hops(&back, &m, &cur) > MAX_BACK {
+                    break;
+                }
                 let mut p = vec![m.clone()];
                 while let Some(b) = back.get(&m) {
                     if *b == cur {
@@ -1494,6 +1598,22 @@ pub fn walk(
         }
     }
     out
+}
+
+/// How far back the walk goes for a branch not yet seen (maps).
+const MAX_BACK: usize = 4;
+
+fn back_hops(back: &HashMap<String, String>, m: &str, cur: &str) -> usize {
+    let mut n = 0;
+    let mut m = m.to_string();
+    while let Some(b) = back.get(&m) {
+        n += 1;
+        if b == cur || n > 64 {
+            break;
+        }
+        m = b.clone();
+    }
+    n
 }
 
 /// Where the player enters `map` coming from `from`: his place in
@@ -1744,6 +1864,29 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
          through their own level changes).\n",
         rows.len(),
         names.len()
+    );
+    let entered: HashSet<&str> = rows.iter().map(|r| r.0.map.as_str()).collect();
+    let never: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !entered.contains(n))
+        .collect();
+    let with_route: HashSet<&str> = rows
+        .iter()
+        .filter(|r| r.1)
+        .map(|r| r.0.map.as_str())
+        .collect();
+    let _ = writeln!(
+        md,
+        "**{} of {} campaign maps have a route** (a visit that reaches its exit). Never \
+         entered by the walk: {}.\n",
+        with_route.len(),
+        names.len(),
+        if never.is_empty() {
+            "none".to_string()
+        } else {
+            never.join(", ")
+        }
     );
     let _ = writeln!(
         md,
@@ -2009,6 +2152,41 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Climb));
+    }
+
+    #[test]
+    fn a_train_lift_is_ridden() {
+        let mut b = room(false);
+        b.solid[0] = ([480.0, 0.0, 0.0], [1024.0, 512.0, 160.0]);
+        b.room.1[2] = 400.0;
+        b.ents[1] = ent(&[
+            ("classname", "trigger_changelevel"),
+            ("map", "next"),
+            ("mins", "900 0 160"),
+            ("maxs", "1024 512 300"),
+        ]);
+        // a 96-square platform 8 thick beside the ledge, built at the
+        // bottom; its corners: down (centre z 4) and up (centre z 156)
+        b.ents
+            .push(ent(&[("classname", "func_train"), ("target", "p1")]));
+        b.parts
+            .push((2, Kind::Wall, [384.0, 200.0, 0.0], [480.0, 296.0, 8.0]));
+        b.ents.push(ent(&[
+            ("classname", "path_corner"),
+            ("targetname", "p1"),
+            ("origin", "432 248 4"),
+            ("target", "p2"),
+        ]));
+        b.ents.push(ent(&[
+            ("classname", "path_corner"),
+            ("targetname", "p2"),
+            ("origin", "432 248 156"),
+            ("target", "p1"),
+        ]));
+        let nav = Nav::build(&b);
+        let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
+        assert!(r.reached, "{r:?}");
+        assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Lift(2)));
     }
 
     #[test]
