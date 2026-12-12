@@ -26,6 +26,7 @@ mod games_mockups;
 mod gate;
 mod hl_mockups;
 mod hlprep;
+mod hlroute;
 mod localart;
 mod lookcheck;
 mod measure;
@@ -315,6 +316,10 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
+  hl-route [map ...]  the campaign bot's routes (R737): each campaign
+            map's way from its entry to its exit, worked from its
+            collision hulls and trigger chains, into target/hl-route;
+            the summary into docs/reports/hl-campaign/routes.md
   hl-campaign build | run <tape> [tape ...] | report  the whole-campaign
             test (R734): the bench runner and modules (its own files in
             rp-bench), the owner's taped play replayed and timed on the
@@ -612,6 +617,7 @@ fn main() -> ExitCode {
         | "xash-os"
         | "xash-kit"
         | "hl-campaign"
+        | "hl-route"
         | "emu-xash-kit"
         | "xash-profile"
         | "emu-xash"
@@ -1276,6 +1282,8 @@ fn run_step(step: &str) -> Result {
             &args().nth(2).unwrap_or_default(),
             &args().skip(3).collect::<Vec<_>>(),
         ),
+        // R737: the campaign bot's routes, from the owner's maps
+        "hl-route" => hl_route(&args().skip(2).collect::<Vec<_>>()),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
@@ -2058,6 +2066,25 @@ fn build_runner_bench(libs: &Path) -> Result<PathBuf> {
         ],
     )?;
     Ok(arm_release(&workspace_root()).join("rp-port-runner"))
+}
+
+/// `cargo xtask hl-route [map ...]` (R737, the roadmap's 7h7): every
+/// campaign map's route for the campaign bot (xtask/src/hlroute.rs), the
+/// routes into target/hl-route, the summary into
+/// docs/reports/hl-campaign/routes.md (all maps only).
+fn hl_route(only: &[String]) -> Result {
+    let root = workspace_root();
+    let md = hlroute::run(&root, &hl_files()?.join("valve"), only)?;
+    if only.is_empty() {
+        let dir = root.join("docs").join("reports").join("hl-campaign");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let f = dir.join("routes.md");
+        std::fs::write(&f, md).map_err(|e| format!("{}: {e}", f.display()))?;
+        eprintln!("    the summary: {}", f.display());
+    } else {
+        print!("{md}");
+    }
+    Ok(())
 }
 
 /// `cargo xtask hl-campaign build | run [tape ...] | report` (R734,
