@@ -108,6 +108,12 @@ def tables():
         ca.append(q(ci / math.sqrt(1 + ci * ci), 31))
     out["ALIAS_CS"] = cs
     out["ALIAS_CA"] = ca
+    # Lee's fast DCT-II: 1 / (2 cos((2k + 1) pi / 2n)) for n 32, 16, 8, 4
+    # and 2 in turn (Q27: the largest is about 10.2)
+    inv = []
+    for n in (32, 16, 8, 4, 2):
+        inv += [q(1 / (2 * math.cos((2 * k + 1) * math.pi / (2 * n))), 27) for k in range(n // 2)]
+    out["DCT_INV"] = inv
     out["SYNTH_N"] = [[q(math.cos((16 + i) * (2 * k + 1) * math.pi / 64), 30) for k in range(32)] for i in range(64)]
     return out
 
@@ -154,7 +160,12 @@ def rust(d, t, notes):
     lines.append("/// The alias butterflies.")
     emit("ALIAS_CS", "[i32; 8]", t["ALIAS_CS"])
     emit("ALIAS_CA", "[i32; 8]", t["ALIAS_CA"])
-    lines.append("/// The synthesis matrix: cos((16 + i)(2k + 1)pi / 64).")
+    lines.append("/// Lee's fast DCT-II's factors, 1 / (2 cos((2k + 1)pi / 2n)), for n 32,")
+    lines.append("/// 16, 8, 4 and 2 in turn (Q27).")
+    emit("DCT_INV", "[i32; 31]", t["DCT_INV"])
+    lines.append("/// The synthesis matrix, cos((16 + i)(2k + 1)pi / 64): the tests' reference")
+    lines.append("/// for the fast DCT.")
+    lines.append("#[cfg(test)]")
     emit("SYNTH_N", "[[i32; 32]; 64]", t["SYNTH_N"], 8)
     lines.append("/// The synthesis window D, its integers over 65,536.")
     emit("WINDOW_D", "[i32; 512]", d, 8)

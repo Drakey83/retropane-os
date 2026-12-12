@@ -936,10 +936,23 @@ fn mul30(x: i32, c: i32) -> i64 {
 /// (`overlap`, kept per channel), and every odd subband's odd samples
 /// negated (the frequency inversion): `xr` becomes 18 time samples for
 /// each of the 32 subbands, subband by subband.
-pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576]) {
+pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576], nonzero: usize) {
     use dsp_tables::{IMDCT_LONG, IMDCT_SHORT, WINDOW};
+    // subbands above the last nonzero line transform to nothing: only the
+    // overlap moves (most music leaves the top third silent); the alias
+    // butterflies reach 8 lines into the subband above, so it stays live
+    let live = (nonzero.div_ceil(18) + 1).min(32);
     for sb in 0..32 {
         let x: [i32; 18] = xr[sb * 18..sb * 18 + 18].try_into().unwrap_or([0; 18]);
+        if sb >= live {
+            let keep = &mut overlap[sb * 18..sb * 18 + 18];
+            for (i, k) in keep.iter_mut().enumerate() {
+                let v = if sb & 1 == 1 && i & 1 == 1 { -*k } else { *k };
+                xr[sb * 18 + i] = v;
+                *k = 0;
+            }
+            continue;
+        }
         let bt = if g.mixed && sb < 2 {
             0
         } else {
@@ -976,6 +989,57 @@ pub fn hybrid(g: &Granule, xr: &mut [i32; 576], overlap: &mut [i32; 576]) {
     }
 }
 
+/// Lee's fast DCT-II in place, `x.len()` a power of two up to 32:
+/// x[n] becomes the sum over k of x[k] cos(pi n (2k + 1) / 2N). About 80
+/// multiplies for 32 points, against 1,024 for the sum as written.
+fn dct(x: &mut [i64], tmp: &mut [i64]) {
+    let n = x.len();
+    if n == 1 {
+        return;
+    }
+    let h = n / 2;
+    let c = &dsp_tables::DCT_INV[32 - n..32 - h];
+    for k in 0..h {
+        let (p, q) = (x[k], x[n - 1 - k]);
+        tmp[k] = p + q;
+        tmp[h + k] = ((p - q) * i64::from(c[k]) + (1 << 26)) >> 27;
+    }
+    let (a, b) = tmp[..n].split_at_mut(h);
+    {
+        let (xa, xb) = x.split_at_mut(h);
+        dct(a, xa);
+        dct(b, xb);
+    }
+    for m in 0..h {
+        x[2 * m] = a[m];
+        x[2 * m + 1] = b[m] + b.get(m + 1).copied().unwrap_or(0);
+    }
+}
+
+/// The synthesis's V vector's 64 from a time slot's 32 subband samples
+/// (Q28 in, Q26 out: two bits of headroom for the sums): V[i] is the
+/// DCT's term 16 + i, the rest by its symmetries (term 32 is zero; term
+/// 64 - n is -term n; term n + 64 is -term n).
+fn matrix(s: &[i32; 32], v: &mut [i32; 64]) {
+    let mut c = [0i64; 32];
+    for (o, &x) in c.iter_mut().zip(s) {
+        *o = i64::from(x) >> 2;
+    }
+    let mut tmp = [0i64; 32];
+    dct(&mut c, &mut tmp);
+    let term = |n: usize| -> i64 {
+        match n {
+            0..=31 => c[n],
+            32 => 0,
+            33..=63 => -c[64 - n],
+            _ => -c[n - 64],
+        }
+    };
+    for (i, o) in v.iter_mut().enumerate() {
+        *o = sat(term(16 + i));
+    }
+}
+
 /// One channel's polyphase synthesis state: the standard's V vector as a
 /// ring (a new 64 enter at each time slot, nothing moved).
 pub struct Synth {
@@ -1005,13 +1069,14 @@ impl Synth {
         for ss in 0..18 {
             // the newest 64 enter in front
             self.at = (self.at + 1024 - 64) & 1023;
-            for (i, n) in dsp_tables::SYNTH_N.iter().enumerate() {
-                let s: i64 = n
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &c)| mul30(x[k * 18 + ss], c))
-                    .sum();
-                self.v[(self.at + i) & 1023] = sat(s >> 18);
+            let mut s = [0i32; 32];
+            for (k, o) in s.iter_mut().enumerate() {
+                *o = x[k * 18 + ss];
+            }
+            let mut v = [0i32; 64];
+            matrix(&s, &mut v);
+            for (i, &n) in v.iter().enumerate() {
+                self.v[(self.at + i) & 1023] = n;
             }
             // U from V (the standard's 128-step walk), windowed by D,
             // summed down to 32 samples
@@ -1023,8 +1088,8 @@ impl Synth {
                     sum += i64::from(u0) * i64::from(dsp_tables::WINDOW_D[64 * i + j]);
                     sum += i64::from(u1) * i64::from(dsp_tables::WINDOW_D[64 * i + j + 32]);
                 }
-                // Q28 * Q16 = Q44; full scale 1.0 is 32768
-                let out = (sum + (1 << 28)) >> 29;
+                // Q26 * Q16 = Q42; full scale 1.0 is 32768
+                let out = (sum + (1 << 26)) >> 27;
                 if let Some(p) = pcm.get_mut(32 * ss + j) {
                     *p = out.clamp(-32768, 32767) as i16;
                 }
@@ -1117,7 +1182,14 @@ impl Decoder {
                 let g = &side.gr[gr][ch];
                 reorder(&h, g, &mut xr[ch]);
                 alias(g, &mut xr[ch]);
-                hybrid(g, &mut xr[ch], &mut overlap[ch]);
+                // a short block's reorder can move lines up to its band's
+                // top; middle/side can light the quieter channel's lines
+                let live = if g.block_type == 2 {
+                    576
+                } else {
+                    nonzero[0].max(nonzero[1])
+                };
+                hybrid(g, &mut xr[ch], &mut overlap[ch], live);
                 synth[ch].granule(&xr[ch], &mut pcm[ch][gr * 576..]);
             }
         }
@@ -1790,6 +1862,44 @@ mod tests {
             100,
         );
         assert_eq!(xr[100], 5);
+    }
+
+    #[test]
+    fn the_fast_synthesis_matrix_matches_the_standards_sum() {
+        // varied inputs near full scale, and a single subband
+        let one = 1i64 << FRAC;
+        for case in 0..6i64 {
+            let mut s = [0i32; 32];
+            for (k, o) in s.iter_mut().enumerate() {
+                let v = match case {
+                    0 => {
+                        if k == 5 {
+                            one
+                        } else {
+                            0
+                        }
+                    }
+                    1 => one / 2,
+                    _ => (((k as i64 * 7919 + case * 104_729) % 2001) - 1000) * one / 1100,
+                };
+                *o = v as i32;
+            }
+            let mut fast = [0i32; 64];
+            matrix(&s, &mut fast);
+            for (i, n) in dsp_tables::SYNTH_N.iter().enumerate() {
+                let want: i64 = n
+                    .iter()
+                    .zip(&s)
+                    .map(|(&c, &x)| i64::from(x) * i64::from(c))
+                    .sum::<i64>()
+                    >> 32;
+                let got = i64::from(fast[i]);
+                assert!(
+                    (got - want).abs() <= 64,
+                    "case {case} V[{i}]: {got} vs {want}"
+                );
+            }
+        }
     }
 
     #[test]
