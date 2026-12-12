@@ -3996,7 +3996,14 @@ fn every_word_reads_in_both_looks() {
             let mut bare = Frame::new();
             bare.set_floor(s.floor());
             let mut glows: Vec<(Rect, Argb, Rect)> = Vec::new();
+            // the clips kept (R697: without them a band cut at the top
+            // bar's edge was drawn whole over the bar's words)
+            let mut bare_clip = rp_draw::NO_CLIP;
             for (c, clip) in g.cmds_clipped() {
+                if clip != bare_clip && !matches!(*c, Cmd::Text { .. }) {
+                    bare.push(Cmd::Clip { r: clip });
+                    bare_clip = clip;
+                }
                 match *c {
                     Cmd::Text {
                         x,
