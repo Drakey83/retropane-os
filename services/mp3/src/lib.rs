@@ -706,6 +706,162 @@ pub fn spectrum(
     Some(i)
 }
 
+/// The decoded spectrum's fixed point: 28 fraction bits (full scale 1.0
+/// is `1 << 28`; room for the stereo and transform sums above it).
+pub const FRAC: u32 = 28;
+
+/// The largest integer whose `k`th power is at most `x` (exact, so the
+/// tables below are correctly rounded down, built by the compiler).
+const fn root(x: u128, k: u32) -> u128 {
+    let (mut lo, mut hi) = (0u128, 1u128 << (128 / k));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        // mid^k <= x, without overflow
+        let mut p = 1u128;
+        let mut i = 0;
+        let mut over = false;
+        while i < k {
+            if p > x / mid {
+                over = true;
+                break;
+            }
+            p *= mid;
+            i += 1;
+        }
+        if over || p > x {
+            hi = mid - 1;
+        } else {
+            lo = mid;
+        }
+    }
+    lo
+}
+
+/// n^(4/3) with 17 fraction bits for n up to 1026: the cube root of
+/// n^4 * 2^51. Larger values (linbits' up to 8206) interpolate n / 8,
+/// where the curve is straight enough for 18 bits.
+const POW43_FRAC: u32 = 17;
+static POW43: [u32; 1027] = {
+    let mut t = [0u32; 1027];
+    let mut n = 0;
+    while n < 1027 {
+        let n4 = (n as u128) * (n as u128) * (n as u128) * (n as u128);
+        t[n] = root(n4 << (3 * POW43_FRAC), 3) as u32;
+        n += 1;
+    }
+    t
+};
+
+/// 2^(k/4) for k 0 to 3, 30 fraction bits: the fourth root of 2^(k + 120).
+static QUARTER: [u32; 4] = {
+    let mut t = [0u32; 4];
+    let mut k = 0;
+    while k < 4 {
+        t[k] = root(1u128 << (k + 120), 4) as u32;
+        k += 1;
+    }
+    t
+};
+
+/// Pre-emphasis's added scale factors by long band (ISO/IEC 11172-3
+/// table B.6; pdmp3's copy agrees).
+const PRETAB: [u8; 22] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
+];
+
+/// |n|^(4/3) with [`POW43_FRAC`] fraction bits, as a value and a power
+/// of two to scale it by (so it fits 31 bits).
+fn pow43(n: u32) -> (u64, i32) {
+    match n {
+        0..=1026 => (u64::from(POW43[n as usize]), 0),
+        _ => {
+            // (n / 8)^(4/3) * 2^4, between the table's two neighbours
+            let (i, f) = ((n >> 3) as usize, u64::from(n & 7));
+            let (a, b) = (u64::from(POW43[i]), u64::from(POW43[(i + 1).min(1026)]));
+            ((a * (8 - f) + b * f + 4) >> 3, 4)
+        }
+    }
+}
+
+/// One line requantized: sign(n) * |n|^(4/3) * 2^(q / 4), in [`FRAC`]
+/// fixed point, saturating.
+fn line(n: i32, q: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    // |n|^(4/3) (17 bits) * 2^((q & 3) / 4) (30 bits): 47 fraction bits;
+    // then 2^(q >> 2) as a shift to 28
+    let (p, up) = pow43(n.unsigned_abs());
+    let m = p * u64::from(QUARTER[(q & 3) as usize]);
+    let shift = (q >> 2) + up - (POW43_FRAC + 30 - FRAC) as i32;
+    let v = if shift >= 0 {
+        if shift >= 32 || m > (i32::MAX as u64) >> shift {
+            i32::MAX as u64
+        } else {
+            m << shift
+        }
+    } else if shift <= -64 {
+        0
+    } else {
+        // rounded to nearest
+        let s = (-shift) as u32;
+        (m + (1 << (s - 1))) >> s
+    };
+    let v = v.min(i32::MAX as u64) as i32;
+    if n < 0 { -v } else { v }
+}
+
+/// A granule's one channel requantized in place, the lines in the
+/// bitstream's order (short blocks: by band, then window); `nonzero` from
+/// [`spectrum`]. Exponents in quarter steps: the global gain less 210,
+/// less 8 for each short window's subblock gain, less 2 or 4 (scale
+/// factor scale) for each scale factor step, pre-emphasis added in long
+/// bands.
+pub fn requantize(h: &Header, g: &Granule, sf: &Scales, xr: &mut [i32; 576], nonzero: usize) {
+    let (long, short) = &huffman_tables::BANDS[h.rate_index()];
+    let gain = i32::from(g.global_gain) - 210;
+    let step = if g.scalefac_scale { 4 } else { 2 };
+    let pre = g.preflag || sf.preflag;
+    let long_q = |b: usize| {
+        let pt = if pre { i32::from(PRETAB[b]) } else { 0 };
+        gain - step * (i32::from(sf.long[b]) + pt)
+    };
+    let mut i = 0;
+    if g.block_type != 2 || g.mixed {
+        // long bands (all of them, or a mixed block's below line 36)
+        let top = if g.block_type == 2 { 36 } else { 576 };
+        let mut b = 0;
+        while i < nonzero.min(top) {
+            let end = usize::from(long[b + 1]).min(top);
+            let q = long_q(b);
+            while i < end.min(nonzero) {
+                xr[i] = line(xr[i], q);
+                i += 1;
+            }
+            b += 1;
+        }
+        if g.block_type != 2 {
+            return;
+        }
+        i = i.max(36);
+    }
+    // short bands: from band 3 in a mixed block, else from 0
+    let mut b = if g.mixed { 3 } else { 0 };
+    while i < nonzero && b < 13 {
+        let width = usize::from(short[b + 1] - short[b]);
+        for w in 0..3 {
+            let q = gain - 8 * i32::from(g.subblock_gain[w]) - step * i32::from(sf.short[b][w]);
+            for _ in 0..width {
+                if i < nonzero {
+                    xr[i] = line(xr[i], q);
+                }
+                i += 1;
+            }
+        }
+        b += 1;
+    }
+}
+
 /// The bit reservoir: the main data of the frames before, so a frame
 /// whose data begins in an earlier frame's (`main_data_begin`) is joined
 /// whole. 511 bytes back at most (MPEG-1's nine bits).
@@ -1258,6 +1414,115 @@ mod tests {
         assert_eq!((h.rate_index(), lsf.rate_index()), (0, 3));
         let low = Header::parse([0xFF, 0xE3, 0x18, 0xC0]).unwrap();
         assert_eq!(low.rate_index(), 8);
+    }
+
+    /// The exact value in floating point, for the tests.
+    fn exact(n: i32, q: i32) -> f64 {
+        f64::from(n.signum())
+            * f64::from(n.unsigned_abs()).powf(4.0 / 3.0)
+            * 2f64.powf(f64::from(q) / 4.0)
+    }
+
+    #[test]
+    fn requantized_lines_match_the_exact_curve_to_full_precision() {
+        let one = f64::from(1u32 << FRAC);
+        // the compiler-built tables against floating point
+        for n in [1u32, 2, 3, 15, 16, 100, 1000, 1026] {
+            let want = f64::from(n).powf(4.0 / 3.0) * f64::from(1u32 << POW43_FRAC);
+            assert!((f64::from(POW43[n as usize]) - want).abs() < 1.0, "n {n}");
+        }
+        for (k, &q) in QUARTER.iter().enumerate() {
+            let want = 2f64.powf(f64::from(k as u32) / 4.0) * f64::from(1u32 << 30);
+            assert!((f64::from(q) - want).abs() < 1.0);
+        }
+        // every line size the standard allows, at gains that keep the
+        // result in range: within 2^-18 of full scale, relative 2^-16
+        let mut worst = 0f64;
+        for n in (1..=8206).step_by(7).chain([8206]) {
+            for q in [-200, -120, -61, -60, -59, -40] {
+                for sign in [1, -1] {
+                    let want = exact(sign * n, q);
+                    if want.abs() > 7.0 {
+                        continue;
+                    }
+                    let got = f64::from(line(sign * n, q)) / one;
+                    let err = (got - want).abs();
+                    assert!(
+                        err < 2f64.powi(-18) + want.abs() * 2f64.powi(-16),
+                        "n {n} q {q}: {got} vs {want}"
+                    );
+                    worst = worst.max(err);
+                }
+            }
+        }
+        assert!(worst > 0.0);
+        // saturation, and zeros stay zero
+        assert_eq!(line(8206, 200), i32::MAX);
+        assert_eq!(line(-8206, 200), -i32::MAX);
+        assert_eq!(line(0, 50), 0);
+        assert_eq!(line(1, -400), 0);
+    }
+
+    #[test]
+    fn requantize_applies_gain_scale_factors_pre_emphasis_and_subblock_gain_by_band() {
+        let h = Header::parse([0xFF, 0xFB, 0x90, 0x64]).unwrap();
+        let one = f64::from(1u32 << FRAC);
+        // long blocks: band 11 (lines 62..74) has pretab 1
+        let g = Granule {
+            global_gain: 210,
+            scalefac_scale: true,
+            preflag: true,
+            ..Granule::default()
+        };
+        let mut sf = Scales::default();
+        sf.long[0] = 1;
+        sf.long[11] = 2;
+        let mut xr = [0i32; 576];
+        xr[0] = 1;
+        xr[4] = 1;
+        xr[62] = -8;
+        requantize(&h, &g, &sf, &mut xr, 576);
+        assert!(
+            (f64::from(xr[0]) / one - 0.5).abs() < 1e-6,
+            "sf 1, scale 4: 2^-1"
+        );
+        assert!((f64::from(xr[4]) / one - 1.0).abs() < 1e-6);
+        assert!(
+            (f64::from(xr[62]) / one - exact(-8, -4 * 3)).abs() < 1e-6,
+            "sf 2 + pretab 1"
+        );
+        // short blocks: band 0's three windows (4 lines each), window 1
+        // with subblock gain 1 (-8 quarters), window 2 scale factor 1
+        let g = Granule {
+            global_gain: 210,
+            block_type: 2,
+            subblock_gain: [0, 1, 0],
+            ..Granule::default()
+        };
+        let mut sf = Scales::default();
+        sf.short[0][2] = 1;
+        let mut xr = [0i32; 576];
+        for l in [0, 4, 8] {
+            xr[l] = 1;
+        }
+        requantize(&h, &g, &sf, &mut xr, 576);
+        let got: Vec<f64> = [0, 4, 8].iter().map(|&l| f64::from(xr[l]) / one).collect();
+        assert!((got[0] - 1.0).abs() < 1e-6 && (got[1] - 0.25).abs() < 1e-6);
+        assert!((got[2] - 2f64.powf(-0.5)).abs() < 1e-6);
+        // past `nonzero`, untouched (zeros from spectrum)
+        let mut xr = [0i32; 576];
+        xr[100] = 5;
+        requantize(
+            &h,
+            &Granule {
+                global_gain: 210,
+                ..Granule::default()
+            },
+            &Scales::default(),
+            &mut xr,
+            100,
+        );
+        assert_eq!(xr[100], 5);
     }
 
     #[test]
