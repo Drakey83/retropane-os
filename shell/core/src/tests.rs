@@ -8663,3 +8663,84 @@ fn no_glow_is_a_box_behind_big_text() {
         }
     }
 }
+
+/// R697 (the owner, kit os-0018: "weather is still clipping into the start
+/// menu top bar"): no weather picture is ever drawn into the top bar (the
+/// Start button, the title, the clock), on Today and on every Weather page,
+/// scrolled to its top, middle, end and pulled past its top, with the Start
+/// menu shut and open, and through the app's opening and closing.
+#[test]
+fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
+    fn check(s: &mut Shell, what: &str) {
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(s);
+        for (c, clip) in f.cmds_clipped() {
+            if !matches!(c, Cmd::Pic { .. } | Cmd::Cover { .. } | Cmd::Pic16 { .. }) {
+                continue;
+            }
+            let b = c.bounds(&f).intersect(&clip);
+            assert!(
+                b.is_empty() || b.y >= TITLE.bottom(),
+                "{what}: a picture at {b:?} reaches the top bar"
+            );
+        }
+        // the page's own layer (on the planes) shown inside its window
+        if let Some(v) = s.page_layer() {
+            assert!(
+                v.win.y >= TITLE.bottom(),
+                "{what}: the page layer's window {:?} reaches the top bar",
+                v.win
+            );
+        }
+    }
+    let mut s = shell(true);
+    drawn(&mut s);
+    check(&mut s, "Today");
+    tap(&mut s, START);
+    check(&mut s, "Today, the Start menu open");
+    for page in 0..4u8 {
+        let mut s = weather(page);
+        let most = weather_app::max_scroll(page);
+        for (i, to) in [0, most / 2, most].into_iter().enumerate() {
+            let mut s2 = weather(page);
+            if to > 0 {
+                s2.input(Input::PenDown { x: 240, y: 600 });
+                s2.input(Input::PenMove { x: 240, y: 560 });
+                s2.input(Input::PenMove {
+                    x: 240,
+                    y: (560 - to).max(0) as u16,
+                });
+                s2.input(Input::PenUp {
+                    x: 240,
+                    y: (560 - to).max(0) as u16,
+                });
+                s2.settle();
+            }
+            check(&mut s2, &format!("page {page}, scroll step {i}"));
+            tap(&mut s2, START);
+            check(&mut s2, &format!("page {page}, scroll step {i}, the Start menu open"));
+        }
+        // pulled past the top, held
+        s.input(Input::PenDown { x: 240, y: 300 });
+        s.input(Input::PenMove { x: 240, y: 320 });
+        s.input(Input::PenMove { x: 240, y: 460 });
+        check(&mut s, &format!("page {page}, pulled past its top"));
+        s.input(Input::PenUp { x: 240, y: 460 });
+    }
+    // the opening and closing, frame by frame
+    let mut s = shell(true);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    let t0 = s.now;
+    for k in 0..40 {
+        s.tick(t0 + k * 16);
+        check(&mut s, &format!("opening, {} ms", k * 16));
+    }
+    s.settle();
+    s.input(Input::Key(Key::Home));
+    let t0 = s.now;
+    for k in 0..40 {
+        s.tick(t0 + k * 16);
+        check(&mut s, &format!("closing, {} ms", k * 16));
+    }
+}
