@@ -1,0 +1,644 @@
+//! MP3 (MPEG-1 and MPEG-2/2.5 Layer III) for the music player (R708,
+//! docs/research/music-player.md step 4): this first part finds frames in
+//! a file (past ID3 tags, never fooled by a stray sync), reads each
+//! frame's header and side information, and joins its main data across
+//! frames (the bit reservoir). The decode proper (Huffman, requantize,
+//! stereo, IMDCT, synthesis) follows on top of these, each checked against
+//! Windows' own decoder (`tools/music/probe_mp3.py`, step 3).
+//!
+//! Rule 0, per part (vendor way; ours; why it wins):
+//! - **Finding frames.** A decoder that trusts the first `FF Fx` it meets
+//!   plays a burst of noise when an album picture or a tag holds those
+//!   bytes (minimp3's and libmad's issue lists both carry such files).
+//!   Ours skips the ID3v2 tag by its own size, then takes a sync only when
+//!   the next frame's header is where this one says and agrees with it
+//!   (version, layer, rate), as FFmpeg's probe does, so a picture's bytes
+//!   are never played.
+//! - **The layouts** are ISO/IEC 11172-3's and 13818-3's (§2.4.1.7, the
+//!   side information), the field order checked by the probe's
+//!   hand-written frames, which Media Foundation decodes as written.
+//! - **No allocation, no floats:** everything here is integers in fixed
+//!   buffers (the reservoir 2 KiB), for the XScale with no FPU.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+/// MPEG audio's versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// MPEG-1: 32, 44.1 and 48 kHz, two granules a frame.
+    Mpeg1,
+    /// MPEG-2's low rates: 16, 22.05 and 24 kHz, one granule.
+    Mpeg2,
+    /// MPEG-2.5 (Fraunhofer's): 8, 11.025 and 12 kHz, one granule.
+    Mpeg25,
+}
+
+/// How the channels are coded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Two channels apart.
+    Stereo,
+    /// Two channels, middle/side or intensity coded where the header's
+    /// extension says.
+    Joint,
+    /// Two unrelated channels.
+    Dual,
+    /// One channel.
+    Mono,
+}
+
+/// A frame's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    /// The version.
+    pub version: Version,
+    /// A CRC follows the header (two bytes).
+    pub crc: bool,
+    /// The bit rate (bits a second).
+    pub bitrate: u32,
+    /// The sample rate (Hz).
+    pub rate: u32,
+    /// The frame holds one byte more.
+    pub padding: bool,
+    /// The channels' coding.
+    pub mode: Mode,
+    /// Joint stereo's extension: bit 1 middle/side, bit 0 intensity.
+    pub mode_ext: u8,
+}
+
+/// Layer III's bit rates (kbit/s) by the header's index, MPEG-1's and
+/// MPEG-2's (2.5 shares 2's); index 0 is the free format (not played) and
+/// 15 is forbidden.
+const KBPS: [[u16; 15]; 2] = [
+    [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ],
+    [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+];
+/// MPEG-1's sample rates by index (2 halves them, 2.5 quarters).
+const RATES: [u32; 3] = [44_100, 48_000, 32_000];
+
+impl Header {
+    /// The header in `b`, if it is a Layer III frame's we play (the free
+    /// format and every reserved value refused).
+    #[must_use]
+    pub fn parse(b: [u8; 4]) -> Option<Self> {
+        let h = u32::from_be_bytes(b);
+        if h >> 21 != 0x7FF {
+            return None;
+        }
+        let version = match (h >> 19) & 3 {
+            0 => Version::Mpeg25,
+            2 => Version::Mpeg2,
+            3 => Version::Mpeg1,
+            _ => return None,
+        };
+        // Layer III is "01".
+        if (h >> 17) & 3 != 1 {
+            return None;
+        }
+        let index = ((h >> 12) & 15) as usize;
+        let kbps = *KBPS[usize::from(version != Version::Mpeg1)].get(index)?;
+        if kbps == 0 {
+            return None;
+        }
+        let rate = *RATES.get(((h >> 10) & 3) as usize)?
+            >> match version {
+                Version::Mpeg1 => 0,
+                Version::Mpeg2 => 1,
+                Version::Mpeg25 => 2,
+            };
+        if h & 3 == 2 {
+            return None;
+        }
+        Some(Self {
+            version,
+            crc: (h >> 16) & 1 == 0,
+            bitrate: u32::from(kbps) * 1000,
+            rate,
+            padding: (h >> 9) & 1 == 1,
+            mode: match (h >> 6) & 3 {
+                0 => Mode::Stereo,
+                1 => Mode::Joint,
+                2 => Mode::Dual,
+                _ => Mode::Mono,
+            },
+            mode_ext: ((h >> 4) & 3) as u8,
+        })
+    }
+
+    /// The whole frame's bytes, the header included.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        let per = match self.version {
+            Version::Mpeg1 => 144,
+            _ => 72,
+        };
+        (per * self.bitrate / self.rate) as usize + self.padding as usize
+    }
+
+    /// Whether the frame is no bytes (never: a header's frame holds at
+    /// least itself).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Samples a channel in this frame.
+    #[must_use]
+    pub const fn samples(&self) -> usize {
+        self.granules() * GRANULE
+    }
+
+    /// Granules in this frame.
+    #[must_use]
+    pub const fn granules(&self) -> usize {
+        match self.version {
+            Version::Mpeg1 => 2,
+            _ => 1,
+        }
+    }
+
+    /// Channels.
+    #[must_use]
+    pub const fn channels(&self) -> usize {
+        match self.mode {
+            Mode::Mono => 1,
+            _ => 2,
+        }
+    }
+
+    /// The side information's bytes.
+    #[must_use]
+    pub const fn side_len(&self) -> usize {
+        match (self.version, self.channels()) {
+            (Version::Mpeg1, 1) => 17,
+            (Version::Mpeg1, _) => 32,
+            (_, 1) => 9,
+            _ => 17,
+        }
+    }
+
+    /// Where the side information starts in the frame.
+    #[must_use]
+    pub const fn side_at(&self) -> usize {
+        4 + if self.crc { 2 } else { 0 }
+    }
+
+    /// Whether `other` can be the next frame of the same stream.
+    #[must_use]
+    pub fn agrees(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.rate == other.rate
+            && (self.mode == Mode::Mono) == (other.mode == Mode::Mono)
+    }
+}
+
+/// Samples a granule.
+pub const GRANULE: usize = 576;
+
+/// An ID3v2 tag's bytes at the start of `b` (0 if none): its ten-byte
+/// head, its size (four 7-bit bytes) and a footer when its flag says.
+#[must_use]
+pub fn id3v2_len(b: &[u8]) -> usize {
+    match b {
+        [b'I', b'D', b'3', major, _, flags, s0, s1, s2, s3, ..]
+            if *major != 0xFF && (s0 | s1 | s2 | s3) & 0x80 == 0 =>
+        {
+            let size = (usize::from(*s0) << 21)
+                | (usize::from(*s1) << 14)
+                | (usize::from(*s2) << 7)
+                | usize::from(*s3);
+            10 + size + if flags & 0x10 != 0 { 10 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+/// The first frame at or after `from` in `b`: its offset and header. A
+/// sync is taken only when the next frame's header is where this one says
+/// and agrees with it, or this frame ends exactly at `b`'s end (a file's
+/// last frame, or a file of one).
+#[must_use]
+pub fn find_frame(b: &[u8], from: usize) -> Option<(usize, Header)> {
+    let mut at = from;
+    while at + 4 <= b.len() {
+        let here = b.get(at..at + 4).and_then(|s| s.try_into().ok());
+        if let Some(h) = here.and_then(Header::parse) {
+            let next = at + h.len();
+            if next == b.len() {
+                return Some((at, h));
+            }
+            let then = b.get(next..next + 4).and_then(|s| s.try_into().ok());
+            if then.and_then(Header::parse).is_some_and(|n| h.agrees(&n)) {
+                return Some((at, h));
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Bits read most significant first.
+pub struct Bits<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Bits<'a> {
+    /// Reading `b` from its first bit.
+    #[must_use]
+    pub const fn new(b: &'a [u8]) -> Self {
+        Self { b, at: 0 }
+    }
+
+    /// The next `n` bits (at most 32) as a number; past the end, zeros.
+    pub fn get(&mut self, n: u32) -> u32 {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = self.b.get(self.at / 8).copied().unwrap_or(0);
+            v = v << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
+            self.at += 1;
+        }
+        v
+    }
+
+    /// Bits read so far.
+    #[must_use]
+    pub const fn pos(&self) -> usize {
+        self.at
+    }
+
+    /// Whether every bit was there.
+    #[must_use]
+    pub const fn whole(&self) -> bool {
+        self.at <= self.b.len() * 8
+    }
+}
+
+/// One granule's one channel, as the side information gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Granule {
+    /// Bits of scale factors and Huffman data.
+    pub part2_3: u16,
+    /// Pairs of big values.
+    pub big_values: u16,
+    /// The quantizer's step.
+    pub global_gain: u8,
+    /// Scale factors' lengths (MPEG-1: 4 bits; MPEG-2: 9).
+    pub scalefac_compress: u16,
+    /// 0 long, 1 start, 2 short, 3 stop.
+    pub block_type: u8,
+    /// Long blocks below, short above.
+    pub mixed: bool,
+    /// The big values' Huffman tables (three regions).
+    pub table: [u8; 3],
+    /// Short blocks' gains.
+    pub subblock_gain: [u8; 3],
+    /// The first region's scale factor bands, less one.
+    pub region0: u8,
+    /// The second region's, less one (36: to the end).
+    pub region1: u8,
+    /// Pre-emphasis (MPEG-1).
+    pub preflag: bool,
+    /// Scale factors doubled in step.
+    pub scalefac_scale: bool,
+    /// The count1 region's table: false A, true B.
+    pub count1_b: bool,
+}
+
+/// A frame's side information.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Side {
+    /// How far before this frame's main data its own begins (bytes).
+    pub main_data_begin: u16,
+    /// Scale factors shared with the first granule, per channel (MPEG-1),
+    /// a bit per band group.
+    pub scfsi: [u8; 2],
+    /// The granules' channels.
+    pub gr: [[Granule; 2]; 2],
+}
+
+impl Side {
+    /// The side information in `b` (at least [`Header::side_len`] bytes)
+    /// for `h`; `None` if short.
+    #[must_use]
+    pub fn parse(h: &Header, b: &[u8]) -> Option<Self> {
+        let b = b.get(..h.side_len())?;
+        let mut r = Bits::new(b);
+        let (one, chans) = (h.version == Version::Mpeg1, h.channels());
+        let mut s = Self {
+            main_data_begin: r.get(if one { 9 } else { 8 }) as u16,
+            ..Self::default()
+        };
+        r.get(match (one, chans) {
+            (true, 1) => 5,
+            (true, _) => 3,
+            (false, 1) => 1,
+            (false, _) => 2,
+        });
+        if one {
+            for f in &mut s.scfsi[..chans] {
+                *f = r.get(4) as u8;
+            }
+        }
+        for gran in &mut s.gr[..h.granules()] {
+            for g in &mut gran[..chans] {
+                g.part2_3 = r.get(12) as u16;
+                g.big_values = r.get(9) as u16;
+                g.global_gain = r.get(8) as u8;
+                g.scalefac_compress = r.get(if one { 4 } else { 9 }) as u16;
+                if r.get(1) == 1 {
+                    g.block_type = r.get(2) as u8;
+                    g.mixed = r.get(1) == 1;
+                    for t in &mut g.table[..2] {
+                        *t = r.get(5) as u8;
+                    }
+                    for sg in &mut g.subblock_gain {
+                        *sg = r.get(3) as u8;
+                    }
+                    // Implicit: the first region ends at band 8 (short
+                    // blocks, not mixed) or 7; the second runs to the end.
+                    g.region0 = if g.block_type == 2 && !g.mixed { 8 } else { 7 };
+                    g.region1 = 36;
+                } else {
+                    for t in &mut g.table {
+                        *t = r.get(5) as u8;
+                    }
+                    g.region0 = r.get(4) as u8;
+                    g.region1 = r.get(3) as u8;
+                }
+                if one {
+                    g.preflag = r.get(1) == 1;
+                }
+                g.scalefac_scale = r.get(1) == 1;
+                g.count1_b = r.get(1) == 1;
+            }
+        }
+        r.whole().then_some(s)
+    }
+}
+
+/// The bit reservoir: the main data of the frames before, so a frame
+/// whose data begins in an earlier frame's (`main_data_begin`) is joined
+/// whole. 511 bytes back at most (MPEG-1's nine bits).
+pub struct Reservoir {
+    buf: [u8; RESERVOIR],
+    len: usize,
+}
+
+/// The reservoir's room: 511 bytes back and the largest frame's own main
+/// data (1,441 bytes at 320 kbit/s, 32 kHz, padded).
+const RESERVOIR: usize = 2048;
+/// How far back a frame may begin.
+const BACK: usize = 511;
+
+impl Default for Reservoir {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Reservoir {
+    /// Empty (a stream's start, or after a seek).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buf: [0; RESERVOIR],
+            len: 0,
+        }
+    }
+
+    /// This frame's main data bytes `data` (the frame after its side
+    /// information) added; the frame's own main data, `begin` bytes back,
+    /// if the reservoir holds that much (a stream joined mid-way: `None`
+    /// for its first frames, which are skipped).
+    pub fn frame(&mut self, begin: usize, data: &[u8]) -> Option<&[u8]> {
+        // keep only what a later frame may reach back to
+        if self.len > BACK {
+            self.buf.copy_within(self.len - BACK..self.len, 0);
+            self.len = BACK;
+        }
+        let n = data.len().min(RESERVOIR - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&data[..n]);
+        let start = self.len.checked_sub(begin);
+        self.len += n;
+        start.map(|s| &self.buf[s..self.len])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bits written most significant first (the probe's writer).
+    struct Put(Vec<u8>, u32, u32);
+
+    impl Put {
+        fn new() -> Self {
+            Self(Vec::new(), 0, 0)
+        }
+        fn put(&mut self, v: u32, n: u32) {
+            for i in (0..n).rev() {
+                self.1 = self.1 << 1 | (v >> i & 1);
+                self.2 += 1;
+                if self.2 == 8 {
+                    self.0.push(self.1 as u8);
+                    (self.1, self.2) = (0, 0);
+                }
+            }
+        }
+        fn done(mut self) -> Vec<u8> {
+            while self.2 != 0 {
+                self.put(0, 1);
+            }
+            self.0
+        }
+    }
+
+    #[test]
+    fn headers_read_as_the_probe_writes_them_and_bad_ones_are_refused() {
+        // the probe's frame: MPEG-1, 320 kbit/s, 44.1 kHz, mono, no CRC
+        let h = Header::parse([0xFF, 0xFB, 0xE0, 0xC0]).unwrap();
+        assert_eq!(
+            (h.version, h.bitrate, h.rate, h.mode, h.crc),
+            (Version::Mpeg1, 320_000, 44_100, Mode::Mono, false)
+        );
+        assert_eq!(h.len(), 1044, "the probe's FRAME_BYTES");
+        assert_eq!((h.samples(), h.side_len(), h.side_at()), (1152, 17, 4));
+        // 128 kbit/s joint stereo, padded, middle/side on
+        let h = Header::parse([0xFF, 0xFB, 0x92, 0x64]).unwrap();
+        assert_eq!(
+            (h.bitrate, h.mode, h.mode_ext, h.padding),
+            (128_000, Mode::Joint, 2, true)
+        );
+        assert_eq!((h.len(), h.side_len()), (418, 32));
+        // MPEG-2, 64 kbit/s, 22.05 kHz, mono; with a CRC
+        let h = Header::parse([0xFF, 0xF2, 0x80, 0xC0]).unwrap();
+        assert_eq!(
+            (h.version, h.bitrate, h.rate, h.crc),
+            (Version::Mpeg2, 64_000, 22_050, true)
+        );
+        assert_eq!(
+            (h.len(), h.samples(), h.side_len(), h.side_at()),
+            (208, 576, 9, 6)
+        );
+        // MPEG-2.5, 8 kbit/s, 8 kHz
+        let h = Header::parse([0xFF, 0xE3, 0x18, 0xC0]).unwrap();
+        assert_eq!(
+            (h.version, h.bitrate, h.rate),
+            (Version::Mpeg25, 8_000, 8_000)
+        );
+        // refused: no sync, version reserved, Layer II, free format, bit
+        // rate 15, sample rate 3, emphasis 2
+        for bad in [
+            [0xFF, 0x7B, 0xE0, 0xC0],
+            [0xFF, 0xEB, 0xE0, 0xC0],
+            [0xFF, 0xFD, 0xE0, 0xC0],
+            [0xFF, 0xFB, 0x00, 0xC0],
+            [0xFF, 0xFB, 0xF0, 0xC0],
+            [0xFF, 0xFB, 0xEC, 0xC0],
+            [0xFF, 0xFB, 0xE0, 0xC2],
+        ] {
+            assert!(Header::parse(bad).is_none(), "{bad:02X?}");
+        }
+    }
+
+    fn frame(head: [u8; 4], fill: u8) -> Vec<u8> {
+        let h = Header::parse(head).unwrap();
+        let mut f = vec![fill; h.len()];
+        f[..4].copy_from_slice(&head);
+        f
+    }
+
+    #[test]
+    fn frames_are_found_past_tags_and_never_at_a_stray_sync() {
+        const H: [u8; 4] = [0xFF, 0xFB, 0x92, 0x64];
+        // an ID3v2 tag of 300 bytes (its size in 7-bit bytes) holding a
+        // picture's bytes that look like a header
+        let mut b = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 2, 44];
+        assert_eq!(id3v2_len(&b), 10 + 300);
+        let mut tag = vec![0u8; 300];
+        tag[100..104].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+        b.extend_from_slice(&tag);
+        let start = b.len();
+        for _ in 0..3 {
+            b.extend(frame(H, 0x55));
+        }
+        // from the tag's end: the first real frame
+        assert_eq!(find_frame(&b, id3v2_len(&b)).map(|f| f.0), Some(start));
+        // from the file's start too: the false sync has no next frame
+        assert_eq!(find_frame(&b, 0).map(|f| f.0), Some(start));
+        // the last frame, ending at the file's end, is taken alone
+        let last = start + 2 * 418;
+        assert_eq!(find_frame(&b, last).map(|f| f.0), Some(last));
+        // a footer flag adds ten bytes; a size byte with its top bit is
+        // no tag
+        assert_eq!(id3v2_len(&[b'I', b'D', b'3', 4, 0, 0x10, 0, 0, 0, 1]), 21);
+        assert_eq!(id3v2_len(&[b'I', b'D', b'3', 4, 0, 0, 0x80, 0, 0, 1]), 0);
+        assert_eq!(id3v2_len(b"not a tag at all"), 0);
+    }
+
+    #[test]
+    fn side_information_reads_as_written_long_and_short_blocks() {
+        // MPEG-1 mono, as the probe writes it: long blocks
+        let h = Header::parse([0xFF, 0xFB, 0xE0, 0xC0]).unwrap();
+        let mut p = Put::new();
+        p.put(300, 9); // main_data_begin
+        p.put(0, 5);
+        p.put(0b1010, 4);
+        for gr in 0..2u32 {
+            p.put(1000 + gr, 12);
+            p.put(200 + gr, 9);
+            p.put(210, 8);
+            p.put(9, 4);
+            p.put(0, 1);
+            for t in [1, 15, 31] {
+                p.put(t, 5);
+            }
+            p.put(5, 4);
+            p.put(2, 3);
+            p.put(1, 1);
+            p.put(0, 1);
+            p.put(1, 1);
+        }
+        let b = p.done();
+        assert_eq!(b.len(), 17);
+        let s = Side::parse(&h, &b).unwrap();
+        assert_eq!((s.main_data_begin, s.scfsi[0]), (300, 0b1010));
+        for (gr, gran) in s.gr.iter().enumerate() {
+            let g = gran[0];
+            assert_eq!(
+                (g.part2_3, g.big_values, g.global_gain, g.scalefac_compress),
+                (1000 + gr as u16, 200 + gr as u16, 210, 9)
+            );
+            assert_eq!(
+                (g.block_type, g.table, g.region0, g.region1),
+                (0, [1, 15, 31], 5, 2)
+            );
+            assert!(g.preflag && !g.scalefac_scale && g.count1_b);
+        }
+        // MPEG-2 stereo (one granule), short blocks: the regions implicit
+        let h = Header::parse([0xFF, 0xF3, 0x80, 0x00]).unwrap();
+        let mut p = Put::new();
+        p.put(17, 8);
+        p.put(0, 2);
+        for (block, mixed) in [(2u32, 0u32), (2, 1)] {
+            p.put(500, 12);
+            p.put(100, 9);
+            p.put(150, 8);
+            p.put(300, 9);
+            p.put(1, 1);
+            p.put(block, 2);
+            p.put(mixed, 1);
+            p.put(7, 5);
+            p.put(13, 5);
+            for g in [1, 2, 3] {
+                p.put(g, 3);
+            }
+            p.put(1, 1);
+            p.put(0, 1);
+        }
+        let b = p.done();
+        assert_eq!(b.len(), 17);
+        let s = Side::parse(&h, &b).unwrap();
+        assert_eq!(s.main_data_begin, 17);
+        let (a, m) = (s.gr[0][0], s.gr[0][1]);
+        assert_eq!(
+            (a.block_type, a.mixed, a.region0, a.region1),
+            (2, false, 8, 36)
+        );
+        assert_eq!((m.mixed, m.region0), (true, 7));
+        assert_eq!(
+            (a.table, a.subblock_gain, a.scalefac_compress),
+            ([7, 13, 0], [1, 2, 3], 300)
+        );
+        assert!(a.scalefac_scale && !a.count1_b && !a.preflag);
+        // short: refused
+        assert!(Side::parse(&h, &b[..16]).is_none());
+    }
+
+    #[test]
+    fn the_reservoir_joins_a_frames_main_data_from_the_frames_before() {
+        let mut r = Reservoir::new();
+        // a stream joined mid-way: the first frame reaches back too far
+        assert!(r.frame(10, &[1; 100]).is_none());
+        // the next begins 30 bytes into the first's data's tail
+        let got = r.frame(30, &[2; 50]).unwrap().to_vec();
+        assert_eq!(got.len(), 80);
+        assert!(got[..30].iter().all(|&b| b == 1) && got[30..].iter().all(|&b| b == 2));
+        // many frames on: never more than 511 back is kept, and a frame
+        // reaching exactly 511 back still joins
+        for k in 0..20u8 {
+            let _ = r.frame(0, &[k; 400]);
+        }
+        let got = r.frame(511, &[99; 10]).unwrap().to_vec();
+        assert_eq!(got.len(), 521);
+        // the 511 bytes before: the last frame's 400 and 111 of the one
+        // before it
+        assert!(got[..111].iter().all(|&b| b == 18));
+        assert!(got[111..511].iter().all(|&b| b == 19) && got[511..].iter().all(|&b| b == 99));
+        assert!(r.frame(522, &[0; 10]).is_none(), "past what is kept");
+    }
+}

@@ -124,6 +124,11 @@ accuracy, measured by those RMS and peak bounds, on every vector.
 4. `rp-mp3`: the frame parser, Huffman, requantize, stereo, IMDCT,
    synthesis; host tests against step 3 within the compliance bounds;
    its CPU per second of sound measured on the X51v.
+   *(2026-12-12: `services/mp3` begun: frames found past ID3v2 tags and
+   taken only when the next frame's header agrees, every header field
+   and reserved value, MPEG-1, 2 and 2.5, the side information (long,
+   short and mixed blocks) and the bit reservoir, four host tests built
+   from the probe's own frame layout; Huffman onward next.)*
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).

@@ -1126,6 +1126,10 @@ name = "rp-mode"
 version = "0.0.0"
 
 [[package]]
+name = "rp-mp3"
+version = "0.0.0"
+
+[[package]]
 name = "rp-mved"
 version = "0.0.0"
 dependencies = [

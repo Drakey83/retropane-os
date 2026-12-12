@@ -1,0 +1,13 @@
+[package]
+name = "rp-mp3"
+description = "MP3 (MPEG-1/2 Layer III) for the music player (R708): frames found past ID3 tags, headers, side information and the bit reservoir; fixed point for the XScale, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
