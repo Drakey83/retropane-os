@@ -91,7 +91,7 @@ be missing.
 | The last digit taken back | The Back arrow | built | apps/calculator/src/lib.rs |
 | Reciprocal, percent, square root, the sign changed | 1/X; %; square root; +/- | built | apps/calculator/src/lib.rs |
 | A number added to memory, memory recalled and cleared, its M mark | M+; MR; MC | built | apps/calculator/src/lib.rs |
-| A number stored in memory, replacing what it held | The box left of the entry (MS) | pending |  |
+| A number stored in memory, replacing what it held | The box left of the entry (MS) | built | apps/calculator/src/lib.rs |
 | Numbers typed from the keyboard as well as the keys | Input Panel | built | apps/calculator/src/lib.rs |
 
 ## What would overturn it

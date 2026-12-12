@@ -75,13 +75,18 @@ const BOTTOM: u16 = kit::CONTENT.y + kit::CONTENT.h;
 /// operator, 2 equals, 3 function).
 type KeyDef = (&'static [u8], &'static [u8], u8);
 
-const BASIC: [[KeyDef; 4]; 6] = [
-    [
-        (b"MC", b"MC", 3),
-        (b"MR", b"MR", 3),
-        (b"M+", b"M+", 3),
-        (b"M-", b"M-", 3),
-    ],
+/// The memory keys: WM's MC, MR, M+ with M- and MS (a number stored,
+/// replacing what memory held), five across as Windows' own calculator
+/// has them.
+const MEMORY: [KeyDef; 5] = [
+    (b"MC", b"MC", 3),
+    (b"MR", b"MR", 3),
+    (b"M+", b"M+", 3),
+    (b"M-", b"M-", 3),
+    (b"MS", b"MS", 3),
+];
+
+const BASIC_REST: [[KeyDef; 4]; 5] = [
     [
         (b"C", b"C", 3),
         (b"( )", b"()", 3),
@@ -114,7 +119,17 @@ const BASIC: [[KeyDef; 4]; 6] = [
     ],
 ];
 
-const SCIENTIFIC: [[KeyDef; 4]; 6] = [
+/// Basic's keys, row by row (the memory row five across).
+const BASIC: [&[KeyDef]; 6] = [
+    &MEMORY,
+    &BASIC_REST[0],
+    &BASIC_REST[1],
+    &BASIC_REST[2],
+    &BASIC_REST[3],
+    &BASIC_REST[4],
+];
+
+const SCIENTIFIC_ROWS: [[KeyDef; 4]; 6] = [
     [
         (b"sin", b"s(", 3),
         (b"cos", b"c(", 3),
@@ -151,6 +166,16 @@ const SCIENTIFIC: [[KeyDef; 4]; 6] = [
         (b"+", b"+", 1),
         (b"=", b"=", 2),
     ],
+];
+
+/// Scientific's keys, row by row.
+const SCIENTIFIC: [&[KeyDef]; 6] = [
+    &SCIENTIFIC_ROWS[0],
+    &SCIENTIFIC_ROWS[1],
+    &SCIENTIFIC_ROWS[2],
+    &SCIENTIFIC_ROWS[3],
+    &SCIENTIFIC_ROWS[4],
+    &SCIENTIFIC_ROWS[5],
 ];
 
 /// A unit: its name and its size in its category's base unit.
@@ -586,6 +611,12 @@ impl Calculator {
                 }
             }
             b"MC" => self.memory = None,
+            // MS: the number shown stored, whatever memory held (WM's MS)
+            b"MS" => {
+                if let Some(v) = self.value() {
+                    self.memory = Some(v);
+                }
+            }
             b"MR" => {
                 if let Some(m) = self.memory {
                     if self.last_is_value() {
@@ -651,7 +682,7 @@ impl Calculator {
         n
     }
 
-    fn keys(&self) -> &'static [[KeyDef; 4]; 6] {
+    fn keys(&self) -> &'static [&'static [KeyDef]; 6] {
         if self.mode == Mode::Scientific {
             &SCIENTIFIC
         } else {
@@ -659,10 +690,18 @@ impl Calculator {
         }
     }
 
-    /// Where key (row, column) is on the keypad that starts at `top`.
-    fn key_rect(top: u16, r: usize, c: usize) -> Rect {
+    /// Where key (row, column) is on the keypad that starts at `top`, in a
+    /// row of `across` keys (four, or the memory row's five).
+    fn key_rect(top: u16, r: usize, c: usize, across: usize) -> Rect {
         let kh = (BOTTOM - top) / 6 - 4;
-        Rect::new(MARGIN + c as u16 * 113, top + r as u16 * (kh + 4), 108, kh)
+        // four keys of 108 with 5 between fill 4 x 113 - 5 = 447
+        let pitch = (447 + 5) / across as u16;
+        Rect::new(
+            MARGIN + c as u16 * pitch,
+            top + r as u16 * (kh + 4),
+            pitch - 5,
+            kh,
+        )
     }
 
     /// Everything on the screen a stylus can tap, for the D-pad: the mode
@@ -697,9 +736,9 @@ impl Calculator {
         match self.mode {
             Mode::Basic | Mode::Scientific => {
                 let top = self.keypad_top();
-                for r in 0..6 {
-                    for c in 0..4 {
-                        add(Self::key_rect(top, r, c));
+                for (r, row) in self.keys().iter().enumerate() {
+                    for c in 0..row.len() {
+                        add(Self::key_rect(top, r, c, row.len()));
                     }
                 }
                 add(self.display_rect());
@@ -1013,7 +1052,7 @@ impl Calculator {
                 } else {
                     *kind
                 };
-                Self::key(f, cx, Self::key_rect(top, r, c), word, kind);
+                Self::key(f, cx, Self::key_rect(top, r, c, row.len()), word, kind);
             }
         }
     }
@@ -1803,7 +1842,7 @@ impl Calculator {
                         let top = self.keypad_top();
                         for (r, row) in self.keys().iter().enumerate() {
                             for (c, (_, act, _)) in row.iter().enumerate() {
-                                if Self::key_rect(top, r, c).contains_point(x, y) {
+                                if Self::key_rect(top, r, c, row.len()).contains_point(x, y) {
                                     self.press(act);
                                     return Reply::Redraw;
                                 }

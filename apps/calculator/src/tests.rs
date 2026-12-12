@@ -280,7 +280,7 @@ fn the_dpad_steps_the_modes_types_on_the_keys_and_walks_the_tape() {
     assert_eq!(c.mode, Mode::Basic);
     // To the 7 key and the centre: it types, twice, and = works the sum.
     let (t, _) = c.targets();
-    let seven = Calculator::key_rect(c.keypad_top(), 2, 0);
+    let seven = Calculator::key_rect(c.keypad_top(), 2, 0, 4);
     for k in way(&t, t[0], seven).unwrap() {
         c.event(Event::Key(k), &cx);
     }
@@ -290,9 +290,9 @@ fn the_dpad_steps_the_modes_types_on_the_keys_and_walks_the_tape() {
     assert_eq!(&c.expr[..c.n], b"77");
     let (t, n) = c.targets();
     let equals = (0..6)
-        .flat_map(|r| (0..4).map(move |col| (r, col)))
+        .flat_map(|r| (0..BASIC[r].len()).map(move |col| (r, col)))
         .find(|&(r, col)| BASIC[r][col].1 == b"=")
-        .map(|(r, col)| Calculator::key_rect(c.keypad_top(), r, col))
+        .map(|(r, col)| Calculator::key_rect(c.keypad_top(), r, col, BASIC[r].len()))
         .unwrap();
     for k in way(&t[..n], seven, equals).unwrap() {
         c.event(Event::Key(k), &cx);
@@ -301,9 +301,9 @@ fn the_dpad_steps_the_modes_types_on_the_keys_and_walks_the_tape() {
     assert_eq!(shown(&c), ["77"]);
     // The focus is on = still, where the new tape line moved it.
     let moved = (0..6)
-        .flat_map(|r| (0..4).map(move |col| (r, col)))
+        .flat_map(|r| (0..BASIC[r].len()).map(move |col| (r, col)))
         .find(|&(r, col)| BASIC[r][col].1 == b"=")
-        .map(|(r, col)| Calculator::key_rect(c.keypad_top(), r, col))
+        .map(|(r, col)| Calculator::key_rect(c.keypad_top(), r, col, BASIC[r].len()))
         .unwrap();
     assert_ne!(moved, equals);
     assert_eq!(c.focus.point(), kit::Focus::at(moved));
@@ -449,4 +449,45 @@ fn the_display_shows_what_was_typed_a_trailing_point_and_zeros_included() {
         c.press(k);
     }
     assert!(drawn(&mut c).iter().any(|s| s == "12.5"), "12.5");
+}
+
+/// WM's MS: the number shown stored in memory, replacing what it held
+/// (M+ adds to it, MS doesn't), its key five across in the memory row and
+/// reached by stylus and D-pad alike.
+#[test]
+fn ms_stores_the_number_shown_replacing_what_memory_held() {
+    let cx = ctx();
+    let mut c = Calculator::new(Mode::Basic, 19_723);
+    let tap = |c: &mut Calculator, act: &[u8]| {
+        let (r, col) = (0..6)
+            .flat_map(|r| (0..BASIC[r].len()).map(move |col| (r, col)))
+            .find(|&(r, col)| BASIC[r][col].1 == act)
+            .unwrap();
+        let k = Calculator::key_rect(c.keypad_top(), r, col, BASIC[r].len());
+        let (x, y) = (k.x + k.w / 2, k.y + k.h / 2);
+        c.event(Event::PenDown { x, y }, &cx);
+        c.event(Event::PenUp { x, y }, &cx);
+    };
+    for k in [b"5" as &[u8], b"M+", b"C", b"7", b"MS", b"C", b"MR"] {
+        tap(&mut c, k);
+    }
+    assert_eq!(&c.expr[..c.n], b"7", "MS replaced the 5, never added to it");
+    // the memory row fits the keypad: five keys, none past the fourth
+    // key's right edge, none overlapping
+    let top = c.keypad_top();
+    let right = Calculator::key_rect(top, 1, 3, 4);
+    for col in 0..5 {
+        let k = Calculator::key_rect(top, 0, col, 5);
+        assert!(
+            k.x + k.w <= right.x + right.w,
+            "MS row key {col} past the pad"
+        );
+        if col > 0 {
+            let l = Calculator::key_rect(top, 0, col - 1, 5);
+            assert!(l.x + l.w < k.x, "keys {col} and {} overlap", col - 1);
+        }
+    }
+    // the D-pad reaches MS
+    let (t, n) = c.targets();
+    assert!(t[..n].contains(&Calculator::key_rect(top, 0, 4, 5)));
 }
