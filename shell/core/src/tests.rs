@@ -8747,3 +8747,42 @@ fn no_weather_picture_reaches_the_top_bar_on_any_page_or_motion() {
         check(&mut s, &format!("closing, {} ms", k * 16));
     }
 }
+
+#[test]
+fn hourlys_patches_cover_every_pixel_a_new_hour_changes() {
+    // R698 (kit os-0021): a pick patches the shown picture in place, so
+    // every pixel that differs between two hours' pictures must lie in the
+    // patches (the marks while the pen is held, the card and cells after).
+    let mut s = weather(1);
+    s.use_planes(true);
+    for (from, to) in [(0u8, 1u8), (3, 9), (11, 0), (5, 17), (20, 2)] {
+        let _ = s.swap_hour_pick(from);
+        let a = picture_of(&mut s, 1);
+        let _ = s.swap_hour_pick(to);
+        let b = picture_of(&mut s, 1);
+        let (rects, n) = s.hourly_patches(from, true);
+        let (marks, m) = s.hourly_patches(from, false);
+        let inside =
+            |rs: &[Rect], x: u32, y: u32| rs.iter().any(|r| r.contains_point(x as u16, y as u16));
+        let mut differ = 0;
+        for (i, (p, q)) in a.iter().zip(&b).enumerate() {
+            if p != q {
+                differ += 1;
+                let (x, y) = (i as u32 % 480, i as u32 / 480);
+                assert!(
+                    inside(&rects[..n], x, y),
+                    "{from} -> {to}: pixel {x},{y} changed outside the patches"
+                );
+            }
+        }
+        assert!(differ > 0, "{from} -> {to}: the pictures differ");
+        // the marks' patches are the graph's alone and small
+        assert!(m <= 2);
+        for r in &marks[..m] {
+            assert!(
+                u32::from(r.w) * u32::from(r.h) < 1000,
+                "a mark is a thin line"
+            );
+        }
+    }
+}

@@ -3730,6 +3730,14 @@ impl Shell {
 
     /// The picked hour to the one under the pen at `x` on Hourly's graph
     /// (kept on the graph however far the pen goes).
+    /// The pen held on Hourly's graph (a press or a scrub under way): the
+    /// page's picture follows with the marks alone, the card when it lifts
+    /// (R698).
+    pub fn hour_held(&self) -> bool {
+        matches!(self.gesture, Gesture::HourScrub)
+            || (self.graph_press && matches!(self.gesture, Gesture::Pending { .. }))
+    }
+
     fn hour_to_pen(&mut self, x: u16) {
         let g = weather_app::HOURLY_GRAPH;
         let x = x.clamp(g.x, g.x + g.w - 1);

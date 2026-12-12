@@ -2232,6 +2232,91 @@ mod image {
     /// Each page's picture refusals in a row (R589's repeats logged once).
     static PAGE_REFUSED: rt::Global<[u16; 8]> = rt::Global::new([0; 8]);
 
+    /// The hour Hourly's shown picture has its graph's mark at, and the one
+    /// its card and grid cell show (R698): set by a whole build, moved by
+    /// [`patch_hourly`].
+    static HOURLY_DRAWN: rt::Global<(u8, u8)> = rt::Global::new((0, 0));
+
+    /// Hourly's shown picture `h` patched in place for the hour now picked
+    /// (R698, kit os-0021: each pick redrew the whole page, 449 ms, and only
+    /// once the pen was still, so a drag showed nothing): while the pen is
+    /// held the graph's two marks alone (a few hundred pixels: the mark
+    /// follows the pen), once it lifts the card and the grid's two cells.
+    /// The page's key `key` is the picture's (with the mark's hour); `true`
+    /// with the new key when it was patched, `None` when something else on
+    /// the page changed too (a whole build's job) or the write failed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn patch_hourly(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        pc: ClientId,
+        shell: &mut Shell,
+        cpu: &mut CpuRenderer<'_>,
+        f: &mut Frame,
+        h: Handle,
+        key: u32,
+    ) -> Option<u32> {
+        let (mark, card) = HOURLY_DRAWN.with(|d| *d);
+        let pick = shell.hour_picked();
+        let held = shell.hour_held();
+        let marks = mark != pick;
+        let cards = !held && card != pick;
+        if !marks && !cards {
+            return Some(key);
+        }
+        // only the pick differs: the page's key with the mark's hour is the
+        // picture's
+        let now = shell.swap_hour_pick(mark);
+        let before = page_key(shell, f, 1);
+        shell.swap_hour_pick(now);
+        if before != key {
+            return None;
+        }
+        let t0 = rt::ticks();
+        let mut px = 0u32;
+        let mut row = [0u32; W];
+        for (from, all) in [(mark, false), (card, true)] {
+            if (all && !cards) || (!all && !marks) {
+                continue;
+            }
+            let (rects, n) = shell.hourly_patches(from, all);
+            for r in &rects[..n] {
+                // a card's patch also has the marks: drawn twice, harmless
+                shell.page_patch(1, f, *r);
+                let _ = cpu.draw(f);
+                let bytes = cpu.plane();
+                let (x, w) = (usize::from(r.x), usize::from(r.w).min(W));
+                for y in usize::from(r.y)..usize::from(r.y + r.h) {
+                    for (k, word) in row[..w].iter_mut().enumerate() {
+                        let a = (y * W + x + k) * 4;
+                        *word = u32::from_le_bytes([
+                            bytes[a],
+                            bytes[a + 1],
+                            bytes[a + 2],
+                            bytes[a + 3],
+                        ]);
+                    }
+                    gfx.write_picture(pc, h, ((y * W + x) * 4) as u32, &row[..w])
+                        .ok()?;
+                }
+                px += u32::from(r.w) * u32::from(r.h);
+            }
+        }
+        HOURLY_DRAWN.with(|d| {
+            d.0 = pick;
+            if cards {
+                d.1 = pick;
+            }
+        });
+        let _ = writeln!(
+            RunLog,
+            "page 1: hour {pick} patched in place ({}{px} px) in {} us",
+            if cards { "the card too, " } else { "" },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+        Some(page_key(shell, f, 1))
+    }
+
     /// Page `tab`'s refusals in a row, `f` making the new count of the old.
     fn page_refused(tab: u8, f: impl FnOnce(u16) -> u16) -> u16 {
         PAGE_REFUSED.with(|r| {
@@ -2382,6 +2467,10 @@ mod image {
             if y % 64 == 0 {
                 rt::check_in();
             }
+        }
+        if tab == 1 {
+            let pick = shell.hour_picked();
+            HOURLY_DRAWN.with(|d| *d = (pick, pick));
         }
         let _ = writeln!(
             RunLog,
@@ -10272,6 +10361,17 @@ mod image {
                             let _ = gfx.move_layer(pc, st.win);
                         }
                     }
+                }
+                // Hourly's hour picked: the shown picture patched in place
+                // at once, the pen still down (R698): never the whole page.
+                if shown_tab == Some(1)
+                    && commit.is_none()
+                    && !gfx.busy()
+                    && !gfx.commit_pending()
+                    && let Some((h, key)) = pages[1]
+                    && let Some(k) = patch_hourly(gfx, pc, shell, &mut cpu, frame, h, key)
+                {
+                    pages[1] = Some((h, k));
                 }
                 // Ahead of need, while still: a page not shown whose draw
                 // list changed (the clock's minute) is rebuilt, one a pass,

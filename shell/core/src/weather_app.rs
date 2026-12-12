@@ -658,8 +658,16 @@ impl Shell {
     /// its top, below [`LAYER_MARGIN`] clear rows. The CPU draws it once
     /// into the page layer's picture.
     pub fn page_band(&mut self, tab: u8, f: &mut Frame, top: u16, rows: u16) {
+        self.page_patch(tab, f, Rect::new(0, top, W, rows));
+    }
+
+    /// [`Self::page_band`] for area `r` of the picture alone (its rows and
+    /// columns): the renderers draw only inside the damage, so a patch
+    /// costs its own pixels (R698).
+    pub fn page_patch(&mut self, tab: u8, f: &mut Frame, r: Rect) {
+        let (top, rows) = (r.y, r.h);
         f.clear();
-        f.damage(Rect::new(0, top, W, rows));
+        f.damage(r);
         f.set_streak_look(self.streaks());
         let saved = (self.tab, self.band);
         self.tab = tab;
@@ -671,6 +679,67 @@ impl Shell {
         }
         self.look(f);
         (self.tab, self.band) = saved;
+    }
+
+    /// Where Hourly's picture changes when the hour picked goes from `from`
+    /// to the one picked now (R698: kit os-0021's card log, every pick
+    /// redrew the whole 480 x 1196 page, 336 ms drawn and 113 ms written,
+    /// so a drag along the graph moved nothing), in the picture's own rows:
+    /// the graph's two marks, and with `all` the hour's card and the grid's
+    /// two cells too. Drawn into the shown picture in place: a mark is a
+    /// few hundred pixels.
+    pub fn hourly_patches(&self, from: u8, all: bool) -> ([Rect; 6], usize) {
+        let off = i32::from(PAGE.y) - i32::from(LAYER_MARGIN);
+        let rows = i32::from(picture_rows(1));
+        let mut out = [Rect::new(0, 0, 0, 0); 6];
+        let mut n = 0;
+        let mut put = |x: u16, y: i32, w: u16, h: i32| {
+            let t = (y - off).clamp(0, rows);
+            let b = (y - off + h).clamp(t, rows);
+            if b > t && w > 0 && n < out.len() {
+                out[n] = Rect::new(x, t as u16, w, (b - t) as u16);
+                n += 1;
+            }
+        };
+        let g = HOURLY_GRAPH;
+        let picks = [from, self.hour_pick];
+        for p in picks {
+            if usize::from(p) < GRAPH_HOURS {
+                put(
+                    hour_x(p) + HOUR_W / 2 - 1,
+                    i32::from(g.y) + 40,
+                    2,
+                    i32::from(g.h) - 52,
+                );
+            }
+        }
+        if all {
+            let c = HOURLY_CARD;
+            put(c.x, i32::from(c.y), c.w, i32::from(c.h));
+            for p in picks {
+                let i = usize::from(p);
+                if i < GRID_ROWS * 6 {
+                    put(
+                        16 + (i % 6) as u16 * CELL_W,
+                        i32::from(GRID_Y) + (i / 6) as i32 * i32::from(GRID_STEP),
+                        CELL_W,
+                        i32::from(GRID_H),
+                    );
+                }
+            }
+        }
+        (out, n)
+    }
+
+    /// The hour picked on Hourly.
+    pub fn hour_picked(&self) -> u8 {
+        self.hour_pick
+    }
+
+    /// The hour picked set to `h` with nothing marked for drawing, the old
+    /// one returned: for a key of the page as it was ([`Self::hourly_patches`]).
+    pub fn swap_hour_pick(&mut self, h: u8) -> u8 {
+        core::mem::replace(&mut self.hour_pick, h)
     }
 
     /// The page moved (a drag, a fling, the D-pad): redrawn on screen 0, or
