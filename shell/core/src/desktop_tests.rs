@@ -140,3 +140,34 @@ fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
     assert!(!s.has_desk());
     assert!(!drawn(&mut s).overflowed());
 }
+
+#[test]
+fn today_kept_ahead_under_classic_holds_classic_s_desktop() {
+    // R715 (the owner, kit os-0019: "classic theme flashes"): with Classic
+    // home, the picture kept behind an app was composed ahead without the
+    // desktop (`today_ahead` drew the scene and the look, not the desktop
+    // `frame` draws after them): it never matched, so every app's close
+    // landed on a bare picture and Classic was drawn whole over it (495
+    // blits, 278 ms of CPU on the X51v).
+    let mut s = classic();
+    s.keep_today_list(std::vec![0; crate::LIST_WORDS].leak());
+    let mut f = Frame::new();
+    s.frame(&mut f);
+    s.frame(&mut f);
+    assert_eq!(tap(&mut s, cell(0)), Action::OpenProgram(0));
+    s.open_program(Box::leak(Box::new(crate::tests::Plain)));
+    s.frame(&mut f);
+    assert!(s.take_left_today(), "leaving Classic's home is said");
+    s.settle();
+    s.frame(&mut f);
+    let mut g = Frame::new();
+    assert_eq!(
+        s.today_ahead(&mut g),
+        Some(true),
+        "the kept picture is Classic's home as it was left"
+    );
+    assert!(
+        !g.is_empty() && !g.overflowed(),
+        "the desktop's commands in the frame composed ahead"
+    );
+}

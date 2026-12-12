@@ -4826,7 +4826,7 @@ fn a_snoozed_reminder_comes_back_five_minutes_later() {
 }
 
 /// A program that draws one card and answers nothing (the window tests).
-struct Plain;
+pub(crate) struct Plain;
 
 impl rp_app::Program for Plain {
     fn title(&self) -> &'static str {

@@ -2649,6 +2649,7 @@ impl Shell {
         f.damage(Rect::new(0, 0, W, H));
         self.scene(f);
         self.look(f);
+        self.home_over(f);
         self.contrast_pass(f, 0);
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
         let k = rp_draw::changes::KEY_WORDS;
@@ -5306,6 +5307,45 @@ impl Shell {
             .map(|(_, t)| t)
     }
 
+    /// What Today's home draws after the look's pass, in its own colours:
+    /// the carousel's stage, a desktop program's home (Classic), the
+    /// previews' home. One copy for [`Self::frame`] and
+    /// [`Self::today_ahead`] (R715: the picture composed ahead lacked
+    /// Classic's desktop, never matched, and every app's close landed on a
+    /// bare picture before Classic was drawn whole over it).
+    fn home_over(&self, f: &mut Frame) {
+        // The carousel over Today: its stage under the 3D area (the area is
+        // whole 16-row tiles, 560 of the window's 564 rows: the last four
+        // are 2D's, in the stage's colour; the scene draws the rest).
+        if self.carousel.is_some() && self.screen == Screen::Today {
+            f.push(Cmd::Fill {
+                r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
+                // The stage in the look's own colour (R511: both looks).
+                color: rp_ring::Look::of(self.light()).stage,
+            });
+        }
+        // A desktop program's home, its colours its own as a program's.
+        {
+            let start = f.len();
+            self.desk_scene(f);
+            if self.light() && f.len() > start {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+        // The previews' home, over everything (bars too), its colours its
+        // own as a program's are, the light look's rule after.
+        #[cfg(not(target_os = "none"))]
+        if self.screen == Screen::Today && self.preview_home.is_some() {
+            let start = f.len();
+            self.preview_home_scene(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+    }
+
     /// Fills `f` with the changed rectangles and the whole scene, and
     /// forgets the changes.
     pub fn frame(&mut self, f: &mut Frame) {
@@ -5360,36 +5400,7 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.program_content(f);
-        // The carousel over Today: its stage under the 3D area (the area is
-        // whole 16-row tiles, 560 of the window's 564 rows: the last four
-        // are 2D's, in the stage's colour; the scene draws the rest).
-        if self.carousel.is_some() && self.screen == Screen::Today {
-            f.push(Cmd::Fill {
-                r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
-                // The stage in the look's own colour (R511: both looks).
-                color: rp_ring::Look::of(self.light()).stage,
-            });
-        }
-        // A desktop program's home, its colours its own as a program's.
-        {
-            let start = f.len();
-            self.desk_scene(f);
-            if self.light() && f.len() > start {
-                let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
-            }
-        }
-        // The previews' home, over everything (bars too), its colours its
-        // own as a program's are, the light look's rule after.
-        #[cfg(not(target_os = "none"))]
-        if self.screen == Screen::Today && self.preview_home.is_some() {
-            let start = f.len();
-            self.preview_home_scene(f);
-            if self.light() {
-                let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
-            }
-        }
+        self.home_over(f);
         // A program that changed its screen as it drew (Notes opened for
         // a new note: its softkey read "New" on the note until something
         // else redrew the bar, found by the apps check, 2026-11-15): the
