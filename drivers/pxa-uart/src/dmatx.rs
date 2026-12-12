@@ -88,6 +88,13 @@ impl<D: DmaEngine> DmaTx<D> {
         len > 0 && len <= ROOM
     }
 
+    /// Sends queued behind the one on the wire: each starts only when
+    /// [`Self::poll`] finds the one before it ended.
+    #[must_use]
+    pub const fn queued(&self) -> u8 {
+        self.waiting
+    }
+
     /// Nothing in flight or queued.
     #[must_use]
     pub const fn idle(&self) -> bool {

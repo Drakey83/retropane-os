@@ -966,8 +966,6 @@ const MENU_ROW: u16 = 33;
 const GLASS_LEFT: Argb = rp_draw::look::theme(0xE010_1418);
 const GLASS_RIGHT: Argb = rp_draw::look::theme(0xC844_4C54);
 const GLASS_EDGE: Argb = rp_draw::look::theme(0x50FF_FFFF);
-const BAR_LEFT: Argb = rp_draw::look::theme(0xE800_0000);
-const BAR_RIGHT: Argb = rp_draw::look::theme(0xD020_2428);
 /// The apps' chrome, the agreed mix mock-up's colours (read from its
 /// pixels): the title bar, the softkeys and their divider, opaque.
 const APP_TITLE_LEFT: Argb = rp_draw::look::theme(0xFF12_171D);
@@ -4448,6 +4446,26 @@ impl Shell {
         }
     }
 
+    /// What the program asks of the radios (R667), queued for the OS:
+    /// after each of its events and after each word from the radios (kit
+    /// os-0023: the connection Wireless asks when a pairing ends, and the
+    /// chime owed once a headset connects, were taken only after the next
+    /// tap, 6.6 s later in the log).
+    fn program_radio_asks(&mut self) {
+        loop {
+            let ask = self
+                .program
+                .borrow_mut()
+                .as_mut()
+                .and_then(|p| p.radio_ask());
+            let Some(a) = ask else { break };
+            match self.apps.radio.iter_mut().find(|s| s.is_none()) {
+                Some(s) => *s = Some(a),
+                None => break,
+            }
+        }
+    }
+
     /// The radios' word for the open program (R667: a device found, a
     /// pairing's end, the generator's bytes); its screen redrawn when it
     /// answers. Nothing open: dropped (the service stops by itself).
@@ -4477,6 +4495,7 @@ impl Shell {
                 None => rp_app::Reply::Nothing,
             }
         };
+        self.program_radio_asks();
         if reply != rp_app::Reply::Nothing {
             self.dirty(Rect::new(0, 0, W, H));
         }
@@ -4620,19 +4639,7 @@ impl Shell {
         if let Some(t) = tone {
             self.play_tone(t);
         }
-        // What the program asks of the radios (R667), queued for the OS.
-        loop {
-            let ask = self
-                .program
-                .borrow_mut()
-                .as_mut()
-                .and_then(|p| p.radio_ask());
-            let Some(a) = ask else { break };
-            match self.apps.radio.iter_mut().find(|s| s.is_none()) {
-                Some(s) => *s = Some(a),
-                None => break,
-            }
-        }
+        self.program_radio_asks();
         self.program_keyboard();
         self.reminders_follow();
         self.program_caps();

@@ -511,3 +511,109 @@ fn an_encoder_eating_the_cpu_steps_down_to_the_cheaper_stereo_test() {
         "{log}"
     );
 }
+
+/// The radio's line as the X51v's is (`rp_drv_pxa_uart::dmatx`): six
+/// send buffers, one piece on the wire at a time (4 ms at 921,600 baud),
+/// the next started only when the line is looked at ([`Line::free`], a
+/// send), never by a read. The radio behind it is a healthy one: every
+/// piece that reaches it is sent on and its buffer freed at once.
+struct Queued {
+    now: std::rc::Rc<core::cell::Cell<u32>>,
+    busy: Option<u32>,
+    waiting: usize,
+    /// Pieces started on the wire, and the radio's reports waiting.
+    started: u32,
+    inbox: VecDeque<Vec<u8>>,
+}
+
+impl Queued {
+    fn poll(&mut self) {
+        if self.busy.is_some_and(|done| self.now.get() >= done) {
+            self.busy = None;
+            self.inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, 1, 0]);
+        }
+        if self.busy.is_none() && self.waiting > 0 {
+            self.waiting -= 1;
+            self.busy = Some(self.now.get() + 4);
+            self.started += 1;
+        }
+    }
+}
+
+impl Line for &mut Queued {
+    fn send(&mut self, _: &[u8]) -> bool {
+        self.poll();
+        assert!(Line::free(self) > 0, "a send with the line full waits");
+        self.waiting += 1;
+        self.poll();
+        true
+    }
+    fn free(&mut self) -> usize {
+        self.poll();
+        6 - self.waiting - usize::from(self.busy.is_some())
+    }
+    fn packet(&mut self, out: &mut [u8]) -> Option<usize> {
+        let p = self.inbox.pop_front()?;
+        out[..p.len()].copy_from_slice(&p);
+        Some(p.len())
+    }
+}
+
+/// Kit os-0023 (and os-0022): Half-Life's sound to the headset stopped
+/// after 5 packets for the whole game, the radio healthy: "5 packets
+/// sent, 5 packets by DMA, 5 buffers freed", no send stuck, the line
+/// never waited on. The X51v's numbers here: 6 radio buffers, none
+/// reserved, bitpool 28, packets of two pieces. Ten seconds of music all
+/// reach the radio; on the code before, four packets did and the rest
+/// were dropped.
+#[test]
+fn the_line_s_queue_moves_on_with_the_radio_s_buffers_all_in_use() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let mut h = handed();
+    (h.credits, h.reserve, h.bitpool) = (6, 0, 28);
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let now = std::rc::Rc::new(core::cell::Cell::new(0u32));
+    let mut line = Queued {
+        now: now.clone(),
+        busy: None,
+        waiting: 0,
+        started: 0,
+        inbox: VecDeque::new(),
+    };
+    let mut hs = Headset::new(
+        sound,
+        &mut line,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100 * 10);
+    let mut fed = 0;
+    for ms in (0..=10_000u32).step_by(5) {
+        now.set(ms);
+        let room = hs.room(ms).unwrap() as usize;
+        let n = room.min(pcm.len() / 2 - fed);
+        if n > 0 {
+            fed += hs.write(&pcm[2 * fed..2 * (fed + n)], ms).unwrap() as usize;
+        }
+        hs.pump(ms);
+    }
+    let (sent, freed) = (hs.media().sent, hs.media().freed);
+    assert_eq!(hs.dropped, 0, "{sent} packets sent, {freed} buffers freed");
+    // ten seconds: a packet of nine frames each 26 ms
+    assert!(sent > 370, "{sent}");
+    assert_eq!(hs.media().stop(), None);
+    // every piece queued was started, and freed by the radio
+    assert!(hs.line.waiting <= 1, "{}", hs.line.waiting);
+    assert!(
+        freed + 2 >= hs.line.started,
+        "{freed} of {}",
+        hs.line.started
+    );
+}

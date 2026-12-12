@@ -30,7 +30,8 @@ pub trait Line {
     fn send(&mut self, packet: &[u8]) -> bool;
     /// How many packets the line takes now without the CPU waiting (R731:
     /// a send behind full buffers spun the game's CPU); a line that never
-    /// waits says so with `usize::MAX`.
+    /// waits says so with `usize::MAX`. A line that queues its sends moves
+    /// its queue on here: the pump calls it every pass.
     fn free(&mut self) -> usize {
         usize::MAX
     }
@@ -218,6 +219,15 @@ impl<'a, L: Line> Headset<'a, L> {
         self.last_feed_ms = now_ms;
         self.feeds += 1;
         let t0 = tick();
+        // The line's queued sends moved on every pass, whether or not the
+        // radio has a buffer for more (kit os-0023, and os-0022 before it:
+        // Half-Life's sound stopped after 5 packets for the whole game).
+        // The queue moved only when a send was tried, a send was tried
+        // only with a radio buffer free, and the radio frees a buffer
+        // only for a piece that reached it: 10 pieces queued, 5 started,
+        // 5 freed, 1 buffer left for a packet of 2, and the 5 behind
+        // never started.
+        let _ = self.line.free();
         while let Some(n) = self.line.packet(&mut self.out) {
             self.media.heard(&self.out[..n.min(PACKET)]);
         }

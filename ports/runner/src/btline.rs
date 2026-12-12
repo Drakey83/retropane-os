@@ -56,6 +56,10 @@ pub struct BtLine {
     pub lost_wakes: u32,
     /// The send being watched (its count started) and since when (us).
     watch: (u32, u64),
+    /// The last look at the send queue (us), and the longest time between
+    /// two with a send queued (us): pieces waiting on the game's pump.
+    looked: u64,
+    gap_us: u32,
     /// Sends given up, and the radio's CTS (MSR bit 4) at the last.
     stuck: u32,
     stuck_msr: u32,
@@ -82,6 +86,8 @@ impl BtLine {
             slept: 0,
             lost_wakes: 0,
             watch: (0, 0),
+            looked: 0,
+            gap_us: 0,
             stuck: 0,
             stuck_msr: 0,
             held_ms: 0,
@@ -192,6 +198,12 @@ impl Line for BtLine {
         let Some(t) = self.tx.as_mut() else {
             return usize::MAX;
         };
+        let now = now_us();
+        if t.queued() > 0 {
+            let gap = now.wrapping_sub(self.looked);
+            self.gap_us = self.gap_us.max(u32::try_from(gap).unwrap_or(u32::MAX));
+        }
+        self.looked = now;
         t.poll();
         // a send that never ends is given up, so the ones behind it go
         if t.idle() {
@@ -224,14 +236,15 @@ impl Line for BtLine {
         let (sent, faults) = self.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
         let _ = writeln!(
             out,
-            "sound: the headset's line: {sent} packets by DMA, {faults} faults; {} bytes heard, {} sleep bytes, {} wakes lost; {} sends stuck past {} ms with the radio ready and given up, {} ms waited on the radio's CTS (MSR {:#x} at the last look)",
+            "sound: the headset's line: {sent} packets by DMA, {faults} faults; {} bytes heard, {} sleep bytes, {} wakes lost; {} sends stuck past {} ms with the radio ready and given up, {} ms waited on the radio's CTS (MSR {:#x} at the last look); a queued send waited {} us at most between two looks at the queue",
             self.heard,
             self.slept,
             self.lost_wakes,
             self.stuck,
             STUCK_US / 1000,
             self.held_ms,
-            self.stuck_msr
+            self.stuck_msr,
+            self.gap_us
         );
     }
 

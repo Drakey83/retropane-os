@@ -137,6 +137,12 @@ pub struct Uart {
     /// never finished) is given up while the radio says it's ready, and
     /// waited for while it holds the line.
     watch: (u32, u64),
+    /// The send queue's looks: the last one (us), and the longest time
+    /// between two with a send queued (us): the music's pieces waiting on
+    /// the OS's loop, not the radio (kit os-0023).
+    looked: u64,
+    /// See `looked`.
+    pub gap_us: u32,
     /// Sends given up with the radio ready; ms waited on its CTS.
     pub stuck: u32,
     /// See [`Self::stuck`].
@@ -191,6 +197,10 @@ impl Uart {
     /// handed on); `None` when `ms` passed first.
     pub fn framed(&mut self, out: &mut [u8], ms: u32) -> Result<Option<usize>, Error> {
         let t0 = rt::ticks();
+        // the queued sends moved on by every read, not only by the next
+        // send (kit os-0023: the stream waits for the radio to free
+        // buffers, and it frees them only for pieces that reached it)
+        self.pump_tx();
         if let Some(n) = self.ready.take() {
             return Ok(Some(self.hand_on(n, out)));
         }
@@ -202,6 +212,8 @@ impl Uart {
                 return Ok(None);
             }
             rt::check_in();
+            // a wait for the radio's freed buffers moves the sends on too
+            self.pump_tx();
         }
     }
 
@@ -274,8 +286,23 @@ impl Uart {
     /// crossed the radio's sleep (R669's keyboard run: the connection's
     /// answer was lost).
     fn drain(&mut self) -> Result<(), Error> {
-        // a queued send started as soon as the one before it ends
+        self.pump_tx();
+        if self.ready.is_none() {
+            self.ready = self.next()?;
+        }
+        Ok(())
+    }
+
+    /// A queued send started as soon as the one before it ends; one that
+    /// never ends given up or waited for by the radio's CTS (R743).
+    fn pump_tx(&mut self) {
         if let Some(t) = self.tx.as_mut() {
+            let now = now_us();
+            if t.queued() > 0 {
+                let gap = now.wrapping_sub(self.looked);
+                self.gap_us = self.gap_us.max(u32::try_from(gap).unwrap_or(u32::MAX));
+            }
+            self.looked = now;
             t.poll();
             if t.idle() || t.started() != self.watch.0 {
                 self.watch = (t.started(), now_us());
@@ -291,10 +318,6 @@ impl Uart {
                 self.watch = (t.started(), now_us());
             }
         }
-        if self.ready.is_none() {
-            self.ready = self.next()?;
-        }
-        Ok(())
     }
 
     /// The packet in the framer copied out and noted.
@@ -631,6 +654,8 @@ pub fn bring_up_port(
             _ => None,
         },
         watch: (0, 0),
+        looked: 0,
+        gap_us: 0,
         stuck: 0,
         held_ms: 0,
     });

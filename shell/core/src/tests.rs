@@ -8114,6 +8114,49 @@ impl rp_app::Program for Listener {
     }
 }
 
+/// A program that answers the radios' word with an ask of its own (as
+/// Wireless does: the connection after a pairing, the chime owed once a
+/// headset connects).
+struct Answerer(Option<rp_app::radio::Ask>);
+
+impl rp_app::Program for Answerer {
+    fn title(&self) -> &'static str {
+        "Answerer"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn radio(&mut self, n: rp_app::radio::Note, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        if n == rp_app::radio::Note::Paired {
+            self.0 = Some(rp_app::radio::Ask::Connect(0x80));
+        }
+        rp_app::Reply::Nothing
+    }
+    fn radio_ask(&mut self) -> Option<rp_app::radio::Ask> {
+        self.0.take()
+    }
+}
+
+/// Kit os-0023: what a program asks in answer to the radios reaches the
+/// OS at once, with no tap between (the log's Connect came 6.6 s after
+/// the pairing it answered, with the next tap).
+#[test]
+fn an_ask_made_in_answer_to_the_radios_goes_without_a_tap() {
+    use rp_app::radio::{Ask, Note};
+    let mut s = shell(true);
+    s.use_programs(true);
+    drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Answerer(None))));
+    drawn(&mut s);
+    while s.take_radio_ask().is_some() {}
+    s.radio_note(Note::Paired);
+    assert_eq!(s.take_radio_ask(), Some(Ask::Connect(0x80)));
+}
+
 /// An app opened while the radios are on hears so at once: each radio's
 /// state and the network joined (the owner, kit os-0018, 2026-12-11:
 /// Wireless showed both off while Today's card showed them on). With both

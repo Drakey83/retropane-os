@@ -3901,19 +3901,37 @@ mod image {
             }
             // the headset's test: the first chime, at the chime's level
             Ask::TestSound if hs_up(b) => {
+                // a search under way ended first: an inquiry takes the
+                // radio off the headset's link for most of its 5 s, and
+                // the sound starves (kit os-0023: the first chime asked
+                // 500 ms into a search never finished). Sound wins, as
+                // the connection does (R727).
+                if b.svc.searching()
+                    && let Some(port) = b.port.as_mut()
+                {
+                    let mut log = RunLog;
+                    b.svc.stop(&mut log, port);
+                    let _ = writeln!(RunLog, "bluetooth: the search ended for the sound");
+                    shell.radio_note(Note::SearchDone);
+                    b.deferred = Some(Ask::TestSound);
+                    return;
+                }
                 // a chime asked over one still playing: how the last went
                 // (kit os-0022: three asked, none logged as sent)
                 if let (Some((_, _, sent)), Some(port)) = (b.hs.as_ref(), b.port.as_ref()) {
                     let _ = writeln!(
                         RunLog,
-                        "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {}; {} pieces freed; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff)",
+                        "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {}; {} pieces freed; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff; {} sends started by DMA, a queued one waited {} us at most between looks, {} radio buffers free)",
                         port.stuck,
                         port.held_ms,
                         b.svc.can_play(),
                         b.svc.host.freed,
                         b.svc.host.modes,
                         b.svc.host.mode,
-                        b.svc.host.unsniffed
+                        b.svc.host.unsniffed,
+                        port.tx.as_ref().map_or(0, |t| t.sent),
+                        port.gap_us,
+                        b.svc.host.credits
                     );
                 }
                 hs_chime(b, 0, CHIME_AMPLITUDE, now);
@@ -4084,6 +4102,13 @@ mod image {
         let Some(port) = b.port.as_mut() else {
             return 0;
         };
+        // a search never runs under a game's sound (the inquiry would
+        // starve it)
+        if b.svc.searching() {
+            let mut log = RunLog;
+            b.svc.stop(&mut log, port);
+            let _ = writeln!(RunLog, "bluetooth: the search ended for the game's sound");
+        }
         b.svc.resume_sound(port);
         let t0 = rt::ticks();
         let at = b.scratch.len().saturating_sub(8192);
@@ -4194,8 +4219,14 @@ mod image {
             let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff)",
-                port.stuck, port.held_ms, b.svc.host.modes, b.svc.host.mode, b.svc.host.unsniffed
+                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff; a queued send waited {} us at most between looks at the queue, {} pieces freed)",
+                port.stuck,
+                port.held_ms,
+                b.svc.host.modes,
+                b.svc.host.mode,
+                b.svc.host.unsniffed,
+                port.gap_us,
+                b.svc.host.freed
             );
             b.hs = None;
             b.hs_idle = Some(now);
@@ -7161,6 +7192,10 @@ mod image {
         };
         let mut windowless_n = 0usize;
         let mut no_window_seen = 0u32;
+        // The radios' share of the loop since the last answer (the owner,
+        // kit os-0023: the Bluetooth app slow to answer): Bluetooth's and
+        // Wi-Fi's passes, each summed and its longest (us).
+        let mut radio_us = (0u32, 0u32, 0u32, 0u32);
         // R185's look check: passes judged right per look (dark, light) and
         // page, wrong, unknown; the look last seen chosen.
         let mut look_seen = [[0u32; 4]; 2];
@@ -7382,7 +7417,7 @@ mod image {
                 if total > SLOW_ANSWER_US && (!REPLAY || LOOK_CHECK) {
                     let _ = writeln!(
                         RunLog,
-                        "slow answer at {} ms: {total} us; its frame's CPU {last_frame_us} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits",
+                        "slow answer at {} ms: {total} us; its frame's CPU {last_frame_us} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; since the last answer the loop gave Bluetooth {} us (one pass at most {}) and Wi-Fi {} us (at most {})",
                         now_ms,
                         s.wait_us,
                         s.engine_us,
@@ -7393,9 +7428,14 @@ mod image {
                         s.px_blend,
                         s.px_text,
                         s.px_convert,
-                        s.blits
+                        s.blits,
+                        radio_us.0,
+                        radio_us.2,
+                        radio_us.1,
+                        radio_us.3
                     );
                 }
+                radio_us = (0, 0, 0, 0);
                 engine_worst = engine_worst.max(s.engine_us);
                 to_flip.add(s.engine_us);
                 if burst.is_some() {
@@ -7541,7 +7581,11 @@ mod image {
                     Some((a, _)) => a.board_mut().cpld.as_mut(),
                     None => spare_cpld.as_mut(),
                 };
+                let t0 = rt::ticks();
                 let got = bt_pass(b, shell, &gpio, c, card, now_ms as u32);
+                let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                radio_us.0 = radio_us.0.saturating_add(us);
+                radio_us.2 = radio_us.2.max(us);
                 if got.input {
                     input_ms = now_ms;
                 }
@@ -7602,9 +7646,13 @@ mod image {
                     Some((a, _)) => a.board_mut().cpld.as_mut(),
                     None => spare_cpld.as_mut(),
                 };
+                let t0 = rt::ticks();
                 if wifi_pass(w, bt.as_deref_mut(), shell, &gpio, c, card, now_ms) {
                     key_redraw = true;
                 }
+                let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                radio_us.1 = radio_us.1.saturating_add(us);
+                radio_us.3 = radio_us.3.max(us);
             }
             // the two radios on one band (R673): each told of the other,
             // once per change (Bluetooth's commands sent from its poll)
