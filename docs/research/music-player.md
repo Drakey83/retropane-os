@@ -171,6 +171,15 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    that clock. The decoder keeps a granule's spectrum in itself (19 KiB,
    held by its owner, so no stack frame holds a granule) and reorders
    short blocks a band at a time (792 bytes, not 2.3 KiB).
+   **Measured on the X51v, 2026-12-12 (rp-probe, log
+   local/runs/probe-mp3-2026-12-12.txt):** the PCM's hash matched the PC's
+   (`check mp3_pcm OK`: the same bits); a second of sound took 164.8 ms
+   at 624 MHz (`mp3_second_128k` 164,799,589 ns for 1.045 s), **15.8% of
+   the CPU**, about 103 MHz' worth. Decoders hand-written for ARM9 report
+   roughly a quarter of that (Helix's notes), so this is a first number to
+   beat, not the design: where the time goes is next, then the hot stage
+   rewritten for the XScale (its 16 x 32 multiply-accumulate, the
+   synthesis's window as 16-bit pairs).
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
 6. WMA converted on copy (R719).
