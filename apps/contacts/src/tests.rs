@@ -923,7 +923,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     c.net_answer(false, b"no card", &cx);
     c.net_ask().unwrap();
     c.net_answer(false, rp_app::NO_LINK, &cx);
-    assert_eq!(c.photo_note, b"No connection (Wi-Fi or the dock)");
+    assert_eq!(c.photo_note, b"No connection (the dock carries it)");
     let ask = c.net_ask().expect("asked again (the shell holds it)");
     assert_eq!(ask.what, b"PHOTOS");
     c.net_answer(false, b"refused", &cx);

@@ -4725,7 +4725,7 @@ impl Program for Calendar {
             return Reply::Redraw;
         }
         if !ok {
-            self.status = b"No connection (Wi-Fi or the dock)";
+            self.status = b"No connection (the dock carries it)";
             self.n_queue = 0;
             return Reply::Redraw;
         }

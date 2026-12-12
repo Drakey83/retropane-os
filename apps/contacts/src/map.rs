@@ -356,7 +356,7 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
                 ),
                 Status::Offline => (
                     b"No connection to find the address",
-                    b"Its map shows once Wi-Fi or the dock is there",
+                    b"Its map shows once the X51v is on its dock",
                 ),
                 Status::NoMap => (
                     b"No map kept for this place yet",

@@ -616,7 +616,7 @@ impl Contacts {
             } else {
                 List::Got
             };
-            self.photo_note = b"No connection (Wi-Fi or the dock)";
+            self.photo_note = b"No connection (the dock carries it)";
             return;
         }
         self.set_pictures_from(body, from);
@@ -674,7 +674,7 @@ impl Contacts {
         }
         if !ok && body == rp_app::NO_LINK {
             self.pick.thumbs[k] = Thumb::Waiting;
-            self.photo_note = b"No connection (Wi-Fi or the dock)";
+            self.photo_note = b"No connection (the dock carries it)";
             return;
         }
         self.pick.thumbs[k] = Thumb::Failed;

@@ -1187,7 +1187,7 @@ impl Calculator {
                 r.y + 118,
                 cx.fonts.ui,
                 DIM,
-                b"(Wi-Fi or the dock), kept offline.",
+                b"(the dock, for now), kept offline.",
             );
             self.pad(f, cx);
             return;
