@@ -128,6 +128,8 @@ Windows Mobile's drivers share one shadow copy per register (RAM
 | `0x1C` | 3 | **USB / dock**: on in the dock, off out of it (Windows Mobile's shadow, one observation) | likely |
 | `0x1E` | 3 (write) / 1-0 (read) | **LCD type readout**: 0 = 3.7" Sharp VGA (the owner's), 1 and 3 = 3.5" Sharp QVGA, 2 = 3.7" Samsung VGA | confirmed |
 | `0x1A` | 1 | **the backup battery's charger, most likely** (R741, `battdrvr`'s machine code: the backup cell's routine sets it with a 2.5 h timer; [battery.md](battery.md)); clearing it once wedged the X51v (cpld.md `0x14`): never cleared outside a run built for it | likely (Dell's code) |
+| `0x1A` | 3 | **the notification light's power** (R741, the OAL's LED call; [battery.md](battery.md)) | likely (Dell's code) |
+| `0x10` | 11-8, 15 | **the notification light's pattern** (bits 8-11) **and latch** (bit 15): the OAL's LED call writes the pattern with bit 15 clear, then sets it ([battery.md](battery.md)) | likely (Dell's code) |
 | `0x1E` | 2-0 (write) | **the touch controller's AUX switch** (REA #35): `0,1,0` the battery's thermistor (B = 3174 K, 25 °C), `0,0,0` battery voltage, `1,0,0` battery current, `1,1,0` battery type, `0,1,1` unknown; Windows Mobile's battery driver reads each through TSC2046 AUX ([touch.md](touch.md)) | likely (Dell's use) |
 
 Other bits with a likely or guessed owner (Wi-Fi's power sequence,

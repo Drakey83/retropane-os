@@ -174,10 +174,18 @@
 <rect x="611" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="557" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="503" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="449" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="395" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="341" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="287" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
+<rect x="449" y="325" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="475.0" y="337" font-size="8.5" text-anchor="middle">LED</text>
+<text x="475.0" y="348" font-size="8.5" text-anchor="middle">pattern</text>
+<rect x="395" y="325" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="421.0" y="337" font-size="8.5" text-anchor="middle">LED</text>
+<text x="421.0" y="348" font-size="8.5" text-anchor="middle">pattern</text>
+<rect x="341" y="325" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="367.0" y="337" font-size="8.5" text-anchor="middle">LED</text>
+<text x="367.0" y="348" font-size="8.5" text-anchor="middle">pattern</text>
+<rect x="287" y="325" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="313.0" y="337" font-size="8.5" text-anchor="middle">LED</text>
+<text x="313.0" y="348" font-size="8.5" text-anchor="middle">pattern</text>
 <rect x="233" y="325" width="52" height="28" rx="3" fill="#9fd39a" stroke="#aaa" stroke-width="0.7"/>
 <text x="259.0" y="337" font-size="8.5" text-anchor="middle">CF power</text>
 <text x="259.0" y="348" font-size="8.5" text-anchor="middle">2</text>
@@ -185,8 +193,8 @@
 <text x="205.0" y="337" font-size="8.5" text-anchor="middle">Wi-Fi seq</text>
 <text x="205.0" y="348" font-size="8.5" text-anchor="middle">4</text>
 <rect x="125" y="325" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="71" y="325" width="52" height="28" rx="3" fill="#f7efc0" stroke="#aaa" stroke-width="0.7"/>
-<text x="97.0" y="343" font-size="9" text-anchor="middle">notify</text>
+<rect x="71" y="325" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="97.0" y="343" font-size="9" text-anchor="middle">LED latch</text>
 <text x="20" y="373" font-size="12" font-family="Consolas, monospace">0x12</text>
 <rect x="881" y="355" width="52" height="28" rx="3" fill="#f7efc0" stroke="#aaa" stroke-width="0.7"/>
 <text x="907.0" y="373" font-size="9" text-anchor="middle">disp seq</text>
@@ -284,8 +292,8 @@
 <text x="853.0" y="487" font-size="8.5" text-anchor="middle">bkup chg: DO</text>
 <text x="853.0" y="498" font-size="8.5" text-anchor="middle">NOT CLEAR</text>
 <rect x="773" y="475" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
-<rect x="719" y="475" width="52" height="28" rx="3" fill="#f7efc0" stroke="#aaa" stroke-width="0.7"/>
-<text x="745.0" y="493" font-size="9" text-anchor="middle">notify</text>
+<rect x="719" y="475" width="52" height="28" rx="3" fill="#cfe6f7" stroke="#aaa" stroke-width="0.7"/>
+<text x="745.0" y="493" font-size="9" text-anchor="middle">LED power</text>
 <rect x="665" y="475" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="611" y="475" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
 <rect x="557" y="475" width="52" height="28" rx="3" fill="#ffffff" stroke="#aaa" stroke-width="0.7"/>
