@@ -1242,7 +1242,13 @@ pub const BUDGETS: &[Budget] = &[
         // text atlases, not 32 (each glowing font's glow is a pair of its
         // own; 36 is the fewest that keeps the look route's pairs, 40
         // leaves room for an app's), ~290 B each; 344,536 B measured.
-        max_zero: 337 * 1024,
+        // 374 KiB the same day (Claude's call, the owner's delegation
+        // 2026-11-30; R746, the owner's "ALL of them"): the glass sets
+        // hold the keys, the pressed keys and the chosen glow at every
+        // setting too (six more 52 B records in each of 121 sets,
+        // 37,752 B; no pixels); 382,296 B measured. R747 shrinks it (the
+        // glow needs 11 records, not 242).
+        max_zero: 374 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
