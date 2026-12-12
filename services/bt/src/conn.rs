@@ -470,3 +470,63 @@ impl<const N: usize> Links<N> {
         Ok(o.n)
     }
 }
+
+/// The link kept awake for sound (R743): its policy, flush timeout and
+/// mode changes (Bluetooth 1.2, Vol 2 Part E 7.2 and 7.3).
+pub mod link {
+    /// Mode Change (Bluetooth 1.2, Vol 2 Part E 7.7.20).
+    pub const EV_MODE_CHANGE: u8 = 0x14;
+    /// HCI_Exit_Sniff_Mode.
+    pub const EXIT_SNIFF: u16 = 0x0804;
+    /// HCI_Write_Link_Policy_Settings.
+    pub const WRITE_LINK_POLICY: u16 = 0x080D;
+    /// HCI_Write_Automatic_Flush_Timeout.
+    pub const WRITE_FLUSH_TIMEOUT: u16 = 0x0C28;
+    /// The link policy: master-slave switch allowed; hold, sniff and park not.
+    pub const POLICY_ROLE_SWITCH: u16 = 0x0001;
+    /// A piece undelivered this long is flushed (0.625 ms slots: 200 ms, more
+    /// than the headset's own buffer needs to ride out a retry, far less than
+    /// the stall it ends).
+    pub const FLUSH_SLOTS: u16 = 320;
+
+    /// A Mode Change event's link, mode and interval (slots), if `p` is one
+    /// that succeeded.
+    pub fn mode_change(p: &[u8]) -> Option<(u16, u8, u16)> {
+        match *p {
+            [0x04, EV_MODE_CHANGE, _, 0, h0, h1, mode, i0, i1, ..] => Some((
+                u16::from_le_bytes([h0, h1]) & 0x0FFF,
+                mode,
+                u16::from_le_bytes([i0, i1]),
+            )),
+            _ => None,
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_mode_change_is_read_for_its_link_mode_and_interval() {
+            // the headset's link 0x0029 into sniff every 800 slots (500 ms)
+            let ev = [0x04, EV_MODE_CHANGE, 6, 0, 0x29, 0x20, 2, 0x20, 0x03];
+            assert_eq!(mode_change(&ev), Some((0x029, 2, 800)));
+            // back to active
+            let ev = [0x04, EV_MODE_CHANGE, 6, 0, 0x29, 0x00, 0, 0, 0];
+            assert_eq!(mode_change(&ev), Some((0x029, 0, 0)));
+            // a failed change, or another event, is none
+            let ev = [0x04, EV_MODE_CHANGE, 6, 0x0C, 0x29, 0x00, 2, 0, 0];
+            assert_eq!(mode_change(&ev), None);
+            assert_eq!(mode_change(&[0x04, 0x13, 5, 1, 0x29, 0, 1, 0]), None);
+        }
+
+        #[test]
+        fn the_links_policy_refuses_sniff_and_its_flush_is_short() {
+            // role switch only: bit 0; hold (1), sniff (2), park (3) off
+            assert_eq!(POLICY_ROLE_SWITCH & 0b1110, 0);
+            assert_eq!(POLICY_ROLE_SWITCH & 1, 1);
+            // 200 ms, inside the spec's 1..=0x07FF slots
+            assert_eq!(u32::from(FLUSH_SLOTS) * 625 / 1000, 200);
+            assert!((1..=0x07FF).contains(&FLUSH_SLOTS));
+        }
+    }
+}

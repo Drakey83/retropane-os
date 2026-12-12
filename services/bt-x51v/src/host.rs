@@ -35,6 +35,10 @@ pub const PIN_NOTICE: &str = "Pair somewhere private. Anyone who recorded this p
 const READ_BUFFER_SIZE: u16 = 0x1005;
 /// HCI's Number Of Completed Packets event (the radio's buffers freed).
 const EV_COMPLETED: u8 = 0x13;
+use rp_bt::conn::link::{
+    EXIT_SNIFF, FLUSH_SLOTS, POLICY_ROLE_SWITCH, WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY,
+    mode_change,
+};
 /// HCI_Disconnect's reason: the user ended the connection.
 const USER_ENDED: u8 = 0x13;
 
@@ -219,6 +223,13 @@ pub struct Host {
     pub reports: u32,
     /// The pieces those reports freed.
     pub freed: u32,
+    /// The link's mode changes the radio reported (R743).
+    pub modes: u32,
+    /// The last one's mode (0 active, 1 hold, 2 sniff, 3 park) and
+    /// interval in slots.
+    pub mode: (u8, u16),
+    /// The times the link was taken out of sniff.
+    pub unsniffed: u32,
     /// Bytes the radio reported sent (each piece's L2CAP bytes, kept
     /// until its report): the link's delivery rate for `rp_bt::a2dp::Rate`.
     pub delivered: u64,
@@ -287,6 +298,9 @@ impl Host {
             line_us: 0,
             reports: 0,
             freed: 0,
+            modes: 0,
+            mode: (0, 0),
+            unsniffed: 0,
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
@@ -344,6 +358,9 @@ impl Host {
             line_us: 0,
             reports: 0,
             freed: 0,
+            modes: 0,
+            mode: (0, 0),
+            unsniffed: 0,
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
@@ -771,6 +788,25 @@ impl Host {
         }
     }
 
+    /// A new link kept awake for sound (R743, the owner's kit os-0023: the
+    /// headset's chime and Half-Life's sound stalled after a few packets
+    /// once the link had been quiet; the radio freed each piece it was
+    /// given, then nothing came back). A headset asks for sniff when the
+    /// link goes quiet: in sniff the link wakes for a few slots each
+    /// interval, too few for a stream, and the radio's buffers fill. Our
+    /// side's policy allows a role switch only, so the radio refuses sniff,
+    /// hold and park on the link; and a piece the air can't deliver in
+    /// [`FLUSH_SLOTS`] is flushed, so a stuck piece frees its buffer
+    /// rather than holding it for ever.
+    fn stay_active(&mut self, port: &mut Uart, h: u16) {
+        let mut p = [0u8; 4];
+        p[..2].copy_from_slice(&h.to_le_bytes());
+        p[2..].copy_from_slice(&POLICY_ROLE_SWITCH.to_le_bytes());
+        self.command(port, WRITE_LINK_POLICY, &p);
+        p[2..].copy_from_slice(&FLUSH_SLOTS.to_le_bytes());
+        self.command(port, WRITE_FLUSH_TIMEOUT, &p);
+    }
+
     /// The link's ACL handle, once connected.
     #[must_use]
     pub fn handle(&self) -> Option<u16> {
@@ -885,9 +921,21 @@ impl Host {
                 }
                 for note in got.notes.iter().flatten() {
                     match *note {
-                        Note::Connected(h, _) => self.handle = Some(h),
+                        Note::Connected(h, _) => {
+                            self.handle = Some(h);
+                            self.stay_active(port, h);
+                        }
                         Note::Gone(h, _) if Some(h) == self.handle => self.handle = None,
                         _ => {}
+                    }
+                }
+                // the link's mode (R743): sniff on our link is left at once
+                if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {
+                    self.modes = self.modes.saturating_add(1);
+                    self.mode = (mode, interval);
+                    if mode == 2 && Some(h) == self.handle {
+                        self.unsniffed = self.unsniffed.saturating_add(1);
+                        self.command(port, EXIT_SNIFF, &h.to_le_bytes());
                     }
                 }
             }

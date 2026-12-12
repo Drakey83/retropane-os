@@ -3906,10 +3906,14 @@ mod image {
                 if let (Some((_, _, sent)), Some(port)) = (b.hs.as_ref(), b.port.as_ref()) {
                     let _ = writeln!(
                         RunLog,
-                        "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {})",
+                        "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {}; {} pieces freed; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff)",
                         port.stuck,
                         port.held_ms,
-                        b.svc.can_play()
+                        b.svc.can_play(),
+                        b.svc.host.freed,
+                        b.svc.host.modes,
+                        b.svc.host.mode,
+                        b.svc.host.unsniffed
                     );
                 }
                 hs_chime(b, 0, CHIME_AMPLITUDE, now);
@@ -4190,8 +4194,8 @@ mod image {
             let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS)",
-                port.stuck, port.held_ms
+                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff)",
+                port.stuck, port.held_ms, b.svc.host.modes, b.svc.host.mode, b.svc.host.unsniffed
             );
             b.hs = None;
             b.hs_idle = Some(now);
