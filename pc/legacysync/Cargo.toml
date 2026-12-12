@@ -17,6 +17,12 @@ path = "src/bin/ceappmgr.rs"
 name = "legacysync"
 path = "src/bin/legacysync.rs"
 
+[[bin]]
+# The watcher with no window (R735): started at sign-in, it runs
+# `legacysync watch`, its words in a log beside the videos.
+name = "legacysync-watch"
+path = "src/bin/legacysync-watch.rs"
+
 [dependencies]
 rp-cab = { path = "../../personality/ce/cab" }
 rp-ce-setup = { path = "../../personality/ce/setup" }

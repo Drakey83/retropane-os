@@ -22,13 +22,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         Some("capture") => capture(&args[1..]),
         Some("receive") => receive(&args[1..]),
+        Some("watch") => watch(&args[1..]),
+        Some("install") => install(),
         _ => Err(USAGE.into()),
     };
     match res {
@@ -222,6 +224,149 @@ fn receive(args: &[String]) -> Result<(), String> {
         "legacysync: {} recording(s) on the card, {new} new, received into {}",
         found.len(),
         to.display()
+    );
+    Ok(())
+}
+
+/// How often the drives are looked at for the X51v's card (s).
+const WATCH_EVERY: u64 = 5;
+/// While the card stays (docked in drive mode), how often it is looked at
+/// again for recordings it didn't have (s).
+const WATCH_AGAIN: u64 = 600;
+
+/// R735 (the owner, 2026-12-11: "building out LegacySync so I don't need
+/// to rely on you for the screen capture videos"): the X51v's card
+/// watched for; each time it comes (the X51v in drive mode on its cable,
+/// or its card in a reader), its new recordings received and made videos
+/// (`receive`), the folder opened on the newest when there were new ones.
+/// Runs until stopped; `legacysync-watch` runs it with no window at
+/// sign-in (`legacysync install`).
+fn watch(args: &[String]) -> Result<(), String> {
+    let mut to = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--to" => to = Some(it.next().ok_or("--to needs a value")?.clone()),
+            _ => return Err(format!("what is {a}? {USAGE}")),
+        }
+    }
+    let to = match to {
+        Some(t) => PathBuf::from(t),
+        None => videos()?.join("RetroPane"),
+    };
+    eprintln!(
+        "legacysync: watching for the X51v's card every {WATCH_EVERY} s; videos go to {}",
+        to.display()
+    );
+    let mut done_at: Option<std::time::Instant> = None;
+    loop {
+        match find_card() {
+            Ok(card) => {
+                let due = done_at.is_none_or(|t| t.elapsed().as_secs() >= WATCH_AGAIN);
+                if due {
+                    let book = to.join(RECEIVED);
+                    let before = std::fs::read_to_string(&book)
+                        .unwrap_or_default()
+                        .lines()
+                        .count();
+                    let args = [
+                        "--from".to_owned(),
+                        card.display().to_string(),
+                        "--to".to_owned(),
+                        to.display().to_string(),
+                    ];
+                    if let Err(e) = receive(&args) {
+                        eprintln!("legacysync: {e}");
+                    }
+                    let after = std::fs::read_to_string(&book)
+                        .unwrap_or_default()
+                        .lines()
+                        .count();
+                    if after > before {
+                        newest_shown(&to);
+                    }
+                    done_at = Some(std::time::Instant::now());
+                }
+            }
+            // gone (or not yet come): the next time it comes is new
+            Err(_) => done_at = None,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(WATCH_EVERY));
+    }
+}
+
+/// The folder opened in Explorer with the newest video picked.
+fn newest_shown(to: &std::path::Path) {
+    let newest = std::fs::read_dir(to).ok().and_then(|r| {
+        r.flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                n.ends_with(".mp4") || n.ends_with(".avi")
+            })
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+            .map(|e| e.path())
+    });
+    if let Some(v) = newest {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", v.display()))
+            .spawn();
+    }
+}
+
+/// Where `install` puts LegacySync: the user's own programs folder.
+fn install_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("no LOCALAPPDATA")?;
+    Ok(PathBuf::from(base)
+        .join("Programs")
+        .join("RetroPane LegacySync"))
+}
+
+/// R735: LegacySync installed for the owner, needing no checkout: this
+/// program, its windowless watcher and the game's PC DLLs (R620: a
+/// recording's game played in on this PC) copied to the user's programs
+/// folder, and the watcher started at every sign-in (the user's Run key)
+/// and now.
+fn install() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let here = exe.parent().ok_or("no folder for this program")?;
+    let dir = install_dir()?;
+    std::fs::create_dir_all(dir.join("game")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for name in ["legacysync.exe", "legacysync-watch.exe"] {
+        let src = here.join(name);
+        copy_checked(&src, &dir.join(name))?;
+    }
+    let dlls = rp_legacysync::game::dll_dir(&exe)
+        .ok_or("no game DLLs to install (cargo xtask xash-pc)")?;
+    let mut n = 0;
+    for e in std::fs::read_dir(&dlls).map_err(|e| format!("{}: {e}", dlls.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            copy_checked(&e.path(), &dir.join("game").join(e.file_name()))?;
+            n += 1;
+        }
+    }
+    let watcher = dir.join("legacysync-watch.exe");
+    let ok = std::process::Command::new("reg.exe")
+        .args([
+            "add",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "RetroPane LegacySync",
+            "/t",
+            "REG_SZ",
+            "/d",
+        ])
+        .arg(format!("\"{}\"", watcher.display()))
+        .arg("/f")
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        return Err("the watcher couldn't be added to sign-in (reg add failed)".into());
+    }
+    let _ = std::process::Command::new(&watcher).spawn();
+    eprintln!(
+        "legacysync: installed in {} ({n} game files), the watcher started and set to start at sign-in",
+        dir.display()
     );
     Ok(())
 }
