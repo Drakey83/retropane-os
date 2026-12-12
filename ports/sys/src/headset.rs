@@ -28,6 +28,12 @@ pub trait Line {
     /// Sends one H4 packet (the radio asleep is woken first). False if
     /// the line failed.
     fn send(&mut self, packet: &[u8]) -> bool;
+    /// How many packets the line takes now without the CPU waiting (R731:
+    /// a send behind full buffers spun the game's CPU); a line that never
+    /// waits says so with `usize::MAX`.
+    fn free(&mut self) -> usize {
+        usize::MAX
+    }
     /// One whole H4 packet the radio sent, if one waits (never waits);
     /// its length in `out`.
     fn packet(&mut self, out: &mut [u8]) -> Option<usize>;
@@ -92,6 +98,26 @@ pub struct Headset<'a, L: Line> {
     last_t: u32,
     /// The lowest bitpool steered to (for the run's log).
     pub low_bitpool: u8,
+    /// Where the headset's time goes (R731: kit os-0020's Half-Life ran
+    /// 15.4 fps on the headset against 24.0 on the speaker, the encoder
+    /// untimed): the CPU's timer (its ticks and ticks a millisecond), if
+    /// the runner gave it; the ticks in the encoder, in the radio's sends
+    /// and reads, the feeds, and the longest wait between two (ms: the
+    /// game starving the pump).
+    pub clock: Option<(fn() -> u32, u32)>,
+    /// The timer's ticks in the encoder.
+    pub enc_ticks: u64,
+    /// The timer's ticks in the radio's sends and reads.
+    pub line_ticks: u64,
+    /// The feeds (the pump's passes).
+    pub feeds: u64,
+    /// The longest wait between two feeds (ms).
+    pub gap_most_ms: u32,
+    /// The encoder's ticks at the window's start (the CPU's rate control).
+    win_enc: u64,
+    /// Windows spent in the specification's cheaper stereo test.
+    pub spec_windows: u32,
+    last_feed_ms: u32,
 }
 
 /// The rate control's window (the OS's [`rp_bt::a2dp::Rate`]'s).
@@ -148,6 +174,14 @@ impl<'a, L: Line> Headset<'a, L> {
             win_wait: 0,
             last_t: 0,
             low_bitpool: h.bitpool,
+            clock: None,
+            enc_ticks: 0,
+            line_ticks: 0,
+            feeds: 0,
+            gap_most_ms: 0,
+            win_enc: 0,
+            spec_windows: 0,
+            last_feed_ms: 0,
         })
     }
 
@@ -176,6 +210,14 @@ impl<'a, L: Line> Headset<'a, L> {
     /// The radio read, and what the engine passed by `now_ms` encoded and
     /// sent.
     fn feed(&mut self, now_ms: u32) {
+        let clock = self.clock;
+        let tick = || clock.map_or(0, |(f, _)| f());
+        if self.feeds > 0 {
+            self.gap_most_ms = self.gap_most_ms.max(now_ms.wrapping_sub(self.last_feed_ms));
+        }
+        self.last_feed_ms = now_ms;
+        self.feeds += 1;
+        let t0 = tick();
         while let Some(n) = self.line.packet(&mut self.out) {
             self.media.heard(&self.out[..n.min(PACKET)]);
         }
@@ -183,7 +225,7 @@ impl<'a, L: Line> Headset<'a, L> {
         while self.held_n > 0 {
             let k = usize::from(self.held_at);
             let len = usize::from(self.held_len[k]);
-            if !self.media.fits(len) {
+            if !self.media.fits(len) || self.line.free() < self.media.pieces(len) {
                 break;
             }
             let line = &mut self.line;
@@ -194,6 +236,8 @@ impl<'a, L: Line> Headset<'a, L> {
             self.held_at = (self.held_at + 1) % HELD as u8;
             self.held_n -= 1;
         }
+        let t1 = tick();
+        self.line_ticks += u64::from(t1.wrapping_sub(t0));
         let (ring, dma) = self.sound.ring_and_dma();
         if dma.piece() == 0 {
             // not started: the clock starts with it
@@ -224,15 +268,22 @@ impl<'a, L: Line> Headset<'a, L> {
         // full radio dropped (its share of the frames fed)
         let full = media.room() == 0;
         let (mut packets, mut dropped) = (0u32, 0u32);
+        // the radio's share inside the encoder's pass, taken out after
+        let mut sending = 0u32;
+        let t2 = tick();
         let fed = dma.feed(ring, now_ms, &mut |pcm| {
             if media.stop().is_none() {
                 stream.push(pcm, &mut |p| {
                     packets += 1;
                     // in order: straight out only when nothing is held
-                    if *held_n == 0 && media.fits(p.len()) {
+                    // and only if the line takes every piece without the
+                    // CPU waiting (R731); else held, sent at a later pass
+                    if *held_n == 0 && media.fits(p.len()) && line.free() >= media.pieces(p.len()) {
+                        let s0 = tick();
                         if media.send(p, out, &mut |b| line.send(b)) {
                             *sent += p.len() as u64;
                         }
+                        sending = sending.wrapping_add(tick().wrapping_sub(s0));
                         return;
                     }
                     if p.len() > SLOT {
@@ -256,6 +307,9 @@ impl<'a, L: Line> Headset<'a, L> {
                 });
             }
         });
+        let pass = tick().wrapping_sub(t2);
+        self.enc_ticks += u64::from(pass.wrapping_sub(sending));
+        self.line_ticks += u64::from(sending);
         self.frames += fed;
         self.steer(now_ms);
         if self.media.stop().is_none() {
@@ -310,6 +364,25 @@ impl<L: Line> Headset<'_, L> {
             .window(now_b, range, d_bps, pct, behind, now, &|b| stream.bps_of(b));
         self.stream.set_bitpool(b);
         self.low_bitpool = self.low_bitpool.min(b);
+        // The CPU's own rate control (R731, the owner 2026-12-11: "the
+        // quality is set to as high as we think it should be able to
+        // handle and adjust down if it's struggling"): the encoder's share
+        // of the window; over 8% the specification's stereo test (about
+        // half the encoder's time), under 4% the least-error search again.
+        if let Some((_, per_ms)) = self.clock {
+            let enc_ms = (self.enc_ticks - self.win_enc) / u64::from(per_ms.max(1));
+            self.win_enc = self.enc_ticks;
+            let share = enc_ms * 100 / u64::from(w.max(1));
+            let cheap = match self.stream.cheap() {
+                false if share > 8 => true,
+                true if share < 4 => false,
+                c => c,
+            };
+            self.stream.set_cheap(cheap);
+            if cheap {
+                self.spec_windows += 1;
+            }
+        }
         (self.win_t, self.win_bytes, self.win_wait) = (now, 0, 0);
     }
 }
@@ -358,6 +431,24 @@ impl<L: Line> Voice for Headset<'_, L> {
             self.low_bitpool,
             m.stop()
         );
+        if let Some((_, per_ms)) = self.clock {
+            // the time as a share of the sound's own time: of each second
+            // played, how many ms went to the encoder and the radio
+            let played_ms = (self.frames * 1000 / 44_100).max(1);
+            let ms = |t: u64| t / u64::from(per_ms.max(1));
+            let _ = writeln!(
+                out,
+                "sound: R731 the headset's cost: the encoder {} ms, the radio's sends and reads {} ms, over {} ms of sound ({} and {} ms a second); {} feeds, the longest wait between two {} ms; {} half-seconds in the cheaper stereo test",
+                ms(self.enc_ticks),
+                ms(self.line_ticks),
+                played_ms,
+                ms(self.enc_ticks) * 1000 / played_ms,
+                ms(self.line_ticks) * 1000 / played_ms,
+                self.feeds,
+                self.gap_most_ms,
+                self.spec_windows
+            );
+        }
         self.line.note(out);
     }
 }

@@ -1,25 +1,38 @@
 //! A UART's sends by DMA (roadmap M7a/M7b, docs/hw/bluetooth.md): a packet
-//! copied into one of two cache-line buffers and handed to the channel,
-//! the next copied into the other and queued behind it, so a sender waits
-//! only with both in flight. One code for the OS's Bluetooth port and
+//! copied into one of [`SLOTS`] cache-line buffers and handed to the
+//! channel, the next ones queued behind it in order, so a sender waits only
+//! with every buffer in flight (and one that must never wait asks
+//! [`DmaTx::free`] first). One code for the OS's Bluetooth port and
 //! Game Mode's game, over any [`DmaEngine`] (the bare channel or the
 //! game's, through the kernel).
 
 use rp_hal_api::{DmaEngine, Port};
 
 /// A buffer's bytes: a packet of the BTUART's longest (an HCI command is
-/// 260, an ACL piece the radio's 339 plus five). Longer ones go by the CPU.
-pub const ROOM: usize = 512;
+/// 260, an ACL piece the radio's 339 plus five: 344), rounded up to whole
+/// cache lines (11). Longer ones go by the CPU. (512 until R731: six of
+/// those were 1 KB more of the OS's zeroed RAM for bytes never sent.)
+pub const ROOM: usize = 352;
 
-/// The two send buffers, on cache lines (the DMA controller reads memory).
+/// The send buffers, on cache lines (the DMA controller reads memory).
+///
+/// Six (R731): the radio holds six ACL pieces, so a burst of them (a sound
+/// packet is two; a game's slow frame brings several) all leave by DMA
+/// without the CPU waiting. With two, the third piece of a burst spun the
+/// CPU until the first had left (5.6 ms a piece at 921,600 baud): kit
+/// os-0020's Half-Life spent 40% of its time in the headset's pump, 15.4
+/// fps against 24.0 on the speaker.
 #[repr(C, align(32))]
-pub struct Room(pub [[u8; ROOM]; 2]);
+pub struct Room(pub [[u8; ROOM]; SLOTS]);
+
+/// The buffers: the radio's six ACL pieces.
+pub const SLOTS: usize = 6;
 
 impl Room {
     /// Empty.
     #[must_use]
     pub const fn new() -> Self {
-        Self([[0; ROOM]; 2])
+        Self([[0; ROOM]; SLOTS])
     }
 }
 
@@ -34,15 +47,19 @@ impl Default for Room {
 /// fault).
 pub const WAIT_US: u64 = 200_000;
 
-/// The send pair over `D`.
+/// The sends over `D`: one buffer in flight, the rest queued behind it in
+/// order.
 pub struct DmaTx<D: DmaEngine> {
     dma: D,
     port: Port,
     room: &'static mut Room,
     /// The buffer the channel sends now.
     busy: Option<u8>,
-    /// The buffer waiting behind it, and its length.
-    queued: Option<(u8, u16)>,
+    /// The buffers waiting behind it, oldest first: where the first is and
+    /// how many, each one's length.
+    first: u8,
+    waiting: u8,
+    len: [u16; SLOTS],
     /// Packets sent by DMA.
     pub sent: u32,
     /// Channel faults (bus errors, stalls, a send it refused).
@@ -50,14 +67,16 @@ pub struct DmaTx<D: DmaEngine> {
 }
 
 impl<D: DmaEngine> DmaTx<D> {
-    /// The pair over `dma` into `port` (the UART's transmit FIFO).
+    /// The sends over `dma` into `port` (the UART's transmit FIFO).
     pub const fn new(dma: D, port: Port, room: &'static mut Room) -> Self {
         Self {
             dma,
             port,
             room,
             busy: None,
-            queued: None,
+            first: 0,
+            waiting: 0,
+            len: [0; SLOTS],
             sent: 0,
             faults: 0,
         }
@@ -72,11 +91,17 @@ impl<D: DmaEngine> DmaTx<D> {
     /// Nothing in flight or queued.
     #[must_use]
     pub const fn idle(&self) -> bool {
-        self.busy.is_none() && self.queued.is_none()
+        self.busy.is_none() && self.waiting == 0
     }
 
-    /// The channel's finished send retired and the queued one started.
-    /// False on a bus error (the queued one dropped).
+    /// Buffers free now (after [`Self::poll`]): sends that won't wait.
+    #[must_use]
+    pub const fn free(&self) -> usize {
+        SLOTS - self.waiting as usize - if self.busy.is_some() { 1 } else { 0 }
+    }
+
+    /// The channel's finished send retired and the next queued started.
+    /// False on a bus error (the queued ones dropped).
     pub fn poll(&mut self) -> bool {
         if self.busy.is_some() {
             match self.dma.done() {
@@ -85,14 +110,17 @@ impl<D: DmaEngine> DmaTx<D> {
                     self.busy = None;
                     if !ok {
                         self.faults += 1;
-                        self.queued = None;
+                        self.waiting = 0;
                         return false;
                     }
                 }
             }
         }
-        if let Some((i, n)) = self.queued.take() {
-            self.start(i, usize::from(n));
+        if self.waiting > 0 {
+            let i = self.first;
+            self.first = (self.first + 1) % SLOTS as u8;
+            self.waiting -= 1;
+            self.start(i, usize::from(self.len[usize::from(i)]));
         }
         true
     }
@@ -122,7 +150,7 @@ impl<D: DmaEngine> DmaTx<D> {
             if us().wrapping_sub(t0) > WAIT_US {
                 self.dma.abort();
                 self.busy = None;
-                self.queued = None;
+                self.waiting = 0;
                 self.faults += 1;
                 return false;
             }
@@ -131,8 +159,9 @@ impl<D: DmaEngine> DmaTx<D> {
     }
 
     /// `bytes` (at most [`ROOM`]) sent: started at once or queued behind
-    /// the one in flight, waiting (at most [`WAIT_US`]) only with both
-    /// buffers in use. False if it couldn't be.
+    /// the ones in flight, waiting (at most [`WAIT_US`]) only with every
+    /// buffer in use (a caller that must never wait asks [`Self::free`]
+    /// first). False if it couldn't be.
     pub fn send(&mut self, bytes: &[u8], us: &mut dyn FnMut() -> u64) -> bool {
         if !Self::fits(bytes.len()) {
             return false;
@@ -142,7 +171,7 @@ impl<D: DmaEngine> DmaTx<D> {
             if !self.poll() {
                 return false;
             }
-            if self.queued.is_none() {
+            if self.free() > 0 {
                 break;
             }
             if us().wrapping_sub(t0) > WAIT_US {
@@ -153,15 +182,24 @@ impl<D: DmaEngine> DmaTx<D> {
     }
 
     fn send_now(&mut self, bytes: &[u8]) -> bool {
-        let i = match self.busy {
-            Some(b) => 1 - b,
-            None => 0,
-        };
-        self.room.0[usize::from(i)][..bytes.len()].copy_from_slice(bytes);
-        if self.busy.is_some() {
-            self.queued = Some((i, bytes.len() as u16));
+        // the buffer after the queue's last (the one in flight sits just
+        // before the queue's first)
+        let i = (usize::from(self.first) + usize::from(self.waiting)) % SLOTS;
+        let i = if self.busy == Some(i as u8) {
+            (i + 1) % SLOTS
         } else {
-            self.start(i, bytes.len());
+            i
+        };
+        self.room.0[i][..bytes.len()].copy_from_slice(bytes);
+        self.len[i] = bytes.len() as u16;
+        if self.busy.is_none() && self.waiting == 0 {
+            self.first = (i as u8 + 1) % SLOTS as u8;
+            self.start(i as u8, bytes.len());
+        } else {
+            if self.waiting == 0 {
+                self.first = i as u8;
+            }
+            self.waiting += 1;
         }
         true
     }
@@ -242,7 +280,7 @@ mod tests {
         };
         assert!(t.send(b"one", &mut us));
         assert!(t.send(b"two!", &mut us));
-        // both in flight: the third waits for the first to finish
+        // one in flight, one queued: the third queues too, no wait
         assert!(t.send(b"three", &mut us));
         assert!(t.flush(&mut us));
         assert!(t.idle());
@@ -253,6 +291,46 @@ mod tests {
         let r = room();
         assert_eq!(r.0.as_ptr() as usize % 32, 0);
         assert_eq!(r.0[1].as_ptr() as usize % 32, 0);
+    }
+
+    #[test]
+    fn a_burst_of_the_radios_six_pieces_queues_without_waiting_and_leaves_in_order() {
+        // R731: kit os-0020's Half-Life spent 40% of its time with the CPU
+        // spinning on the third piece of each burst. A clock that would
+        // show any wait: each read is a microsecond.
+        let mut e = Engine {
+            polls: 1000,
+            ..Engine::default()
+        };
+        let mut t = DmaTx::new(&mut e, PORT, room());
+        let mut clock = 0u64;
+        let mut reads = 0u32;
+        let mut us = || {
+            reads += 1;
+            clock += 1;
+            clock
+        };
+        assert_eq!(t.free(), SLOTS);
+        for k in 0..SLOTS as u8 {
+            assert!(t.send(&[k; 300], &mut us));
+            assert_eq!(t.free(), SLOTS - 1 - usize::from(k));
+        }
+        // six sends: no spinning (one clock read each to start the wait
+        // that never came)
+        assert!(reads <= SLOTS as u32, "{reads} clock reads: a send waited");
+        assert_eq!(t.free(), 0);
+        // and they leave in order, the queue wrapping past its end as it
+        // empties and fills again
+        assert!(t.flush(&mut || 0));
+        for k in 0..3u8 {
+            assert!(t.send(&[10 + k; 7], &mut || 0));
+        }
+        assert!(t.flush(&mut || 0));
+        let out: Vec<Vec<u8>> = core::mem::take(&mut e.out);
+        let firsts: Vec<u8> = out.iter().map(|b| b[0]).collect();
+        assert_eq!(firsts, [0, 1, 2, 3, 4, 5, 10, 11, 12]);
+        assert_eq!(out[0].len(), 300);
+        assert_eq!(out[8].len(), 7);
     }
 
     #[test]

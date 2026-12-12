@@ -1091,7 +1091,15 @@ pub const BUDGETS: &[Budget] = &[
         // glow feathered in three bands that never overlap (a single plate
         // read as a box behind each word; every pixel still blended once),
         // 1,683,356 B measured. R690's shrink still owed.
-        max_load: 1644 * 1024,
+        // 1648 KiB on 2026-12-11 (Claude's call, the owner's delegation
+        // 2026-11-30; his kit os-0020 reports and "figure out the bt issue
+        // ... including the bt app implementation"): R724's radio notices
+        // (built for size), R725's one-tap pair and connect with the page
+        // searching as it opens, R727's power-up asks a pass late so the
+        // tap's answer draws first, R728's one answer to "connected", and
+        // R731's DMA sender kept across power-downs (five of the run's six
+        // Bluetooth starts had sent by the CPU); 1,686,888 B measured.
+        max_load: 1648 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1194,7 +1202,13 @@ pub const BUDGETS: &[Budget] = &[
         // M7b alone.
         // 333 KiB on 2026-12-11 (the same call): the guard's record, the
         // Wireless button's and the keyboard button's state; 340,024 B.
-        max_zero: 333 * 1024,
+        // 335 KiB on 2026-12-11 (Claude's call, the owner's delegation
+        // 2026-11-30; R731, his "figure out the bt issue"): the radio's DMA
+        // sends six buffers deep (the third piece of a burst spun the CPU
+        // 3.7-5.6 ms: Half-Life 15.4 fps on the headset against 24.0),
+        // right-sized 512 -> 352 B each so six cost 1,088 B, not 2,048;
+        // the radio notices' 40 words (R724); 342,200 B measured.
+        max_zero: 335 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1742,7 +1756,9 @@ pub const BUDGETS: &[Budget] = &[
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
         // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
-        max_zero: 26 * 1024,
+        // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
+        // buffers; 26,656 B measured.
+        max_zero: 27 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up
@@ -1764,7 +1780,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-bthid",
         max_load: 200 * 1024,
-        max_zero: 26 * 1024,
+        // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
+        // buffers; 26,708 B measured.
+        max_zero: 27 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
@@ -1794,7 +1812,10 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-bta2dp",
         max_load: 226 * 1024,
-        max_zero: 32 * 1024,
+        // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
+        // six 352-byte buffers deep (were two of 512), so a burst of a
+        // sound packet's pieces never spins the CPU; 32,840 B measured.
+        max_zero: 33 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's call audio step (ADR-0033 P-S5): rp-bta2dp's host,

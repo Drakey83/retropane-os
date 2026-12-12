@@ -738,6 +738,23 @@ impl Stream {
         self.steer.bitpool()
     }
 
+    /// How the encoder chooses joint stereo from the next frame: the
+    /// least-error search, or the specification's test at about half the
+    /// encoder's time (R731: the CPU's own rate control).
+    pub fn set_cheap(&mut self, cheap: bool) {
+        self.enc.join = if cheap {
+            rp_sbc::Join::Spec
+        } else {
+            rp_sbc::Join::Error
+        };
+    }
+
+    /// Whether the encoder uses the specification's cheaper test now.
+    #[must_use]
+    pub fn cheap(&self) -> bool {
+        self.enc.join == rp_sbc::Join::Spec
+    }
+
     /// The bitpool set (within the agreed range) by the caller's rate
     /// control ([`Rate`]).
     pub fn set_bitpool(&mut self, b: u8) {

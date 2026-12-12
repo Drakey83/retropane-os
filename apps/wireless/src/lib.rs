@@ -669,6 +669,13 @@ pub struct Wireless {
     found_last: Option<u8>,
     /// The paired headset asked connected, until the OS says how it went.
     connecting: Option<u8>,
+    /// A headset just paired, by its row: connected as soon as its bond's
+    /// number comes (R725: one tap pairs and connects, as Android and iOS
+    /// do; kit os-0020 asked a second tap behind the row's keys).
+    connect_after: Option<u8>,
+    /// This visit to the Bluetooth page searched by itself already (R725:
+    /// the page looks as it opens, as the modern ones do, once a visit).
+    auto_searched: bool,
     /// TEST asked of a headset not yet connected: the chime once it is.
     test_owed: Option<u8>,
     /// A Wi-Fi scan under way (the OS listening channel by channel).
@@ -869,6 +876,8 @@ impl Wireless {
             searching: false,
             found_last: None,
             connecting: None,
+            connect_after: None,
+            auto_searched: false,
             test_owed: None,
             scanning: false,
             addr: None,
@@ -947,8 +956,30 @@ impl Wireless {
 
     /// The Bluetooth page shown first (layout B), for its mock-up.
     pub fn show_tab(&mut self, r: Radio) {
+        if self.tab != r {
+            self.auto_searched = false;
+        }
         self.tab = r;
         self.list.top();
+        self.bt_auto();
+    }
+
+    /// The Bluetooth page looks by itself once a visit (R725): its radio
+    /// on, nothing connected (the BRF6150 can't inquire under a headset's
+    /// sound without cutting it), no pairing or search under way.
+    fn bt_auto(&mut self) {
+        if self.tab == Radio::Bluetooth
+            && self.bt
+            && self.bt_going.is_none()
+            && !self.auto_searched
+            && !self.searching
+            && self.pairing.is_none()
+            && self.offer.is_none()
+            && !self.devs.iter().flatten().any(|d| d.connected)
+        {
+            self.auto_searched = true;
+            self.search();
+        }
     }
 
     /// A scan begins: the networks neither saved nor joined are forgotten
@@ -1072,6 +1103,7 @@ impl Wireless {
             self.bt_going = None;
             self.bt = bt;
         }
+        self.bt_auto();
     }
 
     /// The networks kept now.
@@ -2188,9 +2220,20 @@ impl Wireless {
                 };
                 // A device that sent no name is titled by its kind, its
                 // state under it (the owner's photo: a row with only
-                // "Mouse, paired" under an empty title).
+                // "Mouse, paired" under an empty title); one of no kind
+                // used here "Unnamed device" over "Found, no use here yet"
+                // (R726: titled "No use here yet" over a bare "Found").
                 let nameless = d.name().is_empty();
-                let k = if nameless {
+                let k = if nameless && d.kind == Kind::Other {
+                    let st = state.strip_prefix(b", ").unwrap_or(state);
+                    let mut cap = [0u8; 24];
+                    let n = st.len().min(cap.len());
+                    cap[..n].copy_from_slice(&st[..n]);
+                    if n > 0 {
+                        cap[0] = cap[0].to_ascii_uppercase();
+                    }
+                    join(&mut s, &[&cap[..n], b", no use here yet"])
+                } else if nameless {
                     let st = state.strip_prefix(b", ").unwrap_or(state);
                     let mut cap = [0u8; 24];
                     let n = st.len().min(cap.len());
@@ -2213,7 +2256,11 @@ impl Wireless {
                     cx,
                     r,
                     0,
-                    if nameless { kind } else { d.name() },
+                    match (nameless, d.kind) {
+                        (true, Kind::Other) => b"Unnamed device",
+                        (true, _) => kind,
+                        (false, _) => d.name(),
+                    },
                     &s[..k],
                     value,
                     if d.paired { DIM } else { FOCUS },
@@ -2324,9 +2371,9 @@ impl Wireless {
                             &[
                                 d,
                                 if n == 1 {
-                                    b" device found: tap it above to pair"
+                                    b" found: tap it to pair"
                                 } else {
-                                    b" devices found: tap one above to pair"
+                                    b" found: tap one to pair"
                                 },
                             ],
                         );
@@ -2335,10 +2382,12 @@ impl Wireless {
                     None => (b"Find devices", b"Keyboards, mice, headphones", b"FIND"),
                 }
             };
+            // the words fitted to the room the key leaves (R726: fitted to
+            // all but 92 px, they ran 50 px under the 132 px key)
             kit::row_words(
                 f,
                 cx,
-                Rect::new(r.x, r.y, r.w - 92, r.h),
+                Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
                 0,
                 title,
                 note,
@@ -2565,6 +2614,9 @@ impl Wireless {
             // a paired headset: connected for the OS's sound, or let go
             // (keyboards and controllers connect by themselves)
             Hit::DevLink(i) => match self.devs[usize::from(i)] {
+                // one on its way: a second tap waits for it (R725: kit
+                // os-0020's repeated taps each failed and said "paired")
+                Some(d) if self.connecting == Some(d.id) && !d.connected => {}
                 Some(d) if d.paired && d.kind == Kind::Headset && d.id != NO_ID => {
                     if d.connected {
                         self.ask(radio::Ask::Disconnect(d.id));
@@ -3111,6 +3163,12 @@ impl Wireless {
             }
             self.focus.clear();
             self.list.top();
+            // a headset or mouse found in pairing mode pairs at once: its
+            // PINs are the common fixed ones, nothing for the owner to do
+            // (R725; the notice stays on screen as it tries them)
+            if matches!(d.kind, Kind::Headset | Kind::Mouse) {
+                self.pair_key(PairKey::Continue);
+            }
         }
     }
 
@@ -3143,6 +3201,16 @@ impl Wireless {
                     && let Some(d) = self.devs[usize::from(*i)].as_mut()
                 {
                     d.paired = true;
+                    // a headset: the pairing page closes and its row
+                    // connects it, in place (R725)
+                    if d.kind == Kind::Headset {
+                        let row = *i;
+                        self.connect_after = Some(row);
+                        self.connecting = Some(d.id);
+                        self.pairing = None;
+                        self.focus.clear();
+                        return;
+                    }
                 }
             }
             PairResult::WrongPin => {
@@ -3270,6 +3338,28 @@ impl Wireless {
         }
     }
 
+    /// A headset paired by one tap connected once its bond's number (from
+    /// 0x80) reaches its row.
+    fn connect_paired(&mut self, id: u8) {
+        let Some(row) = self.connect_after else {
+            return;
+        };
+        let Some(d) = self.devs[usize::from(row)] else {
+            self.connect_after = None;
+            return;
+        };
+        if d.id != id || id < 0x80 || !d.paired {
+            return;
+        }
+        self.connect_after = None;
+        if d.connected {
+            self.connecting = None;
+        } else {
+            self.connecting = Some(id);
+            self.ask(radio::Ask::Connect(id));
+        }
+    }
+
     /// Whether a search is under way.
     #[must_use]
     pub fn searching(&self) -> bool {
@@ -3313,6 +3403,7 @@ impl Wireless {
                     }
                 }
                 self.found(d);
+                self.connect_paired(id);
             }
             radio::Note::SearchDone => {
                 if self.searching {
@@ -3484,7 +3575,10 @@ impl Wireless {
         let x = MARGIN + 12;
         let big = cx.fonts.num;
         match flow.stage() {
-            Stage::Notice => {
+            // the notice, kept up while a headset's or mouse's fixed PINs
+            // are tried (R725: no tap to get past it; its PIN digits meant
+            // nothing to the owner)
+            Stage::Notice | Stage::Trying(_) => {
                 let rows = kit::wrap(cx.fonts.ui, pair::NOTICE.as_bytes(), inner, &mut |_| {});
                 let h = rows * 24 + 20;
                 let _ = kit::panel_at(f, cx, MARGIN, y, WIDE, h);
@@ -3495,7 +3589,7 @@ impl Wireless {
                 });
                 y += i32::from(h) + 10;
             }
-            Stage::Typing | Stage::Trying(_) => {
+            Stage::Typing => {
                 // The groups laid out with drawn gaps (the numerals' font
                 // has no space): one line when they fit, else two of two.
                 let groups = flow.groups();

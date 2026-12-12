@@ -3302,6 +3302,14 @@ mod image {
         seeding: Option<rp_wifi_x51v::Seeding>,
         /// The open program was told the radios' state.
         told: bool,
+        /// An ask that powers the radio up (about 0.7 s: Dell's sequence
+        /// and TI's script), kept for the next pass so the tap's answer
+        /// ("Turning on") is drawn first (R727: kit os-0020's taps on
+        /// Bluetooth waited 743-761 ms with the screen still).
+        deferred: Option<rp_app::radio::Ask>,
+        /// The radio's DMA sender kept while it is powered down (taken
+        /// once a start: R731).
+        tx_kept: Option<rp_bt_x51v::Tx>,
         /// A chime going to the headset (M6): its samples made as they
         /// go, when it began (ms) and the frames sent.
         hs: Option<(rp_audio::chime::Chime<4>, u32, u32)>,
@@ -3459,6 +3467,8 @@ mod image {
                 rng: None,
                 seeding: None,
                 told: false,
+                deferred: None,
+                tx_kept: None,
                 hs: None,
                 hs_idle: None,
                 share_work: share_work,
@@ -3484,6 +3494,10 @@ mod image {
         if !on {
             if let Some(mut port) = b.port.take() {
                 b.svc.stop(&mut log, &mut port);
+                // the DMA sender kept for the next start (R731)
+                if let Some(t) = port.take_tx() {
+                    b.tx_kept = Some(t);
+                }
                 rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
                 rt::give_btuart(port.uart.into_inner());
                 let _ = writeln!(RunLog, "bluetooth: powered down");
@@ -3507,6 +3521,15 @@ mod image {
             rp_bt_x51v::Power::Up,
             &mut b.port,
         );
+        if let Some(port) = b.port.as_mut()
+            && b.tx_kept.is_some()
+            && port.give_tx(&mut b.tx_kept)
+        {
+            let _ = writeln!(
+                RunLog,
+                "  sends by DMA again (channel 5, kept from the last start)"
+            );
+        }
         let up = match (path, b.port.as_mut()) {
             (Some(path), Some(port)) => {
                 let _ = writeln!(RunLog, "step 4 of 5: TI's script from the card");
@@ -3530,7 +3553,10 @@ mod image {
             _ => false,
         };
         if !up {
-            if let Some(port) = b.port.take() {
+            if let Some(mut port) = b.port.take() {
+                if let Some(t) = port.take_tx() {
+                    b.tx_kept = Some(t);
+                }
                 rt::give_btuart(port.uart.into_inner());
             }
             rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
@@ -3742,6 +3768,23 @@ mod image {
                     (true, Some((addr, d))) => {
                         let q = bt_quirks(card, &addr, d.name());
                         let Some(port) = b.port.as_mut() else { return };
+                        // a search under way first ended: the radio can't
+                        // page while it inquires (R727: kit os-0020's
+                        // CONNECT taps during a search each failed with
+                        // nothing on the screen; Android's own rule is to
+                        // cancel discovery before a connection)
+                        if b.svc.searching() {
+                            let mut log = RunLog;
+                            b.svc.stop(&mut log, port);
+                            let _ =
+                                writeln!(RunLog, "bluetooth: the search ended for the connection");
+                            shell.radio_note(Note::SearchDone);
+                            // the connection asked next pass, once the
+                            // radio's one command credit is back from the
+                            // cancel
+                            b.deferred = Some(Ask::Connect(id));
+                            return;
+                        }
                         b.svc.connect_sink(port, &addr, q, now)
                     }
                     _ => false,
@@ -4073,19 +4116,26 @@ mod image {
         q
     }
 
-    /// Every bond told to the open program again, each connected or not
-    /// (the headset's connection began or ended, M6).
-    #[inline(never)]
-    fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
-        use rp_app::radio::Note;
-        let connected = b.svc.connected().map(|c| c.0).or(b
+    /// The device connected now: the service's own link, else a headset
+    /// whose sound stream is open (streaming or paused). Every note that
+    /// says connected or not takes it from here (R728).
+    fn bt_linked(b: &Bt) -> Option<rp_bt::Addr> {
+        b.svc.connected().map(|c| c.0).or(b
             .svc
             .sink()
             .filter(|s| {
                 s.stage() == rp_bt_x51v::sink::Stage::Streaming
                     || s.stage() == rp_bt_x51v::sink::Stage::Paused
             })
-            .map(|s| s.addr));
+            .map(|s| s.addr))
+    }
+
+    /// Every bond told to the open program again, each connected or not
+    /// (the headset's connection began or ended, M6).
+    #[inline(never)]
+    fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
+        use rp_app::radio::Note;
+        let connected = bt_linked(b);
         for (i, bond) in b.svc.host.bonds.iter().enumerate() {
             let mut name = [0u8; 32];
             let n = bond.name().len().min(32);
@@ -4142,6 +4192,9 @@ mod image {
                 Event::Paired(_) => {
                     bt_save(b, card);
                     shell.radio_note(Note::Paired);
+                    // its bond's number told at once, so the row connects
+                    // it with no second tap (R725)
+                    bt_bonds_note(b, shell);
                 }
                 Event::PairFailed(Fail::WrongPin) => shell.radio_note(Note::WrongPin),
                 Event::PairFailed(Fail::TimedOut) => shell.radio_note(Note::TimedOut),
@@ -4282,7 +4335,19 @@ mod image {
             );
         }
         bt_tell(b, shell);
+        // the ask kept from the last pass, its answer on the screen now
+        if let Some(a) = b.deferred.take() {
+            bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
+        }
         while let Some(a) = shell.take_radio_ask() {
+            use rp_app::radio::Ask;
+            // one that powers the radio up waits a pass: the frame that
+            // shows it turning on goes first
+            if b.port.is_none() && matches!(a, Ask::Power(true) | Ask::Search | Ask::Connect(_)) {
+                b.deferred = Some(a);
+                out.redraw = true;
+                continue;
+            }
             bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
         }
         // a file offered, said again until answered (after the asks: an
@@ -4493,7 +4558,11 @@ mod image {
         if let rp_app::radio::WifiNow::Joined { name, len, addr } = shell.radios().wifi {
             shell.radio_note(Note::WifiJoined { name, len, addr });
         }
-        let connected = b.svc.connected().map(|c| c.0);
+        // the one answer to "which device is connected" (R728: this copy
+        // knew only the service's own link, so a headset playing through
+        // its sound stream was told "not connected" whenever a program
+        // opened or Game Mode handed back, and Games said the speaker)
+        let connected = bt_linked(b);
         for (i, bond) in b.svc.host.bonds.iter().enumerate() {
             let mut name = [0u8; 32];
             let n = bond.name().len().min(32);

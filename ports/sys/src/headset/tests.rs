@@ -17,10 +17,22 @@ struct Radio {
     inbox: VecDeque<Vec<u8>>,
     /// Freed buffers reported for each piece sent.
     frees: bool,
+    /// The line's buffers free (R731), if it has a limit; a send past it
+    /// would have spun the CPU.
+    room: Option<usize>,
+    /// Sends made with no room: each one a wait on the device.
+    waited: u32,
 }
 
 impl Line for &mut Radio {
     fn send(&mut self, p: &[u8]) -> bool {
+        if let Some(r) = self.room.as_mut() {
+            if *r == 0 {
+                self.waited += 1;
+            } else {
+                *r -= 1;
+            }
+        }
         self.sent.push(p.to_vec());
         if self.frees {
             // Number Of Completed Packets: one, for handle 0x010
@@ -28,6 +40,9 @@ impl Line for &mut Radio {
                 .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, 1, 0]);
         }
         true
+    }
+    fn free(&mut self) -> usize {
+        self.room.unwrap_or(usize::MAX)
     }
     fn packet(&mut self, out: &mut [u8]) -> Option<usize> {
         let p = self.inbox.pop_front()?;
@@ -397,5 +412,102 @@ fn a_link_slower_than_the_stream_brings_the_bitpool_down_measured() {
         hs.low_bitpool,
         hs.dropped - dropped_late,
         hs.media().sent
+    );
+}
+
+/// R731 (kit os-0020: Half-Life 15.4 fps on the headset against 24.0 on the
+/// speaker, 40% of the time in the headset's pump): the line's buffers
+/// full, a packet is held, never sent into a send that would spin the CPU;
+/// as the line frees them the held ones go, in order, none lost.
+#[test]
+fn a_full_line_holds_the_packet_never_waits_on_it() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio {
+        frees: true,
+        room: Some(1),
+        ..Radio::default()
+    };
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100);
+    let mut put = 0;
+    for ms in (0..=600u32).step_by(20) {
+        put += hs.write(&pcm[put.min(pcm.len())..], ms).unwrap_or(0) as usize * 2;
+        hs.pump(ms);
+        // the DMA sent what it had: two buffers free again by the next pass
+        hs.line.room = Some(2);
+    }
+    assert_eq!(hs.line.waited, 0, "no send ever waited on the line");
+    assert!(hs.held_most > 0, "packets the line couldn't take were held");
+    assert!(
+        hs.media().sent > 10,
+        "and sent as it freed: {}",
+        hs.media().sent
+    );
+    let order = seqs(&hs.line.sent);
+    assert!(
+        order.windows(2).all(|w| w[1] == w[0].wrapping_add(1)),
+        "in order: {order:?}"
+    );
+}
+
+/// R731 (the owner: "the quality is set to as high as we think it should be
+/// able to handle and adjust down if it's struggling"): an encoder taking
+/// more than its share of the CPU switches to the specification's cheaper
+/// stereo test; the run's log says how long.
+#[test]
+fn an_encoder_eating_the_cpu_steps_down_to_the_cheaper_stereo_test() {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    // a clock where every read is 1 ms later (1000 ticks a ms): each
+    // encode looks as slow as the X51v's starved one
+    static T: AtomicU32 = AtomicU32::new(0);
+    fn slow() -> u32 {
+        T.fetch_add(1000, Ordering::Relaxed)
+    }
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio {
+        frees: true,
+        ..Radio::default()
+    };
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.clock = Some((slow, 1000));
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100);
+    let mut put = 0;
+    for ms in (0..=2_000u32).step_by(10) {
+        put += hs.write(&pcm[put.min(pcm.len())..], ms).unwrap_or(0) as usize * 2;
+        hs.pump(ms);
+    }
+    assert!(hs.spec_windows > 0, "stepped down");
+    assert!(hs.stream.cheap(), "and stays down while starved");
+    let mut log = std::string::String::new();
+    hs.report(&mut log);
+    assert!(
+        log.contains("half-seconds in the cheaper stereo test"),
+        "{log}"
     );
 }

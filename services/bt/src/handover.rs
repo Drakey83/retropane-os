@@ -297,6 +297,12 @@ impl Media {
         }
     }
 
+    /// The radio's pieces a media packet of `len` bytes is sent in.
+    #[must_use]
+    pub fn pieces(&self, len: usize) -> usize {
+        acl::pieces(len, usize::from(self.h.acl_max))
+    }
+
     /// Whether a media packet of `len` bytes would go now: the music not
     /// stopped and a radio buffer for each of its pieces ([`Self::send`]
     /// without the drop, for a caller that holds what can't go yet).

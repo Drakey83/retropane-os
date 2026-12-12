@@ -549,6 +549,11 @@ impl Service {
     /// [`Service::poll`]. A device already on the link is left alone.
     #[inline(never)]
     pub fn connect_sink(&mut self, port: &mut Uart, addr: &Addr, quirks: u32, now: u32) -> bool {
+        // this headset already on its way or on the link: nothing to do,
+        // and no failure to tell (R725)
+        if self.sink_for(addr) {
+            return true;
+        }
         if self.dev.is_some() || self.sink.is_some() || self.host.handle().is_some() {
             return false;
         }
@@ -564,6 +569,15 @@ impl Service {
         self.sink = Some(s);
         self.told_streaming = false;
         true
+    }
+
+    /// Whether `addr`'s headset session is under way or open (paging,
+    /// agreeing, paused or streaming).
+    #[must_use]
+    pub fn sink_for(&self, addr: &Addr) -> bool {
+        self.sink
+            .as_ref()
+            .is_some_and(|s| s.addr == *addr && s.stage() != crate::sink::Stage::Over)
     }
 
     /// A headset that connected to us: its known quirks, read by the OS
@@ -1122,11 +1136,15 @@ impl Service {
         }
     }
 
-    /// The headset's stream reported once it runs, and its end.
+    /// The headset's stream reported once it is open (paused or running),
+    /// and its end. Open is connected to the owner: told at Paused too
+    /// (R725: kit os-0020's headset connected at 198.7 s, its stream open
+    /// and paused, and the Wireless row said "not connected" for the 19 s
+    /// until a sound played, so he tapped CONNECT again and again).
     fn sink_report(&mut self, note: &mut dyn FnMut(Event)) {
         let Some(s) = self.sink.as_ref() else { return };
         match s.stage() {
-            crate::sink::Stage::Streaming if !self.told_streaming => {
+            crate::sink::Stage::Streaming | crate::sink::Stage::Paused if !self.told_streaming => {
                 self.told_streaming = true;
                 note(Event::Streaming(s.addr));
             }

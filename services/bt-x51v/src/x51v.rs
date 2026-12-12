@@ -218,6 +218,26 @@ impl Uart {
         self.flush_tx();
     }
 
+    /// The DMA sender taken out as the radio powers down, its sends
+    /// finished, for the next port ([`Self::give_tx`]): the channel and its
+    /// buffers are taken once a start, so a port made without it sends
+    /// every byte by the CPU (R731: kit os-0020 had DMA only until the
+    /// first power-down; five later starts, the chime's and Half-Life's
+    /// headset among them, sent by the CPU).
+    pub fn take_tx(&mut self) -> Option<Tx> {
+        self.flush_tx();
+        self.tx.take()
+    }
+
+    /// A sender kept from an earlier port given to this one, if it has
+    /// none (true when it sends by DMA now).
+    pub fn give_tx(&mut self, kept: &mut Option<Tx>) -> bool {
+        if self.tx.is_none() {
+            self.tx = kept.take();
+        }
+        self.tx.is_some()
+    }
+
     /// Every DMA send finished before the CPU writes to the FIFO itself
     /// (the two would interleave) or the line changes.
     fn flush_tx(&mut self) {

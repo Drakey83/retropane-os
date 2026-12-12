@@ -168,6 +168,18 @@ impl Line for BtLine {
         self.uart.is_alive()
     }
 
+    fn free(&mut self) -> usize {
+        // the DMA's buffers free now; the CPU's own byte sends never wait
+        // on a queue (and a line without DMA takes any)
+        match self.tx.as_mut() {
+            Some(t) => {
+                t.poll();
+                t.free()
+            }
+            None => usize::MAX,
+        }
+    }
+
     fn leave(&mut self) {
         self.leave_line();
     }

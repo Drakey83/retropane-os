@@ -434,9 +434,14 @@ fn a_keyboard_pairs_through_the_notice_and_a_fresh_pin_each_try() {
 #[test]
 fn a_mouse_tries_the_fixed_pins_then_the_owner_types_its_own() {
     let mut w = bt_page();
+    // one tap: it tries the first PIN at once, the notice kept up (R725)
     tap_hit(&mut w, Hit::Dev(2));
-    tap_hit(&mut w, Hit::PairKey(PairKey::Continue));
     assert_eq!(stage(&w), pair::Stage::Trying(0));
+    draw(&mut w);
+    assert!(
+        w.nav.find(Hit::PairKey(PairKey::Continue)).is_none(),
+        "no notice to tap past"
+    );
     assert_eq!(w.pairing().unwrap().1, b"0000");
     for _ in 0..4 {
         w.pair_result(PairResult::WrongPin);
@@ -501,7 +506,7 @@ fn pairing_holds_left_and_right_on_layout_b() {
     a.start_pairing(2);
     draw(&mut a);
     assert!(a.nav.find(Hit::Switch(Radio::Bluetooth)).is_some());
-    assert!(a.nav.find(Hit::PairKey(PairKey::Continue)).is_some());
+    assert!(a.nav.find(Hit::PairKey(PairKey::Cancel)).is_some());
 }
 
 mod pairing {
@@ -856,6 +861,8 @@ fn a_join_before_its_beacon_is_listed() {
 fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     let mut w = Wireless::new(Layout::Tabs, false, true);
     w.show_tab(Radio::Bluetooth);
+    // the page looks by itself as it opens, nothing connected (R725)
+    assert_eq!(asks(&mut w), [radio::Ask::Search]);
     let mut name = [0u8; 32];
     name[..3].copy_from_slice(b"A50");
     let found = |connected| radio::Note::Found {
@@ -1809,4 +1816,143 @@ fn the_bluetooth_hero_shows_the_links_signal_percent_and_drops_it_when_gone() {
     assert!(!says(&mut w, b"100%"), "gone: no signal shown");
     let _ = w.radio(headset(true), &cx);
     assert!(!says(&mut w, b"100%"), "a new link waits for its own read");
+}
+
+#[test]
+fn no_bluetooth_words_run_under_a_key_or_past_their_card_at_any_scroll() {
+    // R726 (the owner's photo, kit os-0020): "2 devices found: tap one
+    // above to pa.." ran under its FIND key, and a device that sent no name
+    // was titled "No use here yet". Every state of the Bluetooth page, at
+    // every scroll, both checks every app screen is held to.
+    let found = |w: &mut Wireless, id: u8, name: &[u8]| {
+        let mut n = [0u8; 32];
+        n[..name.len()].copy_from_slice(name);
+        w.radio_note(radio::Note::Found {
+            id,
+            name: n,
+            len: name.len() as u8,
+            kind: radio::Kind::Other,
+            paired: false,
+            connected: false,
+        });
+    };
+    for state in 0..4 {
+        let mut w = Wireless::sample(Layout::Tabs);
+        w.show_tab(Radio::Bluetooth);
+        match state {
+            // looking
+            1 => {
+                tap_hit(&mut w, Hit::Pair);
+            }
+            // two found, one with no name
+            2 => {
+                tap_hit(&mut w, Hit::Pair);
+                found(&mut w, 40, b"");
+                found(&mut w, 41, b"DAL-9067");
+                w.radio_note(radio::Note::SearchDone);
+            }
+            // nothing found
+            3 => {
+                tap_hit(&mut w, Hit::Pair);
+                w.radio_note(radio::Note::SearchDone);
+            }
+            _ => {}
+        }
+        for scroll in (0..700).step_by(10) {
+            w.list.scroll.set(scroll);
+            let mut f = Box::new(Frame::new());
+            w.draw(&mut f, &ctx());
+            if let Some((ink, key, t)) = kit::covered_text(&f) {
+                panic!(
+                    "state {state}, scroll {scroll}: {:?} at {ink:?} under a key at {key:?}",
+                    String::from_utf8_lossy(t)
+                );
+            }
+            if let Some((ink, within, t)) = kit::clipped_text(&f) {
+                panic!(
+                    "state {state}, scroll {scroll}: {:?} at {ink:?} past {within:?}",
+                    String::from_utf8_lossy(t)
+                );
+            }
+        }
+        // a nameless device is titled as one, not by the words for its
+        // use (the photo: "No use here yet" over a bare "Found")
+        if state == 2 {
+            let mut seen = Vec::new();
+            for scroll in (0..700).step_by(40) {
+                w.list.scroll.set(scroll);
+                let mut f = Box::new(Frame::new());
+                w.draw(&mut f, &ctx());
+                for c in f.cmds() {
+                    if let Cmd::Text { text, .. } = *c {
+                        seen.push(f.text_of(text).to_vec());
+                    }
+                }
+            }
+            assert!(
+                seen.iter().any(|t| t == b"Unnamed device"),
+                "titled as nameless"
+            );
+            assert!(!seen.iter().any(|t| t == b"Found"), "no bare Found");
+        }
+    }
+}
+
+/// R725 (the owner, kit os-0020: "the bt connection process is still VERY
+/// clumsy and NOT intuitive"): the page looks as it opens; one tap on a
+/// found headset pairs it with no notice to tap past, the pairing page
+/// closes and the same row connects it as soon as its bond is numbered;
+/// a second tap while it connects asks nothing more; connected, it says so.
+#[test]
+fn one_tap_on_a_found_headset_pairs_and_connects_it_in_its_row() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    assert_eq!(asks(&mut w), [radio::Ask::Search], "looking as it opens");
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let note = |id, paired, connected| radio::Note::Found {
+        id,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired,
+        connected,
+    };
+    w.radio_note(note(4, false, false));
+    let i = (0..DEVS as u8)
+        .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
+        .unwrap();
+    tap_hit(&mut w, Hit::Dev(i));
+    let a = asks(&mut w);
+    assert_eq!(
+        a[0],
+        radio::Ask::Stop,
+        "the search ended for the pairing: {:?}",
+        a.len()
+    );
+    assert!(
+        matches!(a[1], radio::Ask::Pair { id: 4, len: 4, .. }),
+        "paired at once with the first fixed PIN"
+    );
+    assert_eq!(a.len(), 2);
+    // paired: the pairing page closes, the row says it connects
+    w.radio_note(radio::Note::Paired);
+    assert!(w.pairing().is_none(), "the pairing page closed");
+    assert!(
+        asks(&mut w).is_empty(),
+        "no connection before its bond's number"
+    );
+    // its bond's number (the OS tells the bonds at once): connected
+    w.radio_note(note(0x80, true, false));
+    assert_eq!(asks(&mut w), [radio::Ask::Connect(0x80)]);
+    draw(&mut w);
+    assert_eq!(w.dev(i).unwrap().id, 0x80);
+    // a second tap on CONNECT while it connects: nothing more asked
+    w.dev_open = Some(i);
+    tap_hit(&mut w, Hit::DevLink(i));
+    assert!(asks(&mut w).is_empty(), "one connection at a time");
+    // the stream open: connected
+    w.radio_note(note(0x80, true, true));
+    assert!(w.dev(i).unwrap().connected);
+    assert!(asks(&mut w).is_empty());
 }
