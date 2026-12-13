@@ -1205,6 +1205,26 @@ const LIFT: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 /// (~3,000: -51 dB) reads 0.
 const FLOOR: u32 = 42 - 15;
 
+/// Eight meter bars from 32 equal subbands' loudness (each the sum of its
+/// samples' sizes, a full-scale tone's reading about 2^21): MP3's own, and
+/// any codec's that gives the same (R758: AAC's spectrum).
+#[must_use]
+pub fn meters_of(bands: &[u32; 32]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    for (k, o) in out.iter_mut().enumerate() {
+        let (a, b) = (BARS[k], BARS[k + 1]);
+        let sum: u32 = bands[a..b].iter().fold(0, |s, &v| s.saturating_add(v));
+        // the bar's mean over its subbands, its bits as the level
+        let mean = sum / (b - a) as u32;
+        let bits = 32 - mean.leading_zeros();
+        // half steps of the bit length (3 dB): the bit under the top
+        let half = bits >= 2 && mean >> (bits - 2) & 1 == 1;
+        let steps = 2 * bits + u32::from(half);
+        *o = (steps + LIFT[k]).saturating_sub(FLOOR).min(15) as u8;
+    }
+    out
+}
+
 /// The stages [`Decoder::spent`] times: scale factors and the spectrum's
 /// Huffman reading; requantization; stereo, reorder and alias reduction;
 /// the IMDCT with its windows and overlap; the polyphase synthesis.
@@ -1277,19 +1297,7 @@ impl Decoder {
     /// Integers only: the level is the mean's bit length and its next bit.
     #[must_use]
     pub fn meters(&self) -> [u8; 8] {
-        let mut out = [0u8; 8];
-        for (k, o) in out.iter_mut().enumerate() {
-            let (a, b) = (BARS[k], BARS[k + 1]);
-            let sum: u32 = self.bands[a..b].iter().fold(0, |s, &v| s.saturating_add(v));
-            // the bar's mean over its subbands, its bits as the level
-            let mean = sum / (b - a) as u32;
-            let bits = 32 - mean.leading_zeros();
-            // half steps of the bit length (3 dB): the bit under the top
-            let half = bits >= 2 && mean >> (bits - 2) & 1 == 1;
-            let steps = 2 * bits + u32::from(half);
-            *o = (steps + LIFT[k]).saturating_sub(FLOOR).min(15) as u8;
-        }
-        out
+        meters_of(&self.bands)
     }
 
     /// The last frame's raw subband loudnesses (for fitting the meters).

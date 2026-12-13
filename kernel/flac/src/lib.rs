@@ -124,10 +124,15 @@ pub enum Frame {
     Bad,
 }
 
-/// The decoder: the stream's info and one block of samples.
+/// One block of samples, each channel's: the decoder's work, lent to it
+/// for each call (R758: the player keeps one, shared with the AAC
+/// decoder's spectra, so its memory is the larger codec's, not the sum).
+pub type Block = [[i32; MAX_BLOCK]; MAX_CH];
+
+/// The decoder: the stream's info and the block's shape (its samples in
+/// the caller's [`Block`]).
 pub struct Decoder {
     info: Info,
-    block: [[i32; MAX_BLOCK]; MAX_CH],
     /// The block's channels and samples.
     ch: usize,
     n: usize,
@@ -159,7 +164,6 @@ impl Decoder {
                 max_frame: 0,
                 md5: [0; 16],
             },
-            block: [[0; MAX_BLOCK]; MAX_CH],
             ch: 0,
             n: 0,
             bits: 16,
@@ -168,26 +172,27 @@ impl Decoder {
         }
     }
 
-    /// [`new`](Self::new) made straight into `m` (128 KB: never on the
-    /// stack).
+    /// [`new`](Self::new) made straight into `m`.
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
-        rp_hal_mem::in_place!(m, Decoder {
-            info: Info {
-                rate: 0,
-                channels: 0,
-                bits: 0,
-                total: 0,
-                max_block: 0,
-                max_frame: 0,
-                md5: [0; 16],
-            },
-            block: @each [0; MAX_BLOCK],
-            ch: 0,
-            n: 0,
-            bits: 16,
-            seed: 0x2545_F491,
-            first: 0,
-        })
+        rp_hal_mem::in_place!(
+            m,
+            Decoder {
+                info: Info {
+                    rate: 0,
+                    channels: 0,
+                    bits: 0,
+                    total: 0,
+                    max_block: 0,
+                    max_frame: 0,
+                    md5: [0; 16],
+                },
+                ch: 0,
+                n: 0,
+                bits: 16,
+                seed: 0x2545_F491,
+                first: 0,
+            }
+        )
     }
 
     /// The stream's info, for the frames that take theirs from it.
@@ -216,14 +221,14 @@ impl Decoder {
         self.first
     }
 
-    /// Channel `c`'s samples in the block, as decoded.
+    /// Channel `c`'s samples in `block`, as the last frame decoded them.
     #[must_use]
-    pub fn samples(&self, c: usize) -> &[i32] {
-        &self.block[c.min(MAX_CH - 1)][..self.n]
+    pub fn samples<'a>(&self, block: &'a Block, c: usize) -> &'a [i32] {
+        &block[c.min(MAX_CH - 1)][..self.n]
     }
 
-    /// Decodes the frame at `b`'s start into the block.
-    pub fn frame(&mut self, b: &[u8]) -> Frame {
+    /// Decodes the frame at `b`'s start into `block`.
+    pub fn frame(&mut self, block: &mut Block, b: &[u8]) -> Frame {
         let Some(h) = header(b, &self.info) else {
             return if b.len() < 16 {
                 Frame::Need
@@ -235,7 +240,7 @@ impl Decoder {
             return Frame::Bad;
         }
         let mut r = Bits::new(&b[h.len..]);
-        for (c, chan) in self.block.iter_mut().enumerate().take(h.channels) {
+        for (c, chan) in block.iter_mut().enumerate().take(h.channels) {
             // the side channel one bit wider
             let side = matches!((h.stereo, c), (1, 1) | (2, 0) | (3, 1));
             let bits = u32::from(h.bits) + u32::from(side);
@@ -253,7 +258,7 @@ impl Decoder {
         if crc16(&b[..end]) != u16::from_be_bytes([b[end], b[end + 1]]) {
             return Frame::Bad;
         }
-        let [a, s] = &mut self.block;
+        let [a, s] = block;
         let (a, s) = (&mut a[..h.block], &mut s[..h.block]);
         match h.stereo {
             1 => a.iter().zip(s.iter_mut()).for_each(|(l, s)| *s = *l - *s),
@@ -274,12 +279,12 @@ impl Decoder {
 
     /// The block's samples `from..from + out[0].len()` as 16-bit (wider
     /// ones dithered, narrower ones scaled up), a mono block on channel 0.
-    pub fn out16(&mut self, from: usize, out: &mut [[i16; 1152]; 2], n: usize) {
+    pub fn out16(&mut self, block: &Block, from: usize, out: &mut [[i16; 1152]; 2], n: usize) {
         let n = n.min(1152).min(self.n.saturating_sub(from));
         let bits = u32::from(self.bits);
         for c in 0..self.ch {
             for i in 0..n {
-                let s = self.block[c][from + i];
+                let s = block[c][from + i];
                 out[c][i] = if bits <= 16 {
                     (s << (16 - bits)) as i16
                 } else {

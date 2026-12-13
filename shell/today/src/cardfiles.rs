@@ -65,8 +65,9 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         b"ics" => &[b".ics"],
         b"pic" => &[b".jpg", b".jpeg"],
         b"txt" => &[b".txt", b".md"],
-        // R758: FLAC and WAV beside MP3 (docs/design/music-rule0.md)
-        b"mus" => &[b".mp3", b".flac", b".wav"],
+        // R758: FLAC, WAV and AAC (M4A, raw ADTS) beside MP3
+        // (docs/design/music-rule0.md)
+        b"mus" => &[b".mp3", b".flac", b".wav", b".m4a", b".aac"],
         _ => &[],
     }
 }
@@ -645,7 +646,8 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
 }
 
 /// A song's tags from whatever its file is (R758): FLAC's comments and
-/// picture, WAV's INFO list or its ID3 chunk, else MP3's ID3.
+/// picture, WAV's INFO list or its ID3 chunk, an M4A's iTunes list, else
+/// MP3's (or a raw AAC's) ID3.
 fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut magic = [0u8; 12];
     let n = read(0, &mut magic);
@@ -653,6 +655,8 @@ fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         flac_tags(size, read)
     } else if n == 12 && &magic[..4] == b"RIFF" && &magic[8..] == b"WAVE" {
         wav_tags(size, read)
+    } else if n >= 8 && &magic[4..8] == b"ftyp" {
+        m4a_tags(size, read)
     } else {
         rp_mp3::id3::read(size, read)
     }
@@ -770,6 +774,125 @@ fn flac_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     tags
 }
 
+/// A file read at a place: the bytes given (0 past its end).
+type Reader<'a> = dyn FnMut(u64, &mut [u8]) -> usize + 'a;
+/// A box seen by [`each_box`]: the reader, its type, body and end;
+/// `true` stops the walk.
+type BoxVisit<'a> = dyn FnMut(&mut Reader, [u8; 4], u64, u64) -> bool + 'a;
+
+/// Each box among `from..end`: its type, body and end, until `f` says
+/// stop (`true`). Lengths checked against `end`; 256 boxes at most.
+fn each_box(
+    read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
+    from: u64,
+    end: u64,
+    f: &mut BoxVisit,
+) {
+    let mut at = from;
+    for _ in 0..256 {
+        if at + 8 > end {
+            return;
+        }
+        let mut h = [0u8; 16];
+        let k = read(at, &mut h[..(end - at).min(16) as usize]);
+        let Some((size, kind, hl)) = rp_aac::mp4::header(&h[..k]) else {
+            return;
+        };
+        let size = if size == 0 { end - at } else { size };
+        let next = at.saturating_add(size);
+        if next > end {
+            return;
+        }
+        if f(read, kind, at + hl as u64, next) {
+            return;
+        }
+        at = next;
+    }
+}
+
+/// The first box of `kind` among `from..end`: its body and end.
+fn box_of(
+    read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
+    from: u64,
+    end: u64,
+    kind: &[u8; 4],
+) -> Option<(u64, u64)> {
+    let mut found = None;
+    each_box(read, from, end, &mut |_, k, body, next| {
+        if &k == kind {
+            found = Some((body, next));
+        }
+        found.is_some()
+    });
+    found
+}
+
+/// An M4A's tags: iTunes' list (`moov` `udta` `meta` `ilst`): the title,
+/// artist (the album's when the song names none), album, track and cover
+/// (`covr`'s JPEG or PNG, its place in the file, never read here).
+fn m4a_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut tags = Tags::NONE;
+    let mut album_artist = false;
+    let Some((moov, moov_end)) = box_of(read, 0, size, b"moov") else {
+        return tags;
+    };
+    let Some((udta, udta_end)) = box_of(read, moov, moov_end, b"udta") else {
+        return tags;
+    };
+    let Some((meta, meta_end)) = box_of(read, udta, udta_end, b"meta") else {
+        return tags;
+    };
+    // `meta` is a full box: its version and flags before its children
+    let Some((ilst, ilst_end)) = box_of(read, meta + 4, meta_end, b"ilst") else {
+        return tags;
+    };
+    each_box(read, ilst, ilst_end, &mut |read, item, body, end| {
+        let Some((data, data_end)) = box_of(read, body, end, b"data") else {
+            return false;
+        };
+        // the value's type and locale, then the value
+        let value = data + 8;
+        if value > data_end {
+            return false;
+        }
+        let len = data_end - value;
+        match &item {
+            b"\xA9nam" | b"\xA9ART" | b"aART" | b"\xA9alb" => {
+                let mut buf = [0u8; rp_mp3::id3::TEXT];
+                let k = read(value, &mut buf[..(len as usize).min(rp_mp3::id3::TEXT)]);
+                let key: &[u8] = match &item {
+                    b"\xA9nam" => b"TITLE",
+                    b"\xA9ART" => b"ARTIST",
+                    b"aART" => b"ALBUMARTIST",
+                    _ => b"ALBUM",
+                };
+                put_tag(&mut tags, key, &buf[..k], &mut album_artist);
+            }
+            b"trkn" => {
+                let mut t = [0u8; 4];
+                if read(value, &mut t) == 4 {
+                    tags.track = u16::from_be_bytes([t[2], t[3]]).min(255) as u8;
+                }
+            }
+            b"covr" if tags.cover.is_none() && len <= u64::from(u32::MAX) => {
+                let mut m = [0u8; 4];
+                let got = read(value, &mut m);
+                if let Some(kind) = rp_mp3::id3::kind_of(&m[..got]) {
+                    tags.cover = Some(rp_mp3::id3::Cover {
+                        at: value,
+                        len: len as u32,
+                        kind,
+                        unsync: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+        false
+    });
+    tags
+}
+
 /// A WAV's tags: its `LIST` `INFO` words, or an ID3 tag in an `id3 `
 /// chunk (as MP3's, its places in the file).
 fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
@@ -843,6 +966,20 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
             (info.total / u64::from(info.rate)) as u32
         };
     }
+    if n >= 8 && &head[4..8] == b"ftyp" {
+        // an M4A: the movie header's duration over its time scale
+        let Some((moov, end)) = box_of(read, 0, size, b"moov") else {
+            return 0;
+        };
+        let Some((mvhd, mvhd_end)) = box_of(read, moov, end, b"mvhd") else {
+            return 0;
+        };
+        let mut b = [0u8; 32];
+        let k = read(mvhd, &mut b[..(mvhd_end - mvhd).min(32) as usize]);
+        return rp_aac::mp4::time_header(&b[..k])
+            .filter(|t| t.0 > 0)
+            .map_or(0, |(scale, dur)| (dur / u64::from(scale)) as u32);
+    }
     if n >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
         let (mut at, mut rate) = (12u64, 0u32);
         for _ in 0..64 {
@@ -870,6 +1007,13 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
     let start = rp_mp3::id3v2_len(&head[..n.min(10)]) as u64;
     let mut b = [0u8; 2048];
     let got = read(start, &mut b);
+    // raw AAC: its first frame's length over its 1,024 samples
+    if let Some((cfg, _, len)) = rp_aac::adts(&b[..got]) {
+        let bits = len as u64 * 8 * u64::from(cfg.rate) / rp_aac::FRAME as u64;
+        return (size.saturating_sub(start) * 8)
+            .checked_div(bits)
+            .unwrap_or(0) as u32;
+    }
     let Some((off, h)) = rp_mp3::find_frame(&b[..got], 0) else {
         return 0;
     };
@@ -2059,7 +2203,10 @@ mod tests {
             (&b"Wave Title"[..], &b"Wave Band"[..], &b"Wave Album"[..])
         );
         assert!(t.cover.is_none());
-        assert_eq!(extensions(b"mus"), &[&b".mp3"[..], b".flac", b".wav"]);
+        assert_eq!(
+            extensions(b"mus"),
+            &[&b".mp3"[..], b".flac", b".wav", b".m4a", b".aac"]
+        );
     }
 
     /// R758: a library past 40 songs is listed whole (the owner had 50),
@@ -2142,5 +2289,64 @@ mod tests {
         let n = library(&mut card, start, 1, &mut out).unwrap();
         assert!(text(&out[..n]).starts_with("1|Tone|"));
         assert_eq!(library(&mut card, start, 9, &mut out), Ok(0));
+    }
+
+    /// R758: an M4A is listed by iTunes' own tags (title, artist, album,
+    /// track) and its cover found in `covr`, never read; its length from
+    /// the movie header. A raw AAC's length from its first frame.
+    #[test]
+    fn an_m4a_is_listed_by_its_itunes_tags() {
+        let m4a = include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a");
+        let mut read = |at: u64, out: &mut [u8]| {
+            let at = (at as usize).min(m4a.len());
+            let n = out.len().min(m4a.len() - at);
+            out[..n].copy_from_slice(&m4a[at..at + n]);
+            n
+        };
+        let t = tags_of(m4a.len() as u64, &mut read);
+        assert_eq!(t.title.get(), b"Tone");
+        assert_eq!(t.artist.get(), b"RetroPane");
+        assert_eq!(t.album.get(), b"Tests");
+        assert_eq!(t.track, 3);
+        let c = t.cover.expect("covr");
+        assert_eq!(c.kind, Kind::Png);
+        assert_eq!(&m4a[c.at as usize..c.at as usize + 4], b"\x89PNG");
+        assert!(c.at as usize + c.len as usize <= m4a.len());
+        // the moov-last file: no cover, the same words
+        let late = include_bytes!("../../../kernel/aac/data/stereo44-late.m4a");
+        let mut read = |at: u64, out: &mut [u8]| {
+            let at = (at as usize).min(late.len());
+            let n = out.len().min(late.len() - at);
+            out[..n].copy_from_slice(&late[at..at + n]);
+            n
+        };
+        let t = tags_of(late.len() as u64, &mut read);
+        assert_eq!(
+            (t.title.get(), t.track, t.cover.is_none()),
+            (&b"Tone"[..], 3, true)
+        );
+        let long = include_bytes!("../../../kernel/aac/data/long16.m4a");
+        let mut read = |at: u64, out: &mut [u8]| {
+            let at = (at as usize).min(long.len());
+            let n = out.len().min(long.len() - at);
+            out[..n].copy_from_slice(&long[at..at + n]);
+            n
+        };
+        assert_eq!(secs_of(long.len() as u64, &mut read), 6);
+        // broken boxes: cut anywhere, nothing read past the end
+        for cut in (0..m4a.len()).step_by(37) {
+            let b = &m4a[..cut];
+            let mut read = |at: u64, out: &mut [u8]| {
+                let at = (at as usize).min(b.len());
+                let n = out.len().min(b.len() - at);
+                out[..n].copy_from_slice(&b[at..at + n]);
+                n
+            };
+            let t = tags_of(cut as u64, &mut read);
+            if let Some(c) = t.cover {
+                assert!(c.at as usize + c.len as usize <= cut);
+            }
+            let _ = secs_of(cut as u64, &mut read);
+        }
     }
 }

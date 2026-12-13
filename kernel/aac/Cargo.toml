@@ -1,0 +1,16 @@
+[package]
+name = "rp-aac"
+description = "AAC-LC for the music player (R758, docs/design/music-rule0.md): the stream's config from MP4's AudioSpecificConfig or ADTS, single and paired channel elements, the eleven spectral codebooks and the scale factors by offline lookups, M/S and intensity stereo, noise substitution, TNS, the IMDCT by a fixed-point FFT with a block exponent, sine and KBD windows; integer only, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The in-place maker (`Decoder::make`): the decoder made in its slot, never
+# on the stack.
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

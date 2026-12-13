@@ -27,18 +27,19 @@ fn first_frame(b: &[u8]) -> usize {
 fn decode(b: &[u8]) -> (Info, Vec<i32>, u32) {
     let (info, _) = info(b).expect("a FLAC stream");
     let mut d = Box::new(Decoder::new());
+    let mut blk: Box<Block> = vec![[0; MAX_BLOCK]; MAX_CH].try_into().unwrap();
     d.start(info);
     let mut at = first_frame(b);
     let mut out = Vec::new();
     let mut bad = 0;
     while let Some(s) = find_sync(b, at) {
-        match d.frame(&b[s..]) {
+        match d.frame(&mut blk, &b[s..]) {
             Frame::Ok { len, samples } => {
                 let (ch, n, _) = d.shape();
                 assert_eq!(n, samples);
                 for i in 0..n {
                     for c in 0..ch {
-                        out.push(d.samples(c)[i]);
+                        out.push(d.samples(&blk, c)[i]);
                     }
                 }
                 at = s + len;
@@ -112,13 +113,17 @@ fn a_damaged_frame_costs_its_own_length_never_the_song() {
 fn twenty_four_bits_come_to_sixteen_dithered_within_a_step() {
     let (info, _) = info(HIRES24).unwrap();
     let mut d = Box::new(Decoder::new());
+    let mut blk: Box<Block> = vec![[0; MAX_BLOCK]; MAX_CH].try_into().unwrap();
     d.start(info);
     let at = find_sync(HIRES24, first_frame(HIRES24)).unwrap();
-    assert!(matches!(d.frame(&HIRES24[at..]), Frame::Ok { .. }));
+    assert!(matches!(
+        d.frame(&mut blk, &HIRES24[at..]),
+        Frame::Ok { .. }
+    ));
     let mut out = [[0i16; 1152]; 2];
-    d.out16(0, &mut out, 1152);
+    d.out16(&blk, 0, &mut out, 1152);
     let mut sum = 0i64;
-    for (i, (&o, &s)) in out[0].iter().zip(d.samples(0)).enumerate() {
+    for (i, (&o, &s)) in out[0].iter().zip(d.samples(&blk, 0)).enumerate() {
         let exact = f64::from(s) / 256.0;
         let got = f64::from(o);
         assert!((got - exact).abs() <= 1.5, "{i}: {got} vs {exact}");

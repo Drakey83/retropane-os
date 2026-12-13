@@ -1168,7 +1168,14 @@ pub const BUDGETS: &[Budget] = &[
         // song's length, seek, the OS's queue (shuffle, repeat), the paged
         // library answer, and the Home program's Music app (its pages,
         // library and queue); 1,831,992 B measured (+48.2 KB).
-        max_load: 1790 * 1024,
+        // 1860 KiB on 2026-12-13 (R758, Claude's call, the owner's
+        // delegation 2026-11-30; his "modern codecs"): rp-aac, AAC-LC from
+        // M4A and ADTS (its codebooks, band edges, windows and twiddles
+        // proven offline, 40 KB; the decoder built for size, 13 KB), the
+        // player's MP4 walk, sample-table batches and edit-list trim, the
+        // M4A tags and length, the meters for AAC, FLAC and WAV;
+        // 1,903,964 B measured (+72 KB; 117 KB at opt-level 3 before).
+        max_load: 1860 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1304,7 +1311,15 @@ pub const BUDGETS: &[Budget] = &[
         // codecs (R719, R758) share one decoder memory, the largest's size,
         // and FLAC's second channel is streamed onto the first in place
         // (64 KiB back): this budget comes down with them.
-        max_zero: 582 * 1024,
+        // 595 KiB on 2026-12-13 (R758, Claude's call): AAC's state (each
+        // channel's side data, the frame's samples, 10 KB) and the MP4
+        // tables' batches (3.8 KB); its spectra, overlaps and IMDCT work
+        // (36 KB) live in FLAC's block, lent to whichever codec plays (the
+        // shared memory, done); 609,016 B measured (+13.5 KB). FLAC's
+        // second channel can't be streamed in place after all: its stereo
+        // modes need both channels' residuals whole before either sample
+        // is known, so the block stays two channels.
+        max_zero: 595 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

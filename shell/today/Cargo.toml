@@ -46,6 +46,8 @@ rp-drv-battmeter = { path = "../../drivers/battmeter" }
 rp-mp3 = { path = "../../kernel/mp3" }
 # FLAC for the music player (R758): our own, beside the MP3 decoder.
 rp-flac = { path = "../../kernel/flac" }
+# AAC for the music player (R758): M4A and ADTS, our own.
+rp-aac = { path = "../../kernel/aac" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }

@@ -44,7 +44,78 @@ pub enum Kind {
     Flac,
     /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits.
     Wav,
+    /// MP4 audio (`ftyp`): AAC-LC by `rp-aac`, from the track's sample
+    /// table.
+    M4a,
+    /// Raw AAC in ADTS frames (`.aac`).
+    Adts,
 }
+
+/// The MP4 sample tables' entries held a batch at a time: sizes, chunk
+/// offsets (four bytes, or eight in `co64`) and sample-to-chunk runs.
+/// Small in tests, so a short song crosses batches.
+const SIZES: usize = if cfg!(test) { 16 } else { 512 };
+const CHUNKS: usize = if cfg!(test) { 4 } else { 128 };
+const RUNS: usize = if cfg!(test) { 2 } else { 64 };
+
+/// An MP4 table a batch is read from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Table {
+    Sizes,
+    Chunks,
+    Runs,
+}
+
+/// An M4A's track (R758): where its sample tables are, the stream's
+/// config, the edit that trims it, and the place being played.
+#[derive(Clone, Copy, Default)]
+struct M4a {
+    /// The `moov` box's end (0: not entered yet).
+    moov_end: u64,
+    /// The track being walked is sound, and its tables are the ones kept.
+    soun: bool,
+    /// Which of `stsd`, `stsz`, `stco`, `stsc`, `mdhd` were found (bits).
+    found: u8,
+    movie_scale: u32,
+    media_scale: u32,
+    /// The track's edit: its length (the movie's scale) and its start in
+    /// the media (the encoder's priming).
+    edit: Option<(u64, u64)>,
+    /// `stsz`: the one size (0: each its own), the count, the entries.
+    fixed: u32,
+    count: u32,
+    sizes_at: u64,
+    chunks: u32,
+    chunks_at: u64,
+    co64: bool,
+    runs: u32,
+    runs_at: u64,
+    cfg: rp_aac::Config,
+    /// The sample decoded next, its chunk, the samples left in that
+    /// chunk, its run in `stsc`, its place in the file.
+    sample: u32,
+    chunk: u32,
+    left: u32,
+    run: u32,
+    off: u64,
+    /// The first chunk has been begun.
+    begun: bool,
+    /// The source frames decoded (whole frames, priming included), and the
+    /// trim: frames to drop at the start, the frame after the last kept.
+    pos: u64,
+    skip: u64,
+    end: u64,
+    /// A seek's landing sample (the one before the wanted, its overlap
+    /// the wanted's start); its output dropped.
+    target: Option<u32>,
+    preroll: bool,
+}
+
+const FOUND_STSD: u8 = 1;
+const FOUND_STSZ: u8 = 2;
+const FOUND_STCO: u8 = 4;
+const FOUND_STSC: u8 = 8;
+const FOUND_ALL: u8 = 15;
 
 /// A WAV's format and where its samples end.
 #[derive(Clone, Copy, Default)]
@@ -65,6 +136,22 @@ const TAIL: usize = 1448;
 pub struct Player {
     dec: Decoder,
     flac: rp_flac::Decoder,
+    aac: rp_aac::Decoder,
+    /// The codecs' shared work (R758): FLAC's block, or AAC's spectra and
+    /// overlap; the larger's size, not the sum.
+    block: rp_flac::Block,
+    m4a: M4a,
+    /// The MP4 tables' batches held: the bytes as the file has them, the
+    /// first entry's number and how many.
+    sizes: [u8; 4 * SIZES],
+    sizes_n: (u32, u32),
+    chunk_offs: [u8; 4 * CHUNKS],
+    chunks_n: (u32, u32),
+    run_tab: [u8; 12 * RUNS],
+    runs_n: (u32, u32),
+    /// A batch wanted, and the one [`Self::wants`] gave room for.
+    side: Option<(Table, u32)>,
+    reading: Option<(Table, u32, usize)>,
     kind: Kind,
     /// While a FLAC's metadata blocks or a WAV's chunks are walked: the
     /// file's place of the next one's header.
@@ -138,6 +225,49 @@ impl Player {
         Self {
             dec: Decoder::new(),
             flac: rp_flac::Decoder::new(),
+            aac: rp_aac::Decoder::new(),
+            block: [[0; rp_flac::MAX_BLOCK]; 2],
+            m4a: M4a {
+                moov_end: 0,
+                soun: false,
+                found: 0,
+                movie_scale: 0,
+                media_scale: 0,
+                edit: None,
+                fixed: 0,
+                count: 0,
+                sizes_at: 0,
+                chunks: 0,
+                chunks_at: 0,
+                co64: false,
+                runs: 0,
+                runs_at: 0,
+                cfg: rp_aac::Config {
+                    rate_index: 0,
+                    rate: 0,
+                    channels: 0,
+                    sbr: false,
+                },
+                sample: 0,
+                chunk: 0,
+                left: 0,
+                run: 0,
+                off: 0,
+                begun: false,
+                pos: 0,
+                skip: 0,
+                end: 0,
+                target: None,
+                preroll: false,
+            },
+            sizes: [0; 4 * SIZES],
+            sizes_n: (0, 0),
+            chunk_offs: [0; 4 * CHUNKS],
+            chunks_n: (0, 0),
+            run_tab: [0; 12 * RUNS],
+            runs_n: (0, 0),
+            side: None,
+            reading: None,
             kind: Kind::Unknown,
             walk: None,
             wav: Wav {
@@ -182,6 +312,49 @@ impl Player {
         rp_hal_mem::in_place!(m, Player {
             dec: @with Decoder::make,
             flac: @with rp_flac::Decoder::make,
+            aac: @with rp_aac::Decoder::make,
+            block: @each [0; rp_flac::MAX_BLOCK],
+            m4a: M4a {
+                moov_end: 0,
+                soun: false,
+                found: 0,
+                movie_scale: 0,
+                media_scale: 0,
+                edit: None,
+                fixed: 0,
+                count: 0,
+                sizes_at: 0,
+                chunks: 0,
+                chunks_at: 0,
+                co64: false,
+                runs: 0,
+                runs_at: 0,
+                cfg: rp_aac::Config {
+                    rate_index: 0,
+                    rate: 0,
+                    channels: 0,
+                    sbr: false,
+                },
+                sample: 0,
+                chunk: 0,
+                left: 0,
+                run: 0,
+                off: 0,
+                begun: false,
+                pos: 0,
+                skip: 0,
+                end: 0,
+                target: None,
+                preroll: false,
+            },
+            sizes: [0; 4 * SIZES],
+            sizes_n: (0, 0),
+            chunk_offs: [0; 4 * CHUNKS],
+            chunks_n: (0, 0),
+            run_tab: [0; 12 * RUNS],
+            runs_n: (0, 0),
+            side: None,
+            reading: None,
             kind: Kind::Unknown,
             walk: None,
             wav: Wav {
@@ -230,6 +403,10 @@ impl Player {
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
         (self.body, self.bitrate) = (0, 0);
+        self.m4a = M4a::default();
+        (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
+        (self.side, self.reading) = (None, None);
+        self.aac.reset();
     }
 
     /// The song's source frames (a channel), from its container: FLAC's
@@ -241,6 +418,7 @@ impl Player {
             Kind::Wav if self.wav.align > 0 => {
                 self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align)
             }
+            Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
             _ if self.bitrate > 0 => {
                 self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
                     / u64::from(self.bitrate)
@@ -270,6 +448,9 @@ impl Player {
             return false;
         }
         let part = u64::from(part.min(999));
+        if self.kind == Kind::M4a {
+            return self.m4a_seek(part);
+        }
         let end = match self.kind {
             Kind::Wav => self.wav.end,
             _ => self.size,
@@ -319,7 +500,35 @@ impl Player {
     /// up to the room's length from that place and says how much it got
     /// ([`Self::got`]).
     pub fn wants(&mut self) -> Option<(u64, &mut [u8])> {
-        if self.ended || self.next >= self.size {
+        if self.ended {
+            return None;
+        }
+        // an MP4 table's next batch first: into its own few kilobytes, the
+        // window (the music read ahead) untouched
+        if let Some((t, first)) = self.side {
+            let m = self.m4a;
+            let (at, width, cap, total, buf): (u64, usize, usize, u32, &mut [u8]) = match t {
+                Table::Sizes => (m.sizes_at, 4, SIZES, m.count, &mut self.sizes),
+                Table::Chunks => (
+                    m.chunks_at,
+                    if m.co64 { 8 } else { 4 },
+                    CHUNKS * 4 / if m.co64 { 8 } else { 4 },
+                    m.chunks,
+                    &mut self.chunk_offs,
+                ),
+                Table::Runs => (m.runs_at, 12, RUNS, m.runs, &mut self.run_tab),
+            };
+            let n = (total.saturating_sub(first) as usize).min(cap);
+            let pos = at + u64::from(first) * width as u64;
+            if n == 0 || pos + (n * width) as u64 > self.size {
+                self.ended = true;
+                return None;
+            }
+            self.side = None;
+            self.reading = Some((t, first, n));
+            return Some((pos, &mut buf[..n * width]));
+        }
+        if self.next >= self.size {
             return None;
         }
         // Topped up a chunk at a time while a chunk's room is free.
@@ -341,6 +550,26 @@ impl Player {
     /// `n` bytes were read into [`Self::wants`]' room (0: the card gave
     /// none; the song ends there rather than wait for ever).
     pub fn got(&mut self, n: usize) {
+        if let Some((t, first, count)) = self.reading.take() {
+            let width = match t {
+                Table::Sizes => 4,
+                Table::Chunks if self.m4a.co64 => 8,
+                Table::Chunks => 4,
+                Table::Runs => 12,
+            };
+            if n < count * width {
+                // the card gave less than the table holds: the song ends
+                self.ended = true;
+                return;
+            }
+            let held = (first, count as u32);
+            match t {
+                Table::Sizes => self.sizes_n = held,
+                Table::Chunks => self.chunks_n = held,
+                Table::Runs => self.runs_n = held,
+            }
+            return;
+        }
         let n = n.min(WINDOW - self.have);
         if n == 0 {
             self.size = self.next;
@@ -370,6 +599,12 @@ impl Player {
                 self.kind = Kind::Wav;
                 self.wav = Wav::default();
                 self.walk = Some(12);
+            } else if b.len() >= 8 && &b[4..8] == b"ftyp" {
+                // MP4: its boxes walked to the sound track's tables
+                self.kind = Kind::M4a;
+                self.walk = Some(0);
+            } else if rp_aac::adts(b).is_some() {
+                self.kind = Kind::Adts;
             } else {
                 self.kind = Kind::Mp3;
                 // An ID3v2 tag: stepped over by its own length, unread.
@@ -474,12 +709,21 @@ impl Player {
             Kind::Mp3 => self.mp3_frame(),
             Kind::Flac => self.flac_frame(),
             Kind::Wav => self.wav_frame(),
+            Kind::M4a => self.m4a_frame(),
+            Kind::Adts => self.adts_frame(),
             Kind::Unknown => false,
         }
     }
 
     /// The next MP3 frame.
+    #[inline(never)]
     fn mp3_frame(&mut self) -> bool {
+        // an ID3 tag before raw AAC (`.aac` files tagged): its first ADTS
+        // header where the first MPEG frame was looked for
+        if self.rate == 0 && rp_aac::adts(&self.win[self.at..self.have]).is_some() {
+            self.kind = Kind::Adts;
+            return self.adts_frame();
+        }
         while !self.ended && self.begun {
             let all_read = self.next >= self.size;
             let Some((start, h)) = find_frame(&self.win[..self.have], self.at) else {
@@ -572,6 +816,7 @@ impl Player {
 
     /// The next piece of a FLAC: the block's next samples, or the next
     /// frame decoded.
+    #[inline(never)]
     fn flac_frame(&mut self) -> bool {
         if !self.flac_walk() {
             return false;
@@ -579,7 +824,7 @@ impl Player {
         loop {
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
-                self.flac.out16(self.fpos, &mut self.pcm, n);
+                self.flac.out16(&self.block, self.fpos, &mut self.pcm, n);
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
                 let (ch, _, _) = self.flac.shape();
@@ -597,7 +842,7 @@ impl Player {
                 }
                 return false;
             };
-            match self.flac.frame(&self.win[s..self.have]) {
+            match self.flac.frame(&mut self.block, &self.win[s..self.have]) {
                 rp_flac::Frame::Ok { len, samples } => {
                     self.at = s + len;
                     (self.fpos, self.flen) = (0, samples);
@@ -686,6 +931,7 @@ impl Player {
 
     /// The next piece of a WAV's samples, as 16-bit (24 and 32-bit
     /// dithered, 8-bit centred and scaled).
+    #[inline(never)]
     fn wav_frame(&mut self) -> bool {
         if !self.wav_walk() {
             return false;
@@ -723,6 +969,374 @@ impl Player {
         (self.made, self.given) = (n, 0);
         self.took(usize::from(w.channels), w.rate);
         true
+    }
+
+    /// An MP4's boxes walked to the sound track's tables: `moov`, `trak`,
+    /// `edts`, `mdia`, `minf` and `stbl` entered, their leaves read (a
+    /// few dozen bytes each), the rest stepped over unread (the cover art
+    /// in `udta`, the music in `mdat` when `moov` comes after it); `false`
+    /// while the window needs more.
+    #[inline(never)]
+    fn m4a_walk(&mut self) -> bool {
+        use rp_aac::mp4;
+        while let Some(w) = self.walk {
+            let m = &mut self.m4a;
+            if m.found == FOUND_ALL && m.moov_end > 0 && w >= m.moov_end {
+                self.walk = None;
+                break;
+            }
+            if w + 8 > self.size {
+                // the file ended before the track was found
+                self.ended = true;
+                return false;
+            }
+            let room = 16.min((self.size - w) as usize);
+            let Some(i) = self.held_m4a(w, room) else {
+                return false;
+            };
+            let Some((size, kind, h)) = mp4::header(&self.win[i..i + room]) else {
+                self.ended = true;
+                return false;
+            };
+            let size = if size == 0 { self.size - w } else { size };
+            let body = w + h as u64;
+            let next = w + size;
+            let m = &mut self.m4a;
+            // a leaf's body wanted whole (capped: a sample entry's few
+            // hundred bytes, never a table)
+            let leaf = |len: u64| (size - h as u64).min(len) as usize;
+            match &kind {
+                b"moov" => {
+                    m.moov_end = next;
+                    self.walk = Some(body);
+                }
+                b"trak" => {
+                    m.soun = false;
+                    m.edit = None;
+                    self.walk = Some(body);
+                }
+                b"edts" | b"mdia" | b"minf" | b"stbl" => self.walk = Some(body),
+                b"mvhd" | b"mdhd" | b"hdlr" | b"elst" | b"stsd" | b"stsz" | b"stco" | b"co64"
+                | b"stsc" => {
+                    let n = leaf(if &kind == b"stsd" { 512 } else { 48 });
+                    let Some(i) = self.held_m4a(body, n) else {
+                        return false;
+                    };
+                    let b = &self.win[i..i + n];
+                    let m = &mut self.m4a;
+                    let mine = m.soun && m.found != FOUND_ALL;
+                    match &kind {
+                        b"mvhd" => m.movie_scale = mp4::time_header(b).map_or(0, |t| t.0),
+                        b"hdlr" => {
+                            m.soun = mp4::handler(b) == Some(*b"soun") && m.found == 0;
+                        }
+                        b"elst" => m.edit = mp4::edit(b),
+                        b"mdhd" => m.media_scale = mp4::time_header(b).map_or(0, |t| t.0),
+                        b"stsd" if mine => match mp4::sample_entry(b) {
+                            Some(cfg) => {
+                                m.cfg = cfg;
+                                m.found |= FOUND_STSD;
+                            }
+                            // Apple Lossless, AC-3, a refused profile
+                            None => {
+                                self.ended = true;
+                                return false;
+                            }
+                        },
+                        b"stsz" if mine => {
+                            if let Some((fixed, count, e)) = mp4::sizes(b) {
+                                (m.fixed, m.count, m.sizes_at) = (fixed, count, body + e as u64);
+                                m.found |= FOUND_STSZ;
+                            }
+                        }
+                        b"stco" | b"co64" if mine => {
+                            if let Some((count, e)) = mp4::table(b) {
+                                (m.chunks, m.chunks_at) = (count, body + e as u64);
+                                m.co64 = &kind == b"co64";
+                                m.found |= FOUND_STCO;
+                            }
+                        }
+                        b"stsc" if mine => {
+                            if let Some((count, e)) = mp4::table(b) {
+                                (m.runs, m.runs_at) = (count, body + e as u64);
+                                m.found |= FOUND_STSC;
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.walk = Some(next);
+                }
+                _ => self.walk = Some(next),
+            }
+        }
+        // the track found: its decoder, its trim, its first chunk
+        let m = &mut self.m4a;
+        if m.count == 0 || m.chunks == 0 || m.runs == 0 || m.cfg.rate == 0 {
+            self.ended = true;
+            return false;
+        }
+        if !m.begun && m.sample == 0 && m.end == 0 {
+            self.aac.start(m.cfg);
+            let rate = u64::from(m.cfg.rate);
+            let media = u64::from(m.media_scale.max(1));
+            let whole = u64::from(m.count) * rp_aac::FRAME as u64;
+            (m.skip, m.end) = match m.edit {
+                Some((dur, start)) if m.movie_scale > 0 => {
+                    let skip = start * rate / media;
+                    let len = dur * rate / u64::from(m.movie_scale);
+                    (skip, (skip + len).min(whole))
+                }
+                _ => (0, whole),
+            };
+            if m.end <= m.skip {
+                (m.skip, m.end) = (0, whole);
+            }
+        }
+        true
+    }
+
+    /// `n` bytes at the file's place `at`, from the window (MP4's boxes and
+    /// samples are anywhere: a place before the window starts it again
+    /// there, rather than end the song as a stream's would).
+    fn held_m4a(&mut self, at: u64, n: usize) -> Option<usize> {
+        if at < self.win_start() {
+            (self.have, self.at) = (0, 0);
+            self.next = at;
+            return None;
+        }
+        self.held(at, n)
+    }
+
+    /// Entry `i` of an MP4 table's batch, or `None` with the batch that
+    /// holds it wanted ([`Self::wants`] reads it).
+    fn m4a_entry(&mut self, t: Table, i: u32) -> Option<u64> {
+        let ((first, n), width, bytes): ((u32, u32), usize, &[u8]) = match t {
+            Table::Sizes => (self.sizes_n, 4, &self.sizes),
+            Table::Chunks => (
+                self.chunks_n,
+                if self.m4a.co64 { 8 } else { 4 },
+                &self.chunk_offs,
+            ),
+            Table::Runs => (self.runs_n, 12, &self.run_tab),
+        };
+        if i >= first && i < first + n {
+            let k = (i - first) as usize * width;
+            let b = &bytes[k..k + width];
+            return Some(match width {
+                8 => u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+                _ => u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])),
+            });
+        }
+        self.side = Some((t, i));
+        None
+    }
+
+    /// Run `r`'s first chunk (from 0) and its samples a chunk.
+    fn m4a_run(&mut self, r: u32) -> Option<(u32, u32)> {
+        let first = self.m4a_entry(Table::Runs, r)?;
+        // the run's second word is the entry's next four bytes
+        let (base, _) = self.runs_n;
+        let k = (r - base) as usize * 12 + 4;
+        let b = &self.run_tab[k..k + 4];
+        let per = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        Some(((first as u32).saturating_sub(1), per))
+    }
+
+    /// Sample `i`'s size.
+    fn m4a_size(&mut self, i: u32) -> Option<u32> {
+        if self.m4a.fixed > 0 {
+            return Some(self.m4a.fixed);
+        }
+        self.m4a_entry(Table::Sizes, i).map(|s| s as u32)
+    }
+
+    /// The next sample begins its chunk: the chunk's place and samples.
+    fn m4a_next_chunk(&mut self) -> Option<()> {
+        let m = self.m4a;
+        let c = if m.begun { m.chunk + 1 } else { 0 };
+        if c >= m.chunks {
+            self.ended = true;
+            return None;
+        }
+        let mut run = m.run;
+        while run + 1 < m.runs {
+            let (first, _) = self.m4a_run(run + 1)?;
+            if first > c {
+                break;
+            }
+            run += 1;
+        }
+        let (_, per) = self.m4a_run(run)?;
+        let off = self.m4a_entry(Table::Chunks, c)?;
+        let m = &mut self.m4a;
+        (m.chunk, m.run, m.left, m.off, m.begun) = (c, run, per, off, true);
+        Some(())
+    }
+
+    /// The next MP4 sample decoded; its samples trimmed by the edit (the
+    /// priming before the song, the padding after it).
+    #[inline(never)]
+    fn m4a_frame(&mut self) -> bool {
+        if !self.m4a_walk() {
+            return false;
+        }
+        loop {
+            if self.ended || self.m4a.sample >= self.m4a.count {
+                self.ended = true;
+                return false;
+            }
+            if self.m4a.left == 0 && self.m4a_next_chunk().is_none() {
+                return false;
+            }
+            let m = self.m4a;
+            if let Some(t) = m.target {
+                // a seek: whole chunks before the landing passed by their
+                // sample counts, then samples by their sizes
+                if m.sample + m.left <= t {
+                    self.m4a.sample += m.left;
+                    self.m4a.left = 0;
+                    continue;
+                }
+                if m.sample < t {
+                    let Some(n) = self.m4a_size(m.sample) else {
+                        return false;
+                    };
+                    let mm = &mut self.m4a;
+                    (mm.off, mm.sample, mm.left) =
+                        (mm.off + u64::from(n), mm.sample + 1, mm.left - 1);
+                    continue;
+                }
+                self.m4a.target = None;
+                self.m4a.pos = u64::from(t) * rp_aac::FRAME as u64;
+            }
+            let Some(n) = self.m4a_size(m.sample) else {
+                return false;
+            };
+            let n = n as usize;
+            if n > WINDOW - CHUNK {
+                // no AAC frame is that long: a broken table
+                self.ended = true;
+                return false;
+            }
+            let Some(i) = self.held_m4a(m.off, n) else {
+                return false;
+            };
+            let ok = self
+                .aac
+                .frame(&mut self.block[0], &self.win[i..i + n])
+                .is_ok();
+            if !ok {
+                self.skipped += 1;
+            }
+            let mm = &mut self.m4a;
+            (mm.off, mm.sample, mm.left) = (mm.off + n as u64, mm.sample + 1, mm.left - 1);
+            let pos = mm.pos;
+            mm.pos += rp_aac::FRAME as u64;
+            if core::mem::take(&mut mm.preroll) {
+                continue;
+            }
+            // the frame's part inside the edit
+            let (skip, end) = (mm.skip, mm.end);
+            let from = skip.saturating_sub(pos).min(rp_aac::FRAME as u64) as usize;
+            let to = end.saturating_sub(pos).min(rp_aac::FRAME as u64) as usize;
+            if to <= from {
+                if pos >= end {
+                    self.ended = true;
+                    return false;
+                }
+                continue;
+            }
+            let channels = usize::from(self.m4a.cfg.channels);
+            for c in 0..channels {
+                self.pcm[c][..rp_aac::FRAME].copy_from_slice(self.aac.samples(c));
+            }
+            (self.made, self.given) = (to, from);
+            self.took(channels, self.m4a.cfg.rate);
+            return true;
+        }
+    }
+
+    /// An MP4 seek: the landing sample found by the tables as the song
+    /// plays on (the sample before the wanted one decoded first, unheard,
+    /// so the wanted one's overlap is whole).
+    #[inline(never)]
+    fn m4a_seek(&mut self, part: u64) -> bool {
+        let m = &mut self.m4a;
+        let frame = rp_aac::FRAME as u64;
+        let want = (m.skip + (m.end - m.skip) * part / 1000) / frame;
+        let land = (want as u32)
+            .saturating_sub(1)
+            .min(m.count.saturating_sub(1));
+        (m.sample, m.chunk, m.left, m.run, m.begun) = (0, 0, 0, 0, false);
+        m.target = Some(land);
+        m.preroll = land as u64 != want;
+        self.aac.reset();
+        // the window starts again where the landing's chunk is
+        (self.have, self.at, self.next) = (0, 0, 0);
+        (self.made, self.given) = (0, 0);
+        (self.pushed, self.out_n, self.src_end, self.drained) = (0, 0, None, false);
+        self.hist = [[0; 2]; HIST];
+        self.ended = false;
+        let start = (want * frame).max(m.skip) - m.skip;
+        self.played = start * u64::from(OUT) / u64::from(self.rate);
+        true
+    }
+
+    /// The next raw ADTS frame decoded (a `.aac` file): each frame's
+    /// header names its length; junk is passed a byte at a time to the
+    /// next header.
+    #[inline(never)]
+    fn adts_frame(&mut self) -> bool {
+        loop {
+            let all_read = self.next >= self.size;
+            let b = &self.win[self.at..self.have];
+            if b.len() < 9 {
+                if all_read {
+                    self.ended = true;
+                } else if self.at > 0 {
+                    self.win.copy_within(self.at..self.have, 0);
+                    self.have -= self.at;
+                    self.at = 0;
+                }
+                return false;
+            }
+            let Some((cfg, head, len)) = rp_aac::adts(b) else {
+                self.at += 1;
+                self.skipped += 1;
+                continue;
+            };
+            if len > b.len() {
+                if all_read {
+                    self.ended = true;
+                }
+                return false;
+            }
+            if self.rate == 0 {
+                self.aac.start(cfg);
+                self.bitrate = (len as u32 * 8 * cfg.rate) / rp_aac::FRAME as u32;
+            } else if cfg.rate != self.rate || cfg.channels != self.aac.config().channels {
+                // a false sync in the music: passed by
+                self.at += 1;
+                self.skipped += 1;
+                continue;
+            }
+            let start = self.at;
+            self.at += len;
+            if self
+                .aac
+                .frame(&mut self.block[0], &self.win[start + head..start + len])
+                .is_err()
+            {
+                self.skipped += 1;
+            }
+            let channels = usize::from(cfg.channels);
+            for c in 0..channels {
+                self.pcm[c][..rp_aac::FRAME].copy_from_slice(self.aac.samples(c));
+            }
+            (self.made, self.given) = (rp_aac::FRAME, 0);
+            self.took(channels, cfg.rate);
+            return true;
+        }
     }
 
     fn rand(&mut self) -> u32 {
@@ -805,10 +1419,21 @@ impl Player {
     }
 
     /// The last decoded frame's meters (R708: the decoder's own subbands,
-    /// eight bars 0..=15). They lead the sound by what is buffered.
+    /// eight bars 0..=15; AAC's spectrum, and FLAC's and WAV's samples
+    /// through a 64-point FFT, on the same scale). They lead the sound by
+    /// what is buffered.
     #[must_use]
     pub fn meters(&self) -> [u8; 8] {
-        self.dec.meters()
+        match self.kind {
+            Kind::M4a | Kind::Adts => rp_mp3::meters_of(&self.aac.bands()),
+            // FLAC and WAV carry no spectrum: the frame's own samples
+            Kind::Flac | Kind::Wav => {
+                let n = self.made.min(1152);
+                let chans = [&self.pcm[0][..n], &self.pcm[1][..n]];
+                rp_mp3::meters_of(&rp_aac::meter_bands(&chans[..self.channels.clamp(1, 2)]))
+            }
+            _ => self.dec.meters(),
+        }
     }
 
     /// How far through its file the song is, in thousandths (the seek
@@ -1307,5 +1932,156 @@ mod tests {
             }
         }
         assert!(p.ended() && total > 0);
+    }
+
+    const STEREO44: &[u8] = include_bytes!("../../../kernel/aac/data/stereo44.aac");
+    const STEREO44_PCM: &[u8] = include_bytes!("../../../kernel/aac/data/stereo44.pcm");
+
+    fn pcm16(b: &[u8]) -> Vec<i16> {
+        b.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| i16::from_le_bytes(*p))
+            .collect()
+    }
+
+    /// An M4A (moov first and moov last, in pieces of any size) and raw
+    /// ADTS play FFmpeg's decode of the same stream, sample for sample
+    /// (one step of rounding at most).
+    #[test]
+    fn m4a_and_adts_play_ffmpeg_s_decode() {
+        let want = pcm16(STEREO44_PCM);
+        for (name, file, kind) in [
+            ("adts", STEREO44, Kind::Adts),
+            (
+                "moov first",
+                &include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a")[..],
+                Kind::M4a,
+            ),
+            (
+                "moov last",
+                &include_bytes!("../../../kernel/aac/data/stereo44-late.m4a")[..],
+                Kind::M4a,
+            ),
+        ] {
+            for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (kind, 44_100), "{name}");
+                assert!(
+                    got.len() >= want.len() - 2048,
+                    "{name}: {} of {}",
+                    got.len(),
+                    want.len()
+                );
+                let worst = got
+                    .iter()
+                    .zip(&want)
+                    .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                    .max()
+                    .unwrap();
+                assert!(worst <= 1, "{name} {piece}: {worst} steps from FFmpeg's");
+            }
+        }
+    }
+
+    /// A song encoded straight to MP4 is trimmed by its edit list: the
+    /// encoder's priming before it and the padding after are never heard,
+    /// so an album plays gapless. The tone was made 6.000 s long, and is
+    /// exactly that through the conversion from 16 kHz (FFmpeg's decode
+    /// keeps the last frame's padding: 256 frames more), batches of its
+    /// tables read as it plays.
+    #[test]
+    fn an_m4a_is_trimmed_gapless_by_its_edit() {
+        let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];
+        let want = pcm16(include_bytes!("../../../kernel/aac/data/long16.pcm"));
+        let (got, p) = played(file, 1000, 512);
+        assert_eq!(
+            (p.kind(), p.source_rate(), p.rate()),
+            (Kind::M4a, 16_000, 44_100)
+        );
+        assert_eq!(p.m4a.skip, 1024, "FFmpeg's priming, from the edit");
+        let n = got.len() / 2;
+        assert_eq!(n, 6 * 44_100);
+        assert_eq!(want.len(), 6 * 16_000 + 256, "FFmpeg's, the padding kept");
+        assert_eq!(p.secs(), 6);
+        // 500 Hz throughout: the tone's pitch after the conversion
+        let left: Vec<i16> = got[2 * 4410..2 * (4410 + 44_100)]
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect();
+        let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+        assert!(
+            crossings.abs_diff(1000) <= 3,
+            "{crossings} crossings in 1 s"
+        );
+        assert!(p.skipped() == 0);
+    }
+
+    /// An M4A seek lands at its part: the tables walked to the landing's
+    /// chunk and sample (batches crossed on the way), the sound there the
+    /// song's own, the seconds counted from it.
+    #[test]
+    fn an_m4a_seek_lands_at_its_part() {
+        let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];
+        let (whole_song, _) = played(file, 4096, 1024);
+        let mut p = Player::new();
+        p.open(file.len() as u64);
+        let mut buf = std::vec![0i16; 2 * 256];
+        let feed = |p: &mut Player| {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                p.got(n);
+            }
+        };
+        while p.played() < 4410 {
+            feed(&mut p);
+            p.take(&mut buf);
+        }
+        assert!(p.seek(500));
+        let at = p.played();
+        assert!(
+            (at as i64 - 3 * 44_100).abs() < 3000,
+            "counted from the part: {at}"
+        );
+        let mut out = Vec::new();
+        let mut turns = 0;
+        while out.len() < 2 * 22_050 {
+            feed(&mut p);
+            let n = p.take(&mut buf);
+            out.extend_from_slice(&buf[..n * 2]);
+            turns += 1;
+            assert!(turns < 100_000);
+        }
+        // the sound after the seek is the whole song's at that place
+        let from = (at as usize) * 2;
+        let a = &out[2 * 2048..2 * 20_000];
+        let b = &whole_song[from + 2 * 2048..from + 2 * 20_000];
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (i32::from(*x) - i32::from(*y)).abs())
+            .max()
+            .unwrap();
+        assert!(worst < 600, "{worst}");
+    }
+
+    /// Broken MP4s end the song without a hang or a panic: cut anywhere,
+    /// a table's count lying, junk boxes.
+    #[test]
+    fn a_broken_m4a_ends_without_a_hang() {
+        let src = &include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a")[..];
+        for cut in (0..src.len()).step_by(97) {
+            let _ = played(&src[..cut], 512, 256);
+        }
+        let mut bad = src.to_vec();
+        for k in (8..1000).step_by(7) {
+            let keep = bad[k];
+            bad[k] = 0xFF;
+            let _ = played(&bad, 4096, 512);
+            bad[k] = keep;
+        }
     }
 }
