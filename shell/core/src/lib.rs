@@ -1202,7 +1202,7 @@ pub struct Shell {
     pub(crate) glass: glass::Glass,
     /// Every glass setting's art, made once by the image
     /// ([`Self::give_glass`]).
-    glass_sets: Option<&'static [[rp_draw::PanelArt; glass::PANELS]; glass::GRID]>,
+    glass_sets: Option<&'static glass::Grid>,
     /// The system's settings ([`rp_app::system::System`]).
     system: rp_app::system::System,
     /// A "Not yet" notice's words for a place a program named
@@ -1300,6 +1300,8 @@ pub struct Shell {
     /// The low-battery notice given (again only after the dock's power or
     /// a charge).
     battery_warned: bool,
+    /// The battery too hot (R741): said and rested once a heat.
+    battery_hot: bool,
     /// The standby screen (R136), when up.
     standby: Option<standby::Standby>,
     /// Standby allowed ([`Shell::allow_standby`]).
@@ -1693,6 +1695,7 @@ macro_rules! shell_start {
             radio_net: None,
             battery: None,
             battery_warned: false,
+            battery_hot: false,
             now: 0,
             damage: [Rect::default(); MAX_DAMAGE],
             damaged: 0,
@@ -3264,6 +3267,24 @@ impl Shell {
         } else if b.level <= BATTERY_LOW && !self.battery_warned {
             self.battery_warned = true;
             self.show_notice("Battery low: dock it");
+        }
+    }
+
+    /// The battery too hot or not (R741: the OS's judgment of its
+    /// thermistor, Dell's 63 C on two readings): the first time, said and
+    /// the device rested (the standby face, the light down; Dell's driver
+    /// forced a suspend, which RetroPane doesn't have yet), so the heat it
+    /// makes stops; a touch still wakes it, and it isn't said again until
+    /// the battery has cooled.
+    pub fn set_battery_hot(&mut self, hot: bool) {
+        if hot == self.battery_hot {
+            return;
+        }
+        self.battery_hot = hot;
+        if hot {
+            self.leave_standby();
+            self.enter_standby();
+            self.show_notice("Battery hot: resting");
         }
     }
 
@@ -6729,13 +6750,14 @@ pub const BATTERY_LOW: u8 = 10;
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 37] = [
+pub const NOTICES: [&str; 38] = [
     "40 at most",
     "64 at most",
     "Again: wireless off",
     "Again: wireless on",
     "App stopped: closed",
     "Asking your PC",
+    "Battery hot: resting",
     "Battery low: dock it",
     "Clipboard empty",
     "Keeps one place",

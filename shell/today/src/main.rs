@@ -4219,12 +4219,13 @@ mod image {
             let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff; a queued send waited {} us at most between looks at the queue, {} pieces freed)",
+                "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff, {} times let doze between sounds; a queued send waited {} us at most between looks at the queue, {} pieces freed)",
                 port.stuck,
                 port.held_ms,
                 b.svc.host.modes,
                 b.svc.host.mode,
                 b.svc.host.unsniffed,
+                b.svc.host.dozes,
                 port.gap_us,
                 b.svc.host.freed
             );
@@ -4318,13 +4319,26 @@ mod image {
         fn state(&self, out: &mut [u8]) -> usize {
             let mut w = rp_app::Bytes::new(out);
             let _ = match self.song.as_ref() {
-                Some((_, n)) => writeln!(
-                    w,
-                    "{} {n} {} {}",
-                    if self.paused { 'H' } else { 'P' },
-                    self.player.played() / u64::from(self.player.rate().max(1)),
-                    self.player.part()
-                ),
+                Some((_, n)) => {
+                    // the meters as eight hex digits (R708), silent held
+                    let m = if self.paused {
+                        [0; 8]
+                    } else {
+                        self.player.meters()
+                    };
+                    let mut hex = [b'0'; 8];
+                    for (h, v) in hex.iter_mut().zip(m) {
+                        *h = b"0123456789abcdef"[usize::from(v & 15)];
+                    }
+                    writeln!(
+                        w,
+                        "{} {n} {} {} {}",
+                        if self.paused { 'H' } else { 'P' },
+                        self.player.played() / u64::from(self.player.rate().max(1)),
+                        self.player.part(),
+                        core::str::from_utf8(&hex).unwrap_or("00000000")
+                    )
+                }
                 None => writeln!(w, "S"),
             };
             w.len()
@@ -4412,10 +4426,14 @@ mod image {
             // The playing song's own words, its cover a piece at a time,
             // and a cover found online kept for its album (R749): "n",
             // "n offset", "length n".
-            (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP", Some(k)) => match music.as_mut() {
-                Some(m) => song_ask(m, c, start, what, k, rest, out, body),
-                None => Err("no player"),
-            },
+            // and a picture of the card's chosen as the album's cover,
+            // copied on the card: "picture song"
+            (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP" | b"CARDPICK", Some(k)) => {
+                match music.as_mut() {
+                    Some(m) => song_ask(m, c, start, what, k, rest, out, body),
+                    None => Err("no player"),
+                }
+            }
             (b"CARDPACK", _) => {
                 // One of the system's own picture files (O3b: Settings'
                 // wallpaper tiles, a desktop's icons), by stem; any other
@@ -4483,6 +4501,12 @@ mod image {
                 // The album has a cover now (or the try failed): the song
                 // is found again when next asked about.
                 m.info = None;
+                if what == b"CARDPICK" {
+                    return rp_today::cardfiles::keep_cover_from(
+                        &mut *card, at, &song, k, scratch, piece,
+                    )
+                    .map(|()| 0);
+                }
                 rp_today::cardfiles::keep_cover(&mut *card, at, &song, k, scratch, piece, body)
                     .map(|()| 0)
             }
@@ -4983,6 +5007,86 @@ mod image {
     /// A battery reading in the card log (R707), a line a minute: the
     /// trail to fit the gauge's curve to and to read a drain by.
     #[inline(never)]
+    /// The battery's temperature on the card (R741): every reading's, the
+    /// chip's beside it (the check on the thermistor's conversion), and
+    /// each change of what the heat asks.
+    fn heat_log(r: &crate::osbatt::Reading, was: crate::osbatt::Heat, now: crate::osbatt::Heat) {
+        let tenths = |t: i32| {
+            let a = t.unsigned_abs();
+            (if t < 0 { "-" } else { "" }, a / 10, a % 10)
+        };
+        match (crate::osbatt::deci_c(r.therm), r.chip) {
+            (Some(t), Some(c)) => {
+                let (ts, ti, tf) = tenths(t);
+                let (cs, ci, cf) = tenths(c);
+                let _ = writeln!(
+                    RunLog,
+                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C{}",
+                    r.therm,
+                    if now.deci_c.is_none() {
+                        ": they disagree, not acted on"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            (Some(t), None) => {
+                let (ts, ti, tf) = tenths(t);
+                let _ = writeln!(RunLog, "battery: {ts}{ti}.{tf} C (raw {})", r.therm);
+            }
+            (None, _) => {
+                let _ = writeln!(RunLog, "battery: no thermistor reading (raw {})", r.therm);
+            }
+        }
+        if now.cut != was.cut {
+            let _ = writeln!(
+                RunLog,
+                "battery: {}",
+                if now.cut {
+                    "over 45 C, the charge rate cut"
+                } else {
+                    "under 44 C, the charge rate back"
+                }
+            );
+        }
+        if now.hot != was.hot {
+            let _ = writeln!(
+                RunLog,
+                "battery: {}",
+                if now.hot {
+                    "over 63 C twice, the device rested"
+                } else {
+                    "under 60 C again"
+                }
+            );
+            rp_hal_x51v::cardsink::flush();
+        }
+    }
+
+    /// The charge rate's pin (R741, Dell's driver: GPIO68, the higher
+    /// current, cleared above 45 C): only ever lowered while hot and put
+    /// back as found after; never raised by RetroPane (Dell raises it for
+    /// one battery type only, and which type the owner's pack is isn't
+    /// confirmed), and never touched unless it is already an output.
+    fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
+        const RATE: u8 = 68;
+        let mut g = gpio.borrow_mut();
+        if !g.is_output(RATE) {
+            return;
+        }
+        match (cut, *was) {
+            (true, None) => {
+                *was = Some(g.read(RATE));
+                g.write(RATE, false);
+            }
+            (false, Some(high)) => {
+                g.write(RATE, high);
+                *was = None;
+            }
+            _ => {}
+        }
+    }
+
     fn batt_log(r: crate::osbatt::Reading, fuel: &rp_drv_battmeter::fuel::Fuel, now_ms: u64) {
         let lv = fuel.level().unwrap_or(0);
         if r.docked() {
@@ -7381,6 +7485,10 @@ mod image {
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
         let mut gauge = crate::osbatt::Gauge::new();
+        // the battery's heat (R741): the charge rate's pin as found, put
+        // back when the cut ends
+        let mut heat = crate::osbatt::Heat::default();
+        let mut rate_was: Option<bool> = None;
         // Whether a reading that is no battery's has been said (R750).
         let mut batt_odd = false;
         let mut fuel = rp_drv_battmeter::fuel::Fuel::new();
@@ -8054,6 +8162,11 @@ mod image {
                     if let Some(r) = got {
                         let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
                         batt_log(r, &fuel, now_ms);
+                        let was = heat;
+                        heat = heat.judge(&r);
+                        heat_log(&r, was, heat);
+                        battery_rate(&gpio, heat.cut, &mut rate_was);
+                        shell.set_battery_hot(heat.hot);
                         // Empty (R707): said and on the card at once, so a
                         // battery that dies after this still leaves its log.
                         if level == 0 && !r.docked() && !shell.battery_empty() {
@@ -9230,7 +9343,7 @@ mod image {
                         (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
                             ask_cache.put(what, words, &net_buf[..n]);
                         }
-                        (Ok(_), b"CARDPUT" | b"CARDKEEP") => ask_cache.clear(),
+                        (Ok(_), b"CARDPUT" | b"CARDKEEP" | b"CARDPICK") => ask_cache.clear(),
                         _ => {}
                     }
                     // A refusal's reason as its body (an app may say it).

@@ -430,6 +430,7 @@ impl Sink {
     pub fn can_take(&self, host: &Host) -> bool {
         self.stage == Stage::Streaming
             && self.stream.is_some()
+            && host.awake()
             && host.credits >= host.reserve.saturating_add(AHEAD / 2)
     }
 
@@ -464,6 +465,8 @@ impl Sink {
         if self.stage == Stage::Paused
             && let Some(c) = self.sig
         {
+            // the link awake again for the sound (R745)
+            host.wake(port);
             // the level learned from the last plays, between sounds
             self.hold_level();
             self.source.start(&mut |b| host.send_on(port, c, b));
@@ -484,6 +487,8 @@ impl Sink {
         if let Some(c) = self.sig {
             self.source.suspend(&mut |b| host.send_on(port, c, b));
         }
+        // nothing to play for a while: the radio may sleep (R745)
+        host.doze(port);
     }
 
     /// The running stream for Game Mode's game (M7b): `None` unless it

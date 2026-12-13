@@ -185,7 +185,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -228,7 +228,15 @@ pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
     (MUSIC_SLEEVE / 2, MUSIC_SLEEVE, 1),
     // and the tonearm's two layers (35 KB for both).
     (MUSIC_ARM.0 / 8, MUSIC_ARM.1, 2),
+    // Its glass floor's reflection (R708): the record's two layers flipped
+    // and faded (13 KB), and the sleeve's cover flipped and faded on the
+    // CPU as one 32-bit picture once a song (28 KB).
+    (MUSIC_DISC / 8, MUSIC_MIRROR, 2),
+    (MUSIC_SLEEVE, MUSIC_MIRROR, 1),
 ];
+
+/// The black-glass Music page's reflection under the sleeve's foot, tall.
+pub const MUSIC_MIRROR: u16 = 40;
 
 /// The black-glass Music page's tonearm picture, in pixels.
 pub const MUSIC_ARM: (u16, u16) = (208, 170);

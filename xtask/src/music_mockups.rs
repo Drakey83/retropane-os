@@ -1867,6 +1867,23 @@ pub(crate) fn record_layers(disc: u16) -> (Vec<u32>, Vec<u32>) {
     })
 }
 
+/// The record's reflection in the glass floor under the sleeve's foot
+/// (`disc` across, `h` tall), as the mock-up's `stage_mirror` paints it:
+/// the record's lower half flipped, fading out downward (62% at the foot).
+/// The label's place is left clear: the device has no turned label there.
+pub(crate) fn record_mirror_layers(disc: u16, size: u16, h: u16) -> (Vec<u32>, Vec<u32>) {
+    let (half, n) = (f32::from(disc) / 2.0, f32::from(size));
+    layers(disc, h, [0.95, 1.0, 1.0], |x, y, _| {
+        let a = 0.62 * (1.0 - y / f32::from(h)).powf(1.3);
+        let (dx, dy) = ((x - half) / half, (n / 2.0 - y) / half);
+        if (dx * dx + dy * dy).sqrt() < 0.40 {
+            return [0.0; 4];
+        }
+        let c = vinyl_rgba(dx, dy, half, 0);
+        [c[0], c[1], c[2], c[3] * a]
+    })
+}
+
 /// The sleeve's laminate, edges and shadow over its cover (`size` a side,
 /// in a picture 16 wider and taller: whole words): the device draws the
 /// cover first, then these.
@@ -2021,6 +2038,11 @@ pub fn card_files() -> Vec<crate::usb::CardFile> {
     let big = |sign| argb_square(orb(62, ORB_BLUE, sign), 64);
     let small = |sign| argb_square(orb(40, ORB_SMOKE, sign), 40);
     let named = |b: Vec<u8>, stem: &str, what| (b, stem.to_string(), what);
+    let (mb, mw) = record_mirror_layers(
+        rp_app::kit::MUSIC_DISC,
+        rp_app::kit::MUSIC_SLEEVE,
+        rp_app::kit::MUSIC_MIRROR,
+    );
     let mut files = vec![
         named(bytes(rb), "MUSRB", "Music: the record's black"),
         named(bytes(rw), "MUSRW", "Music: the record's grooves and glints"),
@@ -2030,6 +2052,8 @@ pub fn card_files() -> Vec<crate::usb::CardFile> {
         named(big(Sign::Pause), "MUSOH", "Music: the Pause orb"),
         named(small(Sign::Back), "MUSOB", "Music: the Back orb"),
         named(small(Sign::Next), "MUSON", "Music: the Next orb"),
+        named(bytes(mb), "MUSMB", "Music: the record's reflection, shade"),
+        named(bytes(mw), "MUSMW", "Music: the record's reflection, light"),
     ];
     for (k, c) in ARM_PLACES.iter().enumerate() {
         let (b, w) = arm(k);

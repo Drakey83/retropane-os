@@ -25,6 +25,7 @@ mod g7;
 mod games_mockups;
 mod gate;
 mod hl_mockups;
+mod hlbot;
 mod hlprep;
 mod hlroute;
 mod localart;
@@ -317,6 +318,8 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
+  hl-bot [map] [secs] the campaign bot plays from a map on the PC build
+            (R737; its lines in local/runs/hl-bot.txt)
   hl-route [map ...]  the campaign bot's routes (R737): each campaign
             map's way from its entry to its exit, worked from its
             collision hulls and trigger chains, into target/hl-route;
@@ -619,6 +622,7 @@ fn main() -> ExitCode {
         | "xash-kit"
         | "hl-campaign"
         | "hl-route"
+        | "hl-bot"
         | "emu-xash-kit"
         | "xash-profile"
         | "emu-xash"
@@ -1285,6 +1289,7 @@ fn run_step(step: &str) -> Result {
         ),
         // R737: the campaign bot's routes, from the owner's maps
         "hl-route" => hl_route(&args().skip(2).collect::<Vec<_>>()),
+        "hl-bot" => hl_bot(&args().skip(2).collect::<Vec<_>>()),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
@@ -2085,6 +2090,20 @@ fn hl_route(only: &[String]) -> Result {
     } else {
         print!("{md}");
     }
+    Ok(())
+}
+
+/// `cargo xtask hl-bot [first-map] [seconds]` (R737): the campaign bot
+/// on the PC build, its lines into `local/runs/hl-bot.txt`.
+fn hl_bot(rest: &[String]) -> Result {
+    let root = workspace_root();
+    let first = rest.first().map_or("c0a0", String::as_str);
+    let secs = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(36_000);
+    let out = hlbot::run(&root, &hl_files()?.join("valve"), first, secs)?;
+    let f = root.join("local").join("runs").join("hl-bot.txt");
+    std::fs::write(&f, &out).map_err(|e| format!("{}: {e}", f.display()))?;
+    print!("{}", out.lines().last().unwrap_or(""));
+    println!();
     Ok(())
 }
 

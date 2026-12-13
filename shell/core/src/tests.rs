@@ -9221,6 +9221,7 @@ fn every_weather_pane_is_the_one_glass_at_the_settings() {
     use glass::{GRID, Grid, NO_SET, Which, make};
     let sets = make(Box::leak(Box::new(Grid {
         sets: [NO_SET; GRID],
+        glows: crate::glass::NO_GLOWS,
     })));
     for page in 0..4u8 {
         for light in [false, true] {
@@ -9263,4 +9264,21 @@ fn every_weather_pane_is_the_one_glass_at_the_settings() {
             assert!(n > 0 || page == 3, "page {page}: panes drawn");
         }
     }
+}
+
+/// R741: a battery too hot rests the device once and says so; not again
+/// while it stays hot, and again only after it has cooled.
+#[test]
+fn a_hot_battery_rests_the_device_once_a_heat() {
+    let mut s = shell(false);
+    s.set_battery_hot(true);
+    assert!(s.on_standby(), "rested");
+    assert_eq!(s.notice(), Some("Battery hot: resting"));
+    s.leave_standby();
+    s.set_battery_hot(true);
+    assert!(!s.on_standby(), "not again while still hot");
+    s.set_battery_hot(false);
+    assert!(!s.on_standby());
+    s.set_battery_hot(true);
+    assert!(s.on_standby(), "a new heat rests it again");
 }

@@ -262,6 +262,13 @@ impl Player {
         self.played
     }
 
+    /// The last decoded frame's meters (R708: the decoder's own subbands,
+    /// eight bars 0..=15). They lead the sound by what is buffered.
+    #[must_use]
+    pub fn meters(&self) -> [u8; 8] {
+        self.dec.meters()
+    }
+
     /// How far through its file the song is, in thousandths (the seek
     /// bar's place: exact for a constant bit rate, near for a variable).
     #[must_use]

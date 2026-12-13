@@ -41,6 +41,9 @@ pub struct Play {
     /// X51v gave them, its frames placed by its own clock. `None`: a demo
     /// played frame by frame (`-rpdemoshots`).
     pub tape: Option<Vec<u8>>,
+    /// R737: every console line starting with this is kept whole in
+    /// [`Played::kept`] (a campaign bot's report runs past the tail's 200).
+    pub keep: Option<String>,
 }
 
 /// How a play ended.
@@ -50,6 +53,8 @@ pub struct Played {
     pub frames: u32,
     /// The engine's last console lines.
     pub tail: Vec<String>,
+    /// R737: every console line [`Play::keep`] asked for, in order.
+    pub kept: Vec<String>,
     /// The game's sound, if it opened any.
     pub sound: Option<Sound>,
     /// R624: where a replay from a tape stopped following it, if it did
@@ -788,6 +793,7 @@ mod win {
         t0: std::time::Instant,
         console: Vec<u8>,
         tail: Vec<String>,
+        kept: Vec<String>,
         gfx: Option<Gfx>,
         /// The texture memory the engine writes (`Gfx::tex`): a copy of it
         /// goes with each frame to its drawing thread.
@@ -968,6 +974,14 @@ mod win {
                 }
                 if std::env::var_os("LEGACYSYNC_TRACE").is_some() {
                     eprintln!("  | {line}");
+                }
+                if self
+                    .play
+                    .keep
+                    .as_deref()
+                    .is_some_and(|k| line.starts_with(k))
+                {
+                    self.kept.push(line.clone());
                 }
                 if self.tail.len() == 200 {
                     self.tail.remove(0);
@@ -2009,6 +2023,7 @@ mod win {
             t0: std::time::Instant::now(),
             console: Vec::new(),
             tail: Vec::new(),
+            kept: Vec::new(),
             gfx: None,
             tex: vec![0; TEX_BYTES as usize],
             screen: vec![0; STRIDE * super::H as usize],
@@ -2089,6 +2104,7 @@ mod win {
         let mut played = Played {
             frames: me.frames,
             tail: std::mem::take(&mut me.tail),
+            kept: std::mem::take(&mut me.kept),
             sound: me.snd.map(|(rate, channels)| super::Sound {
                 rate,
                 channels,

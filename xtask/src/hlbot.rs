@@ -1,0 +1,139 @@
+//! `cargo xtask hl-bot [first-map] [--maps N]` (R737, ROADMAP 7h8-7h9):
+//! the campaign bot plays Half-Life on the PC build of the port.
+//!
+//! Iterate, don't imitate (rule 0). A campaign test that needs a person
+//! to play all 96 maps is never run; deathmatch bots know nothing of the
+//! campaign's buttons and lifts, and tool-assisted runs replay a fixed
+//! file on Valve's own binary. Ours: the routes `cargo xtask hl-route`
+//! makes from each map's own BSP (`target/hl-route/rpbot.txt`), walked by
+//! the bot in the engine's platform layer (`ports/xash/platform/bot_rp.c`,
+//! `-rpbot`) through the game's own input, the whole game running at the
+//! fixed step (the same play every run), on the PC build of the X51v's own
+//! C (`cargo xtask xash-pc`, R620) far faster than the device. The play's
+//! "rp-bot:" lines are its report: each map entered, each exit with its
+//! time, every fight and every assist (the target none).
+
+use std::path::Path;
+
+/// The run's words: the card's own settings for the PC (`-rpbase`,
+/// `-rodir`, the client's), the bot, and a clock long enough for the
+/// campaign (`-rpend` in seconds of play).
+fn args(first: &str, end_s: u32) -> String {
+    format!(
+        "+map {first} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console \
+         +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2"
+    )
+}
+
+/// Plays from `first` for at most `end_s` seconds of game time, the
+/// bot's lines into `local/runs/hl-bot.txt`; the counts summed.
+///
+/// # Errors
+/// No PC build, no routes, no game files, or the play failed.
+pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String, String> {
+    use rp_legacysync::game;
+    let routes = root.join("target").join("hl-route").join("rpbot.txt");
+    if !routes.is_file() {
+        return Err(format!(
+            "{}: none yet (cargo xtask hl-route)",
+            routes.display()
+        ));
+    }
+    let dlls = root.join("target").join("xash-pc").join("dll");
+    if !dlls.join("engine.dll").is_file() {
+        return Err(format!(
+            "{}: no PC build (cargo xtask xash-pc)",
+            dlls.display()
+        ));
+    }
+    let xash = root
+        .join("target")
+        .join("xash-kit")
+        .join("card")
+        .join("rp-xash");
+    if !xash.join("engine.rpm").is_file() {
+        return Err(format!(
+            "{}: no kit folder (cargo xtask xash-kit)",
+            xash.display()
+        ));
+    }
+    let ports = valve
+        .parent()
+        .ok_or("the game's folder has no parent")?
+        .to_path_buf();
+    // a fresh base each run: its settings as the kit's, the routes in the
+    // game's folder where the engine's file system finds them
+    let base = root.join("target").join("hl-bot").join("game");
+    let _ = std::fs::remove_dir_all(&base);
+    copy_dir(&xash.join("game"), &base)?;
+    let bvalve = base.join("valve");
+    std::fs::create_dir_all(&bvalve).map_err(|e| format!("{}: {e}", bvalve.display()))?;
+    std::fs::copy(&routes, bvalve.join("rpbot.txt"))
+        .map_err(|e| format!("{}: {e}", routes.display()))?;
+    let play = game::Play {
+        dlls,
+        mounts: vec![("/Ports".into(), ports), ("/rp-xash".into(), xash.clone())],
+        base: ("/rp-xash/game".into(), base),
+        args: args(first, end_s),
+        tape: None,
+        keep: Some("rp-bot:".into()),
+    };
+    let started = std::time::Instant::now();
+    let mut last = std::time::Instant::now();
+    let played = game::play(&play, &mut |n, _rgb| {
+        if last.elapsed().as_secs() >= 30 {
+            last = std::time::Instant::now();
+            eprintln!(
+                "    hl-bot: {n} frames ({:.0} s of play)",
+                f64::from(n) / 30.0
+            );
+        }
+        true
+    })?;
+    let lines: Vec<&String> = played.kept.iter().collect();
+    let mut out = String::new();
+    for l in &lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    let entered = lines
+        .iter()
+        .filter(|l| l.contains(" entered from "))
+        .count();
+    let left = lines.iter().filter(|l| l.contains(" left for ")).count();
+    let assists = lines.iter().filter(|l| l.contains(": assist ")).count();
+    let fights = lines.iter().filter(|l| l.contains(": fighting a ")).count();
+    out.push_str(&format!(
+        "hl-bot: {} frames ({:.0} s of play) in {:.0} s; {entered} maps entered, {left} left by their exits, {fights} fights, {assists} assists\n",
+        played.frames,
+        f64::from(played.frames) / 30.0,
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(out)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for e in std::fs::read_dir(from)
+        .map_err(|e| format!("{}: {e}", from.display()))?
+        .flatten()
+    {
+        let (s, d) = (e.path(), to.join(e.file_name()));
+        if s.is_dir() {
+            copy_dir(&s, &d)?;
+        } else {
+            std::fs::copy(&s, &d).map_err(|e| format!("{}: {e}", s.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_bot_s_words_start_the_map_with_the_bot_and_the_card_s_folders() {
+        let a = super::args("c1a0", 600);
+        assert!(a.starts_with("+map c1a0 -rpbot -rpend 600"));
+        assert!(a.contains("-rpbase /rp-xash/game -rodir /Ports"));
+    }
+}

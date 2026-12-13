@@ -1481,6 +1481,9 @@ fn door_needs(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, e: usize) -> Opt
 pub struct Leg {
     pub path: Vec<(u32, Act)>,
     pub end: String,
+    /// What the leg's end is aimed at (a button's middle, a trigger's,
+    /// the level change's): where the bot looks to press use (R737).
+    pub aim: V3,
 }
 
 /// A map's route, or how far it got.
@@ -1715,7 +1718,11 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
             opened.insert(d);
         }
         at = path.last().map_or(at, |p| p.0);
-        legs.push(Leg { path, end: t.say });
+        legs.push(Leg {
+            path,
+            end: t.say,
+            aim: t.aim,
+        });
     }
     Route {
         reached: targets.is_empty(),
@@ -2036,7 +2043,77 @@ pub fn route_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> S
             };
             let _ = writeln!(s, "  {:.0} {:.0} {:.0} {what}", p[0], p[1], p[2]);
         }
-        let _ = writeln!(s, "  then {}", leg.end);
+        let _ = writeln!(
+            s,
+            "  then {} at {:.0} {:.0} {:.0}",
+            leg.end, leg.aim[0], leg.aim[1], leg.aim[2]
+        );
+    }
+    s
+}
+
+/// The route as the campaign bot reads it (R737, `rpbot.txt`;
+/// ports/xash/platform/bot_rp.c): the same lines as [`route_text`], but
+/// every place a player must pass kept: each corner of a walk (a turn of
+/// more than 12 degrees from the last kept place, or 192 units on), the
+/// takeoff before every jump, climb or other move, and each move's own
+/// places, so walking point to point in straight lines stays on the
+/// floors the route found.
+pub fn bot_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "map {map} from {} to {}",
+        v.from.as_deref().unwrap_or("(start)"),
+        v.to
+    );
+    let _ = writeln!(s, "reached {}", r.reached);
+    for leg in &r.legs {
+        let path = &leg.path;
+        let mut kept: Option<V3> = None;
+        for (i, &(n, act)) in path.iter().enumerate() {
+            let p = nav.feet(n);
+            let next = path.get(i + 1);
+            let mut keep = i == 0 || next.is_none() || act != Act::Walk;
+            if let Some(&(m, a)) = next {
+                keep |= a != Act::Walk;
+                if let Some(k) = kept
+                    && !keep
+                {
+                    let q = nav.feet(m);
+                    let (ax, ay) = (p[0] - k[0], p[1] - k[1]);
+                    let (bx, by) = (q[0] - p[0], q[1] - p[1]);
+                    let (la, lb) = (ax.hypot(ay), bx.hypot(by));
+                    if la > 192.0 {
+                        keep = true;
+                    } else if la > 1.0 && lb > 1.0 {
+                        let cos = (ax * bx + ay * by) / (la * lb);
+                        keep = cos < 12f32.to_radians().cos() || (q[2] - p[2]).abs() > 18.0;
+                    }
+                }
+            }
+            if !keep {
+                continue;
+            }
+            kept = Some(p);
+            let what = match act {
+                Act::Walk => "walk".to_string(),
+                Act::Crouch => "crouch".into(),
+                Act::Jump => "jump".into(),
+                Act::Drop => "drop".into(),
+                Act::Climb => "climb".into(),
+                Act::Swim => "swim".into(),
+                Act::Lift(e) => format!("lift {}", ents[e].get("targetname").unwrap_or("")),
+                Act::Door(e) => format!("door {}", ents[e].get("targetname").unwrap_or("")),
+                Act::Break(e) => format!("break {}", ents[e].get("targetname").unwrap_or("")),
+            };
+            let _ = writeln!(s, "  {:.0} {:.0} {:.0} {what}", p[0], p[1], p[2]);
+        }
+        let _ = writeln!(
+            s,
+            "  then {} at {:.0} {:.0} {:.0}",
+            leg.end, leg.aim[0], leg.aim[1], leg.aim[2]
+        );
     }
     s
 }
@@ -2296,12 +2373,14 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         }
     }
     let mut rows = Vec::new();
+    let mut bot = String::new();
     for (k, v) in visits.iter().enumerate() {
         let l = &levels[&v.map];
         let nav = &navs[&v.map];
         let built = built_in.get(&v.map).copied().unwrap_or(0.0);
         let r = &routes[&(v.map.clone(), v.from.clone(), v.to.clone())];
         let text = route_text(&v.map, v, nav, &l.bsp.ents, r);
+        bot.push_str(&bot_text(&v.map, v, nav, &l.bsp.ents, r));
         if let Some((reach, aim, from)) = &r.reach {
             let png = picture(nav, reach, *aim, *from);
             if std::env::var_os("RP_ROUTE_WHY").is_some() {
@@ -2353,6 +2432,10 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             r.notes.clone(),
         ));
     }
+    // every visit's route in one file, as the campaign bot reads it from
+    // the game's folder (R737)
+    let f = out_dir.join("rpbot.txt");
+    std::fs::write(&f, bot).map_err(|e| format!("{}: {e}", f.display()))?;
     let reached = rows.iter().filter(|r| r.1).count();
     let mut md = String::new();
     let _ = writeln!(md, "# Half-Life campaign routes (`cargo xtask hl-route`)\n");

@@ -34,8 +34,10 @@ use crate::Argb;
 /// background style tiles to 217: 224, 160 bytes more (the previews' 251
 /// of 256). 232 on 2026-12-12: the black-glass Music page's record,
 /// sleeve and tonearm layers and its 176-pixel cover (seven slots, R708;
-/// the previews 264 for their 258).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 232 } else { 264 };
+/// the previews 264 for their 258). 235 the same day: its glass floor's
+/// reflection, the record's two layers and the cover's (three, the
+/// previews 267).
+pub const SLOTS: usize = if cfg!(target_os = "none") { 235 } else { 267 };
 
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.

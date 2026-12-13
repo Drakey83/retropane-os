@@ -36,8 +36,8 @@ const READ_BUFFER_SIZE: u16 = 0x1005;
 /// HCI's Number Of Completed Packets event (the radio's buffers freed).
 const EV_COMPLETED: u8 = 0x13;
 use rp_bt::conn::link::{
-    EXIT_SNIFF, FLUSH_SLOTS, POLICY_ROLE_SWITCH, WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY,
-    mode_change,
+    EXIT_SNIFF, FLUSH_SLOTS, POLICY_DOZE, POLICY_ROLE_SWITCH, SNIFF, SNIFF_PARAMS,
+    WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY, mode_change,
 };
 /// HCI_Disconnect's reason: the user ended the connection.
 const USER_ENDED: u8 = 0x13;
@@ -230,6 +230,13 @@ pub struct Host {
     pub mode: (u8, u16),
     /// The times the link was taken out of sniff.
     pub unsniffed: u32,
+    /// Sniff asked for while no sound plays (R745): the time the link was
+    /// told to doze, `None` while it is kept awake for sound.
+    dozing: Option<u32>,
+    /// The time a dozing link was told to wake, until it reports awake.
+    waking: Option<u32>,
+    /// The times the link dozed and woke (R745's log line).
+    pub dozes: u32,
     /// Bytes the radio reported sent (each piece's L2CAP bytes, kept
     /// until its report): the link's delivery rate for `rp_bt::a2dp::Rate`.
     pub delivered: u64,
@@ -301,6 +308,9 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            dozing: None,
+            waking: None,
+            dozes: 0,
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
@@ -317,6 +327,8 @@ impl Host {
         self.frames.clear();
         self.last = 0;
         self.handle = None;
+        self.dozing = None;
+        self.waking = None;
         self.acl_max = 0;
         self.credits = 0;
         self.echo_back = 0;
@@ -361,6 +373,9 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            dozing: None,
+            waking: None,
+            dozes: 0,
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
@@ -807,6 +822,55 @@ impl Host {
         self.command(port, WRITE_FLUSH_TIMEOUT, &p);
     }
 
+    /// No sound for a while (the stream paused): the link may sniff, so
+    /// the radio sleeps between its wakes instead of listening every slot
+    /// (R745; WM's headset stack does the same between sounds). Taken
+    /// back by [`Host::wake`] before the next sound.
+    pub fn doze(&mut self, port: &mut Uart) {
+        let Some(h) = self.handle else { return };
+        if self.dozing.is_some() {
+            return;
+        }
+        self.dozing = Some(rt::ticks());
+        self.waking = None;
+        self.dozes = self.dozes.saturating_add(1);
+        let mut p = [0u8; 4];
+        p[..2].copy_from_slice(&h.to_le_bytes());
+        p[2..].copy_from_slice(&POLICY_DOZE.to_le_bytes());
+        self.command(port, WRITE_LINK_POLICY, &p);
+        let mut q = [0u8; 10];
+        q[..2].copy_from_slice(&h.to_le_bytes());
+        for (k, v) in SNIFF_PARAMS.iter().enumerate() {
+            q[2 + 2 * k..4 + 2 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        self.command(port, SNIFF, &q);
+    }
+
+    /// A sound to play: the link kept awake again (sniff refused, left if
+    /// it sniffs). Samples wait in the caller until [`Host::awake`].
+    pub fn wake(&mut self, port: &mut Uart) {
+        let Some(h) = self.handle else { return };
+        if self.dozing.take().is_none() {
+            return;
+        }
+        self.stay_active(port, h);
+        if self.mode.0 == 2 {
+            self.waking = Some(rt::ticks());
+            self.unsniffed = self.unsniffed.saturating_add(1);
+            self.command(port, EXIT_SNIFF, &h.to_le_bytes());
+        }
+    }
+
+    /// Whether the link listens every slot, so a stream's packets go out
+    /// as fast as they come. A wake not answered in 600 ms (a lost Mode
+    /// Change) counts as awake: the sound goes out, slower, rather than
+    /// never.
+    #[must_use]
+    pub fn awake(&self) -> bool {
+        self.dozing.is_none()
+            && (self.mode.0 != 2 || self.waking.is_none_or(|t| us_since(t) > 600_000))
+    }
+
     /// The link's ACL handle, once connected.
     #[must_use]
     pub fn handle(&self) -> Option<u16> {
@@ -933,7 +997,11 @@ impl Host {
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {
                     self.modes = self.modes.saturating_add(1);
                     self.mode = (mode, interval);
-                    if mode == 2 && Some(h) == self.handle {
+                    if mode != 2 {
+                        self.waking = None;
+                    }
+                    // sniff we asked for while silent is kept (R745)
+                    if mode == 2 && Some(h) == self.handle && self.dozing.is_none() {
                         self.unsniffed = self.unsniffed.saturating_add(1);
                         self.command(port, EXIT_SNIFF, &h.to_le_bytes());
                     }

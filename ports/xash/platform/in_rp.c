@@ -257,6 +257,7 @@ With -rpendshot the last frame is written to the card first (vid_rp.c),
 once, where it cannot disturb a frame being timed.
 */
 void RP_LastShot( void );
+void RP_Bot( void ); // bot_rp.c (R737)
 /* ref_rp (the renderer's module, ref/soft r_emit.c), through two of its
    settings: `rp_gpu` is 1 while the 2700G draws the frames; the end shot
    is then one frame drawn both ways, the 2700G's picture and the software
@@ -635,7 +636,7 @@ static void RP_End( void )
 		/* the fixed step and the seed from the first frame, before the
 		   map loads: its scientists and doors move from its first
 		   frame, in game time */
-		if( RP_Parm( "-rpwalk" ) || RP_Parm( "-rpcascade" ) || RP_Parm( "-rpfight" ))
+		if( RP_Parm( "-rpwalk" ) || RP_Parm( "-rpcascade" ) || RP_Parm( "-rpfight" ) || RP_Parm( "-rpbot" ))
 		{
 			COM_SetRandomSeed( 0x5EED );
 			Cvar_Set( "host_framerate", RP_WALK_STEP );
@@ -682,7 +683,7 @@ static void RP_End( void )
 		}
 		if( state == 0 && CL_Active( ) && !warm && !RP_Parm( "-rpmenu" ) && !RP_Parm( "-rpnomenuwarm" )
 			&& !RP_Parm( "-rpwalk" ) && !RP_Parm( "-rpcascade" ) && !RP_Parm( "-rpfight" )
-			&& !RP_Parm( "-rpdemoshots" )) /* the scripted runs keep their frames (a demo's render
+			&& !RP_Parm( "-rpbot" ) && !RP_Parm( "-rpdemoshots" )) /* the scripted runs keep their frames (a demo's render
 			   too: the first, 2026-12-07, held the warmed menu over every frame) */
 		{
 			warm = 1;
@@ -863,6 +864,10 @@ static void RP_End( void )
 		RP_Walk( now - played_from );
 		RP_WalkScore();
 	}
+	/* R737: the campaign bot (bot_rp.c), every frame a map plays; it
+	   follows the maps' own level changes, so the run's state stays 1 */
+	if( RP_Parm( "-rpbot" ) && state >= 1 )
+		RP_Bot( );
 	/*
 	R431's check (a test run's word): -rpautosave asks the game for its
 	autosave at 12 s of play and again at 24 s (the second finds the

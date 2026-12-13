@@ -52,6 +52,11 @@ pub enum Which {
 
 /// The panels a set holds (each [`Which`] in the dark and light looks).
 pub const PANELS: usize = 14;
+/// The panels a (shade, transparency) pair's set holds: all but the chosen
+/// glow, which depends on the transparency alone ([`xf_of`]: it keeps its
+/// blue), so its records are kept once a transparency, not once a pair
+/// (R747: 22 records where the grid held 242, ~10 KB of RAM back).
+pub const SET: usize = PANELS - 2;
 /// Each slider's steps (0, 10, ..., 100).
 pub const STEPS: usize = 11;
 /// The sets made: every (shade, transparency) pair.
@@ -138,18 +143,24 @@ pub const NO_ART: PanelArt = PanelArt {
 };
 
 /// A set's places before [`make`] fills them.
-pub const NO_SET: [PanelArt; PANELS] = [NO_ART; PANELS];
+pub const NO_SET: [PanelArt; SET] = [NO_ART; SET];
+/// A transparency's glows before [`make`] fills them.
+pub const NO_GLOW: [PanelArt; 2] = [NO_ART; 2];
+/// Every transparency's glows before [`make`] fills them.
+pub const NO_GLOWS: [[PanelArt; 2]; STEPS] = [NO_GLOW; STEPS];
 
 /// The step (0-10) of a setting (0-100), to the nearest ten.
 fn step(v: u8) -> usize {
     (usize::from(v.min(100)) + 5) / 10
 }
 
-/// Every pair's records' places (~50 KB): made in place ([`Grid::new_in`]),
-/// never on the stack.
+/// Every pair's records' places: made in place ([`Grid::new_in`]), never
+/// on the stack.
 pub struct Grid {
     /// Each (shade, transparency) pair's set, shade-major.
-    pub sets: [[PanelArt; PANELS]; GRID],
+    pub sets: [[PanelArt; SET]; GRID],
+    /// The chosen glow at each transparency (dark, light).
+    pub glows: [[PanelArt; 2]; STEPS],
 }
 
 impl Grid {
@@ -157,31 +168,40 @@ impl Grid {
     pub fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(slot, Grid {
             sets: @each NO_SET,
+            glows: @each NO_GLOW,
         })
     }
 }
 
 /// Every pair's set, made once into `grid` (their places, overwritten).
 #[must_use]
-pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
-    let arts = &mut grid.sets;
-    for (k, set) in arts.iter_mut().enumerate() {
+pub fn make(grid: &'static mut Grid) -> &'static Grid {
+    let made = |i: usize, tint: u8, level: u8| {
+        let src = source(i);
+        PanelArt {
+            radius: src.radius,
+            rows: src.rows,
+            top: src.top,
+            bottom: src.bottom,
+            side: src.side,
+            corners: src.corners,
+            frost: src.frost,
+            xf: xf_of(i, tint, level),
+        }
+    };
+    for (k, set) in grid.sets.iter_mut().enumerate() {
         let (tint, level) = ((k / STEPS * 10) as u8, (k % STEPS * 10) as u8);
         for (i, art) in set.iter_mut().enumerate() {
-            let src = source(i);
-            *art = PanelArt {
-                radius: src.radius,
-                rows: src.rows,
-                top: src.top,
-                bottom: src.bottom,
-                side: src.side,
-                corners: src.corners,
-                frost: src.frost,
-                xf: xf_of(i, tint, level),
-            };
+            *art = made(i, tint, level);
         }
     }
-    arts
+    // the glow's transform ignores the shade: made at shade 50
+    for (l, pair) in grid.glows.iter_mut().enumerate() {
+        for (light, art) in pair.iter_mut().enumerate() {
+            *art = made(SET + light, 50, (l * 10) as u8);
+        }
+    }
+    grid
 }
 
 /// The glass to draw: each look's pair's set (dark, light), or the
@@ -190,7 +210,7 @@ pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
 /// its own shade; a set holds both looks' panels, so two shades cost no
 /// more records. Copied freely; the shell keeps the one in use.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2]);
+pub struct Glass([Option<(&'static [PanelArt; SET], &'static [PanelArt; 2])>; 2]);
 
 impl Glass {
     /// The approved art (shade 50, transparency 50).
@@ -199,14 +219,10 @@ impl Glass {
     /// Each look's shade `tints` (dark, light) and the transparency
     /// `level` (each rounded to its ten) from the sets made.
     #[must_use]
-    pub fn at(
-        sets: Option<&'static [[PanelArt; PANELS]; GRID]>,
-        tints: [u8; 2],
-        level: u8,
-    ) -> Self {
-        Self(tints.map(|tint| match (sets, step(tint), step(level)) {
+    pub fn at(grid: Option<&'static Grid>, tints: [u8; 2], level: u8) -> Self {
+        Self(tints.map(|tint| match (grid, step(tint), step(level)) {
             (_, 5, 5) | (None, ..) => None,
-            (Some(s), t, l) => s.get(t * STEPS + l),
+            (Some(g), t, l) => Some((g.sets.get(t * STEPS + l)?, g.glows.get(l)?)),
         }))
     }
 
@@ -226,7 +242,8 @@ impl Glass {
         };
         let i = (w as usize) * 2 + usize::from(light);
         match self.0[usize::from(light)] {
-            Some(set) => &set[i],
+            Some((_, glows)) if i >= SET => &glows[i - SET],
+            Some((set, _)) => &set[i],
             None => source(i),
         }
     }
@@ -242,6 +259,7 @@ mod tests {
     fn every_pair_is_the_approved_art_with_its_transform() {
         let grid = Box::leak(Box::new(Grid {
             sets: [NO_SET; GRID],
+            glows: NO_GLOWS,
         }));
         let sets = make(grid);
         // 50 and 50 (and anything rounding to them): the approved art.
@@ -314,6 +332,12 @@ mod tests {
             assert!(core::ptr::eq(g.art(Which::Key, light), src));
             assert!(core::ptr::eq(g.art(Which::On, light), &pa::ON));
         }
+        // The glow is one record a transparency, whatever the shade (R747):
+        // the same transform, so the same place is right for the renderers.
+        assert!(core::ptr::eq(
+            Glass::at(Some(sets), [10, 10], 30).art(Which::On, true),
+            Glass::at(Some(sets), [90, 90], 30).art(Which::On, true)
+        ));
         // Each pair its own records (the renderers key corners by place).
         assert!(!core::ptr::eq(
             Glass::at(Some(sets), [40, 40], 50).art(Which::Panel, true),

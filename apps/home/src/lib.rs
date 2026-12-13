@@ -167,6 +167,10 @@ pub enum Hit {
     Player(u8),
     /// Music: the album cover's row (find it online).
     FindCover,
+    /// Music: every song's missing cover looked up (R749).
+    FindAll,
+    /// Pictures: the chosen picture made the playing song's album cover.
+    MakeCover,
     /// Music, Videos: file `n` of the page's list.
     File(u8),
     /// Pictures: picture `n`.
@@ -248,6 +252,34 @@ enum Ask {
     Keep(u8),
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
+    /// "Find all missing covers" (R749): song `n`'s words (`CARDSONG`),
+    /// its album asked of the network, and the find kept (`CARDKEEP`).
+    SweepSong(u8),
+    FindAll,
+    KeepAll(u8),
+    /// Picture `p` of the card kept as song `n`'s album cover, copied on
+    /// the card (`CARDPICK p n`, R749: a cover chosen by hand).
+    Pick(u8, u8),
+}
+
+/// "Find all missing covers" (R749, the owner: "put some effort into the
+/// album cover fetch"): the card's songs gone through in order, each one
+/// with no cover in it or kept for its album asked of the network by its
+/// artist and album and the find kept, one question at a time; started
+/// only by the user's key, as the single search is (no name leaves the
+/// X51v unasked). A song whose album was just kept reads as covered when
+/// it is reached, so an album is looked up once.
+#[derive(Clone, Copy)]
+struct Sweep {
+    /// The song being looked at, and the list's length.
+    at: u8,
+    of: u8,
+    /// Covers found and kept so far.
+    found: u8,
+    /// Where the song being looked at stands.
+    find: Find,
+    /// Its words, once read.
+    words: Song,
 }
 
 /// The black-glass Music page's baked pieces (R708; xtask's
@@ -257,7 +289,7 @@ enum Ask {
 /// a colored picture, `Cmd::Pic`). The record's, the sleeve's and the
 /// tonearm's black then light 4-bit coverage layers (`Cmd::Cover`), then
 /// the orb keys.
-const ART: [(&[u8; 5], u16, u16, u32); 10] = [
+const ART: [(&[u8; 5], u16, u16, u32); 12] = [
     (b"MUSRB", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFF00_0000),
     (b"MUSRW", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFFF2_FFFF),
     (
@@ -288,6 +320,19 @@ const ART: [(&[u8; 5], u16, u16, u32); 10] = [
     (b"MUSOH", 64, 64, ORB),
     (b"MUSOB", 40, 40, ORB),
     (b"MUSON", 40, 40, ORB),
+    // the record's reflection in the glass floor
+    (
+        b"MUSMB",
+        kit::MUSIC_DISC / 8,
+        kit::MUSIC_MIRROR,
+        0xFF00_0000,
+    ),
+    (
+        b"MUSMW",
+        kit::MUSIC_DISC / 8,
+        kit::MUSIC_MIRROR,
+        0xFFF2_FFFF,
+    ),
 ];
 /// The tonearm's places across a song, as their card stems name them
 /// (the stem's fourth letter; xtask's `music_mockups::ARM_PLACES`): its
@@ -408,6 +453,8 @@ struct Playing {
     /// Seconds played, and thousandths of the song.
     secs: u32,
     part: u16,
+    /// The decoder's eight meters, 0..=15 (R708).
+    meters: [u8; 8],
 }
 
 /// The player's answer read: `P n secs part`, `H n secs part` or `S`.
@@ -421,11 +468,19 @@ fn playing_of(body: &[u8]) -> Option<Playing> {
     let n = core::str::from_utf8(w.next()?).ok()?.parse().ok()?;
     let mut num = || core::str::from_utf8(w.next()?).ok()?.parse::<u32>().ok();
     let (secs, part) = (num().unwrap_or(0), num().unwrap_or(0).min(1000) as u16);
+    // the meters as eight hex digits; an older player sends none
+    let mut meters = [0u8; 8];
+    if let Some(m) = w.next().filter(|m| m.len() == 8) {
+        for (o, c) in meters.iter_mut().zip(m) {
+            *o = (*c as char).to_digit(16).unwrap_or(0) as u8;
+        }
+    }
     Some(Playing {
         n,
         held,
         secs,
         part,
+        meters,
     })
 }
 
@@ -490,10 +545,16 @@ macro_rules! pages_start {
             cover: Thumb::No,
             art: [Thumb::No; ART.len()],
             label: None,
+            bars: [0; 8],
+            peaks: [0; 8],
+            land: 0,
+            mirror: None,
             out: 0,
             arm_at: 0,
             find: Find::Idle,
             fetched: None,
+            sweep: None,
+            picked: None,
             chosen: None,
             change: None,
             said: $page,
@@ -544,12 +605,26 @@ pub struct Pages {
     art: [Thumb; ART.len()],
     /// The record's label as last turned, and the turn it shows.
     label: Option<(Pic, u8)>,
+    /// The meters as drawn (sixteenths of a step: they fall smoothly) and
+    /// their peak caps, which hold and then fall slower.
+    bars: [u8; 8],
+    peaks: [u8; 8],
+    /// How far the needle is down on the record (0 lifted, 100 on).
+    land: u8,
+    /// The sleeve's cover flipped and faded for the glass floor, made once
+    /// a cover (the cover's picture it was made from).
+    mirror: Option<(Pic, Pic)>,
     /// How far the record is out of its sleeve (0 in, 100 out).
     out: u8,
     /// The tonearm's place ([`ARM_PLACES`]) its layers were read at.
     arm_at: u8,
     find: Find,
     fetched: Option<(Pic, u32)>,
+    /// "Find all missing covers", while it runs or once it is done.
+    sweep: Option<Sweep>,
+    /// A picture chosen as the album's cover: the picture, the song, and
+    /// how it stands (asking, kept: `Idle`, or `NotKept`).
+    picked: Option<(u8, u8, Find)>,
     /// Pictures' chosen picture.
     chosen: Option<u8>,
     change: Option<Change>,
@@ -818,12 +893,37 @@ impl Pages {
                 }
                 Reply::Redraw
             }
+            Hit::FindAll => {
+                let of = self.files[0].n;
+                if of > 0
+                    && self
+                        .sweep
+                        .is_none_or(|s| s.at >= s.of || s.find == Find::NoLink)
+                {
+                    self.sweep = Some(Sweep {
+                        at: 0,
+                        of,
+                        found: 0,
+                        find: Find::Idle,
+                        words: Song::none(None),
+                    });
+                }
+                Reply::Redraw
+            }
             Hit::Player(_) | Hit::File(_) => open(Place::NotYet(Name::of(b"Video player"))),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
                 self.fsel = Some(h);
+                self.picked = None;
                 Reply::Redraw
             }
+            Hit::MakeCover => match (self.chosen, self.playing) {
+                (Some(pic), Some(p)) if self.picked.is_none_or(|k| k.2 != Find::Asking) => {
+                    self.picked = Some((pic, p.n, Find::Asking));
+                    Reply::Redraw
+                }
+                _ => Reply::Nothing,
+            },
             Hit::MakeWallpaper => match self.chosen {
                 Some(n) => {
                     self.change = Some(Change::OwnWallpaper(u16::from(n)));
@@ -1384,11 +1484,32 @@ impl Pages {
         }
         layer(f, 2, x - 2, y - 2);
         layer(f, 3, x - 2, y - 2);
+        // the glass floor: the record and the cover mirrored under them
+        let foot = y + size + 1;
+        layer(f, 10, rx, foot);
+        layer(f, 11, rx, foot);
+        if let Some(c) = cover {
+            if self.mirror.is_none_or(|(_, from)| from != c) {
+                if let Some((old, _)) = self.mirror.take() {
+                    pics.free(old);
+                }
+                self.mirror = pics
+                    .alloc_exact(size, kit::MUSIC_MIRROR)
+                    .map(|pic| (Self::mirrored(pics, c, pic, size), c));
+            }
+            if let (Some((pic, _)), Some(my)) = (self.mirror, sy(foot)) {
+                f.push(Cmd::Pic { x, y: my, pic });
+            }
+        }
         if playing.is_some() {
+            // the needle lowering: lifted, the arm's shadow falls further
+            // from it on the glass (6 px), and settles under it as it lands
             let ax = card.x + card.w - kit::MUSIC_ARM.0;
-            layer(f, 4, ax, card.y + 6);
+            let lift = u16::from(100 - self.land.min(100)) * 6 / 100;
+            layer(f, 4, ax + lift, card.y + 6 + lift);
             layer(f, 5, ax, card.y + 6);
         }
+        self.meters(f, card);
         // The song's words: its title, who and what album.
         let file = self.files[0];
         let title = said.filter(|s| !s.title.get().is_empty());
@@ -1552,10 +1673,20 @@ impl Pages {
     /// Whether the deck has motion to make: drawn, and its record not
     /// where the song wants it, or turning.
     fn deck_wants(&self) -> bool {
-        self.page == MUSIC
-            && self.deck_ready()
-            && (self.out != if self.playing.is_some() { 100 } else { 0 }
-                || self.playing.is_some_and(|p| !p.held))
+        self.page == MUSIC && self.deck_ready() && self.deck_unsettled()
+    }
+
+    /// Whether any of the deck's motion is still under way: the record not
+    /// where the song wants it, the needle not, the record turning, or a
+    /// meter or its cap still falling.
+    fn deck_unsettled(&self) -> bool {
+        let turning = self.playing.is_some_and(|p| !p.held);
+        let out = if self.playing.is_some() { 100 } else { 0 };
+        let land = if self.out == 100 && turning { 100 } else { 0 };
+        self.out != out
+            || self.land != land
+            || turning
+            || self.bars.iter().chain(&self.peaks).any(|&b| b > 0)
     }
 
     /// The deck's motion stepped (a tick's worth): the record eased out of
@@ -1566,13 +1697,109 @@ impl Pages {
             return false;
         }
         let want = if self.playing.is_some() { 100 } else { 0 };
-        // a tenth of the way left each step, at least two: eased in and out
-        let gap = i16::from(want) - i16::from(self.out);
-        if gap != 0 {
-            let step = (gap / 6).abs().max(2).min(gap.abs());
-            self.out = (i16::from(self.out) + step * gap.signum()) as u8;
+        // a sixth of the way left each step, at least two: eased in and out
+        let ease = |at: &mut u8, want: u8| {
+            let gap = i16::from(want) - i16::from(*at);
+            if gap != 0 {
+                let step = (gap / 6).abs().max(2).min(gap.abs());
+                *at = (i16::from(*at) + step * gap.signum()) as u8;
+            }
+        };
+        ease(&mut self.out, want);
+        // the needle lowers once the record is out and turning, and lifts
+        // when the song is held or ends
+        let down = self.out == 100 && self.playing.is_some_and(|p| !p.held);
+        ease(&mut self.land, if down { 100 } else { 0 });
+        self.step_meters();
+        self.deck_unsettled()
+    }
+
+    /// The sleeve's cover `c` (16 bits, `size` a side) flipped under its
+    /// foot into `pic` (32 bits, [`kit::MUSIC_MIRROR`] tall), fading from
+    /// 62% at the foot to nothing, as the mock-up's glass floor: made once
+    /// a cover on the CPU, then one picture a frame.
+    fn mirrored(pics: &rp_app::Pics<'static>, c: Pic, pic: Pic, size: u16) -> Pic {
+        let (n, h) = (usize::from(size), usize::from(kit::MUSIC_MIRROR));
+        let made = pics.read(c, |px: &[u32]| {
+            pics.write(pic, |out| {
+                for y in 0..h {
+                    // 0.62 * (1 - y/h)^1.3, near enough as (1 - y/h)^1.25
+                    // in integers: 158/255 at the foot
+                    let t = (h - y) as u32;
+                    let a = 158 * t * t / (h * h) as u32;
+                    let a = (a + 158 * t / h as u32) / 2;
+                    let row = n - 1 - y;
+                    for x in 0..n {
+                        let w = px[row * (n / 2) + x / 2];
+                        let rgb = turn::rgb_of_565((w >> (16 * (x & 1))) as u16);
+                        out[y * n + x] = a << 24 | (rgb & 0x00FF_FFFF);
+                    }
+                }
+            });
+        });
+        if made.is_none() {
+            pics.write(pic, |out| out.fill(0));
         }
-        self.out != want || self.playing.is_some_and(|p| !p.held)
+        pic
+    }
+
+    /// The meters on the deck (R708): eight bars of lit glass at the card's
+    /// right, under the tonearm's pivot, each deep blue at its foot to cyan
+    /// at its head with the lamp's line down its left, a peak cap over it
+    /// and its reflection in the glass under it. Four fills a bar.
+    fn meters(&self, f: &mut Frame, card: Rect) {
+        if self.playing.is_none() {
+            return;
+        }
+        const PITCH: u16 = 14;
+        const TALL: u16 = 90;
+        let (mx, floor) = (card.right() - 16 - 112, card.y + 106 + TALL);
+        for k in 0..8 {
+            let (b, p) = (u32::from(self.bars[k]), u32::from(self.peaks[k]));
+            let h = (b * u32::from(TALL) / 240).max(3) as u16;
+            let x = mx + k as u16 * PITCH;
+            // its color by its height: blue to cyan
+            let t = u32::from(h) * 255 / u32::from(TALL);
+            let color = 0xFF00_0000 | (13 + 140 * t / 255) << 16 | (60 + 160 * t / 255) << 8 | 0xF0;
+            let at = |r: Rect, color: u32, f: &mut Frame| {
+                if let Some(r) = self.screen(r) {
+                    f.push(Cmd::Fill { r, color });
+                }
+            };
+            at(Rect::new(x, floor - h, PITCH - 4, h), color, f);
+            at(Rect::new(x + 1, floor - h, 2, h), 0x90FF_FFFF, f);
+            let cap = (p * u32::from(TALL) / 240) as u16;
+            at(
+                Rect::new(x, floor - cap.max(3) - 3, PITCH - 4, 2),
+                0xFFE8_FCFF,
+                f,
+            );
+            at(
+                Rect::new(x, floor + 2, PITCH - 4, (h / 3).max(1)),
+                color & 0x00FF_FFFF | 0x3000_0000,
+                f,
+            );
+        }
+    }
+
+    /// The meters a tick on: a bar rises at once to the decoder's level
+    /// and falls a step in three ticks (a VU meter's release); a peak cap
+    /// rides the bar's top, holds, then falls slower. Sixteenths of a step.
+    fn step_meters(&mut self) {
+        let want = self
+            .playing
+            .filter(|p| !p.held)
+            .map_or([0; 8], |p| p.meters.map(|m| m * 16));
+        for k in 0..8 {
+            let b = &mut self.bars[k];
+            *b = if want[k] >= *b {
+                want[k]
+            } else {
+                b.saturating_sub(6).max(want[k])
+            };
+            let p = &mut self.peaks[k];
+            *p = if *b >= *p { *b } else { p.saturating_sub(3) };
+        }
     }
 
     /// The record's turn now, in 256ths: 33 1/3 turns a minute (a turn in
@@ -1738,6 +1965,9 @@ impl Pages {
         }
         let k = usize::from(self.page - MUSIC);
         let files = self.files[k];
+        if k == 0 && files.got == Got::Yes && files.n > 0 {
+            below = self.sweep_row(f, cx, below);
+        }
         let mut d = [0u8; 4];
         let mut head = [0u8; 24];
         let n = join(
@@ -1843,8 +2073,28 @@ impl Pages {
             &mut head,
             &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
         );
-        Self::section(f, cx, top, 56, &head[..n]);
-        let y0 = 80;
+        // R749: with a song playing, the chosen picture can be its album's
+        // cover (copied on the card, kept as an online find is)
+        let mut y = 56;
+        if can && let Some(p) = self.playing {
+            let key = Rect::new(MARGIN, 52, WIDE, 44);
+            let said: &[u8] = match self.picked {
+                Some((_, n, Find::Asking)) if n == p.n => b"KEEPING IT AS THE COVER",
+                Some((_, n, Find::Idle)) if n == p.n => b"KEPT AS THE ALBUM COVER",
+                Some((_, n, Find::NotKept)) if n == p.n => b"THE CARD DID NOT KEEP IT",
+                _ => b"MAKE IT THE SONG'S ALBUM COVER",
+            };
+            self.spot_at(key, Hit::MakeCover);
+            if let Some(s) = self.screen(key) {
+                kit::key(f, cx, s, self.state(Hit::MakeCover));
+                if s.h == key.h {
+                    kit::centred(f, s, s.y + 28, cx.fonts.label, TEXT, said);
+                }
+            }
+            y = 108;
+        }
+        Self::section(f, cx, top, y, &head[..n]);
+        let y0 = y + 24;
         if files.got != Got::Yes || files.n == 0 {
             let r = Rect::new(MARGIN, y0, WIDE, 76);
             self.panel(f, cx, r);
@@ -2281,6 +2531,21 @@ impl Pages {
         {
             return Some(Ask::Art(k as u8));
         }
+        // "Find all missing covers": after the playing song's own asks
+        if self.page == MUSIC
+            && let Some(s) = self.sweep
+            && s.at < s.of
+        {
+            if s.find == Find::Keeping && self.fetched.is_some() {
+                return Some(Ask::KeepAll(s.at));
+            }
+            if s.find == Find::Idle {
+                return Some(Ask::SweepSong(s.at));
+            }
+        }
+        if let Some((pic, n, Find::Asking)) = self.picked {
+            return Some(Ask::Pick(pic, n));
+        }
         if self.page == PICTURES && self.files[2].got == Got::Yes {
             let n = usize::from(self.files[2].n).min(THUMBS);
             if let Some(k) = self.thumbs[..n].iter().position(|t| *t == Thumb::No) {
@@ -2556,7 +2821,11 @@ impl Program for Pages {
             | Ask::Cover(_)
             | Ask::Keep(_)
             | Ask::Find
-            | Ask::Art(_) => {}
+            | Ask::Art(_)
+            | Ask::SweepSong(_)
+            | Ask::FindAll
+            | Ask::KeepAll(_)
+            | Ask::Pick(..) => {}
             Ask::Player(_) => {
                 self.want = None;
                 self.asked_player = true;
@@ -2566,7 +2835,7 @@ impl Program for Pages {
         let mut o20 = [0u8; 20];
         let mut words = [0u8; 32];
         Some(match a {
-            Ask::Song(n) => NetAsk {
+            Ask::Song(n) | Ask::SweepSong(n) => NetAsk {
                 what: b"CARDSONG",
                 arg: Text::of(num(usize::from(n), &mut a4)),
             },
@@ -2584,7 +2853,7 @@ impl Program for Pages {
                     arg: Text::of(&words[..k]),
                 }
             }
-            Ask::Keep(n) => {
+            Ask::Keep(n) | Ask::KeepAll(n) => {
                 let len = self.fetched.map_or(0, |(_, len)| u64::from(len));
                 let k = join(
                     &mut words,
@@ -2596,7 +2865,22 @@ impl Program for Pages {
                 }
             }
             // The network's, never the card's ([`Program::net_ask`]).
-            Ask::Find => return None,
+            Ask::Find | Ask::FindAll => return None,
+            Ask::Pick(pic, n) => {
+                let mut b4 = [0u8; 4];
+                let k = join(
+                    &mut words,
+                    &[
+                        num(usize::from(pic), &mut a4),
+                        b" ",
+                        num(usize::from(n), &mut b4),
+                    ],
+                );
+                NetAsk {
+                    what: b"CARDPICK",
+                    arg: Text::of(&words[..k]),
+                }
+            }
             Ask::Icons => NetAsk {
                 what: b"CARDPACK",
                 arg: Text::of(&ICON_FILE),
@@ -2694,7 +2978,42 @@ impl Program for Pages {
                     });
                 self.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
             }
-            Ask::Find => self.found(ok, body, cx),
+            Ask::Find => self.find = self.found(ok, body, cx),
+            Ask::SweepSong(n) => self.swept(n, ok, body),
+            Ask::Pick(pic, n) => {
+                self.picked = Some((pic, n, if ok { Find::Idle } else { Find::NotKept }));
+                // the song read again: its album has this cover now
+                if ok && self.song.n == Some(n) {
+                    self.song.n = None;
+                }
+            }
+            Ask::FindAll => {
+                let got = self.found(ok, body, cx);
+                if let Some(s) = self.sweep.as_mut() {
+                    match got {
+                        Find::Keeping | Find::NoLink => s.find = got,
+                        // none for this album: on to the next song
+                        _ => {
+                            s.at += 1;
+                            s.find = Find::Idle;
+                        }
+                    }
+                }
+            }
+            Ask::KeepAll(_) => {
+                if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
+                    pics.free(pic);
+                }
+                if let Some(s) = self.sweep.as_mut() {
+                    s.found += u8::from(ok);
+                    s.at += 1;
+                    s.find = Find::Idle;
+                }
+                // the playing song's album may be the one just kept
+                if ok && self.song.kind == b'-' {
+                    self.song.n = None;
+                }
+            }
             Ask::Keep(_) => {
                 if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
                     pics.free(pic);
@@ -2717,14 +3036,26 @@ impl Program for Pages {
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {
-        if self.asking.is_some() || self.find != Find::Asking || self.page != MUSIC {
+        if self.asking.is_some() || self.page != MUSIC {
             return None;
         }
-        self.asking = Some(Ask::Find);
+        // the playing song's own search first; a sweep's only while the
+        // one waiting slot is free
+        let words = if self.find == Find::Asking {
+            self.asking = Some(Ask::Find);
+            self.song
+        } else if let Some(s) = self.sweep.filter(|s| {
+            s.find == Find::Asking && self.fetched.is_none() && self.find != Find::Keeping
+        }) {
+            self.asking = Some(Ask::FindAll);
+            s.words
+        } else {
+            return None;
+        };
         // "COVER <length>": the artist and album follow as the body, a
         // line each, so names of any script and length go whole.
         let mut d = [0u8; 4];
-        let len = self.song.artist.get().len() + self.song.album.get().len() + 2;
+        let len = words.artist.get().len() + words.album.get().len() + 2;
         Some(NetAsk {
             what: b"COVER",
             arg: Text::of(num(len, &mut d)),
@@ -2733,18 +3064,19 @@ impl Program for Pages {
 
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
         match self.asking {
-            Some(Ask::Find) => {
+            Some(a @ (Ask::Find | Ask::FindAll)) => {
+                let w = match (a, self.sweep) {
+                    (Ask::FindAll, Some(s)) => s.words,
+                    _ => self.song,
+                };
                 let mut names = [0u8; 200];
-                let n = join(
-                    &mut names,
-                    &[self.song.artist.get(), b"\n", self.song.album.get(), b"\n"],
-                );
+                let n = join(&mut names, &[w.artist.get(), b"\n", w.album.get(), b"\n"]);
                 let from = names[..n].get(at..).unwrap_or(&[]);
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);
                 k
             }
-            Some(Ask::Keep(_)) => {
+            Some(Ask::Keep(_) | Ask::KeepAll(_)) => {
                 let (Some((pic, len)), Some(pics)) = (self.fetched, cx.pics) else {
                     return 0;
                 };
@@ -2762,11 +3094,11 @@ impl Program for Pages {
 }
 
 impl Pages {
-    /// The network's answer to the cover's search: a JPEG to keep (it
+    /// The network's answer to a cover's search: a JPEG to keep (it
     /// waits in a picture slot for the card), or why there is none.
-    fn found(&mut self, ok: bool, body: &[u8], cx: &Ctx) {
+    fn found(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Find {
         let room = usize::from(FETCH.0) * usize::from(FETCH.1) * 4;
-        self.find = match (ok, cx.pics) {
+        match (ok, cx.pics) {
             (false, _) if body == rp_app::NO_LINK => Find::NoLink,
             (true, Some(pics)) if body.starts_with(&[0xFF, 0xD8, 0xFF]) && body.len() <= room => {
                 match pics.alloc(FETCH.0, FETCH.1) {
@@ -2785,7 +3117,77 @@ impl Pages {
                 }
             }
             _ => Find::NotFound,
+        }
+    }
+
+    /// A sweep's song read: looked up if it has no cover and names an
+    /// album, else passed.
+    fn swept(&mut self, n: u8, ok: bool, body: &[u8]) {
+        let Some(s) = self.sweep.as_mut() else {
+            return;
         };
+        let w = if ok {
+            Song::of(n, body)
+        } else {
+            Song::none(Some(n))
+        };
+        if ok && w.kind == b'-' && !w.album.get().is_empty() {
+            s.words = w;
+            s.find = Find::Asking;
+        } else {
+            s.at += 1;
+        }
+    }
+
+    /// The "Find all missing covers" row below `below`: its key, or how
+    /// the sweep stands. Where the next row starts.
+    fn sweep_row(&mut self, f: &mut Frame, cx: &Ctx, below: u16) -> u16 {
+        let g = Rect::new(MARGIN, below + 8, WIDE, kit::ROW + 8);
+        self.panel(f, cx, g);
+        let row = Rect::new(MARGIN, g.y + 4, WIDE, kit::ROW);
+        let mut w = [0u8; 48];
+        let (mut d1, mut d2, mut d3) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+        let (why, key): (&[u8], &[u8]) = match self.sweep {
+            None => (b"Look up every song's missing one", b"FIND ALL"),
+            Some(s) if s.find == Find::NoLink => (b"No connection: dock the X51v", b"TRY AGAIN"),
+            Some(s) if s.at >= s.of => {
+                let n = join(
+                    &mut w,
+                    &[
+                        b"All looked up: ",
+                        num(usize::from(s.found), &mut d1),
+                        b" found",
+                    ],
+                );
+                (&w[..n], b"AGAIN")
+            }
+            Some(s) => {
+                let n = join(
+                    &mut w,
+                    &[
+                        b"Song ",
+                        num(usize::from(s.at) + 1, &mut d1),
+                        b" of ",
+                        num(usize::from(s.of), &mut d2),
+                        b": ",
+                        num(usize::from(s.found), &mut d3),
+                        b" found",
+                    ],
+                );
+                (&w[..n], b"")
+            }
+        };
+        let h = Hit::FindAll;
+        if !key.is_empty() {
+            self.spot_at(row, h);
+        }
+        if let Some(sr) = self.screen(row).filter(|sr| sr.h == row.h) {
+            if self.fsel == Some(h) && !key.is_empty() {
+                kit::key(f, cx, sr, KeyState::On);
+            }
+            kit::row_words(f, cx, sr, 12, b"Album covers", why, key, DIM);
+        }
+        g.bottom()
     }
 
     /// The decoder's slot `n`: a Pictures thumbnail, or the song's cover.
@@ -2815,4 +3217,4 @@ fn digits(v: u64, out: &mut [u8; 20]) -> &[u8] {
 
 #[cfg(test)]
 mod tests;
-pub mod turn;
+use rp_app::turn;

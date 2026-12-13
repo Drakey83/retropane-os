@@ -22,6 +22,162 @@ pub struct Reading {
     pub mv: u32,
     /// The current it gives, mA (0 on the dock's power).
     pub ma: u32,
+    /// The battery's thermistor, its raw 12-bit reading (R741: Dell's
+    /// driver's mux setting `0,1,0`, read as the voltage is).
+    pub therm: u16,
+    /// The touch chip's own temperature, tenths of a degree C (its two
+    /// diode currents, TI's method: no calibration), if it has one: the
+    /// check on the thermistor's conversion.
+    pub chip: Option<i32>,
+}
+
+/// Dell's thermistor conversion (R741, battery.md and touch.md: `battdrvr`
+/// at `0x023dfa3c`: a B = 3174 K thermistor normalised at 25 C behind its
+/// divider) computed offline at every 64th raw count, tenths of a degree C
+/// (`None` under the divider's floor: no thermistor). Linear between the
+/// points: within 0.5 C of the exact curve from -20 C to 90 C. Integers
+/// only on the device, where Dell's driver ran floats and a logarithm.
+const THERM: [i16; 65] = [
+    i16::MIN,
+    i16::MIN,
+    1462,
+    1107,
+    925,
+    807,
+    720,
+    652,
+    596,
+    550,
+    509,
+    474,
+    443,
+    415,
+    389,
+    366,
+    345,
+    325,
+    307,
+    289,
+    273,
+    258,
+    244,
+    230,
+    217,
+    205,
+    194,
+    182,
+    172,
+    162,
+    152,
+    142,
+    133,
+    124,
+    116,
+    108,
+    100,
+    92,
+    85,
+    78,
+    71,
+    64,
+    57,
+    51,
+    44,
+    38,
+    32,
+    26,
+    21,
+    15,
+    10,
+    4,
+    -1,
+    -6,
+    -11,
+    -16,
+    -21,
+    -25,
+    -30,
+    -35,
+    -39,
+    -43,
+    -48,
+    -52,
+    -56,
+];
+
+/// The thermistor's raw reading as tenths of a degree C, by [`THERM`];
+/// `None` off its curve (nothing there, or past -5 C .. 90 C, where a
+/// reading is far likelier a fault than the battery).
+#[must_use]
+pub fn deci_c(raw: u16) -> Option<i32> {
+    let k = usize::from(raw.min(4095) / 64);
+    let (a, b) = (THERM[k], *THERM.get(k + 1)?);
+    if a == i16::MIN || b == i16::MIN {
+        return None;
+    }
+    let f = i32::from(raw % 64);
+    let t = i32::from(a) + (i32::from(b) - i32::from(a)) * f / 64;
+    (-50..=900).contains(&t).then_some(t)
+}
+
+/// What the battery's heat asks of the OS (R741, Dell's driver's jobs as
+/// the floor, R740): its charge rate cut above 45 C (GPIO68 cleared, as
+/// Dell's driver does), and above 63 C on two readings in a row the device
+/// put to rest (Dell forces a suspend; ours, which has no suspend yet, puts
+/// the screen out and says why). Nothing acts on a reading the touch
+/// chip's own thermometer disagrees with by more than 15 C: a wrong
+/// divider (the conversion's one part not yet proven on the X51v) never
+/// slows the charger or sleeps the device by mistake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Heat {
+    /// The charge rate cut (back below 44 C).
+    pub cut: bool,
+    /// Too hot: rest (back below 60 C).
+    pub hot: bool,
+    /// The last reading was over 63 C (the first of two).
+    over: bool,
+    /// The last reading's temperature, if trusted.
+    pub deci_c: Option<i32>,
+}
+
+/// The charge rate's cut and its release, tenths of a degree C.
+pub const CUT_AT: i32 = 450;
+const CUT_OFF: i32 = 440;
+/// Too hot and its release (Dell's 63.0 C on, 60.0 C off).
+pub const HOT_AT: i32 = 630;
+const HOT_OFF: i32 = 600;
+/// The most the thermistor and the chip may disagree and still be
+/// trusted (the battery sits beside the board; under load they part by a
+/// few degrees, a wrong conversion by tens).
+const AGREE: i32 = 150;
+
+impl Heat {
+    /// Reading `r` judged: the new state.
+    #[must_use]
+    pub fn judge(self, r: &Reading) -> Self {
+        let t = deci_c(r.therm).filter(|t| r.chip.is_none_or(|c| (t - c).abs() <= AGREE));
+        let Some(t) = t else {
+            // untrusted: whatever was decided stands, nothing new
+            return Self {
+                deci_c: None,
+                over: false,
+                ..self
+            };
+        };
+        let cut = if self.cut { t >= CUT_OFF } else { t >= CUT_AT };
+        let over = t >= HOT_AT;
+        let hot = if self.hot {
+            t >= HOT_OFF
+        } else {
+            over && self.over
+        };
+        Self {
+            cut,
+            hot,
+            over,
+            deci_c: Some(t),
+        }
+    }
 }
 
 /// The least a running X51v's battery can read, mV. Its cell's own
@@ -56,6 +212,8 @@ enum Phase {
     Volt(u64),
     /// The mux on the current since then (the voltage read).
     Curr(u64, u32),
+    /// The mux on the thermistor since then (the voltage and current read).
+    Temp(u64, u32, u32),
 }
 
 /// The reading's steps.
@@ -131,12 +289,39 @@ impl Gauge {
                     sum += u32::from(convert(cmd));
                 }
                 let _ = convert(REST);
+                mux(rp_drv_battmeter::mux::THERMISTOR);
+                self.phase = Phase::Temp(now_ms, mv, rp_drv_battmeter::ma((sum / 8) as u16));
+                None
+            }
+            Phase::Temp(t, mv, ma) => {
+                if now_ms < t + SETTLE_MS {
+                    return None;
+                }
+                // read as the voltage is (Dell's driver's way)
+                let _ = convert(AUX_DELL);
+                let therm = convert(AUX_DELL);
+                // the chip's own diode at its two currents, 64 each
+                let diode = |ch: u8, convert: &mut dyn FnMut(u8) -> u16| {
+                    let cmd = rp_drv_tsc2046::command_single(ch, rp_drv_tsc2046::PD_REF_ON);
+                    let _ = convert(cmd);
+                    (0..rp_drv_tsc2046::DIODE_SAMPLES)
+                        .map(|_| u32::from(convert(cmd)))
+                        .sum()
+                };
+                let chip = rp_drv_tsc2046::Diode {
+                    temp0_sum: diode(rp_drv_tsc2046::single::TEMP0, convert),
+                    temp1_sum: diode(rp_drv_tsc2046::single::TEMP1, convert),
+                }
+                .celsius_x10();
+                let _ = convert(REST);
                 mux(self.was);
                 self.phase = Phase::Rest;
                 self.next_ms = now_ms + EVERY_MS;
                 Some(Reading {
                     mv,
-                    ma: rp_drv_battmeter::ma((sum / 8) as u16),
+                    ma,
+                    therm,
+                    chip,
                 })
             }
         }
@@ -150,11 +335,17 @@ mod tests {
     #[test]
     fn a_reading_no_battery_can_give_is_not_one() {
         // the emulator's constant, and nothing at all
-        assert!(!Reading { mv: 2_197, ma: 588 }.plausible());
-        assert!(!Reading { mv: 0, ma: 0 }.plausible());
+        let at = |mv, ma| Reading {
+            mv,
+            ma,
+            therm: 0,
+            chip: None,
+        };
+        assert!(!at(2_197, 588).plausible());
+        assert!(!at(0, 0).plausible());
         // an empty battery and a full one are both real
-        assert!(Reading { mv: 3_300, ma: 400 }.plausible());
-        assert!(Reading { mv: 4_200, ma: 0 }.plausible());
+        assert!(at(3_300, 400).plausible());
+        assert!(at(4_200, 0).plausible());
     }
 
     /// A meter: the mux's bits, and what each setting reads.
@@ -163,16 +354,29 @@ mod tests {
         log: std::vec::Vec<(u64, &'static str)>,
     }
 
+    /// The thermistor's raw reading at 25 C, and the chip's diode sums at
+    /// 25 C (TEMP1 above TEMP0 by what reads 25.0).
+    const THERM_25: u16 = 1380;
+    const DIODE_25: (u16, u16) = (880, 880 + 190);
+
     fn run(gauge: &mut Gauge, b: &mut Board, now: u64, volt: u16, curr: u16) -> Option<Reading> {
         let bits = core::cell::Cell::new(b.bits);
         let rests = core::cell::Cell::new(0);
+        let single = |ch| rp_drv_tsc2046::command_single(ch, rp_drv_tsc2046::PD_REF_ON);
         let r = gauge.pass(now, &mut |m| bits.replace(m), &mut |cmd| {
             if cmd == REST {
                 rests.set(rests.get() + 1);
                 0
             } else if cmd == AUX_DELL {
-                assert_eq!(bits.get(), mux::VOLTAGE, "the voltage read on its setting");
-                volt
+                match bits.get() {
+                    mux::VOLTAGE => volt,
+                    mux::THERMISTOR => THERM_25,
+                    m => panic!("the AUX read on setting {m}"),
+                }
+            } else if cmd == single(rp_drv_tsc2046::single::TEMP0) {
+                DIODE_25.0
+            } else if cmd == single(rp_drv_tsc2046::single::TEMP1) {
+                DIODE_25.1
             } else {
                 assert_eq!(bits.get(), mux::CURRENT, "the current read on its setting");
                 curr
@@ -203,15 +407,23 @@ mod tests {
         }
         assert_eq!(got.len(), 3, "at 3 s, 63 s and 123 s: {got:?}");
         assert!(
-            got[0].0 >= FIRST_MS + 2 * SETTLE_MS,
-            "two settles before the first"
+            got[0].0 >= FIRST_MS + 3 * SETTLE_MS,
+            "three settles before the first"
+        );
+        // the thermistor at 25 C, the chip agreeing
+        assert_eq!(got[0].1.therm, THERM_25);
+        assert!(deci_c(got[0].1.therm).is_some_and(|t| (245..=255).contains(&t)));
+        assert!(
+            got[0].1.chip.is_some_and(|c| (200..=300).contains(&c)),
+            "{:?}",
+            got[0].1.chip
         );
         assert!((3_895..=3_905).contains(&got[0].1.mv), "{:?}", got[0].1);
         assert_eq!(got[0].1.ma, rp_drv_battmeter::ma(curr));
         assert!(!got[0].1.docked());
         assert_eq!(b.bits, 5, "the mux as found");
-        // the touch chip asleep after each reading
-        assert_eq!(b.log.len(), 6);
+        // the touch chip asleep after each reading's three steps
+        assert_eq!(b.log.len(), 9);
     }
 
     #[test]
@@ -226,5 +438,73 @@ mod tests {
             .find_map(|t| run(&mut g, &mut b, t, 3_800, 0))
             .unwrap();
         assert!(r.docked());
+    }
+
+    /// Dell's curve, as its driver computes it, at three points: 25 C at
+    /// the divider's middle, colder as the reading rises; nothing under
+    /// the divider's floor or past the battery's range.
+    #[test]
+    fn the_thermistor_reads_as_dells_driver_computes_it() {
+        assert!(deci_c(THERM_25).is_some_and(|t| (245..=255).contains(&t)));
+        // raw 896: Dell's exact 38.9 C; raw 2560: 7.1 C
+        assert!(
+            deci_c(896).is_some_and(|t| (385..=393).contains(&t)),
+            "{:?}",
+            deci_c(896)
+        );
+        assert!(
+            deci_c(2560).is_some_and(|t| (67..=75).contains(&t)),
+            "{:?}",
+            deci_c(2560)
+        );
+        assert_eq!(deci_c(0), None, "no thermistor");
+        assert_eq!(deci_c(100), None, "past 90 C: a fault");
+        assert_eq!(deci_c(4095), None, "past -5 C: a fault");
+    }
+
+    /// R741: the charge rate cut at 45 C and given back below 44; too hot
+    /// only on two readings over 63 C, over until below 60; nothing acts
+    /// on a reading the chip's own thermometer disagrees with.
+    #[test]
+    fn the_battery_s_heat_cuts_its_charge_and_rests_the_device_only_when_trusted() {
+        // the raw reading at a temperature (the curve inverted by search)
+        let raw_at = |t: i32| {
+            (65..4095u16)
+                .find(|&r| deci_c(r).is_some_and(|d| d <= t))
+                .unwrap()
+        };
+        let at = |t: i32, chip: Option<i32>| Reading {
+            mv: 4_000,
+            ma: 0,
+            therm: raw_at(t),
+            chip,
+        };
+        let mut h = Heat::default();
+        h = h.judge(&at(300, Some(320)));
+        assert!(!h.cut && !h.hot);
+        h = h.judge(&at(455, Some(430)));
+        assert!(h.cut, "cut at 45 C");
+        h = h.judge(&at(445, Some(430)));
+        assert!(h.cut, "held until under 44 C");
+        h = h.judge(&at(430, Some(430)));
+        assert!(!h.cut, "given back");
+        // over 63 C: the first reading warns, the second rests
+        h = h.judge(&at(640, Some(560)));
+        assert!(h.cut && !h.hot);
+        h = h.judge(&at(640, Some(560)));
+        assert!(h.hot, "two readings over 63 C");
+        h = h.judge(&at(610, Some(560)));
+        assert!(h.hot, "held until under 60 C");
+        h = h.judge(&at(590, Some(560)));
+        assert!(!h.hot);
+        // a reading the chip disagrees with by more than 15 C: no new act,
+        // what stood stands
+        let cool = Heat::default().judge(&at(300, Some(300)));
+        let wrong = cool.judge(&at(700, Some(300)));
+        assert!(!wrong.cut && !wrong.hot && wrong.deci_c.is_none());
+        let wrong = wrong.judge(&at(700, Some(300)));
+        assert!(!wrong.hot, "two untrusted readings are no reason either");
+        // no chip thermometer (a model without TEMP1): the thermistor alone
+        assert!(Heat::default().judge(&at(460, None)).cut);
     }
 }

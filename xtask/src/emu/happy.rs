@@ -368,7 +368,11 @@ pub fn btpair(root: &Path) -> Result<(), String> {
             bt: true,
         });
         at_rest(&hands, "btpair-on")?;
-        hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+        // the app searches by itself once the radio is up (9e7a3ac1): a
+        // tap where Pair was would land on a found device and stop it
+        if !searching(&hands)? {
+            hands.play(&mut qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+        }
         *seen.borrow_mut() = until(&hands, 90, "the search's end", &|l| {
             l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
         })?;
@@ -542,6 +546,16 @@ pub(super) fn classic_settings() -> Result<rp_draw::Rect, String> {
 /// Start, Settings, Bluetooth, the switch, Pair, the headset, Continue,
 /// Done, its TEST. The run log so far in `seen`. `settings`: where
 /// Start's Settings row is on the card's desktop ([`today_settings`] or
+/// Whether the Wireless app started its own search once Bluetooth came up
+/// (it does since 9e7a3ac1: "Find says it's looking"), from the log seen
+/// so far and what comes in the next few seconds.
+fn searching(hands: &Hands) -> Result<bool, String> {
+    Ok(until(hands, 8, "the app's own search", &|l| {
+        l.contains("bluetooth: asked Search")
+    })
+    .is_ok())
+}
+
 /// [`classic_settings`]).
 pub(super) fn pair_and_chime(
     hands: &Hands,
@@ -577,7 +591,10 @@ pub(super) fn pair_and_chime(
         bt: true,
     });
     at_rest(hands, "btsound-on")?;
-    hands.play(qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+    // the app's own search, as above: Pair tapped only when none started
+    if !searching(hands)? {
+        hands.play(qmp, &w.tap(rp_app_wireless::Hit::Pair)?)?;
+    }
     *seen.borrow_mut() = until(hands, 90, "the search's end", &|l| {
         l.contains("bluetooth: SearchDone") || l.contains("bluetooth: SearchFailed")
     })?;
@@ -607,15 +624,14 @@ pub(super) fn pair_and_chime(
         })
         .ok_or_else(|| format!("btsound: no headset found:\n{}", seen.borrow()))?;
     at_rest(hands, "btsound-found")?;
-    // the headset: its notice, Continue (the fixed PINs in turn)
+    // the headset: tapped, it pairs at once on the fixed PINs (R725: no
+    // Continue to press); Continue only if the app still offers one
     hands.play(qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
     at_rest(hands, "btsound-notice")?;
-    hands.play(
-        qmp,
-        &w.tap(rp_app_wireless::Hit::PairKey(
-            rp_app_wireless::PairKey::Continue,
-        ))?,
-    )?;
+    let go = rp_app_wireless::Hit::PairKey(rp_app_wireless::PairKey::Continue);
+    if w.app.spot(go).is_some() {
+        hands.play(qmp, &w.tap(go)?)?;
+    }
     *seen.borrow_mut() = until(hands, 180, "the headset's stream", &|l| {
         l.contains("bluetooth: Streaming(")
             || l.contains("bluetooth: SinkOver(")
@@ -628,13 +644,12 @@ pub(super) fn pair_and_chime(
     // the first, 0x80)
     w.note(rp_app::radio::Note::Paired);
     at_rest(hands, "btsound-paired")?;
-    // the result page's Done: back to the list
-    hands.play(
-        qmp,
-        &w.tap(rp_app_wireless::Hit::PairKey(
-            rp_app_wireless::PairKey::Done,
-        ))?,
-    )?;
+    // the result page's Done, if the app still shows one: back to the
+    // list (a headset's pairing now goes straight back, R725)
+    let done = rp_app_wireless::Hit::PairKey(rp_app_wireless::PairKey::Done);
+    if w.app.spot(done).is_some() {
+        hands.play(qmp, &w.tap(done)?)?;
+    }
     at_rest(hands, "btsound-list")?;
     let mut n = [0u8; 32];
     let len = headset.len().min(32);

@@ -78,6 +78,12 @@ fn classic_asks_the_card_for_its_icons_only_when_no_app_asks() {
     let mut s = classic();
     let mut asked = std::vec::Vec::new();
     while let Some((what, arg, _)) = s.card_ask() {
+        if what == b"CARDPLAY" {
+            // the "now playing" line's question once the icons are in
+            // (R708): no player, no line
+            s.card_answer(false, b"no player");
+            continue;
+        }
         assert_eq!(what, b"CARDPACK");
         asked.push(arg.get().to_vec());
         s.card_answer(false, b"not on the card");
@@ -187,6 +193,7 @@ fn every_pane_on_every_home_screen_is_the_one_glass_at_the_settings() {
     use rp_app::system::Light;
     let sets = make(Box::leak(Box::new(Grid {
         sets: [NO_SET; GRID],
+        glows: crate::glass::NO_GLOWS,
     })));
     let set = |s: &mut Shell, light: bool, tints: [u8; 2], glass: u8| {
         let mut sys = s.system();

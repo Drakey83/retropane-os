@@ -478,6 +478,16 @@ pub mod link {
     pub const EV_MODE_CHANGE: u8 = 0x14;
     /// HCI_Exit_Sniff_Mode.
     pub const EXIT_SNIFF: u16 = 0x0804;
+    /// HCI_Sniff_Mode (Bluetooth 1.2, Vol 2 Part E 7.2.2).
+    pub const SNIFF: u16 = 0x0803;
+    /// The link policy while no sound plays (R745): a role switch and
+    /// sniff, so a silent headset lets the radio sleep between its wakes.
+    pub const POLICY_DOZE: u16 = POLICY_ROLE_SWITCH | 0x0004;
+    /// Sniff's parameters while dozing: woken every 250-500 ms (slots of
+    /// 0.625 ms), 4 slots listened each wake, 1 more after traffic. A
+    /// headset's keys and the next sound's start answer within half a
+    /// second; the radio is idle for ~98% of the time otherwise.
+    pub const SNIFF_PARAMS: [u16; 4] = [800, 400, 4, 1];
     /// HCI_Write_Link_Policy_Settings.
     pub const WRITE_LINK_POLICY: u16 = 0x080D;
     /// HCI_Write_Automatic_Flush_Timeout.
@@ -517,6 +527,18 @@ pub mod link {
             let ev = [0x04, EV_MODE_CHANGE, 6, 0x0C, 0x29, 0x00, 2, 0, 0];
             assert_eq!(mode_change(&ev), None);
             assert_eq!(mode_change(&[0x04, 0x13, 5, 1, 0x29, 0, 1, 0]), None);
+        }
+
+        #[test]
+        fn dozing_allows_sniff_with_spec_parameters() {
+            // R745: sniff (bit 2) on top of the role switch, nothing else
+            assert_eq!(POLICY_DOZE, 0b0101);
+            let [max, min, attempt, timeout] = SNIFF_PARAMS;
+            // the spec: min <= max, even, 0x0002..=0xFFFE; attempt 1..=0x7FFF
+            assert!(min <= max && min % 2 == 0 && max % 2 == 0 && min >= 2);
+            assert!((1..=0x7FFF).contains(&attempt) && timeout <= 0x7FFF);
+            // half a second at most between wakes
+            assert_eq!(u32::from(max) * 625 / 1000, 500);
         }
 
         #[test]

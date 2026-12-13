@@ -1,0 +1,497 @@
+/*
+bot_rp.c - RetroPane OS (Dell Axim X51v): the campaign bot (R737)
+Copyright (C) 2026 the RetroPane OS authors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+*/
+
+/*
+-rpbot: Gordon plays the campaign by himself (the owner, 2026-12-12: "put
+gordon in god mode and walk through all of the chapters while solving the
+puzzles and killing the bad guys"; docs/design/hl-campaign-test.md "The
+campaign bot", ROADMAP 7h8).
+
+Rule 0. The known Half-Life bots (HPB bot, jk_botti) play deathmatch on
+waypoint graphs and know nothing of buttons, lifts or scripted scenes;
+tool-assisted runs replay a fixed input file on Valve's own binary. Ours
+walks routes made from each map's own BSP (`cargo xtask hl-route`: the
+floors the player's hull fits, the jumps, ladders and lifts, and the
+button and trigger chains that open the way), read from `rpbot.txt` in
+the game's folder, and plays through the game's own input (the same
+console commands and view angles a player's keys give), so the whole game
+runs as for a person: the server, the monsters' AI, physics and scenes.
+Single-player runs the server in the same program, so the bot reads the
+truth from the server's own records instead of guessing from what the
+client draws: who is a monster, alive and hostile (its flags, dead flag
+and class), whether Gordon stands on something moving (a lift, a train:
+no "stuck" then), and whether god mode is already on (the command is a
+toggle). Never stuck forever: no progress toward the next point for 10 s
+of game time and he is put there (`rp_setpos`), counted and logged, the
+target none. The clock is the fixed step's (-rpwalk's `host_framerate`
+and seed), so a play is the same every time.
+
+Its lines on stderr, each "rp-bot: ...": the maps entered, each exit
+reached with its time, every fight and assist.
+*/
+
+#include "common.h"
+#include "client.h"
+#include "server.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+
+/* a route point: where the feet go, and how */
+enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK };
+/* a leg's end */
+enum { END_LEVEL, END_USE, END_TOUCH };
+
+#define BOT_POINTS 2048
+#define BOT_LEGS   48
+
+typedef struct
+{
+	float x, y, z;
+	byte  act;
+	byte  leg;   // which leg it belongs to
+	byte  last;  // the leg's last point
+} botpoint_t;
+
+typedef struct
+{
+	byte  end;
+	float aim[3];
+} botleg_t;
+
+static struct
+{
+	char        map[32], from[32];
+	botpoint_t  *p;                // BOT_POINTS of them, taken only by a bot run
+	botleg_t    leg[BOT_LEGS];
+	int         n, legs, at;       // points, legs, the next point
+	int         have;              // a route for this visit
+	double      t0;                // the map's start (game time)
+	double      best_t;            // when the best distance was last bettered
+	float       best_d;            // the best distance to the next point
+	int         started;           // the map's first commands sent
+	int         ducking, forward, attacking;
+	int         enemy;             // edict number fought, or 0
+	double      enemy_since;
+	int         ignored[8], ignored_at;
+	double      pressed_until;     // a use or jump being held
+	int         assists, maps;
+	int         total_assists;
+} bot;
+
+static char bot_prev[32];
+
+static int Bot_Act( const char *w )
+{
+	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break" };
+
+	for( int i = 0; i < (int)ARRAYSIZE( names ); i++ )
+		if( !Q_strcmp( w, names[i] ))
+			return i;
+	return ACT_WALK;
+}
+
+/* The route for this map entered from `from` (the visit whose "from"
+   matches, else the map's first), parsed from rpbot.txt: lines
+
+     map <map> from <from|(start)> to <next>
+     reached <true|false>
+     note ...
+       <x> <y> <z> <act> [name]
+       then <change level|use ...|touch ...> at <x> <y> <z>
+*/
+static void Bot_Load( const char *map, const char *from )
+{
+	fs_offset_t len = 0;
+	byte        *file = FS_LoadFile( "rpbot.txt", &len, false );
+	char        *s, *line;
+	int         pick = -1, visit = -1, first = -1;
+
+	bot.n = bot.legs = bot.at = 0;
+	bot.have = 0;
+	/* the points' room only in a bot run (32 KiB the kits' engine never
+	   holds otherwise) */
+	if( !bot.p )
+		bot.p = calloc( BOT_POINTS, sizeof( *bot.p ));
+	if( !bot.p )
+	{
+		if( file )
+			Mem_Free( file );
+		fprintf( stderr, "rp-bot: no memory for a route\n" );
+		return;
+	}
+	if( !file )
+	{
+		fprintf( stderr, "rp-bot: no rpbot.txt in the game's folder (cargo xtask hl-route writes it)\n" );
+		return;
+	}
+	/* two passes: which visit, then its points */
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		int in = 0;
+
+		visit = -1;
+		s = (char *)file;
+		while( s < (char *)file + len && *s )
+		{
+			char  buf[160];
+			int   k = 0;
+
+			line = s;
+			while( s < (char *)file + len && *s && *s != '\n' )
+				s++;
+			k = (int)Q_min( (size_t)( s - line ), sizeof( buf ) - 1 );
+			memcpy( buf, line, k );
+			buf[k] = 0;
+			if( k && buf[k - 1] == '\r' )
+				buf[k - 1] = 0;
+			if( *s == '\n' )
+				s++;
+
+			if( !Q_strncmp( buf, "map ", 4 ))
+			{
+				char m[32] = "", f[32] = "";
+
+				visit++;
+				sscanf( buf, "map %31s from %31s", m, f );
+				in = !Q_stricmp( m, map );
+				if( pass == 0 && in )
+				{
+					if( first < 0 )
+						first = visit;
+					if( pick < 0 && !Q_stricmp( f, from ))
+						pick = visit;
+				}
+				if( pass == 1 )
+					in = in && visit == pick;
+				continue;
+			}
+			if( pass == 0 || !in )
+				continue;
+			if( !Q_strncmp( buf, "  then ", 7 ))
+			{
+				botleg_t *l;
+				char     *at = Q_strstr( buf, " at " );
+
+				if( bot.legs >= BOT_LEGS )
+					continue;
+				l = &bot.leg[bot.legs];
+				l->end = !Q_strncmp( buf + 7, "use ", 4 ) ? END_USE : !Q_strncmp( buf + 7, "touch ", 6 ) ? END_TOUCH : END_LEVEL;
+				l->aim[0] = l->aim[1] = l->aim[2] = 0.0f;
+				if( at )
+					sscanf( at + 4, "%f %f %f", &l->aim[0], &l->aim[1], &l->aim[2] );
+				if( bot.n )
+					bot.p[bot.n - 1].last = 1;
+				bot.legs++;
+			}
+			else if( buf[0] == ' ' && buf[1] == ' ' && bot.n < BOT_POINTS )
+			{
+				botpoint_t *p = &bot.p[bot.n];
+				char       act[16] = "";
+
+				if( sscanf( buf, "%f %f %f %15s", &p->x, &p->y, &p->z, act ) == 4 )
+				{
+					p->act = (byte)Bot_Act( act );
+					p->leg = (byte)bot.legs;
+					p->last = 0;
+					bot.n++;
+				}
+			}
+		}
+		if( pass == 0 )
+		{
+			if( pick < 0 )
+				pick = first;
+			if( pick < 0 )
+				break;
+		}
+	}
+	Mem_Free( file );
+	bot.have = bot.n > 0;
+	fprintf( stderr, "rp-bot: %s entered from %s: %s (%d points, %d legs)\n", map, from,
+		bot.have ? "its route" : "no route", bot.n, bot.legs );
+}
+
+static edict_t *Bot_Player( void )
+{
+	if( !svs.clients || !svs.clients[0].edict || svs.clients[0].state != cs_spawned )
+		return NULL;
+	return svs.clients[0].edict;
+}
+
+static void Bot_Hold( const char *what, int *held, int want )
+{
+	if( want == *held )
+		return;
+	*held = want;
+	Cbuf_AddText( va( "%c%s\n", want ? '+' : '-', what ));
+}
+
+/* the view toward a place, the pitch too when `pitch` (HL: down is positive) */
+static void Bot_Face( const vec3_t eye, const vec3_t to, int pitch )
+{
+	vec3_t d;
+
+	VectorSubtract( to, eye, d );
+	cl.viewangles[YAW] = RAD2DEG( atan2f( d[1], d[0] ));
+	if( pitch )
+		cl.viewangles[PITCH] = -RAD2DEG( atan2f( d[2], sqrtf( d[0] * d[0] + d[1] * d[1] ) + 0.001f ));
+	else
+		cl.viewangles[PITCH] = 0.0f;
+}
+
+/* the monsters that aren't fought: the people on his side, the harmless
+   and the ones bullets can't hurt (fought by the map's own means) */
+static int Bot_Friendly( const char *c )
+{
+	static const char *friends[] = { "monster_scientist", "monster_sitting_scientist", "monster_barney", "monster_gman",
+		"monster_generic", "monster_cockroach", "monster_rat", "monster_furniture", "monster_tentacle",
+		"monster_barney_dead", "monster_scientist_dead", "monster_hgrunt_dead", "monster_hevsuit_dead" };
+
+	if( Q_strncmp( c, "monster_", 8 ))
+		return 1;
+	for( int i = 0; i < (int)ARRAYSIZE( friends ); i++ )
+		if( !Q_strcmp( c, friends[i] ))
+			return 1;
+	return 0;
+}
+
+/* the nearest live hostile monster in sight within 1500 units, or 0 */
+static int Bot_Enemy( const vec3_t eye )
+{
+	int   best = 0;
+	float best_d = 1500.0f * 1500.0f;
+
+	for( int i = 1 + svs.maxclients; i < svgame.numEntities; i++ )
+	{
+		edict_t   *e = &svgame.edicts[i];
+		vec3_t    mid, d;
+		pmtrace_t tr;
+		float     dd;
+		int       skip = 0;
+
+		if( e->free || !( e->v.flags & FL_MONSTER ) || e->v.deadflag != DEAD_NO || e->v.health <= 0.0f
+			|| e->v.takedamage == DAMAGE_NO || Bot_Friendly( SV_ClassName( e )))
+			continue;
+		for( int k = 0; k < (int)ARRAYSIZE( bot.ignored ); k++ )
+			skip |= bot.ignored[k] == i;
+		if( skip )
+			continue;
+		VectorAverage( e->v.absmin, e->v.absmax, mid );
+		VectorSubtract( mid, eye, d );
+		dd = DotProduct( d, d );
+		if( dd >= best_d )
+			continue;
+		tr = CL_TraceLine( (float *)eye, mid, PM_WORLD_ONLY );
+		if( tr.fraction < 0.98f )
+			continue;
+		best_d = dd;
+		best = i;
+	}
+	return best;
+}
+
+static void Bot_Assist( const botpoint_t *p, float d )
+{
+	bot.assists++;
+	bot.total_assists++;
+	fprintf( stderr, "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)\n", bot.assists,
+		bot.map, d, bot.at + 1, bot.n, p->x, p->y, p->z );
+	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", p->x, p->y, p->z + 37.0f, cl.viewangles[YAW] ));
+}
+
+void RP_Bot( void )
+{
+	edict_t *me = Bot_Player( );
+	double  now;
+	vec3_t  feet, eye, to;
+
+	if( !me || !CL_Active( ) || !sv.name[0] )
+		return;
+	now = sv.time;
+	/* a map entered: its route */
+	if( Q_stricmp( sv.name, bot.map ))
+	{
+		if( bot.map[0] )
+		{
+			fprintf( stderr, "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, now - bot.t0 < 0 ? 0.0 : now - bot.t0,
+				bot.assists );
+			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
+		}
+		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
+		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
+		Bot_Load( bot.map, bot.from );
+		bot.t0 = now;
+		bot.started = 0;
+		bot.assists = 0;
+		bot.enemy = 0;
+		bot.maps++;
+		memset( bot.ignored, 0, sizeof( bot.ignored ));
+		bot.best_t = now;
+		bot.best_d = 1e9f;
+		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "duck", &bot.ducking, 0 );
+		Bot_Hold( "attack", &bot.attacking, 0 );
+	}
+	/* a second in: god mode (only if off: it toggles), every weapon */
+	if( !bot.started )
+	{
+		if( now - bot.t0 < 1.0 )
+			return;
+		bot.started = 1;
+		Cbuf_AddText( "sv_cheats 1\nvolume 0.05\nMP3Volume 0\n" );
+		if( !( me->v.flags & FL_GODMODE ))
+			Cbuf_AddText( "god\n" );
+		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
+		bot.best_t = now;
+	}
+	if( !bot.have || bot.at >= bot.n )
+	{
+		Bot_Hold( "forward", &bot.forward, 0 );
+		return;
+	}
+
+	VectorCopy( me->v.origin, feet );
+	feet[2] += me->v.mins[2];
+	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+
+	/* a fight first: the nearest hostile in sight, at most 8 s each (then
+	   left to the map: one bullets can't hurt) */
+	if( bot.enemy )
+	{
+		edict_t *e = &svgame.edicts[bot.enemy];
+
+		if( e->free || e->v.deadflag != DEAD_NO || e->v.health <= 0.0f )
+			bot.enemy = 0;
+		else if( now - bot.enemy_since > 8.0 )
+		{
+			bot.ignored[bot.ignored_at++ % ARRAYSIZE( bot.ignored )] = bot.enemy;
+			bot.enemy = 0;
+		}
+	}
+	if( !bot.enemy )
+	{
+		bot.enemy = Bot_Enemy( eye );
+		if( bot.enemy )
+		{
+			bot.enemy_since = now;
+			fprintf( stderr, "rp-bot: fighting a %s on %s\n", SV_ClassName( &svgame.edicts[bot.enemy] ), bot.map );
+		}
+	}
+	if( bot.enemy )
+	{
+		edict_t *e = &svgame.edicts[bot.enemy];
+		vec3_t  mid;
+
+		VectorAverage( e->v.absmin, e->v.absmax, mid );
+		Bot_Face( eye, mid, 1 );
+		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "attack", &bot.attacking, 1 );
+		/* a fight is progress of its own: the stuck clock waits */
+		bot.best_t = now;
+		return;
+	}
+	Bot_Hold( "attack", &bot.attacking, 0 );
+
+	/* the next point */
+	{
+		const botpoint_t *p = &bot.p[bot.at];
+		float            dxy, dz, d;
+		int              riding = 0;
+
+		to[0] = p->x;
+		to[1] = p->y;
+		to[2] = p->z;
+		dxy = sqrtf(( to[0] - feet[0] ) * ( to[0] - feet[0] ) + ( to[1] - feet[1] ) * ( to[1] - feet[1] ));
+		dz = to[2] - feet[2];
+		d = sqrtf( dxy * dxy + dz * dz );
+
+		/* reached: 24 units across and a step's height (ladders and
+		   water: 40 up or down) */
+		if( dxy < 24.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 40.0f : 20.0f ))
+		{
+			if( p->last )
+			{
+				const botleg_t *l = &bot.leg[p->leg];
+
+				if( l->end == END_USE )
+				{
+					vec3_t aim = { l->aim[0], l->aim[1], l->aim[2] };
+
+					Bot_Face( eye, aim, 1 );
+					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
+					fprintf( stderr, "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
+				}
+			}
+			bot.at++;
+			bot.best_d = 1e9f;
+			bot.best_t = now;
+			if( bot.at >= bot.n )
+			{
+				/* the last leg's end: its trigger's middle (the level change
+				   or a trigger) */
+				const botleg_t *l = &bot.leg[bot.legs ? bot.legs - 1 : 0];
+
+				if( bot.legs && l->end != END_USE && bot.n < BOT_POINTS )
+				{
+					botpoint_t *q = &bot.p[bot.n++];
+
+					q->x = l->aim[0];
+					q->y = l->aim[1];
+					q->z = l->aim[2];
+					q->act = ACT_WALK;
+					q->leg = (byte)( bot.legs - 1 );
+					q->last = 0;
+				}
+			}
+			return;
+		}
+
+		/* progress, or riding something that moves (a lift, a train) */
+		if( me->v.groundentity && !me->v.groundentity->free
+			&& VectorLength( me->v.groundentity->v.velocity ) > 1.0f )
+			riding = 1;
+		if( d < bot.best_d - 16.0f || riding )
+		{
+			bot.best_d = Q_min( d, bot.best_d );
+			bot.best_t = now;
+		}
+		else if( now - bot.best_t > 10.0 )
+		{
+			Bot_Assist( p, d );
+			bot.best_t = now;
+			bot.best_d = 1e9f;
+			return;
+		}
+
+		/* how */
+		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
+		Bot_Hold( "duck", &bot.ducking, p->act == ACT_CROUCH );
+		Bot_Hold( "forward", &bot.forward, 1 );
+		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
+		{
+			bot.pressed_until = now + 0.5;
+			Cbuf_AddText( "+jump\nwait\n-jump\n" );
+		}
+		if( p->act == ACT_BREAK && now - bot.best_t > 2.0 )
+			Cbuf_AddText( "+attack\nwait\n-attack\n" );
+		/* a door or anything close ahead: use, once a second */
+		if(( p->act == ACT_DOOR || now - bot.best_t > 3.0 ) && now >= bot.pressed_until )
+		{
+			bot.pressed_until = now + 1.0;
+			Cbuf_AddText( "+use\nwait\n-use\n" );
+		}
+	}
+}

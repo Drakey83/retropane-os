@@ -99,6 +99,26 @@ and confirm (R741).
 | charge-current cut | 45.0 °C | below 45.0 °C | GPIO68 cleared (slower charging when hot) | D |
 | cold | below -1.0 °C | above -1.0 °C | still to trace (charging below 0 °C damages a lithium cell) | D |
 
+**RetroPane's (R741, 2026-12-12, `shell/today/src/osbatt.rs`):** the
+thermistor read on each minute's reading (a third mux step, settled as
+the others), converted by Dell's own curve computed offline into a
+65-point integer table (within 0.5 C of the float curve from -20 C to
+90 C; Dell's driver ran floats and a logarithm every 3 s). Each reading
+is checked against the touch chip's own two-current thermometer
+(TI's method, no calibration): a thermistor reading more than 15 C from
+it is logged and not acted on, so the divider (the one part of the
+conversion still to prove on the X51v) can never slow the charger or
+rest the device by mistake. The limits are Dell's: over 45 C the charge
+rate's pin (GPIO68) is lowered if it was high and put back as found
+under 44 C (RetroPane never raises it: Dell does for battery type 3
+only, and the owner's pack's type is unconfirmed); over 63 C on two
+readings in a row the device rests (the standby face, the light down,
+"Battery hot: resting"; Dell forces a suspend, which RetroPane doesn't
+have yet) until under 60 C. Every reading's two temperatures go to the
+card log, the data to prove the divider. Still to build: "cold" (no
+charge below 0 C: Dell's flag has no reader in its driver, so its use is
+unknown), and the suspend itself (ADR-0031).
+
 ## The backup battery and its charge timer
 
 The X51v has a small internal backup cell that keeps memory alive while

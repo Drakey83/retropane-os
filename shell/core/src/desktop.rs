@@ -109,10 +109,7 @@ impl Shell {
 
     /// Every glass setting's art ([`crate::glass::make`], once at
     /// start-up): the settings' pair drawn from now on.
-    pub fn give_glass(
-        &mut self,
-        sets: Option<&'static [[rp_draw::PanelArt; crate::glass::PANELS]; crate::glass::GRID]>,
-    ) {
+    pub fn give_glass(&mut self, sets: Option<&'static crate::glass::Grid>) {
         self.glass_sets = sets;
         self.glass = crate::glass::Glass::at(sets, self.system.tints, self.system.glass);
         self.dirty(Rect::new(0, 0, crate::W, H));

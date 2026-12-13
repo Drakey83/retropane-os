@@ -535,6 +535,7 @@ fn game_video_pc(
                 std::env::var("LEGACYSYNC_GAME_ARGS").unwrap_or_default()
             ),
             tape,
+            keep: None,
         };
         // With LEGACYSYNC_COMPARE (a folder of the emulator's kept frames,
         // `00001.f` and on): each frame checked against the emulator's, the

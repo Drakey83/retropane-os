@@ -660,6 +660,12 @@ fn the_icons_are_asked_for_by_size_and_cut_into_pictures() {
     };
     let mut asked = Vec::new();
     while let Some(a) = d.card_ask() {
+        if a.what == b"CARDPLAY" {
+            // the player asked once the icons are in (R708): no song
+            assert_eq!(a.arg.get(), b"state");
+            d.card_answer(true, b"S\n", &cx);
+            continue;
+        }
         assert_eq!(a.what, b"CARDPACK");
         let stem = a.arg.get().to_vec();
         asked.push(stem.clone());
@@ -693,6 +699,10 @@ fn the_icons_are_asked_for_by_size_and_cut_into_pictures() {
     let a = d.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"DKI32");
     d.card_answer(true, &file(32), &cx);
+    // nothing more but the player, asked again once the desktop is drawn
+    let a = d.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"state"[..]));
+    assert_eq!(d.card_answer(true, b"S\n", &cx), Reply::Nothing);
     assert!(d.card_ask().is_none());
     // A file the card lacks: drawn plainly, asked once.
     let mut d = desk();
@@ -849,4 +859,84 @@ fn programs_are_headed_by_folder_and_walked_in_that_order() {
         }
     }
     assert_eq!(seen, order);
+}
+
+/// R708: Classic's "now playing" line. Shown only while a song plays,
+/// under the weather widget with the icons moved down; its record turns
+/// and its meters move on ticks; its keys are the player's words and the
+/// line itself opens the Music page; it goes with its song, its pictures
+/// given back.
+#[test]
+fn the_now_playing_line_comes_and_goes_with_its_song() {
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
+    let cx = ctx_with(0, Some(pics));
+    let mut d = desk();
+    // everything but the player answered: no song, no line
+    let answer = |d: &mut Classic, play: &[u8]| {
+        let mut asked = Vec::new();
+        while let Some(a) = d.card_ask() {
+            asked.push((a.what.to_vec(), a.arg.get().to_vec()));
+            let body: Vec<u8> = match (a.what, a.arg.get()) {
+                (b"CARDPLAY", b"state") => play.to_vec(),
+                (b"CARDPLAY", _) => play.to_vec(),
+                (b"CARDSONG", _) => b"Enjoy the Silence\nDepeche Mode\nViolator\n".to_vec(),
+                (b"CARDPACK", s) if s.starts_with(b"MUSO") => {
+                    let side = if s == b"MUSOB" || s == b"MUSON" {
+                        40
+                    } else {
+                        64
+                    };
+                    vec![0xFF; side * side * 4]
+                }
+                _ => {
+                    d.card_answer(false, b"", &cx);
+                    continue;
+                }
+            };
+            d.card_answer(true, &body, &cx);
+            assert!(asked.len() < 40, "never asks forever");
+        }
+        asked
+    };
+    answer(&mut d, b"S\n");
+    assert!(d.now_rect().is_none());
+    let icons = d.icons_top();
+    // a song plays: the line, its words and its orbs read, the icons down
+    d.now.refresh();
+    let asked = answer(&mut d, b"P 4 102 230 f0804c21\n");
+    assert!(asked.iter().any(|(w, a)| w == b"CARDSONG" && a == b"4"));
+    assert!(asked.iter().any(|(w, a)| w == b"CARDPACK" && a == b"MUSOP"));
+    let r = d.now_rect().expect("the line");
+    assert!(d.icons_top() > icons && d.icons_top() >= r.y + r.h);
+    // drawn: the turning record, the song's words, eight meters
+    let mut f = Box::new(Frame::new());
+    d.draw(&mut f, &cx);
+    let words: Vec<Vec<u8>> = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Text { text, .. } => Some(f.text_of(*text).to_vec()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        words.iter().any(|w| w.starts_with(b"Enjoy the")),
+        "{words:?}"
+    );
+    assert!(words.iter().any(|w| w.ends_with(b"1:42")), "{words:?}");
+    // ticks: the meters up, motion asked for
+    assert_eq!(d.event(Event::Tick, &cx), Reply::Animate);
+    // Play or Pause is the player's word; the line opens Music
+    assert_eq!(d.tap(HomeHit::Now(1)), Reply::Redraw);
+    let a = d.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+    d.card_answer(true, b"H 4 102 230 00000000\n", &cx);
+    assert_eq!(d.tap(HomeHit::Now(3)), Reply::Open(Place::Ring(2)));
+    // the song ends: the line goes, the icons back up, the orbs freed
+    d.now.refresh();
+    answer(&mut d, b"S\n");
+    assert!(d.now_rect().is_none());
+    assert_eq!(d.icons_top(), icons);
 }

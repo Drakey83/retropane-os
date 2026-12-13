@@ -1143,7 +1143,10 @@ pub const BUDGETS: &[Budget] = &[
         // search; the once-a-song code built for size and the card reads
         // shared, not a second copy (32 KB first); 1,769,644 B measured
         // (+16.7 KB).
-        max_load: 1729 * 1024,
+        // 1731 KiB the same day (R708, R745): the player's meters from the
+        // decoder's subbands in its answer, the Music page's glass floor and
+        // the headset link's doze between sounds; 1,771,312 B measured.
+        max_load: 1731 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1847,7 +1850,9 @@ pub const BUDGETS: &[Budget] = &[
     // no-guessing device acted on; 200,988 B measured.
     Budget {
         image: "rp-bthid",
-        max_load: 200 * 1024,
+        // 201 KiB on 2026-12-12 (test image, R745): the headset link dozes
+        // between sounds and wakes before the next; 204,904 B measured.
+        max_load: 201 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -1900,7 +1905,9 @@ pub const BUDGETS: &[Budget] = &[
         // 145 KiB on 2026-12-11 (test image, Claude's call): the runtime's
         // abort and undefined entries ask whether a guarded call is armed
         // (R694, 20 B); 147,476 B measured.
-        max_load: 145 * 1024,
+        // 146 KiB on 2026-12-12 (test image, R745): the link's doze and
+        // wake; 148,488 B measured.
+        max_load: 146 * 1024,
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 29 * 1024,

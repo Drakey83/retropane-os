@@ -34,6 +34,7 @@ pub mod radio;
 pub mod scroll;
 pub mod system;
 pub mod timepad;
+pub mod turn;
 
 pub use rp_draw::pics::{Pic, Pics};
 pub use rp_draw::{Argb, Cmd, Font, Frame, LayerOp, PanelArt, Rect};

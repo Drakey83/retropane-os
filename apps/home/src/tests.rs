@@ -650,6 +650,59 @@ fn a_missing_cover_is_found_online_on_the_users_key_and_kept() {
     assert!(!texts(&draw_in(&mut p, &cx)).contains(&b"Album cover".to_vec()));
 }
 
+/// R749: "Find all missing covers" goes through every song on the user's
+/// key only: a song with a cover, or naming no album, is passed by; one
+/// without is looked up and the find kept; the row says how it stands.
+#[test]
+fn every_missing_cover_is_found_on_one_key() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    // the playing song covered, so only the sweep asks anything
+    p.card_ask();
+    p.net_answer(true, b"One\nA\nAlbum A\n64 J S\n", &cx);
+    p.cover = Thumb::Failed;
+    p.art = [Thumb::Failed; super::ART.len()];
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Album covers".to_vec()) && t.contains(&b"FIND ALL".to_vec()));
+    assert!(
+        p.card_ask().is_none() && p.net_ask().is_none(),
+        "nothing unasked"
+    );
+    assert!(matches!(tap_on(&mut p, Hit::FindAll), Reply::Redraw));
+    // song 0 has its cover: passed by
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"0"[..]));
+    p.net_answer(true, b"One\nA\nAlbum A\n64 J S\n", &cx);
+    // song 1 has none: looked up by its own names
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"1"[..]));
+    p.net_answer(true, b"Two\nB\nAlbum B\n0 - -\n", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Song 2 of 2: 0 found".to_vec()));
+    let a = p.net_ask().unwrap();
+    assert_eq!(a.what, b"COVER");
+    let mut body = [0u8; 64];
+    let n = p.net_body(0, &mut body, &cx);
+    assert_eq!(&body[..n], b"B\nAlbum B\n");
+    p.net_answer(true, COVER_JPEG, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDKEEP");
+    assert_eq!(a.arg.get(), format!("{} 1", COVER_JPEG.len()).as_bytes());
+    p.net_answer(true, b"", &cx);
+    assert!(p.fetched.is_none(), "the waiting picture let go");
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"All looked up: 1 found".to_vec()) && t.contains(&b"AGAIN".to_vec()));
+    assert!(p.card_ask().is_none() && p.net_ask().is_none(), "done");
+    // no connection: said, and it can be tried again
+    tap_on(&mut p, Hit::FindAll);
+    p.card_ask();
+    p.net_answer(true, b"One\nA\nAlbum A\n0 - -\n", &cx);
+    p.net_ask().unwrap();
+    p.net_answer(false, rp_app::NO_LINK, &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"No connection: dock the X51v".to_vec()));
+    assert!(p.card_ask().is_none() && p.net_ask().is_none(), "stopped");
+}
+
 /// R749: every way the search can end is said on the row, and what the
 /// network sends is never taken on trust.
 #[test]
@@ -736,6 +789,36 @@ fn a_picture_chosen_becomes_the_wallpaper() {
     assert_eq!(p.focus(), Some(Hit::MakeWallpaper));
     key(&mut p, Key::Enter);
     assert_eq!(p.change(), Some(Change::OwnWallpaper(0)));
+}
+
+/// R749: with a song playing, a chosen picture is made its album's cover
+/// on the user's key, copied on the card (`CARDPICK picture song`); with
+/// nothing playing there is no such key.
+#[test]
+fn a_chosen_picture_becomes_the_playing_album_s_cover() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(PICTURES);
+    p.take_list(2, b"0|a.jpg\n1|b.jpg\n");
+    tap_on(&mut p, Hit::Picture(1));
+    draw_in(&mut p, &cx);
+    assert!(p.spot(Hit::MakeCover).is_none(), "nothing plays: no key");
+    p.playing = super::playing_of(b"P 3 10 100\n");
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"MAKE IT THE SONG'S ALBUM COVER".to_vec()));
+    while p.card_ask().is_some() {
+        p.net_answer(false, b"", &cx);
+    }
+    assert!(matches!(tap_on(&mut p, Hit::MakeCover), Reply::Redraw));
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPICK"[..], &b"1 3"[..]));
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"KEEPING IT AS THE COVER".to_vec()));
+    p.net_answer(true, b"", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"KEPT AS THE ALBUM COVER".to_vec()));
+    // a refusal is said, and it can be tried again
+    tap_on(&mut p, Hit::MakeCover);
+    p.card_ask().unwrap();
+    p.net_answer(false, b"too big for a cover", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"THE CARD DID NOT KEEP IT".to_vec()));
 }
 
 #[test]
@@ -1027,4 +1110,56 @@ fn the_tonearm_follows_the_song_reading_one_place_at_a_time() {
     p.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 239 1000\n", &cx);
     assert_eq!(p.arm_at, 15);
+}
+
+/// R708: the deck moves with the sound. The player's meters are read from
+/// its answer and drawn as bars that rise at once and fall smoothly with
+/// their peak caps; the needle lowers once the record is out and lifts
+/// when the song is held; the glass floor mirrors the record.
+#[test]
+fn the_deck_moves_with_the_sound() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.card_ask();
+    p.net_answer(true, b"\n\n\n0 - -\n", &cx);
+    give_art(&mut p, &cx);
+    // the player's meters, as eight hex digits
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 30 100 f0804c21\n", &cx);
+    assert_eq!(p.playing.unwrap().meters, [15, 0, 8, 0, 4, 12, 2, 1]);
+    // an older player's answer has none: silent bars, not an error
+    assert_eq!(super::playing_of(b"P 0 30 100\n").unwrap().meters, [0; 8]);
+    // a tick: bars up at once, the needle on its way down
+    p.event(Event::Tick, &cx);
+    assert_eq!(p.bars[0], 15 * 16);
+    let peak = p.peaks[0];
+    for _ in 0..40 {
+        p.event(Event::Tick, &cx);
+    }
+    assert_eq!(p.out, 100, "the record out");
+    assert_eq!(p.land, 100, "the needle down on it");
+    // quiet now: the bar falls in steps, its cap slower behind it
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 31 101 00000000\n", &cx);
+    p.event(Event::Tick, &cx);
+    assert!(p.bars[0] < 15 * 16 && p.bars[0] > 0, "falls, not drops");
+    assert!(
+        p.peaks[0] > p.bars[0] && p.peaks[0] <= peak,
+        "the cap behind it"
+    );
+    // the meters and the record's reflection drawn
+    let f = draw_in(&mut p, &cx);
+    let fills = f.cmds().filter(|c| matches!(c, Cmd::Fill { .. })).count();
+    assert!(fills >= 32, "eight bars, four fills each: {fills}");
+    let (mb, _, _, _) = super::ART[10];
+    assert_eq!(mb, b"MUSMB");
+    // held: the needle lifts, the bars settle to nothing
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"H 0 31 101 00000000\n", &cx);
+    for _ in 0..90 {
+        p.event(Event::Tick, &cx);
+    }
+    assert_eq!(p.land, 0, "the needle lifted");
+    assert_eq!(p.bars, [0; 8]);
+    assert_eq!(p.peaks, [0; 8]);
 }

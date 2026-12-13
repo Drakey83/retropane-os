@@ -111,7 +111,7 @@ fn answer_card(s: &mut rp_shell::Shell) {
             }
             // The player with the list's third song out and playing, 1:42
             // in (the mock-up's still), and what that song says of itself.
-            b"CARDPLAY" => s.card_answer(true, b"P 2 102 230\n"),
+            b"CARDPLAY" => s.card_answer(true, b"P 2 102 230 dbc9a865\n"),
             b"CARDSONG" => {
                 s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n0 - -\n")
             }
@@ -172,6 +172,7 @@ fn glass_mocks() -> Vec<Mock> {
                         s.set_appearance(look);
                         let grid = Box::leak(Box::new(rp_shell::glass::Grid {
                             sets: [rp_shell::glass::NO_SET; rp_shell::glass::GRID],
+                            glows: rp_shell::glass::NO_GLOWS,
                         }));
                         s.give_glass(Some(rp_shell::glass::make(grid)));
                         s.set_system(System {

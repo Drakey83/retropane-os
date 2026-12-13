@@ -1184,7 +1184,26 @@ pub struct Decoder {
     synth: [Synth; 2],
     clock: Option<fn() -> u32>,
     spent: [u32; STAGES],
+    /// The last frame's loudness in each of the 32 subbands (the sum of
+    /// its samples' sizes after the IMDCT, every channel and granule): the
+    /// Music page's meters, made with no FFT from numbers the decoder had
+    /// anyway (R708).
+    bands: [u32; 32],
 }
+
+/// The meters' bars over the 32 subbands: each bar's first subband, the
+/// last bar ending at 32. Subbands are equal slices of the spectrum (689 Hz
+/// each at 44.1 kHz) and music's sound is mostly low, so the bars widen
+/// upward, about an octave each, as an ear hears them.
+pub const BARS: [usize; 9] = [0, 1, 2, 3, 4, 6, 9, 14, 32];
+
+/// Each bar's lift in 3 dB steps: music's spectrum falls toward the
+/// treble, so the higher bars are lifted up to 21 dB to move as much.
+const LIFT: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+/// The meters' foot in 3 dB steps: a full-scale tone's subband reads 42
+/// (21 bits), so 15 steps span the top 45 dB and the bench's noise floor
+/// (~3,000: -51 dB) reads 0.
+const FLOOR: u32 = 42 - 15;
 
 /// The stages [`Decoder::spent`] times: scale factors and the spectrum's
 /// Huffman reading; requantization; stereo, reorder and alias reduction;
@@ -1219,6 +1238,7 @@ impl Decoder {
             synth: [Synth::new(), Synth::new()],
             clock: None,
             spent: [0; STAGES],
+            bands: [0; 32],
         }
     }
 
@@ -1232,6 +1252,7 @@ impl Decoder {
             synth: @each Synth::new(),
             clock: None,
             spent: [0; STAGES],
+            bands: [0; 32],
         })
     }
 
@@ -1248,6 +1269,33 @@ impl Decoder {
     #[must_use]
     pub const fn spent(&self) -> [u32; STAGES] {
         self.spent
+    }
+
+    /// The last frame's meters: [`BARS`]' eight bars, each 0 (silent) to
+    /// 15 (a full-scale tone), on a log scale (3 dB a step, as a hi-fi's
+    /// level meter), the higher bars lifted for music's falling spectrum.
+    /// Integers only: the level is the mean's bit length and its next bit.
+    #[must_use]
+    pub fn meters(&self) -> [u8; 8] {
+        let mut out = [0u8; 8];
+        for (k, o) in out.iter_mut().enumerate() {
+            let (a, b) = (BARS[k], BARS[k + 1]);
+            let sum: u32 = self.bands[a..b].iter().fold(0, |s, &v| s.saturating_add(v));
+            // the bar's mean over its subbands, its bits as the level
+            let mean = sum / (b - a) as u32;
+            let bits = 32 - mean.leading_zeros();
+            // half steps of the bit length (3 dB): the bit under the top
+            let half = bits >= 2 && mean >> (bits - 2) & 1 == 1;
+            let steps = 2 * bits + u32::from(half);
+            *o = (steps + LIFT[k]).saturating_sub(FLOOR).min(15) as u8;
+        }
+        out
+    }
+
+    /// The last frame's raw subband loudnesses (for fitting the meters).
+    #[must_use]
+    pub const fn bands(&self) -> [u32; 32] {
+        self.bands
     }
 
     /// Back to a stream's start (a seek, or a new song).
@@ -1273,7 +1321,9 @@ impl Decoder {
             synth,
             clock,
             spent,
+            bands,
         } = self;
+        *bands = [0; 32];
         // the clock read at each stage's end, its time added to the stage
         let clock = *clock;
         let mut was = clock.map_or(0, |c| c());
@@ -1328,6 +1378,13 @@ impl Decoder {
                     nonzero[0].max(nonzero[1])
                 };
                 hybrid(g, &mut xr[ch], &mut overlap[ch], live);
+                // the meters' loudness, subband by subband (18 samples each)
+                for (b, sb) in bands.iter_mut().zip(xr[ch].as_chunks::<18>().0) {
+                    let sum = sb
+                        .iter()
+                        .fold(0u32, |a, &v| a.saturating_add(v.unsigned_abs() >> 12));
+                    *b = b.saturating_add(sum);
+                }
                 mark(3);
                 synth[ch].granule(&xr[ch], &mut pcm[ch][gr * 576..]);
                 mark(4);
@@ -2206,5 +2263,48 @@ mod tests {
         assert!(got[..111].iter().all(|&b| b == 18));
         assert!(got[111..511].iter().all(|&b| b == 19) && got[511..].iter().all(|&b| b == 99));
         assert!(r.frame(522, &[0; 10]).is_none(), "past what is kept");
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    extern crate std;
+    use std::boxed::Box;
+
+    /// R708: the meters read the decoder's own subbands. The bench's
+    /// second (LAME, our test signal) lights its bars across the scale,
+    /// never all pinned at the top or all dark; silence reads 0.
+    #[test]
+    fn the_meters_read_the_subbands_across_their_scale() {
+        let mut d = Box::new(super::Decoder::new());
+        let mut pcm = Box::new([[0i16; 1152]; 2]);
+        let bytes = super::vector::BENCH;
+        let mut at = super::id3v2_len(bytes);
+        let (mut lo, mut hi) = ([15u8; 8], [0u8; 8]);
+        while let Some((start, h)) = super::find_frame(bytes, at) {
+            let end = (start + h.len()).min(bytes.len());
+            if d.frame(&bytes[start..end], &mut pcm).is_some() {
+                let m = d.meters();
+                std::println!("{m:?} {:?}", &d.bands()[..16]);
+                for k in 0..8 {
+                    lo[k] = lo[k].min(m[k]);
+                    hi[k] = hi[k].max(m[k]);
+                }
+            }
+            at = end;
+        }
+        std::println!("lo {lo:?} hi {hi:?}");
+        // the bench's tones light their bars high, its noise floor's low
+        assert!(
+            hi.iter().any(|&v| v >= 12),
+            "a tone's bar rises high: {hi:?}"
+        );
+        assert!(
+            lo.iter().any(|&v| v <= 2),
+            "the noise floor's bars stay low: {lo:?}"
+        );
+        assert!(lo.iter().any(|&v| v < 15), "never all pinned");
+        d.reset();
+        assert_eq!(super::Decoder::new().meters(), [0; 8], "silence reads 0");
     }
 }

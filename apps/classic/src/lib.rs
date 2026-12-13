@@ -264,6 +264,9 @@ pub enum Arrange {
 enum HomeHit {
     Wall,
     Widget,
+    /// The "now playing" line's key (0 Back, 1 Play or Pause, 2 Next) or
+    /// the line itself (3).
+    Now(u8),
     /// The icon at this place in the order.
     Icon(u8),
     /// A menu's row.
@@ -401,6 +404,8 @@ pub struct Classic {
     asking: Option<u8>,
     /// Packs the card hasn't got (asked once).
     missing: u8,
+    /// The "now playing" line (R708), shown while a song plays.
+    now: music::Now,
 }
 
 /// The home's window (between the bars).
@@ -535,6 +540,7 @@ impl Classic {
             wx_pic: None,
             asking: None,
             missing: 0,
+            now: music::Now::new(),
         }
     }
 
@@ -564,9 +570,21 @@ impl Classic {
         }
     }
 
+    /// The "now playing" line's rectangle in content rows, under the
+    /// weather widget, while a song plays.
+    fn now_rect(&self) -> Option<Rect> {
+        let top = self.widget_rect().map_or(10, |r| r.y + r.h + 8);
+        self.now
+            .shown()
+            .then(|| Rect::new(12, top, 456, music::LINE_H))
+    }
+
     /// The icons' top in content rows.
     fn icons_top(&self) -> u16 {
-        self.widget_rect().map_or(10, |r| r.y + r.h + 12)
+        match self.now_rect() {
+            Some(r) => r.y + r.h + 12,
+            None => self.widget_rect().map_or(10, |r| r.y + r.h + 12),
+        }
     }
 
     /// Icon place `k`'s cell in content rows.
@@ -1435,6 +1453,12 @@ impl Classic {
     fn tap(&mut self, h: HomeHit) -> Reply {
         match h {
             HomeHit::Widget => Reply::Open(Place::Weather),
+            // the line opens the Music page; its keys are the player's
+            HomeHit::Now(3) => Reply::Open(Place::Ring(2)),
+            HomeHit::Now(k) => {
+                self.now.press(k);
+                Reply::Redraw
+            }
             HomeHit::Icon(k) => match self.order.get(usize::from(k)) {
                 Some(&id) if k < self.n => self.open(id),
                 _ => Reply::Nothing,
@@ -1566,6 +1590,11 @@ impl Classic {
         let at = |r: Rect| Rect::new(r.x, r.y + VIEW.y, r.w, r.h);
         if let Some(w) = self.widget_rect() {
             out[n] = (at(w), HomeHit::Widget);
+            n += 1;
+        }
+        if let Some(r) = self.now_rect() {
+            // the line as one stop for the D-pad: centre opens Music
+            out[n] = (at(r), HomeHit::Now(3));
             n += 1;
         }
         for k in 0..self.n {
@@ -1843,6 +1872,16 @@ impl Home for Classic {
         let outer = self.list.window(f, VIEW);
         let top = i32::from(VIEW.y) - self.list.offset();
         self.widget_draw(f, cx, top);
+        // the player asked again whenever the desktop is drawn (a song
+        // started from the Music page shows up on the way back)
+        self.now.refresh();
+        if let Some(r) = self.now_rect() {
+            for (h, k) in self.now.draw(f, cx, r, top + i32::from(r.y)) {
+                if h.w > 0 {
+                    self.hits.add(h.intersect(&VIEW), HomeHit::Now(k));
+                }
+            }
+        }
         if self.moving.is_some() {
             // The grid while an icon is carried (Align to grid).
             let (w, h) = self.cell_wh();
@@ -1884,7 +1923,15 @@ impl Home for Classic {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         match e {
             Event::Key(k) => self.home_key(k),
-            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
+            Event::Tick => {
+                // the line's record and meters, beside any scroll's motion
+                let moving = self.now.shown() && self.now.tick();
+                match self.home_pen(e, cx) {
+                    Reply::Nothing | Reply::Redraw if moving => Reply::Animate,
+                    r => r,
+                }
+            }
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } => {
                 self.home_pen(e, cx)
             }
             _ => Reply::Nothing,
@@ -2257,10 +2304,12 @@ impl Home for Classic {
     }
 
     fn card_ask(&mut self) -> Option<NetAsk> {
-        if self.asking.is_some() {
+        if self.asking.is_some() || self.now.asked() {
             return None;
         }
-        let s = self.next_pack()?;
+        let Some(s) = self.next_pack() else {
+            return self.now.ask();
+        };
         self.asking = Some(s);
         let stem = if s == 3 {
             WX_PACK
@@ -2274,6 +2323,17 @@ impl Home for Classic {
     }
 
     fn card_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        if self.now.asked() {
+            let shown = self.now.shown();
+            return match self.now.answer(ok, body, cx) {
+                // a song begun: the record turns
+                (_, true) => Reply::Animate,
+                (true, false) => Reply::Redraw,
+                // the line went with its song: the icons move up
+                _ if shown != self.now.shown() => Reply::Redraw,
+                _ => Reply::Nothing,
+            };
+        }
         let Some(s) = self.asking.take() else {
             return Reply::Nothing;
         };
@@ -2373,6 +2433,8 @@ fn lerp(a: Argb, b: Argb, k: u32) -> Argb {
     };
     ch(24) | ch(16) | ch(8) | ch(0)
 }
+
+pub mod music;
 
 #[cfg(test)]
 mod tests;
