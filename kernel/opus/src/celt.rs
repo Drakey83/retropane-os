@@ -1233,7 +1233,10 @@ impl Celt {
 
     /// The de-emphasis into 16-bit samples, `n` per channel from each
     /// channel's newest frame, interleaved by `cc` into `out`.
-    pub fn deemphasis(&mut self, arena: &[i32], n: usize, cc: usize, out: &mut [i32]) {
+    /// The last frame's `n` samples de-emphasized into `arena[out..]`,
+    /// interleaved by `cc`, written or (a hybrid frame's upper bands over
+    /// SILK) added.
+    pub fn deemphasis(&mut self, arena: &mut [i32], n: usize, cc: usize, out: usize, add: bool) {
         const COEF: i64 = 27853; // 0.85000610 in Q15
         for c in 0..cc {
             let o = at::SYN + c * SYN_LEN + DEC_BUF - n;
@@ -1242,10 +1245,19 @@ impl Celt {
                 let tmp = arena[o + j].saturating_add(m);
                 m = ((COEF * i64::from(tmp) + (1 << 14)) >> 15) as i32;
                 let s = (tmp + 128) >> 8;
-                out[j * cc + c] = s.clamp(-32768, 32767);
+                let d = &mut arena[out + j * cc + c];
+                // kept to twice full scale: the soft clip after bends it in
+                *d = if add { *d + s } else { s }.clamp(-65536, 65536);
             }
             self.preemph[c] = m;
         }
+    }
+
+    /// The window's square at `i` of the 2.5 ms overlap, Q31 (Opus'
+    /// cross-fades between modes, RFC 6716 4.5.1.3).
+    pub fn fade_weight(arena: &[i32], i: usize) -> i64 {
+        let w = i64::from(arena[at::WIN + i]);
+        (w * w) >> 31
     }
 
     fn coarse_energy(

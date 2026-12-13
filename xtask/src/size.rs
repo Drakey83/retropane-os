@@ -1191,8 +1191,13 @@ pub const BUDGETS: &[Budget] = &[
         // mixed-radix FFT for CELT's 60 to 480-point transforms, the
         // player's Opus heads, pre-skip, pre-roll and seek; every state
         // and buffer in FLAC's block (zeroed RAM unchanged); 1,979,896 B
-        // measured (+43.2 KB).
-        max_load: 1934 * 1024,
+        // measured (+43.2 KB). 1969 KiB the same day (R758, Claude's
+        // call): Opus' SILK and hybrid layers (SILK's symbols and its
+        // 60 tables, its LPC path, LTP and LPC synthesis, mid-side stereo,
+        // the resampler to 48 kHz; hybrid, redundancy, the soft clip),
+        // each channel's history in the arena after CELT's (zeroed RAM
+        // unchanged); 2,015,948 B measured (+36.1 KB).
+        max_load: 1969 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

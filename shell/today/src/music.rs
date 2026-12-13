@@ -2828,6 +2828,18 @@ mod tests {
                 &include_bytes!("../../../kernel/opus/data/celt10-clicks-mono.pcm")[..],
                 1,
             ),
+            (
+                "SILK stereo, 60 ms",
+                &include_bytes!("../../../kernel/opus/data/silk-wb-stereo-60ms.opus")[..],
+                &include_bytes!("../../../kernel/opus/data/silk-wb-stereo-60ms.pcm")[..],
+                2,
+            ),
+            (
+                "hybrid and CELT",
+                &include_bytes!("../../../kernel/opus/data/audio-clicks-60ms.opus")[..],
+                &include_bytes!("../../../kernel/opus/data/audio-clicks-60ms.pcm")[..],
+                1,
+            ),
         ] {
             let (want, _) = played(&wav16(want, ch, 48_000), 4096, 1152);
             for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {

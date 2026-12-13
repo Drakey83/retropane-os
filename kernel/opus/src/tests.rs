@@ -162,3 +162,111 @@ fn every_celt_stream_is_libopus_decode() {
     assert!(!bad, "{report}");
     std::eprintln!("{report}");
 }
+
+const SILK_HYBRID: [(&str, &[u8], &[u8]); 11] = [
+    (
+        "voip-tones-mono-12k",
+        include_bytes!("../data/voip-tones-mono-12k.opus"),
+        include_bytes!("../data/voip-tones-mono-12k.pcm"),
+    ),
+    (
+        "audio-music-32k",
+        include_bytes!("../data/audio-music-32k.opus"),
+        include_bytes!("../data/audio-music-32k.pcm"),
+    ),
+    (
+        "audio-clicks-60ms",
+        include_bytes!("../data/audio-clicks-60ms.opus"),
+        include_bytes!("../data/audio-clicks-60ms.pcm"),
+    ),
+    (
+        "audio-music-96k",
+        include_bytes!("../data/audio-music-96k.opus"),
+        include_bytes!("../data/audio-music-96k.pcm"),
+    ),
+    (
+        "silk-wb-stereo-24k",
+        include_bytes!("../data/silk-wb-stereo-24k.opus"),
+        include_bytes!("../data/silk-wb-stereo-24k.pcm"),
+    ),
+    (
+        "silk-wb-stereo-60ms",
+        include_bytes!("../data/silk-wb-stereo-60ms.opus"),
+        include_bytes!("../data/silk-wb-stereo-60ms.pcm"),
+    ),
+    (
+        "silk-mb-40ms",
+        include_bytes!("../data/silk-mb-40ms.opus"),
+        include_bytes!("../data/silk-mb-40ms.pcm"),
+    ),
+    (
+        "voip-noise-nb-60ms",
+        include_bytes!("../data/voip-noise-nb-60ms.opus"),
+        include_bytes!("../data/voip-noise-nb-60ms.pcm"),
+    ),
+    (
+        "voip-tones-wb-40ms",
+        include_bytes!("../data/voip-tones-wb-40ms.opus"),
+        include_bytes!("../data/voip-tones-wb-40ms.pcm"),
+    ),
+    (
+        "voip-music-stereo-10ms",
+        include_bytes!("../data/voip-music-stereo-10ms.opus"),
+        include_bytes!("../data/voip-music-stereo-10ms.pcm"),
+    ),
+    (
+        "audio-switch-28k",
+        include_bytes!("../data/audio-switch-28k.opus"),
+        include_bytes!("../data/audio-switch-28k.pcm"),
+    ),
+];
+
+/// The modes in a stream's packets (SILK, hybrid, CELT), by TOC.
+fn modes(file: &[u8]) -> [usize; 3] {
+    let (pk, _) = packets(file);
+    let mut m = [0; 3];
+    for p in &pk[2..] {
+        m[match p[0] >> 3 {
+            0..=11 => 0,
+            12..=15 => 1,
+            _ => 2,
+        }] += 1;
+    }
+    m
+}
+
+#[test]
+fn silk_and_hybrid_streams_are_libopus_decode() {
+    let mut report = std::string::String::new();
+    let mut bad = false;
+    for (name, file, want) in SILK_HYBRID {
+        let want = pcm(want);
+        let (got, _) = decode(file);
+        assert_eq!(got.len(), want.len(), "{name}");
+        let mut worst = 0i32;
+        let mut first_bad = None;
+        for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            let e = (i32::from(g) - i32::from(w)).abs();
+            if e > 2 && first_bad.is_none() {
+                first_bad = Some(i);
+            }
+            worst = worst.max(e);
+        }
+        let ww: f64 = want.iter().map(|&w| f64::from(w).powi(2)).sum();
+        let noise: f64 = got
+            .iter()
+            .zip(&want)
+            .map(|(&g, &w)| (f64::from(g) - f64::from(w)).powi(2))
+            .sum();
+        let snr = 10.0 * (ww / noise.max(1e-9)).log10();
+        report += &std::format!(
+            "{name} {:?}: worst {worst}, snr {snr:.1} dB, first >2 at {first_bad:?}\n",
+            modes(file)
+        );
+        // our CELT's own fixed point drifts with the level: the stream of
+        // white noise at full scale reaches 3 steps (-81 dB)
+        bad |= worst > if name == "audio-switch-28k" { 3 } else { 2 };
+    }
+    std::eprintln!("{report}");
+    assert!(!bad, "{report}");
+}

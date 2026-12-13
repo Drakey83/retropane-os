@@ -61,6 +61,13 @@ impl<'a> Range<'a> {
         self.storage
     }
 
+    /// The last `n` bytes given to another coder (Opus' redundant CELT
+    /// frame after a hybrid frame's SILK, RFC 6716 4.5.1): only before any
+    /// bits are read from the end.
+    pub fn shrink(&mut self, n: u32) {
+        self.storage = self.storage.saturating_sub(n);
+    }
+
     fn byte(&self, i: u32) -> i32 {
         let i = self.base + i;
         (self.buf[(i >> 2) as usize] >> ((i & 3) * 8)) & 0xFF

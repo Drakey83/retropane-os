@@ -21,18 +21,28 @@
 //! - **Proven** against libopus' own decode of libopus' streams (tests):
 //!   every CELT frame size, mono and stereo, narrow to full band.
 //!
+//! - **SILK and hybrid** (`silk.rs`): voice and low-rate frames, the
+//!   standard's symbols and its bit-exact LPC path, libopus' reconstruction
+//!   and resampler; a hybrid frame's CELT from band 17 laid over SILK; the
+//!   redundant 5 ms CELT frames at mode switches cross-faded in.
+//!
 //! Refused (`Bad::Refused`): more than two channels (a mapping family's
-//! multistream), and for now SILK and hybrid frames (C122).
+//! multistream). Not yet as libopus (C122): a mode switch with no
+//! redundant frame plays the new mode at once where libopus bridges 2.5 ms
+//! with its loss concealment.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 mod celt;
 mod range;
+mod silk;
+mod silk_tables;
 mod tables;
 
 use celt::{Celt, Frame, at};
 use range::Range;
+use silk::{Call, Silk};
 
 /// Why a packet or header was not decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +57,24 @@ pub enum Bad {
 pub const MAX_CH: usize = 2;
 /// Samples per channel a packet can hold at most (120 ms at 48 kHz).
 pub const MAX_PACKET: usize = 5760;
-/// The decoded samples (one word each, interleaved), then the packet's
-/// bytes (four to a word).
+/// The decoded samples (one word each, interleaved), SILK's history, a
+/// redundant 5 ms CELT frame, then the packet's bytes (four to a word),
+/// last so the rest can be lent while a range decoder reads it.
 const PCM: usize = at::END;
-const PKT: usize = PCM + MAX_CH * MAX_PACKET;
+const SILK: usize = PCM + MAX_CH * MAX_PACKET;
+const REDUN: usize = SILK + silk::WORDS;
+const PKT: usize = REDUN + MAX_CH * 240;
 /// The longest packet taken: 510 kb/s for 120 ms.
 const PKT_BYTES: usize = 7680;
+
+/// The three coding modes (RFC 6716 3.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    None,
+    Silk,
+    Hybrid,
+    Celt,
+}
 /// Words of the player's arena the decoder needs.
 pub const ARENA: usize = PKT + PKT_BYTES / 4;
 
@@ -63,7 +85,15 @@ pub struct Decoder {
     pre_skip: u32,
     /// The header's output gain as 2^(e / 2^16), and its factor in Q14.
     gain: i32,
+    /// The soft clip's last bend per channel, carried into the next packet
+    /// while its half-wave lasts.
+    declip: [i64; 2],
     celt: Celt,
+    silk: Silk,
+    /// The last frame's mode, and whether it ended in a redundant CELT
+    /// frame (RFC 6716 4.5).
+    prev_mode: Mode,
+    prev_redundancy: bool,
     /// Samples per channel the last packet made, and its bytes and length
     /// (for the bit rate).
     made: usize,
@@ -85,7 +115,11 @@ impl Decoder {
             channels: 0,
             pre_skip: 0,
             gain: 1 << 14,
+            declip: [0; 2],
             celt: Celt::new(),
+            silk: Silk::new(),
+            prev_mode: Mode::None,
+            prev_redundancy: false,
             made: 0,
             bytes: 0,
             samples: 0,
@@ -128,6 +162,12 @@ impl Decoder {
     /// After a seek: the decoder's memory of the frames before cleared.
     pub fn reset(&mut self, arena: &mut [i32]) {
         self.celt.reset(arena);
+        if arena.len() >= ARENA {
+            self.silk.reset(arena, SILK);
+        }
+        self.prev_mode = Mode::None;
+        self.prev_redundancy = false;
+        self.declip = [0; 2];
     }
 
     /// Samples per channel of a packet, from its first two bytes.
@@ -193,8 +233,7 @@ impl Decoder {
             return Err(Bad::Broken);
         }
         self.celt.make_tables(arena);
-        let (work, rest) = arena.split_at_mut(PCM);
-        let (pcm, pkt) = rest.split_at_mut(PKT - PCM);
+        let (main, pkt) = arena.split_at_mut(PKT);
         // the pieces into the arena, four bytes to a word
         let mut len = 0usize;
         for p in parts {
@@ -301,51 +340,252 @@ impl Decoder {
             return Err(Bad::Broken);
         }
         let config = toc >> 3;
-        if config < 16 {
-            return Err(Bad::Refused);
-        }
+        let (mode, bw) = match config {
+            0..=11 => (Mode::Silk, usize::from(config / 4)),
+            12..=15 => (Mode::Hybrid, 3 + usize::from((config - 12) / 2)),
+            _ => (Mode::Celt, [0, 2, 3, 4][usize::from((config - 16) / 4)]),
+        };
         let stream_c = if toc & 4 != 0 { 2 } else { 1 };
-        let bw_end = [13, 17, 19, 21][usize::from((config - 16) / 4)];
-        let cc = self.channels;
         let mut off = at_;
         for (k, &sz) in sizes.iter().enumerate().take(count) {
-            let f = Frame {
-                start: 0,
-                end: bw_end,
-                c: stream_c,
-                cc,
-                n: per,
-            };
-            let mut ec = Range::new(pkt, off as u32, sz as u32);
-            self.celt.decode(work, &mut ec, &f);
-            self.celt
-                .deemphasis(work, per, cc, &mut pcm[k * per * cc..(k + 1) * per * cc]);
+            let out = PCM + k * per * self.channels;
+            self.frame(main, pkt, off, sz, mode, bw, per, stream_c, out);
             off += sz;
         }
         self.made = per * count;
+        let n = self.made * self.channels;
+        if self.gain != 1 << 14 {
+            for v in &mut main[PCM..PCM + n] {
+                *v = ((i64::from(*v) * i64::from(self.gain) + (1 << 13)) >> 14) as i32;
+            }
+        }
+        soft_clip(&mut main[PCM..PCM + n], self.channels, &mut self.declip);
         self.bytes += len as u64;
         self.samples += self.made as u64;
         Ok(self.made)
     }
 
     /// `n` samples per channel from sample `from` of the last packet into
-    /// `out`, the header's output gain applied.
+    /// `out`.
     pub fn out16(&self, arena: &[i32], from: usize, out: &mut [[i16; 1152]; 2], n: usize) {
         let cc = self.channels.max(1);
         let n = n.min(self.made.saturating_sub(from)).min(1152);
         for j in 0..n {
             for c in 0..cc {
-                let v = arena[PCM + (from + j) * cc + c];
-                let v = if self.gain == 1 << 14 {
-                    v
-                } else {
-                    (v * self.gain + (1 << 13)) >> 14
-                };
-                out[c][j] = v.clamp(-32768, 32767) as i16;
+                out[c][j] = arena[PCM + (from + j) * cc + c].clamp(-32768, 32767) as i16;
             }
             if cc == 1 {
                 out[1][j] = out[0][j];
             }
+        }
+    }
+}
+
+impl Decoder {
+    /// One Opus frame of `n` samples per channel from the packet's bytes
+    /// `off..off + len` into `main[out..]` (libopus' `opus_decode_frame`).
+    #[allow(clippy::too_many_arguments)]
+    fn frame(
+        &mut self,
+        main: &mut [i32],
+        pkt: &[i32],
+        off: usize,
+        len: usize,
+        mode: Mode,
+        bw: usize,
+        n: usize,
+        sc: usize,
+        out: usize,
+    ) {
+        const F20: usize = 960;
+        const F5: usize = 240;
+        const F2_5: usize = 120;
+        let cc = self.channels;
+        let end = [13, 17, 17, 19, 21][bw];
+        // an empty SILK or hybrid frame (a gap the encoder left): quiet
+        if len <= 1 && mode != Mode::Celt {
+            main[out..out + n * cc].fill(0);
+            return;
+        }
+        let mut len = len;
+        let mut ec = Range::new(pkt, off as u32, len as u32);
+        if mode != Mode::Celt {
+            if self.prev_mode == Mode::Celt {
+                self.silk.reset(main, SILK);
+            }
+            let khz = [8, 12, 16, 16, 16][bw];
+            let mut done = 0;
+            while done < n {
+                let call = Call {
+                    khz,
+                    ms: n / 48,
+                    stream_c: sc,
+                    api_c: cc,
+                    first: done == 0,
+                };
+                done += self
+                    .silk
+                    .decode(main, SILK, &mut ec, &call, out + done * cc);
+            }
+        }
+        // a redundant CELT frame after SILK's bits (RFC 6716 4.5.1)
+        let mut redundancy = false;
+        let mut celt_to_silk = false;
+        let mut red = 0usize;
+        let hybrid = i32::from(mode == Mode::Hybrid);
+        if mode != Mode::Celt && ec.tell() + 17 + 20 * hybrid <= 8 * len as i32 {
+            redundancy = mode == Mode::Silk || ec.bit_logp(12);
+            if redundancy {
+                celt_to_silk = ec.bit_logp(1);
+                red = if mode == Mode::Hybrid {
+                    ec.uint(256) as usize + 2
+                } else {
+                    len.saturating_sub(((ec.tell() + 7) >> 3) as usize)
+                };
+                if red > len || (len - red) * 8 < ec.tell() as usize {
+                    red = 0;
+                    redundancy = false;
+                } else {
+                    len -= red;
+                }
+                ec.shrink(red as u32);
+            }
+        }
+        let start = if mode == Mode::Celt { 0 } else { 17 };
+        let fr = |start: usize, n: usize| Frame {
+            start,
+            end,
+            c: sc,
+            cc,
+            n,
+        };
+        if redundancy && celt_to_silk {
+            let mut rc = Range::new(pkt, (off + len) as u32, red as u32);
+            self.celt.decode(main, &mut rc, &fr(0, F5));
+            self.celt.deemphasis(main, F5, cc, REDUN, false);
+        }
+        if mode != Mode::Silk {
+            if mode != self.prev_mode && self.prev_mode != Mode::None && !self.prev_redundancy {
+                self.celt.reset(main);
+            }
+            let cn = n.min(F20);
+            self.celt.decode(main, &mut ec, &fr(start, cn));
+            self.celt
+                .deemphasis(main, cn, cc, out, mode == Mode::Hybrid);
+        } else if self.prev_mode == Mode::Hybrid
+            && !(redundancy && celt_to_silk && self.prev_redundancy)
+        {
+            // the CELT layer's tail let out by a silent frame
+            let quiet = [0xFFFF_i32];
+            let mut rs = Range::new(&quiet, 0, 2);
+            self.celt.decode(main, &mut rs, &fr(0, F2_5));
+            self.celt.deemphasis(main, F2_5, cc, out, true);
+        }
+        if redundancy && !celt_to_silk {
+            self.celt.reset(main);
+            let mut rc = Range::new(pkt, (off + len) as u32, red as u32);
+            self.celt.decode(main, &mut rc, &fr(0, F5));
+            self.celt.deemphasis(main, F5, cc, REDUN, false);
+            let at = out + (n - F2_5) * cc;
+            fade(main, at, REDUN + F2_5 * cc, at, cc);
+        }
+        if redundancy && celt_to_silk {
+            main.copy_within(REDUN..REDUN + F2_5 * cc, out);
+            fade(
+                main,
+                REDUN + F2_5 * cc,
+                out + F2_5 * cc,
+                out + F2_5 * cc,
+                cc,
+            );
+        }
+        self.prev_mode = mode;
+        self.prev_redundancy = redundancy && !celt_to_silk;
+    }
+}
+
+/// Samples past full scale bent back under it (libopus'
+/// `opus_pcm_soft_clip`, in integers): each half-wave holding one gets
+/// x + a x^2 with `a` set so its peak lands exactly at full scale, a
+/// smooth curve where a hard clip would square the top off and spray
+/// harmonics. `a` is Q32 of 1/32768 units (a x^2 >> 47).
+fn soft_clip(x: &mut [i32], cc: usize, mem: &mut [i64; 2]) {
+    const ONE: i64 = 32768;
+    let n = x.len() / cc;
+    for v in x.iter_mut() {
+        *v = (*v).clamp(-2 * ONE as i32, 2 * ONE as i32);
+    }
+    let bend = |v: i32, a: i64| {
+        let v = i64::from(v);
+        (v + ((a * v * v + (1 << 46)) >> 47)) as i32
+    };
+    for (c, m) in mem.iter_mut().enumerate().take(cc) {
+        let at = |i: usize| i * cc + c;
+        let mut a = *m;
+        // the last packet's half-wave, to its end
+        for i in 0..n {
+            if i64::from(x[at(i)]) * a >= 0 {
+                break;
+            }
+            x[at(i)] = bend(x[at(i)], a);
+        }
+        let mut curr = 0;
+        let x0 = x[at(0)];
+        loop {
+            let Some(i) = (curr..n).find(|&i| i64::from(x[at(i)]).abs() > ONE) else {
+                a = 0;
+                break;
+            };
+            let xi = i64::from(x[at(i)]);
+            let (mut start, mut end, mut peak, mut max) = (i, i, i, xi.abs());
+            while start > 0 && xi * i64::from(x[at(start - 1)]) >= 0 {
+                start -= 1;
+            }
+            while end < n && xi * i64::from(x[at(end)]) >= 0 {
+                let v = i64::from(x[at(end)]).abs();
+                if v > max {
+                    max = v;
+                    peak = end;
+                }
+                end += 1;
+            }
+            let special = start == 0 && xi * i64::from(x[at(0)]) >= 0;
+            a = (((max - ONE) * ONE) << 32) / (max * max);
+            if xi > 0 {
+                a = -a;
+            }
+            for k in start..end {
+                x[at(k)] = bend(x[at(k)], a);
+            }
+            if special && peak >= 2 {
+                // a ramp from the frame's first sample to the peak, so the
+                // bend does not jump where the packet starts
+                let offset0 = i64::from(x0 - x[at(0)]);
+                for k in curr..peak {
+                    let off = offset0 - offset0 * (k - curr + 1) as i64 / peak as i64;
+                    x[at(k)] = (i64::from(x[at(k)]) + off).clamp(-ONE, ONE) as i32;
+                }
+            }
+            curr = end;
+            if curr == n {
+                break;
+            }
+        }
+        *m = a;
+    }
+}
+
+/// 2.5 ms cross-faded from `a` into `b`, into `out` (libopus'
+/// `smooth_fade`: the window's square as the weight).
+fn fade(main: &mut [i32], a: usize, b: usize, out: usize, cc: usize) {
+    for i in 0..120 {
+        let w = Celt::fade_weight(main, i);
+        for c in 0..cc {
+            let (x, y) = (
+                i64::from(main[a + i * cc + c]),
+                i64::from(main[b + i * cc + c]),
+            );
+            main[out + i * cc + c] = (x + (((y - x) * w) >> 31)) as i32;
         }
     }
 }

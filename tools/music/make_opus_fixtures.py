@@ -31,7 +31,13 @@ MUSIC = (
     "[c][n]amix=inputs=2:normalize=0"
 )
 
-# name, filter graph, channels, application, bitrate, frame ms
+SWITCH = (
+    "sine=f=220:d=1.2,volume=0.5,aformat=channel_layouts=stereo[a];"
+    "anoisesrc=d=1.2:c=white:seed=9:a=0.5,aformat=channel_layouts=stereo[b];"
+    "[a][b]concat=n=2:v=0:a=1,asplit[x][y];[x][y]amix=inputs=2:normalize=0"
+)
+
+# name, filter graph, channels, application, bitrate, frame ms[, cutoff]
 STREAMS = [
     ("celt20-music-128k", MUSIC, 2, "lowdelay", "128k", "20"),
     ("celt20-noise-48k", NOISE, 2, "lowdelay", "48k", "20"),
@@ -43,18 +49,31 @@ STREAMS = [
     ("audio-music-32k", MUSIC, 2, "audio", "32k", "20"),
     ("voip-tones-mono-12k", TONES, 1, "voip", "12k", "20"),
     ("audio-clicks-60ms", CLICKS, 1, "audio", "24k", "60"),
+    # SILK's other shapes: stereo (mid-side), 40 and 60 ms (two and three
+    # frames a packet), 10 ms, narrow and medium band
+    ("silk-wb-stereo-24k", MUSIC, 2, "voip", "24k", "20", "8000"),
+    ("silk-wb-stereo-60ms", MUSIC, 2, "voip", "20k", "60", "8000"),
+    ("silk-mb-40ms", TONES, 1, "voip", "10k", "40", "6000"),
+    ("voip-noise-nb-60ms", NOISE, 1, "voip", "6k", "60"),
+    ("voip-tones-wb-40ms", TONES, 1, "voip", "9k", "40"),
+    ("voip-music-stereo-10ms", MUSIC, 2, "voip", "24k", "10"),
+    # a song whose sound changes under a rate on the modes' borders, so
+    # libopus moves between them (its redundant frames at the switches)
+    ("audio-switch-28k", SWITCH, 2, "audio", "28k", "20"),
 ]
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, graph, ch, app, rate, ms in STREAMS:
+    for name, graph, ch, app, rate, ms, *cutoff in STREAMS:
+        # a cutoff (Hz) pins libopus' bandwidth: 6000 medium, 8000 wide
+        pin = ["-cutoff", cutoff[0]] if cutoff else []
         opus = OUT / f"{name}.opus"
         pcm = OUT / f"{name}.pcm"
         subprocess.run(
             [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y", "-filter_complex",
              f"{graph},aresample=48000[out]", "-map", "[out]", "-ac", str(ch),
-             "-c:a", "libopus", "-application", app, "-b:a", rate, "-frame_duration", ms,
+             "-c:a", "libopus", "-application", app, "-b:a", rate, "-frame_duration", ms, *pin,
              "-metadata", "title=Tone", "-metadata", "artist=RetroPane",
              "-metadata", "album=Tests", "-metadata", "tracknumber=4", str(opus)],
             check=True,
