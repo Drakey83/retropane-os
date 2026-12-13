@@ -3568,8 +3568,10 @@ impl Shell {
     /// down while it is up, up while it is away.
     fn keys_glyph(&self, f: &mut Frame) {
         let (x, y) = (KEYS.x + (KEYS.w - 30) / 2, KEYS.y + 7);
+        // tinted over the bar, not filled: the theme's text can be
+        // translucent, and a fill would set the wallpaper through it (R755)
         let mut fill = |x: u16, y: u16, w: u16, h: u16| {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(x, y, w, h),
                 color: TEXT,
             });
