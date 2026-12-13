@@ -24,7 +24,23 @@ pub struct Reading {
     pub ma: u32,
 }
 
+/// The least a running X51v's battery can read, mV. Its cell's own
+/// protection opens near 2.5 V and the X51v's supplies drop out well above
+/// that (the lowest reading in the X51v's own run logs so far is 3,509 mV, at
+/// "empty"): under this, the meter was not read (its mux or the touch
+/// chip gave nothing), it is not a battery at that voltage. The emulator's
+/// touch chip answers the meter's input with a constant that reads as
+/// 2,197 mV at 588 mA, which R707 took for an empty battery off the dock
+/// and put the standby face up 3 s after every start (R750).
+pub const LEAST_MV: u32 = 2_700;
+
 impl Reading {
+    /// Whether a battery can read so (not under [`LEAST_MV`]).
+    #[must_use]
+    pub const fn plausible(&self) -> bool {
+        self.mv >= LEAST_MV
+    }
+
     /// On the dock's power: the battery gives nothing.
     #[must_use]
     pub const fn docked(&self) -> bool {
@@ -130,6 +146,16 @@ impl Gauge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_no_battery_can_give_is_not_one() {
+        // the emulator's constant, and nothing at all
+        assert!(!Reading { mv: 2_197, ma: 588 }.plausible());
+        assert!(!Reading { mv: 0, ma: 0 }.plausible());
+        // an empty battery and a full one are both real
+        assert!(Reading { mv: 3_300, ma: 400 }.plausible());
+        assert!(Reading { mv: 4_200, ma: 0 }.plausible());
+    }
 
     /// A meter: the mux's bits, and what each setting reads.
     struct Board {

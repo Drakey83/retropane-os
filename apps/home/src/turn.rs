@@ -1,0 +1,177 @@
+//! The record's label turned (the black-glass Music page, R708; the plan
+//! in docs/research/music-player.md "Only the label turns").
+//!
+//! Iterate, don't imitate (rule 0): a phone player turns its whole disc
+//! picture (a GPU rotation of a big texture each frame, glints and all,
+//! which a real record never does: its light stays where the lamp is).
+//! The grooves look the same at every angle, so ours bakes the vinyl and
+//! its glints once and turns only the label, the album's cover cut round:
+//! [`SIDE`] x [`SIDE`] pixels made each frame by nearest-pixel lookup
+//! through a sine table made offline, integers only (the OS image has no
+//! floats), about 4,100 pixels a frame.
+
+/// The label's side in pixels (a 32-bit picture: [`rp_app::kit`]'s 64 px
+/// class).
+pub const SIDE: usize = 64;
+
+/// sin(i * pi / 128) * 32767 for i in 0..=64: a quarter turn in 64 steps
+/// (computed offline in Python, `round(math.sin(i * math.pi / 128) *
+/// 32767)`), so a whole turn is 256 steps.
+const QUARTER: [i32; 65] = [
+    0, 804, 1608, 2410, 3212, 4011, 4808, 5602, 6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787,
+    21403, 22005, 22594, 23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683,
+    28105, 28510, 28898, 29268, 29621, 29956, 30273, 30571, 30852, 31113, 31356, 31580, 31785,
+    31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757, 32767,
+];
+
+/// sin of `a` 256ths of a turn, times 32767.
+fn sin(a: u8) -> i32 {
+    let i = usize::from(a & 63);
+    match a >> 6 {
+        0 => QUARTER[i],
+        1 => QUARTER[64 - i],
+        2 => -QUARTER[i],
+        _ => -QUARTER[64 - i],
+    }
+}
+
+/// cos of `a` 256ths of a turn, times 32767.
+fn cos(a: u8) -> i32 {
+    sin(a.wrapping_add(64))
+}
+
+/// The label turned `a` 256ths of a turn into `out` ([`SIDE`] x [`SIDE`]
+/// ARGB, rows [`SIDE`] apart), from a square picture `src_side` pixels
+/// across whose pixel (x, y) `src` gives as RGB. Round: outside the
+/// circle see-through, its edge a pixel of soft alpha; darker toward its
+/// rim as if pressed into the vinyl; the spindle's hole in its middle.
+pub fn label(a: u8, src_side: usize, src: impl Fn(usize, usize) -> u32, out: &mut [u32]) {
+    let (s, c) = (sin(a), cos(a));
+    // Coordinates in 16ths of a pixel from the label's middle.
+    let half = (SIDE as i32) * 8;
+    let r2_max = half * half;
+    let hole = half / 11;
+    let rim = half - half * 3 / 40;
+    for (y, row) in out
+        .as_chunks_mut::<SIDE>()
+        .0
+        .iter_mut()
+        .take(SIDE)
+        .enumerate()
+    {
+        let dy = (y as i32) * 16 + 8 - half;
+        for (x, px) in row.iter_mut().enumerate() {
+            let dx = (x as i32) * 16 + 8 - half;
+            let r2 = dx * dx + dy * dy;
+            if r2 >= r2_max || r2 < hole * hole {
+                *px = 0;
+                continue;
+            }
+            // The source pixel under it, turned back.
+            let rx = (dx * c + dy * s) >> 15;
+            let ry = (-dx * s + dy * c) >> 15;
+            let fx = ((rx + half) * src_side as i32 / (2 * half)).clamp(0, src_side as i32 - 1);
+            let fy = ((ry + half) * src_side as i32 / (2 * half)).clamp(0, src_side as i32 - 1);
+            let rgb = src(fx as usize, fy as usize);
+            let r = isqrt(r2 as u32) as i32;
+            // Pressed in: 35% darker over its outer 3/40.
+            let k = 256 - (((r - rim).max(0) * 90) / (half - rim)).min(90);
+            let ch = |v: u32| (((v & 0xFF) as i32 * k) >> 8) as u32;
+            let dark = (ch(rgb >> 16) << 16) | (ch(rgb >> 8) << 8) | ch(rgb);
+            // A pixel of soft edge, outside and round the hole.
+            let edge = (half - r).min(r - hole).clamp(0, 16) as u32;
+            *px = (edge * 255 / 16) << 24 | dark;
+        }
+    }
+}
+
+/// The integer square root (Newton's way from above).
+fn isqrt(n: u32) -> u32 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n;
+    let mut y = x.div_ceil(2);
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+/// An RGB565 pixel as RGB.
+#[must_use]
+pub fn rgb_of_565(p: u16) -> u32 {
+    let (r, g, b) = (
+        u32::from(p >> 11),
+        u32::from((p >> 5) & 63),
+        u32::from(p & 31),
+    );
+    ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    #[test]
+    fn the_sine_table_is_a_whole_turn() {
+        assert_eq!((sin(0), sin(64), sin(128), sin(192)), (0, 32767, 0, -32767));
+        assert_eq!((cos(0), cos(64), cos(128)), (32767, 0, -32767));
+        for a in 0..=255u8 {
+            let (s, c) = (i64::from(sin(a)), i64::from(cos(a)));
+            let one = s * s + c * c;
+            assert!((one - 32767 * 32767).abs() < 32767 * 4, "step {a}");
+        }
+    }
+
+    /// A picture with each quarter its own color: turned, the quarters go
+    /// round with it.
+    #[test]
+    fn the_label_turns_its_picture_and_is_round() {
+        let quarters = |x: usize, y: usize| match (x < 48, y < 48) {
+            (true, true) => 0xFF_00_00,
+            (false, true) => 0x00_FF_00,
+            (true, false) => 0x00_00_FF,
+            (false, false) => 0xFF_FF_FF,
+        };
+        let mut out = vec![0u32; SIDE * SIDE];
+        label(0, 96, quarters, &mut out);
+        let at = |o: &[u32], x: usize, y: usize| o[y * SIDE + x] & 0xFF_FF_FF;
+        // unturned: red top left, green top right
+        assert_eq!(at(&out, 20, 20), 0xFF_00_00);
+        assert_eq!(at(&out, 44, 20), 0x00_FF_00);
+        // round: the corners and the hole see-through, the inside solid
+        assert_eq!(out[0] >> 24, 0);
+        assert_eq!(out[SIDE * SIDE - 1] >> 24, 0);
+        assert_eq!(out[32 * SIDE + 32] >> 24, 0, "the spindle's hole");
+        assert_eq!(out[20 * SIDE + 20] >> 24, 255);
+        // a quarter turn on: what was top left is now top right
+        label(64, 96, quarters, &mut out);
+        assert_eq!(at(&out, 44, 20), 0xFF_00_00);
+        assert_eq!(at(&out, 44, 44), 0x00_FF_00);
+        // a half turn: top left shows the bottom right's white
+        label(128, 96, quarters, &mut out);
+        assert_eq!(at(&out, 20, 20), 0xFF_FF_FF);
+    }
+
+    #[test]
+    fn the_rim_is_pressed_darker() {
+        let mut out = vec![0u32; SIDE * SIDE];
+        label(0, 96, |_, _| 0xC8_C8_C8, &mut out);
+        let mid = out[32 * SIDE + 16] & 0xFF;
+        let rim = out[32 * SIDE] & 0xFF;
+        assert_eq!(mid, 0xC8);
+        assert!(rim < mid * 3 / 4, "rim {rim} mid {mid}");
+    }
+
+    #[test]
+    fn rgb565_widens_to_full_range() {
+        assert_eq!(rgb_of_565(0xFFFF), 0xFF_FF_FF);
+        assert_eq!(rgb_of_565(0), 0);
+        assert_eq!(rgb_of_565(0xF800), 0xFF_00_00);
+    }
+}

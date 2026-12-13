@@ -1395,15 +1395,9 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         // Left alone past the loader's 30 s run limit: an idle image must
         // keep checking in (it slept through it once and the watchdog reset
         // the device). Then it must still be there, unchanged.
-        // 33 s of the guest's time, not 40 (R750): the standby face comes
-        // 60 s after the last input on battery (R136, and the emulated
-        // battery is off its dock), and on a busy PC the guest's clock ran
-        // on past 60 s between the hold's end and the screen's read, so
-        // the check read the clock face (2026-12-12). 3 s past the limit
-        // proves the same thing and leaves 27 s for a slow host.
         guest_hold(
             &mut crate::screen::Monitor::connect(monitor_port())?,
-            33000,
+            40000,
             "today",
         )?;
         until("idle", &want[0])?;

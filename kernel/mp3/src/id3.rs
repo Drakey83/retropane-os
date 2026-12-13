@@ -1,0 +1,964 @@
+//! A song's own words and picture: its title, artist and album, and where
+//! its cover lies in the file (R749, music-player.md "Covers").
+//!
+//! Every file is hostile input (security.md): every size in a tag is
+//! checked against the tag's and the file's ends, the walk is bounded in
+//! frames and in reads, and a damaged tag ends the walk with what was
+//! found so far; never a panic, never a read asked for outside the file.
+//!
+//! Iterate, don't imitate (rule 0): libid3tag and TagLib read the whole
+//! tag into memory and build every frame (a 300 KB cover copied to find a
+//! 10-byte title); Windows Media Player Mobile read only ID3v1's 30
+//! Latin-1 letters. Ours **walks the tag in the file**: the reader asks
+//! for a frame's 10-byte head, steps over what it does not want without
+//! reading it, and takes at most 256 bytes of a text. The picture is
+//! never read here at all: it is handed back as a place and a length, so
+//! the JPEG decoder is fed straight from the card. All of ID3v2.2, 2.3
+//! and 2.4 (their three size rules, 2.4's size written wrongly by one
+//! well-known tagger, the unsynchronisation of a whole tag or one frame,
+//! the four text encodings) and ID3v1 at the file's end, in about a
+//! kilobyte of state.
+
+/// The most bytes of a title, artist or album kept (UTF-8, cut at a
+/// letter's end).
+pub const TEXT: usize = 96;
+
+/// A title, an artist or an album, as UTF-8.
+#[derive(Clone, Copy)]
+pub struct Text {
+    b: [u8; TEXT],
+    n: u8,
+}
+
+impl Text {
+    /// No words.
+    pub const EMPTY: Self = Self { b: [0; TEXT], n: 0 };
+
+    /// The words (UTF-8).
+    #[must_use]
+    pub fn get(&self) -> &[u8] {
+        &self.b[..usize::from(self.n)]
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// `c` added if it fits whole; whether it did.
+    fn push(&mut self, c: char) -> bool {
+        let mut four = [0u8; 4];
+        let s = c.encode_utf8(&mut four).as_bytes();
+        let n = usize::from(self.n);
+        if n + s.len() > TEXT {
+            return false;
+        }
+        self.b[n..n + s.len()].copy_from_slice(s);
+        self.n += s.len() as u8;
+        true
+    }
+
+    /// Spaces and controls at its end dropped.
+    fn trimmed(mut self) -> Self {
+        while self.n > 0 && self.b[usize::from(self.n) - 1] <= b' ' {
+            self.n -= 1;
+        }
+        self
+    }
+}
+
+impl core::fmt::Debug for Text {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(core::str::from_utf8(self.get()).unwrap_or("?"))
+    }
+}
+
+/// What a cover's bytes are, told from their first bytes (never from the
+/// tag's own word for it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// A JPEG file.
+    Jpeg,
+    /// A PNG file.
+    Png,
+}
+
+/// What `magic` (a picture's first bytes) starts.
+#[must_use]
+pub fn kind_of(magic: &[u8]) -> Option<Kind> {
+    if magic.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(Kind::Jpeg)
+    } else if magic.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some(Kind::Png)
+    } else {
+        None
+    }
+}
+
+/// Where a song's cover lies in its file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Cover {
+    /// The picture's first byte in the file.
+    pub at: u64,
+    /// Its bytes as they lie in the file.
+    pub len: u32,
+    /// What it is.
+    pub kind: Kind,
+    /// Whether its bytes are unsynchronised (a zero after every 0xFF: the
+    /// reader takes them out with [`destuff`]).
+    pub unsync: bool,
+}
+
+/// What a song says of itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Tags {
+    /// The song's title.
+    pub title: Text,
+    /// Who plays it (the album's artist when the song names none).
+    pub artist: Text,
+    /// The album.
+    pub album: Text,
+    /// The cover in the file, if it has one: the front cover when there
+    /// are several pictures, else the first.
+    pub cover: Option<Cover>,
+}
+
+impl Tags {
+    /// Nothing known.
+    pub const NONE: Self = Self {
+        title: Text::EMPTY,
+        artist: Text::EMPTY,
+        album: Text::EMPTY,
+        cover: None,
+    };
+}
+
+/// Unsynchronised bytes made plain: `data` copied to `out` (as long)
+/// without the zero that follows each 0xFF; how many bytes came out.
+/// `after_ff` carries the state from piece to piece (false at a
+/// picture's start).
+pub fn destuff(after_ff: &mut bool, data: &[u8], out: &mut [u8]) -> usize {
+    let mut n = 0;
+    for &b in data {
+        if *after_ff && b == 0 {
+            *after_ff = false;
+            continue;
+        }
+        *after_ff = b == 0xFF;
+        if let Some(o) = out.get_mut(n) {
+            *o = b;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The most frames walked and buffer fills made for one file: a tag of
+/// thousands of frames, or megabytes of unsynchronised bytes, is not a
+/// song's tag.
+const FRAMES: u32 = 512;
+const FILLS: u32 = 2048;
+const BUF: usize = 512;
+
+/// The file as the walk reads it: buffered, bounded by the tag's end,
+/// with a whole tag's or a frame's unsynchronisation undone as it goes.
+struct Src<'a> {
+    read: &'a mut dyn FnMut(u64, &mut [u8]) -> usize,
+    /// The next byte's place in the file, and where reading stops.
+    at: u64,
+    end: u64,
+    unsync: bool,
+    ff: bool,
+    buf: [u8; BUF],
+    buf_at: u64,
+    have: usize,
+    fills: u32,
+}
+
+impl Src<'_> {
+    fn raw(&mut self) -> Option<u8> {
+        if self.at >= self.end {
+            return None;
+        }
+        if self.at < self.buf_at || self.at >= self.buf_at + self.have as u64 {
+            if self.fills >= FILLS {
+                return None;
+            }
+            self.fills += 1;
+            let want = (self.end - self.at).min(BUF as u64) as usize;
+            let n = (self.read)(self.at, &mut self.buf[..want]).min(want);
+            if n == 0 {
+                return None;
+            }
+            (self.buf_at, self.have) = (self.at, n);
+        }
+        let b = self.buf[(self.at - self.buf_at) as usize];
+        self.at += 1;
+        Some(b)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        let mut b = self.raw()?;
+        if self.unsync && self.ff && b == 0 {
+            b = self.raw()?;
+        }
+        self.ff = b == 0xFF;
+        Some(b)
+    }
+
+    fn take(&mut self, out: &mut [u8]) -> bool {
+        for o in out {
+            match self.byte() {
+                Some(b) => *o = b,
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// `n` bytes passed by: free when they are plain, read through when
+    /// they are unsynchronised (their count is of the plain bytes).
+    fn skip(&mut self, n: u64) -> bool {
+        if !self.unsync {
+            self.ff = false;
+            self.at = self.at.saturating_add(n);
+            return self.at <= self.end;
+        }
+        for _ in 0..n {
+            if self.byte().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// A frame's body, counted: never more than the frame's own bytes.
+struct Body<'s, 'a> {
+    src: &'s mut Src<'a>,
+    left: u64,
+}
+
+impl Body<'_, '_> {
+    fn byte(&mut self) -> Option<u8> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        self.src.byte()
+    }
+
+    /// A 16-bit unit, big or little end first.
+    fn unit(&mut self, big: bool) -> Option<u16> {
+        let (a, b) = (self.byte()?, self.byte()?);
+        Some(if big {
+            u16::from_be_bytes([a, b])
+        } else {
+            u16::from_le_bytes([a, b])
+        })
+    }
+
+    /// Words in encoding `enc` up to their end (a zero, or the frame's),
+    /// as UTF-8; at most `most` letters are read.
+    fn text(&mut self, enc: u8, most: usize) -> Text {
+        let mut t = Text::EMPTY;
+        match enc {
+            // Latin-1: a byte is its letter
+            0 => {
+                for _ in 0..most {
+                    match self.byte() {
+                        Some(b) if b != 0 => {
+                            t.push(char::from(b));
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            // UTF-8: taken as it is as far as it is well formed
+            3 => {
+                let mut raw = [0u8; TEXT];
+                let mut n = 0;
+                for _ in 0..most {
+                    match self.byte() {
+                        Some(b) if b != 0 => {
+                            if let Some(o) = raw.get_mut(n) {
+                                *o = b;
+                                n += 1;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let good = match core::str::from_utf8(&raw[..n]) {
+                    Ok(s) => s,
+                    Err(e) => core::str::from_utf8(&raw[..e.valid_up_to()]).unwrap_or(""),
+                };
+                for c in good.chars() {
+                    t.push(c);
+                }
+            }
+            // UTF-16: with its byte-order mark (1), or big end first (2)
+            1 | 2 => {
+                let mut big = enc == 2;
+                let mut first = true;
+                let mut high: Option<u16> = None;
+                for _ in 0..most {
+                    let Some(u) = self.unit(big) else { break };
+                    if first && enc == 1 {
+                        first = false;
+                        if u == 0xFFFE {
+                            big = !big;
+                            continue;
+                        }
+                        if u == 0xFEFF {
+                            continue;
+                        }
+                    }
+                    if u == 0 {
+                        break;
+                    }
+                    let c = match (high.take(), u) {
+                        (Some(h), 0xDC00..=0xDFFF) => char::from_u32(
+                            0x1_0000 + ((u32::from(h) - 0xD800) << 10) + (u32::from(u) - 0xDC00),
+                        ),
+                        (_, 0xD800..=0xDBFF) => {
+                            high = Some(u);
+                            continue;
+                        }
+                        (_, _) => char::from_u32(u32::from(u)),
+                    };
+                    t.push(c.unwrap_or('\u{FFFD}'));
+                }
+            }
+            _ => {}
+        }
+        t.trimmed()
+    }
+
+    /// Words passed by to their end (a description nobody shows).
+    fn pass_text(&mut self, enc: u8) {
+        for _ in 0..1024 {
+            let end = if matches!(enc, 1 | 2) {
+                self.unit(true).is_none_or(|u| u == 0)
+            } else {
+                self.byte().is_none_or(|b| b == 0)
+            };
+            if end {
+                break;
+            }
+        }
+    }
+}
+
+/// Whether `id` can be a frame's name (capitals and digits).
+fn named(id: &[u8]) -> bool {
+    id.iter()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+fn syncsafe(b: &[u8]) -> u64 {
+    b.iter().fold(0, |v, &x| (v << 7) | u64::from(x & 0x7F))
+}
+
+fn plain(b: &[u8]) -> u64 {
+    b.iter().fold(0, |v, &x| (v << 8) | u64::from(x))
+}
+
+/// What the file of `size` bytes says of its song. `read(at, out)` fills
+/// `out` with the file's bytes from `at` and says how many it gave (0: no
+/// more, or the card failed); it is asked only for bytes inside the file.
+#[inline(never)]
+pub fn read(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut tags = Tags::NONE;
+    let mut src = Src {
+        read,
+        at: 0,
+        end: size.min(10),
+        unsync: false,
+        ff: false,
+        buf: [0; BUF],
+        buf_at: 0,
+        have: 0,
+        fills: 0,
+    };
+    let mut head = [0u8; 10];
+    if src.take(&mut head) && &head[..3] == b"ID3" && matches!(head[3], 2..=4) {
+        v2(&mut src, &head, size, &mut tags);
+    }
+    v1(&mut src, size, &mut tags);
+    tags
+}
+
+/// The ID3v2 tag walked, its header `head` already read.
+#[inline(never)]
+fn v2(src: &mut Src<'_>, head: &[u8; 10], size: u64, tags: &mut Tags) {
+    let (ver, flags) = (head[3], head[5]);
+    if head[6..10].iter().any(|b| b & 0x80 != 0) {
+        return;
+    }
+    let end = (10 + syncsafe(&head[6..10])).min(size);
+    src.end = end;
+    // The whole tag unsynchronised: in 2.2 and 2.3 the frames' sizes count
+    // the plain bytes; in 2.4 it only says every frame is.
+    let whole = flags & 0x80 != 0;
+    let counted_plain = whole && ver < 4;
+    src.unsync = counted_plain;
+    if ver >= 3 && flags & 0x40 != 0 {
+        // the extended header, stepped over
+        let mut four = [0u8; 4];
+        if !src.take(&mut four) {
+            return;
+        }
+        let more = if ver == 3 {
+            plain(&four)
+        } else {
+            syncsafe(&four).saturating_sub(4)
+        };
+        if !src.skip(more) {
+            return;
+        }
+    }
+    let mut artist_of_album = Text::EMPTY;
+    let mut front = false;
+    for _ in 0..FRAMES {
+        src.unsync = counted_plain;
+        src.end = end;
+        let mut h = [0u8; 10];
+        let hn = if ver == 2 { 6 } else { 10 };
+        if !src.take(&mut h[..hn]) {
+            break;
+        }
+        let idn = if ver == 2 { 3 } else { 4 };
+        let id = [h[0], h[1], h[2], if ver == 2 { b' ' } else { h[3] }];
+        if !named(&h[..idn]) {
+            // padding, or not a tag any more
+            break;
+        }
+        let start = src.at;
+        let mut len = match ver {
+            2 => plain(&h[3..6]),
+            3 => plain(&h[4..8]),
+            _ => {
+                let safe = syncsafe(&h[4..8]);
+                let wide = plain(&h[4..8]);
+                if h[4..8].iter().any(|b| b & 0x80 != 0) {
+                    wide
+                } else if safe != wide
+                    && !follows(src, start + safe, end)
+                    && follows(src, start + wide, end)
+                {
+                    // one well-known tagger wrote 2.4's sizes plain
+                    wide
+                } else {
+                    safe
+                }
+            }
+        };
+        let f1 = if ver == 2 { 0 } else { h[9] };
+        let (packed, own_unsync, extra) = match ver {
+            3 => (f1 & 0xC0 != 0, false, u64::from(f1 & 0x20 != 0)),
+            4 => (
+                f1 & 0x0C != 0,
+                f1 & 0x02 != 0 || whole,
+                u64::from(f1 & 0x40 != 0) + 4 * u64::from(f1 & 0x01 != 0),
+            ),
+            _ => (false, false, 0),
+        };
+        if !counted_plain {
+            if start.saturating_add(len) > end {
+                break;
+            }
+            src.end = start + len;
+        }
+        src.unsync = counted_plain || own_unsync;
+        src.ff = false;
+        let mut body = Body {
+            src: &mut *src,
+            left: len,
+        };
+        let mut picture: Option<(u64, bool)> = None;
+        if !packed && len > extra {
+            for _ in 0..extra {
+                body.byte();
+            }
+            match &id {
+                b"TIT2" | b"TT2 " | b"TPE1" | b"TP1 " | b"TPE2" | b"TP2 " | b"TALB" | b"TAL " => {
+                    let enc = body.byte().unwrap_or(0);
+                    let t = body.text(enc, 256);
+                    let slot = match &id {
+                        b"TIT2" | b"TT2 " => &mut tags.title,
+                        b"TPE1" | b"TP1 " => &mut tags.artist,
+                        b"TPE2" | b"TP2 " => &mut artist_of_album,
+                        _ => &mut tags.album,
+                    };
+                    if slot.is_empty() {
+                        *slot = t;
+                    }
+                }
+                b"APIC" | b"PIC " if !front => {
+                    let enc = body.byte().unwrap_or(0);
+                    if ver == 2 {
+                        // the format's three letters
+                        for _ in 0..3 {
+                            body.byte();
+                        }
+                    } else {
+                        body.pass_text(0);
+                    }
+                    let kind = body.byte().unwrap_or(0);
+                    body.pass_text(enc);
+                    if body.left >= 4 && (kind == 3 || tags.cover.is_none()) {
+                        picture = Some((body.src.at, kind == 3));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The frame's end: by its count of plain bytes, or by its place.
+        let left = body.left;
+        if counted_plain {
+            if !src.skip(left) {
+                len = u64::MAX;
+            }
+        } else {
+            src.at = start + len;
+        }
+        let stuffed = src.unsync;
+        src.unsync = false;
+        src.ff = false;
+        if let Some((at, is_front)) = picture {
+            let span = src.at.min(end).saturating_sub(at);
+            let mut magic = [0u8; 4];
+            let n = (src.read)(at, &mut magic).min(4);
+            if let (Some(kind), Ok(len)) = (kind_of(&magic[..n]), u32::try_from(span)) {
+                tags.cover = Some(Cover {
+                    at,
+                    len,
+                    kind,
+                    unsync: stuffed,
+                });
+                front = is_front;
+            }
+        }
+        if len == u64::MAX {
+            break;
+        }
+    }
+    if tags.artist.is_empty() {
+        tags.artist = artist_of_album;
+    }
+}
+
+/// Whether a frame's head, the padding or the tag's end is at `at`.
+fn follows(src: &mut Src<'_>, at: u64, end: u64) -> bool {
+    if at == end {
+        return true;
+    }
+    if at + 4 > end {
+        return false;
+    }
+    let mut id = [0u8; 4];
+    let n = (src.read)(at, &mut id).min(4);
+    n == 4 && (named(&id) || id == [0; 4])
+}
+
+/// ID3v1's 128 bytes at the file's end, for what the newer tag left
+/// unsaid: 30 Latin-1 letters each.
+#[inline(never)]
+fn v1(src: &mut Src<'_>, size: u64, tags: &mut Tags) {
+    if size < 128 || !(tags.title.is_empty() || tags.artist.is_empty() || tags.album.is_empty()) {
+        return;
+    }
+    let mut t = [0u8; 93];
+    let n = (src.read)(size - 128, &mut t).min(93);
+    if n < 93 || &t[..3] != b"TAG" {
+        return;
+    }
+    for (slot, from) in [
+        (&mut tags.title, &t[3..33]),
+        (&mut tags.artist, &t[33..63]),
+        (&mut tags.album, &t[63..93]),
+    ] {
+        if slot.is_empty() {
+            let mut w = Text::EMPTY;
+            for &b in from.iter().take_while(|b| **b != 0) {
+                w.push(char::from(b));
+            }
+            *slot = w.trimmed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    fn of(file: &[u8]) -> Tags {
+        let mut asked_outside = false;
+        let t = read(file.len() as u64, &mut |at, out| {
+            let at = at as usize;
+            if at + out.len() > file.len() {
+                asked_outside = true;
+            }
+            let n = out.len().min(file.len().saturating_sub(at));
+            out[..n].copy_from_slice(&file[at..at + n]);
+            n
+        });
+        assert!(!asked_outside, "a read was asked for outside the file");
+        t
+    }
+
+    fn safe4(n: usize) -> [u8; 4] {
+        [
+            (n >> 21) as u8 & 0x7F,
+            (n >> 14) as u8 & 0x7F,
+            (n >> 7) as u8 & 0x7F,
+            n as u8 & 0x7F,
+        ]
+    }
+
+    /// A tag of version `ver` holding `frames` (their bytes whole).
+    fn tag(ver: u8, flags: u8, frames: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = frames.concat();
+        let mut t = vec![b'I', b'D', b'3', ver, 0, flags];
+        t.extend(safe4(body.len()));
+        t.extend(body);
+        t
+    }
+
+    fn frame(ver: u8, id: &[u8], flags: [u8; 2], body: &[u8]) -> Vec<u8> {
+        let mut f = id.to_vec();
+        match ver {
+            2 => f.extend(&(body.len() as u32).to_be_bytes()[1..]),
+            3 => f.extend((body.len() as u32).to_be_bytes()),
+            _ => f.extend(safe4(body.len())),
+        }
+        if ver != 2 {
+            f.extend(flags);
+        }
+        f.extend(body);
+        f
+    }
+
+    fn jpeg(n: usize) -> Vec<u8> {
+        let mut p = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        p.extend((0..n - 4).map(|k| (k * 7) as u8));
+        p
+    }
+
+    fn apic(kind: u8, pic: &[u8]) -> Vec<u8> {
+        let mut b = vec![0];
+        b.extend(b"image/jpeg\0");
+        b.push(kind);
+        b.extend(b"front\0");
+        b.extend(pic);
+        b
+    }
+
+    fn words(t: &Text) -> &str {
+        core::str::from_utf8(t.get()).unwrap()
+    }
+
+    #[test]
+    fn a_23_tag_gives_its_words_and_its_cover_with_words_after_the_picture() {
+        // As Windows Media Player writes them: the album first, the
+        // picture in the middle, the artist after it.
+        let pic = jpeg(6416);
+        let mut file = tag(
+            3,
+            0,
+            &[
+                frame(3, b"TALB", [0; 2], b"\0Violator"),
+                frame(3, b"TPE2", [0; 2], b"\0Various"),
+                frame(3, b"TIT2", [0; 2], b"\0Enjoy the Silence\0"),
+                frame(3, b"PRIV", [0; 2], &[7; 138]),
+                frame(3, b"APIC", [0; 2], &apic(3, &pic)),
+                frame(3, b"TPE1", [0; 2], b"\0Depeche Mode"),
+            ],
+        );
+        file.extend([0xFF, 0xFB, 0x90, 0x00]);
+        let t = of(&file);
+        assert_eq!(words(&t.title), "Enjoy the Silence");
+        assert_eq!(
+            words(&t.artist),
+            "Depeche Mode",
+            "the song's artist before the album's"
+        );
+        assert_eq!(words(&t.album), "Violator");
+        let c = t.cover.unwrap();
+        assert_eq!((c.len, c.kind, c.unsync), (6416, Kind::Jpeg, false));
+        assert_eq!(&file[c.at as usize..][..6416], &pic[..]);
+    }
+
+    #[test]
+    fn every_text_encoding_reads_as_utf8() {
+        let utf16 = |s: &str, big: bool, bom: bool| {
+            let mut b = Vec::new();
+            if bom {
+                b.extend(if big { [0xFE, 0xFF] } else { [0xFF, 0xFE] });
+            }
+            for u in s.encode_utf16() {
+                b.extend(if big {
+                    u.to_be_bytes()
+                } else {
+                    u.to_le_bytes()
+                });
+            }
+            b
+        };
+        let name = "Bj\u{f6}rk \u{65e5}\u{672c} \u{1F3B5}";
+        let mut le = vec![1];
+        le.extend(utf16(name, false, true));
+        let mut be = vec![2];
+        be.extend(utf16(name, true, false));
+        let mut u8s = vec![3];
+        u8s.extend(name.as_bytes());
+        let t = of(&tag(
+            4,
+            0,
+            &[
+                frame(4, b"TIT2", [0; 2], &le),
+                frame(4, b"TPE1", [0; 2], &be),
+                frame(4, b"TALB", [0; 2], &u8s),
+            ],
+        ));
+        assert_eq!(
+            (words(&t.title), words(&t.artist), words(&t.album)),
+            (name, name, name)
+        );
+        // Latin-1's high letters, and words longer than are kept cut at a
+        // letter's end.
+        let mut long = vec![0];
+        long.extend([0xE9; 200]);
+        let t = of(&tag(3, 0, &[frame(3, b"TIT2", [0; 2], &long)]));
+        assert_eq!(words(&t.title), "\u{e9}".repeat(TEXT / 2));
+        // UTF-8 that breaks off mid-letter is kept as far as it is good.
+        let t = of(&tag(4, 0, &[frame(4, b"TIT2", [0; 2], b"\x03ab\xE6\x97")]));
+        assert_eq!(words(&t.title), "ab");
+    }
+
+    #[test]
+    fn a_24_tags_sizes_are_read_as_written_right_or_wrong() {
+        let pic = jpeg(70_000);
+        // right: syncsafe, with a data-length word before the body
+        let mut body = (70_000u32 + 20).to_be_bytes().to_vec();
+        body.extend(apic(3, &pic));
+        let right = tag(
+            4,
+            0,
+            &[
+                frame(4, b"APIC", [0, 1], &body),
+                frame(4, b"TIT2", [0; 2], b"\x03After"),
+            ],
+        );
+        let t = of(&right);
+        let c = t.cover.unwrap();
+        assert_eq!(&right[c.at as usize..][..c.len as usize], &pic[..]);
+        assert_eq!(words(&t.title), "After");
+        // wrong: the size written plain, as one well-known tagger did
+        let a = apic(3, &pic);
+        let mut f = b"APIC".to_vec();
+        f.extend((a.len() as u32).to_be_bytes());
+        f.extend([0, 0]);
+        f.extend(&a);
+        let wrong = tag(4, 0, &[f, frame(4, b"TIT2", [0; 2], b"\x03After")]);
+        let t = of(&wrong);
+        let c = t.cover.unwrap();
+        assert_eq!(&wrong[c.at as usize..][..c.len as usize], &pic[..]);
+        assert_eq!(words(&t.title), "After");
+    }
+
+    #[test]
+    fn a_22_tag_and_the_front_cover_among_several() {
+        let (back, front) = (jpeg(900), jpeg(1200));
+        let pic = |kind: u8, p: &[u8]| {
+            let mut b = vec![0];
+            b.extend(b"JPG");
+            b.push(kind);
+            b.push(0);
+            b.extend(p);
+            b
+        };
+        let file = tag(
+            2,
+            0,
+            &[
+                frame(2, b"TT2", [0; 2], b"\0Song"),
+                frame(2, b"PIC", [0; 2], &pic(4, &back)),
+                frame(2, b"PIC", [0; 2], &pic(3, &front)),
+                frame(2, b"TAL", [0; 2], b"\0Album"),
+            ],
+        );
+        let t = of(&file);
+        assert_eq!((words(&t.title), words(&t.album)), ("Song", "Album"));
+        let c = t.cover.unwrap();
+        assert_eq!(&file[c.at as usize..][..c.len as usize], &front[..]);
+        // A PNG is told by its bytes; a picture that is neither is none.
+        let mut png = vec![0x89, b'P', b'N', b'G'];
+        png.extend([1; 60]);
+        let t = of(&tag(3, 0, &[frame(3, b"APIC", [0; 2], &apic(3, &png))]));
+        assert_eq!(t.cover.unwrap().kind, Kind::Png);
+        let t = of(&tag(
+            3,
+            0,
+            &[frame(3, b"APIC", [0; 2], &apic(3, &[b'G'; 64]))],
+        ));
+        assert!(t.cover.is_none());
+    }
+
+    #[test]
+    fn unsynchronised_tags_and_frames_are_read_through() {
+        let stuff = |b: &[u8]| {
+            let mut o = Vec::new();
+            for (k, &x) in b.iter().enumerate() {
+                o.push(x);
+                if x == 0xFF && b.get(k + 1).is_none_or(|n| *n >= 0xE0 || *n == 0) {
+                    o.push(0);
+                }
+            }
+            o
+        };
+        let mut pic = jpeg(3000);
+        pic.extend([0xFF, 0xE1, 0xFF, 0x00, 0xFF, 0xFF, 0x12]);
+        // 2.3: the whole tag, the frames' sizes counting the plain bytes
+        let frames = [
+            frame(3, b"APIC", [0; 2], &apic(3, &pic)),
+            frame(3, b"TIT2", [0; 2], b"\0After the picture"),
+        ]
+        .concat();
+        let file = tag(3, 0x80, &[stuff(&frames)]);
+        let t = of(&file);
+        assert_eq!(words(&t.title), "After the picture");
+        let c = t.cover.unwrap();
+        assert!(c.unsync);
+        let mut out = vec![0u8; pic.len() + 8];
+        // fed in two pieces, the cut right after an 0xFF
+        let lying = &file[c.at as usize..][..c.len as usize];
+        let cut = lying.iter().position(|b| *b == 0xFF).unwrap() + 1;
+        let mut ff = false;
+        let n = destuff(&mut ff, &lying[..cut], &mut out);
+        let n = n + destuff(&mut ff, &lying[cut..], &mut out[n..]);
+        assert_eq!(&out[..n], &pic[..]);
+        // 2.4: one frame's own flag, its size the bytes as they lie
+        let file = tag(
+            4,
+            0,
+            &[
+                frame(4, b"APIC", [0, 2], &stuff(&apic(3, &pic))),
+                frame(4, b"TALB", [0; 2], b"\x03Album"),
+            ],
+        );
+        let t = of(&file);
+        assert_eq!(words(&t.album), "Album");
+        let c = t.cover.unwrap();
+        let mut ff = false;
+        let n = destuff(&mut ff, &file[c.at as usize..][..c.len as usize], &mut out);
+        assert_eq!((c.unsync, &out[..n]), (true, &pic[..]));
+    }
+
+    #[test]
+    fn the_old_tag_at_the_end_fills_what_is_missing() {
+        let mut file = tag(3, 0, &[frame(3, b"TIT2", [0; 2], b"\0New title")]);
+        file.extend([0x55; 400]);
+        let mut old = b"TAG".to_vec();
+        for w in [&b"Old title"[..], b"Old artist", b"Old album\xE9  "] {
+            let mut f = [0u8; 30];
+            f[..w.len()].copy_from_slice(w);
+            old.extend(f);
+        }
+        old.resize(128, 0);
+        file.extend(old);
+        let t = of(&file);
+        assert_eq!(
+            (words(&t.title), words(&t.artist), words(&t.album)),
+            ("New title", "Old artist", "Old album\u{e9}")
+        );
+        // No tag at all: nothing, and nothing asked outside the file.
+        let t = of(&[0xFF, 0xFB, 0x90, 0x00, 1, 2, 3]);
+        assert!(t.title.is_empty() && t.cover.is_none());
+        assert!(of(&[]).title.is_empty());
+    }
+
+    #[test]
+    fn hostile_tags_end_the_walk_and_never_read_outside_the_file() {
+        // A picture said to be longer than the tag, then than the file.
+        let mut f = b"APIC".to_vec();
+        f.extend(0x7FFF_FFFFu32.to_be_bytes());
+        f.extend([0, 0]);
+        f.extend(apic(3, &jpeg(64)));
+        assert!(of(&tag(3, 0, &[f.clone()])).cover.is_none());
+        let mut cut = tag(3, 0, &[frame(3, b"TIT2", [0; 2], b"\0Kept"), f]);
+        cut.truncate(cut.len() - 30);
+        let t = of(&cut);
+        assert_eq!(words(&t.title), "Kept");
+        // A tag said to be 256 MB in a file of 40 bytes.
+        let mut big = b"ID3\x03\x00\x00\x7F\x7F\x7F\x7F".to_vec();
+        big.extend(frame(3, b"TALB", [0; 2], b"\0Still read"));
+        big.extend([0; 9]);
+        assert_eq!(words(&of(&big).album), "Still read");
+        // Thousands of empty frames: the walk is bounded.
+        let many: Vec<Vec<u8>> = (0..5000).map(|_| frame(3, b"TXXX", [0; 2], b"")).collect();
+        let mut file = tag(3, 0, &many);
+        file.extend(frame(3, b"TIT2", [0; 2], b"\0Never reached"));
+        assert!(of(&file).title.is_empty());
+        // Every cut of a good file, and every byte of it set to 0xFF.
+        let good = tag(
+            4,
+            0x80,
+            &[
+                frame(
+                    4,
+                    b"TIT2",
+                    [0, 3],
+                    b"\x00\x00\x00\x05\x01\xFF\x00\xFEa\0b\0",
+                ),
+                frame(4, b"APIC", [0; 2], &apic(3, &jpeg(300))),
+            ],
+        );
+        for n in 0..good.len() {
+            let _ = of(&good[..n]);
+            let mut bad = good.clone();
+            bad[n] = 0xFF;
+            let _ = of(&bad);
+        }
+    }
+
+    /// The owner's own songs read (`RP_SONGS=<folder>`, run by hand:
+    /// `cargo test -p rp-mp3 own_songs -- --ignored --nocapture`). Their
+    /// words stay his: only lengths and the cover's facts are printed.
+    #[test]
+    #[ignore = "needs RP_SONGS, a folder of the owner's songs"]
+    fn own_songs_read() {
+        let dir = std::env::var("RP_SONGS").expect("RP_SONGS");
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp3")) {
+                continue;
+            }
+            let file = std::fs::read(&p).unwrap();
+            let t = of(&file);
+            let lens = (
+                t.title.get().len(),
+                t.artist.get().len(),
+                t.album.get().len(),
+            );
+            std::println!(
+                "a song of {} bytes: title, artist, album of {lens:?} bytes",
+                file.len()
+            );
+            match t.cover {
+                Some(c) => {
+                    let lying = &file[c.at as usize..][..c.len as usize];
+                    assert_eq!(kind_of(lying), Some(c.kind));
+                    let ends = lying.ends_with(&[0xFF, 0xD9]);
+                    std::println!("  cover: {c:?}, ends as a JPEG ends: {ends}");
+                }
+                None => std::println!("  no cover in the file"),
+            }
+        }
+    }
+}

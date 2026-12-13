@@ -32,8 +32,10 @@ use crate::Argb;
 /// the ring's Pictures page's sixteen thumbnails (spb-pages.md SPB-7f) to
 /// 207: 216, 320 bytes more (the previews' 241 of 248); Settings' ten App
 /// background style tiles to 217: 224, 160 bytes more (the previews' 251
-/// of 256).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 224 } else { 256 };
+/// of 256). 232 on 2026-12-12: the black-glass Music page's record,
+/// sleeve and tonearm layers and its 176-pixel cover (seven slots, R708;
+/// the previews 264 for their 258).
+pub const SLOTS: usize = if cfg!(target_os = "none") { 232 } else { 264 };
 
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.

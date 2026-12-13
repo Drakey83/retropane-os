@@ -9,6 +9,8 @@ use super::*;
 use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
 use rp_draw::{Font, Image};
 use std::boxed::Box;
+use std::format;
+use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
@@ -90,6 +92,8 @@ fn pics() -> &'static Pics<'static> {
 
 fn on(page: u8) -> Box<Pages> {
     let mut p = Box::new(Pages::opened(System::DEFAULT, rp_app::INTENT_PAGE + page));
+    // The black-glass art not on this test's card (its own test reads it).
+    p.art = [Thumb::Failed; super::ART.len()];
     draw(&mut p);
     p
 }
@@ -394,11 +398,19 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     let f = draw_in(&mut p, &cx);
     assert!(texts(&f).contains(&b"Nothing playing".to_vec()));
     // A song tapped is the player's word; its answer names the song and
-    // turns Play into Pause.
+    // turns Play into Pause. The song is then asked what it says of
+    // itself (R749): nothing here, so the file's name stands.
     assert!(matches!(tap_on(&mut p, Hit::File(1)), Reply::Redraw));
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"1"[..]));
     p.net_answer(true, b"P 1 0 0\n", &cx);
+    let says_nothing = |p: &mut Pages, n: &[u8]| {
+        let a = p.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], n));
+        p.net_answer(true, b"\n\n\n0 - -\n", &cx);
+    };
+    says_nothing(&mut p, b"1");
+    assert!(p.card_ask().is_none(), "no cover to read");
     let f = draw_in(&mut p, &cx);
     let t = texts(&f);
     assert!(t.contains(&b"Playing".to_vec()) && t.contains(&b"Pause".to_vec()));
@@ -415,11 +427,13 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     tap_on(&mut p, Hit::Player(0));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"0");
     p.net_answer(true, b"P 0 0 0\n", &cx);
+    says_nothing(&mut p, b"0");
     tap_on(&mut p, Hit::Player(0));
     assert!(p.card_ask().is_none(), "no song before the first");
     tap_on(&mut p, Hit::Player(2));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"1");
     p.net_answer(true, b"P 1 0 0\n", &cx);
+    says_nothing(&mut p, b"1");
     tap_on(&mut p, Hit::Player(2));
     assert!(p.card_ask().is_none(), "no song after the last");
     // The player gone (no card): nothing plays, said plainly.
@@ -427,6 +441,259 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     p.card_ask().unwrap();
     p.net_answer(false, b"", &cx);
     assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Nothing playing".to_vec()));
+}
+
+/// The Music page with its list read and song `n` playing.
+fn music_playing(cx: &Ctx, n: u8) -> Box<Pages> {
+    let mut p = on(MUSIC);
+    p.card_ask();
+    p.net_answer(false, b"", cx);
+    p.card_ask();
+    p.net_answer(true, b"0|one.mp3\n1|two.mp3\n", cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDPLAY");
+    let state = format!("P {n} 3 10\n");
+    p.net_answer(true, state.as_bytes(), cx);
+    p
+}
+
+/// The deck's baked pieces given, as the card gives them (blank layers of
+/// the right sizes).
+fn give_art(p: &mut Pages, cx: &Ctx) {
+    p.art = [Thumb::No; super::ART.len()];
+    for k in 0..super::ART.len() {
+        let (_, w, h, _) = super::ART[k];
+        let body = vec![0u8; usize::from(w) * usize::from(h) * 4];
+        p.asking = Some(Ask::Art(k as u8));
+        p.net_answer(true, &body, cx);
+        assert!(matches!(p.art[k], Thumb::Made(_)), "piece {k} kept");
+    }
+}
+
+/// The card's pieces of `file` answered until the page asks no more of
+/// `what`: how many pieces.
+fn feed(p: &mut Pages, cx: &Ctx, what: &[u8], file: &[u8], piece: usize) -> usize {
+    let mut pieces = 0;
+    while let Some(a) = p.card_ask() {
+        assert_eq!(a.what, what);
+        let arg = a.arg.get();
+        let at: usize = core::str::from_utf8(arg.rsplit(|c| *c == b' ').next().unwrap())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = (file.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&file[at..(at + piece).min(file.len())]);
+        p.net_answer(true, &body, cx);
+        pieces += 1;
+        assert!(pieces < 500, "the reader never ends");
+    }
+    pieces
+}
+
+const COVER_JPEG: &[u8] = include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg");
+
+/// R749: the playing song's own words and its cover, read from the card
+/// in pieces and drawn on the player's card.
+#[test]
+fn the_playing_song_shows_its_words_and_its_cover() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 1);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"1"[..]));
+    let says = format!("Halo\nDepeche Mode\nViolator\n{} J S\n", COVER_JPEG.len());
+    p.net_answer(true, says.as_bytes(), &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        t.contains(&b"Halo".to_vec()),
+        "the title, not the file's name"
+    );
+    assert!(t.contains(&b"Depeche Mode, Violator".to_vec()));
+    assert!(
+        !t.contains(&b"Album cover".to_vec()),
+        "it has one: no search row"
+    );
+    // The cover comes in pieces through the one JPEG reader.
+    assert!(feed(&mut p, &cx, b"CARDCOVER", COVER_JPEG, 700) > 1);
+    assert!(matches!(p.cover, Thumb::Made(_)));
+    let Thumb::Made(first) = p.cover else {
+        unreachable!()
+    };
+    assert_eq!(
+        (first.w, first.h),
+        (kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE),
+        "the sleeve's size"
+    );
+    // The deck's pieces read (as from the card): the deck drawn, the
+    // cover on its sleeve, the record's layers, the turned label, the orbs.
+    give_art(&mut p, &cx);
+    p.playing = p.playing.map(|mut q| {
+        q.held = false;
+        q
+    });
+    let f = draw_in(&mut p, &cx);
+    let has = |pred: &dyn Fn(&Cmd) -> bool| f.cmds().any(pred);
+    assert!(
+        has(&|c| matches!(c, Cmd::Pic16 { pic, .. } if *pic == first)),
+        "the cover on the sleeve"
+    );
+    let Thumb::Made(rb) = p.art[0] else {
+        unreachable!()
+    };
+    assert!(has(
+        &|c| matches!(c, Cmd::Cover { pic, color: 0xFF00_0000, .. } if *pic == rb)
+    ));
+    let (label, turn) = p.label.expect("the label turned");
+    assert!(has(&|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)));
+    assert!(
+        has(&|c| matches!(c, Cmd::Pic { pic, .. } if Thumb::Made(*pic) == p.art[7])),
+        "Pause, as it plays"
+    );
+    // it turns with the clock, and the deck keeps moving while it plays
+    let mut later = ctx_full(0, cx.pics, None);
+    later.ms = cx.ms + 900;
+    draw_in(&mut p, &later);
+    assert_eq!(
+        p.label.unwrap().1,
+        turn.wrapping_add(128),
+        "half a turn in 0.9 s"
+    );
+    assert!(matches!(p.event(Event::Tick, &cx), Reply::Animate));
+    // the plain card again (as with an old card): its 96-pixel spot shows
+    // the page's picture, never the sleeve's cover stretched
+    p.art = [Thumb::Failed; super::ART.len()];
+    // Paused, the line says so and keeps who it is.
+    tap_on(&mut p, Hit::Player(1));
+    p.card_ask();
+    p.net_answer(true, b"H 1 9 30\n", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Paused: Depeche Mode, Violator".to_vec()));
+    assert!(p.card_ask().is_none(), "the same song: nothing asked again");
+    // The next song: its words asked, the old cover let go, and a cover
+    // that is not a picture fails quietly (the page's own picture stays).
+    tap_on(&mut p, Hit::Player(0));
+    p.card_ask();
+    p.net_answer(true, b"P 0 0 0\n", &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"0"[..]));
+    p.net_answer(true, b"\nSomeone\n\n64 J S\n", &cx);
+    assert_eq!(p.cover, Thumb::No);
+    feed(&mut p, &cx, b"CARDCOVER", &[0x55; 64], 64);
+    assert_eq!(p.cover, Thumb::Failed);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"one.mp3".to_vec()) && t.contains(&b"Someone".to_vec()));
+    assert!(
+        p.card_ask().is_none(),
+        "a failed cover is not asked for again"
+    );
+}
+
+/// R749: no cover in the song or on the card: found online on the user's
+/// own key only, kept on the card, then shown from the card.
+#[test]
+fn a_missing_cover_is_found_online_on_the_users_key_and_kept() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.card_ask();
+    p.net_answer(
+        true,
+        "Hyperballad\nBj\u{f6}rk\nPost\n0 - -\n".as_bytes(),
+        &cx,
+    );
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Album cover".to_vec()) && t.contains(&b"FIND ONLINE".to_vec()));
+    // Nothing goes out unasked.
+    assert!(p.net_ask().is_none() && p.card_ask().is_none());
+    assert!(matches!(tap_on(&mut p, Hit::FindCover), Reply::Redraw));
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Looking it up".to_vec()));
+    // The question: its length on the line, the names as its body, whole.
+    let a = p.net_ask().unwrap();
+    let names = "Bj\u{f6}rk\nPost\n".as_bytes();
+    assert_eq!(a.what, b"COVER");
+    assert_eq!(a.arg.get(), names.len().to_string().as_bytes());
+    let mut body = Vec::new();
+    let mut piece = [0u8; 5];
+    loop {
+        let n = p.net_body(body.len(), &mut piece, &cx);
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&piece[..n]);
+    }
+    assert_eq!(body, names);
+    assert!(
+        p.net_ask().is_none() && p.card_ask().is_none(),
+        "one question at a time"
+    );
+    // The picture comes: kept on the card under the song's number, its
+    // bytes given back exactly.
+    p.net_answer(true, COVER_JPEG, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDKEEP");
+    assert_eq!(a.arg.get(), format!("{} 0", COVER_JPEG.len()).as_bytes());
+    let mut kept = Vec::new();
+    let mut piece = [0u8; 777];
+    loop {
+        let n = p.net_body(kept.len(), &mut piece, &cx);
+        if n == 0 {
+            break;
+        }
+        kept.extend_from_slice(&piece[..n]);
+    }
+    assert!(kept == COVER_JPEG);
+    p.net_answer(true, b"", &cx);
+    // The card is asked about the song again: it has the kept cover now.
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDSONG");
+    let says = format!("Hyperballad\nBj\u{f6}rk\nPost\n{} J K\n", COVER_JPEG.len());
+    p.net_answer(true, says.as_bytes(), &cx);
+    feed(&mut p, &cx, b"CARDCOVER", COVER_JPEG, 4096);
+    assert!(matches!(p.cover, Thumb::Made(_)));
+    assert!(!texts(&draw_in(&mut p, &cx)).contains(&b"Album cover".to_vec()));
+}
+
+/// R749: every way the search can end is said on the row, and what the
+/// network sends is never taken on trust.
+#[test]
+fn a_cover_search_that_fails_says_why() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.card_ask();
+    p.net_answer(true, b"Song\nArtist\nAlbum\n0 - -\n", &cx);
+    let ask = |p: &mut Pages, ok: bool, body: &[u8]| {
+        tap_on(p, Hit::FindCover);
+        assert!(p.net_ask().is_some());
+        p.net_answer(ok, body, &cx);
+        texts(&draw_in(p, &cx))
+    };
+    let t = ask(&mut p, false, rp_app::NO_LINK);
+    assert!(
+        t.contains(&b"No connection: dock the X51v".to_vec()) && t.contains(&b"TRY AGAIN".to_vec())
+    );
+    let t = ask(&mut p, false, b"");
+    assert!(t.contains(&b"None found online for this album".to_vec()));
+    // a web page, and a "picture" bigger than the slot it waits in
+    let t = ask(&mut p, true, b"<html>503</html>");
+    assert!(t.contains(&b"None found online for this album".to_vec()));
+    let mut huge = vec![0xFF, 0xD8, 0xFF];
+    huge.resize(200_000, 0);
+    let t = ask(&mut p, true, &huge);
+    assert!(t.contains(&b"None found online for this album".to_vec()));
+    assert!(p.card_ask().is_none(), "nothing is kept");
+    // found, but the card refuses it
+    ask(&mut p, true, COVER_JPEG);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDKEEP");
+    p.net_answer(false, b"the card is full", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Found, but the card did not keep it".to_vec()));
+    assert!(p.fetched.is_none(), "the waiting picture is let go");
+    // A song that names no album has nothing to look up: no key.
+    let mut p = music_playing(&cx, 1);
+    p.card_ask();
+    p.net_answer(true, b"Song\nArtist\n\n0 - -\n", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"The song names no album to look up".to_vec()));
+    assert!(!t.contains(&b"FIND ONLINE".to_vec()));
+    assert!(p.spot(Hit::FindCover).is_none(), "no key to press");
+    assert!(p.net_ask().is_none());
 }
 
 #[test]
@@ -695,4 +962,69 @@ fn system_and_games_show_the_radios_as_they_are() {
         tap_on(&mut g, Hit::Ready(0)),
         Reply::Open(Place::Bluetooth)
     ));
+}
+
+/// R708: the black-glass page's baked layers are read once, each into a
+/// slot of exactly its size, after the player's and the song's asks; one
+/// of the wrong size (an old card's) is not taken.
+#[test]
+fn the_music_page_reads_its_baked_art_once() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.art = [Thumb::No; super::ART.len()];
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDSONG", "the song before the art");
+    p.net_answer(true, b"\n\n\n0 - -\n", &cx);
+    for (k, (stem, w, h, _)) in super::ART.iter().enumerate() {
+        let a = p.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], &stem[..]));
+        let words = usize::from(*w) * usize::from(*h);
+        let body: Vec<u8> = (0..words as u32).flat_map(u32::to_le_bytes).collect();
+        // the fourth a word short
+        let body = if k == 3 { &body[4..] } else { &body[..] };
+        p.net_answer(true, body, &cx);
+    }
+    assert!(p.card_ask().is_none(), "read once");
+    let Thumb::Made(rb) = p.art[0] else {
+        panic!("the record's black not taken")
+    };
+    assert_eq!((rb.w, rb.h), (super::ART[0].1, super::ART[0].2));
+    let pics = cx.pics.unwrap();
+    assert_eq!(
+        pics.read(rb, |px| (px[0], px[5])),
+        Some((0, 5)),
+        "its words as sent"
+    );
+    assert!(matches!(p.art[2], Thumb::Made(_)));
+    assert_eq!(p.art[3], Thumb::Failed, "the wrong size is not taken");
+}
+
+/// R708: the tonearm follows the song, a sixteenth at a time, its layers
+/// at that place read from the card (one place held, never sixteen); the
+/// deck stays up while they come.
+#[test]
+fn the_tonearm_follows_the_song_reading_one_place_at_a_time() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.card_ask();
+    p.net_answer(true, b"\n\n\n0 - -\n", &cx);
+    give_art(&mut p, &cx);
+    assert_eq!(p.arm_at, 0);
+    // half way through the song: the arm's eighth place is asked for
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 120 500\n", &cx);
+    assert_eq!(p.arm_at, 7);
+    assert!(
+        p.deck_ready(),
+        "the deck stays up while the arm's place comes"
+    );
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], &b"MUS7B"[..]));
+    let (_, w, h, _) = super::ART[4];
+    p.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"MUS7W");
+    // the last sixteenth is the last place
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 239 1000\n", &cx);
+    assert_eq!(p.arm_at, 15);
 }

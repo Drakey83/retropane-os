@@ -1136,7 +1136,14 @@ pub const BUDGETS: &[Budget] = &[
         // fixed-point IMDCT and synthesis at speed, about 45 KB), the
         // player's engine, its pass in the loop and the card's song reads;
         // 1,752,972 B measured (+52.9 KB).
-        max_load: 1713 * 1024,
+        // 1729 KiB the same day (the same call; R749, the owner's "put
+        // some effort into the album cover fetch"): the song's own words
+        // and cover (`rp_mp3::id3`), the card's cover pieces and a found
+        // cover kept for its album, the Music page's cover and its online
+        // search; the once-a-song code built for size and the card reads
+        // shared, not a second copy (32 KB first); 1,769,644 B measured
+        // (+16.7 KB).
+        max_load: 1729 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

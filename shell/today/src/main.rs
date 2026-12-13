@@ -4252,6 +4252,10 @@ mod image {
         read_us: u32,
         dry: u32,
         blocks: u32,
+        /// The song last asked about by its page (R749): its words and
+        /// where its cover lies, found once and kept for the cover's
+        /// pieces.
+        info: Option<(u8, rp_today::cardfiles::Song)>,
     }
 
     /// The music's level until the player's volume keys are built: the
@@ -4274,6 +4278,7 @@ mod image {
                 read_us: 0,
                 dry: 0,
                 blocks: 0,
+                info: None,
             }
         }
 
@@ -4324,6 +4329,180 @@ mod image {
             };
             w.len()
         }
+    }
+
+    /// Song `n` of the card's list as its page asks of it (R749): found
+    /// when first asked (its tag walked, its cover placed) and kept while
+    /// the page reads the cover's pieces.
+    #[inline(never)]
+    #[optimize(size)]
+    fn song_of<'m>(
+        m: &'m mut Music,
+        card: &mut Card,
+        at: u32,
+        n: usize,
+    ) -> Result<&'m mut rp_today::cardfiles::Song, &'static str> {
+        let k = u8::try_from(n).map_err(|_| "no such song")?;
+        if m.info.as_ref().is_none_or(|(have, _)| *have != k) {
+            rp_hal_x51v::cardsink::settle_sd();
+            let t0 = rt::ticks();
+            let song = rp_today::cardfiles::song(&mut *card, at, n)?;
+            let _ = writeln!(
+                RunLog,
+                "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us",
+                song.tags.title.get().len(),
+                song.tags.artist.get().len(),
+                song.tags.album.get().len(),
+                song.cover().map_or(0, |c| c.0),
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+            m.info = Some((k, song));
+        }
+        m.info.as_mut().map(|(_, s)| s).ok_or("no such song")
+    }
+
+    /// A page's question of the card answered into `out`: how long the
+    /// answer is, or why not. `ask` is the question, its words and its
+    /// body's length; `body` gives that body (a `CARDPUT`'s file, a
+    /// `CARDKEEP`'s cover) a piece at a time.
+    #[inline(never)]
+    #[optimize(size)]
+    #[allow(clippy::too_many_arguments)]
+    fn card_asked(
+        card: &mut Option<(Card, u32)>,
+        music: &mut Option<Music>,
+        bt: Option<&mut Bt>,
+        ask: (&[u8], &[u8], usize),
+        now: u32,
+        out: &mut [u8],
+        room: &mut [u8],
+        body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    ) -> Result<usize, &'static str> {
+        let (what, words, len) = ask;
+        let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
+        let rest = words.get(first.len() + 1..).unwrap_or(&[]);
+        let number = core::str::from_utf8(first)
+            .ok()
+            .and_then(|w| w.parse::<usize>().ok());
+        let Some((c, start)) = card.as_mut() else {
+            return Err("no card");
+        };
+        let start = *start;
+        match (what, number) {
+            (b"CARDFILES", _) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::list(&mut *c, start, words, out)
+            }
+            (b"CARDFILE", Some(k)) => {
+                // "n kind [offset]".
+                let mut w = rest.split(|&c| c == b' ');
+                let kind = w.next().unwrap_or(&[]);
+                let offset = w
+                    .next()
+                    .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
+                    .unwrap_or(0);
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
+            }
+            // The music page's word to the player (R708).
+            (b"CARDPLAY", _) => match music.as_mut() {
+                Some(m) => music_ask(m, bt, c, start, words, now, out),
+                None => Err("no player"),
+            },
+            // The playing song's own words, its cover a piece at a time,
+            // and a cover found online kept for its album (R749): "n",
+            // "n offset", "length n".
+            (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP", Some(k)) => match music.as_mut() {
+                Some(m) => song_ask(m, c, start, what, k, rest, out, body),
+                None => Err("no player"),
+            },
+            (b"CARDPACK", _) => {
+                // One of the system's own picture files (O3b: Settings'
+                // wallpaper tiles, a desktop's icons), by stem; any other
+                // stem refused, so no app reads another's file this way
+                // (security.md).
+                match <[u8; 5]>::try_from(words) {
+                    Ok(stem) if rp_today::system_pack(&stem) => {
+                        match read_pack(c, start, stem, out) {
+                            Some(n) => {
+                                game_icons(c, start, stem, out, n, room);
+                                Ok(n)
+                            }
+                            None => Err("not on the card"),
+                        }
+                    }
+                    _ => Err("not a system picture"),
+                }
+            }
+            (b"CARDPUT", _) => {
+                // The body a piece at a time from the app, each staged on
+                // the card and linked whole at the end
+                // (cardfiles::put_from): no file need fit the pool.
+                let (scratch, piece) = out.split_at_mut(rp_today::cardfiles::SCRATCH);
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::put_from(&mut *c, start, rest, len, scratch, piece, body)
+                    .map(|()| 0)
+            }
+            _ => Err("not a card question"),
+        }
+    }
+
+    /// The page's asks about a song (R749), out of the loop's own body:
+    /// `CARDSONG n` (its words), `CARDCOVER n offset` (a piece of its
+    /// cover), `CARDKEEP length n` (a found cover kept for its album, its
+    /// bytes from the page through `body`). `k` is the ask's first number,
+    /// `rest` what follows it.
+    #[inline(never)]
+    #[optimize(size)]
+    #[allow(clippy::too_many_arguments)]
+    fn song_ask(
+        m: &mut Music,
+        card: &mut Card,
+        at: u32,
+        what: &[u8],
+        k: usize,
+        rest: &[u8],
+        out: &mut [u8],
+        body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    ) -> Result<usize, &'static str> {
+        let second = core::str::from_utf8(rest)
+            .ok()
+            .and_then(|o| o.parse::<u32>().ok());
+        match what {
+            b"CARDSONG" => song_of(m, card, at, k).map(|s| s.lines(out)),
+            b"CARDCOVER" => {
+                rp_hal_x51v::cardsink::settle_sd();
+                let s = song_of(m, card, at, k)?;
+                rp_today::cardfiles::cover_piece(&mut *card, at, s, second.unwrap_or(0), out)
+            }
+            _ => {
+                let n = second.ok_or("no such song")? as usize;
+                let (scratch, piece) = out.split_at_mut(rp_today::cardfiles::SCRATCH);
+                rp_hal_x51v::cardsink::settle_sd();
+                let song = *song_of(m, card, at, n)?;
+                // The album has a cover now (or the try failed): the song
+                // is found again when next asked about.
+                m.info = None;
+                rp_today::cardfiles::keep_cover(&mut *card, at, &song, k, scratch, piece, body)
+                    .map(|()| 0)
+            }
+        }
+    }
+
+    /// Whether a battery reading is one a running X51v's battery can give
+    /// (R750); one that is not is said once in the log.
+    #[inline(never)]
+    fn batt_real(r: crate::osbatt::Reading, said: &mut bool) -> bool {
+        let real = r.plausible();
+        if !real && !*said {
+            *said = true;
+            let _ = writeln!(
+                RunLog,
+                "battery: a reading of {} mV is not a battery's: passed by",
+                r.mv
+            );
+        }
+        real
     }
 
     /// The page's word to the player (`CARDPLAY`): a number plays that
@@ -7202,6 +7381,8 @@ mod image {
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
         let mut gauge = crate::osbatt::Gauge::new();
+        // Whether a reading that is no battery's has been said (R750).
+        let mut batt_odd = false;
         let mut fuel = rp_drv_battmeter::fuel::Fuel::new();
         let mut net: Option<Net> = None;
         // Since when the link to the PC has been down (`LINK_GRACE_MS`).
@@ -7866,6 +8047,10 @@ mod image {
                         },
                         &mut |cmd| touch.raw(cmd),
                     );
+                    // A reading no running X51v's battery can give is no
+                    // reading (R750): said once in the log and passed by,
+                    // never taken as "empty" (the face with the light off).
+                    let got = got.filter(|r| batt_real(*r, &mut batt_odd));
                     if let Some(r) = got {
                         let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
                         batt_log(r, &fuel, now_ms);
@@ -9018,79 +9203,18 @@ mod image {
                         *card = take_card();
                     }
                     let words = arg.get();
-                    let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
-                    let rest = words.get(first.len() + 1..).unwrap_or(&[]);
-                    let number = core::str::from_utf8(first)
-                        .ok()
-                        .and_then(|w| w.parse::<usize>().ok());
-                    let answer: Result<usize, &str> = match (card.as_mut(), what, number) {
-                        (None, ..) => Err("no card"),
-                        (Some((c, start)), b"CARDFILES", _) => {
-                            rp_hal_x51v::cardsink::settle_sd();
-                            rp_today::cardfiles::list(&mut *c, *start, words, net_buf)
-                        }
-                        (Some((c, start)), b"CARDFILE", Some(k)) => {
-                            // "n kind [offset]".
-                            let mut w = rest.split(|&c| c == b' ');
-                            let kind = w.next().unwrap_or(&[]);
-                            let offset = w
-                                .next()
-                                .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
-                                .unwrap_or(0);
-                            rp_hal_x51v::cardsink::settle_sd();
-                            rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
-                        }
-                        (Some((c, start)), b"CARDPLAY", _) => match music.as_mut() {
-                            // The music page's word to the player (R708).
-                            Some(m) => music_ask(
-                                m,
-                                bt.as_deref_mut(),
-                                c,
-                                *start,
-                                words,
-                                now_ms as u32,
-                                net_buf,
-                            ),
-                            None => Err("no player"),
-                        },
-                        (Some((c, start)), b"CARDPACK", _) => {
-                            // One of the system's own picture files (O3b:
-                            // Settings' wallpaper tiles, a desktop's icons),
-                            // by stem; any other stem refused, so no app reads
-                            // another's file this way (security.md).
-                            match <[u8; 5]>::try_from(words) {
-                                Ok(stem) if rp_today::system_pack(&stem) => {
-                                    match read_pack(c, *start, stem, net_buf) {
-                                        Some(n) => {
-                                            game_icons(c, *start, stem, net_buf, n, map_scratch);
-                                            Ok(n)
-                                        }
-                                        None => Err("not on the card"),
-                                    }
-                                }
-                                _ => Err("not a system picture"),
-                            }
-                        }
-                        (Some((c, start)), b"CARDPUT", _) => {
-                            // The body a piece at a time from the app, each
-                            // staged on the card and linked whole at the end
-                            // (cardfiles::put_from): no file need fit the pool.
-                            let (scratch, piece) =
-                                net_buf.split_at_mut(rp_today::cardfiles::SCRATCH);
-                            rp_hal_x51v::cardsink::settle_sd();
-                            rp_today::cardfiles::put_from(
-                                &mut *c,
-                                *start,
-                                rest,
-                                len,
-                                scratch,
-                                piece,
-                                &mut |at, out| shell.program_body(at, out),
-                            )
-                            .map(|()| 0)
-                        }
-                        _ => Err("not a card question"),
-                    };
+                    // Answered outside this function (R749: the loop's own
+                    // body had grown past what its code can reach).
+                    let answer = card_asked(
+                        card,
+                        &mut music,
+                        bt.as_deref_mut(),
+                        (what, words, len),
+                        now_ms as u32,
+                        net_buf,
+                        map_scratch,
+                        &mut |at, out| shell.program_body(at, out),
+                    );
                     let _ = writeln!(
                         RunLog,
                         "card files: {} {} -> {}",
@@ -9106,7 +9230,7 @@ mod image {
                         (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
                             ask_cache.put(what, words, &net_buf[..n]);
                         }
-                        (Ok(_), b"CARDPUT") => ask_cache.clear(),
+                        (Ok(_), b"CARDPUT" | b"CARDKEEP") => ask_cache.clear(),
                         _ => {}
                     }
                     // A refusal's reason as its body (an app may say it).

@@ -1160,49 +1160,55 @@ fn sleeve(size: u16, blank: bool) -> &'static Image {
     kept(format!("sleeve{size}{blank}"), || {
         let n = f32::from(size);
         painted(size + 14, size + 14, |x, y| {
-            // the shadow, down and to the right of the lamp
-            let d = in_box(x - 9.0, y - 11.0, n, n, 4.0);
-            let shade = [0.0, 0.0, 0.0, 0.50 * ((d + 5.0) / 9.0).clamp(0.0, 1.0)];
-            let (sx, sy) = (x - 2.0, y - 2.0);
-            if in_box(sx, sy, n, n, 1.5) < 0.0 {
-                return shade;
-            }
-            let (u, v) = (sx / n, sy / n);
-            let rgb = sleeve_rgb(u, v, blank);
-            // away from the lamp the card is a little darker
-            let dim = 1.0 - 0.12 * (u + v) / 2.0;
-            let mut c = [rgb[0] * dim, rgb[1] * dim, rgb[2] * dim, 1.0];
-            // the laminate's reflection: a pane with a curved lower edge
-            let arc = 0.56 - 0.34 * u - 0.12 * u * u;
-            if v < arc {
-                c = over(c, [1.0, 1.0, 1.0, 0.24 - 0.14 * (v / arc)]);
-            } else if v < arc + 0.012 {
-                c = over(c, [1.0, 1.0, 1.0, 0.10]);
-            }
-            // a second, faint pane low on the right (the room behind)
-            if u + v > 1.55 {
-                c = over(c, [1.0, 1.0, 1.0, 0.05]);
-            }
-            let right = n - sx;
-            if sx < 1.0 || sy < 1.0 {
-                c = over(c, [1.0, 1.0, 1.0, 0.55]);
-            } else if sx < 3.0 {
-                // the spine's fold
-                c = over(c, [0.0, 0.0, 0.0, 0.20]);
-            }
-            if right < 1.0 {
-                c = over(c, [1.0, 1.0, 1.0, 0.40]);
-            } else if right < 3.2 {
-                c = over(c, [0.0, 0.0, 0.0, 0.62]);
-            } else if right < 4.2 {
-                c = over(c, [1.0, 1.0, 1.0, 0.30]);
-            }
-            if n - sy < 1.0 {
-                c = over(c, [0.0, 0.0, 0.0, 0.45]);
-            }
-            c
+            sleeve_at(x, y, n, |u, v| sleeve_rgb(u, v, blank))
         })
     })
+}
+
+/// The sleeve's pixel at (`x`, `y`) of its picture (`n` a side, 14 more
+/// for the shadow), the cover's print at (`u`, `v`) given by `print`.
+fn sleeve_at(x: f32, y: f32, n: f32, print: impl Fn(f32, f32) -> [f32; 3]) -> [f32; 4] {
+    // the shadow, down and to the right of the lamp
+    let d = in_box(x - 9.0, y - 11.0, n, n, 4.0);
+    let shade = [0.0, 0.0, 0.0, 0.50 * ((d + 5.0) / 9.0).clamp(0.0, 1.0)];
+    let (sx, sy) = (x - 2.0, y - 2.0);
+    if in_box(sx, sy, n, n, 1.5) < 0.0 {
+        return shade;
+    }
+    let (u, v) = (sx / n, sy / n);
+    let rgb = print(u, v);
+    // away from the lamp the card is a little darker
+    let dim = 1.0 - 0.12 * (u + v) / 2.0;
+    let mut c = [rgb[0] * dim, rgb[1] * dim, rgb[2] * dim, 1.0];
+    // the laminate's reflection: a pane with a curved lower edge
+    let arc = 0.56 - 0.34 * u - 0.12 * u * u;
+    if v < arc {
+        c = over(c, [1.0, 1.0, 1.0, 0.24 - 0.14 * (v / arc)]);
+    } else if v < arc + 0.012 {
+        c = over(c, [1.0, 1.0, 1.0, 0.10]);
+    }
+    // a second, faint pane low on the right (the room behind)
+    if u + v > 1.55 {
+        c = over(c, [1.0, 1.0, 1.0, 0.05]);
+    }
+    let right = n - sx;
+    if sx < 1.0 || sy < 1.0 {
+        c = over(c, [1.0, 1.0, 1.0, 0.55]);
+    } else if sx < 3.0 {
+        // the spine's fold
+        c = over(c, [0.0, 0.0, 0.0, 0.20]);
+    }
+    if right < 1.0 {
+        c = over(c, [1.0, 1.0, 1.0, 0.40]);
+    } else if right < 3.2 {
+        c = over(c, [0.0, 0.0, 0.0, 0.62]);
+    } else if right < 4.2 {
+        c = over(c, [1.0, 1.0, 1.0, 0.30]);
+    }
+    if n - sy < 1.0 {
+        c = over(c, [0.0, 0.0, 0.0, 0.45]);
+    }
+    c
 }
 
 /// The sleeve and the record mirrored in the glass they stand on (`w`
@@ -1792,4 +1798,252 @@ pub fn mocks() -> Vec<Mock> {
         }
     }
     all
+}
+
+/// The black-glass page's pieces for the X51v (R708; docs/research/
+/// music-player.md "The art as layers of one color each"): each a black
+/// and a white 4-bit coverage picture (`Cmd::Cover`) the device draws in
+/// that order over whatever is behind (the glass, the cover, the label).
+///
+/// Exact, not fitted: a stack of black and white see-through layers maps
+/// what is behind, `b`, to `b * m + add` (one straight line), so the
+/// piece painted over black gives `add` and over white `m + add`; then
+/// the white layer is `add` and the black `1 - m / (1 - add)`, right to
+/// within the sixteen steps of alpha. `at(x, y, behind)` paints the piece
+/// with `behind` (0 black, 1 white) wherever the device shows something
+/// else through it.
+pub(crate) fn layers(
+    w: u16,
+    h: u16,
+    white: [f32; 3],
+    at: impl Fn(f32, f32, f32) -> [f32; 4],
+) -> (Vec<u32>, Vec<u32>) {
+    assert!(w % 8 == 0, "a coverage picture is whole words wide");
+    let (pw, ph) = (usize::from(w), usize::from(h));
+    let row = pw / 8;
+    let (mut black, mut light) = (vec![0u32; row * ph], vec![0u32; row * ph]);
+    for y in 0..ph {
+        for x in 0..pw {
+            // over black and over white, 16 samples a pixel
+            let mut seen = [0.0f32; 2];
+            for (k, b) in [0.0f32, 1.0].into_iter().enumerate() {
+                for q in 0..16 {
+                    let c = at(
+                        x as f32 + ((q % 4) as f32 + 0.5) / 4.0,
+                        y as f32 + ((q / 4) as f32 + 0.5) / 4.0,
+                        b,
+                    );
+                    // green stands for the gray (the white layer's tint
+                    // carries the rest)
+                    seen[k] += (c[1] * c[3] + b * (1.0 - c[3])) / 16.0;
+                }
+            }
+            let add = (seen[0] / white[1]).clamp(0.0, 1.0);
+            let m = (seen[1] - seen[0]).clamp(0.0, 1.0);
+            let k = if add >= 1.0 {
+                0.0
+            } else {
+                (1.0 - m / (1.0 - add)).clamp(0.0, 1.0)
+            };
+            let nib = |v: f32| (v * 15.0 + 0.5) as u32;
+            let at_bits = 8 * ((x / 2) % 4) + if x % 2 == 0 { 4 } else { 0 };
+            black[y * row + x / 8] |= nib(k) << at_bits;
+            light[y * row + x / 8] |= nib(add) << at_bits;
+        }
+    }
+    (black, light)
+}
+
+/// The record without its label (`disc` across): the vinyl's black and
+/// its grooves' and glints' light; the label is turned on the device.
+pub(crate) fn record_layers(disc: u16) -> (Vec<u32>, Vec<u32>) {
+    let half = f32::from(disc) / 2.0;
+    layers(disc, disc, [0.95, 1.0, 1.0], |x, y, behind| {
+        let (dx, dy) = ((x - half) / half, (y - half) / half);
+        if (dx * dx + dy * dy).sqrt() < 0.40 {
+            return [behind; 4].map(|_| 0.0);
+        }
+        vinyl_rgba(dx, dy, half, 0)
+    })
+}
+
+/// The sleeve's laminate, edges and shadow over its cover (`size` a side,
+/// in a picture 16 wider and taller: whole words): the device draws the
+/// cover first, then these.
+pub(crate) fn sleeve_layers(size: u16) -> (Vec<u32>, Vec<u32>) {
+    let n = f32::from(size);
+    layers(size + 16, size + 16, [1.0; 3], |x, y, behind| {
+        sleeve_at(x, y, n, |_, _| [behind; 3])
+    })
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    /// The two layers drawn as the X51v draws them (black, then white,
+    /// each nibble widened by 17) over a gray `b`.
+    fn shown(black: &[u32], light: &[u32], w: usize, x: usize, y: usize, b: f32) -> f32 {
+        let nib = |words: &[u32]| {
+            let word = words[y * (w / 8) + x / 8];
+            let byte = (word >> (8 * ((x / 2) % 4))) & 0xFF;
+            let n = if x % 2 == 0 { byte >> 4 } else { byte & 15 };
+            (n * 17) as f32 / 255.0
+        };
+        let (k, a) = (nib(black), nib(light));
+        b * (1.0 - k) * (1.0 - a) + a
+    }
+
+    /// The sleeve's layers over three covers (black, mid, white) give the
+    /// painted sleeve within the sixteen alpha steps' error, everywhere.
+    #[test]
+    fn the_layers_rebuild_the_painted_sleeve_over_any_cover() {
+        let size = 64u16;
+        let (black, light) = sleeve_layers(size);
+        let w = usize::from(size) + 16;
+        let n = f32::from(size);
+        let mut worst = 0.0f32;
+        for b in [0.0f32, 0.5, 1.0] {
+            for y in 0..w {
+                for x in 0..w {
+                    let mut want = 0.0;
+                    for q in 0..16 {
+                        let c = sleeve_at(
+                            x as f32 + ((q % 4) as f32 + 0.5) / 4.0,
+                            y as f32 + ((q / 4) as f32 + 0.5) / 4.0,
+                            n,
+                            |_, _| [b; 3],
+                        );
+                        want += (c[1] * c[3] + b * (1.0 - c[3])) / 16.0;
+                    }
+                    worst = worst.max((shown(&black, &light, w, x, y, b) - want).abs());
+                }
+            }
+        }
+        assert!(worst < 0.06, "worst error {worst}");
+    }
+
+    #[test]
+    fn the_record_is_opaque_vinyl_round_a_clear_label() {
+        let disc = 64u16;
+        let (black, light) = record_layers(disc);
+        let w = usize::from(disc);
+        // the vinyl hides what is behind: the same over black and white
+        let (a, b) = (
+            shown(&black, &light, w, 50, 32, 0.0),
+            shown(&black, &light, w, 50, 32, 1.0),
+        );
+        assert!((a - b).abs() < 0.07, "{a} {b}");
+        // the label's place shows what is behind; outside the disc too
+        assert!((shown(&black, &light, w, 32, 32, 1.0) - 1.0).abs() < 0.01);
+        assert!((shown(&black, &light, w, 0, 0, 1.0) - 1.0).abs() < 0.01);
+    }
+}
+
+/// A picture already painted (straight alpha) as black and white
+/// layers: over nothing, so what is behind shows wherever it is
+/// see-through.
+fn image_layers(img: &Image, w: u16, white: [f32; 3]) -> (Vec<u32>, Vec<u32>) {
+    let at = |x: f32, y: f32| -> [f32; 4] {
+        let (px, py) = (x as usize, y as usize);
+        if px >= usize::from(img.w) || py >= usize::from(img.h) {
+            return [0.0; 4];
+        }
+        let c = img.px[py * usize::from(img.w) + px];
+        let ch = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
+        [ch(16), ch(8), ch(0), ch(24)]
+    };
+    layers(w, img.h, white, |x, y, _| at(x, y))
+}
+
+/// The places the tonearm is baked at across a song, from the record's
+/// outer groove to its last, each its own pair of card files: the page
+/// holds one and reads the next as the song passes it.
+pub(crate) const ARM_STEPS: usize = 16;
+/// The letter naming arm place `k` in its card stems (`MUS`, the letter,
+/// then `B` or `W`): digits then letters, none that names the deck's other
+/// pieces (`B`, `O`, `R`, `S`). The page's `ARM_PLACES` is the same list.
+pub(crate) const ARM_PLACES: &[u8; ARM_STEPS] = b"0123456789ACDEFG";
+
+/// The A2 deck's tonearm on the device (`a2_stage`'s geometry, from the
+/// card's corner) with its needle `part` of the way through the song (0
+/// the outer groove, 1 the last): its picture's box, its pivot and its
+/// needle's tip.
+pub(crate) fn deck_arm_at(part: f32) -> (Rect, (f32, f32), (f32, f32)) {
+    let (size, disc) = (rp_app::kit::MUSIC_SLEEVE, rp_app::kit::MUSIC_DISC);
+    let (x, y) = (24u16, 16u16);
+    let shown = x + size - disc / 2 + 4;
+    let centre = (f32::from(shown + disc / 2), f32::from(y + size / 2));
+    let pivot = (f32::from(WIDE) - 44.0, 44.0);
+    let on = 78.0 - part * 38.0;
+    let tip = needle(pivot, centre, 150.0, on);
+    let (w, h) = rp_app::kit::MUSIC_ARM;
+    (Rect::new(WIDE - w, 6, w, h), pivot, tip)
+}
+
+/// A colored picture as the device keeps one (ARGB words, little-endian),
+/// `side` a square, `img` in its middle.
+fn argb_square(img: &Image, side: u16) -> Vec<u8> {
+    let (s, iw, ih) = (usize::from(side), usize::from(img.w), usize::from(img.h));
+    let (ox, oy) = ((s - iw) / 2, (s - ih) / 2);
+    let mut px = vec![0u32; s * s];
+    for y in 0..ih {
+        for x in 0..iw {
+            px[(oy + y) * s + ox + x] = img.px[y * iw + x];
+        }
+    }
+    px.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// The black-glass Music page's baked pieces on the card (R708), each a
+/// system picture file the page asks for by stem (`rp_today::system_pack`:
+/// `MUS` and two letters), its words little-endian: the record's, the
+/// sleeve's and the tonearm's black and white coverage layers; the orb
+/// keys (32-bit: their glass is colored) and the seek bar's bead.
+pub fn card_files() -> Vec<crate::usb::CardFile> {
+    STYLE.with(|c| c.set(0));
+    let bytes = |w: Vec<u32>| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let (rb, rw) = record_layers(rp_app::kit::MUSIC_DISC);
+    let (sb, sw) = sleeve_layers(rp_app::kit::MUSIC_SLEEVE);
+    let arm = |k: usize| {
+        let (area, pivot, tip) = deck_arm_at(k as f32 / (ARM_STEPS - 1) as f32);
+        let from = |p: (f32, f32)| (p.0 - f32::from(area.x), p.1 - f32::from(area.y));
+        let name = format!("dev{k}");
+        let img = tonearm(
+            Rect::new(0, 0, area.w, area.h),
+            from(pivot),
+            from(tip),
+            0.62,
+            &name,
+        );
+        image_layers(img, area.w, [0.97, 1.0, 1.0])
+    };
+    let big = |sign| argb_square(orb(62, ORB_BLUE, sign), 64);
+    let small = |sign| argb_square(orb(40, ORB_SMOKE, sign), 40);
+    let named = |b: Vec<u8>, stem: &str, what| (b, stem.to_string(), what);
+    let mut files = vec![
+        named(bytes(rb), "MUSRB", "Music: the record's black"),
+        named(bytes(rw), "MUSRW", "Music: the record's grooves and glints"),
+        named(bytes(sb), "MUSSB", "Music: the sleeve's shadow and edges"),
+        named(bytes(sw), "MUSSW", "Music: the sleeve's laminate"),
+        named(big(Sign::Play), "MUSOP", "Music: the Play orb"),
+        named(big(Sign::Pause), "MUSOH", "Music: the Pause orb"),
+        named(small(Sign::Back), "MUSOB", "Music: the Back orb"),
+        named(small(Sign::Next), "MUSON", "Music: the Next orb"),
+    ];
+    for (k, c) in ARM_PLACES.iter().enumerate() {
+        let (b, w) = arm(k);
+        let c = char::from(*c);
+        files.push(named(
+            bytes(b),
+            &format!("MUS{c}B"),
+            "Music: the tonearm's shade",
+        ));
+        files.push(named(
+            bytes(w),
+            &format!("MUS{c}W"),
+            "Music: the tonearm's chrome",
+        ));
+    }
+    files
 }

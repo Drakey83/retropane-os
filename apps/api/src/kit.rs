@@ -185,7 +185,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 12] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -218,7 +218,25 @@ pub const PIC_CLASSES: [(u16, u16, u8); 12] = [
     // (`aurora::thumb`), at 16 bits, two pixels a word (`Cmd::Pic16`):
     // 152 KB of the pool, half of 32 bits.
     (STYLE_TILE.0 / 2, STYLE_TILE.1, 10),
+    // The black-glass Music page (R708, music-player.md "The art as layers
+    // of one color each"): the record's and the sleeve's black and white
+    // 4-bit coverage layers (`Cmd::Cover`, eight pixels a word: 28 KB and
+    // 36 KB for both), and the song's cover on the sleeve at 16 bits
+    // (`Cmd::Pic16`, 62 KB).
+    (MUSIC_DISC / 8, MUSIC_DISC, 2),
+    ((MUSIC_SLEEVE + 16) / 8, MUSIC_SLEEVE + 16, 2),
+    (MUSIC_SLEEVE / 2, MUSIC_SLEEVE, 1),
+    // and the tonearm's two layers (35 KB for both).
+    (MUSIC_ARM.0 / 8, MUSIC_ARM.1, 2),
 ];
+
+/// The black-glass Music page's tonearm picture, in pixels.
+pub const MUSIC_ARM: (u16, u16) = (208, 170);
+/// The black-glass Music page's record, across, in pixels.
+pub const MUSIC_DISC: u16 = 168;
+/// The black-glass Music page's sleeve (and the cover on it), a side, in
+/// pixels; its laminate's layers are 16 wider and taller (the shadow).
+pub const MUSIC_SLEEVE: u16 = 176;
 
 /// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
 /// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.

@@ -432,8 +432,10 @@ impl Shell {
             body: None,
             tile: None,
             // `PUT <length> <name>`: the program's body follows the line
-            // ([`Shell::program_body`]).
-            stream: if ask.what == b"PUT" {
+            // ([`Shell::program_body`]). `COVER <length>` too (R749): the
+            // artist and album whose cover is asked for, of any script
+            // and length.
+            stream: if ask.what == b"PUT" || ask.what == b"COVER" {
                 ask.arg
                     .get()
                     .split(|&c| c == b' ')

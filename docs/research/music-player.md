@@ -309,6 +309,60 @@ gel key's hard line and the blue glow of what is chosen
   off and the record runs down. Next: the record slides in, the sleeve
   changes, the next slides out. The needle's place is the seek bar's.
 
+### Building the picked look on the X51v (black glass; the next steps)
+
+What a phone player does is ship its art as bitmaps and redraw the whole
+view each frame; Vista's player composes on the desktop's GPU. Ours, for
+a 2700G with no floats in the OS image:
+
+1. **The art is baked, not drawn on the device.** `xtask` runs the very
+   painters the mock-ups used (the sleeve's laminate, the vinyl, the
+   tonearm, the orbs, the black-glass bar, the meter tubes, each in both
+   looks) and writes them as one packed file in the kit (16-bit with
+   alpha where the picture allows, LZ4), read once through the card ask
+   as the ring's icons are. The device shows the mock-up's own pixels.
+2. **Only the label turns** (Claude's call, the owner's delegation
+   2026-11-30; it replaces the first plan, a turned quad in the 3D engine
+   with a new draw command). A real record's grooves are the same at every
+   angle and its glints stay where the lamp is, so the only part the eye
+   sees turn is the label (and a speck on it). The vinyl and its glints are
+   baked once as one still picture; the label, about 64 pixels across, is
+   turned on the CPU each frame by nearest-pixel lookup from a 256-step
+   sine table (about 4,100 pixels: well under a millisecond on the XScale)
+   into a small 16-bit picture drawn over the still record. No new draw
+   command, no 3D engine time, nothing for ADR-0021 or ADR-0022 to change,
+   and truer to a real record than turning the whole disc (whose glints
+   would wrongly turn with it).
+   **The art as layers of one color each** (Claude's call, the same
+   day): the page is glass over the wallpaper, so every piece needs its
+   alpha, and at 32 bits the record (168 px, 113 KB), the sleeve's
+   laminate and shadow (190 px, 144 KB) and the cover (176 px) pass the
+   2700G's 384 KiB picture cache together. But almost all of it is one
+   color at some strength: the disc black, its grooves and glints white,
+   the laminate's shine white, the shadow black. So each is a 4-bit
+   coverage picture drawn in its color (`Cmd::Cover`, the ink's way):
+   the record two layers of 14 KB, the sleeve's shine and shadow two of
+   18 KB; only the cover (16-bit, 62 KB) and the turning label (64 px,
+   16 KB) carry colors. About 160 KB for the whole record and sleeve,
+   under half the cache, and the same pixels as the mock-up within
+   sixteen steps of alpha.
+   **The tonearm follows the song** (Claude's call, the same day): baked
+   at sixteen places from the outer groove to the last (2.4 pixels of
+   needle apart), each a pair of card files of 35 KB; the page holds only
+   the place the song is at and reads the next as the song passes each
+   sixteenth (one read every ~15 s of a four-minute song), so two picture
+   slots serve the whole sweep where holding all sixteen would take
+   thirty-two.
+3. **The motion**: the record out of its sleeve as a song starts (10
+   frames eased), the needle on, the turn while it plays, the needle's
+   place the song's progress (`CARDPLAY`'s thousandths); the meters from
+   the decoder's own band energy (already computed in the hybrid filter:
+   no FFT).
+4. **The cover** on the sleeve from the song's own picture (R749), the
+   made sleeve until one is found.
+5. Measured on the X51v: frames a second with a song playing, the
+   player's share of the CPU, no chop in the headset while it moves.
+
 ## Covers (R749)
 
 Finding (rule 0): Windows Media Player writes `Folder.jpg` and
@@ -344,6 +398,63 @@ what it finds so no album is looked up twice:
 6. **Until then, the made sleeve:** card in the album's own color with a
    record's ring pressed through it (`music-a2-nocover` in the sheet):
    an album never shows an empty box.
+
+### As built (2026-12-12, the owner: "put some effort into the album cover fetch part of the app functionality")
+
+- **The tag reader** (`rp_mp3::id3`): walks the tag in the file a frame's
+  head at a time, steps over what it does not want unread, and hands the
+  picture back as a place and a length (the JPEG reader is then fed
+  straight from the card). ID3v2.2, 2.3 and 2.4 with their three size
+  rules, 2.4 sizes written plain by one well-known tagger, a whole tag's
+  or one frame's unsynchronisation, the four text encodings, the front
+  cover chosen among several pictures, ID3v1 for what is left unsaid.
+  Checked against the owner's own song on the card (its words' lengths
+  and its 200 x 200 baseline JPEG of 6,416 bytes, found where a second
+  reader written in Python found them).
+- **The card's side** (`cardfiles::song`, `cover_piece`, `keep_cover`):
+  a song's words and cover for its page; the cover served in pieces in
+  the shape a picture's reader already takes; a cover found online kept
+  as `RetroPane/covers/CVxxxxxxxx.jpg` (its own folder, so the Pictures
+  page never lists a cover as one of the user's pictures), the name a
+  hash of artist and album made
+  by the OS (an app never names it, so nothing else is written over),
+  refused unless it starts as a JPEG or PNG starts and is at most 512 KB.
+  One kept cover serves every song of its album.
+- **The OS and the page:** `CARDSONG n` (the song's three lines and its
+  cover's length, kind and place), `CARDCOVER n offset` (the cover's
+  pieces, fed to the one JPEG reader the Pictures page uses), `CARDKEEP
+  length n` (a found cover's bytes from the page, kept under the name the
+  OS makes). The Music page shows the title, artist and album in place
+  of the file's name and the cover on the player's card; with no cover,
+  an "Album cover" row with FIND ONLINE, which says each way it can end
+  (looking, found and keeping, none found, no connection, the card did
+  not keep it, the song names no album).
+- **The relay's lookup** (`COVER <length>`, the artist and album as the
+  question's body so names of any script and length go whole): run live
+  2026-12-12 against three public albums (one with a non-ASCII artist,
+  one by album alone): baseline 250 x 250 JPEGs of 8 to 23 KB each; a
+  made-up album: none. MusicBrainz's "slow down" (503) is waited out and
+  asked again, three times at most.
+- **Changed from the plan above, with reasons:**
+  - The kept cover is the JPEG as found (about 15 KB), not a decoded
+    `.rpc` (62 KB): the decode's time on the X51v is measured first; the
+    decoded form is added only if that measure says a song's sleeve
+    comes up late.
+  - A picture beside the songs (`Folder.jpg`) waits for album folders:
+    today's songs lie flat in the card's root and `RetroPane`, where one
+    folder picture would be shown for every album, and a wrong cover is
+    worse than the made sleeve. It comes with the library's folders.
+  - A PNG cover is found and named as one, but only JPEGs are decoded
+    yet (the JPEG reader is Contacts'); a PNG reader is its own step.
+- **Online** (facts checked 2026-12-12 against MusicBrainz's and the
+  Cover Art Archive's own pages): MusicBrainz search
+  (`/ws/2/release-group?query=artist:"…" AND releasegroup:"…"&fmt=json`),
+  one request a second at most, a User-Agent naming the program (ours
+  names RetroPane and its version; never the user); then
+  `coverartarchive.org/release-group/<id>/front-250`, which answers with
+  a redirect to the picture, or 404 when the album has none. The album's
+  group is asked before a single release, since the group's front is the
+  community's pick and is there far more often.
 
 International rule: names are matched as UTF-8 as tagged; ID3v1 and
 ID3v2.3's Latin-1 and UTF-16 text are converted first. Tests: tags with

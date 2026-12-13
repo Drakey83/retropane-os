@@ -48,11 +48,24 @@ fn local_pictures() -> Vec<std::path::PathBuf> {
 /// program asks no more.
 fn answer_card(s: &mut rp_shell::Shell) {
     let pics = local_pictures();
-    let icons = crate::deskicons::card_files(&crate::workspace_root()).ok();
+    // the desktop's icons and the black-glass Music page's baked pieces
+    let icons = crate::deskicons::card_files(&crate::workspace_root())
+        .ok()
+        .map(|mut v| {
+            v.extend(crate::music_mockups::card_files());
+            v
+        });
     for _ in 0..400 {
         let mut f = rp_draw::Frame::new();
         s.frame(&mut f);
         let Some((what, arg, _)) = s.card_ask() else {
+            // Then a second of the motion a page started (the Music deck's
+            // record out of its sleeve), as the shell's ticks give it.
+            for k in 0..34u32 {
+                let _ = s.tick(20_000 + k * 30);
+                let mut f = rp_draw::Frame::new();
+                s.frame(&mut f);
+            }
             return;
         };
         let words = arg.get().to_vec();
@@ -95,6 +108,12 @@ fn answer_card(s: &mut rp_shell::Shell) {
                     }
                     None => s.card_answer(false, b"no such file"),
                 }
+            }
+            // The player with the list's third song out and playing, 1:42
+            // in (the mock-up's still), and what that song says of itself.
+            b"CARDPLAY" => s.card_answer(true, b"P 2 102 230\n"),
+            b"CARDSONG" => {
+                s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n0 - -\n")
             }
             _ => s.card_answer(false, b"not a card question"),
         }

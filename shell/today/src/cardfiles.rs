@@ -21,6 +21,7 @@
 
 use rp_fat::{AnyVolume, Error};
 use rp_hal_api::BlockDevice;
+use rp_mp3::id3::{Kind, Tags};
 
 /// The folder an export goes to (made when missing).
 pub const DIR: &str = "RetroPane";
@@ -350,7 +351,24 @@ pub fn put_from<D: BlockDevice>(
     if !name_ok(name) {
         return Err("not a name an export may have");
     }
-    if len > WRITE_MAX {
+    put_as(card, start, DIR, name, len, scratch, piece, fill)
+}
+
+/// [`put_from`]'s writing, for a name already known good (an app's,
+/// checked; or one the OS made itself: a kept cover's).
+#[optimize(size)]
+#[allow(clippy::too_many_arguments)]
+fn put_as<D: BlockDevice>(
+    card: D,
+    start: u32,
+    dir: &str,
+    name: &[u8],
+    len: usize,
+    scratch: &mut [u8],
+    piece: &mut [u8],
+    fill: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+) -> Result<(), &'static str> {
+    if len > WRITE_MAX || name.len() > 40 {
         return Err("too big to write");
     }
     // Whole sectors a piece (the last one's tail zero).
@@ -360,21 +378,22 @@ pub fn put_from<D: BlockDevice>(
     }
     let piece = &mut piece[..whole_len];
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
-    match &mut vol {
-        AnyVolume::Fat(v) => match v.mkdir(DIR, scratch) {
-            Ok(()) | Err(Error::Exists) => {}
-            Err(_) => return Err("the folder not made"),
-        },
-        AnyVolume::ExFat(v) => match v.mkdir(DIR, scratch) {
-            Ok(()) | Err(Error::Exists) => {}
-            Err(_) => return Err("the folder not made"),
-        },
+    // The folder made when missing, its parents first (`RetroPane`, then
+    // `RetroPane/covers`).
+    for (at, _) in dir.match_indices('/').chain([(dir.len(), "")]) {
+        let made = match &mut vol {
+            AnyVolume::Fat(v) => v.mkdir(&dir[..at], scratch),
+            AnyVolume::ExFat(v) => v.mkdir(&dir[..at], scratch),
+        };
+        if !matches!(made, Ok(()) | Err(Error::Exists)) {
+            return Err("the folder not made");
+        }
     }
-    let mut path = [0u8; DIR.len() + 1 + 40];
-    path[..DIR.len()].copy_from_slice(DIR.as_bytes());
-    path[DIR.len()] = b'/';
-    path[DIR.len() + 1..DIR.len() + 1 + name.len()].copy_from_slice(name);
-    let path = core::str::from_utf8(&path[..DIR.len() + 1 + name.len()]).map_err(|_| "no name")?;
+    let mut path = [0u8; COVERS.len() + 1 + 40];
+    path[..dir.len()].copy_from_slice(dir.as_bytes());
+    path[dir.len()] = b'/';
+    path[dir.len() + 1..dir.len() + 1 + name.len()].copy_from_slice(name);
+    let path = core::str::from_utf8(&path[..dir.len() + 1 + name.len()]).map_err(|_| "no name")?;
     let says = |e| match e {
         Error::NoRoom | Error::Fragmented => "the card is full",
         _ => "not written",
@@ -407,6 +426,350 @@ pub fn put_from<D: BlockDevice>(
         at += want;
     }
     vol.commit(path, staged, scratch).map(|_| ()).map_err(says)
+}
+
+/// The folder kept covers lie in: apart from `RetroPane` itself, so the
+/// Pictures page's list (the card's root and `RetroPane`) never shows an
+/// album's cover as one of the user's pictures.
+pub const COVERS: &str = "RetroPane/covers";
+/// The largest cover kept or served (a 1,200-pixel JPEG is about 300 KB).
+pub const COVER_MAX: usize = 512 * 1024;
+
+/// Where a picture's reading has got to: the bytes as they lie, the plain
+/// bytes they made, and whether the last was 0xFF (unsynchronised bytes).
+#[derive(Clone, Copy, Default)]
+struct Cursor {
+    raw: u32,
+    plain: u32,
+    ff: bool,
+}
+
+/// A song's cover on the card: in the song's own file, or the one kept
+/// for its album.
+#[derive(Clone, Copy)]
+struct Pic {
+    file: Opened,
+    at: u64,
+    raw: u32,
+    unsync: bool,
+    kind: Kind,
+    kept: bool,
+    /// Its plain bytes' count, and where the last piece served began.
+    len: u32,
+    mark: Cursor,
+}
+
+/// A song as its page shows it (R749): its own words, and its cover if
+/// the card has one.
+#[derive(Clone, Copy)]
+pub struct Song {
+    /// The song's file.
+    pub file: Opened,
+    /// Its title, artist and album as tagged.
+    pub tags: Tags,
+    /// The kept cover's name for its album (`CVxxxxxxxx.jpg`).
+    key: [u8; 14],
+    pic: Option<Pic>,
+}
+
+impl Song {
+    /// The cover's length, what it is, and whether it is the kept one
+    /// (not the song's own).
+    #[must_use]
+    pub fn cover(&self) -> Option<(u32, Kind, bool)> {
+        self.pic.map(|p| (p.len, p.kind, p.kept))
+    }
+
+    /// The name a cover found for this song's album is kept under.
+    #[must_use]
+    pub fn kept_name(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// The song's page line: its title, artist and album a line each
+    /// (empty when the file says none), then the cover's length, kind
+    /// (`J`, `P`, `-`) and place (`S` in the song, `K` kept, `-`).
+    pub fn lines(&self, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        let mut put = |b: &[u8]| {
+            if let Some(o) = out.get_mut(n..n + b.len()) {
+                o.copy_from_slice(b);
+                n += b.len();
+            }
+        };
+        for t in [&self.tags.title, &self.tags.artist, &self.tags.album] {
+            put(t.get());
+            put(b"\n");
+        }
+        let mut d = [0u8; 10];
+        let (len, kind, place) = match self.cover() {
+            Some((len, Kind::Jpeg, kept)) => (len, b"J", if kept { b"K" } else { b"S" }),
+            Some((len, Kind::Png, kept)) => (len, b"P", if kept { b"K" } else { b"S" }),
+            None => (0, b"-", b"-"),
+        };
+        let mut k = d.len();
+        let mut v = len;
+        loop {
+            k -= 1;
+            d[k] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        put(&d[k..]);
+        put(b" ");
+        put(kind);
+        put(b" ");
+        put(place);
+        put(b"\n");
+        n
+    }
+}
+
+/// The kept cover's name for an album: `CV`, eight hex digits of a hash
+/// of the artist and album as tagged (ASCII letters' case apart; the
+/// file's own name when the song says neither), `.jpg`. One name an
+/// album, whichever of its songs asks.
+fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
+    let mut h: u32 = 0x811C_9DC5;
+    let mut add = |b: &[u8]| {
+        for c in b {
+            h = (h ^ u32::from(c.to_ascii_lowercase())).wrapping_mul(0x0100_0193);
+        }
+        h = (h ^ 0x1F).wrapping_mul(0x0100_0193);
+    };
+    if tags.artist.is_empty() && tags.album.is_empty() {
+        add(file.name());
+    } else {
+        add(tags.artist.get());
+        add(tags.album.get());
+    }
+    let mut key = *b"CV00000000.jpg";
+    for (k, o) in key[2..10].iter_mut().enumerate() {
+        *o = b"0123456789abcdef"[(h >> (28 - 4 * k)) as usize & 15];
+    }
+    key
+}
+
+/// Song `n` of the card's list as its page shows it: its tag walked in
+/// the file (a few small reads, never the picture), then its cover found:
+/// the picture in the song, else the one kept for its album.
+///
+/// # Errors
+/// The card not readable, or no such song.
+#[optimize(size)]
+pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, &'static str> {
+    let file = open(&mut *card, start, b"mus", n)?;
+    let tags = rp_mp3::id3::read(file.size, &mut |at, out| {
+        part(&mut *card, start, &file, at, out).unwrap_or(0)
+    });
+    let key = cover_key(&tags, &file);
+    let mut pic = tags.cover.map(|c| Pic {
+        file,
+        at: c.at,
+        raw: c.len,
+        unsync: c.unsync,
+        kind: c.kind,
+        kept: false,
+        len: c.len,
+        mark: Cursor::default(),
+    });
+    if let Some(p) = pic.as_mut().filter(|p| p.unsync) {
+        // The plain bytes counted once, so the reader knows its end.
+        let (mut at, mut ff, mut plain) = (0u32, false, 0u32);
+        let mut buf = [0u8; 512];
+        while at < p.raw {
+            let want = (p.raw - at).min(512) as usize;
+            let got = part(
+                &mut *card,
+                start,
+                &p.file,
+                p.at + u64::from(at),
+                &mut buf[..want],
+            )?;
+            if got == 0 {
+                break;
+            }
+            for &b in &buf[..got] {
+                if ff && b == 0 {
+                    ff = false;
+                    continue;
+                }
+                ff = b == 0xFF;
+                plain += 1;
+            }
+            at += got as u32;
+        }
+        p.len = plain;
+    }
+    if pic.is_none() {
+        // The cover kept for the album, if one was ever found.
+        let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+        let mut size = None;
+        let mut take = |name: &[u8], s: u64, dir: bool| {
+            if !dir && name.eq_ignore_ascii_case(&key) {
+                size = Some(s);
+            }
+        };
+        let _ = match &mut vol {
+            AnyVolume::Fat(v) => {
+                v.for_each_in(COVERS, |e| take(e.name, u64::from(e.size), e.is_dir))
+            }
+            AnyVolume::ExFat(v) => v.for_each_in(COVERS, |n, e| take(n, e.size, e.is_dir)),
+        };
+        if let Some(size) = size.filter(|s| (4..=COVER_MAX as u64).contains(s)) {
+            let mut path = [0u8; DIR.len() + 1 + NAME_MAX];
+            path[..COVERS.len()].copy_from_slice(COVERS.as_bytes());
+            path[COVERS.len()] = b'/';
+            path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
+            let kept = Opened {
+                path,
+                len: COVERS.len() + 1 + key.len(),
+                size,
+            };
+            let mut magic = [0u8; 4];
+            let n = part(&mut *card, start, &kept, 0, &mut magic)?;
+            if let Some(kind) = rp_mp3::id3::kind_of(&magic[..n]) {
+                pic = Some(Pic {
+                    file: kept,
+                    at: 0,
+                    raw: size as u32,
+                    unsync: false,
+                    kind,
+                    kept: true,
+                    len: size as u32,
+                    mark: Cursor::default(),
+                });
+            }
+        }
+    }
+    Ok(Song {
+        file,
+        tags,
+        key,
+        pic,
+    })
+}
+
+/// A piece of the song's cover: its whole length (four bytes, little
+/// end first), then its plain bytes from `offset`, as many as `out` holds
+/// (the shape [`read`] gives a picture's reader). The total length.
+///
+/// # Errors
+/// The card not readable, or the song has no cover.
+#[optimize(size)]
+pub fn cover_piece<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    song: &mut Song,
+    offset: u32,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let Some(pic) = song.pic.as_mut() else {
+        return Err("no cover");
+    };
+    let Some((size, data)) = out.split_first_chunk_mut::<4>() else {
+        return Err("no room");
+    };
+    *size = pic.len.to_le_bytes();
+    let room = (pic.len.saturating_sub(offset) as usize).min(data.len());
+    if !pic.unsync {
+        let n = part(
+            &mut *card,
+            start,
+            &pic.file,
+            pic.at + u64::from(offset),
+            &mut data[..room],
+        )?;
+        return Ok(4 + n);
+    }
+    // Unsynchronised: read on from where the last piece began (a reader
+    // asks again from inside its last piece, never before it), else from
+    // the picture's start.
+    let mut c = if offset >= pic.mark.plain {
+        pic.mark
+    } else {
+        Cursor::default()
+    };
+    let mut buf = [0u8; 512];
+    let mut n = 0;
+    'all: while c.raw < pic.raw && n < room {
+        let want = (pic.raw - c.raw).min(512) as usize;
+        let got = part(
+            &mut *card,
+            start,
+            &pic.file,
+            pic.at + u64::from(c.raw),
+            &mut buf[..want],
+        )?;
+        if got == 0 {
+            break;
+        }
+        for &b in &buf[..got] {
+            if n == room {
+                break 'all;
+            }
+            if c.plain == offset {
+                pic.mark = c;
+            }
+            c.raw += 1;
+            if c.ff && b == 0 {
+                c.ff = false;
+                continue;
+            }
+            c.ff = b == 0xFF;
+            if c.plain >= offset {
+                data[n] = b;
+                n += 1;
+            }
+            c.plain += 1;
+        }
+    }
+    Ok(4 + n)
+}
+
+/// A cover found for the song's album (`len` bytes from `fill`, as
+/// [`put_from`] takes them) kept on the card under the album's own name
+/// ([`Song::kept_name`]: the OS makes the name, so no app writes a
+/// picture over another file this way). What came from the network is
+/// never trusted (security.md): it must start as a JPEG or a PNG starts
+/// and be no bigger than [`COVER_MAX`], or nothing is written.
+///
+/// # Errors
+/// Not a picture, too big, or as [`put_from`].
+#[optimize(size)]
+pub fn keep_cover<D: BlockDevice>(
+    card: D,
+    start: u32,
+    song: &Song,
+    len: usize,
+    scratch: &mut [u8],
+    piece: &mut [u8],
+    fill: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+) -> Result<(), &'static str> {
+    if !(4..=COVER_MAX).contains(&len) {
+        return Err("not a cover's size");
+    }
+    let mut picture = true;
+    let r = put_as(
+        card,
+        start,
+        COVERS,
+        &song.key,
+        len,
+        scratch,
+        piece,
+        &mut |at, out| {
+            let n = fill(at, out);
+            if at == 0 && rp_mp3::id3::kind_of(&out[..n.min(4)]).is_none() {
+                picture = false;
+                return 0;
+            }
+            n
+        },
+    );
+    if picture { r } else { Err("not a picture") }
 }
 
 #[cfg(test)]
@@ -470,6 +833,210 @@ mod tests {
         ));
         // only songs: no other kind's file opens as one
         assert!(open(&mut card, start, b"vid", 0).is_err());
+    }
+
+    /// A card with `files` on it.
+    fn card_of(files: &[(&str, &[u8])]) -> (Card, u32) {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, data)| rp_fat::format::Entry { name, data })
+            .collect();
+        let img = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: 16 * 1024 * 1024 / 512,
+            sectors_per_cluster: 8,
+            files: &files,
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
+        (Card(img), start)
+    }
+
+    /// An ID3v2.3 tag of text frames and, if `pic`, its picture, the
+    /// whole tag unsynchronised when `unsync`; then a little sound.
+    fn tagged(words: &[(&[u8; 4], &str)], pic: Option<&[u8]>, unsync: bool) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut frame = |id: &[u8; 4], b: &[u8]| {
+            body.extend_from_slice(id);
+            body.extend((b.len() as u32).to_be_bytes());
+            body.extend([0, 0]);
+            body.extend_from_slice(b);
+        };
+        for (id, w) in &words[..words.len().min(1)] {
+            frame(id, &[&[0u8][..], w.as_bytes()].concat());
+        }
+        if let Some(p) = pic {
+            frame(b"APIC", &[&b"\0image/jpeg\0\x03\0"[..], p].concat());
+        }
+        for (id, w) in words.iter().skip(1) {
+            frame(id, &[&[0u8][..], w.as_bytes()].concat());
+        }
+        if unsync {
+            let mut o = Vec::new();
+            for (k, &x) in body.iter().enumerate() {
+                o.push(x);
+                if x == 0xFF && body.get(k + 1).is_none_or(|n| *n >= 0xE0 || *n == 0) {
+                    o.push(0);
+                }
+            }
+            body = o;
+        }
+        let n = body.len();
+        let mut f = vec![b'I', b'D', b'3', 3, 0, if unsync { 0x80 } else { 0 }];
+        f.extend([
+            (n >> 21) as u8 & 127,
+            (n >> 14) as u8 & 127,
+            (n >> 7) as u8 & 127,
+            n as u8 & 127,
+        ]);
+        f.extend(body);
+        f.extend([0xFF, 0xFB, 0x90, 0x00]);
+        f.extend([0x33; 700]);
+        f
+    }
+
+    /// A picture's bytes, full of 0xFF (so unsynchronising changes them).
+    fn picture(n: usize) -> Vec<u8> {
+        let mut p = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        p.extend((4..n).map(|k| if k % 5 == 0 { 0xFF } else { (k % 251) as u8 }));
+        p
+    }
+
+    /// The song's cover read whole, `step` bytes a piece, each piece asked
+    /// again from `back` bytes inside the last (as a JPEG reader asks).
+    fn cover_of(card: &mut Card, start: u32, song: &mut Song, step: usize, back: usize) -> Vec<u8> {
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 4 + step];
+        loop {
+            let n = cover_piece(&mut *card, start, song, got.len() as u32, &mut buf).unwrap();
+            let total = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            got.extend_from_slice(&buf[4..n]);
+            if got.len() >= total || n == 4 {
+                return got;
+            }
+            got.truncate(got.len().saturating_sub(back).max(1));
+        }
+    }
+
+    #[test]
+    fn a_song_gives_its_words_and_its_cover_in_pieces() {
+        let pic = picture(6416);
+        let words: [(&[u8; 4], &str); 3] = [
+            (b"TALB", "Violator"),
+            (b"TIT2", "Halo"),
+            (b"TPE1", "Depeche Mode"),
+        ];
+        let plain = tagged(&words, Some(&pic), false);
+        let stuffed = tagged(&words, Some(&pic), true);
+        let bare = tagged(&words[..0], None, false);
+        let (mut card, start) = card_of(&[
+            ("ONE.MP3", &plain),
+            ("TWO.MP3", &stuffed),
+            ("BARE.MP3", &bare),
+        ]);
+        for n in 0..2 {
+            let mut s = song(&mut card, start, n).unwrap();
+            assert_eq!(
+                (s.tags.title.get(), s.tags.artist.get(), s.tags.album.get()),
+                (&b"Halo"[..], &b"Depeche Mode"[..], &b"Violator"[..])
+            );
+            assert_eq!(s.cover(), Some((6416, Kind::Jpeg, false)));
+            let mut out = [0u8; 96];
+            let k = s.lines(&mut out);
+            assert_eq!(text(&out[..k]), "Halo\nDepeche Mode\nViolator\n6416 J S\n");
+            // whole, in small pieces, and with every piece asked again
+            // from inside the last
+            for (step, back) in [(8192, 0), (500, 0), (700, 123), (512, 511)] {
+                assert!(
+                    cover_of(&mut card, start, &mut s, step, back) == pic,
+                    "song {n}, {step}/{back}"
+                );
+            }
+            // an ask from before the last piece starts again, rightly
+            let mut buf = [0u8; 4 + 64];
+            cover_piece(&mut card, start, &mut s, 6000, &mut buf).unwrap();
+            cover_piece(&mut card, start, &mut s, 10, &mut buf).unwrap();
+            assert_eq!(&buf[4..], &pic[10..74]);
+            // at and past the end: the length alone
+            assert_eq!(cover_piece(&mut card, start, &mut s, 6416, &mut buf), Ok(4));
+            assert_eq!(
+                cover_piece(&mut card, start, &mut s, u32::MAX, &mut buf),
+                Ok(4)
+            );
+        }
+        // Both songs are one album: one kept name. A song that says
+        // nothing is keyed by its file.
+        let (a, b) = (
+            song(&mut card, start, 0).unwrap(),
+            song(&mut card, start, 1).unwrap(),
+        );
+        assert_eq!(a.kept_name(), b.kept_name());
+        let mut s = song(&mut card, start, 2).unwrap();
+        assert!(s.tags.title.is_empty() && s.cover().is_none());
+        assert_ne!(s.kept_name(), a.kept_name());
+        let mut out = [0u8; 96];
+        let k = s.lines(&mut out);
+        assert_eq!(text(&out[..k]), "\n\n\n0 - -\n");
+        assert_eq!(
+            cover_piece(&mut card, start, &mut s, 0, &mut out),
+            Err("no cover")
+        );
+        assert!(song(&mut card, start, 3).is_err());
+    }
+
+    #[test]
+    fn a_cover_found_is_kept_for_its_album_and_only_a_picture_is() {
+        let words: [(&[u8; 4], &str); 2] = [(b"TALB", "Technique"), (b"TPE1", "New Order")];
+        let (one, two) = (tagged(&words, None, false), tagged(&words, None, false));
+        let (mut card, start) = card_of(&[("ONE.MP3", &one), ("TWO.MP3", &two)]);
+        let s = song(&mut card, start, 0).unwrap();
+        assert!(s.cover().is_none());
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let mut keep = |card: &mut Card, data: &[u8]| {
+            keep_cover(
+                &mut *card,
+                start,
+                &s,
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+        };
+        // The network's bytes are not trusted: a web page, nothing, and
+        // a "picture" of 600 KB are all refused and nothing is written.
+        assert_eq!(
+            keep(&mut card, b"<html>404 Not Found</html>"),
+            Err("not a picture")
+        );
+        assert_eq!(keep(&mut card, b""), Err("not a cover's size"));
+        assert_eq!(
+            keep(&mut card, &picture(COVER_MAX + 1)),
+            Err("not a cover's size")
+        );
+        assert!(song(&mut card, start, 0).unwrap().cover().is_none());
+        // A picture is kept, and the album's other song has it too.
+        let pic = picture(15_000);
+        assert_eq!(keep(&mut card, &pic), Ok(()));
+        let mut other = song(&mut card, start, 1).unwrap();
+        assert_eq!(other.cover(), Some((15_000, Kind::Jpeg, true)));
+        assert!(cover_of(&mut card, start, &mut other, 4096, 100) == pic);
+        // A better one found later takes its place.
+        let better = picture(20_000);
+        assert_eq!(keep(&mut card, &better), Ok(()));
+        let mut again = song(&mut card, start, 0).unwrap();
+        assert!(cover_of(&mut card, start, &mut again, 8192, 0) == better);
+        // The songs list is as it was: a kept cover is no song.
+        let mut out = [0u8; 128];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "0|ONE.MP3\n1|TWO.MP3\n");
+        // nor one of the user's pictures
+        assert_eq!(list(&mut card, start, b"pic", &mut out), Ok(0));
     }
 
     fn fat_card() -> (Card, u32) {

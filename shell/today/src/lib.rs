@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 23] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -101,10 +101,14 @@ pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
     rp_app::kit::PIC_CLASSES[9],
     rp_app::kit::PIC_CLASSES[10],
     rp_app::kit::PIC_CLASSES[11],
+    rp_app::kit::PIC_CLASSES[12],
+    rp_app::kit::PIC_CLASSES[13],
+    rp_app::kit::PIC_CLASSES[14],
+    rp_app::kit::PIC_CLASSES[15],
 ];
 // Every size the app programs may ask for (a size added to the kit's
 // list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 12);
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 16);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({
@@ -906,6 +910,8 @@ pub fn system_pack(stem: &[u8; 5]) -> bool {
         b"WPTBI" => true,
         [b'W', b'P', b'T', b'0', d] => d.is_ascii_digit(),
         [b'D', b'K', b'I', a, b] => tail(*a, *b),
+        // The black-glass Music page's baked record and sleeve (R708).
+        [b'M', b'U', b'S', a, b] => tail(*a, *b),
         _ => false,
     }
 }

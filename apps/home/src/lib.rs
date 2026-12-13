@@ -165,6 +165,8 @@ pub enum Hit {
     Program(u8),
     /// Music, Videos: the player's keys (0 back, 1 play or pause, 2 next).
     Player(u8),
+    /// Music: the album cover's row (find it online).
+    FindCover,
     /// Music, Videos: file `n` of the page's list.
     File(u8),
     /// Pictures: picture `n`.
@@ -236,7 +238,157 @@ enum Ask {
     Thumb(u8),
     /// A word to the OS's music player (`CARDPLAY`, R708).
     Player(Want),
+    /// Song `n`'s own words and whether it has a cover (`CARDSONG`, R749).
+    Song(u8),
+    /// The song's cover from an offset (`CARDCOVER`).
+    Cover(u8),
+    /// The album's cover asked of the network (`COVER`: the user's key).
+    Find,
+    /// The cover found kept on the card for song `n`'s album (`CARDKEEP`).
+    Keep(u8),
+    /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
+    Art(u8),
 }
+
+/// The black-glass Music page's baked pieces (R708; xtask's
+/// `music_mockups::card_files`, from the mock-up's own painters): the card
+/// stem, the picture's width (in words for a coverage layer, pixels for a
+/// colored one) and height, and the color a layer is drawn in ([`ORB`]:
+/// a colored picture, `Cmd::Pic`). The record's, the sleeve's and the
+/// tonearm's black then light 4-bit coverage layers (`Cmd::Cover`), then
+/// the orb keys.
+const ART: [(&[u8; 5], u16, u16, u32); 10] = [
+    (b"MUSRB", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFF00_0000),
+    (b"MUSRW", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFFF2_FFFF),
+    (
+        b"MUSSB",
+        (kit::MUSIC_SLEEVE + 16) / 8,
+        kit::MUSIC_SLEEVE + 16,
+        0xFF00_0000,
+    ),
+    (
+        b"MUSSW",
+        (kit::MUSIC_SLEEVE + 16) / 8,
+        kit::MUSIC_SLEEVE + 16,
+        0xFFFF_FFFF,
+    ),
+    (
+        b"MUS0B",
+        kit::MUSIC_ARM.0 / 8,
+        kit::MUSIC_ARM.1,
+        0xFF00_0000,
+    ),
+    (
+        b"MUS0W",
+        kit::MUSIC_ARM.0 / 8,
+        kit::MUSIC_ARM.1,
+        0xFFF8_FFFF,
+    ),
+    (b"MUSOP", 64, 64, ORB),
+    (b"MUSOH", 64, 64, ORB),
+    (b"MUSOB", 40, 40, ORB),
+    (b"MUSON", 40, 40, ORB),
+];
+/// The tonearm's places across a song, as their card stems name them
+/// (the stem's fourth letter; xtask's `music_mockups::ARM_PLACES`): its
+/// outer groove first.
+const ARM_PLACES: &[u8; 16] = b"0123456789ACDEFG";
+/// [`ART`]'s tonearm layers.
+const ARM: [usize; 2] = [4, 5];
+
+/// [`ART`]'s mark of a colored picture.
+const ORB: u32 = 0;
+/// The black-glass deck's card, tall (`a2_stage`'s).
+const DECK: u16 = 380;
+/// The made sleeve's color while the song shows no cover (the mock-up's
+/// album color).
+const SLEEVE: u32 = 0xFF3A_2E5C;
+
+/// Half the label's side.
+const fn side_half() -> u16 {
+    (turn::SIDE / 2) as u16
+}
+
+/// `secs` as m:ss into `out`: its length.
+fn clock_of(secs: u32, out: &mut [u8; 12]) -> usize {
+    let mut d = [0u8; 4];
+    let m = num((secs / 60) as usize, &mut d);
+    let n = m.len();
+    out[..n].copy_from_slice(m);
+    out[n] = b':';
+    out[n + 1] = b'0' + ((secs % 60) / 10) as u8;
+    out[n + 2] = b'0' + (secs % 10) as u8;
+    n + 3
+}
+
+/// The playing song as it says itself (R749): its title, artist and
+/// album, and its cover's kind on the card (`J` a JPEG, `P` a PNG, `-`
+/// none).
+#[derive(Clone, Copy)]
+struct Song {
+    /// The song of the list these are of.
+    n: Option<u8>,
+    title: Text<96>,
+    artist: Text<96>,
+    album: Text<96>,
+    kind: u8,
+}
+
+impl Song {
+    fn none(n: Option<u8>) -> Self {
+        Self {
+            n,
+            title: Text::of(b""),
+            artist: Text::of(b""),
+            album: Text::of(b""),
+            kind: b'-',
+        }
+    }
+
+    /// `CARDSONG`'s answer read: three lines, then "length kind place".
+    fn of(n: u8, body: &[u8]) -> Self {
+        let mut l = body.split(|c| *c == b'\n');
+        let mut line = || Text::of(l.next().unwrap_or(&[]));
+        let (title, artist, album) = (line(), line(), line());
+        let kind = l
+            .next()
+            .and_then(|w| w.split(|c| *c == b' ').nth(1)?.first().copied())
+            .unwrap_or(b'-');
+        Self {
+            n: Some(n),
+            title,
+            artist,
+            album,
+            kind,
+        }
+    }
+}
+
+/// The online search for the playing album's cover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Find {
+    /// Not asked.
+    Idle,
+    /// The user asked: the question goes out, or is out.
+    Asking,
+    /// A picture came: being kept on the card.
+    Keeping,
+    /// The network knows no cover for the album.
+    NotFound,
+    /// No connection to ask over.
+    NoLink,
+    /// Found, but the card did not keep it.
+    NotKept,
+}
+
+/// The decoder's slot number for the playing song's cover (the
+/// Pictures page's thumbnails are 0 to 15).
+const COVER: u8 = u8::MAX;
+/// The picture slot a found cover waits in for the card, its bytes in
+/// the slot's words: one of the store's wallpaper-tile slots (free on
+/// this page), 92 KB, three times the largest 250-pixel JPEG the relay
+/// makes.
+const FETCH: (u16, u16) = kit::THUMB;
 
 /// The words the Music page sends the player: a song of the card's list
 /// from its start, pause (or go on), or only "how is it?".
@@ -253,6 +405,9 @@ enum Want {
 struct Playing {
     n: u8,
     held: bool,
+    /// Seconds played, and thousandths of the song.
+    secs: u32,
+    part: u16,
 }
 
 /// The player's answer read: `P n secs part`, `H n secs part` or `S`.
@@ -264,7 +419,14 @@ fn playing_of(body: &[u8]) -> Option<Playing> {
         _ => return None,
     };
     let n = core::str::from_utf8(w.next()?).ok()?.parse().ok()?;
-    Some(Playing { n, held })
+    let mut num = || core::str::from_utf8(w.next()?).ok()?.parse::<u32>().ok();
+    let (secs, part) = (num().unwrap_or(0), num().unwrap_or(0).min(1000) as u16);
+    Some(Playing {
+        n,
+        held,
+        secs,
+        part,
+    })
 }
 
 /// One kind's files on the card.
@@ -324,6 +486,14 @@ macro_rules! pages_start {
             want: None,
             playing: None,
             asked_player: false,
+            song: Song::none(None),
+            cover: Thumb::No,
+            art: [Thumb::No; ART.len()],
+            label: None,
+            out: 0,
+            arm_at: 0,
+            find: Find::Idle,
+            fetched: None,
             chosen: None,
             change: None,
             said: $page,
@@ -366,6 +536,20 @@ pub struct Pages {
     want: Option<Want>,
     playing: Option<Playing>,
     asked_player: bool,
+    /// The playing song's words, its cover decoded, the online search
+    /// for one, and a found cover's bytes waiting for the card (R749).
+    song: Song,
+    cover: Thumb,
+    /// The black-glass page's layers ([`ART`]), once read.
+    art: [Thumb; ART.len()],
+    /// The record's label as last turned, and the turn it shows.
+    label: Option<(Pic, u8)>,
+    /// How far the record is out of its sleeve (0 in, 100 out).
+    out: u8,
+    /// The tonearm's place ([`ARM_PLACES`]) its layers were read at.
+    arm_at: u8,
+    find: Find,
+    fetched: Option<(Pic, u32)>,
     /// Pictures' chosen picture.
     chosen: Option<u8>,
     change: Option<Change>,
@@ -624,6 +808,16 @@ impl Pages {
                 None => Reply::Nothing,
             },
             Hit::Player(_) | Hit::File(_) if self.page == MUSIC => self.play(h),
+            // Asked only here, on the user's own key: the artist's and
+            // album's names leave the device (security.md).
+            Hit::FindCover => {
+                if !matches!(self.find, Find::Asking | Find::Keeping)
+                    && !self.song.album.get().is_empty()
+                {
+                    self.find = Find::Asking;
+                }
+                Reply::Redraw
+            }
             Hit::Player(_) | Hit::File(_) => open(Place::NotYet(Name::of(b"Video player"))),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
@@ -1101,69 +1295,391 @@ impl Pages {
     }
 
     /// M, V: the player (none yet, said so), then the card's files.
-    fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        let video = self.page == VIDEOS;
-        let card = Rect::new(MARGIN, 0, WIDE, 128);
+    /// The black-glass deck (R708, the owner's pick of 2026-12-12, A2 in
+    /// black glass; xtask's `a2_stage` is the mock-up it matches): the
+    /// song's sleeve with its cover, the record out of it and turning, the
+    /// tonearm on it, the song's words and time, the orb keys on a bar of
+    /// black glass.
+    fn deck(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        top: i32,
+        playing: Option<Playing>,
+        said: Option<Song>,
+    ) {
+        let card = Rect::new(MARGIN, 0, WIDE, DECK);
         self.panel(f, cx, card);
-        self.icon(
-            f,
-            cx,
-            if video { I_PICTURES } else { I_MEDIA },
-            b"Media",
-            card.x + 20,
-            top + 20,
-        );
-        // The song the OS's player has (R708), or nothing: its name is the
-        // card's own; where it plays is the PLAYS TO row under this card.
-        let playing = self.playing.filter(|_| !video);
-        let song = self.files[0];
-        let name = playing.map_or(&b"Nothing playing"[..], |p| song.name(usize::from(p.n)));
+        let Some(pics) = cx.pics else { return };
+        let art = |k: usize| match self.art[k] {
+            Thumb::Made(p) => Some((p, ART[k].3)),
+            _ => None,
+        };
+        let sy = |y: u16| i16::try_from(top + i32::from(y)).ok();
+        let layer = |f: &mut Frame, k: usize, x: u16, y: u16| {
+            if let (Some((pic, color)), Some(y)) = (art(k), sy(y)) {
+                f.push(Cmd::Cover { x, y, pic, color });
+            }
+        };
+        let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
+        let (x, y) = (card.x + 24, card.y + 16);
+        // The record, then the sleeve over what of it is still inside.
+        let inside = x + size - disc - 6;
+        let shown = x + size - disc / 2 + 4;
+        let rx = inside + (shown - inside) * u16::from(self.out) / 100;
+        let ry = y + (size - disc) / 2;
+        layer(f, 0, rx, ry);
+        layer(f, 1, rx, ry);
+        let cover = match self.cover {
+            Thumb::Made(p) if said.is_some() && p.h == size => Some(p),
+            _ => None,
+        };
+        // The label: the cover cut round and turned, else the made
+        // sleeve's color.
+        if let Some(turn) = playing.map(|p| self.turn_at(p, cx.ms)) {
+            if self.label.is_none_or(|(_, t)| t != turn) {
+                if let Some((old, _)) = self.label.take() {
+                    pics.free(old);
+                }
+                let side = turn::SIDE as u16;
+                self.label = pics.alloc_exact(side, side).map(|pic| {
+                    let read = |px: &[u32]| {
+                        pics.write(pic, |out| {
+                            turn::label(
+                                turn,
+                                usize::from(size),
+                                |cx, cy| {
+                                    let w = px[cy * usize::from(size / 2) + cx / 2];
+                                    turn::rgb_of_565((w >> (16 * (cx & 1))) as u16)
+                                },
+                                out,
+                            );
+                        });
+                    };
+                    match cover {
+                        Some(c) if pics.read(c, read).is_some() => {}
+                        _ => {
+                            pics.write(pic, |out| turn::label(turn, 1, |_, _| SLEEVE, out));
+                        }
+                    }
+                    (pic, turn)
+                });
+            }
+            if let (Some((pic, _)), Some(ly)) = (self.label, sy(ry + disc / 2 - side_half())) {
+                f.push(Cmd::Pic {
+                    x: rx + disc / 2 - side_half(),
+                    y: ly,
+                    pic,
+                });
+            }
+        }
+        match (cover, sy(y)) {
+            (Some(pic), Some(cy)) => f.push(Cmd::Pic16 { x, y: cy, pic }),
+            (None, _) => {
+                if let Some(r) = self.screen(Rect::new(x, y, size, size)) {
+                    f.push(Cmd::Fill { r, color: SLEEVE });
+                }
+            }
+            _ => {}
+        }
+        layer(f, 2, x - 2, y - 2);
+        layer(f, 3, x - 2, y - 2);
+        if playing.is_some() {
+            let ax = card.x + card.w - kit::MUSIC_ARM.0;
+            layer(f, 4, ax, card.y + 6);
+            layer(f, 5, ax, card.y + 6);
+        }
+        // The song's words: its title, who and what album.
+        let file = self.files[0];
+        let title = said.filter(|s| !s.title.get().is_empty());
+        let name = match (playing, title.as_ref()) {
+            (Some(_), Some(s)) => s.title.get(),
+            (Some(p), None) => file.name(usize::from(p.n)),
+            (None, _) => b"Nothing playing",
+        };
+        let wide = card.w - 32;
         Self::fitted(
             f,
             top,
-            card.x + 88,
-            40,
+            card.x + 16,
+            card.y + 266,
             cx.fonts.title,
             TEXT,
             name,
-            card.w - 88 - 16,
+            wide - 72,
         );
+        let mut d = [0u8; 4];
+        let mut of = [0u8; 16];
+        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 262)) {
+            let mut e = [0u8; 4];
+            let n = join(
+                &mut of,
+                &[
+                    num(usize::from(p.n) + 1, &mut d),
+                    b" OF ",
+                    num(usize::from(file.n), &mut e),
+                ],
+            );
+            kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &of[..n]);
+        }
+        let mut line = [0u8; 208];
+        let by = said
+            .as_ref()
+            .map_or((&[][..], &[][..]), |s| (s.artist.get(), s.album.get()));
+        let between: &[u8] = if by.0.is_empty() || by.1.is_empty() {
+            b""
+        } else {
+            b", "
+        };
         let headset = self.air.connected(radio::Kind::Headset).is_some();
-        Self::text(
+        let n = match playing {
+            Some(p) if by.0.is_empty() && by.1.is_empty() => join(
+                &mut line,
+                &[if p.held { &b"Paused"[..] } else { b"Playing" }],
+            ),
+            Some(p) => join(
+                &mut line,
+                &[
+                    if p.held { &b"Paused: "[..] } else { b"" },
+                    by.0,
+                    between,
+                    by.1,
+                ],
+            ),
+            None if !headset => join(&mut line, &[b"Connect a headset in Bluetooth to play"]),
+            None => join(&mut line, &[b"Tap a song to play it"]),
+        };
+        Self::fitted(
             f,
             top,
-            card.x + 88,
-            66,
+            card.x + 16,
+            card.y + 288,
             cx.fonts.ui,
             DIM,
-            match (video, playing) {
-                (true, _) => &b"The video player is coming"[..],
-                (_, Some(p)) if p.held => b"Paused",
-                (_, Some(_)) => b"Playing",
-                (_, None) if !headset => b"Connect a headset in Bluetooth to play",
-                (_, None) => b"Tap a song to play it",
-            },
+            &line[..n],
+            wide,
         );
-        let kw = (card.w - 88 - 16 - 16) / 3;
-        let go = if playing.is_some_and(|p| !p.held) {
-            &b"Pause"[..]
-        } else {
-            b"Play"
-        };
-        for (k, w) in [&b"Back"[..], go, b"Next"].into_iter().enumerate() {
-            self.word_key(
-                f,
-                cx,
-                Rect::new(card.x + 88 + k as u16 * (kw + 8), 78, kw, 40),
-                w,
-                Hit::Player(k as u8),
-            );
+        // The time: played, the groove with its glowing part, the bead.
+        let seek = card.y + 298;
+        if let Some(p) = playing {
+            let mut t = [0u8; 12];
+            let k = clock_of(p.secs, &mut t);
+            Self::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            let groove = Rect::new(card.x + 68, seek + 7, card.w - 136, 4);
+            let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
+            for (r, color) in [
+                (groove, 0x8C00_0000),
+                (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4DFF_FFFF),
+                (Rect::new(groove.x, groove.y - 3, lit, 10), 0x264D_BFFF),
+                (Rect::new(groove.x, groove.y, lit, 3), 0xFF5A_C8FF),
+                (
+                    Rect::new(groove.x + lit.saturating_sub(4), groove.y - 4, 8, 11),
+                    0xFFB4_DCFF,
+                ),
+            ] {
+                if let Some(r) = self.screen(r) {
+                    f.push(Cmd::Fill { r, color });
+                }
+            }
         }
+        // The bar of black glass and its orbs: Back, Play or Pause, Next.
+        let bar = Rect::new(card.x + 56, card.y + 326, card.w - 112, 46);
+        for (r, color) in [
+            (bar, 0xC008_0A0E),
+            (Rect::new(bar.x, bar.y, bar.w, bar.h / 2), 0x14FF_FFFF),
+            (Rect::new(bar.x, bar.y, bar.w, 1), 0x59FF_FFFF),
+            (Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), 0x2EFF_FFFF),
+        ] {
+            if let Some(r) = self.screen(r) {
+                f.push(Cmd::Fill { r, color });
+            }
+        }
+        let mid = card.x + card.w / 2;
+        let cy = bar.y + bar.h / 2;
+        let go = if playing.is_some_and(|p| !p.held) {
+            7
+        } else {
+            6
+        };
+        for (k, orb, side, ox) in [
+            (0u8, 8usize, 40u16, mid - 31 - 18 - 40),
+            (1, go, 64, mid - 32),
+            (2, 9, 40, mid + 31 + 18),
+        ] {
+            let r = Rect::new(ox, cy - side / 2, side, side);
+            let h = Hit::Player(k);
+            self.spot_at(r, h);
+            if self.state(h) != KeyState::Rest
+                && let Some(s) = self.screen(Rect::new(r.x - 4, r.y - 4, r.w + 8, r.h + 8))
+            {
+                kit::key(f, cx, s, self.state(h));
+            }
+            if let (Thumb::Made(pic), Some(oy)) = (self.art[orb], sy(r.y)) {
+                f.push(Cmd::Pic { x: r.x, y: oy, pic });
+            }
+        }
+    }
+
+    /// The tonearm moved to the song's sixteenth: its layers there read
+    /// from the card next (the page holds one place's, never sixteen).
+    fn follow_arm(&mut self, cx: &Ctx) {
+        let place = self.playing.map_or(0, |p| {
+            (u32::from(p.part) * ARM_PLACES.len() as u32 / 1001) as u8
+        });
+        if place == self.arm_at {
+            return;
+        }
+        self.arm_at = place;
+        for k in ARM {
+            if let (Thumb::Made(old), Some(pics)) = (self.art[k], cx.pics) {
+                pics.free(old);
+            }
+            if self.art[k] != Thumb::Failed {
+                self.art[k] = Thumb::No;
+            }
+        }
+    }
+
+    /// Whether the deck's fixed pieces are read (the tonearm's place may
+    /// be on its way: the deck draws without it meanwhile).
+    fn deck_ready(&self) -> bool {
+        self.art
+            .iter()
+            .enumerate()
+            .all(|(k, a)| ARM.contains(&k) || matches!(a, Thumb::Made(_)))
+    }
+
+    /// Whether the deck has motion to make: drawn, and its record not
+    /// where the song wants it, or turning.
+    fn deck_wants(&self) -> bool {
+        self.page == MUSIC
+            && self.deck_ready()
+            && (self.out != if self.playing.is_some() { 100 } else { 0 }
+                || self.playing.is_some_and(|p| !p.held))
+    }
+
+    /// The deck's motion stepped (a tick's worth): the record eased out of
+    /// its sleeve as a song plays and back in when none does; whether it
+    /// still moves (sliding, or turning while a song plays).
+    fn deck_moves(&mut self) -> bool {
+        if !self.deck_wants() {
+            return false;
+        }
+        let want = if self.playing.is_some() { 100 } else { 0 };
+        // a tenth of the way left each step, at least two: eased in and out
+        let gap = i16::from(want) - i16::from(self.out);
+        if gap != 0 {
+            let step = (gap / 6).abs().max(2).min(gap.abs());
+            self.out = (i16::from(self.out) + step * gap.signum()) as u8;
+        }
+        self.out != want || self.playing.is_some_and(|p| !p.held)
+    }
+
+    /// The record's turn now, in 256ths: 33 1/3 turns a minute (a turn in
+    /// 1.8 s) while it plays, still while held.
+    fn turn_at(&self, p: Playing, ms: u32) -> u8 {
+        if p.held {
+            return self.label.map_or(0, |(_, t)| t);
+        }
+        ((u64::from(ms) * 256 / 1800) & 255) as u8
+    }
+
+    fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let video = self.page == VIDEOS;
+        let playing = self.playing.filter(|_| !video);
+        let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
+        // The black-glass deck you picked (R708) once its baked pieces are
+        // read; until then (or with an old card) the plain card.
+        let glass = !video && self.deck_ready();
+        let shift = if glass {
+            self.deck(f, cx, top, playing, said);
+            DECK - 128
+        } else {
+            let card = Rect::new(MARGIN, 0, WIDE, 128);
+            self.panel(f, cx, card);
+            // The song the OS's player has (R708), or nothing; where it plays
+            // is the PLAYS TO row under this card. Its cover (R749) when the
+            // song or the card has one, else the page's own picture.
+            match (said.map(|_| self.cover), i16::try_from(top + 16)) {
+                (Some(Thumb::Made(pic)), Ok(y)) if pic.h == THUMB => f.push(Cmd::Pic16 {
+                    x: card.x + 16,
+                    y,
+                    pic,
+                }),
+                _ => self.icon(
+                    f,
+                    cx,
+                    if video { I_PICTURES } else { I_MEDIA },
+                    b"Media",
+                    card.x + 16 + (THUMB - ICON) / 2,
+                    top + 16 + i32::from((THUMB - ICON) / 2),
+                ),
+            }
+            // Its title as the song says it, else the file's name.
+            let song = self.files[0];
+            let left = card.x + 16 + THUMB + 16;
+            let wide = card.w - (left - card.x) - 16;
+            let title = said.filter(|s| !s.title.get().is_empty());
+            let name = match (playing, title.as_ref()) {
+                (Some(_), Some(s)) => s.title.get(),
+                (Some(p), None) => song.name(usize::from(p.n)),
+                (None, _) => b"Nothing playing",
+            };
+            Self::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
+            let headset = self.air.connected(radio::Kind::Headset).is_some();
+            // Under it: who and what album, "Paused" first while it is held.
+            let mut line = [0u8; 208];
+            let by = said
+                .as_ref()
+                .map_or((&[][..], &[][..]), |s| (s.artist.get(), s.album.get()));
+            let between: &[u8] = if by.0.is_empty() || by.1.is_empty() {
+                b""
+            } else {
+                b", "
+            };
+            let n = match (video, playing) {
+                (true, _) => join(&mut line, &[b"The video player is coming"]),
+                (_, Some(p)) if by.0.is_empty() && by.1.is_empty() => join(
+                    &mut line,
+                    &[if p.held { &b"Paused"[..] } else { b"Playing" }],
+                ),
+                (_, Some(p)) => join(
+                    &mut line,
+                    &[
+                        if p.held { &b"Paused: "[..] } else { b"" },
+                        by.0,
+                        between,
+                        by.1,
+                    ],
+                ),
+                (_, None) if !headset => {
+                    join(&mut line, &[b"Connect a headset in Bluetooth to play"])
+                }
+                (_, None) => join(&mut line, &[b"Tap a song to play it"]),
+            };
+            Self::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
+            let kw = (wide - 16) / 3;
+            let go = if playing.is_some_and(|p| !p.held) {
+                &b"Pause"[..]
+            } else {
+                b"Play"
+            };
+            for (k, w) in [&b"Back"[..], go, b"Next"].into_iter().enumerate() {
+                self.word_key(
+                    f,
+                    cx,
+                    Rect::new(left + k as u16 * (kw + 8), 78, kw, 40),
+                    w,
+                    Hit::Player(k as u8),
+                );
+            }
+            0
+        };
         // PLAYS TO (R682, the owner's "fuller" cards): where the sound
         // goes, read live from the radios (a connected headset, its name,
         // else the speaker); the row opens Bluetooth.
-        Self::section(f, cx, top, 140, b"PLAYS TO");
-        let to = Rect::new(MARGIN, 164, WIDE, kit::ROW + 8);
+        Self::section(f, cx, top, 140 + shift, b"PLAYS TO");
+        let to = Rect::new(MARGIN, 164 + shift, WIDE, kit::ROW + 8);
         self.panel(f, cx, to);
         let air = self.air;
         let headset = air.connected(radio::Kind::Headset);
@@ -1189,6 +1705,37 @@ impl Pages {
                 DIM,
             );
         }
+        // The album's cover, when the song and the card have none (R749):
+        // found online on this row's key, and kept on the card.
+        let mut below = to.bottom();
+        if let Some(s) = said.filter(|s| s.kind != b'J') {
+            let g = Rect::new(MARGIN, below + 8, WIDE, kit::ROW + 8);
+            self.panel(f, cx, g);
+            let row = Rect::new(MARGIN, g.y + 4, WIDE, kit::ROW);
+            let h = Hit::FindCover;
+            let (why, key): (&[u8], &[u8]) = match self.find {
+                _ if s.album.get().is_empty() => (b"The song names no album to look up", b""),
+                Find::Idle if s.kind == b'P' => {
+                    (b"The song's is a PNG: not shown yet", b"FIND ONLINE")
+                }
+                Find::Idle => (b"None in the song or on the card", b"FIND ONLINE"),
+                Find::Asking => (b"Looking it up", b""),
+                Find::Keeping => (b"Found: keeping it on the card", b""),
+                Find::NotFound => (b"None found online for this album", b"TRY AGAIN"),
+                Find::NoLink => (b"No connection: dock the X51v", b"TRY AGAIN"),
+                Find::NotKept => (b"Found, but the card did not keep it", b"TRY AGAIN"),
+            };
+            if !key.is_empty() {
+                self.spot_at(row, h);
+            }
+            if let Some(sr) = self.screen(row).filter(|sr| sr.h == row.h) {
+                if self.fsel == Some(h) && !key.is_empty() {
+                    kit::key(f, cx, sr, KeyState::On);
+                }
+                kit::row_words(f, cx, sr, 12, b"Album cover", why, key, DIM);
+            }
+            below = g.bottom();
+        }
         let k = usize::from(self.page - MUSIC);
         let files = self.files[k];
         let mut d = [0u8; 4];
@@ -1197,7 +1744,7 @@ impl Pages {
             &mut head,
             &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
         );
-        let hy = to.bottom() + 12;
+        let hy = below + 12;
         Self::section(f, cx, top, hy, &head[..n]);
         let y0 = hy + 24;
         match files.got {
@@ -1715,6 +2262,25 @@ impl Pages {
         if self.page == MUSIC && !self.asked_player {
             return Some(Ask::Player(Want::State));
         }
+        if let (MUSIC, Some(p)) = (self.page, self.playing) {
+            // the song's own words, a found cover to the card, its cover
+            if self.song.n != Some(p.n) {
+                return Some(Ask::Song(p.n));
+            }
+            if self.find == Find::Keeping && self.fetched.is_some() {
+                return Some(Ask::Keep(p.n));
+            }
+            if self.song.kind == b'J' && self.cover == Thumb::No {
+                return Some(Ask::Cover(p.n));
+            }
+        }
+        // the page's own baked art, once: after the player's and the song's
+        // asks, so a key pressed is answered first
+        if self.page == MUSIC
+            && let Some(k) = self.art.iter().position(|a| *a == Thumb::No)
+        {
+            return Some(Ask::Art(k as u8));
+        }
         if self.page == PICTURES && self.files[2].got == Got::Yes {
             let n = usize::from(self.files[2].n).min(THUMBS);
             if let Some(k) = self.thumbs[..n].iter().position(|t| *t == Thumb::No) {
@@ -1726,14 +2292,14 @@ impl Pages {
 
     fn thumb_piece(&mut self, n: u8, ok: bool, body: &[u8], cx: &Ctx) {
         let Some(pics) = cx.pics else {
-            self.thumbs[usize::from(n)] = Thumb::Failed;
+            *self.slot(n) = Thumb::Failed;
             return;
         };
         let fail = |this: &mut Self| {
             if let Some(a) = this.acc.take() {
                 pics.free(a);
             }
-            this.thumbs[usize::from(n)] = Thumb::Failed;
+            *this.slot(n) = Thumb::Failed;
             this.reading = 0;
             this.started = false;
         };
@@ -1743,9 +2309,16 @@ impl Pages {
         if !self.started {
             self.started = true;
             // A new picture: the reader's sums in a slot of their own.
-            self.dec = rp_pim::jpeg::Decoder::new();
+            // The playing song's cover at the sleeve's size (R708), a
+            // picture at the Pictures page's.
+            let side = if n == COVER { kit::MUSIC_SLEEVE } else { THUMB };
+            self.dec = rp_pim::jpeg::Decoder::sized(side, side);
+            if let Some(a) = self.acc.filter(|a| a.w != side) {
+                pics.free(a);
+                self.acc = None;
+            }
             if self.acc.is_none() {
-                self.acc = pics.alloc(THUMB, THUMB);
+                self.acc = pics.alloc(side, side);
             }
             let Some(a) = self.acc else { return fail(self) };
             pics.write(a, |px| px.fill(0));
@@ -1768,13 +2341,13 @@ impl Pages {
                 self.started = false;
                 // Kept at 16 bits, two pixels a word (`Cmd::Pic16`), the
                 // 2 x 2 ordered dither hiding the steps.
-                let Some(out) = pics.alloc(THUMB / 2, THUMB) else {
+                let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
                     return fail(self);
                 };
                 let dec = &self.dec;
                 pics.write(acc, |sums| {
                     pics.write(out, |words| {
-                        let side = usize::from(THUMB);
+                        let side = usize::from(acc.w);
                         for (i, w) in words.iter_mut().enumerate().take(side * side / 2) {
                             let (x, y) = (i * 2 % side, i * 2 / side);
                             let px = |x: usize| {
@@ -1785,7 +2358,7 @@ impl Pages {
                         }
                     });
                 });
-                self.thumbs[usize::from(n)] = Thumb::Made(out);
+                *self.slot(n) = Thumb::Made(out);
             }
             _ => fail(self),
         }
@@ -1932,7 +2505,12 @@ impl Program for Pages {
                     // a song may have ended since: asked again
                     self.asked_player = false;
                 }
-                self.pen(e, cx)
+                let r = self.pen(e, cx);
+                match (e, self.deck_moves()) {
+                    (Event::Tick, true) => Reply::Animate,
+                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
+                    _ => r,
+                }
             }
             _ => Reply::Nothing,
         }
@@ -1973,17 +2551,66 @@ impl Program for Pages {
         match a {
             Ask::Icons => self.icons_got = Got::Asking,
             Ask::List(k) => self.files[usize::from(k)].got = Got::Asking,
-            Ask::Thumb(_) => {}
+            Ask::Thumb(_)
+            | Ask::Song(_)
+            | Ask::Cover(_)
+            | Ask::Keep(_)
+            | Ask::Find
+            | Ask::Art(_) => {}
             Ask::Player(_) => {
                 self.want = None;
                 self.asked_player = true;
             }
         }
+        let mut a4 = [0u8; 4];
+        let mut o20 = [0u8; 20];
+        let mut words = [0u8; 32];
         Some(match a {
+            Ask::Song(n) => NetAsk {
+                what: b"CARDSONG",
+                arg: Text::of(num(usize::from(n), &mut a4)),
+            },
+            Ask::Cover(n) => {
+                let k = join(
+                    &mut words,
+                    &[
+                        num(usize::from(n), &mut a4),
+                        b" ",
+                        digits(self.reading, &mut o20),
+                    ],
+                );
+                NetAsk {
+                    what: b"CARDCOVER",
+                    arg: Text::of(&words[..k]),
+                }
+            }
+            Ask::Keep(n) => {
+                let len = self.fetched.map_or(0, |(_, len)| u64::from(len));
+                let k = join(
+                    &mut words,
+                    &[digits(len, &mut o20), b" ", num(usize::from(n), &mut a4)],
+                );
+                NetAsk {
+                    what: b"CARDKEEP",
+                    arg: Text::of(&words[..k]),
+                }
+            }
+            // The network's, never the card's ([`Program::net_ask`]).
+            Ask::Find => return None,
             Ask::Icons => NetAsk {
                 what: b"CARDPACK",
                 arg: Text::of(&ICON_FILE),
             },
+            Ask::Art(k) => {
+                let mut stem = *ART[usize::from(k)].0;
+                if ARM.contains(&usize::from(k)) {
+                    stem[3] = ARM_PLACES[usize::from(self.arm_at)];
+                }
+                NetAsk {
+                    what: b"CARDPACK",
+                    arg: Text::of(&stem),
+                }
+            }
             Ask::List(k) => NetAsk {
                 what: b"CARDFILES",
                 arg: Text::of(KINDS[usize::from(k)]),
@@ -2030,9 +2657,144 @@ impl Program for Pages {
             Ask::List(k) => self.files[usize::from(k)].got = Got::Failed,
             Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
             // no card or no player: nothing plays
-            Ask::Player(_) => self.playing = if ok { playing_of(body) } else { None },
+            Ask::Player(_) => {
+                self.playing = if ok { playing_of(body) } else { None };
+                self.follow_arm(cx);
+            }
+            Ask::Song(n) => {
+                // A new song: its words, and the last one's cover let go.
+                self.song = if ok {
+                    Song::of(n, body)
+                } else {
+                    Song::none(Some(n))
+                };
+                if let (Thumb::Made(old), Some(pics)) = (self.cover, cx.pics) {
+                    pics.free(old);
+                }
+                self.cover = Thumb::No;
+                self.find = Find::Idle;
+                (self.reading, self.started) = (0, false);
+            }
+            Ask::Cover(_) => self.thumb_piece(COVER, ok, body, cx),
+            Ask::Art(k) => {
+                let (_, w, h, _) = ART[usize::from(k)];
+                let words = usize::from(w) * usize::from(h);
+                // Exactly its size, or not taken (an old card's file).
+                let made = cx
+                    .pics
+                    .filter(|_| ok && body.len() == words * 4)
+                    .and_then(|pics| {
+                        let pic = pics.alloc_exact(w, h)?;
+                        pics.write(pic, |px| {
+                            for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
+                                *p = u32::from_le_bytes(*b);
+                            }
+                        });
+                        Some(pic)
+                    });
+                self.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
+            }
+            Ask::Find => self.found(ok, body, cx),
+            Ask::Keep(_) => {
+                if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
+                    pics.free(pic);
+                }
+                if ok {
+                    // Asked of the card again: the kept cover is its own now.
+                    self.find = Find::Idle;
+                    self.song.n = None;
+                } else {
+                    self.find = Find::NotKept;
+                }
+            }
         }
-        Reply::Redraw
+        // a song begun, or the deck's art come: the record moves
+        if self.deck_wants() {
+            Reply::Animate
+        } else {
+            Reply::Redraw
+        }
+    }
+
+    fn net_ask(&mut self) -> Option<NetAsk> {
+        if self.asking.is_some() || self.find != Find::Asking || self.page != MUSIC {
+            return None;
+        }
+        self.asking = Some(Ask::Find);
+        // "COVER <length>": the artist and album follow as the body, a
+        // line each, so names of any script and length go whole.
+        let mut d = [0u8; 4];
+        let len = self.song.artist.get().len() + self.song.album.get().len() + 2;
+        Some(NetAsk {
+            what: b"COVER",
+            arg: Text::of(num(len, &mut d)),
+        })
+    }
+
+    fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
+        match self.asking {
+            Some(Ask::Find) => {
+                let mut names = [0u8; 200];
+                let n = join(
+                    &mut names,
+                    &[self.song.artist.get(), b"\n", self.song.album.get(), b"\n"],
+                );
+                let from = names[..n].get(at..).unwrap_or(&[]);
+                let k = from.len().min(out.len());
+                out[..k].copy_from_slice(&from[..k]);
+                k
+            }
+            Some(Ask::Keep(_)) => {
+                let (Some((pic, len)), Some(pics)) = (self.fetched, cx.pics) else {
+                    return 0;
+                };
+                let k = (len as usize).saturating_sub(at).min(out.len());
+                pics.write(pic, |px| {
+                    for (i, o) in out[..k].iter_mut().enumerate() {
+                        *o = (px[(at + i) / 4] >> (8 * ((at + i) % 4))) as u8;
+                    }
+                });
+                k
+            }
+            _ => 0,
+        }
+    }
+}
+
+impl Pages {
+    /// The network's answer to the cover's search: a JPEG to keep (it
+    /// waits in a picture slot for the card), or why there is none.
+    fn found(&mut self, ok: bool, body: &[u8], cx: &Ctx) {
+        let room = usize::from(FETCH.0) * usize::from(FETCH.1) * 4;
+        self.find = match (ok, cx.pics) {
+            (false, _) if body == rp_app::NO_LINK => Find::NoLink,
+            (true, Some(pics)) if body.starts_with(&[0xFF, 0xD8, 0xFF]) && body.len() <= room => {
+                match pics.alloc(FETCH.0, FETCH.1) {
+                    Some(pic) => {
+                        pics.write(pic, |px| {
+                            for (w, c) in px.iter_mut().zip(body.chunks(4)) {
+                                let mut four = [0u8; 4];
+                                four[..c.len()].copy_from_slice(c);
+                                *w = u32::from_le_bytes(four);
+                            }
+                        });
+                        self.fetched = Some((pic, body.len() as u32));
+                        Find::Keeping
+                    }
+                    None => Find::NotKept,
+                }
+            }
+            _ => Find::NotFound,
+        };
+    }
+
+    /// The decoder's slot `n`: a Pictures thumbnail, or the song's cover.
+    fn slot(&mut self, n: u8) -> &mut Thumb {
+        if n == COVER {
+            &mut self.cover
+        } else {
+            &mut self.thumbs[usize::from(n)]
+        }
     }
 }
 
@@ -2053,3 +2815,4 @@ fn digits(v: u64, out: &mut [u8; 20]) -> &[u8] {
 
 #[cfg(test)]
 mod tests;
+pub mod turn;

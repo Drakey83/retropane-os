@@ -1541,6 +1541,9 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     // The wallpaper pack and Settings' tiles of it (O3b), from the
     // owner's local copies when this checkout has them.
     files.extend(crate::wallpacks::card_files(root)?);
+    // The black-glass Music page's record and sleeve (R708), baked from
+    // the mock-up's own painters.
+    files.extend(crate::music_mockups::card_files());
     Ok(files)
 }
 
@@ -2832,6 +2835,107 @@ fn map_index_ahead(root: &std::path::Path) {
 /// The relay's PowerShell script (its own function so a test parses it:
 /// a script that doesn't parse runs not at all, and the relay was gone for
 /// a whole device run twice, 6c23bd21 and R398).
+/// The relay's cover lookup (R749), PowerShell: its functions as they go
+/// into the relay's script, and as `cargo xtask cover-find` runs them on
+/// their own.
+///
+/// What MusicBrainz Picard and foobar2000 do is ask MusicBrainz for the
+/// release and take the Cover Art Archive's picture as it comes (any size,
+/// progressive or not, PNG or JPEG). Ours asks for the album's *group*
+/// (the community's chosen front, there far more often than one pressing's
+/// own), walks the best matches until one has a picture, takes the
+/// archive's ready 250-pixel copy, and hands the device a picture made for
+/// it: its middle square, at most 250 pixels, a baseline JPEG its own
+/// small reader takes whole. One MusicBrainz request a second at most
+/// (their rule), the program named in the User-Agent, never the user.
+const COVER_PS: &str = r#"
+function Album-Text($s) {
+    $t = ([string]$s -replace '[\x00-\x1F]', ' ').Trim()
+    if ($t.Length -gt 120) { $t = $t.Substring(0, 120) }
+    $t
+}
+# A phrase as MusicBrainz's search (Lucene) reads it.
+function Lucene($s) { '"' + ($s -replace '([\\"])', '\$1') + '"' }
+function Fetch-Bytes($url) {
+    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = $ua; $q.Timeout = 15000
+    $q.AutomaticDecompression = [Net.DecompressionMethods]'GZip,Deflate'
+    $r = $null
+    try {
+        $r = $q.GetResponse()
+        if ($r.ContentLength -gt 4000000) { return $null }
+        $ms = New-Object IO.MemoryStream; $r.GetResponseStream().CopyTo($ms)
+        return ,$ms.ToArray()
+    } finally { if ($r) { $r.Close() } }
+}
+# The picture as the device takes it: the middle square, 250 pixels at
+# most, a baseline JPEG (what came may be progressive, a PNG, or huge).
+function Cover-Jpeg($raw) {
+    $in = New-Object IO.MemoryStream (,[byte[]]$raw)
+    $src = [Drawing.Image]::FromStream($in)
+    try {
+        $side = [math]::Min($src.Width, $src.Height)
+        if ($side -lt 32) { return $null }
+        $to = [math]::Min($side, 250)
+        $bmp = New-Object Drawing.Bitmap $to, $to, ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $at = New-Object Drawing.Rectangle 0, 0, $to, $to
+        $g.DrawImage($src, $at, [int](($src.Width - $side) / 2), [int](($src.Height - $side) / 2), $side, $side, [Drawing.GraphicsUnit]::Pixel)
+        $g.Dispose()
+        $enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $p = New-Object Drawing.Imaging.EncoderParameters 1
+        $p.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]88)
+        $out = New-Object IO.MemoryStream
+        $bmp.Save($out, $enc, $p); $bmp.Dispose()
+        return ,$out.ToArray()
+    } finally { $src.Dispose(); $in.Dispose() }
+}
+# A cover for the emulator's runs and the tests: no network, a made
+# picture (a blue square with a paler middle).
+function Canned-Cover {
+    $bmp = New-Object Drawing.Bitmap 250, 250, ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([Drawing.Color]::FromArgb(20, 60, 140))
+    $g.FillEllipse([Drawing.Brushes]::LightSkyBlue, 50, 50, 150, 150)
+    $g.Dispose()
+    $out = New-Object IO.MemoryStream
+    $bmp.Save($out, [Drawing.Imaging.ImageFormat]::Jpeg); $bmp.Dispose()
+    return ,$out.ToArray()
+}
+function Find-Cover($artist, $album) {
+    $q = 'releasegroup:' + (Lucene $album)
+    if ($artist) { $q = 'artist:' + (Lucene $artist) + ' AND ' + $q }
+    # MusicBrainz's rule: one request a second at most, counted from the
+    # last answer; a 503 is its "slow down": waited out and asked again,
+    # three times at most.
+    $j = $null
+    for ($try = 0; $try -lt 3 -and $null -eq $j; $try++) {
+        if ($script:mbAt) {
+            $wait = 1100 + 1500 * $try - ([DateTime]::UtcNow - $script:mbAt).TotalMilliseconds
+            if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+        }
+        try {
+            $raw = Fetch-Bytes "https://musicbrainz.org/ws/2/release-group?query=$([uri]::EscapeDataString($q))&fmt=json&limit=5"
+            $j = [Text.Encoding]::UTF8.GetString([byte[]]$raw) | ConvertFrom-Json
+        } catch {
+            if ("$_" -notmatch '503') { $script:mbAt = [DateTime]::UtcNow; throw }
+        }
+        $script:mbAt = [DateTime]::UtcNow
+    }
+    if ($null -eq $j) { return $null }
+    foreach ($g in @($j.'release-groups')) {
+        if ([int]$g.score -lt 80 -or [string]$g.id -notmatch '^[0-9a-f-]{36}$') { continue }
+        # 404: this group has no front picture; the next match may.
+        try { $raw = Fetch-Bytes "https://coverartarchive.org/release-group/$($g.id)/front-250" } catch { continue }
+        if ($null -eq $raw) { continue }
+        try { $pic = Cover-Jpeg $raw } catch { continue }
+        if ($null -ne $pic) { return ,$pic }
+    }
+    $null
+}
+"#;
+
 fn relay_script(
     root: &std::path::Path,
     canned: bool,
@@ -2938,6 +3042,7 @@ function Fetch($url) {{
     $r = Invoke-WebRequest -UseBasicParsing -UserAgent $ua $url
     [Text.Encoding]::UTF8.GetBytes($r.Content)
 }}
+{cover_fns}
 # A forecast asked "changed since?" (R155, P7 point 3): If-Modified-Since
 # with the device's kept time when it sent one; the answer's Last-Modified
 # and its lifetime (max-age, else Expires) as Unix seconds ('-' for none),
@@ -3261,6 +3366,30 @@ while ($true) {{
                 $b = [IO.File]::ReadAllBytes($f.FullName)
                 "FILE $($w[2]): $($b.Length) bytes"
                 Answer $b
+            }}
+            'COVER' {{
+                # An album's cover found online (R749), asked only on the
+                # user's own key: "RPNET COVER <length>", then the artist
+                # and the album as tagged, a line each, UTF-8 (any script,
+                # any length: a body, not the line). The answer is a
+                # baseline JPEG of at most 250 pixels a side, or 404.
+                # (The body is read whatever the answer, so the port stays
+                # in step. The names are not written to the relay's log.)
+                if ($w.Length -lt 3 -or $w[2] -notmatch '^[0-9]{{1,3}}$') {{ Refuse 400 'no length'; continue }}
+                $n = [int]$w[2]
+                $b = New-Object byte[] $n
+                $got = 0
+                $sp.ReadTimeout = 5000
+                try {{ while ($got -lt $n) {{ $got += $sp.Read($b, $got, $n - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
+                $names = [Text.Encoding]::UTF8.GetString($b).Split("`n")
+                $artist = Album-Text $names[0]
+                $album = Album-Text $(if ($names.Length -gt 1) {{ $names[1] }} else {{ '' }})
+                if (-not $album) {{ Refuse 400 'no album named'; continue }}
+                if ($canned) {{ Answer ([byte[]](Canned-Cover)); continue }}
+                $pic = Find-Cover $artist $album
+                if ($null -eq $pic) {{ Refuse 404 'no cover found'; continue }}
+                "COVER found: $($pic.Length) bytes"
+                Answer ([byte[]]$pic)
             }}
             'PUT' {{
                 # An export (a .vcf or .ics the device wrote) kept in
@@ -3610,6 +3739,7 @@ try {{ $sp.Close() }} catch {{ }}
         // An image from before version 3 (R447) still saves its record.
         store_len_v2 = rp_weather::store::LEN_V2,
         canned = if canned { "$true" } else { "$false" },
+        cover_fns = COVER_PS,
         CANNED = CANNED_FORECAST,
     )
 }

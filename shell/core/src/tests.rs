@@ -5144,6 +5144,64 @@ fn a_change_asked_on_a_soft_key_or_a_clock_step_reaches_the_caller() {
     assert_eq!(got, Action::Changed(Change::Motion(Motion::None)));
 }
 
+/// A program that asks the card one question and starts motion with its
+/// answer, counting the steps it is given.
+struct Mover {
+    asked: bool,
+}
+
+/// The steps [`Mover`] was given.
+static MOVER_TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+impl rp_app::Program for Mover {
+    fn title(&self) -> &'static str {
+        "Mover"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        match e {
+            rp_app::Event::Tick => {
+                use core::sync::atomic::Ordering::Relaxed;
+                if MOVER_TICKS.fetch_add(1, Relaxed) + 1 < 3 {
+                    rp_app::Reply::Animate
+                } else {
+                    rp_app::Reply::Nothing
+                }
+            }
+            _ => rp_app::Reply::Nothing,
+        }
+    }
+    fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        (!core::mem::replace(&mut self.asked, true)).then(|| rp_app::NetAsk {
+            what: b"CARDPLAY",
+            arg: rp_app::Text::of(b"state"),
+        })
+    }
+    fn net_answer(&mut self, _ok: bool, _body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Animate
+    }
+}
+
+/// Motion a card answer starts gets its steps, as an event's does (the
+/// Music deck's record stayed in its sleeve: the answer's Animate was
+/// taken for a plain redraw, 2026-12-12).
+#[test]
+fn motion_an_answer_starts_gets_its_steps() {
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Mover { asked: false })));
+    drawn(&mut s);
+    assert!(s.card_ask().is_some());
+    s.card_answer(true, b"P 0 0 0");
+    for t in 0..10u32 {
+        let _ = s.tick(10_000 + t * 40);
+    }
+    let ticks = MOVER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    assert_eq!(ticks, 3, "three steps, then it stopped asking");
+}
+
 #[test]
 fn an_app_runs_in_its_own_opaque_window() {
     use rp_weather::settings::Appearance;

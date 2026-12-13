@@ -23,6 +23,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod id3;
 #[rustfmt::skip]
 mod dsp_tables;
 #[rustfmt::skip]
