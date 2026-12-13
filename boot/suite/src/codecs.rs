@@ -116,7 +116,7 @@ pub const FIXTURES: [Fixture; 7] = [
 /// channels interleaved) and its samples a channel, as the PC decodes it.
 pub const EXPECT: [(u32, u32); 7] = [
     (0xd671_d2d6, 22_528), // 0.511 s
-    (0x67f9_bc62, 24_576), // 0.557 s
+    (0x06c0_ee01, 24_576), // 0.557 s
     (0x3db5_0513, 27_200), // 0.617 s
     (0x086d_0409, 29_760), // 0.620 s
     (0x30ed_912c, 29_760), // 0.620 s

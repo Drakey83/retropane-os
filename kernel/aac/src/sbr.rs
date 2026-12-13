@@ -65,43 +65,42 @@ const FFTW: usize = ECURR + ENVS * MAXM * 2;
 /// SBR's words in the arena (after the core's).
 pub const WORDS: usize = FFTW + 256;
 
-/// The analysis bank's twiddles: e^(-i pi n / 64) (cos, sin) for n below
-/// 64, then e^(-i pi (2k + 1) / 256) for k below 32.
-const ANA_TW: [[i32; 2]; 96] = {
-    let mut w = [[0i32; 2]; 96];
+/// The synthesis bank's 64-point DCT-IV by a 32-point FFT: its
+/// pre-twiddles e^(-i pi (4n + 1) / 256) for n below 32, then its
+/// post-twiddles e^(-i pi k / 64) for k below 32 (cos, sin).
+const D4_TW: [[i32; 2]; 64] = {
+    let mut w = [[0i32; 2]; 64];
     let mut n = 0;
-    while n < 64 {
-        let (s, c) = sin_cos(((n as u32) << 25).wrapping_neg());
+    while n < 32 {
+        let (s, c) = sin_cos(((4 * n as u32 + 1) << 23).wrapping_neg());
         w[n] = [c, s];
+        let (s, c) = sin_cos(((n as u32) << 25).wrapping_neg());
+        w[32 + n] = [c, s];
         n += 1;
-    }
-    let mut k = 0;
-    while k < 32 {
-        let (s, c) = sin_cos(((2 * k as u32 + 1) << 23).wrapping_neg());
-        w[64 + k] = [c, s];
-        k += 1;
     }
     w
 };
 
-/// The synthesis bank's twiddles: e^(-i pi 255 k / 128) for k below 64,
-/// then e^(i pi (2n - 255) / 256) for n below 128.
-const SYN_TW: [[i32; 2]; 192] = {
-    let mut w = [[0i32; 2]; 192];
-    let mut k = 0;
-    while k < 64 {
-        let (s, c) = sin_cos(((((255 * k) % 256) as u32) << 24).wrapping_neg());
-        w[k] = [c, s];
-        k += 1;
+/// A 64-point DCT-IV of `x` (`x[n]` at most 2^28), each value a Q31
+/// product of the sum over 32 (the FFT's five halvings): the even
+/// values and the odd ones reversed packed as one 32-point complex
+/// sequence, its FFT, a twiddle each side.
+fn dct4(x: &[i32; 64], out: &mut [i64; 64]) {
+    let mut z = [0i32; 64];
+    for n in 0..32 {
+        let (a, b) = (x[2 * n], x[63 - 2 * n]);
+        let [c, s] = D4_TW[n];
+        z[2 * n] = mulq31(a, c) - mulq31(b, s);
+        z[2 * n + 1] = mulq31(a, s) + mulq31(b, c);
     }
-    let mut n = 0;
-    while n < 128 {
-        let (s, c) = sin_cos(((2 * n as i32 - 255) << 23) as u32);
-        w[64 + n] = [c, s];
-        n += 1;
+    fft(&mut z, &ROOTS, 128);
+    for k in 0..32 {
+        let [c, s] = D4_TW[32 + k];
+        let (zr, zi) = (i64::from(z[2 * k]), i64::from(z[2 * k + 1]));
+        out[2 * k] = zr * i64::from(c) - zi * i64::from(s);
+        out[63 - 2 * k] = -(zr * i64::from(s) + zi * i64::from(c));
     }
-    w
-};
+}
 
 /// The 128-point FFT's roots (cos, then -sin).
 const ROOTS: [i32; 128] = rp_mdct::roots_const::<128>();
@@ -1394,7 +1393,6 @@ impl Sbr {
             }
         }
         let mut u = [0i32; 64];
-        let mut z = [0i32; 128];
         for s in 0..SLOTS {
             let base = 32 * s;
             for (n, un) in u.iter_mut().enumerate() {
@@ -1414,24 +1412,27 @@ impl Sbr {
                 }
                 continue;
             }
-            // the block's top at 2^28
+            // the block's top at 2^28; X[k] = C[k] - i C[63 - k], C the
+            // DCT-IV of u folded (u[0] at 0, u[n] at 2n - 1 to 63, minus
+            // u[n] at 128 - 2n past it): one 32-point FFT where the sum
+            // took one of 64 points (the bank's real input used whole)
             let sh = peak.leading_zeros() as i32 - 4;
-            for n in 0..64 {
-                let v = if sh >= 0 { u[n] << sh } else { u[n] >> -sh };
-                let [c, si] = ANA_TW[n];
-                z[2 * n] = mulq31(v, c);
-                z[2 * n + 1] = mulq31(v, si);
+            let at = |n: usize| if sh >= 0 { u[n] << sh } else { u[n] >> -sh };
+            let mut w = [0i32; 64];
+            w[0] = at(0);
+            for n in 1..33 {
+                w[2 * n - 1] = at(n);
             }
-            fft(&mut z, &ROOTS, 128);
-            let shift = SX - 1 - sh;
+            for n in 33..64 {
+                w[128 - 2 * n] = -at(n);
+            }
+            let mut cs = [0i64; 64];
+            dct4(&w, &mut cs);
+            let shift = SX - 1 - sh - 1;
             for k in 0..32 {
-                let [c, si] = ANA_TW[64 + k];
-                let (fr, fi) = (i64::from(z[2 * k]), i64::from(z[2 * k + 1]));
-                let re = fr * i64::from(c) + fi * i64::from(si);
-                let im = fr * i64::from(si) - fi * i64::from(c);
                 let at = (k * LOWS + HFGEN + s) * 2;
-                low[at] = shift_sat(re, shift - 31);
-                low[at + 1] = shift_sat(im, shift - 31);
+                low[at] = shift_sat(cs[k], shift - 31);
+                low[at + 1] = shift_sat(-cs[63 - k], shift - 31);
             }
         }
         st[ANA..ANA + 288].copy_from_slice(&buf[1024..1024 + 288]);
@@ -1508,10 +1509,12 @@ impl Sbr {
                 let bw2 = (bw * bw) >> 30;
                 let a = alpha[p];
                 // alpha1 bw^2, alpha0 bw (Q28)
-                let a1r = (i64::from(a[0]) * bw2) >> 30;
-                let a1i = (i64::from(a[1]) * bw2) >> 30;
-                let a0r = (i64::from(a[2]) * bw) >> 30;
-                let a0i = (i64::from(a[3]) * bw) >> 30;
+                // 32 bits wide (|alpha| below 4 in Q28, bw below 1), so the
+                // filter's products are 32 x 32 to 64 (one SMLAL each)
+                let a1r = i64::from(((i64::from(a[0]) * bw2) >> 30) as i32);
+                let a1i = i64::from(((i64::from(a[1]) * bw2) >> 30) as i32);
+                let a0r = i64::from(((i64::from(a[2]) * bw) >> 30) as i32);
+                let a0i = i64::from(((i64::from(a[3]) * bw) >> 30) as i32);
                 let src = &low[p * LOWS * 2..(p + 1) * LOWS * 2];
                 let dst = &mut high[(k - kx) * LOWS * 2..(k - kx + 1) * LOWS * 2];
                 for i in lo..hi.min(LOWS - ADJ) {
@@ -1809,7 +1812,6 @@ impl Sbr {
         let (kx1, m1) = (self.kx[1].min(32), if running { self.m[1] } else { 0 });
         let mut v_off = d.v_off;
         let mut x = [0i32; 128];
-        let mut z = [0i32; 256];
         for i in 0..SLOTS {
             x.fill(0);
             let (kx, mm) = if i < i_temp { (kx0, m0) } else { (kx1, m1) };
@@ -1843,26 +1845,31 @@ impl Sbr {
             if peak == 0 {
                 v.fill(0);
             } else {
-                let sh = peak.leading_zeros() as i32 - 3;
-                z.fill(0);
+                // v[i] = S[i] - C[i] and v[127 - i] = S[i] + C[i], with C
+                // the DCT-IV of the real parts and S the DST-IV of the
+                // imaginary ones (the DCT-IV of them reversed, every other
+                // value negated): two 32-point FFTs in place of the sum's
+                // one of 128 points, half its inputs zero (the transform
+                // FFmpeg's bank makes by its IMDCT halves)
+                let sh = peak.leading_zeros() as i32 - 4;
+                let (mut re, mut im) = ([0i32; 64], [0i32; 64]);
                 for k in 0..64 {
                     let (xr, xi) = if sh >= 0 {
                         (x[2 * k] << sh, x[2 * k + 1] << sh)
                     } else {
                         (x[2 * k] >> -sh, x[2 * k + 1] >> -sh)
                     };
-                    let [cc, ss] = SYN_TW[k];
-                    // conj(X e)
-                    z[2 * k] = mulq31(xr, cc) - mulq31(xi, ss);
-                    z[2 * k + 1] = -(mulq31(xr, ss) + mulq31(xi, cc));
+                    re[k] = xr;
+                    im[63 - k] = xi;
                 }
-                fft(&mut z, &ROOTS, 128);
-                let shift = VQ + 1 - SX - sh;
-                for n in 0..128 {
-                    let [cc, ss] = SYN_TW[64 + n];
-                    let re = i64::from(z[2 * n]) * i64::from(cc)
-                        + i64::from(z[2 * n + 1]) * i64::from(ss);
-                    v[n] = shift_sat(re, shift - 31);
+                let (mut cs, mut sn) = ([0i64; 64], [0i64; 64]);
+                dct4(&re, &mut cs);
+                dct4(&im, &mut sn);
+                let shift = VQ + 1 - SX - sh - 2;
+                for i in 0..64 {
+                    let s = if i % 2 == 0 { sn[i] } else { -sn[i] };
+                    v[i] = shift_sat(s - cs[i], shift - 31);
+                    v[127 - i] = shift_sat(s + cs[i], shift - 31);
                 }
             }
             let v = &st[VOFF + v_off..VOFF + v_off + 1280];
@@ -1934,13 +1941,17 @@ fn lpc(x: &[i32]) -> [i32; 4] {
         return [0; 4];
     }
     let sh = peak.leading_zeros() as i32 - 6;
+    // each value 32 bits wide (at most 2^26), widened as it is used: the
+    // products then 32 x 32 to 64 (one SMLAL on the XScale; 64 x 64 is a
+    // library call of three multiplies)
     let v = |i: usize| -> (i64, i64) {
-        let (re, im) = (i64::from(x[2 * i]), i64::from(x[2 * i + 1]));
-        if sh >= 0 {
+        let (re, im) = (x[2 * i], x[2 * i + 1]);
+        let (re, im) = if sh >= 0 {
             (re << sh, im << sh)
         } else {
             (re >> -sh, im >> -sh)
-        }
+        };
+        (i64::from(re), i64::from(im))
     };
     let (mut r0, mut r1r, mut r1i) = (0i64, 0i64, 0i64);
     let (x0, x2) = (v(0), v(2));
