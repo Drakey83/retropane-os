@@ -135,7 +135,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Playlists: make, open, delete | M3U8 playlists on the card | pending | |
 | Queue Up | a held song's Play next and Add to queue (tap-and-hold, as Windows Mobile) | built | apps/home/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Genre view | Genres beside Albums and Artists: every tag format's genre, ID3's numbers named | built | apps/home/src/music_app.rs, kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs |
-| Ratings | stars in the library's own file | pending | |
+| Ratings | Song details' Rating, 0 to 5 stars, kept by the song's title and length | built | apps/home/src/music_app.rs |
 | Delete from library or card | Remove, asked | pending | |
 | Hardware buttons assignable | Settings: Buttons | pending | |
 | Error details | the player's reason a song failed, on Now Playing until a song plays | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |

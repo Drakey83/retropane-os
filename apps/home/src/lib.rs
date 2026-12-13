@@ -733,6 +733,9 @@ macro_rules! pages_start {
             resume_read: false,
             resume_kept: None,
             resume_seek: None,
+            ratings: [(0, 0); music_app::RATED],
+            ratings_read: false,
+            rating_row: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -879,6 +882,13 @@ pub struct Pages {
     resume_read: bool,
     resume_kept: Option<(u8, u32)>,
     resume_seek: Option<(u8, u16)>,
+    /// R763's ratings (Windows Media Player's stars): each rated song's
+    /// key (its title and length, so a card's songs renumbered keep
+    /// theirs) and its stars, kept in the store ("Music ratings"); read
+    /// once; Song details' Rating row as last drawn.
+    ratings: [(u32, u8); music_app::RATED],
+    ratings_read: bool,
+    rating_row: Option<(Rect, u8)>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each

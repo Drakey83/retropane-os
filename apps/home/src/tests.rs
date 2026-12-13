@@ -2109,3 +2109,35 @@ fn genres_name_the_numbers_and_play_a_genre() {
     }
     assert_eq!(asked, Some(2));
 }
+
+/// R763: Song details' Rating row steps a song's stars by tap, kept in the
+/// store by the song's title and length, so a new program reads them back.
+#[test]
+fn a_song_s_rating_is_set_and_kept() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 1);
+    // the menu's Song details for the song playing
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(4, 2);
+    tap(&mut p, r.x + 20, r.y + 20);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Not rated".to_vec()), "{t:?}");
+    for _ in 0..4 {
+        let (row, _) = p.rating_row.unwrap();
+        let (x, y) = (row.x + 10, row.y + 10);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        draw_in(&mut p, &cx);
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"4 stars".to_vec()), "{t:?}");
+    let mut q = music_program(&cx, 1);
+    q.read_ratings(&cx);
+    assert_eq!(q.rating(1), 4);
+    assert_eq!(q.rating(0), 0);
+}

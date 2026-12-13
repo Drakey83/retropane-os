@@ -1837,6 +1837,13 @@ const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
 ];
 
+/// The songs a library keeps ratings for (5 bytes each in the store).
+pub(crate) const RATED: usize = 128;
+
+fn x_in(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
 /// A held Back or Next's step (ms), and the song it moves: 5 s a step for
 /// the first 2 s held, 20 s after (R763: Windows Media Player's fast
 /// forward ran at one speed; today's players speed up the longer it is
@@ -1974,9 +1981,67 @@ impl Pages {
         true
     }
 
+    /// A song's rating key: its title and length hashed (FNV-1a), never 0.
+    fn rating_key(&self, s: u8) -> Option<u32> {
+        let x = self
+            .lib
+            .songs
+            .get(usize::from(s))
+            .filter(|_| s < self.lib.n)?;
+        let mut h: u32 = 0x811C_9DC5;
+        for &b in x.title.get().iter().chain(&x.secs.to_le_bytes()) {
+            h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+        Some(h.max(1))
+    }
+
+    /// Song `s`'s stars (0: not rated).
+    pub(crate) fn rating(&self, s: u8) -> u8 {
+        let Some(k) = self.rating_key(s) else {
+            return 0;
+        };
+        self.ratings.iter().find(|r| r.0 == k).map_or(0, |r| r.1)
+    }
+
+    /// Song `s` rated `stars` (0 clears it), kept in the store at once.
+    pub(crate) fn rate(&mut self, s: u8, stars: u8, cx: &Ctx) {
+        let Some(k) = self.rating_key(s) else { return };
+        let stars = stars.min(5);
+        let slot = self
+            .ratings
+            .iter()
+            .position(|r| r.0 == k)
+            .or_else(|| self.ratings.iter().position(|r| r.0 == 0));
+        let Some(i) = slot else { return };
+        self.ratings[i] = if stars == 0 { (0, 0) } else { (k, stars) };
+        let mut b = [0u8; RATED * 5];
+        for (i, r) in self.ratings.iter().enumerate() {
+            b[i * 5..i * 5 + 4].copy_from_slice(&r.0.to_le_bytes());
+            b[i * 5 + 4] = r.1;
+        }
+        let _ = rp_app::menu::save(cx, b"Music ratings", &b);
+    }
+
+    /// The ratings read from the store once.
+    pub(crate) fn read_ratings(&mut self, cx: &Ctx) {
+        if self.ratings_read {
+            return;
+        }
+        self.ratings_read = true;
+        let mut b = [0u8; RATED * 5];
+        if rp_app::menu::load(cx, b"Music ratings", &mut b) {
+            for (i, r) in self.ratings.iter_mut().enumerate() {
+                let k = u32::from_le_bytes([b[i * 5], b[i * 5 + 1], b[i * 5 + 2], b[i * 5 + 3]]);
+                *r = (k, b[i * 5 + 4].min(5));
+            }
+        }
+    }
+
     /// The playing song's details (the menu's Song details: Windows Media
     /// Player's Properties), on the Settings page's layout.
-    fn details_page(&self, f: &mut Frame, cx: &Ctx) {
+    fn details_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.read_ratings(cx);
+        self.rating_row = None;
         let tint = kit::tint::NOTES;
         let mut y = rp_app::menu::settings_title(f, cx, b"Song details", tint);
         y = rp_app::menu::setting_section(f, cx, y, b"THE SONG", tint);
@@ -2036,6 +2101,17 @@ impl Pages {
             let _ = rp_app::menu::setting_row(f, cx, y, word, value, false);
             y += rp_app::menu::ROW_STEP;
         }
+        // its rating: a tap (or Enter) steps it, 5 back to none
+        let stars: &[u8] = match self.rating(n) {
+            0 => b"Not rated",
+            1 => b"1 star",
+            2 => b"2 stars",
+            3 => b"3 stars",
+            4 => b"4 stars",
+            _ => b"5 stars",
+        };
+        let r = rp_app::menu::setting_row(f, cx, y, b"Rating", stars, true);
+        self.rating_row = Some((r, n));
     }
 
     /// The Music app as its own program's events before the app's own
@@ -2126,6 +2202,22 @@ impl Pages {
             Event::Key(Key::SoftLeft | Key::App) => {
                 self.mpage = None;
                 return Reply::Redraw;
+            }
+            // Song details: its Rating row steps the stars (R763)
+            Event::PenUp { .. } | Event::Key(Key::Enter)
+                if !on_settings && self.rating_row.is_some() =>
+            {
+                let (r, s) = self.rating_row.unwrap_or((Rect::new(0, 0, 0, 0), 0));
+                let inside = match e {
+                    Event::PenUp { x, y } => x_in(r, x, y),
+                    _ => true,
+                };
+                if inside {
+                    let next = (self.rating(s) + 1) % 6;
+                    self.rate(s, next, cx);
+                    return Reply::Redraw;
+                }
+                return Reply::Nothing;
             }
             Event::PenUp { x, y } if on_settings => Some((x, y)),
             Event::Key(Key::Enter) if on_settings => self
