@@ -8,6 +8,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# the connection check (the owner, 2026-12-11) and R763's internet radio
+# (its station machine host-tested in the library)
+rp-net = { path = "../../services/net" }
 rp-app = { path = "../../apps/api" }
 # Also on the host: the music player converts every rate with the mixer's
 # resampler (R758), and its tests run here.
@@ -95,8 +98,6 @@ rp-wifi-x51v = { path = "../../services/wifi-x51v" }
 # The OS's Wi-Fi (ADR-0041 S3, R681): the session and the chip
 rp-wifi = { path = "../../services/wifi" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
-# the connection check (the owner, 2026-12-11)
-rp-net = { path = "../../services/net" }
 
 [lints]
 workspace = true

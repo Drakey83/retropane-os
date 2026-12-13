@@ -104,7 +104,10 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
             resolved: None,
             echo: None,
             echo_buf: [0; ECHO_MAX],
-            id: 1,
+            // 0, a valid first ID (RFC 6864), keeps the whole stack zero
+            // at start: a `static` of it sits in `.bss`, not stored in the
+            // image (R763: 22 KB of the shell's)
+            id: 0,
             stats: Stats {
                 taken: 0,
                 dropped: 0,

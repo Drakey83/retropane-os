@@ -1757,7 +1757,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let mut p = music_program(&cx, 0);
     let pick = |p: &mut Pages, row: u8| {
         tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-        let r = rp_app::menu::Menu::row(5, row);
+        let r = rp_app::menu::Menu::row(6, row);
         tap(p, r.x + 20, r.y + 20);
     };
     pick(&mut p, 0);
@@ -1765,7 +1765,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"stop"[..]));
     p.net_answer(true, b"P 0 3 10\n", &cx);
     // Settings: the row after the four actions
-    pick(&mut p, 5);
+    pick(&mut p, 6);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Time shown".to_vec()), "{t:?}");
     assert_eq!(p.softkeys(), ("Back", ""));
@@ -2015,7 +2015,7 @@ fn the_sleep_timer_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(5, 5);
+    let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
     let rows = p.mrows;
@@ -2123,7 +2123,7 @@ fn a_song_s_rating_is_set_and_kept() {
     let mut p = music_program(&cx, 1);
     // the menu's Song details for the song playing
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(5, 2);
+    let r = rp_app::menu::Menu::row(6, 2);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Not rated".to_vec()), "{t:?}");
@@ -2241,7 +2241,7 @@ fn playlists_listed_opened_saved_and_deleted() {
     p.qlen = 2;
     p.detail = None;
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(5, 4);
+    let r = rp_app::menu::Menu::row(6, 4);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Name));
     assert_eq!(p.softkeys(), ("Cancel", ""));
@@ -2398,7 +2398,7 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 0);
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(5, 5);
+    let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Calendar button".to_vec()), "{t:?}");
@@ -2449,7 +2449,7 @@ fn volume_leveling_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(5, 5);
+    let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
     while p.mfocus != Some(8) {
@@ -2477,4 +2477,69 @@ fn volume_leveling_is_the_player_s() {
     draw(&mut p);
     key(&mut p, Key::Enter);
     assert_eq!(p.card_ask().unwrap().arg.get(), b"sound 12");
+}
+
+/// R763's Open URL: the address typed and played (`CARDRADIO length`, the
+/// URL as the body), the station shown in the deck's place as it connects
+/// and plays (its name and the song it names), Stop the player's, and the
+/// station kept first in a history the store holds.
+#[test]
+fn open_url_plays_a_station_and_keeps_it() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 0);
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(6, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        t.contains(&b"Stations you play are kept here".to_vec()),
+        "{t:?}"
+    );
+    let url = b"http://ice.example.org:8000/groove";
+    for &c in url {
+        p.event(Event::Char(c), &cx);
+    }
+    p.event(Event::Done, &cx);
+    assert_eq!(p.keyboard(), None);
+    // the ask: the URL's length, its bytes the body
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDRADIO"[..], &b"34"[..]));
+    let mut body = [0u8; 64];
+    assert_eq!(p.net_body(0, &mut body, &cx), url.len());
+    assert_eq!(&body[..url.len()], url);
+    p.net_answer(true, b"P 255 0 0\nR c\nQ 0 \nV 40\n", &cx);
+    assert!(p.playing.is_none(), "a station is no card song");
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Connecting".to_vec()), "{t:?}");
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 9 0\nR p Groove Radio\tSome Artist - A Song\nQ 0 \n",
+        &cx,
+    );
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Groove Radio".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Some Artist - A Song".to_vec()), "{t:?}");
+    assert!(t.contains(&b"STOP".to_vec()), "{t:?}");
+    // a refusal said in words
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"S 0 0\nR f 5 404\nQ 0 \n", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"The station refused".to_vec()), "{t:?}");
+    assert!(t.contains(&b"HTTP 404".to_vec()), "{t:?}");
+    // kept: a second program reads the history from the store
+    p.event(Event::Tick, &cx);
+    let mut q = music_program(&cx, 0);
+    q.read_stations(&cx);
+    assert_eq!(q.stations[0].get(), url);
+    // a card song clears the station
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 3 10\nQ 0 01\n", &cx);
+    assert!(p.station.is_none());
 }

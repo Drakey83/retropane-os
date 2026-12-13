@@ -30,8 +30,8 @@
 //!   deck is the same picture in both, so the eye follows it across.
 
 use super::{
-    Argb, Cmd, Ctx, Frame, Got, Hit, KeyState, MARGIN, Pages, Rect, TEXT, Text, VIEW, W, WIDE,
-    Want, clock_of, join, kit, num,
+    Argb, Cmd, Ctx, Frame, Got, Hit, KeyState, MARGIN, Pages, Rect, Station, TEXT, Text, VIEW, W,
+    WIDE, Want, clock_of, join, kit, num,
 };
 use crate::{Ask, Event, FILES, Key, Pic, Thumb};
 use rp_app::kit::DIM;
@@ -63,6 +63,8 @@ pub enum Detail {
     Genre(u8),
     /// A playlist of the card's (R763).
     Playlist(u8),
+    /// Open URL: a station's address typed, and the history (R763).
+    Radio,
 }
 
 /// The card's playlists the app lists at most.
@@ -661,6 +663,7 @@ impl Pages {
             (Some(Detail::Artist(_)), _) => "Artists",
             (Some(Detail::Genre(_)), _) => "Genres",
             (Some(Detail::Playlist(_)), _) => "Songs",
+            (Some(Detail::Radio), _) => "Now Playing",
             (None, Some(Tab::Now)) => "Back",
             _ => "Now Playing",
         };
@@ -717,6 +720,7 @@ impl Pages {
                     ],
                 )
             }
+            (Some(Detail::Radio), _) => join(&mut b, &[b"Internet radio over Wi-Fi"]),
             (Some(Detail::Playlist(_)), _) if self.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
             }
@@ -738,6 +742,9 @@ impl Pages {
                         plural(g.songs, b" song", b" songs"),
                     ],
                 )
+            }
+            (None, Some(Tab::Now)) if self.playing.is_none() && self.station.is_some() => {
+                join(&mut b, &[b"Internet radio"])
             }
             (None, Some(Tab::Now)) => match self.playing {
                 Some(p) => join(
@@ -844,6 +851,7 @@ impl Pages {
             Some(Detail::Artist(a)) => self.lib.artists[usize::from(a)].name.get(),
             Some(Detail::Genre(g)) => self.lib.genres[usize::from(g)].name.get(),
             Some(Detail::Playlist(k)) => playlist_title(self.pls[usize::from(k)].get()),
+            Some(Detail::Radio) => b"Open URL",
             None => b"Music",
         };
         let mut t = [0u8; 40];
@@ -855,6 +863,10 @@ impl Pages {
     /// Now Playing: the deck whole (the record, the needle, the meters,
     /// the seek bar, the orbs), shuffle and repeat, and what plays next.
     fn now_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        // R763: a station in the deck's place while one is up
+        if let (None, Some(s)) = (self.playing, self.station) {
+            return self.station_card(f, cx, top, s);
+        }
         let playing = self.playing;
         let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
         // the black-glass deck, or the plain card on an old card
@@ -1593,6 +1605,7 @@ impl Pages {
             Detail::Artist(a) => self.lib.artist_songs(a, &mut songs),
             Detail::Genre(g) => self.lib.genre_songs(g, &mut songs),
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
+            Detail::Radio => return self.radio_page(f, cx),
         };
         let y = if let Detail::Album(a) = d {
             let side = kit::MUSIC_ALBUM;
@@ -1655,6 +1668,7 @@ impl Pages {
             Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
+            Some(Detail::Radio) => 0,
             None if self.query_n > 0 => self.searched(&mut songs),
             None => {
                 let n = usize::from(self.lib.n);
@@ -1740,6 +1754,25 @@ impl Pages {
                 self.searching = true;
                 Reply::Redraw
             }
+            // R763's Open URL: the line typed again, a kept station
+            // played, the station card's pause and stop
+            Hit::Url => {
+                self.typing_url = true;
+                Reply::Redraw
+            }
+            Hit::Station(k) => {
+                self.url = self.stations[usize::from(k) % super::STATIONS];
+                self.play_url();
+                Reply::Redraw
+            }
+            Hit::Radio(0) => {
+                self.want = Some(Want::Pause);
+                Reply::Redraw
+            }
+            Hit::Radio(_) => {
+                self.want = Some(Want::Stop);
+                Reply::Redraw
+            }
             Hit::Genre(g) => {
                 self.detail = Some(Detail::Genre(g));
                 self.list.top();
@@ -1762,7 +1795,7 @@ impl Pages {
                     Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-                    None => 0,
+                    Some(Detail::Radio) | None => 0,
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
@@ -1983,7 +2016,7 @@ mod tests {
 /// The menu's actions on every screen of the Music app as its own program
 /// (R763; docs/design/music-wm-parity.md: Windows Media Player's Stop,
 /// Update Library and Properties, as the apps' menu's rows).
-const ACTIONS: [rp_app::menu::Action<'static>; 5] = [
+const ACTIONS: [rp_app::menu::Action<'static>; 6] = [
     rp_app::menu::Action::new(b"Stop", b"the song ended, back to its start"),
     rp_app::menu::Action::new(b"Read the card again", b"songs added since"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
@@ -1992,6 +2025,7 @@ const ACTIONS: [rp_app::menu::Action<'static>; 5] = [
         b"Save queue as playlist",
         b"kept on the card, for any player",
     ),
+    rp_app::menu::Action::new(b"Open URL", b"an internet radio station"),
 ];
 
 /// The menu over a playlist's own list: its last action deletes it.
@@ -2545,6 +2579,14 @@ impl Pages {
                 self.pls_got = Got::No;
                 Some(Reply::Redraw)
             }
+            Answer::Picked(Pick::Action(5)) => {
+                self.read_stations(cx);
+                self.detail = Some(Detail::Radio);
+                self.typing_url = true;
+                self.list.top();
+                self.fsel = None;
+                Some(Reply::Redraw)
+            }
             Answer::Picked(Pick::Action(4)) => {
                 if let Some(Detail::Playlist(k)) = self.detail {
                     // taken away, back to Songs
@@ -2996,5 +3038,195 @@ impl Pages {
             &t[..k],
         );
         row.bottom() + 8
+    }
+}
+
+/// R763's internet radio: Open URL's page, its history, the station card.
+impl Pages {
+    /// The history read from the store once ("Music radio": a URL a line,
+    /// newest first).
+    pub(crate) fn read_stations(&mut self, cx: &Ctx) {
+        if self.stations_read {
+            return;
+        }
+        self.stations_read = true;
+        let mut b = [0u8; super::STATIONS * 201];
+        if rp_app::menu::load(cx, b"Music radio", &mut b) {
+            let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
+            for (slot, l) in self.stations.iter_mut().zip(lines) {
+                *slot = Text::of(l);
+            }
+        }
+    }
+
+    /// The typed station played and kept first in the history (one copy;
+    /// the oldest let go past [`super::STATIONS`]); the store told at the
+    /// next event ([`Self::keep_stations`]).
+    pub(crate) fn play_url(&mut self) {
+        let url = self.url;
+        if url.get().is_empty() {
+            return;
+        }
+        let mut kept = [Text::<200>::EMPTY; super::STATIONS];
+        kept[0] = url;
+        let mut k = 1;
+        for s in self.stations {
+            if k < kept.len() && !s.get().is_empty() && s.get() != url.get() {
+                kept[k] = s;
+                k += 1;
+            }
+        }
+        self.stations = kept;
+        self.stations_dirty = true;
+        self.radio_go = true;
+        // Now Playing shows the station as it connects
+        self.detail = None;
+        self.app = Some(Tab::Now);
+    }
+
+    /// The history kept in the store ("Music radio"), if it changed.
+    pub(crate) fn keep_stations(&mut self, cx: &Ctx) {
+        if !core::mem::take(&mut self.stations_dirty) {
+            return;
+        }
+        let mut b = [0u8; super::STATIONS * 201];
+        let mut n = 0;
+        for s in self.stations.iter().filter(|s| !s.get().is_empty()) {
+            let l = s.get();
+            b[n..n + l.len()].copy_from_slice(l);
+            b[n + l.len()] = b'\n';
+            n += l.len() + 1;
+        }
+        let _ = rp_app::menu::save(cx, b"Music radio", &b[..n]);
+    }
+
+    /// Open URL: the address being typed (tap to type again), then the
+    /// stations played before.
+    fn radio_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        let top = i32::from(VIEW.y) - self.list.offset();
+        let r = Rect::new(MARGIN, 0, WIDE, 84);
+        self.panel(f, cx, r);
+        self.spot_at(r, Hit::Url);
+        Self::text(
+            f,
+            top,
+            r.x + 14,
+            24,
+            cx.fonts.label,
+            DIM,
+            b"STATION ADDRESS",
+        );
+        let mut shown = [0u8; 201];
+        let u = self.url.get();
+        shown[..u.len()].copy_from_slice(u);
+        let mut k = u.len();
+        if self.typing_url {
+            shown[k] = b'_';
+            k += 1;
+        }
+        let line: &[u8] = if k == 0 { b"http://" } else { &shown[..k] };
+        // the address's end shown when it runs past the panel
+        let fits = line.len().saturating_sub(34);
+        Self::fitted(
+            f,
+            top,
+            r.x + 14,
+            60,
+            cx.fonts.ui,
+            TEXT,
+            &line[fits..],
+            r.w - 28,
+        );
+        let kept = self.stations.iter().filter(|s| !s.get().is_empty()).count();
+        if kept == 0 {
+            Self::text(
+                f,
+                top,
+                MARGIN + 4,
+                r.bottom() + 34,
+                cx.fonts.ui,
+                DIM,
+                b"Stations you play are kept here",
+            );
+            return r.bottom() + 52;
+        }
+        let y = r.bottom() + 12;
+        Self::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
+        let g = Rect::new(MARGIN, y + 28, WIDE, kept as u16 * ROW + 8);
+        self.panel(f, cx, g);
+        for i in 0..kept {
+            let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
+            let h = Hit::Station(i as u8);
+            self.spot_at(row, h);
+            if let Some(s) = self.screen(row)
+                && self.state(h) != KeyState::Rest
+            {
+                kit::key(f, cx, s, self.state(h));
+            }
+            let st = self.stations[i];
+            let a = st.get();
+            // the address shown without its scheme
+            let a = a.strip_prefix(b"http://").unwrap_or(a);
+            Self::fitted(
+                f,
+                top,
+                row.x + 14,
+                row.y + 30,
+                cx.fonts.ui,
+                TEXT,
+                a,
+                row.w - 28,
+            );
+        }
+        g.bottom() + 8
+    }
+
+    /// Now Playing while a station plays: its card in the deck's place
+    /// (the station's name, the song it names, where it is) and its two
+    /// keys. Returns the card's foot.
+    pub(crate) fn station_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: Station) -> u16 {
+        let r = Rect::new(MARGIN, 0, WIDE, 200);
+        self.panel(f, cx, r);
+        Self::text(f, top, r.x + 16, 26, cx.fonts.label, DIM, b"INTERNET RADIO");
+        let name: &[u8] = if s.name.get().is_empty() {
+            let u = self.url.get();
+            u.strip_prefix(b"http://").unwrap_or(u)
+        } else {
+            s.name.get()
+        };
+        Self::fitted(f, top, r.x + 16, 66, cx.fonts.ui, TEXT, name, r.w - 32);
+        let (line, c): (&[u8], _) = match s.phase {
+            b'p' if !s.title.get().is_empty() => (s.title.get(), TEXT),
+            b'p' if s.held => (b"Paused", DIM),
+            b'p' => (b"Playing", DIM),
+            b'f' => (super::station_why(&s), DIM),
+            _ => (b"Connecting", DIM),
+        };
+        Self::fitted(f, top, r.x + 16, 100, cx.fonts.ui, c, line, r.w - 32);
+        if s.phase == b'f' && s.why == 5 && s.status > 0 {
+            let mut d = [0u8; 4];
+            let mut b = [0u8; 24];
+            let k = join(&mut b, &[b"HTTP ", num(usize::from(s.status), &mut d)]);
+            Self::text(f, top, r.x + 16, 128, cx.fonts.label, DIM, &b[..k]);
+        }
+        let kw = (WIDE - 40) / 2;
+        let pause: &[u8] = if s.held { b"PLAY" } else { b"PAUSE" };
+        if s.phase != b'f' {
+            self.word_key(
+                f,
+                cx,
+                Rect::new(r.x + 12, 140, kw, 44),
+                pause,
+                Hit::Radio(0),
+            );
+            self.word_key(
+                f,
+                cx,
+                Rect::new(r.x + 28 + kw, 140, kw, 44),
+                b"STOP",
+                Hit::Radio(1),
+            );
+        }
+        r.bottom() + 10
     }
 }

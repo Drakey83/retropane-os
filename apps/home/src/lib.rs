@@ -239,6 +239,81 @@ pub enum Hit {
     Menu,
     /// Now Playing's volume slider (R764).
     Volume,
+    /// Open URL's line, typed again (R763).
+    Url,
+    /// Open URL's station `k` of the history.
+    Station(u8),
+    /// The station card's keys: 0 pause or play, 1 stop.
+    Radio(u8),
+}
+
+/// The song number the OS plays a station as (R763).
+pub const RADIO_SONG: u8 = 255;
+/// Stations kept in Open URL's history (Windows Media Player kept its
+/// last URLs the same way).
+pub const STATIONS: usize = 8;
+
+/// A station as the player's answer tells it (its `R` line, R763).
+#[derive(Clone, Copy, Debug)]
+pub struct Station {
+    /// `c` connecting, `p` playing, `f` stopped.
+    pub phase: u8,
+    /// Paused.
+    pub held: bool,
+    /// The station's name.
+    pub name: Text<48>,
+    /// The song title it gave last.
+    pub title: Text<64>,
+    /// Why it stopped (the OS's number).
+    pub why: u8,
+    /// The station's HTTP status, where it refused.
+    pub status: u16,
+}
+
+/// The `R` line of the player's answer, if a station plays or stopped.
+fn station_of(body: &[u8]) -> Option<Station> {
+    let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"R "))?;
+    let held = body.starts_with(b"H ");
+    let phase = *line.get(2)?;
+    let rest = line.get(4..).unwrap_or(&[]);
+    let mut s = Station {
+        phase,
+        held,
+        name: Text::EMPTY,
+        title: Text::EMPTY,
+        why: 0,
+        status: 0,
+    };
+    match phase {
+        b'p' => {
+            let tab = rest.iter().position(|&c| c == b'\t').unwrap_or(rest.len());
+            s.name = Text::of(&rest[..tab]);
+            s.title = Text::of(rest.get(tab + 1..).unwrap_or(&[]));
+        }
+        b'f' => {
+            let mut w = rest.split(|&c| c == b' ');
+            let mut n = || core::str::from_utf8(w.next()?).ok()?.parse::<u16>().ok();
+            s.why = n().unwrap_or(4).min(6) as u8;
+            s.status = n().unwrap_or(0);
+        }
+        b'c' => {}
+        _ => return None,
+    }
+    Some(s)
+}
+
+/// A stopped station's reason, as the station card says it.
+#[must_use]
+pub fn station_why(s: &Station) -> &'static [u8] {
+    match s.why {
+        0 => b"Wi-Fi isn't connected",
+        1 => b"Secure (https) stations can't play yet",
+        2 => b"That isn't a station's address",
+        3 => b"The station's name wasn't found",
+        5 => b"The station refused",
+        6 => b"The station stopped and didn't come back",
+        _ => b"The station didn't answer",
+    }
 }
 
 /// System's status keys, and each one's state word: Wi-Fi and Bluetooth
@@ -320,6 +395,9 @@ enum Ask {
     PlsDrop(u8),
     /// Song `n` deleted from the card (`CARDDEL n`), confirmed.
     Del(u8),
+    /// R763's internet radio: the typed station played (`CARDRADIO
+    /// length`, its URL the body).
+    Radio,
 }
 
 /// "Find all missing covers" (R749, the owner: "put some effort into the
@@ -772,6 +850,13 @@ macro_rules! pages_start {
             pl_name: [0; 24],
             pl_name_n: 0,
             pls_save: false,
+            station: None,
+            url: Text::EMPTY,
+            typing_url: false,
+            stations: [Text::EMPTY; STATIONS],
+            stations_read: false,
+            stations_dirty: false,
+            radio_go: false,
             pls_drop: None,
             confirm_del: None,
             deleting: None,
@@ -948,6 +1033,16 @@ pub struct Pages {
     pl_name: [u8; 24],
     pl_name_n: usize,
     pls_save: bool,
+    /// R763's internet radio: the station playing (or why it stopped),
+    /// Open URL's typed line and whether it is being typed, the
+    /// history (newest first, read from the store once) and a play asked.
+    pub(crate) station: Option<Station>,
+    pub(crate) url: Text<200>,
+    pub(crate) typing_url: bool,
+    pub(crate) stations: [Text<200>; STATIONS],
+    pub(crate) stations_read: bool,
+    pub(crate) stations_dirty: bool,
+    pub(crate) radio_go: bool,
     pls_drop: Option<u8>,
     /// R763's delete from the card: the song being confirmed, and the
     /// one confirmed waiting to go.
@@ -3297,6 +3392,9 @@ impl Pages {
             if self.pls_save {
                 return Some(Ask::PlsSave);
             }
+            if self.radio_go {
+                return Some(Ask::Radio);
+            }
             if let Some(k) = self.pls_drop {
                 return Some(Ask::PlsDrop(k));
             }
@@ -3509,12 +3607,15 @@ impl Program for Pages {
         if self.naming {
             return Some(rp_app::Field::Name);
         }
+        if self.typing_url {
+            return Some(rp_app::Field::Line);
+        }
         (self.searching && self.app == Some(music_app::Tab::Songs) && self.detail.is_none())
             .then_some(rp_app::Field::Line)
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
-        if self.naming {
+        if self.naming || self.typing_url {
             return ("Cancel", "");
         }
         if self.confirm_del.is_some() {
@@ -3592,6 +3693,7 @@ impl Program for Pages {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        self.keep_stations(cx);
         self.ms = cx.ms;
         // a delete being confirmed (R763): Delete or Cancel, by softkey or
         // by its key; nothing else while it is up
@@ -3614,6 +3716,38 @@ impl Program for Pages {
                 }
                 None => Reply::Nothing,
             };
+        }
+        // a station's address being typed (R763's Open URL)
+        if self.typing_url {
+            match e {
+                Event::Char(c) if c.is_ascii_graphic() => {
+                    let mut t = [0u8; 200];
+                    let n = self.url.get().len();
+                    if n < t.len() {
+                        t[..n].copy_from_slice(self.url.get());
+                        t[n] = c;
+                        self.url = Text::of(&t[..=n]);
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    let n = self.url.get().len().saturating_sub(1);
+                    let mut t = [0u8; 200];
+                    t[..n].copy_from_slice(&self.url.get()[..n]);
+                    self.url = Text::of(&t[..n]);
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.typing_url = false;
+                    self.play_url();
+                    return Reply::Redraw;
+                }
+                Event::Key(Key::SoftLeft) => {
+                    self.typing_url = false;
+                    return Reply::Redraw;
+                }
+                _ => return Reply::Nothing,
+            }
         }
         // a playlist's name being typed (R763)
         if self.naming {
@@ -3743,6 +3877,7 @@ impl Program for Pages {
             Ask::Pls => self.pls_got = Got::Asking,
             Ask::PlsOpen(_) => self.pls_read = Got::Asking,
             Ask::PlsSave => self.pls_save = false,
+            Ask::Radio => self.radio_go = false,
             Ask::PlsDrop(_) => self.pls_drop = None,
             Ask::Del(_) => self.deleting = None,
             Ask::Thumb(_)
@@ -3877,6 +4012,10 @@ impl Program for Pages {
                 what: b"CARDDEL",
                 arg: Text::of(num(usize::from(k), &mut a4)),
             },
+            Ask::Radio => NetAsk {
+                what: b"CARDRADIO",
+                arg: Text::of(num(self.url.get().len(), &mut a4)),
+            },
             Ask::PlsSave => {
                 let k = join(
                     &mut words,
@@ -3992,8 +4131,20 @@ impl Program for Pages {
             Ask::List(k) => self.files[usize::from(k)].got = Got::Failed,
             Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
             // no card or no player: nothing plays
-            Ask::Player(w) => {
+            Ask::Player(_) | Ask::Radio => {
+                let w = match a {
+                    Ask::Player(w) => w,
+                    _ => Want::State,
+                };
                 self.playing = if ok { playing_of(body) } else { None };
+                // R763: a station is no card song: kept apart, every song
+                // path left alone
+                self.station = if ok { station_of(body) } else { self.station };
+                if self.playing.is_some_and(|p| p.n == RADIO_SONG) {
+                    self.playing = None;
+                } else if self.playing.is_some() {
+                    self.station = None;
+                }
                 // a song asked for and refused: the reason kept to show
                 // (the player's own words); a song playing clears it
                 if !ok && matches!(w, Want::Song(_) | Want::Queue(_) | Want::Next | Want::Back) {
@@ -4222,6 +4373,13 @@ impl Program for Pages {
             Some(Ask::Player(Want::Queue(_))) => {
                 let all = self.qsend[..usize::from(self.qn)].as_flattened();
                 let from = all.get(at..).unwrap_or(&[]);
+                let k = from.len().min(out.len());
+                out[..k].copy_from_slice(&from[..k]);
+                k
+            }
+            // the station's URL (R763)
+            Some(Ask::Radio) => {
+                let from = self.url.get().get(at..).unwrap_or(&[]);
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);
                 k

@@ -253,6 +253,16 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// R763's internet radio: a station, no file on the card, no end.
+    #[must_use]
+    pub const fn stream() -> Self {
+        Self {
+            path: [0; PATH],
+            len: 0,
+            size: u64::MAX,
+        }
+    }
+
     /// The file's name (no folder), as the card has it.
     #[must_use]
     pub fn name(&self) -> &[u8] {
@@ -1847,6 +1857,58 @@ fn dec(v: u32, b: &mut [u8; 10]) -> &[u8] {
     &b[i..]
 }
 
+/// The cover kept for song's album (`key`), if one was ever found: its
+/// own call, so the card's mount stays out of [`song`]'s frame (the stack
+/// rule: 4 KB frames at most).
+#[optimize(size)]
+#[inline(never)]
+fn kept_cover<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    key: &[u8; 14],
+) -> Result<Option<Pic>, &'static str> {
+    let key = *key;
+    // The cover kept for the album, if one was ever found.
+    let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+    let mut size = None;
+    let mut take = |name: &[u8], s: u64, dir: bool| {
+        if !dir && name.eq_ignore_ascii_case(&key) {
+            size = Some(s);
+        }
+    };
+    let _ = match &mut vol {
+        AnyVolume::Fat(v) => v.for_each_in(COVERS, |e| take(e.name, u64::from(e.size), e.is_dir)),
+        AnyVolume::ExFat(v) => v.for_each_in(COVERS, |n, e| take(n, e.size, e.is_dir)),
+    };
+    if let Some(size) = size.filter(|s| (4..=COVER_MAX as u64).contains(s)) {
+        let mut path = [0u8; PATH];
+        path[..COVERS.len()].copy_from_slice(COVERS.as_bytes());
+        path[COVERS.len()] = b'/';
+        path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
+        let kept = Opened {
+            path,
+            len: COVERS.len() + 1 + key.len(),
+            size,
+        };
+        let mut magic = [0u8; 4];
+        let n = part(&mut *card, start, &kept, 0, &mut magic)?;
+        if let Some(kind) = rp_mp3::id3::kind_of(&magic[..n]) {
+            return Ok(Some(Pic {
+                file: kept,
+                at: 0,
+                raw: size as u32,
+                unsync: false,
+                kind,
+                kept: true,
+                len: size as u32,
+                mark: Cursor::default(),
+                ogg: None,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// Song `n` of the card's list as its page shows it: its tag walked in
 /// the file (a few small reads, never the picture), then its cover found:
 /// the picture in the song, else the one kept for its album.
@@ -1918,45 +1980,7 @@ pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, 
     }
     if pic.is_none() {
         // The cover kept for the album, if one was ever found.
-        let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
-        let mut size = None;
-        let mut take = |name: &[u8], s: u64, dir: bool| {
-            if !dir && name.eq_ignore_ascii_case(&key) {
-                size = Some(s);
-            }
-        };
-        let _ = match &mut vol {
-            AnyVolume::Fat(v) => {
-                v.for_each_in(COVERS, |e| take(e.name, u64::from(e.size), e.is_dir))
-            }
-            AnyVolume::ExFat(v) => v.for_each_in(COVERS, |n, e| take(n, e.size, e.is_dir)),
-        };
-        if let Some(size) = size.filter(|s| (4..=COVER_MAX as u64).contains(s)) {
-            let mut path = [0u8; PATH];
-            path[..COVERS.len()].copy_from_slice(COVERS.as_bytes());
-            path[COVERS.len()] = b'/';
-            path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
-            let kept = Opened {
-                path,
-                len: COVERS.len() + 1 + key.len(),
-                size,
-            };
-            let mut magic = [0u8; 4];
-            let n = part(&mut *card, start, &kept, 0, &mut magic)?;
-            if let Some(kind) = rp_mp3::id3::kind_of(&magic[..n]) {
-                pic = Some(Pic {
-                    file: kept,
-                    at: 0,
-                    raw: size as u32,
-                    unsync: false,
-                    kind,
-                    kept: true,
-                    len: size as u32,
-                    mark: Cursor::default(),
-                    ogg: None,
-                });
-            }
-        }
+        pic = kept_cover(&mut *card, start, &key)?;
     }
     if pic.is_none() {
         pic = folder_pic(&mut *card, start, &file)?;

@@ -709,6 +709,7 @@ impl Wifi {
         self.lease = None;
         self.check = None;
         self.ping = None;
+        crate::osradio::link(self.sta, None);
     }
 
     /// The light's pin read while its watch runs, a line each time the
@@ -778,6 +779,14 @@ impl Wifi {
                 }
             }
             Phase::Up => self.serve(now, note),
+        }
+        // R763: the station's lookup, connection, head or reconnect
+        match draw.as_mut() {
+            Some(d) => {
+                let d: &mut dyn FnMut() -> [u8; 32] = &mut **d;
+                crate::osradio::step(now, Some(d));
+            }
+            None => crate::osradio::step(now, None),
         }
         if let Phase::Rest { .. } = self.phase
             && let Some((bss, level)) = self.best.take()
@@ -1120,6 +1129,9 @@ impl Wifi {
         let mut k = 0;
         let check = &mut self.check;
         let ping = &mut self.ping;
+        // R763's internet radio: the stack served only while a station is
+        // wanted or playing
+        let station = crate::osradio::active();
         radio::serve(
             r,
             s,
@@ -1139,10 +1151,20 @@ impl Wifi {
                     if let Some((pg, _)) = ping.as_mut() {
                         pg.input(et, p, now);
                     }
+                    if station {
+                        crate::osradio::input(et, p, now);
+                    }
                 }
             },
             &mut self.counts,
         );
+        if station {
+            while let Some((to, et, n)) = crate::osradio::poll(now, rx) {
+                if let Some(m) = s.send(to, et, &rx[..n], out) {
+                    let _ = rp_wifi::radio::Air::send(r, &out[..m]);
+                }
+            }
+        }
         if let Some(c) = check.as_mut() {
             while let Some((to, et, n)) = c.poll(now, rx) {
                 if let Some(m) = s.send(to, et, &rx[..n], out) {
@@ -1215,6 +1237,7 @@ impl Wifi {
                     );
                     self.addr = lease.addr;
                     self.lease = Some(lease);
+                    crate::osradio::link(self.sta, Some(lease));
                     self.up_at = now;
                     if let Some(i) = self.info(now) {
                         note(Note::WifiInfo(i));
@@ -1223,6 +1246,7 @@ impl Wifi {
                 }
                 Event::Down(d) => {
                     let _ = writeln!(RunLog, "wi-fi: down: {d:?}; {:?}", self.counts);
+                    crate::osradio::link(self.sta, None);
                     self.session = None;
                     self.bss = None;
                     self.lease = None;

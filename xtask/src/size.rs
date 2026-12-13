@@ -1253,7 +1253,13 @@ pub const BUDGETS: &[Budget] = &[
         // (28 KB, the card mounted through a second reference) was found by
         // symbol diff and removed first, the cold card and word paths
         // built for size; 2,133,612 B measured.
-        max_load: 2084 * 1024,
+        // 2145 KiB the same evening (R763, the same delegation): internet
+        // radio over the X51v's own Wi-Fi, the first TCP sockets in the
+        // shell (rp-net's stack: TCP, DNS, ARP; 35 KB of code) and the
+        // station's buffers, 22 KB stored in the image because four of
+        // its empty values are encoded as 2; R773 builds them in a .bss
+        // slot and takes those 22 KB back. 2,195,548 B measured.
+        max_load: 2145 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

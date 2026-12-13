@@ -140,7 +140,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Delete from library or card | a held song's Delete from card, confirmed (Cancel and Delete by softkey or key); never the song playing; the player's queue renumbered with the card's list | built | apps/home/src/music_app.rs, apps/home/src/lib.rs, shell/today/src/cardfiles.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Hardware buttons assignable | Settings' BUTTONS WHILE MUSIC PLAYS: Calendar, Contacts and Record each Its app, Play/Pause, Next song, Last song or Stop; the OS reads them from the store as a button is pressed, so they work from any screen while a song is loaded, the app never needed open (the Settings page now scrolls: R763 found its eighth row off the screen, and every app's fixed page is guarded) | built | apps/home/src/music_app.rs, apps/api/src/menu.rs, shell/today/src/main.rs |
 | Error details | the player's reason a song failed, on Now Playing until a song plays | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
-| Open URL (streaming) | Internet radio over the dock | pending | |
+| Open URL (streaming) | Internet radio over the X51v's own Wi-Fi (ADR-0041 S3c's sockets in the shell): a plain `http://` station looked up, asked over HTTP/1.0 (never chunked), at most two redirects and only to plain HTTP, its ICY metadata taken out in place and the song title shown, a dropped station asked again three times; Open URL keeps the 8 most recent stations. `https://` waits on TLS (the owner's sheet item 10) | built | shell/today/src/stream.rs, shell/today/src/osradio.rs, shell/today/src/oswifi.rs, apps/home/src/music_app.rs |
 | Skins | the agreed black glass look (the owner's pick A2) | built | apps/home/src/music_app.rs |
 
 ## Build list

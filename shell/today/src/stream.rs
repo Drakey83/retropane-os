@@ -1,0 +1,1146 @@
+//! Internet radio's stream (R763, Windows Media Player's Open URL): a URL
+//! checked, the request written, the answer's head read, and the station's
+//! ICY metadata taken out of the sound in place, its song title kept. Every
+//! byte from the network is untrusted (docs/security.md): each parser is
+//! bounded, nothing is allocated, and what is kept is printable.
+//!
+//! Iterate, don't imitate (rule 0). Windows Media Player 10 Mobile streamed
+//! through Windows Media's own server protocol and buffered for seconds
+//! before a sound; Linux players hand the URL to a library that follows
+//! any redirect anywhere and grows its buffers as the server pleases. Ours
+//! asks HTTP/1.0 (never chunked), follows at most two redirects and only
+//! to plain HTTP, removes the metadata from the sound where it lies (no
+//! second buffer, no copy), and gives the player the first byte as it
+//! comes: the decoder's own frame search is the only wait.
+
+/// The longest URL taken (Icecast's are under 100).
+pub const URL_MAX: usize = 200;
+/// The answer's head read at most (a station's is under 1 KB).
+pub const HEAD_MAX: usize = 2048;
+/// The song title kept from the metadata.
+pub const TITLE_MAX: usize = 64;
+
+/// A URL that can be streamed: plain HTTP, a host name or IPv4 address,
+/// a port, a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Url<'a> {
+    /// The host's name or dotted IPv4 address.
+    pub host: &'a str,
+    /// The port (80 unless said).
+    pub port: u16,
+    /// The path and query, `/` at least.
+    pub path: &'a str,
+}
+
+/// Why a URL can't be streamed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bad {
+    /// `https://`: needs TLS (not on the device yet).
+    Secure,
+    /// Not `http://` at all, or not a URL.
+    NotHttp,
+    /// A character a host or path may not hold, or too long.
+    Form,
+}
+
+/// Whether `c` may sit in a URL's path and query: printable ASCII, no
+/// space, quote, angle bracket or backslash (they'd break the request).
+fn path_char(c: u8) -> bool {
+    c.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&c)
+}
+
+impl<'a> Url<'a> {
+    /// `s` read as a URL; `http://` may be left off.
+    ///
+    /// # Errors
+    /// [`Bad`] says why it can't be streamed.
+    pub fn parse(s: &'a str) -> Result<Self, Bad> {
+        let s = s.trim();
+        if s.is_empty() || s.len() > URL_MAX {
+            return Err(Bad::Form);
+        }
+        let low = |p: &str| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p);
+        let rest = if low("http://") {
+            &s[7..]
+        } else if low("https://") {
+            return Err(Bad::Secure);
+        } else if s.contains("://") {
+            return Err(Bad::NotHttp);
+        } else {
+            s
+        };
+        let (auth, path) = rest
+            .find('/')
+            .map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
+        let (host, port) = match auth.rfind(':') {
+            Some(i) => {
+                let p = &auth[i + 1..];
+                let port = p
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&n| n > 0 && !p.starts_with('+'))
+                    .ok_or(Bad::Form)?;
+                (&auth[..i], port)
+            }
+            None => (auth, 80),
+        };
+        let host_ok = !host.is_empty()
+            && host.len() <= 63 * 4
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with('-')
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-');
+        if !host_ok || !path.bytes().all(path_char) {
+            return Err(Bad::Form);
+        }
+        Ok(Self { host, port, path })
+    }
+
+    /// The host as an IPv4 address, if it is one.
+    #[must_use]
+    pub fn ipv4(&self) -> Option<[u8; 4]> {
+        let mut out = [0u8; 4];
+        let mut parts = self.host.split('.');
+        for o in &mut out {
+            let p = parts.next()?;
+            if p.is_empty() || p.len() > 3 {
+                return None;
+            }
+            *o = p.parse().ok()?;
+        }
+        parts.next().is_none().then_some(out)
+    }
+
+    /// The request into `out`: HTTP/1.0 (a body never chunked), the
+    /// station asked for its titles. Its length, 0 if `out` is too small.
+    #[must_use]
+    pub fn request(&self, out: &mut [u8]) -> usize {
+        let parts: [&[u8]; 7] = [
+            b"GET ",
+            self.path.as_bytes(),
+            b" HTTP/1.0\r\nHost: ",
+            self.host.as_bytes(),
+            b"\r\nUser-Agent: RetroPane\r\nAccept: */*\r\nIcy-MetaData: 1\r\n",
+            b"Connection: close\r\n",
+            b"\r\n",
+        ];
+        let mut n = 0;
+        for p in parts {
+            let Some(to) = out.get_mut(n..n + p.len()) else {
+                return 0;
+            };
+            to.copy_from_slice(p);
+            n += p.len();
+        }
+        n
+    }
+}
+
+/// The answer's head, as far as the stream needs it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Head {
+    /// The status (200; a redirect 301 to 308).
+    pub status: u16,
+    /// The sound bytes between metadata blocks (0: none).
+    pub metaint: u32,
+    /// Where `Location:` sits in the head (start, end), for a redirect.
+    pub location: Option<(u16, u16)>,
+    /// Where the station's `icy-name:` sits (start, end).
+    pub name: Option<(u16, u16)>,
+    /// The head's length with its blank line: the body starts here.
+    pub len: u16,
+}
+
+impl Head {
+    /// The head at the start of `b`: `None` while its blank line hasn't
+    /// come, `Some(Err)` if it never can (too long, not HTTP or ICY).
+    #[must_use]
+    pub fn read(b: &[u8]) -> Option<Result<Self, ()>> {
+        let b = &b[..b.len().min(HEAD_MAX)];
+        let end = match find_end(b) {
+            Some(e) => e,
+            None if b.len() >= HEAD_MAX => return Some(Err(())),
+            None => return None,
+        };
+        let mut h = Self {
+            len: end as u16,
+            ..Self::default()
+        };
+        let mut lines = b[..end].split(|&c| c == b'\n');
+        let first = lines.next().unwrap_or(&[]);
+        // "HTTP/1.x 200 OK" or Shoutcast's "ICY 200 OK"
+        let mut words = first.split(|&c| c == b' ').filter(|w| !w.is_empty());
+        let proto = words.next().unwrap_or(&[]);
+        if !(proto.starts_with(b"HTTP/") || proto == b"ICY") {
+            return Some(Err(()));
+        }
+        h.status = match words.next().and_then(|w| core::str::from_utf8(w).ok()) {
+            Some(w) if w.len() == 3 => w.parse().unwrap_or(0),
+            _ => return Some(Err(())),
+        };
+        let mut at = first.len() + 1;
+        for line in lines {
+            let start = at;
+            at += line.len() + 1;
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let Some(c) = line.iter().position(|&x| x == b':') else {
+                continue;
+            };
+            let key = &line[..c];
+            let mut v0 = c + 1;
+            while line.get(v0) == Some(&b' ') {
+                v0 += 1;
+            }
+            let val = &line[v0..];
+            let span = Some(((start + v0) as u16, (start + line.len()) as u16));
+            if key.eq_ignore_ascii_case(b"icy-metaint") {
+                h.metaint = core::str::from_utf8(val)
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|&n| n <= 1 << 20)
+                    .unwrap_or(0);
+            } else if key.eq_ignore_ascii_case(b"location") {
+                h.location = span;
+            } else if key.eq_ignore_ascii_case(b"icy-name") {
+                h.name = span;
+            }
+        }
+        Some(Ok(h))
+    }
+
+    /// Whether the answer sends the stream elsewhere.
+    #[must_use]
+    pub const fn redirect(&self) -> bool {
+        matches!(self.status, 301 | 302 | 303 | 307 | 308)
+    }
+}
+
+/// The end of a head (after its blank line, CRLF or a bare LF's), if it
+/// has come.
+fn find_end(b: &[u8]) -> Option<usize> {
+    (0..b.len()).find_map(|i| {
+        if b[i..].starts_with(b"\r\n\r\n") {
+            Some(i + 4)
+        } else if b[i..].starts_with(b"\n\n") {
+            Some(i + 2)
+        } else {
+            None
+        }
+    })
+}
+
+/// The ICY metadata taken out of a station's sound, in place.
+#[derive(Clone, Copy, Debug)]
+pub struct Icy {
+    /// Sound bytes between blocks (0: none come).
+    every: u32,
+    /// Sound bytes before the next block's length byte.
+    sound: u32,
+    /// Metadata bytes still to come in the block being read.
+    meta: u16,
+    /// The block read so far (its first [`Self::BLOCK`] bytes: the
+    /// title comes first).
+    block: [u8; Self::BLOCK],
+    block_n: u8,
+    /// The song title as the station last named it.
+    title: [u8; TITLE_MAX],
+    title_n: u8,
+    /// Whether the title changed since [`Self::title_changed`] was asked.
+    changed: bool,
+}
+
+impl Icy {
+    const BLOCK: usize = 160;
+
+    /// A stream whose blocks come every `metaint` sound bytes (0: none).
+    #[must_use]
+    pub const fn new(metaint: u32) -> Self {
+        Self {
+            every: metaint,
+            sound: metaint,
+            meta: 0,
+            block: [0; Self::BLOCK],
+            block_n: 0,
+            title: [0; TITLE_MAX],
+            title_n: 0,
+            changed: false,
+        }
+    }
+
+    /// The metadata taken out of `b` (bytes as they came): the sound
+    /// moved to its front, its length returned.
+    pub fn strip(&mut self, b: &mut [u8]) -> usize {
+        if self.every == 0 {
+            return b.len();
+        }
+        let (mut r, mut w) = (0, 0);
+        while r < b.len() {
+            if self.meta > 0 {
+                let n = usize::from(self.meta).min(b.len() - r);
+                for &c in &b[r..r + n] {
+                    if usize::from(self.block_n) < Self::BLOCK {
+                        self.block[usize::from(self.block_n)] = c;
+                        self.block_n += 1;
+                    }
+                }
+                r += n;
+                self.meta -= n as u16;
+                if self.meta == 0 {
+                    self.read_block();
+                }
+            } else if self.sound == 0 {
+                // the length byte: 16 bytes a step
+                self.meta = u16::from(b[r]) * 16;
+                self.block_n = 0;
+                r += 1;
+                self.sound = self.every;
+            } else {
+                let n = (self.sound as usize).min(b.len() - r);
+                b.copy_within(r..r + n, w);
+                (r, w) = (r + n, w + n);
+                self.sound -= n as u32;
+            }
+        }
+        w
+    }
+
+    /// `StreamTitle='...';` from the block just read, printable only.
+    fn read_block(&mut self) {
+        let b = &self.block[..usize::from(self.block_n)];
+        let key = b"StreamTitle='";
+        let Some(i) = b.windows(key.len()).position(|w| w == key) else {
+            return;
+        };
+        let v = &b[i + key.len()..];
+        let end = v
+            .windows(2)
+            .position(|w| w == b"';")
+            .or_else(|| v.iter().rposition(|&c| c == b'\''))
+            .unwrap_or(v.len());
+        let mut t = [0u8; TITLE_MAX];
+        let mut n = 0;
+        for &c in &v[..end] {
+            if n < TITLE_MAX && (c.is_ascii_graphic() || c == b' ') {
+                t[n] = c;
+                n += 1;
+            }
+        }
+        if t[..n] != self.title[..usize::from(self.title_n)] {
+            (self.title, self.title_n, self.changed) = (t, n as u8, true);
+        }
+    }
+
+    /// The song title the station gave last ("" before one).
+    #[must_use]
+    pub fn title(&self) -> &[u8] {
+        &self.title[..usize::from(self.title_n)]
+    }
+
+    /// Whether the title changed since this was last asked.
+    pub fn title_changed(&mut self) -> bool {
+        core::mem::take(&mut self.changed)
+    }
+}
+
+// ---- the station's connection (R763; ADR-0041 S3c's sockets) ----------
+
+use rp_net::stack::{Sock, Stack};
+
+/// Waits (ms): the name's answer, the connection and the answer's head;
+/// the network's address, while Wi-Fi joins; sound, before a reconnect.
+const LOOKUP_MS: u64 = 10_000;
+const HEAD_MS: u64 = 10_000;
+const LINK_MS: u64 = 20_000;
+const QUIET_MS: u64 = 15_000;
+/// Times a dropped station is asked again.
+const RETRIES: u8 = 3;
+/// Station names kept.
+const NAME_MAX: usize = 48;
+
+/// Why a station isn't playing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    /// Wi-Fi isn't connected.
+    NoWifi,
+    /// An `https://` station: needs TLS.
+    Secure,
+    /// Not a URL that can be streamed.
+    BadUrl,
+    /// The name wasn't found.
+    Lookup,
+    /// The station never answered, or answered with something else.
+    NoAnswer,
+    /// The station refused (its HTTP status).
+    Refused(u16),
+    /// The stream stopped and didn't come back.
+    Lost,
+}
+
+/// Where the station is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Now {
+    /// None asked for.
+    Idle,
+    /// Looking up, connecting or waiting for the head.
+    Connecting,
+    /// Sound coming.
+    Playing,
+    /// Stopped, and why.
+    Failed(Why),
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Idle,
+    /// The URL taken; randomness and an address wanted to begin.
+    /// `since`: when the wait for an address began (`None`: not yet).
+    Want {
+        since: Option<u64>,
+    },
+    Lookup {
+        since: u64,
+        port: u16,
+        iss: u32,
+    },
+    Head {
+        sock: Sock,
+        since: u64,
+    },
+    Body {
+        sock: Sock,
+        heard: u64,
+    },
+    Failed(Why),
+}
+
+/// A station's connection over its own sockets: `RX` bytes received
+/// held (the OS's a second of sound).
+pub struct Station<const RX: usize> {
+    net: Stack<1, 512, RX>,
+    phase: Phase,
+    url: [u8; URL_MAX],
+    url_n: usize,
+    /// The answer's head as it comes, then the body's first bytes in it.
+    head: [u8; HEAD_MAX],
+    head_n: usize,
+    /// The body bytes in `head` still to give (start).
+    pend: usize,
+    icy: Icy,
+    name: [u8; NAME_MAX],
+    name_n: usize,
+    redirects: u8,
+    retries: u8,
+    /// Whether the link has an address.
+    up: bool,
+    /// Sound read since the last step (its time kept there).
+    fresh: bool,
+    /// Paused: the stream held, its quiet not counted.
+    held: bool,
+}
+
+impl<const RX: usize> Station<RX> {
+    /// No station, no address.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            net: Stack::new([0; 6]),
+            phase: Phase::Idle,
+            url: [0; URL_MAX],
+            url_n: 0,
+            head: [0; HEAD_MAX],
+            head_n: 0,
+            pend: 0,
+            icy: Icy::new(0),
+            name: [0; NAME_MAX],
+            name_n: 0,
+            redirects: 0,
+            retries: 0,
+            up: false,
+            fresh: false,
+            held: false,
+        }
+    }
+
+    /// The link's address and lease (Wi-Fi up), or none (Wi-Fi down: the
+    /// connection gone, the station asked again once the link is back).
+    pub fn link(&mut self, mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
+        self.net.set_mac(mac);
+        self.net.set_lease(lease);
+        self.up = lease.is_some();
+        if lease.is_none()
+            && let Phase::Lookup { .. } | Phase::Head { .. } | Phase::Body { .. } = self.phase
+        {
+            self.drop_sock();
+            self.phase = Phase::Want { since: None };
+        }
+    }
+
+    /// A payload from the link into the stack.
+    pub fn input(&mut self, et: u16, p: &[u8], now: u64) {
+        if self.up {
+            self.net.input(et, p, now);
+        }
+    }
+
+    /// The stack's next packet into `pkt`: its link address, type, length.
+    pub fn poll(&mut self, now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
+        if self.up {
+            self.net.poll(now, pkt)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a station is wanted or playing (the link serves the stack
+    /// only then).
+    #[must_use]
+    pub fn active(&self) -> bool {
+        !matches!(self.phase, Phase::Idle | Phase::Failed(_))
+    }
+
+    /// Station `url` asked for, in place of any before.
+    ///
+    /// # Errors
+    /// The URL can't be streamed.
+    pub fn open(&mut self, url: &[u8]) -> Result<(), Why> {
+        let s = core::str::from_utf8(url).map_err(|_| Why::BadUrl)?;
+        match Url::parse(s) {
+            Err(Bad::Secure) => return Err(Why::Secure),
+            Err(_) => return Err(Why::BadUrl),
+            Ok(_) => {}
+        }
+        self.drop_sock();
+        let s = s.trim().as_bytes();
+        self.url[..s.len()].copy_from_slice(s);
+        (self.url_n, self.redirects, self.retries, self.name_n) = (s.len(), 0, 0, 0);
+        self.icy = Icy::new(0);
+        self.held = false;
+        self.phase = Phase::Want { since: None };
+        Ok(())
+    }
+
+    /// The station stopped (its connection closed).
+    pub fn close(&mut self) {
+        self.drop_sock();
+        self.phase = Phase::Idle;
+    }
+
+    /// Where the station is.
+    #[must_use]
+    pub fn now(&self) -> Now {
+        match self.phase {
+            Phase::Idle => Now::Idle,
+            Phase::Want { .. } | Phase::Lookup { .. } | Phase::Head { .. } => Now::Connecting,
+            Phase::Body { .. } => Now::Playing,
+            Phase::Failed(w) => Now::Failed(w),
+        }
+    }
+
+    /// The station's name (its `icy-name`) and the song title it gave
+    /// last.
+    #[must_use]
+    pub fn names(&self) -> (&[u8], &[u8]) {
+        (&self.name[..self.name_n], self.icy.title())
+    }
+
+    /// The station held (paused) or let go on: held, its quiet is no
+    /// reason to reconnect.
+    pub fn hold(&mut self, on: bool) {
+        self.held = on;
+    }
+
+    /// The station's next sound into `out` (its metadata taken out): how
+    /// much; 0 while none has come.
+    pub fn read(&mut self, out: &mut [u8]) -> usize {
+        let Phase::Body { sock, .. } = self.phase else {
+            return 0;
+        };
+        let mut n = 0;
+        while n < out.len() {
+            let got = if self.pend < self.head_n {
+                let k = (self.head_n - self.pend).min(out.len() - n);
+                out[n..n + k].copy_from_slice(&self.head[self.pend..self.pend + k]);
+                self.pend += k;
+                k
+            } else {
+                self.net.tcp(sock).map_or(0, |t| t.read(&mut out[n..]))
+            };
+            if got == 0 {
+                break;
+            }
+            n += self.icy.strip(&mut out[n..n + got]);
+        }
+        self.fresh |= n > 0;
+        n
+    }
+
+    fn drop_sock(&mut self) {
+        if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
+            if let Some(t) = self.net.tcp(sock) {
+                t.close();
+            }
+            self.net.release(sock);
+        }
+        (self.head_n, self.pend) = (0, 0);
+    }
+
+    fn url(&self) -> Option<Url<'_>> {
+        Url::parse(core::str::from_utf8(&self.url[..self.url_n]).ok()?).ok()
+    }
+
+    fn fail(&mut self, why: Why) {
+        self.drop_sock();
+        self.phase = Phase::Failed(why);
+    }
+
+    /// The stream asked again, if retries are left (else `why`).
+    fn again(&mut self, why: Why, now: u64) {
+        self.drop_sock();
+        if self.retries < RETRIES {
+            self.retries += 1;
+            self.phase = Phase::Want { since: Some(now) };
+        } else {
+            self.phase = Phase::Failed(why);
+        }
+    }
+
+    /// The station moved on (the link's pass, each time round): the
+    /// lookup, the connection, the head, a reconnect. `draw` gives fresh
+    /// random bytes (ports, sequence, the lookup's ID and case) when it
+    /// can.
+    pub fn step(&mut self, now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
+        match self.phase {
+            Phase::Idle | Phase::Failed(_) => {}
+            Phase::Want { since } => {
+                let since = since.unwrap_or(now);
+                self.phase = Phase::Want { since: Some(since) };
+                if !self.up {
+                    if now.saturating_sub(since) > LINK_MS {
+                        self.fail(Why::NoWifi);
+                    }
+                    return;
+                }
+                let Some(d) = draw else { return };
+                let b = d();
+                let w = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+                // ports from the dynamic range (RFC 6335), random
+                let (dport, tport) = (49_152 | w(0) & 0x3FFF, 49_152 | w(2) & 0x3FFF);
+                let iss = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let case =
+                    u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+                let Some(u) = self.url() else {
+                    return self.fail(Why::BadUrl);
+                };
+                let (ip, port) = (u.ipv4(), u.port);
+                let mut host = [0u8; URL_MAX];
+                let hl = u.host.len();
+                host[..hl].copy_from_slice(u.host.as_bytes());
+                match ip {
+                    Some(ip) => self.connect(ip, port, tport, iss, now),
+                    None => {
+                        let h = core::str::from_utf8(&host[..hl]).unwrap_or("");
+                        match self.net.resolve(h, (w(16), case, dport)) {
+                            Ok(()) => {
+                                self.phase = Phase::Lookup {
+                                    since: now,
+                                    port: tport,
+                                    iss,
+                                };
+                            }
+                            Err(rp_net::stack::Error::NoServer) => self.fail(Why::NoWifi),
+                            Err(_) => self.fail(Why::Lookup),
+                        }
+                    }
+                }
+            }
+            Phase::Lookup { since, port, iss } => match self.net.resolved() {
+                Some(Ok(ip)) => {
+                    let p = self.url().map_or(80, |u| u.port);
+                    self.connect(ip, p, port, iss, now);
+                }
+                Some(Err(_)) => self.fail(Why::Lookup),
+                None if now.saturating_sub(since) > LOOKUP_MS => self.fail(Why::Lookup),
+                None => {}
+            },
+            Phase::Head { sock, since } => self.head(sock, since, now),
+            Phase::Body { sock, heard } => {
+                let heard = if core::mem::take(&mut self.fresh) || self.held {
+                    now
+                } else {
+                    heard
+                };
+                self.phase = Phase::Body { sock, heard };
+                let gone = self.net.tcp(sock).is_none_or(|t| {
+                    t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_))
+                });
+                if gone || now.saturating_sub(heard) > QUIET_MS {
+                    self.again(Why::Lost, now);
+                }
+            }
+        }
+    }
+
+    fn connect(&mut self, ip: [u8; 4], port: u16, tport: u16, iss: u32, now: u64) {
+        let Some(sock) = self.net.connect((ip, port), tport, iss) else {
+            return self.fail(Why::NoWifi);
+        };
+        let mut req = [0u8; 512];
+        let n = self.url().map_or(0, |u| u.request(&mut req));
+        if n == 0 || self.net.tcp(sock).map_or(0, |t| t.write(&req[..n])) < n {
+            self.net.release(sock);
+            return self.fail(Why::BadUrl);
+        }
+        (self.head_n, self.pend) = (0, 0);
+        self.phase = Phase::Head { sock, since: now };
+    }
+
+    fn head(&mut self, sock: Sock, since: u64, now: u64) {
+        let Some(t) = self.net.tcp(sock) else {
+            return self.again(Why::NoAnswer, now);
+        };
+        self.head_n += t.read(&mut self.head[self.head_n..]);
+        let closed = t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_));
+        let h = match Head::read(&self.head[..self.head_n]) {
+            None if closed => return self.again(Why::NoAnswer, now),
+            None if now.saturating_sub(since) > HEAD_MS => return self.again(Why::NoAnswer, now),
+            None => return,
+            Some(Err(())) => return self.fail(Why::NoAnswer),
+            Some(Ok(h)) => h,
+        };
+        if h.redirect() {
+            let Some((s, e)) = h.location else {
+                return self.fail(Why::NoAnswer);
+            };
+            let (s, e) = (usize::from(s), usize::from(e));
+            let mut to = [0u8; URL_MAX];
+            let n = (e - s).min(URL_MAX);
+            to[..n].copy_from_slice(&self.head[s..s + n]);
+            let ok = core::str::from_utf8(&to[..n]).ok().map(Url::parse);
+            return match ok {
+                Some(Ok(_)) if self.redirects < 2 => {
+                    self.drop_sock();
+                    self.url[..n].copy_from_slice(&to[..n]);
+                    self.url_n = n;
+                    self.redirects += 1;
+                    self.phase = Phase::Want { since: Some(now) };
+                }
+                Some(Err(Bad::Secure)) => self.fail(Why::Secure),
+                _ => self.fail(Why::NoAnswer),
+            };
+        }
+        if h.status != 200 {
+            return self.fail(Why::Refused(h.status));
+        }
+        if let Some((s, e)) = h.name {
+            let v = &self.head[usize::from(s)..usize::from(e)];
+            let mut k = 0;
+            for &c in v {
+                if k < NAME_MAX && (c.is_ascii_graphic() || c == b' ') {
+                    self.name[k] = c;
+                    k += 1;
+                }
+            }
+            self.name_n = k;
+        }
+        self.icy = Icy::new(h.metaint);
+        self.pend = usize::from(h.len);
+        self.retries = 0;
+        self.phase = Phase::Body { sock, heard: now };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_are_checked() {
+        let u = Url::parse("http://ice1.example.org:8000/groove.mp3?x=1").unwrap();
+        assert_eq!(
+            u,
+            Url {
+                host: "ice1.example.org",
+                port: 8000,
+                path: "/groove.mp3?x=1"
+            }
+        );
+        assert_eq!(Url::parse("example.org").unwrap().path, "/");
+        assert_eq!(Url::parse("HTTP://example.org/a").unwrap().port, 80);
+        assert_eq!(Url::parse("https://example.org/"), Err(Bad::Secure));
+        assert_eq!(Url::parse("ftp://example.org/"), Err(Bad::NotHttp));
+        for bad in [
+            "http://exa mple.org/",
+            "http://example.org/a b",
+            "http://example.org:0/",
+            "http://example.org:70000/",
+            "http://example.org:+80/",
+            "http://-x.org/",
+            "http:///path",
+            "http://example.org/\"x",
+            "",
+        ] {
+            assert_eq!(Url::parse(bad), Err(Bad::Form), "{bad}");
+        }
+        let long = std::format!("http://example.org/{}", "a".repeat(URL_MAX));
+        assert_eq!(Url::parse(&long), Err(Bad::Form));
+        assert_eq!(
+            Url::parse("http://10.0.0.7:8000/").unwrap().ipv4(),
+            Some([10, 0, 0, 7])
+        );
+        assert_eq!(Url::parse("http://10.0.0.700/").unwrap().ipv4(), None);
+        assert_eq!(Url::parse("http://1.2.3/").unwrap().ipv4(), None);
+    }
+
+    #[test]
+    fn the_request_asks_for_titles_and_never_chunks() {
+        let u = Url::parse("http://example.org:8000/live").unwrap();
+        let mut out = [0u8; 256];
+        let n = u.request(&mut out);
+        let r = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(r.starts_with("GET /live HTTP/1.0\r\nHost: example.org\r\n"));
+        assert!(r.contains("Icy-MetaData: 1\r\n"));
+        assert!(r.ends_with("\r\n\r\n"));
+        assert_eq!(u.request(&mut [0u8; 20]), 0);
+    }
+
+    #[test]
+    fn heads_are_read_and_bounded() {
+        let a = b"ICY 200 OK\r\nicy-name: Groove Radio\r\nicy-metaint:16000\r\n\r\n\xFF\xFB";
+        let h = Head::read(a).unwrap().unwrap();
+        assert_eq!(
+            (h.status, h.metaint, usize::from(h.len)),
+            (200, 16000, a.len() - 2)
+        );
+        let (s, e) = h.name.unwrap();
+        assert_eq!(&a[usize::from(s)..usize::from(e)], b"Groove Radio");
+        let r = b"HTTP/1.1 302 Found\nLocation: http://b.example.org/x\n\n";
+        let h = Head::read(r).unwrap().unwrap();
+        assert!(h.redirect());
+        let (s, e) = h.location.unwrap();
+        assert_eq!(
+            &r[usize::from(s)..usize::from(e)],
+            b"http://b.example.org/x"
+        );
+        assert_eq!(Head::read(b"HTTP/1.0 200 OK\r\nX: y\r\n"), None);
+        assert_eq!(Head::read(b"SSH-2.0 hello\r\n\r\n"), Some(Err(())));
+        assert_eq!(Head::read(&[b'a'; HEAD_MAX + 5]), Some(Err(())));
+        // a metaint past reason is none
+        let h = Head::read(b"ICY 200 OK\r\nicy-metaint: 99999999999\r\n\r\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.metaint, 0);
+    }
+
+    #[test]
+    fn icy_blocks_leave_the_sound_whole_in_any_pieces() {
+        let every = 50u32;
+        let mut wire = std::vec::Vec::new();
+        let mut sound = std::vec::Vec::new();
+        for k in 0..6u8 {
+            let s: std::vec::Vec<u8> = (0..every)
+                .map(|i| (i as u8).wrapping_mul(7).wrapping_add(k))
+                .collect();
+            wire.extend_from_slice(&s);
+            sound.extend_from_slice(&s);
+            if k == 2 {
+                let mut m = b"StreamTitle='Artist - Song\x01';StreamUrl='';".to_vec();
+                m.resize(m.len().div_ceil(16) * 16, 0);
+                wire.push((m.len() / 16) as u8);
+                wire.extend_from_slice(&m);
+            } else {
+                wire.push(0);
+            }
+        }
+        for piece in [1usize, 3, 17, 51, 1000] {
+            let mut icy = Icy::new(every);
+            let mut got = std::vec::Vec::new();
+            for c in wire.chunks(piece) {
+                let mut b = c.to_vec();
+                let n = icy.strip(&mut b);
+                got.extend_from_slice(&b[..n]);
+            }
+            assert_eq!(got, sound, "pieces of {piece}");
+            assert_eq!(icy.title(), b"Artist - Song");
+            assert!(icy.title_changed());
+            assert!(!icy.title_changed());
+        }
+        // no metadata: the bytes as they are
+        let mut icy = Icy::new(0);
+        let mut b = *b"abc";
+        assert_eq!(icy.strip(&mut b), 3);
+    }
+
+    // ---- the station end to end, against a hand-made network --------
+
+    use rp_net::arp::{self, Arp};
+    use rp_net::tcp::{self, flag};
+    use rp_net::{dhcp::Lease, ethertype, fold, ip, sum};
+    use std::vec::Vec;
+
+    const MAC: [u8; 6] = [2, 0x52, 0, 0, 0, 9];
+    const ME: [u8; 4] = [192, 168, 80, 23];
+    const GW: [u8; 4] = [192, 168, 80, 1];
+    const GW_MAC: [u8; 6] = [2, 0x47, 0x57, 0, 0, 1];
+    const FAR: [u8; 4] = [93, 184, 216, 34];
+    const SISS: u32 = 7_000;
+
+    fn lease() -> Lease {
+        Lease {
+            addr: ME,
+            mask: [255, 255, 255, 0],
+            router: Some(GW),
+            dns: [Some(GW), None],
+            server: GW,
+            secs: 3600,
+            t1: 1800,
+            t2: 3150,
+        }
+    }
+
+    /// The network: the router (also the name server) and the station
+    /// behind it, answering what the device sends.
+    struct Net {
+        /// The station's answers to the request, the head and body.
+        reply: Vec<u8>,
+        /// What the device asked for, its request.
+        asked: Vec<u8>,
+        /// Our port, its next sequence.
+        port: u16,
+        next: u32,
+        /// Answer the name, or say it's missing.
+        name_found: bool,
+        /// Close after the reply.
+        fin: bool,
+        sent: usize,
+        acked_syn: bool,
+    }
+
+    fn seg(dport: u16, (seq, ack, flags): (u32, u32, u8), data: &[u8]) -> Vec<u8> {
+        let tl = tcp::TCP_HEADER + data.len();
+        let mut b = std::vec![0u8; ip::HEADER + tl];
+        ip::header(&mut b, (FAR, ME), tcp::PROTO, 9, tl);
+        let t = &mut b[ip::HEADER..];
+        t[0..2].copy_from_slice(&80u16.to_be_bytes());
+        t[2..4].copy_from_slice(&dport.to_be_bytes());
+        t[4..8].copy_from_slice(&seq.to_be_bytes());
+        t[8..12].copy_from_slice(&ack.to_be_bytes());
+        t[12] = 5 << 4;
+        t[13] = flags;
+        t[14..16].copy_from_slice(&60_000u16.to_be_bytes());
+        t[tcp::TCP_HEADER..].copy_from_slice(data);
+        let mut ph = [0u8; 12];
+        ph[..4].copy_from_slice(&FAR);
+        ph[4..8].copy_from_slice(&ME);
+        ph[9] = tcp::PROTO;
+        ph[10..12].copy_from_slice(&(tl as u16).to_be_bytes());
+        let c = fold(sum(sum(0, &ph), t));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        b
+    }
+
+    impl Net {
+        fn new(reply: &[u8]) -> Self {
+            Self {
+                reply: reply.to_vec(),
+                asked: Vec::new(),
+                port: 0,
+                next: 0,
+                name_found: true,
+                fin: false,
+                sent: 0,
+                acked_syn: false,
+            }
+        }
+
+        /// One round: the device's packets answered, then the device moved
+        /// on; the time passes by `dt` ms.
+        fn round(&mut self, st: &mut Station<8192>, now: u64) {
+            let mut r = 0u8;
+            let mut draw = || {
+                r = r.wrapping_add(17);
+                [r; 32]
+            };
+            st.step(now, Some(&mut draw));
+            let mut pkt = [0u8; 1600];
+            let mut back: Vec<(u16, Vec<u8>)> = Vec::new();
+            while let Some((to, et, n)) = st.poll(now, &mut pkt) {
+                let f = &pkt[..n];
+                if et == ethertype::ARP {
+                    let a = Arp::parse(f).unwrap();
+                    assert_eq!(a.tpa, GW, "every hop is the router");
+                    let mut b = std::vec![0u8; arp::LEN];
+                    Arp {
+                        op: 2,
+                        sha: GW_MAC,
+                        spa: GW,
+                        tha: MAC,
+                        tpa: ME,
+                    }
+                    .write(&mut b);
+                    back.push((ethertype::ARP, b));
+                    continue;
+                }
+                assert_eq!(to, GW_MAC);
+                let p = ip::parse(f).unwrap();
+                if p.proto == 17 {
+                    let (sport, _, q) = ip::parse_udp(&p).unwrap();
+                    let mut m = q.to_vec();
+                    m[2] = 0x81;
+                    m[3] = if self.name_found { 0x80 } else { 0x83 };
+                    if self.name_found {
+                        m[7] = 1;
+                        m.extend_from_slice(&[0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4]);
+                        m.extend_from_slice(&FAR);
+                    }
+                    let mut b = std::vec![0u8; 1600];
+                    let n = ip::udp(&mut b, (GW, 53), (ME, sport), 3, &m).unwrap();
+                    b.truncate(n);
+                    back.push((ethertype::IPV4, b));
+                    continue;
+                }
+                assert_eq!(p.dst, FAR);
+                let t = tcp::parse(&p).unwrap();
+                if t.flags & flag::SYN != 0 {
+                    self.port = t.sport;
+                    self.next = t.seq.wrapping_add(1);
+                    (self.sent, self.acked_syn) = (0, true);
+                    self.asked.clear();
+                    back.push((
+                        ethertype::IPV4,
+                        seg(self.port, (SISS, self.next, flag::SYN | flag::ACK), &[]),
+                    ));
+                    continue;
+                }
+                if !t.data.is_empty() && t.seq == self.next {
+                    self.asked.extend_from_slice(t.data);
+                    self.next = self.next.wrapping_add(t.data.len() as u32);
+                }
+            }
+            // the request whole: the reply, a segment at a time
+            if self.acked_syn && self.asked.ends_with(b"\r\n\r\n") && self.sent < self.reply.len() {
+                let k = (self.reply.len() - self.sent).min(1000);
+                let mut flags = flag::ACK | flag::PSH;
+                let done = self.sent + k == self.reply.len();
+                if done && self.fin {
+                    flags |= flag::FIN;
+                }
+                let data = self.reply[self.sent..self.sent + k].to_vec();
+                back.push((
+                    ethertype::IPV4,
+                    seg(
+                        self.port,
+                        (SISS + 1 + self.sent as u32, self.next, flags),
+                        &data,
+                    ),
+                ));
+                self.sent += k;
+            }
+            for (et, b) in back {
+                st.input(et, &b, now);
+            }
+        }
+    }
+
+    fn icy_body(every: usize, sound: &[u8], title: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (k, c) in sound.chunks(every).enumerate() {
+            out.extend_from_slice(c);
+            if c.len() == every {
+                if k == 0 {
+                    let mut m = b"StreamTitle='".to_vec();
+                    m.extend_from_slice(title);
+                    m.extend_from_slice(b"';");
+                    m.resize(m.len().div_ceil(16) * 16, 0);
+                    out.push((m.len() / 16) as u8);
+                    out.extend_from_slice(&m);
+                } else {
+                    out.push(0);
+                }
+            }
+        }
+        out
+    }
+
+    /// A station looked up, connected, asked, and heard: its sound whole
+    /// with the metadata out, its name and song title kept; the request
+    /// HTTP/1.0 and asking titles. It drops: asked again, sound again.
+    #[test]
+    fn a_station_plays_end_to_end_and_comes_back_when_it_drops() {
+        let sound: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut reply =
+            b"ICY 200 OK\r\nicy-name: Groove Radio\r\nicy-metaint: 1000\r\n\r\n".to_vec();
+        reply.extend_from_slice(&icy_body(1000, &sound, b"Artist - Song"));
+        let mut net = Net::new(&reply);
+        net.fin = true;
+        let mut st = Station::<8192>::new();
+        st.link(MAC, Some(lease()));
+        st.open(b"http://radio.example.org/live").unwrap();
+        assert_eq!(st.now(), Now::Connecting);
+        let mut got = Vec::new();
+        let mut buf = [0u8; 700];
+        let mut t = 0;
+        while got.len() < sound.len() && t < 400 {
+            net.round(&mut st, t * 10);
+            let n = st.read(&mut buf);
+            got.extend_from_slice(&buf[..n]);
+            t += 1;
+        }
+        assert!(
+            net.asked
+                .starts_with(b"GET /live HTTP/1.0\r\nHost: radio.example.org\r\n")
+        );
+        assert_eq!(got, sound, "the sound whole, the metadata out");
+        assert_eq!(st.names(), (&b"Groove Radio"[..], &b"Artist - Song"[..]));
+        // the station closed after its reply: asked again, and heard again
+        let mut again = false;
+        for k in 0..100 {
+            net.round(&mut st, t * 10 + k * 10);
+            if st.read(&mut buf) > 0 && net.sent > 0 {
+                again = true;
+                break;
+            }
+        }
+        assert!(again, "the dropped station asked again");
+        assert_ne!(st.now(), Now::Failed(Why::Lost));
+    }
+
+    /// The name not found, the station's refusal, a redirect to https,
+    /// and no Wi-Fi each said as themselves.
+    #[test]
+    fn a_station_s_failures_are_said() {
+        let run = |reply: &[u8], found: bool| {
+            let mut net = Net::new(reply);
+            net.name_found = found;
+            let mut st = Station::<8192>::new();
+            st.link(MAC, Some(lease()));
+            st.open(b"radio.example.org").unwrap();
+            for t in 0..200 {
+                net.round(&mut st, t * 10);
+                if let Now::Failed(_) = st.now() {
+                    break;
+                }
+            }
+            st.now()
+        };
+        assert_eq!(run(b"", false), Now::Failed(Why::Lookup));
+        assert_eq!(
+            run(b"HTTP/1.0 404 Not Found\r\n\r\n", true),
+            Now::Failed(Why::Refused(404))
+        );
+        assert_eq!(
+            run(
+                b"HTTP/1.1 302 Found\r\nLocation: https://radio.example.org/\r\n\r\n",
+                true
+            ),
+            Now::Failed(Why::Secure)
+        );
+        // no address ever: Wi-Fi isn't connected once the wait runs out
+        let mut st = Station::<8192>::new();
+        st.open(b"radio.example.org").unwrap();
+        st.step(0, None);
+        st.step(LINK_MS + 1, None);
+        assert_eq!(st.now(), Now::Failed(Why::NoWifi));
+        assert_eq!(st.open(b"https://x.org/"), Err(Why::Secure));
+    }
+}

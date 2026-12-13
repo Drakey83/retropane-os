@@ -9,6 +9,9 @@
 mod oswifi;
 
 #[cfg(target_os = "none")]
+mod osradio;
+
+#[cfg(target_os = "none")]
 mod btshare;
 
 #[cfg(any(target_os = "none", test))]
@@ -376,6 +379,25 @@ mod image {
     /// owner's test level, 5% of full amplitude (the codec's taper: level 22
     /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
     /// at 5%); his own builds at 70.
+    /// R763: the song number a station plays as (the card's list holds
+    /// 255 at most below it).
+    const RADIO: u8 = 255;
+
+    /// A station's refusal as the app reads it: its number, and the
+    /// station's HTTP status where it gave one.
+    fn radio_code(w: crate::osradio::Why) -> (u8, u16) {
+        use crate::osradio::Why;
+        match w {
+            Why::NoWifi => (0, 0),
+            Why::Secure => (1, 0),
+            Why::BadUrl => (2, 0),
+            Why::Lookup => (3, 0),
+            Why::NoAnswer => (4, 0),
+            Why::Refused(s) => (5, s),
+            Why::Lost => (6, 0),
+        }
+    }
+
     const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
         22
     } else {
@@ -4333,6 +4355,10 @@ mod image {
         /// R763's speaker tuning: the X51v speaker's curve, on that road
         /// alone (the headphones' jack and a headset never hear it).
         spk_eq: rp_today::music::Eq,
+        /// R763's internet radio: a station plays (song number
+        /// [`RADIO`]), or why the last one stopped, for the app.
+        radio: bool,
+        radio_why: Option<crate::osradio::Why>,
     }
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4377,11 +4403,15 @@ mod image {
                 sleep_left: 0,
                 level: 0,
                 spk_eq: rp_today::music::Eq::OFF,
+                radio: false,
+                radio_why: None,
             }
         }
 
         /// Song `n` of the card's list from its start.
         fn start(&mut self, card: &mut Card, at: u32, n: u8) -> Result<(), &'static str> {
+            self.end_radio();
+            self.radio_why = None;
             rp_hal_x51v::cardsink::settle_sd();
             let song = rp_today::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
             self.player.open(song.size);
@@ -4410,7 +4440,8 @@ mod image {
         /// the headset's stream never stop or drain between songs (the
         /// block being filled and the stream's pace kept). Whether it did.
         fn advance(&mut self, card: &mut Option<(Card, u32)>) -> bool {
-            if !self.queue.has_next() {
+            // a station has no next: the queue waits for its own Play
+            if self.radio || !self.queue.has_next() {
                 return false;
             }
             let (fill, pace) = (self.fill, self.pace);
@@ -4446,6 +4477,40 @@ mod image {
                 );
             }
             (self.paused, self.pace, self.fill) = (false, None, 0);
+            self.end_radio();
+        }
+
+        /// R763: station `url` played in place of any song (the app's Open
+        /// URL); a refusal kept for the app to say.
+        fn radio(&mut self, url: &[u8]) {
+            self.stop("changed");
+            self.radio_why = None;
+            if !crate::oswifi::is_on() {
+                self.radio_why = Some(crate::osradio::Why::NoWifi);
+                return;
+            }
+            if let Err(w) = crate::osradio::open(url) {
+                self.radio_why = Some(w);
+                return;
+            }
+            self.player.open(u64::MAX);
+            self.player.set_gain(4096);
+            self.song = Some((rp_today::cardfiles::Opened::stream(), RADIO));
+            self.radio = true;
+            (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
+            (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
+            let _ = writeln!(
+                RunLog,
+                "music: a station asked for ({} bytes of URL)",
+                url.len()
+            );
+        }
+
+        /// The station's connection let go, if one played.
+        fn end_radio(&mut self) {
+            if core::mem::take(&mut self.radio) {
+                crate::osradio::close();
+            }
         }
 
         /// The state as the page reads it: `P` playing, `H` held (paused)
@@ -4491,6 +4556,24 @@ mod image {
                 let _ = write!(w, "{n:02x}");
             }
             let _ = writeln!(w);
+            // R763: a station's line: `R c` connecting, `R p name<TAB>title`
+            // playing, `R f why status` stopped
+            if self.radio {
+                let (mut name, mut title) = ([0u8; 48], [0u8; rp_today::stream::TITLE_MAX]);
+                let (nn, tn) = crate::osradio::names(&mut name, &mut title);
+                let _ = match crate::osradio::now() {
+                    crate::osradio::Now::Playing => writeln!(
+                        w,
+                        "R p {}\t{}",
+                        core::str::from_utf8(&name[..nn]).unwrap_or(""),
+                        core::str::from_utf8(&title[..tn]).unwrap_or("")
+                    ),
+                    _ => writeln!(w, "R c"),
+                };
+            } else if let Some(why) = self.radio_why {
+                let (k, status) = radio_code(why);
+                let _ = writeln!(w, "R f {k} {status}");
+            }
             // R764: the volume, a line of its own
             let _ = writeln!(w, "V {}", self.sleep_volume.unwrap_or(self.volume));
             // R763: the sleep timer's minutes left, rounded up
@@ -4554,6 +4637,23 @@ mod image {
         let number = core::str::from_utf8(first)
             .ok()
             .and_then(|w| w.parse::<usize>().ok());
+        // R763's internet radio: "length", the station's URL as the body
+        // (no card needed)
+        if what == b"CARDRADIO" {
+            let m = music.as_mut().ok_or("no player")?;
+            let mut url = [0u8; rp_today::stream::URL_MAX];
+            let want = number.unwrap_or(len).min(url.len());
+            let mut got = 0;
+            while got < want {
+                let n = body(got, &mut url[got..want]);
+                if n == 0 {
+                    break;
+                }
+                got += n;
+            }
+            m.radio(&url[..got]);
+            return Ok(m.state(out));
+        }
         let Some((c, start)) = card.as_mut() else {
             return Err("no card");
         };
@@ -4865,7 +4965,7 @@ mod image {
             }
             (_, b"back") => {
                 let secs = m.player.played() / u64::from(m.player.rate().max(1));
-                if m.song.is_some() && secs >= 3 {
+                if m.song.is_some() && secs >= 3 && !m.radio {
                     m.player.seek(0);
                     m.pace = None;
                 } else {
@@ -4875,7 +4975,7 @@ mod image {
                     }
                 }
             }
-            (_, b"seek") if m.song.is_some() => {
+            (_, b"seek") if m.song.is_some() && !m.radio => {
                 if m.player.seek(arg_n.unwrap_or(0).min(999)) {
                     // the stream's count begins again from here
                     m.pace = None;
@@ -4890,6 +4990,9 @@ mod image {
             (_, b"pause") if m.song.is_some() => {
                 m.paused = !m.paused;
                 m.pace = None;
+                if m.radio {
+                    crate::osradio::hold(m.paused);
+                }
                 if let (true, Some(b)) = (m.paused, bt) {
                     b.hs_idle = Some(now);
                     b.svc.music_rest();
@@ -4990,6 +5093,9 @@ mod image {
     #[inline(never)]
     /// The song's next bytes from the card, when the player wants them.
     fn music_read(m: &mut Music, card: &mut Option<(Card, u32)>, card_tried: &mut bool) {
+        if m.radio {
+            return radio_read(m);
+        }
         let Some((song, _)) = m.song.as_ref() else {
             return;
         };
@@ -5009,6 +5115,22 @@ mod image {
                 }
                 None => 0,
             };
+            m.player.got(got);
+        }
+    }
+
+    /// R763: a station's sound into the player as it asks; a station that
+    /// stopped (and didn't come back) stops the player, its reason kept.
+    #[inline(never)]
+    fn radio_read(m: &mut Music) {
+        if let crate::osradio::Now::Failed(w) = crate::osradio::now() {
+            m.radio_why = Some(w);
+            m.stop("the station stopped");
+            return;
+        }
+        if let Some((_, room)) = m.player.wants() {
+            let got = crate::osradio::read(room);
+            m.reads += u32::from(got > 0);
             m.player.got(got);
         }
     }
