@@ -1089,6 +1089,8 @@ fn put_tag(tags: &mut Tags, key: &[u8], value: &[u8], artist_is_album: &mut bool
         *artist_is_album = true;
     } else if key.eq_ignore_ascii_case(b"ALBUM") || key == b"IPRD" {
         tags.album = t;
+    } else if key.eq_ignore_ascii_case(b"GENRE") || key == b"IGNR" {
+        tags.genre = t;
     } else if key.eq_ignore_ascii_case(b"TRACKNUMBER") || key == b"ITRK" || key == b"IPRT" {
         tags.track = rp_mp3::id3::track_of(t.get());
     }
@@ -1252,16 +1254,33 @@ fn m4a_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         }
         let len = data_end - value;
         match &item {
-            b"\xA9nam" | b"\xA9ART" | b"aART" | b"\xA9alb" => {
+            b"\xA9nam" | b"\xA9ART" | b"aART" | b"\xA9alb" | b"\xA9gen" => {
                 let mut buf = [0u8; rp_mp3::id3::TEXT];
                 let k = read(value, &mut buf[..(len as usize).min(rp_mp3::id3::TEXT)]);
                 let key: &[u8] = match &item {
                     b"\xA9nam" => b"TITLE",
                     b"\xA9ART" => b"ARTIST",
                     b"aART" => b"ALBUMARTIST",
+                    b"\xA9gen" => b"GENRE",
                     _ => b"ALBUM",
                 };
                 put_tag(&mut tags, key, &buf[..k], &mut album_artist);
+            }
+            // iTunes' older genre: ID3's number plus one
+            b"gnre" if tags.genre.is_empty() => {
+                let mut g = [0u8; 2];
+                if read(value, &mut g) == 2 {
+                    let n = u16::from_be_bytes(g);
+                    if (1..=192).contains(&n) {
+                        let mut d = [0u8; 10];
+                        let mut w = [0u8; 8];
+                        w[0] = b'(';
+                        let s = dec(u32::from(n - 1), &mut d);
+                        w[1..1 + s.len()].copy_from_slice(s);
+                        w[1 + s.len()] = b')';
+                        tags.genre = rp_mp3::id3::Text::from_utf8(&w[..s.len() + 2]);
+                    }
+                }
             }
             b"trkn" => {
                 let mut t = [0u8; 4];
@@ -1512,7 +1531,7 @@ pub fn library<D: BlockDevice>(
             } else {
                 tags.title.get()
             };
-            let mut line = [0u8; 3 * rp_mp3::id3::TEXT + 32];
+            let mut line = [0u8; 4 * rp_mp3::id3::TEXT + 32];
             let mut n = 0;
             let mut put = |b: &[u8], clean: bool| {
                 for &c in b {
@@ -1536,6 +1555,9 @@ pub fn library<D: BlockDevice>(
             put(dec(u32::from(tags.track), &mut num), false);
             put(b"|", false);
             put(dec(secs, &mut num), false);
+            // the genre (R763), last so an older reader takes the rest
+            put(b"|", false);
+            put(tags.genre.get(), true);
             put(b"\n", false);
             let Some(o) = out.get_mut(at..at + n) else {
                 break;
@@ -2894,11 +2916,12 @@ mod tests {
     /// title named by its file; '|' in a tag never splits a line.
     #[test]
     fn the_library_is_every_song_s_words_and_length() {
-        let words: [(&[u8; 4], &str); 4] = [
+        let words: [(&[u8; 4], &str); 5] = [
             (b"TIT2", "Pipe | Song"),
             (b"TPE1", "Fixture Band"),
             (b"TALB", "Low"),
             (b"TRCK", "03/12"),
+            (b"TCON", "Synthpop"),
         ];
         let mut mp3 = tagged(&words, None, false);
         mp3.extend_from_slice(include_bytes!("../../../kernel/mp3/data/tone-48k.mp3"));
@@ -2928,10 +2951,11 @@ mod tests {
         let n = library(&mut card, start, 0, &mut out).unwrap();
         let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
         assert_eq!(lines.len(), 3, "{lines:?}");
-        assert_eq!(lines[0], "0|Pipe   Song|Fixture Band|Low|3|3");
+        // the genre last (R763)
+        assert_eq!(lines[0], "0|Pipe   Song|Fixture Band|Low|3|3|Synthpop");
         // tone16.flac is 0.5 s; untagged songs named by their files
-        assert_eq!(lines[1], "1|Tone|||0|0");
-        assert_eq!(lines[2], "2|Wave|||0|0");
+        assert_eq!(lines[1], "1|Tone|||0|0|");
+        assert_eq!(lines[2], "2|Wave|||0|0|");
         // too small to hold the paths: said, never a short list
         assert!(library(&mut card, start, 0, &mut out[..1024]).is_err());
         // a page at a time: from song 1, and past the end nothing

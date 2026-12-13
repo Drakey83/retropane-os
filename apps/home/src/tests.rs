@@ -1332,6 +1332,8 @@ fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     key(&mut p, Key::SoftRight);
     assert_eq!(p.music_app(), Some(Tab::Artists));
     key(&mut p, Key::SoftRight);
+    assert_eq!(p.music_app(), Some(Tab::Genres));
+    key(&mut p, Key::SoftRight);
     assert_eq!(p.music_app(), Some(Tab::Songs));
     swipe(&mut p, 400, 100);
     assert_eq!(p.music_app(), Some(Tab::Albums));
@@ -2068,4 +2070,42 @@ fn play_after_a_restart_resumes_the_last_song() {
     q.net_answer(true, b"P 1 0 0\n", &cx);
     let a = q.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"seek 491", "where it was");
+}
+
+/// R763: Genres lists every genre named (ID3's numbers too), and a genre's
+/// list plays its songs as the queue.
+#[test]
+fn genres_name_the_numbers_and_play_a_genre() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.lib.take(
+        b"0|One|A|X|1|60|(17)\n1|Two|B|X|2|61|Rock\n2|Three|A|Y|1|62|Synthpop\n3|Four|C|Y|2|63|\n",
+    );
+    p.app_tab(Tab::Genres);
+    let t = texts(&draw(&mut p));
+    for g in ["Rock", "Synthpop", "Unknown genre"] {
+        assert!(t.contains(&g.as_bytes().to_vec()), "{g}: {t:?}");
+    }
+    assert_eq!(p.lib.ng, 3, "(17) is Rock");
+    let rock = (0..3)
+        .find(|&g| p.lib.genres[g].name.get() == b"Rock")
+        .unwrap() as u8;
+    assert_eq!(p.lib.genres[usize::from(rock)].other, 2, "two artists");
+    let r = p.spot(Hit::Genre(rock)).unwrap();
+    tap(&mut p, r.x + 30, r.y + r.h / 2);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"2 artists, 2 songs".to_vec()), "{t:?}");
+    let r = p.spot(Hit::PlayAll).unwrap();
+    tap(&mut p, r.x + 10, r.y + 10);
+    // the queue is the genre's two songs
+    let mut asked = None;
+    for _ in 0..4 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what == b"CARDQUEUE" {
+            asked = Some(p.qn);
+            break;
+        }
+        p.net_answer(true, b"P 0 3 10\n", &cx);
+    }
+    assert_eq!(asked, Some(2));
 }

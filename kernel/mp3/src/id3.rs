@@ -142,6 +142,10 @@ pub struct Tags {
     pub cover: Option<Cover>,
     /// Its place on the album (0: not said), so an album plays in order.
     pub track: u8,
+    /// Its genre as the file says it (R763): a name, or ID3's number as
+    /// "(17)" or "17" (the Music app names the numbers: the resident
+    /// shell keeps no table of 192 names).
+    pub genre: Text,
 }
 
 /// A track number's text read: its leading digits ("3", "03/12"), 0
@@ -170,6 +174,7 @@ impl Tags {
         album: Text::EMPTY,
         cover: None,
         track: 0,
+        genre: Text::EMPTY,
     };
 }
 
@@ -535,6 +540,12 @@ fn v2(src: &mut Src<'_>, head: &[u8; 10], size: u64, tags: &mut Tags) {
                         *slot = t;
                     }
                 }
+                b"TCON" | b"TCO " => {
+                    let enc = body.byte().unwrap_or(0);
+                    if tags.genre.is_empty() {
+                        tags.genre = body.text(enc, 64);
+                    }
+                }
                 b"TRCK" | b"TRK " => {
                     let enc = body.byte().unwrap_or(0);
                     tags.track = track_of(body.text(enc, 16).get());
@@ -610,13 +621,31 @@ fn follows(src: &mut Src<'_>, at: u64, end: u64) -> bool {
 /// unsaid: 30 Latin-1 letters each.
 #[inline(never)]
 fn v1(src: &mut Src<'_>, size: u64, tags: &mut Tags) {
-    if size < 128 || !(tags.title.is_empty() || tags.artist.is_empty() || tags.album.is_empty()) {
+    if size < 128
+        || !(tags.title.is_empty()
+            || tags.artist.is_empty()
+            || tags.album.is_empty()
+            || tags.genre.is_empty())
+    {
         return;
     }
-    let mut t = [0u8; 93];
-    let n = (src.read)(size - 128, &mut t).min(93);
-    if n < 93 || &t[..3] != b"TAG" {
+    let mut t = [0u8; 128];
+    let n = (src.read)(size - 128, &mut t).min(128);
+    if n < 128 || &t[..3] != b"TAG" {
         return;
+    }
+    // the genre's number in the last byte (255: none), as "(n)"
+    if tags.genre.is_empty() && t[127] != 255 {
+        let g = t[127];
+        tags.genre.push('(');
+        if g >= 100 {
+            tags.genre.push(char::from(b'0' + g / 100));
+        }
+        if g >= 10 {
+            tags.genre.push(char::from(b'0' + g / 10 % 10));
+        }
+        tags.genre.push(char::from(b'0' + g % 10));
+        tags.genre.push(')');
     }
     for (slot, from) in [
         (&mut tags.title, &t[3..33]),
@@ -901,6 +930,24 @@ mod tests {
         let mut ff = false;
         let n = destuff(&mut ff, &file[c.at as usize..][..c.len as usize], &mut out);
         assert_eq!((c.unsync, &out[..n]), (true, &pic[..]));
+    }
+
+    /// R763: the genre from TCON as written, else the old tag's number as
+    /// "(n)"; 255 there is none.
+    #[test]
+    fn the_genre_is_read_as_the_file_says_it() {
+        let t = of(&tag(3, 0, &[frame(3, b"TCON", [0; 2], b"\0Synthpop")]));
+        assert_eq!(words(&t.genre), "Synthpop");
+        let t = of(&tag(4, 0, &[frame(4, b"TCON", [0; 2], b"\x03(17)")]));
+        assert_eq!(words(&t.genre), "(17)");
+        let mut file = vec![0x55; 300];
+        let mut old = b"TAG".to_vec();
+        old.resize(127, 0);
+        old.push(131);
+        file.extend(&old);
+        assert_eq!(words(&of(&file).genre), "(131)");
+        *file.last_mut().unwrap() = 255;
+        assert_eq!(words(&of(&file).genre), "");
     }
 
     #[test]

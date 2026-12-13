@@ -47,7 +47,7 @@ pub use music_app::Tab;
 
 /// The Music app's tabs in order (previews, the PC's compose tests).
 #[must_use]
-pub fn music_app_tabs() -> [Tab; 4] {
+pub fn music_app_tabs() -> [Tab; 5] {
     music_app::TABS
 }
 
@@ -221,6 +221,8 @@ pub enum Hit {
     Album(u8),
     /// Artist `n` (the library's number).
     Artist(u8),
+    /// A genre in Genres (R763).
+    Genre(u8),
     /// The letter rail's letter.
     Letter(u8),
     /// An album's or an artist's Play.

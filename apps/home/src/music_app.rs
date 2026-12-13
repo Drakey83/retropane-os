@@ -47,17 +47,20 @@ pub enum Tab {
     Albums,
     /// Every artist.
     Artists,
+    /// Every genre (R763: Windows Media Player's Genre view).
+    Genres,
 }
 
 /// The tabs in order, and their words.
-pub const TABS: [Tab; 4] = [Tab::Now, Tab::Songs, Tab::Albums, Tab::Artists];
-const TAB_WORDS: [&[u8]; 4] = [b"Now Playing", b"Songs", b"Albums", b"Artists"];
+pub const TABS: [Tab; 5] = [Tab::Now, Tab::Songs, Tab::Albums, Tab::Artists, Tab::Genres];
+const TAB_WORDS: [&[u8]; 5] = [b"Now Playing", b"Songs", b"Albums", b"Artists", b"Genres"];
 
 /// A list opened from Albums or Artists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Detail {
     Album(u8),
     Artist(u8),
+    Genre(u8),
 }
 
 /// How long the app takes to open or close from the record (Weather's
@@ -75,6 +78,7 @@ pub struct LibSong {
     pub artist: u8,
     pub track: u8,
     pub secs: u16,
+    pub genre: u8,
 }
 
 impl LibSong {
@@ -84,6 +88,7 @@ impl LibSong {
         artist: 0,
         track: 0,
         secs: 0,
+        genre: 0,
     };
 }
 
@@ -115,10 +120,14 @@ pub struct Library {
     pub na: u8,
     pub artists: [Group; FILES],
     pub nr: u8,
-    /// Song numbers by title; albums and artists by name.
+    /// R763: every genre (its songs; `other`: its artists).
+    pub genres: [Group; FILES],
+    pub ng: u8,
+    /// Song numbers by title; albums, artists and genres by name.
     pub by_title: [u8; FILES],
     pub album_order: [u8; FILES],
     pub artist_order: [u8; FILES],
+    pub genre_order: [u8; FILES],
 }
 
 impl Library {
@@ -133,9 +142,12 @@ impl Library {
             na: 0,
             artists: @each Group::EMPTY,
             nr: 0,
+            genres: @each Group::EMPTY,
+            ng: 0,
             by_title: [0; FILES],
             album_order: [0; FILES],
             artist_order: [0; FILES],
+            genre_order: [0; FILES],
         })
     }
 
@@ -146,12 +158,13 @@ impl Library {
     }
 
     /// A page of `CARDLIB`'s lines from song `from`,
-    /// `n|title|artist|album|track|secs`, and `+k` when song `k` is next:
+    /// `n|title|artist|album|track|secs|genre`, and `+k` when song `k` is
+    /// next (the genre since R763; an older line without it reads as one):
     /// added, then the whole grouped and sorted again (a page at a time,
     /// so the lists fill as the card is read).
     pub fn add(&mut self, from: u8, body: &[u8]) {
         if from == 0 {
-            (self.n, self.na, self.nr) = (0, 0, 0);
+            (self.n, self.na, self.nr, self.ng) = (0, 0, 0, 0);
         }
         self.next = 0;
         for line in body.split(|&c| c == b'\n') {
@@ -174,6 +187,8 @@ impl Library {
             };
             let n = number(Some(n)) as usize;
             let (track, secs) = (number(f.next()), number(f.next()));
+            let mut gname = [0u8; 40];
+            let genre = genre_name(f.next().unwrap_or(b""), &mut gname);
             if n >= FILES || n != usize::from(self.n) {
                 continue;
             }
@@ -205,12 +220,18 @@ impl Library {
             g.songs = g.songs.saturating_add(1);
             let ar = &mut self.artists[usize::from(a)];
             ar.songs = ar.songs.saturating_add(1);
+            let Some(ge) = Self::find_or_add(&mut self.genres, &mut self.ng, genre) else {
+                continue;
+            };
+            let gg = &mut self.genres[usize::from(ge)];
+            gg.songs = gg.songs.saturating_add(1);
             self.songs[n] = LibSong {
                 title: Text::of(title),
                 album: al,
                 artist: a,
                 track: track.min(255) as u8,
                 secs: secs.min(u32::from(u16::MAX)) as u16,
+                genre: ge,
             };
             self.n += 1;
         }
@@ -224,6 +245,18 @@ impl Library {
                 let g = &mut self.artists[usize::from(a)];
                 g.other = g.other.saturating_add(1);
             }
+        }
+        // each genre's artists
+        for ge in 0..self.ng {
+            let mut seen = [false; FILES];
+            let mut c = 0u8;
+            for s in &self.songs[..usize::from(self.n)] {
+                if s.genre == ge && !seen[usize::from(s.artist)] {
+                    seen[usize::from(s.artist)] = true;
+                    c = c.saturating_add(1);
+                }
+            }
+            self.genres[usize::from(ge)].other = c;
         }
         let n = usize::from(self.n);
         for (k, s) in self.by_title[..n].iter_mut().enumerate() {
@@ -239,6 +272,7 @@ impl Library {
         for (order, groups, len) in [
             (&mut self.album_order, &self.albums, self.na),
             (&mut self.artist_order, &self.artists, self.nr),
+            (&mut self.genre_order, &self.genres, self.ng),
         ] {
             let len = usize::from(len);
             for (k, s) in order[..len].iter_mut().enumerate() {
@@ -306,6 +340,22 @@ impl Library {
                 (x, y) => x < y,
             }
         });
+        n
+    }
+
+    /// Genre `g`'s songs, album by album as an artist's, into `out`.
+    pub fn genre_songs(&self, g: u8, out: &mut [u8; FILES]) -> usize {
+        let mut n = 0;
+        let mut one = [0u8; FILES];
+        for &al in &self.album_order[..usize::from(self.na)] {
+            let k = self.album_songs(al, &mut one);
+            for &s in &one[..k] {
+                if self.songs[usize::from(s)].genre == g && n < FILES {
+                    out[n] = s;
+                    n += 1;
+                }
+            }
+        }
         n
     }
 
@@ -604,6 +654,7 @@ impl Pages {
         let left = match (self.detail, self.app) {
             (Some(Detail::Album(_)), _) => "Albums",
             (Some(Detail::Artist(_)), _) => "Artists",
+            (Some(Detail::Genre(_)), _) => "Genres",
             (None, Some(Tab::Now)) => "Back",
             _ => "Now Playing",
         };
@@ -612,6 +663,7 @@ impl Pages {
             (None, Tab::Songs) => "Songs",
             (None, Tab::Albums) => "Albums",
             (None, Tab::Artists) => "Artists",
+            (None, Tab::Genres) => "Genres",
         };
         (left, right)
     }
@@ -625,6 +677,7 @@ impl Pages {
             (None, Some(Tab::Now)) => Tab::Songs,
             (None, Some(Tab::Songs)) => Tab::Albums,
             (None, Some(Tab::Albums)) => Tab::Artists,
+            (None, Some(Tab::Artists)) => Tab::Genres,
             (None, _) => Tab::Songs,
         }
     }
@@ -653,6 +706,18 @@ impl Pages {
                     &[
                         num(usize::from(g.other), &mut d),
                         plural(g.other, b" album, ", b" albums, "),
+                        num(usize::from(g.songs), &mut e),
+                        plural(g.songs, b" song", b" songs"),
+                    ],
+                )
+            }
+            (Some(Detail::Genre(g)), _) => {
+                let g = &lib.genres[usize::from(g)];
+                join(
+                    &mut b,
+                    &[
+                        num(usize::from(g.other), &mut d),
+                        plural(g.other, b" artist, ", b" artists, "),
                         num(usize::from(g.songs), &mut e),
                         plural(g.songs, b" song", b" songs"),
                     ],
@@ -696,6 +761,13 @@ impl Pages {
                     plural(lib.nr, b" artist", b" artists"),
                 ],
             ),
+            (None, Some(Tab::Genres)) => join(
+                &mut b,
+                &[
+                    num(usize::from(lib.ng), &mut d),
+                    plural(lib.ng, b" genre", b" genres"),
+                ],
+            ),
             (None, None) => 0,
         };
         *out = Text::of(&b[..k]);
@@ -723,6 +795,7 @@ impl Pages {
             (None, Tab::Songs) => self.songs_page(f, cx, top),
             (None, Tab::Albums) => self.albums_page(f, cx, top),
             (None, Tab::Artists) => self.artists_page(f, cx, top),
+            (None, Tab::Genres) => self.genres_page(f, cx, top),
         };
         f.push(Cmd::Clip { r: outer });
         if tab == Tab::Songs && self.detail.is_none() {
@@ -752,6 +825,7 @@ impl Pages {
         let title: &[u8] = match self.detail {
             Some(Detail::Album(a)) => self.lib.albums[usize::from(a)].name.get(),
             Some(Detail::Artist(a)) => self.lib.artists[usize::from(a)].name.get(),
+            Some(Detail::Genre(g)) => self.lib.genres[usize::from(g)].name.get(),
             None => b"Music",
         };
         let mut t = [0u8; 40];
@@ -1315,6 +1389,48 @@ impl Pages {
         g.bottom() + 8
     }
 
+    /// Genres: every genre with its artists' and songs' count (R763).
+    fn genres_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let y = self.mini_player(f, cx, top);
+        if self.lib.got != Got::Yes {
+            return self.reading(f, cx, top, y);
+        }
+        let n = usize::from(self.lib.ng);
+        let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
+        self.panel(f, cx, g);
+        for i in 0..n {
+            let ge = self.lib.genre_order[i];
+            let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
+            if !self.near(row) {
+                continue;
+            }
+            let h = Hit::Genre(ge);
+            self.spot_at(row, h);
+            let Some(r) = self.screen(row) else { continue };
+            let st = self.state(h);
+            if st != KeyState::Rest {
+                kit::key(f, cx, r, st);
+            }
+            if r.h != row.h {
+                continue;
+            }
+            let gr = self.lib.genres[usize::from(ge)];
+            let mut note = [0u8; 40];
+            let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
+            let k = join(
+                &mut note,
+                &[
+                    num(usize::from(gr.other), &mut d),
+                    plural(gr.other, b" artist, ", b" artists, "),
+                    num(usize::from(gr.songs), &mut e),
+                    plural(gr.songs, b" song", b" songs"),
+                ],
+            );
+            kit::row_words(f, cx, r, 0, gr.name.get(), &note[..k], b"", DIM);
+        }
+        g.bottom() + 8
+    }
+
     /// An album's or an artist's songs: Play and Shuffle, then the songs
     /// (an album's by track, numbered).
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
@@ -1322,6 +1438,7 @@ impl Pages {
         let n = match d {
             Detail::Album(a) => self.lib.album_songs(a, &mut songs),
             Detail::Artist(a) => self.lib.artist_songs(a, &mut songs),
+            Detail::Genre(g) => self.lib.genre_songs(g, &mut songs),
         };
         let y = if let Detail::Album(a) = d {
             let side = kit::MUSIC_ALBUM;
@@ -1382,6 +1499,7 @@ impl Pages {
         let n = match self.detail {
             Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
             Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
+            Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
             None => {
                 let n = usize::from(self.lib.n);
                 songs[..n].copy_from_slice(&self.lib.by_title[..n]);
@@ -1462,11 +1580,18 @@ impl Pages {
                 self.fsel = None;
                 Reply::Redraw
             }
+            Hit::Genre(g) => {
+                self.detail = Some(Detail::Genre(g));
+                self.list.top();
+                self.fsel = None;
+                Reply::Redraw
+            }
             Hit::PlayAll | Hit::ShuffleAll => {
                 let mut songs = [0u8; FILES];
                 let n = match self.detail {
                     Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
                     Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
+                    Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
                     None => 0,
                 };
                 if n == 0 {
@@ -1738,7 +1863,7 @@ pub const SETTINGS: [rp_app::menu::Setting; 5] = [
     rp_app::menu::Setting {
         section: b"PLAYING",
         word: b"Opens on",
-        options: &[b"Now Playing", b"Songs", b"Albums", b"Artists"],
+        options: &[b"Now Playing", b"Songs", b"Albums", b"Artists", b"Genres"],
         tone: false,
     },
     rp_app::menu::Setting {
@@ -2043,6 +2168,202 @@ impl Pages {
         Reply::Redraw
     }
 }
+
+/// A genre as the file said it, made a name (R763): ID3's numbers, "17"
+/// or "(17)" or "(17)Rock", named from ID3's list (Winamp's extension
+/// included); "RX" and "CR" as ID3 2.3 says; nothing is "Unknown genre".
+/// The resident shell passes the words through, so the 148 names live here,
+/// in the app loaded only when opened.
+fn genre_name<'a>(said: &'a [u8], out: &'a mut [u8; 40]) -> &'a [u8] {
+    let said = said.split(|&c| c == 0).next().unwrap_or(b"");
+    let trim = |b: &'a [u8]| {
+        let s = b.iter().position(|c| *c != b' ').unwrap_or(b.len());
+        let e = b.iter().rposition(|c| *c != b' ').map_or(s, |e| e + 1);
+        &b[s..e.max(s)]
+    };
+    let said = trim(said);
+    let (num, rest): (&[u8], &[u8]) = match said.strip_prefix(b"(") {
+        Some(r) => match r.iter().position(|&c| c == b')') {
+            Some(k) => (&r[..k], trim(&r[k + 1..])),
+            None => (r, b""),
+        },
+        None if !said.is_empty() && said.iter().all(u8::is_ascii_digit) => (said, b""),
+        None => (b"", said),
+    };
+    if !rest.is_empty() {
+        let k = rest.len().min(40);
+        out[..k].copy_from_slice(&rest[..k]);
+        return &out[..k];
+    }
+    let name: &[u8] = match num {
+        b"RX" => b"Remix",
+        b"CR" => b"Cover",
+        _ => match core::str::from_utf8(num)
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            Some(n) if n < GENRES.len() => GENRES[n],
+            Some(_) => b"Other",
+            None => b"Unknown genre",
+        },
+    };
+    let k = name.len().min(40);
+    out[..k].copy_from_slice(&name[..k]);
+    &out[..k]
+}
+
+/// ID3's genre numbers (ID3v1's 80 and Winamp's extension to 147), in
+/// today's spelling.
+const GENRES: [&[u8]; 148] = [
+    b"Blues",
+    b"Classic Rock",
+    b"Country",
+    b"Dance",
+    b"Disco",
+    b"Funk",
+    b"Grunge",
+    b"Hip-Hop",
+    b"Jazz",
+    b"Metal",
+    b"New Age",
+    b"Oldies",
+    b"Other",
+    b"Pop",
+    b"R&B",
+    b"Rap",
+    b"Reggae",
+    b"Rock",
+    b"Techno",
+    b"Industrial",
+    b"Alternative",
+    b"Ska",
+    b"Death Metal",
+    b"Pranks",
+    b"Soundtrack",
+    b"Euro-Techno",
+    b"Ambient",
+    b"Trip-Hop",
+    b"Vocal",
+    b"Jazz & Funk",
+    b"Fusion",
+    b"Trance",
+    b"Classical",
+    b"Instrumental",
+    b"Acid",
+    b"House",
+    b"Game",
+    b"Sound Clip",
+    b"Gospel",
+    b"Noise",
+    b"Alternative Rock",
+    b"Bass",
+    b"Soul",
+    b"Punk",
+    b"Space",
+    b"Meditative",
+    b"Instrumental Pop",
+    b"Instrumental Rock",
+    b"Ethnic",
+    b"Gothic",
+    b"Darkwave",
+    b"Techno-Industrial",
+    b"Electronic",
+    b"Pop-Folk",
+    b"Eurodance",
+    b"Dream",
+    b"Southern Rock",
+    b"Comedy",
+    b"Cult",
+    b"Gangsta",
+    b"Top 40",
+    b"Christian Rap",
+    b"Pop/Funk",
+    b"Jungle",
+    b"Native American",
+    b"Cabaret",
+    b"New Wave",
+    b"Psychedelic",
+    b"Rave",
+    b"Showtunes",
+    b"Trailer",
+    b"Lo-Fi",
+    b"Tribal",
+    b"Acid Punk",
+    b"Acid Jazz",
+    b"Polka",
+    b"Retro",
+    b"Musical",
+    b"Rock & Roll",
+    b"Hard Rock",
+    b"Folk",
+    b"Folk-Rock",
+    b"National Folk",
+    b"Swing",
+    b"Fast Fusion",
+    b"Bebop",
+    b"Latin",
+    b"Revival",
+    b"Celtic",
+    b"Bluegrass",
+    b"Avant-garde",
+    b"Gothic Rock",
+    b"Progressive Rock",
+    b"Psychedelic Rock",
+    b"Symphonic Rock",
+    b"Slow Rock",
+    b"Big Band",
+    b"Chorus",
+    b"Easy Listening",
+    b"Acoustic",
+    b"Humor",
+    b"Speech",
+    b"Chanson",
+    b"Opera",
+    b"Chamber Music",
+    b"Sonata",
+    b"Symphony",
+    b"Booty Bass",
+    b"Primus",
+    b"Groove",
+    b"Satire",
+    b"Slow Jam",
+    b"Club",
+    b"Tango",
+    b"Samba",
+    b"Folklore",
+    b"Ballad",
+    b"Power Ballad",
+    b"Rhythmic Soul",
+    b"Freestyle",
+    b"Duet",
+    b"Punk Rock",
+    b"Drum Solo",
+    b"A Cappella",
+    b"Euro-House",
+    b"Dancehall",
+    b"Goa",
+    b"Drum & Bass",
+    b"Club-House",
+    b"Hardcore",
+    b"Terror",
+    b"Indie",
+    b"Britpop",
+    b"Afro-Punk",
+    b"Polsk Punk",
+    b"Beat",
+    b"Christian Gangsta Rap",
+    b"Heavy Metal",
+    b"Black Metal",
+    b"Crossover",
+    b"Contemporary Christian",
+    b"Christian Rock",
+    b"Merengue",
+    b"Salsa",
+    b"Thrash Metal",
+    b"Anime",
+    b"J-Pop",
+    b"Synthpop",
+];
 
 /// Now Playing's volume slider's groove (R764), its row at the page's top.
 fn volume_groove(row: Rect) -> Rect {

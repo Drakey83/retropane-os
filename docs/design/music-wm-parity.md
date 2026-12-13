@@ -134,7 +134,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Now Playing list: move, save as a playlist | drag a row in Up Next; Save as playlist (M3U8) | pending | |
 | Playlists: make, open, delete | M3U8 playlists on the card | pending | |
 | Queue Up | a held song's Play next and Add to queue (tap-and-hold, as Windows Mobile) | built | apps/home/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
-| Genre view | Genres beside Albums and Artists | pending | |
+| Genre view | Genres beside Albums and Artists: every tag format's genre, ID3's numbers named | built | apps/home/src/music_app.rs, kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs |
 | Ratings | stars in the library's own file | pending | |
 | Delete from library or card | Remove, asked | pending | |
 | Hardware buttons assignable | Settings: Buttons | pending | |
