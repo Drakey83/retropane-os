@@ -120,6 +120,13 @@ impl Queue {
         (self.shuffle, self.repeat)
     }
 
+    /// Whether a song follows this one at its end ([`Self::next`] with
+    /// `ended` would give one): R763's gapless hands over only then.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        self.len > 0 && (self.repeat != Repeat::Off || self.at + 1 < self.len)
+    }
+
     /// The song after this one: at a song's end (`ended`) Repeat One plays
     /// it again; the queue's end begins it again under Repeat All (a
     /// shuffled one in a new order) and is the end under Off.
@@ -589,5 +596,25 @@ mod tests {
         q.set_shuffle(true);
         q.set_shuffle(false);
         assert_eq!(q.order().0, &[0, 1, 2, 3], "the given order renumbered too");
+    }
+
+    /// R763's gapless: a following song is known exactly when `next` at a
+    /// song's end gives one.
+    #[test]
+    fn has_next_agrees_with_next() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            let mut q = Queue::new();
+            assert!(!q.has_next());
+            q.set(&songs(3, 3), 0, 0);
+            q.set_repeat(repeat);
+            for _ in 0..5 {
+                let said = q.has_next();
+                let got = q.next(true);
+                assert_eq!(said, got.is_some(), "{repeat:?}");
+                if got.is_none() {
+                    break;
+                }
+            }
+        }
     }
 }

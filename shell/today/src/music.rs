@@ -277,6 +277,10 @@ pub struct Player {
     channels: usize,
     rate: u32,
     /// Frames' worth of samples (a channel) given since the song's start.
+    /// R763's gapless MP3: the encoder's priming still to skip, and the
+    /// song's samples still to give before its padding (None: not known).
+    gap_skip: u32,
+    gap_left: Option<u64>,
     /// R763's ReplayGain: the song's gain, Q12 (4096: as it is).
     gain: i32,
     played: u64,
@@ -400,6 +404,8 @@ impl Player {
             rate: 0,
             played: 0,
             gain: 4096,
+            gap_skip: 0,
+            gap_left: None,
             skipped: 0,
             ended: true,
             conv: None,
@@ -494,6 +500,8 @@ impl Player {
             rate: 0,
             played: 0,
             gain: 4096,
+            gap_skip: 0,
+            gap_left: None,
             skipped: 0,
             ended: true,
             conv: None,
@@ -519,6 +527,7 @@ impl Player {
         (self.have, self.at, self.next, self.size) = (0, 0, 0, size);
         (self.made, self.given, self.played, self.skipped) = (0, 0, 0, 0);
         (self.begun, self.rate, self.ended) = (false, 0, size == 0);
+        (self.gap_skip, self.gap_left) = (0, None);
         (self.conv, self.pushed, self.out_n) = (None, 0, 0);
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
@@ -603,6 +612,8 @@ impl Player {
         }
         self.skip_to(to);
         self.dec.reset();
+        // a seek's place is a guess by bytes: no gapless count holds
+        (self.gap_skip, self.gap_left) = (0, None);
         (self.made, self.given, self.fpos, self.flen) = (0, 0, 0, 0);
         (self.pushed, self.out_n, self.src_end, self.drained) = (0, 0, None, false);
         self.hist = [[0; 2]; HIST];
@@ -888,6 +899,11 @@ impl Player {
             return self.adts_frame();
         }
         while !self.ended && self.begun {
+            // the song given whole: its padding is never played
+            if self.gap_left == Some(0) {
+                self.ended = true;
+                return false;
+            }
             let all_read = self.next >= self.size;
             let Some((start, h)) = find_frame(&self.win[..self.have], self.at) else {
                 // No frame with its follower in what is held: junk, or a
@@ -914,11 +930,35 @@ impl Player {
             }
             self.at = end;
             if self.bitrate == 0 {
+                // R763: a LAME (Xing or Info) tag frame first: silence,
+                // never played; its delay and padding make the song's edges
+                if let Some(g) = rp_mp3::Gapless::of(&self.win[start..end], &h) {
+                    let per = if h.version == rp_mp3::Version::Mpeg1 {
+                        1152
+                    } else {
+                        576
+                    };
+                    (self.gap_skip, self.gap_left) = g.edges(per);
+                    continue;
+                }
                 self.bitrate = h.bitrate;
             }
             if let Some(m) = self.dec.frame(&self.win[start..end], &mut self.pcm) {
                 (self.made, self.given) = (m.samples, 0);
                 self.took(m.channels, m.rate);
+                if self.gap_skip > 0 {
+                    let d = (self.gap_skip as usize).min(self.made);
+                    self.given = d;
+                    self.gap_skip -= d as u32;
+                }
+                if let Some(left) = self.gap_left {
+                    let have = (self.made - self.given) as u64;
+                    self.made = self.given + have.min(left) as usize;
+                    self.gap_left = Some(left.saturating_sub(have));
+                }
+                if self.given == self.made {
+                    continue;
+                }
                 return true;
             }
             self.skipped += 1;
@@ -2343,6 +2383,38 @@ mod tests {
     }
 
     const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
+
+    /// R763's gapless MP3: a song with LAME's Info frame first plays
+    /// exactly the samples between the encoder's priming (plus the
+    /// decoder's 529) and its padding; the tag frame is never heard.
+    #[test]
+    fn a_lame_song_plays_without_its_priming_or_padding() {
+        let (plain, _) = played(SONG, 4096, 512);
+        let first = id3v2_len(SONG);
+        let (start, h) = find_frame(SONG, first).unwrap();
+        let frames = (plain.len() / 2 / 1152) as u32;
+        let mut tag = SONG[start..start + 4].to_vec();
+        tag.resize(h.len(), 0);
+        let at = 4 + 2 * usize::from(h.crc) + if h.mode == rp_mp3::Mode::Mono { 17 } else { 32 };
+        tag[at..at + 4].copy_from_slice(b"Info");
+        tag[at + 4..at + 8].copy_from_slice(&1u32.to_be_bytes());
+        tag[at + 8..at + 12].copy_from_slice(&frames.to_be_bytes());
+        let lame = at + 12;
+        tag[lame..lame + 9].copy_from_slice(b"LAME3.100");
+        // delay 576, padding 1000
+        tag[lame + 21..lame + 24].copy_from_slice(&[0x24, 0x03, 0xE8]);
+        let mut file = SONG[..start].to_vec();
+        file.extend_from_slice(&tag);
+        file.extend_from_slice(&SONG[start..]);
+        let (got, _) = played(&file, 4096, 512);
+        let skip = (576 + 529) * 2;
+        let total = (frames as usize * 1152 - 576 - 1000) * 2;
+        assert_eq!(got.len(), total, "priming and padding left out");
+        assert!(
+            got[..] == plain[skip..skip + total],
+            "the same samples, from past the priming"
+        );
+    }
 
     /// R763's ReplayGain: the song's gain scales every sample the player
     /// gives (half at Q12 2048), held at full scale when it boosts.

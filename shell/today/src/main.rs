@@ -4401,6 +4401,27 @@ mod image {
             Ok(())
         }
 
+        /// R763's gapless playback: the song ended and the queue has one
+        /// after it, started in its place at once, so the speaker's ring and
+        /// the headset's stream never stop or drain between songs (the
+        /// block being filled and the stream's pace kept). Whether it did.
+        fn advance(&mut self, card: &mut Option<(Card, u32)>) -> bool {
+            if !self.queue.has_next() {
+                return false;
+            }
+            let (fill, pace) = (self.fill, self.pace);
+            self.stop("ended");
+            let next = self.queue.next(true);
+            let ok = card
+                .as_mut()
+                .zip(next)
+                .is_some_and(|((c, start), n)| self.start(c, *start, n).is_ok());
+            if ok {
+                (self.fill, self.pace) = (fill, pace);
+            }
+            ok
+        }
+
         /// The song over or stopped: what its play was, in the run's log.
         fn stop(&mut self, why: &str) {
             if let Some((_, n)) = self.song.take() {
@@ -5001,6 +5022,12 @@ mod image {
             i += got;
             if got < want {
                 if m.player.ended() {
+                    // the next song straight on in the same part (gapless)
+                    if m.advance(card) {
+                        // its first reads are its own tries
+                        tries = 0;
+                        continue;
+                    }
                     break;
                 }
                 if tries >= 6 {
@@ -5157,14 +5184,15 @@ mod image {
         music_read(m, card, card_tried);
         let lead = music_lead(b);
         let Some(port) = b.port.as_mut() else { return };
-        let pace = match m.pace.as_mut() {
+        // the pace worked on here and kept after the blocks (R763: a song
+        // handed over mid-block keeps the stream's pace)
+        let mut pace = match m.pace {
             Some(p) => p,
             None => {
                 b.hs_idle = None;
                 b.svc.resume_sound(port);
                 m.unsent0 = b.svc.host.unsent;
-                m.pace
-                    .insert(rp_today::music::Pace::new(HS_RATE, lead, now))
+                rp_today::music::Pace::new(HS_RATE, lead, now)
             }
         };
         // R764: the volume to the headset: where it keeps its own (AVRCP
@@ -5201,6 +5229,10 @@ mod image {
                     m.dry += 1;
                     break;
                 }
+                // the next song finishes this block (gapless); else silence
+                if m.advance(card) {
+                    continue;
+                }
                 m.pcm[2 * m.fill..].fill(0);
             }
             for v in &mut m.pcm {
@@ -5213,6 +5245,9 @@ mod image {
             if m.player.ended() {
                 break;
             }
+        }
+        if m.song.is_some() {
+            m.pace = Some(pace);
         }
         let behind = pace.behind_ms(now);
         let full = owed >= 128 && !b.svc.can_play();

@@ -152,7 +152,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | A volume slider for the speaker and a headset | owner 2026-12-13 | built | apps/home/src/music_app.rs, shell/today/src/main.rs |
 | The volume in the system's place and kept across restarts | owner 2026-12-13 | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | AVRCP absolute volume for a headset that has it | sheet | built | services/bt-x51v/src/sink.rs, services/bt/src/avrcp.rs, shell/today/src/main.rs |
-| Gapless playback | sheet | pending | |
+| Gapless playback | the queue's next song takes over inside the same speaker part or headset block, the ring never drained and the stream's pace kept (the last song of a queue still plays out); MP3's LAME/Xing tag read so the encoder's priming, the decoder's 529 samples and the padding are never heard, and the tag frame never played (AAC's edit list and Opus's pre-skip were already trimmed; FLAC, WAV and Vorbis are sample-exact) | built | kernel/mp3/src/lib.rs, shell/today/src/music.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | ReplayGain | Settings' Volume leveling (by song, by album, off): the track's or album's gain from any format's tags (ID3 TXXX, Vorbis and FLAC comments, MP4 freeform, WAV, Opus R128 made ReplayGain's reference), read once at the song's start, applied in the player for speaker and headset alike, held under the tagged peak so it never clips | built | kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs, shell/today/src/music.rs, shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Sleep timer | sheet | built | shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Equalizer and the speaker's loudness curve | sheet | pending | |

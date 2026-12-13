@@ -239,6 +239,85 @@ pub fn id3v2_len(b: &[u8]) -> usize {
     }
 }
 
+/// A gapless song's edges (R763), from its first frame's Xing or Info
+/// tag and LAME's extension: how many frames the song holds (if said),
+/// and the encoder's priming and padding in samples (0 when no LAME tag).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Gapless {
+    /// The frames after the tag's own.
+    pub frames: Option<u32>,
+    /// The encoder's priming before the song (samples).
+    pub delay: u16,
+    /// The encoder's padding after it (samples).
+    pub padding: u16,
+}
+
+/// The samples a Layer III decoder runs behind its input (its filter
+/// bank's 528 plus one), which LAME's delay leaves out: skipped too.
+pub const DECODER_DELAY: u32 = 529;
+
+impl Gapless {
+    /// `frame` (its header `h`) read as the Xing or Info tag a LAME file
+    /// (and most encoders) begins with: `None` if it is a song's frame.
+    /// The tag frame itself is silence, never played.
+    #[must_use]
+    pub fn of(frame: &[u8], h: &Header) -> Option<Self> {
+        let mono = h.mode == Mode::Mono;
+        let side = match (h.version, mono) {
+            (Version::Mpeg1, false) => 32,
+            (Version::Mpeg1, true) | (_, false) => 17,
+            (_, true) => 9,
+        };
+        let at = 4 + 2 * usize::from(h.crc) + side;
+        let id = frame.get(at..at + 4)?;
+        if id != b"Xing" && id != b"Info" {
+            return None;
+        }
+        let be = |k: usize| {
+            frame
+                .get(k..k + 4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let flags = be(at + 4)?;
+        let mut k = at + 8;
+        let mut frames = None;
+        if flags & 1 != 0 {
+            frames = be(k);
+            k += 4;
+        }
+        // the byte count, the 100-entry table, the quality
+        k += 4 * usize::from(flags & 2 != 0)
+            + 100 * usize::from(flags & 4 != 0)
+            + 4 * usize::from(flags & 8 != 0);
+        // LAME's extension: its name, then the delay and padding (12 bits
+        // each) 21 bytes in
+        let (delay, padding) = match frame.get(k..k + 24) {
+            Some(l) if l[..4].iter().all(u8::is_ascii_alphanumeric) => (
+                u16::from(l[21]) << 4 | u16::from(l[22] >> 4),
+                u16::from(l[22] & 0x0F) << 8 | u16::from(l[23]),
+            ),
+            _ => (0, 0),
+        };
+        Some(Self {
+            frames,
+            delay,
+            padding,
+        })
+    }
+
+    /// The samples to skip at the song's start, and how many it holds
+    /// after them (if the frame count is known), at `per` samples a frame.
+    #[must_use]
+    pub fn edges(&self, per: u32) -> (u32, Option<u64>) {
+        let skip = u32::from(self.delay) + DECODER_DELAY;
+        let total = self.frames.map(|f| {
+            (u64::from(f) * u64::from(per))
+                .saturating_sub(u64::from(self.delay) + u64::from(self.padding))
+        });
+        (skip, total)
+    }
+}
+
 /// The first frame at or after `from` in `b`: its offset and header. A
 /// sync is taken only when the next frame's header is where this one says
 /// and agrees with it, or this frame ends exactly at `b`'s end (a file's
@@ -1494,6 +1573,40 @@ impl Reservoir {
 
 #[cfg(test)]
 mod tests {
+    /// R763: a LAME file's first frame, its Info tag and LAME's delay and
+    /// padding read; a song's frame is no tag.
+    #[test]
+    fn the_lame_tag_gives_the_song_s_edges() {
+        let h = Header::parse([0xFF, 0xFB, 0x90, 0x00]).unwrap();
+        let mut f = std::vec![0u8; h.len()];
+        f[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        let at = 4 + 32;
+        f[at..at + 4].copy_from_slice(b"Info");
+        // frames and bytes said, no table, quality
+        f[at + 4..at + 8].copy_from_slice(&0x0000_000Bu32.to_be_bytes());
+        f[at + 8..at + 12].copy_from_slice(&1000u32.to_be_bytes());
+        let lame = at + 8 + 4 + 4 + 4;
+        f[lame..lame + 9].copy_from_slice(b"LAME3.100");
+        // delay 576, padding 1300: 0x240, 0x514
+        f[lame + 21..lame + 24].copy_from_slice(&[0x24, 0x05, 0x14]);
+        let g = Gapless::of(&f, &h).unwrap();
+        assert_eq!(
+            g,
+            Gapless {
+                frames: Some(1000),
+                delay: 576,
+                padding: 1300
+            }
+        );
+        assert_eq!(g.edges(1152), (576 + 529, Some(1000 * 1152 - 576 - 1300)));
+        // no LAME extension: the frame count only
+        f[lame..lame + 24].fill(0);
+        assert_eq!(Gapless::of(&f, &h).unwrap().delay, 0);
+        // a song's frame
+        f[at..at + 4].fill(0);
+        assert_eq!(Gapless::of(&f, &h), None);
+    }
+
     use super::*;
 
     /// Bits written most significant first (the probe's writer).
