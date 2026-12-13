@@ -14,8 +14,10 @@ behind R758's build, beside [docs/research/music-player.md](../research/music-pl
 - **Only MP3, only 44.1 kHz.** The card's list took `.mp3` files alone, by
   extension and ID3 tag; a song at 48 or 32 kHz was passed by (fixed for MP3
   at every rate, 1ef1fadb). FLAC, M4A/AAC, Ogg, Opus, WAV never listed.
-- **WMA, 23 of the owner's 50 songs**: no decoder and no conversion (R719,
-  open since 2026-12-11).
+- **WMA**: no decoder and no conversion (R719, open since 2026-12-11). The
+  "23 of the owner's 50 songs" first counted were Windows Mobile's own
+  system sounds and the MP3s Half-Life's music (corrected 2026-12-13); the
+  card holds no WMA, but WMA was WMP's own format, so it has to play.
 
 ## What the others do (findings, not answers)
 
@@ -58,10 +60,10 @@ METADATA_BLOCK_PICTURE).
      tags from `ilst`, the cover from `covr`.
   4. **Vorbis in Ogg**, then **Opus**: the dearest; built after AAC, each
      measured on the device before it ships.
-  5. **WMA**: no public specification. The owner's WMA songs are converted
-     on the PC as they are copied (Windows' own Media Foundation decodes
-     them, nothing downloaded: R719), so they play without a WMA decoder on
-     the device.
+  5. **WMA**: no public specification. WMA songs are converted on the PC
+     (`tools/music/wma_to_flac.py`: Windows' own Media Foundation decodes
+     them, nothing downloaded; FLAC exact to that decode, tags and cover
+     kept: R719), so they play without a WMA decoder on the device.
 - **The library reads every container's tags**, so Albums and Songs (R756)
   list every file by its title, artist and album, never its file name.
 - **Gapless** (the research page's rule): FLAC and WAV are gapless by
@@ -77,5 +79,5 @@ METADATA_BLOCK_PICTURE).
 3. WAV, then FLAC, with their tags and covers; the card's list takes
    `.wav` and `.flac`.
 4. M4A/AAC-LC; then Ogg Vorbis; then Opus.
-5. WMA converted on copy (R719).
+5. WMA converted on copy (R719, built: `tools/music/wma_to_flac.py`).
 6. Each on the device: CPU share at our clock, beside WM's for MP3.

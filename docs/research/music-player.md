@@ -13,6 +13,8 @@ proved through it. The player is Pages' Music page (`apps/home`, its sheet
 
 Counted in `local/` (file types only, the songs stay local): 27 MP3 and 23
 WMA. Both have to play. (The 2,599 WAV files there are test captures.)
+Corrected 2026-12-13 (R719): the 23 WMA counted in `local/` are Windows Mobile's own system sounds (1 to 4 seconds each, from the ROM image's extraction, Microsoft's files, never copied anywhere) and the 27 MP3 are Half-Life's music; the X51v's card holds no WMA (counted by file type). WMA still has to play: it was Windows Media Player's own
+format, so a WMA library is what an X51v owner most likely has.
 
 ## Windows Media Player 10 Mobile (the X51v's own player)
 
@@ -268,7 +270,17 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    the Classic widget, the covers (step 7), and one open-file handle so
    a read does not look its name up again (the log's "longest read" line
    says what that costs).)*
-6. WMA converted on copy (R719).
+6. WMA converted on copy (R719): built 2026-12-13,
+   `tools/music/wma_to_flac.py`. Windows' Media Foundation decodes each WMA
+   (every kind Windows plays: Standard, Pro, Lossless, Voice), FFmpeg packs
+   the sound as FLAC with the title, artist, album, track, year, genre and
+   cover, and the FLAC is decoded again and held to Windows' decode sample
+   for sample. FLAC, not the first plan's MP3: no second lossy generation,
+   and the cheapest of the player's formats for the PXA270 to decode; about
+   3.5 times the WMA's size (the free space is checked first). Proved on
+   the 23 WM sounds (local only): all 23 exact to Windows' decode, and
+   rp-flac decodes all 23 bit for bit (their MD5s). An on-device WMA
+   decoder, so a WMA dropped straight on the card plays, is R719's rest.
 7. Album covers (R749, the owner 2026-12-12: "add a way to populate the
    album covers if they aren't already populated, make this a legitimate
    part of the app as I want this part to work well"). See "Covers" below.
