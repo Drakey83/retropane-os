@@ -25,8 +25,9 @@ use rp_mp3::id3::{Kind, Tags};
 
 /// The folder an export goes to (made when missing).
 pub const DIR: &str = "RetroPane";
-/// The files a list names at most.
-pub const LIST_MAX: usize = 40;
+/// The files a list names at most (R758: a modern library is hundreds of
+/// songs; 40 cut the owner's 50 short. Numbered in one byte by the apps).
+pub const LIST_MAX: usize = 250;
 /// The songs' own folder (R749): its songs, and one level of album folders
 /// inside it (`Music/<album>/`, the way a PC's music library lays out an
 /// album), each album's picture beside its songs ([`FOLDER_PICS`]).
@@ -158,10 +159,14 @@ pub fn list<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut at = 0;
     each(&mut vol, kind, |n, _, name, _| {
-        let mut line = [0u8; NAME_MAX + 4];
+        let mut line = [0u8; NAME_MAX + 5];
         let mut k = 0;
+        if n >= 100 {
+            line[k] = b'0' + (n / 100) as u8;
+            k += 1;
+        }
         if n >= 10 {
-            line[k] = b'0' + (n / 10) as u8;
+            line[k] = b'0' + (n / 10 % 10) as u8;
             k += 1;
         }
         line[k] = b'0' + (n % 10) as u8;
@@ -1835,5 +1840,20 @@ mod tests {
         );
         assert!(t.cover.is_none());
         assert_eq!(extensions(b"mus"), &[&b".mp3"[..], b".flac", b".wav"]);
+    }
+
+    /// R758: a library past 40 songs is listed whole (the owner had 50),
+    /// numbered past 99.
+    #[test]
+    fn a_library_of_hundreds_is_listed_whole() {
+        let names: Vec<String> = (0..120).map(|i| format!("S{i:03}.MP3")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
+        let (mut card, start) = card_of(&files);
+        let mut out = vec![0u8; 64 * 1024];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let listed = text(&out[..n]);
+        assert_eq!(listed.lines().count(), 120);
+        assert!(listed.lines().any(|l| l.starts_with("119|")), "{listed}");
+        assert!(listed.lines().any(|l| l.starts_with("100|")));
     }
 }

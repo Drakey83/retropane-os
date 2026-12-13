@@ -141,8 +141,8 @@ const FAVOURITES: usize = 4;
 
 /// The card's files a page lists: its kind's word (`rp_today::cardfiles`).
 const KINDS: [&[u8]; 3] = [b"mus", b"vid", b"pic"];
-/// The files a list keeps (the card's answer names 40 at most).
-pub const FILES: usize = 40;
+/// The files a list keeps (the card's answer names 250 at most, R758).
+pub const FILES: usize = 250;
 /// A file's name kept.
 type FileName = Text<40>;
 /// The pictures given thumbnails (the first of the list).
