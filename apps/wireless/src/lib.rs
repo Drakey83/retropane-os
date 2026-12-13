@@ -1059,16 +1059,31 @@ impl Wireless {
     /// A device an inquiry found, or one paired: merged by name (its
     /// address is the radio service's), its kind from its class.
     pub fn found(&mut self, dev: Dev) {
-        if let Some(d) = self
+        // A row is its device's by number first (R754: matched by name
+        // alone, every unnamed device was one row, and a search's find of
+        // a paired headset gave the paired row the search's number, so
+        // CONNECT on it asked for a device the OS doesn't keep). A name
+        // joins rows only when there is one: a found device becoming
+        // paired, or a paired one seen again by a search, which leaves
+        // the paired row's number as it is.
+        let named = !dev.name().is_empty();
+        let by_id = |d: &Dev| dev.id != NO_ID && d.id == dev.id && d.paired == dev.paired;
+        let at = self
             .devs
-            .iter_mut()
-            .flatten()
-            .find(|d| d.name() == dev.name())
-        {
-            d.kind = dev.kind;
-            if dev.id != NO_ID {
+            .iter()
+            .position(|s| s.as_ref().is_some_and(by_id))
+            .or_else(|| {
+                self.devs.iter().position(|s| {
+                    s.as_ref()
+                        .is_some_and(|d| named && d.name() == dev.name() && (dev.paired || d.paired))
+                })
+            });
+        if let Some(d) = at.and_then(|i| self.devs[i].as_mut()) {
+            // a paired row keeps its own number when a search sees it
+            if dev.id != NO_ID && (dev.paired || !d.paired) {
                 d.id = dev.id;
             }
+            d.kind = dev.kind;
             d.paired |= dev.paired;
             d.connected = dev.connected;
             d.battery = dev.battery.or(d.battery);

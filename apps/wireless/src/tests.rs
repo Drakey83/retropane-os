@@ -340,6 +340,37 @@ fn devices_merge_by_name_and_a_full_list_keeps_the_paired() {
     assert_eq!(w.devs().count(), DEVS);
 }
 
+/// R754 (the owner, kit os-0025: "its not seeing my headset it keeps only
+/// seeing an unamed device"; "the bt app doesnt cleanly forget previously
+/// selected devices"): unnamed devices are rows of their own, and a search
+/// seeing a paired headset leaves the paired row's number as it is.
+#[test]
+fn rows_match_by_number_and_a_search_never_renumbers_a_paired_row() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    let mut a50 = Dev::new(b"Headset", Kind::Headset, true, false, None);
+    a50.id = 0x81;
+    w.found(a50);
+    // a search finds it by name with its own number
+    let mut seen = Dev::new(b"Headset", Kind::Headset, false, false, None);
+    seen.id = 3;
+    w.found(seen);
+    let d = w.devs().find(|d| d.name() == b"Headset").copied().unwrap();
+    assert!(d.paired);
+    assert_eq!(d.id, 0x81, "CONNECT on the paired row asks for the kept device");
+    // two unnamed devices are two rows
+    for id in [4u8, 5] {
+        let mut u = Dev::new(b"", Kind::Other, false, false, None);
+        u.id = id;
+        w.found(u);
+    }
+    assert_eq!(w.devs().filter(|d| d.name().is_empty()).count(), 2);
+    // the same unnamed device seen again stays one row
+    let mut u = Dev::new(b"", Kind::Other, false, false, None);
+    u.id = 4;
+    w.found(u);
+    assert_eq!(w.devs().filter(|d| d.name().is_empty()).count(), 2);
+}
+
 #[test]
 fn every_new_reason_is_drawn_without_a_panic() {
     let mut w = Wireless::new(Layout::OnePage, true, true);

@@ -3866,8 +3866,7 @@ mod image {
                     .svc
                     .host
                     .bonds
-                    .iter()
-                    .nth(usize::from(id.wrapping_sub(0x80)))
+                    .at(usize::from(id.wrapping_sub(0x80)))
                     .map(|d| (d.addr, *d));
                 let ok = match (b.port.is_some() && up && id >= 0x80, bond) {
                     (true, Some((addr, d))) => {
@@ -3954,8 +3953,7 @@ mod image {
                     .svc
                     .host
                     .bonds
-                    .iter()
-                    .nth(usize::from(id.wrapping_sub(0x80)))
+                    .at(usize::from(id.wrapping_sub(0x80)))
                     .map(|d| d.addr)
                     .filter(|_| id >= 0x80);
                 let Some(addr) = addr else {
@@ -4795,7 +4793,8 @@ mod image {
     fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
         use rp_app::radio::Note;
         let connected = bt_linked(b);
-        for (i, bond) in b.svc.host.bonds.iter().enumerate() {
+        // numbered by their slots: a number stays its device's (R754)
+        for (i, bond) in b.svc.host.bonds.slots() {
             let mut name = [0u8; 32];
             let n = bond.name().len().min(32);
             name[..n].copy_from_slice(&bond.name()[..n]);
@@ -5302,7 +5301,8 @@ mod image {
         // its sound stream was told "not connected" whenever a program
         // opened or Game Mode handed back, and Games said the speaker)
         let connected = bt_linked(b);
-        for (i, bond) in b.svc.host.bonds.iter().enumerate() {
+        // numbered by their slots: a number stays its device's (R754)
+        for (i, bond) in b.svc.host.bonds.slots() {
             let mut name = [0u8; 32];
             let n = bond.name().len().min(32);
             name[..n].copy_from_slice(&bond.name()[..n]);

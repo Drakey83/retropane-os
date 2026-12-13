@@ -247,6 +247,23 @@ impl Store {
         self.bonds.iter().flatten()
     }
 
+    /// Each kept device with its slot: a number that stays the device's
+    /// while it is kept (R754: numbered by their place in the list, a
+    /// forget or a new pairing renumbered every device after it, and the
+    /// Wireless app's rows connected or forgot the wrong one).
+    pub fn slots(&self) -> impl Iterator<Item = (usize, &Bond)> {
+        self.bonds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.as_ref().map(|b| (i, b)))
+    }
+
+    /// The device kept in slot `i`, if one is.
+    #[must_use]
+    pub fn at(&self, i: usize) -> Option<&Bond> {
+        self.bonds.get(i)?.as_ref()
+    }
+
     /// The device with address `a`.
     #[must_use]
     pub fn get(&self, a: &Addr) -> Option<&Bond> {
@@ -564,6 +581,22 @@ mod tests {
         let mut b = Bond::new([1, 2, 3, 4, 5, 6], [0xAA; 16], Kind::Controller);
         assert!(b.set_descriptor(&[0x05, 0x01, 0x09, 0x05]));
         b
+    }
+
+    /// R754: a device's slot is its number in the Wireless app; forgetting
+    /// one leaves the others' numbers as they were.
+    #[test]
+    fn a_forget_leaves_every_other_device_its_slot() {
+        let mut s = Store::new();
+        for a in 1..=3u8 {
+            s.add(Bond::new([a; 6], [0x33; 16], Kind::Audio));
+        }
+        let before: std::vec::Vec<(usize, Addr)> = s.slots().map(|(i, b)| (i, b.addr)).collect();
+        assert!(s.remove(&[1; 6]));
+        let after: std::vec::Vec<(usize, Addr)> = s.slots().map(|(i, b)| (i, b.addr)).collect();
+        assert_eq!(after, before[1..].to_vec());
+        assert!(s.at(before[0].0).is_none());
+        assert_eq!(s.at(before[2].0).map(|b| b.addr), Some([3; 6]));
     }
 
     /// A headset's learned level kept through a seal and an open; a
