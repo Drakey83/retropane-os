@@ -101,6 +101,31 @@ static struct
 
 static char bot_prev[32];
 
+/* Each map entered from each map, counted over the run: a third entry by
+   the same way is a loop (run 5 of the whole campaign bounced between
+   c1a1c and c1a1d for an hour, each change resetting the map's 15-minute
+   clock), and the bot goes on to its route's next map. */
+#define BOT_WAYS 256
+static struct
+{
+	char map[32], from[32];
+	int  n;
+} bot_ways[BOT_WAYS];
+
+static int Bot_Way( const char *map, const char *from )
+{
+	int i;
+
+	for( i = 0; i < BOT_WAYS && bot_ways[i].map[0]; i++ )
+		if( !Q_stricmp( bot_ways[i].map, map ) && !Q_stricmp( bot_ways[i].from, from ))
+			return ++bot_ways[i].n;
+	if( i == BOT_WAYS )
+		return 1;
+	Q_strncpy( bot_ways[i].map, map, sizeof( bot_ways[i].map ));
+	Q_strncpy( bot_ways[i].from, from, sizeof( bot_ways[i].from ));
+	return bot_ways[i].n = 1;
+}
+
 static int Bot_Act( const char *w )
 {
 	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break" };
@@ -360,6 +385,16 @@ void RP_Bot( void )
 		Bot_Hold( "forward", &bot.forward, 0 );
 		Bot_Hold( "duck", &bot.ducking, 0 );
 		Bot_Hold( "attack", &bot.attacking, 0 );
+		if( Bot_Way( bot.map, bot.from ) >= 3 && bot.to[0] && Q_stricmp( bot.to, bot.from ))
+		{
+			bot.assists++;
+			bot.total_assists++;
+			bot.forced_t = now; // again in 30 s if it doesn't take
+			fprintf( stderr, "rp-bot: assist %d on %s: entered from %s a third time (a loop), changed level to %s\n",
+				bot.assists, bot.map, bot.from, bot.to );
+			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			return;
+		}
 	}
 	bot.last_t = now;
 	/* a second in: god mode (only if off: it toggles), every weapon */
