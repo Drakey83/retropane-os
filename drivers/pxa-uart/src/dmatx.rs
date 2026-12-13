@@ -231,6 +231,9 @@ impl<D: DmaEngine> DmaTx<D> {
 }
 
 #[cfg(test)]
+// `drop(t)` ends the queue's borrow of the test engine so the test can look
+// at the engine again (the queue holds a `&mut`; it has no `Drop` of its own)
+#[allow(clippy::drop_non_drop)]
 mod tests {
     extern crate std;
 
