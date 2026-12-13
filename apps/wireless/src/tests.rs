@@ -2030,7 +2030,6 @@ fn one_tap_on_a_found_headset_pairs_and_connects_it_in_its_row() {
     assert!(asks(&mut w).is_empty());
 }
 
-
 /// R757 (the owner, kit os-0025: "the screen should have a user selectable
 /// button, i am very confused with what i am supposed to do here and have
 /// no buttons that make me feel like i have any control over it"): a
@@ -2052,7 +2051,10 @@ fn a_found_headset_pairs_on_its_row_with_cancel_and_lands_in_my_devices() {
         connected: false,
     });
     let i = (0..DEVS as u8).find(|&i| w.dev(i).is_some()).unwrap();
-    assert!(shows(&mut w, b"FOUND NEARBY: LOOKING..."), "the page looks by itself");
+    assert!(
+        shows(&mut w, b"FOUND NEARBY: LOOKING..."),
+        "the page looks by itself"
+    );
     assert!(shows(&mut w, b"Audio: tap PAIR to use it"));
     tap_hit(&mut w, Hit::Dev(i));
     // its PINs tried behind its row, CANCEL on it, by both

@@ -437,14 +437,22 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     p.net_answer(true, b"P 0 0 0\n", &cx);
     says_nothing(&mut p, b"0");
     tap_on(&mut p, Hit::Player(0));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the first starts over");
+    assert_eq!(
+        p.card_ask().unwrap().arg.get(),
+        b"0",
+        "the first starts over"
+    );
     p.net_answer(true, b"P 0 0 0\n", &cx);
     tap_on(&mut p, Hit::Player(2));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"1");
     p.net_answer(true, b"P 1 0 0\n", &cx);
     says_nothing(&mut p, b"1");
     tap_on(&mut p, Hit::Player(2));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the last on to the first");
+    assert_eq!(
+        p.card_ask().unwrap().arg.get(),
+        b"0",
+        "the last on to the first"
+    );
     p.net_answer(true, b"P 0 0 0\n", &cx);
     // The player gone: nothing plays; the first song shown cued for Play.
     tap_on(&mut p, Hit::File(0));
