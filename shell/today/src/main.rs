@@ -8699,18 +8699,21 @@ mod image {
             // own app otherwise. Read from the store as it is pressed.
             let mut media: Option<&'static [u8]> = None;
             let music_on = music.as_ref().is_some_and(|m| m.song.is_some());
-            let mut buttons = [0u8; 8];
-            if music_on && let Some(s) = shell.pim() {
-                let _ = rp_app::menu::load_from(s, b"Music", &mut buttons);
-            }
             key_events.update(now_ms as u32, scan, &mut |e| {
                 let screen = shell.screen().name();
-                let job = match key_of(e.vk) {
-                    Some(Key::Calendar) => buttons[5],
-                    Some(Key::Contacts) => buttons[6],
-                    Some(Key::Record) => buttons[7],
+                // looked up only for a program button pressed with a song
+                // loaded (never per pass: the music's own loop)
+                let place = match key_of(e.vk) {
+                    Some(Key::Calendar) => 5,
+                    Some(Key::Contacts) => 6,
+                    Some(Key::Record) => 7,
                     _ => 0,
                 };
+                let mut buttons = [0u8; 8];
+                if music_on && place > 0 && let Some(s) = shell.pim() {
+                    let _ = rp_app::menu::load_from(s, b"Music", &mut buttons);
+                }
+                let job = buttons[place];
                 if music_on && job > 0 {
                     if e.kind == Kind::Down {
                         media = Some(match job {
