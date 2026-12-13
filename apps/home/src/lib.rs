@@ -1590,7 +1590,7 @@ impl Pages {
             let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
             for (r, color) in [
                 (groove, 0x8C00_0000),
-                (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4DFF_FFFF),
+                (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
                 (Rect::new(groove.x, groove.y - 3, lit, 10), 0x264D_BFFF),
                 (Rect::new(groove.x, groove.y, lit, 3), 0xFF5A_C8FF),
                 (
