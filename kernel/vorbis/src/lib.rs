@@ -49,56 +49,83 @@ pub const MAX_CH: usize = 2;
 const OUT_Q: i32 = 23;
 
 /// A Vorbis packet's bits, read least significant first, across the
-/// pieces Ogg's pages cut it into.
+/// pieces Ogg's pages cut it into: up to 64 held in a register, a byte
+/// added at a time as they run low (a code's bits then come from the
+/// register, not a byte fetch and its piece check each).
 struct Bits<'a> {
     parts: &'a [&'a [u8]],
     p: usize,
     i: usize,
-    bit: u32,
+    /// The next bits, the lowest first, and how many.
+    acc: u64,
+    have: u32,
     /// Read past the packet's end (Vorbis' end-of-packet condition).
     end: bool,
 }
 
 impl<'a> Bits<'a> {
     fn new(parts: &'a [&'a [u8]]) -> Self {
-        let mut b = Bits {
+        Bits {
             parts,
             p: 0,
             i: 0,
-            bit: 0,
+            acc: 0,
+            have: 0,
             end: false,
-        };
-        b.settle();
-        b
+        }
     }
 
-    fn settle(&mut self) {
-        while self.p < self.parts.len() && self.i >= self.parts[self.p].len() {
-            self.p += 1;
-            self.i = 0;
+    /// Bytes into the register while it has room for one.
+    #[inline]
+    fn fill(&mut self) {
+        while self.have <= 56 {
+            while self.p < self.parts.len() && self.i >= self.parts[self.p].len() {
+                self.p += 1;
+                self.i = 0;
+            }
+            let Some(part) = self.parts.get(self.p) else {
+                return;
+            };
+            self.acc |= u64::from(part[self.i]) << self.have;
+            self.i += 1;
+            self.have += 8;
         }
     }
 
     /// The next `n` bits (at most 32); 0 and `end` past the packet.
+    #[inline]
     fn read(&mut self, n: u32) -> u32 {
-        let mut v = 0u32;
-        let mut got = 0;
-        while got < n {
-            if self.p >= self.parts.len() {
+        if n == 0 {
+            return 0;
+        }
+        if self.have < n {
+            self.fill();
+            if self.have < n {
+                self.end = true;
+                self.have = 0;
+                self.acc = 0;
+                return 0;
+            }
+        }
+        let v = (self.acc & ((1u64 << n) - 1)) as u32;
+        self.acc >>= n;
+        self.have -= n;
+        v
+    }
+
+    /// One bit (the codebook walk's), as [`Self::read`]`(1)`.
+    #[inline]
+    fn bit(&mut self) -> u32 {
+        if self.have == 0 {
+            self.fill();
+            if self.have == 0 {
                 self.end = true;
                 return 0;
             }
-            let byte = u32::from(self.parts[self.p][self.i]) >> self.bit;
-            let take = (8 - self.bit).min(n - got);
-            v |= (byte & ((1 << take) - 1)) << got;
-            got += take;
-            self.bit += take;
-            if self.bit == 8 {
-                self.bit = 0;
-                self.i += 1;
-                self.settle();
-            }
         }
+        let v = (self.acc & 1) as u32;
+        self.acc >>= 1;
+        self.have -= 1;
         v
     }
 }
@@ -198,7 +225,7 @@ fn decode(a: &[i32], book: usize, r: &mut Bits) -> Option<u32> {
     let tree = a[book + B_TREE] as usize;
     let mut node = 0usize;
     for _ in 0..32 {
-        let b = r.read(1);
+        let b = r.bit();
         if r.end {
             return None;
         }
