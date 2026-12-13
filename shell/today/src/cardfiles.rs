@@ -364,6 +364,7 @@ pub fn read<D: BlockDevice>(
 /// Whether `name` is one an app may write: letters, digits, spaces and
 /// `_ . -`, one of [`WRITABLE`]'s kinds, no folder, no `..`.
 #[must_use]
+#[optimize(size)]
 pub fn name_ok(name: &[u8]) -> bool {
     (4..=40).contains(&name.len())
         && name
@@ -610,6 +611,7 @@ pub fn playlist_songs<D: BlockDevice>(
 
 /// File `n` of `kind` on a mounted card: its path, removed if `ok` says
 /// it may be (one mount, one copy of the card's code: R763).
+#[optimize(size)]
 fn drop_on<D: BlockDevice>(
     card: D,
     start: u32,
@@ -628,6 +630,7 @@ fn drop_on<D: BlockDevice>(
 
 /// R763: the song's ReplayGain from its tags (any format the library
 /// reads); none said, [`rp_mp3::id3::Gain::NONE`].
+#[optimize(size)]
 pub fn gain_of<D: BlockDevice>(card: D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
     let Ok(mut vol) = AnyVolume::mount(card, start) else {
         return rp_mp3::id3::Gain::NONE;
@@ -657,6 +660,7 @@ pub fn gain_of<D: BlockDevice>(card: D, start: u32, file: &Opened) -> rp_mp3::id
 ///
 /// # Errors
 /// The card not readable, no such song, or not removed.
+#[optimize(size)]
 pub fn song_drop<D: BlockDevice>(card: D, start: u32, n: usize) -> Result<(), &'static str> {
     drop_on(card, start, b"mus", n, &|_, name| {
         if is_kind(name, b"mus") {
@@ -672,6 +676,7 @@ pub fn song_drop<D: BlockDevice>(card: D, start: u32, n: usize) -> Result<(), &'
 ///
 /// # Errors
 /// The card not readable, no such playlist, or one not ours.
+#[optimize(size)]
 pub fn playlist_drop<D: BlockDevice>(card: D, start: u32, n: usize) -> Result<(), &'static str> {
     drop_on(card, start, b"pls", n, &|path, name| {
         if path.starts_with("RetroPane/") && name_ok(name) {
@@ -1451,6 +1456,7 @@ fn box_of(
 /// An M4A's tags: iTunes' list (`moov` `udta` `meta` `ilst`): the title,
 /// artist (the album's when the song names none), album, track and cover
 /// (`covr`'s JPEG or PNG, its place in the file, never read here).
+#[optimize(size)]
 fn m4a_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut tags = Tags::NONE;
     let mut album_artist = false;
@@ -1710,6 +1716,7 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
 ///
 /// # Errors
 /// The card not readable, or `out` too small to hold the paths.
+#[optimize(size)]
 #[inline(never)]
 pub fn library<D: BlockDevice>(
     card: D,

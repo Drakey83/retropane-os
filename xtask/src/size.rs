@@ -1244,7 +1244,16 @@ pub const BUDGETS: &[Budget] = &[
         // parts with their gap and lap counts; 2,117,860 B measured.
         // 2070 KiB the same day (R763, the same delegation): the player's
         // sleep timer and its 20 s fade; 2,119,156 B measured.
-        max_load: 2070 * 1024,
+        // 2084 KiB the same day (R763, the same delegation): Windows Media
+        // Player parity's card side and player: playlists read, saved and
+        // deleted, a song deleted from the card, genres, ReplayGain from
+        // every format's tags, gapless MP3 (LAME's priming and padding)
+        // with the next song started inside the same output block, and the
+        // equalizer's biquads. A second copy of the FAT and exFAT drivers
+        // (28 KB, the card mounted through a second reference) was found by
+        // symbol diff and removed first, the cold card and word paths
+        // built for size; 2,133,612 B measured.
+        max_load: 2084 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

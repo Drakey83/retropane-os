@@ -4794,6 +4794,7 @@ mod image {
     /// R763: a program button's music job (Settings' Buttons) given to the
     /// player, out of the loop's own body (R749: its reach).
     #[inline(never)]
+    #[optimize(size)]
     fn music_button(
         w: &[u8],
         music: &mut Option<Music>,
@@ -4818,6 +4819,7 @@ mod image {
     /// song of the card's list, `pause` holds or goes on, `stop` stops,
     /// anything else only asks; the answer is [`Music::state`].
     #[inline(never)]
+    #[optimize(size)]
     fn music_ask(
         m: &mut Music,
         bt: Option<&mut Bt>,
