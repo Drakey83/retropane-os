@@ -2030,3 +2030,42 @@ fn the_sleep_timer_is_the_player_s() {
     let t = texts(&draw(&mut p));
     assert!(!t.contains(&b"15 min".to_vec()), "{t:?}");
 }
+
+/// R763: the song playing and its place are kept; after a restart (a new
+/// program, the player stopped) Play starts that song and moves the needle
+/// back to where it was. The menu's Stop forgets it.
+#[test]
+fn play_after_a_restart_resumes_the_last_song() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 1);
+    // song 1 (61 s long) at 30 s
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 30 491\n", &cx);
+    draw_in(&mut p, &cx);
+    // the restart: nothing playing
+    let mut q = Box::new(Pages::music(System::DEFAULT));
+    q.art = [Thumb::Failed; super::ART.len()];
+    draw_in(&mut q, &cx);
+    for _ in 0..10 {
+        let Some(a) = q.card_ask() else { break };
+        match a.what {
+            b"CARDPLAY" => q.net_answer(true, b"S 0 0\n", &cx),
+            b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n1|two.mp3\n", &cx),
+            b"CARDLIB" => q.net_answer(true, &library(40), &cx),
+            _ => q.net_answer(false, b"", &cx),
+        };
+        draw_in(&mut q, &cx);
+    }
+    let r = q.spot(Hit::Player(1)).expect("Play");
+    tap(&mut q, r.x + r.w / 2, r.y + r.h / 2);
+    let a = q.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"1", "the last song");
+    q.net_answer(true, b"P 1 0 0\n", &cx);
+    let a = q.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"seek 491", "where it was");
+}

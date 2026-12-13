@@ -727,6 +727,10 @@ macro_rules! pages_start {
             scrub: None,
             failed: None,
             sleep: None,
+            resume: None,
+            resume_read: false,
+            resume_kept: None,
+            resume_seek: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -866,6 +870,13 @@ pub struct Pages {
     failed: Option<Text<48>>,
     /// The player's sleep timer, minutes left (R763), if set.
     sleep: Option<u16>,
+    /// R763's resume: the last song played, where, and its length (kept
+    /// in the store: "Music resume"); when it was last kept (its secs);
+    /// a resume under way (the needle's part to send once it plays).
+    resume: Option<(u8, u32, u16)>,
+    resume_read: bool,
+    resume_kept: Option<(u8, u32)>,
+    resume_seek: Option<(u8, u16)>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -1123,6 +1134,12 @@ impl Pages {
         self.want = match (h, now) {
             (Hit::File(n), _) => Some(Want::Song(n)),
             (Hit::Player(1), Some(_)) => Some(Want::Pause),
+            // stopped: the last song from where it was left (R763)
+            (Hit::Player(1), None) if self.resume_ok().is_some() => {
+                let (n, part) = self.resume_ok().unwrap_or((0, 0));
+                self.resume_seek = Some((n, part));
+                Some(Want::Song(n))
+            }
             (Hit::Player(1), None) if songs > 0 => Some(Want::Song(0)),
             // Back, as every modern player has it (R755, the owner: the
             // buttons "very broken"): past 3 s the song again from its
@@ -3426,6 +3443,7 @@ impl Program for Pages {
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
         self.keep_volume(cx);
+        self.keep_resume(cx);
         if self.alone && self.music_alone_draw(f, cx) {
             return;
         }
@@ -3761,6 +3779,15 @@ impl Program for Pages {
                         self.modes = m;
                     }
                     self.sleep = sleep_of(body);
+                    // a resumed song playing: the needle to where it was
+                    if let (Some((n, part)), Some(p)) = (self.resume_seek, playing_of(body))
+                        && p.n == n
+                    {
+                        self.resume_seek = None;
+                        if part > 0 {
+                            self.want = Some(Want::Seek(part));
+                        }
+                    }
                     let (n, at) = queue_of(body, &mut self.queue);
                     (self.qlen, self.qat) = (n, at);
                     // the volume's own line (R764), unless the pen holds

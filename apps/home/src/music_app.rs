@@ -1972,6 +1972,8 @@ impl Pages {
                 Some(Reply::Redraw)
             }
             Answer::Picked(Pick::Action(0)) => {
+                // stopped is back at the start: nothing to resume
+                self.resume = None;
                 self.want = Some(Want::Stop);
                 Some(Reply::Redraw)
             }
@@ -2065,6 +2067,56 @@ impl Pages {
             self.vol_dirty = true;
             self.vol_kept = None;
         }
+    }
+
+    /// R763's resume kept: the song playing and its second, written to the
+    /// store at a new song, a pause, and every 30 s played (a card's store
+    /// is written whole, so not at every answer); read once.
+    pub(crate) fn keep_resume(&mut self, cx: &Ctx) {
+        if !self.resume_read {
+            self.resume_read = true;
+            let mut b = [0u8; 7];
+            if rp_app::menu::load(cx, b"Music resume", &mut b) && b[0] == 1 {
+                let secs = u32::from_le_bytes([b[2], b[3], b[4], 0]);
+                self.resume = Some((b[1], secs, u16::from_le_bytes([b[5], b[6]])));
+                self.resume_kept = Some((b[1], secs));
+            }
+        }
+        let Some(p) = self.playing else { return };
+        let len = self
+            .lib
+            .songs
+            .get(usize::from(p.n))
+            .filter(|_| p.n < self.lib.n)
+            .map_or(0, |s| s.secs);
+        let due = match self.resume_kept {
+            Some((n, s)) => n != p.n || p.held || p.secs.abs_diff(s) >= 30,
+            None => true,
+        };
+        if !due || len == 0 || self.resume_kept == Some((p.n, p.secs)) {
+            return;
+        }
+        let s = p.secs.to_le_bytes();
+        let l = len.to_le_bytes();
+        let b = [1, p.n, s[0], s[1], s[2], l[0], l[1]];
+        if rp_app::menu::save(cx, b"Music resume", &b) {
+            self.resume_kept = Some((p.n, p.secs));
+            self.resume = Some((p.n, p.secs, len));
+        }
+    }
+
+    /// The kept song and its needle's part if it can resume: the card's
+    /// song of that number the same length (so the same song), its place
+    /// short of its last 5 s.
+    pub(crate) fn resume_ok(&self) -> Option<(u8, u16)> {
+        let (n, secs, len) = self.resume?;
+        let s = self
+            .lib
+            .songs
+            .get(usize::from(n))
+            .filter(|_| n < self.lib.n)?;
+        (s.secs == len && len > 0 && secs + 5 < u32::from(len))
+            .then(|| (n, (secs * 1000 / u32::from(len)) as u16))
     }
 
     /// The volume read from the store once, and kept when it changed (the
