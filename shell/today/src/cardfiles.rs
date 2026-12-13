@@ -899,9 +899,19 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
 /// music or its picture). The paths wait in `out`'s tail ([`LIST_MAX`]
 /// of them, 36 KB), the lines written from its start.
 ///
+/// A page at a time: the songs from `from`, [`LIB_PAGE`] of them, then a
+/// last line `+k` when song `k` is next (none: the list is done), so the
+/// loop that answers is never held long enough to starve a song playing
+/// or still the screen (a card of 250 songs read whole held it seconds).
+///
 /// # Errors
 /// The card not readable, or `out` too small to hold the paths.
-pub fn library<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<usize, &'static str> {
+pub fn library<D: BlockDevice>(
+    card: D,
+    start: u32,
+    from: usize,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
     const ONE: usize = PATH + 9;
     let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
         return Err("no room for the paths");
@@ -924,8 +934,9 @@ pub fn library<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<us
         count = k + 1;
     });
     let mut at = 0;
+    let end = count.min(from + LIB_PAGE);
     crate::cardread::with(|scratch| {
-        for k in 0..count {
+        for k in from.min(end)..end {
             let e = &room[k * ONE..(k + 1) * ONE];
             let len = usize::from(e[PATH]);
             let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
@@ -989,8 +1000,22 @@ pub fn library<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<us
             at += n;
         }
     });
+    if end < count {
+        let mut num = [0u8; 10];
+        let d = dec(end as u32, &mut num);
+        if let Some(o) = out.get_mut(at..at + d.len() + 2) {
+            o[0] = b'+';
+            o[1..=d.len()].copy_from_slice(d);
+            o[d.len() + 1] = b'\n';
+            at += d.len() + 2;
+        }
+    }
     Ok(at)
 }
+
+/// The songs a library page reads ([`library`]): about 8 x 5 small card
+/// reads, tens of milliseconds.
+pub const LIB_PAGE: usize = 8;
 
 /// `v` in decimal into `b`: the digits.
 fn dec(v: u32, b: &mut [u8; 10]) -> &[u8] {
@@ -2041,6 +2066,17 @@ mod tests {
     /// numbered past 99.
     #[test]
     fn a_library_of_hundreds_is_listed_whole() {
+        // (and its library comes in pages, each naming the next)
+        let names: Vec<String> = (0..20).map(|i| format!("P{i:03}.MP3")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
+        let (mut card, start) = card_of(&files);
+        let mut out = vec![0u8; 64 * 1024];
+        let n = library(&mut card, start, 0, &mut out).unwrap();
+        let page = text(&out[..n]);
+        assert_eq!(page.lines().count(), LIB_PAGE + 1, "{page}");
+        assert_eq!(page.lines().last(), Some("+8"));
+        let n = library(&mut card, start, 16, &mut out).unwrap();
+        assert_eq!(text(&out[..n]).lines().count(), 4, "the last page has no next");
         let names: Vec<String> = (0..120).map(|i| format!("S{i:03}.MP3")).collect();
         let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
         let (mut card, start) = card_of(&files);
@@ -2089,7 +2125,7 @@ mod tests {
             .unwrap();
         }
         let mut out = vec![0u8; 256 * 1024];
-        let n = library(&mut card, start, &mut out).unwrap();
+        let n = library(&mut card, start, 0, &mut out).unwrap();
         let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert_eq!(lines[0], "0|Pipe   Song|Fixture Band|Low|3|3");
@@ -2097,6 +2133,10 @@ mod tests {
         assert_eq!(lines[1], "1|Tone|||0|0");
         assert_eq!(lines[2], "2|Wave|||0|0");
         // too small to hold the paths: said, never a short list
-        assert!(library(&mut card, start, &mut out[..1024]).is_err());
+        assert!(library(&mut card, start, 0, &mut out[..1024]).is_err());
+        // a page at a time: from song 1, and past the end nothing
+        let n = library(&mut card, start, 1, &mut out).unwrap();
+        assert!(text(&out[..n]).starts_with("1|Tone|"));
+        assert_eq!(library(&mut card, start, 9, &mut out), Ok(0));
     }
 }

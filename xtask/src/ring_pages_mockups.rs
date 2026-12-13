@@ -23,6 +23,36 @@ const TODAY: i32 = 19_723;
 
 /// Sample lists the card would name (`n|name` lines).
 const MUSIC: &[u8] = b"0|Blue Monday.mp3\n1|Bizarre Love Triangle.mp3\n2|Enjoy the Silence.mp3\n3|Just Like Heaven.mp3\n4|Personal Jesus.mp3\n5|Temptation.mp3\n";
+/// The Music app's library as `CARDLIB` reads it (R756): the six songs of
+/// [`MUSIC`] first, with their albums and lengths, then more of the same
+/// albums.
+const LIBRARY: &[u8] = b"0|Blue Monday|New Order|Power, Corruption & Lies|0|448\n\
+1|Bizarre Love Triangle|New Order|Brotherhood|10|262\n\
+2|Enjoy the Silence|Depeche Mode|Violator|6|373\n\
+3|Just Like Heaven|The Cure|Kiss Me, Kiss Me, Kiss Me|7|212\n\
+4|Personal Jesus|Depeche Mode|Violator|2|296\n\
+5|Temptation|New Order|Substance|8|419\n\
+6|World in My Eyes|Depeche Mode|Violator|1|266\n\
+7|Sweetest Perfection|Depeche Mode|Violator|3|283\n\
+8|Halo|Depeche Mode|Violator|4|270\n\
+9|Waiting for the Night|Depeche Mode|Violator|5|367\n\
+10|Policy of Truth|Depeche Mode|Violator|7|295\n\
+11|Blue Dress|Depeche Mode|Violator|8|341\n\
+12|Clean|Depeche Mode|Violator|9|328\n\
+13|Age of Consent|New Order|Power, Corruption & Lies|1|315\n\
+14|Your Silent Face|New Order|Power, Corruption & Lies|3|360\n\
+15|Leave Me Alone|New Order|Power, Corruption & Lies|8|281\n\
+16|Why Can't I Be You?|The Cure|Kiss Me, Kiss Me, Kiss Me|5|191\n\
+17|Catch|The Cure|Kiss Me, Kiss Me, Kiss Me|4|163\n\
+18|Hot Hot Hot!!!|The Cure|Kiss Me, Kiss Me, Kiss Me|9|212\n\
+19|Paradise|New Order|Brotherhood|1|231\n\
+20|Weirdo|New Order|Brotherhood|2|233\n\
+21|True Faith|New Order|Substance|11|355\n\
+22|Ceremony|New Order|Substance|1|263\n\
+23|1963|New Order|Substance|12|333\n";
+/// The player's state in the mock-ups: the third song 1:42 in, shuffle
+/// off, repeat all, the album's songs queued from it.
+const PLAYER: &[u8] = b"P 2 102 230 dbc9a865 0 1 373\nQ 0 0206070809040a0b0c\n";
 const VIDEOS: &[u8] = b"0|Trip to the coast.mp4\n1|Birthday.mp4\n2|Snow day.mp4\n3|Concert.avi\n";
 
 /// The local pictures standing in for the card's (none in the repository).
@@ -111,7 +141,10 @@ fn answer_card(s: &mut rp_shell::Shell) {
             }
             // The player with the list's third song out and playing, 1:42
             // in (the mock-up's still), and what that song says of itself.
-            b"CARDPLAY" => s.card_answer(true, b"P 2 102 230 dbc9a865\n"),
+            b"CARDPLAY" => s.card_answer(true, PLAYER),
+            // the whole library on its first page (24 songs past one page
+            // of eight in the OS: the mock-up's card answers it at once)
+            b"CARDLIB" => s.card_answer(true, if words == b"0" { LIBRARY } else { b"" }),
             b"CARDSONG" => {
                 s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n0 - -\n")
             }
@@ -273,7 +306,47 @@ pub fn mocks() -> Vec<Mock> {
             });
         }
     }
+    music_app_mocks(&mut all);
     all
+}
+
+/// R756: the full-screen Music app, every tab and an album's page, in
+/// both looks.
+fn music_app_mocks(all: &mut Vec<Mock>) {
+    use rp_app_home::Tab;
+    let shots: [(&str, Option<Tab>, &str); 5] = [
+        ("now", Some(Tab::Now), "R756, Music app: Now Playing, the deck whole, shuffle and repeat, UP NEXT from the OS's queue"),
+        ("songs", Some(Tab::Songs), "R756, Music app: Songs by title in letter groups, the letters down the side, the mini player"),
+        ("albums", Some(Tab::Albums), "R756, Music app: Albums as sleeves three across"),
+        ("artists", Some(Tab::Artists), "R756, Music app: Artists, each with its albums and songs counted"),
+        ("album", None, "R756, Music app: an album's page, PLAY and SHUFFLE, its songs by track"),
+    ];
+    for (suffix, look) in [
+        ("", rp_weather::settings::Appearance::Light),
+        ("-dark", rp_weather::settings::Appearance::Dark),
+    ] {
+        for (key, tab, what) in shots {
+            all.push(Mock {
+                name: Box::leak(format!("r756-music-app-{key}{suffix}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    s.set_appearance(look);
+                    crate::emu::empty_organiser(s);
+                    s.give_pics(crate::emu::preview_pics());
+                    let p = Box::leak(Box::new(Pages::opened(
+                        System::DEFAULT,
+                        rp_app::INTENT_PAGE + rp_app_home::MUSIC,
+                    )));
+                    match tab {
+                        Some(t) => p.show_music_app(t, LIBRARY, PLAYER),
+                        None => p.show_music_album(LIBRARY, PLAYER, b"Violator"),
+                    }
+                    s.open_program(p);
+                    answer_card(s);
+                }),
+            });
+        }
+    }
 }
 
 /// The radios as a mock-up's OS tells them: both on, Home joined, a

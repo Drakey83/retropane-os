@@ -185,7 +185,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -236,6 +236,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
     // The transport's pill of black glass, painted as the mock-up paints
     // it (R755), one 32-bit picture (62 KB).
     (MUSIC_BAR.0, MUSIC_BAR.1, 1),
+    // The Music app's album covers (R756): a screenful of Albums, three
+    // across and three down, and a spare, at 16 bits two pixels a word
+    // (`Cmd::Pic16`): 320 KB of the pool while Home is up, a screenful
+    // 288 KB, under the 2700G's 384 KiB picture cache.
+    (MUSIC_ALBUM / 2, MUSIC_ALBUM, 10),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.
@@ -251,6 +256,8 @@ pub const MUSIC_DISC: u16 = 168;
 /// The black-glass Music page's sleeve (and the cover on it), a side, in
 /// pixels; its laminate's layers are 16 wider and taller (the shadow).
 pub const MUSIC_SLEEVE: u16 = 176;
+/// An album's cover in the Music app's Albums (R756), square.
+pub const MUSIC_ALBUM: u16 = 128;
 
 /// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
 /// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.
@@ -907,8 +914,10 @@ pub fn clipped_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
             Cmd::Fill { r, color } if color >> 24 == 0xFF && r.w >= 40 && r.h >= 40 => Some(r),
             _ => None,
         };
-        if let Some(r) = shape {
-            if nb < boxes.len() {
+        // a shape as drawn: cut by its clip (a card under a list's window
+        // ends at the window, R756), none where the clip hides it all
+        if let Some(r) = shape.map(|r| r.intersect(&clip)) {
+            if nb < boxes.len() && !r.is_empty() {
                 boxes[nb] = r;
                 nb += 1;
             }

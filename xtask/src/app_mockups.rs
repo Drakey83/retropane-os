@@ -2791,6 +2791,57 @@ mod pages_glass {
 }
 
 #[cfg(test)]
+mod music_app_glass {
+    /// R756: every tab of the full-screen Music app keeps its glass in the
+    /// 3D compose at every D-pad scroll, with a library of 120 songs (the
+    /// lists, the letter rail, the mini player, the foot tabs).
+    #[test]
+    fn every_music_app_tab_composes_with_its_glass_at_every_scroll() {
+        use rp_app::Program;
+        use rp_draw::Frame;
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
+        let cx = super::mock_ctx();
+        let mut lib = std::vec::Vec::new();
+        for k in 0..120u32 {
+            let letter = char::from(b'A' + (k % 26) as u8);
+            lib.extend_from_slice(
+                std::format!("{k}|{letter} song {k}|Artist {}|Album {}|{}|{}\n", k % 7, k % 11, k / 11 + 1, 100 + k)
+                    .as_bytes(),
+            );
+        }
+        let player = b"P 3 40 200 13579bdf 1 1 220\nQ 3 00010203040506070809\n";
+        for tab in rp_app_home::music_app_tabs() {
+            let mut p = Box::new(rp_app_home::Pages::opened(
+                rp_app::system::System::DEFAULT,
+                rp_app::INTENT_PAGE + rp_app_home::MUSIC,
+            ));
+            p.show_music_app(tab, &lib, player);
+            let mut f = Box::new(Frame::new());
+            let mut steps = 0;
+            for k in 0..80 {
+                f.clear();
+                p.draw(&mut f, &cx);
+                assert!(!f.overflowed(), "{tab:?}: the frame overflowed (step {k})");
+                let Some((win, off)) = f.moving() else {
+                    break;
+                };
+                steps += 1;
+                let area = area_of(win).expect("an area");
+                let mut out = [Piece::default(); LITS];
+                assert!(
+                    lit_pieces(&f, area, &mut out).is_ok(),
+                    "{tab:?} at scroll {off} (step {k})"
+                );
+                p.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
+            }
+            // the lists scrolled (Now Playing fits its screen)
+            assert!(steps > 0, "{tab:?}: no moving list");
+            std::eprintln!("{tab:?}: {steps} steps");
+        }
+    }
+}
+
+#[cfg(test)]
 mod wireless_glass {
     /// R702 (kit os-0018, 2026-12-11: Wireless scrolled at 8-20 fps, its
     /// list by the 2D path for "glass", reason 9, 1,463 rows drawn a

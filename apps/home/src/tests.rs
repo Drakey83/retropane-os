@@ -394,7 +394,17 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"state"[..]));
     p.net_answer(true, b"S\n", &cx);
-    assert!(p.card_ask().is_none(), "nothing more on Music");
+    // then the Music app's library (R756), a page at a time; past the
+    // deck's art, which this test's frame has no picture store for
+    while let Some(a) = p.card_ask() {
+        if a.what == b"CARDPACK" {
+            p.net_answer(false, b"", &cx);
+            continue;
+        }
+        assert_eq!((a.what, a.arg.get()), (&b"CARDLIB"[..], &b"0"[..]));
+        p.net_answer(true, b"0|First|A|B|1|60\n1|Second|C|D|1|61\n", &cx);
+    }
+    assert_eq!(p.lib.n, 2);
     let f = draw_in(&mut p, &cx);
     assert!(
         texts(&f).contains(&b"Ready: tap Play".to_vec()),
@@ -422,37 +432,19 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
         2,
         "the card and the list"
     );
-    // Pause; Back 12 s in plays the song again from its start (R755: as
-    // every modern player), Back at its start goes to the one before, and
-    // Back on the first song starts it over.
+    // Pause; Back and Next are the OS's queue's words (R756): the queue
+    // knows the order (the app's list, shuffled or not, repeat as set) and
+    // the OS restarts a song past its first three seconds (rp_today::queue).
     tap_on(&mut p, Hit::Player(1));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"pause");
     p.net_answer(true, b"H 1 12 80\n", &cx);
     assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Paused".to_vec()));
     tap_on(&mut p, Hit::Player(0));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"1", "the song again");
-    p.net_answer(true, b"P 1 0 0\n", &cx);
-    tap_on(&mut p, Hit::Player(0));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the one before");
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"back");
     p.net_answer(true, b"P 0 0 0\n", &cx);
     says_nothing(&mut p, b"0");
-    tap_on(&mut p, Hit::Player(0));
-    assert_eq!(
-        p.card_ask().unwrap().arg.get(),
-        b"0",
-        "the first starts over"
-    );
-    p.net_answer(true, b"P 0 0 0\n", &cx);
     tap_on(&mut p, Hit::Player(2));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"1");
-    p.net_answer(true, b"P 1 0 0\n", &cx);
-    says_nothing(&mut p, b"1");
-    tap_on(&mut p, Hit::Player(2));
-    assert_eq!(
-        p.card_ask().unwrap().arg.get(),
-        b"0",
-        "the last on to the first"
-    );
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"next");
     p.net_answer(true, b"P 0 0 0\n", &cx);
     // The player gone: nothing plays; the first song shown cued for Play.
     tap_on(&mut p, Hit::File(0));
@@ -472,6 +464,8 @@ fn music_playing(cx: &Ctx, n: u8) -> Box<Pages> {
     assert_eq!(a.what, b"CARDPLAY");
     let state = format!("P {n} 3 10\n");
     p.net_answer(true, state.as_bytes(), cx);
+    // the Music app's library, as read (R756)
+    p.lib.add(0, b"0|one|A|B|1|60\n1|two|A|B|2|60\n");
     p
 }
 
@@ -1241,5 +1235,359 @@ fn the_transport_is_the_painted_glass_and_nothing_translucent_fills_over_it() {
         if !matches!(*c, Cmd::Panel { .. } | Cmd::Clip { .. }) {
             drawn.push(c.bounds(&f));
         }
+    }
+}
+
+// ---- the full-screen Music app (R756) ----
+
+/// A library of `n` songs, titled by letters round the alphabet, two
+/// albums each of two artists.
+fn library(n: u8) -> Vec<u8> {
+    let mut b = Vec::new();
+    for k in 0..n {
+        let letter = (b'A' + k % 26) as char;
+        b.extend_from_slice(
+            format!(
+                "{k}|{letter} song {k}|Artist {}|Album {}|{}|{}\n",
+                k % 2,
+                k % 4,
+                k / 4 + 1,
+                60 + u32::from(k)
+            )
+            .as_bytes(),
+        );
+    }
+    b
+}
+
+/// Music playing song 0, its library read, the app opened from the record
+/// and settled.
+fn music_app(cx: &Ctx) -> Box<Pages> {
+    let mut p = music_playing(cx, 0);
+    p.lib.add(0, &library(40));
+    assert!(matches!(tap_on(&mut p, Hit::Full), Reply::Animate));
+    p.event(Event::Tick, &ctx(1000));
+    draw(&mut p);
+    assert!(p.opening.is_none());
+    p
+}
+
+#[test]
+fn the_record_opens_the_app_by_a_growing_window_and_back_closes_it() {
+    let cx = ctx(0);
+    let mut p = music_playing(&cx, 0);
+    p.lib.add(0, &library(40));
+    tap_on(&mut p, Hit::Full);
+    assert_eq!(p.music_app(), Some(Tab::Now));
+    // half-way: the app drawn through a window between the deck and the
+    // screen, the page round it
+    let f = draw_in(&mut p, &ctx(170));
+    let windows: Vec<Rect> = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Clip { r } => Some(*r),
+            _ => None,
+        })
+        .filter(|r| r.w > 448 && r.w < W && r.h > 300 && r.h < 600)
+        .collect();
+    assert!(!windows.is_empty(), "no window part-way");
+    assert!(matches!(p.event(Event::Tick, &ctx(170)), Reply::Animate));
+    p.event(Event::Tick, &ctx(1000));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"UP NEXT".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Now Playing".to_vec()));
+    assert_eq!(p.softkeys(), ("Back", "Songs"));
+    // Back on Now Playing closes it, by the window shrinking
+    key(&mut p, Key::SoftLeft);
+    assert!(p.opening.is_some_and(|o| o.1));
+    p.event(Event::Tick, &ctx(5000));
+    assert_eq!(p.music_app(), None);
+    assert_eq!(p.page(), MUSIC);
+}
+
+#[test]
+fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    key(&mut p, Key::SoftRight);
+    assert_eq!(p.music_app(), Some(Tab::Songs));
+    // the right softkey round the library's tabs
+    assert_eq!(p.softkeys(), ("Now Playing", "Albums"));
+    key(&mut p, Key::SoftRight);
+    assert_eq!(p.music_app(), Some(Tab::Albums));
+    key(&mut p, Key::SoftRight);
+    assert_eq!(p.music_app(), Some(Tab::Artists));
+    key(&mut p, Key::SoftRight);
+    assert_eq!(p.music_app(), Some(Tab::Songs));
+    swipe(&mut p, 400, 100);
+    assert_eq!(p.music_app(), Some(Tab::Albums));
+    swipe(&mut p, 100, 400);
+    assert_eq!(p.music_app(), Some(Tab::Songs));
+    let r = p.spot(Hit::Tab(3)).expect("the foot tab");
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    assert_eq!(p.music_app(), Some(Tab::Artists));
+    // Back from a library tab: Now Playing, never out of the app
+    key(&mut p, Key::SoftLeft);
+    assert_eq!(p.music_app(), Some(Tab::Now));
+    // the D-pad past the last target on the right: the tab beside
+    for _ in 0..40 {
+        if p.music_app() != Some(Tab::Now) {
+            break;
+        }
+        key(&mut p, Key::Right);
+    }
+    assert_eq!(p.music_app(), Some(Tab::Songs));
+}
+
+#[test]
+fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    key(&mut p, Key::SoftRight);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"40 songs".to_vec()), "{t:?}");
+    // songs in letter groups by title: "A song 0" and "A song 26" first
+    let s = p.lib.by_title[1];
+    tap_on(&mut p, Hit::Song(s));
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDQUEUE");
+    assert_eq!(a.arg.get(), format!("{s} 80").as_bytes());
+    let mut body = vec![0u8; 100];
+    let n = p.net_body(0, &mut body, &cx);
+    assert_eq!(n, 80);
+    let order: Vec<u8> = body[..n].chunks(2).map(|c| c[0]).collect();
+    assert_eq!(order, p.lib.by_title[..40].to_vec());
+    // each song's artist beside it, for the shuffle's spread
+    assert!(
+        body[..n]
+            .chunks(2)
+            .all(|c| c[1] == p.lib.songs[usize::from(c[0])].artist)
+    );
+}
+
+#[test]
+fn the_letters_jump_to_their_group_by_pen_and_d_pad() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    key(&mut p, Key::SoftRight);
+    let r = p.rail.find(Hit::Letter(b'M')).expect("the rail");
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    let y = p.letter_y(b'M').unwrap();
+    assert_eq!(p.list.offset(), i32::from(y).min(p.list.offset().max(0)));
+    assert!(p.list.offset() > 0);
+    // the D-pad's right: the next letter's group
+    let before = p.list.offset();
+    key(&mut p, Key::Right);
+    assert!(
+        p.list.offset() > before,
+        "{} after {before}",
+        p.list.offset()
+    );
+    key(&mut p, Key::Left);
+    assert_eq!(p.list.offset(), before);
+    // no title under '#': nowhere to jump
+    assert_eq!(p.letter_y(b'#'), None);
+}
+
+#[test]
+fn the_needle_seeks_by_tap_drag_and_d_pad() {
+    let mut p = music_app(&ctx(0));
+    // the black-glass deck (its seek bar is the deck's)
+    let cx = ctx_full(0, Some(pics()), None);
+    give_art(&mut p, &cx);
+    draw_in(&mut p, &cx);
+    let g = super::seek_groove();
+    let r = p.spot(Hit::Seek).expect("the seek bar");
+    let y = r.y + r.h / 2;
+    p.event(
+        Event::PenDown {
+            x: g.x + g.w / 2,
+            y,
+        },
+        &ctx(0),
+    );
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"seek 500");
+    p.net_answer(true, b"P 0 30 500\n", &cx);
+    p.event(
+        Event::PenMove {
+            x: g.x + g.w / 4,
+            y,
+        },
+        &ctx(20),
+    );
+    p.event(
+        Event::PenUp {
+            x: g.x + g.w / 4,
+            y,
+        },
+        &ctx(40),
+    );
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"seek 250");
+    p.net_answer(true, b"P 0 15 250\n", &cx);
+    // focused, the D-pad steps it 5%
+    p.fsel = Some(Hit::Seek);
+    key(&mut p, Key::Right);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"seek 300");
+}
+
+#[test]
+fn up_next_shows_the_os_s_queue_and_the_modes_its_keys() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 2 3 10 00000000 1 2 70\nQ 1 000203\n", &cx);
+    assert_eq!((p.qlen, p.qat, p.modes), (3, 1, (true, 2)));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"D song 3".to_vec()), "{t:?}");
+    assert!(!t.contains(&b"A song 0".to_vec()), "played already");
+    assert!(t.contains(&b"SHUFFLE ON".to_vec()) && t.contains(&b"REPEAT ONE".to_vec()));
+    tap_on(&mut p, Hit::Repeat);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"repeat off");
+    p.net_answer(true, b"P 2 3 10 00000000 1 0 70\nQ 1 000203\n", &cx);
+    tap_on(&mut p, Hit::Shuffle);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"shuffle off");
+    p.net_answer(true, b"P 2 3 10 00000000 0 0 70\nQ 1 000203\n", &cx);
+    tap_on(&mut p, Hit::Queue(3));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"3");
+}
+
+#[test]
+fn an_album_plays_by_track_and_its_shuffle_turns_shuffle_on() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    let r = p.spot(Hit::Tab(2)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"4 albums".to_vec()), "{t:?}");
+    let al = p.lib.album_order[0];
+    tap_on(&mut p, Hit::Album(al));
+    assert_eq!(p.softkeys().0, "Albums");
+    tap_on(&mut p, Hit::ShuffleAll);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDQUEUE");
+    let mut body = vec![0u8; 100];
+    let n = p.net_body(0, &mut body, &cx);
+    let order: Vec<u8> = body[..n].chunks(2).map(|c| c[0]).collect();
+    let tracks: Vec<u8> = order
+        .iter()
+        .map(|&s| p.lib.songs[usize::from(s)].track)
+        .collect();
+    assert!(tracks.windows(2).all(|w| w[0] <= w[1]), "{tracks:?}");
+    p.net_answer(true, b"P 0 0 0\n", &cx);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"shuffle on");
+    p.net_answer(true, b"P 0 0 0 00000000 1 0 60\n", &cx);
+    assert_eq!(p.modes.0, true);
+    // Back: the albums again
+    key(&mut p, Key::SoftLeft);
+    assert_eq!((p.music_app(), p.detail), (Some(Tab::Albums), None));
+}
+
+/// Every target of every tab of the app is reached by the D-pad.
+#[test]
+fn every_app_target_is_reached_by_the_d_pad() {
+    let cx = ctx(0);
+    for tab in 0..4u8 {
+        let mut base = music_app(&cx);
+        let r = base.spot(Hit::Tab(tab)).unwrap();
+        tap(&mut base, r.x + r.w / 2, r.y + r.h / 2);
+        let all: Vec<Hit> = base
+            .spots
+            .rects()
+            .filter(|r| base.screen(*r).is_some_and(|s| s.h == r.h))
+            .filter_map(|r| base.spots.at(r.x + r.w / 2, r.y + r.h / 2))
+            .collect();
+        let mut seen = vec![];
+        let mut todo = vec![None::<Hit>];
+        while let Some(from) = todo.pop() {
+            for k in [Key::Down, Key::Up, Key::Left, Key::Right] {
+                let mut q = music_app(&cx);
+                let r = q.spot(Hit::Tab(tab)).unwrap();
+                tap(&mut q, r.x + r.w / 2, r.y + r.h / 2);
+                q.fsel = from;
+                if let Some(h) = from
+                    && let Some(r) = q.spots.find(h)
+                {
+                    q.list
+                        .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+                }
+                draw(&mut q);
+                key(&mut q, k);
+                if q.music_app() != base.music_app() {
+                    continue;
+                }
+                if let Some(h) = q.focus()
+                    && !seen.contains(&h)
+                {
+                    seen.push(h);
+                    todo.push(Some(h));
+                }
+            }
+        }
+        for h in all {
+            assert!(seen.contains(&h), "tab {tab}: {h:?} not reached");
+        }
+    }
+}
+
+/// R756: Albums reads the covers on the screen, each from its album's
+/// first song by track, into slots of its own; an album with none keeps
+/// its made sleeve and is not asked again; off the screen, a slot is
+/// given back for the ones that come on.
+#[test]
+fn albums_read_their_covers_from_their_first_songs() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&ctx(0));
+    while p.card_ask().is_some() {
+        p.net_answer(false, b"", &cx);
+    }
+    let r = p.spot(Hit::Tab(2)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    draw_in(&mut p, &cx);
+    // the first album on the screen: its cover from its track 1
+    let al = p.lib.album_order[0];
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDCOVER");
+    let first = p.lib.album_first(al);
+    assert_eq!(p.lib.songs[usize::from(first)].track, 1);
+    assert_eq!(a.arg.get(), format!("{first} 0").as_bytes());
+    // it has none: the made sleeve stays, and it is not asked again
+    p.net_answer(false, b"", &cx);
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().unwrap();
+    assert_ne!(a.arg.get(), format!("{first} 0").as_bytes());
+    // the next has one: read whole, drawn as its picture
+    let al2 = p.asking.map(|a| match a {
+        Ask::Sleeve(_, al) => al,
+        _ => panic!("{a:?}"),
+    });
+    feed_answer(&mut p, &cx, COVER_JPEG);
+    let f = draw_in(&mut p, &cx);
+    let pic = p.sleeve_pic_for(al2.unwrap()).expect("kept");
+    assert_eq!((pic.w, pic.h), (kit::MUSIC_ALBUM / 2, kit::MUSIC_ALBUM));
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { pic: q, .. } if *q == pic))
+    );
+}
+
+/// The pieces of `file` answered for the cover ask in flight, from the
+/// offsets the page asks, until it is read.
+fn feed_answer(p: &mut Pages, cx: &Ctx, file: &[u8]) {
+    let mut at = 0usize;
+    loop {
+        let end = (at + 4096).min(file.len());
+        let mut body = (file.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&file[at..end]);
+        p.net_answer(true, &body, cx);
+        if !p.started {
+            break;
+        }
+        let a = p.card_ask().expect("the read goes on");
+        assert_eq!(a.what, b"CARDCOVER");
+        let arg = a.arg.get();
+        at = core::str::from_utf8(arg.rsplit(|c| *c == b' ').next().unwrap())
+            .unwrap()
+            .parse()
+            .unwrap();
     }
 }

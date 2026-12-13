@@ -306,6 +306,28 @@ fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
     ));
 }
 
+/// R756: the fill guard counts only what a command can touch, its rect
+/// cut by its clip: a fill in one window over what another window hid is
+/// over nothing; in the same window it is caught.
+#[test]
+fn the_fill_guard_counts_what_each_clip_lets_be_drawn() {
+    let below = Rect::new(0, 400, 480, 240);
+    let window = Rect::new(0, 0, 480, 400);
+    let mut f = Frame::new();
+    f.push(Cmd::Clip { r: below });
+    // drawn in the lower window, partly where the fill will be (clipped off)
+    f.push(Cmd::Fill { r: Rect::new(20, 100, 40, 400), color: 0xFF11_2233 });
+    f.push(Cmd::Clip { r: window });
+    f.push(Cmd::Fill { r: Rect::new(0, 0, 480, 640), color: 0x5800_0000 });
+    assert_eq!(f.fill_over_drawn(), None);
+    // the same, both in one window: caught
+    let mut g = Frame::new();
+    g.push(Cmd::Fill { r: Rect::new(20, 100, 40, 400), color: 0xFF11_2233 });
+    g.push(Cmd::Fill { r: Rect::new(0, 0, 480, 640), color: 0x5800_0000 });
+    assert!(g.fill_over_drawn().is_some());
+    audit_allow_fills();
+}
+
 static CUT_CORNER: Image = Image {
     w: 6,
     h: 6,

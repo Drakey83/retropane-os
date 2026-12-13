@@ -1160,7 +1160,15 @@ pub const BUDGETS: &[Budget] = &[
         // the speaker road (the song through the I2S ring under DMA) and
         // the notification light put out with both radios off;
         // 1,783,756 B measured before the light (+1.8 KB).
-        max_load: 1745 * 1024,
+        // 1790 KiB on 2026-12-13 (R758, R756, Claude's call, the owner's
+        // delegation 2026-11-30; his "give it some modern codecs and make
+        // it work well with modern files" and "music player isnt opening in
+        // a fullscreen app"): rp-flac (frames, subframes, Rice residuals,
+        // CRC-8/16), WAV's PCM at 8 to 32 bits, the FLAC and WAV tags, each
+        // song's length, seek, the OS's queue (shuffle, repeat), the paged
+        // library answer, and the Home program's Music app (its pages,
+        // library and queue); 1,831,992 B measured (+48.2 KB).
+        max_load: 1790 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1288,7 +1296,15 @@ pub const BUDGETS: &[Budget] = &[
         // slot (the decoder's state, 22 KB: two channels' overlap, spectrum
         // and synthesis history, the bit reservoir; the file's 8 KiB
         // window; one frame's samples); 416,856 B measured (+32.4 KB).
-        max_zero: 408 * 1024,
+        // 582 KiB on 2026-12-13 (R758, Claude's call, the owner's
+        // delegation 2026-11-30; his "modern codecs ... modern files"):
+        // FLAC's block, two channels of 16,384 32-bit samples (the subset's
+        // largest block, 128 KiB), and the window 8 -> 64 KiB so a hi-res
+        // frame is held whole; 595,544 B measured (+178 KB). Tonight's
+        // codecs (R719, R758) share one decoder memory, the largest's size,
+        // and FLAC's second channel is streamed onto the first in place
+        // (64 KiB back): this budget comes down with them.
+        max_zero: 582 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

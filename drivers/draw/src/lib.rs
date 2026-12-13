@@ -1329,6 +1329,19 @@ impl Frame {
 
     fn fill_over_drawn_at(&self) -> Option<(usize, Rect, Rect)> {
         let cmds: &[Option<Cmd>] = self.cmds.get(..self.n).unwrap_or(&[]);
+        // What each command can touch: its rect cut by the clip it is drawn
+        // under (a `Clip`'s or a moving list's window), as the renderers
+        // draw it; a command a clip hides is under nothing and over nothing
+        // (R756: the Music app's reveal draws the page and the app in
+        // separate windows of one frame).
+        let mut clip = Rect::new(0, 0, u16::MAX, u16::MAX);
+        let mut clips = [clip; MAX_CMDS];
+        for (k, c) in cmds.iter().enumerate() {
+            if let Some(Cmd::Clip { r } | Cmd::Moving { r, .. }) = *c {
+                clip = r;
+            }
+            clips[k] = clip;
+        }
         for (i, c) in cmds.iter().enumerate() {
             let Some(Cmd::Fill { r, color }) = *c else {
                 continue;
@@ -1337,7 +1350,9 @@ impl Frame {
             if color >> 24 >= 0xF0 || color >> 24 == 0 {
                 continue;
             }
-            for d in cmds[..i].iter().flatten() {
+            let shown = r.intersect(&clips[i]);
+            for (k, d) in cmds[..i].iter().enumerate() {
+                let Some(d) = d else { continue };
                 let under = match *d {
                     Cmd::Panel { .. }
                     | Cmd::Clip { .. }
@@ -1348,7 +1363,7 @@ impl Frame {
                     Cmd::Fill { color: c2, .. } if c2 == color => continue,
                     _ => d.bounds(self),
                 };
-                let o = under.intersect(&r);
+                let o = under.intersect(&clips[k]).intersect(&shown);
                 if o.w > 0 && o.h > 0 {
                     return Some((i, r, under));
                 }

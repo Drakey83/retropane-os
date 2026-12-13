@@ -1,0 +1,1612 @@
+//! The full-screen Music app (R756, the owner, kit os-0025: "the music
+//! play should open up like an expanded music app with more funtionality,
+//! like how the today card open to the weather app ... but it should also
+//! be able to be contrlled by the music card too like a widget"): opened
+//! from the Music page's record, the page staying the widget that controls
+//! the same player.
+//!
+//! Iterate, don't imitate (rule 0; docs/design/music-rule0.md):
+//! - **Windows Media Player Mobile** had Now Playing and a Library five
+//!   menus deep (Library > My Music > Artists > artist > album), its queue
+//!   a separate "Now Playing" playlist screen, no seek bar you could drag
+//!   with a finger, no shuffle that spread artists, and it read the card's
+//!   tags a file at a time on first run (minutes for a big card). The iPod
+//!   added the letter rail; Android and iOS put Now Playing one tap from
+//!   every list. **Ours**: the library is one answer the OS reads in a
+//!   single walk of the card (title, artist, album, track, length of every
+//!   song), so Songs, Albums and Artists sort and group at once, sorted as
+//!   a person reads them ("The Cure" under C); four foot tabs as every
+//!   RetroPane app has, Now Playing first with what plays next under the
+//!   deck, a mini player over every list; the letters down the edge jump
+//!   (a tap, a drag, or the D-pad's left and right a letter at a time); the
+//!   needle's bar seeks by a tap, a drag or the D-pad.
+//! - **The queue is the OS's**, so the next song plays with the app closed
+//!   (WMP Mobile's stopped when its program was closed by the memory
+//!   manager); shuffle spreads each artist across it
+//!   (`rp_today::queue`).
+//! - **Opening**: from the record, as Weather opens from Today's card: a
+//!   window grows from the deck to the screen with the app in place
+//!   behind it (revealed, not scaled), smoothstep from rest, 320 ms; the
+//!   deck is the same picture in both, so the eye follows it across.
+
+use super::{
+    Argb, Cmd, Ctx, Frame, Got, Hit, KeyState, MARGIN, Pages, Rect, TEXT, Text, VIEW, W, WIDE,
+    Want, clock_of, join, kit, num,
+};
+use crate::{Ask, FILES, Pic, Thumb};
+use rp_app::kit::DIM;
+
+/// The app's tabs, along the foot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    /// The deck whole and what plays next.
+    Now,
+    /// Every song by title.
+    Songs,
+    /// Every album as a sleeve.
+    Albums,
+    /// Every artist.
+    Artists,
+}
+
+/// The tabs in order, and their words.
+pub const TABS: [Tab; 4] = [Tab::Now, Tab::Songs, Tab::Albums, Tab::Artists];
+const TAB_WORDS: [&[u8]; 4] = [b"Now Playing", b"Songs", b"Albums", b"Artists"];
+
+/// A list opened from Albums or Artists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Detail {
+    Album(u8),
+    Artist(u8),
+}
+
+/// How long the app takes to open or close from the record (Weather's
+/// Reveal: smoothstep, from rest).
+pub const OPEN_MS: u32 = 320;
+
+/// An album with songs by more than one artist.
+const VARIOUS: u8 = u8::MAX;
+
+/// A song as the library knows it.
+#[derive(Clone, Copy)]
+pub struct LibSong {
+    pub title: Text<40>,
+    pub album: u8,
+    pub artist: u8,
+    pub track: u8,
+    pub secs: u16,
+}
+
+impl LibSong {
+    const EMPTY: Self = Self {
+        title: Text::EMPTY,
+        album: 0,
+        artist: 0,
+        track: 0,
+        secs: 0,
+    };
+}
+
+/// An album or an artist: its name, its songs, and (an album) its artist
+/// or (an artist) how many albums.
+#[derive(Clone, Copy)]
+pub struct Group {
+    pub name: Text<40>,
+    pub songs: u8,
+    pub other: u8,
+}
+
+impl Group {
+    const EMPTY: Self = Self {
+        name: Text::EMPTY,
+        songs: 0,
+        other: 0,
+    };
+}
+
+/// The card's songs, grouped and sorted (`CARDLIB`'s answer).
+pub struct Library {
+    pub got: Got,
+    /// The song the next page starts at (0: the list is whole).
+    pub next: u8,
+    pub n: u8,
+    pub songs: [LibSong; FILES],
+    pub albums: [Group; FILES],
+    pub na: u8,
+    pub artists: [Group; FILES],
+    pub nr: u8,
+    /// Song numbers by title; albums and artists by name.
+    pub by_title: [u8; FILES],
+    pub album_order: [u8; FILES],
+    pub artist_order: [u8; FILES],
+}
+
+impl Library {
+    /// Nothing read, made in place (about 30 KB: never on the stack).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Library {
+            got: Got::No,
+            next: 0,
+            n: 0,
+            songs: @each LibSong::EMPTY,
+            albums: @each Group::EMPTY,
+            na: 0,
+            artists: @each Group::EMPTY,
+            nr: 0,
+            by_title: [0; FILES],
+            album_order: [0; FILES],
+            artist_order: [0; FILES],
+        })
+    }
+
+    /// A whole library in one answer (tests).
+    #[cfg(test)]
+    pub fn take(&mut self, body: &[u8]) {
+        self.add(0, body);
+    }
+
+    /// A page of `CARDLIB`'s lines from song `from`,
+    /// `n|title|artist|album|track|secs`, and `+k` when song `k` is next:
+    /// added, then the whole grouped and sorted again (a page at a time,
+    /// so the lists fill as the card is read).
+    pub fn add(&mut self, from: u8, body: &[u8]) {
+        if from == 0 {
+            (self.n, self.na, self.nr) = (0, 0, 0);
+        }
+        self.next = 0;
+        for line in body.split(|&c| c == b'\n') {
+            if let Some(rest) = line.strip_prefix(b"+") {
+                self.next = core::str::from_utf8(rest)
+                    .ok()
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(0);
+                continue;
+            }
+            let mut f = line.split(|&c| c == b'|');
+            let (Some(n), Some(title), Some(artist), Some(album)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                continue;
+            };
+            let number = |w: Option<&[u8]>| {
+                w.and_then(|w| core::str::from_utf8(w).ok()?.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            let n = number(Some(n)) as usize;
+            let (track, secs) = (number(f.next()), number(f.next()));
+            if n >= FILES || n != usize::from(self.n) {
+                continue;
+            }
+            let artist = if artist.is_empty() {
+                &b"Unknown artist"[..]
+            } else {
+                artist
+            };
+            let album = if album.is_empty() {
+                &b"Unknown album"[..]
+            } else {
+                album
+            };
+            let Some(a) = Self::find_or_add(&mut self.artists, &mut self.nr, artist) else {
+                continue;
+            };
+            let fresh = !self.albums[..usize::from(self.na)]
+                .iter()
+                .any(|g| g.name.get() == album);
+            let Some(al) = Self::find_or_add(&mut self.albums, &mut self.na, album) else {
+                continue;
+            };
+            let g = &mut self.albums[usize::from(al)];
+            if fresh {
+                g.other = a;
+            } else if g.other != a {
+                g.other = VARIOUS;
+            }
+            g.songs = g.songs.saturating_add(1);
+            let ar = &mut self.artists[usize::from(a)];
+            ar.songs = ar.songs.saturating_add(1);
+            self.songs[n] = LibSong {
+                title: Text::of(title),
+                album: al,
+                artist: a,
+                track: track.min(255) as u8,
+                secs: secs.min(u32::from(u16::MAX)) as u16,
+            };
+            self.n += 1;
+        }
+        // each artist's albums
+        for g in &mut self.artists[..usize::from(self.nr)] {
+            g.other = 0;
+        }
+        for k in 0..usize::from(self.na) {
+            let a = self.albums[k].other;
+            if a != VARIOUS {
+                let g = &mut self.artists[usize::from(a)];
+                g.other = g.other.saturating_add(1);
+            }
+        }
+        let n = usize::from(self.n);
+        for (k, s) in self.by_title[..n].iter_mut().enumerate() {
+            *s = k as u8;
+        }
+        let songs = &self.songs;
+        sort(&mut self.by_title[..n], |a, b| {
+            before(
+                songs[usize::from(a)].title.get(),
+                songs[usize::from(b)].title.get(),
+            )
+        });
+        for (order, groups, len) in [
+            (&mut self.album_order, &self.albums, self.na),
+            (&mut self.artist_order, &self.artists, self.nr),
+        ] {
+            let len = usize::from(len);
+            for (k, s) in order[..len].iter_mut().enumerate() {
+                *s = k as u8;
+            }
+            sort(&mut order[..len], |a, b| {
+                before(
+                    groups[usize::from(a)].name.get(),
+                    groups[usize::from(b)].name.get(),
+                )
+            });
+        }
+        self.got = Got::Yes;
+    }
+
+    fn find_or_add(groups: &mut [Group; FILES], len: &mut u8, name: &[u8]) -> Option<u8> {
+        if let Some(k) = groups[..usize::from(*len)]
+            .iter()
+            .position(|g| g.name.get() == name)
+        {
+            return Some(k as u8);
+        }
+        let k = usize::from(*len);
+        let g = groups.get_mut(k)?;
+        *g = Group {
+            name: Text::of(name),
+            songs: 0,
+            other: 0,
+        };
+        *len += 1;
+        Some(k as u8)
+    }
+
+    /// Album `al`'s songs in their track order (then title), into `out`:
+    /// how many.
+    /// Album `al`'s first song by track (its cover is the album's).
+    #[must_use]
+    pub fn album_first(&self, al: u8) -> u8 {
+        let mut best: Option<(u8, u8)> = None;
+        for (k, x) in self.songs[..usize::from(self.n)].iter().enumerate() {
+            // unnumbered songs after the numbered (track 0 as 255)
+            let t = x.track.wrapping_sub(1);
+            if x.album == al && best.is_none_or(|(bt, _)| t < bt) {
+                best = Some((t, k as u8));
+            }
+        }
+        best.map_or(0, |(_, k)| k)
+    }
+
+    pub fn album_songs(&self, al: u8, out: &mut [u8; FILES]) -> usize {
+        let mut n = 0;
+        for &s in &self.by_title[..usize::from(self.n)] {
+            if self.songs[usize::from(s)].album == al {
+                out[n] = s;
+                n += 1;
+            }
+        }
+        let songs = &self.songs;
+        // by track (a song with no number after the numbered ones); the
+        // sort is stable, so ties keep their title order
+        sort(&mut out[..n], |a, b| {
+            match (songs[usize::from(a)].track, songs[usize::from(b)].track) {
+                (0, _) => false,
+                (_, 0) => true,
+                (x, y) => x < y,
+            }
+        });
+        n
+    }
+
+    /// Artist `a`'s songs, album by album (albums by name, each by
+    /// track), into `out`: how many.
+    pub fn artist_songs(&self, a: u8, out: &mut [u8; FILES]) -> usize {
+        let mut n = 0;
+        let mut one = [0u8; FILES];
+        for &al in &self.album_order[..usize::from(self.na)] {
+            let k = self.album_songs(al, &mut one);
+            for &s in &one[..k] {
+                if self.songs[usize::from(s)].artist == a && n < FILES {
+                    out[n] = s;
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// The letter a name is filed under: its first letter past "The " or
+    /// "A ", or '#' (a number, a sign, a letter outside A-Z).
+    #[must_use]
+    pub fn letter(name: &[u8]) -> u8 {
+        match unarticled(name).first() {
+            Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+            _ => b'#',
+        }
+    }
+}
+
+/// `name` past a leading "The " or "A " (as a person files it).
+fn unarticled(name: &[u8]) -> &[u8] {
+    for art in [&b"the "[..], b"a "] {
+        if name.len() > art.len() && name[..art.len()].eq_ignore_ascii_case(art) {
+            return &name[art.len()..];
+        }
+    }
+    name
+}
+
+/// Whether `a` is filed before `b`: past their articles, letters before
+/// anything else (the '#' group last, as the iPod files them), then case
+/// ignored.
+fn before(a: &[u8], b: &[u8]) -> bool {
+    let (a, b) = (unarticled(a), unarticled(b));
+    let rank = |s: &[u8]| u8::from(!s.first().is_some_and(u8::is_ascii_alphabetic));
+    match rank(a).cmp(&rank(b)) {
+        core::cmp::Ordering::Equal => {}
+        o => return o == core::cmp::Ordering::Less,
+    }
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
+        if x != y {
+            return x < y;
+        }
+    }
+    a.len() < b.len()
+}
+
+/// An insertion sort by `less` (a list of at most [`FILES`], sorted once
+/// a library read: no allocation, stable).
+fn sort(v: &mut [u8], less: impl Fn(u8, u8) -> bool) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && less(x, v[j - 1]) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// The rows' height in the app's lists.
+const ROW: u16 = kit::ROW;
+/// The letter rail's width, at the screen's right edge.
+const RAIL_W: u16 = 26;
+/// The album covers' slots (a screenful of Albums and a spare), and the
+/// first's picture number in `thumb_piece`'s numbering.
+pub const SLEEVES: usize = 10;
+pub const SLEEVE0: u8 = 200;
+
+/// The mini player's height over the lists.
+const MINI_H: u16 = 76;
+/// A letter's header in Songs.
+const HEAD: u16 = 28;
+
+impl Pages {
+    /// Whether the full-screen app is open (or opening, or closing).
+    #[must_use]
+    pub fn music_app(&self) -> Option<Tab> {
+        self.app
+    }
+
+    /// The next album cover to read: an album the last frame drew without
+    /// its own (not one found to have none), into a free slot or one whose
+    /// album is off the screen; a read under way goes on first.
+    pub(crate) fn sleeve_ask(&self) -> Option<Ask> {
+        if let Some(k) = self.sleeving {
+            return Some(Ask::Sleeve(k, self.sleeve_of[usize::from(k)]));
+        }
+        let al = self.shown.iter().copied().find(|&al| al != u8::MAX)?;
+        let k = self.sleeves.iter().position(|t| *t == Thumb::No)?;
+        Some(Ask::Sleeve(k as u8, al))
+    }
+
+    /// After a piece of slot `k`'s cover (album `al`): the read done (or
+    /// failed: the album has none, and its made sleeve stays).
+    pub(crate) fn sleeve_read(&mut self, k: u8, al: u8) {
+        if self.started {
+            return;
+        }
+        self.sleeving = None;
+        let k = usize::from(k);
+        if self.sleeves[k] == Thumb::Failed {
+            self.bare[usize::from(al / 32)] |= 1 << (al % 32);
+            (self.sleeves[k], self.sleeve_of[k]) = (Thumb::No, u8::MAX);
+        }
+    }
+
+    /// Album `al`'s cover, if read.
+    fn sleeve_pic(&self, al: u8) -> Option<Pic> {
+        let k = self.sleeve_of.iter().position(|&a| a == al)?;
+        match self.sleeves[k] {
+            Thumb::Made(p) if p.h == kit::MUSIC_ALBUM => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Album `al`'s cover, if read (tests).
+    #[cfg(test)]
+    pub(crate) fn sleeve_pic_for(&self, al: u8) -> Option<Pic> {
+        self.sleeve_pic(al)
+    }
+
+    /// Before a frame of covers: none wanted yet.
+    fn sleeves_begin(&mut self) {
+        self.shown = [u8::MAX; SLEEVES];
+    }
+
+    /// Album `al` drawn without its cover: wanted, unless it has none.
+    fn sleeve_wanted(&mut self, al: u8) {
+        if self.bare[usize::from(al / 32)] & (1 << (al % 32)) != 0
+            || self
+                .sleeving
+                .is_some_and(|k| self.sleeve_of[usize::from(k)] == al)
+        {
+            return;
+        }
+        if let Some(w) = self.shown.iter_mut().find(|w| **w == u8::MAX) {
+            *w = al;
+        }
+    }
+
+    /// After a frame: while covers are wanted and no slot is free, the
+    /// slots of albums off the screen given back (their pictures freed).
+    fn sleeves_end(&mut self, cx: &Ctx, drawn: &[u8]) {
+        let wanted = self.shown.iter().filter(|&&w| w != u8::MAX).count();
+        let mut free = self.sleeves.iter().filter(|t| **t == Thumb::No).count();
+        for k in 0..SLEEVES {
+            if free >= wanted {
+                break;
+            }
+            let al = self.sleeve_of[k];
+            if self.sleeving == Some(k as u8) || al == u8::MAX || drawn.contains(&al) {
+                continue;
+            }
+            if let (Thumb::Made(p), Some(pics)) = (self.sleeves[k], cx.pics) {
+                pics.free(p);
+            }
+            (self.sleeves[k], self.sleeve_of[k]) = (Thumb::No, u8::MAX);
+            free += 1;
+        }
+    }
+
+    /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
+    /// lines) and the player's answer `player` (previews, the PC's
+    /// compose tests).
+    pub fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
+        self.lib.add(0, library);
+        self.playing = super::playing_of(player);
+        let (n, at) = super::queue_of(player, &mut self.queue);
+        (self.qlen, self.qat) = (n, at);
+        if let Some(m) = super::modes_of(player) {
+            self.modes = m;
+        }
+        self.app = Some(t);
+        (self.detail, self.opening) = (None, None);
+        self.list.top();
+    }
+
+    /// The app shown on the page of the album named `album` (previews).
+    pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
+        self.show_music_app(Tab::Albums, library, player);
+        let na = usize::from(self.lib.na);
+        if let Some(k) = self.lib.albums[..na]
+            .iter()
+            .position(|g| g.name.get() == album)
+        {
+            self.detail = Some(Detail::Album(k as u8));
+        }
+    }
+
+    /// The app opened from the record (the D-pad's Enter on it, a tap).
+    pub(crate) fn open_app(&mut self, ms: u32) {
+        if self.app.is_none() {
+            self.app = Some(Tab::Now);
+            self.detail = None;
+            self.opening = Some((ms, false));
+            self.list.top();
+            self.fsel = None;
+        }
+    }
+
+    /// Back: a list opened from Albums or Artists to its tab; a library
+    /// tab to Now Playing; Now Playing closes the app into the page.
+    pub(crate) fn app_back(&mut self, ms: u32) {
+        if self.detail.take().is_some() {
+            self.list.top();
+        } else if self.app.is_some_and(|t| t != Tab::Now) {
+            self.app_tab(Tab::Now);
+        } else if self.app.is_some() && self.opening.is_none() {
+            self.opening = Some((ms, true));
+        }
+        self.fsel = None;
+    }
+
+    pub(crate) fn app_tab(&mut self, t: Tab) {
+        if self.app != Some(t) || self.detail.is_some() {
+            self.app = Some(t);
+            self.detail = None;
+            self.list.top();
+            self.fsel = None;
+        }
+    }
+
+    /// The tab beside this one (`by` -1 or 1), past either end nothing.
+    pub(crate) fn app_turn(&mut self, by: i8) -> bool {
+        let Some(t) = self.app else { return false };
+        let k = TABS.iter().position(|&x| x == t).unwrap_or(0) as i8 + by;
+        match TABS.get(k as usize).filter(|_| k >= 0) {
+            Some(&t) => {
+                self.app_tab(t);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How far the opening (or closing) is, 0-1024 (1024: the app whole),
+    /// smoothstep from rest; `None` when it isn't moving.
+    pub(crate) fn opened_part(&self, ms: u32) -> Option<u32> {
+        let (t0, closing) = self.opening?;
+        let t = ms.wrapping_sub(t0).min(OPEN_MS) * 1024 / OPEN_MS;
+        let s = t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
+        Some(if closing { 1024 - s } else { s })
+    }
+
+    /// The opening's or closing's end: the app whole, or the page again.
+    pub(crate) fn settle_opening(&mut self, ms: u32) -> bool {
+        let Some((t0, closing)) = self.opening else {
+            return false;
+        };
+        if ms.wrapping_sub(t0) < OPEN_MS {
+            return true;
+        }
+        self.opening = None;
+        if closing {
+            self.app = None;
+            self.detail = None;
+            self.list.top();
+        }
+        true
+    }
+
+    /// The window the app shows through while it opens: from the deck on
+    /// the page to the whole screen under the title bar.
+    pub(crate) fn reveal_window(&self, part: u32) -> Rect {
+        let deck = Rect::new(MARGIN, VIEW.y, WIDE, super::DECK.min(VIEW.h));
+        let whole = Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP);
+        let part = part.min(1024) as i32;
+        let lerp =
+            |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * part / 1024) as u16;
+        Rect::new(
+            lerp(deck.x, whole.x),
+            lerp(deck.y, whole.y),
+            lerp(deck.w, whole.w),
+            lerp(deck.h, whole.h),
+        )
+    }
+
+    /// The softkeys while the app is open: Back (named for where it goes)
+    /// and the other half of the app.
+    pub(crate) fn app_softkeys(&self) -> (&'static str, &'static str) {
+        let left = match (self.detail, self.app) {
+            (Some(Detail::Album(_)), _) => "Albums",
+            (Some(Detail::Artist(_)), _) => "Artists",
+            (None, Some(Tab::Now)) => "Back",
+            _ => "Now Playing",
+        };
+        let right = match (self.detail, self.app_next_tab()) {
+            (Some(_), _) | (None, Tab::Now) => "Now Playing",
+            (None, Tab::Songs) => "Songs",
+            (None, Tab::Albums) => "Albums",
+            (None, Tab::Artists) => "Artists",
+        };
+        (left, right)
+    }
+
+    /// The right softkey's tab: Now Playing to Songs, the library's tabs
+    /// round each other (Songs, Albums, Artists); from an album's or an
+    /// artist's list, Now Playing.
+    pub(crate) fn app_next_tab(&self) -> Tab {
+        match (self.detail, self.app) {
+            (Some(_), _) => Tab::Now,
+            (None, Some(Tab::Now)) => Tab::Songs,
+            (None, Some(Tab::Songs)) => Tab::Albums,
+            (None, Some(Tab::Albums)) => Tab::Artists,
+            (None, _) => Tab::Songs,
+        }
+    }
+
+    /// The app's line under its name.
+    pub(crate) fn app_summary(&self, out: &mut Text<48>) {
+        let mut b = [0u8; 48];
+        let mut d = [0u8; 4];
+        let mut e = [0u8; 4];
+        let lib = &self.lib;
+        let k = match (self.detail, self.app) {
+            (Some(Detail::Album(a)), _) => {
+                let g = &lib.albums[usize::from(a)];
+                join(
+                    &mut b,
+                    &[
+                        num(usize::from(g.songs), &mut d),
+                        plural(g.songs, b" song", b" songs"),
+                    ],
+                )
+            }
+            (Some(Detail::Artist(a)), _) => {
+                let g = &lib.artists[usize::from(a)];
+                join(
+                    &mut b,
+                    &[
+                        num(usize::from(g.other), &mut d),
+                        plural(g.other, b" album, ", b" albums, "),
+                        num(usize::from(g.songs), &mut e),
+                        plural(g.songs, b" song", b" songs"),
+                    ],
+                )
+            }
+            (None, Some(Tab::Now)) => match self.playing {
+                Some(p) => join(
+                    &mut b,
+                    &[
+                        if p.held {
+                            &b"Paused, "[..]
+                        } else {
+                            b"Playing "
+                        },
+                        num(usize::from(self.qat) + 1, &mut d),
+                        b" of ",
+                        num(usize::from(self.qlen.max(1)), &mut e),
+                    ],
+                ),
+                None => join(&mut b, &[b"Nothing playing"]),
+            },
+            (None, Some(Tab::Songs)) if lib.got != Got::Yes => join(&mut b, &[b"Reading the card"]),
+            (None, Some(Tab::Songs)) => join(
+                &mut b,
+                &[
+                    num(usize::from(lib.n), &mut d),
+                    plural(lib.n, b" song", b" songs"),
+                ],
+            ),
+            (None, Some(Tab::Albums)) => join(
+                &mut b,
+                &[
+                    num(usize::from(lib.na), &mut d),
+                    plural(lib.na, b" album", b" albums"),
+                ],
+            ),
+            (None, Some(Tab::Artists)) => join(
+                &mut b,
+                &[
+                    num(usize::from(lib.nr), &mut d),
+                    plural(lib.nr, b" artist", b" artists"),
+                ],
+            ),
+            (None, None) => 0,
+        };
+        *out = Text::of(&b[..k]);
+    }
+
+    /// The app drawn: its dark glass over the wallpaper (a fill: what the
+    /// page drew under it is covered), its band, the tab's page in the
+    /// scrolling window, the foot tabs. Returns the page's height.
+    pub(crate) fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        let tab = self.app.unwrap_or(Tab::Now);
+        // black glass (A2, the owner's pick): the wallpaper dimmed
+        f.push(Cmd::Fill {
+            r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
+            color: 0x5800_0000,
+        });
+        self.app_band(f, cx);
+        self.sleeves_begin();
+        self.spots.clear();
+        self.rail.clear();
+        let outer = self.list.window(f, VIEW);
+        let top = i32::from(VIEW.y) - self.list.offset();
+        let tall = match (self.detail, tab) {
+            (Some(d), _) => self.detail_page(f, cx, d),
+            (None, Tab::Now) => self.now_page(f, cx, top),
+            (None, Tab::Songs) => self.songs_page(f, cx, top),
+            (None, Tab::Albums) => self.albums_page(f, cx, top),
+            (None, Tab::Artists) => self.artists_page(f, cx, top),
+        };
+        f.push(Cmd::Clip { r: outer });
+        if tab == Tab::Songs && self.detail.is_none() {
+            self.letter_rail(f, cx);
+        }
+        // the foot tabs on their own black glass (fixed on the screen, in
+        // the dots' place), so the words read over any wallpaper
+        f.push(Cmd::Tint {
+            r: kit::FOOT,
+            color: 0x9000_0000,
+        });
+        self.dots.clear();
+        let on = TABS.iter().position(|&x| x == tab).unwrap_or(0);
+        kit::foot_tabs(f, cx, &TAB_WORDS, on, kit::tint::NOTES);
+        for k in 0..TABS.len() {
+            self.dots
+                .add(kit::foot_tab(TABS.len(), k), Hit::Tab(k as u8));
+        }
+        tall
+    }
+
+    /// The app's band: "Music" (or the album's, the artist's name) and
+    /// its live line.
+    pub(crate) fn app_band(&self, f: &mut Frame, cx: &Ctx) {
+        let mut sum = Text::<48>::EMPTY;
+        self.app_summary(&mut sum);
+        let title: &[u8] = match self.detail {
+            Some(Detail::Album(a)) => self.lib.albums[usize::from(a)].name.get(),
+            Some(Detail::Artist(a)) => self.lib.artists[usize::from(a)].name.get(),
+            None => b"Music",
+        };
+        let mut t = [0u8; 40];
+        let tn = title.len().min(40);
+        t[..tn].copy_from_slice(&title[..tn]);
+        kit::large_title(f, cx, kit::BAND_TOP, &t[..tn], sum.get(), kit::tint::NOTES);
+    }
+
+    /// Now Playing: the deck whole (the record, the needle, the meters,
+    /// the seek bar, the orbs), shuffle and repeat, and what plays next.
+    fn now_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let playing = self.playing;
+        let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
+        // the black-glass deck, or the plain card on an old card
+        let y = if self.deck_failed() {
+            self.plain_card(f, cx, top, playing, said, false);
+            138
+        } else {
+            self.deck(f, cx, top, playing, said);
+            super::DECK + 10
+        };
+        let kw = (WIDE - 8) / 2;
+        let (shuffle, repeat) = self.modes;
+        let sw: &[u8] = if shuffle {
+            b"SHUFFLE ON"
+        } else {
+            b"SHUFFLE OFF"
+        };
+        let rw: &[u8] = match repeat {
+            1 => b"REPEAT ALL",
+            2 => b"REPEAT ONE",
+            _ => b"REPEAT OFF",
+        };
+        self.mode_key(
+            f,
+            cx,
+            Rect::new(MARGIN, y, kw, 44),
+            sw,
+            Hit::Shuffle,
+            shuffle,
+        );
+        self.mode_key(
+            f,
+            cx,
+            Rect::new(MARGIN + kw + 8, y, kw, 44),
+            rw,
+            Hit::Repeat,
+            repeat != 0,
+        );
+        let y = y + 60;
+        Self::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
+        let after = usize::from(self.qat) + 1;
+        let left = usize::from(self.qlen).saturating_sub(after);
+        if left == 0 {
+            Self::text(
+                f,
+                top,
+                MARGIN + 4,
+                y + 48,
+                cx.fonts.ui,
+                DIM,
+                if playing.is_some() && repeat != 1 {
+                    b"Nothing after this song"
+                } else if playing.is_some() {
+                    b"The queue plays again from its start"
+                } else {
+                    b"Choose a song in Songs, Albums or Artists"
+                },
+            );
+            return y + 72;
+        }
+        let g = Rect::new(MARGIN, y + 24, WIDE, left as u16 * ROW + 8);
+        self.panel(f, cx, g);
+        for k in 0..left {
+            let s = self.queue[after + k];
+            let row = Rect::new(g.x, g.y + 4 + k as u16 * ROW, g.w, ROW);
+            self.song_row(f, cx, row, s, Hit::Queue(s), false);
+        }
+        g.bottom() + 8
+    }
+
+    fn mode_key(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], h: Hit, on: bool) {
+        self.spot_at(r, h);
+        if let Some(s) = self.screen(r) {
+            let st = match self.state(h) {
+                KeyState::Rest if on => KeyState::On,
+                st => st,
+            };
+            kit::key(f, cx, s, st);
+            if s.h == r.h {
+                kit::centred(f, s, s.y + s.h / 2 + 6, cx.fonts.label, TEXT, word);
+            }
+        }
+    }
+
+    /// A song's row: its title, its artist under it, its length at the
+    /// right; the one playing lit. Only drawn (and only a target) when it
+    /// is near the window, so a list of 250 costs what the screen shows.
+    fn song_row(&mut self, f: &mut Frame, cx: &Ctx, row: Rect, s: u8, h: Hit, track: bool) {
+        if !self.near(row) {
+            return;
+        }
+        self.spot_at(row, h);
+        let Some(r) = self.screen(row) else { return };
+        let playing = self.playing.is_some_and(|p| p.n == s);
+        let st = self.state(h);
+        if st != KeyState::Rest || playing {
+            kit::key(
+                f,
+                cx,
+                r,
+                if st == KeyState::Rest {
+                    KeyState::On
+                } else {
+                    st
+                },
+            );
+        }
+        if r.h != row.h {
+            return;
+        }
+        let song = (s < self.lib.n).then(|| &self.lib.songs[usize::from(s)]);
+        let lead = if track { 30 } else { 0 };
+        let mut time = [0u8; 12];
+        let tn = song.map_or(0, |x| {
+            if x.secs > 0 {
+                clock_of(u32::from(x.secs), &mut time)
+            } else {
+                0
+            }
+        });
+        let title = match song {
+            Some(x) if !x.title.get().is_empty() => x.title.get(),
+            _ => self.files[0].name(usize::from(s)),
+        };
+        let artist = song.map_or(&b""[..], |x| {
+            self.lib.artists[usize::from(x.artist)].name.get()
+        });
+        if track && let Some(x) = song.filter(|x| x.track > 0) {
+            let mut d = [0u8; 4];
+            kit::text(
+                f,
+                r.x + 14,
+                r.y + 32,
+                cx.fonts.label,
+                DIM,
+                num(usize::from(x.track), &mut d),
+            );
+        }
+        kit::row_words(
+            f,
+            cx,
+            r,
+            lead,
+            title,
+            if track { b"" } else { artist },
+            &time[..tn],
+            DIM,
+        );
+    }
+
+    /// Whether content rect `r` is within two rows of the window (drawn
+    /// and kept as a target; the rest of a long list isn't).
+    fn near(&self, r: Rect) -> bool {
+        let off = self.list.offset();
+        let y = i32::from(r.y);
+        y + i32::from(r.h) > off - 2 * i32::from(ROW)
+            && y < off + i32::from(VIEW.h) + 2 * i32::from(ROW)
+    }
+
+    /// The mini player over the library's lists: the turning label (the
+    /// song's cover cut round), the song, Play or Pause, Next. A tap on it
+    /// goes to Now Playing.
+    fn mini_player(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        // clear of the letters down the side in Songs
+        let w = if self.app == Some(Tab::Songs) && self.detail.is_none() {
+            WIDE - RAIL_W - 4
+        } else {
+            WIDE
+        };
+        let r = Rect::new(MARGIN, 0, w, MINI_H);
+        self.panel(f, cx, r);
+        self.spot_at(Rect::new(r.x, r.y, r.w - 152, r.h), Hit::Tab(0));
+        if let (Some((pic, _)), Ok(y)) = (self.label, i16::try_from(top + 6)) {
+            f.push(Cmd::Pic { x: r.x + 8, y, pic });
+        } else if let Some(s) = self.screen(Rect::new(r.x + 12, r.y + 10, 56, 56)) {
+            kit::round_rect(f, cx, s, kit::alpha(0xFF10_1418, 0xE0));
+        }
+        let (title, artist) = match self.playing {
+            Some(p) => {
+                let s = self
+                    .lib
+                    .songs
+                    .get(usize::from(p.n))
+                    .filter(|_| p.n < self.lib.n);
+                (
+                    s.map_or(self.files[0].name(usize::from(p.n)), |s| s.title.get()),
+                    s.map_or(&b""[..], |s| {
+                        self.lib.artists[usize::from(s.artist)].name.get()
+                    }),
+                )
+            }
+            None => (&b"Nothing playing"[..], &b""[..]),
+        };
+        Self::fitted(
+            f,
+            top,
+            r.x + 84,
+            32,
+            cx.fonts.ui,
+            TEXT,
+            title,
+            r.w - 84 - 156,
+        );
+        Self::fitted(
+            f,
+            top,
+            r.x + 84,
+            56,
+            cx.fonts.label,
+            DIM,
+            artist,
+            r.w - 84 - 156,
+        );
+        let go: &[u8] = if self.playing.is_some_and(|p| !p.held) {
+            b"PAUSE"
+        } else {
+            b"PLAY"
+        };
+        self.word_key(
+            f,
+            cx,
+            Rect::new(r.right() - 148, r.y + 16, 72, 44),
+            go,
+            Hit::Player(1),
+        );
+        self.word_key(
+            f,
+            cx,
+            Rect::new(r.right() - 72, r.y + 16, 64, 44),
+            b"NEXT",
+            Hit::Player(2),
+        );
+        MINI_H + 8
+    }
+
+    /// Songs: every song by title in one glass list, each letter's group
+    /// under its letter (one panel: the list keeps its glass in the 3D
+    /// compose however many groups the screen shows).
+    fn songs_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let y0 = self.mini_player(f, cx, top);
+        if self.lib.got != Got::Yes {
+            return self.reading(f, cx, top, y0);
+        }
+        let wide = WIDE - RAIL_W - 4;
+        let tall = self.songs_tall();
+        let g = Rect::new(MARGIN, y0, wide, tall);
+        self.panel(f, cx, g);
+        let mut y = g.y + 4;
+        let mut k = 0;
+        let n = usize::from(self.lib.n);
+        while k < n {
+            let (letter, end) = self.group_at(k);
+            Self::text(f, top, g.x + 14, y + 20, cx.fonts.label, DIM, &[letter]);
+            y += HEAD;
+            for j in k..end {
+                let s = self.lib.by_title[j];
+                self.song_row(f, cx, Rect::new(g.x, y, g.w, ROW), s, Hit::Song(s), false);
+                y += ROW;
+            }
+            k = end;
+        }
+        g.bottom() + 8
+    }
+
+    /// The letter of song `k` of the title order, and where its group ends.
+    fn group_at(&self, k: usize) -> (u8, usize) {
+        let n = usize::from(self.lib.n);
+        let letter_of = |j: usize| {
+            Library::letter(
+                self.lib.songs[usize::from(self.lib.by_title[j])]
+                    .title
+                    .get(),
+            )
+        };
+        let l = letter_of(k);
+        let mut end = k;
+        while end < n && letter_of(end) == l {
+            end += 1;
+        }
+        (l, end)
+    }
+
+    /// The Songs list's height: its groups' letters and rows.
+    fn songs_tall(&self) -> u16 {
+        let (mut h, mut k) = (8u16, 0);
+        while k < usize::from(self.lib.n) {
+            let (_, end) = self.group_at(k);
+            h += HEAD + (end - k) as u16 * ROW;
+            k = end;
+        }
+        h
+    }
+
+    /// The content row where `letter`'s group starts in Songs, else the
+    /// next letter's that has songs (None: none at or after it). '#'
+    /// files last, as the list does.
+    pub(crate) fn letter_y(&self, letter: u8) -> Option<u16> {
+        let rank = |c: u8| if c == b'#' { 26 } else { c.wrapping_sub(b'A') };
+        let mut y = MINI_H + 8 + 4;
+        let mut k = 0;
+        while k < usize::from(self.lib.n) {
+            let (l, end) = self.group_at(k);
+            if rank(l) >= rank(letter) {
+                return Some(y);
+            }
+            y += HEAD + (end - k) as u16 * ROW;
+            k = end;
+        }
+        None
+    }
+
+    /// The letters down the right edge (fixed on the screen): a tap or a
+    /// drag on one jumps to its group; the ones no song is filed under
+    /// dimmed.
+    fn letter_rail(&mut self, f: &mut Frame, cx: &Ctx) {
+        let letters = b"#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let r = Rect::new(W - MARGIN - RAIL_W, VIEW.y, RAIL_W, VIEW.h);
+        kit::panel(f, cx, r);
+        let step = (r.h - 8) / letters.len() as u16;
+        for (k, &c) in letters.iter().enumerate() {
+            let cell = Rect::new(r.x, r.y + 4 + k as u16 * step, r.w, step);
+            self.rail.add(cell, Hit::Letter(c));
+            let has = self.letter_has(c);
+            kit::centred(
+                f,
+                cell,
+                cell.y + step - 4,
+                cx.fonts.label,
+                if has { TEXT } else { DIM },
+                &[c],
+            );
+        }
+    }
+
+    fn letter_has(&self, c: u8) -> bool {
+        self.lib.by_title[..usize::from(self.lib.n)]
+            .iter()
+            .any(|&s| Library::letter(self.lib.songs[usize::from(s)].title.get()) == c)
+    }
+
+    /// Albums: every album a sleeve on the wall, three across: its
+    /// colors made from its name until its cover is read (R749's
+    /// covers), its name and artist under it.
+    fn albums_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let y0 = self.mini_player(f, cx, top);
+        if self.lib.got != Got::Yes {
+            return self.reading(f, cx, top, y0);
+        }
+        // the sleeves on one glass card, three across, their words under
+        // them on the glass (readable over any wallpaper)
+        let side = kit::MUSIC_ALBUM;
+        let inset = 12;
+        let gap = (WIDE - 2 * inset - 3 * side) / 2;
+        let cell_h = side + 52;
+        let n = usize::from(self.lib.na);
+        let rows = n.div_ceil(3) as u16;
+        let g = Rect::new(MARGIN, y0, WIDE, rows * cell_h + 2 * inset - 6);
+        self.panel(f, cx, g);
+        let (mut drawn, mut nd) = ([u8::MAX; 15], 0);
+        for i in 0..n {
+            let al = self.lib.album_order[i];
+            let (col, row) = (i as u16 % 3, i as u16 / 3);
+            let x = MARGIN + inset + col * (side + gap);
+            let y = y0 + inset + row * cell_h;
+            let cell = Rect::new(x, y, side, cell_h - 6);
+            if !self.near(cell) {
+                continue;
+            }
+            let h = Hit::Album(al);
+            self.spot_at(cell, h);
+            let album = self.lib.albums[usize::from(al)];
+            if nd < drawn.len() {
+                drawn[nd] = al;
+                nd += 1;
+            }
+            self.sleeve(f, cx, Rect::new(x, y, side, side), al, self.state(h));
+            Self::fitted(
+                f,
+                top,
+                x + 2,
+                y + side + 22,
+                cx.fonts.label,
+                TEXT,
+                album.name.get(),
+                side - 4,
+            );
+            let by: &[u8] = if album.other == VARIOUS {
+                b"Various artists"
+            } else {
+                self.lib.artists[usize::from(album.other)].name.get()
+            };
+            Self::fitted(
+                f,
+                top,
+                x + 2,
+                y + side + 42,
+                cx.fonts.label,
+                DIM,
+                by,
+                side - 4,
+            );
+        }
+        self.sleeves_end(cx, &drawn[..nd]);
+        g.bottom() + 8
+    }
+
+    /// A made sleeve for an album with no cover read: two colors from its
+    /// name (the same album, the same sleeve), its initial large, glass's
+    /// sheen over its top half, the chosen one ringed.
+    fn sleeve(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, al: u8, st: KeyState) {
+        let Some(s) = self.screen(r) else { return };
+        let ring = |f: &mut Frame| {
+            if st != KeyState::Rest {
+                kit::key(
+                    f,
+                    cx,
+                    Rect::new(
+                        s.x.saturating_sub(3),
+                        s.y.saturating_sub(3),
+                        s.w + 6,
+                        s.h + 6,
+                    ),
+                    st,
+                );
+            }
+        };
+        // the album's own cover, read from its first song (R756)
+        let y = i32::from(super::VIEW.y) + i32::from(r.y) - self.list.offset();
+        if let (Some(pic), Ok(y)) = (self.sleeve_pic(al), i16::try_from(y)) {
+            ring(f);
+            f.push(Cmd::Pic16 { x: r.x, y, pic });
+            // glass's rim over its top edge
+            f.push(Cmd::Tint {
+                r: Rect::new(s.x, s.y, s.w, 1),
+                color: 0x66FF_FFFF,
+            });
+            return;
+        }
+        self.sleeve_wanted(al);
+        let name = self.lib.albums[usize::from(al)].name;
+        let name = name.get();
+        let h = name.iter().fold(2_166_136_261u32, |h, &c| {
+            (h ^ u32::from(c)).wrapping_mul(16_777_619)
+        });
+        let hue = |k: u32| -> Argb {
+            // one of eight deep, glassy colors
+            const C: [Argb; 8] = [
+                0xFF1B_3A6B,
+                0xFF5A_1E3C,
+                0xFF1E_5A4A,
+                0xFF5C_4416,
+                0xFF3D_2A6E,
+                0xFF6B_2A1F,
+                0xFF1F_4F6B,
+                0xFF4A_5218,
+            ];
+            C[(k % 8) as usize]
+        };
+        let (a, b) = (hue(h), hue(h >> 3));
+        f.push(Cmd::HGradient {
+            r: s,
+            left: a,
+            right: b,
+        });
+        // the sheen and the rim
+        let half = Rect::new(s.x, s.y, s.w, s.h.min(r.h / 2));
+        f.push(Cmd::Tint {
+            r: half,
+            color: 0x1CFF_FFFF,
+        });
+        f.push(Cmd::Tint {
+            r: Rect::new(s.x, s.y, s.w, 1),
+            color: 0x66FF_FFFF,
+        });
+        if s.h == r.h {
+            let c = Library::letter(name);
+            kit::centred(f, s, s.y + s.h / 2 + 14, cx.fonts.title, 0xE6FF_FFFF, &[c]);
+        }
+        if st != KeyState::Rest {
+            kit::key(
+                f,
+                cx,
+                Rect::new(
+                    s.x.saturating_sub(3),
+                    s.y.saturating_sub(3),
+                    s.w + 6,
+                    s.h + 6,
+                ),
+                st,
+            );
+        }
+    }
+
+    /// Artists: every artist with their albums' and songs' count.
+    fn artists_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let y = self.mini_player(f, cx, top);
+        if self.lib.got != Got::Yes {
+            return self.reading(f, cx, top, y);
+        }
+        let n = usize::from(self.lib.nr);
+        let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
+        self.panel(f, cx, g);
+        for i in 0..n {
+            let a = self.lib.artist_order[i];
+            let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
+            if !self.near(row) {
+                continue;
+            }
+            let h = Hit::Artist(a);
+            self.spot_at(row, h);
+            let Some(r) = self.screen(row) else { continue };
+            let st = self.state(h);
+            if st != KeyState::Rest {
+                kit::key(f, cx, r, st);
+            }
+            if r.h != row.h {
+                continue;
+            }
+            let ar = self.lib.artists[usize::from(a)];
+            let mut note = [0u8; 40];
+            let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
+            let k = join(
+                &mut note,
+                &[
+                    num(usize::from(ar.other), &mut d),
+                    plural(ar.other, b" album, ", b" albums, "),
+                    num(usize::from(ar.songs), &mut e),
+                    plural(ar.songs, b" song", b" songs"),
+                ],
+            );
+            kit::row_words(f, cx, r, 0, ar.name.get(), &note[..k], b"", DIM);
+        }
+        g.bottom() + 8
+    }
+
+    /// An album's or an artist's songs: Play and Shuffle, then the songs
+    /// (an album's by track, numbered).
+    fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
+        let mut songs = [0u8; FILES];
+        let n = match d {
+            Detail::Album(a) => self.lib.album_songs(a, &mut songs),
+            Detail::Artist(a) => self.lib.artist_songs(a, &mut songs),
+        };
+        let y = if let Detail::Album(a) = d {
+            let side = kit::MUSIC_ALBUM;
+            self.sleeve(f, cx, Rect::new(MARGIN, 0, side, side), a, KeyState::Rest);
+            self.sleeves_end(cx, &[a]);
+            let kw = WIDE - side - 16;
+            self.word_key(
+                f,
+                cx,
+                Rect::new(MARGIN + 148, 20, kw, 44),
+                b"PLAY",
+                Hit::PlayAll,
+            );
+            self.word_key(
+                f,
+                cx,
+                Rect::new(MARGIN + 148, 76, kw, 44),
+                b"SHUFFLE",
+                Hit::ShuffleAll,
+            );
+            148
+        } else {
+            let kw = (WIDE - 8) / 2;
+            self.word_key(f, cx, Rect::new(MARGIN, 0, kw, 44), b"PLAY", Hit::PlayAll);
+            self.word_key(
+                f,
+                cx,
+                Rect::new(MARGIN + kw + 8, 0, kw, 44),
+                b"SHUFFLE",
+                Hit::ShuffleAll,
+            );
+            60
+        };
+        let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
+        self.panel(f, cx, g);
+        let album = matches!(d, Detail::Album(_));
+        for (i, &s) in songs[..n].iter().enumerate() {
+            let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
+            self.song_row(f, cx, row, s, Hit::Song(s), album);
+        }
+        g.bottom() + 8
+    }
+
+    fn reading(&self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+        let words: &[u8] = match self.lib.got {
+            Got::Failed => b"The card's songs can't be read",
+            _ => b"Reading the songs on the card",
+        };
+        Self::text(f, top, MARGIN + 4, y + 30, cx.fonts.ui, DIM, words);
+        y + 48
+    }
+
+    /// The order a list plays in, from song `s` of it: Songs by title, an
+    /// album by track, an artist album by album; each with its artist for
+    /// the shuffle's spread. Sent to the OS's queue (`CARDQUEUE`).
+    pub(crate) fn queue_from(&mut self, s: u8) {
+        let mut songs = [0u8; FILES];
+        let n = match self.detail {
+            Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
+            Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
+            None => {
+                let n = usize::from(self.lib.n);
+                songs[..n].copy_from_slice(&self.lib.by_title[..n]);
+                n
+            }
+        };
+        for (k, &x) in songs[..n].iter().enumerate() {
+            let artist = self.lib.songs.get(usize::from(x)).map_or(0, |s| s.artist);
+            self.qsend[k] = [x, artist];
+        }
+        self.qn = n as u8;
+        self.want = Some(Want::Queue(s));
+    }
+
+    /// The app's own targets acted on (the rest are the page's).
+    pub(crate) fn app_act(&mut self, h: Hit, ms: u32) -> Option<super::Reply> {
+        use super::Reply;
+        Some(match h {
+            Hit::Tab(k) => {
+                if let Some(&t) = TABS.get(usize::from(k)) {
+                    self.app_tab(t);
+                }
+                Reply::Redraw
+            }
+            Hit::Song(s) => {
+                self.queue_from(s);
+                Reply::Redraw
+            }
+            Hit::Queue(s) => {
+                self.want = Some(Want::Song(s));
+                Reply::Redraw
+            }
+            Hit::Album(a) => {
+                self.detail = Some(Detail::Album(a));
+                self.list.top();
+                self.fsel = None;
+                Reply::Redraw
+            }
+            Hit::Artist(a) => {
+                self.detail = Some(Detail::Artist(a));
+                self.list.top();
+                self.fsel = None;
+                Reply::Redraw
+            }
+            Hit::PlayAll | Hit::ShuffleAll => {
+                let mut songs = [0u8; FILES];
+                let n = match self.detail {
+                    Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
+                    Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
+                    None => 0,
+                };
+                if n == 0 {
+                    return Some(Reply::Nothing);
+                }
+                if h == Hit::ShuffleAll && !self.modes.0 {
+                    self.modes.0 = true;
+                    self.after_queue = Some(Want::Shuffle(true));
+                } else if h == Hit::PlayAll && self.modes.0 {
+                    self.modes.0 = false;
+                    self.after_queue = Some(Want::Shuffle(false));
+                }
+                // shuffled, any song may lead: the OS's queue is shuffled
+                // from the first, which the shuffle keeps first
+                self.queue_from(songs[0]);
+                Reply::Redraw
+            }
+            Hit::Shuffle => {
+                self.modes.0 = !self.modes.0;
+                self.want = Some(Want::Shuffle(self.modes.0));
+                Reply::Redraw
+            }
+            Hit::Repeat => {
+                self.modes.1 = (self.modes.1 + 1) % 3;
+                self.want = Some(Want::Repeat(self.modes.1));
+                Reply::Redraw
+            }
+            Hit::Letter(c) => {
+                if let Some(y) = self.letter_y(c) {
+                    self.list
+                        .show(i32::from(y), i32::from(VIEW.h), i32::from(VIEW.h));
+                }
+                Reply::Redraw
+            }
+            Hit::Seek => Reply::Nothing,
+            Hit::Full => {
+                self.open_app(ms);
+                Reply::Animate
+            }
+            _ => return None,
+        })
+    }
+
+    /// The seek bar's part at screen x (thousandths).
+    pub(crate) fn seek_part(&self, x: u16) -> u16 {
+        let g = super::seek_groove();
+        (u32::from(x.saturating_sub(g.x).min(g.w)) * 1000 / u32::from(g.w.max(1))) as u16
+    }
+
+    /// Whether the D-pad's left and right step the needle (the seek bar
+    /// focused) or a letter (Songs).
+    pub(crate) fn app_side_key(&mut self, right: bool) -> bool {
+        if self.fsel == Some(Hit::Seek) {
+            if let Some(p) = self.playing {
+                let part = if right {
+                    p.part.saturating_add(50).min(999)
+                } else {
+                    p.part.saturating_sub(50)
+                };
+                self.want = Some(Want::Seek(part));
+            }
+            return true;
+        }
+        // a letter at a time from a song (or nothing focused); from the
+        // mini player's keys the D-pad moves between them
+        if self.app == Some(Tab::Songs)
+            && self.detail.is_none()
+            && self.lib.got == Got::Yes
+            && matches!(self.fsel, None | Some(Hit::Song(_)))
+        {
+            // the letter of the row in view's top, then the one beside it
+            let off = self.list.offset().max(0) as u16;
+            let letters = b"#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            let have: [bool; 27] = core::array::from_fn(|k| self.letter_has(letters[k]));
+            let here = letters
+                .iter()
+                .enumerate()
+                .filter(|&(k, &c)| have[k] && self.letter_y(c).is_some_and(|y| y <= off + 4))
+                .map(|(k, _)| k)
+                .max_by_key(|&k| self.letter_y(letters[k]).unwrap_or(0));
+            let next = match (here, right) {
+                (Some(k), true) => (k + 1..27).find(|&j| have[j]),
+                (Some(k), false) => (0..k).rev().find(|&j| have[j]),
+                (None, true) => (0..27).find(|&j| have[j]),
+                (None, false) => None,
+            };
+            if let Some(y) = next.and_then(|j| self.letter_y(letters[j])) {
+                self.list
+                    .show(i32::from(y), i32::from(VIEW.h), i32::from(VIEW.h));
+                self.fsel = None;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn plural(n: u8, one: &'static [u8], many: &'static [u8]) -> &'static [u8] {
+    if n == 1 { one } else { many }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::boxed::Box;
+
+    const BODY: &[u8] = b"0|The Village|Fixture Band|Low Life|4|277\n\
+1|Age of Consent|Fixture Band|Low Life|1|316\n\
+2|99 Red|Other Act|Mixed|0|200\n\
+3|Elegia|Fixture Band|Low Life|2|295\n\
+4|Bizarre|The Cure||0|0\n\
+5|Angel|Other Act|Low Life|3|10\n";
+
+    #[test]
+    fn the_library_groups_and_files_songs_as_a_person_reads_them() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.take(BODY);
+        assert_eq!((l.got, l.n, l.na, l.nr), (Got::Yes, 6, 3, 3));
+        // by title: "The Village" under V, numbers last
+        let titles: std::vec::Vec<_> = l.by_title[..6]
+            .iter()
+            .map(|&s| {
+                std::string::String::from_utf8_lossy(l.songs[usize::from(s)].title.get())
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Age of Consent",
+                "Angel",
+                "Bizarre",
+                "Elegia",
+                "The Village",
+                "99 Red"
+            ]
+        );
+        // an album by track, the unnumbered last; two artists: various
+        let mut out = [0u8; FILES];
+        let low = l.songs[0].album;
+        let n = l.album_songs(low, &mut out);
+        assert_eq!(&out[..n], &[1, 3, 5, 0]);
+        assert_eq!(l.albums[usize::from(low)].other, VARIOUS);
+        // an empty album named as unknown; "The Cure" filed under C
+        assert_eq!(
+            l.albums[usize::from(l.songs[4].album)].name.get(),
+            b"Unknown album"
+        );
+        let names: std::vec::Vec<_> = l.artist_order[..3]
+            .iter()
+            .map(|&a| l.artists[usize::from(a)].name.get().to_vec())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                b"The Cure".to_vec(),
+                b"Fixture Band".to_vec(),
+                b"Other Act".to_vec()
+            ]
+        );
+        // an artist's songs album by album (Low Life, then Mixed)
+        let other = l.songs[2].artist;
+        let n = l.artist_songs(other, &mut out);
+        assert_eq!(&out[..n], &[5, 2]);
+        assert_eq!(Library::letter(b"the Cure"), b'C');
+        assert_eq!(Library::letter(b"99 Red"), b'#');
+    }
+
+    #[test]
+    fn the_library_fills_a_page_at_a_time() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.add(0, b"0|B|X|Al|1|1\n1|A|Y|Al|2|1\n+2\n");
+        assert_eq!((l.n, l.next, l.got), (2, 2, Got::Yes));
+        l.add(2, b"2|C|X|Other|1|1\n");
+        assert_eq!((l.n, l.next, l.na, l.nr), (3, 0, 2, 2));
+        assert_eq!(&l.by_title[..3], &[1, 0, 2]);
+        // X has two albums, counted once each
+        assert_eq!(l.artists[usize::from(l.songs[0].artist)].other, 1);
+        // read again from the start: begun afresh
+        l.add(0, b"0|Z|X|Al|1|1\n");
+        assert_eq!((l.n, l.na), (1, 1));
+    }
+
+    #[test]
+    fn a_damaged_answer_keeps_what_it_can() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.take(b"0|One|A|B|1|60\nnot a line\n1|Two|A|B\n9|Skipped|A|B|1|1\n");
+        // a line short of its numbers is still a song; one out of order isn't
+        assert_eq!(l.n, 2);
+        assert_eq!(l.songs[1].secs, 0);
+    }
+}

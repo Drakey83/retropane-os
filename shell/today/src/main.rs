@@ -4397,6 +4397,14 @@ mod image {
                     writeln!(w, "S {} {}", u8::from(shuffle), repeat as u8)
                 }
             };
+            // R756: the queue as the second line, "Q at" and each song's
+            // number in two hex digits, for the app's Up Next.
+            let (order, at) = self.queue.order();
+            let _ = write!(w, "Q {at} ");
+            for n in order {
+                let _ = write!(w, "{n:02x}");
+            }
+            let _ = writeln!(w);
             w.len()
         }
     }
@@ -4463,10 +4471,10 @@ mod image {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::list(&mut *c, start, words, out)
             }
-            // The Music app's library (R756): every song's words in one answer.
+            // The Music app's library (R756): "from", a page of songs' words.
             (b"CARDLIB", _) => {
                 rp_hal_x51v::cardsink::settle_sd();
-                rp_today::cardfiles::library(&mut *c, start, out)
+                rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out)
             }
             (b"CARDFILE", Some(k)) => {
                 // "n kind [offset]".
@@ -4479,13 +4487,18 @@ mod image {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
             }
-            // The Music app's queue (R756): "start" and, as the body, each
-            // song's number and its artist's, in the app's order; it plays
-            // from `start`.
+            // The Music app's queue (R756): "start length" and, as the body
+            // (`length` bytes), each song's number and its artist's, in the
+            // app's order; it plays from `start`.
             (b"CARDQUEUE", Some(first)) => match music.as_mut() {
                 Some(m) => {
                     let mut pairs = [[0u8; 2]; rp_today::queue::MAX];
-                    let want = len.min(2 * rp_today::queue::MAX);
+                    let want = core::str::from_utf8(rest)
+                        .ok()
+                        .and_then(|w| w.parse::<usize>().ok())
+                        .unwrap_or(len)
+                        .min(2 * rp_today::queue::MAX)
+                        & !1;
                     let mut got = 0;
                     while got < want {
                         let flat = pairs.as_flattened_mut();
