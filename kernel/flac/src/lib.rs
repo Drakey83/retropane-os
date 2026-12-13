@@ -135,6 +135,8 @@ pub struct Decoder {
     bits: u8,
     /// The dither's generator (xorshift32).
     seed: u32,
+    /// The last frame's first sample in the stream (a seek's true place).
+    first: u64,
 }
 
 impl Default for Decoder {
@@ -162,6 +164,7 @@ impl Decoder {
             n: 0,
             bits: 16,
             seed: 0x2545_F491,
+            first: 0,
         }
     }
 
@@ -183,6 +186,7 @@ impl Decoder {
             n: 0,
             bits: 16,
             seed: 0x2545_F491,
+            first: 0,
         })
     }
 
@@ -202,6 +206,14 @@ impl Decoder {
     #[must_use]
     pub const fn shape(&self) -> (usize, usize, u8) {
         (self.ch, self.n, self.bits)
+    }
+
+    /// The last decoded frame's first sample in the stream, from its
+    /// header (a variable-block stream's sample number, a fixed one's frame
+    /// number times its block): where a seek truly landed.
+    #[must_use]
+    pub const fn first(&self) -> u64 {
+        self.first
     }
 
     /// Channel `c`'s samples in the block, as decoded.
@@ -253,6 +265,7 @@ impl Decoder {
             _ => {}
         }
         (self.ch, self.n, self.bits) = (h.channels, h.block, h.bits);
+        self.first = h.first;
         Frame::Ok {
             len: end + 2,
             samples: h.block,
@@ -300,6 +313,8 @@ struct Header {
     /// 0: independent, 1: left/side, 2: side/right, 3: mid/side.
     stereo: u8,
     bits: u8,
+    /// Its first sample in the stream.
+    first: u64,
 }
 
 /// The frame header at `b`'s start, proved by its CRC-8.
@@ -321,6 +336,11 @@ fn header(b: &[u8], info: &Info) -> Option<Header> {
     if b.len() < at || b[5..at].iter().any(|&x| x & 0xC0 != 0x80) {
         return None;
     }
+    let coded = b[5..at]
+        .iter()
+        .fold(u64::from(b[4] & (0x7F >> lead.min(7))), |v, &x| {
+            v << 6 | u64::from(x & 0x3F)
+        });
     let mut extra = |n: usize| -> Option<u32> {
         let v = b
             .get(at..at + n)?
@@ -362,12 +382,25 @@ fn header(b: &[u8], info: &Info) -> Option<Header> {
     if bits == 0 || bits > 24 || *b.get(at)? != crc8(&b[..at]) {
         return None;
     }
+    // a fixed-block stream numbers its frames (every frame but the last
+    // its nominal block, which the stream's info names)
+    let first = if b[1] & 1 == 1 {
+        coded
+    } else {
+        coded
+            * u64::from(if info.max_block > 0 {
+                info.max_block
+            } else {
+                block as u16
+            })
+    };
     Some(Header {
         len: at + 1,
         block,
         channels,
         stereo,
         bits,
+        first,
     })
 }
 

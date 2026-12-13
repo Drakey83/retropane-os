@@ -159,6 +159,7 @@ pub mod music;
 pub mod organiser;
 pub mod ownwall;
 pub mod program;
+pub mod queue;
 pub mod rain;
 pub mod rec;
 pub mod replay;

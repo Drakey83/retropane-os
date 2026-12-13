@@ -145,6 +145,17 @@ fn each<D: BlockDevice>(
     }
 }
 
+/// How many files of `kind` the card's list has (one walk).
+///
+/// # Errors
+/// The card not readable.
+pub fn count<D: BlockDevice>(card: D, start: u32, kind: &[u8]) -> Result<usize, &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut n = 0;
+    each(&mut vol, kind, |k, _, _, _| n = k + 1);
+    Ok(n)
+}
+
 /// The files of `kind` as "n|name" lines into `out`: the length.
 ///
 /// # Errors
@@ -674,6 +685,8 @@ fn put_tag(tags: &mut Tags, key: &[u8], value: &[u8], artist_is_album: &mut bool
         *artist_is_album = true;
     } else if key.eq_ignore_ascii_case(b"ALBUM") || key == b"IPRD" {
         tags.album = t;
+    } else if key.eq_ignore_ascii_case(b"TRACKNUMBER") || key == b"ITRK" || key == b"IPRT" {
+        tags.track = rp_mp3::id3::track_of(t.get());
     }
 }
 
@@ -797,6 +810,9 @@ fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
                 tags.title = keep(tags.title, id3.title);
                 tags.artist = keep(tags.artist, id3.artist);
                 tags.album = keep(tags.album, id3.album);
+                if id3.track != 0 {
+                    tags.track = id3.track;
+                }
                 tags.cover = id3.cover.map(|c| rp_mp3::id3::Cover {
                     at: c.at + body,
                     ..c
@@ -810,6 +826,185 @@ fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         }
     }
     tags
+}
+
+/// A song's length in seconds from its container, 0 when unknown:
+/// FLAC's STREAMINFO count over its rate, WAV's data over its byte rate,
+/// MP3's Xing, Info or VBRI frame count (a variable bit rate's true
+/// length), else the frames' bytes over the first frame's bit rate. A few
+/// small reads, never the music.
+fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
+    let mut head = [0u8; rp_flac::HEAD];
+    let n = read(0, &mut head);
+    if let Some((info, _)) = rp_flac::info(&head[..n]) {
+        return if info.rate == 0 {
+            0
+        } else {
+            (info.total / u64::from(info.rate)) as u32
+        };
+    }
+    if n >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        let (mut at, mut rate) = (12u64, 0u32);
+        for _ in 0..64 {
+            let mut h = [0u8; 16];
+            if read(at, &mut h) < 8 {
+                break;
+            }
+            let len = u64::from(u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
+            match &h[..4] {
+                // the byte rate is the format's bytes 8-11
+                b"fmt " => rate = le32_at(read, at + 16).unwrap_or(0),
+                b"data" if rate > 0 => {
+                    return (len.min(size.saturating_sub(at + 8)) / u64::from(rate)) as u32;
+                }
+                _ => {}
+            }
+            at += 8 + len + (len & 1);
+            if at >= size {
+                break;
+            }
+        }
+        return 0;
+    }
+    // MP3: past the ID3 tag, the first frame
+    let start = rp_mp3::id3v2_len(&head[..n.min(10)]) as u64;
+    let mut b = [0u8; 2048];
+    let got = read(start, &mut b);
+    let Some((off, h)) = rp_mp3::find_frame(&b[..got], 0) else {
+        return 0;
+    };
+    let per_frame = (h.granules() * rp_mp3::GRANULE) as u64;
+    let x = off + h.side_at() + h.side_len();
+    let frames = match (b.get(x..x + 12), b.get(off + 36..off + 50)) {
+        (Some(t), _) if (&t[..4] == b"Xing" || &t[..4] == b"Info") && t[7] & 1 != 0 => {
+            u32::from_be_bytes([t[8], t[9], t[10], t[11]])
+        }
+        (_, Some(v)) if &v[..4] == b"VBRI" => u32::from_be_bytes([v[10], v[11], v[12], v[13]]),
+        _ => 0,
+    };
+    if frames > 0 && h.rate > 0 {
+        return (u64::from(frames) * per_frame / u64::from(h.rate)) as u32;
+    }
+    if h.bitrate == 0 {
+        return 0;
+    }
+    (size.saturating_sub(start + off as u64) * 8 / u64::from(h.bitrate)) as u32
+}
+
+/// The card's songs as one index for the Music app's library (R756), one
+/// line each: `n|title|artist|album|track|secs`, the words as the song's
+/// tags say them ('|' and line ends made spaces; a song with no title is
+/// its file's name). The card mounted once and every song's path found in
+/// one walk; then each song's head read (its tags and length, never its
+/// music or its picture). The paths wait in `out`'s tail ([`LIST_MAX`]
+/// of them, 36 KB), the lines written from its start.
+///
+/// # Errors
+/// The card not readable, or `out` too small to hold the paths.
+pub fn library<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<usize, &'static str> {
+    const ONE: usize = PATH + 9;
+    let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
+        return Err("no room for the paths");
+    };
+    let (out, room) = out.split_at_mut(keep);
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    // each path, its length and the file's size, in `room`
+    let mut count = 0;
+    each(&mut vol, b"mus", |k, dir, name, size| {
+        let e = &mut room[k * ONE..(k + 1) * ONE];
+        let mut p = 0;
+        if !dir.is_empty() {
+            e[..dir.len()].copy_from_slice(dir.as_bytes());
+            e[dir.len()] = b'/';
+            p = dir.len() + 1;
+        }
+        e[p..p + name.len()].copy_from_slice(name);
+        e[PATH] = (p + name.len()) as u8;
+        e[PATH + 1..PATH + 9].copy_from_slice(&size.to_le_bytes());
+        count = k + 1;
+    });
+    let mut at = 0;
+    crate::cardread::with(|scratch| {
+        for k in 0..count {
+            let e = &room[k * ONE..(k + 1) * ONE];
+            let len = usize::from(e[PATH]);
+            let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
+            let Ok(path) = core::str::from_utf8(&e[..len]) else {
+                continue;
+            };
+            let mut read = |offset: u64, buf: &mut [u8]| {
+                let want = size.saturating_sub(offset).min(buf.len() as u64);
+                if want == 0 {
+                    return 0;
+                }
+                let mut got = 0;
+                let r = vol.read_range(path, offset, want, &mut *scratch, &mut |c| {
+                    if let Some(o) = buf.get_mut(got..got + c.len()) {
+                        o.copy_from_slice(c);
+                    }
+                    got += c.len();
+                });
+                if r.is_err() { 0 } else { got.min(buf.len()) }
+            };
+            let tags = tags_of(size, &mut read);
+            let secs = secs_of(size, &mut read);
+            let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
+            let title = if tags.title.is_empty() {
+                // the file's name without its extension
+                name.iter()
+                    .rposition(|c| *c == b'.')
+                    .map_or(name, |d| &name[..d])
+            } else {
+                tags.title.get()
+            };
+            let mut line = [0u8; 3 * rp_mp3::id3::TEXT + 32];
+            let mut n = 0;
+            let mut put = |b: &[u8], clean: bool| {
+                for &c in b {
+                    if n < line.len() {
+                        line[n] = if clean && (c == b'|' || c < b' ') {
+                            b' '
+                        } else {
+                            c
+                        };
+                        n += 1;
+                    }
+                }
+            };
+            let mut num = [0u8; 10];
+            put(dec(k as u32, &mut num), false);
+            for w in [title, tags.artist.get(), tags.album.get()] {
+                put(b"|", false);
+                put(w, true);
+            }
+            put(b"|", false);
+            put(dec(u32::from(tags.track), &mut num), false);
+            put(b"|", false);
+            put(dec(secs, &mut num), false);
+            put(b"\n", false);
+            let Some(o) = out.get_mut(at..at + n) else {
+                break;
+            };
+            o.copy_from_slice(&line[..n]);
+            at += n;
+        }
+    });
+    Ok(at)
+}
+
+/// `v` in decimal into `b`: the digits.
+fn dec(v: u32, b: &mut [u8; 10]) -> &[u8] {
+    let mut i = b.len();
+    let mut v = v;
+    loop {
+        i -= 1;
+        b[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    &b[i..]
 }
 
 /// Song `n` of the card's list as its page shows it: its tag walked in
@@ -1855,5 +2050,53 @@ mod tests {
         assert_eq!(listed.lines().count(), 120);
         assert!(listed.lines().any(|l| l.starts_with("119|")), "{listed}");
         assert!(listed.lines().any(|l| l.starts_with("100|")));
+    }
+
+    /// R756: the library is every song's words and length in one answer,
+    /// read in one walk: MP3 by its ID3 and frames, FLAC by its comments
+    /// and STREAMINFO, WAV by its data over its byte rate; a song with no
+    /// title named by its file; '|' in a tag never splits a line.
+    #[test]
+    fn the_library_is_every_song_s_words_and_length() {
+        let words: [(&[u8; 4], &str); 4] = [
+            (b"TIT2", "Pipe | Song"),
+            (b"TPE1", "Fixture Band"),
+            (b"TALB", "Low"),
+            (b"TRCK", "03/12"),
+        ];
+        let mut mp3 = tagged(&words, None, false);
+        mp3.extend_from_slice(include_bytes!("../../../kernel/mp3/data/tone-48k.mp3"));
+        let flac = include_bytes!("../../../kernel/flac/data/tone16.flac");
+        let wav = include_bytes!("../../../kernel/flac/data/tone24-48k.wav");
+        let (mut card, start) = card_of(&[("ROOT.MP3", &mp3)]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        for (name, data) in [("Tone.flac", &flac[..]), ("Wave.wav", &wav[..])] {
+            put_as(
+                &mut card,
+                start,
+                "Music",
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        }
+        let mut out = vec![0u8; 256 * 1024];
+        let n = library(&mut card, start, &mut out).unwrap();
+        let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "0|Pipe   Song|Fixture Band|Low|3|3");
+        // tone16.flac is 0.5 s; untagged songs named by their files
+        assert_eq!(lines[1], "1|Tone|||0|0");
+        assert_eq!(lines[2], "2|Wave|||0|0");
+        // too small to hold the paths: said, never a short list
+        assert!(library(&mut card, start, &mut out[..1024]).is_err());
     }
 }

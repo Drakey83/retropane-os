@@ -140,6 +140,26 @@ pub struct Tags {
     /// The cover in the file, if it has one: the front cover when there
     /// are several pictures, else the first.
     pub cover: Option<Cover>,
+    /// Its place on the album (0: not said), so an album plays in order.
+    pub track: u8,
+}
+
+/// A track number's text read: its leading digits ("3", "03/12"), 0
+/// when it has none or is past 255.
+#[must_use]
+pub fn track_of(b: &[u8]) -> u8 {
+    let mut n = 0u32;
+    for &c in b
+        .iter()
+        .skip_while(|c| **c == b' ')
+        .take_while(|c| c.is_ascii_digit())
+    {
+        n = n * 10 + u32::from(c - b'0');
+        if n > 255 {
+            return 0;
+        }
+    }
+    n as u8
 }
 
 impl Tags {
@@ -149,6 +169,7 @@ impl Tags {
         artist: Text::EMPTY,
         album: Text::EMPTY,
         cover: None,
+        track: 0,
     };
 }
 
@@ -513,6 +534,10 @@ fn v2(src: &mut Src<'_>, head: &[u8; 10], size: u64, tags: &mut Tags) {
                     if slot.is_empty() {
                         *slot = t;
                     }
+                }
+                b"TRCK" | b"TRK " => {
+                    let enc = body.byte().unwrap_or(0);
+                    tags.track = track_of(body.text(enc, 16).get());
                 }
                 b"APIC" | b"PIC " if !front => {
                     let enc = body.byte().unwrap_or(0);

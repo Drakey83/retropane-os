@@ -77,7 +77,7 @@ impl<'a> AskCache<'a> {
     /// the card (a system picture pack, a folder's list, a file's piece).
     #[must_use]
     pub fn keeps(what: &[u8]) -> bool {
-        matches!(what, b"CARDPACK" | b"CARDFILES" | b"CARDFILE")
+        matches!(what, b"CARDPACK" | b"CARDFILES" | b"CARDFILE" | b"CARDLIB")
     }
 
     /// The answer kept for the question, if any.

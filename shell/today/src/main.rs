@@ -4284,6 +4284,9 @@ mod image {
         /// where its cover lies, found once and kept for the cover's
         /// pieces.
         info: Option<(u8, rp_today::cardfiles::Song)>,
+        /// What plays next (R756: the Music app's order, shuffle, repeat),
+        /// kept here so songs go on while the app is closed.
+        queue: &'static mut rp_today::queue::Queue,
     }
 
     /// The music's level until the player's volume keys are built: the
@@ -4297,9 +4300,13 @@ mod image {
     const MUSIC_WAKE_MS: u32 = 4;
 
     static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
+    static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
 
     impl Music {
-        fn new(player: &'static mut rp_today::music::Player) -> Self {
+        fn new(
+            player: &'static mut rp_today::music::Player,
+            queue: &'static mut rp_today::queue::Queue,
+        ) -> Self {
             Self {
                 player,
                 song: None,
@@ -4318,6 +4325,7 @@ mod image {
                 spk: None,
                 spk_end: 0,
                 info: None,
+                queue,
             }
         }
 
@@ -4371,16 +4379,23 @@ mod image {
                     for (h, v) in hex.iter_mut().zip(m) {
                         *h = b"0123456789abcdef"[usize::from(v & 15)];
                     }
+                    let (shuffle, repeat) = self.queue.modes();
                     writeln!(
                         w,
-                        "{} {n} {} {} {}",
+                        "{} {n} {} {} {} {} {} {}",
                         if self.paused { 'H' } else { 'P' },
                         self.player.played() / u64::from(self.player.rate().max(1)),
                         self.player.part(),
-                        core::str::from_utf8(&hex).unwrap_or("00000000")
+                        core::str::from_utf8(&hex).unwrap_or("00000000"),
+                        u8::from(shuffle),
+                        repeat as u8,
+                        self.player.secs()
                     )
                 }
-                None => writeln!(w, "S"),
+                None => {
+                    let (shuffle, repeat) = self.queue.modes();
+                    writeln!(w, "S {} {}", u8::from(shuffle), repeat as u8)
+                }
             };
             w.len()
         }
@@ -4448,6 +4463,11 @@ mod image {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::list(&mut *c, start, words, out)
             }
+            // The Music app's library (R756): every song's words in one answer.
+            (b"CARDLIB", _) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::library(&mut *c, start, out)
+            }
             (b"CARDFILE", Some(k)) => {
                 // "n kind [offset]".
                 let mut w = rest.split(|&c| c == b' ');
@@ -4459,6 +4479,32 @@ mod image {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
             }
+            // The Music app's queue (R756): "start" and, as the body, each
+            // song's number and its artist's, in the app's order; it plays
+            // from `start`.
+            (b"CARDQUEUE", Some(first)) => match music.as_mut() {
+                Some(m) => {
+                    let mut pairs = [[0u8; 2]; rp_today::queue::MAX];
+                    let want = len.min(2 * rp_today::queue::MAX);
+                    let mut got = 0;
+                    while got < want {
+                        let flat = pairs.as_flattened_mut();
+                        let n = body(got, &mut flat[got..want]);
+                        if n == 0 {
+                            break;
+                        }
+                        got += n;
+                    }
+                    let first = u8::try_from(first).unwrap_or(0);
+                    m.queue.set(&pairs[..got / 2], first, now);
+                    m.stop("changed");
+                    if let Some(n) = m.queue.current() {
+                        m.start(&mut *c, start, n)?;
+                    }
+                    Ok(m.state(out))
+                }
+                None => Err("no player"),
+            },
             // The music page's word to the player (R708).
             (b"CARDPLAY", _) => match music.as_mut() {
                 Some(m) => music_ask(m, bt, c, start, words, now, out),
@@ -4586,15 +4632,61 @@ mod image {
         let number = core::str::from_utf8(words)
             .ok()
             .and_then(|w| w.parse::<u8>().ok());
-        match (number, words) {
+        let (verb, arg) = match words.iter().position(|&c| c == b' ') {
+            Some(i) => (&words[..i], &words[i + 1..]),
+            None => (words, &[][..]),
+        };
+        let arg_n = core::str::from_utf8(arg)
+            .ok()
+            .and_then(|w| w.parse::<u16>().ok());
+        match (number, verb) {
             (Some(n), _) => {
                 m.stop("changed");
                 // The headset when one is connected, else the speaker
                 // (R755: kit os-0026 refused every Play here with "no
                 // headset is connected", a check left from before the
                 // speaker's road; the loop picks the road each pass).
+                // A song outside the queue makes the card's list the queue.
+                if !m.queue.go_to(n) {
+                    let count = rp_today::cardfiles::count(&mut *card, at, b"mus")?;
+                    let all: [[u8; 2]; rp_today::queue::MAX] =
+                        core::array::from_fn(|k| [k as u8, 0]);
+                    m.queue.set(&all[..count], n, now);
+                }
                 m.start(card, at, n)?;
             }
+            // R756's queue keys: the next song, the one before (this one's
+            // start after its first three seconds), the needle moved.
+            (_, b"next") => {
+                m.stop("skipped");
+                if let Some(n) = m.queue.next(false) {
+                    m.start(card, at, n)?;
+                }
+            }
+            (_, b"back") => {
+                let secs = m.player.played() / u64::from(m.player.rate().max(1));
+                if m.song.is_some() && secs >= 3 {
+                    m.player.seek(0);
+                    m.pace = None;
+                } else {
+                    m.stop("back");
+                    if let Some(n) = m.queue.back() {
+                        m.start(card, at, n)?;
+                    }
+                }
+            }
+            (_, b"seek") if m.song.is_some() => {
+                if m.player.seek(arg_n.unwrap_or(0).min(999)) {
+                    // the stream's count begins again from here
+                    m.pace = None;
+                }
+            }
+            (_, b"shuffle") => m.queue.set_shuffle(arg == b"on"),
+            (_, b"repeat") => m.queue.set_repeat(match arg {
+                b"all" => rp_today::queue::Repeat::All,
+                b"one" => rp_today::queue::Repeat::One,
+                _ => rp_today::queue::Repeat::Off,
+            }),
             (_, b"pause") if m.song.is_some() => {
                 m.paused = !m.paused;
                 m.pace = None;
@@ -4752,9 +4844,11 @@ mod image {
             m.spk = None;
             m.spk_end = 0;
             m.stop("ended");
+            let next = m.queue.next(true);
             let _ = card
                 .as_mut()
-                .is_some_and(|(c, start)| m.start(c, *start, n.saturating_add(1)).is_ok());
+                .zip(next)
+                .is_some_and(|((c, start), n)| m.start(c, *start, n).is_ok());
         }
     }
 
@@ -4853,10 +4947,12 @@ mod image {
         if m.player.ended() && m.fill == 0 {
             b.svc.music_rest();
             m.stop("ended");
-            // the next of the list, if there is one
+            // the queue's next (R756), if there is one
+            let after = m.queue.next(true);
             let next = card
                 .as_mut()
-                .is_some_and(|(c, start)| m.start(c, *start, n.saturating_add(1)).is_ok());
+                .zip(after)
+                .is_some_and(|((c, start), n)| m.start(c, *start, n).is_ok());
             if !next {
                 b.hs_idle = Some(now);
             }
@@ -7655,7 +7751,13 @@ mod image {
             None => (None, None),
         };
         // The music player (R708): its 39 KB made in its slot.
-        let mut music = MUSIC.put_in(rp_today::music::Player::make).map(Music::new);
+        let mut music = QUEUE
+            .put_in(|m| m.write(rp_today::queue::Queue::new()))
+            .and_then(|q| {
+                MUSIC
+                    .put_in(rp_today::music::Player::make)
+                    .map(|p| Music::new(p, q))
+            });
         // Bluetooth input (R667): up only when a device is bonded.
         let mut bt = bt_start(
             card,

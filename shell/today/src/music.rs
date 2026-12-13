@@ -109,6 +109,15 @@ pub struct Player {
     src_end: Option<u64>,
     /// The conversion has given its last frame.
     drained: bool,
+    /// The file's place of the music's first byte (past an ID3 tag,
+    /// FLAC's metadata, WAV's chunks before its data), once found: where
+    /// a seek counts from (R756).
+    body: u64,
+    /// The first MP3 frame's bit rate (a seek's length estimate).
+    bitrate: u32,
+    /// A FLAC seek waits for its first frame, whose header says where it
+    /// truly landed.
+    landed: bool,
 }
 
 /// The ring of source frames: the filter's two wings at 96 kHz (22 taps
@@ -161,6 +170,9 @@ impl Player {
             out_n: 0,
             src_end: None,
             drained: false,
+            body: 0,
+            bitrate: 0,
+            landed: true,
         }
     }
 
@@ -202,6 +214,9 @@ impl Player {
             out_n: 0,
             src_end: None,
             drained: false,
+            body: 0,
+            bitrate: 0,
+            landed: true,
         })
     }
 
@@ -214,6 +229,66 @@ impl Player {
         (self.conv, self.pushed, self.out_n) = (None, 0, 0);
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
+        (self.body, self.bitrate) = (0, 0);
+    }
+
+    /// The song's source frames (a channel), from its container: FLAC's
+    /// count, WAV's data over its frame size, an MP3's bytes over its
+    /// first frame's bit rate (exact for a constant rate); 0 unknown.
+    fn src_frames(&self) -> u64 {
+        match self.kind {
+            Kind::Flac if self.flac.info().total > 0 => self.flac.info().total,
+            Kind::Wav if self.wav.align > 0 => {
+                self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align)
+            }
+            _ if self.bitrate > 0 => {
+                self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
+                    / u64::from(self.bitrate)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The song's whole length in seconds (0 until its first frame).
+    #[must_use]
+    pub fn secs(&self) -> u32 {
+        if self.rate == 0 {
+            return 0;
+        }
+        (self.src_frames() / u64::from(self.rate)) as u32
+    }
+
+    /// On to `part` thousandths of the music (R756, the needle's place
+    /// moved: a drag of the seek bar or the D-pad held): the file's place
+    /// found from the music's own span (a WAV's on a frame's edge), the
+    /// window refilled from there, the decoders and the conversion begun
+    /// again (MP3 and FLAC find their next frame by its sync, proved by its
+    /// CRC), and the seconds played counted from the place. `false` before
+    /// the song's first frame, when there is nowhere yet to count from.
+    pub fn seek(&mut self, part: u16) -> bool {
+        if !self.begun || self.walk.is_some() || self.rate == 0 {
+            return false;
+        }
+        let part = u64::from(part.min(999));
+        let end = match self.kind {
+            Kind::Wav => self.wav.end,
+            _ => self.size,
+        };
+        let span = end.saturating_sub(self.body);
+        let mut to = self.body + span * part / 1000;
+        if self.kind == Kind::Wav && self.wav.align > 0 {
+            let a = u64::from(self.wav.align);
+            to = self.body + (to - self.body) / a * a;
+        }
+        self.skip_to(to);
+        self.dec.reset();
+        (self.made, self.given, self.fpos, self.flen) = (0, 0, 0, 0);
+        (self.pushed, self.out_n, self.src_end, self.drained) = (0, 0, None, false);
+        self.hist = [[0; 2]; HIST];
+        self.ended = false;
+        self.played = self.src_frames() * part / 1000 * u64::from(OUT) / u64::from(self.rate);
+        self.landed = self.kind != Kind::Flac;
+        true
     }
 
     /// What the song's file is (known once its first bytes are read).
@@ -283,6 +358,7 @@ impl Player {
                         self.flac.start(info);
                         let past = rp_flac::HEAD as u64;
                         if last {
+                            self.body = past;
                             self.skip_to(past);
                         } else {
                             self.walk = Some(past);
@@ -298,6 +374,7 @@ impl Player {
                 self.kind = Kind::Mp3;
                 // An ID3v2 tag: stepped over by its own length, unread.
                 let tag = id3v2_len(b) as u64;
+                self.body = tag;
                 if tag > 0 {
                     self.skip_to(tag);
                 }
@@ -429,6 +506,9 @@ impl Player {
                 return false;
             }
             self.at = end;
+            if self.bitrate == 0 {
+                self.bitrate = h.bitrate;
+            }
             if let Some(m) = self.dec.frame(&self.win[start..end], &mut self.pcm) {
                 (self.made, self.given) = (m.samples, 0);
                 self.took(m.channels, m.rate);
@@ -481,6 +561,7 @@ impl Player {
             let next = w + 4 + u64::from(len);
             if last {
                 self.walk = None;
+                self.body = next;
                 self.skip_to(next);
             } else {
                 self.walk = Some(next);
@@ -520,6 +601,12 @@ impl Player {
                 rp_flac::Frame::Ok { len, samples } => {
                     self.at = s + len;
                     (self.fpos, self.flen) = (0, samples);
+                    if !self.landed {
+                        // counted from the frame's own place, not the guess
+                        self.landed = true;
+                        let rate = u64::from(self.rate.max(1));
+                        self.played = self.flac.first() * u64::from(OUT) / rate;
+                    }
                 }
                 rp_flac::Frame::Need if !all_read && self.have - s < WINDOW - CHUNK => {
                     self.at = s;
@@ -588,6 +675,7 @@ impl Player {
                         (start + u64::from(len)).min(self.size)
                     };
                     self.walk = None;
+                    self.body = start;
                     self.skip_to(start);
                 }
                 _ => self.walk = Some(w + 8 + u64::from(len) + u64::from(len & 1)),
@@ -951,6 +1039,7 @@ mod tests {
             let want = (src.len() / 2) as u64 * 44_100 / u64::from(rate);
             let n = got.len() as u64 / 2;
             assert!(n.abs_diff(want) <= 1152, "{rate}: {n} frames of {want}");
+            assert_eq!(n / 44_100, secs, "{rate}: whole seconds");
             assert_eq!(p.played(), n);
             // its pitch: 1 kHz, 2,000 zero crossings in a second of the middle
             let mid = &got[(2 * 22_050)..(2 * (22_050 + 44_100))];
@@ -978,6 +1067,92 @@ mod tests {
     /// R758: FLAC and WAV play, every bit depth and rate, through the same
     /// engine and conversion as MP3: our own 1 kHz tones (FLAC 16-bit at
     /// 44.1 kHz, WAV 24-bit stereo at 48 kHz, WAV 8-bit mono at 22.05 kHz).
+    /// R756: a seek lands at its part of the song and plays on from
+    /// there, at its pitch, to the song's end: an MP3 (resynced by its
+    /// frames), a FLAC (by its sync and CRCs) and a 24-bit WAV (on a
+    /// frame's edge), each at a rate converted; its seconds count from the
+    /// place, and the length is known from the container.
+    #[test]
+    fn a_seek_lands_at_its_part_and_plays_on() {
+        for (name, file, secs, tone) in [
+            (
+                "mp3",
+                &include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..],
+                3.024,
+                1000,
+            ),
+            (
+                "flac",
+                &include_bytes!("../../../kernel/flac/data/tone16.flac")[..],
+                0.5,
+                1000,
+            ),
+            (
+                "wav",
+                &include_bytes!("../../../kernel/flac/data/tone24-48k.wav")[..],
+                0.5,
+                1000,
+            ),
+        ] {
+            let mut p = Player::new();
+            p.open(file.len() as u64);
+            let feed = |p: &mut Player| {
+                if let Some((at, room)) = p.wants() {
+                    let at = at as usize;
+                    let n = room.len().min(4096).min(file.len() - at);
+                    room[..n].copy_from_slice(&file[at..at + n]);
+                    p.got(n);
+                }
+            };
+            let mut buf = [0i16; 2 * 256];
+            // before its first frame there is nowhere to count from
+            assert!(!p.seek(500), "{name}");
+            while p.played() < 2000 {
+                feed(&mut p);
+                p.take(&mut buf);
+            }
+            let full = (secs * 44_100.0) as u64;
+            assert_eq!(u64::from(p.secs()), full / 44_100, "{name}: its length");
+            assert!(p.seek(500), "{name}");
+            let half = p.played();
+            assert!(
+                half.abs_diff(full / 2) <= full / 50,
+                "{name}: {half} of {full}"
+            );
+            let mut after = Vec::new();
+            let mut turns = 0;
+            while !p.ended() {
+                feed(&mut p);
+                let n = p.take(&mut buf);
+                after.extend_from_slice(&buf[..n * 2]);
+                turns += 1;
+                assert!(turns < 100_000, "{name}: stopped moving");
+            }
+            // on to the end from the middle: half the song, less at most one
+            // FLAC block (it resumes at its next frame) or MP3 frame
+            let n = (after.len() / 2) as u64;
+            assert!(
+                n <= full / 2 + full / 50 && n + 4800 >= full / 2,
+                "{name}: {n} frames after"
+            );
+            // and the count of seconds, from where it truly landed, ends at
+            // the song's length
+            assert!(
+                p.played().abs_diff(full) <= full / 50,
+                "{name}: {}",
+                p.played()
+            );
+            // its pitch past the decoders' first frame
+            let mid = &after[2 * 2205..2 * (2205 + 4410)];
+            let left: Vec<i16> = mid.iter().step_by(2).copied().collect();
+            let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+            assert!(
+                crossings.abs_diff(tone / 5) <= 3,
+                "{name}: {crossings} in 0.1 s"
+            );
+        }
+    }
+
     #[test]
     fn flac_and_wav_play_at_their_pitch_and_length() {
         for (name, file, kind, rate, secs) in [
