@@ -1242,7 +1242,9 @@ pub const BUDGETS: &[Budget] = &[
         // codec's taper and a headset's AVRCP absolute volume, its queue's
         // play next, add, remove and clear, and the speaker ring's eight
         // parts with their gap and lap counts; 2,117,860 B measured.
-        max_load: 2069 * 1024,
+        // 2070 KiB the same day (R763, the same delegation): the player's
+        // sleep timer and its 20 s fade; 2,119,156 B measured.
+        max_load: 2070 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
