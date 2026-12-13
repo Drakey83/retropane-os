@@ -1818,7 +1818,10 @@ pub(crate) fn layers(
     white: [f32; 3],
     at: impl Fn(f32, f32, f32) -> [f32; 4],
 ) -> (Vec<u32>, Vec<u32>) {
-    assert!(w % 8 == 0, "a coverage picture is whole words wide");
+    assert!(
+        w.is_multiple_of(8),
+        "a coverage picture is whole words wide"
+    );
     let (pw, ph) = (usize::from(w), usize::from(h));
     let row = pw / 8;
     let (mut black, mut light) = (vec![0u32; row * ph], vec![0u32; row * ph]);
@@ -1892,69 +1895,6 @@ pub(crate) fn sleeve_layers(size: u16) -> (Vec<u32>, Vec<u32>) {
     layers(size + 16, size + 16, [1.0; 3], |x, y, behind| {
         sleeve_at(x, y, n, |_, _| [behind; 3])
     })
-}
-
-#[cfg(test)]
-mod layer_tests {
-    use super::*;
-
-    /// The two layers drawn as the X51v draws them (black, then white,
-    /// each nibble widened by 17) over a gray `b`.
-    fn shown(black: &[u32], light: &[u32], w: usize, x: usize, y: usize, b: f32) -> f32 {
-        let nib = |words: &[u32]| {
-            let word = words[y * (w / 8) + x / 8];
-            let byte = (word >> (8 * ((x / 2) % 4))) & 0xFF;
-            let n = if x % 2 == 0 { byte >> 4 } else { byte & 15 };
-            (n * 17) as f32 / 255.0
-        };
-        let (k, a) = (nib(black), nib(light));
-        b * (1.0 - k) * (1.0 - a) + a
-    }
-
-    /// The sleeve's layers over three covers (black, mid, white) give the
-    /// painted sleeve within the sixteen alpha steps' error, everywhere.
-    #[test]
-    fn the_layers_rebuild_the_painted_sleeve_over_any_cover() {
-        let size = 64u16;
-        let (black, light) = sleeve_layers(size);
-        let w = usize::from(size) + 16;
-        let n = f32::from(size);
-        let mut worst = 0.0f32;
-        for b in [0.0f32, 0.5, 1.0] {
-            for y in 0..w {
-                for x in 0..w {
-                    let mut want = 0.0;
-                    for q in 0..16 {
-                        let c = sleeve_at(
-                            x as f32 + ((q % 4) as f32 + 0.5) / 4.0,
-                            y as f32 + ((q / 4) as f32 + 0.5) / 4.0,
-                            n,
-                            |_, _| [b; 3],
-                        );
-                        want += (c[1] * c[3] + b * (1.0 - c[3])) / 16.0;
-                    }
-                    worst = worst.max((shown(&black, &light, w, x, y, b) - want).abs());
-                }
-            }
-        }
-        assert!(worst < 0.06, "worst error {worst}");
-    }
-
-    #[test]
-    fn the_record_is_opaque_vinyl_round_a_clear_label() {
-        let disc = 64u16;
-        let (black, light) = record_layers(disc);
-        let w = usize::from(disc);
-        // the vinyl hides what is behind: the same over black and white
-        let (a, b) = (
-            shown(&black, &light, w, 50, 32, 0.0),
-            shown(&black, &light, w, 50, 32, 1.0),
-        );
-        assert!((a - b).abs() < 0.07, "{a} {b}");
-        // the label's place shows what is behind; outside the disc too
-        assert!((shown(&black, &light, w, 32, 32, 1.0) - 1.0).abs() < 0.01);
-        assert!((shown(&black, &light, w, 0, 0, 1.0) - 1.0).abs() < 0.01);
-    }
 }
 
 /// A picture already painted (straight alpha) as black and white
@@ -2070,4 +2010,67 @@ pub fn card_files() -> Vec<crate::usb::CardFile> {
         ));
     }
     files
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    /// The two layers drawn as the X51v draws them (black, then white,
+    /// each nibble widened by 17) over a gray `b`.
+    fn shown(black: &[u32], light: &[u32], w: usize, x: usize, y: usize, b: f32) -> f32 {
+        let nib = |words: &[u32]| {
+            let word = words[y * (w / 8) + x / 8];
+            let byte = (word >> (8 * ((x / 2) % 4))) & 0xFF;
+            let n = if x.is_multiple_of(2) { byte >> 4 } else { byte & 15 };
+            (n * 17) as f32 / 255.0
+        };
+        let (k, a) = (nib(black), nib(light));
+        b * (1.0 - k) * (1.0 - a) + a
+    }
+
+    /// The sleeve's layers over three covers (black, mid, white) give the
+    /// painted sleeve within the sixteen alpha steps' error, everywhere.
+    #[test]
+    fn the_layers_rebuild_the_painted_sleeve_over_any_cover() {
+        let size = 64u16;
+        let (black, light) = sleeve_layers(size);
+        let w = usize::from(size) + 16;
+        let n = f32::from(size);
+        let mut worst = 0.0f32;
+        for b in [0.0f32, 0.5, 1.0] {
+            for y in 0..w {
+                for x in 0..w {
+                    let mut want = 0.0;
+                    for q in 0..16 {
+                        let c = sleeve_at(
+                            x as f32 + ((q % 4) as f32 + 0.5) / 4.0,
+                            y as f32 + ((q / 4) as f32 + 0.5) / 4.0,
+                            n,
+                            |_, _| [b; 3],
+                        );
+                        want += (c[1] * c[3] + b * (1.0 - c[3])) / 16.0;
+                    }
+                    worst = worst.max((shown(&black, &light, w, x, y, b) - want).abs());
+                }
+            }
+        }
+        assert!(worst < 0.06, "worst error {worst}");
+    }
+
+    #[test]
+    fn the_record_is_opaque_vinyl_round_a_clear_label() {
+        let disc = 64u16;
+        let (black, light) = record_layers(disc);
+        let w = usize::from(disc);
+        // the vinyl hides what is behind: the same over black and white
+        let (a, b) = (
+            shown(&black, &light, w, 50, 32, 0.0),
+            shown(&black, &light, w, 50, 32, 1.0),
+        );
+        assert!((a - b).abs() < 0.07, "{a} {b}");
+        // the label's place shows what is behind; outside the disc too
+        assert!((shown(&black, &light, w, 32, 32, 1.0) - 1.0).abs() < 0.01);
+        assert!((shown(&black, &light, w, 0, 0, 1.0) - 1.0).abs() < 0.01);
+    }
 }

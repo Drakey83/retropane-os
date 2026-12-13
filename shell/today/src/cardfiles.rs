@@ -437,6 +437,9 @@ fn put_as<D: BlockDevice>(
     )
 }
 
+/// What [`put_on`] fills its pieces with: the volume, where, and the room.
+type VolFill<'a, D> = dyn FnMut(&mut AnyVolume<D>, usize, &mut [u8]) -> usize + 'a;
+
 /// [`put_as`] on a mounted volume, `fill` given the volume too (so a
 /// file of the card can be the source: [`keep_cover_from`]). `piece` is
 /// whole sectors.
@@ -448,7 +451,7 @@ fn put_on<D: BlockDevice>(
     len: usize,
     scratch: &mut [u8],
     piece: &mut [u8],
-    fill: &mut dyn FnMut(&mut AnyVolume<D>, usize, &mut [u8]) -> usize,
+    fill: &mut VolFill<'_, D>,
 ) -> Result<(), &'static str> {
     // The folder made when missing, its parents first (`RetroPane`, then
     // `RetroPane/covers`).
@@ -771,7 +774,6 @@ fn folder_pic<D: BlockDevice>(
             best = Some((rank, n, name.len(), size));
         }
     });
-    drop(vol);
     let Some((_, name, len, size)) = best else {
         return Ok(None);
     };

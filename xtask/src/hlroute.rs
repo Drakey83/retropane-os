@@ -1396,10 +1396,10 @@ pub fn firers(ents: &[Ent]) -> HashMap<String, Vec<usize>> {
     let mut m: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, e) in ents.iter().enumerate() {
         for k in ["target", "TriggerTarget", "killtarget"] {
-            if let Some(t) = e.get(k) {
-                if k != "killtarget" {
-                    m.entry(t.to_string()).or_default().push(i);
-                }
+            if let Some(t) = e.get(k)
+                && k != "killtarget"
+            {
+                m.entry(t.to_string()).or_default().push(i);
             }
         }
         if e.class() == "multi_manager" {
@@ -2165,7 +2165,7 @@ fn why(s: &dyn Space, nav: &Nav, reach: &[bool]) -> Vec<(usize, String, V3)> {
         }
     }
     let mut v: Vec<(usize, String, V3)> = count.into_iter().map(|(k, (n, p))| (n, k, p)).collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|e| std::cmp::Reverse(e.0));
     v
 }
 

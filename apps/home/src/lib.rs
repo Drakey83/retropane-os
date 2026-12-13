@@ -3044,13 +3044,12 @@ impl Program for Pages {
         let words = if self.find == Find::Asking {
             self.asking = Some(Ask::Find);
             self.song
-        } else if let Some(s) = self.sweep.filter(|s| {
-            s.find == Find::Asking && self.fetched.is_none() && self.find != Find::Keeping
-        }) {
+        } else {
+            let s = self.sweep.filter(|s| {
+                s.find == Find::Asking && self.fetched.is_none() && self.find != Find::Keeping
+            })?;
             self.asking = Some(Ask::FindAll);
             s.words
-        } else {
-            return None;
         };
         // "COVER <length>": the artist and album follow as the body, a
         // line each, so names of any script and length go whole.
