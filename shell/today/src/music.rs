@@ -277,6 +277,8 @@ pub struct Player {
     channels: usize,
     rate: u32,
     /// Frames' worth of samples (a channel) given since the song's start.
+    /// R763's ReplayGain: the song's gain, Q12 (4096: as it is).
+    gain: i32,
     played: u64,
     /// Frames the decoder could not make (the stream's first, bad data).
     skipped: u32,
@@ -397,6 +399,7 @@ impl Player {
             channels: 2,
             rate: 0,
             played: 0,
+            gain: 4096,
             skipped: 0,
             ended: true,
             conv: None,
@@ -490,6 +493,7 @@ impl Player {
             channels: 2,
             rate: 0,
             played: 0,
+            gain: 4096,
             skipped: 0,
             ended: true,
             conv: None,
@@ -502,6 +506,11 @@ impl Player {
             bitrate: 0,
             landed: true,
         })
+    }
+
+    /// The song's ReplayGain (R763), Q12; 4096 plays it as it is.
+    pub fn set_gain(&mut self, q12: i32) {
+        self.gain = q12.clamp(256, 16384);
     }
 
     /// A song of `size` bytes from its start.
@@ -770,11 +779,17 @@ impl Player {
     /// ([`Self::wants`]).
     pub fn take(&mut self, out: &mut [i16]) -> usize {
         let mut n = 0;
+        let g = self.gain;
         for pair in out.as_chunks_mut::<2>().0 {
             let Some(s) = self.next_out() else {
                 break;
             };
-            *pair = s;
+            *pair = if g == 4096 {
+                s
+            } else {
+                // the song's ReplayGain, held at full scale
+                s.map(|v| ((i32::from(v) * g) >> 12).clamp(-32768, 32767) as i16)
+            };
             n += 1;
         }
         self.played += n as u64;
@@ -2328,6 +2343,56 @@ mod tests {
     }
 
     const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
+
+    /// R763's ReplayGain: the song's gain scales every sample the player
+    /// gives (half at Q12 2048), held at full scale when it boosts.
+    #[test]
+    fn the_songs_gain_scales_and_never_wraps() {
+        let (plain, _) = played(SONG, 4096, 512);
+        let mut p = boxed();
+        p.set_gain(2048);
+        p.open(SONG.len() as u64);
+        let mut half = Vec::new();
+        let mut buf = std::vec![0i16; 1024];
+        while !p.ended() {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(4096).min(SONG.len() - at);
+                room[..n].copy_from_slice(&SONG[at..at + n]);
+                p.got(n);
+            }
+            let n = p.take(&mut buf);
+            half.extend_from_slice(&buf[..n * 2]);
+        }
+        assert_eq!(half.len(), plain.len());
+        assert!(
+            plain
+                .iter()
+                .zip(&half)
+                .all(|(a, b)| (i32::from(*a) >> 1) == i32::from(*b))
+        );
+        // a boost past full scale is held there, never wrapped
+        let mut p = boxed();
+        p.set_gain(16384);
+        p.open(SONG.len() as u64);
+        let mut loud = Vec::new();
+        while !p.ended() {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(4096).min(SONG.len() - at);
+                room[..n].copy_from_slice(&SONG[at..at + n]);
+                p.got(n);
+            }
+            let n = p.take(&mut buf);
+            loud.extend_from_slice(&buf[..n * 2]);
+        }
+        assert!(
+            plain
+                .iter()
+                .zip(&loud)
+                .all(|(a, b)| (i32::from(*a) >= 0) == (i32::from(*b) >= 0) || *a == 0)
+        );
+    }
 
     /// The whole file decoded at once, as the decoder's own example does:
     /// what the player is held to.

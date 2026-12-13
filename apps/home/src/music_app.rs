@@ -2071,7 +2071,7 @@ pub(crate) const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
-pub const SETTINGS: [rp_app::menu::Setting; 8] = [
+pub const SETTINGS: [rp_app::menu::Setting; 9] = [
     rp_app::menu::Setting {
         section: b"PLAYING",
         word: b"Time shown",
@@ -2126,6 +2126,14 @@ pub const SETTINGS: [rp_app::menu::Setting; 8] = [
         options: &BUTTON_JOBS,
         tone: false,
     },
+    // R763: ReplayGain (Windows Mobile had none): the songs' own tags
+    // bring every song to one loudness, the peak never clipped
+    rp_app::menu::Setting {
+        section: b"SOUND",
+        word: b"Volume leveling",
+        options: &[b"By song", b"By album", b"Off"],
+        tone: false,
+    },
 ];
 /// A program button's jobs while music plays (the OS's loop reads the
 /// same numbers: 0 its app, then pause, next, back, stop).
@@ -2144,6 +2152,7 @@ const SET_OPENS: usize = 1;
 const SET_SHUFFLE: usize = 2;
 const SET_REPEAT: usize = 3;
 const SET_SLEEP: usize = 4;
+const SET_LEVEL: usize = 8;
 
 impl Pages {
     /// Whether the time shown is the time left (the Music app's Settings).
@@ -2160,6 +2169,10 @@ impl Pages {
             if menu::load(cx, b"Music", &mut self.mprefs) {
                 let t = usize::from(self.mprefs[SET_OPENS]).min(TABS.len() - 1);
                 self.app = Some(TABS[t]);
+                // the player starts by song after a restart: told once
+                if self.mprefs[SET_LEVEL] != 0 {
+                    self.after_queue = Some(Want::Level(self.mprefs[SET_LEVEL]));
+                }
             }
         }
         (self.mprefs[SET_SHUFFLE], self.mprefs[SET_REPEAT]) =
@@ -2606,6 +2619,7 @@ impl Pages {
                 self.sleep = (m > 0).then_some(m);
                 self.want = Some(Want::Sleep(m));
             }
+            SET_LEVEL => self.want = Some(Want::Level(self.mprefs[SET_LEVEL].min(2))),
             _ => {}
         }
         let _ = rp_app::menu::save(cx, b"Music", &self.mprefs);

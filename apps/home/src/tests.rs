@@ -2441,3 +2441,26 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
     ));
     assert_eq!(&b[5..], &[1, 2, 4], "Play/Pause, Next song, Stop");
 }
+
+/// R763: Settings' Volume leveling (ReplayGain) tells the player at once:
+/// by song, then by album, then off.
+#[test]
+fn volume_leveling_is_the_player_s() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(5, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    draw(&mut p);
+    while p.mfocus != Some(8) {
+        key(&mut p, Key::Down);
+    }
+    draw(&mut p);
+    for word in [&b"level 1"[..], b"level 2", b"level 0"] {
+        key(&mut p, Key::Enter);
+        let a = p.card_ask().unwrap();
+        assert_eq!(a.arg.get(), word);
+        p.net_answer(true, b"P 0 3 10\n", &cx);
+        draw(&mut p);
+    }
+}

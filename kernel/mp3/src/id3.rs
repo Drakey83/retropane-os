@@ -146,6 +146,192 @@ pub struct Tags {
     /// "(17)" or "17" (the Music app names the numbers: the resident
     /// shell keeps no table of 192 names).
     pub genre: Text,
+    /// Its loudness correction (R763: ReplayGain).
+    pub gain: Gain,
+}
+
+/// A song's ReplayGain (R763), as its tags say it: the track's and the
+/// album's gain in hundredths of a dB ([`Gain::NONE`]'s `i16::MIN`: not
+/// said) and their peaks in thousandths of full scale (0: not said).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Gain {
+    /// The track's gain (hundredths of a dB).
+    pub track: i16,
+    /// The album's gain (hundredths of a dB).
+    pub album: i16,
+    /// The track's loudest sample (thousandths of full scale).
+    pub track_peak: u16,
+    /// The album's loudest sample (thousandths of full scale).
+    pub album_peak: u16,
+}
+
+impl Gain {
+    /// Nothing said.
+    pub const NONE: Self = Self {
+        track: i16::MIN,
+        album: i16::MIN,
+        track_peak: 0,
+        album_peak: 0,
+    };
+
+    /// A tag `key` = `value` taken if it is ReplayGain's (any format's
+    /// key: Vorbis, FLAC, APE, ID3's TXXX description, MP4's freeform
+    /// name; any case), or Opus's R128 (Q7.8 dB against -23 LUFS, made
+    /// ReplayGain's -18 by adding 5 dB). Whether it was one.
+    #[inline(never)]
+    pub fn take(&mut self, key: &[u8], value: &[u8]) -> bool {
+        // one compare loop over the keys (literals compared one by one
+        // were unrolled into 3 KB of the resident shell)
+        const KEYS: [&[u8]; 6] = [
+            b"REPLAYGAIN_TRACK_GAIN",
+            b"REPLAYGAIN_ALBUM_GAIN",
+            b"REPLAYGAIN_TRACK_PEAK",
+            b"REPLAYGAIN_ALBUM_PEAK",
+            b"R128_TRACK_GAIN",
+            b"R128_ALBUM_GAIN",
+        ];
+        let Some(k) = KEYS.iter().position(|k| same(k, key)) else {
+            return false;
+        };
+        match k {
+            0 | 1 => {
+                if let Some(v) = db_of(value) {
+                    *if k == 0 {
+                        &mut self.track
+                    } else {
+                        &mut self.album
+                    } = v;
+                }
+            }
+            2 | 3 => {
+                if let Some(v) = peak_of(value) {
+                    *if k == 2 {
+                        &mut self.track_peak
+                    } else {
+                        &mut self.album_peak
+                    } = v;
+                }
+            }
+            _ => {
+                if let Some(q) = int_of(value) {
+                    // q / 256 dB + 5 dB, in hundredths
+                    let cb = (q * 100 / 256 + 500).clamp(-6000, 6000) as i16;
+                    *if k == 4 {
+                        &mut self.track
+                    } else {
+                        &mut self.album
+                    } = cb;
+                }
+            }
+        }
+        true
+    }
+
+    /// The gain to play at, Q12 (4096: as it is), the album's when
+    /// `album` and it is said (else the track's); a peak said keeps the
+    /// loudest sample at full scale (no clipping); kept within -24..+12 dB.
+    #[must_use]
+    pub fn q12(&self, album: bool) -> i32 {
+        let (g, p) = if album && self.album != i16::MIN {
+            (self.album, self.album_peak)
+        } else {
+            (self.track, self.track_peak)
+        };
+        if g == i16::MIN {
+            return 4096;
+        }
+        let g = i32::from(g).clamp(-2400, 1200);
+        // 10^(g/2000) in Q12 by its powers of two: 2^(g / 602.06)
+        let mut q = pow2_q12(g * 1000 / 602);
+        if p > 0 {
+            // at most full scale over the peak
+            q = q.min(4096 * 1000 / i32::from(p).max(1));
+        }
+        q.clamp(256, 16384)
+    }
+}
+
+/// Whether `a` and `b` are the same letters, case ignored (one loop).
+#[inline(never)]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+/// 2^(m/1000) in Q12 for m in thousandths (to within 0.1%: the octave by
+/// a shift, the rest by a cubic fitted to 2^x on 0..1).
+fn pow2_q12(m: i32) -> i32 {
+    let (oct, frac) = (m.div_euclid(1000), m.rem_euclid(1000));
+    // 2^x ~ 1 + 0.6957x + 0.2251x^2 + 0.0792x^3, x = frac/1000 (Q12)
+    let x = i64::from(frac) * 4096 / 1000;
+    let y = 4096 + (2850 * x + ((922 * x * x) >> 12) + ((324 * x * x * x) >> 24)) / 4096;
+    let y = y as i32;
+    if oct >= 0 {
+        y << oct.min(4)
+    } else {
+        y >> (-oct).min(15)
+    }
+}
+
+/// A gain's text, "-6.54 dB" or "+1.2 dB", in hundredths of a dB.
+#[inline(never)]
+fn db_of(v: &[u8]) -> Option<i16> {
+    let (int, frac) = number(v)?;
+    Some((int * 100 + frac / 10).clamp(-9999, 9999) as i16)
+}
+
+/// A peak's text, "0.988547", in thousandths.
+#[inline(never)]
+fn peak_of(v: &[u8]) -> Option<u16> {
+    let (int, frac) = number(v)?;
+    u16::try_from(int * 1000 + frac).ok().filter(|&p| p > 0)
+}
+
+/// A whole number's text ("-1536").
+#[inline(never)]
+fn int_of(v: &[u8]) -> Option<i32> {
+    number(v).map(|(i, _)| i)
+}
+
+/// A decimal's text as its whole part and thousandths, signs kept on
+/// both ("-6.543" is (-6, -543)); spaces before, words after ignored.
+#[inline(never)]
+fn number(v: &[u8]) -> Option<(i32, i32)> {
+    let mut it = v.iter().copied().skip_while(|c| *c == b' ').peekable();
+    let neg = match it.peek() {
+        Some(b'-') => {
+            it.next();
+            true
+        }
+        Some(b'+') => {
+            it.next();
+            false
+        }
+        _ => false,
+    };
+    let (mut int, mut digits) = (0i32, 0);
+    while let Some(&c) = it.peek().filter(|c| c.is_ascii_digit()) {
+        int = int.saturating_mul(10).saturating_add(i32::from(c - b'0'));
+        digits += 1;
+        it.next();
+    }
+    let mut frac = 0;
+    if it.peek() == Some(&b'.') {
+        it.next();
+        for k in 0..3 {
+            match it.peek().filter(|c| c.is_ascii_digit()) {
+                Some(&c) => {
+                    frac += i32::from(c - b'0') * [100, 10, 1][k];
+                    digits += 1;
+                    it.next();
+                }
+                None => break,
+            }
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(if neg { (-int, -frac) } else { (int, frac) })
 }
 
 /// A track number's text read: its leading digits ("3", "03/12"), 0
@@ -175,6 +361,7 @@ impl Tags {
         cover: None,
         track: 0,
         genre: Text::EMPTY,
+        gain: Gain::NONE,
     };
 }
 
@@ -538,6 +725,15 @@ fn v2(src: &mut Src<'_>, head: &[u8; 10], size: u64, tags: &mut Tags) {
                     };
                     if slot.is_empty() {
                         *slot = t;
+                    }
+                }
+                // ReplayGain's user frame: its description, its value
+                b"TXXX" | b"TXX " => {
+                    let enc = body.byte().unwrap_or(0);
+                    let key = body.text(enc, 40);
+                    if key.get().len() > 10 && key.get()[..10].eq_ignore_ascii_case(b"REPLAYGAIN") {
+                        let v = body.text(enc, 24);
+                        tags.gain.take(key.get(), v.get());
                     }
                 }
                 b"TCON" | b"TCO " => {
@@ -930,6 +1126,47 @@ mod tests {
         let mut ff = false;
         let n = destuff(&mut ff, &file[c.at as usize..][..c.len as usize], &mut out);
         assert_eq!((c.unsync, &out[..n]), (true, &pic[..]));
+    }
+
+    /// R763: ReplayGain from ID3's TXXX frames; the gain made Q12, kept
+    /// under the peak, and Opus's R128 made ReplayGain's reference.
+    #[test]
+    fn replaygain_is_read_and_made_a_gain() {
+        let t = of(&tag(
+            4,
+            0,
+            &[
+                frame(4, b"TXXX", [0; 2], b"\x03REPLAYGAIN_TRACK_GAIN\0-6.54 dB"),
+                frame(4, b"TXXX", [0; 2], b"\x03replaygain_track_peak\x000.988547"),
+                frame(4, b"TXXX", [0; 2], b"\x03REPLAYGAIN_ALBUM_GAIN\0+2.10 dB"),
+                frame(4, b"TXXX", [0; 2], b"\x03OTHER\0x"),
+            ],
+        ));
+        assert_eq!(t.gain.track, -654);
+        assert_eq!(t.gain.track_peak, 988);
+        assert_eq!(t.gain.album, 210);
+        // -6.54 dB is x0.4710: Q12 1929
+        let q = t.gain.q12(false);
+        assert!((1920..=1940).contains(&q), "{q}");
+        // +2.10 dB would be x1.274, but the track's peak .988 caps it at
+        // x1.012 (album peak unknown: the album's own gain stands)
+        let q = t.gain.q12(true);
+        assert!((5180..=5260).contains(&q), "{q}");
+        let mut g = Gain::NONE;
+        g.track = 300;
+        g.track_peak = 900;
+        assert_eq!(g.q12(false), 4096 * 1000 / 900, "kept under the peak");
+        assert_eq!(Gain::NONE.q12(false), 4096);
+        let mut g = Gain::NONE;
+        assert!(g.take(b"R128_TRACK_GAIN", b"-1536"));
+        assert_eq!(g.track, -100, "-6 dB at -23 LUFS is -1 dB at -18");
+        assert!(!g.take(b"TITLE", b"x"));
+        // 2^x in Q12 within 0.1% across its range
+        for m in (-3000..=3000).step_by(37) {
+            let want = 4096.0 * 2f64.powf(f64::from(m) / 1000.0);
+            let got = f64::from(pow2_q12(m));
+            assert!((got - want).abs() / want < 0.002, "{m}: {got} vs {want}");
+        }
     }
 
     /// R763: the genre from TCON as written, else the old tag's number as

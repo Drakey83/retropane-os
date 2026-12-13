@@ -4327,6 +4327,9 @@ mod image {
         sleep_volume: Option<u32>,
         /// The sleep timer's ms left at the last pass (for the state).
         sleep_left: u32,
+        /// R763's volume leveling (ReplayGain): 0 by song, 1 by album,
+        /// 2 off (the Music app's Settings, told by `level n`).
+        level: u8,
     }
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4369,6 +4372,7 @@ mod image {
                 sleep_at: None,
                 sleep_volume: None,
                 sleep_left: 0,
+                level: 0,
             }
         }
 
@@ -4377,7 +4381,19 @@ mod image {
             rp_hal_x51v::cardsink::settle_sd();
             let song = rp_today::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
             self.player.open(song.size);
-            let _ = writeln!(RunLog, "music: song {n} opened, {} bytes", song.size);
+            // R763: ReplayGain as Settings asks (0 by song, 1 by album,
+            // 2 off), from the song's tags read once here
+            let g = if self.level >= 2 {
+                4096
+            } else {
+                rp_today::cardfiles::gain_of(&mut *card, at, &song).q12(self.level == 1)
+            };
+            self.player.set_gain(g);
+            let _ = writeln!(
+                RunLog,
+                "music: song {n} opened, {} bytes, gain {}/4096",
+                song.size, g
+            );
             self.song = Some((song, n));
             (self.paused, self.pace, self.fill) = (false, None, 0);
             (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
@@ -4750,6 +4766,29 @@ mod image {
         real
     }
 
+    /// R763: a program button's music job (Settings' Buttons) given to the
+    /// player, out of the loop's own body (R749: its reach).
+    #[inline(never)]
+    fn music_button(
+        w: &[u8],
+        music: &mut Option<Music>,
+        card: &mut Option<(Card, u32)>,
+        bt: Option<&mut Bt>,
+        now: u32,
+    ) {
+        let (Some(m), Some((c, start))) = (music.as_mut(), card.as_mut()) else {
+            return;
+        };
+        let mut answer = [0u8; 1024];
+        let said = music_ask(m, bt, c, *start, w, now, &mut answer);
+        let _ = writeln!(
+            RunLog,
+            "music: a button's {} -> {}",
+            core::str::from_utf8(w).unwrap_or("?"),
+            if said.is_ok() { "done" } else { "refused" }
+        );
+    }
+
     /// The page's word to the player (`CARDPLAY`): a number plays that
     /// song of the card's list, `pause` holds or goes on, `stop` stops,
     /// anything else only asks; the answer is [`Music::state`].
@@ -4863,6 +4902,8 @@ mod image {
                 }
             }
             (_, b"clear") => m.queue.clear_rest(),
+            // R763: "level n", volume leveling (ReplayGain) from the next song
+            (_, b"level") => m.level = arg_n.unwrap_or(0).min(2) as u8,
             // R763: "up n" / "down n", the Now Playing list's Move Up and
             // Move Down
             (_, b"up" | b"down") => {
@@ -8710,7 +8751,10 @@ mod image {
                     _ => 0,
                 };
                 let mut buttons = [0u8; 8];
-                if music_on && place > 0 && let Some(s) = shell.pim() {
+                if music_on
+                    && place > 0
+                    && let Some(s) = shell.pim()
+                {
                     let _ = rp_app::menu::load_from(s, b"Music", &mut buttons);
                 }
                 let job = buttons[place];
@@ -8748,23 +8792,8 @@ mod image {
             if key_event {
                 keys_irq.done();
             }
-            if let (Some(w), Some(m), Some((c, start))) = (media, music.as_mut(), card.as_mut()) {
-                let mut answer = [0u8; 1024];
-                let said = music_ask(
-                    m,
-                    bt.as_deref_mut(),
-                    c,
-                    *start,
-                    w,
-                    now_ms as u32,
-                    &mut answer,
-                );
-                let _ = writeln!(
-                    RunLog,
-                    "music: a button's {} -> {}",
-                    core::str::from_utf8(w).unwrap_or("?"),
-                    if said.is_ok() { "done" } else { "refused" }
-                );
+            if let Some(w) = media {
+                music_button(w, music, card, bt.as_deref_mut(), now_ms as u32);
             }
             // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
             // R667): at most one packet a pass, its actions as a button's;

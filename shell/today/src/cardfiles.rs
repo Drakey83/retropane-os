@@ -115,7 +115,7 @@ fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(
 fn each<D: BlockDevice>(
     vol: &mut AnyVolume<D>,
     kind: &[u8],
-    mut f: impl FnMut(usize, &str, &[u8], u64),
+    f: &mut dyn FnMut(usize, &str, &[u8], u64),
 ) {
     let mut n = 0;
     let mut files = |vol: &mut AnyVolume<D>, dir: &str, n: &mut usize| {
@@ -165,7 +165,7 @@ fn each<D: BlockDevice>(
 pub fn count<D: BlockDevice>(card: D, start: u32, kind: &[u8]) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut n = 0;
-    each(&mut vol, kind, |k, _, _, _| n = k + 1);
+    each(&mut vol, kind, &mut |k, _, _, _| n = k + 1);
     Ok(n)
 }
 
@@ -183,7 +183,7 @@ pub fn list<D: BlockDevice>(
 ) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut at = 0;
-    each(&mut vol, kind, |n, _, name, _| {
+    each(&mut vol, kind, &mut |n, _, name, _| {
         let mut line = [0u8; NAME_MAX + 5];
         let mut k = 0;
         if n >= 100 {
@@ -226,7 +226,7 @@ fn find<D: BlockDevice>(
     path: &mut [u8; PATH],
 ) -> Option<(usize, u64)> {
     let mut found = None;
-    each(vol, kind, |k, dir, name, size| {
+    each(vol, kind, &mut |k, dir, name, size| {
         if k == n {
             let mut p = 0;
             if !dir.is_empty() {
@@ -480,7 +480,7 @@ fn put_as<D: BlockDevice>(
 #[optimize(size)]
 #[inline(never)]
 pub fn playlist_save<D: BlockDevice>(
-    mut card: D,
+    card: D,
     start: u32,
     name: &[u8],
     songs: &[u8],
@@ -499,10 +499,10 @@ pub fn playlist_save<D: BlockDevice>(
     let (text, rest) = out.split_at_mut(text_max);
     let (scratch, piece) = rest.split_at_mut(SCRATCH);
     let mut lens = [0u16; LIST_MAX];
-    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     {
         let slots = &mut text[HEAD.len()..];
-        each(&mut vol, b"mus", |k, dir, file, _| {
+        each(&mut vol, b"mus", &mut |k, dir, file, _| {
             for (i, _) in songs
                 .iter()
                 .enumerate()
@@ -556,17 +556,29 @@ pub fn playlist_save<D: BlockDevice>(
 #[optimize(size)]
 #[inline(never)]
 pub fn playlist_songs<D: BlockDevice>(
-    mut card: D,
+    card: D,
     start: u32,
     n: usize,
     text: &mut [u8],
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
-    let file = open(&mut card, start, b"pls", n)?;
-    let len = part(&mut card, start, &file, 0, text)?;
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut path = [0u8; PATH];
+    let (plen, size) = find(&mut vol, b"pls", n, &mut path).ok_or("no such playlist")?;
+    let path = core::str::from_utf8(&path[..plen]).map_err(|_| "a name that isn't text")?;
+    let want = size.min(text.len() as u64);
+    let len = crate::cardread::with(|scratch| {
+        let mut at = 0;
+        vol.read_range(path, 0, want, scratch, &mut |c| {
+            if let Some(o) = text.get_mut(at..at + c.len()) {
+                o.copy_from_slice(c);
+            }
+            at += c.len();
+        })
+        .map_err(|_| "not readable")?;
+        Ok::<usize, &'static str>(at.min(text.len()))
+    })?;
     let text = &text[..len];
-    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
-    let mut got = 0;
     let lines = || {
         text.split(|&c| c == b'\n')
             .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
@@ -577,15 +589,16 @@ pub fn playlist_songs<D: BlockDevice>(
                     .map_or(l, |at| &l[at + 1..])
             })
     };
-    // the list's order: each line's song found by one walk per playlist
+    // the list's order: each line's song found by one walk of the card
     let mut nums = [u8::MAX; LIST_MAX];
-    each(&mut vol, b"mus", |k, _, file, _| {
+    each(&mut vol, b"mus", &mut |k, _, file, _| {
         for (i, l) in lines().enumerate().take(LIST_MAX) {
             if nums[i] == u8::MAX && l.eq_ignore_ascii_case(file) {
                 nums[i] = k as u8;
             }
         }
     });
+    let mut got = 0;
     for &k in nums.iter().take(lines().count().min(LIST_MAX)) {
         if k != u8::MAX && got < out.len() {
             out[got] = k;
@@ -595,21 +608,63 @@ pub fn playlist_songs<D: BlockDevice>(
     Ok(got)
 }
 
+/// File `n` of `kind` on a mounted card: its path, removed if `ok` says
+/// it may be (one mount, one copy of the card's code: R763).
+fn drop_on<D: BlockDevice>(
+    card: D,
+    start: u32,
+    kind: &[u8],
+    n: usize,
+    ok: &dyn Fn(&str, &[u8]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut path = [0u8; PATH];
+    let (len, _) = find(&mut vol, kind, n, &mut path).ok_or("no such file")?;
+    let path = core::str::from_utf8(&path[..len]).map_err(|_| "a name that isn't text")?;
+    let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
+    ok(path, name)?;
+    vol.remove(path).map_err(|_| "not deleted")
+}
+
+/// R763: the song's ReplayGain from its tags (any format the library
+/// reads); none said, [`rp_mp3::id3::Gain::NONE`].
+pub fn gain_of<D: BlockDevice>(card: D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
+    let Ok(mut vol) = AnyVolume::mount(card, start) else {
+        return rp_mp3::id3::Gain::NONE;
+    };
+    let Ok(path) = core::str::from_utf8(&file.path[..file.len]) else {
+        return rp_mp3::id3::Gain::NONE;
+    };
+    tags_of(file.size, &mut |at, out| {
+        let want = file.size.saturating_sub(at).min(out.len() as u64);
+        crate::cardread::with(|scratch| {
+            let mut got = 0;
+            let _ = vol.read_range(path, at, want, scratch, &mut |c| {
+                if let Some(o) = out.get_mut(got..got + c.len()) {
+                    o.copy_from_slice(c);
+                }
+                got += c.len();
+            });
+            got.min(out.len())
+        })
+    })
+    .gain
+}
+
 /// R763: song `n` of the card's list deleted from the card (Windows Media
 /// Player's Delete from Library and Device; the user asked and confirmed).
 /// Only a song (a file of the player's kinds) is ever removed.
 ///
 /// # Errors
 /// The card not readable, no such song, or not removed.
-pub fn song_drop<D: BlockDevice>(mut card: D, start: u32, n: usize) -> Result<(), &'static str> {
-    let file = open(&mut card, start, b"mus", n)?;
-    let path =
-        core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
-    if !is_kind(file.name(), b"mus") {
-        return Err("not a song");
-    }
-    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
-    vol.remove(path).map_err(|_| "not deleted")
+pub fn song_drop<D: BlockDevice>(card: D, start: u32, n: usize) -> Result<(), &'static str> {
+    drop_on(card, start, b"mus", n, &|_, name| {
+        if is_kind(name, b"mus") {
+            Ok(())
+        } else {
+            Err("not a song")
+        }
+    })
 }
 
 /// R763: playlist `n` of the card's taken away (only one this OS wrote,
@@ -617,19 +672,14 @@ pub fn song_drop<D: BlockDevice>(mut card: D, start: u32, n: usize) -> Result<()
 ///
 /// # Errors
 /// The card not readable, no such playlist, or one not ours.
-pub fn playlist_drop<D: BlockDevice>(
-    mut card: D,
-    start: u32,
-    n: usize,
-) -> Result<(), &'static str> {
-    let file = open(&mut card, start, b"pls", n)?;
-    let path =
-        core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
-    if !path.starts_with("RetroPane/") || !name_ok(file.name()) {
-        return Err("not a playlist this OS made");
-    }
-    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
-    vol.remove(path).map_err(|_| "not taken away")
+pub fn playlist_drop<D: BlockDevice>(card: D, start: u32, n: usize) -> Result<(), &'static str> {
+    drop_on(card, start, b"pls", n, &|path, name| {
+        if path.starts_with("RetroPane/") && name_ok(name) {
+            Ok(())
+        } else {
+            Err("not a playlist this OS made")
+        }
+    })
 }
 
 /// What [`put_on`] fills its pieces with: the volume, where, and the room.
@@ -1245,6 +1295,9 @@ fn be32_at(read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64) -> Option<u32
 /// The words of a `KEY=value` (or a 4-byte key's) tag, if its key is one
 /// of the three a song is listed by.
 fn put_tag(tags: &mut Tags, key: &[u8], value: &[u8], artist_is_album: &mut bool) {
+    if tags.gain.take(key, value) {
+        return;
+    }
     let t = rp_mp3::id3::Text::from_utf8(value);
     if t.is_empty() {
         return;
@@ -1418,6 +1471,24 @@ fn m4a_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         let Some((data, data_end)) = box_of(read, body, end, b"data") else {
             return false;
         };
+        // iTunes' freeform items (`----`: a `name` then the `data`), where
+        // taggers keep ReplayGain
+        if &item == b"----"
+            && let Some((name, name_end)) = box_of(read, body, end, b"name")
+        {
+            let (mut k, mut v) = ([0u8; 32], [0u8; 24]);
+            // `name` is a full box: four bytes before its text
+            let kn = read(
+                name + 4,
+                &mut k[..((name_end - name).saturating_sub(4) as usize).min(32)],
+            );
+            let vn = read(
+                data + 8,
+                &mut v[..((data_end - data).saturating_sub(8) as usize).min(24)],
+            );
+            tags.gain.take(&k[..kn], &v[..vn]);
+            return false;
+        }
         // the value's type and locale, then the value
         let value = data + 8;
         if value > data_end {
@@ -1654,7 +1725,7 @@ pub fn library<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     // each path, its length and the file's size, in `room`
     let mut count = 0;
-    each(&mut vol, b"mus", |k, dir, name, size| {
+    each(&mut vol, b"mus", &mut |k, dir, name, size| {
         let e = &mut room[k * ONE..(k + 1) * ONE];
         let mut p = 0;
         if !dir.is_empty() {

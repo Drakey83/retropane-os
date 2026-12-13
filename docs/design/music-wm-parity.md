@@ -153,7 +153,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | The volume in the system's place and kept across restarts | owner 2026-12-13 | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | AVRCP absolute volume for a headset that has it | sheet | built | services/bt-x51v/src/sink.rs, services/bt/src/avrcp.rs, shell/today/src/main.rs |
 | Gapless playback | sheet | pending | |
-| ReplayGain | sheet | pending | |
+| ReplayGain | Settings' Volume leveling (by song, by album, off): the track's or album's gain from any format's tags (ID3 TXXX, Vorbis and FLAC comments, MP4 freeform, WAV, Opus R128 made ReplayGain's reference), read once at the song's start, applied in the player for speaker and headset alike, held under the tagged peak so it never clips | built | kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs, shell/today/src/music.rs, shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Sleep timer | sheet | built | shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Equalizer and the speaker's loudness curve | sheet | pending | |
 | Search by typing | sheet | built | apps/home/src/music_app.rs, apps/home/src/lib.rs |
