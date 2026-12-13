@@ -1146,7 +1146,11 @@ pub const BUDGETS: &[Budget] = &[
         // 1731 KiB the same day (R708, R745): the player's meters from the
         // decoder's subbands in its answer, the Music page's glass floor and
         // the headset link's doze between sounds; 1,771,312 B measured.
-        max_load: 1731 * 1024,
+        // 1740 KiB the same day (R741, R749): the battery's thermistor and
+        // heat limits (Dell's jobs as the floor), the songs' album folders
+        // and their Folder.jpg, find-all-missing-covers and a cover chosen
+        // by hand copied on the card; 1,781,464 B measured (+10.2 KB).
+        max_load: 1740 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
