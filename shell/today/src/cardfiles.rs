@@ -595,6 +595,23 @@ pub fn playlist_songs<D: BlockDevice>(
     Ok(got)
 }
 
+/// R763: song `n` of the card's list deleted from the card (Windows Media
+/// Player's Delete from Library and Device; the user asked and confirmed).
+/// Only a song (a file of the player's kinds) is ever removed.
+///
+/// # Errors
+/// The card not readable, no such song, or not removed.
+pub fn song_drop<D: BlockDevice>(mut card: D, start: u32, n: usize) -> Result<(), &'static str> {
+    let file = open(&mut card, start, b"mus", n)?;
+    let path =
+        core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
+    if !is_kind(file.name(), b"mus") {
+        return Err("not a song");
+    }
+    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
+    vol.remove(path).map_err(|_| "not deleted")
+}
+
 /// R763: playlist `n` of the card's taken away (only one this OS wrote,
 /// in `RetroPane`: a PC's own playlists are the PC's to delete).
 ///
@@ -3184,6 +3201,16 @@ mod tests {
             !names.contains("Road trip") && names.contains("|Mix.m3u"),
             "{names}"
         );
+        // a song deleted (R763): gone from the list, the next one renumbered
+        song_drop(&mut card, start, 0).unwrap();
+        assert_eq!(count(&mut card, start, b"mus"), Ok(1));
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        assert!(
+            text(&out[..n]).starts_with("0|Wave.wav"),
+            "{}",
+            text(&out[..n])
+        );
+        assert!(song_drop(&mut card, start, 5).is_err());
     }
 
     /// R758: an M4A is listed by iTunes' own tags (title, artist, album,

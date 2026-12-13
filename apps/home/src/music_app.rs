@@ -2005,12 +2005,31 @@ const PLAYLIST_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
 
 /// A held song row's menu (R763: Windows Media Player's Queue Up, and
 /// today's players' Play next beside it).
-const SONG_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+const SONG_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
     rp_app::menu::Action::new(b"Play", b"this song now"),
     rp_app::menu::Action::new(b"Play next", b"after the song playing"),
     rp_app::menu::Action::new(b"Add to queue", b"at the queue's end"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+    rp_app::menu::Action::new(b"Delete from card", b"asked first"),
 ];
+
+/// The delete's confirm panel and its keys (Delete right, Cancel left).
+const CONFIRM: Rect = Rect::new(MARGIN, 200, WIDE, 190);
+
+/// The confirm's key: Delete (`yes`) or Cancel.
+pub(crate) fn confirm_key(yes: bool) -> Rect {
+    let w = (CONFIRM.w - 36) / 2;
+    Rect::new(
+        if yes {
+            CONFIRM.x + 24 + w
+        } else {
+            CONFIRM.x + 12
+        },
+        CONFIRM.bottom() - 64,
+        w,
+        48,
+    )
+}
 
 /// A held row of Up Next's menu.
 const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 6] = [
@@ -2163,6 +2182,56 @@ impl Pages {
         self.list.fit(self.tall, VIEW.h);
         self.dots.add(menu::MORE, Hit::Menu);
         self.focus_ring(f);
+        if let Some(s) = self.confirm_del {
+            // the delete asked: the song's title, Cancel and Delete
+            f.push(Cmd::Tint {
+                r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
+                color: 0x6000_0000,
+            });
+            kit::panel(f, cx, CONFIRM);
+            kit::text(
+                f,
+                CONFIRM.x + 16,
+                CONFIRM.y + 30,
+                cx.fonts.label,
+                DIM,
+                b"DELETE FROM THE SD CARD",
+            );
+            let title = self
+                .lib
+                .songs
+                .get(usize::from(s))
+                .map_or(&b""[..], |x| x.title.get());
+            kit::fitted(
+                f,
+                CONFIRM.x + 16,
+                CONFIRM.y + 66,
+                cx.fonts.ui,
+                kit::TEXT,
+                title,
+                CONFIRM.w - 32,
+            );
+            kit::text(
+                f,
+                CONFIRM.x + 16,
+                CONFIRM.y + 96,
+                cx.fonts.ui,
+                DIM,
+                b"The file is removed for good.",
+            );
+            for yes in [false, true] {
+                let r = confirm_key(yes);
+                kit::key(f, cx, r, KeyState::Rest);
+                kit::centred(
+                    f,
+                    r,
+                    r.y + 31,
+                    cx.fonts.ui,
+                    kit::TEXT,
+                    if yes { b"DELETE" } else { b"CANCEL" },
+                );
+            }
+        }
         if self.naming {
             // the playlist's name, over the list's top, above the keyboard
             let r = Rect::new(MARGIN, VIEW.y + 8, WIDE, 76);
@@ -2368,6 +2437,12 @@ impl Pages {
                 2 if queued => self.want = Some(Want::Drop(s)),
                 2 => self.want = Some(Want::Add(s, artist)),
                 4 | 5 if queued => self.want = Some(Want::Shift(s, k == 4)),
+                4 => {
+                    // asked first: the file goes from the card for good
+                    self.confirm_del = Some(s);
+                    self.mtarget = None;
+                    return Some(Reply::Redraw);
+                }
                 _ => {
                     // its details (the target kept for the page)
                     self.mpage = Some(Pick::Action(2));

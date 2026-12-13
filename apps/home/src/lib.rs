@@ -227,6 +227,8 @@ pub enum Hit {
     Search,
     /// A playlist in Songs' Playlists (R763).
     Playlist(u8),
+    /// The delete's confirm: Delete, Cancel (R763).
+    Delete(bool),
     /// The letter rail's letter.
     Letter(u8),
     /// An album's or an artist's Play.
@@ -316,6 +318,8 @@ enum Ask {
     PlsOpen(u8),
     PlsSave,
     PlsDrop(u8),
+    /// Song `n` deleted from the card (`CARDDEL n`), confirmed.
+    Del(u8),
 }
 
 /// "Find all missing covers" (R749, the owner: "put some effort into the
@@ -764,6 +768,8 @@ macro_rules! pages_start {
             pl_name_n: 0,
             pls_save: false,
             pls_drop: None,
+            confirm_del: None,
+            deleting: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -936,6 +942,10 @@ pub struct Pages {
     pl_name_n: usize,
     pls_save: bool,
     pls_drop: Option<u8>,
+    /// R763's delete from the card: the song being confirmed, and the
+    /// one confirmed waiting to go.
+    confirm_del: Option<u8>,
+    deleting: Option<u8>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -3274,6 +3284,9 @@ impl Pages {
         // R763's playlists: a save or a delete first, then the card's
         // list (once the library is whole), then the one opened
         if self.page == MUSIC && self.app.is_some() {
+            if let Some(s) = self.deleting {
+                return Some(Ask::Del(s));
+            }
             if self.pls_save {
                 return Some(Ask::PlsSave);
             }
@@ -3497,6 +3510,9 @@ impl Program for Pages {
         if self.naming {
             return ("Cancel", "");
         }
+        if self.confirm_del.is_some() {
+            return ("Cancel", "Delete");
+        }
         if self.alone && self.mpage.is_some() {
             return ("Back", "");
         }
@@ -3570,6 +3586,28 @@ impl Program for Pages {
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
+        // a delete being confirmed (R763): Delete or Cancel, by softkey or
+        // by its key; nothing else while it is up
+        if let Some(s) = self.confirm_del {
+            let yes = match e {
+                Event::Key(Key::SoftRight) => Some(true),
+                Event::Key(Key::SoftLeft | Key::App) => Some(false),
+                Event::PenUp { x, y } => [true, false]
+                    .into_iter()
+                    .find(|&y2| music_app::confirm_key(y2).contains_point(x, y)),
+                _ => None,
+            };
+            return match yes {
+                Some(y) => {
+                    self.confirm_del = None;
+                    if y {
+                        self.deleting = Some(s);
+                    }
+                    Reply::Redraw
+                }
+                None => Reply::Nothing,
+            };
+        }
         // a playlist's name being typed (R763)
         if self.naming {
             match e {
@@ -3699,6 +3737,7 @@ impl Program for Pages {
             Ask::PlsOpen(_) => self.pls_read = Got::Asking,
             Ask::PlsSave => self.pls_save = false,
             Ask::PlsDrop(_) => self.pls_drop = None,
+            Ask::Del(_) => self.deleting = None,
             Ask::Thumb(_)
             | Ask::Song(_)
             | Ask::Cover(_)
@@ -3825,6 +3864,10 @@ impl Program for Pages {
             },
             Ask::PlsDrop(k) => NetAsk {
                 what: b"CARDPLSDROP",
+                arg: Text::of(num(usize::from(k), &mut a4)),
+            },
+            Ask::Del(k) => NetAsk {
+                what: b"CARDDEL",
                 arg: Text::of(num(usize::from(k), &mut a4)),
             },
             Ask::PlsSave => {
@@ -4022,8 +4065,17 @@ impl Program for Pages {
                 }
                 self.pls_read = if ok { Got::Yes } else { Got::Failed };
             }
+            // a song deleted: the library and the player's queue read
+            // again (the card's list renumbered); refused, the reason shown
+            Ask::Del(_) if ok => {
+                self.lib.got = Got::No;
+                self.files[0].got = Got::No;
+                self.pls_got = Got::No;
+                self.detail = None;
+                self.asked_player = false;
+            }
             // kept or taken away: the card's list read again
-            Ask::PlsSave | Ask::PlsDrop(_) => {
+            Ask::Del(_) | Ask::PlsSave | Ask::PlsDrop(_) => {
                 self.pls_got = Got::No;
                 if !ok {
                     self.failed = Some(Text::of(if body.is_empty() {

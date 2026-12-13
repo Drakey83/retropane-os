@@ -280,6 +280,30 @@ impl Queue {
         true
     }
 
+    /// Song `n` gone from the card (R763's delete): out of the queue, and
+    /// every later song's number one less (the card's list renumbered).
+    pub fn forget(&mut self, n: u8) {
+        if let Some(i) = self.order[..self.len].iter().position(|&k| k == n) {
+            self.order.copy_within(i + 1..self.len, i);
+            if i < self.at || (i == self.at && self.at + 1 >= self.len && self.at > 0) {
+                self.at -= 1;
+            }
+            if let Some(g) = self.given[..self.len].iter().position(|&k| k == n) {
+                self.given.copy_within(g + 1..self.len, g);
+                self.artist.copy_within(g + 1..self.len, g);
+            }
+            self.len -= 1;
+        }
+        for k in self.order[..self.len]
+            .iter_mut()
+            .chain(self.given[..self.len].iter_mut())
+        {
+            if *k > n {
+                *k -= 1;
+            }
+        }
+    }
+
     /// Every song but the one playing out of the queue (Clear queue).
     pub fn clear_rest(&mut self) {
         match self.current() {
@@ -545,5 +569,25 @@ mod tests {
         q.set_shuffle(true);
         q.set_shuffle(false);
         assert_eq!(&q.order().0[2..], &[3, 4, 2], "the given order moved too");
+    }
+
+    /// R763: a song deleted from the card leaves the queue, and the later
+    /// songs' numbers follow the card's list down by one.
+    #[test]
+    fn a_deleted_song_leaves_and_the_later_numbers_shift() {
+        let mut q = Queue::new();
+        q.set(&songs(5, 5), 3, 0);
+        q.forget(1);
+        assert_eq!(
+            q.order(),
+            (&[0, 1, 2, 3][..], 2),
+            "song 3 now 2, still playing"
+        );
+        assert_eq!(q.current(), Some(2));
+        q.forget(9);
+        assert_eq!(q.order().0, &[0, 1, 2, 3]);
+        q.set_shuffle(true);
+        q.set_shuffle(false);
+        assert_eq!(q.order().0, &[0, 1, 2, 3], "the given order renumbered too");
     }
 }

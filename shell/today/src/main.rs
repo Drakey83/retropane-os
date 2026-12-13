@@ -4566,6 +4566,28 @@ mod image {
                 rp_today::cardfiles::playlist_save(&mut *c, start, rest, &songs[..got], out)
                     .map(|()| 0)
             }
+            // R763: "n", song n deleted from the card (asked and
+            // confirmed); never the song playing; the queue renumbered
+            (b"CARDDEL", Some(k)) => {
+                let n = u8::try_from(k).map_err(|_| "no such song")?;
+                if let Some(m) = music.as_mut() {
+                    if m.song.is_some_and(|(_, s)| s == n) {
+                        return Err("it is playing: stop it first");
+                    }
+                }
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::song_drop(&mut *c, start, k)?;
+                if let Some(m) = music.as_mut() {
+                    m.queue.forget(n);
+                    if let Some((_, s)) = m.song.as_mut()
+                        && *s > n
+                    {
+                        *s -= 1;
+                    }
+                    m.info = None;
+                }
+                Ok(0)
+            }
             (b"CARDPLSDROP", Some(k)) => {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::playlist_drop(&mut *c, start, k).map(|()| 0)

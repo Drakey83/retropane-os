@@ -137,7 +137,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Queue Up | a held song's Play next and Add to queue (tap-and-hold, as Windows Mobile) | built | apps/home/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Genre view | Genres beside Albums and Artists: every tag format's genre, ID3's numbers named | built | apps/home/src/music_app.rs, kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs |
 | Ratings | Song details' Rating, 0 to 5 stars, kept by the song's title and length | built | apps/home/src/music_app.rs |
-| Delete from library or card | Remove, asked | pending | |
+| Delete from library or card | a held song's Delete from card, confirmed (Cancel and Delete by softkey or key); never the song playing; the player's queue renumbered with the card's list | built | apps/home/src/music_app.rs, apps/home/src/lib.rs, shell/today/src/cardfiles.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Hardware buttons assignable | Settings: Buttons | pending | |
 | Error details | the player's reason a song failed, on Now Playing until a song plays | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | Open URL (streaming) | Internet radio over the dock | pending | |

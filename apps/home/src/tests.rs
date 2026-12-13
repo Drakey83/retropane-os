@@ -1911,7 +1911,7 @@ fn a_held_song_s_menu_queues_it_up() {
     hold(&mut p, r);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Play next".to_vec()), "{t:?}");
-    let row = rp_app::menu::Menu::row(4, 1);
+    let row = rp_app::menu::Menu::row(5, 1);
     tap(&mut p, row.x + 20, row.y + 20);
     let a = p.card_ask().unwrap();
     assert_eq!(a.what, b"CARDPLAY");
@@ -1922,7 +1922,7 @@ fn a_held_song_s_menu_queues_it_up() {
     );
     p.net_answer(true, b"P 0 3 10\n", &cx);
     hold(&mut p, r);
-    let row = rp_app::menu::Menu::row(4, 2);
+    let row = rp_app::menu::Menu::row(5, 2);
     tap(&mut p, row.x + 20, row.y + 20);
     let a = p.card_ask().unwrap();
     assert!(
@@ -2323,4 +2323,64 @@ fn up_next_rows_move_up_and_down() {
         p.net_answer(true, b"P 1 3 10 00000000 0 0 70\nQ 0 01020304\n", &cx);
         draw_in(&mut p, &cx);
     }
+}
+
+/// R763: a held song's Delete from card asks first: Cancel keeps it;
+/// Delete sends `CARDDEL n`, and once done the library and the player's
+/// queue are read again (the card's list renumbered).
+#[test]
+fn a_song_is_deleted_from_the_card_only_when_confirmed() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.app_tab(Tab::Songs);
+    draw_in(&mut p, &cx);
+    let h = (0..40u8)
+        .map(Hit::Song)
+        .find(|&h| p.spot(h).is_some())
+        .expect("a song row");
+    let r = p.spot(h).unwrap();
+    let Hit::Song(s) = h else { unreachable!() };
+    let held = |p: &mut Pages| {
+        let (x, y) = (r.x + 30, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &ctx(1000));
+        p.event(Event::Tick, &ctx(1300));
+        p.event(Event::Tick, &ctx(1520));
+        p.event(Event::PenUp { x, y }, &ctx(1600));
+        let row = rp_app::menu::Menu::row(5, 4);
+        tap(p, row.x + 20, row.y + 20);
+    };
+    held(&mut p);
+    assert_eq!(p.softkeys(), ("Cancel", "Delete"));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"DELETE FROM THE SD CARD".to_vec()), "{t:?}");
+    // Cancel: nothing asked
+    let c = super::music_app::confirm_key(false);
+    tap(&mut p, c.x + 10, c.y + 10);
+    assert!(p.card_ask().is_none_or(|a| a.what != b"CARDDEL"));
+    p.asking = None;
+    held(&mut p);
+    key(&mut p, Key::SoftRight);
+    let mut a = p.card_ask().unwrap();
+    while a.what != b"CARDDEL" {
+        p.net_answer(true, b"P 0 3 10\n", &cx);
+        a = p.card_ask().unwrap();
+    }
+    assert_eq!(a.arg.get(), format!("{s}").as_bytes());
+    p.net_answer(true, b"", &cx);
+    assert_eq!(p.lib.got, Got::No, "the library read again");
+    // refused (the song playing): the player's words shown
+    p.lib.got = Got::Yes;
+    p.files[0].got = Got::Yes;
+    held(&mut p);
+    key(&mut p, Key::SoftRight);
+    let mut a = p.card_ask().unwrap();
+    while a.what != b"CARDDEL" {
+        p.net_answer(true, b"P 0 3 10\n", &cx);
+        a = p.card_ask().unwrap();
+    }
+    p.net_answer(false, b"it is playing: stop it first", &cx);
+    assert_eq!(
+        p.failed.map(|f| f.get().to_vec()),
+        Some(b"it is playing: stop it first".to_vec())
+    );
 }
