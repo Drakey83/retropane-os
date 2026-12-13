@@ -2901,7 +2901,12 @@ impl Pages {
                 return Some(Ask::List(k));
             }
         }
-        if self.page == MUSIC && !self.asked_player {
+        // the player's state first only while nothing is known of it; once
+        // a song is known its refresh waits behind the song's own asks
+        // below (R767: every tick asks the state again, and on a busy
+        // screen the ticks came faster than the answers, so the song's
+        // words and cover waited 13 refreshes, until a view changed)
+        if self.page == MUSIC && !self.asked_player && self.playing.is_none() {
             return Some(Ask::Player(Want::State));
         }
         // a word that follows a queue sent (shuffle as Play or Shuffle chose)
@@ -2927,6 +2932,9 @@ impl Pages {
             if self.song.kind == b'J' && self.cover == Thumb::No {
                 return Some(Ask::Cover(p.n));
             }
+        }
+        if self.page == MUSIC && !self.asked_player {
+            return Some(Ask::Player(Want::State));
         }
         // the page's own baked art, once: after the player's and the song's
         // asks, so a key pressed is answered first

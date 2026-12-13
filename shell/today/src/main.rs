@@ -4300,9 +4300,10 @@ mod image {
         queue: &'static mut rp_today::queue::Queue,
     }
 
-    /// The music's level until the player's volume keys are built: the
-    /// owner's rule for device tests (5% of full scale; his headset's own
-    /// wheel goes up from there).
+    /// The headset's music level until the volume control is built
+    /// (R764): the owner's rule for device tests (5% of full scale; his
+    /// headset's own wheel goes up from there). The speaker's is the
+    /// codec's (`CHIME_LEVEL`), never this too (R766).
     const MUSIC_PCT: i32 = 5;
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4775,9 +4776,12 @@ mod image {
         while i < frames.len() {
             let want = (frames.len() - i).min(128);
             let got = m.player.take(&mut m.pcm[..2 * want]);
+            // Full scale: the codec's own level makes the test kit's 5%
+            // (`CHIME_LEVEL`), as it does the chime's (R766: the owner, kit
+            // os-0028, heard nothing from the speaker; the samples were cut
+            // to 5% here as well, about -52 dB in all).
             for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
-                let l = (i32::from(lr[0]) * MUSIC_PCT / 100) as i16 as u16;
-                let r = (i32::from(lr[1]) * MUSIC_PCT / 100) as i16 as u16;
+                let (l, r) = (lr[0] as u16, lr[1] as u16);
                 *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
             }
             i += got;
@@ -4956,7 +4960,7 @@ mod image {
             m.logged = now;
             let _ = writeln!(
                 RunLog,
-                "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms",
+                "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {}",
                 m.player.played() / u64::from(m.player.rate().max(1)),
                 m.blocks,
                 m.reads,
@@ -4966,7 +4970,8 @@ mod image {
                 behind,
                 m.behind_max,
                 b.svc.host.unsent.wrapping_sub(m.unsent0),
-                lead * 1000 / HS_RATE
+                lead * 1000 / HS_RATE,
+                b.svc.level_at()
             );
         }
         if m.player.ended() && m.fill == 0 {

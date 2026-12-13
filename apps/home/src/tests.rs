@@ -1608,5 +1608,26 @@ fn the_record_keeps_turning_as_the_app_finishes_opening() {
     assert!(matches!(tap_on(&mut p, Hit::Full), Reply::Animate));
     let done = p.event(Event::Tick, &ctx(1000));
     assert!(p.opening.is_none());
-    assert!(matches!(done, Reply::Animate), "the opening's last reply: {done:?}");
+    assert!(
+        matches!(done, Reply::Animate),
+        "the opening's last reply: {done:?}"
+    );
+}
+
+/// R767 (the owner, kit os-0028: "the album cover didnt pop up until i
+/// went to Albums"): a tick's state refresh never comes before the
+/// playing song's own words and cover.
+#[test]
+fn the_song_s_cover_is_asked_before_the_state_s_refresh() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 1);
+    // a tick between every answer, as on a busy screen
+    p.event(Event::Tick, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"1"[..]));
+    let says = format!("Halo\nDepeche Mode\nViolator\n{} J S\n", COVER_JPEG.len());
+    p.net_answer(true, says.as_bytes(), &cx);
+    p.event(Event::Tick, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDCOVER", "the cover before the refresh");
 }

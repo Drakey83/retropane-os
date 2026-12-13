@@ -87,7 +87,15 @@ pub struct Sink {
     /// The music's furthest past what the headset holds (ms), counted
     /// lost once.
     over: u32,
+    /// When the play last stepped down mid-song ([`Sink::music_pass`]).
+    rescued: Option<u32>,
 }
+
+/// R765's step: how far one emergency step goes down (bitpools).
+pub const RESCUE_STEP: u8 = 2;
+/// The least time between two emergency steps (ms): one change, then the
+/// link's time to catch up at the lower level.
+pub const RESCUE_GAP_MS: u32 = 10_000;
 
 impl Sink {
     /// A session for `addr`, paged by the caller (`ssrc`: RTP's stream
@@ -119,6 +127,7 @@ impl Sink {
             level_at: 0,
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
+            rescued: None,
         }
     }
 
@@ -141,6 +150,19 @@ impl Sink {
     /// A pass of the OS's music at `ms`: `full` if the radio had no
     /// buffer for music that was due, `behind` how far the music is behind
     /// real time (ms); past what the headset holds is audio lost.
+    ///
+    /// R765 (the owner, kit os-0028: "the bt music keeps cutting in and
+    /// out"; its log: the music held at bitpool 26-28 a whole song while
+    /// Wi-Fi shared the air, the radio full 25,000 times, up to a second
+    /// behind, where the game's stream stepped to 19-22 and played clean):
+    /// a play holds its level, as M6c learned (every change mid-song heard
+    /// as a cut-out, bta2dp-0039), except when the music is past what the
+    /// headset holds, a cut-out under way: then one step of
+    /// [`RESCUE_STEP`] down, at most every [`RESCUE_GAP_MS`], never up
+    /// until the next play. Rule 0: Android never moves, and cuts out;
+    /// PipeWire steps at every backlog, and is heard at each step; ours
+    /// moves only when a cut-out is the other choice, once, and lets the
+    /// lower level catch the music up.
     pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32) {
         self.judge.pass(ms, full);
         let holds = u32::from(self.delay_ms().map_or(300, |d| d.clamp(60, 300)));
@@ -149,12 +171,26 @@ impl Sink {
             self.judge.lost(over - self.over);
             self.over = over;
         }
+        if over > 0
+            && self
+                .rescued
+                .is_none_or(|t| ms.wrapping_sub(t) >= RESCUE_GAP_MS)
+            && let Some(st) = self.stream.as_mut()
+        {
+            let was = st.bitpool();
+            st.hold_bitpool(was.saturating_sub(RESCUE_STEP));
+            if st.bitpool() < was {
+                self.level_at = st.bitpool();
+                self.rescued = Some(ms);
+            }
+        }
     }
 
     /// The music stopped (the sound ended).
     pub fn music_rest(&mut self) {
         self.judge.rest();
         self.over = 0;
+        self.rescued = None;
     }
 
     /// The level and run learned from the plays since the last call
