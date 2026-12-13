@@ -2022,7 +2022,11 @@ mod layer_tests {
         let nib = |words: &[u32]| {
             let word = words[y * (w / 8) + x / 8];
             let byte = (word >> (8 * ((x / 2) % 4))) & 0xFF;
-            let n = if x.is_multiple_of(2) { byte >> 4 } else { byte & 15 };
+            let n = if x.is_multiple_of(2) {
+                byte >> 4
+            } else {
+                byte & 15
+            };
             (n * 17) as f32 / 255.0
         };
         let (k, a) = (nib(black), nib(light));
