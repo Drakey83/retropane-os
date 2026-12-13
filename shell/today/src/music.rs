@@ -542,6 +542,19 @@ impl Player {
         }
     }
 
+    /// Whether the song plays within the standby clock (208 MHz, turbo
+    /// off): its codec's share of the CPU measured on the X51v by the
+    /// probe's codec bench at 624 MHz (boot/suite/src/codecs.rs, R758,
+    /// 2026-12-13), three times that an upper bound at 208: MP3 8.5% (25%
+    /// there), FLAC 2.1% (6%), WAV next to nothing; AAC-LC 17%, Vorbis 17%,
+    /// Opus 11 to 28% and HE-AAC 44% (51 to 132% there) keep turbo, with
+    /// Bluetooth's encoding and the screen's work beside them. A song not
+    /// read yet counts as heavy.
+    #[must_use]
+    pub fn light(&self) -> bool {
+        matches!(self.kind, Kind::Mp3 | Kind::Flac | Kind::Wav)
+    }
+
     /// The song's whole length in seconds (0 until its first frame).
     #[must_use]
     pub fn secs(&self) -> u32 {

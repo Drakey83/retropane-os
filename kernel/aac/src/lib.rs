@@ -397,6 +397,11 @@ impl Decoder {
         self.cfg = cfg;
         self.sbr.start(cfg.out_rate().max(2 * cfg.rate));
         self.probe = true;
+        // a new stream's noise from the decoder's first seed, as a fresh
+        // decoder's (FFmpeg's too): the same song decodes to the same
+        // sound whatever played before it
+        self.seed = 0x1F2E_3D4C;
+        self.noise_seed = [[0; BANDS]; 8];
         self.reset();
     }
 

@@ -116,7 +116,7 @@ pub const FIXTURES: [Fixture; 7] = [
 /// channels interleaved) and its samples a channel, as the PC decodes it.
 pub const EXPECT: [(u32, u32); 7] = [
     (0xd671_d2d6, 22_528), // 0.511 s
-    (0x2c09_8516, 24_576), // 0.557 s
+    (0x67f9_bc62, 24_576), // 0.557 s
     (0x3db5_0513, 27_200), // 0.617 s
     (0x086d_0409, 29_760), // 0.620 s
     (0x30ed_912c, 29_760), // 0.620 s
@@ -381,6 +381,10 @@ mod tests {
         let mut got = std::vec::Vec::new();
         for f in &FIXTURES {
             let r = decode(&mut d, &mut w, f).unwrap_or_else(|| panic!("{} refused", f.name));
+            // a second decode through the same decoder and arena is the
+            // same sound (the X51v's run decodes each three times: AAC's
+            // noise seed carried over from the last stream showed it)
+            assert_eq!(decode(&mut d, &mut w, f), Some(r), "{} again", f.name);
             std::eprintln!(
                 "{}: (0x{:08x}, {}), {:.3} s",
                 f.name,

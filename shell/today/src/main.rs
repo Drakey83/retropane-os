@@ -10611,7 +10611,14 @@ mod image {
             // is up, 208 MHz in place of 624 (R659's run power-0002: 6 mA
             // less asleep), back on at its wake. The 104 MHz point and the
             // 2700G's clocks stopped wait for their drivers' work (D5).
-            let face = shell.on_standby() && shell.screen() != rp_shell::Screen::Program;
+            // A song playing keeps turbo unless its codec measured light
+            // enough for 208 MHz (`Player::light`, the probe's codec bench:
+            // HE-AAC needs up to 132% of the CPU there, Opus 83%).
+            let heavy_song = music
+                .as_ref()
+                .is_some_and(|m| m.song.is_some() && !m.paused && !m.player.light());
+            let face =
+                shell.on_standby() && shell.screen() != rp_shell::Screen::Program && !heavy_song;
             if face != standby_slow {
                 standby_slow = face;
                 if face {
