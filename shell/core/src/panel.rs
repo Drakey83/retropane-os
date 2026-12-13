@@ -92,7 +92,10 @@ pub fn draw_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
 fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {
     let k = 2 * art.radius + 2;
     if r.w < k || r.h < k {
-        f.push(Cmd::Fill { r, color: flat });
+        // too small for the art's corners: its flat colour laid over what
+        // is drawn, as the art itself is (a translucent Fill would set the
+        // wallpaper under it, R755)
+        f.push(Cmd::Tint { r, color: flat });
         return;
     }
     f.push(Cmd::Panel { r, art, cut: 0 });
