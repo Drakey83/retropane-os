@@ -1206,6 +1206,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-opus"
+version = "0.0.0"
+dependencies = [
+ "rp-mdct",
+]
+
+[[package]]
 name = "rp-picture"
 version = "0.0.0"
 dependencies = [
@@ -1537,6 +1544,7 @@ dependencies = [
  "rp-mbx3d-render",
  "rp-mp3",
  "rp-net",
+ "rp-opus",
  "rp-pim",
  "rp-ring",
  "rp-shell",

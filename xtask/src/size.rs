@@ -1182,7 +1182,17 @@ pub const BUDGETS: &[Budget] = &[
         // of tables and its own FFT dropped, -12 KB), the player's Ogg
         // pages, granule trim and seek (10 KB), the Ogg tags and length;
         // 1,936,704 B measured (+32.7 KB).
-        max_load: 1892 * 1024,
+        // 1934 KiB on 2026-12-13 (R758, Claude's call, the owner's
+        // delegation 2026-11-30; his "on to AAC, Vorbis and Opus"):
+        // rp-opus, Opus' CELT layer (the range decoder, energies, the
+        // allocation and pulse cache, PVQ by CWRS, band splits, folding,
+        // anti-collapse, the post-filter, deemphasis; 29 KB built for
+        // size, its 15 tables proven against libopus' 3 KB), rp-mdct's
+        // mixed-radix FFT for CELT's 60 to 480-point transforms, the
+        // player's Opus heads, pre-skip, pre-roll and seek; every state
+        // and buffer in FLAC's block (zeroed RAM unchanged); 1,979,896 B
+        // measured (+43.2 KB).
+        max_load: 1934 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

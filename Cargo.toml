@@ -57,6 +57,7 @@ members = [
     "kernel/aac",
     "kernel/mdct",
     "kernel/vorbis",
+    "kernel/opus",
     "kernel/ipc",
     "kernel/trace",
     "kernel/power",
@@ -194,6 +195,9 @@ opt-level = "s"
 [profile.release.package.rp-vorbis]
 opt-level = "s"
 [profile.release.package.rp-mdct]
+opt-level = "s"
+# Opus (R758): for size as the other codecs are.
+[profile.release.package.rp-opus]
 opt-level = "s"
 # The shell describes frames (layout, text, a few hundred commands a frame);
 # the renderers draw them at opt-level 3. Built for size: rp-shell's scene

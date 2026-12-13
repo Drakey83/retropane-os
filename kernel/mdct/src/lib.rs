@@ -184,6 +184,162 @@ pub fn fft(z: &mut [i32], roots: &[i32], big: usize) -> u32 {
     bits
 }
 
+/// A mixed-radix FFT's twiddles into `tw` (`2 big` words): cos then -sin
+/// of 2 pi k / big, interleaved, for every k below `big`.
+pub fn twiddles_any(big: usize, tw: &mut [i32]) {
+    for k in 0..big {
+        let (s, c) = sin_cos((((k as u64) << 32) / big as u64) as u32);
+        tw[2 * k] = c;
+        tw[2 * k + 1] = -s;
+    }
+}
+
+/// `a x w` for complex `a` and a twiddle `w` (cos, -sin in Q31).
+#[inline]
+fn cmul(ar: i32, ai: i32, wr: i32, wi: i32) -> (i32, i32) {
+    (
+        ((i64::from(ar) * i64::from(wr) - i64::from(ai) * i64::from(wi) + (1 << 30)) >> 31) as i32,
+        ((i64::from(ar) * i64::from(wi) + i64::from(ai) * i64::from(wr) + (1 << 30)) >> 31) as i32,
+    )
+}
+
+/// `(v + half) >> s`.
+#[inline]
+fn rsh(v: i32, s: u32) -> i32 {
+    (v + (1 << (s - 1))) >> s
+}
+
+/// A forward FFT of any size made of 2s, 3s and 5s (Opus' CELT takes
+/// 60 x 2^k points): `inp` to `out` (interleaved complex, `n` points each),
+/// `tw` a `big`-point table ([`twiddles_any`]) that `n` divides. Each radix's
+/// stage is scaled down by its own power of two (2: 1/2, 4 and 3: 1/4, 5:
+/// 1/8), so the input may hold 28 bits; the total halvings made, or `None`
+/// for a size with another factor.
+///
+/// Rule 0: kiss_fft (Opus' and FFmpeg's) runs it in floating point or with
+/// a fixed scale of 1/n folded into every butterfly; ours scales each stage
+/// by the power of two at or above its radix (a gain the caller's exponent
+/// takes back exactly), and makes its twiddles at a stream's start from the
+/// integer sin rather than carrying a table per size.
+pub fn fft_any(inp: &[i32], out: &mut [i32], n: usize, tw: &[i32], big: usize) -> Option<u32> {
+    let mut fac = [(0usize, 0usize); 16];
+    let (mut nf, mut rest, mut halvings) = (0, n, 0);
+    while rest > 1 {
+        let p = [4, 2, 3, 5].into_iter().find(|p| rest % p == 0)?;
+        rest /= p;
+        fac[nf] = (p, rest);
+        nf += 1;
+        halvings += match p {
+            2 => 1,
+            5 => 3,
+            _ => 2,
+        };
+    }
+    if nf == 0 || !big.is_multiple_of(n) {
+        return None;
+    }
+    fft_work(out, inp, 0, 1, &fac[..nf], tw, big / n);
+    Some(halvings)
+}
+
+/// kiss_fft's decimation in time: the `p` sub-FFTs of every `p`-th input,
+/// then this stage's butterflies.
+fn fft_work(
+    out: &mut [i32],
+    inp: &[i32],
+    base: usize,
+    fstride: usize,
+    fac: &[(usize, usize)],
+    tw: &[i32],
+    s0: usize,
+) {
+    let (p, m) = fac[0];
+    if m == 1 {
+        for j in 0..p {
+            let k = base + j * fstride;
+            out[2 * j] = inp[2 * k];
+            out[2 * j + 1] = inp[2 * k + 1];
+        }
+    } else {
+        for j in 0..p {
+            fft_work(
+                &mut out[2 * j * m..2 * (j + 1) * m],
+                inp,
+                base + j * fstride,
+                fstride * p,
+                &fac[1..],
+                tw,
+                s0,
+            );
+        }
+    }
+    let ts = fstride * s0;
+    let w = |i: usize| (tw[2 * i], tw[2 * i + 1]);
+    match p {
+        2 => {
+            for u in 0..m {
+                let (wr, wi) = w(u * ts);
+                let (tr, ti) = cmul(out[2 * (m + u)], out[2 * (m + u) + 1], wr, wi);
+                let (ar, ai) = (out[2 * u], out[2 * u + 1]);
+                out[2 * u] = rsh(ar + tr, 1);
+                out[2 * u + 1] = rsh(ai + ti, 1);
+                out[2 * (m + u)] = rsh(ar - tr, 1);
+                out[2 * (m + u) + 1] = rsh(ai - ti, 1);
+            }
+        }
+        4 => {
+            for k in 0..m {
+                let at = |q: usize| (out[2 * (k + q * m)], out[2 * (k + q * m) + 1]);
+                let (a0, a1, a2, a3) = (at(0), at(1), at(2), at(3));
+                let s0 = cmul(a1.0, a1.1, w(k * ts).0, w(k * ts).1);
+                let s1 = cmul(a2.0, a2.1, w(2 * k * ts).0, w(2 * k * ts).1);
+                let s2 = cmul(a3.0, a3.1, w(3 * k * ts).0, w(3 * k * ts).1);
+                // halved before the second sum so nothing passes 31 bits
+                let s5 = ((a0.0 - s1.0) >> 1, (a0.1 - s1.1) >> 1);
+                let f0 = ((a0.0 + s1.0) >> 1, (a0.1 + s1.1) >> 1);
+                let s3 = ((s0.0 + s2.0) >> 1, (s0.1 + s2.1) >> 1);
+                let s4 = ((s0.0 - s2.0) >> 1, (s0.1 - s2.1) >> 1);
+                let put = |o: &mut [i32], q: usize, v: (i32, i32)| {
+                    o[2 * (k + q * m)] = rsh(v.0, 1);
+                    o[2 * (k + q * m) + 1] = rsh(v.1, 1);
+                };
+                put(out, 2, (f0.0 - s3.0, f0.1 - s3.1));
+                put(out, 0, (f0.0 + s3.0, f0.1 + s3.1));
+                put(out, 1, (s5.0 + s4.1, s5.1 - s4.0));
+                put(out, 3, (s5.0 - s4.1, s5.1 + s4.0));
+            }
+        }
+        _ => {
+            let sh = if p == 5 { 3 } else { 2 };
+            let big = s0 * fac.iter().map(|f| f.0).product::<usize>() * fstride;
+            let mut scratch = [(0i32, 0i32); 5];
+            for u in 0..m {
+                for (q, s) in scratch.iter_mut().enumerate().take(p) {
+                    *s = (out[2 * (u + q * m)], out[2 * (u + q * m) + 1]);
+                }
+                for q1 in 0..p {
+                    let k = u + q1 * m;
+                    let (mut re, mut im) = (i64::from(scratch[0].0), i64::from(scratch[0].1));
+                    let mut twidx = 0;
+                    for s in scratch.iter().take(p).skip(1) {
+                        twidx += ts * k;
+                        if twidx >= big {
+                            twidx -= big;
+                        }
+                        let (wr, wi) = w(twidx);
+                        let (tr, ti) = cmul(s.0, s.1, wr, wi);
+                        re += i64::from(tr);
+                        im += i64::from(ti);
+                    }
+                    let half = 1i64 << (sh - 1);
+                    out[2 * k] = ((re + half) >> sh) as i32;
+                    out[2 * k + 1] = ((im + half) >> sh) as i32;
+                }
+            }
+        }
+    }
+}
+
 /// The IMDCT of `spec` (`n/2` values) into `out` (`n` samples):
 /// `out[i] = sum_k spec[k] cos(2 pi / n (i + 1/2 + n/4)(k + 1/2)) x
 /// 2^shift`. `work` holds `n/2` words; `tw` is [`twiddles`]' for `n`;
@@ -271,6 +427,43 @@ mod tests {
         assert!(worst < 3e-9, "{worst}");
         assert_eq!(sin_cos(0), (0, i32::MAX));
         assert_eq!(sin_cos(1 << 30).0, i32::MAX);
+    }
+
+    /// The mixed-radix FFT is the DFT at CELT's sizes (60 to 480) and
+    /// others of 2s, 3s and 5s, to 1e-6 of the input's top.
+    #[test]
+    fn the_mixed_radix_fft_is_the_dft() {
+        let big = 480;
+        let mut tw = std::vec![0; 2 * big];
+        twiddles_any(big, &mut tw);
+        let mut seed = 9u32;
+        for n in [480, 240, 120, 60, 30, 15, 5, 3, 2, 4, 8, 16, 96, 160] {
+            let inp: Vec<i32> = (0..2 * n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed as i32) >> 4
+                })
+                .collect();
+            let mut out = std::vec![0; 2 * n];
+            let h = fft_any(&inp, &mut out, n, &tw, big).unwrap();
+            let mut worst = 0f64;
+            for k in 0..n {
+                let (mut re, mut im) = (0f64, 0f64);
+                for j in 0..n {
+                    let a = -2.0 * core::f64::consts::PI * (j * k % n) as f64 / n as f64;
+                    let (x, y) = (f64::from(inp[2 * j]), f64::from(inp[2 * j + 1]));
+                    re += x * a.cos() - y * a.sin();
+                    im += x * a.sin() + y * a.cos();
+                }
+                let s = f64::from(1u32 << h);
+                worst = worst
+                    .max((f64::from(out[2 * k]) * s - re).abs())
+                    .max((f64::from(out[2 * k + 1]) * s - im).abs());
+            }
+            let top = f64::from(1 << 27);
+            assert!(worst < top * n as f64 * 1e-6, "n {n}: {worst}");
+        }
+        assert_eq!(fft_any(&[0; 14], &mut [0; 14], 7, &tw, big), None);
     }
 
     /// Every size's IMDCT is the standard's sum, to 1e-5 of its peak.

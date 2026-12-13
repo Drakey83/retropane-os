@@ -65,10 +65,10 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         b"ics" => &[b".ics"],
         b"pic" => &[b".jpg", b".jpeg"],
         b"txt" => &[b".txt", b".md"],
-        // R758: FLAC, WAV and AAC (M4A, raw ADTS) beside MP3
-        // (docs/design/music-rule0.md)
+        // R758: FLAC, WAV, AAC (M4A, raw ADTS), Ogg Vorbis and Opus
+        // beside MP3 (docs/design/music-rule0.md)
         b"mus" => &[
-            b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga",
+            b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga", b".opus",
         ],
         _ => &[],
     }
@@ -2383,7 +2383,8 @@ mod tests {
                 b".m4a",
                 b".aac",
                 b".ogg",
-                b".oga"
+                b".oga",
+                b".opus"
             ]
         );
     }
@@ -2490,6 +2491,16 @@ mod tests {
             (&b"Tone"[..], &b"RetroPane"[..], &b"Tests"[..], 4)
         );
         let long = include_bytes!("../../../kernel/vorbis/data/long44.ogg");
+        assert_eq!(secs_of(long.len() as u64, &mut file(long)), 8);
+        // Opus: its OpusTags, and its length from the last granule less the
+        // pre-skip, at 48 kHz
+        let opus = include_bytes!("../../../kernel/opus/data/celt20-music-128k.opus");
+        let t = tags_of(opus.len() as u64, &mut file(opus));
+        assert_eq!(
+            (t.title.get(), t.artist.get(), t.album.get(), t.track),
+            (&b"Tone"[..], &b"RetroPane"[..], &b"Tests"[..], 4)
+        );
+        let long = include_bytes!("../../../kernel/opus/data/long48.opus");
         assert_eq!(secs_of(long.len() as u64, &mut file(long)), 8);
         // a comment header across pages: a long comment first, laid out
         // one 255-byte segment to a page (746 bytes: three), the title on

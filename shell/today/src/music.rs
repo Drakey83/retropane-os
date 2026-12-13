@@ -90,6 +90,8 @@ struct Ogg {
     /// The stream's last packet was decoded: the song ends with its
     /// samples.
     last: bool,
+    /// The stream is Opus (its first header `OpusHead`), not Vorbis.
+    opus: bool,
 }
 
 const OGG0: Ogg = Ogg {
@@ -108,6 +110,7 @@ const OGG0: Ogg = Ogg {
     target: 0,
     passed: None,
     last: false,
+    opus: false,
 };
 
 /// The bytes of a file's end read for its last page's granule.
@@ -115,6 +118,10 @@ const OGG_TAIL: u64 = 16_384;
 /// How far before a seek's place its page is looked for (pages are
 /// typically 4 to 11 KB).
 const OGG_BACK: u64 = 16_384;
+/// Opus' samples decoded and dropped after a seek before the song plays
+/// again (RFC 7845: 80 ms lets the decoder's state settle).
+const OPUS_PREROLL: u64 = 3_840;
+const _: () = assert!(rp_opus::ARENA <= 2 * 16_384, "Opus' arena is FLAC's block");
 
 /// A packet gathered from the window ([`Player::ogg_gather`]).
 enum Gather {
@@ -218,6 +225,7 @@ pub struct Player {
     flac: rp_flac::Decoder,
     aac: rp_aac::Decoder,
     vorbis: rp_vorbis::Decoder,
+    opus: rp_opus::Decoder,
     ogg: Ogg,
     /// The codecs' shared work (R758): FLAC's block, or AAC's spectra and
     /// overlap; the larger's size, not the sum.
@@ -309,6 +317,7 @@ impl Player {
             flac: rp_flac::Decoder::new(),
             aac: rp_aac::Decoder::new(),
             vorbis: rp_vorbis::Decoder::new(),
+            opus: rp_opus::Decoder::new(),
             ogg: OGG0,
             block: [[0; rp_flac::MAX_BLOCK]; 2],
             m4a: M4a {
@@ -398,6 +407,7 @@ impl Player {
             flac: @with rp_flac::Decoder::make,
             aac: @with rp_aac::Decoder::make,
             vorbis: rp_vorbis::Decoder::new(),
+            opus: rp_opus::Decoder::new(),
             ogg: OGG0,
             block: @each [0; rp_flac::MAX_BLOCK],
             m4a: M4a {
@@ -495,6 +505,7 @@ impl Player {
         self.aac.reset();
         self.ogg = OGG0;
         self.vorbis.restart();
+        self.opus.restart();
     }
 
     /// The song's source frames (a channel), from its container: FLAC's
@@ -540,7 +551,7 @@ impl Player {
         if self.kind == Kind::M4a {
             return self.m4a_seek(part);
         }
-        if self.kind == Kind::Ogg && !self.vorbis.ready() {
+        if self.kind == Kind::Ogg && !self.ogg_ready() {
             return false;
         }
         let end = match self.kind {
@@ -563,7 +574,11 @@ impl Player {
         self.landed = self.kind != Kind::Flac;
         if self.kind == Kind::Ogg {
             // counted again from the granule of the page it lands on
-            self.vorbis.reset();
+            if self.ogg.opus {
+                self.opus.reset(self.block.as_flattened_mut());
+            } else {
+                self.vorbis.reset();
+            }
             (self.ogg.seg, self.ogg.checked, self.ogg.lead) = (0, None, 0);
             (self.ogg.seeking, self.ogg.last) = (true, false);
             // read from a little before the place, to land on the page
@@ -1397,10 +1412,16 @@ impl Player {
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
                 let arena = self.block.as_flattened();
-                self.vorbis.out16(arena, self.fpos, &mut self.pcm, n);
+                let (ch, rate) = if self.ogg.opus {
+                    self.opus.out16(arena, self.fpos, &mut self.pcm, n);
+                    (self.opus.channels(), self.opus.rate())
+                } else {
+                    self.vorbis.out16(arena, self.fpos, &mut self.pcm, n);
+                    (self.vorbis.channels(), self.vorbis.rate())
+                };
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
-                self.took(self.vorbis.channels(), self.vorbis.rate());
+                self.took(ch, rate);
                 return true;
             }
             if self.ogg.last {
@@ -1443,7 +1464,8 @@ impl Player {
                 }
                 Gather::Whole(parts, n, page, seg, granule, eos) => {
                     let page_start = self.at;
-                    if self.ogg.heads == 3 && !self.ogg.counted {
+                    let heads = self.ogg_heads();
+                    if self.ogg.heads == heads && !self.ogg.counted {
                         // the first audio packet: its page counted
                         self.ogg.counted = true;
                         if self.ogg.seg == 0 {
@@ -1456,26 +1478,52 @@ impl Player {
                         pieces[k] = &self.win[a..b];
                     }
                     let arena = self.block.as_flattened_mut();
-                    if self.ogg.heads < 3 {
-                        match self.vorbis.header(arena, &pieces[..n]) {
-                            Ok(_) => self.ogg.heads += 1,
-                            Err(_) => {
-                                // not Vorbis (Opus, FLAC in Ogg) or a
-                                // stream too big for the arena: ended
-                                self.ended = true;
-                                return false;
-                            }
+                    if self.ogg.heads < heads {
+                        let ok = if self.ogg.opus {
+                            self.opus.header(&pieces[..n]).is_ok()
+                        } else if self.vorbis.header(arena, &pieces[..n]).is_ok() {
+                            true
+                        } else if self.ogg.heads == 0 && self.opus.header(&pieces[..n]).is_ok() {
+                            // `OpusHead`: an Opus stream
+                            self.ogg.opus = true;
+                            true
+                        } else {
+                            false
+                        };
+                        if !ok {
+                            // neither (FLAC in Ogg, a multistream) or a
+                            // stream too big for the arena: ended
+                            self.ended = true;
+                            return false;
                         }
+                        self.ogg.heads += 1;
                         if self.ogg.heads == 1 {
-                            self.bitrate = self.vorbis.bitrate();
+                            self.bitrate = if self.ogg.opus {
+                                0
+                            } else {
+                                self.vorbis.bitrate()
+                            };
                             self.ogg_tail_begin(page_start);
                         }
-                        if self.ogg.heads == 3 {
+                        if self.ogg.heads == self.ogg_heads() {
                             self.body = self.win_start() + self.at as u64;
+                            if self.ogg.opus {
+                                // the encoder's pre-skip dropped; the song
+                                // counts from the first sample after it
+                                let pre = u64::from(self.opus.pre_skip());
+                                (self.ogg.lead, self.ogg.start, self.ogg.pos) = (pre, pre, pre);
+                            }
                         }
                         continue;
                     }
-                    let made = match self.vorbis.frame(arena, &pieces[..n]) {
+                    let decoded = if self.ogg.opus {
+                        self.opus.packet(arena, &pieces[..n])
+                    } else {
+                        self.vorbis
+                            .frame(arena, &pieces[..n])
+                            .map_err(|_| rp_opus::Bad::Broken)
+                    };
+                    let made = match decoded {
                         Ok(m) => m as u64,
                         Err(_) => {
                             self.skipped += 1;
@@ -1495,6 +1543,20 @@ impl Player {
                     (self.fpos, self.flen) = (from as usize, to as usize);
                 }
             }
+        }
+    }
+
+    /// Headers before an Ogg stream's audio: Vorbis' three, Opus' two.
+    fn ogg_heads(&self) -> u8 {
+        if self.ogg.opus { 2 } else { 3 }
+    }
+
+    /// The Ogg stream's headers are read.
+    fn ogg_ready(&self) -> bool {
+        if self.ogg.opus {
+            self.opus.ready()
+        } else {
+            self.vorbis.ready()
         }
     }
 
@@ -1626,6 +1688,10 @@ impl Player {
                 && ogg::crc_ok(&b[i..i + p.head + p.body])
             {
                 self.ogg.total = p.granule as u64;
+                if self.ogg.opus && p.granule > 0 {
+                    // Opus names no rate: the file's over its length
+                    self.bitrate = (self.size * 8 * 48_000 / p.granule as u64) as u32;
+                }
                 break;
             }
             if i == 0 {
@@ -1649,7 +1715,20 @@ impl Player {
         let Some((made, granule)) = self.ogg_page_samples(page, 0) else {
             return;
         };
-        if rp_vorbis::ogg::page(&self.win[page..self.have]).is_some_and(|p| p.last) {
+        let last = rp_vorbis::ogg::page(&self.win[page..self.have]).is_some_and(|p| p.last);
+        if self.ogg.opus {
+            // the pre-skip is the priming; a first granule over the page's
+            // samples is a stream cut from a longer one (RFC 7845)
+            let pre = u64::from(self.opus.pre_skip());
+            let base = if last {
+                0
+            } else {
+                granule.saturating_sub(made)
+            };
+            (self.ogg.lead, self.ogg.start, self.ogg.pos) = (pre, base + pre, base + pre);
+            return;
+        }
+        if last {
             // the first audio page is also the last: its granule cuts the
             // end (as every last page's does), not the start
             return;
@@ -1679,9 +1758,14 @@ impl Player {
             off += usize::from(l);
             if l < 255 {
                 if off > start {
-                    let n = self.vorbis.block_of(b[start])?;
-                    made += rp_vorbis::Decoder::samples_between(prev, n) as u64;
-                    prev = n;
+                    if self.ogg.opus {
+                        // every packet's samples count: none only primes
+                        made += rp_opus::Decoder::samples_of(&b[start..off])? as u64;
+                    } else {
+                        let n = self.vorbis.block_of(b[start])?;
+                        made += rp_vorbis::Decoder::samples_between(prev, n) as u64;
+                        prev = n;
+                    }
                     any = true;
                 }
                 start = off;
@@ -1781,7 +1865,21 @@ impl Player {
         let Some((made, granule)) = self.ogg_page_samples(page, seg) else {
             return false;
         };
-        let at = granule.saturating_sub(made);
+        let mut at = granule.saturating_sub(made);
+        if self.ogg.opus {
+            // decoded from 80 ms before the place and that dropped (a
+            // fresh decoder settles), or from the stream's start its
+            // pre-skip
+            let pre = u64::from(self.opus.pre_skip());
+            let base = self.ogg.start.saturating_sub(pre);
+            let lead = if at <= base {
+                self.ogg.start - at
+            } else {
+                OPUS_PREROLL
+            };
+            self.ogg.lead = lead;
+            at += lead;
+        }
         (self.at, self.ogg.seg, self.ogg.pos) = (page, seg, at);
         self.ogg.seeking = false;
         let from = at.saturating_sub(self.ogg.start);
@@ -2689,6 +2787,145 @@ mod tests {
             "the good pages still play: {}",
             got.len()
         );
+    }
+
+    /// A WAV of 16-bit samples (libopus' decode played as a reference
+    /// through the same resampler).
+    fn wav16(pcm: &[u8], ch: u16, rate: u32) -> Vec<u8> {
+        let mut w = Vec::new();
+        let n = pcm.len() as u32;
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + n).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&ch.to_le_bytes());
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * 2 * u32::from(ch)).to_le_bytes());
+        w.extend_from_slice(&(2 * ch).to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&n.to_le_bytes());
+        w.extend_from_slice(pcm);
+        w
+    }
+
+    /// R758: Ogg Opus plays libopus' own decode (the same samples through
+    /// the same 48 to 44.1 kHz resampler as its PCM in a WAV), mono and
+    /// stereo, however the file comes in.
+    #[test]
+    fn ogg_opus_plays_libopus_decode() {
+        for (name, file, want, ch) in [
+            (
+                "stereo",
+                &include_bytes!("../../../kernel/opus/data/celt20-music-128k.opus")[..],
+                &include_bytes!("../../../kernel/opus/data/celt20-music-128k.pcm")[..],
+                2,
+            ),
+            (
+                "mono",
+                &include_bytes!("../../../kernel/opus/data/celt10-clicks-mono.opus")[..],
+                &include_bytes!("../../../kernel/opus/data/celt10-clicks-mono.pcm")[..],
+                1,
+            ),
+        ] {
+            let (want, _) = played(&wav16(want, ch, 48_000), 4096, 1152);
+            for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (Kind::Ogg, 48_000), "{name}");
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{name} {piece}: the granule's length"
+                );
+                let worst = got
+                    .iter()
+                    .zip(&want)
+                    .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                    .max()
+                    .unwrap();
+                assert!(worst <= 2, "{name} {piece}: {worst} steps from libopus'");
+                assert_eq!(p.skipped(), 0, "{name} {piece}");
+            }
+        }
+    }
+
+    /// An Opus song longer than the window: its length from its last page
+    /// less the pre-skip, and its bit rate from the file over that.
+    #[test]
+    fn an_opus_length_is_its_last_page_s() {
+        let file = &include_bytes!("../../../kernel/opus/data/long48.opus")[..];
+        assert!(file.len() > WINDOW);
+        let (got, p) = played(file, 3000, 700);
+        assert_eq!(p.secs(), 8);
+        let frames = got.len() as u64 / 2;
+        assert!(frames.abs_diff(8 * 44_100) <= 1, "{frames}");
+        assert!((90_000..110_000).contains(&p.bitrate), "{}", p.bitrate);
+        assert_eq!(p.skipped(), 0);
+        let (again, _) = played(file, WINDOW, 1152);
+        assert_eq!(got, again, "the same however it is read");
+    }
+
+    /// A seek lands where it was asked, the decoder settled by its 80 ms of
+    /// pre-roll. The output's 44.1 kHz restarts at its own phase of the
+    /// 48 kHz source after a seek, so the check is the place to within an
+    /// output sample and the sound's likeness to the whole song's there
+    /// (correlation over 0.995), not each sample.
+    #[test]
+    fn an_opus_seek_lands_at_its_part() {
+        let file = &include_bytes!("../../../kernel/opus/data/long48.opus")[..];
+        let (whole_song, _) = played(file, 4096, 1024);
+        for part in [500, 120, 900] {
+            let mut p = Player::new();
+            p.open(file.len() as u64);
+            let mut buf = std::vec![0i16; 2 * 256];
+            let feed = |p: &mut Player| {
+                if let Some((at, room)) = p.wants() {
+                    let at = at as usize;
+                    let n = room.len().min(file.len() - at);
+                    room[..n].copy_from_slice(&file[at..at + n]);
+                    p.got(n);
+                }
+            };
+            while p.played() < 4410 {
+                feed(&mut p);
+                p.take(&mut buf);
+            }
+            assert!(p.seek(part));
+            let mut out = Vec::new();
+            let mut turns = 0;
+            while out.len() < 2 * 22_050 {
+                feed(&mut p);
+                let n = p.take(&mut buf);
+                out.extend_from_slice(&buf[..n * 2]);
+                turns += 1;
+                assert!(turns < 100_000);
+            }
+            let at = p.played() as usize - out.len() / 2;
+            let want = 8 * 44_100 * usize::from(part) / 1000;
+            assert!(at.abs_diff(want) < 44_100 / 2, "{part}: landed at {at}");
+            // the best match within 50 frames of the counted place
+            let corr = |sh: i64| -> f64 {
+                let f = (2 * at) as i64 + 2 * sh;
+                let w = &whole_song[f as usize..f as usize + out.len()];
+                let (mut ab, mut aa, mut bb) = (0f64, 0f64, 0f64);
+                for (x, y) in out.iter().zip(w) {
+                    let (x, y) = (f64::from(*x), f64::from(*y));
+                    ab += x * y;
+                    aa += x * x;
+                    bb += y * y;
+                }
+                ab / (aa * bb).sqrt().max(1.0)
+            };
+            let (best, c) = (-50i64..=50)
+                .map(|sh| (sh, corr(sh)))
+                .fold((0, -1.0), |b, x| if x.1 > b.1 { x } else { b });
+            assert!(
+                best.abs() <= 1,
+                "{part}: the sound is {best} frames from its counted place"
+            );
+            assert!(c > 0.995, "{part}: correlation {c}");
+        }
     }
 
     #[test]
