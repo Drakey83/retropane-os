@@ -295,6 +295,7 @@ pub fn open<D: BlockDevice>(
 ///
 /// # Errors
 /// The card not readable.
+#[inline(never)]
 pub fn part<D: BlockDevice>(
     card: D,
     start: u32,
@@ -2001,6 +2002,7 @@ pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, 
 /// # Errors
 /// The card not readable.
 #[optimize(size)]
+#[inline(never)]
 fn folder_pic<D: BlockDevice>(
     card: &mut D,
     start: u32,
