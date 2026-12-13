@@ -1196,8 +1196,11 @@ pub const BUDGETS: &[Budget] = &[
         // 60 tables, its LPC path, LTP and LPC synthesis, mid-side stereo,
         // the resampler to 48 kHz; hybrid, redundancy, the soft clip),
         // each channel's history in the arena after CELT's (zeroed RAM
-        // unchanged); 2,015,948 B measured (+36.1 KB).
-        max_load: 1969 * 1024,
+        // unchanged); 2,015,948 B measured (+36.1 KB). 1978 KiB the same
+        // night (R759, Claude's call): Apple Lossless (rp-alac, decoded in
+        // place in the shared block; the M4A walk's ALAC entry and frame
+        // length); 2,024,468 B measured (+8.5 KB).
+        max_load: 1978 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

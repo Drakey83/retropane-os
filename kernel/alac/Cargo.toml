@@ -1,0 +1,11 @@
+[package]
+name = "rp-alac"
+description = "Apple Lossless for the music player (R759): ALAC packets as M4A carries them, the adaptive Golomb residuals and zero runs, the sign-adaptive LPC, the stereo mix, 20 and 24-bit low bytes; decoded in place in the player's shared block, 24-bit taken to 16 with TPDF dither; integer only, no allocation, every read checked"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

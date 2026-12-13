@@ -54,6 +54,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-alac"
+version = "0.0.0"
+
+[[package]]
 name = "rp-apiscan"
 version = "0.0.0"
 dependencies = [
@@ -1501,6 +1505,7 @@ name = "rp-today"
 version = "0.0.0"
 dependencies = [
  "rp-aac",
+ "rp-alac",
  "rp-app",
  "rp-audio",
  "rp-audio-x51v",

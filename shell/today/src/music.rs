@@ -44,8 +44,8 @@ pub enum Kind {
     Flac,
     /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits.
     Wav,
-    /// MP4 audio (`ftyp`): AAC-LC by `rp-aac`, from the track's sample
-    /// table.
+    /// MP4 audio (`ftyp`): AAC-LC by `rp-aac`, or Apple Lossless by
+    /// `rp-alac`, from the track's sample table.
     M4a,
     /// Raw AAC in ADTS frames (`.aac`).
     Adts,
@@ -178,6 +178,11 @@ struct M4a {
     runs: u32,
     runs_at: u64,
     cfg: rp_aac::Config,
+    /// The track is Apple Lossless (`rp-alac`), not AAC.
+    alac: bool,
+    /// Samples a channel in each of the track's samples: AAC's 1024, an
+    /// ALAC track's frame (its last shorter).
+    frame: u32,
     /// The sample decoded next, its chunk, the samples left in that
     /// chunk, its run in `stsc`, its place in the file.
     sample: u32,
@@ -224,6 +229,7 @@ pub struct Player {
     dec: Decoder,
     flac: rp_flac::Decoder,
     aac: rp_aac::Decoder,
+    alac: rp_alac::Decoder,
     vorbis: rp_vorbis::Decoder,
     opus: rp_opus::Decoder,
     ogg: Ogg,
@@ -316,6 +322,7 @@ impl Player {
             dec: Decoder::new(),
             flac: rp_flac::Decoder::new(),
             aac: rp_aac::Decoder::new(),
+            alac: rp_alac::Decoder::new(rp_alac::Config::EMPTY),
             vorbis: rp_vorbis::Decoder::new(),
             opus: rp_opus::Decoder::new(),
             ogg: OGG0,
@@ -341,6 +348,8 @@ impl Player {
                     channels: 0,
                     sbr: false,
                 },
+                alac: false,
+                frame: 0,
                 sample: 0,
                 chunk: 0,
                 left: 0,
@@ -406,6 +415,7 @@ impl Player {
             dec: @with Decoder::make,
             flac: @with rp_flac::Decoder::make,
             aac: @with rp_aac::Decoder::make,
+            alac: rp_alac::Decoder::new(rp_alac::Config::EMPTY),
             vorbis: rp_vorbis::Decoder::new(),
             opus: rp_opus::Decoder::new(),
             ogg: OGG0,
@@ -431,6 +441,8 @@ impl Player {
                     channels: 0,
                     sbr: false,
                 },
+                alac: false,
+                frame: 0,
                 sample: 0,
                 chunk: 0,
                 left: 0,
@@ -1152,17 +1164,30 @@ impl Player {
                         }
                         b"elst" => m.edit = mp4::edit(b),
                         b"mdhd" => m.media_scale = mp4::time_header(b).map_or(0, |t| t.0),
-                        b"stsd" if mine => match mp4::sample_entry(b) {
-                            Some(cfg) => {
-                                m.cfg = cfg;
-                                m.found |= FOUND_STSD;
+                        b"stsd" if mine => {
+                            let alac = mp4::alac_cookie(b).and_then(|c| rp_alac::Config::parse(&c));
+                            match (mp4::sample_entry(b), alac) {
+                                (Some(cfg), _) => {
+                                    (m.cfg, m.alac, m.frame) = (cfg, false, rp_aac::FRAME as u32);
+                                    m.found |= FOUND_STSD;
+                                }
+                                // Apple Lossless (R759): its own config's
+                                // rate and channels
+                                (None, Some(a)) => {
+                                    m.cfg.rate = a.rate;
+                                    m.cfg.channels = a.channels;
+                                    (m.alac, m.frame) = (true, a.frame);
+                                    m.found |= FOUND_STSD;
+                                    self.alac = rp_alac::Decoder::new(a);
+                                }
+                                // AC-3, a refused profile, ALAC beyond
+                                // stereo or 24 bits
+                                _ => {
+                                    self.ended = true;
+                                    return false;
+                                }
                             }
-                            // Apple Lossless, AC-3, a refused profile
-                            None => {
-                                self.ended = true;
-                                return false;
-                            }
-                        },
+                        }
                         b"stsz" if mine => {
                             if let Some((fixed, count, e)) = mp4::sizes(b) {
                                 (m.fixed, m.count, m.sizes_at) = (fixed, count, body + e as u64);
@@ -1196,10 +1221,12 @@ impl Player {
             return false;
         }
         if !m.begun && m.sample == 0 && m.end == 0 {
-            self.aac.start(m.cfg);
+            if !m.alac {
+                self.aac.start(m.cfg);
+            }
             let rate = u64::from(m.cfg.rate);
             let media = u64::from(m.media_scale.max(1));
-            let whole = u64::from(m.count) * rp_aac::FRAME as u64;
+            let whole = u64::from(m.count) * u64::from(m.frame);
             (m.skip, m.end) = match m.edit {
                 Some((dur, start)) if m.movie_scale > 0 => {
                     let skip = start * rate / media;
@@ -1300,7 +1327,17 @@ impl Player {
         if !self.m4a_walk() {
             return false;
         }
+        let frame = u64::from(self.m4a.frame);
         loop {
+            // an ALAC packet's samples, 1152 at a time
+            if self.fpos < self.flen {
+                let n = (self.flen - self.fpos).min(1152);
+                self.alac.out16(&self.block, self.fpos, &mut self.pcm, n);
+                self.fpos += n;
+                (self.made, self.given) = (n, 0);
+                self.took(usize::from(self.m4a.cfg.channels), self.m4a.cfg.rate);
+                return true;
+            }
             if self.ended || self.m4a.sample >= self.m4a.count {
                 self.ended = true;
                 return false;
@@ -1327,43 +1364,65 @@ impl Player {
                     continue;
                 }
                 self.m4a.target = None;
-                self.m4a.pos = u64::from(t) * rp_aac::FRAME as u64;
+                self.m4a.pos = u64::from(t) * frame;
             }
             let Some(n) = self.m4a_size(m.sample) else {
                 return false;
             };
             let n = n as usize;
             if n > WINDOW - CHUNK {
-                // no AAC frame is that long: a broken table
+                // no AAC frame is that long, nor an ALAC one at 4096
+                // samples (24-bit stereo uncoded is 24.6 KB): a broken
+                // table, or an ALAC frame of 16384 uncoded
                 self.ended = true;
                 return false;
             }
             let Some(i) = self.held_m4a(m.off, n) else {
                 return false;
             };
-            let ok = self
-                .aac
-                .frame(&mut self.block[0], &self.win[i..i + n])
-                .is_ok();
-            if !ok {
-                self.skipped += 1;
-            }
+            let made = if m.alac {
+                self.alac.frame(&mut self.block, &self.win[i..i + n])
+            } else {
+                self.aac
+                    .frame(&mut self.block[0], &self.win[i..i + n])
+                    .map(|()| rp_aac::FRAME)
+                    .map_err(|_| rp_alac::Bad::Broken)
+            };
+            // a frame not made is counted and heard as its length of
+            // silence's place passed (ALAC's samples zeroed)
+            let got = match made {
+                Ok(k) => k as u64,
+                Err(_) => {
+                    self.skipped += 1;
+                    if m.alac {
+                        let k = frame as usize;
+                        for row in &mut self.block {
+                            row[..k].fill(0);
+                        }
+                    }
+                    frame
+                }
+            };
             let mm = &mut self.m4a;
             (mm.off, mm.sample, mm.left) = (mm.off + n as u64, mm.sample + 1, mm.left - 1);
             let pos = mm.pos;
-            mm.pos += rp_aac::FRAME as u64;
+            mm.pos += got;
             if core::mem::take(&mut mm.preroll) {
                 continue;
             }
             // the frame's part inside the edit
             let (skip, end) = (mm.skip, mm.end);
-            let from = skip.saturating_sub(pos).min(rp_aac::FRAME as u64) as usize;
-            let to = end.saturating_sub(pos).min(rp_aac::FRAME as u64) as usize;
+            let from = skip.saturating_sub(pos).min(got) as usize;
+            let to = end.saturating_sub(pos).min(got) as usize;
             if to <= from {
                 if pos >= end {
                     self.ended = true;
                     return false;
                 }
+                continue;
+            }
+            if m.alac {
+                (self.fpos, self.flen) = (from, to);
                 continue;
             }
             let channels = usize::from(self.m4a.cfg.channels);
@@ -1382,10 +1441,13 @@ impl Player {
     #[inline(never)]
     fn m4a_seek(&mut self, part: u64) -> bool {
         let m = &mut self.m4a;
-        let frame = rp_aac::FRAME as u64;
+        let frame = u64::from(m.frame.max(1));
         let want = (m.skip + (m.end - m.skip) * part / 1000) / frame;
+        // AAC's frame before is decoded unheard for its overlap; ALAC's
+        // packets stand alone
+        let back = u32::from(!m.alac);
         let land = (want as u32)
-            .saturating_sub(1)
+            .saturating_sub(back)
             .min(m.count.saturating_sub(1));
         (m.sample, m.chunk, m.left, m.run, m.begun) = (0, 0, 0, 0, false);
         m.target = Some(land);
@@ -1394,6 +1456,7 @@ impl Player {
         // the window starts again where the landing's chunk is
         (self.have, self.at, self.next) = (0, 0, 0);
         (self.made, self.given) = (0, 0);
+        (self.fpos, self.flen) = (0, 0);
         (self.pushed, self.out_n, self.src_end, self.drained) = (0, 0, None, false);
         self.hist = [[0; 2]; HIST];
         self.ended = false;
@@ -2071,9 +2134,11 @@ impl Player {
     #[must_use]
     pub fn meters(&self) -> [u8; 8] {
         match self.kind {
-            Kind::M4a | Kind::Adts => rp_mp3::meters_of(&self.aac.bands()),
-            // FLAC and WAV carry no spectrum: the frame's own samples
-            Kind::Flac | Kind::Wav | Kind::Ogg => {
+            Kind::M4a if !self.m4a.alac => rp_mp3::meters_of(&self.aac.bands()),
+            Kind::Adts => rp_mp3::meters_of(&self.aac.bands()),
+            // FLAC, WAV, ALAC and Ogg's codecs carry no spectrum here: the
+            // frame's own samples
+            Kind::Flac | Kind::Wav | Kind::Ogg | Kind::M4a => {
                 let n = self.made.min(1152);
                 let chans = [&self.pcm[0][..n], &self.pcm[1][..n]];
                 rp_mp3::meters_of(&rp_aac::meter_bands(&chans[..self.channels.clamp(1, 2)]))
@@ -2627,6 +2692,113 @@ mod tests {
                     .unwrap();
                 assert!(worst <= 1, "{name} {piece}: {worst} steps from FFmpeg's");
             }
+        }
+    }
+
+    /// R759: Apple Lossless in M4A plays exactly as FFmpeg decodes it (no
+    /// conversion at 44.1 kHz: 16-bit sample for sample, 24-bit within the
+    /// dither's one step), mono doubled, however the file is read.
+    #[test]
+    fn alac_plays_ffmpeg_s_decode() {
+        for (name, file, want, bits, ch) in [
+            (
+                "16-bit stereo",
+                &include_bytes!("../../../kernel/alac/data/alac16-stereo.m4a")[..],
+                &include_bytes!("../../../kernel/alac/data/alac16-stereo.pcm")[..],
+                16,
+                2,
+            ),
+            (
+                "16-bit mono with gaps",
+                &include_bytes!("../../../kernel/alac/data/alac16-mono-gaps.m4a")[..],
+                &include_bytes!("../../../kernel/alac/data/alac16-mono-gaps.pcm")[..],
+                16,
+                1,
+            ),
+            (
+                "24-bit stereo",
+                &include_bytes!("../../../kernel/alac/data/alac24-stereo.m4a")[..],
+                &include_bytes!("../../../kernel/alac/data/alac24-stereo.pcm")[..],
+                24,
+                2,
+            ),
+        ] {
+            let src: Vec<i32> = if bits == 16 {
+                want.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| i32::from(i16::from_le_bytes(*c)))
+                    .collect()
+            } else {
+                // the 24 bits rounded to 16: the dither moves a sample
+                // one step either side of it
+                want.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| ((i32::from_le_bytes(*c) >> 8) + 128) >> 8)
+                    .collect()
+            };
+            // as the player gives it: stereo, mono doubled
+            let mut st = Vec::new();
+            for f in src.chunks(ch) {
+                st.push(f[0]);
+                st.push(f[ch - 1]);
+            }
+            for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (Kind::M4a, 44_100), "{name}");
+                assert_eq!(got.len(), st.len(), "{name} {piece}: every sample, no more");
+                let worst = got
+                    .iter()
+                    .zip(&st)
+                    .map(|(a, b)| (i32::from(*a) - *b).abs())
+                    .max()
+                    .unwrap();
+                let allowed = if bits == 16 { 0 } else { 1 };
+                assert!(
+                    worst <= allowed,
+                    "{name} {piece}: {worst} steps from FFmpeg's"
+                );
+                assert_eq!(p.skipped(), 0, "{name} {piece}");
+            }
+        }
+    }
+
+    /// An ALAC seek lands on the packet holding the place, exact: its
+    /// packets stand alone, so the sound after is the whole song's there.
+    #[test]
+    fn an_alac_seek_lands_exactly() {
+        let file = &include_bytes!("../../../kernel/alac/data/alac16-stereo.m4a")[..];
+        let (whole_song, _) = played(file, 4096, 1024);
+        for part in [0, 333, 500, 900] {
+            let mut p = Player::new();
+            p.open(file.len() as u64);
+            let mut buf = std::vec![0i16; 2 * 256];
+            let feed = |p: &mut Player| {
+                if let Some((at, room)) = p.wants() {
+                    let at = at as usize;
+                    let n = room.len().min(file.len() - at);
+                    room[..n].copy_from_slice(&file[at..at + n]);
+                    p.got(n);
+                }
+            };
+            while p.played() < 1000 {
+                feed(&mut p);
+                p.take(&mut buf);
+            }
+            assert!(p.seek(part), "{part}");
+            let at = p.played() as usize;
+            let mut out = Vec::new();
+            let mut turns = 0;
+            while !p.ended() {
+                feed(&mut p);
+                let n = p.take(&mut buf);
+                out.extend_from_slice(&buf[..n * 2]);
+                turns += 1;
+                assert!(turns < 100_000);
+            }
+            assert!(out.len() > 1000, "{part}: {} after", out.len());
+            assert_eq!(&out[..], &whole_song[2 * at..], "{part}: landed at {at}");
         }
     }
 

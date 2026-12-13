@@ -122,6 +122,27 @@ pub fn sample_entry(body: &[u8]) -> Option<Config> {
     asc(esds.get(4..)?)
 }
 
+/// An Apple Lossless sample entry's config (R759): the 24 bytes of its
+/// `alac` box (after the box's version and flags), for `rp-alac`.
+#[must_use]
+pub fn alac_cookie(body: &[u8]) -> Option<[u8; 24]> {
+    let entry = body.get(8..)?;
+    let (size, kind, _) = header(entry)?;
+    let entry = entry.get(..usize::try_from(size).ok()?)?;
+    if &kind != b"alac" {
+        return None;
+    }
+    let version = u16::from_be_bytes([*entry.get(16)?, *entry.get(17)?]);
+    let fixed = match version {
+        0 => 36,
+        1 => 52,
+        2 => 72,
+        _ => return None,
+    };
+    let cookie = find(entry.get(fixed..)?, b"alac")?;
+    cookie.get(4..28)?.try_into().ok()
+}
+
 /// A child box's body by type among `b`'s boxes.
 fn find<'a>(mut b: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     while let Some((size, k, h)) = header(b) {
