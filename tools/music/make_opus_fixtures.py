@@ -12,7 +12,9 @@ collapse), and "audio" at low rates, where libopus picks SILK and hybrid.
 Usage: python -I tools/music/make_opus_fixtures.py
 """
 
+import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,9 +64,111 @@ STREAMS = [
     ("audio-switch-28k", SWITCH, 2, "audio", "28k", "20"),
 ]
 
+# Switches with no redundant frame (RFC 6716 4.5.2): libopus' encoder
+# bridges its own mode changes with redundant CELT frames, so a stream that
+# switches bare is made here by splicing two encodes of one song packet by
+# packet: SILK (or hybrid) then CELT every `every` packets. libopus' decode
+# of the splice holds its concealment's bridge at each seam.
+VOICE = (
+    "aevalsrc=exprs='0.3*sin(2*PI*(200+150*t)*t)+0.1*sin(2*PI*1200*t)|"
+    "0.25*sin(2*PI*(260+100*t)*t)+0.08*sin(2*PI*2500*t)':s=48000:d=0.8"
+)
+# name, channels, the first encode's application, rate and cutoff, the
+# second's rate (lowdelay: CELT), packets between switches
+SPLICES = [
+    ("switch-silk-celt-mono", 1, "voip", "14k", "8000", "48k", 4),
+    ("switch-silk-celt-stereo", 2, "voip", "20k", "8000", "64k", 4),
+    ("switch-hybrid-celt", 2, "audio", "24k", None, "64k", 4),
+    ("switch-hybrid-celt-mono", 1, "audio", "16k", None, "48k", 3),
+]
+
+
+def _crc_table():
+    t = []
+    for i in range(256):
+        r = i << 24
+        for _ in range(8):
+            r = ((r << 1) ^ 0x04C11DB7) if r & 0x80000000 else (r << 1)
+        t.append(r & 0xFFFFFFFF)
+    return t
+
+
+CRC = _crc_table()
+
+
+def ogg_crc(b):
+    c = 0
+    for x in b:
+        c = ((c << 8) & 0xFFFFFFFF) ^ CRC[((c >> 24) ^ x) & 0xFF]
+    return c
+
+
+def ogg_packets(data):
+    out, cur, at = [], b"", 0
+    while at < len(data):
+        assert data[at:at + 4] == b"OggS"
+        n = data[at + 26]
+        body = at + 27 + n
+        for lace in data[at + 27:at + 27 + n]:
+            cur += data[body:body + lace]
+            body += lace
+            if lace < 255:
+                out.append(cur)
+                cur = b""
+        at = body
+    return out
+
+
+def ogg_page(serial, seq, granule, flags, packet):
+    lace = b"\xff" * (len(packet) // 255) + bytes([len(packet) % 255])
+    head = b"OggS" + bytes([0, flags]) + struct.pack("<qII", granule, serial, seq) + b"\0\0\0\0"
+    head += bytes([len(lace)]) + lace
+    c = ogg_crc(head + packet)
+    return head[:22] + struct.pack("<I", c) + head[26:] + packet
+
+
+def samples(p):
+    cfg = p[0] >> 3
+    if cfg < 12:
+        per = [480, 960, 1920, 2880][cfg & 3]
+    elif cfg < 16:
+        per = [480, 960][cfg & 1]
+    else:
+        per = [120, 240, 480, 960][cfg & 3]
+    c = p[0] & 3
+    return per * (1 if c == 0 else 2 if c in (1, 2) else p[1] & 0x3F)
+
+
+def ffmpeg(*args):
+    subprocess.run([str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
+
+
+def splice(name, ch, app, rate, cutoff, celt_rate, every, tmp):
+    a, b = tmp / "a.opus", tmp / "b.opus"
+    pin = ["-cutoff", cutoff] if cutoff else []
+    ffmpeg("-f", "lavfi", "-i", VOICE, "-ac", str(ch), "-c:a", "libopus", "-application", app,
+           "-b:a", rate, "-frame_duration", "20", *pin, str(a))
+    ffmpeg("-f", "lavfi", "-i", VOICE, "-ac", str(ch), "-c:a", "libopus", "-application", "lowdelay",
+           "-b:a", celt_rate, "-frame_duration", "20", str(b))
+    pa, pb = ogg_packets(a.read_bytes()), ogg_packets(b.read_bytes())
+    data = ogg_page(0x5250, 0, 0, 2, pa[0]) + ogg_page(0x5250, 1, 0, 0, pa[1])
+    n = min(len(pa), len(pb)) - 2
+    g = 0
+    for i in range(n):
+        p = (pa if (i // every) % 2 == 0 else pb)[i + 2]
+        g += samples(p)
+        data += ogg_page(0x5250, i + 2, g, 4 if i == n - 1 else 0, p)
+    opus, pcm = OUT / f"{name}.opus", OUT / f"{name}.pcm"
+    opus.write_bytes(data)
+    ffmpeg("-c:a", "libopus", "-i", str(opus), "-f", "s16le", "-ac", str(ch), str(pcm))
+    print(f"{name}: {opus.stat().st_size} B stream, {pcm.stat().st_size} B PCM")
+
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for row in SPLICES:
+            splice(*row, Path(tmp))
     for name, graph, ch, app, rate, ms, *cutoff in STREAMS:
         # a cutoff (Hz) pins libopus' bandwidth: 6000 medium, 8000 wide
         pin = ["-cutoff", cutoff[0]] if cutoff else []

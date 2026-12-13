@@ -58,12 +58,13 @@ pub const MAX_CH: usize = 2;
 /// Samples per channel a packet can hold at most (120 ms at 48 kHz).
 pub const MAX_PACKET: usize = 5760;
 /// The decoded samples (one word each, interleaved), SILK's history, a
-/// redundant 5 ms CELT frame, then the packet's bytes (four to a word),
+/// redundant 5 ms CELT frame or a mode switch's concealed bridge (SILK's
+/// 10 ms), then the packet's bytes (four to a word),
 /// last so the rest can be lent while a range decoder reads it.
 const PCM: usize = at::END;
 const SILK: usize = PCM + MAX_CH * MAX_PACKET;
 const REDUN: usize = SILK + silk::WORDS;
-const PKT: usize = REDUN + MAX_CH * 240;
+const PKT: usize = REDUN + MAX_CH * 480;
 /// The longest packet taken: 510 kb/s for 120 ms.
 const PKT_BYTES: usize = 7680;
 
@@ -409,6 +410,15 @@ impl Decoder {
         }
         let mut len = len;
         let mut ec = Range::new(pkt, off as u32, len as u32);
+        // a switch between CELT and SILK (or hybrid) with no redundant frame
+        // to bridge it: 5 ms of the old mode's concealment, faded in
+        let prev = self.prev_mode;
+        let mut transition = prev != Mode::None
+            && ((mode == Mode::Celt && prev != Mode::Celt && !self.prev_redundancy)
+                || (mode != Mode::Celt && prev == Mode::Celt));
+        if transition && mode == Mode::Celt {
+            self.conceal(main, n.min(F5));
+        }
         if mode != Mode::Celt {
             if self.prev_mode == Mode::Celt {
                 self.silk.reset(main, SILK);
@@ -422,6 +432,7 @@ impl Decoder {
                     stream_c: sc,
                     api_c: cc,
                     first: done == 0,
+                    lost: false,
                 };
                 done += self
                     .silk
@@ -450,6 +461,12 @@ impl Decoder {
                 }
                 ec.shrink(red as u32);
             }
+        }
+        if redundancy {
+            transition = false;
+        }
+        if transition && mode != Mode::Celt {
+            self.conceal(main, n.min(F5));
         }
         let start = if mode == Mode::Celt { 0 } else { 17 };
         let fr = |start: usize, n: usize| Frame {
@@ -499,8 +516,60 @@ impl Decoder {
                 cc,
             );
         }
+        if transition {
+            if n >= F5 {
+                main.copy_within(REDUN..REDUN + F2_5 * cc, out);
+                fade(
+                    main,
+                    REDUN + F2_5 * cc,
+                    out + F2_5 * cc,
+                    out + F2_5 * cc,
+                    cc,
+                );
+            } else {
+                fade(main, REDUN, out, out, cc);
+            }
+        }
         self.prev_mode = mode;
         self.prev_redundancy = redundancy && !celt_to_silk;
+    }
+
+    /// `len` samples per channel of the last mode's concealment into
+    /// `REDUN` (libopus' `opus_decode_frame` with no data): SILK's (10 ms
+    /// made, the first `len` used), a hybrid frame's with CELT's noise over
+    /// its upper bands, or CELT's pitch-based.
+    fn conceal(&mut self, main: &mut [i32], len: usize) {
+        let cc = self.channels;
+        let mode = if self.prev_redundancy {
+            Mode::Celt
+        } else {
+            self.prev_mode
+        };
+        match mode {
+            Mode::Silk | Mode::Hybrid => {
+                let (khz, stream_c) = self.silk.last();
+                let call = Call {
+                    khz,
+                    ms: 10,
+                    stream_c,
+                    api_c: cc,
+                    first: true,
+                    lost: true,
+                };
+                let none = [0i32];
+                let mut ec = Range::new(&none, 0, 0);
+                self.silk.decode(main, SILK, &mut ec, &call, REDUN);
+                if mode == Mode::Hybrid {
+                    self.celt.conceal(main, len, cc, 17);
+                    self.celt.deemphasis(main, len, cc, REDUN, true);
+                }
+            }
+            Mode::Celt => {
+                self.celt.conceal(main, len, cc, 0);
+                self.celt.deemphasis(main, len, cc, REDUN, false);
+            }
+            Mode::None => main[REDUN..REDUN + len * cc].fill(0),
+        }
     }
 }
 

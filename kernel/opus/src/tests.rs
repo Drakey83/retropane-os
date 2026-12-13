@@ -270,3 +270,59 @@ fn silk_and_hybrid_streams_are_libopus_decode() {
     std::eprintln!("{report}");
     assert!(!bad, "{report}");
 }
+
+const SWITCHES: [(&str, &[u8], &[u8]); 4] = [
+    (
+        "switch-silk-celt-mono",
+        include_bytes!("../data/switch-silk-celt-mono.opus"),
+        include_bytes!("../data/switch-silk-celt-mono.pcm"),
+    ),
+    (
+        "switch-silk-celt-stereo",
+        include_bytes!("../data/switch-silk-celt-stereo.opus"),
+        include_bytes!("../data/switch-silk-celt-stereo.pcm"),
+    ),
+    (
+        "switch-hybrid-celt",
+        include_bytes!("../data/switch-hybrid-celt.opus"),
+        include_bytes!("../data/switch-hybrid-celt.pcm"),
+    ),
+    (
+        "switch-hybrid-celt-mono",
+        include_bytes!("../data/switch-hybrid-celt-mono.opus"),
+        include_bytes!("../data/switch-hybrid-celt-mono.pcm"),
+    ),
+];
+
+/// Mode switches with no redundant frame (C122): every seam bridged by the
+/// old mode's concealment as libopus bridges it (SILK's to the bit; CELT's
+/// pitch and noise concealment, integers against libopus' float build).
+/// Without the bridge each seam fell to silence for 2.5 to 5 ms (18,056
+/// steps off).
+#[test]
+fn bare_mode_switches_are_libopus_decode() {
+    let mut report = std::string::String::new();
+    let mut bad = false;
+    for (name, file, want) in SWITCHES {
+        let want = pcm(want);
+        let (got, ch) = decode(file);
+        assert_eq!(got.len(), want.len(), "{name}");
+        // the seams: a packet whose mode family differs from the one before
+        let (pk, _) = packets(file);
+        let celt = |p: &[u8]| p[0] >> 3 >= 16;
+        let seams = pk[2..]
+            .windows(2)
+            .filter(|w| celt(&w[0]) != celt(&w[1]))
+            .count();
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(&g, &w)| (i32::from(g) - i32::from(w)).abs())
+            .max()
+            .unwrap_or(0);
+        report += &std::format!("{name} ({ch} ch, {seams} seams): worst {worst}\n");
+        bad |= seams < 4 || worst > 4;
+    }
+    std::eprintln!("{report}");
+    assert!(!bad, "{report}");
+}

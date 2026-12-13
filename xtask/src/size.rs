@@ -1210,8 +1210,14 @@ pub const BUDGETS: &[Budget] = &[
         // stubbed, its stages kept out of line, 2 KB less than inlined),
         // the core's explicit and implicit signals, the 64-bit TNS, the
         // player's 2048-sample frames served in pieces from the decoder;
-        // 2,092,008 B measured (+61.2 KB).
-        max_load: 2044 * 1024,
+        // 2,092,008 B measured (+61.2 KB). 2060 KiB the next morning (C122,
+        // Claude's call, the owner's delegation 2026-11-30): Opus' bridge at
+        // a mode switch with no redundant frame, SILK's concealment and
+        // comfort noise to the bit and CELT's pitch and noise concealment
+        // (its pitch search, a 24th-order Levinson, the LPC filters), each
+        // stage out of line and its sums in 64 bits where 128 were not
+        // needed (18.9 KB first, 15.4 KB kept); 2,108,428 B measured.
+        max_load: 2060 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1363,8 +1369,11 @@ pub const BUDGETS: &[Budget] = &[
         // from frame to frame (each channel's envelopes, noise floors and
         // grid, the band tables) and the decoder's frame of samples, 2048
         // a channel; the filter banks' history and every work buffer in
-        // FLAC's block with the core's; 622,488 B measured (+12 KB).
-        max_zero: 608 * 1024,
+        // FLAC's block with the core's; 622,488 B measured (+12 KB). 609 KiB
+        // with C122: each SILK channel's concealment and comfort-noise state
+        // (its taps, filter, gains, seeds, smoothed spectrum) and CELT's
+        // background levels; 623,192 B measured.
+        max_zero: 609 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

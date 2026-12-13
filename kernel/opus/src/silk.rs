@@ -20,6 +20,8 @@ use crate::celt::at;
 use crate::range::{Range, ilog};
 use crate::silk_tables::*;
 
+mod plc;
+
 // One channel's history in the arena, from its base.
 const OUT_BUF: usize = 0; // 480: the last ltp_mem samples out (and this frame's first half)
 const SLPC: usize = 480; // 16: the LPC filter's last outputs, Q14
@@ -27,8 +29,10 @@ const PREV_NLSF: usize = 496; // 16
 const S_IIR: usize = 512; // 6: the resampler's all-pass sections
 const S_FIR: usize = 518; // 8: its FIR's last inputs
 const DELAY: usize = 526; // 16: its input delay
+const EXC: usize = 542; // 320: the last frame's excitation, Q14 (concealment)
+const CNG_EXC: usize = 862; // 320: quiet frames' excitation (comfort noise)
 /// Words one channel keeps.
-pub const CH_WORDS: usize = 542;
+pub const CH_WORDS: usize = 1182;
 /// Words SILK keeps.
 pub const WORDS: usize = 2 * CH_WORDS;
 
@@ -80,6 +84,11 @@ struct Chan {
     lbrr: [bool; 3],
     decoded: usize,
     rs: Resampler,
+    /// Frames concealed since the last good one, and the concealment's and
+    /// comfort noise's state.
+    loss: i32,
+    plc: plc::Plc,
+    cng: plc::Cng,
 }
 
 impl Chan {
@@ -106,6 +115,9 @@ impl Chan {
                 delay: 0,
                 inv_ratio: 0,
             },
+            loss: 0,
+            plc: plc::Plc::new(),
+            cng: plc::Cng::new(),
         }
     }
 }
@@ -161,6 +173,9 @@ pub struct Call {
     pub api_c: usize,
     /// The first call of a packet's frame.
     pub first: bool,
+    /// No packet: the frame concealed (`khz` and the channels are the last
+    /// frame's).
+    pub lost: bool,
 }
 
 impl Silk {
@@ -176,6 +191,11 @@ impl Silk {
             prev_mid_only: false,
             frames: 1,
         }
+    }
+
+    /// The last frame's internal rate in kHz, and its coded channels.
+    pub fn last(&self) -> (usize, usize) {
+        (self.ch[0].fs_khz, self.internal)
     }
 
     /// Everything forgotten (a seek, or SILK coming back after CELT).
@@ -231,7 +251,7 @@ impl Silk {
         let frames = self.frames;
 
         // the header bits and the LBRR frames (decoded only to pass them)
-        if self.ch[0].decoded == 0 {
+        if self.ch[0].decoded == 0 && !c.lost {
             for ch in self.ch.iter_mut().take(c.stream_c) {
                 for v in ch.vad.iter_mut().take(frames) {
                     *v = ec.bit_logp(1);
@@ -286,7 +306,7 @@ impl Silk {
         // the stereo prediction and whether the side is coded
         let mut pred = self.pred_prev;
         let mut mid_only = false;
-        if c.stream_c == 2 {
+        if c.stream_c == 2 && !c.lost {
             pred = stereo_pred(ec);
             let k = self.ch[0].decoded;
             if !self.ch[1].vad[k] {
@@ -308,7 +328,11 @@ impl Silk {
         let frame = self.ch[0].frame;
         for n in 0..c.stream_c {
             let tmp = W_TMP + n * 322;
-            if n == 0 || !mid_only {
+            if c.lost && (n == 0 || !self.prev_mid_only) {
+                lost_frame(&mut self.ch[n], arena, base + n * CH_WORDS, tmp + 2);
+            } else if c.lost {
+                arena[tmp + 2..tmp + 2 + frame].fill(0);
+            } else if n == 0 || !mid_only {
                 let index = self.ch[0].decoded - n;
                 let cond = if index == 0 {
                     Cond::Independent
@@ -362,7 +386,13 @@ impl Silk {
                 }
             }
         }
-        self.prev_mid_only = mid_only;
+        if c.lost {
+            for ch in self.ch.iter_mut().take(self.internal) {
+                ch.last_gain = 10;
+            }
+        } else {
+            self.prev_mid_only = mid_only;
+        }
         made
     }
 
@@ -682,16 +712,33 @@ fn decode_frame(
     );
     let p = parameters(ch, arena, b, &idx, cond);
     core(ch, arena, b, &idx, &p, out);
+    plc::update(ch, arena, b, idx.kind, &p);
+    ch.loss = 0;
     ch.prev_type = idx.kind as u8;
     ch.first = false;
-    // the history moves on by a frame
+    history(ch, arena, b, out);
+    plc::cng(ch, arena, b, out, Some(&p));
+    ch.lag_prev = p.pitch[ch.nb_subfr - 1];
+}
+
+/// The history moves on by a frame.
+fn history(ch: &Chan, arena: &mut [i32], b: usize, out: usize) {
     let mv = ch.ltp_mem - ch.frame;
     arena.copy_within(
         b + OUT_BUF + ch.frame..b + OUT_BUF + ch.frame + mv,
         b + OUT_BUF,
     );
     arena.copy_within(out..out + ch.frame, b + OUT_BUF + mv);
-    ch.lag_prev = p.pitch[ch.nb_subfr - 1];
+}
+
+/// A frame with no packet (libopus' `silk_decode_frame` lost): concealed,
+/// comfort noise added.
+fn lost_frame(ch: &mut Chan, arena: &mut [i32], b: usize, out: usize) {
+    let lag = plc::conceal(ch, arena, b, out);
+    ch.loss += 1;
+    history(ch, arena, b, out);
+    plc::cng(ch, arena, b, out, None);
+    ch.lag_prev = lag;
 }
 
 /// Gains, LPC filters, pitch lags and LTP filters from the indices

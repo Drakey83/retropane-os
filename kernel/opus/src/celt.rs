@@ -16,6 +16,8 @@ use crate::range::{BITRES, Range, ilog};
 use crate::tables::*;
 use rp_mdct::{fft_any, sin_cos};
 
+mod plc;
+
 const NB: usize = 21;
 /// The short MDCT's size, the overlap, and the largest LM.
 const SHORT: usize = 120;
@@ -64,6 +66,11 @@ pub struct Celt {
     pf_gain_old: i32,
     pf_tapset: usize,
     pf_tapset_old: usize,
+    /// Each band's background level (the slowest the energy has been,
+    /// rising a thousandth of a step a frame), and the last frame's end
+    /// band: what concealment's noise is built from.
+    bg: [i32; 2 * NB],
+    end: usize,
     pub rng: u32,
     tables: bool,
     /// The last frame's bits used and bits held (the tests' check that the
@@ -902,6 +909,8 @@ impl Celt {
             pf_gain_old: 0,
             pf_tapset: 0,
             pf_tapset_old: 0,
+            bg: [0; 2 * NB],
+            end: NB,
             rng: 0,
             tables: false,
             #[cfg(test)]
@@ -1217,6 +1226,11 @@ impl Celt {
                 self.old_log[i] = self.old_log[i].min(self.old_e[i]);
             }
         }
+        let rise = ((m as i32) << EQ) / 1000;
+        for (b, &e) in self.bg.iter_mut().zip(self.old_e.iter()) {
+            *b = (*b + rise).min(e);
+        }
+        self.end = end;
         for c in 0..2 {
             for i in (0..start).chain(end..NB) {
                 self.old_e[c * NB + i] = 0;
