@@ -1943,3 +1943,45 @@ fn a_held_song_s_menu_queues_it_up() {
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"clear");
 }
+
+/// R763: Next held scrubs the song ahead 5 s a step and Back behind, no
+/// skip when it lifts; a tap still skips.
+#[test]
+fn next_held_scrubs_and_a_tap_still_skips() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    // a 100 s song at 10 s played
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 10 100\n", &cx);
+    draw_in(&mut p, &cx);
+    let r = p.spot(Hit::Player(2)).expect("the Next orb");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    assert_eq!(p.event(Event::PenDown { x, y }, &ctx(1000)), Reply::Animate);
+    assert_eq!(p.event(Event::Tick, &ctx(1510)), Reply::Animate);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"seek 150", "10 s + 5 s of 100 s");
+    p.net_answer(true, b"P 0 15 150\n", &cx);
+    p.event(Event::Tick, &ctx(1770));
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"seek 200");
+    p.net_answer(true, b"P 0 20 200\n", &cx);
+    assert_eq!(p.event(Event::PenUp { x, y }, &ctx(1800)), Reply::Redraw);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"state", "no skip on the lift");
+    p.net_answer(true, b"P 0 20 200\n", &cx);
+    // Back held: behind
+    let r = p.spot(Hit::Player(0)).unwrap();
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    p.event(Event::PenDown { x, y }, &ctx(3000));
+    p.event(Event::Tick, &ctx(3510));
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"seek 150");
+    p.net_answer(true, b"P 0 15 150\n", &cx);
+    p.event(Event::PenUp { x, y }, &ctx(3600));
+    let _ = p.card_ask();
+    p.net_answer(true, b"P 0 15 150\n", &cx);
+    // a tap: Next
+    let r = p.spot(Hit::Player(2)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"next");
+}

@@ -715,6 +715,7 @@ macro_rules! pages_start {
             held_at: None,
             mtarget: None,
             held_open: false,
+            scrub: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -846,6 +847,9 @@ pub struct Pages {
     mtarget: Option<Hit>,
     /// The hold's own lift still to come (not a tap outside the menu).
     held_open: bool,
+    /// Back or Next held (R763, Windows Media Player's rewind and fast
+    /// forward): the scrub's direction, its last step (ms) and steps so far.
+    scrub: Option<(bool, u32, u16)>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -1387,7 +1391,9 @@ impl Pages {
                     _ => {}
                 }
                 let _ = self.list.event(e, VIEW, ms);
-                if self.alone && matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_))) {
+                let row = self.alone && matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_)));
+                let scrub = self.playing.is_some() && matches!(self.down, Some(Hit::Player(0 | 2)));
+                if row || scrub {
                     // the hold timed by the ticks (R763)
                     self.held_at = Some(ms);
                     return Reply::Animate;
@@ -1449,6 +1455,13 @@ impl Pages {
                     return Reply::Redraw;
                 }
                 self.held_at = None;
+                if self.scrub.take().is_some() {
+                    // the scrub ends where it is: no Back or Next
+                    self.stroke = None;
+                    self.down = None;
+                    self.asked_player = false;
+                    return Reply::Redraw;
+                }
                 let s = self.stroke.take();
                 let a = self.list.event(e, VIEW, ms);
                 let down = self.down.take();
@@ -1483,6 +1496,26 @@ impl Pages {
                 }
             }
             Event::Tick => {
+                // Back or Next held: the needle scrubs (R763)
+                if let Some((ahead, last, steps)) = self.scrub {
+                    if ms.wrapping_sub(last) >= music_app::SCRUB_MS {
+                        self.scrub = Some((ahead, ms, steps.saturating_add(1)));
+                        self.scrub_step(ahead, steps);
+                    }
+                    return Reply::Animate;
+                }
+                if let Some(t) = self.held_at
+                    && matches!(self.down, Some(Hit::Player(0 | 2)))
+                {
+                    if ms.wrapping_sub(t) >= music_app::HOLD_MS {
+                        self.held_at = None;
+                        let ahead = self.down == Some(Hit::Player(2));
+                        self.down = None;
+                        self.scrub = Some((ahead, ms, 1));
+                        self.scrub_step(ahead, 0);
+                    }
+                    return Reply::Animate;
+                }
                 // a row held long enough: its menu (R763)
                 if let Some(t) = self.held_at {
                     if !matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_))) {

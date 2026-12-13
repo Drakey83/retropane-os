@@ -1379,6 +1379,42 @@ impl Pages {
         self.want = Some(Want::Queue(s));
     }
 
+    /// One step of a held Back or Next: the needle moved by the step's
+    /// seconds, told to the player, shown at once.
+    pub(crate) fn scrub_step(&mut self, ahead: bool, steps: u16) {
+        let Some(p) = self.playing.as_mut() else {
+            return;
+        };
+        let total = self
+            .lib
+            .songs
+            .get(usize::from(p.n))
+            .filter(|_| p.n < self.lib.n)
+            .map_or(0, |s| u32::from(s.secs))
+            .max(if p.part > 0 {
+                p.secs * 1000 / u32::from(p.part)
+            } else {
+                0
+            });
+        if total == 0 {
+            return;
+        }
+        let secs = if steps < SCRUB_SLOW_STEPS {
+            SCRUB_SLOW_SECS
+        } else {
+            SCRUB_FAST_SECS
+        };
+        let delta = (secs * 1000 / total).max(1) as u16;
+        let part = if ahead {
+            p.part.saturating_add(delta).min(999)
+        } else {
+            p.part.saturating_sub(delta)
+        };
+        p.part = part;
+        p.secs = total * u32::from(part) / 1000;
+        self.want = Some(Want::Seek(part));
+    }
+
     /// The app's own targets acted on (the rest are the page's).
     pub(crate) fn app_act(&mut self, h: Hit, ms: u32) -> Option<super::Reply> {
         use super::Reply;
@@ -1658,6 +1694,15 @@ const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
     rp_app::menu::Action::new(b"Remove from queue", b"the song stays on the card"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
 ];
+
+/// A held Back or Next's step (ms), and the song it moves: 5 s a step for
+/// the first 2 s held, 20 s after (R763: Windows Media Player's fast
+/// forward ran at one speed; today's players speed up the longer it is
+/// held, so a long song is crossed in seconds and a near spot found).
+pub(crate) const SCRUB_MS: u32 = 250;
+const SCRUB_SLOW_SECS: u32 = 5;
+const SCRUB_FAST_SECS: u32 = 20;
+const SCRUB_SLOW_STEPS: u16 = 8;
 
 /// How long a row is held for its menu (ms): Windows Mobile's tap-and-hold
 /// drew a ring of dots for about a second; today's phones open at about

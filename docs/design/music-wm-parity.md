@@ -129,7 +129,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Update Library | the menu's Read the card again | built | apps/home/src/music_app.rs |
 | Options: time elapsed or remaining | Settings: Time shown | built | apps/home/src/music_app.rs |
 | Options: start screen | Settings: Opens on | built | apps/home/src/music_app.rs |
-| Fast forward, rewind held | held Next and Back scrub | pending | |
+| Fast forward, rewind held | held Next and Back scrub, 5 s steps then 20 s | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | Now Playing list: remove, clear | a held Up Next row's Remove from queue; the menu's Clear the queue | built | apps/home/src/music_app.rs, shell/today/src/queue.rs |
 | Now Playing list: move, save as a playlist | drag a row in Up Next; Save as playlist (M3U8) | pending | |
 | Playlists: make, open, delete | M3U8 playlists on the card | pending | |
