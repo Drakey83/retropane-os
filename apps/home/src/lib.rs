@@ -225,6 +225,8 @@ pub enum Hit {
     Genre(u8),
     /// Songs' search field (R763).
     Search,
+    /// A playlist in Songs' Playlists (R763).
+    Playlist(u8),
     /// The letter rail's letter.
     Letter(u8),
     /// An album's or an artist's Play.
@@ -307,6 +309,13 @@ enum Ask {
     /// Picture `p` of the card kept as song `n`'s album cover, copied on
     /// the card (`CARDPICK p n`, R749: a cover chosen by hand).
     Pick(u8, u8),
+    /// R763's playlists: the card's list (`CARDFILES pls`), playlist `k`'s
+    /// songs (`CARDPLS k`), the queue kept as one (`CARDPLSSAVE`), one
+    /// this OS made taken away (`CARDPLSDROP k`).
+    Pls,
+    PlsOpen(u8),
+    PlsSave,
+    PlsDrop(u8),
 }
 
 /// "Find all missing covers" (R749, the owner: "put some effort into the
@@ -741,6 +750,18 @@ macro_rules! pages_start {
             query: [0; 24],
             query_n: 0,
             searching: false,
+            pls: [FileName::EMPTY; music_app::PLS],
+            npls: 0,
+            pls_got: Got::No,
+            pls_for: None,
+            pls_songs: [0; FILES],
+            pls_n: 0,
+            pls_read: Got::No,
+            naming: false,
+            pl_name: [0; 24],
+            pl_name_n: 0,
+            pls_save: false,
+            pls_drop: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -898,6 +919,21 @@ pub struct Pages {
     query: [u8; 24],
     query_n: usize,
     searching: bool,
+    /// R763's playlists: the card's (names as it gives them), read once
+    /// the library is; the one opened and its songs; a name being typed
+    /// for the queue kept as one; a save or a delete waiting to go.
+    pls: [FileName; music_app::PLS],
+    npls: u8,
+    pls_got: Got,
+    pls_for: Option<u8>,
+    pls_songs: [u8; FILES],
+    pls_n: u8,
+    pls_read: Got,
+    naming: bool,
+    pl_name: [u8; 24],
+    pl_name_n: usize,
+    pls_save: bool,
+    pls_drop: Option<u8>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -3233,6 +3269,22 @@ impl Pages {
                 _ => {}
             }
         }
+        // R763's playlists: a save or a delete first, then the card's
+        // list (once the library is whole), then the one opened
+        if self.page == MUSIC && self.app.is_some() {
+            if self.pls_save {
+                return Some(Ask::PlsSave);
+            }
+            if let Some(k) = self.pls_drop {
+                return Some(Ask::PlsDrop(k));
+            }
+            if self.lib.got == Got::Yes && self.lib.next == 0 && self.pls_got == Got::No {
+                return Some(Ask::Pls);
+            }
+            if let (Some(k), Got::No) = (self.pls_for, self.pls_read) {
+                return Some(Ask::PlsOpen(k));
+            }
+        }
         // the Music app's album covers, the ones on the screen
         if self.page == MUSIC
             && self.app.is_some()
@@ -3432,11 +3484,17 @@ impl Program for Pages {
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
+        if self.naming {
+            return Some(rp_app::Field::Name);
+        }
         (self.searching && self.app == Some(music_app::Tab::Songs) && self.detail.is_none())
             .then_some(rp_app::Field::Line)
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.naming {
+            return ("Cancel", "");
+        }
         if self.alone && self.mpage.is_some() {
             return ("Back", "");
         }
@@ -3510,6 +3568,35 @@ impl Program for Pages {
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
+        // a playlist's name being typed (R763)
+        if self.naming {
+            match e {
+                Event::Char(c) if self.pl_name_n < self.pl_name.len() => {
+                    // only what a card's name may hold
+                    if c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'_') {
+                        self.pl_name[self.pl_name_n] = c;
+                        self.pl_name_n += 1;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    self.pl_name_n = self.pl_name_n.saturating_sub(1);
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.naming = false;
+                    if self.pl_name_n > 0 && self.qlen > 0 {
+                        self.pls_save = true;
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Key(Key::SoftLeft) => {
+                    self.naming = false;
+                    return Reply::Redraw;
+                }
+                _ => return Reply::Nothing,
+            }
+        }
         if self.alone
             && let Some(r) = self.music_alone_event(e, cx)
         {
@@ -3606,6 +3693,10 @@ impl Program for Pages {
                 self.sleeve_of[usize::from(k)] = al;
                 self.sleeving = Some(k);
             }
+            Ask::Pls => self.pls_got = Got::Asking,
+            Ask::PlsOpen(_) => self.pls_read = Got::Asking,
+            Ask::PlsSave => self.pls_save = false,
+            Ask::PlsDrop(_) => self.pls_drop = None,
             Ask::Thumb(_)
             | Ask::Song(_)
             | Ask::Cover(_)
@@ -3722,6 +3813,33 @@ impl Program for Pages {
                 what: b"CARDFILES",
                 arg: Text::of(KINDS[usize::from(k)]),
             },
+            Ask::Pls => NetAsk {
+                what: b"CARDFILES",
+                arg: Text::of(b"pls"),
+            },
+            Ask::PlsOpen(k) => NetAsk {
+                what: b"CARDPLS",
+                arg: Text::of(num(usize::from(k), &mut a4)),
+            },
+            Ask::PlsDrop(k) => NetAsk {
+                what: b"CARDPLSDROP",
+                arg: Text::of(num(usize::from(k), &mut a4)),
+            },
+            Ask::PlsSave => {
+                let k = join(
+                    &mut words,
+                    &[
+                        num(usize::from(self.qlen), &mut a4),
+                        b" ",
+                        &self.pl_name[..self.pl_name_n],
+                        b".m3u8",
+                    ],
+                );
+                NetAsk {
+                    what: b"CARDPLSSAVE",
+                    arg: Text::of(&words[..k]),
+                }
+            }
             Ask::Player(w) => {
                 let mut d = [0u8; 4];
                 NetAsk {
@@ -3863,6 +3981,46 @@ impl Program for Pages {
                     self.lib.got = Got::Failed;
                 }
             }
+            Ask::Pls => {
+                self.npls = 0;
+                for line in body.split(|&c| c == b'\n').filter(|_| ok) {
+                    if let Some(bar) = line.iter().position(|&c| c == b'|')
+                        && usize::from(self.npls) < music_app::PLS
+                    {
+                        self.pls[usize::from(self.npls)] = FileName::of(&line[bar + 1..]);
+                        self.npls += 1;
+                    }
+                }
+                self.pls_got = if ok { Got::Yes } else { Got::Failed };
+            }
+            Ask::PlsOpen(k) => {
+                self.pls_n = 0;
+                if ok && self.pls_for == Some(k) {
+                    for w in body.split(|&c| c == b'\n') {
+                        let v = w.iter().try_fold(0usize, |v, &c| {
+                            c.is_ascii_digit().then(|| v * 10 + usize::from(c - b'0'))
+                        });
+                        if let Some(v) = v.filter(|&v| !w.is_empty() && v < usize::from(self.lib.n))
+                            && usize::from(self.pls_n) < FILES
+                        {
+                            self.pls_songs[usize::from(self.pls_n)] = v as u8;
+                            self.pls_n += 1;
+                        }
+                    }
+                }
+                self.pls_read = if ok { Got::Yes } else { Got::Failed };
+            }
+            // kept or taken away: the card's list read again
+            Ask::PlsSave | Ask::PlsDrop(_) => {
+                self.pls_got = Got::No;
+                if !ok {
+                    self.failed = Some(Text::of(if body.is_empty() {
+                        b"the card did not answer"
+                    } else {
+                        body
+                    }));
+                }
+            }
             Ask::Song(n) => {
                 // A new song: its words, and the last one's cover let go.
                 self.song = if ok {
@@ -3988,6 +4146,14 @@ impl Program for Pages {
             // the list sent as the OS's queue (R756): song and artist pairs
             Some(Ask::Player(Want::Queue(_))) => {
                 let all = self.qsend[..usize::from(self.qn)].as_flattened();
+                let from = all.get(at..).unwrap_or(&[]);
+                let k = from.len().min(out.len());
+                out[..k].copy_from_slice(&from[..k]);
+                k
+            }
+            // the queue kept as a playlist: its songs' numbers in order
+            Some(Ask::PlsSave) => {
+                let all = &self.queue[..usize::from(self.qlen)];
                 let from = all.get(at..).unwrap_or(&[]);
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);

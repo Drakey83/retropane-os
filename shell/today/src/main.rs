@@ -4522,6 +4522,54 @@ mod image {
                 rp_hal_x51v::cardsink::settle_sd();
                 rp_today::cardfiles::list(&mut *c, start, words, out)
             }
+            // R763's playlists: "n", playlist n's songs (their numbers, a
+            // line each); "length name", the body's song numbers kept as
+            // `RetroPane/name`; "n", one this OS made taken away.
+            (b"CARDPLS", Some(k)) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                let mut nums = [0u8; rp_today::cardfiles::LIST_MAX];
+                let (text, words_out) = out.split_at_mut(64 * 1024);
+                let n = rp_today::cardfiles::playlist_songs(&mut *c, start, k, text, &mut nums)?;
+                let mut at = 0;
+                for &x in &nums[..n] {
+                    let mut d = [0u8; 3];
+                    let v = usize::from(x);
+                    let w = if v >= 100 {
+                        3
+                    } else if v >= 10 {
+                        2
+                    } else {
+                        1
+                    };
+                    for (i, slot) in d[..w].iter_mut().rev().enumerate() {
+                        *slot = b'0' + (v / 10usize.pow(i as u32) % 10) as u8;
+                    }
+                    words_out[at..at + w].copy_from_slice(&d[..w]);
+                    words_out[at + w] = b'\n';
+                    at += w + 1;
+                }
+                out.copy_within(64 * 1024..64 * 1024 + at, 0);
+                Ok(at)
+            }
+            (b"CARDPLSSAVE", Some(want)) => {
+                let mut songs = [0u8; rp_today::cardfiles::LIST_MAX];
+                let want = want.min(songs.len());
+                let mut got = 0;
+                while got < want {
+                    let n = body(got, &mut songs[got..want]);
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                }
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::playlist_save(&mut *c, start, rest, &songs[..got], out)
+                    .map(|()| 0)
+            }
+            (b"CARDPLSDROP", Some(k)) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::cardfiles::playlist_drop(&mut *c, start, k).map(|()| 0)
+            }
             // The Music app's library (R756): "from", a page of songs' words.
             (b"CARDLIB", _) => {
                 rp_hal_x51v::cardsink::settle_sd();

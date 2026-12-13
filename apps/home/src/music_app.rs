@@ -61,7 +61,12 @@ pub enum Detail {
     Album(u8),
     Artist(u8),
     Genre(u8),
+    /// A playlist of the card's (R763).
+    Playlist(u8),
 }
+
+/// The card's playlists the app lists at most.
+pub const PLS: usize = 32;
 
 /// How long the app takes to open or close from the record (Weather's
 /// Reveal: smoothstep, from rest).
@@ -655,6 +660,7 @@ impl Pages {
             (Some(Detail::Album(_)), _) => "Albums",
             (Some(Detail::Artist(_)), _) => "Artists",
             (Some(Detail::Genre(_)), _) => "Genres",
+            (Some(Detail::Playlist(_)), _) => "Songs",
             (None, Some(Tab::Now)) => "Back",
             _ => "Now Playing",
         };
@@ -711,6 +717,16 @@ impl Pages {
                     ],
                 )
             }
+            (Some(Detail::Playlist(_)), _) if self.pls_read != Got::Yes => {
+                join(&mut b, &[b"Reading the playlist"])
+            }
+            (Some(Detail::Playlist(_)), _) => join(
+                &mut b,
+                &[
+                    num(usize::from(self.pls_n), &mut d),
+                    plural(self.pls_n, b" song", b" songs"),
+                ],
+            ),
             (Some(Detail::Genre(g)), _) => {
                 let g = &lib.genres[usize::from(g)];
                 join(
@@ -827,6 +843,7 @@ impl Pages {
             Some(Detail::Album(a)) => self.lib.albums[usize::from(a)].name.get(),
             Some(Detail::Artist(a)) => self.lib.artists[usize::from(a)].name.get(),
             Some(Detail::Genre(g)) => self.lib.genres[usize::from(g)].name.get(),
+            Some(Detail::Playlist(k)) => playlist_title(self.pls[usize::from(k)].get()),
             None => b"Music",
         };
         let mut t = [0u8; 40];
@@ -1162,6 +1179,40 @@ impl Pages {
             }
             return g.bottom() + 8;
         }
+        // the card's playlists first (Windows Media Player's My Playlists)
+        let mut y0 = y0;
+        if self.npls > 0 {
+            let n = usize::from(self.npls);
+            let g = Rect::new(MARGIN, y0, WIDE - RAIL_W - 4, HEAD + n as u16 * ROW + 8);
+            self.panel(f, cx, g);
+            Self::text(
+                f,
+                top,
+                g.x + 14,
+                g.y + 24,
+                cx.fonts.label,
+                DIM,
+                b"PLAYLISTS",
+            );
+            for k in 0..n {
+                let row = Rect::new(g.x, g.y + 4 + HEAD + k as u16 * ROW, g.w, ROW);
+                if !self.near(row) {
+                    continue;
+                }
+                let h = Hit::Playlist(k as u8);
+                self.spot_at(row, h);
+                let Some(r) = self.screen(row) else { continue };
+                let st = self.state(h);
+                if st != KeyState::Rest {
+                    kit::key(f, cx, r, st);
+                }
+                if r.h == row.h {
+                    let name = playlist_title(self.pls[k].get());
+                    kit::row_words(f, cx, r, 0, name, b"Playlist", b"", DIM);
+                }
+            }
+            y0 = g.bottom() + 8;
+        }
         let wide = WIDE - RAIL_W - 4;
         let tall = self.songs_tall();
         let g = Rect::new(MARGIN, y0, wide, tall);
@@ -1181,6 +1232,16 @@ impl Pages {
             k = end;
         }
         g.bottom() + 8
+    }
+
+    /// The opened playlist's songs (none until the card's answer).
+    fn playlist_songs(&self, out: &mut [u8; FILES]) -> usize {
+        if self.pls_read != Got::Yes {
+            return 0;
+        }
+        let n = usize::from(self.pls_n);
+        out[..n].copy_from_slice(&self.pls_songs[..n]);
+        n
     }
 
     /// The songs (by title) matching the search: its words in the title,
@@ -1531,6 +1592,7 @@ impl Pages {
             Detail::Album(a) => self.lib.album_songs(a, &mut songs),
             Detail::Artist(a) => self.lib.artist_songs(a, &mut songs),
             Detail::Genre(g) => self.lib.genre_songs(g, &mut songs),
+            Detail::Playlist(_) => self.playlist_songs(&mut songs),
         };
         let y = if let Detail::Album(a) = d {
             let side = kit::MUSIC_ALBUM;
@@ -1592,6 +1654,7 @@ impl Pages {
             Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
             Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
+            Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
             None if self.query_n > 0 => self.searched(&mut songs),
             None => {
                 let n = usize::from(self.lib.n);
@@ -1683,12 +1746,22 @@ impl Pages {
                 self.fsel = None;
                 Reply::Redraw
             }
+            Hit::Playlist(k) => {
+                self.detail = Some(Detail::Playlist(k));
+                self.pls_for = Some(k);
+                self.pls_read = Got::No;
+                self.pls_n = 0;
+                self.list.top();
+                self.fsel = None;
+                Reply::Redraw
+            }
             Hit::PlayAll | Hit::ShuffleAll => {
                 let mut songs = [0u8; FILES];
                 let n = match self.detail {
                     Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
                     Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
+                    Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
                     None => 0,
                 };
                 if n == 0 {
@@ -1910,11 +1983,24 @@ mod tests {
 /// The menu's actions on every screen of the Music app as its own program
 /// (R763; docs/design/music-wm-parity.md: Windows Media Player's Stop,
 /// Update Library and Properties, as the apps' menu's rows).
-const ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+const ACTIONS: [rp_app::menu::Action<'static>; 5] = [
     rp_app::menu::Action::new(b"Stop", b"the song ended, back to its start"),
     rp_app::menu::Action::new(b"Read the card again", b"songs added since"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
     rp_app::menu::Action::new(b"Clear the queue", b"every song after this one"),
+    rp_app::menu::Action::new(
+        b"Save queue as playlist",
+        b"kept on the card, for any player",
+    ),
+];
+
+/// The menu over a playlist's own list: its last action deletes it.
+const PLAYLIST_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
+    ACTIONS[0],
+    ACTIONS[1],
+    ACTIONS[2],
+    ACTIONS[3],
+    rp_app::menu::Action::new(b"Delete this playlist", b"the songs stay on the card"),
 ];
 
 /// A held song row's menu (R763: Windows Media Player's Queue Up, and
@@ -1933,6 +2019,13 @@ const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
     rp_app::menu::Action::new(b"Remove from queue", b"the song stays on the card"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
 ];
+
+/// A playlist's name as shown: its file's, without the extension.
+fn playlist_title(name: &[u8]) -> &[u8] {
+    name.iter()
+        .rposition(|&c| c == b'.')
+        .map_or(name, |at| &name[..at])
+}
 
 /// The songs a library keeps ratings for (5 bytes each in the store).
 pub(crate) const RATED: usize = 128;
@@ -2068,10 +2161,34 @@ impl Pages {
         self.list.fit(self.tall, VIEW.h);
         self.dots.add(menu::MORE, Hit::Menu);
         self.focus_ring(f);
+        if self.naming {
+            // the playlist's name, over the list's top, above the keyboard
+            let r = Rect::new(MARGIN, VIEW.y + 8, WIDE, 76);
+            kit::panel(f, cx, r);
+            kit::text(
+                f,
+                r.x + 14,
+                r.y + 24,
+                cx.fonts.label,
+                DIM,
+                b"SAVE QUEUE AS PLAYLIST",
+            );
+            let mut shown = [0u8; 32];
+            let k = super::join(&mut shown, &[&self.pl_name[..self.pl_name_n], b"_"]);
+            kit::text(
+                f,
+                r.x + 14,
+                r.y + 58,
+                cx.fonts.ui,
+                kit::painted(cx, super::FOCUS),
+                &shown[..k],
+            );
+        }
         self.menu.key(f, cx);
         let actions: &[rp_app::menu::Action] = match self.mtarget {
             Some(Hit::Song(_)) => &SONG_ACTIONS,
             Some(Hit::Queue(_)) => &QUEUE_ACTIONS,
+            _ if matches!(self.detail, Some(Detail::Playlist(_))) => &PLAYLIST_ACTIONS,
             _ => &ACTIONS,
         };
         self.menu.draw(f, cx, actions, b"Music");
@@ -2278,6 +2395,25 @@ impl Pages {
             Answer::Picked(Pick::Action(1)) => {
                 // the card walked again from its first song
                 self.lib.got = Got::No;
+                self.pls_got = Got::No;
+                Some(Reply::Redraw)
+            }
+            Answer::Picked(Pick::Action(4)) => {
+                if let Some(Detail::Playlist(k)) = self.detail {
+                    // taken away, back to Songs
+                    self.pls_drop = Some(k);
+                    self.detail = None;
+                    self.pls_for = None;
+                } else {
+                    // a name typed for the queue, "Playlist n" to start
+                    self.naming = true;
+                    let mut d = [0u8; 4];
+                    let k = super::join(
+                        &mut self.pl_name,
+                        &[b"Playlist ", num(usize::from(self.npls) + 1, &mut d)],
+                    );
+                    self.pl_name_n = k;
+                }
                 Some(Reply::Redraw)
             }
             Answer::Picked(p) => {

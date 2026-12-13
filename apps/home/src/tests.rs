@@ -1757,7 +1757,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let mut p = music_program(&cx, 0);
     let pick = |p: &mut Pages, row: u8| {
         tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-        let r = rp_app::menu::Menu::row(4, row);
+        let r = rp_app::menu::Menu::row(5, row);
         tap(p, r.x + 20, r.y + 20);
     };
     pick(&mut p, 0);
@@ -1765,7 +1765,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"stop"[..]));
     p.net_answer(true, b"P 0 3 10\n", &cx);
     // Settings: the row after the four actions
-    pick(&mut p, 4);
+    pick(&mut p, 5);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Time shown".to_vec()), "{t:?}");
     assert_eq!(p.softkeys(), ("Back", ""));
@@ -1940,7 +1940,7 @@ fn a_held_song_s_menu_queues_it_up() {
     assert_eq!(a.what, b"CARDQUEUE");
     // the app's menu: Clear the queue
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let row = rp_app::menu::Menu::row(4, 3);
+    let row = rp_app::menu::Menu::row(5, 3);
     tap(&mut p, row.x + 20, row.y + 20);
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"clear");
@@ -2015,7 +2015,7 @@ fn the_sleep_timer_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(4, 4);
+    let r = rp_app::menu::Menu::row(5, 5);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
     let rows = p.mrows;
@@ -2123,7 +2123,7 @@ fn a_song_s_rating_is_set_and_kept() {
     let mut p = music_program(&cx, 1);
     // the menu's Song details for the song playing
     tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-    let r = rp_app::menu::Menu::row(4, 2);
+    let r = rp_app::menu::Menu::row(5, 2);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Not rated".to_vec()), "{t:?}");
@@ -2188,4 +2188,111 @@ fn songs_search_finds_by_any_word() {
     }
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"No songs match".to_vec()), "{t:?}");
+}
+
+/// R763: playlists: the card's listed at Songs' top once the library is;
+/// one opened reads its songs and plays them; the queue kept as one by a
+/// typed name; a playlist's menu deletes it.
+#[test]
+fn playlists_listed_opened_saved_and_deleted() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.lib
+        .take(b"0|One|A|X|1|60|\n1|Two|B|X|2|61|\n2|Three|A|Y|1|62|\n");
+    p.app_tab(Tab::Songs);
+    // the helper's generic answer stood for the list: asked afresh
+    p.pls_got = Got::No;
+    // the card's list asked once the library is whole
+    let mut asked = false;
+    for _ in 0..60 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what == b"CARDFILES" && a.arg.get() == b"pls" {
+            asked = true;
+            p.net_answer(true, b"0|Road trip.m3u8\n1|Mix.m3u\n", &cx);
+            break;
+        }
+        p.net_answer(false, b"", &cx);
+    }
+    assert!(asked);
+    let t = texts(&draw(&mut p));
+    assert!(
+        t.contains(&b"Road trip".to_vec()) && t.contains(&b"Mix".to_vec()),
+        "{t:?}"
+    );
+    let r = p.spot(Hit::Playlist(1)).unwrap();
+    tap(&mut p, r.x + 30, r.y + r.h / 2);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLS"[..], &b"1"[..]));
+    p.net_answer(true, b"2\n0\n9\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(
+        t.contains(&b"2 songs".to_vec()),
+        "a song past the library left out: {t:?}"
+    );
+    let r = p.spot(Hit::PlayAll).unwrap();
+    tap(&mut p, r.x + 10, r.y + 10);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDQUEUE");
+    assert_eq!(p.qn, 2);
+    assert_eq!(p.qsend[0][0], 2);
+    // the queue as the player has it, then kept by name
+    p.net_answer(true, b"P 2 3 10\nQ 0 2 0\n", &cx);
+    p.queue[..2].copy_from_slice(&[2, 0]);
+    p.qlen = 2;
+    p.detail = None;
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(5, 4);
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Name));
+    assert_eq!(p.softkeys(), ("Cancel", ""));
+    for _ in 0..12 {
+        p.event(Event::Delete, &cx);
+    }
+    for c in b"Gym/" {
+        p.event(Event::Char(*c), &cx);
+    }
+    p.event(Event::Done, &cx);
+    assert!(p.keyboard().is_none());
+    let mut saved = None;
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what == b"CARDPLSSAVE" {
+            saved = Some(a.arg.get().to_vec());
+            let mut b = [0u8; 8];
+            let n = p.net_body(0, &mut b, &cx);
+            assert_eq!(&b[..n], &[2, 0]);
+            p.net_answer(true, b"", &cx);
+            break;
+        }
+        p.net_answer(false, b"", &cx);
+    }
+    assert_eq!(
+        saved.as_deref(),
+        Some(&b"2 Gym.m3u8"[..]),
+        "the slash dropped"
+    );
+    // a playlist's menu: its last action deletes it
+    let r = p.spot(Hit::Playlist(0)).or_else(|| {
+        draw(&mut p);
+        p.spot(Hit::Playlist(0))
+    });
+    p.detail = Some(music_app::Detail::Playlist(0));
+    p.pls_for = Some(0);
+    let _ = r;
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"Delete this playlist".to_vec()), "{t:?}");
+    let r = rp_app::menu::Menu::row(5, 4);
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.detail, None);
+    let mut dropped = false;
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what == b"CARDPLSDROP" {
+            dropped = a.arg.get() == b"0";
+            break;
+        }
+        p.net_answer(false, b"", &cx);
+    }
+    assert!(dropped);
 }

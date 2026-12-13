@@ -70,13 +70,17 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         b"mus" => &[
             b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga", b".opus",
         ],
+        // R763: playlists, as every PC player writes them
+        b"pls" => &[b".m3u8", b".m3u"],
         _ => &[],
     }
 }
 
 /// The extensions an app may write: its exports (a picture only as the
 /// PNG a note's ink makes, never over a camera's JPEG).
-const WRITABLE: [&[u8]; 6] = [b".vcf", b".ics", b".txt", b".md", b".svg", b".png"];
+const WRITABLE: [&[u8]; 7] = [
+    b".vcf", b".ics", b".txt", b".md", b".svg", b".png", b".m3u8",
+];
 
 /// Whether a kind is read a piece at a time (its reader streams), not
 /// whole.
@@ -124,6 +128,11 @@ fn each<D: BlockDevice>(
     };
     files(vol, "", &mut n);
     files(vol, DIR, &mut n);
+    if kind == b"pls" {
+        // a PC's playlists beside its songs
+        files(vol, MUSIC, &mut n);
+        return;
+    }
     if kind != b"mus" {
         return;
     }
@@ -459,6 +468,151 @@ fn put_as<D: BlockDevice>(
         piece,
         &mut |_, at, out| fill(at, out),
     )
+}
+
+/// R763: the songs `songs` (numbers of the card's song list, in order)
+/// kept as the playlist `RetroPane/name` (an M3U8: UTF-8, each song's path
+/// from the playlist's own folder, `../Music/Album/song.mp3`, as every PC
+/// player reads it). `out` is the room: the text, then the writing's.
+///
+/// # Errors
+/// A name an app may not write, the card not readable or full, no room.
+#[optimize(size)]
+#[inline(never)]
+pub fn playlist_save<D: BlockDevice>(
+    mut card: D,
+    start: u32,
+    name: &[u8],
+    songs: &[u8],
+    out: &mut [u8],
+) -> Result<(), &'static str> {
+    if !name_ok(name) || !name.ends_with(b".m3u8") || songs.len() > LIST_MAX {
+        return Err("not a name a playlist may have");
+    }
+    // a slot per song (its line where the walk meets it), then packed
+    const SLOT: usize = PATH + 4;
+    const HEAD: &[u8] = b"#EXTM3U\n";
+    let text_max = HEAD.len() + songs.len() * SLOT;
+    if out.len() < text_max + SCRATCH + 4096 {
+        return Err("no room");
+    }
+    let (text, rest) = out.split_at_mut(text_max);
+    let (scratch, piece) = rest.split_at_mut(SCRATCH);
+    let mut lens = [0u16; LIST_MAX];
+    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
+    {
+        let slots = &mut text[HEAD.len()..];
+        each(&mut vol, b"mus", |k, dir, file, _| {
+            for (i, _) in songs
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| usize::from(**s) == k)
+            {
+                let line = &mut slots[i * SLOT..(i + 1) * SLOT];
+                let mut at = 3;
+                line[..3].copy_from_slice(b"../");
+                if !dir.is_empty() {
+                    line[at..at + dir.len()].copy_from_slice(dir.as_bytes());
+                    line[at + dir.len()] = b'/';
+                    at += dir.len() + 1;
+                }
+                line[at..at + file.len()].copy_from_slice(file);
+                line[at + file.len()] = b'\n';
+                lens[i] = (at + file.len() + 1) as u16;
+            }
+        });
+    }
+    text[..HEAD.len()].copy_from_slice(HEAD);
+    let mut at = HEAD.len();
+    for (i, &n) in lens[..songs.len()].iter().enumerate() {
+        let from = HEAD.len() + i * SLOT;
+        text.copy_within(from..from + usize::from(n), at);
+        at += usize::from(n);
+    }
+    let whole = piece.len() / 512 * 512;
+    put_on(
+        &mut vol,
+        DIR,
+        name,
+        at,
+        scratch,
+        &mut piece[..whole],
+        &mut |_, from, o| {
+            let n = o.len().min(at.saturating_sub(from));
+            o[..n].copy_from_slice(&text[from..from + n]);
+            n
+        },
+    )
+}
+
+/// R763: playlist `n` of the card's (`RetroPane`'s and `Music`'s M3U
+/// files) as the songs it names: each line's file looked up in the card's
+/// song list by its name (a PC's playlist names `..\\Music\\x.mp3`,
+/// `x.mp3` or a whole path: only the last part counts, case ignored), the
+/// numbers into `out`; how many. A song the card lacks is left out.
+///
+/// # Errors
+/// The card not readable, or no such playlist.
+#[optimize(size)]
+#[inline(never)]
+pub fn playlist_songs<D: BlockDevice>(
+    mut card: D,
+    start: u32,
+    n: usize,
+    text: &mut [u8],
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let file = open(&mut card, start, b"pls", n)?;
+    let len = part(&mut card, start, &file, 0, text)?;
+    let text = &text[..len];
+    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
+    let mut got = 0;
+    let lines = || {
+        text.split(|&c| c == b'\n')
+            .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+            .filter(|l| !l.is_empty() && l[0] != b'#')
+            .map(|l| {
+                l.iter()
+                    .rposition(|&c| c == b'/' || c == b'\\')
+                    .map_or(l, |at| &l[at + 1..])
+            })
+    };
+    // the list's order: each line's song found by one walk per playlist
+    let mut nums = [u8::MAX; LIST_MAX];
+    each(&mut vol, b"mus", |k, _, file, _| {
+        for (i, l) in lines().enumerate().take(LIST_MAX) {
+            if nums[i] == u8::MAX && l.eq_ignore_ascii_case(file) {
+                nums[i] = k as u8;
+            }
+        }
+    });
+    for &k in nums.iter().take(lines().count().min(LIST_MAX)) {
+        if k != u8::MAX && got < out.len() {
+            out[got] = k;
+            got += 1;
+        }
+    }
+    Ok(got)
+}
+
+/// R763: playlist `n` of the card's taken away (only one this OS wrote,
+/// in `RetroPane`: a PC's own playlists are the PC's to delete).
+///
+/// # Errors
+/// The card not readable, no such playlist, or one not ours.
+pub fn playlist_drop<D: BlockDevice>(
+    mut card: D,
+    start: u32,
+    n: usize,
+) -> Result<(), &'static str> {
+    let file = open(&mut card, start, b"pls", n)?;
+    let path =
+        core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
+    if !path.starts_with("RetroPane/") || !name_ok(file.name()) {
+        return Err("not a playlist this OS made");
+    }
+    let mut vol = AnyVolume::mount(&mut card, start).map_err(|_| "the card not readable")?;
+    vol.remove(path).map_err(|_| "not taken away")
 }
 
 /// What [`put_on`] fills its pieces with: the volume, where, and the room.
@@ -2962,6 +3116,74 @@ mod tests {
         let n = library(&mut card, start, 1, &mut out).unwrap();
         assert!(text(&out[..n]).starts_with("1|Tone|"));
         assert_eq!(library(&mut card, start, 9, &mut out), Ok(0));
+    }
+
+    /// R763: the queue kept as an M3U8 (paths from `RetroPane`, a PC
+    /// player's form), listed beside a PC's own in `Music`, opened back
+    /// into the same songs in order, a PC's lines (backslashes, CRLF, a
+    /// song the card lacks) read too; only ours is taken away.
+    #[test]
+    fn playlists_are_kept_listed_opened_and_dropped() {
+        let flac = include_bytes!("../../../kernel/flac/data/tone16.flac");
+        let wav = include_bytes!("../../../kernel/flac/data/tone24-48k.wav");
+        let pc = b"#EXTM3U\r\n#EXTINF:1,x\r\nC:\\Users\\Me\\Music\\wave.WAV\r\nGone.mp3\r\nTone.flac\r\n";
+        let (mut card, start) = card_of(&[]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        for (name, data) in [
+            ("Tone.flac", &flac[..]),
+            ("Wave.wav", &wav[..]),
+            ("Mix.m3u", &pc[..]),
+        ] {
+            put_as(
+                &mut card,
+                start,
+                "Music",
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        }
+        let mut out = vec![0u8; 256 * 1024];
+        // songs: 0 Tone, 1 Wave; kept as Wave then Tone
+        playlist_save(&mut card, start, b"Road trip.m3u8", &[1, 0], &mut out).unwrap();
+        assert!(playlist_save(&mut card, start, b"../x.m3u8", &[0], &mut out).is_err());
+        let n = list(&mut card, start, b"pls", &mut out).unwrap();
+        let names = text(&out[..n]).to_owned();
+        assert!(
+            names.contains("|Road trip.m3u8") && names.contains("|Mix.m3u"),
+            "{names}"
+        );
+        // ours first (RetroPane before Music)
+        let mut text_room = vec![0u8; 64 * 1024];
+        let mut nums = [0u8; 8];
+        let k = playlist_songs(&mut card, start, 0, &mut text_room, &mut nums).unwrap();
+        assert_eq!(&nums[..k], &[1, 0]);
+        let file = open(&mut card, start, b"pls", 0).unwrap();
+        let mut body = vec![0u8; 256];
+        let len = part(&mut card, start, &file, 0, &mut body).unwrap();
+        assert_eq!(
+            text(&body[..len]),
+            "#EXTM3U\n../Music/Wave.wav\n../Music/Tone.flac\n"
+        );
+        // the PC's: its Windows path and capitals, the missing song left out
+        let k = playlist_songs(&mut card, start, 1, &mut text_room, &mut nums).unwrap();
+        assert_eq!(&nums[..k], &[1, 0]);
+        assert!(playlist_drop(&mut card, start, 1).is_err(), "a PC's stays");
+        playlist_drop(&mut card, start, 0).unwrap();
+        let n = list(&mut card, start, b"pls", &mut out).unwrap();
+        let names = text(&out[..n]).to_owned();
+        assert!(
+            !names.contains("Road trip") && names.contains("|Mix.m3u"),
+            "{names}"
+        );
     }
 
     /// R758: an M4A is listed by iTunes' own tags (title, artist, album,

@@ -131,8 +131,9 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Options: start screen | Settings: Opens on | built | apps/home/src/music_app.rs |
 | Fast forward, rewind held | held Next and Back scrub, 5 s steps then 20 s | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | Now Playing list: remove, clear | a held Up Next row's Remove from queue; the menu's Clear the queue | built | apps/home/src/music_app.rs, shell/today/src/queue.rs |
-| Now Playing list: move, save as a playlist | drag a row in Up Next; Save as playlist (M3U8) | pending | |
-| Playlists: make, open, delete | M3U8 playlists on the card | pending | |
+| Now Playing list: move | drag a row in Up Next | pending | |
+| Now Playing list: save as a playlist | the menu's Save queue as playlist, a typed name, an M3U8 in RetroPane | built | apps/home/src/music_app.rs, shell/today/src/cardfiles.rs |
+| Playlists: make, open, delete | M3U8 and M3U playlists from RetroPane and Music (a PC's too, Windows paths read) at Songs' top; opened, played or shuffled; ours deleted from their menu, a PC's left alone. At Songs' top, not a sixth foot tab: six tabs leave 76 px each and "Now Playing" is wider (Claude's call, the owner's delegation 2026-11-30; the look is on his next sheet) | built | apps/home/src/music_app.rs, apps/home/src/lib.rs, shell/today/src/cardfiles.rs, shell/today/src/main.rs |
 | Queue Up | a held song's Play next and Add to queue (tap-and-hold, as Windows Mobile) | built | apps/home/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Genre view | Genres beside Albums and Artists: every tag format's genre, ID3's numbers named | built | apps/home/src/music_app.rs, kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs |
 | Ratings | Song details' Rating, 0 to 5 stars, kept by the song's title and length | built | apps/home/src/music_app.rs |
