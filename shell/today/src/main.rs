@@ -5114,9 +5114,13 @@ mod image {
             out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
         }
         // ~3 ms of the generator's seeding a pass (96 of the 32 kHz
-        // crystal's ticks), so the screen keeps moving (C113)
+        // crystal's samples), so the screen keeps moving (C113); a quarter
+        // of that while a frame is due (kit os-0025's log: 6 ms a pass,
+        // its samples two ticks apart, through every frame of a drag in
+        // the Wireless app for 4 s), the rest taken in the idle passes
+        let samples = if shell.needs_frame() { 24 } else { 96 };
         if let Some(s) = b.seeding.as_mut()
-            && s.run(96, &mut RunLog)
+            && s.run(samples, &mut RunLog)
             && let Some(s) = b.seeding.take()
         {
             b.rng = s.finish(&mut RunLog);
