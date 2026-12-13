@@ -782,12 +782,7 @@ type BoxVisit<'a> = dyn FnMut(&mut Reader, [u8; 4], u64, u64) -> bool + 'a;
 
 /// Each box among `from..end`: its type, body and end, until `f` says
 /// stop (`true`). Lengths checked against `end`; 256 boxes at most.
-fn each_box(
-    read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
-    from: u64,
-    end: u64,
-    f: &mut BoxVisit,
-) {
+fn each_box(read: &mut dyn FnMut(u64, &mut [u8]) -> usize, from: u64, end: u64, f: &mut BoxVisit) {
     let mut at = from;
     for _ in 0..256 {
         if at + 8 > end {
