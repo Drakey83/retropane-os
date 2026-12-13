@@ -35,7 +35,11 @@ and class), whether Gordon stands on something moving (a lift, a train:
 no "stuck" then), and whether god mode is already on (the command is a
 toggle). Never stuck forever: no progress toward the next point for 10 s
 of game time and he is put there (`rp_setpos`), counted and logged, the
-target none. The clock is the fixed step's (-rpwalk's `host_framerate`
+target none; fights hold that clock 30 s a route point at most (then he
+walks on till the next point); a map that holds him 15 minutes of play,
+or a forced level change that leaves him there 30 s, goes on to the map
+its route leads to, counted and logged (the whole campaign's run 3 sat 50
+minutes on c1a2 with the clock held and no line). The clock is the fixed step's (-rpwalk's `host_framerate`
 and seed), so a play is the same every time.
 
 Its lines on stderr, each "rp-bot: ...": the maps entered, each exit
@@ -87,6 +91,9 @@ static struct
 	int         enemy;             // edict number fought, or 0
 	double      enemy_since;
 	int         ignored[8], ignored_at;
+	double      point_t;           // when the last route point was reached
+	int         no_fights;         // fights held the route too long: none till the next point
+	double      forced_t;          // when a level change was last forced (0: none)
 	double      pressed_until;     // a use or jump being held
 	int         assists, maps;
 	int         total_assists;
@@ -345,6 +352,9 @@ void RP_Bot( void )
 		bot.enemy = 0;
 		bot.maps++;
 		memset( bot.ignored, 0, sizeof( bot.ignored ));
+		bot.point_t = now;
+		bot.no_fights = 0;
+		bot.forced_t = 0.0;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
 		Bot_Hold( "forward", &bot.forward, 0 );
@@ -364,6 +374,21 @@ void RP_Bot( void )
 		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
 		bot.best_t = now;
 	}
+	/* never stuck forever, whatever holds him (fights that keep coming, a
+	   route that loops, a level change that didn't take): a map longer
+	   than 15 minutes of play, or a forced change that left him here 30 s
+	   on, goes on to the map its route leads to, counted and logged */
+	if( bot.to[0] && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
+	{
+		bot.assists++;
+		bot.total_assists++;
+		fprintf( stderr, "rp-bot: assist %d on %s: %s after %.0f s at point %d of %d, changed level to %s\n", bot.assists,
+			bot.map, bot.forced_t ? "the level change didn't take" : "the map held him too long", now - bot.t0,
+			bot.at + 1, bot.n, bot.to );
+		bot.forced_t = now;
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		return;
+	}
 	if( !bot.have || bot.at >= bot.n )
 	{
 		Bot_Hold( "forward", &bot.forward, 0 );
@@ -372,9 +397,9 @@ void RP_Bot( void )
 		   points, run 1 of the whole campaign): the maps' exception files
 		   are to come (7h9), so 10 s, then on to the map it leads to,
 		   counted as an assist */
-		if( bot.to[0] && now - bot.best_t > 10.0 )
+		if( bot.to[0] && !bot.forced_t && now - bot.best_t > 10.0 )
 		{
-			bot.best_t = now + 1e6; // once
+			bot.forced_t = now; // again in 30 s if it doesn't take
 			bot.assists++;
 			bot.total_assists++;
 			fprintf( stderr, "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
@@ -402,7 +427,15 @@ void RP_Bot( void )
 			bot.enemy = 0;
 		}
 	}
-	if( !bot.enemy )
+	/* fights hold the stuck clock, so they get 30 s a route point: past
+	   that he walks on, firing at nothing, till the next point */
+	if( !bot.no_fights && now - bot.point_t > 30.0 && now - bot.best_t < 1.0 && bot.enemy )
+	{
+		bot.no_fights = 1;
+		bot.enemy = 0;
+		fprintf( stderr, "rp-bot: fights held point %d of %d on %s 30 s: walking on\n", bot.at + 1, bot.n, bot.map );
+	}
+	if( !bot.enemy && !bot.no_fights )
 	{
 		bot.enemy = Bot_Enemy( eye );
 		if( bot.enemy )
@@ -462,6 +495,8 @@ void RP_Bot( void )
 			bot.at++;
 			bot.best_d = 1e9f;
 			bot.best_t = now;
+			bot.point_t = now;
+			bot.no_fights = 0;
 			if( bot.at >= bot.n )
 			{
 				/* the last leg's end: its trigger's middle (the level change
