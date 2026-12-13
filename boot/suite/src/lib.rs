@@ -12,6 +12,8 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod codecs;
+
 /// Where results go.
 pub trait Sink {
     /// One benchmark result.
@@ -1008,7 +1010,6 @@ mod target {
         r.count("pmu_copy64k_bufstall", c.events[2]);
     }
 
-    /// The multiply's cost by its multiplier's size: 1,000 dependent
     /// The music player's MP3 decoder (R708 step 4) on a second of
     /// LAME-made stereo at 128 kbit/s: its PCM checked against the PC's
     /// hash (the integer decoder's bits are the same on both), then the
@@ -1064,6 +1065,31 @@ mod target {
         });
     }
 
+    /// The player's newer decoders (R758; [`crate::codecs`]): each
+    /// fixture's PCM held to the PC's hash, then decoded whole, timed
+    /// twice. Ticks a run against the fixture's seconds is the share of the
+    /// CPU that codec's playing takes at this clock.
+    #[inline(never)]
+    pub fn codecs(r: &mut Runner) {
+        use crate::codecs::{Decoders, EXPECT, FIXTURES, Work, decode};
+        // the decoders (29 KiB, their initial values loaded) and their
+        // zeroed work (256 KiB, in .bss alone)
+        static DECODERS: rt::Global<Decoders> = rt::Global::new(Decoders::new());
+        static WORK: rt::Global<Work> = rt::Global::new(Work::new());
+        DECODERS.with(|d| {
+            WORK.with(|w| {
+                for (f, &want) in FIXTURES.iter().zip(&EXPECT) {
+                    let got = decode(d, w, f);
+                    r.check(f.name, got == Some(want), "the PCM's hash");
+                    r.run(f.name, 2, &mut || {
+                        black_box(decode(d, w, black_box(f)));
+                    });
+                }
+            });
+        });
+    }
+
+    /// The multiply's cost by its multiplier's size: 1,000 dependent
     /// multiplies a run by `k` of 1, 15, 16, 27 and 32 significant bits
     /// (rp-lz4's hash multiplies by a 32-bit constant: ADR-0001 "Measured
     /// again"). ns per 1,000.

@@ -251,9 +251,11 @@ dependencies = [
 name = "rp-bench-suite"
 version = "0.0.0"
 dependencies = [
+ "rp-aac",
  "rp-crypto",
  "rp-drv-mbx-display",
  "rp-drv-sdcard",
+ "rp-flac",
  "rp-gfx",
  "rp-hal-api",
  "rp-hal-mem",
@@ -262,6 +264,8 @@ dependencies = [
  "rp-lz4",
  "rp-mbx3d-render",
  "rp-mp3",
+ "rp-opus",
+ "rp-vorbis",
  "rp-vram-map",
 ]
 

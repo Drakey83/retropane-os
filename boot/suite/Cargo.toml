@@ -7,6 +7,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# the music player's decoders (codecs.rs: their PCM's hashes are pinned
+# by the host test, so it builds on the PC too)
+[dependencies]
+rp-aac = { path = "../../kernel/aac" }
+rp-vorbis = { path = "../../kernel/vorbis" }
+rp-opus = { path = "../../kernel/opus" }
+rp-flac = { path = "../../kernel/flac" }
+
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }

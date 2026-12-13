@@ -334,7 +334,12 @@ pub const BUDGETS: &[Budget] = &[
         // code and tables (Huffman lookups, the transforms' constants, the
         // compiler-built n^(4/3)) and a second of LAME-made sound (16.7 KB)
         // checked by hash; 165.7 KiB measured, +~10%.
-        max_load: 182 * 1024,
+        // Ratcheted 182 -> 530 KiB on 2026-12-13 (test image): the player's
+        // newer decoders measured on the X51v (R758, boot/suite/src/codecs.rs):
+        // rp-aac with SBR, rp-vorbis, rp-opus with SILK, rp-flac (their code
+        // and tables, the same rp-today carries) and seven fixtures (49 KB)
+        // checked by hash; 481.2 KiB measured, +~10%.
+        max_load: 530 * 1024,
         // Zeroed RAM ratcheted 20 -> 40 KiB on 2026-10-22 (test image): a
         // 32 KiB stack (the device's runs used 16,076-16,268 of 16 KiB and
         // one crashed); 35.7 KiB measured, +~12%.
@@ -343,7 +348,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 48 -> 74 KiB on 2026-12-12 (test image): the MP3
         // decoder's state and a frame's PCM in static memory (24 KiB, so no
         // stack frame holds them); 67.5 KiB measured, +~10%.
-        max_zero: 74 * 1024,
+        // Ratcheted 74 -> 356 KiB on 2026-12-13 (test image): the newer
+        // decoders' zeroed work, the shared 128 KiB arena and FLAC's 128 KiB
+        // block, in static memory; 323.6 KiB measured, +~10%.
+        max_zero: 356 * 1024,
         device: OnDevice::Returns,
     },
     // Bring-up: the USB link test (ADR-0012 U1): 17.9 KiB measured, +~10%.

@@ -1478,7 +1478,9 @@ impl Sbr {
         let (ybuf, rest) = rest.split_at_mut(GAINS - YBUF);
         let (gains, rest) = rest.split_at_mut(ECURR - GAINS);
         let ecurr = &mut rest[..FFTW - ECURR];
-        let d = self.ch[c];
+        // borrowed, not copied: the channel's state is kilobytes (a copy
+        // made this function's frame 5 KiB, xtask/src/frames.rs)
+        let d = &self.ch[c];
         let (lo, hi) = (
             2 * usize::from(d.t_env[0]),
             2 * usize::from(d.t_env[d.num_env]),
@@ -1591,7 +1593,9 @@ impl Sbr {
                 s_mapped[e][a.min(b)..b].fill(present);
             }
         }
-        self.ch[c].s_index[0] = s_index[d.num_env];
+        // the next frame's first row, kept once the borrow of the channel
+        // ends (the assembly below)
+        let s_next = s_index[d.num_env];
         // the gains
         // the limiter's gains: -3, 0 and 3 dB, and off (1e10)
         let lim = [
@@ -1708,6 +1712,7 @@ impl Sbr {
                 }
             }
         }
+        self.ch[c].s_index[0] = s_next;
         let d = &mut self.ch[c];
         let mut index_noise = d.index_noise;
         let mut index_sine = d.index_sine;
