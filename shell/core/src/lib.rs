@@ -6321,7 +6321,7 @@ impl Shell {
             // Nothing over the wallpaper but the depth's notice, for its
             // two seconds.
             if let Some(n) = self.notice() {
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: NOTICE,
                     color: NOTICE_BACK,
                 });
@@ -6333,7 +6333,7 @@ impl Shell {
         }
         let ui = self.fonts.ui;
         if self.light() && self.light_style == LightStyle::Washed {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(0, 0, W, H),
                 color: WASH,
             });
@@ -6441,7 +6441,7 @@ impl Shell {
             lx = bx - 26;
             let c = Rect::new(bx - 26, 11, 15, 15);
             f.push(Cmd::Outline { r: c, color: TEXT });
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(c.x + 5, c.y + 5, 5, 5),
                 color: TEXT,
             });

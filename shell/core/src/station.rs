@@ -602,7 +602,7 @@ impl Shell {
         };
         let mut x = x;
         if neg {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(x, y - 30, 22, 6),
                 color: TEXT,
             });

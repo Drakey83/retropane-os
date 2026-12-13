@@ -1092,7 +1092,7 @@ impl Classic {
             let b = Rect::new(x, r.y + (r.h - 18) / 2, 18, 18);
             f.push(Cmd::Outline { r: b, color: TEXT });
             if c {
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(b.x + 4, b.y + 4, 10, 10),
                     color: TEXT,
                 });

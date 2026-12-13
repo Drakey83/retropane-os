@@ -936,7 +936,7 @@ impl Shell {
         kit::fitted(f, px, base, ui, DIM, place, room / 2);
         let mx = self.place_mark_x();
         for k in 0..4u16 {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(mx + k, base - 9 + k, 8 - 2 * k, 1),
                 color: DIM,
             });
@@ -946,7 +946,7 @@ impl Shell {
         for i in 0..self.wset.n_places.min(10) {
             let r = Rect::new(x, base - 10, 8, 8);
             if i == self.wset.current {
-                f.push(Cmd::Fill { r, color: TEXT });
+                f.push(Cmd::Tint { r, color: TEXT });
             } else {
                 f.push(Cmd::Outline { r, color: DIM });
             }
@@ -2115,7 +2115,7 @@ impl Shell {
             });
         } else {
             for dx in [0u16, 12] {
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(px + dx, py, 6, 28),
                     color: TEXT,
                 });

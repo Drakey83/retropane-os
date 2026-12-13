@@ -721,7 +721,7 @@ impl Shell {
             });
         }
         let mx = CHART_X + col_of(c, at) as u16;
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(mx - 1, CHART_Y, 2, GRAPH_PIC.1),
             color: TEXT,
         });

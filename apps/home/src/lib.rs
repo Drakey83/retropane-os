@@ -2545,7 +2545,7 @@ impl Pages {
                 // The number font has digits only: the colon two dots.
                 for dy in [26u16, 10] {
                     if let Some(s) = self.screen(Rect::new(x + 2, base - dy, 5, 5)) {
-                        f.push(Cmd::Fill { r: s, color: TEXT });
+                        f.push(Cmd::Tint { r: s, color: TEXT });
                     }
                 }
                 x += 12;

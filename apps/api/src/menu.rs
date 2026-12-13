@@ -160,7 +160,7 @@ impl Menu {
         let x0 = MORE.x + MORE.w / 2 - 12;
         let y0 = MORE.y + MORE.h / 2 - 2;
         for k in 0..3u16 {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(x0 + k * 10, y0, 5, 5),
                 color: TEXT,
             });
