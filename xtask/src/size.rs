@@ -101,7 +101,10 @@ pub const BUDGETS: &[Budget] = &[
         // +~8%.
         // Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 107,648 B
         // measured.
-        max_load: 106 * 1024,
+        // 106 -> 107 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 109,268 B measured.
+        max_load: 107 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -564,7 +567,10 @@ pub const BUDGETS: &[Budget] = &[
         // 32 -> 40 KiB on 2026-10-27 (test image): run 2's grid of every CS3
         // timing combination (reminder R3) and its screen label; 37.9 KiB
         // measured, + ~5%.
-        max_load: 40 * 1024,
+        // 40 -> 41 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 41,732 B measured.
+        max_load: 41 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1387,7 +1393,13 @@ pub const BUDGETS: &[Budget] = &[
         // with C122: each SILK channel's concealment and comfort-noise state
         // (its taps, filter, gains, seeds, smoothed spectrum) and CELT's
         // background levels; 623,192 B measured.
-        max_zero: 609 * 1024,
+        // 609 -> 637 KiB zeroed on 2026-12-13 (R761, Claude's call, the
+        // owner's delegation 2026-11-30): kit os-0027 froze the X51v twice,
+        // the Music app's first song overflowing the 40 KiB stack; the
+        // stack 64 KiB (+24 KiB, in the gap below the next megabyte Game
+        // Mode never lends) and the music state in its slot; 649,284 B
+        // measured.
+        max_zero: 637 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1503,7 +1515,10 @@ pub const BUDGETS: &[Budget] = &[
         // delegation 2026-11-30; R722): the 2700G renderer keeps 40 text
         // atlases, not 32 (each glowing font's glow a pair of its own);
         // 59,352 B measured.
-        max_load: 224 * 1024,
+        // 224 -> 226 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 230,460 B measured.
+        max_load: 226 * 1024,
         max_zero: 58 * 1024,
         device: OnDevice::Returns,
     },
@@ -1835,7 +1850,10 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-reconnect",
         // Load 34 -> 35 KiB on 2026-11-07 (test image): every image's stack
         // guard check in rt::check_in (quality audit C27), ~450 B measured.
-        max_load: 35 * 1024,
+        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 36,840 B measured.
+        max_load: 36 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1849,7 +1867,10 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-unplug",
         // Load 34 -> 35 KiB on 2026-11-07 (test image): every image's stack
         // guard check in rt::check_in (quality audit C27), ~450 B measured.
-        max_load: 35 * 1024,
+        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 36,576 B measured.
+        max_load: 36 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1868,7 +1889,10 @@ pub const BUDGETS: &[Budget] = &[
         // 28 KiB on 2026-12-04 (diagnostics): every image's IRQ entry
         // stirs its cycle count into the interrupt-timing pool (ADR-0029's
         // source A, `rt::irq_pool`), +20 B, and this one sat 20 B under 27.
-        max_load: 28 * 1024,
+        // 28 -> 29 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 29,104 B measured.
+        max_load: 29 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1880,7 +1904,10 @@ pub const BUDGETS: &[Budget] = &[
     // writes and the sync); 23.0 KiB measured, + ~10%.
     Budget {
         image: "rp-handover",
-        max_load: 26 * 1024,
+        // 26 -> 27 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 26,924 B measured.
+        max_load: 27 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1896,7 +1923,10 @@ pub const BUDGETS: &[Budget] = &[
     // catches up at check-ins); 28.5 KiB measured.
     Budget {
         image: "rp-nightlight",
-        max_load: 30 * 1024,
+        // 30 -> 31 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 31,448 B measured.
+        max_load: 31 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1934,7 +1964,10 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-btstart",
         // 89 KiB on 2026-12-11 (test image, M7a): the sends by DMA (the
         // send pair, the channel's arming); 90,148 B.
-        max_load: 89 * 1024,
+        // 89 -> 90 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 91,292 B measured.
+        max_load: 90 * 1024,
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
         // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
@@ -2070,7 +2103,10 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-power",
         // R659 step 5 (the parts, 2026-12-10): 45,544 B.
-        max_load: 45 * 1024,
+        // 45 -> 46 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 46,764 B measured.
+        max_load: 46 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2101,7 +2137,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 26 -> 29 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 26.3 KiB measured, +~10%.
-        max_load: 29 * 1024,
+        // 29 -> 30 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 30,700 B measured.
+        max_load: 30 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2155,7 +2194,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 90 -> 100 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 90.8 KiB measured, +~10%.
-        max_load: 100 * 1024,
+        // 100 -> 101 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 102,568 B measured.
+        max_load: 101 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2176,7 +2218,10 @@ pub const BUDGETS: &[Budget] = &[
     // catches up at check-ins); 37.0 KiB measured.
     Budget {
         image: "rp-screen-measure",
-        max_load: 39 * 1024,
+        // 39 -> 40 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 40,696 B measured.
+        max_load: 40 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2193,7 +2238,10 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-refresh",
         // Load 34 -> 35 KiB on 2026-11-07 (test image): every image's stack
         // guard check in rt::check_in (quality audit C27), ~450 B measured.
-        max_load: 35 * 1024,
+        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 36,696 B measured.
+        max_load: 36 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

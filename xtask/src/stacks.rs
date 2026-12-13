@@ -45,8 +45,10 @@ pub const DEPTH_OVER: &[(&str, u32)] = &[
 /// kit was built anyway).
 pub const STAMP: &str = "target/stacks-pass.txt";
 
-/// The checkout's code as a key: the commit, and a hash of every tracked
-/// file's uncommitted change (FNV-1a; a stamp's match, not a secret).
+/// The checkout's code as a key: every tracked file's id at the commit and
+/// its uncommitted change, hashed (FNV-1a; a stamp's match, not a secret),
+/// leaving out what no image is built from (the build tool, the docs), so a
+/// budget's change doesn't ask for the check again.
 ///
 /// # Errors
 /// git not run.
@@ -65,12 +67,23 @@ pub fn tree_key(root: &Path) -> Result<String, String> {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let head = git(&["rev-parse", "HEAD"])?;
-    let diff = git(&["diff", "HEAD"])?;
-    let h = diff.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    });
-    Ok(format!("{} uncommitted {h:016x}\n", head.trim()))
+    let fnv = |h: u64, bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+    };
+    let not_built = [":!xtask", ":!docs", ":!local"];
+    let mut tree_args = vec!["ls-tree", "-r", "HEAD", "--", "."];
+    tree_args.extend(not_built);
+    let tree = git(&tree_args)?;
+    let mut diff_args = vec!["diff", "HEAD", "--", "."];
+    diff_args.extend(not_built);
+    let diff = git(&diff_args)?;
+    let committed = fnv(0xcbf2_9ce4_8422_2325, tree.as_bytes());
+    let changed = fnv(0xcbf2_9ce4_8422_2325, diff.as_bytes());
+    Ok(format!(
+        "code {committed:016x} uncommitted {changed:016x}\n"
+    ))
 }
 
 /// Whether [`STAMP`] says this checkout's code passed the check.
