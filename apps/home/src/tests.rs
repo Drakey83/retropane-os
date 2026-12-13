@@ -133,6 +133,13 @@ fn tap_on(p: &mut Pages, h: Hit) -> Reply {
         p.event(Event::PenMove { x: 240, y: 400 }, &ctx(30));
         p.event(Event::PenMove { x: 240, y: 300 }, &ctx(60));
         p.event(Event::PenUp { x: 240, y: 300 }, &ctx(90));
+        // the list settled (a fling or the spring back past an end), as
+        // a user's eye waits before the tap
+        for t in 1..200 {
+            if p.event(Event::Tick, &ctx(90 + t * 16)) != Reply::Animate {
+                break;
+            }
+        }
     }
     draw(p);
     let r = p
@@ -142,7 +149,12 @@ fn tap_on(p: &mut Pages, h: Hit) -> Reply {
 }
 
 fn swipe(p: &mut Pages, x0: u16, x1: u16) -> Reply {
-    let y = 300;
+    swipe_at(p, x0, x1, 300)
+}
+
+/// A swipe along row `y` (System's row 300 is its volume slider, which a
+/// sideways drag moves: R764).
+fn swipe_at(p: &mut Pages, x0: u16, x1: u16, y: u16) -> Reply {
     p.event(Event::PenDown { x: x0, y }, &ctx(0));
     let mid = (x0 + x1) / 2;
     p.event(Event::PenMove { x: mid, y: y + 3 }, &ctx(20));
@@ -215,7 +227,7 @@ fn a_swipe_lifts_the_carousel_on_the_page_beside_and_a_short_one_does_nothing() 
     );
     let mut p = on(SYSTEM);
     assert_eq!(
-        swipe(&mut p, 400, 200),
+        swipe_at(&mut p, 400, 200, 450),
         Reply::Open(Place::Ring(0)),
         "Today is right of System"
     );
@@ -1790,11 +1802,84 @@ fn now_playing_s_volume_slider_shows_and_sets_the_volume() {
     // the slider's far right: full volume
     tap(&mut p, r.x + r.w - 2, r.y + r.h / 2);
     let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"volume 100"[..]));
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDPLAY"[..], &b"volume 100"[..])
+    );
     p.net_answer(true, b"P 0 3 10\nV 100\n", &cx);
     // the D-pad on the slider steps it down
     p.fsel = Some(Hit::Volume);
     key(&mut p, Key::Left);
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"volume 96");
+}
+
+/// R764: System's Sound key reads the volume and its slider, under the
+/// keys, sets it as Now Playing's does.
+#[test]
+fn system_s_sound_row_shows_and_sets_the_volume() {
+    let cx = ctx(0);
+    let mut p = on(SYSTEM);
+    let mut asked = false;
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what == b"CARDPLAY" {
+            assert_eq!(a.arg.get(), b"state");
+            asked = true;
+            p.net_answer(true, b"S 0 0\nV 40\n", &cx);
+            break;
+        }
+        p.net_answer(false, b"", &cx);
+        draw(&mut p);
+    }
+    assert!(asked, "the page asks the player's volume");
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"SOUND".to_vec()), "{t:?}");
+    assert!(t.contains(&b"40%".to_vec()), "{t:?}");
+    let r = p.spot(Hit::Volume).expect("the slider is a target");
+    tap(&mut p, r.x + 2, r.y + r.h / 2);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"volume 0");
+    p.net_answer(true, b"S 0 0\nV 0\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"MUTED".to_vec()), "{t:?}");
+}
+
+/// R764: the volume is kept across a restart: set once, a fresh Music
+/// program (the player back at its default) tells the player the kept one.
+#[test]
+fn the_volume_is_kept_across_a_restart() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 0);
+    p.set_volume(64);
+    let _ = p.card_ask();
+    p.net_answer(true, b"P 0 3 10\nV 64\n", &cx);
+    draw_in(&mut p, &cx);
+    // the restart: a new program, the player at its default 22
+    let mut q = Box::new(Pages::music(System::DEFAULT));
+    q.art = [Thumb::Failed; super::ART.len()];
+    draw_in(&mut q, &cx);
+    let mut told = false;
+    for _ in 0..10 {
+        let Some(a) = q.card_ask() else { break };
+        if a.arg.get() == b"volume 64" {
+            told = true;
+            q.net_answer(true, b"P 0 3 10\nV 64\n", &cx);
+            continue;
+        }
+        match a.what {
+            b"CARDPLAY" => q.net_answer(true, b"P 0 3 10\nV 22\n", &cx),
+            b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n", &cx),
+            b"CARDLIB" => q.net_answer(true, &library(4), &cx),
+            _ => q.net_answer(false, b"", &cx),
+        };
+        draw_in(&mut q, &cx);
+    }
+    assert!(told, "the kept volume was told to the player");
+    assert_eq!(q.volume, Some(64));
 }

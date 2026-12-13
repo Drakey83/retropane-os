@@ -506,6 +506,21 @@ impl Service {
         }
     }
 
+    /// The OS's volume (0-100) for the connected headset (R764): `true`
+    /// if the headset keeps it itself (AVRCP absolute volume: send the
+    /// sound at full scale), `false` to scale the sound.
+    pub fn sink_volume(&mut self, port: &mut Uart, level: u8) -> bool {
+        match self.sink.as_mut() {
+            Some(s) => s.set_volume(&mut self.host, port, level),
+            None => false,
+        }
+    }
+
+    /// A volume set on the headset itself since the last call (0-100).
+    pub fn headset_turned(&mut self) -> Option<u8> {
+        self.sink.as_mut().and_then(crate::sink::Sink::take_turned)
+    }
+
     /// The OS's music ended (a sound over).
     pub fn music_rest(&mut self) {
         if let Some(s) = self.sink.as_mut() {

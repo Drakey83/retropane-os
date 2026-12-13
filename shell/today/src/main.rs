@@ -4315,6 +4315,8 @@ mod image {
         /// The music's volume (R764), 0-100 on the codec's taper: the
         /// speaker's codec level, a headset's sample gain the same loudness.
         volume: u32,
+        /// The headset keeps the volume itself (AVRCP absolute volume).
+        absolute: bool,
     }
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4353,6 +4355,7 @@ mod image {
                 info: None,
                 queue,
                 volume: CHIME_LEVEL,
+                absolute: false,
             }
         }
 
@@ -4983,6 +4986,31 @@ mod image {
                     .insert(rp_today::music::Pace::new(HS_RATE, lead, now))
             }
         };
+        // R764: the volume to the headset: where it keeps its own (AVRCP
+        // absolute volume) the stream goes at full scale and the headset
+        // makes it soft (the encoder's bits all kept), else scaled here on
+        // the codec's taper; its own wheel turned moves the OS's volume
+        let absolute = b.svc.sink_volume(port, m.volume.min(100) as u8);
+        if let Some(v) = b.svc.headset_turned() {
+            m.volume = u32::from(v);
+            let _ = writeln!(
+                RunLog,
+                "music: volume {v} from the headset's own wheel at {now} ms"
+            );
+        }
+        if absolute != m.absolute {
+            m.absolute = absolute;
+            let _ = writeln!(
+                RunLog,
+                "music: the headset {} the volume (AVRCP absolute volume) at {now} ms",
+                if absolute { "keeps" } else { "doesn't keep" }
+            );
+        }
+        let g = if absolute {
+            32_767
+        } else {
+            i32::from(rp_audio::level_gain_q15(m.volume))
+        };
         let mut owed = pace.owed(now);
         while owed >= 128 && b.svc.can_play() {
             m.fill += m.player.take(&mut m.pcm[2 * m.fill..]);
@@ -4994,9 +5022,6 @@ mod image {
                 }
                 m.pcm[2 * m.fill..].fill(0);
             }
-            // the volume (R764) as the codec's taper would make it: a
-            // headset as loud at a level as the speaker
-            let g = i32::from(rp_audio::level_gain_q15(m.volume));
             for v in &mut m.pcm {
                 *v = ((i32::from(*v) * g) >> 15) as i16;
             }

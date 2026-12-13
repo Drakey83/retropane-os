@@ -148,8 +148,8 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | The Music app its own program: Depth opening, opaque window, the apps' menu | owner 2026-12-13 | built | apps/music/src/main.rs, apps/home/src/music_app.rs, shell/core/src/desktop.rs |
 | Back to the Music page as an app closes | owner 2026-12-13 | built | shell/core/src/lib.rs, shell/core/src/desktop.rs |
 | A volume slider for the speaker and a headset | owner 2026-12-13 | built | apps/home/src/music_app.rs, shell/today/src/main.rs |
-| The volume in the system's place and kept across restarts | owner 2026-12-13 | pending | |
-| AVRCP absolute volume for a headset that has it | sheet | pending | |
+| The volume in the system's place and kept across restarts | owner 2026-12-13 | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
+| AVRCP absolute volume for a headset that has it | sheet | built | services/bt-x51v/src/sink.rs, services/bt/src/avrcp.rs, shell/today/src/main.rs |
 | Gapless playback | sheet | pending | |
 | ReplayGain | sheet | pending | |
 | Sleep timer | sheet | pending | |

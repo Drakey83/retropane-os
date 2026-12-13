@@ -234,13 +234,14 @@ pub enum Hit {
 }
 
 /// System's status keys, and each one's state word: Wi-Fi and Bluetooth
-/// open Wireless (its own program, docs/design/wireless.md); the battery
-/// and sound have no driver yet and say so.
+/// open Wireless (its own program, docs/design/wireless.md); Sound says
+/// the music's volume, its slider under the keys (R764); the battery has
+/// no driver yet and says so.
 const STATUS: [(&[u8], &[u8]); 4] = [
     (b"Battery", b"NOT YET"),
     (b"Wi-Fi", b"WIRELESS"),
     (b"Bluetooth", b"WIRELESS"),
-    (b"Sound", b"NOT YET"),
+    (b"Sound", b"VOLUME"),
 ];
 
 /// System's DEVICE rows: what the X51v is (facts, never settings).
@@ -702,6 +703,9 @@ macro_rules! pages_start {
             seeking: false,
             volume: None,
             voluming: false,
+            vol_kept: None,
+            vol_read: false,
+            vol_dirty: false,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -820,6 +824,13 @@ pub struct Pages {
     /// dragging its slider.
     volume: Option<u8>,
     voluming: bool,
+    /// The volume kept in the store (R764: across restarts): read at the
+    /// first frame, told to the player once if it differs from the
+    /// player's (a restart's default); a change waits for the next frame to
+    /// be kept.
+    vol_kept: Option<u8>,
+    vol_read: bool,
+    vol_dirty: bool,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -1161,6 +1172,11 @@ impl Pages {
             Hit::Task(_) => open(Place::App(2)),
             Hit::Status(1) => open(Place::App(rp_app::system::WIRELESS)),
             Hit::Status(2) | Hit::Ready(_) => open(Place::Bluetooth),
+            // Sound: its slider is the row under the keys (R764)
+            Hit::Status(3) => {
+                self.fsel = Some(Hit::Volume);
+                Reply::Redraw
+            }
             Hit::Status(n) => open(Place::NotYet(Name::of(
                 STATUS.get(usize::from(n)).map_or(b"That", |s| s.0),
             ))),
@@ -1299,7 +1315,8 @@ impl Pages {
             Key::Enter => self.fsel.map_or(Reply::Nothing, |h| self.act(h)),
             // the needle stepped on the page's deck too
             Key::Left | Key::Right
-                if self.fsel == Some(Hit::Seek) && self.app_side_key(k == Key::Right) =>
+                if matches!(self.fsel, Some(Hit::Seek | Hit::Volume))
+                    && self.app_side_key(k == Key::Right) =>
             {
                 Reply::Redraw
             }
@@ -1339,8 +1356,11 @@ impl Pages {
                         self.want = Some(Want::Seek(self.seek_part(x)));
                         return Reply::Redraw;
                     }
-                    // the volume follows the pen (R764)
-                    Some(Hit::Volume) => {
+                    // the volume follows the pen (R764); on a page that
+                    // scrolls (System) only once the pen goes sideways, so
+                    // a drag up the page started on the slider still
+                    // scrolls it (a tap sets it as the pen lifts)
+                    Some(Hit::Volume) if self.app.is_some() => {
                         self.voluming = true;
                         self.set_volume(music_app::volume_at(x));
                         return Reply::Redraw;
@@ -1362,6 +1382,16 @@ impl Pages {
                 if self.voluming {
                     self.set_volume(music_app::volume_at(x));
                     return Reply::Redraw;
+                }
+                if self.down == Some(Hit::Volume)
+                    && let Some(s) = self.stroke
+                {
+                    let (dx, dy) = (x.abs_diff(s.x), y.abs_diff(s.y));
+                    if dx > rp_app::scroll::DRAG_PX && dx > dy {
+                        self.voluming = true;
+                        self.set_volume(music_app::volume_at(x));
+                        return Reply::Redraw;
+                    }
                 }
                 if let Some(h @ Hit::Letter(_)) = self.rail.at(x, y) {
                     return self.act(h);
@@ -1401,6 +1431,12 @@ impl Pages {
                 let s = self.stroke.take();
                 let a = self.list.event(e, VIEW, ms);
                 let down = self.down.take();
+                // a tap on the slider (a page's: it waited for the pen)
+                if down == Some(Hit::Volume) && a != Answer::Moved {
+                    self.fsel = Some(Hit::Volume);
+                    self.set_volume(music_app::volume_at(x));
+                    return Reply::Redraw;
+                }
                 if let Some(s) = s
                     && s.across
                 {
@@ -2841,6 +2877,16 @@ impl Pages {
                     Some((n, l)) => &n[..usize::from(*l)],
                     None => b"ON",
                 },
+                // the music's volume (R764), its slider below
+                3 => match self.volume {
+                    Some(0) => b"MUTED",
+                    Some(v) => {
+                        let mut d = [0u8; 4];
+                        let k = join(&mut b, &[num(usize::from(v), &mut d), b"%"]);
+                        &b[..k]
+                    }
+                    None => b"...",
+                },
                 2 if !air.bt => b"OFF",
                 2 => match air.count() {
                     0 => b"ON",
@@ -2876,7 +2922,7 @@ impl Pages {
                 r.x + (w - dw) / 2,
                 r.y + 66,
                 cx.fonts.label,
-                if matches!(state, b"OFF" | b"NOT YET") {
+                if matches!(state, b"OFF" | b"NOT YET" | b"MUTED" | b"...") {
                     DIM
                 } else {
                     kit::painted(cx, FOCUS)
@@ -2888,7 +2934,13 @@ impl Pages {
         // SCREEN: the picture as it is now, read out (the owner's "fuller"
         // cards, 2026-12-08); a row opens Settings, where it changes (One
         // Settings, the owner's pick A for R586: nothing is set here).
+        // SOUND (R764: "there is no volume slider for bt sound or sound at
+        // all"): the one volume, the speaker's and a headset's, set here as
+        // on Now Playing; the system's place for it, as Windows Mobile's
+        // title-bar speaker was (one drag here, not a tap and a popup).
         let mut y = 24 + 88 + 16;
+        Self::section(f, cx, top, y, b"SOUND");
+        y = self.volume_row(f, cx, top, y + 16);
         Self::section(f, cx, top, y, b"SCREEN");
         y += 24;
         let mut level = [0u8; 4];
@@ -3007,6 +3059,10 @@ impl Pages {
         // screen the ticks came faster than the answers, so the song's
         // words and cover waited 13 refreshes, until a view changed)
         if self.page == MUSIC && !self.asked_player && self.playing.is_none() {
+            return Some(Ask::Player(Want::State));
+        }
+        // System's Sound row (R764): the volume as the player keeps it
+        if self.page == SYSTEM && !self.asked_player && self.volume.is_none() {
             return Some(Ask::Player(Want::State));
         }
         // a word that follows a queue sent (shuffle as Play or Shuffle chose)
@@ -3282,6 +3338,7 @@ impl Program for Pages {
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
+        self.keep_volume(cx);
         if self.alone && self.music_alone_draw(f, cx) {
             return;
         }
@@ -3584,6 +3641,14 @@ impl Program for Pages {
                     // the slider
                     if let Some(v) = volume_of(body).filter(|_| !self.voluming) {
                         self.volume = Some(v);
+                        // the kept volume told once (the player starts at
+                        // its default after a restart)
+                        if let Some(k) = self.vol_kept.take()
+                            && k != v
+                        {
+                            self.set_volume(k);
+                            self.vol_dirty = false;
+                        }
                     }
                 }
                 if self.after_queue == Some(w) {

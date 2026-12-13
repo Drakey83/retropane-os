@@ -86,6 +86,19 @@ pub enum Note {
     Volume(u8),
 }
 
+/// The OS's volume (0-100, R764) as AVRCP's (0-127): the headset's own
+/// taper makes it loudness, as the codec's does on the speaker.
+#[must_use]
+pub fn volume_of_level(level: u8) -> u8 {
+    ((u16::from(level.min(100)) * 127 + 50) / 100) as u8
+}
+
+/// AVRCP's volume (0-127) as the OS's (0-100).
+#[must_use]
+pub fn level_of_volume(v: u8) -> u8 {
+    ((u16::from(v.min(127)) * 100 + 63) / 127) as u8
+}
+
 /// One headset's AVCTP channel.
 #[derive(Clone, Debug)]
 pub struct Remote {

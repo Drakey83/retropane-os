@@ -1869,12 +1869,32 @@ pub(crate) fn volume_at(x: u16) -> u8 {
 }
 
 impl Pages {
-    /// The music's volume set (R764): shown at once, told to the player.
+    /// The music's volume set (R764): shown at once, told to the player,
+    /// kept in the store at the next frame.
     pub(crate) fn set_volume(&mut self, v: u8) {
         let v = v.min(100);
         if self.volume != Some(v) {
             self.volume = Some(v);
             self.want = Some(Want::Volume(v));
+            self.vol_dirty = true;
+            self.vol_kept = None;
+        }
+    }
+
+    /// The volume read from the store once, and kept when it changed (the
+    /// apps' settings file, `rp_app::menu`: "Music volume").
+    pub(crate) fn keep_volume(&mut self, cx: &Ctx) {
+        if !self.vol_read {
+            self.vol_read = true;
+            let mut v = [u8::MAX];
+            if rp_app::menu::load(cx, b"Music volume", &mut v) && v[0] <= 100 {
+                self.vol_kept = Some(v[0]);
+            }
+        }
+        if self.vol_dirty && !self.voluming {
+            if let Some(v) = self.volume {
+                self.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
+            }
         }
     }
 
@@ -1888,7 +1908,7 @@ impl Pages {
     /// twice (the X51v and the headset's own wheel); ours is on the song's
     /// own screen, one drag, one taper for every output. Returns the y
     /// below it.
-    fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+    pub(crate) fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
         let row = Rect::new(MARGIN, y, WIDE, 44);
         let g = volume_groove(row);
         self.spot_at(Rect::new(g.x - 12, row.y, g.w + 24, row.h), Hit::Volume);

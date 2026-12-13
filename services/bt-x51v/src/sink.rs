@@ -89,6 +89,11 @@ pub struct Sink {
     over: u32,
     /// When the play last stepped down mid-song ([`Sink::music_pass`]).
     rescued: Option<u32>,
+    /// R764: the OS's volume (0-100) for the headset, and a change made
+    /// on the headset itself (its wheel, under absolute volume) for the
+    /// OS to follow.
+    volume: u8,
+    turned: Option<u8>,
 }
 
 /// R765's step: how far one emergency step goes down (bitpools).
@@ -128,6 +133,8 @@ impl Sink {
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
             rescued: None,
+            volume: 50,
+            turned: None,
         }
     }
 
@@ -139,6 +146,37 @@ impl Sink {
             st.hold_bitpool(rp_bt::a2dp::level::start(self.kept, lo, hi));
             self.level_at = st.bitpool();
         }
+    }
+
+    /// The OS's volume (0-100) for this headset (R764): where it has
+    /// absolute volume, told to it (the stream at full scale); else the
+    /// caller scales the sound. Whether the headset keeps it.
+    pub fn set_volume(&mut self, host: &mut Host, port: &mut Uart, level: u8) -> bool {
+        let level = level.min(100);
+        let changed = level != self.volume;
+        self.volume = level;
+        let absolute = self.remote.absolute();
+        if changed
+            && absolute
+            && let Some(cid) = self.avctp
+        {
+            self.remote
+                .set_volume(rp_bt::avrcp::volume_of_level(level), &mut |b| {
+                    host.send_on(port, cid, b)
+                });
+        }
+        absolute
+    }
+
+    /// Whether the headset keeps the volume itself (AVRCP 1.4).
+    #[must_use]
+    pub fn absolute(&self) -> bool {
+        self.remote.absolute()
+    }
+
+    /// A volume set on the headset itself since the last call (0-100).
+    pub fn take_turned(&mut self) -> Option<u8> {
+        self.turned.take()
     }
 
     /// The level this play is at (0 before the stream).
@@ -371,9 +409,21 @@ impl Sink {
         }
         if Some(cid) == self.avctp {
             let r = &mut self.remote;
-            if r.input(frame, &mut |b| host.send_on(port, cid, b)) == Rc::AbsoluteVolume {
-                // it keeps the volume: set to half, its own keys the control
-                r.set_volume(0x40, &mut |b| host.send_on(port, cid, b));
+            match r.input(frame, &mut |b| host.send_on(port, cid, b)) {
+                // it keeps the volume (R764): set to the OS's, the stream
+                // at full scale from here
+                Rc::AbsoluteVolume => {
+                    r.set_volume(rp_bt::avrcp::volume_of_level(self.volume), &mut |b| {
+                        host.send_on(port, cid, b)
+                    });
+                }
+                // its own wheel turned: the OS's slider follows
+                Rc::Volume(v) => {
+                    let level = rp_bt::avrcp::level_of_volume(v);
+                    self.volume = level;
+                    self.turned = Some(level);
+                }
+                _ => {}
             }
             return true;
         }

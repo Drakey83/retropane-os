@@ -1239,6 +1239,44 @@ fn glass(
     Ok(())
 }
 
+/// The Music app opened from the Music page's record (R763, the owner, kit
+/// os-0029: "I should not be able to see the wallpaper from a full screen
+/// app"): its screen at rest, then Home back to Today.
+fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<Vec<u8>, String> {
+    use rp_app_home::{MUSIC, Pages};
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    hands.hold(2000)?;
+    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    hands.hold(2500)?;
+    // The record: the plain card's cover and the black-glass deck's sleeve
+    // share this point (whichever the card's art gives the page).
+    let cx = crate::app_mockups::mock_ctx();
+    let mut m = Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + MUSIC);
+    m.draw(&mut rp_draw::Frame::new(), &cx);
+    let r = m
+        .spot(rp_app_home::Hit::Full)
+        .ok_or("happy: the Music page drew no record")?;
+    hands.play(qmp, &tap_at((r.x + 24, r.y + 24)))?;
+    hands.hold(3000)?;
+    let px = at_rest(hands, name)?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    hands.hold(2000)?;
+    Ok(px)
+}
+
+/// The pixels (below the status bar) two screens differ in, of all.
+fn differ_share(a: &[u8], b: &[u8]) -> (usize, usize) {
+    let row = rp_today::W * 3;
+    let from = 36 * row;
+    let (a, b) = (&a[from.min(a.len())..], &b[from.min(b.len())..]);
+    let n = a.len().min(b.len()) / 3;
+    let d = (0..n)
+        .filter(|&i| (0..3).any(|c| a[i * 3 + c].abs_diff(b[i * 3 + c]) > 24))
+        .count();
+    (d, n)
+}
+
 /// Modern's Start menu row of Programs (`shell/core` MENU).
 const PROGRAMS_ROW: u8 = 10;
 
@@ -1263,6 +1301,9 @@ pub fn happy(root: &Path) -> Result<(), String> {
         // 0. The ring's pages (spb-pages.md SPB-7f).
         // (The glow's blue pixels at its first opening.)
         let glow0 = ring(&hands, &mut qmp, &seen)?;
+        // 0b. The Music app on the first wallpaper (its second look after
+        // the wallpaper's change, step 5b).
+        let music0 = music_app(&hands, &mut qmp, "happy-music-app")?;
         // 1. The six apps from Start.
         for (n, (name, _)) in rp_today::program::PROGRAMS[..MENU_ROWS.len()]
             .iter()
@@ -1392,6 +1433,20 @@ pub fn happy(root: &Path) -> Result<(), String> {
         })?;
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         at_rest(&hands, "happy-modern-again")?;
+        // 5b. The Music app again, over the new wallpaper: a full-screen
+        // app shows none (R201, R763), so its screen is as it was. The
+        // wallpaper through it would change most of its pixels; its own
+        // content (a song's time, the library read) only a few.
+        let music1 = music_app(&hands, &mut qmp, "happy-music-app-again")?;
+        let (d, n) = differ_share(&music0, &music1);
+        if d * 4 > n {
+            return Err(format!(
+                "happy: the Music app's screen changed with the wallpaper in {d} of {n} pixels: the wallpaper shows through (target/emulator/apps-happy-music-app.ppm, apps-happy-music-app-again.ppm)"
+            ));
+        }
+        eprintln!(
+            "    happy: the Music app the same over two wallpapers but {d} of {n} pixels (its own content): no wallpaper through it"
+        );
         // Home on Today lifts the ring (the owner's run, 2026-12-05), and
         // after Half-Life and Classic its floor's glow is still there (his
         // run: "the carousel no longer has a background texture").

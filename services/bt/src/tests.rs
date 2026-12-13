@@ -3247,3 +3247,20 @@ fn device_ids_are_read_from_a_device_id_record() {
     ];
     assert_eq!(sdp::device_ids(&wide), None);
 }
+
+/// R764: the OS's volume and AVRCP's go both ways, ends exact.
+#[test]
+fn the_os_s_volume_and_avrcp_s_go_both_ways() {
+    use crate::avrcp::{level_of_volume, volume_of_level};
+    assert_eq!(
+        (
+            volume_of_level(0),
+            volume_of_level(100),
+            volume_of_level(50)
+        ),
+        (0, 127, 64)
+    );
+    for v in 0..=100 {
+        assert_eq!(level_of_volume(volume_of_level(v)), v, "{v}");
+    }
+}
