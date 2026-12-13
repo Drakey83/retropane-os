@@ -73,9 +73,19 @@ pub fn tree_key(root: &Path) -> Result<String, String> {
             .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
     };
     let not_built = [":!xtask", ":!docs", ":!local"];
-    let mut tree_args = vec!["ls-tree", "-r", "HEAD", "--", "."];
-    tree_args.extend(not_built);
-    let tree = git(&tree_args)?;
+    // ls-tree takes no excluding paths: its lines filtered here.
+    let all = git(&["ls-tree", "-r", "HEAD"])?;
+    let tree: String = all
+        .lines()
+        .filter(|l| {
+            let path = l.split_once('\t').map_or("", |(_, p)| p);
+            !not_built.iter().any(|x| {
+                let dir = &x[2..];
+                path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+            })
+        })
+        .flat_map(|l| [l, "\n"])
+        .collect();
     let mut diff_args = vec!["diff", "HEAD", "--", "."];
     diff_args.extend(not_built);
     let diff = git(&diff_args)?;
