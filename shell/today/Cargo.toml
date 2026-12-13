@@ -44,6 +44,8 @@ rp-drv-battmeter = { path = "../../drivers/battmeter" }
 # The music player's decoder (R708): the engine is tested on the PC too,
 # so every target has it.
 rp-mp3 = { path = "../../kernel/mp3" }
+# FLAC for the music player (R758): our own, beside the MP3 decoder.
+rp-flac = { path = "../../kernel/flac" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }

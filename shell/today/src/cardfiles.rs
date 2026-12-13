@@ -64,7 +64,8 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         b"ics" => &[b".ics"],
         b"pic" => &[b".jpg", b".jpeg"],
         b"txt" => &[b".txt", b".md"],
-        b"mus" => &[b".mp3"],
+        // R758: FLAC and WAV beside MP3 (docs/design/music-rule0.md)
+        b"mus" => &[b".mp3", b".flac", b".wav"],
         _ => &[],
     }
 }
@@ -627,6 +628,185 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
     key
 }
 
+/// A song's tags from whatever its file is (R758): FLAC's comments and
+/// picture, WAV's INFO list or its ID3 chunk, else MP3's ID3.
+fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut magic = [0u8; 12];
+    let n = read(0, &mut magic);
+    if rp_flac::is_flac(&magic[..n]) {
+        flac_tags(size, read)
+    } else if n == 12 && &magic[..4] == b"RIFF" && &magic[8..] == b"WAVE" {
+        wav_tags(size, read)
+    } else {
+        rp_mp3::id3::read(size, read)
+    }
+}
+
+/// Little- and big-endian words read at a file's place (0: past its end).
+fn le32_at(read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64) -> Option<u32> {
+    let mut b = [0u8; 4];
+    (read(at, &mut b) == 4).then(|| u32::from_le_bytes(b))
+}
+fn be32_at(read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64) -> Option<u32> {
+    le32_at(read, at).map(u32::swap_bytes)
+}
+
+/// The words of a `KEY=value` (or a 4-byte key's) tag, if its key is one
+/// of the three a song is listed by.
+fn put_tag(tags: &mut Tags, key: &[u8], value: &[u8], artist_is_album: &mut bool) {
+    let t = rp_mp3::id3::Text::from_utf8(value);
+    if t.is_empty() {
+        return;
+    }
+    if key.eq_ignore_ascii_case(b"TITLE") || key == b"INAM" {
+        tags.title = t;
+    } else if key.eq_ignore_ascii_case(b"ARTIST") || key == b"IART" {
+        tags.artist = t;
+        *artist_is_album = false;
+    } else if key.eq_ignore_ascii_case(b"ALBUMARTIST") && tags.artist.is_empty() {
+        // the album's artist when the song names none
+        tags.artist = t;
+        *artist_is_album = true;
+    } else if key.eq_ignore_ascii_case(b"ALBUM") || key == b"IPRD" {
+        tags.album = t;
+    }
+}
+
+/// A FLAC's tags: its Vorbis comments (title, artist, album) and its
+/// picture (the front cover, else the first), each block found by length;
+/// the picture's bytes never read here.
+fn flac_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut tags = Tags::NONE;
+    let mut front = false;
+    let mut album_artist = false;
+    let mut at = 4u64;
+    for _ in 0..64 {
+        let mut h = [0u8; 4];
+        if read(at, &mut h) != 4 {
+            break;
+        }
+        let (last, kind, len) = rp_flac::block_header(h);
+        let body = at + 4;
+        if body + u64::from(len) > size {
+            break;
+        }
+        match kind {
+            4 => {
+                // vendor, then the count, then each comment by its length
+                let Some(vendor) = le32_at(read, body) else {
+                    break;
+                };
+                let mut c = body + 4 + u64::from(vendor);
+                let count = le32_at(read, c).unwrap_or(0).min(512);
+                c += 4;
+                for _ in 0..count {
+                    let Some(n) = le32_at(read, c) else { break };
+                    let mut buf = [0u8; 16 + rp_mp3::id3::TEXT];
+                    let k = read(c + 4, &mut buf[..(n as usize).min(16 + rp_mp3::id3::TEXT)]);
+                    if let Some(eq) = buf[..k].iter().position(|&b| b == b'=') {
+                        put_tag(&mut tags, &buf[..eq], &buf[eq + 1..k], &mut album_artist);
+                    }
+                    c += 4 + u64::from(n);
+                    if c > body + u64::from(len) {
+                        break;
+                    }
+                }
+            }
+            6 if !front => {
+                // type, MIME, description, four words of size, then data
+                let Some(ptype) = be32_at(read, body) else {
+                    break;
+                };
+                let Some(mime) = be32_at(read, body + 4) else {
+                    break;
+                };
+                let d = body + 8 + u64::from(mime);
+                let Some(desc) = be32_at(read, d) else { break };
+                let data_len_at = d + 4 + u64::from(desc) + 16;
+                let Some(n) = be32_at(read, data_len_at) else {
+                    break;
+                };
+                let data = data_len_at + 4;
+                let mut m = [0u8; 4];
+                let got = read(data, &mut m);
+                if let Some(kind) = rp_mp3::id3::kind_of(&m[..got])
+                    && data + u64::from(n) <= size
+                    && (tags.cover.is_none() || ptype == 3)
+                {
+                    tags.cover = Some(rp_mp3::id3::Cover {
+                        at: data,
+                        len: n,
+                        kind,
+                        unsync: false,
+                    });
+                    front = ptype == 3;
+                }
+            }
+            _ => {}
+        }
+        if last {
+            break;
+        }
+        at = body + u64::from(len);
+    }
+    tags
+}
+
+/// A WAV's tags: its `LIST` `INFO` words, or an ID3 tag in an `id3 `
+/// chunk (as MP3's, its places in the file).
+fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut tags = Tags::NONE;
+    let mut album_artist = false;
+    let mut at = 12u64;
+    for _ in 0..64 {
+        let mut h = [0u8; 8];
+        if read(at, &mut h) != 8 {
+            break;
+        }
+        let len = u64::from(u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
+        let body = at + 8;
+        match &h[..4] {
+            b"LIST" => {
+                let mut t = [0u8; 4];
+                if read(body, &mut t) == 4 && &t == b"INFO" {
+                    let mut s = body + 4;
+                    while s + 8 <= body + len {
+                        let mut sh = [0u8; 8];
+                        if read(s, &mut sh) != 8 {
+                            break;
+                        }
+                        let n = u64::from(u32::from_le_bytes([sh[4], sh[5], sh[6], sh[7]]));
+                        let mut buf = [0u8; rp_mp3::id3::TEXT];
+                        let k = read(s + 8, &mut buf[..(n as usize).min(rp_mp3::id3::TEXT)]);
+                        let words = buf[..k].split(|&b| b == 0).next().unwrap_or(&[]);
+                        put_tag(&mut tags, &sh[..4], words, &mut album_artist);
+                        s += 8 + n + (n & 1);
+                    }
+                }
+            }
+            b"id3 " | b"ID3 " => {
+                let id3 = rp_mp3::id3::read(len, &mut |a, out| read(body + a, out));
+                let keep = |old: rp_mp3::id3::Text, new: rp_mp3::id3::Text| {
+                    if new.is_empty() { old } else { new }
+                };
+                tags.title = keep(tags.title, id3.title);
+                tags.artist = keep(tags.artist, id3.artist);
+                tags.album = keep(tags.album, id3.album);
+                tags.cover = id3.cover.map(|c| rp_mp3::id3::Cover {
+                    at: c.at + body,
+                    ..c
+                });
+            }
+            _ => {}
+        }
+        at = body + len + (len & 1);
+        if at >= size {
+            break;
+        }
+    }
+    tags
+}
+
 /// Song `n` of the card's list as its page shows it: its tag walked in
 /// the file (a few small reads, never the picture), then its cover found:
 /// the picture in the song, else the one kept for its album.
@@ -636,7 +816,7 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
 #[optimize(size)]
 pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, &'static str> {
     let file = open(&mut *card, start, b"mus", n)?;
-    let tags = rp_mp3::id3::read(file.size, &mut |at, out| {
+    let tags = tags_of(file.size, &mut |at, out| {
         part(&mut *card, start, &file, at, out).unwrap_or(0)
     });
     let key = cover_key(&tags, &file);
@@ -1602,5 +1782,58 @@ mod tests {
                 Err("too big to write")
             );
         }
+    }
+
+    /// R758: a FLAC is listed by its own comments and its cover found by
+    /// its PICTURE block (our own fixture: made-up words, an 8 x 8 PNG); a
+    /// WAV by its INFO list; an MP3 as before.
+    #[test]
+    fn flac_and_wav_songs_are_listed_by_their_own_tags() {
+        let flac = include_bytes!("../../../kernel/flac/data/tagged.flac");
+        let mut read = |at: u64, out: &mut [u8]| {
+            let at = (at as usize).min(flac.len());
+            let n = out.len().min(flac.len() - at);
+            out[..n].copy_from_slice(&flac[at..at + n]);
+            n
+        };
+        let t = tags_of(flac.len() as u64, &mut read);
+        assert_eq!(t.title.get(), b"Test Tone");
+        assert_eq!(t.artist.get(), b"Fixture Band");
+        assert_eq!(t.album.get(), b"Fixture Album");
+        let c = t.cover.expect("the cover found");
+        assert_eq!(c.kind, Kind::Png);
+        assert_eq!(&flac[c.at as usize..c.at as usize + 4], b"\x89PNG");
+        assert!(c.at as usize + c.len as usize <= flac.len());
+        // a WAV's INFO list
+        let mut wav = b"RIFF\0\0\0\0WAVE".to_vec();
+        let mut info = b"INFO".to_vec();
+        for (k, v) in [
+            (b"INAM", &b"Wave Title\0"[..]),
+            (b"IART", b"Wave Band\0"),
+            (b"IPRD", b"Wave Album\0"),
+        ] {
+            info.extend_from_slice(k);
+            info.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            info.extend_from_slice(v);
+            if v.len() % 2 == 1 {
+                info.push(0);
+            }
+        }
+        wav.extend_from_slice(b"LIST");
+        wav.extend_from_slice(&(info.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&info);
+        let mut read = |at: u64, out: &mut [u8]| {
+            let at = (at as usize).min(wav.len());
+            let n = out.len().min(wav.len() - at);
+            out[..n].copy_from_slice(&wav[at..at + n]);
+            n
+        };
+        let t = tags_of(wav.len() as u64, &mut read);
+        assert_eq!(
+            (t.title.get(), t.artist.get(), t.album.get()),
+            (&b"Wave Title"[..], &b"Wave Band"[..], &b"Wave Album"[..])
+        );
+        assert!(t.cover.is_none());
+        assert_eq!(extensions(b"mus"), &[&b".mp3"[..], b".flac", b".wav"]);
     }
 }

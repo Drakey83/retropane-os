@@ -46,6 +46,24 @@ impl Text {
         self.n == 0
     }
 
+    /// Words from UTF-8 bytes (another container's tag: FLAC's comments,
+    /// MP4's atoms, R758): their valid start, as much as fits whole,
+    /// trailing spaces dropped.
+    #[must_use]
+    pub fn from_utf8(b: &[u8]) -> Self {
+        let ok = match core::str::from_utf8(b) {
+            Ok(s) => s,
+            Err(e) => core::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or(""),
+        };
+        let mut t = Self::EMPTY;
+        for c in ok.chars() {
+            if !t.push(c) {
+                break;
+            }
+        }
+        t.trimmed()
+    }
+
     /// `c` added if it fits whole; whether it did.
     fn push(&mut self, c: char) -> bool {
         let mut four = [0u8; 4];

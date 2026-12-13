@@ -1507,6 +1507,7 @@ dependencies = [
  "rp-drv-sdcard",
  "rp-drv-tsc2046",
  "rp-fat",
+ "rp-flac",
  "rp-gfx",
  "rp-graphics",
  "rp-hal-api",

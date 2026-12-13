@@ -24,10 +24,38 @@
 use rp_audio::resample::{MAX_TAPS, OUT, Ratio};
 use rp_mp3::{Decoder, find_frame, id3v2_len};
 
-/// The file's bytes held: a 320 kbit/s frame is 1,045 bytes at most, so
-/// this is at least seven frames, a quarter second at the highest rate
-/// and half a second at 128 kbit/s.
-pub const WINDOW: usize = 8192;
+/// The file's bytes held: a FLAC frame of 8,192 24-bit stereo samples
+/// (ffmpeg's at 96 kHz) is about 30 KB, so any song's next frame is held
+/// whole (R758); an MP3's 1,045 bytes at most.
+pub const WINDOW: usize = 65_536;
+
+/// The most read from the card at once (the loop's other work never waits
+/// on a long read; the window is kept topped up by these).
+pub const CHUNK: usize = 8192;
+
+/// What a song's file is (R758), from its first bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Not read yet.
+    Unknown,
+    /// MPEG audio, an ID3v2 tag first or not.
+    Mp3,
+    /// FLAC (`fLaC`).
+    Flac,
+    /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits.
+    Wav,
+}
+
+/// A WAV's format and where its samples end.
+#[derive(Clone, Copy, Default)]
+struct Wav {
+    channels: u8,
+    bits: u8,
+    align: u16,
+    rate: u32,
+    /// The file's place past the last sample (0: not found yet).
+    end: u64,
+}
 
 /// The longest frame and the next one's header (MPEG-1 at 320 kbit/s and
 /// 32 kHz is 1,441 bytes): the window's tail kept when no frame is found.
@@ -36,6 +64,17 @@ const TAIL: usize = 1448;
 /// A song being played.
 pub struct Player {
     dec: Decoder,
+    flac: rp_flac::Decoder,
+    kind: Kind,
+    /// While a FLAC's metadata blocks or a WAV's chunks are walked: the
+    /// file's place of the next one's header.
+    walk: Option<u64>,
+    wav: Wav,
+    /// A FLAC block's samples given out, of its whole.
+    fpos: usize,
+    flen: usize,
+    /// The dither's generator (24 and 32-bit WAV).
+    seed: u32,
     win: [u8; WINDOW],
     /// The window's bytes that are the file's, and the place decoded to.
     have: usize,
@@ -89,6 +128,19 @@ impl Player {
     pub const fn new() -> Self {
         Self {
             dec: Decoder::new(),
+            flac: rp_flac::Decoder::new(),
+            kind: Kind::Unknown,
+            walk: None,
+            wav: Wav {
+                channels: 0,
+                bits: 0,
+                align: 0,
+                rate: 0,
+                end: 0,
+            },
+            fpos: 0,
+            flen: 0,
+            seed: 0x9E37_79B9,
             win: [0; WINDOW],
             have: 0,
             at: 0,
@@ -112,11 +164,24 @@ impl Player {
         }
     }
 
-    /// [`new`](Self::new) made straight into `m` (39 KB: never on the
-    /// stack).
+    /// [`new`](Self::new) made straight into `m` (about 250 KB, the FLAC
+    /// block the most: never on the stack).
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Player {
             dec: @with Decoder::make,
+            flac: @with rp_flac::Decoder::make,
+            kind: Kind::Unknown,
+            walk: None,
+            wav: Wav {
+                channels: 0,
+                bits: 0,
+                align: 0,
+                rate: 0,
+                end: 0,
+            },
+            fpos: 0,
+            flen: 0,
+            seed: 0x9E37_79B9,
             win: [0; WINDOW],
             have: 0,
             at: 0,
@@ -148,6 +213,30 @@ impl Player {
         (self.begun, self.rate, self.ended) = (false, 0, size == 0);
         (self.conv, self.pushed, self.out_n) = (None, 0, 0);
         (self.src_end, self.drained) = (None, false);
+        (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
+    }
+
+    /// What the song's file is (known once its first bytes are read).
+    #[must_use]
+    pub const fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The file's place of the window's first byte.
+    fn win_start(&self) -> u64 {
+        self.next - self.have as u64
+    }
+
+    /// On to the file's place `to`: within the window, or past it unread
+    /// (a cover, a tag, a chunk the player has no use for).
+    fn skip_to(&mut self, to: u64) {
+        let start = self.win_start();
+        if to < self.next && to >= start {
+            self.at = (to - start) as usize;
+        } else {
+            (self.have, self.at) = (0, 0);
+            self.next = to.min(self.size);
+        }
     }
 
     /// The file's place wanted next and the room for it, or `None` while
@@ -158,15 +247,19 @@ impl Player {
         if self.ended || self.next >= self.size {
             return None;
         }
-        // A read is worth its trip to the card only for half a window.
-        if self.have - self.at > WINDOW / 2 {
+        // Topped up a chunk at a time while a chunk's room is free.
+        if self.have - self.at > WINDOW - CHUNK {
             return None;
         }
-        self.win.copy_within(self.at..self.have, 0);
-        self.have -= self.at;
-        self.at = 0;
-        let room =
-            (WINDOW - self.have).min(usize::try_from(self.size - self.next).unwrap_or(WINDOW));
+        // Moved down only when the tail can't take a chunk.
+        if WINDOW - self.have < CHUNK {
+            self.win.copy_within(self.at..self.have, 0);
+            self.have -= self.at;
+            self.at = 0;
+        }
+        let room = (WINDOW - self.have)
+            .min(CHUNK)
+            .min(usize::try_from(self.size - self.next).unwrap_or(CHUNK));
         Some((self.next, &mut self.win[self.have..self.have + room]))
     }
 
@@ -179,16 +272,34 @@ impl Player {
         }
         self.have += n;
         self.next += n as u64;
-        if !self.begun && (self.have >= 10 || self.next >= self.size) {
+        if !self.begun && (self.have >= rp_flac::HEAD || self.next >= self.size) {
             self.begun = true;
-            // An ID3v2 tag: stepped over by its own length, unread.
-            let tag = id3v2_len(&self.win[..self.have]) as u64;
-            if tag > 0 {
-                if tag >= self.have as u64 {
-                    self.next = tag.min(self.size);
-                    self.have = 0;
-                } else {
-                    self.at = tag as usize;
+            let b = &self.win[..self.have];
+            if rp_flac::is_flac(b) {
+                // FLAC: its info, then its metadata walked by length
+                self.kind = Kind::Flac;
+                match rp_flac::info(b) {
+                    Some((info, last)) if info.channels <= 2 => {
+                        self.flac.start(info);
+                        let past = rp_flac::HEAD as u64;
+                        if last {
+                            self.skip_to(past);
+                        } else {
+                            self.walk = Some(past);
+                        }
+                    }
+                    _ => self.ended = true,
+                }
+            } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WAVE" {
+                self.kind = Kind::Wav;
+                self.wav = Wav::default();
+                self.walk = Some(12);
+            } else {
+                self.kind = Kind::Mp3;
+                // An ID3v2 tag: stepped over by its own length, unread.
+                let tag = id3v2_len(b) as u64;
+                if tag > 0 {
+                    self.skip_to(tag);
                 }
             }
         }
@@ -279,6 +390,19 @@ impl Player {
     /// The next frame decoded into the samples; `false` when the window
     /// has none whole yet (or the song has ended).
     fn frame(&mut self) -> bool {
+        if self.ended || !self.begun {
+            return false;
+        }
+        match self.kind {
+            Kind::Mp3 => self.mp3_frame(),
+            Kind::Flac => self.flac_frame(),
+            Kind::Wav => self.wav_frame(),
+            Kind::Unknown => false,
+        }
+    }
+
+    /// The next MP3 frame.
+    fn mp3_frame(&mut self) -> bool {
         while !self.ended && self.begun {
             let all_read = self.next >= self.size;
             let Some((start, h)) = find_frame(&self.win[..self.have], self.at) else {
@@ -313,6 +437,213 @@ impl Player {
             self.skipped += 1;
         }
         false
+    }
+
+    /// `n` bytes at the file's place `at`, if the window holds them; else
+    /// the window is let go up to `at` (so the next read brings it) and
+    /// `None`. Past the file's end: the song ends.
+    fn held(&mut self, at: u64, n: usize) -> Option<usize> {
+        let start = self.win_start();
+        if at < start {
+            self.ended = true;
+            return None;
+        }
+        if at + n as u64 > self.size {
+            self.ended = true;
+            return None;
+        }
+        if at + n as u64 > self.next {
+            // what is before `at` is no longer wanted
+            if at < self.next {
+                self.at = (at - start) as usize;
+            } else {
+                self.skip_to(at);
+            }
+            return None;
+        }
+        Some((at - start) as usize)
+    }
+
+    /// A FLAC's metadata blocks stepped over by their lengths, to its first
+    /// frame; `false` while the window needs more.
+    fn flac_walk(&mut self) -> bool {
+        while let Some(w) = self.walk {
+            let Some(i) = self.held(w, 4) else {
+                return false;
+            };
+            let h = [
+                self.win[i],
+                self.win[i + 1],
+                self.win[i + 2],
+                self.win[i + 3],
+            ];
+            let (last, _, len) = rp_flac::block_header(h);
+            let next = w + 4 + u64::from(len);
+            if last {
+                self.walk = None;
+                self.skip_to(next);
+            } else {
+                self.walk = Some(next);
+            }
+        }
+        true
+    }
+
+    /// The next piece of a FLAC: the block's next samples, or the next
+    /// frame decoded.
+    fn flac_frame(&mut self) -> bool {
+        if !self.flac_walk() {
+            return false;
+        }
+        loop {
+            if self.fpos < self.flen {
+                let n = (self.flen - self.fpos).min(1152);
+                self.flac.out16(self.fpos, &mut self.pcm, n);
+                self.fpos += n;
+                (self.made, self.given) = (n, 0);
+                let (ch, _, _) = self.flac.shape();
+                let rate = self.flac.info().rate;
+                self.took(ch, rate);
+                return true;
+            }
+            let all_read = self.next >= self.size;
+            let Some(s) = rp_flac::find_sync(&self.win[..self.have], self.at) else {
+                if all_read {
+                    self.ended = true;
+                } else {
+                    // a sync's first byte may be the window's last
+                    self.at = self.at.max(self.have.saturating_sub(1));
+                }
+                return false;
+            };
+            match self.flac.frame(&self.win[s..self.have]) {
+                rp_flac::Frame::Ok { len, samples } => {
+                    self.at = s + len;
+                    (self.fpos, self.flen) = (0, samples);
+                }
+                rp_flac::Frame::Need if !all_read && self.have - s < WINDOW - CHUNK => {
+                    self.at = s;
+                    return false;
+                }
+                // a frame cut by the file's end, past the window, or no
+                // frame at all: looked for again a byte on
+                rp_flac::Frame::Need | rp_flac::Frame::Bad => {
+                    self.skipped += 1;
+                    self.at = s + 1;
+                    if all_read && rp_flac::find_sync(&self.win[..self.have], self.at).is_none() {
+                        self.ended = true;
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A WAV's chunks walked to its samples: `fmt ` read, `data` begun,
+    /// the rest stepped over; `false` while the window needs more.
+    fn wav_walk(&mut self) -> bool {
+        while let Some(w) = self.walk {
+            let Some(i) = self.held(w, 8) else {
+                return false;
+            };
+            let b = &self.win[i..i + 8];
+            let id = [b[0], b[1], b[2], b[3]];
+            let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            match &id {
+                b"fmt " => {
+                    let Some(i) = self.held(w + 8, 16) else {
+                        return false;
+                    };
+                    let f = &self.win[i..i + 16];
+                    let le16 = |k: usize| u16::from_le_bytes([f[k], f[k + 1]]);
+                    let tag = le16(0);
+                    let wav = Wav {
+                        channels: le16(2) as u8,
+                        rate: u32::from_le_bytes([f[4], f[5], f[6], f[7]]),
+                        align: le16(12),
+                        bits: le16(14) as u8,
+                        end: 0,
+                    };
+                    // integer PCM (1, or the extensible format's), mono or
+                    // stereo, 8 to 32 bits; anything else isn't played
+                    let ok = (tag == 1 || tag == 0xFFFE)
+                        && (1..=2).contains(&wav.channels)
+                        && matches!(wav.bits, 8 | 16 | 24 | 32)
+                        && usize::from(wav.align)
+                            == usize::from(wav.channels) * usize::from(wav.bits) / 8;
+                    if !ok {
+                        self.ended = true;
+                        return false;
+                    }
+                    self.wav = wav;
+                    self.walk = Some(w + 8 + u64::from(len) + u64::from(len & 1));
+                }
+                b"data" if self.wav.align != 0 => {
+                    let start = w + 8;
+                    // a length of 0 or all ones: written while recording,
+                    // the samples run to the file's end
+                    self.wav.end = if len == 0 || len == u32::MAX {
+                        self.size
+                    } else {
+                        (start + u64::from(len)).min(self.size)
+                    };
+                    self.walk = None;
+                    self.skip_to(start);
+                }
+                _ => self.walk = Some(w + 8 + u64::from(len) + u64::from(len & 1)),
+            }
+        }
+        true
+    }
+
+    /// The next piece of a WAV's samples, as 16-bit (24 and 32-bit
+    /// dithered, 8-bit centred and scaled).
+    fn wav_frame(&mut self) -> bool {
+        if !self.wav_walk() {
+            return false;
+        }
+        let w = self.wav;
+        let align = usize::from(w.align);
+        let left = usize::try_from(w.end.saturating_sub(self.win_start() + self.at as u64))
+            .unwrap_or(usize::MAX);
+        let n = ((self.have - self.at).min(left) / align).min(1152);
+        if n == 0 {
+            if left < align || self.next >= self.size {
+                self.ended = true;
+            }
+            return false;
+        }
+        let per = usize::from(w.bits / 8);
+        for i in 0..n {
+            for c in 0..usize::from(w.channels) {
+                let k = self.at + i * align + c * per;
+                let b = &self.win[k..k + per];
+                self.pcm[c][i] = match per {
+                    1 => (i16::from(b[0]) - 128) << 8,
+                    2 => i16::from_le_bytes([b[0], b[1]]),
+                    _ => {
+                        // the top 24 bits, then to 16 with TPDF dither
+                        let s =
+                            i32::from_le_bytes([b[per - 3], b[per - 2], b[per - 1], 0]) << 8 >> 8;
+                        let tri = (self.rand() & 0xFF) as i32 - (self.rand() & 0xFF) as i32;
+                        ((s + tri + 0x80) >> 8).clamp(-32_768, 32_767) as i16
+                    }
+                };
+            }
+        }
+        self.at += n * align;
+        (self.made, self.given) = (n, 0);
+        self.took(usize::from(w.channels), w.rate);
+        true
+    }
+
+    fn rand(&mut self) -> u32 {
+        let mut x = self.seed;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.seed = x;
+        x
     }
 
     /// The file's last frame, taken on its header alone (nothing follows
@@ -642,6 +973,106 @@ mod tests {
                 "{rate}: the channels"
             );
         }
+    }
+
+    /// R758: FLAC and WAV play, every bit depth and rate, through the same
+    /// engine and conversion as MP3: our own 1 kHz tones (FLAC 16-bit at
+    /// 44.1 kHz, WAV 24-bit stereo at 48 kHz, WAV 8-bit mono at 22.05 kHz).
+    #[test]
+    fn flac_and_wav_play_at_their_pitch_and_length() {
+        for (name, file, kind, rate, secs) in [
+            (
+                "flac16",
+                &include_bytes!("../../../kernel/flac/data/tone16.flac")[..],
+                Kind::Flac,
+                44_100,
+                0.5,
+            ),
+            (
+                "wav24",
+                &include_bytes!("../../../kernel/flac/data/tone24-48k.wav")[..],
+                Kind::Wav,
+                48_000,
+                0.5,
+            ),
+            (
+                "wav8",
+                &include_bytes!("../../../kernel/flac/data/tone8-22k-mono.wav")[..],
+                Kind::Wav,
+                22_050,
+                0.5,
+            ),
+        ] {
+            for (piece, ask) in [(777, 300), (CHUNK, 1152)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!(p.kind(), kind, "{name}");
+                assert_eq!(p.source_rate(), rate, "{name}");
+                assert!(p.ended(), "{name}");
+                let n = got.len() / 2;
+                let want = (secs * 44_100.0) as usize;
+                assert!(
+                    n.abs_diff(want) <= 64,
+                    "{name} {piece}: {n} frames of {want}"
+                );
+                let mid = &got[2 * 4410..2 * (4410 + 11_025)];
+                let left: Vec<i16> = mid.iter().step_by(2).copied().collect();
+                let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+                assert!(
+                    crossings.abs_diff(500) <= 2,
+                    "{name}: {crossings} crossings in 0.25 s"
+                );
+                let peak = left.iter().map(|v| v.unsigned_abs()).max().unwrap();
+                assert!(peak > 2000, "{name}: a tone, not silence ({peak})");
+            }
+        }
+        // the 24-bit 96 kHz FLAC: tone and noise, through the conversion
+        let file = &include_bytes!("../../../kernel/flac/data/hires24.flac")[..];
+        let (got, p) = played(file, 4096, 512);
+        assert_eq!(
+            (p.kind(), p.source_rate(), p.rate()),
+            (Kind::Flac, 96_000, 44_100)
+        );
+        assert!((got.len() / 2).abs_diff(13_230) <= 64, "{}", got.len() / 2);
+    }
+
+    /// A FLAC's cover (a PICTURE block, here 300 KB of sync-like bytes) is
+    /// stepped over by its length, never read, and the song plays whole.
+    #[test]
+    fn a_flac_cover_is_stepped_over_unread() {
+        let src = &include_bytes!("../../../kernel/flac/data/tone16.flac")[..];
+        let pic = 300_000usize;
+        let mut file = src[..rp_flac::HEAD].to_vec();
+        file[4] &= 0x7F;
+        file.extend_from_slice(&[6, (pic >> 16) as u8, (pic >> 8) as u8, pic as u8]);
+        file.extend(std::iter::repeat_n(0xFF, pic));
+        file.extend_from_slice(&src[rp_flac::HEAD..]);
+        let mut p = Player::new();
+        p.open(file.len() as u64);
+        let mut asked = Vec::new();
+        let mut buf = [0i16; 512];
+        let mut out = 0;
+        while !p.ended() {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                asked.push(at..at + n);
+                p.got(n);
+            }
+            out += p.take(&mut buf);
+        }
+        let cover = rp_flac::HEAD + 4..rp_flac::HEAD + 4 + pic;
+        let read: usize = asked
+            .iter()
+            .map(|r| {
+                r.end
+                    .min(cover.end)
+                    .saturating_sub(r.start.max(cover.start))
+            })
+            .sum();
+        assert!(read <= CHUNK, "the cover read: {read} bytes");
+        let (whole, _) = played(src, 4096, 512);
+        assert_eq!(out, whole.len() / 2, "the song whole");
     }
 
     #[test]
