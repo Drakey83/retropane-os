@@ -194,6 +194,12 @@ pub fn twiddles_any(big: usize, tw: &mut [i32]) {
     }
 }
 
+/// e^(-2 pi i / 3)'s sine and e^(-2 pi i / 5), e^(-4 pi i / 5) in Q31:
+/// the radix-3 and radix-5 butterflies' constants.
+const SIN_3: (i64, i64) = (0, -1859775393);
+const ROOT_5A: (i64, i64) = (663608942, -2042378317);
+const ROOT_5B: (i64, i64) = (-1737350766, -1262259218);
+
 /// `a x w` for complex `a` and a twiddle `w` (cos, -sin in Q31).
 #[inline]
 fn cmul(ar: i32, ai: i32, wr: i32, wi: i32) -> (i32, i32) {
@@ -309,32 +315,92 @@ fn fft_work(
                 put(out, 3, (s5.0 - s4.1, s5.1 + s4.0));
             }
         }
-        _ => {
-            let sh = if p == 5 { 3 } else { 2 };
-            let big = s0 * fac.iter().map(|f| f.0).product::<usize>() * fstride;
-            let mut scratch = [(0i32, 0i32); 5];
+        3 => {
+            // the stage's twiddles once, then the 3-point DFT by its
+            // symmetry: one constant times the difference (kiss_fft's
+            // bfly3), not six complex multiplies; sums in Q31 products,
+            // a quarter at the end as before
+            let (_, si) = SIN_3;
             for u in 0..m {
-                for (q, s) in scratch.iter_mut().enumerate().take(p) {
-                    *s = (out[2 * (u + q * m)], out[2 * (u + q * m) + 1]);
-                }
-                for q1 in 0..p {
-                    let k = u + q1 * m;
-                    let (mut re, mut im) = (i64::from(scratch[0].0), i64::from(scratch[0].1));
-                    let mut twidx = 0;
-                    for s in scratch.iter().take(p).skip(1) {
-                        twidx += ts * k;
-                        if twidx >= big {
-                            twidx -= big;
-                        }
-                        let (wr, wi) = w(twidx);
-                        let (tr, ti) = cmul(s.0, s.1, wr, wi);
-                        re += i64::from(tr);
-                        im += i64::from(ti);
-                    }
-                    let half = 1i64 << (sh - 1);
-                    out[2 * k] = ((re + half) >> sh) as i32;
-                    out[2 * k + 1] = ((im + half) >> sh) as i32;
-                }
+                let a0 = (out[2 * u], out[2 * u + 1]);
+                let a1 = cmul(
+                    out[2 * (u + m)],
+                    out[2 * (u + m) + 1],
+                    w(u * ts).0,
+                    w(u * ts).1,
+                );
+                let a2 = cmul(
+                    out[2 * (u + 2 * m)],
+                    out[2 * (u + 2 * m) + 1],
+                    w(2 * u * ts).0,
+                    w(2 * u * ts).1,
+                );
+                let (s3r, s3i) = (
+                    i64::from(a1.0) + i64::from(a2.0),
+                    i64::from(a1.1) + i64::from(a2.1),
+                );
+                let (dr, di) = (
+                    i64::from(a1.0) - i64::from(a2.0),
+                    i64::from(a1.1) - i64::from(a2.1),
+                );
+                let (a0r, a0i) = (i64::from(a0.0) << 31, i64::from(a0.1) << 31);
+                let (mr, mi) = (a0r - (s3r << 30), a0i - (s3i << 30));
+                let (sdr, sdi) = (dr * si, di * si);
+                let fin = |v: i64| ((v + (1 << 32)) >> 33) as i32;
+                out[2 * u] = fin(a0r + (s3r << 31));
+                out[2 * u + 1] = fin(a0i + (s3i << 31));
+                out[2 * (u + m)] = fin(mr - sdi);
+                out[2 * (u + m) + 1] = fin(mi + sdr);
+                out[2 * (u + 2 * m)] = fin(mr + sdi);
+                out[2 * (u + 2 * m) + 1] = fin(mi - sdr);
+            }
+        }
+        _ => {
+            // the 5-point DFT the same way (kiss_fft's bfly5): four
+            // twiddles, then eight constant products, where the plain
+            // sum took twenty complex multiplies; an eighth at the end
+            let ((yar, yai), (ybr, ybi)) = (ROOT_5A, ROOT_5B);
+            for u in 0..m {
+                let s0 = (out[2 * u], out[2 * u + 1]);
+                // q u ts stays below the table's size (u below m)
+                let t = |q: usize, o: &[i32]| {
+                    let k = q * u * ts;
+                    cmul(o[2 * (u + q * m)], o[2 * (u + q * m) + 1], w(k).0, w(k).1)
+                };
+                let (s1, s2, s3, s4) = (t(1, out), t(2, out), t(3, out), t(4, out));
+                let add = |a: (i32, i32), b: (i32, i32)| {
+                    (
+                        i64::from(a.0) + i64::from(b.0),
+                        i64::from(a.1) + i64::from(b.1),
+                    )
+                };
+                let sub = |a: (i32, i32), b: (i32, i32)| {
+                    (
+                        i64::from(a.0) - i64::from(b.0),
+                        i64::from(a.1) - i64::from(b.1),
+                    )
+                };
+                let (s7, s10, s8, s9) = (add(s1, s4), sub(s1, s4), add(s2, s3), sub(s2, s3));
+                let (z0r, z0i) = (i64::from(s0.0) << 31, i64::from(s0.1) << 31);
+                let s5 = (z0r + s7.0 * yar + s8.0 * ybr, z0i + s7.1 * yar + s8.1 * ybr);
+                let s6 = (s10.1 * yai + s9.1 * ybi, -(s10.0 * yai + s9.0 * ybi));
+                let s11 = (z0r + s7.0 * ybr + s8.0 * yar, z0i + s7.1 * ybr + s8.1 * yar);
+                let s12 = (-s10.1 * ybi + s9.1 * yai, s10.0 * ybi - s9.0 * yai);
+                let fin = |v: i64| ((v + (1 << 33)) >> 34) as i32;
+                let put = |o: &mut [i32], q: usize, re: i64, im: i64| {
+                    o[2 * (u + q * m)] = fin(re);
+                    o[2 * (u + q * m) + 1] = fin(im);
+                };
+                put(
+                    out,
+                    0,
+                    z0r + ((s7.0 + s8.0) << 31),
+                    z0i + ((s7.1 + s8.1) << 31),
+                );
+                put(out, 1, s5.0 - s6.0, s5.1 - s6.1);
+                put(out, 4, s5.0 + s6.0, s5.1 + s6.1);
+                put(out, 2, s11.0 + s12.0, s11.1 + s12.1);
+                put(out, 3, s11.0 - s12.0, s11.1 - s12.1);
             }
         }
     }
