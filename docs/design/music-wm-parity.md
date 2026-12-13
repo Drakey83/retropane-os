@@ -155,6 +155,6 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | ReplayGain | sheet | pending | |
 | Sleep timer | sheet | built | shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Equalizer and the speaker's loudness curve | sheet | pending | |
-| Search by typing | sheet | pending | |
+| Search by typing | sheet | built | apps/home/src/music_app.rs, apps/home/src/lib.rs |
 | Resume where it left off | sheet | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | A test song in every format on each kit | owner 2026-12-13 | built | xtask/src/osbuild.rs |

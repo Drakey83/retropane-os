@@ -798,7 +798,8 @@ impl Pages {
             (None, Tab::Genres) => self.genres_page(f, cx, top),
         };
         f.push(Cmd::Clip { r: outer });
-        if tab == Tab::Songs && self.detail.is_none() {
+        // the letters only over the whole list (a search's matches are few)
+        if tab == Tab::Songs && self.detail.is_none() && self.query_n == 0 {
             self.letter_rail(f, cx);
         }
         // the foot tabs on their own black glass (fixed on the screen, in
@@ -1097,6 +1098,70 @@ impl Pages {
         if self.lib.got != Got::Yes {
             return self.reading(f, cx, top, y0);
         }
+        // the search (R763: today's players find a song by typing; Windows
+        // Mobile had only its lists): its field, then the songs whose title,
+        // artist, album or genre holds what is typed
+        let field = Rect::new(MARGIN, y0, WIDE, 44);
+        let qcopy = self.query;
+        let q = &qcopy[..self.query_n];
+        let mut shown = [0u8; 64];
+        let words: &[u8] = if q.is_empty() {
+            b"Search songs, artists, albums"
+        } else {
+            let k = super::join(&mut shown, &[q, if self.searching { b"_" } else { b"" }]);
+            &shown[..k]
+        };
+        self.spot_at(field, Hit::Search);
+        if let Some(s) = self.screen(field) {
+            kit::key(
+                f,
+                cx,
+                s,
+                if self.searching {
+                    KeyState::On
+                } else {
+                    self.state(Hit::Search)
+                },
+            );
+        }
+        Self::fitted(
+            f,
+            top,
+            field.x + 14,
+            field.y + 28,
+            cx.fonts.ui,
+            if q.is_empty() {
+                DIM
+            } else {
+                kit::painted(cx, super::FOCUS)
+            },
+            words,
+            field.w - 28,
+        );
+        let y0 = field.bottom() + 8;
+        if !q.is_empty() {
+            let mut found = [0u8; FILES];
+            let n = self.searched(&mut found);
+            let g = Rect::new(MARGIN, y0, WIDE, n as u16 * ROW + 8);
+            self.panel(f, cx, g);
+            if n == 0 {
+                Self::text(
+                    f,
+                    top,
+                    g.x + 14,
+                    g.y + 30,
+                    cx.fonts.ui,
+                    DIM,
+                    b"No songs match",
+                );
+                return g.bottom() + 40;
+            }
+            for (i, &s) in found[..n].iter().enumerate() {
+                let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
+                self.song_row(f, cx, row, s, Hit::Song(s), false);
+            }
+            return g.bottom() + 8;
+        }
         let wide = WIDE - RAIL_W - 4;
         let tall = self.songs_tall();
         let g = Rect::new(MARGIN, y0, wide, tall);
@@ -1116,6 +1181,33 @@ impl Pages {
             k = end;
         }
         g.bottom() + 8
+    }
+
+    /// The songs (by title) matching the search: its words in the title,
+    /// the artist, the album or the genre, case ignored; how many.
+    pub(crate) fn searched(&self, out: &mut [u8; FILES]) -> usize {
+        let q = &self.query[..self.query_n];
+        let holds = |hay: &[u8]| {
+            !q.is_empty()
+                && hay.len() >= q.len()
+                && hay.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
+        };
+        let mut n = 0;
+        for &s in &self.lib.by_title[..usize::from(self.lib.n)] {
+            let x = &self.lib.songs[usize::from(s)];
+            fn name(g: &[Group], k: u8) -> &[u8] {
+                g.get(usize::from(k)).map_or(&b""[..], |g| g.name.get())
+            }
+            if holds(x.title.get())
+                || holds(name(&self.lib.artists, x.artist))
+                || holds(name(&self.lib.albums, x.album))
+                || holds(name(&self.lib.genres, x.genre))
+            {
+                out[n] = s;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// The letter of song `k` of the title order, and where its group ends.
@@ -1500,6 +1592,7 @@ impl Pages {
             Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
             Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
+            None if self.query_n > 0 => self.searched(&mut songs),
             None => {
                 let n = usize::from(self.lib.n);
                 songs[..n].copy_from_slice(&self.lib.by_title[..n]);
@@ -1578,6 +1671,10 @@ impl Pages {
                 self.detail = Some(Detail::Artist(a));
                 self.list.top();
                 self.fsel = None;
+                Reply::Redraw
+            }
+            Hit::Search => {
+                self.searching = true;
                 Reply::Redraw
             }
             Hit::Genre(g) => {

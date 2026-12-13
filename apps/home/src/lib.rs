@@ -223,6 +223,8 @@ pub enum Hit {
     Artist(u8),
     /// A genre in Genres (R763).
     Genre(u8),
+    /// Songs' search field (R763).
+    Search,
     /// The letter rail's letter.
     Letter(u8),
     /// An album's or an artist's Play.
@@ -736,6 +738,9 @@ macro_rules! pages_start {
             ratings: [(0, 0); music_app::RATED],
             ratings_read: false,
             rating_row: None,
+            query: [0; 24],
+            query_n: 0,
+            searching: false,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -889,6 +894,10 @@ pub struct Pages {
     ratings: [(u32, u8); music_app::RATED],
     ratings_read: bool,
     rating_row: Option<(Rect, u8)>,
+    /// R763's search: what is typed, and whether the keyboard is up.
+    query: [u8; 24],
+    query_n: usize,
+    searching: bool,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -3422,6 +3431,11 @@ impl Program for Pages {
         PAGES[usize::from(self.page)]
     }
 
+    fn keyboard(&self) -> Option<rp_app::Field> {
+        (self.searching && self.app == Some(music_app::Tab::Songs) && self.detail.is_none())
+            .then_some(rp_app::Field::Line)
+    }
+
     fn softkeys(&self) -> (&'static str, &'static str) {
         if self.alone && self.mpage.is_some() {
             return ("Back", "");
@@ -3500,6 +3514,27 @@ impl Program for Pages {
             && let Some(r) = self.music_alone_event(e, cx)
         {
             return r;
+        }
+        // the search being typed (R763)
+        if self.searching {
+            match e {
+                Event::Char(c) if self.query_n < self.query.len() => {
+                    self.query[self.query_n] = c;
+                    self.query_n += 1;
+                    self.list.top();
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    self.query_n = self.query_n.saturating_sub(1);
+                    self.list.top();
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.searching = false;
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
         }
         if self.opening.is_some() && self.settle_opening(cx.ms) {
             // the app opening or closing: every frame until it has, and on

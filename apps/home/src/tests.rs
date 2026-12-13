@@ -2141,3 +2141,51 @@ fn a_song_s_rating_is_set_and_kept() {
     assert_eq!(q.rating(1), 4);
     assert_eq!(q.rating(0), 0);
 }
+
+/// R763: Songs' search: a tap on its field brings the keyboard; what is
+/// typed keeps the songs whose title, artist, album or genre hold it; a
+/// match tapped plays the matches as the queue; Done puts the keyboard
+/// away with the matches kept.
+#[test]
+fn songs_search_finds_by_any_word() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.lib.take(b"0|Enjoy the Silence|Depeche|Violator|1|60|Synthpop\n1|Blue Monday|New Order|Power|2|61|Dance\n2|Halo|Depeche|Violator|3|62|Synthpop\n");
+    p.app_tab(Tab::Songs);
+    draw(&mut p);
+    assert!(p.keyboard().is_none());
+    let r = p.spot(Hit::Search).expect("the field");
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    for c in b"depe" {
+        p.event(Event::Char(*c), &cx);
+    }
+    let t = texts(&draw(&mut p));
+    assert!(
+        t.contains(&b"Enjoy the Silence".to_vec()) && t.contains(&b"Halo".to_vec()),
+        "{t:?}"
+    );
+    assert!(!t.contains(&b"Blue Monday".to_vec()), "{t:?}");
+    assert!(
+        !t.contains(&b"Z".to_vec()),
+        "no letter rail over the matches: {t:?}"
+    );
+    p.event(Event::Done, &cx);
+    assert!(p.keyboard().is_none());
+    let r = p.spot(Hit::Song(2)).unwrap();
+    tap(&mut p, r.x + 30, r.y + r.h / 2);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDQUEUE");
+    assert_eq!(p.qn, 2, "the two matches");
+    // typed again: nothing matches
+    let r = p.spot(Hit::Search).unwrap();
+    tap(&mut p, r.x + 20, r.y + 20);
+    for _ in 0..4 {
+        p.event(Event::Delete, &cx);
+    }
+    for c in b"zzz" {
+        p.event(Event::Char(*c), &cx);
+    }
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"No songs match".to_vec()), "{t:?}");
+}
