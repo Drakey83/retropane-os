@@ -75,8 +75,9 @@ impl<'a> Bits<'a> {
         }
     }
 
-    /// Bytes into the register while it has room for one.
-    #[inline]
+    /// Bytes into the register while it has room for one (out of line:
+    /// the reads that call it are many, its loop once).
+    #[inline(never)]
     fn fill(&mut self) {
         while self.have <= 56 {
             while self.p < self.parts.len() && self.i >= self.parts[self.p].len() {

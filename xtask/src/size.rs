@@ -1225,7 +1225,13 @@ pub const BUDGETS: &[Budget] = &[
         // (its pitch search, a 24th-order Levinson, the LPC filters), each
         // stage out of line and its sums in 64 bits where 128 were not
         // needed (18.9 KB first, 15.4 KB kept); 2,108,428 B measured.
-        max_load: 2060 * 1024,
+        // 2064 KiB on 2026-12-13 (CPU C6, Claude's call, the owner's
+        // delegation 2026-11-30): the codecs' speed-ups measured on the
+        // X51v (SBR's banks by DCT-IVs, HE-AAC 20.5% faster; rp-mdct's
+        // radix-3 and -5 butterflies, Opus 11%; Vorbis' register bit
+        // reader, its refill out of line: 29 KB inlined first, 4.7 KB
+        // kept) and the standby clock's codec rule; 2,113,116 B measured.
+        max_load: 2064 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
