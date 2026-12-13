@@ -1108,7 +1108,9 @@ impl Drop for Frame {
             // A test drawing one fails (the apps' and the shell's tests turn
             // the feature on); a frame dropped while a test already fails
             // only says so.
-            if std::thread::panicking() {
+            // RP_FILL_AUDIT_LIST lists every one a run meets (a sweep
+            // fixing the class at once) where a test stops at the first
+            if std::thread::panicking() || std::env::var_os("RP_FILL_AUDIT_LIST").is_some() {
                 std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}");
             } else {
                 panic!(

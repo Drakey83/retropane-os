@@ -292,14 +292,14 @@ impl Shell {
         }
         // The reminders waiting.
         let y = s.y + 232 + if rec { super::recorder::ROW_H } else { 0 };
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(s.x + 20, y, s.w - 40, 1),
             color: DIM,
         });
         f.text(s.x + 22, y + 26, label, FOCUS, b"REMINDERS");
         self.shade_reminders(f, s.x + 22, y + 56, s.w - 44, ui, label);
         // The grip.
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(s.x + (s.w - 56) / 2, s.y + s.h - 12, 56, 4),
             color: DIM,
         });
