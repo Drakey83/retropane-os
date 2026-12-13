@@ -552,6 +552,218 @@ struct Pic {
     /// Its plain bytes' count, and where the last piece served began.
     len: u32,
     mark: Cursor,
+    /// An Ogg song's cover (R760): base64 in its comment packet.
+    ogg: Option<OggPic>,
+}
+
+/// An Ogg song's cover as it lies (R760): a `METADATA_BLOCK_PICTURE`
+/// comment, FLAC's picture block in base64, inside the comment packet,
+/// which runs over pages. Decoded byte `i` is in the text's four
+/// characters from `4 * (i / 3)`, so any piece is reached directly; the
+/// page last read is kept, so pieces asked in order cost a page header
+/// each, never a walk from the start.
+#[derive(Clone, Copy)]
+struct OggPic {
+    serial: u32,
+    /// The packet's first page's header.
+    first: u64,
+    /// The text's first character (the packet's place), and the decoded
+    /// bytes of the block before the picture's.
+    text: u64,
+    skip: u32,
+    mark: PageMark,
+}
+
+/// The page an Ogg packet was last read from: its body's place in the
+/// file, the packet's place where that body starts, the packet's bytes on
+/// it, and the next page's header.
+#[derive(Clone, Copy, Default)]
+struct PageMark {
+    body: u64,
+    pk: u64,
+    len: u32,
+    next: u64,
+}
+
+impl OggPic {
+    /// The packet's bytes from `pos` into `out`: how many (short at the
+    /// file's end or a page that isn't one).
+    fn packet(
+        &mut self,
+        read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
+        mut pos: u64,
+        out: &mut [u8],
+    ) -> usize {
+        use rp_vorbis::ogg;
+        if self.mark.next == 0 || pos < self.mark.pk {
+            // from the start: an empty page before the first
+            self.mark = PageMark {
+                next: self.first,
+                ..PageMark::default()
+            };
+        }
+        let mut got = 0;
+        let mut pages = 0;
+        while got < out.len() {
+            let end = self.mark.pk + u64::from(self.mark.len);
+            if pos >= end {
+                pages += 1;
+                if pages > 4096 {
+                    break;
+                }
+                let mut h = [0u8; 27 + 255];
+                let at = self.mark.next;
+                let n = read(at, &mut h);
+                let Some(p) = ogg::page(&h[..n]) else {
+                    break;
+                };
+                self.mark.next = at + (p.head + p.body) as u64;
+                if p.serial != self.serial {
+                    continue;
+                }
+                let mut len = 0u32;
+                for &l in ogg::lacing(&h[..n]) {
+                    len += u32::from(l);
+                    if l < 255 {
+                        break;
+                    }
+                }
+                self.mark.pk = end;
+                self.mark.body = at + p.head as u64;
+                self.mark.len = len;
+                continue;
+            }
+            let k = ((end - pos) as usize).min(out.len() - got);
+            let r = read(
+                self.mark.body + (pos - self.mark.pk),
+                &mut out[got..got + k],
+            );
+            if r == 0 {
+                break;
+            }
+            got += r;
+            pos += r as u64;
+        }
+        got
+    }
+
+    /// The picture block's decoded bytes from `i` into `out`: how many
+    /// (short where the text ends or isn't base64).
+    fn bytes(
+        &mut self,
+        read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
+        i: u64,
+        out: &mut [u8],
+    ) -> usize {
+        fn val(c: u8) -> Option<u32> {
+            Some(u32::from(match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            }))
+        }
+        let mut chars = [0u8; 512];
+        let mut n = 0;
+        while n < out.len() {
+            let at = i + n as u64;
+            let within = (at % 3) as usize;
+            let groups = (out.len() - n + within).div_ceil(3).min(chars.len() / 4);
+            let got = self.packet(read, self.text + 4 * (at / 3), &mut chars[..4 * groups]) / 4;
+            if got == 0 {
+                break;
+            }
+            for q in 0..got {
+                let c = &chars[4 * q..4 * q + 4];
+                let (Some(a), Some(b)) = (val(c[0]), val(c[1])) else {
+                    return n;
+                };
+                let (x, y) = (val(c[2]), val(c[3]));
+                let w = a << 18 | b << 12 | x.unwrap_or(0) << 6 | y.unwrap_or(0);
+                // "=" ends the text: one or two bytes in its group
+                let valid = 1 + usize::from(x.is_some()) + usize::from(x.is_some() && y.is_some());
+                for k in if q == 0 { within } else { 0 }..valid {
+                    if n == out.len() {
+                        return n;
+                    }
+                    out[n] = (w >> (16 - 8 * k)) as u8;
+                    n += 1;
+                }
+                if valid < 3 {
+                    return n;
+                }
+            }
+        }
+        n
+    }
+}
+
+/// An Ogg song's own cover (R760): its `METADATA_BLOCK_PICTURE` comments
+/// read for their picture blocks (the front cover, else the first), the
+/// picture's length and what it is; none for any other file.
+fn ogg_cover(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<(OggPic, u32, Kind)> {
+    const KEY: &[u8] = b"METADATA_BLOCK_PICTURE=";
+    let pk = OggPacket::second(read)?;
+    let mut magic = [0u8; 8];
+    pk.read(read, 0, &mut magic);
+    let mut c = match &magic {
+        b"OpusTags" => 8u64,
+        m if &m[..7] == b"\x03vorbis" => 7,
+        _ => return None,
+    };
+    let word = |pk: &OggPacket, read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64| {
+        let mut b = [0u8; 4];
+        (pk.read(read, at, &mut b) == 4).then(|| u32::from_le_bytes(b))
+    };
+    c += 4 + u64::from(word(&pk, read, c)?);
+    let count = word(&pk, read, c)?.min(512);
+    c += 4;
+    let mut best: Option<(OggPic, u32, Kind)> = None;
+    for _ in 0..count {
+        let n = word(&pk, read, c)?;
+        let mut key = [0u8; KEY.len()];
+        let k = pk.read(read, c + 4, &mut key[..(n as usize).min(KEY.len())]);
+        if k == KEY.len() && key.eq_ignore_ascii_case(KEY) {
+            let text_len = u64::from(n) - KEY.len() as u64;
+            let mut o = OggPic {
+                serial: pk.serial,
+                first: pk.first,
+                text: c + 4 + KEY.len() as u64,
+                skip: 0,
+                mark: PageMark::default(),
+            };
+            let be = |o: &mut OggPic, read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64| {
+                let mut b = [0u8; 4];
+                (o.bytes(read, at, &mut b) == 4).then(|| u32::from_be_bytes(b))
+            };
+            // type, MIME, description, four words of size, then data
+            if let (Some(ptype), Some(mime)) = (be(&mut o, read, 0), be(&mut o, read, 4))
+                && mime <= 256
+                && let Some(desc) = be(&mut o, read, 8 + u64::from(mime))
+                && desc <= 65_536
+            {
+                let at = 8 + u64::from(mime) + 4 + u64::from(desc) + 16;
+                let mut m = [0u8; 4];
+                if let Some(len) = be(&mut o, read, at)
+                    && 4 * (at + 4 + u64::from(len)).div_ceil(3) <= text_len + 3
+                    && o.bytes(read, at + 4, &mut m) == 4
+                    && let Some(kind) = rp_mp3::id3::kind_of(&m)
+                    && (best.is_none() || ptype == 3)
+                {
+                    o.skip = (at + 4) as u32;
+                    o.mark = PageMark::default();
+                    best = Some((o, len, kind));
+                    if ptype == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        c += 4 + u64::from(n);
+    }
+    best
 }
 
 /// A song as its page shows it (R749): its own words, and its cover if
@@ -673,6 +885,9 @@ fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
 struct OggPacket {
     runs: [(u64, u32); 32],
     n: usize,
+    /// The stream's serial, and the packet's first page's header.
+    serial: u32,
+    first: u64,
 }
 
 impl OggPacket {
@@ -687,6 +902,8 @@ impl OggPacket {
         let mut pk = OggPacket {
             runs: [(0, 0); 32],
             n: 0,
+            serial: first.serial,
+            first: 0,
         };
         while pk.n < pk.runs.len() {
             let n = read(at, &mut h);
@@ -703,6 +920,9 @@ impl OggPacket {
                     ended = true;
                     break;
                 }
+            }
+            if pk.n == 0 {
+                pk.first = at;
             }
             pk.runs[pk.n] = (at + p.head as u64, len);
             pk.n += 1;
@@ -1369,7 +1589,24 @@ pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, 
         kept: false,
         len: c.len,
         mark: Cursor::default(),
+        ogg: None,
     });
+    if pic.is_none()
+        && let Some((o, len, kind)) =
+            ogg_cover(&mut |at, out| part(&mut *card, start, &file, at, out).unwrap_or(0))
+    {
+        pic = Some(Pic {
+            file,
+            at: 0,
+            raw: len,
+            unsync: false,
+            kind,
+            kept: false,
+            len,
+            mark: Cursor::default(),
+            ogg: Some(o),
+        });
+    }
     if let Some(p) = pic.as_mut().filter(|p| p.unsync) {
         // The plain bytes counted once, so the reader knows its end.
         let (mut at, mut ff, mut plain) = (0u32, false, 0u32);
@@ -1435,6 +1672,7 @@ pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, 
                     kept: true,
                     len: size as u32,
                     mark: Cursor::default(),
+                    ogg: None,
                 });
             }
         }
@@ -1517,6 +1755,7 @@ fn folder_pic<D: BlockDevice>(
         kept: false,
         len: size as u32,
         mark: Cursor::default(),
+        ogg: None,
     }))
 }
 
@@ -1542,6 +1781,16 @@ pub fn cover_piece<D: BlockDevice>(
     };
     *size = pic.len.to_le_bytes();
     let room = (pic.len.saturating_sub(offset) as usize).min(data.len());
+    if let Some(o) = pic.ogg.as_mut() {
+        let file = pic.file;
+        let at = u64::from(o.skip) + u64::from(offset);
+        let n = o.bytes(
+            &mut |p, out| part(&mut *card, start, &file, p, out).unwrap_or(0),
+            at,
+            &mut data[..room],
+        );
+        return Ok(4 + n);
+    }
     if !pic.unsync {
         let n = part(
             &mut *card,
@@ -1909,6 +2158,70 @@ mod tests {
             Err("no cover")
         );
         assert!(song(&mut card, start, 3).is_err());
+    }
+
+    /// R760: an Ogg Vorbis or Opus song's own cover, base64 in its
+    /// comment packet over several pages (tools/music/
+    /// make_ogg_cover_fixtures.py; FFmpeg's reader proved the files): the
+    /// front cover chosen over the back before it, read whole in any
+    /// pieces, asked again from inside the last or from before it.
+    #[test]
+    fn an_ogg_song_s_cover_is_read_from_its_comments() {
+        let vorbis = include_bytes!("../../../kernel/vorbis/data/cover.ogg");
+        let opus = include_bytes!("../../../kernel/opus/data/cover.opus");
+        let front = include_bytes!("../../../kernel/vorbis/data/cover-front.jpg");
+        let bare = include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg");
+        let (mut card, start) = card_of(&[("A.OGG", vorbis), ("B.OPUS", opus), ("C.OGG", bare)]);
+        let mut covered = 0;
+        for n in 0..3 {
+            let mut s = song(&mut card, start, n).unwrap();
+            let name = &s.file.path[..s.file.len];
+            if name.ends_with(b"C.OGG") {
+                assert!(s.cover().is_none(), "a song with no picture has no cover");
+                continue;
+            }
+            covered += 1;
+            assert_eq!(s.cover(), Some((front.len() as u32, Kind::Jpeg, false)));
+            for (step, back) in [(8192, 0), (500, 0), (700, 123), (512, 511), (1, 0)] {
+                assert!(
+                    cover_of(&mut card, start, &mut s, step, back) == front,
+                    "song {n}, {step}/{back}"
+                );
+            }
+            let mut buf = [0u8; 4 + 64];
+            cover_piece(&mut card, start, &mut s, 6000, &mut buf).unwrap();
+            cover_piece(&mut card, start, &mut s, 10, &mut buf).unwrap();
+            assert_eq!(&buf[4..], &front[10..74]);
+            let end = front.len() as u32;
+            assert_eq!(cover_piece(&mut card, start, &mut s, end, &mut buf), Ok(4));
+        }
+        assert_eq!(covered, 2);
+    }
+
+    /// A damaged Ogg cover (its text cut, its block's lengths lying) gives
+    /// no cover or a short one, never a hang or a panic.
+    #[test]
+    fn a_broken_ogg_cover_never_hangs() {
+        let vorbis = include_bytes!("../../../kernel/vorbis/data/cover.ogg");
+        for cut in (0..vorbis.len()).step_by(211) {
+            let (mut card, start) = card_of(&[("A.OGG", &vorbis[..cut])]);
+            if let Ok(mut s) = song(&mut card, start, 0)
+                && s.cover().is_some()
+            {
+                let _ = cover_of(&mut card, start, &mut s, 4096, 0);
+            }
+        }
+        let mut junk = vorbis.to_vec();
+        for k in (60..junk.len().min(12_000)).step_by(97) {
+            junk[k] ^= 0x5A;
+            let (mut card, start) = card_of(&[("A.OGG", &junk)]);
+            if let Ok(mut s) = song(&mut card, start, 0)
+                && s.cover().is_some()
+            {
+                let _ = cover_of(&mut card, start, &mut s, 4096, 0);
+            }
+            junk[k] ^= 0x5A;
+        }
     }
 
     /// R749: songs in the Music folder and in its album folders are

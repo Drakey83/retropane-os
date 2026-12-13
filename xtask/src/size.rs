@@ -1199,8 +1199,11 @@ pub const BUDGETS: &[Budget] = &[
         // unchanged); 2,015,948 B measured (+36.1 KB). 1978 KiB the same
         // night (R759, Claude's call): Apple Lossless (rp-alac, decoded in
         // place in the shared block; the M4A walk's ALAC entry and frame
-        // length); 2,024,468 B measured (+8.5 KB).
-        max_load: 1978 * 1024,
+        // length); 2,024,468 B measured (+8.5 KB). 1984 KiB the same
+        // night (R760, Claude's call): Ogg songs' covers (the comment
+        // packet walked page by page, base64 decoded straight from it a
+        // piece at a time); 2,030,776 B measured (+6.3 KB).
+        max_load: 1984 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
