@@ -20,7 +20,9 @@
 //! - **Ours:** the decoder already has the sound's 32 bands every 26 ms
 //!   (the MP3's own subbands, before synthesis), so the meters cost no
 //!   FFT at all: bars with falling peak caps at 60 fps from numbers the
-//!   decoder made anyway. The record's ring is the song's progress. One
+//!   decoder made anyway. The record's ring is the song's progress; the
+//!   record is black vinyl with the song's cover as its label, and turns
+//!   (the owner, 2026-12-12: album covers, a turning record). One
 //!   player state feeds the page, the Classic widget and the bars' note.
 
 use std::sync::OnceLock;
@@ -43,6 +45,10 @@ const ALBUM: &[u8] = b"Power, Corruption & Lies";
 const LIVE: &[u8] = b"Playing to the A50 headset, 12 songs";
 /// The song's place: 102 s of 449.
 const PART: u16 = 58;
+/// The frames of the record's turn drawn for the moving picture.
+const TURN_FRAMES: u16 = 18;
+/// The frames of A2's film (80 ms each).
+const FILM_FRAMES: u16 = 30;
 
 /// The sound's 32 bands as the decoder has them at one moment (a made-up
 /// moment: bass heavy, a voice's hump, air falling away), of 100.
@@ -118,53 +124,211 @@ fn picture(size: u16, paint: impl FnOnce(&mut [Argb])) -> &'static Image {
     }))
 }
 
-/// The record: a gloss disc in the song's own color (`kit::colour_of` its
-/// name, as a contact's avatar is colored), a darker label at its middle,
-/// and round it the song's progress as the kit's ring gauge.
-fn record(f: &mut Frame, cx: &Ctx, x: u16, y: u16, size: u16) {
-    static PICS: OnceLock<Vec<(u16, bool, [&'static Image; 3])>> = OnceLock::new();
-    let light = cx.look.light;
-    let pics = PICS.get_or_init(|| {
-        let mut all = Vec::new();
-        for size in [64u16, 96, 184] {
-            for light in [false, true] {
-                let thick = (size / 16).max(4);
-                let inner = size - 2 * thick - 8;
-                let hub = inner / 3;
-                let track = if light { 0x3040_5068 } else { 0x38F0_F2F4 };
-                all.push((
-                    size,
-                    light,
-                    [
-                        picture(size, |px| {
-                            kit::paint_ring(px, size, thick, PART, 0xFF7F_D0FF, track);
-                        }),
-                        picture(inner, |px| {
-                            kit::paint_gloss_disc(px, inner, kit::colour_of(TITLE));
-                        }),
-                        picture(hub, |px| kit::paint_gloss_disc(px, hub, 0xFF1C_2228)),
-                    ],
-                ));
+thread_local! {
+    /// How far the record has turned, in degrees (the turn's frames set it).
+    static TURNED: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    /// How far the record is out of its sleeve (0 to 100).
+    static OUT: std::cell::Cell<u16> = const { std::cell::Cell::new(100) };
+    /// How far the needle has come onto the record (0: at rest beside it).
+    static ARM: std::cell::Cell<u16> = const { std::cell::Cell::new(100) };
+    /// The song has no cover yet: the made sleeve, and the row to find one.
+    static BLANK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Which of A2's treatments is drawn (`STYLES`' number).
+    static STYLE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// The moving picture's frame (the meters' bounce).
+    static STEP: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+/// A made album cover's color at (`u`, `v`), each 0 to 1: a dusk sky, a
+/// low sun cut by three bands, water under it. Drawn here so no real
+/// album's picture is in the repository; on the X51v the cover is the
+/// song's own (the JPEG inside the MP3's tag, or `cover.jpg` beside it,
+/// through the picture reader Settings' wallpapers already use).
+fn cover_rgb(u: f32, v: f32) -> [f32; 3] {
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let sky = if v < 0.45 {
+        mix([0.09, 0.10, 0.32], [0.62, 0.18, 0.52], v / 0.45)
+    } else {
+        mix([0.62, 0.18, 0.52], [1.0, 0.56, 0.20], (v - 0.45) / 0.23)
+    };
+    if v > 0.68 {
+        // water: the sky darker, the sun's road down its middle
+        let depth = (v - 0.68) / 0.32;
+        let road = (1.0 - (u - 0.5).abs() * (7.0 - 4.0 * depth)).max(0.0);
+        let ripple = ((v * 90.0).sin() * 0.5 + 0.5) * road;
+        return mix([0.10, 0.08, 0.26], [1.0, 0.72, 0.36], ripple * 0.8);
+    }
+    let (dx, dy) = (u - 0.5, v - 0.50);
+    let d = (dx * dx + dy * dy).sqrt();
+    let band = v > 0.44 && ((v - 0.44) * 16.0).fract() < 0.34;
+    if d < 0.25 && !band {
+        return mix([1.0, 0.93, 0.62], [1.0, 0.50, 0.30], (v - 0.25) / 0.43);
+    }
+    mix(sky, [1.0, 0.80, 0.50], (0.34 - d) * 1.6)
+}
+
+fn pack(c: [f32; 4]) -> Argb {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    b(c[3]) << 24 | b(c[0]) << 16 | b(c[1]) << 8 | b(c[2])
+}
+
+/// The cover square, `size` a side, a dark hairline round it.
+fn cover(size: u16) -> &'static Image {
+    static PICS: OnceLock<std::sync::Mutex<Vec<&'static Image>>> = OnceLock::new();
+    let mut pics = PICS.get_or_init(Default::default).lock().expect("covers");
+    if let Some(p) = pics.iter().find(|p| p.w == size) {
+        return p;
+    }
+    let n = usize::from(size);
+    let img = picture(size, |px| {
+        for y in 0..n {
+            for x in 0..n {
+                let edge = x == 0 || y == 0 || x == n - 1 || y == n - 1;
+                let mut c = [0.0f32; 3];
+                for k in 0..4 {
+                    let (sx, sy) = ((k % 2) as f32 * 0.5 + 0.25, (k / 2) as f32 * 0.5 + 0.25);
+                    let rgb = cover_rgb((x as f32 + sx) / n as f32, (y as f32 + sy) / n as f32);
+                    for i in 0..3 {
+                        c[i] += rgb[i] / 4.0;
+                    }
+                }
+                let k = if edge { 0.45 } else { 1.0 };
+                px[y * n + x] = pack([c[0] * k, c[1] * k, c[2] * k, 1.0]);
             }
         }
-        all
     });
-    let (_, _, [ring, disc, hub]) = pics
-        .iter()
-        .find(|(s, l, _)| *s == size && *l == light)
-        .expect("a record's size");
+    pics.push(img);
+    img
+}
+
+/// The record's color at (`dx`, `dy`) from its middle (1 at its rim),
+/// `half` its radius in pixels, turned `deg` degrees.
+fn vinyl_rgba(dx: f32, dy: f32, half: f32, deg: u16) -> [f32; 4] {
+    const LABEL: f32 = 0.40;
+    let (sin, cos) = f32::from(deg).to_radians().sin_cos();
+    let r = (dx * dx + dy * dy).sqrt();
+    if r > 1.0 {
+        return [0.0; 4];
+    }
+    if r < 0.035 {
+        return [0.05, 0.06, 0.07, 1.0];
+    }
+    if r < LABEL {
+        // the label: the cover, turned
+        let (rx, ry) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+        let c = cover_rgb(0.5 + rx / (2.0 * LABEL), 0.5 + ry / (2.0 * LABEL));
+        // pressed a little into the vinyl: darker at its rim
+        let k = 1.0 - 0.35 * ((r - LABEL + 0.03) / 0.03).clamp(0.0, 1.0);
+        return [c[0] * k, c[1] * k, c[2] * k, 1.0];
+    }
+    // the vinyl: grooves, three gaps between songs, the rim
+    let groove = 0.5 + 0.5 * (r * half * 1.9).sin();
+    let gap = [0.56f32, 0.72, 0.87].iter().any(|g| (r - g).abs() < 0.008);
+    let theta = dy.atan2(dx);
+    // the lamp's two glints, fixed on the screen
+    let glint = (theta + 0.9).cos().abs().powi(18);
+    let sheen = (theta - 0.5).cos().abs().powi(6) * 0.25;
+    let mut v = 0.045 + 0.03 * groove + (0.50 * glint + 0.10 * sheen) * (0.55 + 0.45 * groove);
+    if gap {
+        v = v * 0.5 + 0.10 * glint;
+    }
+    if r > 0.975 {
+        v += 0.10;
+    }
+    if r < LABEL + 0.03 {
+        v *= 0.6;
+    }
+    [v * 0.95, v, v * 1.08, 1.0]
+}
+
+/// The record, `size` across, turned `deg` degrees: black vinyl with its
+/// grooves and the gaps between songs, the cover as its round label, the
+/// spindle's hole. The light's two glints stay where the lamp is while
+/// the label goes round: that is what makes a record look as if it turns.
+/// On the X51v it is one textured disc the 3D engine spins (the label and
+/// grooves one picture, the glints a second that stays still over it), so
+/// a turn costs the processor nothing.
+fn vinyl(size: u16, deg: u16) -> &'static Image {
+    type Kept = Vec<(u16, u16, &'static Image)>;
+    static PICS: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let mut pics = PICS.get_or_init(Default::default).lock().expect("records");
+    if let Some((_, _, p)) = pics.iter().find(|(s, d, _)| *s == size && *d == deg) {
+        return p;
+    }
+    let n = usize::from(size);
+    let half = n as f32 / 2.0;
+    let at = |fx: f32, fy: f32| vinyl_rgba((fx - half) / half, (fy - half) / half, half, deg);
+    let img = picture(size, |px| {
+        for y in 0..n {
+            for x in 0..n {
+                let mut c = [0.0f32; 4];
+                for k in 0..16 {
+                    let s = at(
+                        x as f32 + ((k % 4) as f32 + 0.5) / 4.0,
+                        y as f32 + ((k / 4) as f32 + 0.5) / 4.0,
+                    );
+                    // premultiplied while summing, so the edge has no dark fringe
+                    for i in 0..3 {
+                        c[i] += s[i] * s[3] / 16.0;
+                    }
+                    c[3] += s[3] / 16.0;
+                }
+                let a = c[3];
+                if a > 0.0 {
+                    for v in &mut c[..3] {
+                        *v /= a;
+                    }
+                }
+                px[y * n + x] = pack(c);
+            }
+        }
+    });
+    pics.push((size, deg, img));
+    img
+}
+
+/// The record with the song's progress round it as the kit's ring gauge.
+fn record(f: &mut Frame, cx: &Ctx, x: u16, y: u16, size: u16) {
+    type Kept = Vec<(u16, bool, &'static Image)>;
+    static RINGS: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let light = cx.look.light;
+    let thick = (size / 20).max(3);
+    let ring = {
+        let mut rings = RINGS.get_or_init(Default::default).lock().expect("rings");
+        if let Some((_, _, r)) = rings.iter().find(|(s, l, _)| *s == size && *l == light) {
+            *r
+        } else {
+            let track = if light { 0x3040_5068 } else { 0x38F0_F2F4 };
+            let r = picture(size, |px| {
+                kit::paint_ring(px, size, thick, PART, 0xFF7F_D0FF, track);
+            });
+            rings.push((size, light, r));
+            r
+        }
+    };
     f.push(Cmd::Image { x, y, img: ring });
-    let d = (size - disc.w) / 2;
+    let inner = size - 2 * thick - 4;
+    let d = (size - inner) / 2;
     f.push(Cmd::Image {
         x: x + d,
         y: y + d,
-        img: disc,
+        img: vinyl(inner, TURNED.with(std::cell::Cell::get)),
     });
-    let h = (size - hub.w) / 2;
+}
+
+/// The song's cover as a square.
+fn cover_at(f: &mut Frame, x: u16, y: u16, size: u16) {
     f.push(Cmd::Image {
-        x: x + h,
-        y: y + h,
-        img: hub,
+        x,
+        y,
+        img: cover(size),
     });
 }
 
@@ -196,7 +360,11 @@ fn meters(f: &mut Frame, cx: &Ctx, r: Rect, n: usize, mirror: bool) {
                 .sum();
             (sum / per as u32 * u32::from(tall) / 100) as u16
         };
-        let (h, p) = (of(&BANDS).max(2), of(&PEAKS).max(4));
+        // a moving picture's frame: each bar at its own place in its bounce
+        let step = f32::from(STEP.with(std::cell::Cell::get));
+        let live = 0.78 + 0.22 * (step * 1.05 + k as f32 * 1.7).sin();
+        let p = of(&PEAKS).max(4);
+        let h = ((f32::from(of(&BANDS)) * live) as u16).clamp(2, p);
         let x = r.x + k as u16 * (bw + gap);
         // The bar: its foot deeper, its head lighter (two fills, no ramp).
         f.push(Cmd::Fill {
@@ -406,10 +574,11 @@ fn m2_meters(f: &mut Frame, cx: &Ctx) {
         32,
         true,
     );
-    f.text(card.x + 16, card.y + 246, cx.fonts.title, TEXT, TITLE);
+    cover_at(f, card.x + 16, card.y + 220, 60);
+    f.text(card.x + 88, card.y + 246, cx.fonts.title, TEXT, TITLE);
     kit::text(
         f,
-        card.x + 16,
+        card.x + 88,
         card.y + 272,
         cx.fonts.ui,
         DIM,
@@ -433,7 +602,7 @@ fn m3_library(f: &mut Frame, cx: &Ctx) {
     let top = kit::CONTENT.y;
     let card = Rect::new(MARGIN, top, WIDE, 112);
     kit::panel(f, cx, card);
-    record(f, cx, card.x + 12, card.y + 8, 96);
+    cover_at(f, card.x + 12, card.y + 8, 96);
     let tx = card.x + 120;
     f.text(tx, card.y + 36, cx.fonts.title, TEXT, TITLE);
     kit::text(
@@ -526,7 +695,7 @@ fn w1_large(f: &mut Frame, cx: &Ctx) {
 fn w2_small(f: &mut Frame, cx: &Ctx) {
     let r = Rect::new(12, 46, 456, 76);
     kit::panel(f, cx, r);
-    record(f, cx, r.x + 6, r.y + 6, 64);
+    cover_at(f, r.x + 6, r.y + 6, 64);
     let tx = r.x + 80;
     kit::text(f, tx, r.y + 32, cx.fonts.ui, TEXT, TITLE);
     kit::text(f, tx, r.y + 56, cx.fonts.label, DIM, b"NEW ORDER  1:42");
@@ -536,12 +705,1003 @@ fn w2_small(f: &mut Frame, cx: &Ctx) {
     classic_bars(f, cx);
 }
 
+// ---- The realistic looks (the owner, 2026-12-12: "realistic vista xp
+// looking animation app"): the player as an object under a lamp, the
+// Aero way: a deck, a platter, a tonearm, orb keys, a cover with its
+// reflection. Every piece is a picture the CPU paints once at the app's
+// start (as the ring gauge and the gloss disc are); what moves is the
+// 3D engine turning or sliding those pictures, so the motion is free.
+
+/// A picture `w` x `h` whose color at a point is `at` (straight alpha),
+/// its edges blended by 3 x 3 samples a pixel.
+fn painted(w: u16, h: u16, at: impl Fn(f32, f32) -> [f32; 4]) -> &'static Image {
+    painted_from(0, 0, w, h, at)
+}
+
+/// [`painted`], the picture the `w` x `h` part of the drawing whose corner
+/// is (`ox`, `oy`).
+fn painted_from(
+    ox: u16,
+    oy: u16,
+    w: u16,
+    h: u16,
+    at: impl Fn(f32, f32) -> [f32; 4],
+) -> &'static Image {
+    let at = |x: f32, y: f32| at(x + f32::from(ox), y + f32::from(oy));
+    let (pw, ph) = (usize::from(w), usize::from(h));
+    let mut px = vec![0u32; pw * ph];
+    for y in 0..ph {
+        for x in 0..pw {
+            let mut c = [0.0f32; 4];
+            for k in 0..9 {
+                let s = at(
+                    x as f32 + ((k % 3) as f32 + 0.5) / 3.0,
+                    y as f32 + ((k / 3) as f32 + 0.5) / 3.0,
+                );
+                for i in 0..3 {
+                    c[i] += s[i] * s[3] / 9.0;
+                }
+                c[3] += s[3] / 9.0;
+            }
+            let a = c[3];
+            if a > 0.0 {
+                for v in &mut c[..3] {
+                    *v /= a;
+                }
+            }
+            px[y * pw + x] = pack(c);
+        }
+    }
+    Box::leak(Box::new(Image {
+        w,
+        h,
+        px: Box::leak(px.into_boxed_slice()),
+    }))
+}
+
+/// A picture kept by its name, painted once.
+fn kept(name: String, make: impl FnOnce() -> &'static Image) -> &'static Image {
+    type Kept = Vec<(String, &'static Image)>;
+    static PICS: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
+    let mut pics = PICS.get_or_init(Default::default).lock().expect("pictures");
+    if let Some((_, p)) = pics.iter().find(|(n, _)| *n == name) {
+        return p;
+    }
+    let img = make();
+    pics.push((name, img));
+    img
+}
+
+/// `top` laid over `under` (straight alpha).
+fn over(under: [f32; 4], top: [f32; 4]) -> [f32; 4] {
+    let a = top[3] + under[3] * (1.0 - top[3]);
+    if a <= 0.0 {
+        return [0.0; 4];
+    }
+    let mut c = [0.0, 0.0, 0.0, a];
+    for i in 0..3 {
+        c[i] = (top[i] * top[3] + under[i] * under[3] * (1.0 - top[3])) / a;
+    }
+    c
+}
+
+/// How far inside a rounded box (`w` x `h`, corners `rad`) a point is,
+/// in pixels (negative outside).
+fn in_box(x: f32, y: f32, w: f32, h: f32, rad: f32) -> f32 {
+    let qx = (x - w / 2.0).abs() - (w / 2.0 - rad);
+    let qy = (y - h / 2.0).abs() - (h / 2.0 - rad);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    rad - out - qx.max(qy).min(0.0)
+}
+
+/// The 2D engine's picture cache is 384 KiB, so the mock-up draws the deck
+/// as two halves (`part` 0 and 1) and the arm as its own box; on the X51v
+/// the deck is two shaded 3D quads with no picture at all, and the platter
+/// with its record one 16-bit texture.
+///
+/// The deck: piano-black lacquer with the lamp's band across it, a fine
+/// light edge, a small blue lamp by the speed mark.
+fn deck(w: u16, h: u16, part: u16) -> &'static Image {
+    kept(format!("deck{w}x{h}-{part}"), || {
+        let (fw, fh) = (f32::from(w), f32::from(h));
+        painted_from(0, part * (h / 2), w, h / 2, |x, y| {
+            let d = in_box(x, y, fw, fh, 16.0);
+            if d < 0.0 {
+                return [0.0; 4];
+            }
+            let mut v = 0.115 - 0.07 * (y / fh);
+            // the lamp's band, falling from the upper left
+            let band = (x * 0.55 + y) / fh;
+            if band < 0.62 {
+                v += 0.075 * (1.0 - (band / 0.62).powi(2));
+            }
+            let mut c = [v * 0.92, v, v * 1.12, 1.0];
+            if d < 1.2 {
+                c = [0.55, 0.60, 0.68, 1.0];
+            } else if d < 2.6 {
+                c = [0.02, 0.02, 0.03, 1.0];
+            }
+            // the speed lamp
+            let (lx, ly) = (x - (fw - 34.0), y - (fh - 30.0));
+            let l = (lx * lx + ly * ly).sqrt();
+            if l < 4.5 {
+                c = [0.55, 0.85, 1.0, 1.0];
+            } else if l < 14.0 {
+                let g = (1.0 - (l - 4.5) / 9.5).powi(2) * 0.55;
+                c = over(c, [0.25, 0.60, 1.0, g]);
+            }
+            c
+        })
+    })
+}
+
+/// The platter: turned aluminum (the lathe's rings catch the lamp in
+/// two fans), its rim's strobe dots, a soft shadow under it.
+fn platter(size: u16) -> &'static Image {
+    kept(format!("platter{size}"), || {
+        let half = f32::from(size) / 2.0;
+        painted(size, size, |x, y| {
+            let (dx, dy) = ((x - half) / half, (y - half) / half);
+            let r = (dx * dx + dy * dy).sqrt();
+            if r > 1.0 {
+                return [0.0; 4];
+            }
+            if r > 0.955 {
+                // the shadow on the deck
+                return [0.0, 0.0, 0.0, 0.55 * (1.0 - (r - 0.955) / 0.045)];
+            }
+            let rr = r / 0.955;
+            let theta = dy.atan2(dx);
+            let fan = (theta + 0.9).cos().abs().powi(5);
+            let rings = 0.5 + 0.5 * (rr * half * 2.6).sin();
+            let mut v = 0.42 + 0.44 * fan + 0.05 * rings;
+            if rr > 0.90 {
+                // the rim: a bevel, the strobe's dots
+                let dot = ((theta / std::f32::consts::PI * 48.0).floor() as i32).rem_euclid(2) == 0;
+                v = if rr > 0.975 {
+                    0.80
+                } else if dot && rr > 0.915 && rr < 0.96 {
+                    0.16
+                } else {
+                    0.52 + 0.30 * fan
+                };
+            }
+            [v * 0.97, v, v * 1.04, 1.0]
+        })
+    })
+}
+
+/// A point's distance from the line from `a` to `b`, and how far along
+/// it (0 at `a`, 1 at `b`).
+fn from_line(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+    let (cx, cy) = (a.0 + vx * t - p.0, a.1 + vy * t - p.1);
+    ((cx * cx + cy * cy).sqrt(), t)
+}
+
+/// Where the needle sits: on the record (centre `c`) at `rho` from its
+/// middle, the arm `len` long from its pivot `p`.
+fn needle(p: (f32, f32), c: (f32, f32), len: f32, rho: f32) -> (f32, f32) {
+    let (ux, uy) = (c.0 - p.0, c.1 - p.1);
+    let d = (ux * ux + uy * uy).sqrt();
+    let (ux, uy) = (ux / d, uy / d);
+    let a = (d * d + len * len - rho * rho) / (2.0 * d);
+    let h = (len * len - a * a).max(0.0).sqrt();
+    // the lower of the two places (the arm comes round the record's right)
+    let (nx, ny) = if ux < 0.0 { (uy, -ux) } else { (-uy, ux) };
+    (p.0 + a * ux + h * nx, p.1 + a * uy + h * ny)
+}
+
+/// The tonearm over a `w` x `h` deck: its pivot at `p`, its needle at
+/// `tip`: a chromed tube, the headshell, the counterweight, the bearing's
+/// cap, and its shadow on what is under it. On the X51v the arm is one
+/// picture the 3D engine turns about its pivot as the song plays.
+fn tonearm(area: Rect, p: (f32, f32), tip: (f32, f32), k: f32, name: &str) -> &'static Image {
+    kept(
+        format!("arm{name}-{}-{}", tip.0 as i32, tip.1 as i32),
+        || {
+            let (ux, uy) = (tip.0 - p.0, tip.1 - p.1);
+            let len = (ux * ux + uy * uy).sqrt();
+            let (ux, uy) = (ux / len, uy / len);
+            let along = |k: f32| (p.0 + ux * k, p.1 + uy * k);
+            let shape = |x: f32, y: f32| -> [f32; 4] {
+                let q = (x, y);
+                let mut c = [0.0f32; 4];
+                let metal = |d: f32, half: f32, lo: f32, hi: f32| {
+                    // a tube under a lamp: a bright line off its middle
+                    let k = 1.0 - ((d / half) - 0.25).abs().min(1.0);
+                    let v = lo + (hi - lo) * k.powi(2);
+                    [v * 0.96, v, v * 1.05, 1.0]
+                };
+                // the bearing's base
+                let pd = ((x - p.0).powi(2) + (y - p.1).powi(2)).sqrt();
+                if pd < 27.0 * k {
+                    let v = if pd > 24.0 * k {
+                        0.50
+                    } else {
+                        0.13 + 0.10 * (1.0 - pd / (24.0 * k))
+                    };
+                    c = [v, v, v * 1.08, 1.0];
+                }
+                // the counterweight, behind the pivot
+                let (d, _) = from_line(q, along(-22.0 * k), along(-52.0 * k));
+                if d < 12.0 * k {
+                    c = over(c, metal(d, 12.0 * k, 0.10, 0.46));
+                }
+                // the tube
+                let (d, _) = from_line(q, along(-22.0 * k), along(len - 30.0 * k));
+                if d < 3.6 * k.max(0.75) {
+                    c = over(c, metal(d, 3.6 * k.max(0.75), 0.48, 1.0));
+                }
+                // the headshell, and the finger lift off its side
+                let (d, t) = from_line(q, along(len - 32.0 * k), along(len + 6.0 * k));
+                if d < 8.0 * k && t > 0.0 && t < 1.0 {
+                    c = over(c, metal(d, 8.0 * k, 0.07, 0.34));
+                }
+                let lift = (
+                    tip.0 - uy * 15.0 * k + ux * 2.0,
+                    tip.1 + ux * 15.0 * k + uy * 2.0,
+                );
+                let (d, _) = from_line(q, tip, lift);
+                if d < 1.8 {
+                    c = over(c, metal(d, 1.8, 0.5, 0.95));
+                }
+                // the bearing's cap
+                if pd < 13.0 * k {
+                    let v = 0.55 + 0.42 * (1.0 - ((pd / (13.0 * k)) - 0.3).abs()).powi(3);
+                    c = [v * 0.97, v, v * 1.04, 1.0];
+                }
+                c
+            };
+            painted_from(area.x, area.y, area.w, area.h, |x, y| {
+                // the shadow, the lamp up and to the left
+                let s = shape(x - 5.0 * k, y - 8.0 * k);
+                over([0.0, 0.0, 0.0, s[3] * 0.38], shape(x, y))
+            })
+        },
+    )
+}
+
+/// An orb key (the Aero way): a glass ball lit from inside at its foot,
+/// the lamp's gloss across its top, a chrome ring round it, its sign in
+/// white. `rgb` is the glass's color.
+fn orb(size: u16, rgb: [f32; 3], sign: Sign) -> &'static Image {
+    let name = format!(
+        "orb{size}-{}-{}",
+        pack([rgb[0], rgb[1], rgb[2], 1.0]),
+        sign as u8
+    );
+    kept(name, || {
+        let half = f32::from(size) / 2.0;
+        painted(size, size, |x, y| {
+            let (dx, dy) = ((x - half) / half, (y - half) / half);
+            let r = (dx * dx + dy * dy).sqrt();
+            if r > 1.0 {
+                return [0.0; 4];
+            }
+            if r > 0.88 {
+                // the chrome ring
+                let theta = dy.atan2(dx);
+                let v = 0.38 + 0.58 * (theta + 0.9).cos().abs().powi(3);
+                let v = if r > 0.975 || r < 0.895 { v * 0.45 } else { v };
+                return [v * 0.97, v, v * 1.05, 1.0];
+            }
+            let rr = r / 0.88;
+            // lit from inside at the foot, dark at the shoulder
+            let glow = (-(dx * dx * 1.6 + (dy - 0.62).powi(2) * 2.4)).exp();
+            let k = (0.34 + 1.15 * glow) * (1.0 - 0.45 * rr.powi(5));
+            let mut c = [
+                rgb[0] * k + 0.30 * glow,
+                rgb[1] * k + 0.34 * glow,
+                rgb[2] * k + 0.36 * glow,
+                1.0,
+            ];
+            // the sign, with its shadow
+            let box_px = f32::from(size) * 0.40;
+            let to = |v: f32, o: f32| (((v - o) - (half - box_px / 2.0)) * 64.0) as i32;
+            let b = (box_px * 64.0) as i32;
+            let hit = |o: f32| {
+                let (sx, sy) = (to(x, o), to(y, o));
+                sx >= 0 && sy >= 0 && sx < b && sy < b && inside(sign, sx, sy, b)
+            };
+            let pale = rgb[0] + rgb[1] + rgb[2] > 1.8;
+            if hit(1.2) {
+                c = over(
+                    c,
+                    if pale {
+                        [1.0, 1.0, 1.0, 0.6]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.45]
+                    },
+                );
+            }
+            if hit(0.0) {
+                c = if pale {
+                    [0.12, 0.15, 0.20, 1.0]
+                } else {
+                    [0.97, 0.98, 1.0, 1.0]
+                };
+            }
+            // the lamp's gloss: the top half, brightest at its crown
+            let (ex, ey) = (dx / 0.70, (dy + 0.44) / 0.42);
+            if ex * ex + ey * ey < 1.0 {
+                let g = 0.62 - 0.40 * ((dy + 0.86) / 0.84).clamp(0.0, 1.0);
+                c = over(c, [1.0, 1.0, 1.0, g]);
+            }
+            c
+        })
+    })
+}
+
+const ORB_BLUE: [f32; 3] = [0.10, 0.42, 0.92];
+const ORB_SMOKE: [f32; 3] = [0.22, 0.25, 0.30];
+
+/// The three orb keys centred on (`cx_`, `cy`): back, the large pause
+/// (blue: it is playing), next.
+fn orbs(f: &mut Frame, mid: u16, cy: u16, big: u16, small: u16) {
+    let (main, side) = match STYLE.with(std::cell::Cell::get) {
+        1 => (ORB_BLUE, [0.06, 0.20, 0.52]),
+        2 => (ORB_BLUE, [0.80, 0.83, 0.87]),
+        3 => ([0.96, 0.52, 0.06], ORB_SMOKE),
+        _ => (ORB_BLUE, ORB_SMOKE),
+    };
+    let gap = 18;
+    for (sign, size, rgb, x) in [
+        (Sign::Back, small, side, mid - big / 2 - gap - small),
+        (Sign::Pause, big, main, mid - big / 2),
+        (Sign::Next, small, side, mid + big / 2 + gap),
+    ] {
+        f.push(Cmd::Image {
+            x,
+            y: cy - size / 2,
+            img: orb(size, rgb, sign),
+        });
+    }
+}
+
+/// A1, "Turntable": the player is a record deck under a lamp. The record
+/// turns, the tonearm tracks across it as the song plays (its place is
+/// the song's progress), the keys are glass orbs.
+fn a1_turntable(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    let top = kit::CONTENT.y;
+    let (dw, dh) = (WIDE, 292);
+    for part in 0..2 {
+        f.push(Cmd::Image {
+            x: MARGIN,
+            y: top + part * (dh / 2),
+            img: deck(dw, dh, part),
+        });
+    }
+    let (plat, disc) = (276u16, 248u16);
+    let centre = (MARGIN + 16 + plat / 2, top + dh / 2);
+    f.push(Cmd::Image {
+        x: centre.0 - plat / 2,
+        y: centre.1 - plat / 2,
+        img: platter(plat),
+    });
+    f.push(Cmd::Image {
+        x: centre.0 - disc / 2,
+        y: centre.1 - disc / 2,
+        img: vinyl(disc, TURNED.with(std::cell::Cell::get)),
+    });
+    // the arm: its needle 23% of the way in (the song's 1:42 of 7:29)
+    let pivot = (f32::from(dw) - 74.0, 62.0);
+    let c = (f32::from(centre.0 - MARGIN), f32::from(dh) / 2.0);
+    let rho = 118.0 - 0.23 * (118.0 - 56.0);
+    let tip = needle(pivot, c, 236.0, rho);
+    // the arm's own box on the deck: from the needle to the counterweight
+    let left = tip.0 as u16 - 28;
+    let area = Rect::new(left, 2, dw - left, tip.1 as u16 + 26);
+    f.push(Cmd::Image {
+        x: MARGIN + area.x,
+        y: top + area.y,
+        img: tonearm(area, pivot, tip, 1.0, "a1"),
+    });
+    let card = Rect::new(MARGIN, top + dh + 8, WIDE, 172);
+    kit::panel(f, cx, card);
+    f.text(card.x + 16, card.y + 34, cx.fonts.title, TEXT, TITLE);
+    kit::text(
+        f,
+        card.x + 16,
+        card.y + 60,
+        cx.fonts.ui,
+        DIM,
+        b"New Order, Power, Corruption & Lies",
+    );
+    seek(f, cx, card.x + 16, card.y + 80, card.w - 32);
+    orbs(f, W / 2, card.y + 130, 68, 50);
+    kit::right(
+        f,
+        card.right() - 16,
+        card.y + 32,
+        cx.fonts.label,
+        DIM,
+        b"3 OF 12",
+    );
+}
+
+/// A sleeve's face at (`u`, `v`): the song's cover, or with none yet the
+/// made sleeve every album gets until its cover is found: card in the
+/// album's own color (`kit::colour_of` its name), a record's ring pressed
+/// through it, a small disc at its middle.
+fn sleeve_rgb(u: f32, v: f32, blank: bool) -> [f32; 3] {
+    if !blank {
+        return cover_rgb(u, v);
+    }
+    let c = kit::colour_of(ALBUM);
+    let ch = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
+    let base = [ch(16), ch(8), ch(0)];
+    let (dx, dy) = (u - 0.5, v - 0.5);
+    let r = (dx * dx + dy * dy).sqrt();
+    // card stock: lighter at the lamp's corner
+    let mut k = 0.62 + 0.30 * (1.0 - (u + v) / 2.0);
+    // the record's ring, worn through from inside
+    if (r - 0.44).abs() < 0.012 {
+        k += 0.10;
+    }
+    // the disc at the middle, its hole
+    if r < 0.16 {
+        k = if r < 0.03 { 0.25 } else { 1.25 - r * 1.5 };
+    } else if r < 0.175 {
+        k *= 0.7;
+    }
+    [base[0] * k, base[1] * k, base[2] * k]
+}
+
+/// The record's sleeve (`size` a side, in a picture 14 wider and taller
+/// for its shadow): the cover printed on card under a laminate, the Aero
+/// way: the lamp's reflection a bright curved pane across its top left,
+/// a light edge where the card catches it, the mouth at its right edge
+/// (two lips of card, the dark between them) that the record slides out
+/// of, its shadow on the glass behind.
+fn sleeve(size: u16, blank: bool) -> &'static Image {
+    kept(format!("sleeve{size}{blank}"), || {
+        let n = f32::from(size);
+        painted(size + 14, size + 14, |x, y| {
+            // the shadow, down and to the right of the lamp
+            let d = in_box(x - 9.0, y - 11.0, n, n, 4.0);
+            let shade = [0.0, 0.0, 0.0, 0.50 * ((d + 5.0) / 9.0).clamp(0.0, 1.0)];
+            let (sx, sy) = (x - 2.0, y - 2.0);
+            if in_box(sx, sy, n, n, 1.5) < 0.0 {
+                return shade;
+            }
+            let (u, v) = (sx / n, sy / n);
+            let rgb = sleeve_rgb(u, v, blank);
+            // away from the lamp the card is a little darker
+            let dim = 1.0 - 0.12 * (u + v) / 2.0;
+            let mut c = [rgb[0] * dim, rgb[1] * dim, rgb[2] * dim, 1.0];
+            // the laminate's reflection: a pane with a curved lower edge
+            let arc = 0.56 - 0.34 * u - 0.12 * u * u;
+            if v < arc {
+                c = over(c, [1.0, 1.0, 1.0, 0.24 - 0.14 * (v / arc)]);
+            } else if v < arc + 0.012 {
+                c = over(c, [1.0, 1.0, 1.0, 0.10]);
+            }
+            // a second, faint pane low on the right (the room behind)
+            if u + v > 1.55 {
+                c = over(c, [1.0, 1.0, 1.0, 0.05]);
+            }
+            let right = n - sx;
+            if sx < 1.0 || sy < 1.0 {
+                c = over(c, [1.0, 1.0, 1.0, 0.55]);
+            } else if sx < 3.0 {
+                // the spine's fold
+                c = over(c, [0.0, 0.0, 0.0, 0.20]);
+            }
+            if right < 1.0 {
+                c = over(c, [1.0, 1.0, 1.0, 0.40]);
+            } else if right < 3.2 {
+                c = over(c, [0.0, 0.0, 0.0, 0.62]);
+            } else if right < 4.2 {
+                c = over(c, [1.0, 1.0, 1.0, 0.30]);
+            }
+            if n - sy < 1.0 {
+                c = over(c, [0.0, 0.0, 0.0, 0.45]);
+            }
+            c
+        })
+    })
+}
+
+/// The sleeve and the record mirrored in the glass they stand on (`w`
+/// wide, `h` tall, under the sleeve's foot): the sleeve `size` a side at
+/// the left, the record (`disc` across, its middle `mid` from the left,
+/// turned `deg`) behind it; fading out.
+fn stage_mirror(
+    w: u16,
+    h: u16,
+    size: u16,
+    disc: u16,
+    mid: f32,
+    deg: u16,
+    blank: bool,
+) -> &'static Image {
+    kept(format!("mirror{w}-{mid}-{deg}-{blank}"), || {
+        let (n, half) = (f32::from(size), f32::from(disc) / 2.0);
+        painted(w, h, |x, y| {
+            // the floor's line is the sleeve's foot: this row shows the
+            // row as far above it
+            let up = n - y;
+            let a = 0.62 * (1.0 - y / f32::from(h)).powf(1.3);
+            if x < n {
+                let rgb = sleeve_rgb(x / n, up / n, blank);
+                return [rgb[0], rgb[1], rgb[2], a];
+            }
+            let c = vinyl_rgba((x - mid) / half, (up - n / 2.0) / half, half, deg);
+            [c[0], c[1], c[2], c[3] * a]
+        })
+    })
+}
+
+/// The meters as glass (`w` x `h`, `n` bars) at the moving picture's
+/// `step`: each bar a lit tube (deep blue at its foot to cyan at its
+/// head, the lamp's line down its left), a bright cap at its peak, its
+/// reflection in the glass under it. One small picture the CPU repaints
+/// each frame from the decoder's bands (10,000 pixels: under a
+/// millisecond on the X51v).
+fn glass_meters(w: u16, h: u16, n: usize, step: u16, style: u8) -> &'static Image {
+    kept(format!("meters{w}x{h}-{n}-{step}-{style}"), || {
+        let per = 32 / n;
+        let floor = f32::from(h) * 0.74;
+        let pitch = f32::from(w) / n as f32;
+        let bw = pitch - 4.0;
+        let level = |v: &[u8; 32], k: usize| {
+            let sum: u32 = v[k * per..(k + 1) * per]
+                .iter()
+                .map(|&b| u32::from(b))
+                .sum();
+            sum as f32 / per as f32 / 100.0 * floor
+        };
+        painted(w, h, |x, y| {
+            let k = ((x / pitch) as usize).min(n - 1);
+            let fx = (x - k as f32 * pitch) / bw;
+            if fx > 1.0 {
+                return [0.0; 4];
+            }
+            let live = 0.78 + 0.22 * (f32::from(step) * 1.05 + k as f32 * 1.7).sin();
+            let peak = level(&PEAKS, k).max(5.0);
+            let tall = (level(&BANDS, k) * live).clamp(3.0, peak);
+            // above the floor, or its mirror below
+            let (up, fade) = if y <= floor {
+                (floor - y, 1.0)
+            } else {
+                let t = y - floor;
+                (
+                    t,
+                    0.34 * (1.0 - t / (f32::from(h) - floor)).max(0.0).powf(1.4),
+                )
+            };
+            let tube = 0.72 + 0.50 * (1.0 - ((fx - 0.30).abs() / 0.70).min(1.0)).powi(2);
+            if up <= tall {
+                let t = up / floor;
+                if style == 3 {
+                    // the hi-fi's lamps: segments, green to amber to red
+                    if up % 6.0 > 4.4 {
+                        return [0.0; 4];
+                    }
+                    let c = if t < 0.55 {
+                        [0.25, 0.95, 0.35]
+                    } else if t < 0.8 {
+                        [1.0, 0.78, 0.12]
+                    } else {
+                        [1.0, 0.28, 0.16]
+                    };
+                    return [c[0] * tube, c[1] * tube, c[2] * tube, fade];
+                }
+                let c = [
+                    (0.05 + 0.55 * t) * tube,
+                    (0.32 + 0.62 * t) * tube,
+                    (0.80 + 0.20 * t) * tube,
+                ];
+                return [c[0], c[1], c[2], fade];
+            }
+            if up >= peak && up < peak + 2.5 {
+                return [0.85, 0.97, 1.0, fade];
+            }
+            [0.0; 4]
+        })
+    })
+}
+
+/// The transport's bar, the Aero way: a pill of black glass, its upper
+/// half the lamp's gel (a hard line where it ends), a light rim.
+fn glass_bar(w: u16, h: u16, style: u8) -> &'static Image {
+    kept(format!("bar{w}x{h}-{style}"), || {
+        let (fw, fh) = (f32::from(w), f32::from(h));
+        painted(w, h, |x, y| {
+            let d = in_box(x, y, fw, fh, fh / 2.0);
+            if d < 0.0 {
+                return [0.0; 4];
+            }
+            let t = y / fh;
+            match style {
+                // chrome: bright above the hard line, the floor's light
+                // coming back up below it
+                2 => {
+                    if d < 1.1 {
+                        return [0.42, 0.45, 0.50, 1.0];
+                    }
+                    let v = if t < 0.48 {
+                        0.98 - 0.16 * t
+                    } else {
+                        0.66 + 0.26 * (t - 0.48) / 0.52
+                    };
+                    [v * 0.98, v * 0.99, v, 1.0]
+                }
+                // brushed aluminum: the brush's fine lines along it
+                3 => {
+                    if d < 1.1 {
+                        return [0.90, 0.90, 0.88, 1.0];
+                    }
+                    if d < 2.2 {
+                        return [0.25, 0.24, 0.23, 1.0];
+                    }
+                    let line = ((y * 91.7 + (x / 29.0).floor() * 7.3).sin() * 43_758.5)
+                        .fract()
+                        .abs();
+                    let v = 0.60 + 0.16 * (1.0 - t) + 0.07 * line;
+                    [v, v * 0.99, v * 0.96, 1.0]
+                }
+                _ => {
+                    if d < 1.1 {
+                        return [0.72, 0.78, 0.86, 0.85];
+                    }
+                    if d < 2.3 {
+                        return [0.0, 0.0, 0.0, 0.9];
+                    }
+                    let v = 0.13 - 0.09 * t;
+                    // black glass, or Media Center's blue
+                    let mut c = if style == 1 {
+                        [0.05 - 0.03 * t, 0.22 - 0.13 * t, 0.60 - 0.30 * t, 0.94]
+                    } else {
+                        [v * 0.9, v, v * 1.15, 0.90]
+                    };
+                    if t < 0.48 {
+                        c = over(c, [1.0, 1.0, 1.0, 0.20 - 0.12 * (t / 0.48)]);
+                    }
+                    // a little of the lamp's blue coming up from the foot
+                    let foot = (t - 0.6).max(0.0) / 0.4;
+                    over(c, [0.20, 0.55, 1.0, 0.16 * foot * foot])
+                }
+            }
+        })
+    })
+}
+
+/// The stage behind the sleeve (`w` x `h`, its floor's line `floor` down;
+/// drawn as two halves, `part` 0 and 1, each inside the picture cache):
+/// treatment 1, Media Center's blue hall with its two sweeps of light and
+/// a glossy floor; 2, a white studio with a pale floor; 3, a hi-fi shelf:
+/// a charcoal wall under a warm lamp, the shelf walnut.
+fn stage(w: u16, h: u16, floor: f32, part: u16, style: u8) -> &'static Image {
+    kept(format!("stage{w}x{h}-{part}-{style}"), || {
+        let (fw, fh) = (f32::from(w), f32::from(h));
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]
+        };
+        painted_from(0, part * (h / 2), w, h / 2, |x, y| {
+            if in_box(x, y, fw, fh, 10.0) < 0.0 {
+                return [0.0; 4];
+            }
+            let down = (y - floor) / (fh - floor);
+            let wall = y < floor;
+            let rgb = match style {
+                1 => {
+                    if wall {
+                        let d = ((x - fw * 0.34).powi(2) + (y + 30.0).powi(2)).sqrt() / (fw * 0.85);
+                        let mut c = mix([0.16, 0.52, 0.95], [0.02, 0.07, 0.27], d);
+                        // the two sweeps of light
+                        for (mid, swing, turn, at, wide, a) in [
+                            (62.0, 30.0, 3.1, 0.6, 26.0, 0.26),
+                            (124.0, 22.0, 4.0, 2.2, 16.0, 0.15),
+                        ] {
+                            let line = mid + swing * (x / fw * turn + at).sin();
+                            let k = 1.0 - ((y - line).abs() / wide).min(1.0);
+                            c = mix(c, [0.55, 0.92, 1.0], a * k * k);
+                        }
+                        // the floor's glow on the wall's foot
+                        mix(
+                            c,
+                            [0.45, 0.85, 1.0],
+                            0.30 * (1.0 - (floor - y) / 14.0).max(0.0),
+                        )
+                    } else if y < floor + 1.4 {
+                        [0.70, 0.92, 1.0]
+                    } else {
+                        mix([0.05, 0.18, 0.46], [0.01, 0.03, 0.12], down)
+                    }
+                }
+                2 => {
+                    if wall {
+                        let v = 0.97 - 0.15 * (y / floor);
+                        let edge = ((x / fw - 0.5).abs() * 2.0).powi(3) * 0.07;
+                        [(v - edge) * 0.975, (v - edge) * 0.985, v - edge]
+                    } else if y < floor + 1.2 {
+                        [0.60, 0.63, 0.68]
+                    } else {
+                        let v = 0.90 - 0.12 * down;
+                        [v * 0.97, v * 0.98, v]
+                    }
+                }
+                _ => {
+                    if wall {
+                        let d = ((x - fw * 0.30).powi(2) + (y + 40.0).powi(2)).sqrt() / (fw * 0.75);
+                        mix([0.52, 0.38, 0.22], [0.10, 0.09, 0.09], d)
+                    } else if y < floor + 1.2 {
+                        [0.10, 0.05, 0.02]
+                    } else if y < floor + 2.4 {
+                        [0.72, 0.52, 0.32]
+                    } else {
+                        // walnut: the grain's long waves and its fine lines
+                        let wave = (x * 0.045 + 3.0 * (y * 0.33 + x * 0.012).sin()).sin();
+                        let fine = (x * 0.9 + y * 2.3).sin() * 0.03;
+                        let c = mix([0.42, 0.25, 0.13], [0.25, 0.13, 0.06], 0.5 + 0.5 * wave);
+                        let k = 1.0 - 0.35 * down + fine;
+                        [c[0] * k, c[1] * k, c[2] * k]
+                    }
+                }
+            };
+            [rgb[0], rgb[1], rgb[2], 1.0]
+        })
+    })
+}
+
+/// The seek bar as glass (`w` wide): a groove, the played part a lit
+/// tube with its glow, a glass bead where the song is (`part` of 255).
+fn glass_seek(w: u16, part: u16) -> &'static Image {
+    kept(format!("seek{w}-{part}"), || {
+        let (fw, mid) = (f32::from(w), 9.0f32);
+        let at = 9.0 + (fw - 18.0) * f32::from(part) / 255.0;
+        painted(w, 18, |x, y| {
+            let mut c = [0.0f32; 4];
+            let dy = (y - mid).abs();
+            let ends = x > 6.0 && x < fw - 6.0;
+            // the played part's glow, then the groove, then the tube
+            if x < at && ends && dy < 7.0 {
+                c = [0.30, 0.75, 1.0, 0.30 * (1.0 - dy / 7.0).powi(2)];
+            }
+            if ends && dy < 3.0 {
+                c = over(
+                    c,
+                    if y > mid + 1.6 {
+                        [1.0, 1.0, 1.0, 0.30]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.55]
+                    },
+                );
+                if x < at && dy < 2.2 {
+                    let t = (y - (mid - 2.2)) / 4.4;
+                    c = [0.55 - 0.40 * t, 0.95 - 0.40 * t, 1.0, 1.0];
+                }
+            }
+            // the bead
+            let r = ((x - at).powi(2) + (y - mid).powi(2)).sqrt() / 8.0;
+            if r < 1.0 {
+                let glow =
+                    (-((x - at) / 8.0).powi(2) * 1.6 - ((y - mid) / 8.0 - 0.5).powi(2) * 2.4).exp();
+                let k = 0.55 + 0.9 * glow;
+                let mut b = [0.35 * k + 0.4 * glow, 0.62 * k + 0.4 * glow, 0.98 * k, 1.0];
+                if y < mid - 0.5 && r < 0.8 {
+                    b = over(b, [1.0, 1.0, 1.0, 0.45]);
+                }
+                if r > 0.86 {
+                    b = [0.80, 0.86, 0.94, 1.0];
+                }
+                c = b;
+            }
+            c
+        })
+    })
+}
+
+/// A2, "Glass stage" (the owner's pick of the first drafts, 2026-12-12,
+/// with his asks: more real, more Vista, the cover on the record's box,
+/// the record moving, a needle). The song's sleeve stands on glass with
+/// its reflection; the record slides out of the sleeve's mouth when a song
+/// starts and turns while it plays; a small tonearm comes onto it, its
+/// place the song's progress; the meters are lit glass tubes; the keys are
+/// orbs on a bar of black glass.
+///
+/// Rule 0: Windows Media Player 11 on Vista shows a flat cover and the
+/// Aero frame round it; Aero's own rules (Microsoft's four words for it:
+/// authentic, energetic, reflective, open) are light from the top left,
+/// glass that reflects, a glow on what is lit, things that move as real
+/// things do. Ours takes those rules to the thing itself, which the 2700G
+/// can afford: each piece is one picture painted once; the 3D engine
+/// slides the record, turns it and swings the arm, so the motion is 60
+/// frames a second while the processor decodes the song.
+fn a2_stage(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    let get =
+        |c: &'static std::thread::LocalKey<std::cell::Cell<u16>>| c.with(std::cell::Cell::get);
+    let (out, arm, deg, step) = (get(&OUT), get(&ARM), get(&TURNED), get(&STEP));
+    let blank = BLANK.with(std::cell::Cell::get);
+    let top = kit::CONTENT.y;
+    let card = Rect::new(MARGIN, top, WIDE, 380);
+    kit::panel(f, cx, card);
+    let style = STYLE.with(std::cell::Cell::get);
+    let (size, disc) = (176u16, 168u16);
+    let (x, y) = (card.x + 24, card.y + 16);
+    if style != 0 {
+        // the stage behind it all, its floor's line the sleeve's foot
+        let (sw, sh) = (card.w - 12, 232u16);
+        for part in 0..2 {
+            f.push(Cmd::Image {
+                x: card.x + 6,
+                y: card.y + 6 + part * (sh / 2),
+                img: stage(sw, sh, f32::from(y + size - card.y - 6), part, style),
+            });
+        }
+    }
+    // the record first: the sleeve lies over what is still inside it
+    let inside = x + size - disc - 6;
+    let shown = x + size - disc / 2 + 4;
+    let rx = inside + (shown - inside) * out / 100;
+    f.push(Cmd::Image {
+        x: rx,
+        y: y + (size - disc) / 2,
+        img: vinyl(disc, deg),
+    });
+    f.push(Cmd::Image {
+        x: x - 2,
+        y: y - 2,
+        img: sleeve(size, blank),
+    });
+    let mw = shown + disc - x;
+    f.push(Cmd::Image {
+        x,
+        y: y + size + 1,
+        img: stage_mirror(mw, 42, size, disc, f32::from(rx + disc / 2 - x), deg, blank),
+    });
+    // the needle: at rest beside the record, then onto it, 23% of the way in
+    let centre = (
+        f32::from(shown + disc / 2 - card.x),
+        f32::from(y + size / 2 - card.y),
+    );
+    let pivot = (f32::from(card.w) - 44.0, 44.0);
+    let on = 78.0 - 0.23 * 38.0;
+    let rho = 100.0 + (on - 100.0) * f32::from(arm) / 100.0;
+    let tip = needle(pivot, centre, 150.0, rho);
+    let area = Rect::new(card.w - 204, 6, 204, 170);
+    f.push(Cmd::Image {
+        x: card.x + area.x,
+        y: card.y + area.y,
+        img: tonearm(area, pivot, tip, 0.62, "a2"),
+    });
+    let mx = card.right() - 16 - 112;
+    f.push(Cmd::Image {
+        x: mx,
+        y: card.y + 106,
+        img: glass_meters(112, 122, 8, step, style),
+    });
+    f.text(card.x + 16, card.y + 266, cx.fonts.title, TEXT, TITLE);
+    kit::right(
+        f,
+        card.right() - 16,
+        card.y + 262,
+        cx.fonts.label,
+        DIM,
+        b"3 OF 12",
+    );
+    kit::text(
+        f,
+        card.x + 16,
+        card.y + 288,
+        cx.fonts.ui,
+        DIM,
+        b"New Order, Power, Corruption & Lies",
+    );
+    let sy = card.y + 298;
+    kit::text(f, card.x + 16, sy + 14, cx.fonts.label, DIM, b"1:42");
+    kit::right(f, card.right() - 16, sy + 14, cx.fonts.label, DIM, b"7:29");
+    f.push(Cmd::Image {
+        x: card.x + 68,
+        y: sy,
+        img: glass_seek(card.w - 136, PART),
+    });
+    let bar = Rect::new(card.x + 56, card.y + 326, card.w - 112, 46);
+    f.push(Cmd::Image {
+        x: bar.x,
+        y: bar.y,
+        img: glass_bar(bar.w, bar.h, style),
+    });
+    orbs(f, W / 2, bar.y + bar.h / 2, 62, 40);
+    if blank {
+        // the cover's own row: where it was looked for, the key that
+        // looks online (the dock or Wi-Fi) and keeps what it finds
+        let r = Rect::new(MARGIN, card.bottom() + 8, WIDE, kit::ROW + 8);
+        kit::panel(f, cx, r);
+        kit::row_words(
+            f,
+            cx,
+            Rect::new(r.x, r.y + 4, r.w, kit::ROW),
+            12,
+            b"Album cover",
+            b"None in the song or on the card",
+            b"FIND ONLINE",
+            DIM,
+        );
+    } else {
+        plays_to(f, cx, card.bottom() + 8);
+    }
+}
+
+/// The still looks' state: the record out and turned a little, the needle
+/// on it, the song's own cover.
+fn still() {
+    TURNED.with(|t| t.set(24));
+    STEP.with(|t| t.set(0));
+    OUT.with(|t| t.set(100));
+    ARM.with(|t| t.set(100));
+    BLANK.with(|t| t.set(false));
+    STYLE.with(|t| t.set(0));
+}
+
+/// A2's treatments, for the owner's choice (2026-12-12: "I like the
+/// layout but not the look, give me mockups to choose from"): the same
+/// layout and motion, four materials.
+const STYLES: [(&str, &str); 4] = [
+    (
+        "black",
+        "black glass: the card's own Aero glass, the transport a pill of black glass",
+    ),
+    (
+        "blue",
+        "Media Center blue: a deep blue hall with two sweeps of light and a glossy floor, a blue glass transport",
+    ),
+    (
+        "silver",
+        "silver: a white studio, the transport chrome, silver side keys",
+    ),
+    (
+        "hifi",
+        "hi-fi shelf: a charcoal wall under a warm lamp, a walnut shelf, brushed aluminum, lamp meters, an amber key",
+    ),
+];
+
 /// A concept: its name, what it shows, how it draws.
 type Look = (&'static str, &'static str, fn(&mut Frame, &Ctx));
 
 /// Every music player look, light and dark.
 pub fn mocks() -> Vec<Mock> {
-    let looks: [Look; 5] = [
+    let looks: [Look; 11] = [
+        (
+            "music-a1-turntable",
+            "Music A1, Turntable: a record deck under a lamp: the record turns, the tonearm's place is the song's progress, glass orb keys",
+            a1_turntable,
+        ),
+        (
+            "music-a2-stage",
+            "Music A2, Glass stage: the sleeve standing on glass with its reflection, the record out of its mouth and turning, the needle on it, glass meters, orb keys on black glass",
+            a2_stage,
+        ),
+        (
+            "music-a2-blue",
+            "Music A2 in Media Center blue: a deep blue hall with two sweeps of light and a glossy floor, a blue glass transport",
+            a2_stage,
+        ),
+        (
+            "music-a2-silver",
+            "Music A2 in silver: a white studio, a chrome transport, silver side keys",
+            a2_stage,
+        ),
+        (
+            "music-a2-hifi",
+            "Music A2 as a hi-fi shelf: a charcoal wall under a warm lamp, a walnut shelf, brushed aluminum, lamp meters, an amber key",
+            a2_stage,
+        ),
+        (
+            "music-a2-nocover",
+            "Music A2 with no cover yet: the made sleeve in the album's color, and the row that finds the cover online and keeps it",
+            a2_stage,
+        ),
         (
             "music-m1-record",
             "Music M1, Record: the song as a record whose ring is its progress, the meters, the keys, where it plays, what is next",
@@ -578,10 +1738,57 @@ pub fn mocks() -> Vec<Mock> {
                 name: Box::leak(format!("{name}{suffix}").into_boxed_str()),
                 what,
                 prepare: Box::new(move |s| {
+                    still();
+                    BLANK.with(|b| b.set(name.ends_with("nocover")));
+                    let style = STYLES.iter().position(|(n, _)| name.ends_with(n));
+                    STYLE.with(|t| t.set(style.unwrap_or(0) as u8));
                     s.set_appearance(look);
                     s.preview_home(Some(draw));
                 }),
             });
+        }
+    }
+    // The moving pictures, both looks (the sheet tool joins the frames):
+    // A1's record turning; A2 from a song's start: the record out of its
+    // sleeve, the needle onto it, the turn.
+    for (suffix, look) in [
+        ("", rp_weather::settings::Appearance::Light),
+        ("-dark", rp_weather::settings::Appearance::Dark),
+    ] {
+        for k in 0..TURN_FRAMES {
+            all.push(Mock {
+                name: Box::leak(format!("music-turn-a1{suffix}-{k:02}").into_boxed_str()),
+                what: "Music A1's moving picture (one frame of the record's turn)",
+                prepare: Box::new(move |s| {
+                    still();
+                    TURNED.with(|t| t.set(k * 360 / TURN_FRAMES));
+                    STEP.with(|t| t.set(k));
+                    s.set_appearance(look);
+                    s.preview_home(Some(a1_turntable));
+                }),
+            });
+        }
+        for (style, (which, _)) in STYLES.iter().enumerate() {
+            for k in 0..FILM_FRAMES {
+                all.push(Mock {
+                    name: Box::leak(
+                        format!("music-turn-a2{which}{suffix}-{k:02}").into_boxed_str(),
+                    ),
+                    what: "Music A2's moving picture (one frame: the record out of its sleeve, the needle on, the turn)",
+                    prepare: Box::new(move |s| {
+                        still();
+                        STYLE.with(|t| t.set(style as u8));
+                        // out over 10 frames, eased; the needle over the next 6
+                        let t = f32::from(k.min(10)) / 10.0;
+                        OUT.with(|o| o.set((100.0 * (1.0 - (1.0 - t).powi(3))) as u16));
+                        ARM.with(|a| a.set((k.saturating_sub(9) * 100 / 6).min(100)));
+                        TURNED.with(|d| d.set(k.saturating_sub(6) * 16 % 360));
+                        STEP.with(|t| t.set(k));
+                        s.set_appearance(look);
+                        s.preview_home(Some(a2_stage));
+                    }),
+                });
+            }
         }
     }
     all

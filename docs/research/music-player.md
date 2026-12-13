@@ -124,8 +124,33 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    song a record whose ring is its progress), M2 Meters (the sound's 32
    bands with peak caps), M3 Library first (the player a card over the
    list), W1 and W2 Classic's large and small widgets; light and dark.
-   The meters' numbers are the MP3's own subbands, so they cost no FFT.
-   Waiting for the owner's pick.)*
+   The meters' numbers are the MP3's own subbands, so they cost no FFT.)*
+   *(2026-12-12, the owner on the first sheet: "what about album covers
+   and I was kinda hoping for a record turning animation"; "realistic
+   vista xp looking animation app"; then, of A2's first draft: "I like
+   the layout of this but more realistic looking and more vista looking
+   (research aero) animated and the record cover on that box. make the
+   record move or maybe even add a needle". **The layout is picked: A2,
+   Glass stage.** Redrawn to Aero's own rules (see "The look" below):
+   the song's sleeve on glass with its reflection, the record sliding
+   out of the sleeve's mouth and turning, a tonearm whose place is the
+   song's progress, lit-glass meters, orb keys on black glass; films of
+   it. A1 (a whole turntable) is beside it. Then, of the redraw: "redo
+   that and make it more like vista aero/ realistic style, I like the
+   layout but not the look, give me mockups to choose from". Four
+   treatments of the same layout and motion, each drawn by the kit's own
+   code in both looks (`music-choices.jpg`; six frames of each film in
+   `music-a2-*-film.jpg`, the films themselves made into
+   `target/music-films` by `tools/mockups/music_sheet.py`): 1 black
+   glass (the card's own Aero glass, a black-glass transport, as Vista's
+   Media Player 11); 2 Media Center blue (a deep blue hall with two
+   sweeps of light and a glossy floor, a blue glass transport); 3 silver
+   and chrome (a white studio, a chrome transport, silver side keys);
+   4 hi-fi shelf (a charcoal wall under a warm lamp, a walnut shelf,
+   brushed aluminum, green-amber-red lamp meters, an amber key).
+   **The owner's pick, 2026-12-12: 1, black glass** ("like black
+   glass"). The other three stay on the sheet as the record of what
+   was offered; the app is built to treatment 1.)*
 3. `xtask music-ref`: Media Foundation's PCM for the test vectors; our
    encoded test tones at 32-320 kbit/s, mono, joint and full stereo.
 4. `rp-mp3`: the frame parser, Huffman, requantize, stereo, IMDCT,
@@ -226,9 +251,105 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    tag at the start stepped over unread), its samples out as the sound's
    road asks; three host tests on the decoder's own sample file (in
    pieces it is the song whole; a 300 KB tag; junk, a cut file, a card
-   that stops). Not yet wired to the card, the headset's stream or the
-   page's keys.)*
+   that stops).)*
+   *(Later the same day: wired, for kit os-0024's test of music over
+   Bluetooth. The card code knows songs (`mus`: `.mp3`; a song is found
+   once and read in parts); the OS's loop has `music_pass` (one card read
+   a pass when the window wants it, the blocks owed decoded and sent to
+   the headset by an exact 44,100-a-second pace, a chime or a game takes
+   the stream and the song holds or ends, the next song follows); the
+   Music page's songs and keys send `CARDPLAY` (a number, `pause`,
+   `state`) and show the song's name. The image grew 52.7 KB loaded and
+   32.4 KB of zeroed RAM (the decoder lives in the OS so a song plays
+   under any app). Tested on the PC only; not yet on the X51v. Still to
+   build: the speaker's road, songs at other rates than 44,100 Hz (said
+   in the log and passed by today), the volume keys (5% of full scale
+   until then, the test rule), seeking, the picked look with its motion,
+   the Classic widget, the covers (step 7), and one open-file handle so
+   a read does not look its name up again (the log's "longest read" line
+   says what that costs).)*
 6. WMA converted on copy (R719).
+7. Album covers (R749, the owner 2026-12-12: "add a way to populate the
+   album covers if they aren't already populated, make this a legitimate
+   part of the app as I want this part to work well"). See "Covers" below.
+
+## The look (A2, the owner's pick; Aero researched 2026-12-12)
+
+What Aero is, from Microsoft's own words for it (authentic, energetic,
+reflective, open) and its guidelines: glass that is translucent with the
+world blurred behind it, kept light so the content leads; light effects
+that are subtle; depth from gradients, shadows, highlights and
+reflections; motion that behaves as real things do. Our design language
+already fixes the lamp at the top left, the bright rim, the sheen, the
+gel key's hard line and the blue glow of what is chosen
+(docs/design/design-language.md).
+
+- **Windows Media Player 11 on Vista** (the finding): the cover flat in
+  the Aero frame, the transport in the bottom middle, a round play key.
+  Nothing on it is an object; nothing moves but the seek bar and the
+  visualization.
+- **Ours:** the rules applied to the thing itself. The sleeve is card
+  under a laminate (the lamp's reflection a curved pane across it, a
+  mouth at its right edge); the record is vinyl (grooves, the gaps
+  between songs, two glints that stay where the lamp is while the label
+  goes round); both stand on glass and reflect in it; the tonearm is a
+  chromed tube with its shadow; the meters are lit tubes with caps and
+  reflections; the keys are glass orbs on a pill of black glass.
+- **Why it can run at 60 frames a second here:** every piece is a
+  picture painted once (the meters' small one repainted each frame from
+  the decoder's bands, about 10,000 pixels). What moves is the 3D engine
+  sliding the record's quad, turning it, and swinging the arm's about
+  its pivot; the processor is left to the decoder (8.2%). The mock-up
+  draws the same pictures through the 2D engine, whose picture cache
+  (384 KiB) the still frame overfills; the build puts them in the 3D
+  engine's textures at 16 bits (about 290 KiB in all).
+- **Motion (the film's 36 frames are its storyboard):** a song starts:
+  the record eases out of the sleeve (0.8 s, ease-out), begins to turn
+  at 33 1/3 a minute, the arm swings on (0.5 s). Pause: the arm lifts
+  off and the record runs down. Next: the record slides in, the sleeve
+  changes, the next slides out. The needle's place is the seek bar's.
+
+## Covers (R749)
+
+Finding (rule 0): Windows Media Player writes `Folder.jpg` and
+`AlbumArtSmall.jpg` beside the songs and looks nowhere else on the
+device; Android reads the picture in the file, then a folder picture;
+desktop players (MusicBrainz Picard, foobar2000) look the album up
+online. Ours does all of them, in the order that costs least, and keeps
+what it finds so no album is looked up twice:
+
+1. **The picture in the song** (ID3v2's `APIC` frame, a JPEG or PNG). The
+   player already steps over the tag by its length; the cover reader
+   walks the tag's frames for `APIC` and reads only that picture's bytes.
+2. **A picture beside the songs:** `Folder.jpg`, `cover.jpg`,
+   `AlbumArt*.jpg` in the song's folder (Windows Media Player's own
+   leavings work as they are).
+3. **Our kept covers** on the card: `RetroPane/covers/<key>.rpc`, the
+   cover already decoded and scaled to the sleeve (176 x 176, 16 bits:
+   62 KiB), `key` a hash of the artist and album as tagged. A kept cover
+   shows with no JPEG decode at all, so a song's sleeve is up with its
+   first sound.
+4. **Online, on the owner's word** (the row's FIND ONLINE, or "Find all
+   missing covers" in the page's menu; never unasked: it sends the
+   artist's and album's names out, so it is a thing the user does):
+   MusicBrainz's search by artist and release, then the Cover Art
+   Archive's `front-250` (a ready 250-pixel JPEG, about 15 KB; no
+   account, no key). Over the dock it goes through the PC's relay today;
+   over Wi-Fi alone it needs TLS on the X51v (R642, which waits on the
+   owner's "yes, fetch rustls"). What comes back is checked as a JPEG of
+   sane size before it is decoded (security.md: the network's bytes are
+   never trusted), then kept as 3.
+5. **By hand:** any picture on the card chosen as an album's cover (the
+   Pictures page's chooser, a "Use as this album's cover" key).
+6. **Until then, the made sleeve:** card in the album's own color with a
+   record's ring pressed through it (`music-a2-nocover` in the sheet):
+   an album never shows an empty box.
+
+International rule: names are matched as UTF-8 as tagged; ID3v1 and
+ID3v2.3's Latin-1 and UTF-16 text are converted first. Tests: tags with
+a cover at the start, the middle and absent; a cover bigger than the
+window; a truncated JPEG; a hostile `APIC` length; the online answer cut
+short, the wrong type, and too large.
 
 ## Sources
 
