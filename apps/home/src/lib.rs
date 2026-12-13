@@ -533,6 +533,8 @@ enum Want {
     Add(u8, u8),
     Drop(u8),
     Clear,
+    /// Song n one place up or down the queue (Move Up, Move Down).
+    Shift(u8, bool),
     /// R763's sleep timer, minutes (0 off).
     Sleep(u16),
 }
@@ -3888,6 +3890,16 @@ impl Program for Pages {
                             &words[..k]
                         }
                         Want::Clear => b"clear",
+                        Want::Shift(n, up) => {
+                            let k = join(
+                                &mut words,
+                                &[
+                                    if up { &b"up "[..] } else { b"down " },
+                                    num(usize::from(n), &mut d),
+                                ],
+                            );
+                            &words[..k]
+                        }
                         Want::Sleep(m) => {
                             let k = join(&mut words, &[b"sleep ", num(usize::from(m), &mut d)]);
                             &words[..k]

@@ -4841,6 +4841,13 @@ mod image {
                 }
             }
             (_, b"clear") => m.queue.clear_rest(),
+            // R763: "up n" / "down n", the Now Playing list's Move Up and
+            // Move Down
+            (_, b"up" | b"down") => {
+                if let Some(n) = arg_n.and_then(|n| u8::try_from(n).ok()) {
+                    let _ = m.queue.shift(n, verb == b"up");
+                }
+            }
             // R763: the sleep timer, minutes (0 off)
             (_, b"sleep") => {
                 let mins = u32::from(arg_n.unwrap_or(0)).min(600);

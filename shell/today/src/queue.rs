@@ -253,6 +253,33 @@ impl Queue {
         true
     }
 
+    /// Song `n` one place earlier (`up`) or later in the order playing
+    /// (Windows Media Player's Move Up and Move Down), never past the one
+    /// playing nor moving it; the given order swapped alike, so shuffle
+    /// turned off keeps the move. Whether it moved.
+    pub fn shift(&mut self, n: u8, up: bool) -> bool {
+        let Some(i) = self.order[..self.len].iter().position(|&k| k == n) else {
+            return false;
+        };
+        let j = if up {
+            i.checked_sub(1)
+        } else {
+            Some(i + 1).filter(|&j| j < self.len)
+        };
+        let Some(j) = j else { return false };
+        if i == self.at || j == self.at {
+            return false;
+        }
+        let other = self.order[j];
+        self.order.swap(i, j);
+        let g = |k: u8| self.given[..self.len].iter().position(|&x| x == k);
+        if let (Some(a), Some(b)) = (g(n), g(other)) {
+            self.given.swap(a, b);
+            self.artist.swap(a, b);
+        }
+        true
+    }
+
     /// Every song but the one playing out of the queue (Clear queue).
     pub fn clear_rest(&mut self) {
         match self.current() {
@@ -499,5 +526,24 @@ mod tests {
         let mut seen = q.order().0.to_vec();
         seen.sort_unstable();
         assert_eq!(seen, (0..6).collect::<Vec<_>>());
+    }
+
+    /// R763: Move Up and Move Down: a song one place either way, never
+    /// past the song playing nor moving it; shuffle off keeps the move.
+    #[test]
+    fn a_song_moves_up_and_down_but_never_past_the_one_playing() {
+        let mut q = Queue::new();
+        q.set(&songs(5, 5), 1, 0);
+        assert_eq!(q.order(), (&[0, 1, 2, 3, 4][..], 1));
+        assert!(q.shift(3, true));
+        assert_eq!(q.order().0, &[0, 1, 3, 2, 4]);
+        assert!(!q.shift(3, true), "not past the one playing");
+        assert!(!q.shift(1, false), "the one playing stays");
+        assert!(q.shift(2, false));
+        assert_eq!(q.order().0, &[0, 1, 3, 4, 2]);
+        assert!(!q.shift(2, false), "the last stays last");
+        q.set_shuffle(true);
+        q.set_shuffle(false);
+        assert_eq!(&q.order().0[2..], &[3, 4, 2], "the given order moved too");
     }
 }

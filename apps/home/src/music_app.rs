@@ -2013,11 +2013,13 @@ const SONG_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
 ];
 
 /// A held row of Up Next's menu.
-const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 6] = [
     rp_app::menu::Action::new(b"Play", b"this song now"),
     rp_app::menu::Action::new(b"Play next", b"after the song playing"),
     rp_app::menu::Action::new(b"Remove from queue", b"the song stays on the card"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+    rp_app::menu::Action::new(b"Move up", b"one place earlier"),
+    rp_app::menu::Action::new(b"Move down", b"one place later"),
 ];
 
 /// A playlist's name as shown: its file's, without the extension.
@@ -2365,6 +2367,7 @@ impl Pages {
                 1 => self.want = Some(Want::After(s, artist)),
                 2 if queued => self.want = Some(Want::Drop(s)),
                 2 => self.want = Some(Want::Add(s, artist)),
+                4 | 5 if queued => self.want = Some(Want::Shift(s, k == 4)),
                 _ => {
                     // its details (the target kept for the page)
                     self.mpage = Some(Pick::Action(2));

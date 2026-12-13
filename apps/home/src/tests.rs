@@ -2296,3 +2296,31 @@ fn playlists_listed_opened_saved_and_deleted() {
     }
     assert!(dropped);
 }
+
+/// R763: a held Up Next row's Move up and Move down (Windows Media Player's
+/// Now Playing list) are the player's `up n` and `down n`.
+#[test]
+fn up_next_rows_move_up_and_down() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 3 10 00000000 0 0 70\nQ 0 01020304\n", &cx);
+    p.app_tab(Tab::Now);
+    draw_in(&mut p, &cx);
+    let r = p.spot(Hit::Queue(3)).expect("an Up Next row");
+    for (k, word) in [(4u8, &b"up 3"[..]), (5, b"down 3")] {
+        let (x, y) = (r.x + 30, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &ctx(1000));
+        p.event(Event::Tick, &ctx(1300));
+        p.event(Event::Tick, &ctx(1520));
+        p.event(Event::PenUp { x, y }, &ctx(1600));
+        let t = texts(&draw(&mut p));
+        assert!(t.contains(&b"Move up".to_vec()), "{t:?}");
+        let row = rp_app::menu::Menu::row(6, k);
+        tap(&mut p, row.x + 20, row.y + 20);
+        let a = p.card_ask().unwrap();
+        assert_eq!(a.arg.get(), word);
+        p.net_answer(true, b"P 1 3 10 00000000 0 0 70\nQ 0 01020304\n", &cx);
+        draw_in(&mut p, &cx);
+    }
+}
