@@ -1898,9 +1898,12 @@ pub const BUDGETS: &[Budget] = &[
     // (test image, Claude's call): no code of its own changed; the crates
     // it shares with the shell built at opt-level "z" (R690: the shell
     // 27.7 KB smaller) cost it 2.4 KB of calls; 230,284 B measured.
+    // 227 KiB on 2026-12-12 (test image, Claude's call, R738): the radio's
+    // power-up and power-down drive the blue light's GPIO22 as Dell's
+    // driver does; 231,512 B measured.
     Budget {
         image: "rp-bta2dp",
-        max_load: 226 * 1024,
+        max_load: 227 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
