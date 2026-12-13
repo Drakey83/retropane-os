@@ -3203,8 +3203,11 @@ impl Program for Pages {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
         if self.opening.is_some() && self.settle_opening(cx.ms) {
-            // the app opening or closing: every frame until it has
-            return if self.opening.is_some() {
+            // the app opening or closing: every frame until it has, and on
+            // past its end while the deck moves (R767: a playing record sat
+            // still until the next touch, the opening's last reply a single
+            // redraw)
+            return if self.opening.is_some() || self.deck_moves() {
                 Reply::Animate
             } else {
                 Reply::Redraw

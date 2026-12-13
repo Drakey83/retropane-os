@@ -1591,3 +1591,22 @@ fn feed_answer(p: &mut Pages, cx: &Ctx, file: &[u8]) {
             .unwrap();
     }
 }
+
+/// R767 (the owner, kit os-0028: "the animation didnt start until i went
+/// into a different view in the app and then went back"): the app's
+/// opening ends on a reply that keeps a playing record turning.
+#[test]
+fn the_record_keeps_turning_as_the_app_finishes_opening() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    give_art(&mut p, &cx);
+    p.playing = p.playing.map(|mut q| {
+        q.held = false;
+        q
+    });
+    p.lib.add(0, &library(40));
+    assert!(matches!(tap_on(&mut p, Hit::Full), Reply::Animate));
+    let done = p.event(Event::Tick, &ctx(1000));
+    assert!(p.opening.is_none());
+    assert!(matches!(done, Reply::Animate), "the opening's last reply: {done:?}");
+}
