@@ -73,12 +73,13 @@ typedef struct
 
 static struct
 {
-	char        map[32], from[32];
+	char        map[32], from[32], to[32];
 	botpoint_t  *p;                // BOT_POINTS of them, taken only by a bot run
 	botleg_t    leg[BOT_LEGS];
 	int         n, legs, at;       // points, legs, the next point
 	int         have;              // a route for this visit
 	double      t0;                // the map's start (game time)
+	double      last_t;            // the server's time last seen (it restarts each map)
 	double      best_t;            // when the best distance was last bettered
 	float       best_d;            // the best distance to the next point
 	int         started;           // the map's first commands sent
@@ -121,6 +122,7 @@ static void Bot_Load( const char *map, const char *from )
 
 	bot.n = bot.legs = bot.at = 0;
 	bot.have = 0;
+	bot.to[0] = 0;
 	/* the points' room only in a bot run (32 KiB the kits' engine never
 	   holds otherwise) */
 	if( !bot.p )
@@ -162,10 +164,10 @@ static void Bot_Load( const char *map, const char *from )
 
 			if( !Q_strncmp( buf, "map ", 4 ))
 			{
-				char m[32] = "", f[32] = "";
+				char m[32] = "", f[32] = "", t[32] = "";
 
 				visit++;
-				sscanf( buf, "map %31s from %31s", m, f );
+				sscanf( buf, "map %31s from %31s to %31s", m, f, t );
 				in = !Q_stricmp( m, map );
 				if( pass == 0 && in )
 				{
@@ -175,7 +177,11 @@ static void Bot_Load( const char *map, const char *from )
 						pick = visit;
 				}
 				if( pass == 1 )
+				{
 					in = in && visit == pick;
+					if( in )
+						Q_strncpy( bot.to, t, sizeof( bot.to ));
+				}
 				continue;
 			}
 			if( pass == 0 || !in )
@@ -326,7 +332,7 @@ void RP_Bot( void )
 	{
 		if( bot.map[0] )
 		{
-			fprintf( stderr, "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, now - bot.t0 < 0 ? 0.0 : now - bot.t0,
+			fprintf( stderr, "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, bot.last_t - bot.t0,
 				bot.assists );
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
@@ -345,6 +351,7 @@ void RP_Bot( void )
 		Bot_Hold( "duck", &bot.ducking, 0 );
 		Bot_Hold( "attack", &bot.attacking, 0 );
 	}
+	bot.last_t = now;
 	/* a second in: god mode (only if off: it toggles), every weapon */
 	if( !bot.started )
 	{
@@ -360,6 +367,17 @@ void RP_Bot( void )
 	if( !bot.have || bot.at >= bot.n )
 	{
 		Bot_Hold( "forward", &bot.forward, 0 );
+		/* no route here (a map the generated routes can't do yet: its
+		   exception file is to come, 7h9): 10 s, then on to the map it
+		   leads to, counted as an assist */
+		if( !bot.have && bot.to[0] && now - bot.best_t > 10.0 )
+		{
+			bot.best_t = now + 1e6; // once
+			bot.assists++;
+			bot.total_assists++;
+			fprintf( stderr, "rp-bot: assist %d on %s: no route, changed level to %s\n", bot.assists, bot.map, bot.to );
+			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		}
 		return;
 	}
 
@@ -420,7 +438,10 @@ void RP_Bot( void )
 
 		/* reached: 24 units across and a step's height (ladders and
 		   water: 40 up or down) */
-		if( dxy < 24.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 40.0f : 20.0f ))
+		/* (a drop: reached once over it and below where it starts; the
+		   route's feet and the hull's can differ by a step) */
+		if(( p->act == ACT_DROP && dxy < 48.0f && dz > -40.0f )
+			|| ( dxy < 32.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 48.0f : 40.0f )))
 		{
 			if( p->last )
 			{

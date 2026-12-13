@@ -41,7 +41,7 @@ pub struct Play {
     /// X51v gave them, its frames placed by its own clock. `None`: a demo
     /// played frame by frame (`-rpdemoshots`).
     pub tape: Option<Vec<u8>>,
-    /// R737: every console line starting with this is kept whole in
+    /// R737: every console line holding this is kept whole in
     /// [`Played::kept`] (a campaign bot's report runs past the tail's 200).
     pub keep: Option<String>,
 }
@@ -975,12 +975,7 @@ mod win {
                 if std::env::var_os("LEGACYSYNC_TRACE").is_some() {
                     eprintln!("  | {line}");
                 }
-                if self
-                    .play
-                    .keep
-                    .as_deref()
-                    .is_some_and(|k| line.starts_with(k))
-                {
+                if self.play.keep.as_deref().is_some_and(|k| line.contains(k)) {
                     self.kept.push(line.clone());
                 }
                 if self.tail.len() == 200 {
@@ -2145,7 +2140,9 @@ mod win {
         *HOST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-        if played.frames == 0 {
+        // a play kept for its lines (R737's bot) hands no frame over: its
+        // lines are what it gives
+        if played.frames == 0 && played.kept.is_empty() {
             return Err(format!(
                 "the game drew no frame (code {code}, {refused} frames refused); its last lines:\n{}",
                 played.tail.join("\n")

@@ -93,7 +93,8 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     let lines: Vec<&String> = played.kept.iter().collect();
     let mut out = String::new();
     for l in &lines {
-        out.push_str(l);
+        // from "rp-bot:" on (the console's color codes before it off)
+        out.push_str(l.find("rp-bot:").map_or(l.as_str(), |at| &l[at..]));
         out.push('\n');
     }
     let entered = lines
@@ -104,9 +105,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     let assists = lines.iter().filter(|l| l.contains(": assist ")).count();
     let fights = lines.iter().filter(|l| l.contains(": fighting a ")).count();
     out.push_str(&format!(
-        "hl-bot: {} frames ({:.0} s of play) in {:.0} s; {entered} maps entered, {left} left by their exits, {fights} fights, {assists} assists\n",
-        played.frames,
-        f64::from(played.frames) / 30.0,
+        "hl-bot: {:.0} s of real time; {entered} maps entered, {left} left by their exits, {fights} fights, {assists} assists\n",
         started.elapsed().as_secs_f64()
     ));
     Ok(out)
