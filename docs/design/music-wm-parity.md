@@ -130,9 +130,10 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Options: time elapsed or remaining | Settings: Time shown | built | apps/home/src/music_app.rs |
 | Options: start screen | Settings: Opens on | built | apps/home/src/music_app.rs |
 | Fast forward, rewind held | held Next and Back scrub | pending | |
-| Now Playing list: move, remove, clear, save | the queue editable | pending | |
+| Now Playing list: remove, clear | a held Up Next row's Remove from queue; the menu's Clear the queue | built | apps/home/src/music_app.rs, shell/today/src/queue.rs |
+| Now Playing list: move, save as a playlist | drag a row in Up Next; Save as playlist (M3U8) | pending | |
 | Playlists: make, open, delete | M3U8 playlists on the card | pending | |
-| Queue Up | Play next, Add to queue | pending | |
+| Queue Up | a held song's Play next and Add to queue (tap-and-hold, as Windows Mobile) | built | apps/home/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Genre view | Genres beside Albums and Artists | pending | |
 | Ratings | stars in the library's own file | pending | |
 | Delete from library or card | Remove, asked | pending | |

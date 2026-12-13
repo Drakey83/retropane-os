@@ -12,7 +12,7 @@
 //! crate, two programs: the page's widget and this app are the same code
 //! over the OS's one player and queue, so nothing is said twice and
 //! neither can drift from the other. On the PC this is an empty program;
-//! the app itself is the pages' library.
+//! the app is the library beside it.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
@@ -31,7 +31,7 @@ mod program {
         static SLOT: AppSlot<rp_app_home::Pages> = AppSlot::new();
         let system = o.system;
         o.program = SLOT
-            .put_in(|m| rp_app_home::Pages::music_in(m, system))
+            .put_in(|m| rp_app_music::make_in(m, system))
             .map(|p| p as &mut dyn rp_app::Program);
     }
 

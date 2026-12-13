@@ -184,6 +184,96 @@ impl Queue {
         }
     }
 
+    /// Song `n` (by `artist`) to play after this one (Windows Media
+    /// Player's Queue Up put it last; today's players offer both, Play
+    /// next and Add to queue, R763). Moved there if the queue has it
+    /// (never the one playing); the queue of one if empty. In the given
+    /// order too, after the one playing, so shuffle off keeps it next.
+    pub fn play_next(&mut self, n: u8, artist: u8) {
+        if self.current() == Some(n) {
+            return;
+        }
+        if self.len == 0 || self.at >= self.len {
+            self.set(&[[n, artist]], n, 0);
+            return;
+        }
+        self.remove(n);
+        if self.len >= MAX {
+            return;
+        }
+        let now = self.order[self.at];
+        Self::insert(&mut self.order, self.len, self.at + 1, n);
+        let g = self.given[..self.len]
+            .iter()
+            .position(|&k| k == now)
+            .map_or(self.len, |i| i + 1);
+        Self::insert(&mut self.given, self.len, g, n);
+        Self::insert(&mut self.artist, self.len, g, artist);
+        self.len += 1;
+    }
+
+    /// Song `n` (by `artist`) at the queue's end, unless it holds it (Add
+    /// to queue); the queue of one if empty (nothing starts: the caller
+    /// starts a song only on Play).
+    pub fn add(&mut self, n: u8, artist: u8) {
+        if self.order[..self.len].contains(&n) {
+            return;
+        }
+        if self.len == 0 {
+            self.set(&[[n, artist]], n, 0);
+            return;
+        }
+        if self.len >= MAX {
+            return;
+        }
+        self.order[self.len] = n;
+        self.given[self.len] = n;
+        self.artist[self.len] = artist;
+        self.len += 1;
+    }
+
+    /// Song `n` out of the queue (Remove from queue), never the one
+    /// playing: whether it was there.
+    pub fn remove(&mut self, n: u8) -> bool {
+        let Some(i) = self.order[..self.len].iter().position(|&k| k == n) else {
+            return false;
+        };
+        if i == self.at && self.at < self.len {
+            return false;
+        }
+        self.order.copy_within(i + 1..self.len, i);
+        if i < self.at {
+            self.at -= 1;
+        }
+        if let Some(g) = self.given[..self.len].iter().position(|&k| k == n) {
+            self.given.copy_within(g + 1..self.len, g);
+            self.artist.copy_within(g + 1..self.len, g);
+        }
+        self.len -= 1;
+        true
+    }
+
+    /// Every song but the one playing out of the queue (Clear queue).
+    pub fn clear_rest(&mut self) {
+        match self.current() {
+            Some(now) => {
+                let a = self.given[..self.len]
+                    .iter()
+                    .position(|&k| k == now)
+                    .map_or(0, |g| self.artist[g]);
+                (self.order[0], self.given[0], self.artist[0]) = (now, now, a);
+                (self.len, self.at) = (1, 0);
+            }
+            None => (self.len, self.at) = (0, 0),
+        }
+    }
+
+    fn insert(a: &mut [u8; MAX], len: usize, at: usize, v: u8) {
+        let at = at.min(len);
+        a.copy_within(at..len, at + 1);
+        a[at] = v;
+    }
+
     /// Repeat's next mode, as the key steps it: Off, All, One.
     pub fn set_repeat(&mut self, r: Repeat) {
         self.repeat = r;
@@ -277,6 +367,50 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R763: Play next puts a song after the one playing (moved if the
+    /// queue had it), Add to queue at its end once; shuffle off keeps the
+    /// played-next song next.
+    #[test]
+    fn play_next_and_add_to_queue_place_the_song() {
+        let mut q = Queue::new();
+        q.set(&songs(5, 3), 1, 7);
+        q.play_next(4, 1);
+        assert_eq!(q.order(), (&[0, 1, 4, 2, 3][..], 1));
+        q.add(9, 0);
+        q.add(9, 0);
+        assert_eq!(q.order().0, &[0, 1, 4, 2, 3, 9]);
+        q.play_next(1, 1);
+        assert_eq!(q.order().0, &[0, 1, 4, 2, 3, 9], "the one playing stays");
+        q.set_shuffle(true);
+        q.set_shuffle(false);
+        assert_eq!(q.order(), (&[0, 1, 4, 2, 3, 9][..], 1));
+        assert_eq!(q.next(false), Some(4));
+        // an empty queue: the song is the queue
+        let mut e = Queue::new();
+        e.add(3, 0);
+        assert_eq!(e.order(), (&[3][..], 0));
+        let mut e = Queue::new();
+        e.play_next(6, 0);
+        assert_eq!(e.current(), Some(6));
+    }
+
+    /// R763: Remove from queue takes a song out (never the one playing),
+    /// the place kept; Clear queue leaves only the one playing.
+    #[test]
+    fn remove_and_clear_keep_the_song_playing() {
+        let mut q = Queue::new();
+        q.set(&songs(5, 3), 2, 7);
+        assert!(q.remove(0));
+        assert_eq!(q.order(), (&[1, 2, 3, 4][..], 1));
+        assert!(!q.remove(2), "the one playing stays");
+        assert!(!q.remove(8));
+        assert!(q.remove(4));
+        assert_eq!(q.next(false), Some(3));
+        q.clear_rest();
+        assert_eq!(q.order(), (&[3][..], 0));
+        assert_eq!(q.next(false), None);
+    }
     extern crate std;
     use std::vec::Vec;
 

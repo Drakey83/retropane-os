@@ -1755,15 +1755,15 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let mut p = music_program(&cx, 0);
     let pick = |p: &mut Pages, row: u8| {
         tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
-        let r = rp_app::menu::Menu::row(3, row);
+        let r = rp_app::menu::Menu::row(4, row);
         tap(p, r.x + 20, r.y + 20);
     };
     pick(&mut p, 0);
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"stop"[..]));
     p.net_answer(true, b"P 0 3 10\n", &cx);
-    // Settings: the row after the three actions
-    pick(&mut p, 3);
+    // Settings: the row after the four actions
+    pick(&mut p, 4);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Time shown".to_vec()), "{t:?}");
     assert_eq!(p.softkeys(), ("Back", ""));
@@ -1882,4 +1882,64 @@ fn the_volume_is_kept_across_a_restart() {
     }
     assert!(told, "the kept volume was told to the player");
     assert_eq!(q.volume, Some(64));
+}
+
+/// R763: a song row held half a second opens its menu: Play next and Add
+/// to queue told to the OS's queue; an Up Next row's menu removes it; the
+/// app's menu clears the queue.
+#[test]
+fn a_held_song_s_menu_queues_it_up() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.app_tab(Tab::Songs);
+    draw_in(&mut p, &cx);
+    let h = (0..40u8)
+        .map(Hit::Song)
+        .find(|&h| p.spot(h).is_some())
+        .expect("a song row");
+    let r = p.spot(h).unwrap();
+    let Hit::Song(s) = h else { unreachable!() };
+    let hold = |p: &mut Pages, r: rp_draw::Rect| {
+        let (x, y) = (r.x + 30, r.y + r.h / 2);
+        assert_eq!(p.event(Event::PenDown { x, y }, &ctx(1000)), Reply::Animate);
+        assert_eq!(p.event(Event::Tick, &ctx(1300)), Reply::Animate);
+        assert_eq!(p.event(Event::Tick, &ctx(1520)), Reply::Redraw);
+        p.event(Event::PenUp { x, y }, &ctx(1600));
+    };
+    hold(&mut p, r);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"Play next".to_vec()), "{t:?}");
+    let row = rp_app::menu::Menu::row(4, 1);
+    tap(&mut p, row.x + 20, row.y + 20);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDPLAY");
+    assert!(
+        a.arg.get().starts_with(format!("after {s} ").as_bytes()),
+        "{:?}",
+        a.arg.get()
+    );
+    p.net_answer(true, b"P 0 3 10\n", &cx);
+    hold(&mut p, r);
+    let row = rp_app::menu::Menu::row(4, 2);
+    tap(&mut p, row.x + 20, row.y + 20);
+    let a = p.card_ask().unwrap();
+    assert!(
+        a.arg.get().starts_with(format!("add {s} ").as_bytes()),
+        "{:?}",
+        a.arg.get()
+    );
+    p.net_answer(true, b"P 0 3 10\n", &cx);
+    // a short tap still plays (no menu)
+    let mut q = music_program(&cx, 0);
+    q.app_tab(Tab::Songs);
+    draw_in(&mut q, &cx);
+    tap(&mut q, r.x + 30, r.y + r.h / 2);
+    let a = q.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDQUEUE");
+    // the app's menu: Clear the queue
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let row = rp_app::menu::Menu::row(4, 3);
+    tap(&mut p, row.x + 20, row.y + 20);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"clear");
 }

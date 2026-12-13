@@ -7,11 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# The program only in the device build (on the PC the app is the pages'
-# library, tested there); its runtime (entry, panic) with it.
-[target.'cfg(target_os = "none")'.dependencies]
+[dependencies]
 rp-app = { path = "../api" }
 rp-app-home = { path = "../home" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
 rp-hal-user = { path = "../../hal/user", features = ["app"] }
 
 [lints]

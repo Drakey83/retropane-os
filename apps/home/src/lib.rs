@@ -514,6 +514,12 @@ enum Want {
     Stop,
     /// The music's volume, 0-100 (R764).
     Volume(u8),
+    /// R763's queue editing: song n (by artist a) to play next, at the
+    /// queue's end, out of it; every song but the one playing out.
+    After(u8, u8),
+    Add(u8, u8),
+    Drop(u8),
+    Clear,
 }
 
 /// The player as it last answered: the song of the list, held (paused)
@@ -706,6 +712,9 @@ macro_rules! pages_start {
             vol_kept: None,
             vol_read: false,
             vol_dirty: false,
+            held_at: None,
+            mtarget: None,
+            held_open: false,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -831,6 +840,12 @@ pub struct Pages {
     vol_kept: Option<u8>,
     vol_read: bool,
     vol_dirty: bool,
+    /// R763: a song row held (tap-and-hold, Windows Mobile's way to a
+    /// row's menu): when the pen went down; and the row the menu acts on.
+    held_at: Option<u32>,
+    mtarget: Option<Hit>,
+    /// The hold's own lift still to come (not a tap outside the menu).
+    held_open: bool,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -1372,6 +1387,11 @@ impl Pages {
                     _ => {}
                 }
                 let _ = self.list.event(e, VIEW, ms);
+                if self.alone && matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_))) {
+                    // the hold timed by the ticks (R763)
+                    self.held_at = Some(ms);
+                    return Reply::Animate;
+                }
                 Reply::Redraw
             }
             Event::PenMove { x, y } => {
@@ -1428,6 +1448,7 @@ impl Pages {
                     self.want = Some(Want::Seek(self.seek_part(x)));
                     return Reply::Redraw;
                 }
+                self.held_at = None;
                 let s = self.stroke.take();
                 let a = self.list.event(e, VIEW, ms);
                 let down = self.down.take();
@@ -1461,10 +1482,27 @@ impl Pages {
                     },
                 }
             }
-            Event::Tick => match self.list.event(e, VIEW, ms) {
-                Answer::Moved => Reply::Animate,
-                _ => Reply::Nothing,
-            },
+            Event::Tick => {
+                // a row held long enough: its menu (R763)
+                if let Some(t) = self.held_at {
+                    if !matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_))) {
+                        self.held_at = None;
+                    } else if ms.wrapping_sub(t) >= music_app::HOLD_MS {
+                        self.held_at = None;
+                        self.mtarget = self.down.take();
+                        self.stroke = None;
+                        self.held_open = true;
+                        self.menu.open();
+                        return Reply::Redraw;
+                    } else {
+                        return Reply::Animate;
+                    }
+                }
+                match self.list.event(e, VIEW, ms) {
+                    Answer::Moved => Reply::Animate,
+                    _ => Reply::Nothing,
+                }
+            }
             _ => Reply::Nothing,
         }
     }
@@ -3595,6 +3633,29 @@ impl Program for Pages {
                             let k = join(&mut words, &[b"volume ", num(usize::from(v), &mut d)]);
                             &words[..k]
                         }
+                        Want::After(n, a) | Want::Add(n, a) => {
+                            let mut e = [0u8; 4];
+                            let verb: &[u8] = if matches!(w, Want::After(..)) {
+                                b"after "
+                            } else {
+                                b"add "
+                            };
+                            let k = join(
+                                &mut words,
+                                &[
+                                    verb,
+                                    num(usize::from(n), &mut d),
+                                    b" ",
+                                    num(usize::from(a), &mut e),
+                                ],
+                            );
+                            &words[..k]
+                        }
+                        Want::Drop(n) => {
+                            let k = join(&mut words, &[b"drop ", num(usize::from(n), &mut d)]);
+                            &words[..k]
+                        }
+                        Want::Clear => b"clear",
                     }),
                 }
             }

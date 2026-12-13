@@ -4744,6 +4744,38 @@ mod image {
             }
             // R764: "volume n", 0-100 (the speaker's codec follows on its
             // next pass; a headset's gain on its next block)
+            // R763's queue editing (Windows Media Player's Queue Up and
+            // its Now Playing list's Remove and Clear): "after n a" plays
+            // song n (by artist a) next, "add n a" at the end, "drop n"
+            // takes it out, "clear" leaves the song playing alone
+            (_, b"after" | b"add" | b"drop") => {
+                let mut it = arg.split(|&c| c == b' ').map(|w| {
+                    core::str::from_utf8(w)
+                        .ok()
+                        .and_then(|w| w.parse::<u8>().ok())
+                });
+                if let Some(n) = it.next().flatten() {
+                    let a = it.next().flatten().unwrap_or(0);
+                    match verb {
+                        b"after" => m.queue.play_next(n, a),
+                        b"add" => m.queue.add(n, a),
+                        _ => {
+                            let _ = m.queue.remove(n);
+                        }
+                    }
+                    let _ = writeln!(
+                        RunLog,
+                        "music: song {n} {} at {now} ms, the queue {} long",
+                        match verb {
+                            b"after" => "to play next",
+                            b"add" => "added to the queue",
+                            _ => "out of the queue",
+                        },
+                        m.queue.order().0.len()
+                    );
+                }
+            }
+            (_, b"clear") => m.queue.clear_rest(),
             (_, b"volume") => {
                 if let Some(v) = core::str::from_utf8(arg)
                     .ok()

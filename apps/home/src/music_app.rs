@@ -1457,6 +1457,10 @@ impl Pages {
                 Reply::Animate
             }
             Hit::Menu => {
+                // a song row in the D-pad's focus: the menu is its (R763)
+                self.mtarget = self
+                    .fsel
+                    .filter(|h| matches!(h, Hit::Song(_) | Hit::Queue(_)));
                 self.menu.open();
                 Reply::Redraw
             }
@@ -1631,11 +1635,34 @@ mod tests {
 /// The menu's actions on every screen of the Music app as its own program
 /// (R763; docs/design/music-wm-parity.md: Windows Media Player's Stop,
 /// Update Library and Properties, as the apps' menu's rows).
-const ACTIONS: [rp_app::menu::Action<'static>; 3] = [
+const ACTIONS: [rp_app::menu::Action<'static>; 4] = [
     rp_app::menu::Action::new(b"Stop", b"the song ended, back to its start"),
     rp_app::menu::Action::new(b"Read the card again", b"songs added since"),
     rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+    rp_app::menu::Action::new(b"Clear the queue", b"every song after this one"),
 ];
+
+/// A held song row's menu (R763: Windows Media Player's Queue Up, and
+/// today's players' Play next beside it).
+const SONG_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+    rp_app::menu::Action::new(b"Play", b"this song now"),
+    rp_app::menu::Action::new(b"Play next", b"after the song playing"),
+    rp_app::menu::Action::new(b"Add to queue", b"at the queue's end"),
+    rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+];
+
+/// A held row of Up Next's menu.
+const QUEUE_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+    rp_app::menu::Action::new(b"Play", b"this song now"),
+    rp_app::menu::Action::new(b"Play next", b"after the song playing"),
+    rp_app::menu::Action::new(b"Remove from queue", b"the song stays on the card"),
+    rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+];
+
+/// How long a row is held for its menu (ms): Windows Mobile's tap-and-hold
+/// drew a ring of dots for about a second; today's phones open at about
+/// half that, which a stylus's steady tip allows too.
+pub(crate) const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
@@ -1731,7 +1758,12 @@ impl Pages {
         self.dots.add(menu::MORE, Hit::Menu);
         self.focus_ring(f);
         self.menu.key(f, cx);
-        self.menu.draw(f, cx, &ACTIONS, b"Music");
+        let actions: &[rp_app::menu::Action] = match self.mtarget {
+            Some(Hit::Song(_)) => &SONG_ACTIONS,
+            Some(Hit::Queue(_)) => &QUEUE_ACTIONS,
+            _ => &ACTIONS,
+        };
+        self.menu.draw(f, cx, actions, b"Music");
         true
     }
 
@@ -1741,16 +1773,20 @@ impl Pages {
         let tint = kit::tint::NOTES;
         let mut y = rp_app::menu::settings_title(f, cx, b"Song details", tint);
         y = rp_app::menu::setting_section(f, cx, y, b"THE SONG", tint);
-        let Some(p) = self.playing else {
+        let held = match self.mtarget {
+            Some(Hit::Song(s) | Hit::Queue(s)) => Some(s),
+            _ => None,
+        };
+        let Some(n) = held.or(self.playing.map(|p| p.n)) else {
             let _ = rp_app::menu::setting_row(f, cx, y, b"Nothing is playing", b"", false);
             return;
         };
-        let said = (self.song.n == Some(p.n)).then_some(&self.song);
+        let said = (self.song.n == Some(n)).then_some(&self.song);
         let lib = self
             .lib
             .songs
-            .get(usize::from(p.n))
-            .filter(|_| p.n < self.lib.n);
+            .get(usize::from(n))
+            .filter(|_| n < self.lib.n);
         let mut time = [0u8; 12];
         let tn = lib.map_or(0, |s| clock_of(u32::from(s.secs), &mut time));
         let mut tb = [0u8; 4];
@@ -1762,10 +1798,28 @@ impl Pages {
             Some(b'J' | b'P') => b"In the file",
             _ => b"None",
         };
+        // the player's words for the song playing, else the library's
+        fn group(g: &[Group], k: Option<u8>) -> &[u8] {
+            k.and_then(|k| g.get(usize::from(k)))
+                .map_or(&b""[..], |x| x.name.get())
+        }
         let rows: [(&[u8], &[u8]); 6] = [
-            (b"Title", said.map_or(&b""[..], |s| s.title.get())),
-            (b"Artist", said.map_or(&b""[..], |s| s.artist.get())),
-            (b"Album", said.map_or(&b""[..], |s| s.album.get())),
+            (
+                b"Title",
+                said.map_or(lib.map_or(&b""[..], |s| s.title.get()), |s| s.title.get()),
+            ),
+            (
+                b"Artist",
+                said.map_or(group(&self.lib.artists, lib.map(|s| s.artist)), |s| {
+                    s.artist.get()
+                }),
+            ),
+            (
+                b"Album",
+                said.map_or(group(&self.lib.albums, lib.map(|s| s.album)), |s| {
+                    s.album.get()
+                }),
+            ),
             (b"Track", track),
             (b"Length", &time[..tn]),
             (b"Cover", cover),
@@ -1786,10 +1840,55 @@ impl Pages {
         if let Some(page) = self.mpage {
             return Some(self.menu_page_event(page, e, cx));
         }
-        match self.menu.event(e) {
+        // the hold that opened the menu lifts: the menu stays
+        if self.held_open {
+            match e {
+                Event::PenUp { .. } => {
+                    self.held_open = false;
+                    return Some(Reply::Nothing);
+                }
+                Event::PenMove { .. } => return Some(Reply::Nothing),
+                _ => self.held_open = false,
+            }
+        }
+        let target = match self.mtarget {
+            Some(Hit::Song(s)) => Some((s, false)),
+            Some(Hit::Queue(s)) => Some((s, true)),
+            _ => None,
+        };
+        let answer = self.menu.event(e);
+        if !self.menu.is_open() && !matches!(answer, Answer::Picked(_)) && answer != Answer::Not {
+            self.mtarget = None;
+        }
+        if let (Some((s, queued)), Answer::Picked(Pick::Action(k))) = (target, answer) {
+            let artist = self.lib.songs.get(usize::from(s)).map_or(0, |x| x.artist);
+            match k {
+                0 if queued => self.want = Some(Want::Song(s)),
+                0 => self.queue_from(s),
+                1 => self.want = Some(Want::After(s, artist)),
+                2 if queued => self.want = Some(Want::Drop(s)),
+                2 => self.want = Some(Want::Add(s, artist)),
+                _ => {
+                    // its details (the target kept for the page)
+                    self.mpage = Some(Pick::Action(2));
+                    self.mfocus = None;
+                    return Some(Reply::Redraw);
+                }
+            }
+            self.mtarget = None;
+            // the queue as the player now has it
+            self.asked_player = false;
+            return Some(Reply::Redraw);
+        }
+        match answer {
             Answer::Not => None,
             Answer::Nothing => Some(Reply::Nothing),
             Answer::Redraw => Some(Reply::Redraw),
+            Answer::Picked(Pick::Action(3)) => {
+                self.want = Some(Want::Clear);
+                self.asked_player = false;
+                Some(Reply::Redraw)
+            }
             Answer::Picked(Pick::Action(0)) => {
                 self.want = Some(Want::Stop);
                 Some(Reply::Redraw)
