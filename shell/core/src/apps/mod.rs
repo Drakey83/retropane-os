@@ -938,7 +938,8 @@ impl Shell {
     fn alarm_scene(&self, f: &mut Frame, s: &Store<'_>, r: &Rec<'_>, d: Due) {
         let (ui, label) = (self.fonts.ui, self.fonts.label);
         let card = ALARM.card;
-        f.push(Cmd::Fill {
+        // translucent under glass: laid over what is drawn (R755)
+        f.push(Cmd::Tint {
             r: card,
             color: super::APP_TITLE_LEFT,
         });
