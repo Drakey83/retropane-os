@@ -277,7 +277,9 @@ impl Shell {
             return;
         }
         let (ui, label) = (self.fonts.ui, self.fonts.label);
-        f.push(Cmd::Fill {
+        // laid over what is up (a fill would show the wallpaper through the
+        // screen under it, R755)
+        f.push(Cmd::Tint {
             r: CARD,
             color: super::APP_TITLE_LEFT,
         });
