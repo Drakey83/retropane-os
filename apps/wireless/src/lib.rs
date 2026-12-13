@@ -3098,8 +3098,12 @@ impl Program for Wireless {
                 y = self.join_part(f, cx, y);
                 continue;
             }
-            // the hero over its radio's page (layout A: one, over both)
-            if self.layout == Layout::Tabs || r == Radio::WiFi {
+            // the hero over Wi-Fi's page (layout A: one, over both); on
+            // Bluetooth's it follows the lists (R757: kit os-0026 found
+            // the owner's A50, but FOUND NEARBY lay under the screen's foot
+            // below the hero and no pairing was ever asked: iOS and
+            // Android open on the switch and the devices)
+            if r == Radio::WiFi {
                 y = self.hero_part(f, cx, y, r);
             }
             y = self.radio_part(f, cx, y, r);
@@ -3110,6 +3114,9 @@ impl Program for Wireless {
                 }
                 Radio::Bluetooth => self.devs_part(f, cx, y),
             };
+            if r == Radio::Bluetooth && self.layout == Layout::Tabs && self.bt {
+                y = self.hero_part(f, cx, y, r);
+            }
         }
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);

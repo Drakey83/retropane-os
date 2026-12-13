@@ -4589,11 +4589,10 @@ mod image {
         match (number, words) {
             (Some(n), _) => {
                 m.stop("changed");
-                // No headset, no song begun: the page says why, instead
-                // of showing a song as playing that the next pass stops.
-                if !bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b)) {
-                    return Err("no headset is connected");
-                }
+                // The headset when one is connected, else the speaker
+                // (R755: kit os-0026 refused every Play here with "no
+                // headset is connected", a check left from before the
+                // speaker's road; the loop picks the road each pass).
                 m.start(card, at, n)?;
             }
             (_, b"pause") if m.song.is_some() => {
@@ -4782,8 +4781,8 @@ mod image {
             return;
         }
         if b.port.is_none() || !hs_up(b) {
-            // The speaker's road is the next piece (R708): said, not silent.
-            m.stop("stopped: no headset is connected (the speaker is not yet a road for music)");
+            // the headset gone: the song goes on, the next pass takes it
+            // to the speaker (R755)
             return;
         }
         if b.hs.is_some() {

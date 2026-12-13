@@ -1849,12 +1849,8 @@ fn find_says_it_is_looking_and_then_what_it_found() {
 /// service reads, no battery, and drops it once nothing is connected.
 #[test]
 fn the_bluetooth_hero_shows_the_links_signal_percent_and_drops_it_when_gone() {
-    let says = |w: &mut Wireless, words: &[u8]| {
-        let mut f = Box::new(Frame::new());
-        w.draw(&mut f, &ctx());
-        f.cmds()
-            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
-    };
+    // the hero under the lists on Bluetooth's page (R757): read scrolled
+    let says = shows;
     let mut w = Wireless::sample(Layout::Tabs);
     w.show_tab(Radio::Bluetooth);
     w.radios(true, true);
@@ -2067,4 +2063,31 @@ fn a_found_headset_pairs_on_its_row_with_cancel_and_lands_in_my_devices() {
     assert!(shows(&mut w, b"Audio: Connecting..."));
     // no page left to dismiss: the right soft key is Done again
     assert_eq!(w.softkeys(), ("Find", "Done"));
+}
+
+/// R757: kit os-0026 found the A50, but its row lay under the screen's foot
+/// below the hero, and no pairing was asked. The Bluetooth page opens on the
+/// switch and the lists: a found headset's PAIR is on the first screen.
+#[test]
+fn a_found_device_s_pair_is_on_the_first_screen() {
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.show_tab(Radio::Bluetooth);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    w.radio_note(radio::Note::Found {
+        id: 2,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired: false,
+        connected: false,
+    });
+    let i = (0..DEVS as u8)
+        .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
+        .unwrap();
+    draw(&mut w);
+    assert!(
+        w.hits.find(Hit::Dev(i)).is_some(),
+        "on screen without a scroll"
+    );
 }
