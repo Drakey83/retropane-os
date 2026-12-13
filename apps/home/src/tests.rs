@@ -2005,3 +2005,28 @@ fn a_refused_song_shows_why() {
     let t = texts(&draw(&mut p));
     assert!(!t.iter().any(|l| l.starts_with(b"Couldn't play")), "{t:?}");
 }
+
+/// R763: Settings' Sleep timer tells the OS's player, and shows the
+/// player's own: Off once the player's answer has no timer.
+#[test]
+fn the_sleep_timer_is_the_player_s() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(4, 4);
+    tap(&mut p, r.x + 20, r.y + 20);
+    draw(&mut p);
+    let rows = p.mrows;
+    // a tap on the row steps it: Off to 15 min
+    tap(&mut p, rows[4].x + 10, rows[4].y + 10);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"sleep 15");
+    p.net_answer(true, b"P 0 3 10\nZ 15\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"15 min".to_vec()), "{t:?}");
+    // run out: Off again
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"S 0 0\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(!t.contains(&b"15 min".to_vec()), "{t:?}");
+}

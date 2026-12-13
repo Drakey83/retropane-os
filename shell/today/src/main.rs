@@ -392,6 +392,9 @@ mod image {
     /// at a time. The most the audio channel's 32 descriptors carry
     /// (`dma_map`: 4 KB each) with no RAM taken from any other image.
     const CHIME_RING: usize = 131_072;
+    /// The sleep timer's fade (ms), R763: today's players fade, Windows
+    /// Mobile had no sleep timer.
+    const SLEEP_FADE_MS: u32 = 20_000;
     /// The speaker ring's parts (16 KB, 93 ms each).
     const SPK_PARTS: usize = 8;
 
@@ -4317,6 +4320,13 @@ mod image {
         volume: u32,
         /// The headset keeps the volume itself (AVRCP absolute volume).
         absolute: bool,
+        /// R763's sleep timer: when the music stops (ms), its last
+        /// [`SLEEP_FADE_MS`] faded down.
+        sleep_at: Option<u32>,
+        /// The volume before the sleep timer's fade (given back after).
+        sleep_volume: Option<u32>,
+        /// The sleep timer's ms left at the last pass (for the state).
+        sleep_left: u32,
     }
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4356,6 +4366,9 @@ mod image {
                 queue,
                 volume: CHIME_LEVEL,
                 absolute: false,
+                sleep_at: None,
+                sleep_volume: None,
+                sleep_left: 0,
             }
         }
 
@@ -4438,7 +4451,11 @@ mod image {
             }
             let _ = writeln!(w);
             // R764: the volume, a line of its own
-            let _ = writeln!(w, "V {}", self.volume);
+            let _ = writeln!(w, "V {}", self.sleep_volume.unwrap_or(self.volume));
+            // R763: the sleep timer's minutes left, rounded up
+            if self.sleep_at.is_some() {
+                let _ = writeln!(w, "Z {}", self.sleep_left.div_ceil(60_000));
+            }
             w.len()
         }
     }
@@ -4776,6 +4793,20 @@ mod image {
                 }
             }
             (_, b"clear") => m.queue.clear_rest(),
+            // R763: the sleep timer, minutes (0 off)
+            (_, b"sleep") => {
+                let mins = u32::from(arg_n.unwrap_or(0)).min(600);
+                m.sleep_at = (mins > 0).then(|| now.wrapping_add(mins * 60_000));
+                m.sleep_left = mins * 60_000;
+                // a fade under way given back its volume
+                if let Some(v) = m.sleep_volume.take() {
+                    m.volume = v;
+                }
+                let _ = writeln!(RunLog, "music: the sleep timer {mins} min at {now} ms");
+            }
+            (_, b"volume") if m.sleep_volume.is_some() => {
+                m.sleep_volume = Some(u32::from(arg_n.unwrap_or(22)).min(100));
+            }
             (_, b"volume") => {
                 if let Some(v) = core::str::from_utf8(arg)
                     .ok()
@@ -8725,6 +8756,25 @@ mod image {
             // The music (R708): the song's blocks due, read, decoded, sent.
             // The headset when one is connected, else the speaker (R755).
             if let Some(m) = music.as_mut() {
+                // R763's sleep timer: the music faded down over its last
+                // 20 s (the volume's taper is in dB, so a straight ramp of
+                // its level is an even fade to the ear), then stopped
+                if let Some(t) = m.sleep_at {
+                    let left = t.wrapping_sub(now_ms as u32);
+                    m.sleep_left = left;
+                    if left == 0 || left > 1 << 31 {
+                        m.sleep_at = None;
+                        m.stop("stopped by the sleep timer");
+                        m.volume = m.sleep_volume.take().unwrap_or(m.volume);
+                        if let Some(b) = bt.as_deref_mut() {
+                            b.hs_idle = Some(now_ms as u32);
+                            b.svc.music_rest();
+                        }
+                    } else if left < SLEEP_FADE_MS {
+                        let full = *m.sleep_volume.get_or_insert(m.volume);
+                        m.volume = full * left / SLEEP_FADE_MS;
+                    }
+                }
                 let hs = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
                 match (bt.as_deref_mut(), audio.as_mut()) {
                     (Some(b), sp) if hs => {

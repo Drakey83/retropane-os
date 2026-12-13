@@ -520,6 +520,8 @@ enum Want {
     Add(u8, u8),
     Drop(u8),
     Clear,
+    /// R763's sleep timer, minutes (0 off).
+    Sleep(u16),
 }
 
 /// The player as it last answered: the song of the list, held (paused)
@@ -537,6 +539,13 @@ struct Playing {
 
 /// Shuffle and repeat from the player's answer (R756): `S shuffle repeat`,
 /// or a playing line's sixth and seventh words.
+/// The sleep timer's minutes left in the player's answer (its `Z n`
+/// line, R763), if it is set.
+fn sleep_of(body: &[u8]) -> Option<u16> {
+    let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"Z "))?;
+    core::str::from_utf8(&line[2..]).ok()?.trim().parse().ok()
+}
+
 fn modes_of(body: &[u8]) -> Option<(bool, u8)> {
     let line = body.split(|&c| c == b'\n').next()?;
     let mut w = line.split(|&c| c == b' ');
@@ -717,6 +726,7 @@ macro_rules! pages_start {
             held_open: false,
             scrub: None,
             failed: None,
+            sleep: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -854,6 +864,8 @@ pub struct Pages {
     /// The last song that would not play and the player's reason (R763:
     /// Windows Media Player's Error details), until a song plays.
     failed: Option<Text<48>>,
+    /// The player's sleep timer, minutes left (R763), if set.
+    sleep: Option<u16>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -3693,6 +3705,10 @@ impl Program for Pages {
                             &words[..k]
                         }
                         Want::Clear => b"clear",
+                        Want::Sleep(m) => {
+                            let k = join(&mut words, &[b"sleep ", num(usize::from(m), &mut d)]);
+                            &words[..k]
+                        }
                     }),
                 }
             }
@@ -3744,6 +3760,7 @@ impl Program for Pages {
                     if let Some(m) = modes_of(body) {
                         self.modes = m;
                     }
+                    self.sleep = sleep_of(body);
                     let (n, at) = queue_of(body, &mut self.queue);
                     (self.qlen, self.qat) = (n, at);
                     // the volume's own line (R764), unless the pen holds

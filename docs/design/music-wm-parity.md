@@ -153,7 +153,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | AVRCP absolute volume for a headset that has it | sheet | built | services/bt-x51v/src/sink.rs, services/bt/src/avrcp.rs, shell/today/src/main.rs |
 | Gapless playback | sheet | pending | |
 | ReplayGain | sheet | pending | |
-| Sleep timer | sheet | pending | |
+| Sleep timer | sheet | built | shell/today/src/main.rs, apps/home/src/music_app.rs |
 | Equalizer and the speaker's loudness curve | sheet | pending | |
 | Search by typing | sheet | pending | |
 | Resume where it left off | sheet | pending | |

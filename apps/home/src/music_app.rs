@@ -1728,7 +1728,7 @@ pub(crate) const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
-pub const SETTINGS: [rp_app::menu::Setting; 4] = [
+pub const SETTINGS: [rp_app::menu::Setting; 5] = [
     rp_app::menu::Setting {
         section: b"PLAYING",
         word: b"Time shown",
@@ -1753,12 +1753,25 @@ pub const SETTINGS: [rp_app::menu::Setting; 4] = [
         options: &[b"Off", b"All songs", b"One song"],
         tone: false,
     },
+    // R763: past Windows Mobile, which had none; the OS's player keeps
+    // it, so it stops the music with the app closed, the last 20 s faded
+    rp_app::menu::Setting {
+        section: b"SLEEP",
+        word: b"Sleep timer",
+        options: &[
+            b"Off", b"15 min", b"30 min", b"45 min", b"1 hour", b"2 hours",
+        ],
+        tone: false,
+    },
 ];
+/// The sleep timer's choices in minutes.
+const SLEEP_MINS: [u16; 6] = [0, 15, 30, 45, 60, 120];
 /// [`SETTINGS`]' places.
 const SET_TIME: usize = 0;
 const SET_OPENS: usize = 1;
 const SET_SHUFFLE: usize = 2;
 const SET_REPEAT: usize = 3;
+const SET_SLEEP: usize = 4;
 
 impl Pages {
     /// Whether the time shown is the time left (the Music app's Settings).
@@ -1779,6 +1792,13 @@ impl Pages {
         }
         (self.mprefs[SET_SHUFFLE], self.mprefs[SET_REPEAT]) =
             (u8::from(self.modes.0), self.modes.1.min(2));
+        // the sleep timer as the player has it: Off once it has run out
+        if self.sleep.is_none() || self.mprefs[SET_SLEEP] == 0 {
+            self.mprefs[SET_SLEEP] = match self.sleep {
+                None => 0,
+                Some(m) => SLEEP_MINS.iter().position(|&c| c >= m).unwrap_or(5) as u8,
+            };
+        }
         let tint = kit::tint::NOTES;
         match self.mpage {
             Some(Pick::About) => {
@@ -2009,6 +2029,11 @@ impl Pages {
             SET_REPEAT => {
                 self.modes.1 = self.mprefs[SET_REPEAT];
                 self.want = Some(Want::Repeat(self.modes.1));
+            }
+            SET_SLEEP => {
+                let m = SLEEP_MINS[usize::from(self.mprefs[SET_SLEEP]).min(5)];
+                self.sleep = (m > 0).then_some(m);
+                self.want = Some(Want::Sleep(m));
             }
             _ => {}
         }
