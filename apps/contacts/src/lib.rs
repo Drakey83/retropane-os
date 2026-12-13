@@ -2366,7 +2366,9 @@ impl Contacts {
                         kit::right(f, sheet.right() - 12, ry + 20, cx.fonts.label, DIM, b"KEPT");
                     }
                     if k > 0 {
-                        f.push(rp_app::Cmd::Fill {
+                        // tinted over the sheet's glass, never a hole to
+                        // the wallpaper (R755)
+                        f.push(rp_app::Cmd::Tint {
                             r: Rect::new(sheet.x + 12, ry, sheet.w - 24, 1),
                             color: kit::alpha(TEXT, 0x30),
                         });

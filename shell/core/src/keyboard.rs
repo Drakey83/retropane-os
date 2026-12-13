@@ -325,7 +325,9 @@ impl Keyboard {
                 44,
                 54,
             );
-            f.push(Cmd::Fill { r: pop, color: POP });
+            // tinted over the keys under it: POP is translucent, and a
+            // fill would set the wallpaper through it (R755)
+            f.push(Cmd::Tint { r: pop, color: POP });
             f.push(Cmd::Outline {
                 r: pop,
                 color: GLASS_EDGE,
