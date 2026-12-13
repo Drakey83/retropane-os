@@ -1032,7 +1032,7 @@ impl Classic {
                         r: Rect::new(cell.x + 4, cell.y, cell.w - 8, cell.h - 4),
                         color: 0xFF7F_D0FF,
                     });
-                    f.push(Cmd::Fill {
+                    f.push(Cmd::Tint {
                         r: Rect::new(cell.x + 5, cell.y + 1, cell.w - 10, cell.h - 6),
                         color: 0x307F_D0FF,
                     });
@@ -2095,7 +2095,7 @@ impl Home for Classic {
                         let word = FOLDERS[k].1;
                         let w = cx.fonts.label.width(word);
                         kit::text(f, x + 10, ry + 20, cx.fonts.label, DIM, word);
-                        f.push(Cmd::Fill {
+                        f.push(Cmd::Tint {
                             r: Rect::new(x + 18 + w, ry + 14, iw.saturating_sub(26 + w), 1),
                             color: kit::alpha(DIM, 0x60),
                         });
@@ -2280,11 +2280,11 @@ impl Home for Classic {
             }
         }
         // The glass's edge: a light line under the title, over the keys.
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, b.title.bottom() - 1, W, 1),
             color: keep(0x60FF_FFFF),
         });
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, b.softkeys.y, W, 1),
             color: keep(0x60FF_FFFF),
         });

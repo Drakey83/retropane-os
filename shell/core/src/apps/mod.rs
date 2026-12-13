@@ -786,10 +786,18 @@ impl Shell {
         }
         let lay = LAYOUT;
         let card = lay.card;
-        // Solid under the glass: it must read over any screen.
+        // Solid under the glass: it must read over any screen (opaque: a
+        // translucent fill would show the wallpaper, not the screen, R755).
+        // Each look's own color, made solid and kept as it is (the light
+        // look would map it to translucent glass).
+        let solid = if self.light() {
+            super::look_color(super::APP_TITLE_LEFT, false, self.light_style)
+        } else {
+            super::APP_TITLE_LEFT
+        };
         f.push(Cmd::Fill {
             r: card,
-            color: super::APP_TITLE_LEFT,
+            color: rp_app::kit::keep(solid | 0xFF00_0000),
         });
         panel::draw(f, card, self.glass, self.light());
         // The record's colour as a bar down its words (colour never alone:

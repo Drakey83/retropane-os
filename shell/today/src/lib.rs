@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 25] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 26] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -107,10 +107,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 25] = [
     rp_app::kit::PIC_CLASSES[15],
     rp_app::kit::PIC_CLASSES[16],
     rp_app::kit::PIC_CLASSES[17],
+    rp_app::kit::PIC_CLASSES[18],
 ];
 // Every size the app programs may ask for (a size added to the kit's
 // list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 18);
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 19);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({

@@ -7997,7 +7997,7 @@ fn a_notice_in_the_soft_bar_s_middle_is_not_crossed_by_its_divider() {
     s.settle();
     let divider = |s: &mut Shell| {
         drawn(s).cmds().any(
-            |c| matches!(*c, Cmd::Fill { r, .. } if r.x == W / 2 && r.w == 1 && r.y >= SOFTKEYS.y),
+            |c| matches!(*c, Cmd::Tint { r, .. } if r.x == W / 2 && r.w == 1 && r.y >= SOFTKEYS.y),
         )
     };
     assert!(divider(&mut s), "the divider between the soft keys");

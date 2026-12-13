@@ -982,7 +982,7 @@ impl Tasks {
             let l = self.lists[i];
             let r = Rect::new(MARGIN, top + 4 + i as u16 * STEP, WIDE, STEP);
             if i > 0 {
-                f.push(rp_app::Cmd::Fill {
+                f.push(rp_app::Cmd::Tint {
                     r: Rect::new(r.x + 24, r.y, r.w - 36, 1),
                     color: kit::alpha(TEXT, 0x28),
                 });

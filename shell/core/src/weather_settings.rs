@@ -572,7 +572,7 @@ impl Shell {
             left: GLASS_LEFT,
             right: GLASS_RIGHT,
         });
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, r.y + r.h - 1, W, 1),
             color: GLASS_EDGE,
         });
@@ -589,7 +589,7 @@ impl Shell {
         self.press_under(f, Target::Back);
         for k in (0..12u16).step_by(2) {
             for y in [cy - k - 1, cy + k] {
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(cx + k, y, 4, 2),
                     color: TEXT,
                 });

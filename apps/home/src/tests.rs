@@ -1149,8 +1149,11 @@ fn the_deck_moves_with_the_sound() {
     );
     // the meters and the record's reflection drawn
     let f = draw_in(&mut p, &cx);
-    let fills = f.cmds().filter(|c| matches!(c, Cmd::Fill { .. })).count();
-    assert!(fills >= 32, "eight bars, four fills each: {fills}");
+    let fills = f
+        .cmds()
+        .filter(|c| matches!(c, Cmd::Fill { .. } | Cmd::Tint { .. }))
+        .count();
+    assert!(fills >= 32, "eight bars, four parts each: {fills}");
     let (mb, _, _, _) = super::ART[10];
     assert_eq!(mb, b"MUSMB");
     // held: the needle lifts, the bars settle to nothing
@@ -1162,4 +1165,63 @@ fn the_deck_moves_with_the_sound() {
     assert_eq!(p.land, 0, "the needle lifted");
     assert_eq!(p.bars, [0; 8]);
     assert_eq!(p.peaks, [0; 8]);
+}
+
+/// R755 (the owner, kit os-0025: "the old version of the music player
+/// just poped up for a second before switching back to the new one"):
+/// while the deck's pieces are on their way the page is the deck's own
+/// glass, empty, never the plain card; only an old card without them
+/// gives the plain card. And the pieces are read ahead from any page.
+#[test]
+fn the_music_page_never_shows_the_plain_card_while_its_deck_arrives() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.art = [Thumb::No; super::ART.len()];
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        !t.contains(&b"Nothing playing".to_vec())
+            && !t.contains(&b"Tap a song to play it".to_vec()),
+        "no plain card's words while the deck arrives"
+    );
+    // an old card: the plain card, for good
+    p.art[0] = Thumb::Failed;
+    assert!(p.deck_failed());
+    // read ahead: from another page the first ask past the icons is a piece
+    let mut q = on(super::VIDEOS);
+    q.art = [Thumb::No; super::ART.len()];
+    q.icons_got = super::Got::Yes;
+    q.files[1].got = super::Got::Yes;
+    assert!(matches!(q.next_ask(), Some(Ask::Art(0))));
+}
+
+/// R755 (the owner, kit os-0025: "the top half of the buttons were
+/// transparent"): the transport is the mock-up's painted pill of black
+/// glass, one picture; no translucent fill lies over the bar (a fill shows
+/// the wallpaper under its color, whatever was drawn, `Cmd::Fill`).
+#[test]
+fn the_transport_is_the_painted_glass_and_nothing_translucent_fills_over_it() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    give_art(&mut p, &cx);
+    let f = draw_in(&mut p, &cx);
+    let pic = f.cmds().any(
+        |c| matches!(*c, Cmd::Pic { pic: q, .. } if q.w == super::BAR_W && q.h == super::BAR_H),
+    );
+    assert!(pic, "the bar's painted picture drawn");
+    // the class: no translucent fill on the deck (inside its glass card,
+    // below the card's own panel) over anything drawn before it
+    let deck = rp_app::Rect::new(16, 0, 448, super::DECK);
+    let mut drawn: Vec<rp_app::Rect> = Vec::new();
+    for c in f.cmds() {
+        if let Cmd::Fill { r, color } = *c
+            && color >> 24 != 0xFF
+            && !r.intersect(&deck).is_empty()
+        {
+            let under = drawn.iter().find(|d| !d.intersect(&r).is_empty());
+            assert!(under.is_none(), "a translucent fill {r:?} over {under:?}");
+        }
+        if !matches!(*c, Cmd::Panel { .. } | Cmd::Clip { .. }) {
+            drawn.push(c.bounds(&f));
+        }
+    }
 }

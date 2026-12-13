@@ -269,7 +269,7 @@ impl Keyboard {
             left: PANEL_LEFT,
             right: PANEL_RIGHT,
         });
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, PANEL.y, W, 1),
             color: GLASS_EDGE,
         });
@@ -288,7 +288,7 @@ impl Keyboard {
             // The 4 px gaps between keys show the panel: no outline needed,
             // which keeps the keyboard to two commands a key (the frame
             // holds 160).
-            f.push(Cmd::Fill { r, color: fill });
+            f.push(Cmd::Tint { r, color: fill });
             let ch;
             let (font, text): (&'static Font, &[u8]) = match cap {
                 Cap::Char(b' ') => (label, b"space"),

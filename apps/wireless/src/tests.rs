@@ -356,7 +356,10 @@ fn rows_match_by_number_and_a_search_never_renumbers_a_paired_row() {
     w.found(seen);
     let d = w.devs().find(|d| d.name() == b"Headset").copied().unwrap();
     assert!(d.paired);
-    assert_eq!(d.id, 0x81, "CONNECT on the paired row asks for the kept device");
+    assert_eq!(
+        d.id, 0x81,
+        "CONNECT on the paired row asks for the kept device"
+    );
     // two unnamed devices are two rows
     for id in [4u8, 5] {
         let mut u = Dev::new(b"", Kind::Other, false, false, None);

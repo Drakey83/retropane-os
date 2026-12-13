@@ -185,7 +185,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 19] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -233,7 +233,13 @@ pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
     // CPU as one 32-bit picture once a song (28 KB).
     (MUSIC_DISC / 8, MUSIC_MIRROR, 2),
     (MUSIC_SLEEVE, MUSIC_MIRROR, 1),
+    // The transport's pill of black glass, painted as the mock-up paints
+    // it (R755), one 32-bit picture (62 KB).
+    (MUSIC_BAR.0, MUSIC_BAR.1, 1),
 ];
+
+/// The black-glass Music page's transport bar, in pixels.
+pub const MUSIC_BAR: (u16, u16) = (336, 46);
 
 /// The black-glass Music page's reflection under the sleeve's foot, tall.
 pub const MUSIC_MIRROR: u16 = 40;
@@ -335,14 +341,14 @@ pub fn round_rect(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb) {
     let k = CORNER;
     let disc = cx.pics.and_then(|p| cx.shapes.disc(p, c));
     if r.w < 2 * k || r.h < 2 * k || disc.is_none() {
-        f.push(Cmd::Fill { r, color: c });
+        f.push(Cmd::Tint { r, color: c });
         return;
     }
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(r.x + k, r.y, r.w - 2 * k, r.h),
         color: c,
     });
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
         color: c,
     });
@@ -695,7 +701,7 @@ pub fn group_at(
     panel_at(f, cx, x, y, w, rows * ROW + 8)?;
     for k in 1..rows {
         if let Ok(ly) = u16::try_from(y + 4 + i32::from(k * ROW)) {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(x + 12 + lead, ly, w.saturating_sub(24 + lead), 1),
                 color: alpha(TEXT, 0x28),
             });
@@ -987,7 +993,7 @@ pub fn clipped_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
 pub fn section(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
     let w = cx.fonts.label.width(s);
     text(f, MARGIN + 4, y + 15, cx.fonts.label, c, s);
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(MARGIN + 12 + w, y + 9, WIDE.saturating_sub(16 + w), 1),
         color: alpha(c, 0x60),
     });
@@ -1080,7 +1086,7 @@ pub fn foot_tab(n: usize, i: usize) -> Rect {
 /// An app's views as tabs along the foot: words, the chosen one brighter
 /// and underlined in the app's tint.
 pub fn foot_tabs(f: &mut Frame, cx: &Ctx, words: &[&[u8]], chosen: usize, c: Argb) {
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(0, FOOT.y, crate::W, 1),
         color: alpha(TEXT, 0x30),
     });

@@ -3620,7 +3620,7 @@ impl Shell {
         let slot_notice = self.notice().is_some() && self.notice_style == NoticeStyle::Slot;
         let keys = self.keys_shown();
         if app && !r.is_empty() && !orb && !slot_notice && !keys {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
                 color: if solid {
                     APP_SOFT_DIVIDER_LIGHT
@@ -6414,7 +6414,7 @@ impl Shell {
             r: Rect::new(bx, 12, 28, 13),
             color: edge,
         });
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(bx + 28, 16, 3, 5),
             color: edge,
         });

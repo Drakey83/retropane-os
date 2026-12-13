@@ -1032,7 +1032,7 @@ impl Shell {
 
         // The tabs: the kit's foot tabs (R469), the chosen one's line
         // following a swipe live.
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, TABS.y, W, 1),
             color: kit::alpha(TEXT, 0x30),
         });

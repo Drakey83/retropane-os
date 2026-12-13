@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# PC only: frames report translucent fills over what they drew (R755).
+audit = []
+
 [dependencies]
 rp-hal-mem = { path = "../../hal/mem" }
 

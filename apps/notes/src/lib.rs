@@ -2206,7 +2206,7 @@ impl Notes {
         // Ruled, plain or grid paper (the note's choice, Menu).
         if note.paper != 1 {
             for k in 0..17 {
-                f.push(rp_app::Cmd::Fill {
+                f.push(rp_app::Cmd::Tint {
                     r: Rect::new(paper.x + 20, paper.y + 60 + k * 28, paper.w - 30, 1),
                     color: kit::keep(0x5070_90B0),
                 });

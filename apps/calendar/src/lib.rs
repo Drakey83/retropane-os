@@ -3866,7 +3866,7 @@ impl Calendar {
     /// tint, and the preview card of what will be added.
     #[inline(never)]
     fn new_sheet(&self, f: &mut Frame, cx: &Ctx) {
-        f.push(rp_app::Cmd::Fill {
+        f.push(rp_app::Cmd::Tint {
             r: Rect::new(0, 36, W, 356),
             color: 0x8000_0000,
         });

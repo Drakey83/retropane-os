@@ -1672,12 +1672,146 @@ const STYLES: [(&str, &str); 4] = [
     ),
 ];
 
+/// R756's full-screen app: the mini player that stays at the top of its
+/// library screens (the record turning, the song, its keys).
+fn mini_player(f: &mut Frame, cx: &Ctx, y: u16) {
+    let r = Rect::new(MARGIN, y, WIDE, 72);
+    kit::panel(f, cx, r);
+    record(f, cx, r.x + 10, r.y + 8, 56);
+    kit::text(f, r.x + 78, r.y + 30, cx.fonts.ui, TEXT, TITLE);
+    kit::text(f, r.x + 78, r.y + 52, cx.fonts.label, DIM, ARTIST);
+    orbs(f, r.right() - 76, r.y + 36, 40, 28);
+}
+
+/// The library's tabs, `on` the chosen one.
+fn tabs(f: &mut Frame, cx: &Ctx, y: u16, on: usize) {
+    let names: [&[u8]; 4] = [b"Songs", b"Albums", b"Artists", b"Playlists"];
+    let w = (WIDE - 3 * 6) / 4;
+    for (k, name) in names.iter().enumerate() {
+        let r = Rect::new(MARGIN + k as u16 * (w + 6), y, w, 40);
+        kit::key(
+            f,
+            cx,
+            r,
+            if k == on {
+                KeyState::On
+            } else {
+                KeyState::Rest
+            },
+        );
+        kit::centred(f, r, r.y + 26, cx.fonts.label, TEXT, name);
+    }
+}
+
+/// F1, Now Playing: the black-glass stage whole, and under it what plays
+/// next (the queue, reordered by dragging a row), with shuffle and repeat.
+fn f1_now(f: &mut Frame, cx: &Ctx) {
+    a2_stage(f, cx);
+    let y = kit::CONTENT.y + 388;
+    kit::text(f, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
+    kit::right(
+        f,
+        W - MARGIN - 4,
+        y + 16,
+        cx.fonts.label,
+        DIM,
+        b"SHUFFLE   REPEAT ALL",
+    );
+    list(f, cx, y + 24, 2, false);
+}
+
+/// F2, Albums: every album a sleeve on the wall (its own cover, or the made
+/// sleeve in its color until one is found), the mini player above.
+fn f2_albums(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    let top = kit::CONTENT.y;
+    mini_player(f, cx, top);
+    tabs(f, cx, top + 80, 1);
+    let names: [&[u8]; 6] = [
+        b"Power, Corruption",
+        b"Low-Life",
+        b"Technique",
+        b"Brotherhood",
+        b"Substance",
+        b"Movement",
+    ];
+    let side = 120u16;
+    let gap = (WIDE - 3 * (side + 14)) / 2;
+    for (k, name) in names.iter().enumerate() {
+        let (col, row) = (k as u16 % 3, k as u16 / 3);
+        let x = MARGIN + col * (side + 14 + gap);
+        let y = top + 132 + row * (side + 50);
+        f.push(Cmd::Image {
+            x,
+            y,
+            img: sleeve(side, k % 2 == 1),
+        });
+        kit::text(f, x + 2, y + side + 32, cx.fonts.label, TEXT, name);
+    }
+}
+
+/// F3, Songs: every song by title in letter groups, the letters down the
+/// right edge to jump (a stylus drag or the D-pad), the mini player above.
+fn f3_songs(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    let top = kit::CONTENT.y;
+    mini_player(f, cx, top);
+    tabs(f, cx, top + 80, 0);
+    let y = top + 128;
+    kit::text(f, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"A");
+    let g = Rect::new(MARGIN, y + 24, WIDE - 30, 5 * kit::ROW + 8);
+    kit::panel(f, cx, g);
+    let songs: [(&[u8], &[u8], &[u8]); 5] = [
+        (b"Age of Consent", b"New Order", b"5:16"),
+        (b"All Day Long", b"New Order", b"5:13"),
+        (b"Angel Dust", b"New Order", b"3:44"),
+        (b"As It Is When It Was", b"New Order", b"3:46"),
+        (b"Avalanche", b"New Order", b"3:13"),
+    ];
+    for (k, (title, artist, time)) in songs.iter().enumerate() {
+        let row = Rect::new(g.x, g.y + 4 + k as u16 * kit::ROW, g.w, kit::ROW);
+        kit::text(f, row.x + 16, row.y + 22, cx.fonts.ui, TEXT, title);
+        kit::text(f, row.x + 16, row.y + 44, cx.fonts.label, DIM, artist);
+        kit::right(f, row.right() - 16, row.y + 32, cx.fonts.ui, DIM, time);
+    }
+    // the letters
+    let rail = Rect::new(W - MARGIN - 24, y, 24, 5 * kit::ROW + 32);
+    kit::panel(f, cx, rail);
+    for (k, c) in b"ABCDEFGHIJKLMNOPRSTW".iter().enumerate() {
+        let at = rail.y + 14 + k as u16 * 14;
+        let r = Rect::new(rail.x, at - 11, rail.w, 14);
+        kit::centred(
+            f,
+            r,
+            at,
+            cx.fonts.label,
+            if k == 0 { TEXT } else { DIM },
+            &[*c],
+        );
+    }
+}
+
 /// A concept: its name, what it shows, how it draws.
 type Look = (&'static str, &'static str, fn(&mut Frame, &Ctx));
 
 /// Every music player look, light and dark.
 pub fn mocks() -> Vec<Mock> {
-    let looks: [Look; 11] = [
+    let looks: [Look; 14] = [
+        (
+            "music-f1-now",
+            "Music F1 (R756), the full-screen app's Now Playing: the black-glass stage whole, what plays next under it, shuffle and repeat",
+            f1_now,
+        ),
+        (
+            "music-f2-albums",
+            "Music F2 (R756), the full-screen app's Albums: every album a sleeve on the wall, the mini player and the library's tabs above",
+            f2_albums,
+        ),
+        (
+            "music-f3-songs",
+            "Music F3 (R756), the full-screen app's Songs: every song in letter groups, the letters down the edge to jump, the mini player above",
+            f3_songs,
+        ),
         (
             "music-a1-turntable",
             "Music A1, Turntable: a record deck under a lamp: the record turns, the tonearm's place is the song's progress, glass orb keys",
@@ -1994,6 +2128,18 @@ pub fn card_files() -> Vec<crate::usb::CardFile> {
         named(small(Sign::Next), "MUSON", "Music: the Next orb"),
         named(bytes(mb), "MUSMB", "Music: the record's reflection, shade"),
         named(bytes(mw), "MUSMW", "Music: the record's reflection, light"),
+        named(
+            {
+                let (w, h) = rp_app::kit::MUSIC_BAR;
+                glass_bar(w, h, 0)
+                    .px
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect()
+            },
+            "MUSBR",
+            "Music: the transport's black glass",
+        ),
     ];
     for (k, c) in ARM_PLACES.iter().enumerate() {
         let (b, w) = arm(k);

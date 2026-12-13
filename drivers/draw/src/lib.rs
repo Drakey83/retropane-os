@@ -21,7 +21,7 @@
 //!
 //! Coordinates are screen pixels in `u16` (the screen is 480 x 640).
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "audit")), no_std)]
 #![forbid(unsafe_code)]
 
 /// An ARGB8888 colour, `0xAARRGGBB`, straight alpha (0 clear, 255 solid).
@@ -1063,6 +1063,42 @@ pub const MAX_TEXT: usize = 1024;
 /// Dirty rectangles a frame keeps apart; more merge into their union.
 pub const MAX_DIRTY: usize = 8;
 
+/// The `audit` feature: who pushed each command, by frame.
+#[cfg(feature = "audit")]
+std::thread_local! {
+    static AUDIT_BY: core::cell::RefCell<
+        std::collections::HashMap<usize, std::vec::Vec<&'static core::panic::Location<'static>>>,
+    > = core::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The `audit` feature (PC only, never the device's: on in the apps' and
+/// the shell's tests): each frame dropped fails where it holds a translucent fill over something drawn
+/// ([`Frame::fill_over_drawn`]), so one workspace test run lists the class.
+#[cfg(feature = "audit")]
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some((i, r, under)) = self.fill_over_drawn_at() {
+            let key = core::ptr::from_ref(self) as usize;
+            let by = AUDIT_BY.with(|m| {
+                m.borrow_mut()
+                    .remove(&key)
+                    .and_then(|v| v.get(i).map(|l| std::format!("{l}")))
+                    .unwrap_or_default()
+            });
+            // A test drawing one fails (the apps' and the shell's tests turn
+            // the feature on); a frame dropped while a test already fails
+            // only says so.
+            if std::thread::panicking() {
+                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}");
+            } else {
+                panic!(
+                    "FILL-AUDIT {by}: a translucent fill {r:?} over {under:?} shows the wallpaper through it: lay it over with Cmd::Tint (R755)"
+                );
+            }
+        }
+    }
+}
+
 /// One frame: what changed on screen, and the whole scene to draw there.
 pub struct Frame {
     cmds: [Option<Cmd>; MAX_CMDS],
@@ -1259,8 +1295,65 @@ impl Frame {
         self.floor
     }
 
+    /// The first translucent fill laid over something this frame drew
+    /// before it, and what (R755, the class of the Music page's clear-topped
+    /// bar): a translucent [`Cmd::Fill`] shows the wallpaper under its
+    /// color, whatever was drawn there, so over a panel, a bar or a picture
+    /// it cuts a hole; laying color over what is there is [`Cmd::Tint`].
+    /// Glass panels and clips under it are not counted (a fill inside its
+    /// own panel is the panel's glass), nor fills under it the same color.
+    #[must_use]
+    pub fn fill_over_drawn(&self) -> Option<(Rect, Rect)> {
+        self.fill_over_drawn_at().map(|(_, r, u)| (r, u))
+    }
+
+    fn fill_over_drawn_at(&self) -> Option<(usize, Rect, Rect)> {
+        let cmds: &[Option<Cmd>] = self.cmds.get(..self.n).unwrap_or(&[]);
+        for (i, c) in cmds.iter().enumerate() {
+            let Some(Cmd::Fill { r, color }) = *c else {
+                continue;
+            };
+            // (0xF0 up: opaque to the eye; `kit::keep` marks with 0xFD)
+            if color >> 24 >= 0xF0 || color >> 24 == 0 {
+                continue;
+            }
+            for d in cmds[..i].iter().flatten() {
+                let under = match *d {
+                    Cmd::Panel { .. }
+                    | Cmd::Clip { .. }
+                    | Cmd::Moving { .. }
+                    | Cmd::Layers { .. } => {
+                        continue;
+                    }
+                    Cmd::Fill { color: c2, .. } if c2 == color => continue,
+                    _ => d.bounds(self),
+                };
+                let o = under.intersect(&r);
+                if o.w > 0 && o.h > 0 {
+                    return Some((i, r, under));
+                }
+            }
+        }
+        None
+    }
+
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
+    #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
+        #[cfg(feature = "audit")]
+        if self.n < MAX_CMDS {
+            let (key, n, at) = (
+                core::ptr::from_ref(self) as usize,
+                self.n,
+                core::panic::Location::caller(),
+            );
+            AUDIT_BY.with(|m| {
+                let mut m = m.borrow_mut();
+                let v = m.entry(key).or_default();
+                v.truncate(n);
+                v.push(at);
+            });
+        }
         match self.cmds.get_mut(self.n) {
             Some(slot) => {
                 *slot = Some(c);

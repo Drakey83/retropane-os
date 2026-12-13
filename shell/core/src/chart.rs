@@ -642,12 +642,12 @@ impl Shell {
             left: MENU_LEFT,
             right: MENU_RIGHT,
         });
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(0, SHEET.y, W, 1),
             color: GLASS_EDGE,
         });
         // The grip: it pulls down.
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(W / 2 - 22, SHEET.y + 7, 44, 4),
             color: DIM,
         });

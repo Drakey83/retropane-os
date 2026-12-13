@@ -289,7 +289,7 @@ struct Sweep {
 /// a colored picture, `Cmd::Pic`). The record's, the sleeve's and the
 /// tonearm's black then light 4-bit coverage layers (`Cmd::Cover`), then
 /// the orb keys.
-const ART: [(&[u8; 5], u16, u16, u32); 12] = [
+const ART: [(&[u8; 5], u16, u16, u32); 13] = [
     (b"MUSRB", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFF00_0000),
     (b"MUSRW", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFFF2_FFFF),
     (
@@ -333,7 +333,15 @@ const ART: [(&[u8; 5], u16, u16, u32); 12] = [
         kit::MUSIC_MIRROR,
         0xFFF2_FFFF,
     ),
+    // the transport's pill of black glass, as the mock-up paints it
+    // (R755: four flat fills stood in for it, and the page didn't look
+    // like the mock-up)
+    (b"MUSBR", BAR_W, BAR_H, ORB),
 ];
+/// [`ART`]'s transport bar, and its size.
+const BAR: usize = 12;
+const BAR_W: u16 = kit::MUSIC_BAR.0;
+const BAR_H: u16 = kit::MUSIC_BAR.1;
 /// The tonearm's places across a song, as their card stems name them
 /// (the stem's fourth letter; xtask's `music_mockups::ARM_PLACES`): its
 /// outer groove first.
@@ -1410,7 +1418,9 @@ impl Pages {
     ) {
         let card = Rect::new(MARGIN, 0, WIDE, DECK);
         self.panel(f, cx, card);
-        let Some(pics) = cx.pics else { return };
+        let Some(pics) = cx.pics.filter(|_| self.deck_ready()) else {
+            return;
+        };
         let art = |k: usize| match self.art[k] {
             Thumb::Made(p) => Some((p, ART[k].3)),
             _ => None,
@@ -1596,21 +1606,35 @@ impl Pages {
                     0xFFB4_DCFF,
                 ),
             ] {
+                // laid over the groove and the glass (a fill would show the
+                // wallpaper under its color, `Cmd::Fill`)
                 if let Some(r) = self.screen(r) {
-                    f.push(Cmd::Fill { r, color });
+                    f.push(Cmd::Tint { r, color });
                 }
             }
         }
         // The bar of black glass and its orbs: Back, Play or Pause, Next.
-        let bar = Rect::new(card.x + 56, card.y + 326, card.w - 112, 46);
-        for (r, color) in [
-            (bar, 0xC008_0A0E),
-            (Rect::new(bar.x, bar.y, bar.w, bar.h / 2), 0x14FF_FFFF),
-            (Rect::new(bar.x, bar.y, bar.w, 1), 0x59FF_FFFF),
-            (Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), 0x2EFF_FFFF),
-        ] {
-            if let Some(r) = self.screen(r) {
-                f.push(Cmd::Fill { r, color });
+        let bar = Rect::new(card.x + 56, card.y + 326, BAR_W, BAR_H);
+        match (self.art[BAR], sy(bar.y)) {
+            (Thumb::Made(pic), Some(by)) => f.push(Cmd::Pic {
+                x: bar.x,
+                y: by,
+                pic,
+            }),
+            // An old card without the bar's picture: its glass laid over
+            // what is there (a tint), never fills, which show the wallpaper
+            // under their color (`Cmd::Fill`) and left the top half clear.
+            _ => {
+                for (r, color) in [
+                    (bar, 0xC008_0A0E),
+                    (Rect::new(bar.x, bar.y, bar.w, bar.h / 2), 0x14FF_FFFF),
+                    (Rect::new(bar.x, bar.y, bar.w, 1), 0x59FF_FFFF),
+                    (Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), 0x2EFF_FFFF),
+                ] {
+                    if let Some(r) = self.screen(r) {
+                        f.push(Cmd::Tint { r, color });
+                    }
+                }
             }
         }
         let mid = card.x + card.w / 2;
@@ -1665,7 +1689,19 @@ impl Pages {
         self.art
             .iter()
             .enumerate()
-            .all(|(k, a)| ARM.contains(&k) || matches!(a, Thumb::Made(_)))
+            .all(|(k, a)| ARM.contains(&k) || k == BAR || matches!(a, Thumb::Made(_)))
+    }
+
+    /// Whether a fixed piece of the deck can't be read (an old card): the
+    /// plain card then, for good. While the pieces are on their way the
+    /// deck's own glass shows empty, so the page never shows the plain card
+    /// first and swaps (R755: "the old version of the music player just
+    /// poped up for a second before switching back to the new one").
+    fn deck_failed(&self) -> bool {
+        self.art
+            .iter()
+            .enumerate()
+            .any(|(k, a)| !ARM.contains(&k) && k != BAR && *a == Thumb::Failed)
     }
 
     /// Whether the deck has motion to make: drawn, and its record not
@@ -1759,9 +1795,16 @@ impl Pages {
             // its color by its height: blue to cyan
             let t = u32::from(h) * 255 / u32::from(TALL);
             let color = 0xFF00_0000 | (13 + 140 * t / 255) << 16 | (60 + 160 * t / 255) << 8 | 0xF0;
+            // opaque parts set, the lamp's line and the reflection laid
+            // over the bar and the glass (a translucent fill would show the
+            // wallpaper under it, `Cmd::Fill`)
             let at = |r: Rect, color: u32, f: &mut Frame| {
                 if let Some(r) = self.screen(r) {
-                    f.push(Cmd::Fill { r, color });
+                    f.push(if color >> 24 == 0xFF {
+                        Cmd::Fill { r, color }
+                    } else {
+                        Cmd::Tint { r, color }
+                    });
                 }
             };
             at(Rect::new(x, floor - h, PITCH - 4, h), color, f);
@@ -1815,7 +1858,7 @@ impl Pages {
         let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
         // The black-glass deck you picked (R708) once its baked pieces are
         // read; until then (or with an old card) the plain card.
-        let glass = !video && self.deck_ready();
+        let glass = !video && !self.deck_failed();
         let shift = if glass {
             self.deck(f, cx, top, playing, said);
             DECK - 128
@@ -2476,7 +2519,7 @@ impl Pages {
             let on = k == u16::from(self.page) + 1;
             let side = if on { 12 } else { 8 };
             let d = Rect::new(r.x + (each - side) / 2, r.y + (r.h - side) / 2, side, side);
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: d,
                 color: if on {
                     TINTS[usize::from(self.page)]
@@ -2505,6 +2548,14 @@ impl Pages {
         }
         if self.page == MUSIC && !self.asked_player {
             return Some(Ask::Player(Want::State));
+        }
+        // the Music deck's baked art read ahead on any page (R755), so the
+        // deck is whole the first time Music shows; on Music itself after
+        // the song's own asks below
+        if self.page != MUSIC
+            && let Some(k) = self.art.iter().position(|a| *a == Thumb::No)
+        {
+            return Some(Ask::Art(k as u8));
         }
         if let (MUSIC, Some(p)) = (self.page, self.playing) {
             // the song's own words, a found cover to the card, its cover

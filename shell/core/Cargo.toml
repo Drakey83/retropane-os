@@ -17,6 +17,9 @@ rp-app = { path = "../../apps/api" }
 rp-ring = { path = "../../drivers/ring" }
 
 [dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
 # Test-only: incremental redraws checked against full ones with the real
 # CPU renderer. The shell itself never draws.
 rp-gfx = { path = "../../drivers/gfx" }

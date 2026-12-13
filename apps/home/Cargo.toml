@@ -17,7 +17,9 @@ rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-user = { path = "../../hal/user", features = ["app"] }
 
 [dev-dependencies]
-rp-draw = { path = "../../drivers/draw" }
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
 
 [lints]
 workspace = true

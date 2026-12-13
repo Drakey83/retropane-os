@@ -238,7 +238,7 @@ fn paint_disc(px: &mut [u32], get: &dyn Fn(usize, usize) -> u16) {
 fn badge(f: &mut Frame, cx: &Ctx, x: u16, y: u16, card: bool) {
     let word: &[u8] = if card { b"CARD" } else { b"PC" };
     let w = cx.fonts.label.width(word) + 10;
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(x, y, w, 18),
         color: kit::alpha(0xFF00_0000, 0x90),
     });

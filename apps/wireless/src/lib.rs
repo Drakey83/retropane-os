@@ -1074,8 +1074,9 @@ impl Wireless {
             .position(|s| s.as_ref().is_some_and(by_id))
             .or_else(|| {
                 self.devs.iter().position(|s| {
-                    s.as_ref()
-                        .is_some_and(|d| named && d.name() == dev.name() && (dev.paired || d.paired))
+                    s.as_ref().is_some_and(|d| {
+                        named && d.name() == dev.name() && (dev.paired || d.paired)
+                    })
                 })
             });
         if let Some(d) = at.and_then(|i| self.devs[i].as_mut()) {
