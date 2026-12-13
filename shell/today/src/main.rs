@@ -5469,12 +5469,38 @@ mod image {
         shell: &mut Shell,
         w: Option<&crate::oswifi::Wifi>,
         b: Option<&Bt>,
-        cpld: Option<&rp_bt_x51v::BoardCpld>,
+        cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        dark: &mut bool,
         now_ms: u64,
     ) -> bool {
         let radios = radios_now(w, b);
         let was = shell.radios();
         let redraw = shell.set_radios(radios);
+        let off = matches!(radios.wifi, rp_app::radio::WifiNow::Off)
+            && matches!(radios.bt, rp_app::radio::BtNow::Off);
+        let mut cpld = cpld;
+        // R738 (the owner, kits os-0024 and os-0025: the blue light stays
+        // on with both radios off): Dell's kernel shows the notification
+        // light through CPLD 0x10, its pattern in bits 0x0F00 and its
+        // latch 0x8000 (`nk` 0x8c254524; cpld.md). Windows Mobile can
+        // leave it lit before HaRET and nothing of ours cleared it: with
+        // both radios off it is put out, as Dell's OemNotify does before a
+        // power-off (bits with a recorded owner only).
+        if off && !*dark {
+            if let Some(c) = cpld.as_deref_mut() {
+                let before = c.shadow(0x10);
+                c.clear(0x10, 0x8F00);
+                *dark = true;
+                let _ = writeln!(
+                    RunLog,
+                    "radios: both off: the notification light's latch and pattern cleared (0x10 {before:04X} -> {:04X}) at {now_ms} ms",
+                    c.shadow(0x10)
+                );
+            }
+        } else if !off {
+            *dark = false;
+        }
+        let cpld = cpld.as_deref();
         if radios != was
             && let Some(c) = cpld
         {
@@ -7104,6 +7130,9 @@ mod image {
             crash(format_args!("started twice"))
         };
         let mut card_tried = true;
+        // R738: the notification light put out since the radios were last
+        // both off.
+        let mut light_dark = false;
         *card = take_card();
         let t0 = rt::ticks();
         // The PC's time at the load (R182), carried forward by the
@@ -8438,10 +8467,17 @@ mod image {
             }
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
-                Some((a, _)) => a.board_mut().cpld.as_ref(),
-                None => spare_cpld.as_ref(),
+                Some((a, _)) => a.board_mut().cpld.as_mut(),
+                None => spare_cpld.as_mut(),
             };
-            if radios_pass(shell, wifi.as_deref(), bt.as_deref(), cpld, now_ms) {
+            if radios_pass(
+                shell,
+                wifi.as_deref(),
+                bt.as_deref(),
+                cpld,
+                &mut light_dark,
+                now_ms,
+            ) {
                 key_redraw = true;
             }
             if key_redraw {

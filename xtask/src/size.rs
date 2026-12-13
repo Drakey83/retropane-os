@@ -1154,8 +1154,13 @@ pub const BUDGETS: &[Budget] = &[
         // delegation 2026-11-30; his "put the bt game mode with seperate bt
         // audio mode in this kit"): music mode's loop wake, its lead from
         // the headset's delay report and the song's counts every 10 s;
-        // 1,781,912 B measured (+0.4 KB).
-        max_load: 1741 * 1024,
+        // 1,781,912 B measured (+0.4 KB). 1745 KiB the same day (R755,
+        // R738, Claude's call, the owner's delegation 2026-11-30; his "the
+        // music player should be playable with a headset or on speakers"):
+        // the speaker road (the song through the I2S ring under DMA) and
+        // the notification light put out with both radios off;
+        // 1,783,756 B measured before the light (+1.8 KB).
+        max_load: 1745 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
