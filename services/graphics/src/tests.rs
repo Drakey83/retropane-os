@@ -3127,8 +3127,9 @@ mod moving {
             Err(compose::Why::Covered)
         );
         // Text over it (after it: Contacts' letter strip, R420): its
-        // overlay, composed; a fill over it (a fill sets its pixels over
-        // the floor, which no layer over the rows can): the 2D path.
+        // overlay, composed; a fill over it too (R757: a toast; the overlay
+        // sets it over the floor, opaque, as the 2D path does), where the
+        // window has a floor.
         assert_eq!(
             compose::eligible(&list_with(0, None, false, Some(3))).map(|e| e.2),
             Ok(AREA)
@@ -3138,7 +3139,7 @@ mod moving {
             r: Rect::new(400, 480, 40, 40),
             color: BLUE,
         });
-        assert_eq!(compose::eligible(&f), Err(compose::Why::Covered));
+        assert_eq!(compose::eligible(&f).map(|e| e.2), Ok(AREA));
         let mut f = list(0, None);
         f.set_floor_picture(false);
         assert_eq!(compose::eligible(&f), Err(compose::Why::Floor));
@@ -3931,6 +3932,46 @@ mod moving {
         let mut f = fill(Rect::new(0, 0, 480, 640), GREY);
         r.frame_moving(&mut f);
         assert_eq!(r.g.used(c), 0);
+    }
+
+    /// R757 (kit os-0026: a toast over the Bluetooth page sent every frame
+    /// of a search by the 2D path): a see-through plate and its words over
+    /// the list's foot are its overlay, the plate over the window's floor as
+    /// the 2D path sets it, so the list composes under it and the screen is
+    /// the 2D path's as the list moves under the toast.
+    #[test]
+    fn a_toast_over_a_list_is_its_overlay_and_the_list_composes_under_it() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let toast = |f: &mut Frame| {
+            f.push(Cmd::Fill {
+                r: Rect::new(40, 440, 400, 40),
+                color: 0xB020_3048,
+            });
+            f.text(60, 466, &FONT, 0xFFF0_F0F0, b"Bluetooth: looking");
+        };
+        for (n, offset) in [0, 13, 61, -9, 20].into_iter().enumerate() {
+            let mut f = list_with(offset, None, false, None);
+            toast(&mut f);
+            assert!(!f.overflowed());
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "frame {n}: {st:?}");
+            let mut f2 = list_with(offset, None, false, None);
+            toast(&mut f2);
+            two.frame(&f2);
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
     }
 
     /// R559 (the owner's run os-0009: "scrolling ... very slow and

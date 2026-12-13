@@ -375,12 +375,17 @@ pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
             }
         }
     }
+    // Fills and panels over the list (a toast, R757) set their pixels over
+    // the window's floor: the overlay draws them so, opaque, where there
+    // is a floor; over the wallpaper itself, the 2D path.
+    let floor = frame.floor().is_some();
     let mut over_ok = true;
     frame.over_cmds(area, &mut |c, _| {
-        over_ok &= matches!(
-            c,
-            Cmd::Text { .. } | Cmd::Image { .. } | Cmd::Pic { .. } | Cmd::Cover { .. }
-        );
+        over_ok &= match c {
+            Cmd::Text { .. } | Cmd::Image { .. } | Cmd::Pic { .. } | Cmd::Cover { .. } => true,
+            Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Panel { .. } => floor,
+            _ => false,
+        };
     });
     if !over_ok {
         return Err(Why::Covered);
@@ -486,7 +491,7 @@ fn draw_strip(
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     frame: &Frame,
     y0: u32,
-    over: Option<Rect>,
+    over: Option<(Rect, Option<&dyn Fn(usize) -> Option<u16>>)>,
 ) -> Result<(), Why> {
     let rows = (strip.len() / MAX_W) as u32;
     let layer = Layer::new(strip, MAX_W as u32, rows, MAX_W)
@@ -499,7 +504,10 @@ fn draw_strip(
     }
     let r = rp_gfx::Rect::new(0, y0, MAX_W as u32, rows);
     match over {
-        Some(b) => cpu.draw_over(frame, r, b),
+        Some((b, floor)) => {
+            cpu.set_floor_reader(floor);
+            cpu.draw_over(frame, r, b);
+        }
         None => {
             cpu.draw_moving(frame, r);
         }
@@ -1346,6 +1354,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let mut redo = None;
         if drawn != Some((key, b)) {
             let pics = self.two_d.pics();
+            let floor_at = self.two_d.floor_picture().map(|(at, _)| at);
             let (_, mem) = self.two_d.parts();
             let w = self.rows.as_deref_mut().ok_or(Why::No3d)?;
             let screen = Rect::new(area.x + b.x, area.y + b.y, b.w, b.h);
@@ -1354,7 +1363,30 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             while y < b.h {
                 let rows = (b.h - y).min(STRIP_ROWS as u16);
                 let strip = &mut w[..MAX_W * usize::from(rows)];
-                draw_strip(strip, pics, frame, u32::from(screen.y + y), Some(screen))?;
+                {
+                    // The backdrop picture read where it lives, a pixel a
+                    // time, for a fill or panel over the floor (a toast's
+                    // rows, once per toast: R757).
+                    let m: &M = mem;
+                    let read = |i: usize| {
+                        let at = floor_at? + 2 * i;
+                        let w = m.load(at & !3)?;
+                        Some(if at & 2 == 0 {
+                            w as u16
+                        } else {
+                            (w >> 16) as u16
+                        })
+                    };
+                    let floor: Option<&dyn Fn(usize) -> Option<u16>> =
+                        floor_at.map(|_| &read as &dyn Fn(usize) -> Option<u16>);
+                    draw_strip(
+                        strip,
+                        pics,
+                        frame,
+                        u32::from(screen.y + y),
+                        Some((screen, floor)),
+                    )?;
+                }
                 let ok = r3d::store_rows(
                     mem,
                     &tex,

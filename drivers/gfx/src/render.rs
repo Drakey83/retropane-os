@@ -131,7 +131,7 @@ pub struct CpuRenderer<'a> {
     floor: Option<(Rect, rp_draw::Rect, Argb, Argb)>,
     /// The window's backdrop picture (a screen of RGB565) and whether this
     /// frame's floor is it ([`Self::set_floor_picture`]).
-    floor_px: Option<&'a [u16]>,
+    floor_px: Option<FloorPx<'a>>,
     floor_is_pic: bool,
     /// Aero glass's streaks on a layer shown over a window's backdrop (the
     /// Weather pages on the page layer): the screen row of the layer's
@@ -144,6 +144,26 @@ pub struct CpuRenderer<'a> {
     streak_look: rp_draw::frost::Streaks,
     /// The contrast dial's map for panels ([`Frame::dial`], R630).
     dial: rp_draw::DialMap,
+}
+
+/// The backdrop picture's pixels, by index (`y * stride + x`): a screen of
+/// RGB565 in RAM, or read where it lives (the 3D compose's overlay reads
+/// the 2D engine's copy in the 2700G's memory, R757: no 600 KB copy in RAM).
+#[derive(Clone, Copy)]
+pub enum FloorPx<'a> {
+    /// The pixels in RAM.
+    Slice(&'a [u16]),
+    /// A pixel read by its index.
+    Read(&'a dyn Fn(usize) -> Option<u16>),
+}
+
+impl FloorPx<'_> {
+    fn get(&self, i: usize) -> Option<u16> {
+        match self {
+            Self::Slice(px) => px.get(i).copied(),
+            Self::Read(f) => f(i),
+        }
+    }
 }
 
 impl<'a> CpuRenderer<'a> {
@@ -187,7 +207,12 @@ impl<'a> CpuRenderer<'a> {
     /// (`set_floor_picture` there): a screen of RGB565, read where a frame
     /// whose floor is the picture would read the wallpaper.
     pub fn set_floor_picture(&mut self, px: Option<&'a [u16]>) {
-        self.floor_px = px;
+        self.floor_px = px.map(FloorPx::Slice);
+    }
+
+    /// [`Self::set_floor_picture`] read a pixel at a time where it lives.
+    pub fn set_floor_reader(&mut self, read: Option<&'a dyn Fn(usize) -> Option<u16>>) {
+        self.floor_px = read.map(FloorPx::Read);
     }
 
     /// Sets `to` to `col(x)` per column, over the floor where there is one
@@ -244,7 +269,7 @@ impl<'a> CpuRenderer<'a> {
                         let xi = x + i as u32;
                         *c = cols[i];
                         if in_floor(xi)
-                            && let Some(&p) = px.get(y as usize * stride + xi as usize)
+                            && let Some(p) = px.get(y as usize * stride + xi as usize)
                         {
                             // Widened as the engine widens RGB565: each
                             // channel's top bits repeated below it.
@@ -396,12 +421,24 @@ impl<'a> CpuRenderer<'a> {
     /// The moving list's overlay in `area` ([`Frame::over_cmds`], R420:
     /// what lies over the list, Contacts' letter strip) drawn alone into
     /// the layer's `rows`, over clear: `area` cleared there, then each of
-    /// its commands in its clip. Its commands draw over what is there (text
-    /// and pictures: `compose::eligible` takes no other), so laid over the
-    /// window composed without it, it gives [`Renderer::draw`]'s pixels
-    /// within rounding. Nothing goes to the plane.
+    /// its commands in its clip. Text and pictures draw over what is there;
+    /// fills and panels over the frame's floor, opaque (as
+    /// [`Renderer::draw`] sets them), so laid over the window composed
+    /// without it, it gives [`Renderer::draw`]'s pixels within rounding (a
+    /// glass corner's curve over the rows aside: lit there, unlit here).
+    /// The floor picture, where the frame's floor is it, is the one given
+    /// ([`Self::set_floor_picture`], [`Self::set_floor_reader`]). Nothing
+    /// goes to the plane.
     pub fn draw_over(&mut self, frame: &Frame, rows: Rect, area: rp_draw::Rect) {
-        let floor = self.floor.take();
+        // The frame's floor (R757): a fill or a panel in the overlay (a
+        // toast) sets its pixels over the window's floor as the 2D path
+        // does, opaque, so laid over the rows it hides them as it does
+        // there; text and pictures draw over clear as before.
+        let (floor, pic) = (self.floor, self.floor_is_pic);
+        self.set_floor(frame.floor());
+        self.floor_is_pic = frame.floor_picture() && self.floor_px.is_some();
+        self.streak_look = frame.streak_look();
+        self.dial.follow(frame.dial());
         let a = rect(area).intersect(&rows).intersect(&self.layer.bounds());
         self.layer.fill(a, CLEAR);
         frame.over_cmds(area, &mut |cmd, clip| {
@@ -410,7 +447,7 @@ impl<'a> CpuRenderer<'a> {
                 self.command(frame, cmd, clip);
             }
         });
-        self.floor = floor;
+        (self.floor, self.floor_is_pic) = (floor, pic);
     }
 
     /// A piece of a panel ([`rp_draw::panel_cmds`]): its corners in the
