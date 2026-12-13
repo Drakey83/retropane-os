@@ -678,6 +678,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-flac"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+]
+
+[[package]]
 name = "rp-game-probe"
 version = "0.0.0"
 dependencies = [

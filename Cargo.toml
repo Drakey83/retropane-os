@@ -53,6 +53,7 @@ members = [
     "services/devdb",
     "services/sbc",
     "kernel/mp3",
+    "kernel/flac",
     "kernel/ipc",
     "kernel/trace",
     "kernel/power",
