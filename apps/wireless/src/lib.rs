@@ -773,7 +773,9 @@ impl Dev {
         }
     }
 
-    fn name(&self) -> &[u8] {
+    /// Its name as the radio gave it (empty: none yet).
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.len)]
     }
 }

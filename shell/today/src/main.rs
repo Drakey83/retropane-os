@@ -4773,8 +4773,17 @@ mod image {
             return;
         }
         if b.port.is_none() || !hs_up(b) {
-            // the headset gone: the song goes on, the next pass takes it
-            // to the speaker (R755)
+            // The headset gone mid-song: paused, never on to the speaker
+            // aloud (docs/research/music-player.md, Android's "becoming
+            // noisy"); Play goes on, on the speaker or a headset again.
+            // A song begun with no headset is the speaker pass's.
+            if m.pace.take().is_some() {
+                m.paused = true;
+                let _ = writeln!(
+                    RunLog,
+                    "music: song {n} paused: the headset went at {now} ms"
+                );
+            }
             return;
         }
         if b.hs.is_some() {

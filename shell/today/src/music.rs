@@ -21,8 +21,8 @@
 //!   when the next one's header agrees, and a window with no frame in it
 //!   is passed by.
 
-use rp_mp3::{Decoder, find_frame, id3v2_len};
 use rp_audio::resample::{MAX_TAPS, OUT, Ratio};
+use rp_mp3::{Decoder, find_frame, id3v2_len};
 
 /// The file's bytes held: a 320 kbit/s frame is 1,045 bytes at most, so
 /// this is at least seven frames, a quarter second at the highest rate
@@ -262,11 +262,13 @@ impl Player {
         let mut acc = [0i32; 2];
         for k in 0..r.taps() {
             // before the song's start: silence
-            let back = i.checked_sub(k as u64).map(|j| self.hist[(j % HIST as u64) as usize]);
+            let back = i
+                .checked_sub(k as u64)
+                .map(|j| self.hist[(j % HIST as u64) as usize]);
             let fwd = self.hist[((i + k as u64 + 1) % HIST as u64) as usize];
             for c in 0..2 {
-                acc[c] += back.map_or(0, |b| i32::from(b[c])) * left[k]
-                    + i32::from(fwd[c]) * right[k];
+                acc[c] +=
+                    back.map_or(0, |b| i32::from(b[c])) * left[k] + i32::from(fwd[c]) * right[k];
             }
         }
         self.out_n += 1;
@@ -598,8 +600,16 @@ mod tests {
     #[test]
     fn a_song_at_any_rate_plays_at_its_pitch_length_and_level() {
         for (file, rate, secs) in [
-            (&include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..], 48_000, 3),
-            (&include_bytes!("../../../kernel/mp3/data/tone-32k-mono.mp3")[..], 32_000, 2),
+            (
+                &include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..],
+                48_000,
+                3,
+            ),
+            (
+                &include_bytes!("../../../kernel/mp3/data/tone-32k-mono.mp3")[..],
+                32_000,
+                2,
+            ),
         ] {
             let src = whole(file);
             let (got, p) = played(file, 777, 300);
@@ -615,7 +625,10 @@ mod tests {
             let mid = &got[(2 * 22_050)..(2 * (22_050 + 44_100))];
             let left: Vec<i16> = mid.iter().step_by(2).copied().collect();
             let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
-            assert!(crossings.abs_diff(2000) <= 2, "{rate}: {crossings} crossings");
+            assert!(
+                crossings.abs_diff(2000) <= 2,
+                "{rate}: {crossings} crossings"
+            );
             // its level: the source's within 0.2 dB (the band is flat at 1 kHz)
             let rms = |v: &[i16]| {
                 (v.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
@@ -624,7 +637,10 @@ mod tests {
             let db = 20.0 * (rms(mid) / rms(s_mid)).log10();
             assert!(db.abs() < 0.2, "{rate}: {db:.3} dB");
             // both channels the same tone (the mono song on both)
-            assert!(mid.chunks(2).all(|c| c[0].abs_diff(c[1]) <= 1), "{rate}: the channels");
+            assert!(
+                mid.chunks(2).all(|c| c[0].abs_diff(c[1]) <= 1),
+                "{rate}: the channels"
+            );
         }
     }
 

@@ -2951,6 +2951,87 @@ mod wireless_glass {
             assert!(bad.is_empty(), "{bad:#?}");
         }
     }
+
+    /// R757: kit os-0026's Bluetooth page scrolled at 12-17 fps by the 2D
+    /// path (its log: `Covered` and `Glass`). Every state the redesign drew
+    /// (devices found, a pairing in place, a pairing failed on its row, the
+    /// hero under the lists), the radio's steps under way, while the pen
+    /// drags it: every frame the 3D core's whole check takes.
+    #[test]
+    fn the_bluetooth_page_composes_in_every_state() {
+        use rp_app::radio::Ask;
+        use rp_app_wireless::{Dev, Kind, PairResult};
+        use rp_draw::Frame;
+        use rp_graphics::compose::{LITS, Piece, area_of, eligible, lit_pieces};
+        let mut bad = std::vec::Vec::new();
+        for state in ["found", "pairing", "failed"] {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            let mut w = super::hero_sample(rp_app_wireless::Hero::Gauge, true);
+            for (n, k) in [
+                (&b"A50"[..], Kind::Headset),
+                (b"Pixoo-Max", Kind::Headset),
+                (b"DAL-9067", Kind::Other),
+                (b"Pixoo", Kind::Other),
+                (b"", Kind::Mouse),
+            ] {
+                w.found(Dev::new(n, k, false, false, None));
+            }
+            if state != "found" {
+                let i = (0..16u8)
+                    .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
+                    .expect("the A50 listed");
+                w.start_pairing(i);
+                if state == "failed" {
+                    w.pair_result(PairResult::TimedOut);
+                }
+            }
+            // the window's backdrop picture, as the image gives it
+            s.use_backdrops(true);
+            super::open(&mut s, w);
+            // the radio's step under way, as the run had it
+            s.radio_asked(if state == "found" {
+                Ask::Search
+            } else {
+                Ask::Pair {
+                    id: 0,
+                    pin: rp_app::radio::Hidden([0; rp_app::radio::PIN]),
+                    len: 0,
+                }
+            });
+            for k in 0..40 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.input(rp_shell::Input::PenDown { x: 240, y: 560 });
+            for k in 1..=40u16 {
+                s.tick(2_000 + u32::from(k) * 16);
+                s.input(rp_shell::Input::PenMove {
+                    x: 240,
+                    y: 560 - k * 9,
+                });
+                let mut f = Box::new(Frame::new());
+                s.frame(&mut f);
+                if f.moving().is_none() {
+                    continue;
+                }
+                match eligible(&f) {
+                    Err(why) => bad.push(std::format!("{state} step {k}: {why:?}")),
+                    Ok((win, _, _)) => {
+                        let area = area_of(win).expect("an area");
+                        let mut out = [Piece::default(); LITS];
+                        if lit_pieces(&f, area, &mut out).is_err() {
+                            bad.push(std::format!("{state} step {k}: Glass"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
 }
 
 #[cfg(test)]
