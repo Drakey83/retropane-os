@@ -801,7 +801,24 @@ impl Pages {
             Hit::Repeat,
             repeat != 0,
         );
-        let y = self.volume_row(f, cx, top, y + 52);
+        let mut y = self.volume_row(f, cx, top, y + 52);
+        // why the last song would not play (Windows Media Player's Error
+        // details: there a dialog box, here a line where it is seen)
+        if let Some(why) = &self.failed {
+            let mut line = [0u8; 72];
+            let k = super::join(&mut line, &[b"Couldn't play: ", why.get()]);
+            Self::fitted(
+                f,
+                top,
+                MARGIN + 4,
+                y + 16,
+                cx.fonts.label,
+                kit::painted(cx, super::FOCUS),
+                &line[..k],
+                WIDE - 8,
+            );
+            y += 28;
+        }
         Self::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
         let after = usize::from(self.qat) + 1;
         let left = usize::from(self.qlen).saturating_sub(after);

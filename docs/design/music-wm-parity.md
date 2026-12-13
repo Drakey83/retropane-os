@@ -138,7 +138,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Ratings | stars in the library's own file | pending | |
 | Delete from library or card | Remove, asked | pending | |
 | Hardware buttons assignable | Settings: Buttons | pending | |
-| Error details | the reason a song failed named | pending | |
+| Error details | the player's reason a song failed, on Now Playing until a song plays | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | Open URL (streaming) | Internet radio over the dock | pending | |
 | Skins | the agreed black glass look (the owner's pick A2) | built | apps/home/src/music_app.rs |
 

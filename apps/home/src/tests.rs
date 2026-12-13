@@ -1985,3 +1985,23 @@ fn next_held_scrubs_and_a_tap_still_skips() {
     tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
     assert_eq!(p.card_ask().unwrap().arg.get(), b"next");
 }
+
+/// R763: a song the player refuses shows why on Now Playing (Windows Media
+/// Player's Error details), until a song plays.
+#[test]
+fn a_refused_song_shows_why() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.asking = Some(Ask::Player(Want::Song(3)));
+    p.net_answer(false, b"not a song file", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(
+        t.iter()
+            .any(|l| l.starts_with(b"Couldn't play: not a song file")),
+        "{t:?}"
+    );
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 3 10\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(!t.iter().any(|l| l.starts_with(b"Couldn't play")), "{t:?}");
+}

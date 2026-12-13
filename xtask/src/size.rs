@@ -1237,7 +1237,12 @@ pub const BUDGETS: &[Budget] = &[
         // radix-3 and -5 butterflies, Opus 11%; Vorbis' register bit
         // reader, its refill out of line: 29 KB inlined first, 4.7 KB
         // kept) and the standby clock's codec rule; 2,113,116 B measured.
-        max_load: 2064 * 1024,
+        // 2069 KiB the same day (R763, R764, R769, Claude's call, the
+        // owner's delegation 2026-11-30): the OS player's volume on the
+        // codec's taper and a headset's AVRCP absolute volume, its queue's
+        // play next, add, remove and clear, and the speaker ring's eight
+        // parts with their gap and lap counts; 2,117,860 B measured.
+        max_load: 2069 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -716,6 +716,7 @@ macro_rules! pages_start {
             mtarget: None,
             held_open: false,
             scrub: None,
+            failed: None,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -850,6 +851,9 @@ pub struct Pages {
     /// Back or Next held (R763, Windows Media Player's rewind and fast
     /// forward): the scrub's direction, its last step (ms) and steps so far.
     scrub: Option<(bool, u32, u16)>,
+    /// The last song that would not play and the player's reason (R763:
+    /// Windows Media Player's Error details), until a song plays.
+    failed: Option<Text<48>>,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -3725,6 +3729,17 @@ impl Program for Pages {
             // no card or no player: nothing plays
             Ask::Player(w) => {
                 self.playing = if ok { playing_of(body) } else { None };
+                // a song asked for and refused: the reason kept to show
+                // (the player's own words); a song playing clears it
+                if !ok && matches!(w, Want::Song(_) | Want::Queue(_) | Want::Next | Want::Back) {
+                    self.failed = Some(Text::of(if body.is_empty() {
+                        b"the card did not answer"
+                    } else {
+                        body
+                    }));
+                } else if self.playing.is_some() {
+                    self.failed = None;
+                }
                 if ok {
                     if let Some(m) = modes_of(body) {
                         self.modes = m;
