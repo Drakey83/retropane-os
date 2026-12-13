@@ -76,7 +76,12 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         base: ("/rp-xash/game".into(), base),
         args: args(first, end_s),
         tape: None,
-        keep: Some("rp-bot:".into()),
+        // the bot's lines, and the engine's on a level change or an
+        // error (a change that hangs shows where)
+        keep: Some(
+            "rp-bot:|hangelevel|Loading|loading|Error|ERROR|error|isconnect|landmark|Couldn't|can't|Can't|SV_Spawn|restore|Restor"
+                .into(),
+        ),
     };
     let started = std::time::Instant::now();
     let mut last = std::time::Instant::now();
@@ -90,6 +95,10 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         }
         true
     })?;
+    // the console's last lines beside the report: a run that stalls (the
+    // bot's lines stop) shows what the engine was doing
+    let tail = root.join("local").join("runs").join("hl-bot-tail.txt");
+    let _ = std::fs::write(&tail, played.tail.join("\n") + "\n");
     let lines: Vec<&String> = played.kept.iter().collect();
     let mut out = String::new();
     for l in &lines {

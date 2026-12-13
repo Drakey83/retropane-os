@@ -42,7 +42,8 @@ pub struct Play {
     /// played frame by frame (`-rpdemoshots`).
     pub tape: Option<Vec<u8>>,
     /// R737: every console line holding this is kept whole in
-    /// [`Played::kept`] (a campaign bot's report runs past the tail's 200).
+    /// [`Played::kept`] (a campaign bot's report runs past the tail's 200);
+    /// several markers split by `|`, any of them.
     pub keep: Option<String>,
 }
 
@@ -789,6 +790,10 @@ mod win {
         next: c_int,
         heaps: Vec<(usize, usize)>,
         modules: Vec<(usize, String)>,
+        /// Each module's functions by address, its exports' names: what a
+        /// saved game stores a think or use function as (read from the
+        /// DLL's export table the first time a name is asked).
+        names: HashMap<usize, HashMap<usize, CString>>,
         error: CString,
         t0: std::time::Instant,
         console: Vec<u8>,
@@ -975,7 +980,12 @@ mod win {
                 if std::env::var_os("LEGACYSYNC_TRACE").is_some() {
                     eprintln!("  | {line}");
                 }
-                if self.play.keep.as_deref().is_some_and(|k| line.contains(k)) {
+                if self
+                    .play
+                    .keep
+                    .as_deref()
+                    .is_some_and(|k| k.split('|').any(|p| line.contains(p)))
+                {
                     self.kept.push(line.clone());
                 }
                 if self.tail.len() == 200 {
@@ -1922,12 +1932,69 @@ mod win {
     }
 
     unsafe extern "C" fn h_module_name(
-        _ctx: *mut c_void,
-        _module: *mut c_void,
-        _f: *const c_void,
+        ctx: *mut c_void,
+        module: *mut c_void,
+        f: *const c_void,
     ) -> *const c_char {
-        // a function's name (saved games): no game is saved in a video
-        std::ptr::null()
+        // a function's name: what a saved game stores a think or use
+        // function as (every level change saves the level left), found
+        // again by `h_module_find`'s GetProcAddress. A stub that named
+        // nothing wrote saves whose fields after an unnamed function were
+        // read out of step (the campaign's c1a1c revisit: its monster
+        // makers restored without the monster they make).
+        // SAFETY: the face's contract.
+        let me = unsafe { me(ctx) };
+        let base = module as usize;
+        if module.is_null() || !me.modules.iter().any(|m| m.0 == base) {
+            return std::ptr::null();
+        }
+        let names = me.names.entry(base).or_insert_with(|| {
+            // SAFETY: a DLL this play loaded and holds until it ends.
+            unsafe { exports(base) }
+        });
+        names
+            .get(&(f as usize))
+            .map_or(std::ptr::null(), |n| n.as_ptr())
+    }
+
+    /// A loaded DLL's exported functions by address, from its PE export
+    /// directory in memory (forwarders, which name another DLL's
+    /// function, left out).
+    ///
+    /// # Safety
+    /// `base` is a module loaded by `LoadLibraryW` and still loaded.
+    unsafe fn exports(base: usize) -> HashMap<usize, CString> {
+        let mut out = HashMap::new();
+        // SAFETY: the image's headers and export directory, as the loader
+        // mapped them; every RVA read is the image's own.
+        unsafe {
+            let at = |rva: usize| (base + rva) as *const u8;
+            let u16_at = |rva: usize| at(rva).cast::<u16>().read_unaligned();
+            let u32_at = |rva: usize| at(rva).cast::<u32>().read_unaligned() as usize;
+            let nt = u32_at(0x3C);
+            let opt = nt + 24;
+            let dirs = opt + if u16_at(opt) == 0x20B { 112 } else { 96 };
+            let (dir, dir_len) = (u32_at(dirs), u32_at(dirs + 4));
+            if dir == 0 {
+                return out;
+            }
+            let (count, funcs, names, ords) = (
+                u32_at(dir + 24),
+                u32_at(dir + 28),
+                u32_at(dir + 32),
+                u32_at(dir + 36),
+            );
+            for i in 0..count {
+                let ord = usize::from(u16_at(ords + 2 * i));
+                let rva = u32_at(funcs + 4 * ord);
+                if rva == 0 || (dir..dir + dir_len).contains(&rva) {
+                    continue;
+                }
+                let name = CStr::from_ptr(at(u32_at(names + 4 * i)).cast::<c_char>());
+                out.insert(base + rva, name.to_owned());
+            }
+        }
+        out
     }
 
     unsafe extern "C" fn h_module_error(ctx: *mut c_void) -> *const c_char {
@@ -2014,6 +2081,7 @@ mod win {
             next: 3,
             heaps: Vec::new(),
             modules: Vec::new(),
+            names: HashMap::new(),
             error: CString::default(),
             t0: std::time::Instant::now(),
             console: Vec::new(),
