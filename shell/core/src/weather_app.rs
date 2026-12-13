@@ -998,8 +998,10 @@ impl Shell {
         if self.weather_menu || self.pressed == Some(Target::More) {
             kit::key(f, &cx, m, kit::KeyState::On);
         }
+        // laid over the band (R755: a translucent fill is the wallpaper
+        // under its colour, a hole in the band)
         for k in 0..3u16 {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(m.x + m.w / 2 - 12 + k * 10, m.y + m.h / 2 - 2, 5, 5),
                 color: TEXT,
             });

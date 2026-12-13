@@ -1069,6 +1069,16 @@ std::thread_local! {
     static AUDIT_BY: core::cell::RefCell<
         std::collections::HashMap<usize, std::vec::Vec<&'static core::panic::Location<'static>>>,
     > = core::cell::RefCell::new(std::collections::HashMap::new());
+    static AUDIT_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Lets this thread's frames hold translucent fills over drawn things: for
+/// a renderer test of the fill's own contract (the wallpaper under its
+/// colour), never an app's. Nothing without the `audit` feature, which the
+/// workspace's test run turns on for every crate that shares rp-draw.
+pub fn audit_allow_fills() {
+    #[cfg(feature = "audit")]
+    AUDIT_OFF.with(|c| c.set(true));
 }
 
 /// The `audit` feature (PC only, never the device's: on in the apps' and
@@ -1077,6 +1087,9 @@ std::thread_local! {
 #[cfg(feature = "audit")]
 impl Drop for Frame {
     fn drop(&mut self) {
+        if AUDIT_OFF.with(core::cell::Cell::get) {
+            return;
+        }
         if let Some((i, r, under)) = self.fill_over_drawn_at() {
             let key = core::ptr::from_ref(self) as usize;
             let by = AUDIT_BY.with(|m| {
@@ -1085,6 +1098,13 @@ impl Drop for Frame {
                     .and_then(|v| v.get(i).map(|l| std::format!("{l}")))
                     .unwrap_or_default()
             });
+            // the class is the apps' and the shell's drawing: a driver's
+            // test of the renderer's own rules (synthetic scenes) is not it,
+            // nor a frame whose pushes went unrecorded
+            let ours = by.starts_with("apps") || by.starts_with("shell");
+            if !ours {
+                return;
+            }
             // A test drawing one fails (the apps' and the shell's tests turn
             // the feature on); a frame dropped while a test already fails
             // only says so.

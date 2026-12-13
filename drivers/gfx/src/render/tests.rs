@@ -336,6 +336,8 @@ fn a_16_bit_picture_draws_as_its_pixels_widened() {
 #[test]
 fn a_moving_lists_rows_over_the_backdrop_are_the_frames_pixels() {
     use rp_draw::Rect as R;
+    // the fill's own contract under test: a translucent fill over the list
+    rp_draw::audit_allow_fills();
     // A backdrop with every channel moving (RGB565).
     let back: Vec<u16> = (0..W * H)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
