@@ -40,7 +40,9 @@ fn the_imdct_is_the_standard_s() {
         let n2 = if long { 1024 } else { 128 };
         let spec = noise(n2, &mut seed, 1 << 26);
         let mut work = [0i32; 3 * FRAME];
-        let got = imdct(&spec, &mut work, long, 0).to_vec();
+        let mut tables = [0i32; TABLES];
+        make_tables(&mut tables);
+        let got = imdct(&spec, &mut work, &tables, long, 0).to_vec();
         let want = direct(&spec.iter().map(|&v| f64::from(v)).collect::<Vec<_>>());
         let peak = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let mut worst = 0f64;

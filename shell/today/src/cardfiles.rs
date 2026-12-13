@@ -67,7 +67,9 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         b"txt" => &[b".txt", b".md"],
         // R758: FLAC, WAV and AAC (M4A, raw ADTS) beside MP3
         // (docs/design/music-rule0.md)
-        b"mus" => &[b".mp3", b".flac", b".wav", b".m4a", b".aac"],
+        b"mus" => &[
+            b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga",
+        ],
         _ => &[],
     }
 }
@@ -646,8 +648,8 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
 }
 
 /// A song's tags from whatever its file is (R758): FLAC's comments and
-/// picture, WAV's INFO list or its ID3 chunk, an M4A's iTunes list, else
-/// MP3's (or a raw AAC's) ID3.
+/// picture, WAV's INFO list or its ID3 chunk, an M4A's iTunes list, an
+/// Ogg's comment header, else MP3's (or a raw AAC's) ID3.
 fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut magic = [0u8; 12];
     let n = read(0, &mut magic);
@@ -657,9 +659,180 @@ fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         wav_tags(size, read)
     } else if n >= 8 && &magic[4..8] == b"ftyp" {
         m4a_tags(size, read)
+    } else if n >= 4 && &magic[..4] == b"OggS" {
+        ogg_tags(read)
     } else {
         rp_mp3::id3::read(size, read)
     }
+}
+
+/// An Ogg stream's second packet (Vorbis' comment header, Opus' tags)
+/// mapped through its pages: each page's piece of it, its place in the
+/// file and its length. 32 pages at most (a comment header carrying a
+/// cover runs over many: its words come first, all read here).
+struct OggPacket {
+    runs: [(u64, u32); 32],
+    n: usize,
+}
+
+impl OggPacket {
+    /// The second packet's pieces: the first page holds the first header
+    /// alone, so it starts the second page.
+    fn second(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<Self> {
+        use rp_vorbis::ogg;
+        let mut h = [0u8; 27 + 255];
+        let n = read(0, &mut h);
+        let first = ogg::page(&h[..n])?;
+        let mut at = (first.head + first.body) as u64;
+        let mut pk = OggPacket {
+            runs: [(0, 0); 32],
+            n: 0,
+        };
+        while pk.n < pk.runs.len() {
+            let n = read(at, &mut h);
+            let p = ogg::page(&h[..n])?;
+            if p.serial != first.serial {
+                at += (p.head + p.body) as u64;
+                continue;
+            }
+            let mut len = 0u32;
+            let mut ended = false;
+            for &l in ogg::lacing(&h[..n]) {
+                len += u32::from(l);
+                if l < 255 {
+                    ended = true;
+                    break;
+                }
+            }
+            pk.runs[pk.n] = (at + p.head as u64, len);
+            pk.n += 1;
+            if ended {
+                return Some(pk);
+            }
+            at += (p.head + p.body) as u64;
+        }
+        Some(pk)
+    }
+
+    /// The packet's bytes from `pos` into `out`: how many.
+    fn read(
+        &self,
+        read: &mut dyn FnMut(u64, &mut [u8]) -> usize,
+        mut pos: u64,
+        out: &mut [u8],
+    ) -> usize {
+        let mut got = 0;
+        for &(at, len) in &self.runs[..self.n] {
+            let len = u64::from(len);
+            if pos >= len {
+                pos -= len;
+                continue;
+            }
+            let k = ((len - pos) as usize).min(out.len() - got);
+            let r = read(at + pos, &mut out[got..got + k]);
+            got += r;
+            if r < k || got == out.len() {
+                break;
+            }
+            pos = 0;
+        }
+        got
+    }
+}
+
+/// An Ogg song's tags: its comment header's `KEY=value` words (Vorbis'
+/// `\x03vorbis` or Opus' `OpusTags`; the same list as FLAC's), read
+/// through the pages it runs over.
+fn ogg_tags(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
+    let mut tags = Tags::NONE;
+    let Some(pk) = OggPacket::second(read) else {
+        return tags;
+    };
+    let mut magic = [0u8; 8];
+    pk.read(read, 0, &mut magic);
+    let mut c = match &magic {
+        b"OpusTags" => 8u64,
+        m if &m[..7] == b"\x03vorbis" => 7,
+        _ => return tags,
+    };
+    let word = |pk: &OggPacket, read: &mut dyn FnMut(u64, &mut [u8]) -> usize, at: u64| {
+        let mut b = [0u8; 4];
+        (pk.read(read, at, &mut b) == 4).then(|| u32::from_le_bytes(b))
+    };
+    let Some(vendor) = word(&pk, read, c) else {
+        return tags;
+    };
+    c += 4 + u64::from(vendor);
+    let count = word(&pk, read, c).unwrap_or(0).min(512);
+    c += 4;
+    let mut album_artist = false;
+    for _ in 0..count {
+        let Some(n) = word(&pk, read, c) else { break };
+        let mut buf = [0u8; 16 + rp_mp3::id3::TEXT];
+        let k = pk.read(
+            read,
+            c + 4,
+            &mut buf[..(n as usize).min(16 + rp_mp3::id3::TEXT)],
+        );
+        if let Some(eq) = buf[..k].iter().position(|&b| b == b'=') {
+            put_tag(&mut tags, &buf[..eq], &buf[eq + 1..k], &mut album_artist);
+        }
+        c += 4 + u64::from(n);
+    }
+    tags
+}
+
+/// An Ogg song's seconds: its last page's granule (samples a channel
+/// decoded by its end) over its rate, found from the file's end back (64
+/// KB at most); an Opus' less its pre-skip, at 48 kHz.
+fn ogg_secs(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
+    use rp_vorbis::ogg;
+    let mut h = [0u8; 27 + 255 + 20];
+    let n = read(0, &mut h);
+    let Some(first) = ogg::page(&h[..n]) else {
+        return 0;
+    };
+    let id = &h[first.head.min(n)..n];
+    let (rate, skip) = if id.len() >= 16 && &id[..7] == b"\x01vorbis" {
+        (u32::from_le_bytes([id[12], id[13], id[14], id[15]]), 0)
+    } else if id.len() >= 12 && &id[..8] == b"OpusHead" {
+        (48_000, u64::from(u16::from_le_bytes([id[10], id[11]])))
+    } else {
+        return 0;
+    };
+    if rate == 0 {
+        return 0;
+    }
+    // back from the end a window at a time, each overlapping the last by
+    // a header's length so none is cut
+    let mut b = [0u8; 2048];
+    let mut end = size;
+    while end > 0 && size - end < 65_536 {
+        let from = end.saturating_sub(b.len() as u64);
+        let k = read(from, &mut b[..(end - from) as usize]);
+        let mut i = k.saturating_sub(4);
+        loop {
+            if &b[i..i + 4] == b"OggS" {
+                let mut ph = [0u8; 27];
+                if read(from + i as u64, &mut ph) == 27
+                    && let Some(p) = ogg::page_header(&ph)
+                    && p.serial == first.serial
+                    && p.granule >= 0
+                {
+                    return ((p.granule as u64).saturating_sub(skip) / u64::from(rate)) as u32;
+                }
+            }
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        if from == 0 {
+            break;
+        }
+        end = from + 26;
+    }
+    0
 }
 
 /// Little- and big-endian words read at a file's place (0: past its end).
@@ -960,6 +1133,9 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
         } else {
             (info.total / u64::from(info.rate)) as u32
         };
+    }
+    if n >= 4 && &head[..4] == b"OggS" {
+        return ogg_secs(size, read);
     }
     if n >= 8 && &head[4..8] == b"ftyp" {
         // an M4A: the movie header's duration over its time scale
@@ -2200,7 +2376,15 @@ mod tests {
         assert!(t.cover.is_none());
         assert_eq!(
             extensions(b"mus"),
-            &[&b".mp3"[..], b".flac", b".wav", b".m4a", b".aac"]
+            &[
+                &b".mp3"[..],
+                b".flac",
+                b".wav",
+                b".m4a",
+                b".aac",
+                b".ogg",
+                b".oga"
+            ]
         );
     }
 
@@ -2289,6 +2473,59 @@ mod tests {
     /// R758: an M4A is listed by iTunes' own tags (title, artist, album,
     /// track) and its cover found in `covr`, never read; its length from
     /// the movie header. A raw AAC's length from its first frame.
+    #[test]
+    fn an_ogg_is_listed_by_its_comments() {
+        let file = |b: &'static [u8]| {
+            move |at: u64, out: &mut [u8]| {
+                let at = (at as usize).min(b.len());
+                let n = out.len().min(b.len() - at);
+                out[..n].copy_from_slice(&b[at..at + n]);
+                n
+            }
+        };
+        let ogg = include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg");
+        let t = tags_of(ogg.len() as u64, &mut file(ogg));
+        assert_eq!(
+            (t.title.get(), t.artist.get(), t.album.get(), t.track),
+            (&b"Tone"[..], &b"RetroPane"[..], &b"Tests"[..], 4)
+        );
+        let long = include_bytes!("../../../kernel/vorbis/data/long44.ogg");
+        assert_eq!(secs_of(long.len() as u64, &mut file(long)), 8);
+        // a comment header across pages: a long comment first, laid out
+        // one 255-byte segment to a page (746 bytes: three), the title on
+        // the third
+        let mut pk = std::vec::Vec::new();
+        pk.extend_from_slice(b"\x03vorbis\x01\x00\x00\x00x\x02\x00\x00\x00");
+        let long = [b"DESCRIPTION=".as_slice(), &[b'a'; 700]].concat();
+        pk.extend_from_slice(&(long.len() as u32).to_le_bytes());
+        pk.extend_from_slice(&long);
+        pk.extend_from_slice(&10u32.to_le_bytes());
+        pk.extend_from_slice(b"TITLE=Long");
+        let first = rp_vorbis::ogg::page(ogg).unwrap();
+        let mut f = ogg[..first.head + first.body].to_vec();
+        for (k, piece) in pk.chunks(255).enumerate() {
+            let cont = u8::from(k > 0);
+            f.extend_from_slice(b"OggS\x00");
+            f.push(cont);
+            f.extend_from_slice(&[0xFF; 8]);
+            f.extend_from_slice(&ogg[14..18]);
+            f.extend_from_slice(&(k as u32 + 1).to_le_bytes());
+            f.extend_from_slice(&[0; 4]);
+            f.push(1);
+            f.push(piece.len() as u8);
+            f.extend_from_slice(piece);
+        }
+        let f: &'static [u8] = f.leak();
+        assert_eq!(OggPacket::second(&mut file(f)).unwrap().n, 3);
+        assert_eq!(tags_of(f.len() as u64, &mut file(f)).title.get(), b"Long");
+        // cut anywhere, nothing read past the end
+        for cut in (0..ogg.len()).step_by(41) {
+            let b: &'static [u8] = &ogg[..cut];
+            let _ = tags_of(b.len() as u64, &mut file(b));
+            let _ = secs_of(b.len() as u64, &mut file(b));
+        }
+    }
+
     #[test]
     fn an_m4a_is_listed_by_its_itunes_tags() {
         let m4a = include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a");

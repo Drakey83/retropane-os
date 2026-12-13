@@ -49,6 +49,86 @@ pub enum Kind {
     M4a,
     /// Raw AAC in ADTS frames (`.aac`).
     Adts,
+    /// Ogg Vorbis (`OggS`, its first packet `\x01vorbis`) by `rp-vorbis`.
+    Ogg,
+}
+
+/// An Ogg stream's place (R758): the window's `at` is always the page
+/// holding the next packet's start, `seg` its first segment there.
+#[derive(Clone, Copy)]
+struct Ogg {
+    /// The Vorbis stream's serial (pages of any other stream passed by).
+    serial: Option<u32>,
+    /// Headers read (three before audio).
+    heads: u8,
+    seg: usize,
+    /// The file's place of the last page whose checksum passed: the pages
+    /// up to it are not summed again for each of their packets.
+    checked: Option<u64>,
+    /// The granule of the next sample out.
+    pos: u64,
+    /// The granule of the stream's first sample and of its last (from its
+    /// last page; 0 unknown).
+    start: u64,
+    total: u64,
+    /// Samples a channel to drop at the start (a first page's granule
+    /// short of its packets' samples: the encoder's priming).
+    lead: u64,
+    /// The first audio page counted (its lead or start found).
+    counted: bool,
+    /// The last page's granule read: 0 not yet, 1 reading the file's end,
+    /// 2 done; and the page to come back to.
+    tail: u8,
+    back: u64,
+    /// A seek's landing: the page holding the file's place `target` (or
+    /// the stream's last) with a packet whole on it.
+    seeking: bool,
+    target: u64,
+    /// The landing's last page passed (its file place), kept while the
+    /// window fills.
+    passed: Option<u64>,
+    /// The stream's last packet was decoded: the song ends with its
+    /// samples.
+    last: bool,
+}
+
+const OGG0: Ogg = Ogg {
+    serial: None,
+    heads: 0,
+    seg: 0,
+    checked: None,
+    pos: 0,
+    start: 0,
+    total: 0,
+    lead: 0,
+    counted: false,
+    tail: 0,
+    back: 0,
+    seeking: false,
+    target: 0,
+    passed: None,
+    last: false,
+};
+
+/// The bytes of a file's end read for its last page's granule.
+const OGG_TAIL: u64 = 16_384;
+/// How far before a seek's place its page is looked for (pages are
+/// typically 4 to 11 KB).
+const OGG_BACK: u64 = 16_384;
+
+/// A packet gathered from the window ([`Player::ogg_gather`]).
+enum Gather {
+    /// Its pieces (window places), how many, the page and segment after
+    /// it, and the granule of its page when it is that page's last packet
+    /// (-1 otherwise) with the stream's end flag.
+    Whole([(usize, usize); 8], usize, usize, usize, i64, bool),
+    /// The window needs more of the file.
+    Need,
+    /// A page of another stream, or a fragment with no start: on from
+    /// this page and segment.
+    Skip(usize, usize),
+    /// No page (or a bad one) here: found again from the next `OggS`.
+    Lost,
 }
 
 /// The MP4 sample tables' entries held a batch at a time: sizes, chunk
@@ -137,6 +217,8 @@ pub struct Player {
     dec: Decoder,
     flac: rp_flac::Decoder,
     aac: rp_aac::Decoder,
+    vorbis: rp_vorbis::Decoder,
+    ogg: Ogg,
     /// The codecs' shared work (R758): FLAC's block, or AAC's spectra and
     /// overlap; the larger's size, not the sum.
     block: rp_flac::Block,
@@ -226,6 +308,8 @@ impl Player {
             dec: Decoder::new(),
             flac: rp_flac::Decoder::new(),
             aac: rp_aac::Decoder::new(),
+            vorbis: rp_vorbis::Decoder::new(),
+            ogg: OGG0,
             block: [[0; rp_flac::MAX_BLOCK]; 2],
             m4a: M4a {
                 moov_end: 0,
@@ -313,6 +397,8 @@ impl Player {
             dec: @with Decoder::make,
             flac: @with rp_flac::Decoder::make,
             aac: @with rp_aac::Decoder::make,
+            vorbis: rp_vorbis::Decoder::new(),
+            ogg: OGG0,
             block: @each [0; rp_flac::MAX_BLOCK],
             m4a: M4a {
                 moov_end: 0,
@@ -407,6 +493,8 @@ impl Player {
         (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
         (self.side, self.reading) = (None, None);
         self.aac.reset();
+        self.ogg = OGG0;
+        self.vorbis.restart();
     }
 
     /// The song's source frames (a channel), from its container: FLAC's
@@ -419,6 +507,7 @@ impl Player {
                 self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align)
             }
             Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
+            Kind::Ogg if self.ogg.total > 0 => self.ogg.total.saturating_sub(self.ogg.start),
             _ if self.bitrate > 0 => {
                 self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
                     / u64::from(self.bitrate)
@@ -451,6 +540,9 @@ impl Player {
         if self.kind == Kind::M4a {
             return self.m4a_seek(part);
         }
+        if self.kind == Kind::Ogg && !self.vorbis.ready() {
+            return false;
+        }
         let end = match self.kind {
             Kind::Wav => self.wav.end,
             _ => self.size,
@@ -469,6 +561,16 @@ impl Player {
         self.ended = false;
         self.played = self.src_frames() * part / 1000 * u64::from(OUT) / u64::from(self.rate);
         self.landed = self.kind != Kind::Flac;
+        if self.kind == Kind::Ogg {
+            // counted again from the granule of the page it lands on
+            self.vorbis.reset();
+            (self.ogg.seg, self.ogg.checked, self.ogg.lead) = (0, None, 0);
+            (self.ogg.seeking, self.ogg.last) = (true, false);
+            // read from a little before the place, to land on the page
+            // holding it
+            (self.ogg.target, self.ogg.passed) = (to, None);
+            self.skip_to(to.saturating_sub(OGG_BACK).max(self.body));
+        }
         true
     }
 
@@ -599,6 +701,8 @@ impl Player {
                 self.kind = Kind::Wav;
                 self.wav = Wav::default();
                 self.walk = Some(12);
+            } else if b.len() >= 4 && &b[..4] == b"OggS" {
+                self.kind = Kind::Ogg;
             } else if b.len() >= 8 && &b[4..8] == b"ftyp" {
                 // MP4: its boxes walked to the sound track's tables
                 self.kind = Kind::M4a;
@@ -711,6 +815,7 @@ impl Player {
             Kind::Wav => self.wav_frame(),
             Kind::M4a => self.m4a_frame(),
             Kind::Adts => self.adts_frame(),
+            Kind::Ogg => self.ogg_frame(),
             Kind::Unknown => false,
         }
     }
@@ -1282,6 +1387,449 @@ impl Player {
         true
     }
 
+    /// The next Ogg Vorbis samples: the last packet's, or the next packet
+    /// gathered from its pages and decoded (the three headers first, the
+    /// file's last page read once for the song's length, a seek landed on
+    /// a page's granule, the end cut at the last page's granule).
+    #[inline(never)]
+    fn ogg_frame(&mut self) -> bool {
+        loop {
+            if self.fpos < self.flen {
+                let n = (self.flen - self.fpos).min(1152);
+                let arena = self.block.as_flattened();
+                self.vorbis.out16(arena, self.fpos, &mut self.pcm, n);
+                self.fpos += n;
+                (self.made, self.given) = (n, 0);
+                self.took(self.vorbis.channels(), self.vorbis.rate());
+                return true;
+            }
+            if self.ogg.last {
+                self.ended = true;
+                return false;
+            }
+            let all_read = self.next >= self.size;
+            if self.ogg.tail == 1 {
+                if !self.ogg_tail(all_read) {
+                    return false;
+                }
+                continue;
+            }
+            if self.ogg.seeking {
+                if !self.ogg_land(all_read) {
+                    return false;
+                }
+                continue;
+            }
+            match self.ogg_gather() {
+                Gather::Need => {
+                    if all_read {
+                        // the file ends inside a page
+                        self.ended = true;
+                        return false;
+                    }
+                    if self.have - self.at > WINDOW - CHUNK {
+                        // a packet longer than the window: passed by
+                        self.ogg_lost();
+                        continue;
+                    }
+                    return false;
+                }
+                Gather::Skip(page, seg) => (self.at, self.ogg.seg) = (page, seg),
+                Gather::Lost => {
+                    if self.ogg_lost() && all_read {
+                        self.ended = true;
+                        return false;
+                    }
+                }
+                Gather::Whole(parts, n, page, seg, granule, eos) => {
+                    let page_start = self.at;
+                    if self.ogg.heads == 3 && !self.ogg.counted {
+                        // the first audio packet: its page counted
+                        self.ogg.counted = true;
+                        if self.ogg.seg == 0 {
+                            self.ogg_count(page_start);
+                        }
+                    }
+                    (self.at, self.ogg.seg) = (page, seg);
+                    let mut pieces: [&[u8]; 8] = [&[]; 8];
+                    for (k, &(a, b)) in parts[..n].iter().enumerate() {
+                        pieces[k] = &self.win[a..b];
+                    }
+                    let arena = self.block.as_flattened_mut();
+                    if self.ogg.heads < 3 {
+                        match self.vorbis.header(arena, &pieces[..n]) {
+                            Ok(_) => self.ogg.heads += 1,
+                            Err(_) => {
+                                // not Vorbis (Opus, FLAC in Ogg) or a
+                                // stream too big for the arena: ended
+                                self.ended = true;
+                                return false;
+                            }
+                        }
+                        if self.ogg.heads == 1 {
+                            self.bitrate = self.vorbis.bitrate();
+                            self.ogg_tail_begin(page_start);
+                        }
+                        if self.ogg.heads == 3 {
+                            self.body = self.win_start() + self.at as u64;
+                        }
+                        continue;
+                    }
+                    let made = match self.vorbis.frame(arena, &pieces[..n]) {
+                        Ok(m) => m as u64,
+                        Err(_) => {
+                            self.skipped += 1;
+                            0
+                        }
+                    };
+                    let from = self.ogg.lead.min(made);
+                    self.ogg.lead -= from;
+                    let mut to = made;
+                    if eos && granule >= 0 {
+                        // the stream's last packet: cut at its granule
+                        let left = (granule as u64).saturating_sub(self.ogg.pos);
+                        to = to.min(from + left);
+                        self.ogg.last = true;
+                    }
+                    self.ogg.pos += to - from;
+                    (self.fpos, self.flen) = (from as usize, to as usize);
+                }
+            }
+        }
+    }
+
+    /// The next whole packet from the page at `at`, segment `seg`, its
+    /// pieces left in the window (a packet runs across pages); each page's
+    /// checksum and stream checked once.
+    fn ogg_gather(&mut self) -> Gather {
+        use rp_vorbis::ogg;
+        let mut parts = [(0usize, 0usize); 8];
+        let mut n = 0usize;
+        let mut pg = self.at;
+        let mut seg = self.ogg.seg;
+        let base = self.win_start();
+        loop {
+            let b = &self.win[..self.have];
+            let t = &b[pg..];
+            let Some(p) = ogg::page(t) else {
+                // a page's header not all in yet, or none here
+                let k = t.len().min(4);
+                let looks = t[..k] == b"OggS"[..k];
+                return if looks && t.len() < 27 + 255 {
+                    Gather::Need
+                } else {
+                    Gather::Lost
+                };
+            };
+            let end = pg + p.head + p.body;
+            if end > b.len() {
+                return Gather::Need;
+            }
+            let file = base + pg as u64;
+            if self.ogg.checked.is_none_or(|c| file > c) {
+                if !ogg::crc_ok(&b[pg..end]) {
+                    return Gather::Lost;
+                }
+                self.ogg.checked = Some(file);
+            }
+            if *self.ogg.serial.get_or_insert(p.serial) != p.serial {
+                if n == 0 && pg == self.at {
+                    return Gather::Skip(end, 0);
+                }
+                pg = end;
+                continue;
+            }
+            let lace = ogg::lacing(&b[pg..]);
+            if n > 0 && !p.continued {
+                // a packet's pages broken off: on from this page
+                return Gather::Skip(pg, 0);
+            }
+            let mut s = seg;
+            if n == 0 && s == 0 && p.continued {
+                // the end of a packet whose start we never had
+                while s < lace.len() && lace[s] == 255 {
+                    s += 1;
+                }
+                let s = (s + 1).min(lace.len());
+                return if s == lace.len() {
+                    Gather::Skip(end, 0)
+                } else {
+                    Gather::Skip(pg, s)
+                };
+            }
+            let mut off = pg + p.head + lace[..s].iter().map(|&l| usize::from(l)).sum::<usize>();
+            let start = off;
+            while s < lace.len() {
+                off += usize::from(lace[s]);
+                s += 1;
+                if lace[s - 1] < 255 {
+                    parts[n] = (start, off);
+                    let last_here = !lace[s..].iter().any(|&l| l < 255);
+                    let granule = if last_here { p.granule } else { -1 };
+                    let (np, ns) = if s == lace.len() { (end, 0) } else { (pg, s) };
+                    return Gather::Whole(parts, n + 1, np, ns, granule, p.last && last_here);
+                }
+            }
+            parts[n] = (start, off);
+            n += 1;
+            if n == parts.len() {
+                return Gather::Lost;
+            }
+            pg = end;
+            seg = 0;
+        }
+    }
+
+    /// A page lost: found again at the next `OggS` past `at` (`true` when
+    /// the window has none).
+    fn ogg_lost(&mut self) -> bool {
+        self.skipped += 1;
+        self.ogg.seg = 0;
+        match rp_vorbis::ogg::find(&self.win[..self.have], self.at + 1) {
+            Some(i) => {
+                self.at = i;
+                false
+            }
+            None => {
+                self.at = self.have.saturating_sub(3).max(self.at);
+                true
+            }
+        }
+    }
+
+    /// After the first header: the file's end read for its last page's
+    /// granule (the song's length), then back to `page`.
+    fn ogg_tail_begin(&mut self, page: usize) {
+        // the identification header's page is the one to come back to
+        self.ogg.back = self.win_start() + page as u64;
+        self.ogg.tail = 1;
+        if self.size > WINDOW as u64 {
+            self.skip_to(self.size - OGG_TAIL);
+        }
+    }
+
+    /// The file's end in the window: its last page of our stream found
+    /// and its granule kept, then back to the headers' page.
+    fn ogg_tail(&mut self, all_read: bool) -> bool {
+        use rp_vorbis::ogg;
+        if !all_read {
+            return false;
+        }
+        let b = &self.win[..self.have];
+        let mut i = b.len().saturating_sub(27);
+        loop {
+            if &b[i..i + 4] == b"OggS"
+                && let Some(p) = ogg::page(&b[i..])
+                && i + p.head + p.body <= b.len()
+                && Some(p.serial) == self.ogg.serial
+                && p.granule >= 0
+                && ogg::crc_ok(&b[i..i + p.head + p.body])
+            {
+                self.ogg.total = p.granule as u64;
+                break;
+            }
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        self.ogg.tail = 2;
+        // back to the identification header's page, past its packet
+        (self.have, self.at) = (0, 0);
+        self.next = self.ogg.back;
+        self.ogg.seg = 1;
+        self.ogg.checked = None;
+        true
+    }
+
+    /// The first audio page: its packets' samples against its granule
+    /// (short: the encoder's priming, dropped; over: a stream cut from a
+    /// longer one, its first sample's granule).
+    fn ogg_count(&mut self, page: usize) {
+        let Some((made, granule)) = self.ogg_page_samples(page, 0) else {
+            return;
+        };
+        if rp_vorbis::ogg::page(&self.win[page..self.have]).is_some_and(|p| p.last) {
+            // the first audio page is also the last: its granule cuts the
+            // end (as every last page's does), not the start
+            return;
+        }
+        if made > granule {
+            self.ogg.lead = made - granule;
+        } else {
+            self.ogg.start = granule - made;
+            self.ogg.pos = self.ogg.start;
+        }
+    }
+
+    /// The samples a channel the packets starting on the page at `page`
+    /// (from segment `seg`) and ending there give from the first of them
+    /// (which only primes), and the page's granule; `None` without one.
+    fn ogg_page_samples(&self, page: usize, seg: usize) -> Option<(u64, u64)> {
+        let b = &self.win[page..self.have];
+        let p = rp_vorbis::ogg::page(b)?;
+        if p.granule < 0 || p.head + p.body > b.len() {
+            return None;
+        }
+        let lace = rp_vorbis::ogg::lacing(b);
+        let mut off = p.head + lace[..seg].iter().map(|&l| usize::from(l)).sum::<usize>();
+        let mut start = off;
+        let (mut prev, mut made, mut any) = (0usize, 0u64, false);
+        for &l in &lace[seg..] {
+            off += usize::from(l);
+            if l < 255 {
+                if off > start {
+                    let n = self.vorbis.block_of(b[start])?;
+                    made += rp_vorbis::Decoder::samples_between(prev, n) as u64;
+                    prev = n;
+                    any = true;
+                }
+                start = off;
+            }
+        }
+        any.then_some((made, p.granule as u64))
+    }
+
+    /// A seek's landing: the next page of the stream with a packet whole
+    /// on it, decoding begun at that packet (which only primes) and the
+    /// song's place counted from the page's granule back.
+    fn ogg_land(&mut self, all_read: bool) -> bool {
+        use rp_vorbis::ogg;
+        loop {
+            let b = &self.win[..self.have];
+            let Some(i) = ogg::find(b, self.at) else {
+                self.at = self.have.saturating_sub(3).max(self.at);
+                if all_read {
+                    self.ended = true;
+                }
+                return false;
+            };
+            self.at = i;
+            let Some(p) = ogg::page(&b[i..]) else {
+                return self.ogg_land_more(all_read);
+            };
+            if i + p.head + p.body > b.len() {
+                return self.ogg_land_more(all_read);
+            }
+            if Some(p.serial) != self.ogg.serial || !ogg::crc_ok(&b[i..i + p.head + p.body]) {
+                self.at = i + 1;
+                continue;
+            }
+            let end = self.win_start() + (i + p.head + p.body) as u64;
+            if end <= self.ogg.target && !p.last {
+                // wholly before the place: on to the next
+                self.ogg.passed = Some(self.win_start() + i as u64);
+                self.at = i + p.head + p.body;
+                continue;
+            }
+            // the first packet starting on the page
+            let lace = ogg::lacing(&b[i..]);
+            let mut seg = 0;
+            if p.continued {
+                while seg < lace.len() && lace[seg] == 255 {
+                    seg += 1;
+                }
+                seg += 1;
+            }
+            let start = self.win_start();
+            let prev = self
+                .ogg
+                .passed
+                .and_then(|f| f.checked_sub(start))
+                .map(|q| q as usize);
+            if p.last
+                && let Some(q) = prev
+                && let Some(qs) = self.ogg_last_whole(q)
+            {
+                // the stream's last page: its granule is the cut end, not
+                // a packet's centre, so the previous page's last whole
+                // packet primes, its centre that page's granule
+                return self.ogg_landed(q, qs);
+            }
+            // then the packet holding the place: the last whole one
+            // starting at or before it
+            let base = self.win_start() + i as u64;
+            let mut off = p.head
+                + lace[..seg.min(lace.len())]
+                    .iter()
+                    .map(|&l| usize::from(l))
+                    .sum::<usize>();
+            let (mut start, mut start_seg, mut pick) = (off, seg, seg);
+            for (k, &l) in lace.iter().enumerate().skip(seg) {
+                off += usize::from(l);
+                if l < 255 {
+                    if base + start as u64 <= self.ogg.target {
+                        pick = start_seg;
+                    }
+                    (start, start_seg) = (off, k + 1);
+                }
+            }
+            let seg = pick;
+            if seg < lace.len() && self.ogg_landed(i, seg) {
+                return true;
+            }
+            self.ogg.passed = Some(self.win_start() + i as u64);
+            self.at = i + p.head + p.body;
+        }
+    }
+
+    /// Decoding begun at the packet starting at segment `seg` of the page
+    /// at `page` (it only primes): the song's place is the page's granule
+    /// less the samples of the packets after it there. `false` when no
+    /// packet from it ends on the page.
+    fn ogg_landed(&mut self, page: usize, seg: usize) -> bool {
+        let Some((made, granule)) = self.ogg_page_samples(page, seg) else {
+            return false;
+        };
+        let at = granule.saturating_sub(made);
+        (self.at, self.ogg.seg, self.ogg.pos) = (page, seg, at);
+        self.ogg.seeking = false;
+        let from = at.saturating_sub(self.ogg.start);
+        self.played = from * u64::from(OUT) / u64::from(self.rate.max(1));
+        true
+    }
+
+    /// The first segment of the last packet both starting and ending on
+    /// the page at `page`.
+    fn ogg_last_whole(&self, page: usize) -> Option<usize> {
+        let b = &self.win[page..self.have];
+        let p = rp_vorbis::ogg::page(b)?;
+        let lace = rp_vorbis::ogg::lacing(b);
+        let mut seg = 0;
+        if p.continued {
+            while seg < lace.len() && lace[seg] == 255 {
+                seg += 1;
+            }
+            seg += 1;
+        }
+        let (mut start, mut last) = (seg, None);
+        for (k, &l) in lace.iter().enumerate().skip(seg) {
+            if l < 255 {
+                last = Some(start);
+                start = k + 1;
+            }
+        }
+        last
+    }
+
+    /// A landing's page not all in the window: the window kept from the
+    /// last page passed (looked at again when the rest is in), so a last
+    /// page can still be primed from it, unless that would leave the window
+    /// no room.
+    fn ogg_land_more(&mut self, all_read: bool) -> bool {
+        if all_read {
+            self.ended = true;
+            return false;
+        }
+        let start = self.win_start();
+        if let Some(q) = self.ogg.passed.and_then(|f| f.checked_sub(start))
+            && self.have - q as usize <= WINDOW - CHUNK
+        {
+            self.at = q as usize;
+        }
+        false
+    }
+
     /// The next raw ADTS frame decoded (a `.aac` file): each frame's
     /// header names its length; junk is passed a byte at a time to the
     /// next header.
@@ -1427,7 +1975,7 @@ impl Player {
         match self.kind {
             Kind::M4a | Kind::Adts => rp_mp3::meters_of(&self.aac.bands()),
             // FLAC and WAV carry no spectrum: the frame's own samples
-            Kind::Flac | Kind::Wav => {
+            Kind::Flac | Kind::Wav | Kind::Ogg => {
                 let n = self.made.min(1152);
                 let chans = [&self.pcm[0][..n], &self.pcm[1][..n]];
                 rp_mp3::meters_of(&rp_aac::meter_bands(&chans[..self.channels.clamp(1, 2)]))
@@ -2021,6 +2569,128 @@ mod tests {
     /// An M4A seek lands at its part: the tables walked to the landing's
     /// chunk and sample (batches crossed on the way), the sound there the
     /// song's own, the seconds counted from it.
+    /// Ogg Vorbis plays as FFmpeg decodes it (one step of rounding at
+    /// most), however the card's reads cut its pages, and ends exactly at
+    /// its last page's granule (the encoded 0.6 s).
+    #[test]
+    fn ogg_vorbis_plays_ffmpeg_s_decode() {
+        for (name, file, want, ch) in [
+            (
+                "stereo",
+                &include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg")[..],
+                &include_bytes!("../../../kernel/vorbis/data/stereo-q3.pcm")[..],
+                2,
+            ),
+            (
+                "mono",
+                &include_bytes!("../../../kernel/vorbis/data/clicks-mono.ogg")[..],
+                &include_bytes!("../../../kernel/vorbis/data/clicks-mono.pcm")[..],
+                1,
+            ),
+        ] {
+            let want = pcm16(want);
+            for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (Kind::Ogg, 44_100), "{name}");
+                assert_eq!(
+                    got.len(),
+                    2 * 26_460,
+                    "{name} {piece}: the granule's length"
+                );
+                let worst = got
+                    .chunks(2)
+                    .zip(want.chunks(ch))
+                    .map(|(a, b)| {
+                        let l = (i32::from(a[0]) - i32::from(b[0])).abs();
+                        let r = (i32::from(a[1]) - i32::from(b[ch - 1])).abs();
+                        l.max(r)
+                    })
+                    .max()
+                    .unwrap();
+                assert!(worst <= 1, "{name} {piece}: {worst} steps from FFmpeg's");
+                assert_eq!(p.skipped(), 0, "{name} {piece}");
+            }
+        }
+    }
+
+    /// A song longer than the window: its length from its last page (read
+    /// once, from the file's end, before the music), exactly what plays.
+    #[test]
+    fn an_ogg_s_length_is_its_last_page_s() {
+        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        assert!(file.len() > WINDOW);
+        let (got, p) = played(file, 3000, 700);
+        assert_eq!(got.len(), 2 * 8 * 44_100);
+        assert_eq!((p.secs(), p.ogg.total), (8, 8 * 44_100));
+        assert_eq!(p.skipped(), 0);
+        let (again, _) = played(file, WINDOW, 1152);
+        assert_eq!(got, again, "the same however it is read");
+    }
+
+    #[test]
+    fn an_ogg_seek_lands_at_its_part() {
+        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let (whole_song, _) = played(file, 4096, 1024);
+        for part in [500, 120, 900] {
+            let mut p = Player::new();
+            p.open(file.len() as u64);
+            let mut buf = std::vec![0i16; 2 * 256];
+            let feed = |p: &mut Player| {
+                if let Some((at, room)) = p.wants() {
+                    let at = at as usize;
+                    let n = room.len().min(file.len() - at);
+                    room[..n].copy_from_slice(&file[at..at + n]);
+                    p.got(n);
+                }
+            };
+            while p.played() < 4410 {
+                feed(&mut p);
+                p.take(&mut buf);
+            }
+            assert!(p.seek(part));
+            let mut out = Vec::new();
+            let mut turns = 0;
+            while out.len() < 2 * 22_050 {
+                feed(&mut p);
+                let n = p.take(&mut buf);
+                out.extend_from_slice(&buf[..n * 2]);
+                turns += 1;
+                assert!(turns < 100_000);
+            }
+            // counted from the granule of the page it landed on, and the
+            // sound there is the whole song's at that place, sample exact
+            let at = p.played() as usize - out.len() / 2;
+            let want = 8 * 44_100 * usize::from(part) / 1000;
+            assert!(at.abs_diff(want) < 44_100 / 2, "{part}: landed at {at}");
+            let from = at * 2;
+            assert_eq!(&out[..], &whole_song[from..from + out.len()], "{part}");
+        }
+    }
+
+    #[test]
+    fn a_broken_ogg_ends_without_a_hang() {
+        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let mut seed = 77u32;
+        for cut in [10, 60, 4000, 30_000, file.len() - 9] {
+            let (_, p) = played(&file[..cut], 1000, 300);
+            assert!(p.ended());
+        }
+        // one page's bytes damaged (its checksum fails): passed by
+        let mut bad = file.to_vec();
+        for _ in 0..40 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let i = 16_000 + (seed >> 8) as usize % 8000;
+            bad[i] ^= (seed >> 2) as u8 | 1;
+        }
+        let (got, p) = played(&bad, 2000, 500);
+        assert!(p.skipped() > 0);
+        assert!(
+            got.len() > 2 * 6 * 44_100,
+            "the good pages still play: {}",
+            got.len()
+        );
+    }
+
     #[test]
     fn an_m4a_seek_lands_at_its_part() {
         let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];

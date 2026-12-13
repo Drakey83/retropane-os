@@ -314,14 +314,9 @@ def main():
     parts.append(rs_array("SINE_SHORT", "i32", q31(sine_s), 8, ["The sine window's rising half, short (Q31)."]))
     parts.append(rs_array("KBD_LONG", "i32", q31(kbd_l), 8, ["The Kaiser-Bessel-derived window's rising half, long, alpha 4 (Q31)."]))
     parts.append(rs_array("KBD_SHORT", "i32", q31(kbd_s), 8, ["The Kaiser-Bessel-derived window's rising half, short, alpha 6 (Q31)."]))
-    # IMDCT twiddles: exp(-i 2 pi (k + 1/8) / N) for k < N/4, and the FFT's
-    # exp(-i 2 pi k / M) for k < M/2 (M = N/4).
-    for name, n in (("LONG", 2048), ("SHORT", 256)):
-        tw = [math.cos(2 * math.pi * (k + 0.125) / n) for k in range(n // 4)] + [-math.sin(2 * math.pi * (k + 0.125) / n) for k in range(n // 4)]
-        parts.append(rs_array(f"TWIDDLE_{name}", "i32", q31(tw), 8, [f"The IMDCT's pre and post twiddle for N = {n}: cos then -sin of 2 pi (k + 1/8) / N (Q31)."]))
-    m = 512
-    fft = [math.cos(2 * math.pi * k / m) for k in range(m // 2)] + [-math.sin(2 * math.pi * k / m) for k in range(m // 2)]
-    parts.append(rs_array("FFT_ROOTS", "i32", q31(fft), 8, ["The 512-point FFT's roots: cos then -sin of 2 pi k / 512 (Q31); the 64-point's are every eighth."]))
+    # The IMDCT's twiddles and the FFT's roots are made by rp-mdct into
+    # the decoder's arena at a stream's start (6.6 KB the image need not
+    # carry).
     # x^(4/3) for 0..=1024 in Q13 (larger by 16 x (x / 8)^(4/3), interpolated:
     # 16 x 1,024's still fits 31 bits), and 2^(k/4) in Q30. Q8 was first: 2's
     # value off by a part in 10,000, heard as -70 dB of error on loud noise

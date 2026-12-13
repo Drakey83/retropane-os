@@ -38,9 +38,9 @@ mod tables;
 pub mod mp4;
 
 use tables::{
-    BOOK_AT, BOOK_VALUES, BOOK_VALUES_AT, BOOKS, FFT_ROOTS, KBD_LONG, KBD_SHORT, LONG_AT,
-    LONG_EDGES, POW2_QUARTER, POW43, SF_BOOK, SHORT_AT, SHORT_EDGES, SINE_LONG, SINE_SHORT,
-    TNS_COEF_3, TNS_COEF_4, TNS_TOP_LONG, TNS_TOP_SHORT, TWIDDLE_LONG, TWIDDLE_SHORT,
+    BOOK_AT, BOOK_VALUES, BOOK_VALUES_AT, BOOKS, KBD_LONG, KBD_SHORT, LONG_AT, LONG_EDGES,
+    POW2_QUARTER, POW43, SF_BOOK, SHORT_AT, SHORT_EDGES, SINE_LONG, SINE_SHORT, TNS_COEF_3,
+    TNS_COEF_4, TNS_TOP_LONG, TNS_TOP_SHORT,
 };
 
 /// Samples a channel a frame.
@@ -232,9 +232,14 @@ struct Chan {
 
 /// The words of the arena the decoder is lent for each frame
 /// ([`Decoder::frame`]): two spectra, two overlaps, the IMDCT's complex
-/// work and its windowed output. The player lends FLAC's block (R758: the
-/// codecs' memory is the larger's, not the sum).
-pub const ARENA: usize = 9 * FRAME;
+/// work and its windowed output, and the IMDCT's twiddles and FFT roots
+/// (made by `rp-mdct` at a stream's first frame, not carried in the
+/// image). The player lends FLAC's block (R758: the codecs' memory is the
+/// larger's, not the sum).
+pub const ARENA: usize = 9 * FRAME + TABLES;
+
+/// The tables' words: the long and short twiddles, the 512-point roots.
+const TABLES: usize = 1024 + 128 + 512;
 
 /// The arena cut into its parts.
 struct Work<'a> {
@@ -244,6 +249,7 @@ struct Work<'a> {
     overlap: [&'a mut [i32]; MAX_CH],
     imdct: &'a mut [i32],
     out: &'a mut [i32],
+    tables: &'a mut [i32],
 }
 
 impl<'a> Work<'a> {
@@ -253,11 +259,13 @@ impl<'a> Work<'a> {
         let (o0, a) = a.split_at_mut(FRAME);
         let (o1, a) = a.split_at_mut(FRAME);
         let (imdct, a) = a.split_at_mut(3 * FRAME);
+        let (out, a) = a.split_at_mut(2 * FRAME);
         Self {
             spec: [s0, s1],
             overlap: [o0, o1],
             imdct,
-            out: &mut a[..2 * FRAME],
+            out,
+            tables: &mut a[..TABLES],
         }
     }
 }
@@ -395,6 +403,7 @@ impl Decoder {
             for o in &mut w.overlap {
                 o.fill(0);
             }
+            make_tables(w.tables);
         }
         let got = self.block(&mut w, b);
         if got.is_err() {
@@ -857,7 +866,13 @@ impl Decoder {
         if seq == EIGHT_SHORT {
             out.fill(0);
             for w in 0..8 {
-                let x = imdct(&spec[w * 128..w * 128 + 128], wk.imdct, false, ch.exp);
+                let x = imdct(
+                    &spec[w * 128..w * 128 + 128],
+                    wk.imdct,
+                    wk.tables,
+                    false,
+                    ch.exp,
+                );
                 let left = if w == 0 { short(prev) } else { short(shape) };
                 let right = short(shape);
                 let at = 448 + w * 128;
@@ -867,7 +882,7 @@ impl Decoder {
                 }
             }
         } else {
-            let x = imdct(spec, wk.imdct, true, ch.exp);
+            let x = imdct(spec, wk.imdct, wk.tables, true, ch.exp);
             let (lw, rw) = (long(prev), long(shape));
             for n in 0..FRAME {
                 out[n] = match seq {
@@ -915,13 +930,10 @@ pub fn meter_bands(chans: &[&[i16]]) -> [u32; 32] {
         for b in 0..4 {
             let start = (n - 64) * b / 3;
             for (i, s) in ch[start..start + 64].iter().enumerate() {
-                // sin(pi (i + 1/2) / 64) = sin(2 pi (4i + 2) / 512), from
-                // the FFT's roots (which hold -sin)
-                let w = -FFT_ROOTS[256 + 4 * i + 2];
-                z[2 * i] = mulq31(i32::from(*s) << 12, w);
+                z[2 * i] = mulq31(i32::from(*s) << 12, METER_WINDOW[i]);
                 z[2 * i + 1] = 0;
             }
-            fft(&mut z);
+            rp_mdct::fft(&mut z, &METER_ROOTS, 64);
             for (k, band) in bands.iter_mut().enumerate() {
                 // |z| near enough: the larger part and three eighths of
                 // the smaller (within 7%)
@@ -1272,100 +1284,49 @@ fn huff(r: &mut Bits, table: &[u16]) -> Result<u16, Bad> {
     Err(Bad::Broken)
 }
 
-/// The IMDCT of `spec` (1,024 values long, 128 short) by an N/4-point
-/// complex FFT, into the work's output as PCM x 256: `2N` samples (2,048
-/// or 256), the spectrum's exponent `exp` and the FFT's halvings applied.
-#[inline(never)]
-fn imdct<'a>(spec: &[i32], work: &'a mut [i32], long: bool, exp: i32) -> &'a [i32] {
-    let n = if long { 2048 } else { 256 };
-    let (n2, n4, n8) = (n / 2, n / 4, n / 8);
+/// The IMDCT's tables into the arena: the long and short sizes'
+/// twiddles and the 512-point FFT's roots (the short size's every eighth).
+fn make_tables(t: &mut [i32]) {
+    let (long, t) = t.split_at_mut(1024);
+    let (short, roots) = t.split_at_mut(128);
+    rp_mdct::twiddles(2 * FRAME, long);
+    rp_mdct::twiddles(256, short);
+    rp_mdct::roots(512, roots);
+}
+
+/// The IMDCT of `spec` (1,024 values long, 128 short) by `rp-mdct`, into
+/// the work's output as PCM x 256: `2N` samples (2,048 or 256), the
+/// spectrum's exponent `exp`, the standard's 2/N and the FFT's halvings
+/// applied.
+fn imdct<'a>(spec: &[i32], work: &'a mut [i32], tables: &[i32], long: bool, exp: i32) -> &'a [i32] {
+    let n = if long { 2 * FRAME } else { 256 };
     let tw = if long {
-        &TWIDDLE_LONG[..]
+        &tables[..1024]
     } else {
-        &TWIDDLE_SHORT[..]
+        &tables[1024..1152]
     };
-    let (z, out) = work.split_at_mut(n2);
-    // pre-twiddle: z[k] = (X[2k] + i X[N/2-1-2k]) x e^(-i theta_k)
-    for k in 0..n4 {
-        let (re, im) = (spec[2 * k], spec[n2 - 1 - 2 * k]);
-        let (c, s) = (tw[k], tw[n4 + k]);
-        // (re + i im)(c + i s): s holds -sin
-        z[2 * k] = mulq31(re, c) - mulq31(im, s);
-        z[2 * k + 1] = mulq31(re, s) + mulq31(im, c);
-    }
-    let halvings = fft(&mut z[..2 * n4]);
-    // post-twiddle
-    for k in 0..n4 {
-        let (re, im) = (z[2 * k], z[2 * k + 1]);
-        let (c, s) = (tw[k], tw[n4 + k]);
-        z[2 * k] = mulq31(re, c) - mulq31(im, s);
-        z[2 * k + 1] = mulq31(re, s) + mulq31(im, c);
-    }
-    // the reordering into 2N samples (the IMDCT's symmetries, found
-    // against the standard's sum: tests.rs)
-    let re = |k: usize| z[2 * k];
-    let im = |k: usize| z[2 * k + 1];
-    for k in 0..n8 {
-        out[2 * k] = re(n8 + k);
-        out[2 * k + 1] = -im(n8 - 1 - k);
-        out[n4 + 2 * k] = im(k);
-        out[n4 + 2 * k + 1] = -re(n4 - 1 - k);
-        out[n2 + 2 * k] = im(n8 + k);
-        out[n2 + 2 * k + 1] = -re(n8 - 1 - k);
-        out[n2 + n4 + 2 * k] = -re(k);
-        out[n2 + n4 + 2 * k + 1] = im(n4 - 1 - k);
-    }
-    // the scale: the spectrum's exponent, the FFT's halvings, the
-    // standard's 2/N, and PCM x 256
-    let shift = exp + halvings as i32 + 1 - (n.trailing_zeros() as i32) + 8 + GAIN_SHIFT;
-    for v in out[..n].iter_mut() {
-        *v = shl(i64::from(*v), shift) as i32;
-    }
+    let (z, out) = work.split_at_mut(n / 2);
+    let shift = exp + 1 - (n.trailing_zeros() as i32) + 8 + GAIN_SHIFT;
+    rp_mdct::imdct(spec, z, &mut out[..n], tw, &tables[1152..], 512, shift);
     &out[..n]
 }
 
 /// The output's level against the standard's IMDCT (proven against FFmpeg).
 const GAIN_SHIFT: i32 = 0;
 
-/// An in-place radix-2 FFT of `z` (interleaved complex, 512 or 64 points),
-/// forward, each stage halved: the halvings made.
-#[inline(never)]
-fn fft(z: &mut [i32]) -> u32 {
-    let n = z.len() / 2;
-    let bits = n.trailing_zeros();
-    // bit reversal
-    for i in 0..n {
-        let j = i.reverse_bits() >> (usize::BITS - bits);
-        if j > i {
-            z.swap(2 * i, 2 * j);
-            z.swap(2 * i + 1, 2 * j + 1);
-        }
+/// The meters' 64-point FFT roots and sine window, made at build time
+/// (cos then -sin; sin(pi (i + 1/2) / 64)).
+const METER_ROOTS: [i32; 64] = rp_mdct::roots_const::<64>();
+const METER_WINDOW: [i32; 64] = {
+    let mut w = [0i32; 64];
+    let mut i = 0;
+    while i < 64 {
+        // (i + 1/2) / 128 of a circle
+        w[i] = rp_mdct::sin_cos((2 * i as u32 + 1) << 24).0;
+        i += 1;
     }
-    let step_all = 512 / n;
-    let mut len = 2;
-    while len <= n {
-        let half = len / 2;
-        let step = step_all * (n / len);
-        for start in (0..n).step_by(len) {
-            for k in 0..half {
-                let (c, s) = (FFT_ROOTS[k * step], FFT_ROOTS[256 + k * step]);
-                let (a, b) = (start + k, start + k + half);
-                let (br, bi) = (z[2 * b], z[2 * b + 1]);
-                // b x w (w = c + i s, s holding -sin)
-                let tr = mulq31(br, c) - mulq31(bi, s);
-                let ti = mulq31(br, s) + mulq31(bi, c);
-                let (ar, ai) = (z[2 * a] >> 1, z[2 * a + 1] >> 1);
-                let (tr, ti) = (tr >> 1, ti >> 1);
-                z[2 * a] = ar + tr;
-                z[2 * a + 1] = ai + ti;
-                z[2 * b] = ar - tr;
-                z[2 * b + 1] = ai - ti;
-            }
-        }
-        len *= 2;
-    }
-    bits
-}
+    w
+};
 
 /// A big-endian bit reader over a frame's bytes, a 64-bit cache.
 struct Bits<'a> {

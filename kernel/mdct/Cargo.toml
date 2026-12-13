@@ -1,0 +1,11 @@
+[package]
+name = "rp-mdct"
+description = "The music codecs' inverse MDCT in fixed point (R758): any power-of-two size from 64 to 8192 by an N/4-point complex FFT that halves each stage and counts the halvings, its twiddles made at a stream's start by an integer sin and cos accurate to 3e-9"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

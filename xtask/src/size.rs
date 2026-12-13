@@ -1175,7 +1175,14 @@ pub const BUDGETS: &[Budget] = &[
         // player's MP4 walk, sample-table batches and edit-list trim, the
         // M4A tags and length, the meters for AAC, FLAC and WAV;
         // 1,903,964 B measured (+72 KB; 117 KB at opt-level 3 before).
-        max_load: 1860 * 1024,
+        // 1892 KiB on 2026-12-13 (R758, Claude's call): rp-vorbis, Ogg
+        // Vorbis (setup into the shared block, floor 1, residues 0-2,
+        // coupling, both windows; 15 KB), rp-mdct (the one IMDCT both
+        // codecs use, its twiddles made at a stream's start: AAC's 6.6 KB
+        // of tables and its own FFT dropped, -12 KB), the player's Ogg
+        // pages, granule trim and seek (10 KB), the Ogg tags and length;
+        // 1,936,704 B measured (+32.7 KB).
+        max_load: 1892 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1319,7 +1326,11 @@ pub const BUDGETS: &[Budget] = &[
         // second channel can't be streamed in place after all: its stereo
         // modes need both channels' residuals whole before either sample
         // is known, so the block stays two channels.
-        max_zero: 595 * 1024,
+        // 597 KiB on 2026-12-13 (R758, Claude's call): Vorbis' decoder
+        // (its books', floors', residues' and mappings' places, the floor
+        // posts, 1.4 KB) and the Ogg state; the setup, tables and every
+        // buffer in FLAC's block; 610,456 B measured.
+        max_zero: 597 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

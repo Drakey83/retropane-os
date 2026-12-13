@@ -1,0 +1,14 @@
+[package]
+name = "rp-vorbis"
+description = "Ogg Vorbis for the music player (R758): the identification and setup headers (codebooks, floor 1, residues 0-2, mappings, modes) read into a lent arena, audio packets decoded in fixed point (floor curves, VQ residues, square-polar coupling, rp-mdct's IMDCT, Vorbis' power-sine windows, overlap of either block size); integer only, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mdct = { path = "../mdct" }
+
+[lints]
+workspace = true
