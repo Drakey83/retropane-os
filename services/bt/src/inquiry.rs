@@ -15,6 +15,13 @@ pub const KNOWN: usize = 8;
 /// The inquiry's length in 1.28 s units: 5.12 s (Windows Mobile: 8,
 /// 10.24 s).
 pub const LENGTH: u8 = 4;
+/// How long a search keeps looking: inquiry after inquiry (each
+/// [`LENGTH`]), the new devices named between them, until this long since
+/// it began (R757: one 5.12 s inquiry missed the owner's A50 in pairing
+/// mode, kit os-0026; an inquiry needs about 10.24 s to find every device
+/// in range reliably, and Wi-Fi shares the air; iOS and Android look all
+/// the while their page is open, ours stops by itself for the battery).
+pub const SEARCH_MS: u32 = 30_000;
 /// The General Inquiry Access Code's LAP (0x9E8B33), least byte first.
 const GIAC: [u8; 3] = [0x33, 0x8B, 0x9E];
 /// No Inquiry Complete this long after the inquiry's own end: the radio
@@ -88,6 +95,8 @@ pub struct Inquiry {
     list: [Option<Device>; DEVICES],
     known: [Option<(Addr, [u8; NAME], u8)>; KNOWN],
     with_rssi: bool,
+    /// When the search's first inquiry began.
+    began: u32,
 }
 
 impl Default for Inquiry {
@@ -115,6 +124,7 @@ impl Inquiry {
             list: [None; DEVICES],
             known: [None; KNOWN],
             with_rssi: false,
+            began: 0,
         }
     }
 
@@ -169,6 +179,10 @@ impl Inquiry {
             .flatten()
             .find(|d| d.named == Named::Unknown)
         else {
+            // every name asked: another round while the search lasts
+            if now.wrapping_sub(self.began) < SEARCH_MS {
+                return self.inquire(now, out);
+            }
             self.stage = Stage::Done;
             return Do::Done;
         };
@@ -247,6 +261,7 @@ impl Inquiry {
             // mode 1 refused: results come without signal strength
             (Stage::Mode, Event::Complete(_, op::WRITE_INQUIRY_MODE, r)) => {
                 self.with_rssi = r.first() == Some(&0);
+                self.began = now;
                 self.inquire(now, out)
             }
             (Stage::Inquiring { .. }, Event::Status(s, _, op::INQUIRY)) if s != 0 => {

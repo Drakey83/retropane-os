@@ -159,7 +159,12 @@ fn devices_are_listed_as_they_answer_nearest_first_then_named() {
         &out,
     );
     assert_eq!(req[4], 1, "then the other");
-    assert_eq!(q.on_event(&name_ev(0x04, 1, b""), 9000, &mut out), Do::Done);
+    // every name asked: another round while the search lasts (R757)
+    let again = sent(q.on_event(&name_ev(0x04, 1, b""), 9000, &mut out), &out);
+    assert_eq!(&again[..3], [1, 0x01, 0x04], "an inquiry again");
+    assert!(q.busy());
+    // 30 s on, the round ends with nothing new: done
+    assert_eq!(q.on_event(&ev(0x01, &[0]), 30_000, &mut out), Do::Done);
     let d: Vec<_> = q.devices().map(|d| (d.name(), d.named)).collect();
     assert_eq!(
         d,
@@ -180,7 +185,9 @@ fn a_remembered_name_is_shown_at_once_and_never_asked() {
     q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out);
     q.on_event(&results(&[(5, 0x24_0404, 0x10, -50)]), 10, &mut out);
     assert_eq!(q.devices().next().unwrap().name(), Some("Headset"));
-    assert_eq!(q.on_event(&ev(0x01, &[0]), 5200, &mut out), Do::Done);
+    let again = sent(q.on_event(&ev(0x01, &[0]), 5200, &mut out), &out);
+    assert_eq!(&again[..3], [1, 0x01, 0x04], "never asked: the next round");
+    assert_eq!(q.on_event(&ev(0x01, &[0]), 30_100, &mut out), Do::Done);
     // a name learned is remembered for the next look
     let mut q = Inquiry::new();
     q.start(&mut out);
@@ -216,8 +223,11 @@ fn a_radio_that_refuses_or_goes_quiet_never_hangs_the_list() {
     sent(q.on_tick(7121, &mut out), &out);
     // a name never answered: the next after 8 s
     assert_eq!(q.on_tick(7121 + 8000, &mut out), Do::Wait);
-    assert_eq!(q.on_tick(7122 + 8000, &mut out), Do::Done);
+    let again = sent(q.on_tick(7122 + 8000, &mut out), &out);
+    assert_eq!(&again[..3], [1, 0x01, 0x04], "the next round");
     assert_eq!(q.devices().next().unwrap().named, Named::NoAnswer);
+    // that round never ends by the radio either: done, past the search
+    assert_eq!(q.on_tick(40_000, &mut out), Do::Done);
 }
 
 #[test]
