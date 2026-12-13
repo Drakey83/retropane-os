@@ -5607,7 +5607,11 @@ mod image {
         if state != *light
             && let Some(c) = cpld.as_deref_mut()
         {
-            const PATTERN: [u16; 4] = [0x0000, 0x0070, 0x0050, 0x0060];
+            // Bluetooth alone 0x50, Wi-Fi alone 0x70, both 0x60 (R762: the
+            // owner on kit os-0028, 2026-12-13, "you have the blue and green
+            // led swaped": the first reading of Dell's table had the two
+            // single-radio patterns the other way round).
+            const PATTERN: [u16; 4] = [0x0000, 0x0050, 0x0070, 0x0060];
             let before = c.shadow(0x10);
             if state == 0 {
                 c.clear(0x10, 0x4000);
