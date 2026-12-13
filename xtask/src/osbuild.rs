@@ -248,6 +248,20 @@ pub fn build(root: &Path) -> Result<(), String> {
             files.push((name, part));
         }
     }
+    // A short piece in every format the player reads (R768: the owner,
+    // kit os-0028, "how was i supposed to test these", his card held one
+    // MP3), staged where the library reads albums: our own tones, nobody's
+    // music, made by FFmpeg when missing.
+    match music_samples(root) {
+        Ok(songs) => {
+            eprintln!(
+                "    {} test songs (every format) into {SAMPLES_DIR}",
+                songs.len()
+            );
+            files.extend(songs);
+        }
+        Err(e) => eprintln!("    no test songs: {e}"),
+    }
     // Bluetooth's device lists (R670, R674): the controller list and
     // Android's quirk list, packed from the downloads under `local/dl`
     // with their notices beside them; without the downloads, said
@@ -695,4 +709,90 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&at);
     }
+}
+
+/// Where the kit's test songs go on the card: an album folder the library
+/// reads (`rp_today::cardfiles::MUSIC`).
+const SAMPLES_DIR: &str = "Music/RetroPane Samples";
+
+/// The test songs, one a format: (extension, FFmpeg's codec arguments).
+const SAMPLES: [(&str, &[&str]); 6] = [
+    ("mp3", &["-c:a", "libmp3lame", "-b:a", "192k"]),
+    ("flac", &["-c:a", "flac"]),
+    ("m4a", &["-c:a", "aac", "-b:a", "160k"]),
+    ("ogg", &["-c:a", "libvorbis", "-q:a", "5"]),
+    ("opus", &["-c:a", "libopus", "-b:a", "128k"]),
+    ("wav", &["-c:a", "pcm_s16le"]),
+];
+
+/// The kit's test songs as card files, made into `target/music-samples`
+/// first when any is missing: 25 s of stepped tones (two voices a third
+/// apart over a low A), tagged so the library groups them as one album.
+fn music_samples(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let dir = root.join("target/music-samples");
+    let name = |k: usize, ext: &str| format!("0{} Test tones.{ext}", k + 1);
+    let missing = SAMPLES
+        .iter()
+        .enumerate()
+        .any(|(k, (ext, _))| !dir.join(name(k, ext)).is_file());
+    if missing {
+        let ffmpeg = ffmpeg().ok_or("FFmpeg not found (winget install Gyan.FFmpeg)")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let src = "aevalsrc=exprs='0.25*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2)/12)*t)+0.12*sin(2*PI*110*t)|0.25*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2+4)/12)*t)+0.12*sin(2*PI*110*t)':s=44100:d=25";
+        for (k, (ext, codec)) in SAMPLES.iter().enumerate() {
+            let out = dir.join(name(k, ext));
+            let title = format!("title=Test tones ({})", ext.to_uppercase());
+            let track = format!("track={}", k + 1);
+            let ok = std::process::Command::new(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    src,
+                ])
+                .args(*codec)
+                .args(["-metadata", &title, "-metadata", "artist=RetroPane"])
+                .args(["-metadata", "album=RetroPane Samples", "-metadata", &track])
+                .arg(&out)
+                .status()
+                .map_err(|e| format!("ffmpeg: {e}"))?
+                .success();
+            if !ok {
+                return Err(format!("ffmpeg could not make {}", out.display()));
+            }
+        }
+    }
+    SAMPLES
+        .iter()
+        .enumerate()
+        .map(|(k, (ext, _))| {
+            let n = name(k, ext);
+            let bytes = std::fs::read(dir.join(&n)).map_err(|e| format!("{n}: {e}"))?;
+            Ok((format!("{SAMPLES_DIR}/{n}"), bytes))
+        })
+        .collect()
+}
+
+/// FFmpeg: on the PATH, else winget's install.
+fn ffmpeg() -> Option<std::path::PathBuf> {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Some("ffmpeg".into());
+    }
+    let pkgs = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("Microsoft/WinGet/Packages");
+    std::fs::read_dir(pkgs)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("Gyan.FFmpeg"))
+        .flat_map(|e| std::fs::read_dir(e.path()).into_iter().flatten().flatten())
+        .map(|d| d.path().join("bin/ffmpeg.exe"))
+        .find(|p| p.is_file())
 }
