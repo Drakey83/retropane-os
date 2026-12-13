@@ -367,15 +367,18 @@ void RP_Bot( void )
 	if( !bot.have || bot.at >= bot.n )
 	{
 		Bot_Hold( "forward", &bot.forward, 0 );
-		/* no route here (a map the generated routes can't do yet: its
-		   exception file is to come, 7h9): 10 s, then on to the map it
-		   leads to, counted as an assist */
-		if( !bot.have && bot.to[0] && now - bot.best_t > 10.0 )
+		/* no route here, or a route walked to its end without the level
+		   changing (a generated route that stops short: c1a1d's two
+		   points, run 1 of the whole campaign): the maps' exception files
+		   are to come (7h9), so 10 s, then on to the map it leads to,
+		   counted as an assist */
+		if( bot.to[0] && now - bot.best_t > 10.0 )
 		{
 			bot.best_t = now + 1e6; // once
 			bot.assists++;
 			bot.total_assists++;
-			fprintf( stderr, "rp-bot: assist %d on %s: no route, changed level to %s\n", bot.assists, bot.map, bot.to );
+			fprintf( stderr, "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
+				bot.have ? "the route ended short" : "no route", bot.to );
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		}
 		return;
