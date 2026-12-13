@@ -1552,7 +1552,6 @@ impl Pages {
         } else {
             b", "
         };
-        let headset = self.air.connected(radio::Kind::Headset).is_some();
         let n = match playing {
             Some(p) if by.0.is_empty() && by.1.is_empty() => join(
                 &mut line,
@@ -1567,7 +1566,6 @@ impl Pages {
                     by.1,
                 ],
             ),
-            None if !headset => join(&mut line, &[b"Connect a headset in Bluetooth to play"]),
             None => join(&mut line, &[b"Tap a song to play it"]),
         };
         Self::fitted(
@@ -1853,7 +1851,6 @@ impl Pages {
                 (None, _) => b"Nothing playing",
             };
             Self::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
-            let headset = self.air.connected(radio::Kind::Headset).is_some();
             // Under it: who and what album, "Paused" first while it is held.
             let mut line = [0u8; 208];
             let by = said
@@ -1879,9 +1876,6 @@ impl Pages {
                         by.1,
                     ],
                 ),
-                (_, None) if !headset => {
-                    join(&mut line, &[b"Connect a headset in Bluetooth to play"])
-                }
                 (_, None) => join(&mut line, &[b"Tap a song to play it"]),
             };
             Self::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);

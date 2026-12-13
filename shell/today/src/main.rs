@@ -381,7 +381,9 @@ mod image {
         70
     };
     const CHIME_AMPLITUDE: u16 = 12_000;
-    const CHIME_RING: usize = 8192;
+    /// The speaker's ring: the reminder's chime and the music (R755: 64 KB,
+    /// 372 ms at 44.1 kHz, so a slow pass of the loop never empties it).
+    const CHIME_RING: usize = 65_536;
 
     /// The wallpaper, packed by the build (R208, `rp_inflate::plane`: 460
     /// KB of planes in ~98 KB); unpacked at start into the RAM pool.
@@ -4273,6 +4275,11 @@ mod image {
         behind_max: u32,
         unsent0: u32,
         logged: u32,
+        /// R755's speaker road: the ring's half filled next while the
+        /// speaker plays (None: it doesn't), and the halves still to play
+        /// out once the song has ended (0: not ending).
+        spk: Option<usize>,
+        spk_end: u8,
         /// The song last asked about by its page (R749): its words and
         /// where its cover lies, found once and kept for the cover's
         /// pieces.
@@ -4308,6 +4315,8 @@ mod image {
                 behind_max: 0,
                 unsent0: 0,
                 logged: 0,
+                spk: None,
+                spk_end: 0,
                 info: None,
             }
         }
@@ -4321,7 +4330,7 @@ mod image {
             self.song = Some((song, n));
             (self.paused, self.pace, self.fill) = (false, None, 0);
             (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
-            (self.full, self.behind_max, self.logged) = (0, 0, 0);
+            (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
             Ok(())
         }
 
@@ -4612,30 +4621,11 @@ mod image {
     /// more), the blocks owed by now decoded and sent while the radio has
     /// room, never waiting; the next song when this one ends.
     #[inline(never)]
-    fn music_pass(
-        m: &mut Music,
-        b: &mut Bt,
-        card: &mut Option<(Card, u32)>,
-        card_tried: &mut bool,
-        now: u32,
-    ) {
-        let Some((song, n)) = m.song.as_ref() else {
+    /// The song's next bytes from the card, when the player wants them.
+    fn music_read(m: &mut Music, card: &mut Option<(Card, u32)>, card_tried: &mut bool) {
+        let Some((song, _)) = m.song.as_ref() else {
             return;
         };
-        let n = *n;
-        if m.paused {
-            return;
-        }
-        if b.port.is_none() || !hs_up(b) {
-            // The speaker's road is the next piece (R708): said, not silent.
-            m.stop("stopped: no headset is connected (the speaker is not yet a road for music)");
-            return;
-        }
-        if b.hs.is_some() {
-            // A chime has the stream: the music holds and goes on after it.
-            m.pace = None;
-            return;
-        }
         if !*card_tried {
             *card_tried = true;
             *card = take_card();
@@ -4654,6 +4644,154 @@ mod image {
             };
             m.player.got(got);
         }
+    }
+
+    /// R755: `out` (whole stereo frames for the I2S ring) filled with the
+    /// song's next sound at the music's level, the card read as the player
+    /// asks; silence where the song has ended or the card is late.
+    fn music_fill(
+        m: &mut Music,
+        out: &mut [u8],
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+    ) {
+        let frames = out.as_chunks_mut::<4>().0;
+        let (mut i, mut tries) = (0usize, 0u8);
+        while i < frames.len() {
+            let want = (frames.len() - i).min(128);
+            let got = m.player.take(&mut m.pcm[..2 * want]);
+            for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
+                let l = (i32::from(lr[0]) * MUSIC_PCT / 100) as i16 as u16;
+                let r = (i32::from(lr[1]) * MUSIC_PCT / 100) as i16 as u16;
+                *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
+            }
+            i += got;
+            if got < want {
+                if m.player.ended() {
+                    break;
+                }
+                if tries >= 6 {
+                    m.dry += 1;
+                    break;
+                }
+                tries += 1;
+                music_read(m, card, card_tried);
+            }
+        }
+        for f in &mut frames[i..] {
+            *f = [0; 4];
+        }
+        m.blocks += (i / 128) as u32;
+    }
+
+    /// R755 (the owner, kit os-0025: "the music player should be playable
+    /// with a headset or on speakers"): the song to the speaker (or the
+    /// wired headphones, as the jack says) through the I2S ring, looping
+    /// under the DMA engine; each half refilled as the engine leaves it,
+    /// never waiting. A 64 KB ring is 372 ms: a pass of the loop up to
+    /// 186 ms late plays on unbroken.
+    #[inline(never)]
+    fn music_speaker(
+        m: &mut Music,
+        a: &mut rp_audio_x51v::Service<'_>,
+        dma: &mut dyn rp_hal_api::DmaRing,
+        ring: &mut [u8],
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+    ) {
+        if m.song.is_none() || m.paused {
+            if m.spk.take().is_some() {
+                dma.stop();
+            }
+            return;
+        }
+        let n = m.song.as_ref().map_or(0, |s| s.1);
+        let half = ring.len() / 2;
+        match m.spk {
+            None => {
+                if a.up().is_err() {
+                    m.stop("stopped: the speaker didn't come up");
+                    return;
+                }
+                music_fill(m, ring, card, card_tried);
+                dma.filled(ring);
+                if !dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
+                    m.stop("stopped: the speaker's ring was refused");
+                    return;
+                }
+                m.spk = Some(0);
+                let _ = writeln!(RunLog, "music: song {n} to the speaker");
+            }
+            Some(next) => {
+                let Some(pos) = dma.position() else {
+                    dma.stop();
+                    m.spk = None;
+                    m.stop("stopped: the speaker's engine stalled");
+                    return;
+                };
+                if pos / half == next {
+                    return;
+                }
+                let part = &mut ring[next * half..(next + 1) * half];
+                if m.spk_end > 0 {
+                    part.fill(0);
+                    m.spk_end -= 1;
+                } else {
+                    music_fill(m, part, card, card_tried);
+                }
+                dma.filled(part);
+                m.spk = Some(next ^ 1);
+            }
+        }
+        let rate = m.player.rate();
+        if rate != 0 && rate != HS_RATE {
+            dma.stop();
+            m.spk = None;
+            let _ = writeln!(
+                RunLog,
+                "music: song {n} is {rate} Hz: only 44,100 Hz songs play yet (R708)"
+            );
+            m.stop("passed by");
+        } else if m.player.ended() && m.spk_end == 0 && m.spk.is_some() {
+            // the last sound plays out: one half more, then the next song
+            m.spk_end = 2;
+        }
+        if m.spk_end == 1 {
+            dma.stop();
+            m.spk = None;
+            m.spk_end = 0;
+            m.stop("ended");
+            let _ = card
+                .as_mut()
+                .is_some_and(|(c, start)| m.start(c, *start, n.saturating_add(1)).is_ok());
+        }
+    }
+
+    fn music_pass(
+        m: &mut Music,
+        b: &mut Bt,
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+        now: u32,
+    ) {
+        let Some((_, n)) = m.song.as_ref() else {
+            return;
+        };
+        let n = *n;
+        if m.paused {
+            return;
+        }
+        if b.port.is_none() || !hs_up(b) {
+            // The speaker's road is the next piece (R708): said, not silent.
+            m.stop("stopped: no headset is connected (the speaker is not yet a road for music)");
+            return;
+        }
+        if b.hs.is_some() {
+            // A chime has the stream: the music holds and goes on after it.
+            m.pace = None;
+            return;
+        }
+        music_read(m, card, card_tried);
         let lead = music_lead(b);
         let Some(port) = b.port.as_mut() else { return };
         let pace = match m.pace.as_mut() {
@@ -8277,12 +8415,26 @@ mod image {
                 hs_pass(b, now_ms as u32);
             }
             // The music (R708): the song's blocks due, read, decoded, sent.
-            match (music.as_mut(), bt.as_deref_mut()) {
-                (Some(m), Some(b)) => music_pass(m, b, card, &mut card_tried, now_ms as u32),
-                (Some(m), None) if m.song.is_some() && !m.paused => {
-                    m.stop("stopped: Bluetooth is off (the speaker is not yet a road for music)");
+            // The headset when one is connected, else the speaker (R755).
+            if let Some(m) = music.as_mut() {
+                let hs = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
+                match (bt.as_deref_mut(), audio.as_mut()) {
+                    (Some(b), sp) if hs => {
+                        if m.spk.take().is_some()
+                            && let Some((_, dma)) = sp
+                        {
+                            rp_hal_api::DmaRing::stop(dma);
+                        }
+                        music_pass(m, b, card, &mut card_tried, now_ms as u32);
+                    }
+                    (_, Some((a, dma))) => {
+                        music_speaker(m, a, dma, ring, card, &mut card_tried);
+                    }
+                    _ if m.song.is_some() && !m.paused => {
+                        m.stop("stopped: no headset and no speaker");
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
@@ -9072,7 +9224,10 @@ mod image {
                 );
             }
             // (The codec sleeps once it has been quiet its idle time.)
-            if let Some((a, _)) = audio.as_mut() {
+            // (Not while a song plays on the speaker, R755.)
+            if let Some((a, _)) = audio.as_mut()
+                && !music.as_ref().is_some_and(|m| m.spk.is_some())
+            {
                 a.idle();
             }
             if back {
