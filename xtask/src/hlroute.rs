@@ -1666,6 +1666,20 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 p[1],
                 p[2]
             ));
+            // as far as he can get: the walk to the nearest place, kept as
+            // a last leg aimed at the target, so the bot plays the map's
+            // reachable part (its monsters, scenes and doors) and a counted
+            // assist covers only the gap (R737; 39 of 104 visits were
+            // written with no points, the bot standing at the entrance)
+            if best != at
+                && let Some(path) = search(s, nav, at, &|n| n == best, nav.feet(best), &locked)
+            {
+                legs.push(Leg {
+                    path,
+                    end: t.say.clone(),
+                    aim: t.aim,
+                });
+            }
             return Route {
                 legs,
                 reached: false,
@@ -2637,6 +2651,12 @@ mod tests {
         assert!(!r.reached);
         let short = r.short_by.unwrap();
         assert!(short > 300.0 && short < 600.0, "{short}");
+        // still as far as he can get: one leg to the place nearest the
+        // exit, aimed at the exit, so the bot walks it (R737)
+        let leg = r.legs.last().expect("a leg toward the exit");
+        let end = nav.feet(leg.path.last().unwrap().0);
+        assert!((dist(end, leg.aim) - short).abs() < 1.0, "{end:?} {short}");
+        assert_eq!(leg.end, "change level");
     }
 
     #[test]
