@@ -142,6 +142,7 @@ members = [
     "apps/classic",
     "apps/home",
     "apps/wireless",
+    "apps/music",
     "shell/scene",
     "drivers/ring",
     "personality/ce/cab",

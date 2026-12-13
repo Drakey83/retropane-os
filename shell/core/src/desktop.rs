@@ -549,7 +549,14 @@ impl Shell {
                 self.intent = rp_app::INTENT_PAGE + n;
                 Action::OpenProgram(rp_app::system::PAGES)
             }
-            Place::Page(_) => {
+            // Back to a page (the Music app's Back, R763): the pages
+            // program opened as an app closes.
+            Place::PageBack(n) if n < 7 && self.programs => {
+                self.intent = rp_app::INTENT_PAGE + n;
+                self.returning = true;
+                Action::OpenProgram(rp_app::system::PAGES)
+            }
+            Place::Page(_) | Place::PageBack(_) => {
                 self.tell_not_yet(b"Pages");
                 Action::Redraw
             }

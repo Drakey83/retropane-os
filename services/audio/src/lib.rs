@@ -78,6 +78,7 @@ pub const AMP_SETTLE_US: u32 = 70_000;
 /// the jack is read right after (S1 run 1 read it low with headphones in
 /// for seconds on the slow divider; run 2 read it right).
 pub use rp_drv_wm8750::VMID_CHARGE_US as JACK_SETTLE_US;
+pub use rp_drv_wm8750::level_gain_q15;
 /// After this long with no sound and no wake, the codec sleeps: its
 /// supply off, I2S kept running (ADR-0032 R5, the owner's option A,
 /// 2026-10-19). A tunable, to be measured (battery against how often the

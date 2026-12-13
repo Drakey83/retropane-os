@@ -382,9 +382,18 @@ mod image {
         70
     };
     const CHIME_AMPLITUDE: u16 = 12_000;
-    /// The speaker's ring: the reminder's chime and the music (R755: 64 KB,
-    /// 372 ms at 44.1 kHz, so a slow pass of the loop never empties it).
-    const CHIME_RING: usize = 65_536;
+    /// The speaker's ring: the reminder's chime and the music. R769 (the
+    /// owner, kit os-0029: the speaker "skipped ... alot" where Windows
+    /// Mobile plays the file clean): 128 KB, 743 ms at 44.1 kHz, in
+    /// [`SPK_PARTS`] parts each refilled as the engine leaves it, so the
+    /// loop may be held about 650 ms before a sound repeats (64 KB in two
+    /// halves held 186 ms). Windows Mobile refills from the DMA interrupt;
+    /// one loop has no interrupt, so the ring is long and the work a part
+    /// at a time. The most the audio channel's 32 descriptors carry
+    /// (`dma_map`: 4 KB each) with no RAM taken from any other image.
+    const CHIME_RING: usize = 131_072;
+    /// The speaker ring's parts (16 KB, 93 ms each).
+    const SPK_PARTS: usize = 8;
 
     /// The wallpaper, packed by the build (R208, `rp_inflate::plane`: 460
     /// KB of planes in ~98 KB); unpacked at start into the RAM pool.
@@ -4291,6 +4300,11 @@ mod image {
         /// out once the song has ended (0: not ending).
         spk: Option<usize>,
         spk_end: u8,
+        /// R769: the speaker's last look (ticks), the longest gap between
+        /// looks (us), and the looks after the engine had lapped the ring.
+        spk_seen: u32,
+        spk_gap: u32,
+        spk_lapped: u32,
         /// The song last asked about by its page (R749): its words and
         /// where its cover lies, found once and kept for the cover's
         /// pieces.
@@ -4298,13 +4312,10 @@ mod image {
         /// What plays next (R756: the Music app's order, shuffle, repeat),
         /// kept here so songs go on while the app is closed.
         queue: &'static mut rp_today::queue::Queue,
+        /// The music's volume (R764), 0-100 on the codec's taper: the
+        /// speaker's codec level, a headset's sample gain the same loudness.
+        volume: u32,
     }
-
-    /// The headset's music level until the volume control is built
-    /// (R764): the owner's rule for device tests (5% of full scale; his
-    /// headset's own wheel goes up from there). The speaker's is the
-    /// codec's (`CHIME_LEVEL`), never this too (R766).
-    const MUSIC_PCT: i32 = 5;
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
     /// 128-sample block is 2.9 ms at 44.1 kHz: the radio's buffers are
@@ -4336,8 +4347,12 @@ mod image {
                 logged: 0,
                 spk: None,
                 spk_end: 0,
+                spk_seen: 0,
+                spk_gap: 0,
+                spk_lapped: 0,
                 info: None,
                 queue,
+                volume: CHIME_LEVEL,
             }
         }
 
@@ -4359,7 +4374,7 @@ mod image {
             if let Some((_, n)) = self.song.take() {
                 let _ = writeln!(
                     RunLog,
-                    "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped",
+                    "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped",
                     self.player.played() / u64::from(self.player.rate().max(1)),
                     self.player.source_rate(),
                     self.blocks,
@@ -4368,7 +4383,9 @@ mod image {
                     self.dry,
                     self.full,
                     self.behind_max,
-                    self.player.skipped()
+                    self.player.skipped(),
+                    self.spk_gap,
+                    self.spk_lapped
                 );
             }
             (self.paused, self.pace, self.fill) = (false, None, 0);
@@ -4417,6 +4434,8 @@ mod image {
                 let _ = write!(w, "{n:02x}");
             }
             let _ = writeln!(w);
+            // R764: the volume, a line of its own
+            let _ = writeln!(w, "V {}", self.volume);
             w.len()
         }
     }
@@ -4720,6 +4739,17 @@ mod image {
                     b.svc.music_rest();
                 }
             }
+            // R764: "volume n", 0-100 (the speaker's codec follows on its
+            // next pass; a headset's gain on its next block)
+            (_, b"volume") => {
+                if let Some(v) = core::str::from_utf8(arg)
+                    .ok()
+                    .and_then(|a| a.parse::<u32>().ok())
+                {
+                    m.volume = v.min(100);
+                    let _ = writeln!(RunLog, "music: volume {} at {now} ms", m.volume);
+                }
+            }
             (_, b"stop") => {
                 m.stop("stopped");
                 if let Some(b) = bt {
@@ -4825,9 +4855,15 @@ mod image {
             return;
         }
         let n = m.song.as_ref().map_or(0, |s| s.1);
-        let half = ring.len() / 2;
+        let part_len = ring.len() / SPK_PARTS;
+        // the volume (R764) in the codec: 1 dB steps at zero crossings, no
+        // CPU a sample
+        if m.spk.is_some() && a.level() != m.volume {
+            let _ = a.set_level(m.volume);
+        }
         match m.spk {
             None => {
+                let _ = a.set_level(m.volume);
                 if a.up().is_err() {
                     m.stop("stopped: the speaker didn't come up");
                     return;
@@ -4839,6 +4875,7 @@ mod image {
                     return;
                 }
                 m.spk = Some(0);
+                (m.spk_seen, m.spk_gap, m.spk_lapped) = (rt::ticks(), 0, 0);
                 let _ = writeln!(RunLog, "music: song {n} to the speaker");
             }
             Some(next) => {
@@ -4848,24 +4885,43 @@ mod image {
                     m.stop("stopped: the speaker's engine stalled");
                     return;
                 };
-                if pos / half == next {
-                    return;
+                // the loop's longest gap between looks (us), and the looks
+                // that came after the engine had gone round to a part not
+                // yet refilled (a sound repeated: a skip heard)
+                let t = rt::ticks();
+                let gap = t.wrapping_sub(m.spk_seen) / 13 * 4;
+                m.spk_seen = t;
+                m.spk_gap = m.spk_gap.max(gap);
+                let ring_us = (ring.len() / 4) as u32 * 1_000_000 / 44_100;
+                let part_us = ring_us / SPK_PARTS as u32;
+                if gap + part_us >= ring_us {
+                    m.spk_lapped += 1;
                 }
-                let part = &mut ring[next * half..(next + 1) * half];
-                if m.spk_end > 0 {
-                    part.fill(0);
-                    m.spk_end -= 1;
-                } else {
-                    music_fill(m, part, card, card_tried);
+                // every part the engine has left, refilled in order
+                let cur = (pos / part_len).min(SPK_PARTS - 1);
+                let mut next = next;
+                while next != cur {
+                    let part = &mut ring[next * part_len..(next + 1) * part_len];
+                    if m.spk_end > 0 {
+                        part.fill(0);
+                        m.spk_end -= 1;
+                    } else {
+                        music_fill(m, part, card, card_tried);
+                    }
+                    dma.filled(part);
+                    next = (next + 1) % SPK_PARTS;
+                    if m.spk_end == 1 {
+                        break;
+                    }
                 }
-                dma.filled(part);
-                m.spk = Some(next ^ 1);
+                m.spk = Some(next);
             }
         }
         // every song comes out at 44.1 kHz, its own rate converted (R758)
         if m.player.ended() && m.spk_end == 0 && m.spk.is_some() {
-            // the last sound plays out: one half more, then the next song
-            m.spk_end = 2;
+            // the last sound plays out: every part once more (silence after
+            // it), then the next song
+            m.spk_end = SPK_PARTS as u8 + 1;
         }
         if m.spk_end == 1 {
             dma.stop();
@@ -4938,8 +4994,11 @@ mod image {
                 }
                 m.pcm[2 * m.fill..].fill(0);
             }
+            // the volume (R764) as the codec's taper would make it: a
+            // headset as loud at a level as the speaker
+            let g = i32::from(rp_audio::level_gain_q15(m.volume));
             for v in &mut m.pcm {
-                *v = (i32::from(*v) * MUSIC_PCT / 100) as i16;
+                *v = ((i32::from(*v) * g) >> 15) as i16;
             }
             b.svc.play(port, &m.pcm);
             pace.sent(128);

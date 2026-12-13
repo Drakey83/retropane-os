@@ -109,3 +109,51 @@ Sleep timer. About (the decoders and their licenses).
 The look of each new screen goes to the owner as mock-ups first (his
 call: visual design); the features and their order are Claude's (the
 owner's delegation 2026-11-30).
+
+## WM parity
+
+Every feature and piece of information Windows Media Player 10 Mobile
+offered, a row each (the registry's check, `docs/design/app-scope.md`).
+
+| Windows Mobile | Ours | Status | Code |
+|---|---|---|---|
+| Library by artist, album, all music | Songs, Albums, Artists tabs, one walk of the card | built | apps/home/src/music_app.rs |
+| Now Playing screen: title, artist, album, art, time, seek | the deck: cover, needle, time, seek bar | built | apps/home/src/music_app.rs, apps/home/src/lib.rs |
+| Play, pause, next, previous | the deck's orbs and the D-pad | built | apps/home/src/lib.rs |
+| Shuffle and repeat | the Now Playing keys and Settings | built | apps/home/src/music_app.rs, shell/today/src/queue.rs |
+| Menu on every screen | the apps' menu in the Music program | built | apps/home/src/music_app.rs, apps/music/src/main.rs |
+| Volume up, down | Now Playing's slider, one taper for the speaker and a headset | built | apps/home/src/music_app.rs, drivers/wm8750/src/lib.rs |
+| Mute | the slider to 0 | built | apps/home/src/music_app.rs |
+| Stop | the menu's Stop | built | apps/home/src/music_app.rs |
+| Properties | the menu's Song details | built | apps/home/src/music_app.rs |
+| Update Library | the menu's Read the card again | built | apps/home/src/music_app.rs |
+| Options: time elapsed or remaining | Settings: Time shown | built | apps/home/src/music_app.rs |
+| Options: start screen | Settings: Opens on | built | apps/home/src/music_app.rs |
+| Fast forward, rewind held | held Next and Back scrub | pending | |
+| Now Playing list: move, remove, clear, save | the queue editable | pending | |
+| Playlists: make, open, delete | M3U8 playlists on the card | pending | |
+| Queue Up | Play next, Add to queue | pending | |
+| Genre view | Genres beside Albums and Artists | pending | |
+| Ratings | stars in the library's own file | pending | |
+| Delete from library or card | Remove, asked | pending | |
+| Hardware buttons assignable | Settings: Buttons | pending | |
+| Error details | the reason a song failed named | pending | |
+| Open URL (streaming) | Internet radio over the dock | pending | |
+| Skins | the agreed black glass look (the owner's pick A2) | built | apps/home/src/music_app.rs |
+
+## Build list
+
+| Item | From | Status | Code |
+|---|---|---|---|
+| The Music app its own program: Depth opening, opaque window, the apps' menu | owner 2026-12-13 | built | apps/music/src/main.rs, apps/home/src/music_app.rs, shell/core/src/desktop.rs |
+| Back to the Music page as an app closes | owner 2026-12-13 | built | shell/core/src/lib.rs, shell/core/src/desktop.rs |
+| A volume slider for the speaker and a headset | owner 2026-12-13 | built | apps/home/src/music_app.rs, shell/today/src/main.rs |
+| The volume in the system's place and kept across restarts | owner 2026-12-13 | pending | |
+| AVRCP absolute volume for a headset that has it | sheet | pending | |
+| Gapless playback | sheet | pending | |
+| ReplayGain | sheet | pending | |
+| Sleep timer | sheet | pending | |
+| Equalizer and the speaker's loudness curve | sheet | pending | |
+| Search by typing | sheet | pending | |
+| Resume where it left off | sheet | pending | |
+| A test song in every format on each kit | owner 2026-12-13 | built | xtask/src/osbuild.rs |

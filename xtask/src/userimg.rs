@@ -35,6 +35,8 @@ pub const IMAGES: &[&str] = &[
     "rp-app-home",
     // Wireless (docs/design/wireless.md): Wi-Fi and Bluetooth.
     "rp-app-wireless",
+    // The full-screen Music app (R763).
+    "rp-app-music",
 ];
 
 const SHT_REL: u32 = 9;

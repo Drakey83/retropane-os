@@ -1265,7 +1265,9 @@ fn library(n: u8) -> Vec<u8> {
 fn music_app(cx: &Ctx) -> Box<Pages> {
     let mut p = music_playing(cx, 0);
     p.lib.add(0, &library(40));
-    assert!(matches!(tap_on(&mut p, Hit::Full), Reply::Animate));
+    // (in place, as the previews show it: on the device the record's tap
+    // opens the app's own program, `music_program`)
+    p.open_app(0);
     p.event(Event::Tick, &ctx(1000));
     draw(&mut p);
     assert!(p.opening.is_none());
@@ -1277,7 +1279,7 @@ fn the_record_opens_the_app_by_a_growing_window_and_back_closes_it() {
     let cx = ctx(0);
     let mut p = music_playing(&cx, 0);
     p.lib.add(0, &library(40));
-    tap_on(&mut p, Hit::Full);
+    p.open_app(0);
     assert_eq!(p.music_app(), Some(Tab::Now));
     // half-way: the app drawn through a window between the deck and the
     // screen, the page round it
@@ -1605,7 +1607,7 @@ fn the_record_keeps_turning_as_the_app_finishes_opening() {
         q
     });
     p.lib.add(0, &library(40));
-    assert!(matches!(tap_on(&mut p, Hit::Full), Reply::Animate));
+    p.open_app(0);
     let done = p.event(Event::Tick, &ctx(1000));
     assert!(p.opening.is_none());
     assert!(
@@ -1630,4 +1632,169 @@ fn the_song_s_cover_is_asked_before_the_state_s_refresh() {
     p.event(Event::Tick, &cx);
     let a = p.card_ask().unwrap();
     assert_eq!(a.what, b"CARDCOVER", "the cover before the refresh");
+}
+
+/// The Music app's own program (R763) playing song `n` with its library
+/// read, as the shell opens it.
+fn music_program(cx: &Ctx, n: u8) -> Box<Pages> {
+    let mut p = Box::new(Pages::music(System::DEFAULT));
+    p.art = [Thumb::Failed; super::ART.len()];
+    draw_in(&mut p, cx);
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        match a.what {
+            b"CARDPLAY" => {
+                let state = format!("P {n} 3 10\n");
+                p.net_answer(true, state.as_bytes(), cx)
+            }
+            b"CARDFILES" => p.net_answer(true, b"0|one.mp3\n1|two.mp3\n", cx),
+            b"CARDLIB" => p.net_answer(true, &library(40), cx),
+            _ => p.net_answer(false, b"", cx),
+        };
+    }
+    p
+}
+
+/// R763 (the owner, kit os-0028: "the music app is not launching into our
+/// agreed apon full screen app design"): the page's record opens the Music
+/// app's own program, which the shell opens in depth as every app.
+#[test]
+fn the_record_on_the_page_opens_the_music_program() {
+    let cx = ctx(0);
+    let mut p = music_playing(&cx, 0);
+    assert!(
+        matches!(
+            tap_on(&mut p, Hit::Full),
+            Reply::Open(Place::App(rp_app::system::MUSIC))
+        ),
+        "the record opens the program"
+    );
+    assert!(p.music_app().is_none(), "nothing opened inside the page");
+}
+
+/// R763 ("also the setting menu, and not transparent background"): the
+/// program is a full-screen app: the opaque window, its own title, the
+/// apps' menu key, and Back on Now Playing to the Music page as an app
+/// closes.
+#[test]
+fn the_music_program_is_a_full_screen_app_with_the_menu() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    assert!(
+        !p.over_wallpaper(),
+        "the calm gradient, never the wallpaper"
+    );
+    assert_eq!(p.title(), "Music");
+    assert_eq!(p.music_app(), Some(Tab::Now));
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"UP NEXT".to_vec()));
+    // the menu's key, as in every app; its sheet with the actions,
+    // Settings and About
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let t = texts(&draw(&mut p));
+    for w in [
+        &b"Stop"[..],
+        b"Read the card again",
+        b"Song details",
+        b"Settings",
+        b"About",
+    ] {
+        assert!(
+            t.contains(&w.to_vec()),
+            "{:?} in the menu: {t:?}",
+            core::str::from_utf8(w)
+        );
+    }
+    key(&mut p, Key::SoftLeft);
+    // Back on Now Playing: to the page, closing
+    assert!(matches!(
+        key(&mut p, Key::SoftLeft),
+        Reply::Open(Place::PageBack(MUSIC))
+    ));
+}
+
+/// R767 for the program: a playing record turns from the app's first
+/// answer, never waiting for a touch.
+#[test]
+fn the_music_program_s_record_turns_from_its_first_answer() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = Box::new(Pages::music(System::DEFAULT));
+    give_art(&mut p, &cx);
+    draw_in(&mut p, &cx);
+    let mut turned = false;
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        let r = match a.what {
+            b"CARDPLAY" => p.net_answer(true, b"P 0 3 10\n", &cx),
+            b"CARDLIB" => p.net_answer(true, &library(4), &cx),
+            _ => p.net_answer(false, b"", &cx),
+        };
+        turned |= matches!(r, Reply::Animate);
+    }
+    assert!(turned, "no answer started the record turning");
+}
+
+/// R763: the menu's Stop stops the OS's player; Settings' Shuffle and
+/// Repeat are the queue's own, told at once; Time shown Left puts the
+/// time left under the needle.
+#[test]
+fn the_music_program_s_menu_stops_and_its_settings_act() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    let pick = |p: &mut Pages, row: u8| {
+        tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+        let r = rp_app::menu::Menu::row(3, row);
+        tap(p, r.x + 20, r.y + 20);
+    };
+    pick(&mut p, 0);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"stop"[..]));
+    p.net_answer(true, b"P 0 3 10\n", &cx);
+    // Settings: the row after the three actions
+    pick(&mut p, 3);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"Time shown".to_vec()), "{t:?}");
+    assert_eq!(p.softkeys(), ("Back", ""));
+    let rows = p.mrows;
+    tap(&mut p, rows[2].x + 10, rows[2].y + 10);
+    let a = p.card_ask().unwrap();
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDPLAY"[..], &b"shuffle on"[..])
+    );
+    p.net_answer(true, b"P 0 3 10\n", &cx);
+    tap(&mut p, rows[0].x + 10, rows[0].y + 10);
+    key(&mut p, Key::SoftLeft);
+    assert!(p.mpage.is_none(), "Back to the app");
+    // the deck (its art given) shows the time under the needle
+    let full = ctx_full(0, Some(pics()), None);
+    give_art(&mut p, &full);
+    let t = texts(&draw_in(&mut p, &full));
+    // song 0 is 60 s, 3 s played
+    assert!(t.contains(&b"-0:57".to_vec()), "the time left: {t:?}");
+}
+
+/// R764 (the owner, kit os-0028: "there is no volume slider for bt sound or
+/// sound at all"): Now Playing shows the player's volume and a tap on the
+/// slider sets it, told to the player; the D-pad steps it.
+#[test]
+fn now_playing_s_volume_slider_shows_and_sets_the_volume() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 3 10\nQ 0 0001\nV 22\n", &cx);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"VOLUME".to_vec()), "{t:?}");
+    assert!(t.contains(&b"22%".to_vec()), "{t:?}");
+    let r = p.spot(Hit::Volume).expect("the slider is a target");
+    // the slider's far right: full volume
+    tap(&mut p, r.x + r.w - 2, r.y + r.h / 2);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"volume 100"[..]));
+    p.net_answer(true, b"P 0 3 10\nV 100\n", &cx);
+    // the D-pad on the slider steps it down
+    p.fsel = Some(Hit::Volume);
+    key(&mut p, Key::Left);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"volume 96");
 }

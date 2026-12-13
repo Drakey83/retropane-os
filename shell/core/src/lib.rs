@@ -1213,6 +1213,9 @@ pub struct Shell {
     programs: bool,
     /// The next program's intent (the Note button: a new note).
     intent: u8,
+    /// The next program is gone back to ([`rp_app::system::Place::PageBack`]):
+    /// it opens as an app closes, in depth backwards (R763).
+    returning: bool,
     /// When the open program's motion wants its next step (ms).
     prog_anim: Option<u32>,
     /// An app opening out of Today: when it began (ms) and the rectangle
@@ -1651,6 +1654,7 @@ macro_rules! shell_start {
             not_yet_name: rp_app::system::Name::of(b""),
             programs: false,
             intent: 0,
+            returning: false,
             prog_anim: None,
             prog_open: None,
             prog_step: None,
@@ -3025,7 +3029,7 @@ impl Shell {
         // once it is open.
         // (Opening, the app's screen; closing, Today's: anywhere else it
         // was left mid-way.)
-        let its_screen = if self.prog_back {
+        let its_screen = if self.prog_back && self.program.borrow().is_none() {
             Screen::Today
         } else {
             Screen::Program
@@ -3994,7 +3998,14 @@ impl Shell {
         self.prog_open = None;
         self.prog_step = None;
         self.prog_back = false;
+        let returning = core::mem::take(&mut self.returning);
         if opening {
+            // Gone back to (the Music app's Back to its page, R763): the
+            // app left goes forward and fades over this one rising, as an
+            // app closes to Today (the owner's pick "4": "closing is the
+            // same backwards"); this program's picture is captured whole
+            // first, as Today's is.
+            self.prog_back = returning && self.depth;
             // Captured into layer B over four frames, then the window grows
             // over the screen as it was (layer A) to the whole window, then
             // B lands ([`OpenStep`]). (Over another app in half the time:

@@ -127,6 +127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-music"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-app-home",
+ "rp-hal-user",
+]
+
+[[package]]
 name = "rp-app-notes"
 version = "0.0.0"
 dependencies = [

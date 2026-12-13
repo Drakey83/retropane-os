@@ -39,6 +39,8 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-settings",
     "rp-app-home",
     "rp-app-wireless",
+    // The full-screen Music app (R763).
+    "rp-app-music",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and

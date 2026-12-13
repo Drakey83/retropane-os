@@ -54,6 +54,10 @@ pub enum Place {
     /// Wireless on its Bluetooth page (Settings' Bluetooth row; Wi-Fi's
     /// row is [`Place::App`]`(`[`WIRELESS`]`)`, docs/design/wireless.md).
     Bluetooth,
+    /// The ring's page `n`, gone back to: the pages program opened as an
+    /// app closes (in depth, backwards), the Music app's Back to the page
+    /// it was opened from (R763).
+    PageBack(u8),
     /// Something not built yet, by its name: the shell's "Not yet" notice
     /// (the owner, 2026-12-04: placeholders are fine for what hasn't
     /// started).
@@ -99,7 +103,7 @@ impl Name {
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 8] = [
+pub const APPS: [&str; 9] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -112,12 +116,17 @@ pub const APPS: [&str; 8] = [
     // Wi-Fi and Bluetooth (docs/design/wireless.md): opened from Settings'
     // two rows, never a Start menu row of its own.
     "Wireless",
+    // The full-screen Music app (R763): opened from the Music page's
+    // record, never a Start menu row of its own.
+    "Music",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
 pub const PAGES: u8 = 6;
 /// [`APPS`]' index of Wireless.
 pub const WIRELESS: u8 = 7;
+/// [`APPS`]' index of the full-screen Music app.
+pub const MUSIC: u8 = 8;
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).

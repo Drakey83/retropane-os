@@ -5677,6 +5677,54 @@ fn an_app_opens_in_depth_the_same_from_anywhere() {
     assert_eq!(run(None, true), steps);
 }
 
+/// R763: the Music app's Back to the Music page: the pages program opens
+/// as an app closes (captured whole in one frame, then depth frames marked
+/// `back`, then the landing), and stays open: it is the screen now.
+#[test]
+fn a_page_gone_back_to_opens_in_depth_backwards() {
+    use rp_draw::LayerOp;
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.tick(5_000);
+    assert_eq!(
+        s.open_place(rp_app::system::Place::PageBack(2)),
+        Action::OpenProgram(rp_app::system::PAGES)
+    );
+    // (the caller loads the pages program, on the Music page)
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert_eq!(s.screen(), Screen::Program);
+    assert!(s.closing_app(), "backwards");
+    assert_eq!(
+        layer_op(&drawn(&mut s)),
+        Some(LayerOp::Capture { part: 0, of: 1 })
+    );
+    let mut steps = 0;
+    for ms in (5_016..6_000).step_by(16) {
+        assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+        match layer_op(&drawn(&mut s)) {
+            Some(LayerOp::Depth { back, .. }) => {
+                assert!(back);
+                steps += 1;
+            }
+            Some(LayerOp::Land) => break,
+            op => panic!("{op:?} at {ms} ms"),
+        }
+    }
+    assert!(steps > 8, "{steps} steps");
+    assert!(!s.opening_app() && !s.closing_app());
+    assert_eq!(s.screen(), Screen::Program, "the page is the screen");
+    // the next program opened forward again
+    s.tick(7_000);
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(s.opening_app() && !s.closing_app());
+}
+
 #[test]
 fn an_app_closes_in_depth_backwards() {
     use rp_draw::LayerOp;

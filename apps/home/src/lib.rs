@@ -227,6 +227,10 @@ pub enum Hit {
     PlayAll,
     /// An album's or an artist's Shuffle.
     ShuffleAll,
+    /// The apps' menu key (the Music app as its own program, R763).
+    Menu,
+    /// Now Playing's volume slider (R764).
+    Volume,
 }
 
 /// System's status keys, and each one's state word: Wi-Fi and Bluetooth
@@ -505,6 +509,10 @@ enum Want {
     Repeat(u8),
     /// The app's list as the queue (its songs in `qsend`), from song `n`.
     Queue(u8),
+    /// The song ended, back to its start (the menu's Stop, R763).
+    Stop,
+    /// The music's volume, 0-100 (R764).
+    Volume(u8),
 }
 
 /// The player as it last answered: the song of the list, held (paused)
@@ -538,6 +546,17 @@ fn modes_of(body: &[u8]) -> Option<(bool, u8)> {
 
 /// The queue's line in the player's answer, `Q at` and two hex digits a
 /// song, into `out`: how many, and the place of the one playing.
+/// The volume from the player's answer (R764): its `V n` line.
+fn volume_of(body: &[u8]) -> Option<u8> {
+    let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"V "))?;
+    let v = core::str::from_utf8(&line[2..])
+        .ok()?
+        .trim()
+        .parse::<u8>()
+        .ok()?;
+    Some(v.min(100))
+}
+
 fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
     let Some(line) = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"Q ")) else {
         return (0, 0);
@@ -662,6 +681,13 @@ macro_rules! pages_start {
             said: $page,
             air: Air::NONE,
             app: None,
+            alone: false,
+            menu: rp_app::menu::Menu::new(),
+            mpage: None,
+            mprefs: [0; music_app::SETTINGS.len()],
+            mprefs_read: false,
+            mrows: [Rect::new(0, 0, 0, 0); music_app::SETTINGS.len()],
+            mfocus: None,
             detail: None,
             opening: None,
             lib: @with music_app::Library::make,
@@ -674,6 +700,8 @@ macro_rules! pages_start {
             after_queue: None,
             rail: Hits::new(),
             seeking: false,
+            volume: None,
+            voluming: false,
             ms: 0,
             sleeves: [Thumb::No; music_app::SLEEVES],
             sleeve_of: [u8::MAX; music_app::SLEEVES],
@@ -760,6 +788,17 @@ pub struct Pages {
     app: Option<music_app::Tab>,
     detail: Option<music_app::Detail>,
     opening: Option<(u32, bool)>,
+    /// The Music app as its own program (R763, `rp-app-music`): the shell's
+    /// window, opening and menu; its Back to the Music page.
+    alone: bool,
+    /// The apps' menu (`rp_app::menu`), the page it opened (Settings,
+    /// About, a song's details), the Settings' values and rows.
+    menu: rp_app::menu::Menu,
+    mpage: Option<rp_app::menu::Pick>,
+    mprefs: [u8; music_app::SETTINGS.len()],
+    mprefs_read: bool,
+    mrows: [Rect; music_app::SETTINGS.len()],
+    mfocus: Option<usize>,
     /// The card's songs grouped and sorted, read a page at a time.
     lib: music_app::Library,
     /// The OS's queue as it last answered: the songs, how many, which is
@@ -777,6 +816,10 @@ pub struct Pages {
     rail: Hits<Hit, 28>,
     /// The pen is dragging the needle.
     seeking: bool,
+    /// The music's volume as the player last said (R764), and the pen
+    /// dragging its slider.
+    volume: Option<u8>,
+    voluming: bool,
     /// The clock as the last event or frame told it (ms).
     ms: u32,
     /// The Music app's album covers (R756): the pictures, whose album each
@@ -883,6 +926,25 @@ impl Pages {
     ) -> &mut Self {
         let page = Self::first_page(intent);
         pages_start!(page, sys; slot,)
+    }
+
+    /// The full-screen Music app as its own program (R763): the pages'
+    /// Music app, whole from the start, in the shell's window (its opening
+    /// the shell's, in depth), made straight into the program's slot.
+    pub fn music_in(slot: &mut core::mem::MaybeUninit<Self>, sys: System) -> &mut Self {
+        let p = pages_start!(MUSIC, sys; slot,);
+        p.alone = true;
+        p.app = Some(music_app::Tab::Now);
+        p
+    }
+
+    /// [`Self::music_in`] by value (the PC's tests and previews).
+    #[must_use]
+    pub fn music(sys: System) -> Self {
+        let mut p = pages_start!(MUSIC, sys; value);
+        p.alone = true;
+        p.app = Some(music_app::Tab::Now);
+        p
     }
 
     /// The page an opening names (Games when it names none).
@@ -1199,6 +1261,13 @@ impl Pages {
     fn app_key(&mut self, k: Key) -> Reply {
         let ms = self.ms;
         match k {
+            // its own program's Now Playing: back to the Music page, as
+            // an app closes (R763)
+            Key::SoftLeft
+                if self.alone && self.detail.is_none() && self.app == Some(music_app::Tab::Now) =>
+            {
+                Reply::Open(Place::PageBack(MUSIC))
+            }
             Key::SoftLeft => {
                 self.app_back(ms);
                 Reply::Animate
@@ -1270,6 +1339,12 @@ impl Pages {
                         self.want = Some(Want::Seek(self.seek_part(x)));
                         return Reply::Redraw;
                     }
+                    // the volume follows the pen (R764)
+                    Some(Hit::Volume) => {
+                        self.voluming = true;
+                        self.set_volume(music_app::volume_at(x));
+                        return Reply::Redraw;
+                    }
                     Some(h @ Hit::Letter(_)) => {
                         self.down = None;
                         return self.act(h);
@@ -1282,6 +1357,10 @@ impl Pages {
             Event::PenMove { x, y } => {
                 if self.seeking {
                     self.want = Some(Want::Seek(self.seek_part(x)));
+                    return Reply::Redraw;
+                }
+                if self.voluming {
+                    self.set_volume(music_app::volume_at(x));
                     return Reply::Redraw;
                 }
                 if let Some(h @ Hit::Letter(_)) = self.rail.at(x, y) {
@@ -1307,6 +1386,12 @@ impl Pages {
                 }
             }
             Event::PenUp { x, y } => {
+                if core::mem::take(&mut self.voluming) {
+                    self.stroke = None;
+                    self.down = None;
+                    self.set_volume(music_app::volume_at(x));
+                    return Reply::Redraw;
+                }
                 if core::mem::take(&mut self.seeking) {
                     self.stroke = None;
                     self.down = None;
@@ -1901,7 +1986,22 @@ impl Pages {
         let seek = card.y + 298;
         if let Some(p) = playing {
             let mut t = [0u8; 12];
-            let k = clock_of(p.secs, &mut t);
+            // played, or what is left (the Music app's Settings, R763)
+            let total = self
+                .lib
+                .songs
+                .get(usize::from(p.n))
+                .filter(|_| p.n < self.lib.n)
+                .map_or(0, |s| u32::from(s.secs));
+            let k = if self.time_left() && total > 0 {
+                let mut left = [0u8; 12];
+                let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);
+                t[0] = b'-';
+                t[1..=n].copy_from_slice(&left[..n]);
+                n + 1
+            } else {
+                clock_of(p.secs, &mut t)
+            };
             Self::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
             let groove = seek_groove();
             // a tap, a drag or the D-pad moves the needle (R756)
@@ -3144,10 +3244,16 @@ fn split_time(t: &[u8]) -> (&[u8], &[u8]) {
 
 impl Program for Pages {
     fn title(&self) -> &'static str {
+        if self.alone {
+            return "Music";
+        }
         PAGES[usize::from(self.page)]
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.alone && self.mpage.is_some() {
+            return ("Back", "");
+        }
         if self.app.is_some() {
             return self.app_softkeys();
         }
@@ -3167,12 +3273,18 @@ impl Program for Pages {
     /// "the different category cards in the modern theme ... should show
     /// the wallpaper right, not the different full screen app
     /// background"; spb-pages.md R2/R3 drew them over the wallpaper).
+    ///
+    /// The Music app as its own program is a full-screen app: the opaque
+    /// calm gradient, never the wallpaper (R763, ADR-0023 R201).
     fn over_wallpaper(&self) -> bool {
-        true
+        !self.alone
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
+        if self.alone && self.music_alone_draw(f, cx) {
+            return;
+        }
         let part = self.opened_part(cx.ms);
         match (self.app, part) {
             // The full-screen Music app (R756), whole once it has opened.
@@ -3210,6 +3322,11 @@ impl Program for Pages {
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
+        if self.alone
+            && let Some(r) = self.music_alone_event(e, cx)
+        {
+            return r;
+        }
         if self.opening.is_some() && self.settle_opening(cx.ms) {
             // the app opening or closing: every frame until it has, and on
             // past its end while the deck moves (R767: a playing record sat
@@ -3416,6 +3533,11 @@ impl Program for Pages {
                         Want::Repeat(2) => b"repeat one",
                         Want::Repeat(_) => b"repeat off",
                         Want::Queue(_) => b"state",
+                        Want::Stop => b"stop",
+                        Want::Volume(v) => {
+                            let k = join(&mut words, &[b"volume ", num(usize::from(v), &mut d)]);
+                            &words[..k]
+                        }
                     }),
                 }
             }
@@ -3458,6 +3580,11 @@ impl Program for Pages {
                     }
                     let (n, at) = queue_of(body, &mut self.queue);
                     (self.qlen, self.qat) = (n, at);
+                    // the volume's own line (R764), unless the pen holds
+                    // the slider
+                    if let Some(v) = volume_of(body).filter(|_| !self.voluming) {
+                        self.volume = Some(v);
+                    }
                 }
                 if self.after_queue == Some(w) {
                     self.after_queue = None;

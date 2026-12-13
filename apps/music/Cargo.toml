@@ -1,0 +1,18 @@
+[package]
+name = "rp-app-music"
+description = "The full-screen Music app (R763): the pages' Music app as its own program, in the shell's window with its opening and menu; an app program (rp-app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The program only in the device build (on the PC the app is the pages'
+# library, tested there); its runtime (entry, panic) with it.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-app = { path = "../api" }
+rp-app-home = { path = "../home" }
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[lints]
+workspace = true

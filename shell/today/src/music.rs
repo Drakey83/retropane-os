@@ -2372,6 +2372,59 @@ mod tests {
         (out, p)
     }
 
+    /// R769 (the owner, kit os-0029: "the music player skipped while
+    /// playing ... alot", the speaker, where Windows Mobile plays the same
+    /// file clean): an MP3 through the player, in the card's pieces, against
+    /// FFmpeg's decode of it: `RP_MP3_FILE` the MP3, `RP_MP3_PCM` FFmpeg's
+    /// s16le stereo 44.1 kHz. Each 10 ms window's error against the
+    /// reference's level, the worst windows named (a skip, a dropped frame
+    /// or a bad block shows as a window far off).
+    #[test]
+    #[ignore = "needs RP_MP3_FILE and RP_MP3_PCM"]
+    fn an_mp3_plays_as_ffmpeg_decodes_it() {
+        let (Ok(f), Ok(r)) = (std::env::var("RP_MP3_FILE"), std::env::var("RP_MP3_PCM")) else {
+            return;
+        };
+        let file = std::fs::read(f).unwrap();
+        let want = pcm16(&std::fs::read(r).unwrap());
+        let (got, _) = played(&file, CHUNK, 128);
+        std::println!("ours {} samples, FFmpeg's {}", got.len(), want.len());
+        // the two lined up: the offset (in frames) with the least error
+        let best = (0..2400usize)
+            .map(|o| {
+                let e: i64 = (0..20_000)
+                    .map(|i| {
+                        let (a, b) = (got.get(o * 2 + i), want.get(i));
+                        (i64::from(*a.unwrap_or(&0)) - i64::from(*b.unwrap_or(&0))).abs()
+                    })
+                    .sum();
+                (e, o)
+            })
+            .min()
+            .unwrap();
+        std::println!("ours later by {} frames", best.1);
+        let w = 882; // 10 ms of stereo samples
+        let mut bad = Vec::new();
+        let n = (want.len().min(got.len().saturating_sub(best.1 * 2))) / w;
+        for k in 0..n {
+            let (mut e, mut l) = (0f64, 0f64);
+            for i in k * w..(k + 1) * w {
+                let a = f64::from(got[best.1 * 2 + i]);
+                let b = f64::from(want[i]);
+                e += (a - b) * (a - b);
+                l += b * b;
+            }
+            let snr = 10.0 * ((l + 1.0) / (e + 1.0)).log10();
+            bad.push((snr, k));
+        }
+        bad.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for (snr, k) in bad.iter().take(8) {
+            std::println!("window at {} ms: {snr:.1} dB", k * 10);
+        }
+        let poor = bad.iter().filter(|(s, _)| *s < 20.0).count();
+        std::println!("{poor} of {n} windows under 20 dB");
+    }
+
     #[test]
     fn a_song_in_pieces_is_the_song_whole() {
         let want = whole(SONG);

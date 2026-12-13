@@ -33,7 +33,7 @@ use super::{
     Argb, Cmd, Ctx, Frame, Got, Hit, KeyState, MARGIN, Pages, Rect, TEXT, Text, VIEW, W, WIDE,
     Want, clock_of, join, kit, num,
 };
-use crate::{Ask, FILES, Pic, Thumb};
+use crate::{Ask, Event, FILES, Key, Pic, Thumb};
 use rp_app::kit::DIM;
 
 /// The app's tabs, along the foot.
@@ -801,7 +801,7 @@ impl Pages {
             Hit::Repeat,
             repeat != 0,
         );
-        let y = y + 60;
+        let y = self.volume_row(f, cx, top, y + 52);
         Self::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
         let after = usize::from(self.qat) + 1;
         let left = usize::from(self.qlen).saturating_sub(after);
@@ -1449,9 +1449,16 @@ impl Pages {
                 Reply::Redraw
             }
             Hit::Seek => Reply::Nothing,
+            // From the page: the Music app's own program, opened by the
+            // shell in depth (R763: an app opens the same from anywhere)
+            Hit::Full if !self.alone => Reply::Open(super::Place::App(rp_app::system::MUSIC)),
             Hit::Full => {
                 self.open_app(ms);
                 Reply::Animate
+            }
+            Hit::Menu => {
+                self.menu.open();
+                Reply::Redraw
             }
             _ => return None,
         })
@@ -1466,6 +1473,16 @@ impl Pages {
     /// Whether the D-pad's left and right step the needle (the seek bar
     /// focused) or a letter (Songs).
     pub(crate) fn app_side_key(&mut self, right: bool) -> bool {
+        // the volume a step at a time (R764): 4 of the codec's 1 dB steps
+        if self.fsel == Some(Hit::Volume) {
+            let v = self.volume.unwrap_or(0);
+            self.set_volume(if right {
+                v.saturating_add(4).min(100)
+            } else {
+                v.saturating_sub(4)
+            });
+            return true;
+        }
         if self.fsel == Some(Hit::Seek) {
             if let Some(p) = self.playing {
                 let part = if right {
@@ -1608,5 +1625,313 @@ mod tests {
         // a line short of its numbers is still a song; one out of order isn't
         assert_eq!(l.n, 2);
         assert_eq!(l.songs[1].secs, 0);
+    }
+}
+
+/// The menu's actions on every screen of the Music app as its own program
+/// (R763; docs/design/music-wm-parity.md: Windows Media Player's Stop,
+/// Update Library and Properties, as the apps' menu's rows).
+const ACTIONS: [rp_app::menu::Action<'static>; 3] = [
+    rp_app::menu::Action::new(b"Stop", b"the song ended, back to its start"),
+    rp_app::menu::Action::new(b"Read the card again", b"songs added since"),
+    rp_app::menu::Action::new(b"Song details", b"its tags and length"),
+];
+
+/// The Music app's Settings (R763, one layout as every app's): the first
+/// two kept in its settings file, Shuffle and Repeat the OS queue's own.
+pub const SETTINGS: [rp_app::menu::Setting; 4] = [
+    rp_app::menu::Setting {
+        section: b"PLAYING",
+        word: b"Time shown",
+        options: &[b"Played", b"Left"],
+        tone: false,
+    },
+    rp_app::menu::Setting {
+        section: b"PLAYING",
+        word: b"Opens on",
+        options: &[b"Now Playing", b"Songs", b"Albums", b"Artists"],
+        tone: false,
+    },
+    rp_app::menu::Setting {
+        section: b"ORDER",
+        word: b"Shuffle",
+        options: &[b"Off", b"On"],
+        tone: false,
+    },
+    rp_app::menu::Setting {
+        section: b"ORDER",
+        word: b"Repeat",
+        options: &[b"Off", b"All songs", b"One song"],
+        tone: false,
+    },
+];
+/// [`SETTINGS`]' places.
+const SET_TIME: usize = 0;
+const SET_OPENS: usize = 1;
+const SET_SHUFFLE: usize = 2;
+const SET_REPEAT: usize = 3;
+
+impl Pages {
+    /// Whether the time shown is the time left (the Music app's Settings).
+    pub(crate) fn time_left(&self) -> bool {
+        self.alone && self.mprefs[SET_TIME] == 1
+    }
+
+    /// The Music app as its own program drawn (R763): a menu page, or the
+    /// app with the menu's key and sheet over it. Always drawn here.
+    pub(crate) fn music_alone_draw(&mut self, f: &mut Frame, cx: &Ctx) -> bool {
+        use rp_app::menu::{self, Pick};
+        if !self.mprefs_read {
+            self.mprefs_read = true;
+            if menu::load(cx, b"Music", &mut self.mprefs) {
+                let t = usize::from(self.mprefs[SET_OPENS]).min(TABS.len() - 1);
+                self.app = Some(TABS[t]);
+            }
+        }
+        (self.mprefs[SET_SHUFFLE], self.mprefs[SET_REPEAT]) =
+            (u8::from(self.modes.0), self.modes.1.min(2));
+        let tint = kit::tint::NOTES;
+        match self.mpage {
+            Some(Pick::About) => {
+                menu::about(
+                    f,
+                    cx,
+                    b"Music",
+                    tint,
+                    &[
+                        b"Music, version 3 (music-wm-parity.md)",
+                        b"Plays MP3, M4A (AAC), FLAC, OGG, OPUS and WAV",
+                        b"The queue is the system's: songs play on with the app closed",
+                    ],
+                );
+                return true;
+            }
+            Some(Pick::Settings) => {
+                menu::settings_page(
+                    f,
+                    cx,
+                    b"Music",
+                    tint,
+                    &SETTINGS,
+                    &self.mprefs,
+                    self.mfocus,
+                    &mut self.mrows,
+                );
+                return true;
+            }
+            Some(Pick::Action(_)) => {
+                self.details_page(f, cx);
+                return true;
+            }
+            None => {}
+        }
+        self.app = self.app.or(Some(Tab::Now));
+        self.tall = self.app_draw(f, cx);
+        self.list.fit(self.tall, VIEW.h);
+        self.dots.add(menu::MORE, Hit::Menu);
+        self.focus_ring(f);
+        self.menu.key(f, cx);
+        self.menu.draw(f, cx, &ACTIONS, b"Music");
+        true
+    }
+
+    /// The playing song's details (the menu's Song details: Windows Media
+    /// Player's Properties), on the Settings page's layout.
+    fn details_page(&self, f: &mut Frame, cx: &Ctx) {
+        let tint = kit::tint::NOTES;
+        let mut y = rp_app::menu::settings_title(f, cx, b"Song details", tint);
+        y = rp_app::menu::setting_section(f, cx, y, b"THE SONG", tint);
+        let Some(p) = self.playing else {
+            let _ = rp_app::menu::setting_row(f, cx, y, b"Nothing is playing", b"", false);
+            return;
+        };
+        let said = (self.song.n == Some(p.n)).then_some(&self.song);
+        let lib = self
+            .lib
+            .songs
+            .get(usize::from(p.n))
+            .filter(|_| p.n < self.lib.n);
+        let mut time = [0u8; 12];
+        let tn = lib.map_or(0, |s| clock_of(u32::from(s.secs), &mut time));
+        let mut tb = [0u8; 4];
+        let track: &[u8] = match lib.map(|s| s.track).filter(|&t| t > 0) {
+            Some(t) => num(usize::from(t), &mut tb),
+            None => b"",
+        };
+        let cover: &[u8] = match said.map(|s| s.kind) {
+            Some(b'J' | b'P') => b"In the file",
+            _ => b"None",
+        };
+        let rows: [(&[u8], &[u8]); 6] = [
+            (b"Title", said.map_or(&b""[..], |s| s.title.get())),
+            (b"Artist", said.map_or(&b""[..], |s| s.artist.get())),
+            (b"Album", said.map_or(&b""[..], |s| s.album.get())),
+            (b"Track", track),
+            (b"Length", &time[..tn]),
+            (b"Cover", cover),
+        ];
+        for (word, value) in rows {
+            let value = if value.is_empty() { &b"-"[..] } else { value };
+            let _ = rp_app::menu::setting_row(f, cx, y, word, value, false);
+            y += rp_app::menu::ROW_STEP;
+        }
+    }
+
+    /// The Music app as its own program's events before the app's own
+    /// (R763): a menu page's, the menu's; `None` leaves the event to the
+    /// app.
+    pub(crate) fn music_alone_event(&mut self, e: Event, cx: &Ctx) -> Option<super::Reply> {
+        use super::Reply;
+        use rp_app::menu::{Answer, Pick};
+        if let Some(page) = self.mpage {
+            return Some(self.menu_page_event(page, e, cx));
+        }
+        match self.menu.event(e) {
+            Answer::Not => None,
+            Answer::Nothing => Some(Reply::Nothing),
+            Answer::Redraw => Some(Reply::Redraw),
+            Answer::Picked(Pick::Action(0)) => {
+                self.want = Some(Want::Stop);
+                Some(Reply::Redraw)
+            }
+            Answer::Picked(Pick::Action(1)) => {
+                // the card walked again from its first song
+                self.lib.got = Got::No;
+                Some(Reply::Redraw)
+            }
+            Answer::Picked(p) => {
+                self.mpage = Some(p);
+                self.mfocus = None;
+                Some(Reply::Redraw)
+            }
+        }
+    }
+
+    /// A menu page's events: Back to the app; on Settings a row's tap (or
+    /// the D-pad's) steps it, kept at once; Shuffle and Repeat told to the
+    /// OS's queue.
+    fn menu_page_event(&mut self, page: rp_app::menu::Pick, e: Event, cx: &Ctx) -> super::Reply {
+        use super::Reply;
+        let on_settings = page == rp_app::menu::Pick::Settings;
+        let n = SETTINGS.len();
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.mpage = None;
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if on_settings => Some((x, y)),
+            Event::Key(Key::Enter) if on_settings => self
+                .mfocus
+                .map(|k| (self.mrows[k].x + 4, self.mrows[k].y + 4)),
+            Event::Key(Key::Down) if on_settings => {
+                self.mfocus = Some(self.mfocus.map_or(0, |k| (k + 1).min(n - 1)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Up) if on_settings => {
+                self.mfocus = Some(self.mfocus.map_or(0, |k| k.saturating_sub(1)));
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        let Some(k) = rp_app::menu::settings_tap(&SETTINGS, &mut self.mprefs, &self.mrows, x, y)
+        else {
+            return Reply::Nothing;
+        };
+        match k {
+            SET_SHUFFLE => {
+                self.modes.0 = self.mprefs[SET_SHUFFLE] == 1;
+                self.want = Some(Want::Shuffle(self.modes.0));
+            }
+            SET_REPEAT => {
+                self.modes.1 = self.mprefs[SET_REPEAT];
+                self.want = Some(Want::Repeat(self.modes.1));
+            }
+            _ => {}
+        }
+        let _ = rp_app::menu::save(cx, b"Music", &self.mprefs);
+        Reply::Redraw
+    }
+}
+
+/// Now Playing's volume slider's groove (R764), its row at the page's top.
+fn volume_groove(row: Rect) -> Rect {
+    Rect::new(row.x + 112, row.y + row.h / 2 - 2, row.w - 112 - 64, 4)
+}
+
+/// The volume (0-100) at screen x on the slider: the row's place is the
+/// same at any scroll, only its x matters.
+pub(crate) fn volume_at(x: u16) -> u8 {
+    let g = volume_groove(Rect::new(MARGIN, 0, WIDE, 44));
+    (u32::from(x.saturating_sub(g.x).min(g.w)) * 100 / u32::from(g.w.max(1))) as u8
+}
+
+impl Pages {
+    /// The music's volume set (R764): shown at once, told to the player.
+    pub(crate) fn set_volume(&mut self, v: u8) {
+        let v = v.min(100);
+        if self.volume != Some(v) {
+            self.volume = Some(v);
+            self.want = Some(Want::Volume(v));
+        }
+    }
+
+    /// Now Playing's volume (R764: the owner, kit os-0028, "there is no
+    /// volume slider for bt sound or sound at all"): its word, the deck's
+    /// groove lit to the level with the needle's bead, the level in
+    /// percent; a tap or a drag sets it, the D-pad steps it. One volume
+    /// for the speaker (its codec) and a headset (the same loudness by the
+    /// codec's taper). Rule 0: Windows Mobile put volume behind the title
+    /// bar's speaker icon, two taps from the song, and scaled a headset
+    /// twice (the X51v and the headset's own wheel); ours is on the song's
+    /// own screen, one drag, one taper for every output. Returns the y
+    /// below it.
+    fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+        let row = Rect::new(MARGIN, y, WIDE, 44);
+        let g = volume_groove(row);
+        self.spot_at(Rect::new(g.x - 12, row.y, g.w + 24, row.h), Hit::Volume);
+        Self::text(
+            f,
+            top,
+            row.x + 4,
+            row.y + 28,
+            cx.fonts.label,
+            DIM,
+            b"VOLUME",
+        );
+        let Some(v) = self.volume else {
+            return row.bottom() + 8;
+        };
+        let lit = (u32::from(g.w) * u32::from(v) / 100) as u16;
+        let focused = self.fsel == Some(Hit::Volume) || self.voluming;
+        for (r, color) in [
+            (g, 0x8C00_0000),
+            (Rect::new(g.x, g.y + 3, g.w, 1), 0x4CFF_FFFF),
+            (Rect::new(g.x, g.y - 3, lit, 10), 0x264D_BFFF),
+            (Rect::new(g.x, g.y, lit, 3), 0xFF5A_C8FF),
+            (
+                Rect::new(g.x + lit.saturating_sub(5), g.y - 6, 10, 15),
+                if focused { 0xFFFF_FFFF } else { 0xFFB4_DCFF },
+            ),
+        ] {
+            if let Some(r) = self.screen(r) {
+                f.push(Cmd::Tint { r, color });
+            }
+        }
+        let mut d = [0u8; 4];
+        let mut t = [0u8; 8];
+        let k = join(&mut t, &[num(usize::from(v), &mut d), b"%"]);
+        Self::text(
+            f,
+            top,
+            g.right() + 16,
+            row.y + 28,
+            cx.fonts.label,
+            TEXT,
+            &t[..k],
+        );
+        row.bottom() + 8
     }
 }

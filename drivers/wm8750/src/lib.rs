@@ -305,6 +305,28 @@ const TAPER_DB: [u8; 101] = [
     5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0,
 ];
 
+/// Each dB of [`TAPER_DB`] as a sample gain, of 32767 (`32767 * 10^(-dB/20)`,
+/// made offline so the device does no logarithm).
+const GAIN_Q15: [u16; 74] = [
+    32767, 29204, 26028, 23197, 20675, 18426, 16422, 14636, 13045, 11626, 10362, 9235, 8231, 7336,
+    6538, 5827, 5193, 4628, 4125, 3677, 3277, 2920, 2603, 2320, 2067, 1843, 1642, 1464, 1304, 1163,
+    1036, 923, 823, 734, 654, 583, 519, 463, 413, 368, 328, 292, 260, 232, 207, 184, 164, 146, 130,
+    116, 104, 92, 82, 73, 65, 58, 52, 46, 41, 37, 33, 29, 26, 23, 21, 18, 16, 15, 13, 12, 10, 9, 8,
+    7,
+];
+
+/// The gain a sample takes for `level` (0-100) on the codec's own taper, of
+/// 32767 (0 muted): a stream the codec doesn't carry (a Bluetooth
+/// headset's) as loud at a level as the speaker is (R764).
+#[must_use]
+pub fn level_gain_q15(level: u32) -> u16 {
+    if level == 0 {
+        0
+    } else {
+        GAIN_Q15[usize::from(TAPER_DB[level.min(100) as usize]).min(73)]
+    }
+}
+
 /// The output volume code for `level` (0-100, already clamped).
 fn volume_code(level: u32) -> u16 {
     if level == 0 {
