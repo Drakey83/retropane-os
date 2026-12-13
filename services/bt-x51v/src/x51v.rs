@@ -546,7 +546,29 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
             let _ = writeln!(out, "  its CTS never showed ready in Dell's 300 ms");
         }
     }
+    light(gpio, true);
 }
+
+/// The blue Bluetooth light (R738, read from Dell's machine code: the last
+/// step of `BTuartDMA.dll`'s power routine, `0x023C56B4`): GPIO22, an
+/// output, enables the light's driver. On, as Dell writes it: high, 1 ms,
+/// low, 550 us, high (the driver's enable pulse); off: low. Windows Mobile hands over with it high, and nothing of ours
+/// drove it: the light blinked on with both radios off (the owner, kits
+/// os-0024 and os-0025).
+pub fn light(gpio: &mut Gpio<Mmio>, on: bool) {
+    if on {
+        gpio.make_output(LIGHT, true);
+        rt::delay_us(1_000);
+        gpio.write(LIGHT, false);
+        rt::delay_us(550);
+        gpio.write(LIGHT, true);
+    } else {
+        gpio.make_output(LIGHT, false);
+    }
+}
+
+/// [`light`]'s pin.
+const LIGHT: u8 = 22;
 
 /// Dell's power-down (bluetooth.md): the reset held, the second stage off,
 /// the UART's pins plain outputs low, the first stage off.
@@ -563,6 +585,7 @@ pub fn power_down(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
     rt::delay_us(300);
     cpld.clear(0x16, 0x0008);
     rt::delay_us(50_000);
+    light(gpio, false);
 }
 
 /// Whether the radio's power bits and reset are all set.

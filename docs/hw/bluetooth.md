@@ -77,6 +77,15 @@ cleared; 300 µs; GPIO42-45 back to plain GPIOs driven low; 300 µs; `0x16`
 bit 3 cleared; 50 ms; GPIO42 and 44 made outputs (low). The 32 kHz output
 and the BTUART clock are left as they were.
 
+**The blue light (R738, `0x023C56B4`, the routine's last call, facts only):**
+after either sequence the routine drives **GPIO22**, an output. Power-up:
+high, 1 ms, low, 550 µs, high (an enable pulse to the light's driver);
+power-down: low. The light is not the OAL's notification light (CPLD `0x10`
+bits 8-15 and `0x1A` bit 3 were already clear in kit os-0025's log while it
+shone); it follows GPIO22, which Windows Mobile leaves high, and which ours
+never drove until R738, so the light shone with both radios off. Ours now
+does both steps in `power_up` and `power_down`.
+
 | Fact | Confidence | Evidence |
 |---|---|---|
 | CPLD `0x16` bit 3 and `0x10` bit 2: the radio's two power stages; `0x18` bit 0: its reset (clear = held in reset) | likely (code; the roles from the order) | (D) `0x023C6F94`, `0x023C6FC0`, `0x023C6FEC` and their calls |

@@ -71,6 +71,7 @@ alternate function. Directions are as the board uses them.
 | 17 | PWM0 | out | **backlight brightness** (PWM0, ~30 kHz) | confirmed | [backlight.md](backlight.md) |
 | 18 | RDY | in | the 2700G's VLIO ready | likely | [2700g.md](2700g.md) |
 | 23, 25, 26 | SSP1 | — | **touch controller** clock (23), data out (25), data in (26) | likely | [touch.md](touch.md) |
+| 22 | 0 | out | **the blue Bluetooth light's enable** (R738): Dell's Bluetooth driver drives it last in the radio's power routine: on = high, 1 ms, low, 550 us, high; off = low. Windows Mobile hands over with it high, so the light stays on until something drives it low | likely (code) | [bluetooth.md](bluetooth.md) |
 | 24 | 0 | out | **touch chip select**; Windows Mobile leaves it as SSP1's frame (fn 2): set it to a plain GPIO first | confirmed | [touch.md](touch.md) |
 | 27 | 0 | in | **SD write protect**, high = locked | likely | [sd.md](sd.md) |
 | 28 | 1 | out | **I2S bit clock** | confirmed | [audio.md](audio.md) |
