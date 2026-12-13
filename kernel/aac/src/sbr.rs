@@ -1764,9 +1764,16 @@ impl Sbr {
                             row[2 * m + 1] = sat(i64::from(row[2 * m + 1]) + v * s1);
                         } else {
                             let [nr, ni] = t::NOISE[noise];
-                            // the Q16 amplitude by the Q31 noise
-                            let q = i128::from(qf);
-                            let add = |n: i32| ((q * i128::from(n)) >> 47) as i64;
+                            // the Q16 amplitude by the Q31 noise, >> 47:
+                            // the amplitude's halves each 32 x 32 to 64
+                            // (exact: the low half's product only adds
+                            // its top word before the last shift), where
+                            // a 128-bit product is a library call
+                            let (qh, ql) = ((qf >> 32) as u32, qf as u32);
+                            let add = |n: i32| {
+                                let n = i64::from(n);
+                                (i64::from(qh) * n + ((i64::from(ql) * n) >> 32)) >> 15
+                            };
                             row[2 * m] = sat(i64::from(row[2 * m]) + add(nr));
                             row[2 * m + 1] = sat(i64::from(row[2 * m + 1]) + add(ni));
                         }
@@ -2061,11 +2068,15 @@ fn mul_gain(x: i32, g: u64) -> i32 {
     if g == 0 || x == 0 {
         return 0;
     }
-    // g at most 2^50: split so the product fits
-    let hi = (g >> 20) as i64;
-    let lo = (g & 0xF_FFFF) as i64;
-    let v = (i64::from(x) * hi) >> 10;
+    // g at most 2^50: split so the product fits, each half 32 bits wide
+    // so the products are one SMULL each on the XScale (64 x 64 is three
+    // multiplies)
+    let lo = i64::from((g & 0xF_FFFF) as i32);
     let w = (i64::from(x) * lo) >> 30;
+    let v = match i32::try_from(g >> 20) {
+        Ok(hi) => (i64::from(x) * i64::from(hi)) >> 10,
+        Err(_) => (i64::from(x) * (g >> 20) as i64) >> 10,
+    };
     sat(v + w)
 }
 
