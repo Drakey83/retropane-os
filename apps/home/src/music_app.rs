@@ -2071,7 +2071,7 @@ pub(crate) const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
-pub const SETTINGS: [rp_app::menu::Setting; 9] = [
+pub const SETTINGS: [rp_app::menu::Setting; 11] = [
     rp_app::menu::Setting {
         section: b"PLAYING",
         word: b"Time shown",
@@ -2134,6 +2134,22 @@ pub const SETTINGS: [rp_app::menu::Setting; 9] = [
         options: &[b"By song", b"By album", b"Off"],
         tone: false,
     },
+    // Windows Mobile's player had no equalizer; curves computed offline,
+    // none able to clip
+    rp_app::menu::Setting {
+        section: b"SOUND",
+        word: b"Equalizer",
+        options: &[b"Off", b"Bass", b"Treble", b"Vocal"],
+        tone: false,
+    },
+    // the X51v's own speaker only (never the headphones or a headset):
+    // its small cone spared the deep bass it cannot make, its range lifted
+    rp_app::menu::Setting {
+        section: b"SOUND",
+        word: b"Speaker tuning",
+        options: &[b"Off", b"On"],
+        tone: false,
+    },
 ];
 /// A program button's jobs while music plays (the OS's loop reads the
 /// same numbers: 0 its app, then pause, next, back, stop).
@@ -2153,6 +2169,16 @@ const SET_SHUFFLE: usize = 2;
 const SET_REPEAT: usize = 3;
 const SET_SLEEP: usize = 4;
 const SET_LEVEL: usize = 8;
+const SET_EQ: usize = 9;
+const SET_TUNE: usize = 10;
+
+impl Pages {
+    /// The player's sound settings as [`Want::Sound`]'s one number.
+    fn sound(&self) -> u8 {
+        let p = &self.mprefs;
+        p[SET_LEVEL].min(2) + 3 * (p[SET_EQ].min(3) + 4 * p[SET_TUNE].min(1))
+    }
+}
 
 impl Pages {
     /// Whether the time shown is the time left (the Music app's Settings).
@@ -2170,8 +2196,8 @@ impl Pages {
                 let t = usize::from(self.mprefs[SET_OPENS]).min(TABS.len() - 1);
                 self.app = Some(TABS[t]);
                 // the player starts by song after a restart: told once
-                if self.mprefs[SET_LEVEL] != 0 {
-                    self.after_queue = Some(Want::Level(self.mprefs[SET_LEVEL]));
+                if self.sound() != 0 {
+                    self.after_queue = Some(Want::Sound(self.sound()));
                 }
             }
         }
@@ -2619,7 +2645,7 @@ impl Pages {
                 self.sleep = (m > 0).then_some(m);
                 self.want = Some(Want::Sleep(m));
             }
-            SET_LEVEL => self.want = Some(Want::Level(self.mprefs[SET_LEVEL].min(2))),
+            SET_LEVEL | SET_EQ | SET_TUNE => self.want = Some(Want::Sound(self.sound())),
             _ => {}
         }
         let _ = rp_app::menu::save(cx, b"Music", &self.mprefs);

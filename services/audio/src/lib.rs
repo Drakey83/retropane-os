@@ -48,7 +48,8 @@ pub mod role;
 pub mod tone;
 
 use rp_drv_pxa_i2s::{PxaI2s, Rate, StreamError, Streamed, stream};
-use rp_drv_wm8750::{Output, SampleRate, Wm8750};
+pub use rp_drv_wm8750::Output;
+use rp_drv_wm8750::{SampleRate, Wm8750};
 use rp_hal_api::{DmaRing, I2cBus, I2cError, RegisterBus};
 
 /// The session rate on the I2S side (ADR-0032 A1: 44.1 kHz fixed).

@@ -2456,11 +2456,25 @@ fn volume_leveling_is_the_player_s() {
         key(&mut p, Key::Down);
     }
     draw(&mut p);
-    for word in [&b"level 1"[..], b"level 2", b"level 0"] {
+    for word in [&b"sound 1"[..], b"sound 2", b"sound 0"] {
         key(&mut p, Key::Enter);
         let a = p.card_ask().unwrap();
         assert_eq!(a.arg.get(), word);
         p.net_answer(true, b"P 0 3 10\n", &cx);
         draw(&mut p);
     }
+    // the equalizer (bass: 3 x 1) and the speaker's tuning (3 x 4) ride
+    // the same word, leveling kept
+    key(&mut p, Key::Down);
+    draw(&mut p);
+    for word in [&b"sound 3"[..], b"sound 6", b"sound 9", b"sound 0"] {
+        key(&mut p, Key::Enter);
+        assert_eq!(p.card_ask().unwrap().arg.get(), word);
+        p.net_answer(true, b"P 0 3 10\n", &cx);
+        draw(&mut p);
+    }
+    key(&mut p, Key::Down);
+    draw(&mut p);
+    key(&mut p, Key::Enter);
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"sound 12");
 }

@@ -4330,6 +4330,9 @@ mod image {
         /// R763's volume leveling (ReplayGain): 0 by song, 1 by album,
         /// 2 off (the Music app's Settings, told by `level n`).
         level: u8,
+        /// R763's speaker tuning: the X51v speaker's curve, on that road
+        /// alone (the headphones' jack and a headset never hear it).
+        spk_eq: rp_today::music::Eq,
     }
 
     /// R753's music mode: the loop's longest sleep while a song plays (a
@@ -4373,6 +4376,7 @@ mod image {
                 sleep_volume: None,
                 sleep_left: 0,
                 level: 0,
+                spk_eq: rp_today::music::Eq::OFF,
             }
         }
 
@@ -4923,8 +4927,18 @@ mod image {
                 }
             }
             (_, b"clear") => m.queue.clear_rest(),
-            // R763: "level n", volume leveling (ReplayGain) from the next song
-            (_, b"level") => m.level = arg_n.unwrap_or(0).min(2) as u8,
+            // R763: "sound n": volume leveling (ReplayGain, from the next
+            // song) + 3 x (the equalizer + 4 x the speaker's tuning)
+            (_, b"sound") => {
+                let n = arg_n.unwrap_or(0).min(23) as u8;
+                m.level = n % 3;
+                m.player.set_eq(n / 3 % 4);
+                m.spk_eq.set(if n / 12 == 1 {
+                    rp_today::music::SPEAKER_CURVE
+                } else {
+                    0
+                });
+            }
             // R763: "up n" / "down n", the Now Playing list's Move Up and
             // Move Down
             (_, b"up" | b"down") => {
@@ -5005,12 +5019,17 @@ mod image {
         out: &mut [u8],
         card: &mut Option<(Card, u32)>,
         card_tried: &mut bool,
+        speaker: bool,
     ) {
         let frames = out.as_chunks_mut::<4>().0;
         let (mut i, mut tries) = (0usize, 0u8);
         while i < frames.len() {
             let want = (frames.len() - i).min(128);
             let got = m.player.take(&mut m.pcm[..2 * want]);
+            // R763's speaker tuning: the speaker's own road only
+            if speaker {
+                m.spk_eq.run(&mut m.pcm[..2 * got]);
+            }
             // Full scale: the codec's own level makes the test kit's 5%
             // (`CHIME_LEVEL`), as it does the chime's (R766: the owner, kit
             // os-0028, heard nothing from the speaker; the samples were cut
@@ -5079,7 +5098,8 @@ mod image {
                     m.stop("stopped: the speaker didn't come up");
                     return;
                 }
-                music_fill(m, ring, card, card_tried);
+                let speaker = a.output() == Some(rp_audio::Output::Speaker);
+                music_fill(m, ring, card, card_tried, speaker);
                 dma.filled(ring);
                 if !dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
                     m.stop("stopped: the speaker's ring was refused");
@@ -5090,6 +5110,7 @@ mod image {
                 let _ = writeln!(RunLog, "music: song {n} to the speaker");
             }
             Some(next) => {
+                let speaker = a.output() == Some(rp_audio::Output::Speaker);
                 let Some(pos) = dma.position() else {
                     dma.stop();
                     m.spk = None;
@@ -5117,7 +5138,7 @@ mod image {
                         part.fill(0);
                         m.spk_end -= 1;
                     } else {
-                        music_fill(m, part, card, card_tried);
+                        music_fill(m, part, card, card_tried, speaker);
                     }
                     dma.filled(part);
                     next = (next + 1) % SPK_PARTS;

@@ -227,6 +227,110 @@ const TAIL: usize = 1448;
 // AAC's arena (the core's and SBR's) is lent from FLAC's block, both rows
 const _: () = assert!(rp_aac::ARENA <= 2 * rp_flac::MAX_BLOCK);
 
+/// R763's equalizer's curves at 44.1 kHz (every song comes out at that
+/// rate), three biquads each, Q28 (b0, b1, b2, a1, a2), computed offline
+/// from the cookbook's shelves and peaks with the curve's highest boost
+/// taken off the first stage, so none can clip: bass (a 100 Hz shelf,
+/// +6 dB), treble (8 kHz shelf, +5 dB), vocal (120 Hz -3 dB, 2.5 kHz
+/// +4 dB) and the speaker's (a 180 Hz high-pass sparing its cone, 450 Hz
+/// +4 dB, a 6 kHz shelf +3 dB; R771 measures the X51v's own speaker to
+/// fit it).
+const EQS: [[[i32; 5]; 3]; 4] = [
+    // bass
+    [
+        [135168831, -267100911, 131970377, -532320109, 263922905],
+        [268435456, 0, 0, 0, 0],
+        [268435456, 0, 0, 0, 0],
+    ],
+    // treble
+    [
+        [216569067, -143232410, 54138764, -93618474, 51850109],
+        [268435456, 0, 0, 0, 0],
+        [268435456, 0, 0, 0, 0],
+    ],
+    // vocal
+    [
+        [169022145, -334295723, 165314692, -529795516, 261452101],
+        [287534642, -441963733, 184027984, -441963733, 203127170],
+        [268435456, 0, 0, 0, 0],
+    ],
+    // speaker
+    [
+        [168396839, -336793679, 168396839, -527134800, 258872739],
+        [272331552, -522472805, 251216939, -522472805, 255113036],
+        [343491482, -321186300, 113560848, -207542364, 74972938],
+    ],
+];
+
+/// [`Eq::set`]'s number for the X51v speaker's own curve (R763's speaker
+/// tuning; the player's equalizer offers 1 to 3).
+pub const SPEAKER_CURVE: u8 = 4;
+
+/// A curve of [`EQS`] run on interleaved stereo, each channel's history
+/// kept between blocks (and across songs: gapless stays seamless).
+#[derive(Clone, Copy)]
+pub struct Eq {
+    curve: Option<usize>,
+    /// Each stage's and channel's x1, x2, y1, y2.
+    z: [[[i32; 4]; 2]; 3],
+}
+
+impl Eq {
+    /// Flat: the sound as it is.
+    pub const OFF: Self = Self {
+        curve: None,
+        z: [[[0; 4]; 2]; 3],
+    };
+
+    /// Curve `n` of [`EQS`] from 1 (0: off); its history from silence.
+    pub fn set(&mut self, n: u8) {
+        let c = usize::from(n).checked_sub(1).filter(|&c| c < EQS.len());
+        if c != self.curve {
+            *self = Self {
+                curve: c,
+                ..Self::OFF
+            };
+        }
+    }
+
+    /// Whether a curve is on.
+    #[must_use]
+    pub const fn on(&self) -> bool {
+        self.curve.is_some()
+    }
+
+    /// `pcm` (stereo pairs) through the curve, held at full scale.
+    #[inline(never)]
+    pub fn run(&mut self, pcm: &mut [i16]) {
+        let Some(c) = self.curve else { return };
+        let curve = &EQS[c];
+        for pair in pcm.as_chunks_mut::<2>().0 {
+            for (ch, v) in pair.iter_mut().enumerate() {
+                // 8 bits below the sample kept through every stage, each
+                // result rounded: a 100 Hz shelf's poles sit so near the
+                // unit circle that its feedback multiplies a truncation's
+                // bias about 7000 times (a DC offset of whole dBs)
+                let mut x = i32::from(*v) << 8;
+                for (st, k) in curve.iter().enumerate() {
+                    if k[1] == 0 && k[2] == 0 && k[3] == 0 && k[4] == 0 {
+                        continue;
+                    }
+                    let z = &mut self.z[st][ch];
+                    let acc = i64::from(k[0]) * i64::from(x)
+                        + i64::from(k[1]) * i64::from(z[0])
+                        + i64::from(k[2]) * i64::from(z[1])
+                        - i64::from(k[3]) * i64::from(z[2])
+                        - i64::from(k[4]) * i64::from(z[3]);
+                    let y = ((acc + (1 << 27)) >> 28).clamp(-(1 << 30), 1 << 30) as i32;
+                    *z = [x, z[0], y, z[2]];
+                    x = y;
+                }
+                *v = ((x + 128) >> 8).clamp(-32768, 32767) as i16;
+            }
+        }
+    }
+}
+
 /// A song being played.
 pub struct Player {
     dec: Decoder,
@@ -281,6 +385,8 @@ pub struct Player {
     /// song's samples still to give before its padding (None: not known).
     gap_skip: u32,
     gap_left: Option<u64>,
+    /// R763's equalizer (Settings), on whatever road the sound takes.
+    eq: Eq,
     /// R763's ReplayGain: the song's gain, Q12 (4096: as it is).
     gain: i32,
     played: u64,
@@ -404,6 +510,7 @@ impl Player {
             rate: 0,
             played: 0,
             gain: 4096,
+            eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
             skipped: 0,
@@ -500,6 +607,7 @@ impl Player {
             rate: 0,
             played: 0,
             gain: 4096,
+            eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
             skipped: 0,
@@ -803,8 +911,14 @@ impl Player {
             };
             n += 1;
         }
+        self.eq.run(&mut out[..2 * n]);
         self.played += n as u64;
         n
+    }
+
+    /// The equalizer's curve (R763): 0 off, 1 bass, 2 treble, 3 vocal.
+    pub fn set_eq(&mut self, n: u8) {
+        self.eq.set(n.min(3));
     }
 
     /// The next decoded frame of the source, as it is.
@@ -2383,6 +2497,55 @@ mod tests {
     }
 
     const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
+
+    /// R763's equalizer: each curve's level at a frequency, measured on
+    /// a sine through the fixed-point filter, is the offline design's
+    /// (within 0.3 dB); off is the sound itself.
+    #[test]
+    fn the_equalizer_s_curves_are_their_designs() {
+        let level = |curve: u8, hz: f64| {
+            let mut e = Eq::OFF;
+            e.set(curve);
+            let n = 44_100usize;
+            let mut pcm: std::vec::Vec<i16> = (0..n)
+                .flat_map(|i| {
+                    let v = (8000.0
+                        * (2.0 * core::f64::consts::PI * hz * i as f64 / 44_100.0).sin())
+                        as i16;
+                    [v, v]
+                })
+                .collect();
+            for c in pcm.chunks_mut(256) {
+                e.run(c);
+            }
+            // the last half second, settled
+            let tail = &pcm[n..];
+            let rms = (tail.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / tail.len() as f64)
+                .sqrt();
+            20.0 * (rms / (8000.0 / 2f64.sqrt())).log10()
+        };
+        for (curve, hz, want) in [
+            (0u8, 1000.0, 0.0),
+            (1, 60.0, -0.7),
+            (1, 1000.0, -6.0),
+            (2, 10_000.0, -1.2),
+            (2, 1000.0, -5.0),
+            (3, 3000.0, -0.5),
+            (3, 60.0, -6.8),
+        ] {
+            let got = level(curve, hz);
+            assert!(
+                (got - want).abs() < 0.3,
+                "curve {curve} at {hz} Hz: {got:.2} dB, designed {want}"
+            );
+        }
+        // full scale through the loudest boost: held, never wrapped
+        let mut e = Eq::OFF;
+        e.set(1);
+        let mut pcm = std::vec![i16::MAX; 4096];
+        e.run(&mut pcm);
+        assert!(pcm.iter().all(|&v| v > 0));
+    }
 
     /// R763's gapless MP3: a song with LAME's Info frame first plays
     /// exactly the samples between the encoder's priming (plus the

@@ -539,8 +539,10 @@ enum Want {
     Clear,
     /// Song n one place up or down the queue (Move Up, Move Down).
     Shift(u8, bool),
-    /// Volume leveling (ReplayGain): 0 by song, 1 by album, 2 off.
-    Level(u8),
+    /// The player's sound (R763), one number: volume leveling (0 by
+    /// song, 1 by album, 2 off) + 3 x (the equalizer's curve, 0 off to 3,
+    /// + 4 x the speaker's tuning, 0 or 1).
+    Sound(u8),
     /// R763's sleep timer, minutes (0 off).
     Sleep(u16),
 }
@@ -3938,8 +3940,8 @@ impl Program for Pages {
                             &words[..k]
                         }
                         Want::Clear => b"clear",
-                        Want::Level(l) => {
-                            let k = join(&mut words, &[b"level ", num(usize::from(l), &mut d)]);
+                        Want::Sound(l) => {
+                            let k = join(&mut words, &[b"sound ", num(usize::from(l), &mut d)]);
                             &words[..k]
                         }
                         Want::Shift(n, up) => {
