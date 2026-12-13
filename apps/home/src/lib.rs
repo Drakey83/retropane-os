@@ -870,8 +870,18 @@ impl Pages {
             (Hit::File(n), _) => Some(Want::Song(n)),
             (Hit::Player(1), Some(_)) => Some(Want::Pause),
             (Hit::Player(1), None) if songs > 0 => Some(Want::Song(0)),
-            (Hit::Player(0), Some(p)) if p.n > 0 => Some(Want::Song(p.n - 1)),
+            // Back, as every modern player has it (R755, the owner: the
+            // buttons "very broken"): past 3 s the song again from its
+            // start, else the one before; the first song starts over.
+            (Hit::Player(0), Some(p)) if p.secs > 3 || p.n == 0 => Some(Want::Song(p.n)),
+            (Hit::Player(0), Some(p)) => Some(Want::Song(p.n - 1)),
+            // Next: the one after, the last on to the first.
             (Hit::Player(2), Some(p)) if p.n + 1 < songs => Some(Want::Song(p.n + 1)),
+            (Hit::Player(2), Some(_)) if songs > 0 => Some(Want::Song(0)),
+            // Stopped: Back plays the first song (the one shown cued),
+            // Next the one after it.
+            (Hit::Player(0), None) if songs > 0 => Some(Want::Song(0)),
+            (Hit::Player(2), None) if songs > 0 => Some(Want::Song(1.min(songs - 1))),
             _ => None,
         };
         Reply::Redraw
@@ -1526,6 +1536,9 @@ impl Pages {
         let name = match (playing, title.as_ref()) {
             (Some(_), Some(s)) => s.title.get(),
             (Some(p), None) => file.name(usize::from(p.n)),
+            // the first song cued, ready for Play, as iOS and Android show
+            // the next one (R755: "Nothing playing" with a song on the card)
+            (None, _) if file.n > 0 => file.name(0),
             (None, _) => b"Nothing playing",
         };
         let wide = card.w - 32;
@@ -1539,9 +1552,25 @@ impl Pages {
             name,
             wide - 72,
         );
+        // Where it plays, on the deck as iOS's and Android's players show
+        // their output (R755: the PLAYS TO row under the deck fell past the
+        // screen's foot, an empty strip of glass): the headset's name, else
+        // the speaker; a tap opens Bluetooth.
+        let headset = self.air.connected(radio::Kind::Headset);
+        let route: &[u8] = match headset {
+            Some(n) => &n[..n.len().min(12)],
+            None => b"SPEAKER",
+        };
+        if let Ok(ty) = u16::try_from(top + 262) {
+            kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, route);
+        }
+        self.spot_at(
+            Rect::new(card.right() - 128, card.y + 240, 128, 36),
+            Hit::Ready(1),
+        );
         let mut d = [0u8; 4];
         let mut of = [0u8; 16];
-        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 262)) {
+        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 288)) {
             let mut e = [0u8; 4];
             let n = join(
                 &mut of,
@@ -1576,7 +1605,8 @@ impl Pages {
                     by.1,
                 ],
             ),
-            None => join(&mut line, &[b"Tap a song to play it"]),
+            None if file.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
+            None => join(&mut line, &[b"No songs on the card"]),
         };
         Self::fitted(
             f,
@@ -1586,7 +1616,7 @@ impl Pages {
             cx.fonts.ui,
             DIM,
             &line[..n],
-            wide,
+            wide - 72,
         );
         // The time: played, the groove with its glowing part, the bead.
         let seek = card.y + 298;
@@ -1891,6 +1921,8 @@ impl Pages {
             let name = match (playing, title.as_ref()) {
                 (Some(_), Some(s)) => s.title.get(),
                 (Some(p), None) => song.name(usize::from(p.n)),
+                // the first song cued for Play (R755), Music only
+                (None, _) if !video && song.n > 0 => song.name(0),
                 (None, _) => b"Nothing playing",
             };
             Self::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
@@ -1919,7 +1951,8 @@ impl Pages {
                         by.1,
                     ],
                 ),
-                (_, None) => join(&mut line, &[b"Tap a song to play it"]),
+                (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
+                (_, None) => join(&mut line, &[b"No songs on the card"]),
             };
             Self::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
             let kw = (wide - 16) / 3;
@@ -1941,37 +1974,41 @@ impl Pages {
         };
         // PLAYS TO (R682, the owner's "fuller" cards): where the sound
         // goes, read live from the radios (a connected headset, its name,
-        // else the speaker); the row opens Bluetooth.
-        Self::section(f, cx, top, 140 + shift, b"PLAYS TO");
-        let to = Rect::new(MARGIN, 164 + shift, WIDE, kit::ROW + 8);
-        self.panel(f, cx, to);
-        let air = self.air;
-        let headset = air.connected(radio::Kind::Headset);
-        let row = Rect::new(MARGIN, to.y + 4, WIDE, kit::ROW);
-        let h = Hit::Ready(1);
-        self.spot_at(row, h);
-        if let Some(sr) = self.screen(row).filter(|sr| sr.h == row.h) {
-            if self.fsel == Some(h) {
-                kit::key(f, cx, sr, KeyState::On);
+        // else the speaker); the row opens Bluetooth. On the deck it is the
+        // deck's own corner (R755), so the row is the plain card's only.
+        let mut below = if glass { DECK } else { 0 };
+        if !glass {
+            Self::section(f, cx, top, 140 + shift, b"PLAYS TO");
+            let to = Rect::new(MARGIN, 164 + shift, WIDE, kit::ROW + 8);
+            self.panel(f, cx, to);
+            let air = self.air;
+            let headset = air.connected(radio::Kind::Headset);
+            let row = Rect::new(MARGIN, to.y + 4, WIDE, kit::ROW);
+            let h = Hit::Ready(1);
+            self.spot_at(row, h);
+            if let Some(sr) = self.screen(row).filter(|sr| sr.h == row.h) {
+                if self.fsel == Some(h) {
+                    kit::key(f, cx, sr, KeyState::On);
+                }
+                kit::row_words(
+                    f,
+                    cx,
+                    sr,
+                    12,
+                    b"Sound",
+                    headset.unwrap_or(b"The X51v's speaker"),
+                    if headset.is_some() {
+                        b"HEADSET"
+                    } else {
+                        b"SPEAKER"
+                    },
+                    DIM,
+                );
             }
-            kit::row_words(
-                f,
-                cx,
-                sr,
-                12,
-                b"Sound",
-                headset.unwrap_or(b"The X51v's speaker"),
-                if headset.is_some() {
-                    b"HEADSET"
-                } else {
-                    b"SPEAKER"
-                },
-                DIM,
-            );
+            below = to.bottom();
         }
         // The album's cover, when the song and the card have none (R749):
         // found online on this row's key, and kept on the card.
-        let mut below = to.bottom();
         if let Some(s) = said.filter(|s| s.kind != b'J') {
             let g = Rect::new(MARGIN, below + 8, WIDE, kit::ROW + 8);
             self.panel(f, cx, g);

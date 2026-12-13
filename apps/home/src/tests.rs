@@ -396,7 +396,10 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     p.net_answer(true, b"S\n", &cx);
     assert!(p.card_ask().is_none(), "nothing more on Music");
     let f = draw_in(&mut p, &cx);
-    assert!(texts(&f).contains(&b"Nothing playing".to_vec()));
+    assert!(
+        texts(&f).contains(&b"Ready: tap Play".to_vec()),
+        "the first song cued, never \"Nothing playing\" with songs on the card (R755)"
+    );
     // A song tapped is the player's word; its answer names the song and
     // turns Play into Pause. The song is then asked what it says of
     // itself (R749): nothing here, so the file's name stands.
@@ -419,28 +422,35 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
         2,
         "the card and the list"
     );
-    // Pause, then back to the first song; back again stays in the list.
+    // Pause; Back 12 s in plays the song again from its start (R755: as
+    // every modern player), Back at its start goes to the one before, and
+    // Back on the first song starts it over.
     tap_on(&mut p, Hit::Player(1));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"pause");
     p.net_answer(true, b"H 1 12 80\n", &cx);
     assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Paused".to_vec()));
     tap_on(&mut p, Hit::Player(0));
-    assert_eq!(p.card_ask().unwrap().arg.get(), b"0");
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"1", "the song again");
+    p.net_answer(true, b"P 1 0 0\n", &cx);
+    tap_on(&mut p, Hit::Player(0));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the one before");
     p.net_answer(true, b"P 0 0 0\n", &cx);
     says_nothing(&mut p, b"0");
     tap_on(&mut p, Hit::Player(0));
-    assert!(p.card_ask().is_none(), "no song before the first");
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the first starts over");
+    p.net_answer(true, b"P 0 0 0\n", &cx);
     tap_on(&mut p, Hit::Player(2));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"1");
     p.net_answer(true, b"P 1 0 0\n", &cx);
     says_nothing(&mut p, b"1");
     tap_on(&mut p, Hit::Player(2));
-    assert!(p.card_ask().is_none(), "no song after the last");
-    // The player gone (no card): nothing plays, said plainly.
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"0", "the last on to the first");
+    p.net_answer(true, b"P 0 0 0\n", &cx);
+    // The player gone: nothing plays; the first song shown cued for Play.
     tap_on(&mut p, Hit::File(0));
     p.card_ask().unwrap();
     p.net_answer(false, b"", &cx);
-    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Nothing playing".to_vec()));
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Ready: tap Play".to_vec()));
 }
 
 /// The Music page with its list read and song `n` playing.
