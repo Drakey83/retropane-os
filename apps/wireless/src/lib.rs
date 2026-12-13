@@ -3866,10 +3866,17 @@ impl Wireless {
             ],
             Stage::Paired | Stage::Failed(_) => [None, Some((b"DONE", PairKey::Done, true))],
         };
-        let w = (WIDE - PAD_GAP) / 2;
+        // A key on its own spans the row (as wide as the panel above it):
+        // half a row with a hole beside it read as a key missing.
+        let alone = keys.iter().flatten().count() == 1;
+        let w = if alone { WIDE } else { (WIDE - PAD_GAP) / 2 };
         for (k, key) in keys.iter().enumerate() {
             if let Some((word, pk, on)) = *key {
-                let kx = MARGIN + k as u16 * (w + PAD_GAP);
+                let kx = if alone {
+                    MARGIN
+                } else {
+                    MARGIN + k as u16 * (w + PAD_GAP)
+                };
                 self.gel_key(
                     f,
                     cx,
