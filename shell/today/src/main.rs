@@ -5474,11 +5474,45 @@ mod image {
         w: Option<&crate::oswifi::Wifi>,
         b: Option<&Bt>,
         cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+        light: &mut u8,
         now_ms: u64,
     ) -> bool {
         let radios = radios_now(w, b);
         let was = shell.radios();
         let redraw = shell.set_radios(radios);
+        let mut cpld = cpld;
+        // The radio light (R738, read from Dell's kernel, `nk` 0x8c2548c4
+        // and its table; cpld.md): CPLD 0x10's bits 0x10-0x80 its pattern,
+        // 0x4000 its latch, the state Bluetooth (1) and Wi-Fi (2). Windows
+        // Mobile hands over with it latched (os-0025's log: 0x10 5050,
+        // pattern 2) and nothing of ours set it again, so it flashed with
+        // both radios off. Ours sets it from the radios as Dell's does, at
+        // the start and at every change; both off clears it.
+        let state = u8::from(!matches!(radios.bt, rp_app::radio::BtNow::Off))
+            | u8::from(!matches!(radios.wifi, rp_app::radio::WifiNow::Off)) << 1;
+        if state != *light
+            && let Some(c) = cpld.as_deref_mut()
+        {
+            const PATTERN: [u16; 4] = [0x0000, 0x0070, 0x0050, 0x0060];
+            let before = c.shadow(0x10);
+            if state == 0 {
+                c.clear(0x10, 0x4000);
+            }
+            // the pattern's bits, as Dell's kernel writes them: each one
+            // cleared or set, then the latch
+            let p = PATTERN[usize::from(state)];
+            c.clear(0x10, 0x00F0 & !p);
+            c.set(0x10, p);
+            if state != 0 {
+                c.set(0x10, 0x4000);
+            }
+            *light = state;
+            let _ = writeln!(
+                RunLog,
+                "radios: the radio light set for state {state} (0x10 {before:04X} -> {:04X}) at {now_ms} ms",
+                c.shadow(0x10)
+            );
+        }
         let cpld = cpld.as_deref();
         if radios != was
             && let Some(c) = cpld
@@ -7109,6 +7143,8 @@ mod image {
             crash(format_args!("started twice"))
         };
         let mut card_tried = true;
+        // R738: the radio light's state last set (none yet: set at start)
+        let mut radio_light = 0xFFu8;
         *card = take_card();
         let t0 = rt::ticks();
         // The PC's time at the load (R182), carried forward by the
@@ -8446,7 +8482,14 @@ mod image {
                 Some((a, _)) => a.board_mut().cpld.as_mut(),
                 None => spare_cpld.as_mut(),
             };
-            if radios_pass(shell, wifi.as_deref(), bt.as_deref(), cpld, now_ms) {
+            if radios_pass(
+                shell,
+                wifi.as_deref(),
+                bt.as_deref(),
+                cpld,
+                &mut radio_light,
+                now_ms,
+            ) {
                 key_redraw = true;
             }
             if key_redraw {
