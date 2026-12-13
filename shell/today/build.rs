@@ -184,7 +184,20 @@ fn main() {
         // (rp_today::program; their frames sit on the shell's), and the
         // first emu-apps run with them overflowed 24 KiB. The stack is in
         // the image area after the loaded bytes (4,064 KiB since R208).
-        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=40960");
+        // 64 KiB since 2026-12-13 (R761): kit os-0027 froze the X51v
+        // twice at start, the full-screen Music app's first song opened
+        // 42,224 B deep (103% of 40 KiB) and the overflow written over the
+        // last statics below the stack. Its frames were cut too (37,048 B
+        // after), but the stack had sat at 73-75% for weeks, trimmed under
+        // the line each time. Rule 0: Windows Mobile reserves 64 KiB a
+        // thread and commits on touch; Linux gives a fixed 8-16 KiB and
+        // forbids big frames. Ours is sized from the compiler's exact
+        // deepest path with a quarter spare, and costs nothing here: the
+        // stack ends in the gap below the next megabyte, which Game Mode's
+        // tail (devices::take_image_tail, whole megabytes from there) never
+        // lends (the image ends ~0x2A_5000 into the area, the tail starts at
+        // 0x30_0000).
+        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=65536");
     }
 }
 

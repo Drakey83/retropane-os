@@ -2438,9 +2438,17 @@ fn cross() -> Result {
 /// path by path. A CI step of its own, so the emulator's commands don't pay
 /// for a second build.
 fn stack_check() -> Result {
+    let root = workspace_root();
+    // The key before the build: code changed while it ran stays unstamped.
+    let key = stacks::tree_key(&root)?;
     let crates = workspace_crates()?;
     build_images(&crates, Some(stacks::DIR))?;
-    stacks::check(&crates_built(&crates, stacks::DIR))
+    stacks::check(&crates_built(&crates, stacks::DIR))?;
+    if stacks::tree_key(&root)? == key {
+        std::fs::write(root.join(stacks::STAMP), key)
+            .map_err(|e| format!("{}: {e}", stacks::STAMP))?;
+    }
+    Ok(())
 }
 
 /// The OS crates whose image was built into `dir`'s ARM and Thumb release

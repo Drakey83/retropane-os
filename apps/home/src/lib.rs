@@ -1798,14 +1798,26 @@ impl Pages {
         }
         self.meters(f, card);
         // The song's words: its title, who and what album.
-        let file = self.files[0];
+        // The one name it needs and the count, copied (R761: copying the
+        // whole list, 11 KB, made this an 11.7 KB frame on the shell's
+        // stack, which the apps share).
+        let files_n = self.files[0].n;
+        let pick = match playing {
+            Some(p) => usize::from(p.n),
+            None => 0,
+        };
+        let picked = self.files[0]
+            .names
+            .get(pick)
+            .copied()
+            .unwrap_or(FileName::EMPTY);
         let title = said.filter(|s| !s.title.get().is_empty());
         let name = match (playing, title.as_ref()) {
             (Some(_), Some(s)) => s.title.get(),
-            (Some(p), None) => file.name(usize::from(p.n)),
+            (Some(_), None) => picked.get(),
             // the first song cued, ready for Play, as iOS and Android show
             // the next one (R755: "Nothing playing" with a song on the card)
-            (None, _) if file.n > 0 => file.name(0),
+            (None, _) if files_n > 0 => picked.get(),
             (None, _) => b"Nothing playing",
         };
         let wide = card.w - 32;
@@ -1844,7 +1856,7 @@ impl Pages {
             let (at, of_n) = if self.qlen > 0 {
                 (usize::from(self.qat), usize::from(self.qlen))
             } else {
-                (usize::from(p.n), usize::from(file.n))
+                (usize::from(p.n), usize::from(files_n))
             };
             let n = join(&mut of, &[num(at + 1, &mut d), b" OF ", num(of_n, &mut e)]);
             kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &of[..n]);
@@ -1872,7 +1884,7 @@ impl Pages {
                     by.1,
                 ],
             ),
-            None if file.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
+            None if files_n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             None => join(&mut line, &[b"No songs on the card"]),
         };
         Self::fitted(
@@ -2194,7 +2206,7 @@ impl Pages {
             ),
         }
         // Its title as the song says it, else the file's name.
-        let song = self.files[0];
+        let song = &self.files[0];
         let left = card.x + 16 + THUMB + 16;
         let wide = card.w - (left - card.x) - 16;
         let title = said.filter(|s| !s.title.get().is_empty());
@@ -2332,25 +2344,26 @@ impl Pages {
             below = g.bottom();
         }
         let k = usize::from(self.page - MUSIC);
-        let files = self.files[k];
-        if k == 0 && files.got == Got::Yes && files.n > 0 {
+        // Its count and state, not the list (R761: as `deck`'s).
+        let (got, files_n) = (self.files[k].got, self.files[k].n);
+        if k == 0 && got == Got::Yes && files_n > 0 {
             below = self.sweep_row(f, cx, below);
         }
         let mut d = [0u8; 4];
         let mut head = [0u8; 24];
         let n = join(
             &mut head,
-            &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
+            &[b"ON THE CARD  ", num(usize::from(files_n), &mut d)],
         );
         let hy = below + 12;
         Self::section(f, cx, top, hy, &head[..n]);
         let y0 = hy + 24;
-        match files.got {
-            Got::Yes if files.n > 0 => {
-                let rows = u16::from(files.n);
+        match got {
+            Got::Yes if files_n > 0 => {
+                let rows = u16::from(files_n);
                 let g = Rect::new(MARGIN, y0, WIDE, rows * kit::ROW + 8);
                 self.panel(f, cx, g);
-                for i in 0..files.n {
+                for i in 0..files_n {
                     let r = Rect::new(g.x, g.y + 4 + u16::from(i) * kit::ROW, g.w, kit::ROW);
                     let h = Hit::File(i);
                     self.spot_at(r, h);
@@ -2374,7 +2387,12 @@ impl Pages {
                         r.y + 33,
                         cx.fonts.ui,
                         TEXT,
-                        files.name(usize::from(i)),
+                        self.files[k]
+                            .names
+                            .get(usize::from(i))
+                            .copied()
+                            .unwrap_or(FileName::EMPTY)
+                            .get(),
                         g.w - 32,
                     );
                 }
@@ -2405,7 +2423,8 @@ impl Pages {
     /// P: the card's pictures four across; one chosen becomes the
     /// wallpaper.
     fn pictures(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        let files = self.files[2];
+        // Its count and state, not the list (R761: as `deck`'s).
+        let (got, files_n) = (self.files[2].got, self.files[2].n);
         let can = self.chosen.is_some();
         let key = Rect::new(MARGIN, 0, WIDE, 44);
         self.spot_at(key, Hit::MakeWallpaper);
@@ -2439,7 +2458,7 @@ impl Pages {
         let mut head = [0u8; 24];
         let n = join(
             &mut head,
-            &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
+            &[b"ON THE CARD  ", num(usize::from(files_n), &mut d)],
         );
         // R749: with a song playing, the chosen picture can be its album's
         // cover (copied on the card, kept as an online find is)
@@ -2463,10 +2482,10 @@ impl Pages {
         }
         Self::section(f, cx, top, y, &head[..n]);
         let y0 = y + 24;
-        if files.got != Got::Yes || files.n == 0 {
+        if got != Got::Yes || files_n == 0 {
             let r = Rect::new(MARGIN, y0, WIDE, 76);
             self.panel(f, cx, r);
-            let (a, b): (&[u8], &[u8]) = match files.got {
+            let (a, b): (&[u8], &[u8]) = match got {
                 Got::Yes => (
                     b"No pictures on the card",
                     b"JPEG files in its root or RetroPane folder",
@@ -2478,7 +2497,7 @@ impl Pages {
             Self::text(f, top, r.x + 16, r.y + 58, cx.fonts.label, DIM, b);
             return r.bottom() + 8;
         }
-        for i in 0..files.n {
+        for i in 0..files_n {
             let (col, row) = (u16::from(i) % 4, u16::from(i) / 4);
             let r = Rect::new(MARGIN + col * (CELL + 8), y0 + row * (CELL + 8), CELL, CELL);
             let h = Hit::Picture(i);
@@ -2513,13 +2532,18 @@ impl Pages {
                         r.y + CELL / 2 + 6,
                         cx.fonts.label,
                         DIM,
-                        files.name(usize::from(i)),
+                        self.files[2]
+                            .names
+                            .get(usize::from(i))
+                            .copied()
+                            .unwrap_or(FileName::EMPTY)
+                            .get(),
                         CELL - 16,
                     );
                 }
             }
         }
-        y0 + u16::from(files.n).div_ceil(4) * (CELL + 8) + 8
+        y0 + u16::from(files_n).div_ceil(4) * (CELL + 8) + 8
     }
 
     /// Y: the clock, today's events, the tasks due, from the one store.

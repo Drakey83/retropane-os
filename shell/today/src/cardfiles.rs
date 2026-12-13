@@ -107,6 +107,7 @@ fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(
 /// size), the root's first, then `RetroPane`'s; songs also from
 /// [`MUSIC`] and each album folder in it; at most [`LIST_MAX`].
 #[optimize(size)]
+#[inline(never)]
 fn each<D: BlockDevice>(
     vol: &mut AnyVolume<D>,
     kind: &[u8],
@@ -164,6 +165,7 @@ pub fn count<D: BlockDevice>(card: D, start: u32, kind: &[u8]) -> Result<usize, 
 /// # Errors
 /// The card not readable.
 #[optimize(size)]
+#[inline(never)]
 pub fn list<D: BlockDevice>(
     card: D,
     start: u32,
@@ -310,6 +312,7 @@ pub fn part<D: BlockDevice>(
 /// # Errors
 /// The card not readable, no such file, or a whole file bigger than `out`.
 #[optimize(size)]
+#[inline(never)]
 pub fn read<D: BlockDevice>(
     card: D,
     start: u32,
@@ -407,6 +410,7 @@ pub fn put<D: BlockDevice>(
 /// A name [`name_ok`] refuses, over [`WRITE_MAX`], the card not readable
 /// or full, or the app's bytes ending short.
 #[optimize(size)]
+#[inline(never)]
 pub fn put_from<D: BlockDevice>(
     card: D,
     start: u32,
@@ -703,6 +707,7 @@ impl OggPic {
 /// An Ogg song's own cover (R760): its `METADATA_BLOCK_PICTURE` comments
 /// read for their picture blocks (the front cover, else the first), the
 /// picture's length and what it is; none for any other file.
+#[inline(never)]
 fn ogg_cover(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<(OggPic, u32, Kind)> {
     const KEY: &[u8] = b"METADATA_BLOCK_PICTURE=";
     let pk = OggPacket::second(read)?;
@@ -862,6 +867,7 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
 /// A song's tags from whatever its file is (R758): FLAC's comments and
 /// picture, WAV's INFO list or its ID3 chunk, an M4A's iTunes list, an
 /// Ogg's comment header, else MP3's (or a raw AAC's) ID3.
+#[inline(never)]
 fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut magic = [0u8; 12];
     let n = read(0, &mut magic);
@@ -963,6 +969,7 @@ impl OggPacket {
 /// An Ogg song's tags: its comment header's `KEY=value` words (Vorbis'
 /// `\x03vorbis` or Opus' `OpusTags`; the same list as FLAC's), read
 /// through the pages it runs over.
+#[inline(never)]
 fn ogg_tags(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut tags = Tags::NONE;
     let Some(pk) = OggPacket::second(read) else {
@@ -1344,6 +1351,7 @@ fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
 /// MP3's Xing, Info or VBRI frame count (a variable bit rate's true
 /// length), else the frames' bytes over the first frame's bit rate. A few
 /// small reads, never the music.
+#[inline(never)]
 fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
     let mut head = [0u8; rp_flac::HEAD];
     let n = read(0, &mut head);
@@ -1441,6 +1449,7 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
 ///
 /// # Errors
 /// The card not readable, or `out` too small to hold the paths.
+#[inline(never)]
 pub fn library<D: BlockDevice>(
     card: D,
     start: u32,
@@ -1574,6 +1583,7 @@ fn dec(v: u32, b: &mut [u8; 10]) -> &[u8] {
 /// # Errors
 /// The card not readable, or no such song.
 #[optimize(size)]
+#[inline(never)]
 pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, &'static str> {
     let file = open(&mut *card, start, b"mus", n)?;
     let tags = tags_of(file.size, &mut |at, out| {
@@ -1766,6 +1776,7 @@ fn folder_pic<D: BlockDevice>(
 /// # Errors
 /// The card not readable, or the song has no cover.
 #[optimize(size)]
+#[inline(never)]
 pub fn cover_piece<D: BlockDevice>(
     card: &mut D,
     start: u32,
@@ -1856,6 +1867,7 @@ pub fn cover_piece<D: BlockDevice>(
 /// # Errors
 /// Not a picture, too big, or as [`put_from`].
 #[optimize(size)]
+#[inline(never)]
 pub fn keep_cover<D: BlockDevice>(
     card: D,
     start: u32,
@@ -1897,6 +1909,7 @@ pub fn keep_cover<D: BlockDevice>(
 /// # Errors
 /// No such picture, not a picture, too big, or as [`put_from`].
 #[optimize(size)]
+#[inline(never)]
 pub fn keep_cover_from<D: BlockDevice>(
     card: D,
     start: u32,
@@ -1952,6 +1965,149 @@ pub fn keep_cover_from<D: BlockDevice>(
 mod tests {
     use super::*;
     use rp_hal_api::BlockError;
+
+    /// R756 (os-0027's watchdog after the library's first page): the
+    /// device's own `library`, its FAT code included, page by page on the
+    /// real card read raw (`RP_LIB_VOLUME`, e.g. `\\.\I:`, read only;
+    /// every write refused); each page timed and its lines counted, never
+    /// a name said. A page that takes over 10 s is the hang.
+    #[test]
+    #[ignore = "needs RP_LIB_VOLUME"]
+    fn library_pages_finish_on_the_real_card() {
+        use std::io::{Read, Seek, SeekFrom};
+        struct Raw(std::fs::File);
+        impl BlockDevice for Raw {
+            fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.0
+                    .seek(SeekFrom::Start(u64::from(lba) * 512))
+                    .map_err(|_| BlockError::OutOfRange)?;
+                self.0.read_exact(buf).map_err(|_| BlockError::OutOfRange)
+            }
+            fn write_blocks(&mut self, _: u32, _: &[u8]) -> Result<(), BlockError> {
+                Err(BlockError::OutOfRange)
+            }
+        }
+        let Ok(v) = std::env::var("RP_LIB_VOLUME") else {
+            return;
+        };
+        // the song a sleeve opens (CARDCOVER's `song`), each of the first
+        for n in 0..4 {
+            let v = v.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut raw = Raw(std::fs::File::open(&v).expect("the volume"));
+                let t = std::time::Instant::now();
+                let r = song(&mut raw, 0, n).map(|s| s.cover().map_or(0, |c| c.0));
+                let _ = tx.send((t.elapsed(), r));
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok((t, r)) => println!("song {n}: {r:?} (cover bytes) in {t:?}"),
+                Err(_) => {
+                    println!("song {n}: NOT DONE in 10 s (the hang)");
+                    return;
+                }
+            }
+        }
+        let mut from = 0usize;
+        loop {
+            let v = v.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut raw = Raw(std::fs::File::open(&v).expect("the volume"));
+                let mut out = vec![0u8; 256 * 1024];
+                let t = std::time::Instant::now();
+                let r = library(&mut raw, 0, from, &mut out);
+                let text = r.map(|n| out[..n].to_vec());
+                let _ = tx.send((t.elapsed(), text));
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok((t, Ok(text))) => {
+                    let lines = text
+                        .split(|&c| c == b'\n')
+                        .filter(|l| !l.is_empty() && l[0] != b'+')
+                        .count();
+                    let next = text
+                        .split(|&c| c == b'\n')
+                        .find_map(|l| l.strip_prefix(b"+"))
+                        .and_then(|w| core::str::from_utf8(w).ok()?.parse::<usize>().ok());
+                    println!("page from {from}: {lines} songs in {t:?}, next {next:?}");
+                    match next {
+                        Some(n) if n > from => from = n,
+                        _ => break,
+                    }
+                }
+                Ok((t, Err(e))) => {
+                    println!("page from {from}: refused ({e}) in {t:?}");
+                    break;
+                }
+                Err(_) => {
+                    println!("page from {from}: NOT DONE in 10 s (the hang)");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// R756 (os-0027's watchdog after the library's first page): the tag
+    /// and length readers over a real folder of songs (`RP_LIB_DIR`), each
+    /// file timed, said by its number and extension only (never its name);
+    /// a file that takes over 5 s is the hang. Ignored without the folder.
+    #[test]
+    #[ignore = "needs RP_LIB_DIR"]
+    fn library_readers_finish_on_a_real_folder() {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(d) else { return };
+            let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            v.sort();
+            for p in v {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"]
+                        .contains(&e.to_ascii_lowercase().as_str())
+                }) {
+                    out.push(p);
+                }
+            }
+        }
+        let Ok(dir) = std::env::var("RP_LIB_DIR") else {
+            return;
+        };
+        let mut files = Vec::new();
+        walk(std::path::Path::new(&dir), &mut files);
+        for (k, f) in files.iter().enumerate() {
+            let ext = f
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let bytes = std::fs::read(f).unwrap_or_default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let size = bytes.len() as u64;
+                let mut read = |o: u64, buf: &mut [u8]| {
+                    let o = o.min(size) as usize;
+                    let n = buf.len().min(bytes.len() - o);
+                    buf[..n].copy_from_slice(&bytes[o..o + n]);
+                    n
+                };
+                let t = std::time::Instant::now();
+                let tags = tags_of(size, &mut read);
+                let t1 = t.elapsed();
+                let secs = secs_of(size, &mut read);
+                let _ = tx.send((t1, t.elapsed(), secs, !tags.title.is_empty()));
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok((t1, t2, secs, titled)) => println!(
+                    "file {k} .{ext}: tags {:?}, all {:?}, {secs} s, titled {titled}",
+                    t1, t2
+                ),
+                Err(_) => {
+                    println!("file {k} .{ext}: NOT DONE in 5 s (the hang)");
+                }
+            }
+        }
+    }
 
     struct Card(Vec<u8>);
 

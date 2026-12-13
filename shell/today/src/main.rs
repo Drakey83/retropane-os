@@ -146,6 +146,7 @@ mod image {
     /// The uploads' channel and the SRAM layout's staging, if both are
     /// free. The DMA takes physical addresses (`devmap::pa`: the 2700G's
     /// and the SRAM's windows move under the kernel's map).
+    #[inline(never)]
     fn upload_stage(vram: &[u8]) -> Option<(Upload, &'static mut [u32])> {
         let dma = rt::take_dma(rp_hal_pxa27x::dma_map::UPLOAD)?;
         let staging = rp_hal_pxa27x::diag::take_sram_range(rp_hal_pxa27x::sram_map::STAGING)?;
@@ -986,6 +987,7 @@ mod image {
     /// ([`RecLive::owed`]): after a frame that waited for its pictures, and
     /// when the shade closes (it restores what it covered without a
     /// frame). Called every pass; a whole frame only while owed.
+    #[inline(never)]
     fn rec_owed(r: &mut Recording, shell: &mut Shell) {
         let Some(live) = r.live.as_mut() else {
             return;
@@ -2320,6 +2322,7 @@ mod image {
     }
 
     /// Page `tab`'s refusals in a row, `f` making the new count of the old.
+    #[inline(never)]
     fn page_refused(tab: u8, f: impl FnOnce(u16) -> u16) -> u16 {
         PAGE_REFUSED.with(|r| {
             let slot = &mut r[usize::from(tab) % 8];
@@ -2484,6 +2487,7 @@ mod image {
     }
 
     /// The layer showing page picture `h` as the shell's view `v` has it.
+    #[inline(never)]
     fn page_state(h: Handle, v: rp_shell::PageView) -> LayerState {
         LayerState {
             src: Source::Picture(h),
@@ -2794,6 +2798,7 @@ mod image {
     /// The layers coloured into `view` in `look` when they are `of`'s and
     /// what is there is another look or another map's (R184, way C); true
     /// if it coloured.
+    #[inline(never)]
     fn recolour(
         of: MapOf,
         look: Option<rp_weather::maplayers::Look>,
@@ -3280,6 +3285,7 @@ mod image {
 
     /// Pack `n`'s table from the card (two reads: the header, then the
     /// table its count names), into `buf`.
+    #[inline(never)]
     fn read_index(
         card: &mut Card,
         start: u32,
@@ -3337,6 +3343,7 @@ mod image {
     /// (the loader attached it; no power or reset line is touched here:
     /// a card the loader didn't attach is left alone), and its first
     /// partition's start.
+    #[inline(never)]
     fn take_cf_card() -> Option<(CfDisk, u32)> {
         let sectors = rp_hal_x51v::cardsink::current()
             .map(|s| s.cf_sectors)
@@ -3435,6 +3442,8 @@ mod image {
     }
 
     static BT: rt::Slot<Bt> = rt::Slot::new();
+    /// The music player's state (R761: off main's frame).
+    static MUSIC_STATE: rt::Slot<Option<Music>> = rt::Slot::new();
 
     /// The OS's own card as Bluetooth's files (`rp_bt::bonds::Keep`): the
     /// sealed bonds and TI's set-up script, through the image's card and
@@ -4044,6 +4053,7 @@ mod image {
 
     /// A file offered (R677) as the open program's note: the sender's
     /// bond name, the file's name cut keeping its end (its extension).
+    #[inline(never)]
     fn bt_offer_note(b: &Bt, a: rp_bt::Addr, len: Option<u32>) -> Option<rp_app::radio::Note> {
         use rp_app::radio::{FILE_NAME, Note};
         let offered = b.svc.offered()?.get();
@@ -4082,6 +4092,7 @@ mod image {
     /// ahead as the headset says it holds (its AVDTP delay report), 150 to
     /// 300 ms, 200 when it says nothing: a pass of the OS's loop that runs
     /// long (an app opening) is then covered from the headset's own store.
+    #[inline(never)]
     fn music_lead(b: &Bt) -> u32 {
         let ms = b
             .svc
@@ -4865,6 +4876,7 @@ mod image {
         }
     }
 
+    #[inline(never)]
     fn music_pass(
         m: &mut Music,
         b: &mut Bt,
@@ -5012,6 +5024,7 @@ mod image {
     /// The device connected now: the service's own link, else a headset
     /// whose sound stream is open (streaming or paused). Every note that
     /// says connected or not takes it from here (R728).
+    #[inline(never)]
     fn bt_linked(b: &Bt) -> Option<rp_bt::Addr> {
         b.svc.connected().map(|c| c.0).or(b
             .svc
@@ -5364,6 +5377,7 @@ mod image {
     /// back as found after; never raised by RetroPane (Dell raises it for
     /// one battery type only, and which type the owner's pack is isn't
     /// confirmed), and never touched unless it is already an output.
+    #[inline(never)]
     fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
         const RATE: u8 = 68;
         let mut g = gpio.borrow_mut();
@@ -5383,6 +5397,7 @@ mod image {
         }
     }
 
+    #[inline(never)]
     fn batt_log(r: crate::osbatt::Reading, fuel: &rp_drv_battmeter::fuel::Fuel, now_ms: u64) {
         let lv = fuel.level().unwrap_or(0);
         if r.docked() {
@@ -5493,6 +5508,7 @@ mod image {
     }
 
     /// A bond's kind as the app names it.
+    #[inline(never)]
     fn radio_kind(k: Option<rp_bt::bonds::Kind>) -> rp_app::radio::Kind {
         use rp_app::radio::Kind as R;
         use rp_bt::bonds::Kind as B;
@@ -5631,6 +5647,7 @@ mod image {
         redraw
     }
 
+    #[inline(never)]
     fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_app::radio::Now {
         use rp_app::radio::{BtNow, Now, WifiNow};
         let bt = match b {
@@ -5790,6 +5807,7 @@ mod image {
     /// A game's run in the run log (os-build.md O4b): how it ended, and
     /// what Game Mode cost (OS timer ticks shown as microseconds).
     #[optimize(size)]
+    #[inline(never)]
     fn log_game(name: &str, o: &rp_kernel_os::Outcome, c: &rp_kernel_os::Costs) {
         use rp_kernel_os::Outcome;
         let us = |t: u32| t / 13 * 4;
@@ -5858,6 +5876,7 @@ mod image {
 
     /// A wallpaper in the run log: `b` built-in, `p` and its number (a
     /// pack's), `o` the user's own.
+    #[inline(never)]
     fn wall_tag(w: rp_app::system::Wallpaper) -> (char, u8) {
         match w {
             rp_app::system::Wallpaper::BuiltIn => ('b', 0),
@@ -5869,6 +5888,7 @@ mod image {
     /// How many of the card's wallpaper pack's files are there (`WPF00`,
     /// `WPF01`, ...: the first gap ends it; at most ten).
     #[optimize(size)]
+    #[inline(never)]
     fn count_walls(card: &mut Card, start: u32) -> u8 {
         rp_hal_x51v::cardsink::settle_sd();
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
@@ -5939,6 +5959,7 @@ mod image {
     /// scratch, idle while a pack is read: the pack's spare bytes shrank
     /// to 4 KB once the games had slots of their own); a game without its
     /// file keeps the generic icon.
+    #[inline(never)]
     fn game_icons(
         card: &mut Card,
         start: u32,
@@ -6045,6 +6066,7 @@ mod image {
 
     /// Whether program `stem`'s first part is on the card (its first
     /// byte read: nothing kept).
+    #[inline(never)]
     fn has_pack(card: &mut Card, start: u32, stem: [u8; 5]) -> bool {
         rp_hal_x51v::cardsink::settle_sd();
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
@@ -6068,6 +6090,7 @@ mod image {
     /// from the first frame; ours records what the screen is made of, and
     /// the wallpaper as the file it came from.
     #[optimize(size)]
+    #[inline(never)]
     fn rec_wallpaper(
         r: &mut Recording,
         card: &mut Option<(Card, u32)>,
@@ -6376,6 +6399,7 @@ mod image {
     /// done: the next part from 0), or `None` once there is no next part
     /// (or no card). Nothing is logged while it reads.
     #[optimize(size)]
+    #[inline(never)]
     fn read_chunk<D: rp_hal_api::BlockDevice>(
         card: &mut D,
         start: u32,
@@ -6435,6 +6459,7 @@ mod image {
     }
 
     /// The next piece of `key`'s kept map ([`rp_today::kept::piece`]).
+    #[inline(never)]
     fn map_chunk(
         card: &mut Card,
         start: u32,
@@ -6568,6 +6593,7 @@ mod image {
     }
 
     /// The free run for `key`'s kept map ([`rp_today::kept::stage`]).
+    #[inline(never)]
     fn map_stage(
         card: &mut Card,
         start: u32,
@@ -6580,6 +6606,7 @@ mod image {
     }
 
     /// A piece of a staged kept map ([`rp_today::kept::stage_piece`]).
+    #[inline(never)]
     fn map_piece(
         card: &mut Card,
         start: u32,
@@ -6593,6 +6620,7 @@ mod image {
 
     /// Links a staged kept map and keeps the folder to its cap
     /// ([`rp_today::kept::commit`]). Nothing is logged while it writes.
+    #[inline(never)]
     fn map_commit(
         card: &mut Card,
         start: u32,
@@ -6607,6 +6635,7 @@ mod image {
 
     /// Sectors of a kept map lying in one run, straight off the card
     /// ([`rp_today::kept::sectors`]).
+    #[inline(never)]
     fn map_sectors(
         card: &mut Card,
         run: rp_fat::Reserved,
@@ -6745,6 +6774,7 @@ mod image {
     }
 
     /// Start of the clock, in local minutes since 1970 (from the build).
+    #[inline(never)]
     fn start_minutes() -> i64 {
         let utc: i64 = env!("RP_TODAY_UTC_MIN").parse().unwrap_or(0);
         let off: i64 = env!("RP_TODAY_OFFSET_MIN").parse().unwrap_or(0);
@@ -6758,6 +6788,7 @@ mod image {
 
     /// Windows Mobile's virtual keys for the D-pad, Home and the program and
     /// Wireless buttons (docs/hw/keypad.md).
+    #[inline(never)]
     fn key_of(vk: u8) -> Option<Key> {
         Some(match vk {
             0x26 => Key::Up,
@@ -7764,13 +7795,20 @@ mod image {
             None => (None, None),
         };
         // The music player (R708): its 39 KB made in its slot.
-        let mut music = QUEUE
+        // Its state (a song's words, cover and samples, ~1.7 KB) in a slot
+        // of its own, not on main's frame (R761: os-0027's two watchdog
+        // resets were the song path overflowing the stack, main's frame
+        // under it).
+        let made = QUEUE
             .put_in(|m| m.write(rp_today::queue::Queue::new()))
             .and_then(|q| {
                 MUSIC
                     .put_in(rp_today::music::Player::make)
                     .map(|p| Music::new(p, q))
             });
+        let Some(music) = MUSIC_STATE.put_with(|| made) else {
+            crash(format_args!("started twice"))
+        };
         // Bluetooth input (R667): up only when a device is bonded.
         let mut bt = bt_start(
             card,
@@ -9685,11 +9723,21 @@ mod image {
                         *card = take_card();
                     }
                     let words = arg.get();
+                    // R761 (os-0027's two watchdog resets, each log ending
+                    // at the last question answered): each question said as
+                    // it starts, a whole line (the card log takes a line once
+                    // it ends), so a hang inside one names it.
+                    let _ = writeln!(
+                        RunLog,
+                        "card files: {} {} asked",
+                        core::str::from_utf8(what).unwrap_or("?"),
+                        core::str::from_utf8(words).unwrap_or("?")
+                    );
                     // Answered outside this function (R749: the loop's own
                     // body had grown past what its code can reach).
                     let answer = card_asked(
                         card,
-                        &mut music,
+                        music,
                         bt.as_deref_mut(),
                         (what, words, len),
                         now_ms as u32,

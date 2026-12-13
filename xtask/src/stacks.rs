@@ -38,6 +38,50 @@ pub const DEPTH_OVER: &[(&str, u32)] = &[
     // the caller's FAT scratch, not a sector on its frame.
 ];
 
+/// Where a passing check leaves the code's key ([`tree_key`]): a kit is
+/// built only from code whose stacks passed (R761: kit os-0027 froze the
+/// X51v twice, the shell's song path at 103% of its stack; CI's stack step
+/// would have refused it, but CI had stopped at an earlier step and the
+/// kit was built anyway).
+pub const STAMP: &str = "target/stacks-pass.txt";
+
+/// The checkout's code as a key: the commit, and a hash of every tracked
+/// file's uncommitted change (FNV-1a; a stamp's match, not a secret).
+///
+/// # Errors
+/// git not run.
+pub fn tree_key(root: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let head = git(&["rev-parse", "HEAD"])?;
+    let diff = git(&["diff", "HEAD"])?;
+    let h = diff.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    Ok(format!("{} uncommitted {h:016x}\n", head.trim()))
+}
+
+/// Whether [`STAMP`] says this checkout's code passed the check.
+#[must_use]
+pub fn passed_here(root: &Path) -> bool {
+    match (tree_key(root), std::fs::read_to_string(root.join(STAMP))) {
+        (Ok(now), Ok(was)) => now == was,
+        _ => false,
+    }
+}
+
 /// An LLVM tool next to `llvm-objcopy` (the toolchain's `llvm-tools`).
 fn tool(name: &str) -> PathBuf {
     let mut p = crate::sdkit::objcopy();

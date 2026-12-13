@@ -624,7 +624,11 @@ impl Grain {
     /// and lifted (`add`, eighths of a level).
     // Kept out of line: its rows are its own frame, not the painter's.
     #[inline(never)]
-    fn row(&mut self, y: usize, mul: &mut [i8; W], add: &mut [i8; W]) {
+    /// `mul` and `add` hold [`Self::width`] columns and a whole [`TILE`]
+    /// at least (Frost makes its tile whole; R761: a thumbnail's are its
+    /// own width, not the screen's, so [`thumb`]'s frame stays under the
+    /// stack rule's 4 KB).
+    fn row(&mut self, y: usize, mul: &mut [i8], add: &mut [i8]) {
         let yi = y as i32;
         let light = self.light;
         let i8of = |v: i32| v.clamp(-127, 127) as i8;
@@ -763,8 +767,8 @@ pub fn thumb(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
     const S: usize = THUMB_STEP;
     const N: usize = THUMB_MAX_W / S + 1;
     let mut grain = Grain::new(b);
-    let mut mul = [0i8; W];
-    let mut add = [0i8; W];
+    let mut mul = [0i8; if THUMB_MAX_W > TILE { THUMB_MAX_W } else { TILE }];
+    let mut add = [0i8; if THUMB_MAX_W > TILE { THUMB_MAX_W } else { TILE }];
     let w = w.clamp(2, THUMB_MAX_W) & !1;
     grain.width = w;
     let n = w.div_ceil(S);

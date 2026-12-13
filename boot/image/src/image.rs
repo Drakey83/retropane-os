@@ -262,10 +262,19 @@ fn report(what: Line, fp: u32) -> ! {
         // Ignored as in `both`.
         let _ = trace_line(&mut uart, &trace);
     }
-    let shown = steps.screen && SCREEN.with(|s| *s).is_some_and(|screen| screen(&both));
+    // R761 (os-0027: two watchdog resets, the card logs ending at the last
+    // line before the hang, no report): the report and its trace into the
+    // run log and onto the cards first, programmed, before the screen (the
+    // step a hang is likeliest to have broken: the 2700G mid-draw), so a
+    // crash that goes on to hang the device keeps its report on the card.
     if steps.report {
         both(&mut devices::RunLog);
         let _ = trace_line(&mut devices::RunLog, &trace);
+        #[cfg(not(feature = "user"))]
+        rp_hal_x51v::cardsink::flush();
+    }
+    let shown = steps.screen && SCREEN.with(|s| *s).is_some_and(|screen| screen(&both));
+    if steps.report {
         if shown && devices::loader_present() {
             rt::delay_us(crate::BOX_HOLD_US);
         }

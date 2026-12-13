@@ -212,6 +212,15 @@ pub fn runner_inputs(root: &Path) -> Result<String, String> {
 
 /// Builds the OS into [`dir`].
 pub fn build(root: &Path) -> Result<(), String> {
+    // No kit from code whose stacks haven't passed (R761): checked now
+    // when this code's check hasn't run (a few minutes; it builds every
+    // image with the compiler's frame sizes).
+    if !crate::stacks::passed_here(root) {
+        eprintln!(
+            "    the stack check hasn't passed on this code: running it first (cargo xtask stacks)"
+        );
+        crate::stack_check().map_err(|e| format!("not packaged: the stack check failed: {e}"))?;
+    }
     crate::appskit::quiet_cross()?;
     let release = crate::arm_release(root);
     if !crate::appskit::built_quiet(&release)? {
