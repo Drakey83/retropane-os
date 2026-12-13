@@ -71,6 +71,20 @@ fn configs_are_read_and_the_refused_refused() {
     // 00101 0111 0010 0100 00010 000
     let he = config(&[0x2B, 0x92, 0x08, 0x00]).unwrap();
     assert_eq!((he.rate, he.channels, he.sbr), (22_050, 2, true));
+    assert_eq!((he.out_rate(), he.frame_len()), (44_100, 2048));
+    // LC 22.05 kHz stereo, then the backward-compatible signal: sync 0x2b7,
+    // type 5, SBR present, extension 44.1 kHz
+    // 00010 0111 0010 000 | 01010110111 00101 1 0100 000
+    let sync = config(&[0x13, 0x90, 0x56, 0xE5, 0xA0]).unwrap();
+    assert_eq!(
+        (sync.rate, sync.sbr, sync.out_rate()),
+        (22_050, true, 44_100)
+    );
+    // the same with SBR's flag clear: plain LC
+    let off = config(&[0x13, 0x90, 0x56, 0xE5, 0x20]).unwrap();
+    assert_eq!((off.rate, off.sbr, off.out_rate()), (22_050, false, 22_050));
+    // a config cut inside the signal is the LC before it
+    assert_eq!(config(&[0x13, 0x90, 0x56]).map(|c| c.sbr), Some(false));
     // Main profile (type 1), 5.1 channels, 960-sample frames: refused
     assert_eq!(config(&[0x0A, 0x10]), None);
     assert_eq!(config(&[0x11, 0xB0]), None);
@@ -92,7 +106,7 @@ fn decode_adts(file: &[u8]) -> (Vec<i16>, Config) {
         }
         d.frame(&mut arena, &file[at + head..at + len])
             .unwrap_or_else(|e| panic!("frame at {at}: {e:?}"));
-        for i in 0..FRAME {
+        for i in 0..d.config().frame_len() {
             for c in 0..usize::from(c.channels) {
                 out.push(d.samples(c)[i]);
             }
@@ -176,11 +190,55 @@ fn every_stream_is_ffmpeg_s_decode() {
         fixture!("rate32"),
         fixture!("rate64"),
         fixture!("rate96"),
+        fixture!("mf44"),
     ] {
         let (ours, cfg) = decode_adts(aac);
+        if let Ok(dir) = std::env::var("RP_AAC_DUMP") {
+            let bytes: Vec<u8> = ours.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(format!("{dir}/{name}.ours.pcm"), bytes).unwrap();
+        }
         let (_, worst, peak) = against(name, &ours, &pcm(want), usize::from(cfg.channels));
         assert!(peak > 1000, "{name}: the reference is silent");
         assert!(worst <= 1, "{name}: {worst} steps from FFmpeg's");
+    }
+}
+
+/// HE-AAC (C120): Windows' encoder's streams, their SBR implicit in ADTS,
+/// decoded at twice the core's rate as FFmpeg decodes them: one 16-bit step
+/// (its gains and noise in floating point, ours in integers) past the first
+/// frame. The first frame, where the encoder's sound starts from silence,
+/// is within 16 (C124: the same frames decoded from a later start, and
+/// every transient grid past it, are within one step).
+#[test]
+fn he_aac_is_ffmpeg_s_decode() {
+    for (name, aac, want) in [
+        fixture!("he44"),
+        fixture!("he44lo"),
+        fixture!("he48"),
+        fixture!("he44tr"),
+        fixture!("he48click"),
+    ] {
+        let (ours, cfg) = decode_adts(aac);
+        if let Ok(dir) = std::env::var("RP_AAC_DUMP") {
+            let bytes: Vec<u8> = ours.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(format!("{dir}/{name}.ours.pcm"), bytes).unwrap();
+        }
+        assert!(cfg.rate <= 24_000, "{name}: the core's rate");
+        let (_, worst, peak) = against(name, &ours, &pcm(want), usize::from(cfg.channels));
+        assert!(peak > 1000, "{name}: the reference is silent");
+        assert!(worst <= 16, "{name}: {worst} steps from FFmpeg's");
+        let want = pcm(want);
+        let first = 2048 * usize::from(cfg.channels);
+        let past = ours[first..]
+            .iter()
+            .zip(&want[first..])
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            past <= 1,
+            "{name}: {past} steps from FFmpeg's past the first frame"
+        );
     }
 }
 
@@ -295,6 +353,46 @@ fn broken_frames_never_panic() {
     }
     d.reset();
     assert_eq!(d.frame(&mut arena, good), Ok(()));
+    // HE-AAC: SBR's payloads damaged with the core's, every frame of a
+    // stream in turn; a payload that reads past its bytes turns SBR off
+    // until its next header, as FFmpeg's decoder does
+    let (_, he, _) = fixture!("he44lo");
+    let (c, _, _) = adts(he).unwrap();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while let Some((_, head, len)) = adts(&he[at..]) {
+        frames.push(&he[at + head..at + len]);
+        at += len;
+    }
+    let mut hd = Box::new(Decoder::new());
+    hd.start(c);
+    for round in 0..4000 {
+        let good = frames[round % frames.len()];
+        let mut f = good.to_vec();
+        match round % 3 {
+            0 => f.truncate(next() as usize % f.len()),
+            1 => {
+                for _ in 0..1 + next() % 8 {
+                    let k = next() as usize % f.len();
+                    f[k] ^= 1 << (next() % 8);
+                }
+            }
+            _ => {
+                // the tail, where the fill element and its SBR payload sit
+                let from = f.len() / 2 + next() as usize % (f.len() / 2);
+                f[from..].iter_mut().for_each(|b| *b = next() as u8);
+            }
+        }
+        if hd.frame(&mut arena, &f).is_err() {
+            assert!(hd.samples(0).iter().all(|&s| s == 0));
+        }
+        assert!(hd.samples(0).len() <= 2048);
+    }
+    // and the stream decodes as FFmpeg's again after a seek
+    hd.reset();
+    for f in &frames {
+        assert_eq!(hd.frame(&mut arena, f), Ok(()));
+    }
     let mut stereo = Box::new(Decoder::new());
     let (_, sa, _) = fixture!("intensity44");
     let (c, head, len) = adts(sa).unwrap();
@@ -494,4 +592,56 @@ fn plain_samples_meter_like_mp3() {
     assert!(b[12] < b[4] / 100, "{b:?}");
     assert_eq!(meter_bands(&[&[0i16; 1152][..]]), [0; 32]);
     assert_eq!(meter_bands(&[&[0i16; 10][..]]), [0; 32], "too short: none");
+}
+
+/// HE-AAC in MP4: the encoder's own config with the explicit signal (object
+/// type 5), its packets walked from the sample tables, decoded as the same
+/// encoder's ADTS frames are.
+#[test]
+fn an_he_m4a_plays_as_its_adts_twin() {
+    let file = include_bytes!("../data/he44.m4a");
+    let (want, _) = decode_adts(include_bytes!("../data/he44.aac"));
+    let stbl: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+    let at = |leaf: &[u8; 4]| {
+        let mut p = stbl.to_vec();
+        p.push(leaf);
+        find_box(file, &p).unwrap()
+    };
+    let cfg = mp4::sample_entry(at(b"stsd").0).expect("an AAC entry");
+    assert!(cfg.sbr, "the explicit signal");
+    assert_eq!(
+        (cfg.rate, cfg.out_rate(), cfg.channels),
+        (22_050, 44_100, 2)
+    );
+    let (stsz, _) = at(b"stsz");
+    let (_, count, e) = mp4::sizes(stsz).unwrap();
+    let (stco, _) = at(b"stco");
+    let (chunks, ce) = mp4::table(stco).unwrap();
+    let (stsc, _) = at(b"stsc");
+    let (runs, se) = mp4::table(stsc).unwrap();
+    let be = |b: &[u8], k: usize| u32::from_be_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]) as usize;
+    let mut d = Box::new(Decoder::new());
+    let mut arena = vec![0i32; ARENA];
+    d.start(cfg);
+    let mut out = Vec::new();
+    let (mut i, mut run) = (0usize, 0usize);
+    for c in 0..chunks as usize {
+        while run + 1 < runs as usize && be(stsc, se + (run + 1) * 12) - 1 <= c {
+            run += 1;
+        }
+        let mut off = be(stco, ce + c * 4);
+        for _ in 0..be(stsc, se + run * 12 + 4) {
+            let n = be(stsz, e + i * 4);
+            d.frame(&mut arena, &file[off..off + n]).unwrap();
+            assert_eq!(d.samples(0).len(), 2048);
+            for k in 0..2048 {
+                out.push(d.samples(0)[k]);
+                out.push(d.samples(1)[k]);
+            }
+            off += n;
+            i += 1;
+        }
+    }
+    assert_eq!(i, count as usize);
+    assert_eq!(out, want);
 }

@@ -224,6 +224,9 @@ struct Wav {
 /// 32 kHz is 1,441 bytes): the window's tail kept when no frame is found.
 const TAIL: usize = 1448;
 
+// AAC's arena (the core's and SBR's) is lent from FLAC's block, both rows
+const _: () = assert!(rp_aac::ARENA <= 2 * rp_flac::MAX_BLOCK);
+
 /// A song being played.
 pub struct Player {
     dec: Decoder,
@@ -1168,7 +1171,7 @@ impl Player {
                             let alac = mp4::alac_cookie(b).and_then(|c| rp_alac::Config::parse(&c));
                             match (mp4::sample_entry(b), alac) {
                                 (Some(cfg), _) => {
-                                    (m.cfg, m.alac, m.frame) = (cfg, false, rp_aac::FRAME as u32);
+                                    (m.cfg, m.alac, m.frame) = (cfg, false, cfg.frame_len() as u32);
                                     m.found |= FOUND_STSD;
                                 }
                                 // Apple Lossless (R759): its own config's
@@ -1224,7 +1227,8 @@ impl Player {
             if !m.alac {
                 self.aac.start(m.cfg);
             }
-            let rate = u64::from(m.cfg.rate);
+            // the player's samples: HE-AAC's at its output rate
+            let rate = u64::from(if m.alac { m.cfg.rate } else { m.cfg.out_rate() });
             let media = u64::from(m.media_scale.max(1));
             let whole = u64::from(m.count) * u64::from(m.frame);
             (m.skip, m.end) = match m.edit {
@@ -1329,13 +1333,20 @@ impl Player {
         }
         let frame = u64::from(self.m4a.frame);
         loop {
-            // an ALAC packet's samples, 1152 at a time
+            // a packet's samples, 1152 at a time (ALAC's up to 4096 and
+            // more, HE-AAC's 2048)
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
-                self.alac.out16(&self.block, self.fpos, &mut self.pcm, n);
+                let rate = if self.m4a.alac {
+                    self.alac.out16(&self.block, self.fpos, &mut self.pcm, n);
+                    self.m4a.cfg.rate
+                } else {
+                    self.aac_out(n);
+                    self.aac.config().out_rate()
+                };
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
-                self.took(usize::from(self.m4a.cfg.channels), self.m4a.cfg.rate);
+                self.took(usize::from(self.m4a.cfg.channels), rate);
                 return true;
             }
             if self.ended || self.m4a.sample >= self.m4a.count {
@@ -1384,10 +1395,19 @@ impl Player {
                 self.alac.frame(&mut self.block, &self.win[i..i + n])
             } else {
                 self.aac
-                    .frame(&mut self.block[0], &self.win[i..i + n])
-                    .map(|()| rp_aac::FRAME)
+                    .frame(self.block.as_flattened_mut(), &self.win[i..i + n])
+                    .map(|()| self.aac.config().frame_len())
                     .map_err(|_| rp_alac::Bad::Broken)
             };
+            // SBR found in a stream its config called LC (implicit, as a
+            // copy from ADTS keeps it): its frames twice as long from the
+            // first, the edit's places (the core's samples) with them
+            if !m.alac && made.is_ok() && self.aac.config().frame_len() as u32 > m.frame {
+                let mm = &mut self.m4a;
+                (mm.skip, mm.end, mm.pos) = (2 * mm.skip, 2 * mm.end, 2 * mm.pos);
+                mm.frame *= 2;
+            }
+            let frame = u64::from(self.m4a.frame);
             // a frame not made is counted and heard as its length of
             // silence's place passed (ALAC's samples zeroed)
             let got = match made {
@@ -1421,17 +1441,7 @@ impl Player {
                 }
                 continue;
             }
-            if m.alac {
-                (self.fpos, self.flen) = (from, to);
-                continue;
-            }
-            let channels = usize::from(self.m4a.cfg.channels);
-            for c in 0..channels {
-                self.pcm[c][..rp_aac::FRAME].copy_from_slice(self.aac.samples(c));
-            }
-            (self.made, self.given) = (to, from);
-            self.took(channels, self.m4a.cfg.rate);
-            return true;
+            (self.fpos, self.flen) = (from, to);
         }
     }
 
@@ -1997,6 +2007,16 @@ impl Player {
     #[inline(never)]
     fn adts_frame(&mut self) -> bool {
         loop {
+            // the last frame's samples, 1152 at a time (HE-AAC's 2048)
+            if self.fpos < self.flen {
+                let n = (self.flen - self.fpos).min(1152);
+                self.aac_out(n);
+                self.fpos += n;
+                (self.made, self.given) = (n, 0);
+                let cfg = self.aac.config();
+                self.took(usize::from(cfg.channels), cfg.out_rate());
+                return true;
+            }
             let all_read = self.next >= self.size;
             let b = &self.win[self.at..self.have];
             if b.len() < 9 {
@@ -2023,7 +2043,9 @@ impl Player {
             if self.rate == 0 {
                 self.aac.start(cfg);
                 self.bitrate = (len as u32 * 8 * cfg.rate) / rp_aac::FRAME as u32;
-            } else if cfg.rate != self.rate || cfg.channels != self.aac.config().channels {
+            } else if cfg.rate != self.aac.config().rate
+                || cfg.channels != self.aac.config().channels
+            {
                 // a false sync in the music: passed by
                 self.at += 1;
                 self.skipped += 1;
@@ -2033,18 +2055,24 @@ impl Player {
             self.at += len;
             if self
                 .aac
-                .frame(&mut self.block[0], &self.win[start + head..start + len])
+                .frame(
+                    self.block.as_flattened_mut(),
+                    &self.win[start + head..start + len],
+                )
                 .is_err()
             {
                 self.skipped += 1;
             }
-            let channels = usize::from(cfg.channels);
-            for c in 0..channels {
-                self.pcm[c][..rp_aac::FRAME].copy_from_slice(self.aac.samples(c));
-            }
-            (self.made, self.given) = (rp_aac::FRAME, 0);
-            self.took(channels, cfg.rate);
-            return true;
+            (self.fpos, self.flen) = (0, self.aac.config().frame_len());
+        }
+    }
+
+    /// The AAC decoder's next `n` samples a channel from `fpos` into the
+    /// player's frame (the decoder keeps its whole frame: 1024, or 2048
+    /// with SBR).
+    fn aac_out(&mut self, n: usize) {
+        for c in 0..usize::from(self.aac.config().channels).clamp(1, 2) {
+            self.pcm[c][..n].copy_from_slice(&self.aac.samples(c)[self.fpos..self.fpos + n]);
         }
     }
 
@@ -2221,6 +2249,13 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    /// A player on the heap: several held by value in one test's frame,
+    /// with their copies as they returned, outgrew the test thread's stack
+    /// once HE-AAC's state was in the AAC decoder.
+    fn boxed() -> std::boxed::Box<Player> {
+        std::boxed::Box::new(Player::new())
+    }
+
     #[test]
     fn the_pace_is_exact_and_never_bursts() {
         let mut p = Pace::new(44_100, 4410, 1000);
@@ -2303,8 +2338,8 @@ mod tests {
 
     /// `file` played through a player fed `piece` bytes a read and asked
     /// for `ask` pairs a time, as a loop would.
-    fn played(file: &[u8], piece: usize, ask: usize) -> (Vec<i16>, Player) {
-        let mut p = Player::new();
+    fn played(file: &[u8], piece: usize, ask: usize) -> (Vec<i16>, std::boxed::Box<Player>) {
+        let mut p = boxed();
         p.open(file.len() as u64);
         let mut out = Vec::new();
         let mut buf = std::vec![0i16; ask * 2];
@@ -2430,7 +2465,7 @@ mod tests {
                 1000,
             ),
         ] {
-            let mut p = Player::new();
+            let mut p = boxed();
             p.open(file.len() as u64);
             let feed = |p: &mut Player| {
                 if let Some((at, room)) = p.wants() {
@@ -2557,7 +2592,7 @@ mod tests {
         file.extend_from_slice(&[6, (pic >> 16) as u8, (pic >> 8) as u8, pic as u8]);
         file.extend(std::iter::repeat_n(0xFF, pic));
         file.extend_from_slice(&src[rp_flac::HEAD..]);
-        let mut p = Player::new();
+        let mut p = boxed();
         p.open(file.len() as u64);
         let mut asked = Vec::new();
         let mut buf = [0i16; 512];
@@ -2596,7 +2631,7 @@ mod tests {
             *b = ((tag >> (7 * (3 - i))) & 0x7F) as u8;
         }
         file.extend_from_slice(SONG);
-        let mut p = Player::new();
+        let mut p = boxed();
         p.open(file.len() as u64);
         let (first, room) = p.wants().expect("the start");
         assert_eq!(first, 0);
@@ -2625,7 +2660,7 @@ mod tests {
         let (got, _) = played(&[0x55; 20_000], 4096, 128);
         assert!(got.is_empty());
         // The card stops giving bytes mid-song: the song ends there.
-        let mut p = Player::new();
+        let mut p = boxed();
         p.open(SONG.len() as u64);
         let (_, room) = p.wants().unwrap();
         let n = room.len();
@@ -2687,6 +2722,40 @@ mod tests {
                 let worst = got
                     .iter()
                     .zip(&want)
+                    .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                    .max()
+                    .unwrap();
+                assert!(worst <= 1, "{name} {piece}: {worst} steps from FFmpeg's");
+            }
+        }
+    }
+
+    /// HE-AAC (C120): raw ADTS (SBR implicit, its header the core's 22.05
+    /// kHz) and M4A (the encoder's explicit signal) play at 44.1 kHz,
+    /// 2048 samples a frame served in pieces, as FFmpeg decodes them: one
+    /// step past the first frame, as rp-aac's own test holds them.
+    #[test]
+    fn he_aac_plays_ffmpeg_s_decode() {
+        let want = pcm16(include_bytes!("../../../kernel/aac/data/he44.pcm"));
+        for (name, file, kind) in [
+            (
+                "adts",
+                &include_bytes!("../../../kernel/aac/data/he44.aac")[..],
+                Kind::Adts,
+            ),
+            (
+                "m4a",
+                &include_bytes!("../../../kernel/aac/data/he44.m4a")[..],
+                Kind::M4a,
+            ),
+        ] {
+            for (piece, ask) in [(97, 300), (CHUNK, 1152), (WINDOW, 64)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (kind, 44_100), "{name}");
+                assert_eq!(got.len(), want.len(), "{name} {piece}");
+                let worst = got[4096..]
+                    .iter()
+                    .zip(&want[4096..])
                     .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
                     .max()
                     .unwrap();
@@ -2771,7 +2840,7 @@ mod tests {
         let file = &include_bytes!("../../../kernel/alac/data/alac16-stereo.m4a")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [0, 333, 500, 900] {
-            let mut p = Player::new();
+            let mut p = boxed();
             p.open(file.len() as u64);
             let mut buf = std::vec![0i16; 2 * 256];
             let feed = |p: &mut Player| {
@@ -2902,7 +2971,7 @@ mod tests {
         let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [500, 120, 900] {
-            let mut p = Player::new();
+            let mut p = boxed();
             p.open(file.len() as u64);
             let mut buf = std::vec![0i16; 2 * 256];
             let feed = |p: &mut Player| {
@@ -3060,7 +3129,7 @@ mod tests {
         let file = &include_bytes!("../../../kernel/opus/data/long48.opus")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [500, 120, 900] {
-            let mut p = Player::new();
+            let mut p = boxed();
             p.open(file.len() as u64);
             let mut buf = std::vec![0i16; 2 * 256];
             let feed = |p: &mut Player| {
@@ -3116,7 +3185,7 @@ mod tests {
     fn an_m4a_seek_lands_at_its_part() {
         let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];
         let (whole_song, _) = played(file, 4096, 1024);
-        let mut p = Player::new();
+        let mut p = boxed();
         p.open(file.len() as u64);
         let mut buf = std::vec![0i16; 2 * 256];
         let feed = |p: &mut Player| {

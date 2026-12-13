@@ -1202,8 +1202,16 @@ pub const BUDGETS: &[Budget] = &[
         // length); 2,024,468 B measured (+8.5 KB). 1984 KiB the same
         // night (R760, Claude's call): Ogg songs' covers (the comment
         // packet walked page by page, base64 decoded straight from it a
-        // piece at a time); 2,030,776 B measured (+6.3 KB).
-        max_load: 1984 * 1024,
+        // piece at a time); 2,030,776 B measured (+6.3 KB). 2044 KiB the
+        // same night (C120, R758, Claude's call, the owner's delegation
+        // 2026-11-30): HE-AAC, SBR in rp-aac (the QMF banks, the HF
+        // generator's LPC, the envelope, noise and sinusoid adjustment in
+        // integers; 33.5 KB measured by building with its entry points
+        // stubbed, its stages kept out of line, 2 KB less than inlined),
+        // the core's explicit and implicit signals, the 64-bit TNS, the
+        // player's 2048-sample frames served in pieces from the decoder;
+        // 2,092,008 B measured (+61.2 KB).
+        max_load: 2044 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1350,8 +1358,13 @@ pub const BUDGETS: &[Budget] = &[
         // 597 KiB on 2026-12-13 (R758, Claude's call): Vorbis' decoder
         // (its books', floors', residues' and mappings' places, the floor
         // posts, 1.4 KB) and the Ogg state; the setup, tables and every
-        // buffer in FLAC's block; 610,456 B measured.
-        max_zero: 597 * 1024,
+        // buffer in FLAC's block; 610,456 B measured. 608 KiB the same
+        // night (C120, R758, Claude's call): HE-AAC's state that lives
+        // from frame to frame (each channel's envelopes, noise floors and
+        // grid, the band tables) and the decoder's frame of samples, 2048
+        // a channel; the filter banks' history and every work buffer in
+        // FLAC's block with the core's; 622,488 B measured (+12 KB).
+        max_zero: 608 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

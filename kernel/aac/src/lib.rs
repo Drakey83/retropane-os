@@ -35,6 +35,10 @@
 #[allow(clippy::all, clippy::pedantic)]
 mod tables;
 
+mod sbr;
+#[allow(clippy::all, clippy::pedantic)]
+mod sbr_tables;
+
 pub mod mp4;
 
 use tables::{
@@ -63,8 +67,23 @@ pub struct Config {
     pub rate: u32,
     /// Channels: 1 or 2.
     pub channels: u8,
-    /// The stream carries SBR (HE-AAC): played by its core.
+    /// The stream carries SBR (HE-AAC): its top octave rebuilt, the
+    /// output at twice the core's rate.
     pub sbr: bool,
+}
+
+impl Config {
+    /// The output's rate: twice the core's with SBR.
+    #[must_use]
+    pub const fn out_rate(&self) -> u32 {
+        if self.sbr { 2 * self.rate } else { self.rate }
+    }
+
+    /// The output's samples a frame: 2,048 with SBR.
+    #[must_use]
+    pub const fn frame_len(&self) -> usize {
+        if self.sbr { 2 * FRAME } else { FRAME }
+    }
 }
 
 /// MP4's AudioSpecificConfig (`esds`' DecoderSpecificInfo), or `None` for a
@@ -102,11 +121,21 @@ pub fn config(asc: &[u8]) -> Option<Config> {
     if ot != 2 || !(1..=2).contains(&channels) {
         return None;
     }
-    // GASpecificConfig: 1,024-sample frames, no core coder
+    // GASpecificConfig: 1,024-sample frames, no core coder, no extension
     let short_frames = r.read(1).ok()?;
     let core = r.read(1).ok()?;
-    if short_frames != 0 || core != 0 {
+    let ext = r.read(1).ok()?;
+    if short_frames != 0 || core != 0 || ext != 0 {
         return None;
+    }
+    // the backward-compatible signal: the sync word 0x2b7 after the
+    // config, then SBR's object type, its flag and its rate
+    if !sbr
+        && r.read(11).ok() == Some(0x2b7)
+        && object(&mut r) == Some(5)
+        && r.read(1).ok() == Some(1)
+    {
+        sbr = rate(&mut r).is_some();
     }
     Some(Config {
         rate_index,
@@ -236,7 +265,10 @@ struct Chan {
 /// (made by `rp-mdct` at a stream's first frame, not carried in the
 /// image). The player lends FLAC's block (R758: the codecs' memory is the
 /// larger's, not the sum).
-pub const ARENA: usize = 9 * FRAME + TABLES;
+pub const ARENA: usize = CORE + sbr::WORDS;
+
+/// The core's words (SBR's follow).
+const CORE: usize = 9 * FRAME + TABLES;
 
 /// The tables' words: the long and short twiddles, the 512-point roots.
 const TABLES: usize = 1024 + 128 + 512;
@@ -250,6 +282,7 @@ struct Work<'a> {
     imdct: &'a mut [i32],
     out: &'a mut [i32],
     tables: &'a mut [i32],
+    sbr: &'a mut [i32],
 }
 
 impl<'a> Work<'a> {
@@ -260,12 +293,14 @@ impl<'a> Work<'a> {
         let (o1, a) = a.split_at_mut(FRAME);
         let (imdct, a) = a.split_at_mut(3 * FRAME);
         let (out, a) = a.split_at_mut(2 * FRAME);
+        let (tables, a) = a.split_at_mut(TABLES);
         Self {
             spec: [s0, s1],
             overlap: [o0, o1],
             imdct,
             out,
-            tables: &mut a[..TABLES],
+            tables,
+            sbr: &mut a[..sbr::WORDS],
         }
     }
 }
@@ -284,8 +319,14 @@ pub struct Decoder {
     /// state (a paired noise band repeats it on the right).
     seed: u32,
     noise_seed: [[u32; BANDS]; 8],
-    /// The frame's samples.
-    pcm: [[i16; FRAME]; MAX_CH],
+    /// HE-AAC's band replication.
+    sbr: sbr::Sbr,
+    /// The first frame since the start: an LC stream at 24 kHz or below
+    /// that carries SBR there without saying so (ADTS always, some MP4s)
+    /// turns it on.
+    probe: bool,
+    /// The frame's samples (2,048 a channel with SBR).
+    pcm: [[i16; 2 * FRAME]; MAX_CH],
     channels: usize,
     /// The frame's loudness in 32 equal slices of its spectrum (every
     /// channel and window): the player's meters, from numbers the decoder
@@ -321,7 +362,9 @@ impl Decoder {
             fresh: true,
             seed: 0x1F2E_3D4C,
             noise_seed: [[0; BANDS]; 8],
-            pcm: [[0; FRAME]; MAX_CH],
+            sbr: sbr::Sbr::NEW,
+            probe: true,
+            pcm: [[0; 2 * FRAME]; MAX_CH],
             channels: 0,
             bands: [0; 32],
         }
@@ -341,7 +384,9 @@ impl Decoder {
             fresh: true,
             seed: 0x1F2E_3D4C,
             noise_seed: [[0; BANDS]; 8],
-            pcm: @each [0; FRAME],
+            sbr: @with sbr::Sbr::make,
+            probe: true,
+            pcm: @each [0; 2 * FRAME],
             channels: 0,
             bands: [0; 32],
         })
@@ -350,6 +395,8 @@ impl Decoder {
     /// The stream's config; the overlap and window state start again.
     pub fn start(&mut self, cfg: Config) {
         self.cfg = cfg;
+        self.sbr.start(cfg.out_rate().max(2 * cfg.rate));
+        self.probe = true;
         self.reset();
     }
 
@@ -358,11 +405,13 @@ impl Decoder {
         for c in &mut self.ch {
             c.prev_shape = 0;
         }
+        self.sbr.reset();
         self.fresh = true;
         self.channels = 0;
     }
 
-    /// The stream's config.
+    /// The stream's config (an implicit SBR stream's `sbr` set at its
+    /// first frame).
     #[must_use]
     pub const fn config(&self) -> &Config {
         &self.cfg
@@ -382,10 +431,11 @@ impl Decoder {
         self.bands
     }
 
-    /// The last frame's samples, channel `c` (mono's on channel 0).
+    /// The last frame's samples, channel `c` (mono's on channel 0): the
+    /// config's [`frame_len`](Config::frame_len).
     #[must_use]
-    pub fn samples(&self, c: usize) -> &[i16; FRAME] {
-        &self.pcm[c.min(MAX_CH - 1)]
+    pub fn samples(&self, c: usize) -> &[i16] {
+        &self.pcm[c.min(MAX_CH - 1)][..self.cfg.frame_len()]
     }
 
     /// Decodes one raw data block (an MP4 sample or an ADTS frame's
@@ -406,6 +456,7 @@ impl Decoder {
             make_tables(w.tables);
         }
         let got = self.block(&mut w, b);
+        self.sbr.end();
         if got.is_err() {
             for c in &mut self.pcm {
                 c.fill(0);
@@ -422,6 +473,7 @@ impl Decoder {
     fn block(&mut self, w: &mut Work, b: &[u8]) -> Result<(), Bad> {
         let mut r = Bits::new(b);
         let mut done = 0usize;
+        let mut sbr_seen = false;
         loop {
             let id = r.read(3)?;
             match id {
@@ -458,11 +510,28 @@ impl Decoder {
                     }
                     r.skip(n * 8)?;
                 }
-                // fill (SBR's payload among them): stepped over
+                // fill: SBR's payload for the element before it, the rest
+                // stepped over
                 6 => {
                     let mut n = r.read(4)?;
                     if n == 15 {
-                        n += r.read(8)?.wrapping_sub(1);
+                        // the escape: 15 + esc_count - 1 bytes (14 at a
+                        // count of 0, which wrapped before)
+                        n = 14 + r.read(8)?;
+                    }
+                    if n > 0 && done > 0 {
+                        let mut e = r.clone();
+                        let kind = e.read(4)?;
+                        if kind == 13 || kind == 14 {
+                            if !self.cfg.sbr && self.probe && self.cfg.rate <= 24_000 {
+                                self.cfg.sbr = true;
+                                self.sbr.start(2 * self.cfg.rate);
+                            }
+                            if self.cfg.sbr {
+                                self.sbr.extension(&mut e, kind == 14, (done - 1) as u8, n);
+                                sbr_seen = true;
+                            }
+                        }
                     }
                     r.skip(n * 8)?;
                 }
@@ -476,10 +545,25 @@ impl Decoder {
             return Err(Bad::Broken);
         }
         self.bands = [0; 32];
+        let sbr = self.cfg.sbr;
+        let elem = (done - 1) as u8;
+        if sbr {
+            if !sbr_seen {
+                self.sbr.repeat(elem);
+            }
+            self.sbr.begin(w.sbr, elem);
+        }
         for c in 0..done {
             self.tns(w, c);
-            self.synth(w, c);
+            self.synth(w, c, sbr);
+            if sbr {
+                self.sbr.apply(w.sbr, c, w.out, &mut self.pcm[c]);
+            }
         }
+        if self.cfg.channels == 1 {
+            self.pcm[1] = self.pcm[0];
+        }
+        self.probe = false;
         self.channels = done;
         Ok(())
     }
@@ -491,7 +575,7 @@ impl Decoder {
         let common = r.read(1)? != 0;
         let mut ms_mode = 0;
         if common {
-            ics_info(r, &mut self.ch[0].ics)?;
+            ics_info(r, &mut self.ch[0].ics, self.cfg.rate_index)?;
             self.ch[1].ics.seq = self.ch[0].ics.seq;
             self.ch[1].ics.shape = self.ch[0].ics.shape;
             self.ch[1].ics.max_sfb = self.ch[0].ics.max_sfb;
@@ -535,12 +619,9 @@ impl Decoder {
         let gain = r.read(8)? as i32;
         let ch = &mut self.ch[c];
         if !common {
-            ics_info(r, &mut ch.ics)?;
+            ics_info(r, &mut ch.ics, self.cfg.rate_index)?;
         }
         let edges = Edges::of(self.cfg.rate_index, ch.ics.short());
-        if usize::from(ch.ics.max_sfb) > edges.n {
-            return Err(Bad::Broken);
-        }
         sections(r, &mut ch.ics)?;
         scale_factors(r, &mut ch.ics, gain)?;
         // pulses (long windows only)
@@ -782,7 +863,7 @@ impl Decoder {
     /// all-pole filter over its bands (upward or downward).
     #[inline(never)]
     fn tns(&mut self, wk: &mut Work, c: usize) {
-        let ch = &self.ch[c];
+        let ch = &mut self.ch[c];
         let short = ch.ics.short();
         let edges = Edges::of(self.cfg.rate_index, short);
         let top_band = usize::from(if short {
@@ -792,6 +873,22 @@ impl Decoder {
         });
         let mmm = top_band.min(usize::from(ch.ics.max_sfb));
         let windows = if short { 8 } else { 1 };
+        if !(0..windows).any(|w| {
+            ch.ics.tns[w][..usize::from(ch.ics.n_filt[w])]
+                .iter()
+                .any(|f| f.order > 0)
+        }) {
+            return;
+        }
+        // The spectrum in 64 bits in the IMDCT's work (idle until the
+        // IMDCT): an all-pole filter's gain has no bound (Windows' encoder
+        // writes two of order 5 to 7 on a tone that lift it past the
+        // spectrum's 28 bits), so its outputs are kept whole and the
+        // channel's exponent moved after, only as far as they need.
+        let wide = &mut wk.imdct[..2 * FRAME];
+        for (i, &v) in wk.spec[c].iter().enumerate() {
+            put_wide(wide, i, i64::from(v));
+        }
         for w in 0..windows {
             let mut bottom = edges.n;
             for f in &ch.ics.tns[w][..usize::from(ch.ics.n_filt[w])] {
@@ -810,7 +907,11 @@ impl Decoder {
                     } else {
                         TNS_COEF_4[raw as usize]
                     };
-                    let r = -(i64::from(k) >> 7); // Q31 to Q24
+                    // the reflection coefficient itself (Q31 to Q24): the
+                    // standard's a(m) = parcor(m - 1) (C123: the sign was
+                    // turned until Windows' encoder's streams, the first
+                    // fixtures with long-window TNS, showed it)
+                    let r = i64::from(k) >> 7;
                     lpc[i] = r;
                     for j in 0..(i + 1) >> 1 {
                         let (fw, bw) = (lpc[j], lpc[i - 1 - j]);
@@ -825,24 +926,36 @@ impl Decoder {
                 }
                 let base = w * 128;
                 let size = end - start;
-                let s = &mut wk.spec[c][base..base + if short { 128 } else { FRAME }];
+                let f_down = f.down;
                 for m in 0..size {
-                    let at = if f.down { end - 1 - m } else { start + m };
-                    let mut acc = i64::from(s[at]) << 24;
+                    let at = base + if f_down { end - 1 - m } else { start + m };
+                    let mut acc = i128::from(get_wide(wide, at)) << 24;
                     for i in 1..=m.min(order) {
-                        let from = if f.down { at + i } else { at - i };
-                        acc -= i64::from(s[from]) * lpc[i - 1];
+                        let from = if f_down { at + i } else { at - i };
+                        acc -= i128::from(get_wide(wide, from)) * i128::from(lpc[i - 1]);
                     }
-                    s[at] = (acc >> 24).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                    let v = (acc >> 24).clamp(i128::from(i64::MIN >> 1), i128::from(i64::MAX >> 1));
+                    put_wide(wide, at, v as i64);
                 }
             }
         }
+        let peak = (0..FRAME).fold(0u64, |p, i| p.max(get_wide(wide, i).unsigned_abs()));
+        let shift = (64 - peak.leading_zeros() as i32 - 28).max(0);
+        for (i, v) in wk.spec[c].iter_mut().enumerate() {
+            let x = get_wide(wide, i);
+            *v = if shift == 0 {
+                x as i32
+            } else {
+                ((x + (1 << (shift - 1))) >> shift) as i32
+            };
+        }
+        ch.exp += shift;
     }
 
     /// Channel `c`'s spectrum to its samples: the IMDCT (one long or eight
     /// short), the windows, and the overlap with the last frame.
     #[inline(never)]
-    fn synth(&mut self, wk: &mut Work, c: usize) {
+    fn synth(&mut self, wk: &mut Work, c: usize, sbr: bool) {
         let ch = &mut self.ch[c];
         let spec = &*wk.spec[c];
         // the meters: each slice's sizes, a long window's 32 values or a
@@ -900,16 +1013,29 @@ impl Decoder {
                 };
             }
         }
+        // the core's samples: to 16 bits, or kept in PCM x 256 in `out`
+        // for SBR (the overlap taken from the second half first)
         for n in 0..FRAME {
             let v = out[n].saturating_add(wk.overlap[c][n]);
-            self.pcm[c][n] = ((v + 128) >> 8).clamp(-32_768, 32_767) as i16;
+            if sbr {
+                out[n] = v;
+            } else {
+                self.pcm[c][n] = ((v + 128) >> 8).clamp(-32_768, 32_767) as i16;
+            }
         }
         wk.overlap[c].copy_from_slice(&out[FRAME..]);
         ch.prev_shape = shape;
-        if self.cfg.channels == 1 {
-            self.pcm[1] = self.pcm[0];
-        }
     }
+}
+
+/// A 64-bit value in two words of an `i32` work area.
+fn put_wide(a: &mut [i32], i: usize, v: i64) {
+    a[2 * i] = v as i32;
+    a[2 * i + 1] = (v >> 32) as i32;
+}
+
+fn get_wide(a: &[i32], i: usize) -> i64 {
+    i64::from(a[2 * i] as u32) | (i64::from(a[2 * i + 1]) << 32)
 }
 
 /// Meter slices for plain samples (R758: FLAC's and WAV's frames, which
@@ -1092,9 +1218,11 @@ fn each_band(ics: &Ics, edges: &Edges, mut f: impl FnMut(usize, usize, usize, us
     }
 }
 
-/// The stream info: window sequence and shape, bands, grouping.
+/// The stream info: window sequence and shape, bands, grouping. A band
+/// count past the rate's table is refused here, before anything (a pair's
+/// M/S flags, the sections) is read by it.
 #[inline(never)]
-fn ics_info(r: &mut Bits, ics: &mut Ics) -> Result<(), Bad> {
+fn ics_info(r: &mut Bits, ics: &mut Ics, rate_index: u8) -> Result<(), Bad> {
     if r.read(1)? != 0 {
         return Err(Bad::Broken);
     }
@@ -1122,6 +1250,9 @@ fn ics_info(r: &mut Bits, ics: &mut Ics) -> Result<(), Bad> {
         }
         ics.groups = 1;
         ics.group_len = [1, 0, 0, 0, 0, 0, 0, 0];
+    }
+    if usize::from(ics.max_sfb) > Edges::of(rate_index, ics.short()).n {
+        return Err(Bad::Broken);
     }
     Ok(())
 }
@@ -1329,6 +1460,7 @@ const METER_WINDOW: [i32; 64] = {
 };
 
 /// A big-endian bit reader over a frame's bytes, a 64-bit cache.
+#[derive(Clone)]
 struct Bits<'a> {
     b: &'a [u8],
     at: usize,
@@ -1399,6 +1531,11 @@ impl<'a> Bits<'a> {
         self.cache = if k == 64 { 0 } else { self.cache << k };
         self.n -= k;
         Ok(v)
+    }
+
+    /// Bits taken so far.
+    const fn used(&self) -> usize {
+        self.at * 8 - self.n as usize
     }
 
     fn align(&mut self) {
