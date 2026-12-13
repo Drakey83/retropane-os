@@ -81,3 +81,28 @@ METADATA_BLOCK_PICTURE).
 4. M4A/AAC-LC; then Ogg Vorbis; then Opus.
 5. WMA converted on copy (R719, built: `tools/music/wma_to_flac.py`).
 6. Each on the device: CPU share at our clock, beside WM's for MP3.
+
+## Measured on the X51v (step 6, 2026-12-13)
+
+The probe's codec bench (`boot/suite/src/codecs.rs`, run by `rp-probe`,
+log `local/runs/probe-codecs.txt`): each committed fixture decoded whole,
+the containers walked as the player walks them, its PCM hash checked
+against the PC's (every codec matched once AAC's per-stream seed was fixed,
+11522aa9), timed at 624 MHz. The share is decode time over the music's own
+length:
+
+| Codec (fixture) | Share at 624 MHz | At 208 MHz (upper bound) |
+|---|---|---|
+| FLAC 48 kHz stereo | 2.1% | 6% |
+| MP3 128 kbit/s | 8.5% | 25% |
+| Opus SILK 24 kbit/s | 11% | 33% |
+| AAC-LC 44.1 kHz | 17% | 51% |
+| Vorbis q3 | 17% | 51% |
+| Opus CELT 128 kbit/s | 27% | 81% |
+| Opus hybrid 32 kbit/s | 28% | 83% |
+| HE-AAC 44.1 kHz | 44% | 132% |
+
+What it decided: the standby face's 208 MHz clock holds only while no song
+is playing, or the song is MP3, FLAC or WAV (`Player::light`); every other
+codec keeps turbo on standby (11522aa9). WM's own MP3 share beside ours is
+still to measure (its player on the same song, R758).
