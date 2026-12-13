@@ -22,6 +22,7 @@
 //!   is passed by.
 
 use rp_mp3::{Decoder, find_frame, id3v2_len};
+use rp_audio::resample::{MAX_TAPS, OUT, Ratio};
 
 /// The file's bytes held: a 320 kbit/s frame is 1,045 bytes at most, so
 /// this is at least seven frames, a quarter second at the highest rate
@@ -55,7 +56,26 @@ pub struct Player {
     /// Frames the decoder could not make (the stream's first, bad data).
     skipped: u32,
     ended: bool,
+    /// Any rate but 44.1 kHz: its conversion (R758; the mixer's measured
+    /// windowed sinc, `rp_audio::resample`, so a song sounds the same on
+    /// the speaker and a headset).
+    conv: Option<Ratio>,
+    /// The source frames the filter reads around the instant, a ring.
+    hist: [[i16; 2]; HIST],
+    /// Source frames put in the ring, and output frames made, since the
+    /// song's start.
+    pushed: u64,
+    out_n: u64,
+    /// The source's frames, once its last was decoded.
+    src_end: Option<u64>,
+    /// The conversion has given its last frame.
+    drained: bool,
 }
+
+/// The ring of source frames: the filter's two wings at 96 kHz (22 taps
+/// each) fit with room.
+const HIST: usize = 64;
+const _: () = assert!(2 * rp_audio::resample::MAX_TAPS + 2 <= HIST);
 
 impl Default for Player {
     fn default() -> Self {
@@ -83,6 +103,12 @@ impl Player {
             played: 0,
             skipped: 0,
             ended: true,
+            conv: None,
+            hist: [[0; 2]; HIST],
+            pushed: 0,
+            out_n: 0,
+            src_end: None,
+            drained: false,
         }
     }
 
@@ -105,6 +131,12 @@ impl Player {
             played: 0,
             skipped: 0,
             ended: true,
+            conv: None,
+            hist: [[0; 2]; HIST],
+            pushed: 0,
+            out_n: 0,
+            src_end: None,
+            drained: false,
         })
     }
 
@@ -114,6 +146,8 @@ impl Player {
         (self.have, self.at, self.next, self.size) = (0, 0, 0, size);
         (self.made, self.given, self.played, self.skipped) = (0, 0, 0, 0);
         (self.begun, self.rate, self.ended) = (false, 0, size == 0);
+        (self.conv, self.pushed, self.out_n) = (None, 0, 0);
+        (self.src_end, self.drained) = (None, false);
     }
 
     /// The file's place wanted next and the room for it, or `None` while
@@ -167,16 +201,77 @@ impl Player {
     pub fn take(&mut self, out: &mut [i16]) -> usize {
         let mut n = 0;
         for pair in out.as_chunks_mut::<2>().0 {
-            if self.given == self.made && !self.frame() {
+            let Some(s) = self.next_out() else {
                 break;
-            }
-            pair[0] = self.pcm[0][self.given];
-            pair[1] = self.pcm[usize::from(self.channels == 2)][self.given];
-            self.given += 1;
+            };
+            *pair = s;
             n += 1;
         }
         self.played += n as u64;
         n
+    }
+
+    /// The next decoded frame of the source, as it is.
+    fn next_src(&mut self) -> Option<[i16; 2]> {
+        if self.given == self.made && !self.frame() {
+            return None;
+        }
+        let s = [
+            self.pcm[0][self.given],
+            self.pcm[usize::from(self.channels == 2)][self.given],
+        ];
+        self.given += 1;
+        Some(s)
+    }
+
+    /// The next output frame at 44.1 kHz: the source's own, or converted.
+    fn next_out(&mut self) -> Option<[i16; 2]> {
+        if self.rate == 0 && !self.frame() {
+            return None;
+        }
+        let Some(r) = self.conv else {
+            return self.next_src();
+        };
+        if self.drained {
+            return None;
+        }
+        let (i, phase) = r.locate(self.out_n);
+        if self.src_end.is_some_and(|end| i >= end) {
+            self.drained = true;
+            return None;
+        }
+        // every frame the right wing reads is in the ring (past the
+        // source's end, silence)
+        let need = i + r.taps() as u64 + 1;
+        while self.pushed < need {
+            let s = if self.src_end.is_some() {
+                [0, 0]
+            } else if let Some(s) = self.next_src() {
+                s
+            } else if self.ended && self.given == self.made {
+                self.src_end = Some(self.pushed);
+                [0, 0]
+            } else {
+                return None;
+            };
+            self.hist[(self.pushed % HIST as u64) as usize] = s;
+            self.pushed += 1;
+        }
+        let (mut left, mut right) = ([0; MAX_TAPS], [0; MAX_TAPS]);
+        r.coefs(phase, &mut left, &mut right);
+        let mut acc = [0i32; 2];
+        for k in 0..r.taps() {
+            // before the song's start: silence
+            let back = i.checked_sub(k as u64).map(|j| self.hist[(j % HIST as u64) as usize]);
+            let fwd = self.hist[((i + k as u64 + 1) % HIST as u64) as usize];
+            for c in 0..2 {
+                acc[c] += back.map_or(0, |b| i32::from(b[c])) * left[k]
+                    + i32::from(fwd[c]) * right[k];
+            }
+        }
+        self.out_n += 1;
+        let q = |a: i32| (Ratio::finish(a) >> 8).clamp(-32_768, 32_767) as i16;
+        Some([q(acc[0]), q(acc[1])])
     }
 
     /// The next frame decoded into the samples; `false` when the window
@@ -210,7 +305,7 @@ impl Player {
             self.at = end;
             if let Some(m) = self.dec.frame(&self.win[start..end], &mut self.pcm) {
                 (self.made, self.given) = (m.samples, 0);
-                (self.channels, self.rate) = (m.channels, m.rate);
+                self.took(m.channels, m.rate);
                 return true;
             }
             self.skipped += 1;
@@ -231,7 +326,7 @@ impl Player {
                 self.at = end;
                 if let Some(m) = self.dec.frame(&self.win[at..end], &mut self.pcm) {
                     (self.made, self.given) = (m.samples, 0);
-                    (self.channels, self.rate) = (m.channels, m.rate);
+                    self.took(m.channels, m.rate);
                     return true;
                 }
                 self.skipped += 1;
@@ -244,15 +339,41 @@ impl Player {
         false
     }
 
+    /// A frame's channels and rate: the conversion set at the song's
+    /// first frame (a stream that changes rate keeps its first; a rate
+    /// past 96 kHz, which MP3 can't carry, ends the song).
+    fn took(&mut self, channels: usize, rate: u32) {
+        self.channels = channels;
+        if self.rate == 0 {
+            self.rate = rate;
+            self.conv = if rate == OUT {
+                None
+            } else if let Ok(r) = Ratio::new(rate) {
+                Some(r)
+            } else {
+                self.ended = true;
+                self.made = 0;
+                None
+            };
+        }
+    }
+
     /// The song has given its last sample.
     #[must_use]
     pub const fn ended(&self) -> bool {
-        self.ended && self.given == self.made
+        self.ended && self.given == self.made && (self.conv.is_none() || self.drained)
     }
 
-    /// The song's sample rate (0 before its first frame).
+    /// The rate the samples come out at: 44.1 kHz once the song's first
+    /// frame is in, whatever its own (0 before).
     #[must_use]
     pub const fn rate(&self) -> u32 {
+        if self.rate == 0 { 0 } else { OUT }
+    }
+
+    /// The song's own sample rate (0 before its first frame).
+    #[must_use]
+    pub const fn source_rate(&self) -> u32 {
         self.rate
     }
 
@@ -467,6 +588,43 @@ mod tests {
             assert!(got.len() - want.len() <= 2 * 1152);
             assert_eq!(p.played(), got.len() as u64 / 2);
             assert_eq!(p.rate(), 44_100);
+        }
+    }
+
+    /// R758: a song at any rate comes out at 44.1 kHz, its pitch, length
+    /// and level kept (the owner, kit os-0026: "make it work well with
+    /// modern files"; 48 kHz is today's commonest rate after 44.1). Our own
+    /// test tones, 1 kHz: 48 kHz stereo and 32 kHz mono.
+    #[test]
+    fn a_song_at_any_rate_plays_at_its_pitch_length_and_level() {
+        for (file, rate, secs) in [
+            (&include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..], 48_000, 3),
+            (&include_bytes!("../../../kernel/mp3/data/tone-32k-mono.mp3")[..], 32_000, 2),
+        ] {
+            let src = whole(file);
+            let (got, p) = played(file, 777, 300);
+            assert_eq!(p.source_rate(), rate);
+            assert_eq!(p.rate(), 44_100);
+            assert!(p.ended());
+            // its length: the source's frames in 44.1 kHz's
+            let want = (src.len() / 2) as u64 * 44_100 / u64::from(rate);
+            let n = got.len() as u64 / 2;
+            assert!(n.abs_diff(want) <= 1152, "{rate}: {n} frames of {want}");
+            assert_eq!(p.played(), n);
+            // its pitch: 1 kHz, 2,000 zero crossings in a second of the middle
+            let mid = &got[(2 * 22_050)..(2 * (22_050 + 44_100))];
+            let left: Vec<i16> = mid.iter().step_by(2).copied().collect();
+            let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+            assert!(crossings.abs_diff(2000) <= 2, "{rate}: {crossings} crossings");
+            // its level: the source's within 0.2 dB (the band is flat at 1 kHz)
+            let rms = |v: &[i16]| {
+                (v.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+            };
+            let s_mid = &src[(2 * rate as usize / 2)..(2 * (rate as usize / 2 + rate as usize))];
+            let db = 20.0 * (rms(mid) / rms(s_mid)).log10();
+            assert!(db.abs() < 0.2, "{rate}: {db:.3} dB");
+            // both channels the same tone (the mono song on both)
+            assert!(mid.chunks(2).all(|c| c[0].abs_diff(c[1]) <= 1), "{rate}: the channels");
         }
     }
 

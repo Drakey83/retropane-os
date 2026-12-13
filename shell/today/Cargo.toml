@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 rp-app = { path = "../../apps/api" }
+# Also on the host: the music player converts every rate with the mixer's
+# resampler (R758), and its tests run here.
+rp-audio = { path = "../../services/audio" }
 rp-hal-mem = { path = "../../hal/mem" }
 rp-capture = { path = "../../services/capture" }
 # A game's grants (Game Mode, os-build.md O4c-5).
@@ -72,7 +75,6 @@ rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-i2s = { path = "../../drivers/pxa-i2s" }
 # The backlight: the light look's level (R235, R542).
 rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
-rp-audio = { path = "../../services/audio" }
 rp-audio-x51v = { path = "../../services/audio-x51v" }
 # Bluetooth keyboards, mice and controllers in the OS (ADR-0033, R667)
 rp-bt = { path = "../../services/bt" }

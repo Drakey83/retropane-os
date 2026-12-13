@@ -4339,9 +4339,9 @@ mod image {
             if let Some((_, n)) = self.song.take() {
                 let _ = writeln!(
                     RunLog,
-                    "music: song {n} {why}: {} s played at {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped",
+                    "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped",
                     self.player.played() / u64::from(self.player.rate().max(1)),
-                    self.player.rate(),
+                    self.player.source_rate(),
                     self.blocks,
                     self.reads,
                     self.read_us,
@@ -4742,16 +4742,8 @@ mod image {
                 m.spk = Some(next ^ 1);
             }
         }
-        let rate = m.player.rate();
-        if rate != 0 && rate != HS_RATE {
-            dma.stop();
-            m.spk = None;
-            let _ = writeln!(
-                RunLog,
-                "music: song {n} is {rate} Hz: only 44,100 Hz songs play yet (R708)"
-            );
-            m.stop("passed by");
-        } else if m.player.ended() && m.spk_end == 0 && m.spk.is_some() {
+        // every song comes out at 44.1 kHz, its own rate converted (R758)
+        if m.player.ended() && m.spk_end == 0 && m.spk.is_some() {
             // the last sound plays out: one half more, then the next song
             m.spk_end = 2;
         }
@@ -4814,9 +4806,6 @@ mod image {
                 }
                 m.pcm[2 * m.fill..].fill(0);
             }
-            if m.player.rate() != HS_RATE {
-                break;
-            }
             for v in &mut m.pcm {
                 *v = (i32::from(*v) * MUSIC_PCT / 100) as i16;
             }
@@ -4852,17 +4841,9 @@ mod image {
                 lead * 1000 / HS_RATE
             );
         }
-        let rate = m.player.rate();
-        let other = rate != 0 && rate != HS_RATE;
-        if other || (m.player.ended() && m.fill == 0) {
+        if m.player.ended() && m.fill == 0 {
             b.svc.music_rest();
-            if other {
-                let _ = writeln!(
-                    RunLog,
-                    "music: song {n} is {rate} Hz: only 44,100 Hz songs play yet (R708)"
-                );
-            }
-            m.stop(if other { "passed by" } else { "ended" });
+            m.stop("ended");
             // the next of the list, if there is one
             let next = card
                 .as_mut()
