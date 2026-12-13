@@ -832,6 +832,9 @@ pub struct Notes {
     size: u8,
     /// The colour wells' discs.
     wells: [Option<Pic>; 6],
+    /// The marker's wells: each hue whole, as a highlighter's pale ink
+    /// (R752: a strip across the pen's disc read as R732's band).
+    marker_wells: [Option<Pic>; 6],
     /// The last stroke didn't fit the note's ink (said on the tray until
     /// one fits again: never dropped silently).
     ink_full: bool,
@@ -1043,6 +1046,12 @@ pub fn paint_styled(
 /// The colour a stroke of `style` is drawn in, its alpha the stroke's
 /// opacity: a pen's, the marker's own yellow, or the marker in a pen's
 /// colour (both see-through).
+/// A marker well's colour: the pen's hue as a highlighter's pale ink,
+/// opaque, so the disc is one colour whole (R752).
+fn marker_well(pen: Argb) -> Argb {
+    kit::mix(0xFFFF_FFFF, pen | 0xFF00_0000, 150)
+}
+
 fn stroke_colour(style: u8) -> Argb {
     let pen = PEN[usize::from(style & 7).min(5)];
     if style & MARKER == 0 {
@@ -1365,6 +1374,7 @@ macro_rules! notes_start {
             marker_hue: None,
             size: 1,
             wells: [None; 6],
+            marker_wells: [None; 6],
             ink_full: false,
             live: [(0, 0); LIVE],
             live_n: 0,
@@ -1612,8 +1622,9 @@ impl Notes {
         if self.ring.is_none() {
             self.ring = kit::disc(pics, 24, 0, Some(tint::NOTES));
             self.full = kit::disc(pics, 24, tint::NOTES, None);
-            for (w, c) in self.wells.iter_mut().zip(PEN) {
+            for ((w, m), c) in self.wells.iter_mut().zip(&mut self.marker_wells).zip(PEN) {
                 *w = kit::gloss_disc(pics, 40, c | 0xFF00_0000);
+                *m = kit::gloss_disc(pics, 40, marker_well(c));
             }
         }
         match self.view {
@@ -2542,7 +2553,12 @@ impl Notes {
     fn tray(&mut self, f: &mut Frame, cx: &Ctx, id: u32) {
         kit::panel(f, cx, TRAY);
         kit::text(f, 24, 472, cx.fonts.label, DIM, b"COLOR");
-        for (i, p) in self.wells.iter().enumerate() {
+        let wells = if self.tool == Tool::Marker {
+            &self.marker_wells
+        } else {
+            &self.wells
+        };
+        for (i, p) in wells.iter().enumerate() {
             let r = well(i as u16);
             let chosen = if self.tool == Tool::Marker {
                 self.marker_hue.map(usize::from)
@@ -2562,14 +2578,6 @@ impl Notes {
                     x: r.x,
                     y: r.y as i16,
                     pic: p,
-                });
-            }
-            // The highlighter's wells: its see-through band over each.
-            if self.tool == Tool::Marker {
-                let hue = stroke_colour(MARKER | MARKER_HUE | i as u8);
-                f.push(rp_app::Cmd::Fill {
-                    r: Rect::new(r.x - 2, r.y + 14, r.w + 4, 12),
-                    color: hue,
                 });
             }
         }
