@@ -3297,7 +3297,7 @@ impl Calendar {
                 DIM,
                 rp_app::clock::hour(first_h + h, cx.clock12).get(),
             );
-            f.push(rp_app::Cmd::Fill {
+            f.push(rp_app::Cmd::Tint {
                 r: Rect::new(MARGIN + 52, hy, WIDE - 52, 1),
                 color: kit::alpha(TEXT, 0x30),
             });
@@ -3582,7 +3582,7 @@ impl Calendar {
             b.num(u32::from(if cx.clock12 { (hh + 11) % 12 + 1 } else { hh }));
             let dim = if a == 255 { DIM } else { kit::alpha(DIM, a) };
             kit::right(f, WEEK_X0 - 4, hy + 6, cx.fonts.label, dim, b.get());
-            f.push(rp_app::Cmd::Fill {
+            f.push(rp_app::Cmd::Tint {
                 r: Rect::new(WEEK_X0, hy, WIDE - 36, 1),
                 color: kit::alpha(TEXT, (u16::from(a) * 0x28 / 255) as u8),
             });
@@ -3806,7 +3806,7 @@ impl Calendar {
             };
             let Some(block) = week_block(timed, k, lens, i, top) else {
                 if k < 3 && p < 192 {
-                    f.push(rp_app::Cmd::Fill {
+                    f.push(rp_app::Cmd::Tint {
                         r: bar,
                         color: kit::alpha(colour, (255 - p * 255 / 192) as u8),
                     });
@@ -3824,7 +3824,7 @@ impl Calendar {
             if i == lens && (landed || (r.h >= 24 && r.w >= 48)) {
                 kit::tinted(f, cx, r, colour, 0x40);
                 if !landed {
-                    f.push(rp_app::Cmd::Fill {
+                    f.push(rp_app::Cmd::Tint {
                         r,
                         color: kit::alpha(colour, ((256 - p) * 3 / 4).clamp(0, 255) as u8),
                     });

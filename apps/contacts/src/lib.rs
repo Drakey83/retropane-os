@@ -1751,7 +1751,7 @@ impl Contacts {
                 };
                 let r = Rect::new(MARGIN, ry as u16, WIDE - 24, 54);
                 if k > 0 && vis(ry - 54, 54) {
-                    f.push(rp_app::Cmd::Fill {
+                    f.push(rp_app::Cmd::Tint {
                         r: Rect::new(r.x + 62, r.y, r.w - 76, 1),
                         color: kit::alpha(TEXT, 0x28),
                     });

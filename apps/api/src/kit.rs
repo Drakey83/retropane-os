@@ -620,7 +620,7 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
 /// A slider: its track `t`, the part up to `v` (0-100) lit, a glass knob
 /// in the blue glow (Settings' and the ring's System page's).
 pub fn slider(f: &mut Frame, cx: &Ctx, t: Rect, v: u8) {
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: t,
         color: alpha(TEXT, 0x50),
     });
@@ -1018,7 +1018,7 @@ pub fn section_on_wall(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
     let w = cx.fonts.label.width(s);
     let shade: Argb = 0x9000_0000;
     text(f, MARGIN + 5, y + 16, cx.fonts.label, shade, s);
-    f.push(Cmd::Fill {
+    f.push(Cmd::Tint {
         r: Rect::new(MARGIN + 13 + w, y + 10, WIDE.saturating_sub(16 + w), 1),
         color: alpha(shade, 0x60),
     });

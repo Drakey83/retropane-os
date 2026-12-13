@@ -2214,7 +2214,7 @@ impl Notes {
         }
         if note.paper == 2 {
             for k in 0..16 {
-                f.push(rp_app::Cmd::Fill {
+                f.push(rp_app::Cmd::Tint {
                     r: Rect::new(paper.x + 20 + k * 28, paper.y + 60, 1, paper.h - 70),
                     color: kit::keep(0x5070_90B0),
                 });
@@ -2371,7 +2371,10 @@ impl Notes {
                             let col = if done { kit::keep(0x9020_2A38) } else { ink };
                             kit::fitted(f, x0 + 34, y, font, col, t, max - 34);
                             if done {
-                                f.push(rp_app::Cmd::Fill {
+                                // the strike tinted over the line's words
+                                // (its colour translucent: a fill would set
+                                // the wallpaper through the paper, R755)
+                                f.push(rp_app::Cmd::Tint {
                                     r: Rect::new(x0 + 34, y - 7, font.width(t).min(max - 34), 1),
                                     color: col,
                                 });

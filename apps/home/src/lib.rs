@@ -2362,7 +2362,7 @@ impl Pages {
                     if i > 0
                         && let Some(s) = self.screen(Rect::new(g.x + 16, r.y, g.w - 32, 1))
                     {
-                        f.push(Cmd::Fill {
+                        f.push(Cmd::Tint {
                             r: s,
                             color: kit::alpha(TEXT, 0x28),
                         });

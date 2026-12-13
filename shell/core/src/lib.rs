@@ -2277,7 +2277,7 @@ impl Shell {
                 } else {
                     (r.y - 2, 0x28)
                 };
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(r.x + 10, y, r.w - 20, 1),
                     color: kit::alpha(TEXT, a),
                 });

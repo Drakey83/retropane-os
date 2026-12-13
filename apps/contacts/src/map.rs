@@ -340,7 +340,7 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
             let credit = b"Natural Earth";
             let cw = cx.fonts.label.width(credit) + 12;
             let at = Rect::new(map.right() - cw - 6, map.bottom() - 22, cw, 18);
-            f.push(rp_app::Cmd::Fill {
+            f.push(rp_app::Cmd::Tint {
                 r: at,
                 color: kit::alpha(0xFF00_0000, 0x70),
             });
