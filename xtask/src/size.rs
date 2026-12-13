@@ -1150,7 +1150,12 @@ pub const BUDGETS: &[Budget] = &[
         // heat limits (Dell's jobs as the floor), the songs' album folders
         // and their Folder.jpg, find-all-missing-covers and a cover chosen
         // by hand copied on the card; 1,781,464 B measured (+10.2 KB).
-        max_load: 1740 * 1024,
+        // 1741 KiB the same day (R753, Claude's call, the owner's
+        // delegation 2026-11-30; his "put the bt game mode with seperate bt
+        // audio mode in this kit"): music mode's loop wake, its lead from
+        // the headset's delay report and the song's counts every 10 s;
+        // 1,781,912 B measured (+0.4 KB).
+        max_load: 1741 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

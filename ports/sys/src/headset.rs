@@ -51,10 +51,13 @@ const PACKET: usize = 512;
 /// A held packet's room: A2DP's largest media packet (an L2CAP MTU of up
 /// to 1,005; the A50's 895) and its length.
 pub const SLOT: usize = 1_024;
-/// Packets held for the radio (R699): about 200 ms of music at bitpool 28,
-/// longer than any slow frame of the game's. The hold's bytes are the
-/// caller's ([`Headset::new`]'s `hold`, `HELD * SLOT`), kept off the stack.
-pub const HELD: usize = 16;
+/// Packets held for the radio (R699): about 400 ms of music at bitpool 28
+/// (R753: kit os-0024's Half-Life dropped 375 of 2,254 packets with 16
+/// held, about 200 ms, and its queue went 434 ms at most between two
+/// looks; the room is the game's 4 MiB scratch, 16 KB more). The hold's
+/// bytes are the caller's ([`Headset::new`]'s `hold`, `HELD * SLOT`), kept
+/// off the stack.
+pub const HELD: usize = 32;
 
 /// The game's sound into a handed headset stream.
 pub struct Headset<'a, L: Line> {

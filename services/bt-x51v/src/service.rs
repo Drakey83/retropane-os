@@ -520,6 +520,13 @@ impl Service {
         self.sink.as_ref().map(|s| s.kept)
     }
 
+    /// The headset's own store of sound, as its AVDTP delay report says
+    /// (ms), if it said.
+    #[must_use]
+    pub fn sink_delay_ms(&self) -> Option<u16> {
+        self.sink.as_ref().and_then(crate::sink::Sink::delay_ms)
+    }
+
     /// The level the headset's stream plays at (0 with none).
     #[must_use]
     pub fn level_at(&self) -> u8 {

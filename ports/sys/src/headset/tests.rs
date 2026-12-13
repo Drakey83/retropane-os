@@ -169,9 +169,10 @@ fn a_full_radio_drops_never_waits_and_the_headset_s_signal_stops_it() {
     )
     .unwrap();
     hs.open(44_100, 2, 0).unwrap();
-    let pcm = tone(4_410);
-    hs.write(&pcm, 0).unwrap();
-    for ms in (0..=500u32).step_by(10) {
+    // the game's sound kept coming, 10 ms a pass, well past the hold
+    let pcm = tone(441);
+    for ms in (0..=1_500u32).step_by(10) {
+        let _ = hs.write(&pcm, ms);
         hs.pump(ms);
     }
     // held until the hold is full, then the oldest dropped (R699)
@@ -185,7 +186,7 @@ fn a_full_radio_drops_never_waits_and_the_headset_s_signal_stops_it() {
     hs.line
         .inbox
         .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, 6, 0]);
-    for ms in (500..=1_000u32).step_by(10) {
+    for ms in (1_500..=2_000u32).step_by(10) {
         hs.pump(ms);
     }
     assert_eq!(radio_count(&hs), sent);

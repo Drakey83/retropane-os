@@ -4075,6 +4075,20 @@ mod image {
     /// Frames sent ahead of real time (100 ms: the radio's slow moments
     /// covered, well inside the A50's 200 ms buffer).
     const HS_LEAD: u32 = HS_RATE / 10;
+
+    /// R753's music mode: how far ahead of real time a song is sent. A
+    /// game's sound must stay close to the picture, so it keeps
+    /// [`HS_LEAD`]; a song has no picture to match, so it is sent as far
+    /// ahead as the headset says it holds (its AVDTP delay report), 150 to
+    /// 300 ms, 200 when it says nothing: a pass of the OS's loop that runs
+    /// long (an app opening) is then covered from the headset's own store.
+    fn music_lead(b: &Bt) -> u32 {
+        let ms = b
+            .svc
+            .sink_delay_ms()
+            .map_or(200, |d| u32::from(d).clamp(150, 300));
+        HS_RATE / 1000 * ms
+    }
     /// The stream paused this long after the last sound (ms).
     const HS_PAUSE_MS: u32 = 5_000;
 
@@ -4253,6 +4267,14 @@ mod image {
         read_us: u32,
         dry: u32,
         blocks: u32,
+        /// R753's music mode: passes that found the radio's buffers full
+        /// with sound owed, the most behind real time (ms), the packets the
+        /// radio dropped since the song began (the host's count then), and
+        /// when the song's counts were last written.
+        full: u32,
+        behind_max: u32,
+        unsent0: u32,
+        logged: u32,
         /// The song last asked about by its page (R749): its words and
         /// where its cover lies, found once and kept for the cover's
         /// pieces.
@@ -4263,6 +4285,11 @@ mod image {
     /// owner's rule for device tests (5% of full scale; his headset's own
     /// wheel goes up from there).
     const MUSIC_PCT: i32 = 5;
+
+    /// R753's music mode: the loop's longest sleep while a song plays (a
+    /// 128-sample block is 2.9 ms at 44.1 kHz: the radio's buffers are
+    /// refilled about as fast as it frees them).
+    const MUSIC_WAKE_MS: u32 = 4;
 
     static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
 
@@ -4279,6 +4306,10 @@ mod image {
                 read_us: 0,
                 dry: 0,
                 blocks: 0,
+                full: 0,
+                behind_max: 0,
+                unsent0: 0,
+                logged: 0,
                 info: None,
             }
         }
@@ -4292,6 +4323,7 @@ mod image {
             self.song = Some((song, n));
             (self.paused, self.pace, self.fill) = (false, None, 0);
             (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
+            (self.full, self.behind_max, self.logged) = (0, 0, 0);
             Ok(())
         }
 
@@ -4300,13 +4332,15 @@ mod image {
             if let Some((_, n)) = self.song.take() {
                 let _ = writeln!(
                     RunLog,
-                    "music: song {n} {why}: {} s played at {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} frames skipped",
+                    "music: song {n} {why}: {} s played at {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped",
                     self.player.played() / u64::from(self.player.rate().max(1)),
                     self.player.rate(),
                     self.blocks,
                     self.reads,
                     self.read_us,
                     self.dry,
+                    self.full,
+                    self.behind_max,
                     self.player.skipped()
                 );
             }
@@ -4622,14 +4656,16 @@ mod image {
             };
             m.player.got(got);
         }
+        let lead = music_lead(b);
         let Some(port) = b.port.as_mut() else { return };
         let pace = match m.pace.as_mut() {
             Some(p) => p,
             None => {
                 b.hs_idle = None;
                 b.svc.resume_sound(port);
+                m.unsent0 = b.svc.host.unsent;
                 m.pace
-                    .insert(rp_today::music::Pace::new(HS_RATE, HS_LEAD, now))
+                    .insert(rp_today::music::Pace::new(HS_RATE, lead, now))
             }
         };
         let mut owed = pace.owed(now);
@@ -4660,6 +4696,27 @@ mod image {
         let behind = pace.behind_ms(now);
         let full = owed >= 128 && !b.svc.can_play();
         b.svc.music_pass(now, full, behind);
+        m.full += u32::from(full);
+        m.behind_max = m.behind_max.max(behind);
+        // Every 10 s: the song's counts so far (R753: a run that ends
+        // mid-song still says how it played).
+        if now.wrapping_sub(m.logged) >= 10_000 {
+            m.logged = now;
+            let _ = writeln!(
+                RunLog,
+                "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms",
+                m.player.played() / u64::from(m.player.rate().max(1)),
+                m.blocks,
+                m.reads,
+                m.read_us,
+                m.dry,
+                m.full,
+                behind,
+                m.behind_max,
+                b.svc.host.unsent.wrapping_sub(m.unsent0),
+                lead * 1000 / HS_RATE
+            );
+        }
         let rate = m.player.rate();
         let other = rate != 0 && rate != HS_RATE;
         if other || (m.player.ended() && m.fill == 0) {
@@ -9036,6 +9093,11 @@ mod image {
                     );
                 }
                 rec_stop(&mut *recording, card, shell, now_ms);
+                // A song still playing: its counts in the log (R753: kit
+                // os-0024's song was never stopped, so none were written).
+                if let Some(m) = music.as_mut() {
+                    m.stop("stopped: the run ended");
+                }
                 // Bluetooth powered down by Dell's sequence (the radio was
                 // off when the OS started it), the pointer gone.
                 if let Some(b) = bt.as_mut() {
@@ -12327,6 +12389,11 @@ mod image {
                 phantom = phantom.saturating_add(1);
             }
             let net_busy = net.as_ref().is_some_and(|n| n.waiting);
+            // R753's music mode: a song playing is fed every few ms, as a
+            // game's pump feeds its sound (an idle loop slept up to 50 ms).
+            let music_on = music
+                .as_ref()
+                .is_some_and(|m| m.song.is_some() && !m.paused);
             let wait_ms: u32 = if showing.is_some()
                 || fading
                 || gfx.busy()
@@ -12341,6 +12408,8 @@ mod image {
                 // A fling, a rebound or an entrance: the next frame as soon
                 // as the last is on the screen.
                 1
+            } else if music_on {
+                MUSIC_WAKE_MS
             } else if REPLAY && !replay_touching {
                 // The pause before the next touch.
                 replay_until.map_or(1, |u| u.saturating_sub(now_ms).clamp(1, 50) as u32)
