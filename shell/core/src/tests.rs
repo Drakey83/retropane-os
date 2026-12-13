@@ -183,7 +183,7 @@ fn placeholders_say_not_yet_and_the_notice_goes() {
     assert_eq!(s.tick(1000 + NOTICE_MS), Action::Redraw);
     assert_eq!(s.notice(), None);
     let f = drawn(&mut s);
-    assert_eq!(f.dirty(), &[NOTICE]);
+    assert_eq!(f.dirty(), &[s.notice_area()]);
 }
 
 #[test]
@@ -8001,6 +8001,8 @@ fn a_notice_in_the_soft_bar_s_middle_is_not_crossed_by_its_divider() {
         )
     };
     assert!(divider(&mut s), "the divider between the soft keys");
+    // (the slot style's case; the toast leaves the bar alone, R558)
+    s.set_notice_style(NoticeStyle::Slot);
     s.show_notice("Key kept");
     assert!(!divider(&mut s), "none through the notice");
 }

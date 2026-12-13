@@ -189,7 +189,7 @@ impl Shell {
     /// longer than a result's).
     #[inline(never)]
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn radio_say(&mut self, parts: &[&[u8]], ms: u32) {
+    pub(crate) fn radio_say(&mut self, parts: &[&[u8]], ms: u32) {
         let mut k = 0;
         for &b in parts.iter().flat_map(|p| p.iter()) {
             if k < WORDS {
@@ -209,7 +209,7 @@ impl Shell {
         }
         self.notice_not_yet = false;
         self.notice = Some(("", self.now.wrapping_add(ms)));
-        self.dirty(self.notice_rect());
+        self.dirty(self.notice_area());
     }
 
     /// The radio's last words, said on the Wireless button's card.

@@ -1795,7 +1795,9 @@ macro_rules! shell_start {
             light_style: LightStyle::Frosted,
             dial: None,
             dial_key: None,
-            notice_style: NoticeStyle::Slot,
+            // R558: the owner's pick, kit os-0025 (2026-12-12: "it should have its
+            // own pop up menu ... not garbled"): the toast above the bar.
+            notice_style: NoticeStyle::Toast,
             window_body: WindowBody::Tinted,
             floor_was: None,
             backdrops: false,
@@ -3123,7 +3125,7 @@ impl Shell {
         match self.notice {
             Some((_, until)) if now_ms.wrapping_sub(until) < 1 << 31 => {
                 self.notice = None;
-                self.dirty(self.notice_rect());
+                self.dirty(self.notice_area());
                 Action::Redraw
             }
             _ => Action::Nothing,
@@ -3297,7 +3299,7 @@ impl Shell {
     fn show_notice(&mut self, what: &'static str) {
         self.notice_not_yet = false;
         self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
-        self.dirty(self.notice_rect());
+        self.dirty(self.notice_area());
     }
 
     fn set_menu(&mut self, open: bool) {
@@ -5993,6 +5995,16 @@ impl Shell {
     pub fn set_notice_style(&mut self, style: NoticeStyle) {
         self.notice_style = style;
         self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// Every place a notice of this style can be drawn: what a notice's
+    /// start, change or end repaints (R558: a toast is as wide as its
+    /// words, so the old one's plate, wider or gone, must go too).
+    pub(crate) fn notice_area(&self) -> Rect {
+        match self.notice_style {
+            NoticeStyle::Toast => Rect::new(8, H - 40 - 48, W - 16, 40),
+            _ => self.notice_rect(),
+        }
     }
 
     /// Where the notice up now is drawn ([`NoticeStyle`]).

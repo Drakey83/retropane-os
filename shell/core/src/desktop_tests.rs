@@ -284,3 +284,32 @@ fn every_pane_on_every_home_screen_is_the_one_glass_at_the_settings() {
         }
     }
 }
+
+/// R558 (the owner, kit os-0025: the footer's notice "gabled and clipped",
+/// "it should have its own pop up menu"): every notice is a toast above
+/// the soft-key bar, on screen whole, the longest radio words included,
+/// and never over the bar's soft keys.
+#[test]
+fn every_notice_is_a_toast_above_the_bar_and_fits() {
+    let mut s = shell(true);
+    assert_eq!(s.notice_style, crate::NoticeStyle::Toast);
+    let longest = [b'W'; crate::radio_notice::WORDS];
+    for words in [
+        &b"Bluetooth: pairing..."[..],
+        &b"That picture can't be made a wallpaper"[..],
+        &longest[..],
+    ] {
+        s.radio_say(&[words], 2_000);
+        let r = s.notice_rect();
+        assert!(r.x >= 8 && r.right() <= crate::W - 8, "{r:?}");
+        assert!(r.bottom() <= crate::SOFTKEYS.y, "{r:?} over the soft keys");
+        let mut w = [0u8; 40];
+        let k = s.notice_words("", &mut w);
+        assert!(
+            s.fonts.ui.width(&w[..k]) + 16 <= r.w,
+            "{} words wider than the toast",
+            k
+        );
+        drawn(&mut s);
+    }
+}
