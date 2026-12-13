@@ -235,11 +235,11 @@ impl Decoder {
             return Frame::Bad;
         }
         let mut r = Bits::new(&b[h.len..]);
-        for c in 0..h.channels {
+        for (c, chan) in self.block.iter_mut().enumerate().take(h.channels) {
             // the side channel one bit wider
             let side = matches!((h.stereo, c), (1, 1) | (2, 0) | (3, 1));
             let bits = u32::from(h.bits) + u32::from(side);
-            match subframe(&mut r, &mut self.block[c][..h.block], bits) {
+            match subframe(&mut r, &mut chan[..h.block], bits) {
                 Ok(()) => {}
                 Err(Stop::More) => return Frame::Need,
                 Err(Stop::Bad) => return Frame::Bad,
@@ -493,7 +493,7 @@ fn residual(r: &mut Bits, out: &mut [i32], order: usize) -> Result<(), Stop> {
     let porder = r.read(4)?;
     let n = out.len();
     let parts = 1usize << porder;
-    if n % parts != 0 || n / parts < order {
+    if !n.is_multiple_of(parts) || n / parts < order {
         return Err(Stop::Bad);
     }
     let mut at = order;

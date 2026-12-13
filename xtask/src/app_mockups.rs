@@ -2805,8 +2805,14 @@ mod music_app_glass {
         for k in 0..120u32 {
             let letter = char::from(b'A' + (k % 26) as u8);
             lib.extend_from_slice(
-                std::format!("{k}|{letter} song {k}|Artist {}|Album {}|{}|{}\n", k % 7, k % 11, k / 11 + 1, 100 + k)
-                    .as_bytes(),
+                std::format!(
+                    "{k}|{letter} song {k}|Artist {}|Album {}|{}|{}\n",
+                    k % 7,
+                    k % 11,
+                    k / 11 + 1,
+                    100 + k
+                )
+                .as_bytes(),
             );
         }
         let player = b"P 3 40 200 13579bdf 1 1 220\nQ 3 00010203040506070809\n";

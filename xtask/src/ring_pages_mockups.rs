@@ -315,11 +315,31 @@ pub fn mocks() -> Vec<Mock> {
 fn music_app_mocks(all: &mut Vec<Mock>) {
     use rp_app_home::Tab;
     let shots: [(&str, Option<Tab>, &str); 5] = [
-        ("now", Some(Tab::Now), "R756, Music app: Now Playing, the deck whole, shuffle and repeat, UP NEXT from the OS's queue"),
-        ("songs", Some(Tab::Songs), "R756, Music app: Songs by title in letter groups, the letters down the side, the mini player"),
-        ("albums", Some(Tab::Albums), "R756, Music app: Albums as sleeves three across"),
-        ("artists", Some(Tab::Artists), "R756, Music app: Artists, each with its albums and songs counted"),
-        ("album", None, "R756, Music app: an album's page, PLAY and SHUFFLE, its songs by track"),
+        (
+            "now",
+            Some(Tab::Now),
+            "R756, Music app: Now Playing, the deck whole, shuffle and repeat, UP NEXT from the OS's queue",
+        ),
+        (
+            "songs",
+            Some(Tab::Songs),
+            "R756, Music app: Songs by title in letter groups, the letters down the side, the mini player",
+        ),
+        (
+            "albums",
+            Some(Tab::Albums),
+            "R756, Music app: Albums as sleeves three across",
+        ),
+        (
+            "artists",
+            Some(Tab::Artists),
+            "R756, Music app: Artists, each with its albums and songs counted",
+        ),
+        (
+            "album",
+            None,
+            "R756, Music app: an album's page, PLAY and SHUFFLE, its songs by track",
+        ),
     ];
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),

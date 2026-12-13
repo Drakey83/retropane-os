@@ -235,8 +235,8 @@ impl Queue {
             // the artist's songs dealt in a random order
             let mut mine = [0usize; MAX];
             let mut m = 0;
-            for j in i..n {
-                if arts[j] == a {
+            for (j, &x) in arts.iter().enumerate().take(n).skip(i) {
+                if x == a {
                     mine[m] = j;
                     m += 1;
                 }

@@ -1476,7 +1476,7 @@ fn an_album_plays_by_track_and_its_shuffle_turns_shuffle_on() {
     p.net_answer(true, b"P 0 0 0\n", &cx);
     assert_eq!(p.card_ask().unwrap().arg.get(), b"shuffle on");
     p.net_answer(true, b"P 0 0 0 00000000 1 0 60\n", &cx);
-    assert_eq!(p.modes.0, true);
+    assert!(p.modes.0);
     // Back: the albums again
     key(&mut p, Key::SoftLeft);
     assert_eq!((p.music_app(), p.detail), (Some(Tab::Albums), None));

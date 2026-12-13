@@ -316,14 +316,26 @@ fn the_fill_guard_counts_what_each_clip_lets_be_drawn() {
     let mut f = Frame::new();
     f.push(Cmd::Clip { r: below });
     // drawn in the lower window, partly where the fill will be (clipped off)
-    f.push(Cmd::Fill { r: Rect::new(20, 100, 40, 400), color: 0xFF11_2233 });
+    f.push(Cmd::Fill {
+        r: Rect::new(20, 100, 40, 400),
+        color: 0xFF11_2233,
+    });
     f.push(Cmd::Clip { r: window });
-    f.push(Cmd::Fill { r: Rect::new(0, 0, 480, 640), color: 0x5800_0000 });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 0, 480, 640),
+        color: 0x5800_0000,
+    });
     assert_eq!(f.fill_over_drawn(), None);
     // the same, both in one window: caught
     let mut g = Frame::new();
-    g.push(Cmd::Fill { r: Rect::new(20, 100, 40, 400), color: 0xFF11_2233 });
-    g.push(Cmd::Fill { r: Rect::new(0, 0, 480, 640), color: 0x5800_0000 });
+    g.push(Cmd::Fill {
+        r: Rect::new(20, 100, 40, 400),
+        color: 0xFF11_2233,
+    });
+    g.push(Cmd::Fill {
+        r: Rect::new(0, 0, 480, 640),
+        color: 0x5800_0000,
+    });
     assert!(g.fill_over_drawn().is_some());
     audit_allow_fills();
 }

@@ -3957,7 +3957,11 @@ mod moving {
             assert!(!f.overflowed());
             assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
             let st = r.g.compose_stats().unwrap();
-            assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "frame {n}: {st:?}");
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
             let mut f2 = list_with(offset, None, false, None);
             toast(&mut f2);
             two.frame(&f2);

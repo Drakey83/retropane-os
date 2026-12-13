@@ -2076,7 +2076,11 @@ mod tests {
         assert_eq!(page.lines().count(), LIB_PAGE + 1, "{page}");
         assert_eq!(page.lines().last(), Some("+8"));
         let n = library(&mut card, start, 16, &mut out).unwrap();
-        assert_eq!(text(&out[..n]).lines().count(), 4, "the last page has no next");
+        assert_eq!(
+            text(&out[..n]).lines().count(),
+            4,
+            "the last page has no next"
+        );
         let names: Vec<String> = (0..120).map(|i| format!("S{i:03}.MP3")).collect();
         let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
         let (mut card, start) = card_of(&files);

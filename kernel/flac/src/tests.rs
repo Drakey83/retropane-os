@@ -118,11 +118,11 @@ fn twenty_four_bits_come_to_sixteen_dithered_within_a_step() {
     let mut out = [[0i16; 1152]; 2];
     d.out16(0, &mut out, 1152);
     let mut sum = 0i64;
-    for i in 0..1152 {
-        let exact = f64::from(d.samples(0)[i]) / 256.0;
-        let got = f64::from(out[0][i]);
+    for (i, (&o, &s)) in out[0].iter().zip(d.samples(0)).enumerate() {
+        let exact = f64::from(s) / 256.0;
+        let got = f64::from(o);
         assert!((got - exact).abs() <= 1.5, "{i}: {got} vs {exact}");
-        sum += i64::from(out[0][i]) - i64::from((d.samples(0)[i] + 128) >> 8);
+        sum += i64::from(o) - i64::from((s + 128) >> 8);
     }
     // the dither is centred: no step of bias over a block
     assert!(sum.abs() < 1152 / 8, "bias {sum}");

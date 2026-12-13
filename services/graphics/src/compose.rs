@@ -482,6 +482,9 @@ const fn kind(k: &[u64; 3], tx: usize) -> u8 {
     }
 }
 
+/// A list's row at a screen row, for the backdrop under it.
+type RowOf<'a> = &'a dyn Fn(usize) -> Option<u16>;
+
 /// The frame's list drawn alone into `strip` (rows of [`MAX_W`], the
 /// screen's rows from `y0`) by the CPU renderer: the rows' own pixels; or,
 /// with `over` (its box on the screen), its overlay alone (R420).
@@ -491,7 +494,7 @@ fn draw_strip(
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     frame: &Frame,
     y0: u32,
-    over: Option<(Rect, Option<&dyn Fn(usize) -> Option<u16>>)>,
+    over: Option<(Rect, Option<RowOf<'_>>)>,
 ) -> Result<(), Why> {
     let rows = (strip.len() / MAX_W) as u32;
     let layer = Layer::new(strip, MAX_W as u32, rows, MAX_W)

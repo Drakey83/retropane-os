@@ -549,9 +549,9 @@ fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
         .unwrap_or(0);
     let hex = w.next().unwrap_or(&[]);
     let mut n = 0;
-    for pair in hex.chunks_exact(2) {
+    for &[hi, lo] in hex.as_chunks::<2>().0 {
         let d = |c: u8| (c as char).to_digit(16);
-        if let (Some(a), Some(b), Some(o)) = (d(pair[0]), d(pair[1]), out.get_mut(n)) {
+        if let (Some(a), Some(b), Some(o)) = (d(hi), d(lo), out.get_mut(n)) {
             *o = (a * 16 + b) as u8;
             n += 1;
         }

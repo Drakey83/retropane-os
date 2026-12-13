@@ -213,7 +213,7 @@ impl Shell {
                 .program
                 .borrow()
                 .as_ref()
-                .is_some_and(|p| rp_app::Program::shows_radios(p))
+                .is_some_and(rp_app::Program::shows_radios)
         {
             return;
         }
