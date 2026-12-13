@@ -1,0 +1,111 @@
+# The Music app against Windows Mobile's player, and past it (R763)
+
+The owner, kit os-0028 (2026-12-13): "the music app in no way has the same
+parity functionality as the WM music player, there isnt even a settings
+menu ... let alone rule 0 for it". The rule since 2026-10-16: every app at
+least Windows Mobile's feature set, then better (CLAUDE.md rule 0).
+
+**Sources (facts only, paraphrased; Microsoft's files stay in `local/`):**
+the X51v's own Windows Media Player 10 Mobile (`local/imgfs-a08`: its
+string table in `wmploc.dll` and its help page `wmppc.htm`), and handset
+manuals of the same player for the menus by screen (HTC, Motorola, HP,
+Palm, on manualslib). Nothing here is from memory.
+
+## What Windows Mobile's player does
+
+**Library screen.** Libraries by storage (the device, each card), each
+with music by artist, album, genre and all songs; video, TV, playlists.
+A card put in is offered a search; "Update Library" searches again with a
+count of files found and added. Menu: Queue Up (onto the end of Now
+Playing), Delete from Library (and, asked, from the device), Now Playing,
+Update Library, Open File, Open URL (with a history), Properties.
+
+**Playback screen.** Play/Pause, Stop, previous and next, fast forward and
+rewind held, a seek bar, volume up and down on the screen, a star rating
+(tapped), the title and artist, state words (Buffering, Paused, Fast
+Forwarding ...), "Up Next" naming the next song. Menu: Library, Play or
+Pause, Stop, Shuffle/Repeat, Full Screen, Options, Properties, About.
+
+**Now Playing list.** The queue as a list: Move Up, Move Down, Remove from
+Playlist, Clear Now Playing (asked first), Save Playlist (named), Error
+Details for a song that would not play.
+
+**Properties.** Title, artist, album artist, album, genre, track number,
+length, bit rate, audio codec and format, play count, rating, location,
+protected or not.
+
+**Options (tabs).** Playback: show time as elapsed or remaining; resume
+after a phone call; start on the Library screen. Video: full screen never,
+when oversized or always; scale to fit. Network: connection speed,
+protocols, UDP port. Skins: choose one. Buttons: assign any hardware key
+to Play/Pause, Stop, Next, Previous, Volume Up/Down, Fast Forward, Rewind,
+Mute, Rating, Full Screen (press to assign, reset, none).
+
+**Also:** the volume keys, mute, a list sorted ignoring "the" and "a",
+equalizer (on some handsets), landscape and portrait skins.
+
+## What ours has today (kit os-0028)
+
+Now Playing (the deck, a seek bar by pen and D-pad, Play/Pause, previous,
+next, shuffle and repeat, Up Next from the OS's queue), Songs (by title in
+letter groups with a rail), Albums (covers), Artists, an album's and an
+artist's songs, Play All and Shuffle All, the queue kept in the OS (songs
+go on with the app closed). Covers from the song, the album's folder, or
+found online and kept.
+
+## The gap (Windows Mobile has it, ours does not)
+
+| Windows Mobile | Ours | Plan |
+| --- | --- | --- |
+| Menu on every screen | none | the apps' menu (the shell's, as every app), by softkey |
+| Volume up, down, mute on screen and by keys | **none anywhere** (R764) | a volume slider on Now Playing and in the system's place; the speaker's codec and a headset's (AVRCP absolute volume) both set |
+| Stop | Pause only | Stop in the menu |
+| Fast forward, rewind held | seek bar only | held Next and Back scrub, faster the longer held |
+| Now Playing list: move, remove, clear, save | Up Next shows, can't edit | the queue editable: move by drag or D-pad, remove, clear (asked), save as a playlist |
+| Playlists: make, open, delete | none | playlists saved on the card (M3U8, which every player reads) |
+| Queue Up from the library | none | "Play next" and "Add to queue" on any song, album or artist |
+| Genre view | none | Genres beside Albums and Artists |
+| Properties | none | a song's details: its tags, length, format, bit rate, rate, file, plays |
+| Ratings | none | stars, kept in the library's own file |
+| Delete from library or card | none | Remove, asked, from the library or the card |
+| Update Library, a new card found | read once per start | rescan in the menu; a card put in is read again |
+| Options: time elapsed or remaining, start screen, buttons | none | Settings in the menu (below) |
+| Hardware buttons assignable | fixed | the X51v's keys assignable to the player's actions |
+| Error details | a song that fails is skipped silently | the reason named |
+| Open URL (streaming) | none | Internet radio (R-later, with the dock's internet) |
+
+## Past it: what today's players do and ours should (rule 0)
+
+| Today's way | Why it wins on the X51v |
+| --- | --- |
+| Gapless playback (an album's tracks joined with no gap) | the decoder already runs ahead in the OS's queue: the next song's first block decoded before the last ends |
+| ReplayGain (each song's loudness evened from its tags) | no jump in volume between songs from different albums; costs one multiply a sample |
+| A sleep timer | the device stops the music and sleeps: battery |
+| Equalizer with presets, and a loudness curve for the small speaker | the X51v's speaker is tiny: a fitted bass and treble curve made offline for it |
+| Search by typing (title, artist, album) | a big library found in a few letters, not scrolled |
+| Resume where a song or the list left off, across restarts | the OS keeps the queue; the place kept on the card too |
+| Album artist grouping and "Various Artists" | compilations kept together, as WMP 10 on the PC did |
+| Recently added, most played | from the library's own counts, no scan |
+| Lyrics (embedded USLT tags) | already in the tags the reader walks |
+| The lock screen and standby clock show and control the song | the standby face already runs during music (R753) |
+
+## Settings (in the menu)
+
+Playback: crossfade or gapless; ReplayGain off, by track, by album; time
+elapsed or remaining; resume where it left off. Sound: the equalizer and
+its presets; the speaker's loudness curve. Library: the folders read; read
+again now; a new card read on its own. Buttons: each X51v key's action.
+Sleep timer. About (the decoders and their licenses).
+
+## Order
+
+1. The volume control (R764), the editable queue and the menu with Stop,
+   Properties and Settings, each screen as the shell's full-screen app
+   (R763's opening, window and menu).
+2. Playlists, Queue Up and Play next, Genres, ratings, remove, rescan.
+3. Gapless, ReplayGain, sleep timer, equalizer, search, resume.
+4. Lyrics, recently added, most played, hardware button assignment.
+
+The look of each new screen goes to the owner as mock-ups first (his
+call: visual design); the features and their order are Claude's (the
+owner's delegation 2026-11-30).
