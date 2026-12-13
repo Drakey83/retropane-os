@@ -2384,3 +2384,60 @@ fn a_song_is_deleted_from_the_card_only_when_confirmed() {
         Some(b"it is playing: stop it first".to_vec())
     );
 }
+
+/// R763: Settings' buttons (Windows Media Player's Buttons): each program
+/// button's job stepped and kept in the apps' store at the place the OS's
+/// loop reads (5 Calendar, 6 Contacts, 7 Record) as the button is pressed.
+#[test]
+fn the_music_buttons_are_kept_where_the_os_reads_them() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 0);
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    let r = rp_app::menu::Menu::row(5, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Calendar button".to_vec()), "{t:?}");
+    // by the D-pad: the list follows the focus down to each, and Enter
+    // steps it; the last row brought on screen
+    for (k, steps) in [(5usize, 1), (6, 2), (7, 4)] {
+        while p.mfocus != Some(k) {
+            key(&mut p, Key::Down);
+        }
+        draw_in(&mut p, &cx);
+        let r = p.mrows[k];
+        assert!(
+            r.h > 0 && r.y + r.h <= kit::FOOT.y + kit::FOOT.h,
+            "row {k} on screen: {r:?}"
+        );
+        for _ in 0..steps {
+            p.event(Event::Key(Key::Enter), &cx);
+            draw_in(&mut p, &cx);
+        }
+    }
+    // and by the stylus: a drag back up, a tap on the first row steps it
+    let (x, y) = (200, 400);
+    p.event(Event::PenDown { x, y }, &cx);
+    for k in 1..=20u16 {
+        p.event(Event::PenMove { x, y: y + k * 10 }, &cx);
+    }
+    p.event(Event::PenUp { x, y: 600 }, &cx);
+    for t in 0..80 {
+        p.event(Event::Tick, &ctx(5000 + t * 20));
+    }
+    draw_in(&mut p, &cx);
+    let r = p.mrows[0];
+    assert!(r.h > 0, "the first row back in view: {r:?}");
+    let mut b = [0u8; 8];
+    let guard = pim.borrow();
+    assert!(rp_app::menu::load_from(
+        guard.as_ref().unwrap(),
+        b"Music",
+        &mut b
+    ));
+    assert_eq!(&b[5..], &[1, 2, 4], "Play/Pause, Next song, Stop");
+}

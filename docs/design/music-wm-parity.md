@@ -138,7 +138,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Genre view | Genres beside Albums and Artists: every tag format's genre, ID3's numbers named | built | apps/home/src/music_app.rs, kernel/mp3/src/id3.rs, shell/today/src/cardfiles.rs |
 | Ratings | Song details' Rating, 0 to 5 stars, kept by the song's title and length | built | apps/home/src/music_app.rs |
 | Delete from library or card | a held song's Delete from card, confirmed (Cancel and Delete by softkey or key); never the song playing; the player's queue renumbered with the card's list | built | apps/home/src/music_app.rs, apps/home/src/lib.rs, shell/today/src/cardfiles.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
-| Hardware buttons assignable | Settings: Buttons | pending | |
+| Hardware buttons assignable | Settings' BUTTONS WHILE MUSIC PLAYS: Calendar, Contacts and Record each Its app, Play/Pause, Next song, Last song or Stop; the OS reads them from the store as a button is pressed, so they work from any screen while a song is loaded, the app never needed open (the Settings page now scrolls: R763 found its eighth row off the screen, and every app's fixed page is guarded) | built | apps/home/src/music_app.rs, apps/api/src/menu.rs, shell/today/src/main.rs |
 | Error details | the player's reason a song failed, on Now Playing until a song plays | built | apps/home/src/lib.rs, apps/home/src/music_app.rs |
 | Open URL (streaming) | Internet radio over the dock | pending | |
 | Skins | the agreed black glass look (the owner's pick A2) | built | apps/home/src/music_app.rs |

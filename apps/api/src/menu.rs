@@ -340,6 +340,9 @@ pub fn settings_title(f: &mut Frame, cx: &Ctx, app: &[u8], tint: crate::Argb) ->
     kit::large_title(f, cx, 36, b"Settings", sum, tint) + 12
 }
 
+/// Where [`settings_title`] ends (every app's: one title).
+pub const SETTINGS_TOP: u16 = 36 + kit::TITLE_BAND + 12;
+
 /// A section's label on the Settings page at `y`: where its rows start.
 pub fn setting_section(f: &mut Frame, cx: &Ctx, y: u16, label: &[u8], tint: crate::Argb) -> u16 {
     kit::section(f, cx, y, label, tint);
@@ -409,7 +412,6 @@ pub fn about(f: &mut Frame, cx: &Ctx, app: &[u8], tint: crate::Argb, lines: &[&[
 /// defaults). Read into `vals` (left as they are when there is no record):
 /// whether there was one.
 pub fn load(cx: &Ctx, app: &[u8], vals: &mut [u8]) -> bool {
-    use rp_pim::store::{Kind, tag};
     let Some(cell) = cx.pim else { return false };
     let Ok(guard) = cell.try_borrow() else {
         return false;
@@ -417,6 +419,13 @@ pub fn load(cx: &Ctx, app: &[u8], vals: &mut [u8]) -> bool {
     let Some(store) = guard.as_ref() else {
         return false;
     };
+    load_from(store, app, vals)
+}
+
+/// [`load`] from the store itself (the OS's own loop: R763's music
+/// buttons read where the button is pressed, the app never needed open).
+pub fn load_from(store: &rp_pim::store::Store, app: &[u8], vals: &mut [u8]) -> bool {
+    use rp_pim::store::{Kind, tag};
     let mut name = [0u8; 32];
     let n = settings_name(app, &mut name);
     let Some(r) = store
@@ -541,6 +550,95 @@ pub fn settings_page(
         let v = usize::from(vals.get(k).copied().unwrap_or(0)).min(s.options.len() - 1);
         rows[k] = setting_row(f, cx, y, s.word, s.options[v], focus == Some(k));
         y += ROW_STEP;
+    }
+    // R763: Music's eight rows ran past the foot, its last out of reach:
+    // a page that can't fit says so in every app's tests (it takes
+    // [`settings_page_in`], which scrolls)
+    debug_assert!(
+        y <= kit::FOOT.y + kit::FOOT.h,
+        "{}'s Settings run past the screen: use settings_page_in",
+        core::str::from_utf8(app).unwrap_or("?")
+    );
+}
+
+/// The Settings page in a list that scrolls under its fixed title (R763:
+/// any number of rows, every one reachable by the stylus's drag and by
+/// the D-pad, whose focus is kept in view). `rows` are the rows' hits on
+/// screen, cut to the list's window (empty when out of it). The caller
+/// passes its touches to [`settings_scroll`] first.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_page_in(
+    f: &mut Frame,
+    cx: &Ctx,
+    app: &[u8],
+    tint: crate::Argb,
+    list: &[Setting],
+    vals: &[u8],
+    focus: Option<usize>,
+    rows: &mut [Rect],
+    sl: &mut crate::scroll::List,
+) {
+    let y0 = settings_title(f, cx, app, tint);
+    let view = settings_view(y0);
+    // the content's height, and the focused row's place in it
+    let (mut h, mut section, mut at) = (0i32, &b""[..], None);
+    for (k, s) in list.iter().enumerate().take(rows.len()) {
+        if s.section != section {
+            section = s.section;
+            h += 26;
+        }
+        if focus == Some(k) {
+            at = Some(h);
+        }
+        h += i32::from(ROW_STEP);
+    }
+    sl.fit(h as u16 + 8, view.h);
+    if let Some(a) = at {
+        sl.show(a, i32::from(ROW_H), i32::from(view.h));
+    }
+    let outer = sl.window(f, view);
+    let top = i32::from(view.y) - sl.offset();
+    let (mut c, mut section) = (0i32, &b""[..]);
+    let on = |y: i32| (0..640 - i32::from(ROW_H)).contains(&y).then_some(y as u16);
+    for (k, s) in list.iter().enumerate().take(rows.len()) {
+        if s.section != section {
+            section = s.section;
+            if let Some(y) = on(top + c) {
+                setting_section(f, cx, y, section, tint);
+            }
+            c += 26;
+        }
+        let v = usize::from(vals.get(k).copied().unwrap_or(0)).min(s.options.len() - 1);
+        rows[k] = match on(top + c) {
+            Some(y) => {
+                setting_row(f, cx, y, s.word, s.options[v], focus == Some(k)).intersect(&view)
+            }
+            None => Rect::new(0, 0, 0, 0),
+        };
+        c += i32::from(ROW_STEP);
+    }
+    f.push(Cmd::Clip { r: outer });
+}
+
+/// The scrolling Settings list's window, under a title ending at `y0`.
+fn settings_view(y0: u16) -> Rect {
+    Rect::new(0, y0, crate::W, kit::FOOT.y + kit::FOOT.h - y0)
+}
+
+/// A touch for [`settings_page_in`]'s list: a drag scrolls it
+/// (`Some(None)`: draw, and animate while it moves), a tap comes back as
+/// its point (`Some(Some)`) for [`settings_tap`]; `None`: not the list's.
+pub fn settings_scroll(
+    sl: &mut crate::scroll::List,
+    e: crate::Event,
+    ms: u32,
+) -> Option<Option<(u16, u16)>> {
+    // the title's height is the same on every page: its end, as drawn
+    let view = settings_view(SETTINGS_TOP);
+    match sl.event(e, view, ms) {
+        crate::scroll::Answer::Not => None,
+        crate::scroll::Answer::Tap(x, y) => Some(Some((x, y))),
+        crate::scroll::Answer::Nothing | crate::scroll::Answer::Moved => Some(None),
     }
 }
 

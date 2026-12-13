@@ -721,6 +721,7 @@ macro_rules! pages_start {
             mpage: None,
             mprefs: [0; music_app::SETTINGS.len()],
             mprefs_read: false,
+            mscroll: rp_app::scroll::List::new(),
             mrows: [Rect::new(0, 0, 0, 0); music_app::SETTINGS.len()],
             mfocus: None,
             detail: None,
@@ -865,6 +866,8 @@ pub struct Pages {
     mpage: Option<rp_app::menu::Pick>,
     mprefs: [u8; music_app::SETTINGS.len()],
     mprefs_read: bool,
+    /// The Settings page's list (R763: eight rows, more than one screen).
+    mscroll: rp_app::scroll::List,
     mrows: [Rect; music_app::SETTINGS.len()],
     mfocus: Option<usize>,
     /// The card's songs grouped and sorted, read a page at a time.

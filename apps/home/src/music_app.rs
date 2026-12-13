@@ -2071,7 +2071,7 @@ pub(crate) const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
-pub const SETTINGS: [rp_app::menu::Setting; 5] = [
+pub const SETTINGS: [rp_app::menu::Setting; 8] = [
     rp_app::menu::Setting {
         section: b"PLAYING",
         word: b"Time shown",
@@ -2106,6 +2106,35 @@ pub const SETTINGS: [rp_app::menu::Setting; 5] = [
         ],
         tone: false,
     },
+    // R763: Windows Media Player's Buttons; the OS reads them as a button
+    // is pressed, so they work from any screen while a song is loaded
+    rp_app::menu::Setting {
+        section: b"BUTTONS WHILE MUSIC PLAYS",
+        word: b"Calendar button",
+        options: &BUTTON_JOBS,
+        tone: false,
+    },
+    rp_app::menu::Setting {
+        section: b"BUTTONS WHILE MUSIC PLAYS",
+        word: b"Contacts button",
+        options: &BUTTON_JOBS,
+        tone: false,
+    },
+    rp_app::menu::Setting {
+        section: b"BUTTONS WHILE MUSIC PLAYS",
+        word: b"Record button",
+        options: &BUTTON_JOBS,
+        tone: false,
+    },
+];
+/// A program button's jobs while music plays (the OS's loop reads the
+/// same numbers: 0 its app, then pause, next, back, stop).
+const BUTTON_JOBS: [&[u8]; 5] = [
+    b"Its app",
+    b"Play/Pause",
+    b"Next song",
+    b"Last song",
+    b"Stop",
 ];
 /// The sleep timer's choices in minutes.
 const SLEEP_MINS: [u16; 6] = [0, 15, 30, 45, 60, 120];
@@ -2159,7 +2188,7 @@ impl Pages {
                 return true;
             }
             Some(Pick::Settings) => {
-                menu::settings_page(
+                menu::settings_page_in(
                     f,
                     cx,
                     b"Music",
@@ -2168,6 +2197,7 @@ impl Pages {
                     &self.mprefs,
                     self.mfocus,
                     &mut self.mrows,
+                    &mut self.mscroll,
                 );
                 return true;
             }
@@ -2496,6 +2526,7 @@ impl Pages {
             }
             Answer::Picked(p) => {
                 self.mpage = Some(p);
+                self.mscroll.top();
                 self.mfocus = None;
                 Some(Reply::Redraw)
             }
@@ -2530,7 +2561,17 @@ impl Pages {
                 }
                 return Reply::Nothing;
             }
-            Event::PenUp { x, y } if on_settings => Some((x, y)),
+            // the list's own: a drag scrolls it, a tap is a row's
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick
+                if on_settings =>
+            {
+                match rp_app::menu::settings_scroll(&mut self.mscroll, e, cx.ms) {
+                    Some(Some(p)) => Some(p),
+                    Some(None) if self.mscroll.moving() => return Reply::Animate,
+                    Some(None) => return Reply::Redraw,
+                    None => return Reply::Nothing,
+                }
+            }
             Event::Key(Key::Enter) if on_settings => self
                 .mfocus
                 .map(|k| (self.mrows[k].x + 4, self.mrows[k].y + 4)),

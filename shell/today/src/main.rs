@@ -8693,8 +8693,35 @@ mod image {
             // arithmetic does; the tick counter's divided fall back to 0
             // every 22 minutes, and a button held across that got no
             // repeat and no press-and-hold until let go: R200).
+            // R763's music buttons (Windows Media Player's Settings >
+            // Buttons): while a song is loaded, a program button the Music
+            // app's Settings gave a music job does it, from any screen; its
+            // own app otherwise. Read from the store as it is pressed.
+            let mut media: Option<&'static [u8]> = None;
+            let music_on = music.as_ref().is_some_and(|m| m.song.is_some());
+            let mut buttons = [0u8; 8];
+            if music_on && let Some(s) = shell.pim() {
+                let _ = rp_app::menu::load_from(s, b"Music", &mut buttons);
+            }
             key_events.update(now_ms as u32, scan, &mut |e| {
                 let screen = shell.screen().name();
+                let job = match key_of(e.vk) {
+                    Some(Key::Calendar) => buttons[5],
+                    Some(Key::Contacts) => buttons[6],
+                    Some(Key::Record) => buttons[7],
+                    _ => 0,
+                };
+                if music_on && job > 0 {
+                    if e.kind == Kind::Down {
+                        media = Some(match job {
+                            1 => b"pause",
+                            2 => b"next",
+                            3 => b"back",
+                            _ => b"stop",
+                        });
+                    }
+                    return;
+                }
                 match key_of(e.vk) {
                     Some(k) if matches!(e.kind, Kind::Down | Kind::Repeat) => {
                         trail.push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
@@ -8717,6 +8744,24 @@ mod image {
             });
             if key_event {
                 keys_irq.done();
+            }
+            if let (Some(w), Some(m), Some((c, start))) = (media, music.as_mut(), card.as_mut()) {
+                let mut answer = [0u8; 1024];
+                let said = music_ask(
+                    m,
+                    bt.as_deref_mut(),
+                    c,
+                    *start,
+                    w,
+                    now_ms as u32,
+                    &mut answer,
+                );
+                let _ = writeln!(
+                    RunLog,
+                    "music: a button's {} -> {}",
+                    core::str::from_utf8(w).unwrap_or("?"),
+                    if said.is_ok() { "done" } else { "refused" }
+                );
             }
             // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
             // R667): at most one packet a pass, its actions as a button's;
