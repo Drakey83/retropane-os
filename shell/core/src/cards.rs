@@ -99,7 +99,9 @@ impl Shell {
                 let d = if on { 10 } else { 8 };
                 let x = x0 + u16::from(k) * step + (10 - d) / 2;
                 let y = DOTS.y + DOTS.h / 2 - d / 2;
-                f.push(rp_draw::Cmd::Fill {
+                // tinted over the card under it: a translucent dot filled
+                // would set the wallpaper behind it (R755's fill audit)
+                f.push(rp_draw::Cmd::Tint {
                     r: Rect::new(x, y, d, d),
                     color: if on { TEXT } else { DIM },
                 });

@@ -231,8 +231,10 @@ impl Shell {
         } else {
             SHEET
         };
-        // Solid under the glass (it reads over any screen), as the banner.
-        f.push(Cmd::Fill {
+        // The banner's colour under the glass (it reads over any screen),
+        // tinted over the screen rather than filled: a translucent fill
+        // would set the wallpaper behind it (R755's fill audit).
+        f.push(Cmd::Tint {
             r: s,
             color: super::APP_TITLE_LEFT,
         });
