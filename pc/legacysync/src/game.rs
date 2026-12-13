@@ -1034,7 +1034,19 @@ mod win {
                             self.refused += 1;
                             continue;
                         }
-                        self.drawn.insert(d.seq, d.screen);
+                        // kept only while a screenshot may still ask for
+                        // it: one pending, or the one the next shot names
+                        // (the last frame handed over, `seq - 1`). A play
+                        // that takes none (the campaign bot) kept every
+                        // frame before: 130 GB in 55 minutes (R737's run 4)
+                        let oldest = self
+                            .shots
+                            .front()
+                            .map_or(self.seq.saturating_sub(1), |f| f.0);
+                        if d.seq >= oldest {
+                            self.drawn.insert(d.seq, d.screen);
+                        }
+                        self.drawn.retain(|k, _| *k >= oldest);
                         if self
                             .shots
                             .front()
