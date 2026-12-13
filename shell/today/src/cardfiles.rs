@@ -35,13 +35,15 @@ pub const WRITE_MAX: usize = 4 * 1024 * 1024;
 /// at a time).
 pub const SCRATCH: usize = 4096;
 
-/// The extensions of a kind of file (`vcf`, `ics`, `pic`, `txt`).
+/// The extensions of a kind of file (`vcf`, `ics`, `pic`, `txt`, `mus`:
+/// the songs the player's decoder reads, R708).
 fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
     match kind {
         b"vcf" => &[b".vcf"],
         b"ics" => &[b".ics"],
         b"pic" => &[b".jpg", b".jpeg"],
         b"txt" => &[b".txt", b".md"],
+        b"mus" => &[b".mp3"],
         _ => &[],
     }
 }
@@ -53,7 +55,7 @@ const WRITABLE: [&[u8]; 6] = [b".vcf", b".ics", b".txt", b".md", b".svg", b".png
 /// Whether a kind is read a piece at a time (its reader streams), not
 /// whole.
 fn in_pieces(kind: &[u8]) -> bool {
-    matches!(kind, b"pic" | b"txt")
+    matches!(kind, b"pic" | b"txt" | b"mus")
 }
 
 fn is_kind(name: &[u8], kind: &[u8]) -> bool {
@@ -134,6 +136,102 @@ pub fn list<D: BlockDevice>(
     Ok(at)
 }
 
+/// File `n` of `kind`'s list: its path into `path` (the length) and its
+/// size.
+#[optimize(size)]
+fn find<D: BlockDevice>(
+    vol: &mut AnyVolume<D>,
+    kind: &[u8],
+    n: usize,
+    path: &mut [u8; DIR.len() + 1 + NAME_MAX],
+) -> Option<(usize, u64)> {
+    let mut found = None;
+    each(vol, kind, |k, in_dir, name, size| {
+        if k == n {
+            let mut p = 0;
+            if in_dir {
+                path[..DIR.len()].copy_from_slice(DIR.as_bytes());
+                path[DIR.len()] = b'/';
+                p = DIR.len() + 1;
+            }
+            path[p..p + name.len()].copy_from_slice(name);
+            found = Some((p + name.len(), size));
+        }
+    });
+    found
+}
+
+/// A song for the player (R708): where file `n` of `kind` is, found once
+/// when it starts, so each of its reads (four a second at 128 kbit/s)
+/// looks up its one name and not the kind's whole list again.
+#[derive(Clone, Copy)]
+pub struct Opened {
+    path: [u8; DIR.len() + 1 + NAME_MAX],
+    len: usize,
+    /// The file's size.
+    pub size: u64,
+}
+
+impl Opened {
+    /// The file's name (no folder), as the card has it.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        let p = &self.path[..self.len];
+        p.iter()
+            .rposition(|&c| c == b'/')
+            .map_or(p, |at| &p[at + 1..])
+    }
+}
+
+/// File `n` of `kind`'s list, found for reading in parts ([`part`]).
+///
+/// # Errors
+/// The card not readable, or no such file.
+#[optimize(size)]
+pub fn open<D: BlockDevice>(
+    card: D,
+    start: u32,
+    kind: &[u8],
+    n: usize,
+) -> Result<Opened, &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut path = [0u8; DIR.len() + 1 + NAME_MAX];
+    let (len, size) = find(&mut vol, kind, n, &mut path).ok_or("no such file")?;
+    Ok(Opened { path, len, size })
+}
+
+/// `file`'s bytes from `offset` into `out`: how many (fewer than `out`
+/// holds only at the file's end).
+///
+/// # Errors
+/// The card not readable.
+pub fn part<D: BlockDevice>(
+    card: D,
+    start: u32,
+    file: &Opened,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let want = file.size.saturating_sub(offset).min(out.len() as u64);
+    if want == 0 {
+        return Ok(0);
+    }
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let path =
+        core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
+    crate::cardread::with(|scratch| {
+        let mut at = 0;
+        vol.read_range(path, offset, want, scratch, &mut |c| {
+            if let Some(o) = out.get_mut(at..at + c.len()) {
+                o.copy_from_slice(c);
+            }
+            at += c.len();
+        })
+        .map_err(|_| "not readable")?;
+        Ok(at.min(out.len()))
+    })
+}
+
 /// File `n` of `kind`'s list into `out`: its length. A vCard or a
 /// calendar is read whole (a part of one would lose people); a picture or
 /// a text file a piece at a time from `offset`, after four bytes of the
@@ -153,19 +251,7 @@ pub fn read<D: BlockDevice>(
 ) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut path = [0u8; DIR.len() + 1 + NAME_MAX];
-    let mut found = None;
-    each(&mut vol, kind, |k, in_dir, name, size| {
-        if k == n {
-            let mut p = 0;
-            if in_dir {
-                path[..DIR.len()].copy_from_slice(DIR.as_bytes());
-                path[DIR.len()] = b'/';
-                p = DIR.len() + 1;
-            }
-            path[p..p + name.len()].copy_from_slice(name);
-            found = Some((p + name.len(), size));
-        }
-    });
+    let found = find(&mut vol, kind, n, &mut path);
     let (len, size) = found.ok_or("no such file")?;
     let piece = in_pieces(kind);
     let (head, offset) = if piece {
@@ -348,6 +434,44 @@ mod tests {
         }
     }
 
+    /// A song's bytes (any: the card code never looks inside), longer than
+    /// two clusters.
+    static SONG: [u8; 9001] = {
+        let mut a = [0u8; 9001];
+        let mut i = 0;
+        while i < a.len() {
+            a[i] = (i * 7 % 251) as u8;
+            i += 1;
+        }
+        a
+    };
+
+    #[test]
+    fn a_song_is_listed_opened_once_and_read_in_parts() {
+        let (mut card, start) = fat_card();
+        let mut out = [0u8; 512];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "0|SONG.MP3\n");
+        let song = open(&mut card, start, b"mus", 0).unwrap();
+        assert_eq!((song.size, song.name()), (9001, &b"SONG.MP3"[..]));
+        // any window from any place, the end's short, past it nothing
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        for want in [1usize, 4095, 4096, 700, 4096] {
+            let n = part(&mut card, start, &song, got.len() as u64, &mut buf[..want]).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert!(got == SONG, "{} bytes of 9001", got.len());
+        assert_eq!(part(&mut card, start, &song, 9001, &mut buf), Ok(0));
+        assert_eq!(part(&mut card, start, &song, 1 << 40, &mut buf), Ok(0));
+        assert!(matches!(
+            open(&mut card, start, b"mus", 1),
+            Err("no such file")
+        ));
+        // only songs: no other kind's file opens as one
+        assert!(open(&mut card, start, b"vid", 0).is_err());
+    }
+
     fn fat_card() -> (Card, u32) {
         let files = [
             rp_fat::format::Entry {
@@ -365,6 +489,10 @@ mod tests {
             rp_fat::format::Entry {
                 name: "ADA.JPG",
                 data: &[0xFF, 0xD8, 0xFF, 0xD9],
+            },
+            rp_fat::format::Entry {
+                name: "SONG.MP3",
+                data: &SONG,
             },
         ];
         let img = rp_fat::format::build(&rp_fat::format::Image {

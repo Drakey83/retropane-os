@@ -386,11 +386,47 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     p.net_answer(true, b"0|Blue Monday.mp3\n1|Violator.mp3\n", &cx);
     let f = draw_in(&mut p, &cx);
     assert!(texts(&f).contains(&b"Blue Monday.mp3".to_vec()));
+    // The OS's player is asked how it is (R708): nothing plays yet.
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"state"[..]));
+    p.net_answer(true, b"S\n", &cx);
     assert!(p.card_ask().is_none(), "nothing more on Music");
-    assert!(matches!(
-        tap_on(&mut p, Hit::File(1)),
-        Reply::Open(Place::NotYet(_))
-    ));
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"Nothing playing".to_vec()));
+    // A song tapped is the player's word; its answer names the song and
+    // turns Play into Pause.
+    assert!(matches!(tap_on(&mut p, Hit::File(1)), Reply::Redraw));
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"1"[..]));
+    p.net_answer(true, b"P 1 0 0\n", &cx);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    assert!(t.contains(&b"Playing".to_vec()) && t.contains(&b"Pause".to_vec()));
+    assert_eq!(
+        t.iter().filter(|w| *w == b"Violator.mp3").count(),
+        2,
+        "the card and the list"
+    );
+    // Pause, then back to the first song; back again stays in the list.
+    tap_on(&mut p, Hit::Player(1));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"pause");
+    p.net_answer(true, b"H 1 12 80\n", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Paused".to_vec()));
+    tap_on(&mut p, Hit::Player(0));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"0");
+    p.net_answer(true, b"P 0 0 0\n", &cx);
+    tap_on(&mut p, Hit::Player(0));
+    assert!(p.card_ask().is_none(), "no song before the first");
+    tap_on(&mut p, Hit::Player(2));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"1");
+    p.net_answer(true, b"P 1 0 0\n", &cx);
+    tap_on(&mut p, Hit::Player(2));
+    assert!(p.card_ask().is_none(), "no song after the last");
+    // The player gone (no card): nothing plays, said plainly.
+    tap_on(&mut p, Hit::File(0));
+    p.card_ask().unwrap();
+    p.net_answer(false, b"", &cx);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Nothing playing".to_vec()));
 }
 
 #[test]

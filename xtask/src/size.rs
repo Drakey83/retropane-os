@@ -1129,7 +1129,14 @@ pub const BUDGETS: &[Budget] = &[
         // flush and mode changes with their log lines, R697's band clip,
         // and the one glass for every pane (the keys, the bars and the
         // desktop's tiles in the settings' sets).
-        max_load: 1672 * 1024,
+        // 1713 KiB on 2026-12-12 (Claude's call, the owner's delegation
+        // 2026-11-30; R708 step 5, a planned subsystem): the music player
+        // in the OS itself, so a song plays on under any app: the MP3
+        // decoder (`rp-mp3`: its Huffman, scale and window tables and the
+        // fixed-point IMDCT and synthesis at speed, about 45 KB), the
+        // player's engine, its pass in the loop and the card's song reads;
+        // 1,752,972 B measured (+52.9 KB).
+        max_load: 1713 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1253,7 +1260,11 @@ pub const BUDGETS: &[Budget] = &[
         // look at the queue starts everything waiting as one transfer
         // (one piece a look starved music under an animation), 2,112 B
         // more.
-        max_zero: 376 * 1024,
+        // 408 KiB on 2026-12-12 (the same call, R708 step 5): the player's
+        // slot (the decoder's state, 22 KB: two channels' overlap, spectrum
+        // and synthesis history, the bit reservoir; the file's 8 KiB
+        // window; one frame's samples); 416,856 B measured (+32.4 KB).
+        max_zero: 408 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

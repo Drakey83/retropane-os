@@ -163,8 +163,8 @@ pub enum Hit {
     AddGame,
     /// Applications: program `n` of [`PROGRAMS`].
     Program(u8),
-    /// Music, Videos: the player's keys.
-    Player,
+    /// Music, Videos: the player's keys (0 back, 1 play or pause, 2 next).
+    Player(u8),
     /// Music, Videos: file `n` of the page's list.
     File(u8),
     /// Pictures: picture `n`.
@@ -234,6 +234,37 @@ enum Ask {
     List(u8),
     /// Picture `n`'s bytes from an offset.
     Thumb(u8),
+    /// A word to the OS's music player (`CARDPLAY`, R708).
+    Player(Want),
+}
+
+/// The words the Music page sends the player: a song of the card's list
+/// from its start, pause (or go on), or only "how is it?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    Song(u8),
+    Pause,
+    State,
+}
+
+/// The player as it last answered: the song of the list, held (paused)
+/// or playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Playing {
+    n: u8,
+    held: bool,
+}
+
+/// The player's answer read: `P n secs part`, `H n secs part` or `S`.
+fn playing_of(body: &[u8]) -> Option<Playing> {
+    let mut w = body.split(|c| c.is_ascii_whitespace());
+    let held = match w.next()? {
+        b"P" => false,
+        b"H" => true,
+        _ => return None,
+    };
+    let n = core::str::from_utf8(w.next()?).ok()?.parse().ok()?;
+    Some(Playing { n, held })
 }
 
 /// One kind's files on the card.
@@ -290,6 +321,9 @@ macro_rules! pages_start {
             reading: 0,
             started: false,
             asking: None,
+            want: None,
+            playing: None,
+            asked_player: false,
             chosen: None,
             change: None,
             said: $page,
@@ -327,6 +361,11 @@ pub struct Pages {
     reading: u64,
     started: bool,
     asking: Option<Ask>,
+    /// The word waiting to go to the music player, what it last answered,
+    /// and whether it has been asked since the Music page came up.
+    want: Option<Want>,
+    playing: Option<Playing>,
+    asked_player: bool,
     /// Pictures' chosen picture.
     chosen: Option<u8>,
     change: Option<Change>,
@@ -550,7 +589,25 @@ impl Pages {
             self.fsel = None;
             self.chosen = None;
             self.spots.clear();
+            // the player may have moved on while another page showed
+            self.asked_player = false;
         }
+    }
+
+    /// A key of the Music page's player, or a song tapped: the word for
+    /// the OS's player. Back and next stay inside the card's list.
+    fn play(&mut self, h: Hit) -> Reply {
+        let songs = self.files[0].n;
+        let now = self.playing;
+        self.want = match (h, now) {
+            (Hit::File(n), _) => Some(Want::Song(n)),
+            (Hit::Player(1), Some(_)) => Some(Want::Pause),
+            (Hit::Player(1), None) if songs > 0 => Some(Want::Song(0)),
+            (Hit::Player(0), Some(p)) if p.n > 0 => Some(Want::Song(p.n - 1)),
+            (Hit::Player(2), Some(p)) if p.n + 1 < songs => Some(Want::Song(p.n + 1)),
+            _ => None,
+        };
+        Reply::Redraw
     }
 
     fn act(&mut self, h: Hit) -> Reply {
@@ -566,11 +623,8 @@ impl Pages {
                 }
                 None => Reply::Nothing,
             },
-            Hit::Player | Hit::File(_) => open(Place::NotYet(Name::of(if self.page == VIDEOS {
-                b"Video player"
-            } else {
-                b"Music player"
-            }))),
+            Hit::Player(_) | Hit::File(_) if self.page == MUSIC => self.play(h),
+            Hit::Player(_) | Hit::File(_) => open(Place::NotYet(Name::of(b"Video player"))),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
                 self.fsel = Some(h);
@@ -1059,15 +1113,22 @@ impl Pages {
             card.x + 20,
             top + 20,
         );
-        Self::text(
+        // The song the OS's player has (R708), or nothing: its name is the
+        // card's own; where it plays is the PLAYS TO row under this card.
+        let playing = self.playing.filter(|_| !video);
+        let song = self.files[0];
+        let name = playing.map_or(&b"Nothing playing"[..], |p| song.name(usize::from(p.n)));
+        Self::fitted(
             f,
             top,
             card.x + 88,
             40,
             cx.fonts.title,
             TEXT,
-            b"Nothing playing",
+            name,
+            card.w - 88 - 16,
         );
+        let headset = self.air.connected(radio::Kind::Headset).is_some();
         Self::text(
             f,
             top,
@@ -1075,24 +1136,29 @@ impl Pages {
             66,
             cx.fonts.ui,
             DIM,
-            if video {
-                b"The video player is coming"
-            } else {
-                b"The music player is coming"
+            match (video, playing) {
+                (true, _) => &b"The video player is coming"[..],
+                (_, Some(p)) if p.held => b"Paused",
+                (_, Some(_)) => b"Playing",
+                (_, None) if !headset => b"Connect a headset in Bluetooth to play",
+                (_, None) => b"Tap a song to play it",
             },
         );
         let kw = (card.w - 88 - 16 - 16) / 3;
-        for (k, w) in [&b"Back"[..], b"Play", b"Next"].into_iter().enumerate() {
+        let go = if playing.is_some_and(|p| !p.held) {
+            &b"Pause"[..]
+        } else {
+            b"Play"
+        };
+        for (k, w) in [&b"Back"[..], go, b"Next"].into_iter().enumerate() {
             self.word_key(
                 f,
                 cx,
                 Rect::new(card.x + 88 + k as u16 * (kw + 8), 78, kw, 40),
                 w,
-                Hit::Player,
+                Hit::Player(k as u8),
             );
         }
-        // Three keys, one target: only the first is the D-pad's.
-        self.spots.keep(self.spots.len() - 2);
         // PLAYS TO (R682, the owner's "fuller" cards): where the sound
         // goes, read live from the radios (a connected headset, its name,
         // else the speaker); the row opens Bluetooth.
@@ -1633,6 +1699,10 @@ impl Pages {
     // ---- the card ----
 
     fn next_ask(&self) -> Option<Ask> {
+        // a word for the player first: a key pressed is answered at once
+        if let Some(w) = self.want {
+            return Some(Ask::Player(w));
+        }
         if self.icons_got == Got::No {
             return Some(Ask::Icons);
         }
@@ -1641,6 +1711,9 @@ impl Pages {
             if self.files[usize::from(k)].got == Got::No {
                 return Some(Ask::List(k));
             }
+        }
+        if self.page == MUSIC && !self.asked_player {
+            return Some(Ask::Player(Want::State));
         }
         if self.page == PICTURES && self.files[2].got == Got::Yes {
             let n = usize::from(self.files[2].n).min(THUMBS);
@@ -1855,6 +1928,10 @@ impl Program for Pages {
         match e {
             Event::Key(k) => self.key(k),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
+                if matches!(e, Event::Tick) && self.playing.is_some() {
+                    // a song may have ended since: asked again
+                    self.asked_player = false;
+                }
                 self.pen(e, cx)
             }
             _ => Reply::Nothing,
@@ -1897,6 +1974,10 @@ impl Program for Pages {
             Ask::Icons => self.icons_got = Got::Asking,
             Ask::List(k) => self.files[usize::from(k)].got = Got::Asking,
             Ask::Thumb(_) => {}
+            Ask::Player(_) => {
+                self.want = None;
+                self.asked_player = true;
+            }
         }
         Some(match a {
             Ask::Icons => NetAsk {
@@ -1907,6 +1988,17 @@ impl Program for Pages {
                 what: b"CARDFILES",
                 arg: Text::of(KINDS[usize::from(k)]),
             },
+            Ask::Player(w) => {
+                let mut d = [0u8; 4];
+                NetAsk {
+                    what: b"CARDPLAY",
+                    arg: Text::of(match w {
+                        Want::Song(n) => num(usize::from(n), &mut d),
+                        Want::Pause => b"pause",
+                        Want::State => b"state",
+                    }),
+                }
+            }
             Ask::Thumb(n) => {
                 let mut a = [0u8; 4];
                 let mut o = [0u8; 20];
@@ -1937,6 +2029,8 @@ impl Program for Pages {
             Ask::List(k) if ok => self.take_list(k, body),
             Ask::List(k) => self.files[usize::from(k)].got = Got::Failed,
             Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
+            // no card or no player: nothing plays
+            Ask::Player(_) => self.playing = if ok { playing_of(body) } else { None },
         }
         Reply::Redraw
     }

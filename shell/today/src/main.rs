@@ -4233,6 +4233,251 @@ mod image {
         }
     }
 
+    /// The music player's part in the OS's loop (R708 step 5): the song
+    /// open, its pace to the headset, the block being filled, and what the
+    /// run's log says of it.
+    struct Music {
+        player: &'static mut rp_today::music::Player,
+        /// The song playing and its number in the card's list.
+        song: Option<(rp_today::cardfiles::Opened, u8)>,
+        paused: bool,
+        /// None until the stream's first block (and after a hold: a chime,
+        /// a pause), so the count starts from then.
+        pace: Option<rp_today::music::Pace>,
+        pcm: [i16; 2 * 128],
+        fill: usize,
+        /// The song's log: card reads and the longest (us), passes with
+        /// sound owed and none decoded (the card late), blocks sent.
+        reads: u32,
+        read_us: u32,
+        dry: u32,
+        blocks: u32,
+    }
+
+    /// The music's level until the player's volume keys are built: the
+    /// owner's rule for device tests (5% of full scale; his headset's own
+    /// wheel goes up from there).
+    const MUSIC_PCT: i32 = 5;
+
+    static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
+
+    impl Music {
+        fn new(player: &'static mut rp_today::music::Player) -> Self {
+            Self {
+                player,
+                song: None,
+                paused: false,
+                pace: None,
+                pcm: [0; 2 * 128],
+                fill: 0,
+                reads: 0,
+                read_us: 0,
+                dry: 0,
+                blocks: 0,
+            }
+        }
+
+        /// Song `n` of the card's list from its start.
+        fn start(&mut self, card: &mut Card, at: u32, n: u8) -> Result<(), &'static str> {
+            rp_hal_x51v::cardsink::settle_sd();
+            let song = rp_today::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
+            self.player.open(song.size);
+            let _ = writeln!(RunLog, "music: song {n} opened, {} bytes", song.size);
+            self.song = Some((song, n));
+            (self.paused, self.pace, self.fill) = (false, None, 0);
+            (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
+            Ok(())
+        }
+
+        /// The song over or stopped: what its play was, in the run's log.
+        fn stop(&mut self, why: &str) {
+            if let Some((_, n)) = self.song.take() {
+                let _ = writeln!(
+                    RunLog,
+                    "music: song {n} {why}: {} s played at {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} frames skipped",
+                    self.player.played() / u64::from(self.player.rate().max(1)),
+                    self.player.rate(),
+                    self.blocks,
+                    self.reads,
+                    self.read_us,
+                    self.dry,
+                    self.player.skipped()
+                );
+            }
+            (self.paused, self.pace, self.fill) = (false, None, 0);
+        }
+
+        /// The state as the page reads it: `P` playing, `H` held (paused)
+        /// or `S` stopped; the song's number; seconds played; thousandths
+        /// of the file gone.
+        fn state(&self, out: &mut [u8]) -> usize {
+            let mut w = rp_app::Bytes::new(out);
+            let _ = match self.song.as_ref() {
+                Some((_, n)) => writeln!(
+                    w,
+                    "{} {n} {} {}",
+                    if self.paused { 'H' } else { 'P' },
+                    self.player.played() / u64::from(self.player.rate().max(1)),
+                    self.player.part()
+                ),
+                None => writeln!(w, "S"),
+            };
+            w.len()
+        }
+    }
+
+    /// The page's word to the player (`CARDPLAY`): a number plays that
+    /// song of the card's list, `pause` holds or goes on, `stop` stops,
+    /// anything else only asks; the answer is [`Music::state`].
+    #[inline(never)]
+    fn music_ask(
+        m: &mut Music,
+        bt: Option<&mut Bt>,
+        card: &mut Card,
+        at: u32,
+        words: &[u8],
+        now: u32,
+        out: &mut [u8],
+    ) -> Result<usize, &'static str> {
+        let number = core::str::from_utf8(words)
+            .ok()
+            .and_then(|w| w.parse::<u8>().ok());
+        match (number, words) {
+            (Some(n), _) => {
+                m.stop("changed");
+                // No headset, no song begun: the page says why, instead
+                // of showing a song as playing that the next pass stops.
+                if !bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b)) {
+                    return Err("no headset is connected");
+                }
+                m.start(card, at, n)?;
+            }
+            (_, b"pause") if m.song.is_some() => {
+                m.paused = !m.paused;
+                m.pace = None;
+                if let (true, Some(b)) = (m.paused, bt) {
+                    b.hs_idle = Some(now);
+                    b.svc.music_rest();
+                }
+            }
+            (_, b"stop") => {
+                m.stop("stopped");
+                if let Some(b) = bt {
+                    b.hs_idle = Some(now);
+                    b.svc.music_rest();
+                }
+            }
+            _ => {}
+        }
+        Ok(m.state(out))
+    }
+
+    /// One pass of the music: the file's next bytes read when the player's
+    /// window wants them (one read a pass, so the loop is never held for
+    /// more), the blocks owed by now decoded and sent while the radio has
+    /// room, never waiting; the next song when this one ends.
+    #[inline(never)]
+    fn music_pass(
+        m: &mut Music,
+        b: &mut Bt,
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+        now: u32,
+    ) {
+        let Some((song, n)) = m.song.as_ref() else {
+            return;
+        };
+        let n = *n;
+        if m.paused {
+            return;
+        }
+        if b.port.is_none() || !hs_up(b) {
+            // The speaker's road is the next piece (R708): said, not silent.
+            m.stop("stopped: no headset is connected (the speaker is not yet a road for music)");
+            return;
+        }
+        if b.hs.is_some() {
+            // A chime has the stream: the music holds and goes on after it.
+            m.pace = None;
+            return;
+        }
+        if !*card_tried {
+            *card_tried = true;
+            *card = take_card();
+        }
+        if let Some((at, room)) = m.player.wants() {
+            let got = match card.as_mut() {
+                Some((c, start)) => {
+                    rp_hal_x51v::cardsink::settle_sd();
+                    let t0 = rt::ticks();
+                    let got = rp_today::cardfiles::part(&mut *c, *start, song, at, room);
+                    m.reads += 1;
+                    m.read_us = m.read_us.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
+                    got.unwrap_or(0)
+                }
+                None => 0,
+            };
+            m.player.got(got);
+        }
+        let Some(port) = b.port.as_mut() else { return };
+        let pace = match m.pace.as_mut() {
+            Some(p) => p,
+            None => {
+                b.hs_idle = None;
+                b.svc.resume_sound(port);
+                m.pace
+                    .insert(rp_today::music::Pace::new(HS_RATE, HS_LEAD, now))
+            }
+        };
+        let mut owed = pace.owed(now);
+        while owed >= 128 && b.svc.can_play() {
+            m.fill += m.player.take(&mut m.pcm[2 * m.fill..]);
+            if m.fill < 128 {
+                if !m.player.ended() {
+                    // the window wants the card's next bytes first
+                    m.dry += 1;
+                    break;
+                }
+                m.pcm[2 * m.fill..].fill(0);
+            }
+            if m.player.rate() != HS_RATE {
+                break;
+            }
+            for v in &mut m.pcm {
+                *v = (i32::from(*v) * MUSIC_PCT / 100) as i16;
+            }
+            b.svc.play(port, &m.pcm);
+            pace.sent(128);
+            owed = owed.saturating_sub(128);
+            (m.fill, m.blocks) = (0, m.blocks + 1);
+            if m.player.ended() {
+                break;
+            }
+        }
+        let behind = pace.behind_ms(now);
+        let full = owed >= 128 && !b.svc.can_play();
+        b.svc.music_pass(now, full, behind);
+        let rate = m.player.rate();
+        let other = rate != 0 && rate != HS_RATE;
+        if other || (m.player.ended() && m.fill == 0) {
+            b.svc.music_rest();
+            if other {
+                let _ = writeln!(
+                    RunLog,
+                    "music: song {n} is {rate} Hz: only 44,100 Hz songs play yet (R708)"
+                );
+            }
+            m.stop(if other { "passed by" } else { "ended" });
+            // the next of the list, if there is one
+            let next = card
+                .as_mut()
+                .is_some_and(|(c, start)| m.start(c, *start, n.saturating_add(1)).is_ok());
+            if !next {
+                b.hs_idle = Some(now);
+            }
+        }
+    }
+
     /// A device's known quirks (Android's interop list on the card, by its
     /// address and name), 0 if the list isn't there.
     #[inline(never)]
@@ -6901,6 +7146,8 @@ mod image {
             }
             None => (None, None),
         };
+        // The music player (R708): its 39 KB made in its slot.
+        let mut music = MUSIC.put_in(rp_today::music::Player::make).map(Music::new);
         // Bluetooth input (R667): up only when a device is bonded.
         let mut bt = bt_start(
             card,
@@ -7674,6 +7921,14 @@ mod image {
             if let Some(b) = bt.as_deref_mut() {
                 hs_pass(b, now_ms as u32);
             }
+            // The music (R708): the song's blocks due, read, decoded, sent.
+            match (music.as_mut(), bt.as_deref_mut()) {
+                (Some(m), Some(b)) => music_pass(m, b, card, &mut card_tried, now_ms as u32),
+                (Some(m), None) if m.song.is_some() && !m.paused => {
+                    m.stop("stopped: Bluetooth is off (the speaker is not yet a road for music)");
+                }
+                _ => {}
+            }
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
                 Some((a, _)) => a.board_mut().cpld.as_ref(),
@@ -8255,6 +8510,10 @@ mod image {
                             // M7b: a playing headset's stream handed to
                             // the game (the runner's sound goes there).
                             let mut handed = [0u8; rp_bt::handover::LEN];
+                            // the game has the headset's stream: the song ends
+                            if let Some(m) = music.as_mut() {
+                                m.stop("stopped for the game");
+                            }
                             let handed_len = bt.as_mut().map_or(0, |b| hs_to_game(b, &mut handed));
                             let (outcome, costs) =
                                 rp_kernel_os::run_game(&mut rp_kernel_os::Game {
@@ -8781,6 +9040,19 @@ mod image {
                             rp_hal_x51v::cardsink::settle_sd();
                             rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
                         }
+                        (Some((c, start)), b"CARDPLAY", _) => match music.as_mut() {
+                            // The music page's word to the player (R708).
+                            Some(m) => music_ask(
+                                m,
+                                bt.as_deref_mut(),
+                                c,
+                                *start,
+                                words,
+                                now_ms as u32,
+                                net_buf,
+                            ),
+                            None => Err("no player"),
+                        },
                         (Some((c, start)), b"CARDPACK", _) => {
                             // One of the system's own picture files (O3b:
                             // Settings' wallpaper tiles, a desktop's icons),

@@ -86,6 +86,28 @@ impl Player {
         }
     }
 
+    /// [`new`](Self::new) made straight into `m` (39 KB: never on the
+    /// stack).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Player {
+            dec: @with Decoder::make,
+            win: [0; WINDOW],
+            have: 0,
+            at: 0,
+            next: 0,
+            size: 0,
+            begun: false,
+            pcm: @each [0; 1152],
+            made: 0,
+            given: 0,
+            channels: 2,
+            rate: 0,
+            played: 0,
+            skipped: 0,
+            ended: true,
+        })
+    }
+
     /// A song of `size` bytes from its start.
     pub fn open(&mut self, size: u64) {
         self.dec.reset();
@@ -240,10 +262,71 @@ impl Player {
         self.played
     }
 
+    /// How far through its file the song is, in thousandths (the seek
+    /// bar's place: exact for a constant bit rate, near for a variable).
+    #[must_use]
+    pub fn part(&self) -> u16 {
+        let at = self.next.saturating_sub((self.have - self.at) as u64);
+        (at * 1000).checked_div(self.size).unwrap_or(0).min(1000) as u16
+    }
+
     /// Frames passed by undecoded.
     #[must_use]
     pub const fn skipped(&self) -> u32 {
         self.skipped
+    }
+}
+
+/// The pace of a stream sent ahead of real time: how many samples are
+/// owed by now, exactly (the headset's clock is 44,100 a second: a
+/// player that sends 44,000 runs it dry once a minute).
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    rate: u32,
+    lead: u32,
+    start: u32,
+    sent: u64,
+}
+
+impl Pace {
+    /// A stream of `rate` samples a second starting at `now` (ms), kept
+    /// `lead` samples ahead of real time.
+    #[must_use]
+    pub const fn new(rate: u32, lead: u32, now: u32) -> Self {
+        Self {
+            rate,
+            lead,
+            start: now,
+            sent: 0,
+        }
+    }
+
+    /// Samples to send now. A stream more than a second behind (the loop
+    /// was away: a game, a long card write) starts its count again from
+    /// now: what it missed is not sent in a burst the headset would drop.
+    pub fn owed(&mut self, now: u32) -> u32 {
+        let ms = u64::from(now.wrapping_sub(self.start));
+        let due = ms * u64::from(self.rate) / 1000 + u64::from(self.lead);
+        let owed = due.saturating_sub(self.sent);
+        if owed > u64::from(self.rate + self.lead) {
+            self.start = now;
+            self.sent = 0;
+            return self.lead;
+        }
+        owed as u32
+    }
+
+    /// `n` samples were sent.
+    pub fn sent(&mut self, n: u32) {
+        self.sent += u64::from(n);
+    }
+
+    /// How far behind real time the stream is (ms; 0 while its lead
+    /// holds).
+    #[must_use]
+    pub fn behind_ms(&mut self, now: u32) -> u32 {
+        let owed = self.owed(now);
+        owed.saturating_sub(self.lead) / (self.rate / 1000).max(1)
     }
 }
 
@@ -252,6 +335,64 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    #[test]
+    fn the_pace_is_exact_and_never_bursts() {
+        let mut p = Pace::new(44_100, 4410, 1000);
+        assert_eq!(p.owed(1000), 4410, "the lead at once");
+        p.sent(4410);
+        // an hour of 7 ms passes: every sample of 44,100 a second, no drift
+        let mut sent = 4410u64;
+        let mut now = 1000u32;
+        for _ in 0..(3_600_000 / 7) {
+            now += 7;
+            let n = p.owed(now);
+            assert!(n <= 441, "{n} owed after 7 ms");
+            p.sent(n);
+            sent += u64::from(n);
+        }
+        let want = u64::from(now - 1000) * 44_100 / 1000 + 4410;
+        assert_eq!(sent, want);
+        // the clock's wrap is nothing special
+        let mut p = Pace::new(44_100, 4410, u32::MAX - 500);
+        let n = p.owed(u32::MAX - 500);
+        p.sent(n);
+        assert_eq!(p.owed(499), 44_100, "a second across the wrap");
+        // away three seconds: the count starts again, only the lead owed
+        let mut p = Pace::new(44_100, 4410, 0);
+        let n = p.owed(0);
+        p.sent(n);
+        assert_eq!(p.owed(3000), 4410);
+        p.sent(4410);
+        assert_eq!(p.owed(3010), 441);
+        assert_eq!(p.behind_ms(3010), 0);
+        // 210 ms gone, 100 ms of sound sent: 110 ms with nothing to play
+        assert_eq!(p.behind_ms(3210), 110);
+    }
+
+    #[test]
+    fn a_player_made_in_place_is_a_new_one() {
+        let mut m = core::mem::MaybeUninit::uninit();
+        let p = Player::make(&mut m);
+        assert!(p.ended() && p.wants().is_none());
+        let (got, _) = {
+            p.open(SONG.len() as u64);
+            let mut out = Vec::new();
+            let mut buf = [0i16; 256];
+            while !p.ended() {
+                if let Some((at, room)) = p.wants() {
+                    let n = room.len().min(SONG.len() - at as usize);
+                    room[..n].copy_from_slice(&SONG[at as usize..at as usize + n]);
+                    p.got(n);
+                }
+                let n = p.take(&mut buf);
+                out.extend_from_slice(&buf[..n * 2]);
+            }
+            (out, ())
+        };
+        let want = whole(SONG);
+        assert!(got[..want.len()] == want[..]);
+    }
 
     const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
 

@@ -1129,6 +1129,9 @@ version = "0.0.0"
 [[package]]
 name = "rp-mp3"
 version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+]
 
 [[package]]
 name = "rp-mved"

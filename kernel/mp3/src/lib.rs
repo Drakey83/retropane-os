@@ -1221,6 +1221,19 @@ impl Decoder {
         }
     }
 
+    /// [`new`](Self::new) made straight into `m` (22 KB: made whole first it
+    /// would be on the stack, which the X51v's is too small for).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Decoder {
+            reservoir: Reservoir::new(),
+            xr: @each [0; 576],
+            overlap: @each [0; 576],
+            synth: @each Synth::new(),
+            clock: None,
+            spent: [0; STAGES],
+        })
+    }
+
     /// A clock (any counter that rises) to time the stages by, or `None`:
     /// the device's profile of where a second of sound goes. Each stage's
     /// count starts again from 0.
