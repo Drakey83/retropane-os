@@ -245,8 +245,10 @@ pub enum Hit {
     DevTest(u8),
     /// An open paired device's CONNECT or DISCONNECT (a headset's).
     DevLink(u8),
-    /// An open paired device's FORGET.
+    /// An open paired device's FORGET (asked once more, then done).
     DevForget(u8),
+    /// The forget asked: KEEP, no.
+    DevKeep(u8),
     /// Find new devices.
     Pair,
     /// A key on the pairing page.
@@ -643,6 +645,12 @@ pub struct Wireless {
     open: Option<u8>,
     /// The paired device whose keys are open under its row.
     dev_open: Option<u8>,
+    /// The open device whose FORGET was tapped: asked once more (R757).
+    forget_ask: Option<u8>,
+    /// The last pairing that failed on its row, and why (R757).
+    failed: Option<(u8, pair::Why)>,
+    /// The privacy word shown under a pairing once already.
+    notice_shown: bool,
     list: List,
     /// Where the list opens, applied at the first draw (its height known).
     start: Option<i32>,
@@ -771,6 +779,28 @@ impl Dev {
 }
 
 /// `text` then `more` into `out`: the bytes written.
+/// A device's kind, as its row says it: what the class says is sound is
+/// "Audio" (headphones, a headset, a speaker or a car's), never
+/// "headphones" for a speaker (the owner's photo: the Pixoo-Max).
+fn kind_word(k: Kind) -> &'static [u8] {
+    match k {
+        Kind::Keyboard => b"Keyboard",
+        Kind::Mouse => b"Mouse",
+        Kind::Headset => b"Audio",
+        Kind::Other => b"Device",
+    }
+}
+
+/// A device's row title: its name, else its kind (a search's first
+/// answers come before their names), "Unnamed device" for one of no kind.
+fn dev_title(d: &Dev) -> &[u8] {
+    match (d.name().is_empty(), d.kind) {
+        (false, _) => d.name(),
+        (true, Kind::Other) => b"Unnamed device",
+        (true, k) => kind_word(k),
+    }
+}
+
 fn join(out: &mut [u8], parts: &[&[u8]]) -> usize {
     let mut n = 0;
     for p in parts {
@@ -860,6 +890,9 @@ impl Wireless {
             devs: [None; DEVS],
             open: None,
             dev_open: None,
+            forget_ask: None,
+            failed: None,
+            notice_shown: false,
             list: List::new(),
             start: None,
             top: 0,
@@ -2167,239 +2200,260 @@ impl Wireless {
     }
 
     /// The devices: paired first, then found; and "find devices".
+    /// The Bluetooth page's lists (R757, docs/design/bluetooth-rule0.md):
+    /// MY DEVICES (each paired one: its state, a headset's CONNECT or
+    /// DISCONNECT on its own row, a tap on the row opens its keys), then
+    /// FOUND NEARBY (each found one with PAIR on its row; a headset's or
+    /// mouse's pairing shown on that row with CANCEL beside it, never a
+    /// page of words over the list; a failure said on the row with what
+    /// to do), its last row the search's own key.
     fn devs_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
         if !self.bt {
             return y;
         }
-        self.head(f, cx, y, b"DEVICES");
-        y += 24;
-        let mut order = [0u8; DEVS];
-        let mut n = 0;
-        for paired in [true, false] {
-            for (i, d) in self.devs.iter().enumerate() {
-                if d.is_some_and(|d| d.paired == paired) {
-                    order[n] = i as u8;
-                    n += 1;
+        let place = self.in_place();
+        let mut mine = [0u8; DEVS];
+        let mut near = [0u8; DEVS];
+        let (mut nm, mut nn) = (0usize, 0usize);
+        for (i, d) in self.devs.iter().enumerate() {
+            match d {
+                Some(d) if d.paired => {
+                    mine[nm] = i as u8;
+                    nm += 1;
                 }
+                Some(_) => {
+                    near[nn] = i as u8;
+                    nn += 1;
+                }
+                None => {}
             }
         }
-        // a connected headset's own row under it: where the sound goes, and
-        // its test (a row of its own, so the D-pad reaches it by Down)
-        let tests = order[..n]
-            .iter()
-            .filter(|&&i| {
-                self.devs[usize::from(i)].is_some_and(|d| d.kind == Kind::Headset && d.connected)
-            })
-            .count();
-        let opened = self
-            .dev_open
-            .filter(|o| order[..n].contains(o))
-            .and_then(|o| self.devs[usize::from(o)])
-            .filter(|d| d.paired)
-            .map_or(0, |d| {
-                1 + if d.kind == Kind::Headset && d.id != NO_ID {
-                    1 + usize::from(!d.connected)
-                } else {
-                    0
+        let key_x = MARGIN + WIDE - SUB_KEY - 12;
+        if nm > 0 {
+            self.head(f, cx, y, b"MY DEVICES");
+            y += 24;
+            let rows: u16 = mine[..nm].iter().map(|&i| 1 + self.open_rows(i)).sum();
+            let card = self.card(f, cx, y, rows);
+            let mut row = 0u16;
+            for &i in &mine[..nm] {
+                let Some(d) = self.devs[usize::from(i)] else {
+                    continue;
+                };
+                let ry = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                let link = d.kind == Kind::Headset && d.id != NO_ID;
+                let open = self.open_rows(i) > 0;
+                // the row's key is the stylus's shortcut while it is
+                // closed; open, its own rows carry every key (the D-pad
+                // walks them by Down)
+                let key = link && !open;
+                self.target(Hit::Dev(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+                if let Some(r) = card.and_then(|c| c.row(row)) {
+                    let mut s = [0u8; 64];
+                    let mut p = [0u8; 4];
+                    let state: &[u8] = if d.connected {
+                        b"Connected"
+                    } else if self.connecting == Some(d.id) {
+                        b"Connecting..."
+                    } else {
+                        b"Not connected"
+                    };
+                    let bat: &[u8] = match d.battery {
+                        Some(v) => percent(v, &mut p),
+                        None => b"",
+                    };
+                    let comma: &[u8] = if bat.is_empty() { b"" } else { b", " };
+                    let n = join(&mut s, &[kind_word(d.kind), b": ", state, comma, bat]);
+                    let wide = if key { r.w - SUB_KEY - 16 } else { r.w };
+                    kit::row_words(
+                        f,
+                        cx,
+                        Rect::new(r.x, r.y, wide, r.h),
+                        0,
+                        dev_title(&d),
+                        &s[..n],
+                        b"",
+                        if d.connected { FOCUS } else { DIM },
+                    );
+                    if key {
+                        let word: &[u8] = if d.connected {
+                            b"DISCONNECT"
+                        } else {
+                            b"CONNECT"
+                        };
+                        let kr = Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34);
+                        kit::gel(f, cx, kr, word, !d.connected);
+                    }
                 }
-            });
-        let rows = (n + tests + opened) as u16 + 1;
-        let card = self.card(f, cx, y, rows);
-        let mut row = 0usize;
-        for &i in &order[..n] {
-            let Some(d) = self.devs[usize::from(i)] else {
-                continue;
-            };
-            let ry = y + 4 + row as i32 * i32::from(kit::ROW);
-            if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                let kind: &[u8] = match d.kind {
-                    Kind::Keyboard => b"Keyboard",
-                    Kind::Mouse => b"Mouse",
-                    // headphones, a headset, a speaker or a car's: what
-                    // the class says is sound, never "headphones" for a
-                    // speaker (the owner's photo: the Pixoo-Max)
-                    Kind::Headset => b"Audio",
-                    Kind::Other => b"No use here yet",
-                };
-                let state: &[u8] = match (d.connected, d.paired) {
-                    (true, _) => b", connected",
-                    (false, true) if self.connecting == Some(d.id) => b", connecting",
-                    (false, true) => b", paired",
-                    (false, false) if known(d.name()) => b", known to work",
-                    (false, false) => b", found",
-                };
-                let mut s = [0u8; 64];
-                let mut p = [0u8; 4];
-                let bat: &[u8] = match d.battery {
-                    Some(v) => percent(v, &mut p),
-                    None => b"",
-                };
-                // A device that sent no name is titled by its kind, its
-                // state under it (the owner's photo: a row with only
-                // "Mouse, paired" under an empty title); one of no kind
-                // used here "Unnamed device" over "Found, no use here yet"
-                // (R726: titled "No use here yet" over a bare "Found").
-                let nameless = d.name().is_empty();
-                let k = if nameless && d.kind == Kind::Other {
-                    let st = state.strip_prefix(b", ").unwrap_or(state);
-                    let mut cap = [0u8; 24];
-                    let n = st.len().min(cap.len());
-                    cap[..n].copy_from_slice(&st[..n]);
-                    if n > 0 {
-                        cap[0] = cap[0].to_ascii_uppercase();
-                    }
-                    join(&mut s, &[&cap[..n], b", no use here yet"])
-                } else if nameless {
-                    let st = state.strip_prefix(b", ").unwrap_or(state);
-                    let mut cap = [0u8; 24];
-                    let n = st.len().min(cap.len());
-                    cap[..n].copy_from_slice(&st[..n]);
-                    if n > 0 {
-                        cap[0] = cap[0].to_ascii_uppercase();
-                    }
-                    join(&mut s, &[&cap[..n]])
-                } else {
-                    join(
-                        &mut s,
-                        &[kind, if d.kind == Kind::Other { b"" } else { state }],
-                    )
-                };
-                // a connected headset offers its test, as a found device
-                // offers PAIR
-                let value: &[u8] = if d.paired { bat } else { b"PAIR" };
-                kit::row_words(
-                    f,
-                    cx,
-                    r,
-                    0,
-                    match (nameless, d.kind) {
-                        (true, Kind::Other) => b"Unnamed device",
-                        (true, _) => kind,
-                        (false, _) => d.name(),
-                    },
-                    &s[..k],
-                    value,
-                    if d.paired { DIM } else { FOCUS },
-                );
-            }
-            self.target(Hit::Dev(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
-            row += 1;
-            // an open paired device: its keys, each on a row of its own so
-            // the D-pad reaches each by Down (a headset's CONNECT or
-            // DISCONNECT, then FORGET for any), as a network's under its row
-            if self.dev_open == Some(i) && d.paired {
-                if d.kind == Kind::Headset && d.id != NO_ID {
-                    let ky = y + 4 + row as i32 * i32::from(kit::ROW);
-                    if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                        let (note, link): (&[u8], &[u8]) = if d.connected {
+                if key {
+                    let kr = Rect::new(key_x, 0, SUB_KEY + 12, kit::ROW);
+                    self.stylus(Hit::DevLink(i), kr, ry);
+                }
+                row += 1;
+                if !open {
+                    continue;
+                }
+                // its keys: a headset's CONNECT or DISCONNECT and TEST, then
+                // FORGET, asked once more (os-0025's headset was forgotten
+                // by taps meant for its row, two seconds into its music)
+                let full = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+                if link {
+                    let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row)) {
+                        let (note, word): (&[u8], &[u8]) = if d.connected {
                             (b"Disconnect: sound back to the X51v", b"DISCONNECT")
                         } else {
                             (b"Connect: the OS's sound plays here", b"CONNECT")
                         };
-                        kit::row_words(
-                            f,
-                            cx,
-                            Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
-                            12,
-                            note,
-                            b"",
-                            b"",
-                            DIM,
-                        );
-                        kit::gel(
-                            f,
-                            cx,
-                            Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
-                            link,
-                            !d.connected,
-                        );
+                        sub_key(f, cx, r, note, word);
                     }
-                    self.target(Hit::DevLink(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
+                    self.target(Hit::DevLink(i), full, ky);
+                    row += 1;
+                    let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row)) {
+                        let note: &[u8] = if d.connected {
+                            b"Test: a chime to hear it"
+                        } else {
+                            b"Test: connects it, then a chime"
+                        };
+                        sub_key(f, cx, r, note, b"TEST");
+                    }
+                    self.target(Hit::DevTest(i), full, ky);
                     row += 1;
                 }
-                // its sound tested (the owner, 2026-12-11: a key that plays
-                // a chime): connected first if it isn't; a connected one has
-                // TEST under its row already
-                if d.kind == Kind::Headset && d.id != NO_ID && !d.connected {
-                    let ky = y + 4 + row as i32 * i32::from(kit::ROW);
-                    if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                        sub_key(f, cx, r, b"Test: connects it, then a chime", b"TEST");
+                let asked = self.forget_ask == Some(i);
+                let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                if let Some(r) = card.and_then(|c| c.row(row)) {
+                    let note: &[u8] = if asked {
+                        b"Sure? You'd pair it again to use it"
+                    } else {
+                        b"Forget: pair it again to use it"
+                    };
+                    sub_key(f, cx, r, note, b"FORGET");
+                }
+                self.target(Hit::DevForget(i), full, ky);
+                row += 1;
+                if asked {
+                    let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row)) {
+                        sub_key(f, cx, r, b"Keep it paired", b"KEEP");
                     }
-                    self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
+                    self.target(Hit::DevKeep(i), full, ky);
                     row += 1;
                 }
-                let ky = y + 4 + row as i32 * i32::from(kit::ROW);
-                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                    kit::row_words(
-                        f,
-                        cx,
-                        Rect::new(r.x, r.y, r.w - SUB_KEY - 16, r.h),
-                        12,
-                        b"Forget: pair it again to use it",
-                        b"",
-                        b"",
-                        DIM,
+            }
+            y += i32::from(rows * kit::ROW + 8) + 10;
+        }
+        self.head(
+            f,
+            cx,
+            y,
+            if self.searching {
+                b"FOUND NEARBY: LOOKING..."
+            } else {
+                b"FOUND NEARBY"
+            },
+        );
+        y += 24;
+        let rows = nn as u16 + 1;
+        let card = self.card(f, cx, y, rows);
+        let mut row = 0u16;
+        for &i in &near[..nn] {
+            let Some(d) = self.devs[usize::from(i)] else {
+                continue;
+            };
+            let ry = y + 4 + i32::from(row) * i32::from(kit::ROW);
+            let mut s = [0u8; 64];
+            let pairing = place.filter(|(p, _)| *p == i).map(|(_, st)| st);
+            let (note, key, on, hit): (&[u8], &[u8], bool, Hit) = match pairing {
+                Some(pair::Stage::Trying(k)) => {
+                    let n = join(
+                        &mut s,
+                        &[b"Pairing: trying its PIN, ", &[b'1' + k], b" of 4"],
                     );
+                    (&s[..n], b"CANCEL", false, Hit::PairKey(PairKey::Cancel))
+                }
+                Some(_) => (
+                    b"Pairing...",
+                    b"CANCEL",
+                    false,
+                    Hit::PairKey(PairKey::Cancel),
+                ),
+                None => {
+                    let note: &[u8] = match self.failed.filter(|(p, _)| *p == i).map(|(_, w)| w) {
+                        Some(pair::Why::WrongPin) => b"Couldn't pair: the PIN didn't match",
+                        Some(pair::Why::TimedOut) => b"Couldn't pair: set it to pair, tap PAIR",
+                        Some(pair::Why::NotOffered) => b"Can't pair: no use for it here yet",
+                        _ if d.kind == Kind::Other => b"No use for it here yet",
+                        _ if known(d.name()) => {
+                            let n = join(&mut s, &[kind_word(d.kind), b": known to work here"]);
+                            &s[..n]
+                        }
+                        _ => {
+                            let n = join(&mut s, &[kind_word(d.kind), b": tap PAIR to use it"]);
+                            &s[..n]
+                        }
+                    };
+                    let key: &[u8] = if d.kind == Kind::Other { b"" } else { b"PAIR" };
+                    (note, key, true, Hit::Dev(i))
+                }
+            };
+            // the whole row is its key's (PAIR, or CANCEL while it pairs),
+            // by the stylus and the D-pad's Enter alike
+            self.target(hit, Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+            if let Some(r) = card.and_then(|c| c.row(row)) {
+                let wide = if key.is_empty() {
+                    r.w
+                } else {
+                    r.w - SUB_KEY - 16
+                };
+                kit::row_words(
+                    f,
+                    cx,
+                    Rect::new(r.x, r.y, wide, r.h),
+                    0,
+                    dev_title(&d),
+                    note,
+                    b"",
+                    DIM,
+                );
+                if !key.is_empty() {
                     kit::gel(
                         f,
                         cx,
                         Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
-                        b"FORGET",
-                        false,
+                        key,
+                        on,
                     );
                 }
-                self.target(Hit::DevForget(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ky);
-                row += 1;
             }
-            if d.kind == Kind::Headset && d.connected {
-                let ty = y + 4 + row as i32 * i32::from(kit::ROW);
-                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                    sub_key(f, cx, r, b"Test: a chime to hear it", b"TEST");
-                }
-                self.target(Hit::DevTest(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ty);
-                row += 1;
-            }
+            row += 1;
         }
-        let ry = y + 4 + row as i32 * i32::from(kit::ROW);
-        if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+        let ry = y + 4 + i32::from(row) * i32::from(kit::ROW);
+        if let Some(r) = card.and_then(|c| c.row(row)) {
             let mut s = [0u8; 48];
-            // What it is doing, and what it found (a search takes about 10
-            // seconds: Bluetooth's inquiry, 10.24 s).
+            // what the search is doing, and what it found (an inquiry of
+            // 5.12 s, then the names)
             let (title, note, key): (&[u8], &[u8], &[u8]) = if self.searching {
                 (
                     b"Looking for devices",
-                    b"About 10 seconds: put yours in pairing mode",
+                    b"Set yours to pair: it shows up here",
                     b"STOP",
                 )
             } else {
                 match self.found_last {
-                    Some(0) => (
-                        b"Nothing found",
-                        b"Is it in pairing mode? Tap to look again",
-                        b"FIND",
-                    ),
-                    Some(n) => {
-                        let d = [b'0' + n / 10 % 10, b'0' + n % 10];
-                        let k = if n >= 10 { 0 } else { 1 };
-                        let d = &d[k..];
-                        let w = join(
-                            &mut s,
-                            &[
-                                d,
-                                if n == 1 {
-                                    b" found: tap it to pair"
-                                } else {
-                                    b" found: tap one to pair"
-                                },
-                            ],
-                        );
-                        (b"Find devices", &s[..w], b"FIND")
+                    Some(0) if nn == 0 => {
+                        (b"Nothing found", b"Is it set to pair? Look again", b"LOOK")
                     }
-                    None => (b"Find devices", b"Keyboards, mice, headphones", b"FIND"),
+                    Some(_) => {
+                        let n = nn.min(99) as u8;
+                        let d = [b'0' + n / 10 % 10, b'0' + n % 10];
+                        let d = &d[usize::from(n < 10)..];
+                        let w = join(&mut s, &[d, b" nearby: not yours? Look again"]);
+                        (b"Look again", &s[..w], b"LOOK")
+                    }
+                    None => (b"Find devices", b"Headsets, keyboards, mice", b"LOOK"),
                 }
             };
-            // the words fitted to the room the key leaves (R726: fitted to
-            // all but 92 px, they ran 50 px under the 132 px key)
             kit::row_words(
                 f,
                 cx,
@@ -2415,11 +2469,87 @@ impl Wireless {
                 cx,
                 Rect::new(r.x + r.w - SUB_KEY - 12, r.y + 9, SUB_KEY, 34),
                 key,
-                self.searching,
+                !self.searching,
             );
         }
         self.target(Hit::Pair, Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
-        y + i32::from(rows * kit::ROW + 8) + 10
+        y += i32::from(rows * kit::ROW + 8) + 10;
+        // the privacy word, once: under the list while the first pairing
+        // runs, never a page in its way
+        if place.is_some() && !self.notice_shown {
+            let inner = WIDE - 8;
+            kit::wrap(cx.fonts.label, pair::NOTICE.as_bytes(), inner, &mut |l| {
+                if self.list.shows(self.view(), y, 20)
+                    && let Ok(sy) = u16::try_from(y + 14)
+                {
+                    f.text(MARGIN + 4, sy, cx.fonts.label, DIM, l);
+                }
+                y += 20;
+            });
+            y += 10;
+        }
+        y
+    }
+
+    /// The rows an open paired device's keys take under it: a headset's
+    /// CONNECT or DISCONNECT and TEST, then FORGET (and KEEP while the
+    /// forget is asked).
+    fn open_rows(&self, i: u8) -> u16 {
+        match self.devs[usize::from(i)] {
+            Some(d) if d.paired && self.dev_open == Some(i) => {
+                1 + 2 * u16::from(d.kind == Kind::Headset && d.id != NO_ID)
+                    + u16::from(self.forget_ask == Some(i))
+            }
+            _ => 0,
+        }
+    }
+
+    /// A target for the stylus alone: a row's shortcut key, whose row is
+    /// the D-pad's.
+    fn stylus(&mut self, h: Hit, r: Rect, y: i32) {
+        let view = self.view();
+        let bottom = i32::from(view.y) + i32::from(view.h);
+        if y + i32::from(r.h) > i32::from(view.y)
+            && y < bottom
+            && let Ok(sy) = u16::try_from(y.max(0))
+        {
+            self.hits
+                .add(Rect::new(r.x, sy, r.w, r.h).intersect(&view), h);
+        }
+    }
+
+    /// A pairing shown on its device's row (R757): a headset's or mouse's,
+    /// while its fixed PINs are tried. A keyboard's PIN and a PIN asked of
+    /// the owner keep their page.
+    fn in_place(&self) -> Option<(u8, pair::Stage)> {
+        let (i, flow) = self.pairing.as_ref()?;
+        let d = self.devs[usize::from(*i)]?;
+        (d.kind != Kind::Keyboard
+            && matches!(flow.stage(), pair::Stage::Notice | pair::Stage::Trying(_)))
+        .then_some((*i, flow.stage()))
+    }
+
+    /// A headset's or mouse's pairing over: its row says how (R757), the
+    /// list stays.
+    fn settle(&mut self) {
+        let Some((i, flow)) = self.pairing else {
+            return;
+        };
+        let Some(d) = self.devs[usize::from(i)] else {
+            return;
+        };
+        if d.kind == Kind::Keyboard {
+            return;
+        }
+        match flow.stage() {
+            pair::Stage::Paired => self.failed = None,
+            pair::Stage::Failed(pair::Why::Cancelled) => self.failed = None,
+            pair::Stage::Failed(w) => self.failed = Some((i, w)),
+            _ => return,
+        }
+        self.pairing = None;
+        self.notice_shown = true;
+        self.focus.clear();
     }
 
     fn tap(&mut self, h: Hit) -> Reply {
@@ -2616,9 +2746,12 @@ impl Wireless {
             }
             Hit::Net(i) => self.open = if self.open == Some(i) { None } else { Some(i) },
             Hit::Dev(i) => match self.devs[usize::from(i)] {
-                Some(d) if !d.paired => self.start_pairing(i),
+                // one pairing at a time: a second row waits for it
+                Some(d) if !d.paired && self.pairing.is_none() => self.start_pairing(i),
+                Some(d) if !d.paired => {}
                 // a paired device: its keys open under it, or close
                 Some(_) => {
+                    self.forget_ask = None;
                     self.dev_open = if self.dev_open == Some(i) {
                         None
                     } else {
@@ -2643,12 +2776,17 @@ impl Wireless {
                 }
                 _ => {}
             },
+            // asked once more (R757: os-0025's headset forgotten by taps
+            // meant for its row, two seconds into its music)
+            Hit::DevForget(i) if self.forget_ask != Some(i) => self.forget_ask = Some(i),
             Hit::DevForget(i) => {
+                self.forget_ask = None;
                 if let Some(d) = self.devs[usize::from(i)].filter(|d| d.paired && d.id != NO_ID) {
                     self.dev_open = None;
                     self.ask(radio::Ask::Forget(d.id));
                 }
             }
+            Hit::DevKeep(_) => self.forget_ask = None,
             Hit::DevTest(i) => match self.devs[usize::from(i)] {
                 Some(d) if d.paired && !d.connected && d.id != NO_ID => {
                     self.connecting = Some(d.id);
@@ -2928,7 +3066,7 @@ impl Program for Wireless {
                 y = self.offer_part(f, cx, y);
                 continue;
             }
-            if r == Radio::Bluetooth && self.pairing.is_some() {
+            if r == Radio::Bluetooth && self.pairing.is_some() && self.in_place().is_none() {
                 // Pairing takes the Bluetooth page (its switch stays on
                 // layout A's one page).
                 if self.layout == Layout::OnePage {
@@ -3168,6 +3306,7 @@ impl Wireless {
     pub fn start_pairing(&mut self, i: u8) {
         if let Some(d) = self.devs.get(usize::from(i)).copied().flatten() {
             self.pairing = Some((i, pair::Flow::new(d.kind)));
+            self.failed = None;
             self.sent = false;
             self.paged = None;
             if self.searching {
@@ -3185,6 +3324,8 @@ impl Wireless {
             if matches!(d.kind, Kind::Headset | Kind::Mouse) {
                 self.pair_key(PairKey::Continue);
             }
+            // nothing to pair it for: said on its row at once
+            self.settle();
         }
     }
 
@@ -3240,6 +3381,7 @@ impl Wireless {
             self.ask(radio::Ask::Random);
         }
         self.page();
+        self.settle();
     }
 
     /// A key on the pairing page.
@@ -3287,6 +3429,7 @@ impl Wireless {
             self.ask(radio::Ask::Stop);
         }
         self.page();
+        self.settle();
     }
 
     /// The radio asked to pair when the flow has a PIN to try that it

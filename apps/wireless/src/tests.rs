@@ -74,6 +74,18 @@ fn draw(w: &mut Wireless) {
     w.draw(&mut f, &ctx());
 }
 
+/// Whether a draw says `words` as one text, the list scrolled to its foot
+/// (the found devices' rows are its last).
+fn shows(w: &mut Wireless, words: &[u8]) -> bool {
+    // the offset is clamped by the draw that fits the list: one first
+    w.start_at(30_000);
+    draw(w);
+    let mut f = Box::new(Frame::new());
+    w.draw(&mut f, &ctx());
+    f.cmds()
+        .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
+}
+
 fn tap_hit(w: &mut Wireless, h: Hit) -> Reply {
     draw(w);
     if w.hits.find(h).is_none() {
@@ -175,8 +187,13 @@ fn every_row_is_reached_by_the_stylus_and_the_switches_work() {
         w.wifi = true;
         w.bt = true;
         if let Hit::Dev(i) = h {
-            let unpaired = w.devs[usize::from(i)].is_some_and(|d| !d.paired);
-            assert_eq!(w.pairing.is_some(), unpaired, "{h:?}");
+            let d = w.devs[usize::from(i)].unwrap();
+            // a device of no use here says so on its row at once (R757)
+            if d.kind == Kind::Other && !d.paired {
+                assert!(w.failed.is_some_and(|(p, _)| p == i), "{h:?}");
+            } else {
+                assert_eq!(w.pairing.is_some(), !d.paired, "{h:?}");
+            }
         }
         w.pairing = None;
     }
@@ -477,6 +494,12 @@ fn a_mouse_tries_the_fixed_pins_then_the_owner_types_its_own() {
         "no notice to tap past"
     );
     assert_eq!(w.pairing().unwrap().1, b"0000");
+    // on its own row, with CANCEL beside it and the list kept (R757: the
+    // owner, os-0025: "no buttons that make me feel like i have any
+    // control over it")
+    assert!(shows(&mut w, b"Pairing: trying its PIN, 1 of 4"));
+    assert!(w.nav.find(Hit::PairKey(PairKey::Cancel)).is_some());
+    assert!(w.nav.find(Hit::Pair).is_some(), "the list kept under it");
     for _ in 0..4 {
         w.pair_result(PairResult::WrongPin);
     }
@@ -504,25 +527,34 @@ fn a_mouse_tries_the_fixed_pins_then_the_owner_types_its_own() {
     tap_hit(&mut w, Hit::PairKey(PairKey::Send));
     assert_eq!(w.pairing().unwrap().1, b"123");
     w.pair_result(PairResult::TimedOut);
-    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::TimedOut));
+    // over: said on its row with what to do, PAIR there to try again
+    assert!(w.pairing().is_none());
+    assert!(shows(&mut w, b"Couldn't pair: set it to pair, tap PAIR"));
     assert!(!w.devs[2].unwrap().paired);
 }
 
 #[test]
 fn the_softkey_cancels_then_goes_back_and_other_devices_are_refused() {
     let mut w = bt_page();
-    tap_hit(&mut w, Hit::Dev(2));
+    // a keyboard's pairing (its page): Cancel, then Done
+    tap_hit(&mut w, Hit::Dev(4));
     w.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::Cancelled));
     w.event(Event::Key(Key::SoftRight), &ctx());
     assert!(w.pairing().is_none());
-    // a device with no profile here: refused, with only Done
+    // a mouse's, on its row: Cancel and it is over, the row as it was
+    tap_hit(&mut w, Hit::Dev(2));
+    assert_eq!(w.softkeys(), ("", "Cancel"));
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert!(w.pairing().is_none() && w.failed.is_none());
+    assert!(shows(&mut w, b"Mouse: tap PAIR to use it"));
+    // a device with no profile here: refused on its own row, the list
+    // kept (R757: no page to dismiss)
     tap_hit(&mut w, Hit::Dev(3));
-    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::NotOffered));
-    let seen = walk_all(&mut w);
-    assert_eq!(seen, [Hit::PairKey(PairKey::Done)]);
+    assert!(w.pairing().is_none());
+    assert_eq!(w.failed, Some((3, pair::Why::NotOffered)));
+    assert!(shows(&mut w, b"Can't pair: no use for it here yet"));
     // a paired device's row starts nothing
-    tap_hit(&mut w, Hit::PairKey(PairKey::Done));
     tap_hit(&mut w, Hit::Dev(0));
     assert!(w.pairing().is_none());
 }
@@ -1022,6 +1054,13 @@ fn a_paired_device_is_forgotten_through_the_os() {
         "a controller connects by itself"
     );
     let _ = asks(&mut w);
+    // asked once more first (R757), KEEP backs out
+    tap_hit(&mut w, Hit::DevForget(ps4));
+    assert!(asks(&mut w).is_empty(), "one tap never forgets");
+    assert!(shows(&mut w, b"Sure? You'd pair it again to use it"));
+    tap_hit(&mut w, Hit::DevKeep(ps4));
+    assert!(!shows(&mut w, b"Sure? You'd pair it again to use it"));
+    tap_hit(&mut w, Hit::DevForget(ps4));
     tap_hit(&mut w, Hit::DevForget(ps4));
     assert_eq!(asks(&mut w), [radio::Ask::Forget(0x81)]);
     w.radio_note(radio::Note::Forgot);
@@ -1989,4 +2028,41 @@ fn one_tap_on_a_found_headset_pairs_and_connects_it_in_its_row() {
     w.radio_note(note(0x80, true, true));
     assert!(w.dev(i).unwrap().connected);
     assert!(asks(&mut w).is_empty());
+}
+
+
+/// R757 (the owner, kit os-0025: "the screen should have a user selectable
+/// button, i am very confused with what i am supposed to do here and have
+/// no buttons that make me feel like i have any control over it"): a
+/// found headset is one tap from playing, every step of it on its own row
+/// with a key the stylus and the D-pad reach, the list never covered.
+#[test]
+fn a_found_headset_pairs_on_its_row_with_cancel_and_lands_in_my_devices() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let _ = asks(&mut w);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    w.radio_note(radio::Note::Found {
+        id: 0,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired: false,
+        connected: false,
+    });
+    let i = (0..DEVS as u8).find(|&i| w.dev(i).is_some()).unwrap();
+    assert!(shows(&mut w, b"FOUND NEARBY: LOOKING..."), "the page looks by itself");
+    assert!(shows(&mut w, b"Audio: tap PAIR to use it"));
+    tap_hit(&mut w, Hit::Dev(i));
+    // its PINs tried behind its row, CANCEL on it, by both
+    assert!(shows(&mut w, b"Pairing: trying its PIN, 1 of 4"));
+    assert!(walk(&mut w).contains(&Hit::PairKey(PairKey::Cancel)));
+    assert!(w.nav.find(Hit::Pair).is_some(), "the list stays under it");
+    w.pair_result(PairResult::Paired);
+    assert!(w.pairing().is_none());
+    assert!(shows(&mut w, b"MY DEVICES"));
+    assert!(shows(&mut w, b"Audio: Connecting..."));
+    // no page left to dismiss: the right soft key is Done again
+    assert_eq!(w.softkeys(), ("Find", "Done"));
 }

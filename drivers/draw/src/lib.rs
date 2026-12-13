@@ -1063,7 +1063,7 @@ pub const MAX_TEXT: usize = 1024;
 /// Dirty rectangles a frame keeps apart; more merge into their union.
 pub const MAX_DIRTY: usize = 8;
 
-/// The `audit` feature: who pushed each command, by frame.
+// The `audit` feature: who pushed each command, by frame.
 #[cfg(feature = "audit")]
 std::thread_local! {
     static AUDIT_BY: core::cell::RefCell<
