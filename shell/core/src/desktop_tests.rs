@@ -313,3 +313,37 @@ fn every_notice_is_a_toast_above_the_bar_and_fits() {
         drawn(&mut s);
     }
 }
+
+/// R757: the Wireless app up, the radio's steps are said on its own rows,
+/// never in a toast over its list (kit os-0026: the search's toast lay over
+/// the Bluetooth page for the whole search, every frame by the 2D path);
+/// over any other screen the toast still says them.
+#[test]
+fn the_radio_toast_stays_down_over_the_wireless_app() {
+    struct Radios;
+    impl rp_app::Program for Radios {
+        fn title(&self) -> &'static str {
+            "Wireless"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut rp_draw::Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn shows_radios(&self) -> bool {
+            true
+        }
+    }
+    let mut s = shell(true);
+    s.radio_asked(rp_app::radio::Ask::Search);
+    assert!(s.notice().is_some(), "over Today: said");
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Radios)));
+    s.radio_asked(rp_app::radio::Ask::Search);
+    assert!(
+        s.notice().is_none(),
+        "over the Wireless app: its own rows say it"
+    );
+}

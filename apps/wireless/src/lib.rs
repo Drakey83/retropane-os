@@ -2956,6 +2956,11 @@ impl Program for Wireless {
     fn title(&self) -> &'static str {
         "Wireless"
     }
+    /// Its rows say every radio step (looking, pairing, connected): the
+    /// OS's toast stays down while it is up (R757).
+    fn shows_radios(&self) -> bool {
+        true
+    }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         if self.offer.is_some() {

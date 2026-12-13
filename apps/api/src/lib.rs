@@ -545,6 +545,15 @@ pub trait Program {
     fn over_wallpaper(&self) -> bool {
         false
     }
+    /// Whether the program shows the radios' steps itself (the Wireless
+    /// app: "looking" and pairing on its own rows), so the OS's toast
+    /// doesn't say them twice over its list (R757: kit os-0026's toast
+    /// lay over the Bluetooth page for a whole search, and every frame of
+    /// it went by the 2D path; iOS and Android raise none in their
+    /// Bluetooth settings).
+    fn shows_radios(&self) -> bool {
+        false
+    }
     /// The keyboard to show (docked above the softkeys, 208 px), if a
     /// field is being typed, and up to three suggestions for its strip.
     fn keyboard(&self) -> Option<Field> {

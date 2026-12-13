@@ -17,7 +17,7 @@
 //! says nothing.
 use rp_app::radio::{Ask, Note};
 
-use super::Shell;
+use super::{Screen, Shell};
 
 /// A step under way shows until it ends, at most this long.
 const BUSY_MS: u32 = 15_000;
@@ -205,6 +205,16 @@ impl Shell {
         // the Wireless button's card up: said on it, not twice (R724)
         if self.wl_card_up() {
             self.wl_said();
+            return;
+        }
+        // the Wireless app up: said on its own rows, not twice (R757)
+        if self.screen == Screen::Program
+            && self
+                .program
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| rp_app::Program::shows_radios(p))
+        {
             return;
         }
         self.notice_not_yet = false;
