@@ -492,6 +492,22 @@ fn give_art(p: &mut Pages, cx: &Ctx) {
         p.net_answer(true, &body, cx);
         assert!(matches!(p.art[k], Thumb::Made(_)), "piece {k} kept");
     }
+    give_arm(p, cx);
+}
+
+/// The tonearm's next place read ahead (both layers) answered, as the card
+/// would: the page asks nothing more of it.
+fn give_arm(p: &mut Pages, cx: &Ctx) {
+    if p.arm_in_at == super::ARM_NONE {
+        return;
+    }
+    let (_, w, h, _) = super::ART[4];
+    for k in 0..2u8 {
+        if p.arm_in[usize::from(k)] == Thumb::No {
+            p.asking = Some(Ask::ArmIn(k, p.arm_in_at));
+            p.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], cx);
+        }
+    }
 }
 
 /// The card's pieces of `file` answered until the page asks no more of
@@ -1091,6 +1107,13 @@ fn the_music_page_reads_its_baked_art_once() {
         let body = if k == 3 { &body[4..] } else { &body[..] };
         p.net_answer(true, body, &cx);
     }
+    // then only the tonearm's next place, read ahead (both layers)
+    for stem in [&b"MUS1B"[..], b"MUS1W"] {
+        let a = p.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], stem));
+        let (_, w, h, _) = super::ART[4];
+        p.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
+    }
     assert!(p.card_ask().is_none(), "read once");
     let Thumb::Made(rb) = p.art[0] else {
         panic!("the record's black not taken")
@@ -1107,33 +1130,58 @@ fn the_music_page_reads_its_baked_art_once() {
 }
 
 /// R708: the tonearm follows the song, a sixteenth at a time, its layers
-/// at that place read from the card (one place held, never sixteen); the
-/// deck stays up while they come.
+/// at a place read from the card; os-0030 (the owner: "is the animation
+/// for the song playing supposed to have the needle and needle arm
+/// dissapear?"): the arm drawn never leaves the deck: the next place is
+/// read ahead into its own pair and swapped in whole, a seek's place read
+/// while the old arm stays drawn.
 #[test]
-fn the_tonearm_follows_the_song_reading_one_place_at_a_time() {
+fn the_tonearm_follows_the_song_and_never_leaves_the_deck() {
     let cx = ctx_full(0, Some(pics()), None);
     let mut p = music_playing(&cx, 0);
     p.card_ask();
     p.net_answer(true, b"\n\n\n0 - -\n", &cx);
     give_art(&mut p, &cx);
-    assert_eq!(p.arm_at, 0);
-    // half way through the song: the arm's eighth place is asked for
+    let arm = |p: &Pages| {
+        super::ARM
+            .iter()
+            .all(|&k| matches!(p.art[k], Thumb::Made(_)))
+    };
+    // place 0 drawn, place 1 already read ahead
+    assert_eq!((p.arm_at, p.arm_in_at), (0, 1));
+    assert!(arm(&p) && p.card_ask().is_none());
+    // the song reaches the second sixteenth: swapped in that answer, and
+    // the third read ahead
+    p.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 16 70\n", &cx);
+    assert_eq!((p.arm_at, p.arm_in_at), (1, 2));
+    assert!(arm(&p), "the arm drawn through the step");
+    // a seek half way: the old arm stays drawn while place 7 is read
     p.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 120 500\n", &cx);
-    assert_eq!(p.arm_at, 7);
-    assert!(
-        p.deck_ready(),
-        "the deck stays up while the arm's place comes"
-    );
+    assert_eq!((p.arm_at, p.arm_in_at), (1, 7));
+    assert!(arm(&p), "the old arm drawn while the seek's place comes");
+    let (_, w, h, _) = super::ART[4];
+    let layer = vec![0u8; usize::from(w) * usize::from(h) * 4];
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], &b"MUS7B"[..]));
-    let (_, w, h, _) = super::ART[4];
-    p.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
+    p.net_answer(true, &layer, &cx);
+    assert_eq!(p.arm_at, 1, "half a pair is not swapped in");
     assert_eq!(p.card_ask().unwrap().arg.get(), b"MUS7W");
-    // the last sixteenth is the last place
+    p.net_answer(true, &layer, &cx);
+    assert_eq!(
+        (p.arm_at, p.arm_in_at),
+        (7, 8),
+        "in as it lands, the next read ahead"
+    );
+    assert!(arm(&p));
+    // the last sixteenth is the last place, nothing read past it
     p.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 239 1000\n", &cx);
+    give_arm(&mut p, &cx);
     assert_eq!(p.arm_at, 15);
+    assert_eq!(p.arm_in_at, super::ARM_NONE);
+    assert!(arm(&p) && p.card_ask().is_none());
 }
 
 /// R708: the deck moves with the sound. The player's meters are read from

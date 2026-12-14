@@ -378,6 +378,9 @@ enum Ask {
     Keep(u8),
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
+    /// The tonearm's layer `k` (0 black, 1 light) at place `p`, into the
+    /// incoming pair ([`Pages::arm_in`]), read ahead of the arm drawn.
+    ArmIn(u8, u8),
     /// "Find all missing covers" (R749): song `n`'s words (`CARDSONG`),
     /// its album asked of the network, and the find kept (`CARDKEEP`).
     SweepSong(u8),
@@ -486,6 +489,8 @@ const BAR_H: u16 = kit::MUSIC_BAR.1;
 const ARM_PLACES: &[u8; 16] = b"0123456789ACDEFG";
 /// [`ART`]'s tonearm layers.
 const ARM: [usize; 2] = [4, 5];
+/// [`Pages::arm_in_at`] with nothing read ahead.
+const ARM_NONE: u8 = u8::MAX;
 
 /// [`ART`]'s mark of a colored picture.
 const ORB: u32 = 0;
@@ -789,6 +794,8 @@ macro_rules! pages_start {
             mirror: None,
             out: 0,
             arm_at: 0,
+            arm_in: [Thumb::No; 2],
+            arm_in_at: ARM_NONE,
             find: Find::Idle,
             fetched: None,
             sweep: None,
@@ -923,8 +930,16 @@ pub struct Pages {
     mirror: Option<(Pic, Pic)>,
     /// How far the record is out of its sleeve (0 in, 100 out).
     out: u8,
-    /// The tonearm's place ([`ARM_PLACES`]) its layers were read at.
+    /// The tonearm's place ([`ARM_PLACES`]) its drawn layers are at.
     arm_at: u8,
+    /// The tonearm's next place read ahead into its own pair (black,
+    /// light), swapped in whole when the song reaches it: the arm drawn
+    /// never leaves the screen while its next place comes (the owner, kit
+    /// os-0030: "is the animation for the song playing supposed to have the
+    /// needle and needle arm dissapear?").
+    arm_in: [Thumb; 2],
+    /// The place [`Self::arm_in`] holds or is reading ([`ARM_NONE`]: none).
+    arm_in_at: u8,
     find: Find,
     fetched: Option<(Pic, u32)>,
     /// "Find all missing covers", while it runs or once it is done.
@@ -2388,23 +2403,45 @@ impl Pages {
         }
     }
 
-    /// The tonearm moved to the song's sixteenth: its layers there read
-    /// from the card next (the page holds one place's, never sixteen).
+    /// The tonearm follows the song's sixteenth (R708). Rule 0: a place's
+    /// layers freed and then read leave the deck armless while the card
+    /// answers (os-0030: the arm vanished at each step, the card busy with
+    /// the song); a sixteen-place strip would hold 560 KB. Ours: the drawn
+    /// pair stays, the next place is read ahead into a second pair (35 KB)
+    /// and swapped in the frame the song reaches it; a seek reads its place
+    /// first, the old arm drawn until it lands.
     fn follow_arm(&mut self, cx: &Ctx) {
         let place = self.playing.map_or(0, |p| {
             (u32::from(p.part) * ARM_PLACES.len() as u32 / 1001) as u8
         });
-        if place == self.arm_at {
-            return;
-        }
-        self.arm_at = place;
-        for k in ARM {
-            if let (Thumb::Made(old), Some(pics)) = (self.art[k], cx.pics) {
+        let free = |t: &mut Thumb| {
+            if let (Thumb::Made(old), Some(pics)) = (*t, cx.pics) {
                 pics.free(old);
             }
-            if self.art[k] != Thumb::Failed {
-                self.art[k] = Thumb::No;
+            *t = Thumb::No;
+        };
+        if place != self.arm_at
+            && self.arm_in_at == place
+            && self.arm_in.iter().all(|t| matches!(t, Thumb::Made(_)))
+        {
+            for (i, k) in ARM.into_iter().enumerate() {
+                free(&mut self.art[k]);
+                self.art[k] = self.arm_in[i];
+                self.arm_in[i] = Thumb::No;
             }
+            (self.arm_at, self.arm_in_at) = (place, ARM_NONE);
+        }
+        // the place the song is at first (a seek), else the next ahead
+        let want = if place != self.arm_at {
+            place
+        } else if usize::from(place) + 1 < ARM_PLACES.len() {
+            place + 1
+        } else {
+            ARM_NONE
+        };
+        if want != self.arm_in_at {
+            self.arm_in.iter_mut().for_each(free);
+            self.arm_in_at = want;
         }
     }
 
@@ -3374,6 +3411,15 @@ impl Pages {
         {
             return Some(Ask::Art(k as u8));
         }
+        // the tonearm's next place, read ahead of the arm drawn (once one
+        // is: nothing to keep on the deck before, and an old card has none)
+        if self.page == MUSIC
+            && self.arm_in_at != ARM_NONE
+            && ARM.iter().all(|&k| matches!(self.art[k], Thumb::Made(_)))
+            && let Some(k) = self.arm_in.iter().position(|a| *a == Thumb::No)
+        {
+            return Some(Ask::ArmIn(k as u8, self.arm_in_at));
+        }
         // the Music app's library, a page at a time, while Music is up
         // (so the app opens on it whole); after the song's own asks and the deck's art
         if self.page == MUSIC && self.files[0].got == Got::Yes {
@@ -3886,6 +3932,7 @@ impl Program for Pages {
             | Ask::Keep(_)
             | Ask::Find
             | Ask::Art(_)
+            | Ask::ArmIn(..)
             | Ask::SweepSong(_)
             | Ask::FindAll
             | Ask::KeepAll(_)
@@ -3987,6 +4034,14 @@ impl Program for Pages {
                 if ARM.contains(&usize::from(k)) {
                     stem[3] = ARM_PLACES[usize::from(self.arm_at)];
                 }
+                NetAsk {
+                    what: b"CARDPACK",
+                    arg: Text::of(&stem),
+                }
+            }
+            Ask::ArmIn(k, at) => {
+                let mut stem = *ART[ARM[usize::from(k) & 1]].0;
+                stem[3] = ARM_PLACES[usize::from(at) % ARM_PLACES.len()];
                 NetAsk {
                     what: b"CARDPACK",
                     arg: Text::of(&stem),
@@ -4283,6 +4338,29 @@ impl Program for Pages {
                         Some(pic)
                     });
                 self.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
+            }
+            Ask::ArmIn(k, at) => {
+                let (_, w, h, _) = ART[ARM[usize::from(k) & 1]];
+                let words = usize::from(w) * usize::from(h);
+                // A place no longer wanted (the song moved on, a seek): not
+                // taken; exactly its size, or not taken (an old card's file).
+                let made = cx
+                    .pics
+                    .filter(|_| ok && at == self.arm_in_at && body.len() == words * 4)
+                    .and_then(|pics| {
+                        let pic = pics.alloc_exact(w, h)?;
+                        pics.write(pic, |px| {
+                            for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
+                                *p = u32::from_le_bytes(*b);
+                            }
+                        });
+                        Some(pic)
+                    });
+                if at == self.arm_in_at {
+                    self.arm_in[usize::from(k) & 1] = made.map_or(Thumb::Failed, Thumb::Made);
+                    // landed whole while the song is already there: in now
+                    self.follow_arm(cx);
+                }
             }
             Ask::Find => self.find = self.found(ok, body, cx),
             Ask::SweepSong(n) => self.swept(n, ok, body),

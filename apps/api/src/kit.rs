@@ -226,8 +226,9 @@ pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
     (MUSIC_DISC / 8, MUSIC_DISC, 2),
     ((MUSIC_SLEEVE + 16) / 8, MUSIC_SLEEVE + 16, 2),
     (MUSIC_SLEEVE / 2, MUSIC_SLEEVE, 1),
-    // and the tonearm's two layers (35 KB for both).
-    (MUSIC_ARM.0 / 8, MUSIC_ARM.1, 2),
+    // and the tonearm's two layers, and its next place's two read ahead
+    // (35 KB a pair: the arm never leaves the deck while it steps).
+    (MUSIC_ARM.0 / 8, MUSIC_ARM.1, 4),
     // Its glass floor's reflection (R708): the record's two layers flipped
     // and faded (13 KB), and the sleeve's cover flipped and faded on the
     // CPU as one 32-bit picture once a song (28 KB).
