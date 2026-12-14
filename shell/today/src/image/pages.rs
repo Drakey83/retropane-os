@@ -1280,6 +1280,9 @@ impl Refresh {
 /// an opening (R777: replay 6's Weather Reveal waited 1.6 s at its end
 /// while its pieces were read).
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn pack_file_pass(
     still: bool,
     ls: &mut Loop<'static>,
@@ -1368,6 +1371,9 @@ pub(super) fn pack_file_pass(
 /// graph painted again for a new forecast's hours, and the pictures kept
 /// made.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn still_pass(
     still: bool,

@@ -219,6 +219,7 @@ mod image {
     /// (ADR-0030 G3), the pixels in SDRAM where the CPU composes (ADR-0022
     /// rule 2).
     static PICS: rt::Slot<rp_draw::pics::Pics<'static>> = rt::Slot::new();
+    static FROZEN: rt::Slot<rp_draw::frozen::Frozen<'static>> = rt::Slot::new();
 
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     /// The screen recorder (R554).
@@ -1418,9 +1419,10 @@ mod image {
             Some(g) => {
                 shell.take_intent();
                 shell.resume_program(n, g);
+                let (f, t, r, b) = shell.frozen_counts().unwrap_or_default();
                 let _ = writeln!(
                     RunLog,
-                    "program: {name} back warm in {} us ({} kept)",
+                    "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held)",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
                     shell.warm_count()
                 );
@@ -1810,6 +1812,30 @@ mod image {
         // app's: an app opened over it never unloads it.
         let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
         let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
+        // R779 M5c: where a warm program's pictures go, compressed, when
+        // the open program needs their slots (put back under their own
+        // handles when it opens again). One store of program pictures
+        // (4.4 MB): the worst case, every other program's pictures frozen
+        // at once, would be 8 times that, more than the pool; LZ4 keeps
+        // the glass and icons at a fraction, so this holds two or three
+        // programs' whole sets, and when it's full the program frozen
+        // longest ago gives way (it opens fresh). What it doesn't use is
+        // zeros, which Game Mode keeps for nothing. Refusals are logged
+        // (R788's card tier waits on a log that shows one would help).
+        let frozen_bytes = rp_draw::pics::Pics::words(&rp_app::kit::PIC_CLASSES) * 4;
+        // and its entries hold that many pictures
+        const _: () = {
+            let mut slots = 0;
+            let mut i = 0;
+            while i < rp_app::kit::PIC_CLASSES.len() {
+                slots += rp_app::kit::PIC_CLASSES[i].2 as usize;
+                i += 1;
+            }
+            assert!(rp_draw::frozen::ENTRIES >= slots * (rp_today::program::PROGRAMS.len() - 1));
+        };
+        let (frozen_words, rest) = rest.split_at_mut(frozen_bytes / 4);
+        let (frozen_table, rest) = rest.split_at_mut(rp_draw::frozen::TABLE / 2);
+        let (frozen_piece, rest) = rest.split_at_mut(rp_draw::frozen::PIECE.div_ceil(4));
         // Where each slot starts, so a fault names its offset in the
         // program's own file (R714: "a DataAbort at 0xa9b6bd5c" alone can't
         // be found in Calendar's code).
@@ -2015,6 +2041,19 @@ mod image {
         // The shell's slots and the app programs' apart (neither takes the
         // other's).
         pics.wall(&PIC_CLASSES[..rp_today::SHELL_PIC_CLASSES]);
+        let Some(frozen) = FROZEN.put_in(|m| {
+            rp_draw::frozen::Frozen::new_in(
+                m,
+                rp_hal_mem::words_as_bytes_mut(frozen_words),
+                rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(frozen_table))
+                    .unwrap_or_default(),
+                rp_hal_mem::words_as_bytes_mut(frozen_piece),
+            )
+        }) else {
+            crash(format_args!("started twice"))
+        };
+        let frozen: &'static rp_draw::frozen::Frozen<'static> = frozen;
+        pics.set_frozen(frozen);
         gfx.two_d().set_pics(pics);
         let keeper = rp_today::Keeper::new();
         let Some(maker) = MAKER

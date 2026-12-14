@@ -73,6 +73,11 @@ struct Slot<'a> {
     w: u16,
     h: u16,
     era: Cell<u16>,
+    /// The highest generation this slot has issued: every new picture and
+    /// every renewal counts up from it, never from `era`, so a frozen
+    /// picture put back under its own generation (R779 M5c) shares its
+    /// key with no other picture.
+    top: Cell<u16>,
     /// Who asked for the picture in it ([`Pics::set_owner`]).
     owner: Cell<u8>,
     used: Cell<bool>,
@@ -91,6 +96,9 @@ pub struct Pics<'a> {
     programs_from: Cell<u8>,
     /// Owners that lost a picture to another's ([`Self::lost`]): bit `n`.
     lost: Cell<u32>,
+    /// Where a warm program's picture goes when its slot is taken (R779
+    /// M5c): kept compressed and put back by [`Self::thaw`].
+    frozen: Cell<Option<&'a crate::frozen::Frozen<'a>>>,
 }
 
 impl<'a> Pics<'a> {
@@ -105,6 +113,7 @@ impl<'a> Pics<'a> {
             owner: Cell::new(0),
             programs_from: Cell::new(u8::MAX),
             lost: Cell::new(0),
+            frozen: Cell::new(None),
         };
         p.carve(block, classes);
         p
@@ -119,7 +128,7 @@ impl<'a> Pics<'a> {
         block: &'a mut [Argb],
         classes: &[(u16, u16, u8)],
     ) -> &'s mut Self {
-        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0) });
+        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None) });
         p.carve(block, classes);
         p
     }
@@ -140,6 +149,7 @@ impl<'a> Pics<'a> {
                     w,
                     h,
                     era: Cell::new(0),
+                    top: Cell::new(0),
                     owner: Cell::new(0),
                     used: Cell::new(false),
                     sealed: Cell::new(false),
@@ -207,9 +217,11 @@ impl<'a> Pics<'a> {
         let free = slots()
             .filter(|&(k, s)| !s.used.get() && fits(k, s))
             .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h));
-        // None free: a program kept warm gives one up (R779 M5), its owner
-        // marked as having lost it (it then opens fresh, not warm), never
-        // the shell's, the open program's or one outside the warm range.
+        // None free: a program kept warm gives one up (R779 M5), never the
+        // shell's, the open program's or one outside the warm range. Its
+        // picture is frozen first (M5c: put back when it opens again);
+        // only when that can't be kept is its owner marked as having lost
+        // it (it then opens fresh, not warm).
         let (k, s) = match free {
             Some(f) => f,
             None if me != 0 => {
@@ -221,8 +233,7 @@ impl<'a> Pics<'a> {
                             && fits(k, s)
                     })
                     .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))?;
-                self.lost
-                    .set(self.lost.get() | 1u32.checked_shl(u32::from(s.owner.get())).unwrap_or(0));
+                self.freeze_out(k, s);
                 (k, s)
             }
             None => return None,
@@ -230,7 +241,8 @@ impl<'a> Pics<'a> {
         s.used.set(true);
         s.sealed.set(false);
         s.owner.set(self.owner.get());
-        let era = s.era.get().wrapping_add(1);
+        let era = s.top.get().wrapping_add(1);
+        s.top.set(era);
         s.era.set(era);
         s.px.try_borrow_mut().ok()?.fill(0);
         Some(Pic {
@@ -286,7 +298,7 @@ impl<'a> Pics<'a> {
     pub fn free(&self, pic: Pic) {
         if let Some(s) = self.live(pic) {
             s.used.set(false);
-            s.era.set(s.era.get().wrapping_add(1));
+            retire(s);
         }
     }
 
@@ -319,11 +331,14 @@ impl<'a> Pics<'a> {
         for s in self.slots.iter().flatten() {
             if s.used.get() && s.owner.get() == owner {
                 s.used.set(false);
-                s.era.set(s.era.get().wrapping_add(1));
+                retire(s);
             }
         }
         self.lost
             .set(self.lost.get() & !1u32.checked_shl(u32::from(owner)).unwrap_or(0));
+        if let Some(z) = self.frozen.get() {
+            z.drop_owner(owner);
+        }
     }
 
     /// Whether `owner` (a program kept warm) lost a picture to another
@@ -341,7 +356,8 @@ impl<'a> Pics<'a> {
     /// stale; `None` for a stale handle.
     pub fn renew(&self, pic: Pic) -> Option<Pic> {
         let s = self.live(pic)?;
-        let era = s.era.get().wrapping_add(1);
+        let era = s.top.get().wrapping_add(1);
+        s.top.set(era);
         s.era.set(era);
         s.sealed.set(false);
         Some(Pic { era, ..pic })
@@ -352,9 +368,105 @@ impl<'a> Pics<'a> {
         for s in self.slots.iter().flatten() {
             if s.used.get() {
                 s.used.set(false);
-                s.era.set(s.era.get().wrapping_add(1));
+                retire(s);
             }
         }
+        if let Some(z) = self.frozen.get() {
+            for o in WARM_OWNERS {
+                z.drop_owner(o);
+            }
+        }
+    }
+
+    /// Where a warm program's pictures are frozen when another program
+    /// needs their slots (R779 M5c); without one they are lost, as before.
+    pub fn set_frozen(&self, z: &'a crate::frozen::Frozen<'a>) {
+        self.frozen.set(Some(z));
+    }
+
+    /// The frozen store, if one is set ([`Self::set_frozen`]).
+    #[must_use]
+    pub fn frozen(&self) -> Option<&'a crate::frozen::Frozen<'a>> {
+        self.frozen.get()
+    }
+
+    fn mark_lost(&self, owner: u8) {
+        self.lost
+            .set(self.lost.get() | 1u32.checked_shl(u32::from(owner)).unwrap_or(0));
+    }
+
+    /// Slot `k`'s picture, a warm program's, frozen before the slot is
+    /// taken (its owner marked lost when it can't be kept).
+    fn freeze_out(&self, k: usize, s: &Slot<'a>) {
+        let owner = s.owner.get();
+        let kept = self.frozen.get().is_some_and(|z| {
+            s.px.try_borrow().is_ok_and(|px| {
+                // no room: the program frozen longest ago gives way (its
+                // pictures dropped, it opens fresh), the most recent kept
+                loop {
+                    if z.put(owner, k as u8, s.era.get(), s.sealed.get(), &px) {
+                        return true;
+                    }
+                    match z.oldest() {
+                        Some(o) if o != owner => {
+                            self.give_up(o);
+                        }
+                        _ => return false,
+                    }
+                }
+            })
+        });
+        if !kept {
+            self.mark_lost(owner);
+        }
+        s.used.set(false);
+    }
+
+    /// `owner`'s frozen pictures put back, each in its own slot under its
+    /// own handle (R779 M5c), a warm program holding one of those slots
+    /// now having its picture frozen in turn: true when all are back (it
+    /// carries on warm), false when it lost one (it opens fresh: its
+    /// pictures are then given back by [`Self::free_owned`]).
+    pub fn thaw(&self, owner: u8) -> bool {
+        if self.lost(owner) {
+            return false;
+        }
+        let Some(z) = self.frozen.get() else {
+            return true;
+        };
+        // one at a time, in place (a copy of the list would be 10 KB of
+        // the shell's stack): each pass puts one back or gives up
+        while let Some((i, k, era, sealed, words)) = z.of(owner).next() {
+            let Some(s) = self.slots.get(usize::from(k)).and_then(Option::as_ref) else {
+                return self.give_up(owner);
+            };
+            if s.used.get() {
+                let o = s.owner.get();
+                if o == owner || !WARM_OWNERS.contains(&o) || o == self.owner.get() {
+                    return self.give_up(owner);
+                }
+                self.freeze_out(usize::from(k), s);
+            }
+            let back =
+                s.px.try_borrow_mut()
+                    .is_ok_and(|mut px| px.len() == words && z.take(i, &mut px));
+            if !back {
+                return self.give_up(owner);
+            }
+            s.used.set(true);
+            s.owner.set(owner);
+            s.era.set(era);
+            s.sealed.set(sealed);
+        }
+        true
+    }
+
+    fn give_up(&self, owner: u8) -> bool {
+        self.mark_lost(owner);
+        if let Some(z) = self.frozen.get() {
+            z.drop_owner(owner);
+        }
+        false
     }
 
     /// Whether `pic` is still a picture in the store.
@@ -408,6 +520,14 @@ impl Misses {
         self.n = self.n.saturating_add(1);
         self.last = Some((pic, why));
     }
+}
+
+/// `s`'s handles made stale: its generation moved past every one it has
+/// issued (never back to one a frozen picture keeps, R779 M5c).
+fn retire(s: &Slot<'_>) {
+    let era = s.top.get().wrapping_add(1);
+    s.top.set(era);
+    s.era.set(era);
 }
 
 #[cfg(test)]
@@ -532,5 +652,194 @@ mod tests {
         let s = Pics::new(Box::leak(vec![0; 40].into_boxed_slice()), &CLASSES);
         assert_eq!(s.slots(), 2, "two 16-word slots fit in 40, the 64 doesn't");
         assert!(s.alloc(8, 8).is_none());
+    }
+
+    fn frozen(bytes: usize) -> &'static crate::frozen::Frozen<'static> {
+        Box::leak(Box::new(crate::frozen::Frozen::new(
+            Box::leak(vec![0u8; bytes].into_boxed_slice()),
+            Box::leak(vec![0u16; rp_lz4::TABLE_LEN].into_boxed_slice()),
+            Box::leak(vec![0u8; crate::frozen::PIECE].into_boxed_slice()),
+        )))
+    }
+
+    /// R779 M5c: a warm program's picture taken for the open one is
+    /// frozen, and put back in its own slot under its own handle (the
+    /// same pixels, the same key) when it opens again; the program that
+    /// took the slot, warm by then, has its picture frozen in turn and
+    /// gets it back the same way. Nobody is marked lost.
+    #[test]
+    fn a_taken_picture_comes_back_under_its_own_handle() {
+        let s = store();
+        s.set_frozen(frozen(4096));
+        let _shells = s.alloc(8, 8).expect("the shell's");
+        s.set_owner(16 + 3);
+        let a = s.alloc(4, 4).expect("3's first");
+        let b = s.alloc(4, 4).expect("3's second");
+        assert!(s.write(a, |px| {
+            px.iter_mut()
+                .enumerate()
+                .for_each(|(i, p)| *p = 0xFF00_0000 | i as u32)
+        }));
+        assert!(s.write(b, |px| px.fill(0xFF12_3456)));
+        let a_px = s.read(a, |px| px.to_vec()).unwrap();
+        let b_px = s.read(b, |px| px.to_vec()).unwrap();
+        // program 5 takes one of 3's slots
+        s.set_owner(16 + 5);
+        let c = s.alloc(4, 4).expect("taken, 3's frozen");
+        assert!(s.write(c, |px| px.fill(0xFF00_FF00)));
+        assert!(!s.lost(16 + 3), "frozen, not lost");
+        let taken = if s.is_live(a) { b } else { a };
+        assert!(!s.is_live(taken), "its handle draws nothing meanwhile");
+        // 3 opens again: its picture back, 5's frozen out of that slot
+        s.set_owner(16 + 3);
+        assert!(s.thaw(16 + 3), "back warm");
+        assert!(s.is_live(a) && s.is_live(b), "both handles draw again");
+        assert_eq!(s.read(a, |px| px.to_vec()).unwrap(), a_px);
+        assert_eq!(s.read(b, |px| px.to_vec()).unwrap(), b_px);
+        assert!(!s.is_live(c) && !s.lost(16 + 5));
+        // and 5 the same
+        s.set_owner(16 + 5);
+        assert!(s.thaw(16 + 5));
+        assert!(s.is_live(c));
+        assert!(
+            s.read(c, |px| px.iter().all(|&p| p == 0xFF00_FF00))
+                .unwrap()
+        );
+    }
+
+    /// The generations a slot issues only count up, so a picture put back
+    /// under its old key never shares that key with a newer one (a
+    /// renderer's copy kept by key is never shown for another picture).
+    #[test]
+    fn no_key_names_two_pictures() {
+        let s = store();
+        s.set_frozen(frozen(4096));
+        let mut seen = std::collections::HashSet::new();
+        s.set_owner(16 + 1);
+        let a = s.alloc(4, 4).unwrap();
+        let _a2 = s.alloc(4, 4).unwrap();
+        let _a3 = s.alloc(8, 8).unwrap();
+        seen.insert(a.key());
+        for round in 0..20u32 {
+            // program 2 takes slots, frees them, takes them again
+            s.set_owner(16 + 2);
+            let t = s.alloc(4, 4).expect("taken");
+            assert!(seen.insert(t.key()), "round {round}: a key issued twice");
+            s.free(t);
+            let u = s.alloc(4, 4).expect("free again");
+            assert!(seen.insert(u.key()), "round {round}: a key issued twice");
+            s.set_owner(16 + 1);
+            assert!(s.thaw(16 + 1));
+            assert!(s.thaw(16 + 2) || s.lost(16 + 2));
+            s.free_owned(16 + 2);
+        }
+    }
+
+    /// No room to freeze: lost, as without a frozen store; and a program
+    /// let go takes its frozen pictures with it.
+    #[test]
+    fn no_room_is_lost_and_a_program_let_go_takes_its_frozen_pictures() {
+        let s = store();
+        let z = frozen(8);
+        s.set_frozen(z);
+        let _shells = s.alloc(8, 8).unwrap();
+        s.set_owner(16 + 3);
+        let a = s.alloc(4, 4).unwrap();
+        let _b = s.alloc(4, 4).unwrap();
+        assert!(s.write(a, |px| {
+            px.iter_mut()
+                .enumerate()
+                .for_each(|(i, p)| *p = (i as u32).wrapping_mul(0x9E37_79B9))
+        }));
+        s.set_owner(16 + 5);
+        let _ = s.alloc(4, 4).unwrap();
+        // whichever was taken: a noisy one doesn't fit in 8 bytes
+        assert!(s.lost(16 + 3) || z.len() == 1);
+        let s = store();
+        let z = frozen(4096);
+        s.set_frozen(z);
+        let _shells = s.alloc(8, 8).unwrap();
+        s.set_owner(16 + 3);
+        let _ = (s.alloc(4, 4).unwrap(), s.alloc(4, 4).unwrap());
+        s.set_owner(16 + 5);
+        let _ = s.alloc(4, 4).unwrap();
+        assert_eq!(z.len(), 1);
+        s.free_owned(16 + 3);
+        assert!(z.is_empty(), "let go with it");
+        assert!(!s.thaw(16 + 3) || z.is_empty());
+    }
+
+    /// A full frozen store makes room by letting go the program frozen
+    /// longest ago (it opens fresh); the most recent is kept.
+    #[test]
+    fn a_full_frozen_store_lets_the_oldest_go() {
+        let s = store();
+        // room for one noisy 4 px picture (64 bytes raw, a piece's header)
+        let z = frozen(80);
+        s.set_frozen(z);
+        let _shells = s.alloc(8, 8).unwrap();
+        let noisy = |px: &mut [Argb]| {
+            px.iter_mut()
+                .enumerate()
+                .for_each(|(i, p)| *p = (i as u32 + 1).wrapping_mul(0x9E37_79B9));
+        };
+        s.set_owner(16 + 3);
+        let a = s.alloc(4, 4).unwrap();
+        assert!(s.write(a, noisy));
+        s.set_owner(16 + 4);
+        let b = s.alloc(4, 4).unwrap();
+        assert!(s.write(b, noisy));
+        // 5 takes 3's or 4's slot, then the other's: the second freeze
+        // finds no room and the first frozen gives way
+        s.set_owner(16 + 5);
+        let _ = s.alloc(4, 4).unwrap();
+        let first = if s.is_live(a) { 16 + 4 } else { 16 + 3 };
+        assert_eq!(z.len(), 1);
+        assert!(!s.lost(first));
+        let _ = s.alloc(4, 4).unwrap();
+        assert!(s.lost(first), "the oldest let go");
+        let second = if first == 16 + 3 { 16 + 4 } else { 16 + 3 };
+        assert!(!s.lost(second), "the newest kept");
+        assert_eq!(z.len(), 1);
+    }
+
+    /// The frozen store itself: exact for pictures that shrink and for
+    /// noise (kept raw), several held at once, compacted when its end is
+    /// reached, the oldest named first.
+    #[test]
+    fn the_frozen_store_keeps_pictures_exactly() {
+        let z = frozen(70_000);
+        let flat = vec![0xFF20_4060u32; 9000]; // 36 KB: three pieces
+        let noise: Vec<u32> = (0..3000u32)
+            .map(|i| i.wrapping_mul(0x9E37_79B9) ^ (i << 7))
+            .collect();
+        assert!(z.put(17, 1, 5, true, &flat));
+        assert!(z.put(18, 2, 9, false, &noise));
+        assert!(
+            z.bytes() < 12_000 + 600,
+            "flat shrinks, noise kept raw: {}",
+            z.bytes()
+        );
+        assert_eq!(z.oldest(), Some(17));
+        let (i, slot, era, sealed, words) = z.of(17).next().unwrap();
+        assert_eq!((slot, era, sealed, words), (1, 5, true, 9000));
+        let mut back = vec![0u32; 9000];
+        assert!(!z.take(i, &mut back[..10]), "a wrong size takes nothing");
+        assert!(z.take(i, &mut back));
+        assert_eq!(back, flat);
+        // fill and empty many times: compaction keeps it going
+        for k in 0..50u32 {
+            let p: Vec<u32> = (0..2000u32).map(|i| i.wrapping_mul(k + 3)).collect();
+            assert!(z.put(19, 3, k as u16, false, &p), "round {k}");
+            let (i, ..) = z.of(19).next().unwrap();
+            let mut b = vec![0u32; 2000];
+            assert!(z.take(i, &mut b));
+            assert_eq!(b, p);
+        }
+        let (i, ..) = z.of(18).next().unwrap();
+        let mut b = vec![0u32; 3000];
+        assert!(z.take(i, &mut b));
+        assert_eq!(b, noise);
+        assert!(z.is_empty());
     }
 }

@@ -1247,6 +1247,9 @@ pub(super) fn radar_map_pass(
 /// The living sky in the log (the owner, 2026-11-06): its state each time
 /// it changes, with its counts since.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn sky_log(
     sky_logged: &mut Option<((bool, &'static str, u8, bool, u8, u8), u64, u32, u32)>,
     key: (bool, &'static str, u8, bool, u8, u8),

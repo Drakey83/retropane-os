@@ -16,6 +16,8 @@ audit = []
 
 [dependencies]
 rp-hal-mem = { path = "../../hal/mem" }
+# Frozen pictures (R779 M5c) kept compressed.
+rp-lz4 = { path = "../../lib/lz4" }
 
 [dev-dependencies]
 # The shrink test's pictures are PNGs (drivers/draw/tests/data).

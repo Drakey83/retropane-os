@@ -9,6 +9,9 @@ use super::*;
 /// video plane checked against the shell's page and taken down where it
 /// would cover the Start bar or menu.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn plane_guard(
     now_ms: u64,
     bar_next: &mut u64,
@@ -83,6 +86,9 @@ pub(super) fn plane_guard(
 /// The opening's trace: once a refresh, after its signature is published,
 /// what the display showed.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trace_pass(
     trace_on: &mut bool,
@@ -859,6 +865,9 @@ pub(super) fn frame_pass(
 
 /// A movement over (no frame for a while): its one summary line.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     now_ms: u64,

@@ -456,11 +456,11 @@ one of them. So nothing is chosen by recency at all:
   marked (`Pics::lost`): it opens fresh next time. The ring page held
   behind Today and a warm ring page share the ring's slot, so loading the
   faces lets a warm ring page go.
-- **Frozen and saved, as designed above:** with every program fitting
-  warm there is no pressure that would push one down to frozen (LZ4) or
-  saved; those tiers are for when there are more programs than slots
-  (third-party apps), on [R779](../reminders.md) M5c. Saved needs nothing
-  new today: an app opened fresh already restores its saved state.
+- **Frozen and saved, where the pressure really is (M5c):** program
+  memory never runs short (a slot each), so freezing a program's slot
+  would free nothing anyone asks for. What does run short is the picture
+  store: a warm program losing a picture opened fresh (its covers read
+  from the card and decoded again). See "M5c" below.
 
 M4a's first emulator run found its boot order wrong (the controller put
 in after the pen's lock attached, which refuses it: a crash at every
@@ -470,6 +470,46 @@ wrong again.
 Tests: `a_program_left_is_kept_warm_and_opens_again_where_it_was` and
 `an_intent_it_doesn_t_take_or_a_new_day_opens_it_fresh` (rp-shell),
 `a_full_store_takes_a_warm_program_s_picture_and_says_so` (rp-draw).
+
+## M5c: frozen pictures, as built (2026-12-14)
+
+**Rule 0.** Windows Mobile's apps redrew whatever they lost; Android and
+iOS drop a cached app's bitmaps under pressure and the app decodes them
+again; zRAM and iOS's compressor keep whole pages compressed in RAM. Here
+a warm program loses nothing but pictures (its memory has its own slot),
+so the frozen tier is for pictures:
+
+- **Frozen** (`drivers/draw/src/frozen.rs`): when the open program needs
+  a picture slot a warm program holds, that picture is compressed with
+  LZ4 (`lib/lz4`, 16 KiB blocks; a piece that doesn't shrink is kept raw)
+  into the frozen store before the slot is reused (`Pics::alloc_in`).
+- **Thawed under its own handle:** opened again, the program's pictures
+  go back into their own slots under their own generations
+  (`Pics::thaw`, from `Shell::take_warm`), so its handles draw again and
+  a renderer's copy kept by the handle shows the same pixels; a program
+  holding one of those slots now has its picture frozen in turn. A
+  slot's generations only count up from the highest it has issued
+  (`Slot::top`), so a key never names two pictures
+  (`no_key_names_two_pictures`). Only a picture that can't be kept marks
+  the program lost: then it opens fresh, the saved tier (its state
+  restored, as every app already does).
+- **Sized from the numbers:** one store of program pictures, 4.4 MB of
+  the pool (the worst case, every other program's pictures frozen at
+  once, would be 8 times that, more than the pool holds); LZ4 keeps the
+  glass and icons at a fraction, so it holds two or three programs' whole
+  sets, and when it's full the program frozen longest ago gives way. Its
+  unused part is zeros, which Game Mode keeps for nothing. Each warm
+  opening logs the pictures frozen, put back and refused and the bytes
+  held.
+- **Not to a card yet (R788), by measurement:** the card tier would take
+  what this store refuses; the run log's refusals say when one would
+  help, and until then no card write is spent (a boost, never a need).
+
+Tests (rp-draw): `a_taken_picture_comes_back_under_its_own_handle`,
+`no_key_names_two_pictures`, `a_full_frozen_store_lets_the_oldest_go`,
+`no_room_is_lost_and_a_program_let_go_takes_its_frozen_pictures`,
+`the_frozen_store_keeps_pictures_exactly`; the first three each fail
+with the bug they guard put back (mutation checked).
 
 ## Paging to a card (the owner 2026-12-14: "we should add/enable virtual memory whenever there is an SD or CF card available")
 

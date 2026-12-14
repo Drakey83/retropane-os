@@ -9,6 +9,9 @@ use super::*;
 /// its load a piece a pass (32 KiB), then each change's sectors one a
 /// pass, written in place.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn organiser_pass(
     still: bool,
@@ -63,6 +66,9 @@ pub(super) fn organiser_pass(
 /// Back to the loader (Start > Back to loader): a recording saved first
 /// (R561), every service put down as found, the loader started.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn leave_pass(
     back: bool,
@@ -304,6 +310,9 @@ pub(super) fn leave_pass(
 /// list of files, a file, an export written), answered here with no dock,
 /// in the RAM pool while no network answer is coming into it.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_asks_pass(
     card_free: bool,
@@ -402,6 +411,9 @@ pub(super) fn card_asks_pass(
 /// holds nothing of a network answer: the wallpaper read and shown,
 /// Classic loaded, the packs.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn system_pass(
     shell: &mut Shell,
     ls: &mut Loop<'static>,

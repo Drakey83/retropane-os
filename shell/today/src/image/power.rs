@@ -8,6 +8,9 @@ use super::*;
 /// bar's gauge and the low notice; its heat judged and the charge rate
 /// cut when hot.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn battery_pass(
     audio: &mut Option<rp_audio_x51v::Service<'_>>,

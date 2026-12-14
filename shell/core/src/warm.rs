@@ -7,7 +7,9 @@
 //! least recent under pressure. Ours: every program has a slot of its own
 //! (the image's, M5a), so one left keeps its memory and nothing of it
 //! runs; its pictures stay its own (an owner of its own in the picture
-//! store) unless another program needs the slot, which then marks it. It
+//! store) unless another program needs the slot: then the picture is
+//! frozen (M5c, `rp_draw::frozen`: compressed, put back under its own
+//! handle when it opens again), and only one that can't be kept marks it. It
 //! is opened again warm only when nothing it saw at its opening has
 //! moved: the same day, its pictures all there, no question of its left
 //! unanswered, no fault, and the opening's intent one it takes
@@ -50,7 +52,9 @@ impl Shell {
     pub fn take_warm(&mut self, n: u8, intent: u8) -> Option<Guarded> {
         let (mut g, day) = self.warm.get_mut(usize::from(n))?.take()?;
         let owner = warm_owner(n);
-        let lost = self.app_pics.is_some_and(|p| p.lost(owner));
+        // its pictures frozen meanwhile put back first (M5c); lost only
+        // when one couldn't be kept or put back
+        let lost = self.app_pics.is_some_and(|p| !p.thaw(owner));
         let ok = !g.fault()
             && !lost
             && day == self.today_days()
@@ -82,6 +86,15 @@ impl Shell {
         {
             pics.free_owned(warm_owner(n));
         }
+    }
+
+    /// The frozen pictures (M5c), for the run log: pictures frozen, put
+    /// back and refused so far, and the bytes held now.
+    #[must_use]
+    pub fn frozen_counts(&self) -> Option<(u32, u32, u32, usize)> {
+        let z = self.app_pics?.frozen()?;
+        let (f, t, r) = z.counts.get();
+        Some((f, t, r, z.bytes()))
     }
 
     /// How many programs are kept warm (for the run log).

@@ -1616,6 +1616,9 @@ pub(super) fn music_loop_pass(
 /// the codec put to sleep once quiet its idle time (never while a song
 /// plays on the speaker, R755).
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn chime_pass(
     sound_now: &Option<rp_shell::apps::Sound>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,

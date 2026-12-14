@@ -979,6 +979,9 @@ pub(super) fn rec_wallpaper(
 /// the filter's verdict, into the run log, so the filter is tuned on the
 /// PC against the owner's real taps.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn pen_record(
     raw: &Option<rp_drv_tsc2046::RawTouch>,
     ev: Pen,

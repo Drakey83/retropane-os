@@ -7,6 +7,9 @@ use super::*;
 /// The look check (`cargo xtask emu-today-look`): Weather's screen read
 /// back whole and compared, the image's half of the check.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn look_check_pass(
     pc: Option<rp_graphics::ClientId>,
@@ -156,6 +159,9 @@ pub(super) fn look_check_pass(
 
 /// The replay's end: every step taken, every answer on the screen.
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn replay_end(
     replay: &mut core::iter::Peekable<impl Iterator<Item = rp_today::replay::Step>>,

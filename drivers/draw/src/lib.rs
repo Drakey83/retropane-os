@@ -1705,6 +1705,7 @@ pub trait Renderer {
 pub mod changes;
 pub mod depth;
 pub mod frost;
+pub mod frozen;
 pub mod pics;
 pub mod shrink;
 

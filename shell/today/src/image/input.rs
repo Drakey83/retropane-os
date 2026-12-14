@@ -77,6 +77,9 @@ pub(super) fn keys_pass(
 /// carousel, the system's asks): true when the pass ends here (the loop
 /// starts the next at once).
 #[inline(never)]
+// cold: once an occasion, a log or a check (built for size: R787a's
+// call boundaries kept the image in its budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn act_pass(
     act: &Action,

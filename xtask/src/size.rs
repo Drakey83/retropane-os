@@ -1323,8 +1323,17 @@ pub const BUDGETS: &[Budget] = &[
         // the time free) and M4a's pen thread (a tap never lost to a busy
         // loop: the sampler, its queue, the touch controller behind a lock
         // with its own pins): 2,250,176 B measured, the headset check's
-        // variant ~4 KB on top.
-        max_load: 2208 * 1024,
+        // variant ~4 KB on top. 2232 KiB (2026-12-14, the same delegation):
+        // R787a's loop cut into 26 named jobs (the loop's state one struct
+        // reached through a pointer, each job out of line so no build folds
+        // them back into one function past a branch's reach, R749): ~12 KB
+        // in the image's functions after the 17 cold ones (logs, checks,
+        // leaving, the system's and the relay's passes) were built for size
+        // (8.4 KB back; the frame's, the pages' and the player's stay built
+        // for speed); M5c's frozen pictures (rp_draw::frozen, LZ4's
+        // compressor): 2,279,588 B measured, the headset check's variant
+        // ~4 KB on top.
+        max_load: 2232 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
