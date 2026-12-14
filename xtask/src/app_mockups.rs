@@ -1745,6 +1745,26 @@ fn base_apps() -> Vec<Mock> {
             prepare: Box::new(|s| open(s, crate::menu_mockups::MenuSoftkey)),
         },
         Mock {
+            name: "r778-volume-a-sheet",
+            what: "Volume in the title bar (R778), A: Windows Mobile's sheet made modern: full width under the title bar, the slider between - and +, SOUND ON / MUTE / SETTINGS",
+            prepare: Box::new(|s| { open(s, crate::volume_mockups::Behind); s.set_volume_look(rp_shell::volume::Look::Sheet) }),
+        },
+        Mock {
+            name: "r778-volume-b-drop",
+            what: "Volume in the title bar (R778), B: a narrow drop from the speaker, a tall slider, MUTE at its foot, the screen in view beside it",
+            prepare: Box::new(|s| { open(s, crate::volume_mockups::Behind); s.set_volume_look(rp_shell::volume::Look::Drop) }),
+        },
+        Mock {
+            name: "r778-volume-c-output",
+            what: "Volume in the title bar (R778), C: A with where the sound plays (SPEAKER or HEADSET, each its own level), MUTE and SETTINGS",
+            prepare: Box::new(|s| { open(s, crate::volume_mockups::Behind); s.set_volume_look(rp_shell::volume::Look::Output) }),
+        },
+        Mock {
+            name: "r778-volume-d-shade",
+            what: "Volume in the title bar (R778), D: no sheet of its own, a VOLUME row in the shade (a tap on the status bar), the speaker in the bar showing the level",
+            prepare: Box::new(|s| { open(s, crate::volume_mockups::Behind); s.set_volume_look(rp_shell::volume::Look::Shade) }),
+        },
+        Mock {
             name: "r469-frame-tasks",
             what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Tasks)",
             prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Tasks, false))),

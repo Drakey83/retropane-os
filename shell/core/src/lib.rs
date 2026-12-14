@@ -45,9 +45,12 @@ pub mod pointer;
 pub mod prog_map;
 pub mod radio_notice;
 pub mod recorder;
+// R778's volume; its four layouts' drawing is in previews only until the
+// owner picks one (then the pick joins the image and the rest go).
 pub mod shade;
 mod standby;
 mod standby_sky;
+pub mod volume;
 /// The standby face's sky glyph's side (px): the picture store gives it a
 /// slot of its own (`rp_today::PIC_CLASSES`).
 pub const STANDBY_GLYPH: u16 = standby_sky::SIDE;
@@ -1563,6 +1566,8 @@ pub struct Shell {
     shade_settings_focus: bool,
     /// The screen recorder's controls (R554).
     rec: recorder::Rec,
+    /// The volume and its title-bar speaker (R778).
+    volume: volume::Volume,
     good_until: Option<u32>,
     /// The kept forecast's `Last-Modified` as the dock wrote it on a
     /// translated answer (Unix seconds): sent back with the next ask (P7
@@ -1821,6 +1826,7 @@ macro_rules! shell_start {
             shade_down: None,
             shade_settings_focus: false,
             rec: recorder::Rec::off(),
+            volume: volume::Volume::OFF,
             good_until: None,
             modified: None,
             utc_at_zero: None,
@@ -6462,7 +6468,9 @@ impl Shell {
                 color: TEXT,
             });
         }
-        // A recording running (R554's previews only).
+        // The speaker (R778), then a recording running (R554's previews).
+        #[cfg(not(target_os = "none"))]
+        let lx = self.volume_icon(f, lx - 8) + 8;
         self.rec_bar(f, lx - 10);
         // The D-pad's focus on the bar (R555: Enter opens the shade).
         self.decorate(f, Target::Bar);
@@ -6572,6 +6580,8 @@ impl Shell {
         self.wl_card_scene(f);
         // The shade over the banner (R448).
         self.shade_scene(f);
+        #[cfg(not(target_os = "none"))]
+        self.volume_scene(f);
         if self.menu_open {
             let r = self.menu_rect();
             self.glass(f, r, MENU_LEFT, MENU_RIGHT);

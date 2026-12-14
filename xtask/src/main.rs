@@ -63,6 +63,7 @@ mod ui_preview;
 mod usb;
 mod usbbench;
 mod userimg;
+mod volume_mockups;
 mod wallpacks;
 mod xash;
 mod xashkit;
