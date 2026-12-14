@@ -207,7 +207,7 @@ static struct
 	uint32_t fx_tris, fx_plain, fx_skipped; /* kit 74: the effects' triangles, drawn plainly (no picture), not drawn (no room) */
 	uint32_t lm_faces, lm_built, lm_dlit, lm_words, lm_full, tex_built, tex_kib, tex_resets; /* R297 option B */
 	uint32_t evict_waits; /* R352: pages dropped that a frame in flight could still read (waited for) */
-	uint32_t staged, stage_flushes, stage_full; /* R352 after run 330: rewrites in place held to the frame's end (squares), the frames that had any, early flushes */
+	uint32_t staged, stage_flushes, stage_full, outside, scratch_over; /* R352 after run 330: rewrites in place held to the frame's end (squares), the frames that had any, early flushes */
 	uint32_t ring_lm, ring_squares, ring_full, lm_direct; /* R360 fix 1: lightmaps rewritten into the ring (a frame in flight read their home), its squares, those with no ring room (held the old way), rewrites at home written at once (no frame in flight reads it) */
 	uint32_t decals, decal_cut, decals_lit, decals_built, decal_arena_resets; /* R352: decals drawn over their faces; those cut at the near plane; those lit by their wall's lightmap */
 	uint32_t path_flips, why_decal, why_tex, why_lm; /* R352: faces drawn the other way than the frame before (texture and lightmap against the lit surface), and why a face left option B */
@@ -636,6 +636,9 @@ static void RP_EmitReport( void )
 			rp_count.path_flips, rp_count.why_decal, rp_count.why_tex, rp_count.why_lm, rp_count.evicted, rp_count.evict_waits, rp_count.decals, rp_count.decal_cut, rp_count.decals_lit, rp_count.decals_built, rp_count.decal_arena_resets );
 		fprintf( stderr, "rp-emit: R352: rewrites in place held to the frame's end: %u squares (%u KiB) in %u frames, %u times copied early (the 64 KiB full)\n",
 			rp_count.staged, rp_count.staged >> 3, rp_count.stage_flushes, rp_count.stage_full );
+	if( rp_count.outside || rp_count.scratch_over )
+		fprintf( stderr, "rp-emit: R737: %u writes outside the texture memory refused, %u faces too large for the scratch not lit (both 0 when right)\n",
+			rp_count.outside, rp_count.scratch_over );
 	if( rp_emit_on == 2 )
 		fprintf( stderr, "rp-emit: R360: lightmap rewrites: %u into the ring (%u squares, a frame in flight read their home), %u with no ring room (held), %u at home at once (no frame in flight read it); the ring %s\n",
 			rp_count.ring_lm, rp_count.ring_squares, rp_count.ring_full, rp_count.lm_direct,
@@ -1881,8 +1884,18 @@ static void RP_StageFlush( void )
 		return;
 	rp_gfx_wait( );
 	if( RP_ChipWrite( ))
-		for( int i = 0; i < rp_stage_n; i++ )
+		for( int i = 0; i < rp_stage_n && i < RP_STAGE_SQUARES; i++ )
+		{
+			/* R737: a held square's place inside the texture memory or not
+			   copied (RP_Upload checks each as it is held; this is the
+			   table's own word that nothing else wrote over it) */
+			if((uint64_t)rp_stage_at[i] * 4u + sizeof( rp_stage_words[i] ) > rp_g.tex_bytes )
+			{
+				rp_count.outside++;
+				continue;
+			}
 			memcpy((uint32_t *)rp_g.tex + rp_stage_at[i], rp_stage_words[i], sizeof( rp_stage_words[i] ));
+		}
 	rp_stage_n = 0;
 	rp_count.stage_flushes++;
 }
@@ -1894,6 +1907,15 @@ static void RP_Upload( const pixel_t *src, int w, int h, int pg, int qx, int qy 
 
 	if( !RP_ChipWrite( ))
 		return;
+	/* R737: every square inside the texture memory, or nothing written (a
+	   write past it lands in the device's RAM, not a picture); the place's
+	   last square is its farthest (the order is each axis' bits interleaved) */
+	if( pg < 0 || qx < 0 || qy < 0 || w <= 0 || h <= 0
+		|| (uint64_t)( RP_PageAddr( pg ) - rp_g.tex_at ) + ((uint64_t)RP_Interleave( qx + w8 - 1, qy + h8 - 1 ) + 1 ) * 128u > rp_g.tex_bytes )
+	{
+		rp_count.outside++;
+		return;
+	}
 
 	for( int sy = 0; sy < h8; sy++ )
 	{
@@ -2057,6 +2079,21 @@ the misses and new places stay under the budget (no hitches). With R297's
 option B the dlit work shrinks to the lightmap, as ref_gl's.
 */
 
+/* R737: the size D_CacheSurface lights a face at, as r_surf.c works it: a
+   luxel face's texture extents, else its light extents (a conveyor's too:
+   RP_SurfacePlace lights it with the conveyor bit off, see there) */
+static void RP_LitSize( const msurface_t *fa, int miplevel, int *w, int *h )
+{
+	if( fa->texinfo->flags & TEX_WORLD_LUXELS )
+	{
+		*w = fa->extents[0] >> miplevel;
+		*h = fa->extents[1] >> miplevel;
+		return;
+	}
+	*w = fa->info->lightextents[0] >> miplevel;
+	*h = fa->info->lightextents[1] >> miplevel;
+}
+
 static int RP_SurfacePlace( msurface_t *fa, int miplevel, int w, int h, int *x, int *y, int *oldmip )
 {
 	uint32_t     loc = (uint32_t)RP_LOC( fa );
@@ -2142,10 +2179,34 @@ static int RP_SurfacePlace( msurface_t *fa, int miplevel, int w, int h, int *x, 
 		rp_count.dlit++;
 		rp_count.dlit_kib += ( w * h * 2 ) >> 10;
 	}
-	CACHESPOT( fa )[miplevel] = NULL;
-	rp_scratch = 1;
-	cache = D_CacheSurface( fa, miplevel );
-	rp_scratch = 0;
+	/* R737 (the PC campaign's crash entering c2a4b, 2026-12-13, its cause
+	   proven by a hardware write watch: R_DrawSurfaceBlock8_mip0 wrote past
+	   the scratch over the held squares' table). D_CacheSurface widens a
+	   conveyor to its light extents x 16 (x 32 below level 0) so its scroll
+	   can wrap, and writes that back into the face: c2a4b's belts lit
+	   3584 texels wide into a scratch of 512 x 256, wider than a page at
+	   every level. A conveyor comes here only on a frame the lightmap path
+	   (which scrolls it) had no room; it is lit as a still face (its light
+	   extents, as placed) with the bit off for the call, the face's fields
+	   untouched. Any face whose lit size would not fit the scratch is not
+	   lit (none should reach here; counted). */
+	{
+		int sw, sh, conveyor = fa->flags & SURF_CONVEYOR;
+
+		RP_LitSize( fa, miplevel, &sw, &sh );
+		if( sw < 1 || sh < 1 || sw * sh > RP_SCRATCH_TEXELS )
+		{
+			rp_count.scratch_over++;
+			RP_LOC( fa ) = 0;
+			return -1;
+		}
+		CACHESPOT( fa )[miplevel] = NULL;
+		fa->flags &= ~SURF_CONVEYOR;
+		rp_scratch = 1;
+		cache = D_CacheSurface( fa, miplevel );
+		rp_scratch = 0;
+		fa->flags |= conveyor;
+	}
 	CACHESPOT( fa )[miplevel] = NULL;
 	if( (int)cache->width != w || (int)cache->height != h )
 	{
