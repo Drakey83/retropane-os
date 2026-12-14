@@ -1259,7 +1259,12 @@ pub const BUDGETS: &[Budget] = &[
         // station's buffers, 22 KB stored in the image because four of
         // its empty values are encoded as 2; R773 builds them in a .bss
         // slot and takes those 22 KB back. 2,195,548 B measured.
-        max_load: 2145 * 1024,
+        // 2147 KiB (R777, R763; Claude's call, the same delegation): each
+        // slow movement's cost line (asleep, music, card asks: counters
+        // outside the loop) and the checks where a program's text and
+        // names cross into the shell (os-0030's crash). 2,197,220 B
+        // measured; R773's 22 KB follow.
+        max_load: 2147 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
