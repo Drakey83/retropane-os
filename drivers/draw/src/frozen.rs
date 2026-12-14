@@ -223,22 +223,24 @@ impl<'a> Frozen<'a> {
     /// Moves the live blobs down to the arena's start, oldest first, so
     /// the free room is one run at its end.
     fn compact(&self) {
-        let mut order: [(u32, usize); ENTRIES] = [(0, 0); ENTRIES];
-        let mut n = 0;
-        for (i, c) in self.entries.iter().enumerate() {
-            let e = c.get();
-            if e.owner != 0 {
-                order[n] = (e.at, i);
-                n += 1;
-            }
-        }
-        order[..n].sort_unstable();
+        // in address order without a sorted copy (1,472 entries would be
+        // 11.8 KB of the caller's stack, past the stack rule's 4 KB): each
+        // step takes the lowest blob at or above the floor and slides it
+        // down; blobs never overlap, so nothing above it has moved yet
         let mut arena = self.arena.borrow_mut();
         let mut w = 0;
-        for &(at, i) in &order[..n] {
-            let mut e = self.entries[i].get();
-            let (at, len) = (at as usize, e.len as usize);
+        let mut floor = 0u32;
+        while let Some((i, mut e)) = self
+            .entries
+            .iter()
+            .map(Cell::get)
+            .enumerate()
+            .filter(|(_, e)| e.owner != 0 && e.at >= floor)
+            .min_by_key(|(_, e)| e.at)
+        {
+            let (at, len) = (e.at as usize, e.len as usize);
             arena.copy_within(at..at + len, w);
+            floor = e.at + 1;
             e.at = w as u32;
             self.entries[i].set(e);
             w += len;

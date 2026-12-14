@@ -438,200 +438,255 @@ pub(super) fn system_pass(
             .as_ref()
             .is_none_or(|n| !n.waiting || (n.hn == 0 && n.len.is_none() && n.got == 0 && !n.ping))
     {
-        if ls.sys.wall && ls.backdrop_shown.is_none() {
-            ls.sys.wall = false;
-            if !ls.card_tried {
-                ls.card_tried = true;
-                *card = take_card();
-            }
-            let s = shell.system();
-            let dim = s.dim_at_night && shell.night();
-            let t0 = rt::ticks();
-            let got = wall_into(card, s.wallpaper, ls.net_buf, ls.wallpaper);
-            if let Err(e) = got {
-                let _ = wall_into(
-                    card,
-                    rp_app::system::Wallpaper::BuiltIn,
+        system_wall(shell, ls, card, gfx, maker);
+        system_own_wall(shell, ls, card);
+        system_desk(shell, ls, card);
+        system_save(shell, ls, card);
+        system_clock(ls, card);
+    }
+}
+
+/// The wallpaper read from the card and shown (dimmed at night). (R787a: one of `system_pass`'s jobs, out of line so each
+/// frame holds only its own card buffers, the stack rule's 4 KB.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn system_wall(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    maker: &mut rp_today::Maker<'static>,
+) {
+    if ls.sys.wall && ls.backdrop_shown.is_none() {
+        ls.sys.wall = false;
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        let s = shell.system();
+        let dim = s.dim_at_night && shell.night();
+        let t0 = rt::ticks();
+        let got = wall_into(card, s.wallpaper, ls.net_buf, ls.wallpaper);
+        if let Err(e) = got {
+            let _ = wall_into(
+                card,
+                rp_app::system::Wallpaper::BuiltIn,
+                ls.net_buf,
+                ls.wallpaper,
+            );
+            shell.tell(match e {
+                "no card" | "not on the card" => "That wallpaper isn't on the card",
+                _ => "That wallpaper's file is damaged",
+            });
+        }
+        if dim {
+            rp_today::dim_wallpaper(ls.wallpaper);
+        }
+        ls.sys.dimmed = dim;
+        while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+        ls.wall.set_picture(s.contrast, s.original);
+        if maker.set_look(s.contrast, s.original) {
+            ls.keeper.remake();
+            // the kept pictures are the old look's
+            ls.snap_key = None;
+        }
+        ls.look_key = (s.contrast, s.original);
+        shell.set_dial(s.contrast, s.original);
+        rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
+        shell.set_wall_hue(ls.wall.hue());
+        gfx.two_d().wallpaper_changed();
+        ls.wall_id += 1;
+        gfx.two_d().wallpaper_is(ls.wall_id);
+        shell.wallpaper_changed();
+        let (k, n) = wall_tag(s.wallpaper);
+        let _ = writeln!(
+            RunLog,
+            "wallpaper: {k}{n}{}{} in {} us",
+            if dim { ", dimmed for the night" } else { "" },
+            match got {
+                Ok(()) => "",
+                Err(_) => " (refused: the built-in put back)",
+            },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+    }
+}
+
+/// A picture made the wallpaper (Settings' own): made and kept. (R787a: one of `system_pass`'s jobs, out of line so each
+/// frame holds only its own card buffers, the stack rule's 4 KB.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn system_own_wall(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+) {
+    if let Some(n) = ls.sys.own.take() {
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        let t0 = rt::ticks();
+        let made = match card.as_mut() {
+            Some((c, start)) => {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::ownwall::make(
+                    &mut *c,
+                    *start,
+                    n,
                     ls.net_buf,
+                    ls.own_acc,
                     ls.wallpaper,
-                );
-                shell.tell(match e {
-                    "no card" | "not on the card" => "That wallpaper isn't on the card",
-                    _ => "That wallpaper's file is damaged",
-                });
+                    &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
+                )
             }
-            if dim {
-                rp_today::dim_wallpaper(ls.wallpaper);
-            }
-            ls.sys.dimmed = dim;
-            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
-            ls.wall.set_picture(s.contrast, s.original);
-            if maker.set_look(s.contrast, s.original) {
-                ls.keeper.remake();
-                // the kept pictures are the old look's
-                ls.snap_key = None;
-            }
-            ls.look_key = (s.contrast, s.original);
-            shell.set_dial(s.contrast, s.original);
-            rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
-            shell.set_wall_hue(ls.wall.hue());
-            gfx.two_d().wallpaper_changed();
-            ls.wall_id += 1;
-            gfx.two_d().wallpaper_is(ls.wall_id);
-            shell.wallpaper_changed();
-            let (k, n) = wall_tag(s.wallpaper);
-            let _ = writeln!(
-                RunLog,
-                "wallpaper: {k}{n}{}{} in {} us",
-                if dim { ", dimmed for the night" } else { "" },
-                match got {
-                    Ok(()) => "",
-                    Err(_) => " (refused: the built-in put back)",
-                },
-                rt::ticks().wrapping_sub(t0) / 13 * 4
-            );
+            None => Err("no card"),
+        };
+        let _ = writeln!(
+            RunLog,
+            "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
+            match made {
+                Ok(()) => "done",
+                Err(e) => e,
+            },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+        if made.is_err() {
+            shell.tell("That picture can't be made a wallpaper");
         }
-        if let Some(n) = ls.sys.own.take() {
-            if !ls.card_tried {
-                ls.card_tried = true;
-                *card = take_card();
-            }
-            let t0 = rt::ticks();
-            let made = match card.as_mut() {
-                Some((c, start)) => {
-                    rp_hal_x51v::cardsink::settle_sd();
-                    rp_today::ownwall::make(
-                        &mut *c,
-                        *start,
-                        n,
-                        ls.net_buf,
-                        ls.own_acc,
-                        ls.wallpaper,
-                        &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
-                    )
+        // Shown from the copy kept (or the one before, refused).
+        ls.sys.wall = true;
+    }
+}
+
+/// Classic loaded from the card into its slot and opened. (R787a: one of `system_pass`'s jobs, out of line so each
+/// frame holds only its own card buffers, the stack rule's 4 KB.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn system_desk(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+) {
+    if ls.sys.load_desk && !shell.has_desk() {
+        ls.sys.load_desk = false;
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        // Classic has no ring: no page behind it; the file
+        // buffer is the desktop's now.
+        shell.drop_behind();
+        ls.warm.card = None;
+        let (name, stem) = rp_today::program::CLASSIC;
+        let t0 = rt::ticks();
+        let read = card
+            .as_mut()
+            .and_then(|(c, start)| read_pack(c, *start, stem, ls.desk_slot));
+        let at = ls.desk_slot.as_ptr() as u32;
+        let loaded = read
+            .map(|len| rp_today::program::load_in_place(ls.desk_slot, len, at, ls.prog_scratch));
+        match loaded {
+            Some(Ok(entry)) => {
+                let mut opening = rp_app::Opening::new(shell.today_days());
+                opening.system = shell.system();
+                if !rt::call_program(entry as usize, ls.desk_slot, &mut opening) {
+                    opening_fault(&ls.slots);
+                    opening.desktop = None;
                 }
-                None => Err("no card"),
-            };
-            let _ = writeln!(
-                RunLog,
-                "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
-                match made {
-                    Ok(()) => "done",
-                    Err(e) => e,
-                },
-                rt::ticks().wrapping_sub(t0) / 13 * 4
-            );
-            if made.is_err() {
-                shell.tell("That picture can't be made a wallpaper");
-            }
-            // Shown from the copy kept (or the one before, refused).
-            ls.sys.wall = true;
-        }
-        if ls.sys.load_desk && !shell.has_desk() {
-            ls.sys.load_desk = false;
-            if !ls.card_tried {
-                ls.card_tried = true;
-                *card = take_card();
-            }
-            // Classic has no ring: no page behind it; the file
-            // buffer is the desktop's now.
-            shell.drop_behind();
-            ls.warm.card = None;
-            let (name, stem) = rp_today::program::CLASSIC;
-            let t0 = rt::ticks();
-            let read = card
-                .as_mut()
-                .and_then(|(c, start)| read_pack(c, *start, stem, ls.desk_slot));
-            let at = ls.desk_slot.as_ptr() as u32;
-            let loaded = read.map(|len| {
-                rp_today::program::load_in_place(ls.desk_slot, len, at, ls.prog_scratch)
-            });
-            match loaded {
-                Some(Ok(entry)) => {
-                    let mut opening = rp_app::Opening::new(shell.today_days());
-                    opening.system = shell.system();
-                    if !rt::call_program(entry as usize, ls.desk_slot, &mut opening) {
-                        opening_fault(&ls.slots);
-                        opening.desktop = None;
+                match opening.desktop.take() {
+                    Some(d) => {
+                        shell.set_desktop(Some(d));
+                        shell.restore_desk(ls.sys.desk.get());
+                        let _ = writeln!(
+                            RunLog,
+                            "desktop: {name} loaded in {} us ({} bytes)",
+                            rt::ticks().wrapping_sub(t0) / 13 * 4,
+                            read.unwrap_or(0)
+                        );
                     }
-                    match opening.desktop.take() {
-                        Some(d) => {
-                            shell.set_desktop(Some(d));
-                            shell.restore_desk(ls.sys.desk.get());
-                            let _ = writeln!(
-                                RunLog,
-                                "desktop: {name} loaded in {} us ({} bytes)",
-                                rt::ticks().wrapping_sub(t0) / 13 * 4,
-                                read.unwrap_or(0)
-                            );
-                        }
-                        None => {
-                            let _ = writeln!(
-                                RunLog,
-                                "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
-                                opening.layout, opening.theirs
-                            );
-                            shell.desktop_failed("Classic needs updating");
-                        }
+                    None => {
+                        let _ = writeln!(
+                            RunLog,
+                            "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
+                            opening.layout, opening.theirs
+                        );
+                        shell.desktop_failed("Classic needs updating");
                     }
                 }
-                Some(Err(why)) => {
-                    let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
-                    shell.desktop_failed("Classic's file is damaged");
-                }
-                None => {
-                    let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
-                    shell.desktop_failed("Classic isn't on the card");
-                }
             }
-            // Modern again after a refusal: kept so.
-            ls.sys.save |= !shell.has_desk();
-        }
-        // The desktop's arrangement changed (an icon moved, its
-        // widget or size): kept with the settings.
-        // written in place (it writes only when it returns a
-        // length): no 256-byte copy in main's frame, which sits
-        // under every deepest call path (`cargo xtask stacks`)
-        if let Some(n) = shell.desk_kept(&mut ls.sys.desk.b) {
-            ls.sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
-            ls.sys.save = true;
-        }
-        // The look set from the shade or Weather settings: kept
-        // with the system's settings (read after Weather settings'
-        // at start).
-        ls.sys.save |= shell.system_owed();
-        if ls.sys.save {
-            ls.sys.save = false;
-            if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
-                rp_hal_x51v::cardsink::settle_sd();
-                let s = shell.system();
-                if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &ls.sys.desk) {
-                    let _ = writeln!(RunLog, "system: not kept: {e}");
-                }
+            Some(Err(why)) => {
+                let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                shell.desktop_failed("Classic's file is damaged");
+            }
+            None => {
+                let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                shell.desktop_failed("Classic isn't on the card");
             }
         }
-        // The dock's time as the card's anchor (R587): the next
-        // start from the card carries it, not the staged file's.
-        if let Some(a) = ls.clock_owed.take() {
-            if !ls.card_tried {
-                ls.card_tried = true;
-                *card = take_card();
+        // Modern again after a refusal: kept so.
+        ls.sys.save |= !shell.has_desk();
+    }
+}
+
+/// The system's settings and the desktop's arrangement kept on the card (one sector in place). (R787a: one of `system_pass`'s jobs, out of line so each
+/// frame holds only its own card buffers, the stack rule's 4 KB.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn system_save(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+) {
+    // The desktop's arrangement changed (an icon moved, its
+    // widget or size): kept with the settings.
+    // written in place (it writes only when it returns a
+    // length): no 256-byte copy in main's frame, which sits
+    // under every deepest call path (`cargo xtask stacks`)
+    if let Some(n) = shell.desk_kept(&mut ls.sys.desk.b) {
+        ls.sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
+        ls.sys.save = true;
+    }
+    // The look set from the shade or Weather settings: kept
+    // with the system's settings (read after Weather settings'
+    // at start).
+    ls.sys.save |= shell.system_owed();
+    if ls.sys.save {
+        ls.sys.save = false;
+        if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
+            rp_hal_x51v::cardsink::settle_sd();
+            let s = shell.system();
+            if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &ls.sys.desk) {
+                let _ = writeln!(RunLog, "system: not kept: {e}");
             }
-            let kept = card.as_mut().is_some_and(|(c, start)| {
-                rp_hal_x51v::cardsink::settle_sd();
-                AnyVolume::mount(&mut *c, *start)
-                    .ok()
-                    .is_some_and(|mut vol| {
-                        rp_today::cardread::with(|scratch| {
-                            vol.put("RPCLKA.PAK", &a, scratch).is_ok()
-                        })
-                    })
-            });
-            let _ = writeln!(
-                RunLog,
-                "clock: the dock's time kept with the real-time clock ({})",
-                if kept { "on the card" } else { "not written" }
-            );
         }
+    }
+}
+
+/// The dock's time kept as the card's anchor (R587). (R787a: one of `system_pass`'s jobs, out of line so each
+/// frame holds only its own card buffers, the stack rule's 4 KB.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn system_clock(ls: &mut Loop<'static>, card: &mut Option<(crate::image::Card, u32)>) {
+    // The dock's time as the card's anchor (R587): the next
+    // start from the card carries it, not the staged file's.
+    if let Some(a) = ls.clock_owed.take() {
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        let kept = card.as_mut().is_some_and(|(c, start)| {
+            rp_hal_x51v::cardsink::settle_sd();
+            AnyVolume::mount(&mut *c, *start)
+                .ok()
+                .is_some_and(|mut vol| {
+                    rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
+                })
+        });
+        let _ = writeln!(
+            RunLog,
+            "clock: the dock's time kept with the real-time clock ({})",
+            if kept { "on the card" } else { "not written" }
+        );
     }
 }
