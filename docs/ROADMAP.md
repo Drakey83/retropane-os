@@ -411,7 +411,7 @@ kit.
   R779): the shell on ADR-0010's threads as Game Mode uses them, each thread's priority from
   its deadline.
   - [ ] O12a (M1). The sound thread, woken by the audio DMA, decoding from a RAM prefetch (R776).
-  - [ ] O12b (M2). The card server: one owner, a deadline queue, the prefetch in it.
+  - [ ] O12b (M2). The storage server (the SD card, CF or flash, whichever the OS is installed on: storage follows the install): one owner, a deadline queue, the prefetch in it.
   - [ ] O12c (M3). The background worker, cut off before each frame's deadline (R777).
   - [ ] O12d (M4). The radios' threads (R765).
   - [ ] O12e (M5). Services behind any app; a second live app priced in RAM.

@@ -53,7 +53,7 @@ deadline needs:
      idle, in slices, **paused by the scheduler before the frame's
      deadline** (the compositor tells it when the next refresh's work
      must start), so it can never cost a frame.
-2. **The card has one owner**, the card server thread, with a queue
+2. **The card has one owner**, the storage server thread, with a queue
    ordered by deadline: the sound stream's prefetch first (large reads,
    seconds ahead into RAM), then the frame's needs, then background.
    Nothing else touches the card, so nothing re-enters its driver, and a
@@ -148,7 +148,7 @@ Plus:
 | Step | What | Proves itself by |
 |---|---|---|
 | M1 | The sound thread: the speaker's and the headset's streams decoded from a RAM prefetch, woken by the DMA, the card read ahead by the loop for now | os-0030's longest gap (836 ms) gone: the card log's "speaker's longest gap" under one ring part with an app opening and song details read during play (R776) |
-| M2 | The card server: one owner, the deadline queue, the prefetch moved into it | Song details and app loads never delay sound or a frame; card reads logged by class |
+| M2 | The storage server (the SD card, CF or flash, whichever the OS is installed on: storage follows the install): one owner, the deadline queue, the prefetch moved into it | Song details and app loads never delay sound or a frame; card reads logged by class |
 | M3 | The background worker with the frame's cut-off: song details, covers, page pictures, app loading moved off the frame | The motion verdict passing (R777): no movement under 60 under the finger |
 | M4 | The radios' threads | Bluetooth sound unbroken through app loads (R765) |
 | M5 | Services behind any app; apps kept warm, frozen or saved by the budget above, with prediction | The music and the radio keep playing through every app; a switch back to a recent app logged under one frame |
