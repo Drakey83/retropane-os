@@ -99,6 +99,7 @@ impl Name {
     /// crash: an old Settings app's 87 in a 24-byte name panicked the
     /// shell). A bad length gives the whole buffer, never a panic.
     #[must_use]
+    #[inline(never)]
     pub fn get(&self) -> &[u8] {
         &self.b[..usize::from(self.n).min(self.b.len())]
     }
@@ -855,9 +856,16 @@ mod tests {
     /// buffer, never a panic.
     #[test]
     fn a_name_s_bad_length_never_panics() {
-        let bad = Name { b: [b'x'; 24], n: 87 };
+        let bad = Name {
+            b: [b'x'; 24],
+            n: 87,
+        };
         assert_eq!(bad.get().len(), 24);
         assert_eq!(Name::of(b"Settings").get(), b"Settings");
+        // a program's Text with a bad length: checked at the boundary
+        let t = crate::Text::<64>::bad_len_for_test(crate::Text::of(b"CARDPLAY"), 200);
+        assert_eq!(t.sane().get().len(), 64);
+        assert!(t.sane().get().starts_with(b"CARDPLAY"));
     }
 
     /// R665: Today's cards toggle (never the last one off), move with

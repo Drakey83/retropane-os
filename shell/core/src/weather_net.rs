@@ -425,6 +425,11 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .and_then(|p| p.net_ask())?;
+        // the program's text checked once, here at the boundary
+        let ask = rp_app::NetAsk {
+            what: ask.what,
+            arg: ask.arg.sane(),
+        };
         let mut q = Question {
             ask: Ask::Program,
             line: [0; 96],

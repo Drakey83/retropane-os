@@ -4603,6 +4603,11 @@ impl Shell {
                 a
             }
         };
+        // the program's text checked once, here at the boundary
+        let ask = rp_app::NetAsk {
+            what: ask.what,
+            arg: ask.arg.sane(),
+        };
         let len = if ask.what == b"CARDPUT" {
             ask.arg
                 .get()

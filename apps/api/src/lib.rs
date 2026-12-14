@@ -344,9 +344,26 @@ impl<const N: usize> Text<N> {
     /// The bytes.
     #[must_use]
     pub fn get(&self) -> &[u8] {
-        // checked, not trusted: a `Text` crosses between a program and the
-        // shell (as `Name`, os-0030's crash)
-        &self.b[..self.n.min(N)]
+        &self.b[..self.n]
+    }
+
+    /// The same text with its length checked, never trusted: the shell
+    /// calls it once on every `Text` a program hands over (a program built
+    /// with another layout hands over garbage, os-0030's crash as a
+    /// `Name`), so every later [`Text::get`] is in bounds. Out of line:
+    /// one check at the boundary, not one at every read.
+    #[must_use]
+    #[inline(never)]
+    pub fn sane(&self) -> Self {
+        Self::of(&self.b[..self.n.min(N)])
+    }
+
+    /// A copy with the length a stale program's might carry (tests only).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn bad_len_for_test(mut self, n: usize) -> Self {
+        self.n = n;
+        self
     }
 
     /// Nothing in it.
