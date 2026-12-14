@@ -488,16 +488,18 @@ impl Shell {
         }
     }
 
-    /// A thumb key with a drawn sign: minus, or plus.
+    /// A thumb key with a drawn sign: minus, or plus (laid over as ink, a
+    /// tint, as the bar's speaker is: a fill of TEXT becomes light glass
+    /// in the light look, R755).
     fn volume_sign(&self, f: &mut Frame, r: Rect, plus: bool) {
         self.segment(f, r, false);
         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
-        f.push(Cmd::Fill {
+        f.push(Cmd::Tint {
             r: Rect::new(cx - 9, cy - 1, 18, 3),
             color: TEXT,
         });
         if plus {
-            f.push(Cmd::Fill {
+            f.push(Cmd::Tint {
                 r: Rect::new(cx - 1, cy - 9, 3, 18),
                 color: TEXT,
             });
