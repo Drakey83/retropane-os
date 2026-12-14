@@ -914,6 +914,18 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use weather::*;
     mod pen;
+    mod power;
+    #[allow(clippy::wildcard_imports)]
+    use power::*;
+    mod checks;
+    #[allow(clippy::wildcard_imports)]
+    use checks::*;
+    mod system;
+    #[allow(clippy::wildcard_imports)]
+    use system::*;
+    mod draw;
+    #[allow(clippy::wildcard_imports)]
+    use draw::*;
     mod radios;
     #[allow(clippy::wildcard_imports)]
     use radios::*;
@@ -3078,140 +3090,16 @@ mod image {
                 Step::Wait(t) => Some(t),
                 _ => None,
             };
-            if LOOK_CHECK
-                && let Some(pc) = pc
-                && matches!(shell.screen(), rp_shell::Screen::Weather)
-                && !shell.needs_frame()
-                && !gfx.busy()
-                && !gfx.commit_pending()
-                // Mid-fade the glass is the two looks mixed (R442 L4).
-                && !gfx.fading()
-            {
-                let want = shell.light();
-                let tab = shell.weather_page().0;
-                let look = &rp_today::look::CHROME;
-                // The page is judged only at rest: while it grows in its
-                // content passes under the points (X51v run today-0062: two
-                // single passes on Hourly, the dark glass right, the points
-                // on its graph); the chrome always.
-                let page = if shell.animating() {
-                    &[]
-                } else {
-                    rp_today::look::page_points(tab)
-                };
-                // The chrome and the page vote apart: a page of the wrong
-                // look under the right chrome (run r184s3c) is wrong.
-                let mut cpx = [None; rp_today::look::CHROME.len()];
-                let mut ppx = [None; 9];
-                for (o, p) in cpx.iter_mut().zip(look) {
-                    *o = gfx.shown_at(pc, p.x, p.y);
-                }
-                // A page on the layer is judged only where the layer covers
-                // it (a page growing in shows the wallpaper below its
-                // window: the emulator's run, 2026-11-06).
-                let on_layer = gfx.layer().is_some();
-                for (o, p) in ppx.iter_mut().zip(page) {
-                    *o = gfx
-                        .shown_parts_at(pc, p.x, p.y)
-                        .filter(|s| !on_layer || s.over.is_some())
-                        .map(|s| s.out);
-                }
-                let chrome = rp_today::look::verdict(look, &cpx);
-                let on_page = rp_today::look::verdict(page, &ppx[..page.len()]);
-                // A Weather page the shell has on the layer but the display
-                // shows no layer: the page is missing, whatever the pixels
-                // say (the X51v's run today-0065: past Radar the bare
-                // wallpaper showed, read "light", so only the dark look
-                // caught it).
-                let missing = !page.is_empty() && shell.page_layer().is_some() && !on_layer;
-                let wrong = missing || chrome == Some(!want) || on_page == Some(!want);
-                let moving = shell.animating() && !rp_today::look::page_points(tab).is_empty();
-                let right = chrome == Some(want) && (page.is_empty() || on_page == Some(want));
-                if wrong {
-                    look_wrong += 1;
-                    if look_wrong <= 8 {
-                        let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
-                        let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        // Written by hand, not `{:?}` (R427: the derived
-                        // Debug cost the look image its room).
-                        let mut w = RunLog;
-                        let _ = write!(
-                            w,
-                            "LOOK WRONG at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
-                            if want { "light" } else { "dark" },
-                        );
-                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
-                        let _ = w.write_str(", the page ");
-                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
-                        let _ = writeln!(
-                            w,
-                            "{}",
-                            if missing {
-                                "; no page on the layer"
-                            } else {
-                                ""
-                            },
-                        );
-                        // Why: each plane's part at the page's first
-                        // points, and the layer's window as the service
-                        // has it.
-                        for p in page.iter().take(3) {
-                            let _ = write!(w, "  at ({}, {}): ", p.x, p.y);
-                            let parts = gfx
-                                .shown_parts_at(pc, p.x, p.y)
-                                .map(|s| (s.under, s.over, s.out));
-                            let _ = rp_today::look::write_parts(&mut w, parts);
-                            match gfx.layer() {
-                                Some(l) => {
-                                    let _ = writeln!(
-                                        w,
-                                        "; the layer's window {},{} {}x{} from row {}",
-                                        l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
-                                    );
-                                }
-                                None => {
-                                    let _ = w.write_str(
-                                        "; no layer
-",
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else if moving {
-                    // The chrome right, the page not judged while it moves.
-                } else if right {
-                    look_seen[usize::from(want)][usize::from(tab.min(3))] += 1;
-                } else {
-                    look_unknown += 1;
-                    // Why it couldn't judge (R187: 1,688 unknown and the dark
-                    // Hourly page never judged at 4 PM, today-0071, with no
-                    // pixel logged): the first few, each point's brightness
-                    // (0 where not read), the chrome's and the page's.
-                    if look_unknown <= 8 {
-                        let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
-                        let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        let mut w = RunLog;
-                        let _ = write!(
-                            w,
-                            "LOOK UNKNOWN at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
-                            if want { "light" } else { "dark" },
-                        );
-                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
-                        let _ = w.write_str(", the page ");
-                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
-                        let _ = writeln!(w, "; on the layer {on_layer}");
-                    }
-                }
-                if look_last != Some(want) {
-                    look_last = Some(want);
-                    let _ = writeln!(
-                        RunLog,
-                        "look check: the {} look chosen at {now_ms} ms",
-                        if want { "light" } else { "dark" }
-                    );
-                }
-            }
+            look_check_pass(
+                pc,
+                &mut *shell,
+                &mut *gfx,
+                &mut look_wrong,
+                now_ms,
+                &mut look_seen,
+                &mut look_unknown,
+                &mut look_last,
+            );
             let nw = gfx.starts().flips_no_window;
             if nw != no_window_seen {
                 no_window_seen = nw;
@@ -3430,123 +3318,43 @@ mod image {
             if let Some(w) = media {
                 sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
             }
-            // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
-            // R667): at most one packet a pass, its actions as a button's;
-            // the Wireless app's asks and the radio's answers. Out of
-            // main's frame (`bt_pass`): in it, R667 grew main by 1.8 KB and
-            // the OS's deepest path past the stack rule.
-            // (R779 M1b-3: Bluetooth's lock held only around its work)
-            sound::bt(|bt| {
-                if let Some(b) = bt {
-                    let c = match audio.as_mut() {
-                        Some(a) => a.board_mut().cpld.as_mut(),
-                        None => spare_cpld.as_mut(),
-                    };
-                    let t0 = rt::ticks();
-                    let got = bt_pass(b, shell, &gpio, c, card, now_ms as u32);
-                    let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-                    radio_us.0 = radio_us.0.saturating_add(us);
-                    radio_us.2 = radio_us.2.max(us);
-                    if got.input {
-                        input_ms = now_ms;
-                    }
-                    back |= got.back;
-                    if let Some(a) = got.act {
-                        key_act = a;
-                    }
-                    key_redraw |= got.redraw;
-                    if b.port.is_some() {
-                        let at = shell.pointer();
-                        let (engine, mem) = gfx.two_d().parts();
-                        bt_pointer(b, at, &mut engine.regs, mem);
-                    }
-                }
-            });
-            // The battery (R707): read once a minute in steps, logged, the
-            // status bar's gauge and the low notice.
-            {
-                let c = match audio.as_mut() {
-                    Some(a) => a.board_mut().cpld.as_mut(),
-                    None => spare_cpld.as_mut(),
-                };
-                if let Some(c) = c {
-                    use rp_drv_battmeter::{MUX_BITS, MUX_REG};
-                    let got = gauge.pass(
-                        now_ms,
-                        &mut |m| {
-                            let was = c.shadow(MUX_REG) & MUX_BITS;
-                            c.clear(MUX_REG, MUX_BITS);
-                            c.set(MUX_REG, m & MUX_BITS);
-                            was
-                        },
-                        &mut |cmd| pen::raw(cmd),
-                    );
-                    // A reading no running X51v's battery can give is no
-                    // reading (R750): said once in the log and passed by,
-                    // never taken as "empty" (the face with the light off).
-                    let got = got.filter(|r| batt_real(*r, &mut batt_odd));
-                    if let Some(r) = got {
-                        let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
-                        batt_log(r, &fuel, now_ms);
-                        let was = heat;
-                        heat = heat.judge(&r);
-                        heat_log(&r, was, heat);
-                        battery_rate(&gpio, heat.cut, &mut rate_was);
-                        shell.set_battery_hot(heat.hot);
-                        // Empty (R707): said and on the card at once, so a
-                        // battery that dies after this still leaves its log.
-                        if level == 0 && !r.docked() && !shell.battery_empty() {
-                            let _ = writeln!(
-                                RunLog,
-                                "battery: empty at {} mV at rest",
-                                fuel.ocv(r.mv, r.ma)
-                            );
-                            rp_hal_x51v::cardsink::flush();
-                        }
-                        shell.set_battery(rp_shell::Battery {
-                            mv: u16::try_from(r.mv).unwrap_or(u16::MAX),
-                            docked: r.docked(),
-                            level,
-                        });
-                    }
-                }
-            }
-            // Wi-Fi (R681): its asks, the scan's channel, the session.
-            if let Some(w) = wifi.as_mut() {
-                let c = match audio.as_mut() {
-                    Some(a) => a.board_mut().cpld.as_mut(),
-                    None => spare_cpld.as_mut(),
-                };
-                let t0 = rt::ticks();
-                if sound::bt(|bt| wifi_pass(w, bt, shell, &gpio, c, card, now_ms)) {
-                    key_redraw = true;
-                }
-                let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-                radio_us.1 = radio_us.1.saturating_add(us);
-                radio_us.3 = radio_us.3.max(us);
-            }
-            // the two radios on one band (R673): each told of the other,
-            // once per change (Bluetooth's commands sent from its poll)
-            sound::bt(|mut bt| {
-                if let Some(b) = bt.as_deref_mut() {
-                    let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
-                    b.svc.wifi_air(air);
-                    if b.port.is_none() {
-                        b.air_logged = None;
-                    } else if b.svc.wifi_told() && b.air_logged != Some(air) {
-                        b.air_logged = Some(air);
-                        // None: Wi-Fi off; Some(0): on, no channel; Some(c)
-                        let _ = writeln!(RunLog, "bluetooth: told Wi-Fi {air:?} at {now_ms} ms");
-                    }
-                }
-                if let Some(w) = wifi.as_mut() {
-                    w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
-                }
-                // The headset's sound (M6b): the chime's frames due, sent.
-                if let Some(b) = bt.as_deref_mut() {
-                    hs_pass(b, now_ms as u32);
-                }
-            });
+            bt_input_pass(
+                &mut audio,
+                &mut spare_cpld,
+                &mut *shell,
+                &gpio,
+                &mut *card,
+                now_ms,
+                &mut radio_us,
+                &mut input_ms,
+                &mut back,
+                &mut key_act,
+                &mut key_redraw,
+                &mut *gfx,
+            );
+            battery_pass(
+                &mut audio,
+                &mut spare_cpld,
+                &mut gauge,
+                now_ms,
+                &mut batt_odd,
+                &mut fuel,
+                &mut heat,
+                &gpio,
+                &mut rate_was,
+                &mut *shell,
+            );
+            wifi_loop_pass(
+                &mut wifi,
+                &mut audio,
+                &mut spare_cpld,
+                &mut *shell,
+                &gpio,
+                &mut *card,
+                now_ms,
+                &mut key_redraw,
+                &mut radio_us,
+            );
             if SOUND_TEST {
                 sound_test(
                     &mut sound_step,
@@ -3556,94 +3364,7 @@ mod image {
                     &mut back,
                 );
             }
-            // The music (R708): the song's blocks due, read, decoded, sent.
-            // The headset when one is connected, else the speaker (R755).
-            // (R779 M1b-2: its parts held from the sound thread meanwhile)
-            sound::with(|p| {
-                sound::bt(|mut bt| {
-                    let sound::Parts {
-                        music,
-                        dma: audio_dma,
-                        ring,
-                    } = p;
-                    if let Some(m) = music.as_mut() {
-                        // R763's sleep timer: the music faded down over its last
-                        // 20 s (the volume's taper is in dB, so a straight ramp of
-                        // its level is an even fade to the ear), then stopped
-                        if let Some(t) = m.sleep_at {
-                            let left = t.wrapping_sub(now_ms as u32);
-                            m.sleep_left = left;
-                            if left == 0 || left > 1 << 31 {
-                                m.sleep_at = None;
-                                m.stop("stopped by the sleep timer");
-                                m.volume = m.sleep_volume.take().unwrap_or(m.volume);
-                                if let Some(b) = bt.as_deref_mut() {
-                                    b.hs_idle = Some(now_ms as u32);
-                                    b.svc.music_rest();
-                                }
-                            } else if left < SLEEP_FADE_MS {
-                                let full = *m.sleep_volume.get_or_insert(m.volume);
-                                m.volume = full * left / SLEEP_FADE_MS;
-                            }
-                        }
-                        // R778: the title bar's volume sheet: what it asked, then
-                        // what is so (drawn only on a change)
-                        while let Some(v) = shell.take_volume() {
-                            match v {
-                                rp_shell::volume::VolAct::Level(l) => {
-                                    let l = u32::from(l.min(100));
-                                    // a sleep timer's fade keeps it for the end
-                                    match m.sleep_volume.as_mut() {
-                                        Some(s) => *s = l,
-                                        None => m.volume = l,
-                                    }
-                                    let _ = writeln!(
-                                        RunLog,
-                                        "music: volume {l} (the title bar) at {now_ms} ms"
-                                    );
-                                }
-                                rp_shell::volume::VolAct::Speaker(keep) => {
-                                    m.keep_speaker = keep;
-                                    // off the headset mid-song: its stream rested,
-                                    // the speaker's road takes the song on where it is
-                                    if keep && let Some(b) = bt.as_deref_mut() {
-                                        if m.pace.take().is_some() {
-                                            b.hs_idle = Some(now_ms as u32);
-                                            b.svc.music_rest();
-                                        }
-                                    }
-                                    let _ = writeln!(
-                                        RunLog,
-                                        "music: playing on the {} (the title bar) at {now_ms} ms",
-                                        if keep { "speaker" } else { "headset" }
-                                    );
-                                }
-                            }
-                        }
-                        let linked = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
-                        let hs = linked && !m.keep_speaker;
-                        let level = m.sleep_volume.unwrap_or(m.volume).min(100) as u8;
-                        shell.set_volume_state(level, linked, hs);
-                        match (bt.as_deref_mut(), audio.as_mut().zip(audio_dma.as_mut())) {
-                            (Some(b), sp) if hs => {
-                                if m.spk.take().is_some()
-                                    && let Some((_, dma)) = sp
-                                {
-                                    rp_hal_api::DmaRing::stop(dma);
-                                }
-                                music_pass(m, b, card, &mut card_tried, now_ms as u32);
-                            }
-                            (_, Some((a, dma))) => {
-                                music_speaker(m, a, dma, ring, card, &mut card_tried);
-                            }
-                            _ if m.song.is_some() && !m.paused => {
-                                m.stop("stopped: no headset and no speaker");
-                            }
-                            _ => {}
-                        }
-                    }
-                })
-            });
+            music_loop_pass(now_ms, &mut *shell, &mut audio, &mut *card, &mut card_tried);
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
                 Some(a) => a.board_mut().cpld.as_mut(),
@@ -3772,55 +3493,7 @@ mod image {
             // gate on the pen below reads this one.
             let pen_down = filter.down() || REPLAY_REALTIME && replay_touching;
             let map = |x: u16, y: u16| cal.to_screen(x, y, (W as u16, H as u16));
-            // The recorder (2026-10-13): every sample while the pen is down,
-            // with the filter's verdict, into the run log, so the filter is
-            // tuned on the PC against the owner's real taps instead of on
-            // the device by guesswork. Up to RECORD samples (~25 s). The
-            // sample that ends a touch is recorded whether or not the touch
-            // was reported (2026-10-14: a lift before the press left no
-            // line, so the replay ran two touches together).
-            if (!REPLAY || REPLAY_RECORD)
-                && (raw.is_some() || ev != Pen::Nothing || was_down)
-                && recorded < RECORD
-            {
-                recorded += 1;
-                let what = match ev {
-                    Pen::Nothing => 'n',
-                    Pen::Down(..) => 'D',
-                    Pen::Move(..) => 'M',
-                    Pen::Hold(..) => 'H',
-                    Pen::Up(..) => 'U',
-                };
-                let ms = (now_ms & 0xFFFF_FFFF) as u32;
-                match traced {
-                    // The replay's (`RP_TODAY_REPLAY_RECORD`): as long a
-                    // line as a recording's, from the replayed values.
-                    _ if REPLAY => {
-                        let _ = match raw {
-                            Some(s) => writeln!(
-                                RunLog,
-                                "R {ms} {} {} {} 0 {what} 0 0 0 0 0",
-                                s.x, s.y, s.z1
-                            ),
-                            None => writeln!(RunLog, "R {ms} - - - - {what}"),
-                        };
-                    }
-                    // Then X and Y had they settled 16 conversions (32
-                    // kept; X's 32/64/128 columns 0 now that it settles
-                    // 32): how short a sample could be, from recordings.
-                    Some((s, t)) => {
-                        let [x16, x32, x64, x128] = t.x.early;
-                        let _ = writeln!(
-                            RunLog,
-                            "R {ms} {} {} {} {} {what} {x16} {x32} {x64} {x128} {}",
-                            s.x, s.y, s.z1, s.z2, t.y.early[0]
-                        );
-                    }
-                    None => {
-                        let _ = writeln!(RunLog, "R {ms} - - - - {what}");
-                    }
-                }
-            }
+            pen_record(&raw, ev, was_down, &mut recorded, now_ms, &traced);
             // The align screen takes stable raw samples; everything else,
             // points.
             let screen = shell.screen().name();
@@ -4417,36 +4090,18 @@ mod image {
                 Action::Nothing => {}
             }
 
-            // The replay's end: every step taken, every answer on the screen.
-            if REPLAY
-                && replay.peek().is_none()
-                && showing.is_none()
-                && pending.is_none()
-                && !shell.needs_frame()
-            {
-                let (n, median, worst) = latency.summary();
-                let (sn, smedian, sworst) = settle.summary();
-                let (_, qmedian, qworst) = queueing.summary();
-                let (_, fmedian, fworst) = to_flip.summary();
-                let (pn, pmedian, pworst) = period.summary();
-                let _ = writeln!(
-                    RunLog,
-                    // Every number named in full: the ratchet names each
-                    // by the words before it (`cargo xtask perf`).
-                    "TR touch replay{}: touch to flush median Some({median}), touch to flush worst Some({worst}); \
-                     landing to verdict median Some({smedian}), landing to verdict worst Some({sworst}); \
-                     frame and queueing median Some({qmedian}), frame and queueing worst Some({qworst}); \
-                     queue to flip median Some({fmedian}), queue to flip worst Some({fworst}); \
-                     pen-down period median Some({pmedian}), pen-down period worst Some({pworst}) \
-                     (us; {n} answered, {sn} presses, {pn} periods)",
-                    if REPLAY_RECORD {
-                        " with the recorder"
-                    } else {
-                        ""
-                    }
-                );
-                back = true;
-            }
+            replay_end(
+                &mut replay,
+                &mut showing,
+                &mut pending,
+                &mut *shell,
+                &mut *latency,
+                &mut *settle,
+                &mut *queueing,
+                &mut *to_flip,
+                &mut *period,
+                &mut back,
+            );
 
             if back && LOOK_CHECK {
                 let _ = writeln!(
@@ -4479,64 +4134,7 @@ mod image {
                 }
                 (s, _) => s,
             });
-            if let Some(sound) = sound_now
-                && let Some(a) = audio.as_mut()
-            {
-                sound::with(|p| {
-                    let Some(dma) = p.dma.as_mut() else {
-                        return;
-                    };
-                    let ring = &mut *p.ring;
-                    let rate = rp_audio::LINK_RATE.hz();
-                    let t0 = rt::ticks();
-                    // The alert's own tone at its level (an alarm rises from a
-                    // fifth to full over 30 s, R411), under the image's level.
-                    let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
-                        / 100)
-                        .max(1) as u16;
-                    let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
-                    // R620: the recording's sound, rebuilt by LegacySync (3
-                    // bytes; through the recorder's one shared path, no copy
-                    // of its own)
-                    let [lo, hi] = level.to_le_bytes();
-                    let what = [sound.tone.min(5), lo, hi];
-                    rec_event(
-                        &mut *recording,
-                        card,
-                        now_ms,
-                        rp_capture::event::SOUND,
-                        &what,
-                    );
-                    let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
-                    let frames = chime.frames();
-                    let played = a
-                        .play(
-                            dma,
-                            ring,
-                            &mut chime,
-                            frames,
-                            &mut rt::ticks,
-                            3_250_000 / 5,
-                            &mut rt::check_in,
-                        )
-                        .is_ok();
-                    let _ = writeln!(
-                        RunLog,
-                        "sound: tone {} at {}% {} at {now_ms} ms, {} us in all",
-                        sound.tone,
-                        sound.level,
-                        if played { "played" } else { "FAILED" },
-                        rt::ticks().wrapping_sub(t0) / 13 * 4
-                    );
-                });
-            }
-            // (The codec sleeps once it has been quiet its idle time.)
-            // (Not while a song plays on the speaker, R755.)
-            if let Some(a) = audio.as_mut()
-                && !sound::with(|p| p.music.as_ref().is_some_and(|m| m.spk.is_some()))
-            {
-                a.idle();
-            }
+            chime_pass(&sound_now, &mut audio, &mut *recording, &mut *card, now_ms);
             if back {
                 // A recording still running saved first (R561: the owner's
                 // run os-0009 left by Start > Back to loader with one
@@ -4750,44 +4348,16 @@ mod image {
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
-            // The organiser's store (docs/design/pim-store.md), while
-            // nothing moves: its load a piece a pass (32 KiB), then each
-            // change's sectors one a pass, written in place. A save isn't
-            // logged (a line mid-run is a card write in the loop, C59): the
-            // totals are in the run's last lines.
-            if still
-                && let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
-                && let Some(s) = shell.pim()
-            {
-                if !s.loaded() {
-                    rp_hal_x51v::cardsink::settle_sd();
-                    let t0 = rt::ticks();
-                    org_load.0 += rp_today::organiser::load(&mut *c, files, s, org_buf);
-                    org_load.1 += rt::ticks().wrapping_sub(t0) / 13 * 4;
-                    if s.loaded() {
-                        let n = s.len();
-                        shell.pim_loaded();
-                        let _ = writeln!(
-                            RunLog,
-                            "organiser: loaded, {n} records ({} sectors read in {} us)",
-                            org_load.0, org_load.1
-                        );
-                    }
-                } else if s.dirty() && !s.stalled() {
-                    rp_hal_x51v::cardsink::settle_sd();
-                    let t0 = rt::ticks();
-                    let (n, failed) = rp_today::organiser::save(&mut *c, files, s, 1);
-                    org_saved.0 += n as u32;
-                    org_saved.1 = org_saved.1.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
-                    if failed && s.stalled() && !org_stall_logged {
-                        org_stall_logged = true;
-                        let _ = writeln!(
-                            RunLog,
-                            "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
-                        );
-                    }
-                }
-            }
+            organiser_pass(
+                still,
+                &org,
+                &mut *card,
+                &mut *shell,
+                &mut org_load,
+                &mut *org_buf,
+                &mut org_saved,
+                &mut org_stall_logged,
+            );
             // The open program's card question (rp_today::cardfiles: an
             // import's list of files, a file, an export written), answered
             // here with no dock, in the RAM pool while no network answer
@@ -5848,18 +5418,14 @@ mod image {
                 );
             }
 
-            // The place's radar map kept on the card (R184 step 3, way A):
-            // looked for in the pass Radar asks for it (before the frame
-            // list can answer), read a piece a pass beside the rain's asks,
-            // unpacked a layer a pass, and the dock's written there once.
-            kept_map_pass(
-                shell,
+            radar_map_pass(
+                &mut *shell,
                 &mut kept,
-                card,
+                &mut *card,
                 &mut card_tried,
-                map_file,
-                map_layers,
-                map_scratch,
+                &mut *map_file,
+                &mut *map_layers,
+                &mut *map_scratch,
                 &mut layers_of,
                 &mut coloured,
                 pen_down,
@@ -5876,43 +5442,14 @@ mod image {
             // after any change of pace, doubling to 5 min while it holds.
             let sky = shell.sky_report();
             let key = (sky.live, sky.why, sky.test, sky.moving, sky.wmo, sky.cover);
-            if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
-                let _ = writeln!(
-                    RunLog,
-                    "sky: {} (test {} {}; the weather shown {}; the sky drawn WMO {} cover {}%, the hero's words \"{}\") at {now_ms} ms",
-                    if sky.live { "running" } else { sky.why },
-                    sky.test,
-                    sky.test_name,
-                    if sky.moving {
-                        "moves"
-                    } else {
-                        "has nothing that moves"
-                    },
-                    sky.wmo,
-                    sky.cover,
-                    sky.words
-                );
-                sky_logged = Some((key, now_ms, sky.steps, sky.moved));
-                sky_log_gap = rp_today::logpace::FIRST_MS;
-            } else if let Some((k, at, steps, moved)) = sky_logged
-                && sky.live
-                && now_ms.wrapping_sub(at) >= sky_log_gap
-            {
-                let pace = rp_today::logpace::per_minute(
-                    sky.steps.wrapping_sub(steps),
-                    now_ms.wrapping_sub(at),
-                );
-                sky_log_gap = rp_today::logpace::next_gap(sky_log_gap, sky_log_pace, pace);
-                sky_log_pace = pace;
-                let _ = writeln!(
-                    RunLog,
-                    "sky: {} steps, {} of them moved something, in {} ms",
-                    sky.steps.wrapping_sub(steps),
-                    sky.moved.wrapping_sub(moved),
-                    now_ms.wrapping_sub(at)
-                );
-                sky_logged = Some((k, now_ms, sky.steps, sky.moved));
-            }
+            sky_log(
+                &mut sky_logged,
+                key,
+                &sky,
+                now_ms,
+                &mut sky_log_gap,
+                &mut sky_log_pace,
+            );
             let real = shell.backdrop().and(shell.radar_real());
             let look = shell.backdrop();
             if real.is_some() {
@@ -7049,170 +6586,29 @@ mod image {
                 }
             }
 
-            // R697 (the owner's kits os-0018 and os-0022: Weather shown
-            // over the Start bar and the Start menu's top, though the shell's
-            // guard test proves it never asks for that): ten times a second, the video plane as the
-            // chip has it, read off its registers, against the bar and the
-            // layer the service believes it shows. A plane over the bar, or
-            // one left on with no layer meant (and no commit on its way), is
-            // logged once each time it starts, with the registers and the
-            // screen, so the run names the cause instead of a guess.
-            if now_ms >= bar_next && !gfx.commit_pending() && !gfx.busy() {
-                bar_next = now_ms + 100;
-                let chip = rp_drv_mbx_display::layers::video_now(&mut gfx.two_d().parts().0.regs);
-                let meant = gfx.layer();
-                let menu = shell.menu_open();
-                let bar = u32::from(rp_shell::SOFTKEYS_TOP);
-                let bad = chip.filter(|c| c.over).and_then(|c| {
-                    if menu {
-                        Some(("OVER THE START MENU", c))
-                    } else if c.win.1 + c.win.3 > bar {
-                        Some(("START BAR COVERED", c))
-                    } else if c.win.1 < u32::from(rp_shell::TITLE_CLOCK.bottom()) {
-                        Some(("TOP BAR COVERED", c))
-                    } else if meant.is_none() {
-                        Some(("LAYER STUCK", c))
-                    } else {
-                        None
-                    }
-                });
-                let key = bad.map(|(w, c)| (w, c.win));
-                if key != bar_last {
-                    bar_last = key;
-                    if let Some((what, c)) = bad
-                        && bar_logged < 16
-                    {
-                        bar_logged += 1;
-                        let _ = write!(
-                            RunLog,
-                            "{what} at {now_ms} ms on {}{}: the chip's video plane at {},{} {}x{} (VSCADR {:#010x} VSADR {:#010x} VSCTRL {:#010x} SSSIZE {:#010x}); the layer meant ",
-                            shell.screen().name(),
-                            if menu { ", the Start menu open" } else { "" },
-                            c.win.0,
-                            c.win.1,
-                            c.win.2,
-                            c.win.3,
-                            c.regs[0],
-                            c.regs[1],
-                            c.regs[2],
-                            c.regs[3],
-                        );
-                        let _ = match meant {
-                            Some(l) => writeln!(
-                                RunLog,
-                                "{},{} {}x{} from row {} (R697)",
-                                l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
-                            ),
-                            None => writeln!(RunLog, "none (R697)"),
-                        };
-                    } else if bad.is_none() && bar_logged > 0 {
-                        let _ = writeln!(RunLog, "top bar clear again at {now_ms} ms (R697)");
-                    }
-                }
-            }
+            plane_guard(
+                now_ms,
+                &mut bar_next,
+                &mut *gfx,
+                &mut *shell,
+                &mut bar_last,
+                &mut bar_logged,
+            );
 
-            // The opening's trace: once a refresh, after its signature is
-            // published (line 3 of the next), what the display showed.
-            if trace_on {
-                use rp_hal_api::RegisterBus as _;
-                let regs = &mut gfx.two_d().parts().0.regs;
-                let line = regs.read32(rp_drv_mbx_display::reg::DVLNUM) & 0xFFF;
-                // A new refresh began since the last look (the line went
-                // back): sampled once its signature is published (line 3).
-                if line < last_line {
-                    trace_due = true;
-                }
-                let published = line >= rp_drv_mbx_display::sig::PUBLISHED_LINE;
-                if trace_due && published && trace_n < TRACE {
-                    trace_due = false;
-                    let rd = |r: &mut Mmio, o: usize| r.read32(o);
-                    let t = Refresh {
-                        ms: now_ms as u32,
-                        sig: rd(regs, rp_drv_mbx_display::sig::DSIG),
-                        regs: [
-                            rd(regs, rp_drv_mbx_display::reg::GSCADR),
-                            rd(regs, rp_drv_mbx_display::layers::reg::VSCADR),
-                            rd(regs, rp_drv_mbx_display::layers::reg::VSADR),
-                            rd(regs, rp_drv_mbx_display::layers::reg::VSCTRL),
-                            rd(regs, rp_drv_mbx_display::layers::reg::SSSIZE),
-                        ],
-                        meant,
-                        line: gfx.commits().last_line.unwrap_or(0xFFF),
-                    };
-                    trace[trace_n * 10..trace_n * 10 + 10].copy_from_slice(&t.words());
-                    trace_n += 1;
-                    // After the opening, its tail counts refreshes sampled
-                    // (it counted loop passes, ~1 a ms, so every trace
-                    // ended at "Reveal done" and the hand-off was never
-                    // seen: the run of 2026-10-31).
-                    if !revealing && !gfx.aside_held() {
-                        if trace_end.is_none() {
-                            trace_end = Some(trace_n - 1);
-                        }
-                        trace_tail = trace_tail.saturating_sub(1);
-                    }
-                }
-                last_line = line;
-                if trace_tail == 0 || trace_n == TRACE {
-                    trace_on = false;
-                    let _ = writeln!(
-                        RunLog,
-                        "trace of open {opens}: {trace_n} refreshes (ms, DSIG, GSCADR, VSCADR, VSADR, VSCTRL, SSSIZE; the window meant x,y,w,h,row; @ the last commit's line)"
-                    );
-                    // Every opening's end in one line: from the opening's
-                    // last refresh, how many times the picture changed
-                    // (none, if the end is seamless) and the refreshes the
-                    // samples missed (the loop busy), so a clean count is
-                    // known to be whole (the owner, 2026-11-01: "I asked
-                    // you to make the logs be able to see it").
-                    if let Some(e) = trace_end.filter(|&e| e >= 1 && e < trace_n) {
-                        let at = |i: usize| Refresh::from_words(&trace[i * 10..i * 10 + 10]);
-                        let last = at(e - 1);
-                        let (mut changes, mut missed, mut prev) = (0u32, 0u32, last);
-                        let mut first = 0;
-                        for i in e..trace_n {
-                            let t = at(i);
-                            if t.sig != prev.sig {
-                                if changes == 0 {
-                                    first = t.ms - last.ms;
-                                }
-                                changes += 1;
-                            }
-                            missed += (t.ms - prev.ms).saturating_sub(8) / 17;
-                            prev = t;
-                        }
-                        let _ = writeln!(
-                            RunLog,
-                            "open {opens} end: the picture changed {changes} times in the {} refreshes sampled after the opening's last ({} ms; the first change at +{first} ms), {missed} refreshes not sampled",
-                            trace_n - e,
-                            prev.ms - last.ms
-                        );
-                    }
-                    // The first opening's refreshes only: every opening's
-                    // filled the 64 KiB log by the seventh (the option C
-                    // run, 2026-10-31, lost its end).
-                    for w in trace[..if opens <= 1 { trace_n * 10 } else { 0 }].chunks(10) {
-                        let t = Refresh::from_words(w);
-                        let _ = writeln!(
-                            RunLog,
-                            "T {} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} | {},{},{},{},{} @{}",
-                            t.ms,
-                            t.sig,
-                            t.regs[0],
-                            t.regs[1],
-                            t.regs[2],
-                            t.regs[3],
-                            t.regs[4],
-                            t.meant.0,
-                            t.meant.1,
-                            t.meant.2,
-                            t.meant.3,
-                            t.meant.4,
-                            t.line
-                        );
-                    }
-                }
-            }
+            trace_pass(
+                &mut trace_on,
+                &mut *gfx,
+                &mut last_line,
+                &mut trace_due,
+                &mut trace_n,
+                now_ms,
+                &mut meant,
+                &mut *trace,
+                revealing,
+                &mut trace_end,
+                &mut trace_tail,
+                opens,
+            );
             if let Some(l) = gfx.layer() {
                 meant = (l.win.x, l.win.y, l.win.w, l.win.h, l.win.row);
             } else {

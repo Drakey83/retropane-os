@@ -107,16 +107,16 @@ fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(
     };
 }
 
+/// What [`each`] calls for every file of the kind: its number, its folder,
+/// its name and its size.
+type EachFile<'f> = dyn FnMut(usize, &str, &[u8], u64) + 'f;
+
 /// Each file of `kind` (the folder it is in, "" the root; its name and
 /// size), the root's first, then `RetroPane`'s; songs also from
 /// [`MUSIC`] and each album folder in it; at most [`LIST_MAX`].
 #[optimize(size)]
 #[inline(never)]
-fn each<D: BlockDevice>(
-    vol: &mut AnyVolume<D>,
-    kind: &[u8],
-    f: &mut dyn FnMut(usize, &str, &[u8], u64),
-) {
+fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_>) {
     let mut n = 0;
     let mut files = |vol: &mut AnyVolume<D>, dir: &str, n: &mut usize| {
         walk(vol, dir, &mut |name, size, is_dir| {
@@ -697,6 +697,9 @@ pub fn playlist_songs<D: BlockDevice>(
     Ok(got)
 }
 
+/// A check of a file's folder and name: why it may not be written.
+type NameCheck<'f> = dyn Fn(&str, &[u8]) -> Result<(), &'static str> + 'f;
+
 /// File `n` of `kind` on a mounted card: its path, removed if `ok` says
 /// it may be (one mount, one copy of the card's code: R763).
 #[optimize(size)]
@@ -705,7 +708,7 @@ fn drop_on<D: BlockDevice>(
     start: u32,
     kind: &[u8],
     n: usize,
-    ok: &dyn Fn(&str, &[u8]) -> Result<(), &'static str>,
+    ok: &NameCheck<'_>,
 ) -> Result<(), &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut path = [0u8; PATH];
@@ -2568,7 +2571,7 @@ mod tests {
         assert!(total > 15_000_000 && total < 16 * 1024 * 1024, "{total}");
         let used = total - free;
         assert!(
-            used >= 1_000_000 && used < 1_100_000,
+            (1_000_000..1_100_000).contains(&used),
             "the file's clusters: {used}"
         );
         // whole: asked again it answers at once, the same

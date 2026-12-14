@@ -974,3 +974,64 @@ pub(super) fn rec_wallpaper(
         if sent == 0 { raw.len() } else { sent }
     );
 }
+
+/// The recorder (2026-10-13): every sample while the pen is down, with
+/// the filter's verdict, into the run log, so the filter is tuned on the
+/// PC against the owner's real taps.
+#[inline(never)]
+pub(super) fn pen_record(
+    raw: &Option<rp_drv_tsc2046::RawTouch>,
+    ev: Pen,
+    was_down: bool,
+    recorded: &mut u32,
+    now_ms: u64,
+    traced: &Option<(rp_drv_tsc2046::RawTouch, rp_drv_tsc2046::Trace)>,
+) {
+    // The recorder (2026-10-13): every sample while the pen is down,
+    // with the filter's verdict, into the run log, so the filter is
+    // tuned on the PC against the owner's real taps instead of on
+    // the device by guesswork. Up to RECORD samples (~25 s). The
+    // sample that ends a touch is recorded whether or not the touch
+    // was reported (2026-10-14: a lift before the press left no
+    // line, so the replay ran two touches together).
+    if (!REPLAY || REPLAY_RECORD)
+        && (raw.is_some() || ev != Pen::Nothing || was_down)
+        && *recorded < RECORD
+    {
+        *recorded += 1;
+        let what = match ev {
+            Pen::Nothing => 'n',
+            Pen::Down(..) => 'D',
+            Pen::Move(..) => 'M',
+            Pen::Hold(..) => 'H',
+            Pen::Up(..) => 'U',
+        };
+        let ms = (now_ms & 0xFFFF_FFFF) as u32;
+        match *traced {
+            // The replay's (`RP_TODAY_REPLAY_RECORD`): as long a
+            // line as a recording's, from the replayed values.
+            _ if REPLAY => {
+                let _ = match *raw {
+                    Some(s) => {
+                        writeln!(RunLog, "R {ms} {} {} {} 0 {what} 0 0 0 0 0", s.x, s.y, s.z1)
+                    }
+                    None => writeln!(RunLog, "R {ms} - - - - {what}"),
+                };
+            }
+            // Then X and Y had they settled 16 conversions (32
+            // kept; X's 32/64/128 columns 0 now that it settles
+            // 32): how short a sample could be, from recordings.
+            Some((s, t)) => {
+                let [x16, x32, x64, x128] = t.x.early;
+                let _ = writeln!(
+                    RunLog,
+                    "R {ms} {} {} {} {} {what} {x16} {x32} {x64} {x128} {}",
+                    s.x, s.y, s.z1, s.z2, t.y.early[0]
+                );
+            }
+            None => {
+                let _ = writeln!(RunLog, "R {ms} - - - - {what}");
+            }
+        }
+    }
+}

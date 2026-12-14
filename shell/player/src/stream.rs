@@ -439,6 +439,12 @@ pub struct Station<const RX: usize> {
     held: bool,
 }
 
+impl<const RX: usize> Default for Station<RX> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const RX: usize> Station<RX> {
     /// No station, no address.
     #[must_use]

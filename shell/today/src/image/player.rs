@@ -1511,3 +1511,173 @@ pub(super) fn music_pass_in(
         }
     }
 }
+
+/// The music (R708): the song's blocks due, read, decoded, sent; the
+/// headset when one is connected, else the speaker (R755).
+#[inline(never)]
+pub(super) fn music_loop_pass(
+    now_ms: u64,
+    shell: &mut Shell,
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    card_tried: &mut bool,
+) {
+    // The music (R708): the song's blocks due, read, decoded, sent.
+    // The headset when one is connected, else the speaker (R755).
+    // (R779 M1b-2: its parts held from the sound thread meanwhile)
+    sound::with(|p| {
+        sound::bt(|mut bt| {
+            let sound::Parts {
+                music,
+                dma: audio_dma,
+                ring,
+            } = p;
+            if let Some(m) = music.as_mut() {
+                // R763's sleep timer: the music faded down over its last
+                // 20 s (the volume's taper is in dB, so a straight ramp of
+                // its level is an even fade to the ear), then stopped
+                if let Some(t) = m.sleep_at {
+                    let left = t.wrapping_sub(now_ms as u32);
+                    m.sleep_left = left;
+                    if left == 0 || left > 1 << 31 {
+                        m.sleep_at = None;
+                        m.stop("stopped by the sleep timer");
+                        m.volume = m.sleep_volume.take().unwrap_or(m.volume);
+                        if let Some(b) = bt.as_deref_mut() {
+                            b.hs_idle = Some(now_ms as u32);
+                            b.svc.music_rest();
+                        }
+                    } else if left < SLEEP_FADE_MS {
+                        let full = *m.sleep_volume.get_or_insert(m.volume);
+                        m.volume = full * left / SLEEP_FADE_MS;
+                    }
+                }
+                // R778: the title bar's volume sheet: what it asked, then
+                // what is so (drawn only on a change)
+                while let Some(v) = shell.take_volume() {
+                    match v {
+                        rp_shell::volume::VolAct::Level(l) => {
+                            let l = u32::from(l.min(100));
+                            // a sleep timer's fade keeps it for the end
+                            match m.sleep_volume.as_mut() {
+                                Some(s) => *s = l,
+                                None => m.volume = l,
+                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "music: volume {l} (the title bar) at {now_ms} ms"
+                            );
+                        }
+                        rp_shell::volume::VolAct::Speaker(keep) => {
+                            m.keep_speaker = keep;
+                            // off the headset mid-song: its stream rested,
+                            // the speaker's road takes the song on where it is
+                            if keep && let Some(b) = bt.as_deref_mut() {
+                                if m.pace.take().is_some() {
+                                    b.hs_idle = Some(now_ms as u32);
+                                    b.svc.music_rest();
+                                }
+                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "music: playing on the {} (the title bar) at {now_ms} ms",
+                                if keep { "speaker" } else { "headset" }
+                            );
+                        }
+                    }
+                }
+                let linked = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
+                let hs = linked && !m.keep_speaker;
+                let level = m.sleep_volume.unwrap_or(m.volume).min(100) as u8;
+                shell.set_volume_state(level, linked, hs);
+                match (bt.as_deref_mut(), audio.as_mut().zip(audio_dma.as_mut())) {
+                    (Some(b), sp) if hs => {
+                        if m.spk.take().is_some()
+                            && let Some((_, dma)) = sp
+                        {
+                            rp_hal_api::DmaRing::stop(dma);
+                        }
+                        music_pass(m, b, card, card_tried, now_ms as u32);
+                    }
+                    (_, Some((a, dma))) => {
+                        music_speaker(m, a, dma, ring, card, card_tried);
+                    }
+                    _ if m.song.is_some() && !m.paused => {
+                        m.stop("stopped: no headset and no speaker");
+                    }
+                    _ => {}
+                }
+            }
+        })
+    });
+}
+
+/// A reminder's chime on the speaker (or the headset's stream, M6b), and
+/// the codec put to sleep once quiet its idle time (never while a song
+/// plays on the speaker, R755).
+#[inline(never)]
+pub(super) fn chime_pass(
+    sound_now: &Option<rp_shell::apps::Sound>,
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    recording: &mut Recording,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) {
+    if let Some(sound) = *sound_now
+        && let Some(a) = audio.as_mut()
+    {
+        sound::with(|p| {
+            let Some(dma) = p.dma.as_mut() else {
+                return;
+            };
+            let ring = &mut *p.ring;
+            let rate = rp_audio::LINK_RATE.hz();
+            let t0 = rt::ticks();
+            // The alert's own tone at its level (an alarm rises from a
+            // fifth to full over 30 s, R411), under the image's level.
+            let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100)) / 100)
+                .max(1) as u16;
+            let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
+            // R620: the recording's sound, rebuilt by LegacySync (3
+            // bytes; through the recorder's one shared path, no copy
+            // of its own)
+            let [lo, hi] = level.to_le_bytes();
+            let what = [sound.tone.min(5), lo, hi];
+            rec_event(
+                &mut *recording,
+                card,
+                now_ms,
+                rp_capture::event::SOUND,
+                &what,
+            );
+            let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
+            let frames = chime.frames();
+            let played = a
+                .play(
+                    dma,
+                    ring,
+                    &mut chime,
+                    frames,
+                    &mut rt::ticks,
+                    3_250_000 / 5,
+                    &mut rt::check_in,
+                )
+                .is_ok();
+            let _ = writeln!(
+                RunLog,
+                "sound: tone {} at {}% {} at {now_ms} ms, {} us in all",
+                sound.tone,
+                sound.level,
+                if played { "played" } else { "FAILED" },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+        });
+    }
+    // (The codec sleeps once it has been quiet its idle time.)
+    // (Not while a song plays on the speaker, R755.)
+    if let Some(a) = audio.as_mut()
+        && !sound::with(|p| p.music.as_ref().is_some_and(|m| m.spk.is_some()))
+    {
+        a.idle();
+    }
+}

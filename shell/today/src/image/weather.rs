@@ -1206,3 +1206,88 @@ pub(super) struct KeptMap {
     /// The write a piece a pass: its time, its longest pass, its passes.
     pub(super) write: (u32, u32, u32),
 }
+
+/// The place's radar map kept on the card (R184 step 3, way A): looked
+/// for in the pass Radar asks for it, read a piece a pass beside the
+/// rain's asks.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn radar_map_pass(
+    shell: &mut Shell,
+    kept: &mut KeptMap,
+    card: &mut Option<(crate::image::Card, u32)>,
+    card_tried: &mut bool,
+    map_file: &mut [u8],
+    map_layers: &mut [u8],
+    map_scratch: &mut [u8],
+    layers_of: &mut Option<weather::MapOf>,
+    coloured: &mut Option<(weather::MapOf, rp_weather::maplayers::Look)>,
+    pen_down: bool,
+    now_ms: u64,
+) {
+    // The place's radar map kept on the card (R184 step 3, way A):
+    // looked for in the pass Radar asks for it (before the frame
+    // list can answer), read a piece a pass beside the rain's asks,
+    // unpacked a layer a pass, and the dock's written there once.
+    kept_map_pass(
+        shell,
+        kept,
+        card,
+        card_tried,
+        map_file,
+        map_layers,
+        map_scratch,
+        layers_of,
+        coloured,
+        pen_down,
+        now_ms,
+    );
+}
+
+/// The living sky in the log (the owner, 2026-11-06): its state each time
+/// it changes, with its counts since.
+#[inline(never)]
+pub(super) fn sky_log(
+    sky_logged: &mut Option<((bool, &'static str, u8, bool, u8, u8), u64, u32, u32)>,
+    key: (bool, &'static str, u8, bool, u8, u8),
+    sky: &rp_shell::sky::SkyReport,
+    now_ms: u64,
+    sky_log_gap: &mut u64,
+    sky_log_pace: &mut u32,
+) {
+    if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
+        let _ = writeln!(
+            RunLog,
+            "sky: {} (test {} {}; the weather shown {}; the sky drawn WMO {} cover {}%, the hero's words \"{}\") at {now_ms} ms",
+            if sky.live { "running" } else { sky.why },
+            sky.test,
+            sky.test_name,
+            if sky.moving {
+                "moves"
+            } else {
+                "has nothing that moves"
+            },
+            sky.wmo,
+            sky.cover,
+            sky.words
+        );
+        *sky_logged = Some((key, now_ms, sky.steps, sky.moved));
+        *sky_log_gap = rp_today::logpace::FIRST_MS;
+    } else if let Some((k, at, steps, moved)) = *sky_logged
+        && sky.live
+        && now_ms.wrapping_sub(at) >= *sky_log_gap
+    {
+        let pace =
+            rp_today::logpace::per_minute(sky.steps.wrapping_sub(steps), now_ms.wrapping_sub(at));
+        *sky_log_gap = rp_today::logpace::next_gap(*sky_log_gap, *sky_log_pace, pace);
+        *sky_log_pace = pace;
+        let _ = writeln!(
+            RunLog,
+            "sky: {} steps, {} of them moved something, in {} ms",
+            sky.steps.wrapping_sub(steps),
+            sky.moved.wrapping_sub(moved),
+            now_ms.wrapping_sub(at)
+        );
+        *sky_logged = Some((k, now_ms, sky.steps, sky.moved));
+    }
+}

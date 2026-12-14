@@ -223,7 +223,7 @@ impl<O: Os> Music<O> {
         self.os.settle_card();
         let song = crate::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
         self.player.open(song.size);
-        self.cache.begin(u64::from(song.size));
+        self.cache.begin(song.size);
         // R763: ReplayGain as Settings asks (0 by song, 1 by album,
         // 2 off), from the song's tags read once here
         let g = if self.level >= 2 {
@@ -684,7 +684,7 @@ pub fn music_fill<O: Os>(
         // (`CHIME_LEVEL`), as it does the chime's (R766: the owner, kit
         // os-0028, heard nothing from the speaker; the samples were cut
         // to 5% here as well, about -52 dB in all).
-        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
+        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.as_chunks::<2>().0) {
             let (l, r) = (lr[0] as u16, lr[1] as u16);
             *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
         }
@@ -752,7 +752,7 @@ pub fn rescue_fill<O: Os>(m: &mut Music<O>, out: &mut [u8], speaker: bool) -> bo
         if speaker {
             m.spk_eq.run(&mut m.pcm[..2 * got]);
         }
-        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
+        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.as_chunks::<2>().0) {
             let (l, r) = (lr[0] as u16, lr[1] as u16);
             *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
         }

@@ -1364,3 +1364,109 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
         None => {}
     }
 }
+
+/// A bonded Bluetooth keyboard, mouse or controller (ADR-0033, R667): at
+/// most one packet a pass, its actions as a button's; the Wireless app's
+/// asks and the radio's answers.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bt_input_pass(
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    spare_cpld: &mut Option<rp_audio_x51v::BoardCpld>,
+    shell: &mut Shell,
+    gpio: &rp_audio_x51v::SharedGpio,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+    radio_us: &mut (u32, u32, u32, u32),
+    input_ms: &mut u64,
+    back: &mut bool,
+    key_act: &mut Action,
+    key_redraw: &mut bool,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+) {
+    // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
+    // R667): at most one packet a pass, its actions as a button's;
+    // the Wireless app's asks and the radio's answers. Out of
+    // main's frame (`bt_pass`): in it, R667 grew main by 1.8 KB and
+    // the OS's deepest path past the stack rule.
+    // (R779 M1b-3: Bluetooth's lock held only around its work)
+    sound::bt(|bt| {
+        if let Some(b) = bt {
+            let c = match audio.as_mut() {
+                Some(a) => a.board_mut().cpld.as_mut(),
+                None => spare_cpld.as_mut(),
+            };
+            let t0 = rt::ticks();
+            let got = bt_pass(b, shell, gpio, c, card, now_ms as u32);
+            let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            radio_us.0 = radio_us.0.saturating_add(us);
+            radio_us.2 = radio_us.2.max(us);
+            if got.input {
+                *input_ms = now_ms;
+            }
+            *back |= got.back;
+            if let Some(a) = got.act {
+                *key_act = a;
+            }
+            *key_redraw |= got.redraw;
+            if b.port.is_some() {
+                let at = shell.pointer();
+                let (engine, mem) = gfx.two_d().parts();
+                bt_pointer(b, at, &mut engine.regs, mem);
+            }
+        }
+    });
+}
+
+/// Wi-Fi (R681): its asks, the scan's channel, the session; and the two
+/// radios on one band (R673), each told of the other once per change.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wifi_loop_pass(
+    wifi: &mut Option<&mut crate::oswifi::Wifi>,
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    spare_cpld: &mut Option<rp_audio_x51v::BoardCpld>,
+    shell: &mut Shell,
+    gpio: &rp_audio_x51v::SharedGpio,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+    key_redraw: &mut bool,
+    radio_us: &mut (u32, u32, u32, u32),
+) {
+    // Wi-Fi (R681): its asks, the scan's channel, the session.
+    if let Some(w) = wifi.as_mut() {
+        let c = match audio.as_mut() {
+            Some(a) => a.board_mut().cpld.as_mut(),
+            None => spare_cpld.as_mut(),
+        };
+        let t0 = rt::ticks();
+        if sound::bt(|bt| wifi_pass(w, bt, shell, gpio, c, card, now_ms)) {
+            *key_redraw = true;
+        }
+        let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        radio_us.1 = radio_us.1.saturating_add(us);
+        radio_us.3 = radio_us.3.max(us);
+    }
+    // the two radios on one band (R673): each told of the other,
+    // once per change (Bluetooth's commands sent from its poll)
+    sound::bt(|mut bt| {
+        if let Some(b) = bt.as_deref_mut() {
+            let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
+            b.svc.wifi_air(air);
+            if b.port.is_none() {
+                b.air_logged = None;
+            } else if b.svc.wifi_told() && b.air_logged != Some(air) {
+                b.air_logged = Some(air);
+                // None: Wi-Fi off; Some(0): on, no channel; Some(c)
+                let _ = writeln!(RunLog, "bluetooth: told Wi-Fi {air:?} at {now_ms} ms");
+            }
+        }
+        if let Some(w) = wifi.as_mut() {
+            w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
+        }
+        // The headset's sound (M6b): the chime's frames due, sent.
+        if let Some(b) = bt.as_deref_mut() {
+            hs_pass(b, now_ms as u32);
+        }
+    });
+}
