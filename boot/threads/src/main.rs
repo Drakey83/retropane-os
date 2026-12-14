@@ -393,6 +393,32 @@ mod image {
         // 3 checks per thread, all matching.
         let pass = good == 6 && addr == KDATA_PROBE && untouched;
         ok &= report(&mut uart, "USER KData", pass, good);
+        // Kernel-mode preemption (R779 M1, docs/design/multitasking.md): the
+        // shell's threads run in kernel mode. A kernel thread first holds a
+        // section against preemption for 15 ms (no switch may land in it,
+        // and the switch owed is paid when it ends), then spins without
+        // ever calling the scheduler while a more urgent kernel thread
+        // sleeps 10 ms four more times: each wake must cut into the spin on
+        // the timer's return, on time.
+        let was = rt::set_kernel_preemption(true);
+        let kp = SCHED.with(|s| -> Result<(), Error> {
+            for (prio, entry) in [
+                (100, ksleeper as extern "C" fn(usize) -> !),
+                (200, kspinner),
+            ] {
+                let t = s.create(0, prio)?;
+                thread::prepare(t.index(), stacks.next().ok_or(Error::Full)?, entry, 0);
+            }
+            Ok(())
+        });
+        if kp.is_ok() {
+            wait(done); // the sleeper
+            wait(done); // the spinner
+        }
+        let _ = rt::set_kernel_preemption(was);
+        let k = KP.with(|k| (k.wakes, k.late_max, k.cut, k.paid));
+        let pass = kp.is_ok() && k.0 == SLEEPS && k.1 < 5 * 3250 && !k.2 && k.3;
+        ok &= report(&mut uart, "THREADS kernel preempted", pass, k.1);
         let native = fcse_native_slot(fcse_mib);
         ok &= report(&mut uart, "THREADS FCSE native slot", native, 0);
         if ok {
@@ -469,8 +495,21 @@ mod image {
         user::enter_user(entry, stack, i)
     }
 
-    /// A scheduling point: runs the most urgent ready thread.
+    /// A scheduling point: runs the most urgent ready thread. IRQs masked
+    /// from choosing the thread to switching stacks, each thread restoring
+    /// its own mask when it runs again (R779 M1: with kernel-mode
+    /// preemption an interrupt in between would save the CPU as the wrong
+    /// thread). The preempt hook calls it masked already.
     fn reschedule() {
+        let was = rt::irqs_enabled_now();
+        rt::irq_disable();
+        reschedule_masked();
+        if was {
+            rt::irq_enable();
+        }
+    }
+
+    fn reschedule_masked() {
         let (next, deadline, view) = SCHED.with(|s| {
             let n = s.schedule(rt::ticks());
             (n, s.next_deadline(), n.map(|t| s.view(t)))
@@ -562,6 +601,75 @@ mod image {
                 d.late_max = d.late_max.max(late);
                 d.wakes += 1;
             });
+        }
+        let done = DEMO.with(|d| d.done);
+        set(done);
+        finish()
+    }
+
+    /// Kernel-mode preemption's record (R779 M1).
+    struct Kp {
+        /// The sleeper's wakes, and the latest of them after the first (the
+        /// first falls in the held section, on purpose).
+        wakes: u32,
+        late_max: u32,
+        /// The sleeper is done: the spinner stops.
+        stop: bool,
+        /// A wake landed inside the held section (wrong).
+        cut: bool,
+        /// The wake owed was paid as the held section ended (right).
+        paid: bool,
+    }
+    static KP: Global<Kp> = Global::new(Kp {
+        wakes: 0,
+        late_max: 0,
+        stop: false,
+        cut: false,
+        paid: false,
+    });
+    /// The held section's length: three 5 ms quanta, past the sleeper's
+    /// first 10 ms deadline.
+    const HELD_TICKS: u32 = 3 * 16_250;
+
+    /// The urgent kernel thread: sleeps 10 ms five times.
+    extern "C" fn ksleeper(_: usize) -> ! {
+        for i in 0..SLEEPS {
+            let want = rt::ticks().wrapping_add(SLEEP_TICKS);
+            let _ = SCHED.with(|s| s.sleep_until(want));
+            reschedule();
+            let late = rt::ticks().wrapping_sub(want);
+            KP.with(|k| {
+                k.wakes += 1;
+                if i > 0 {
+                    k.late_max = k.late_max.max(late);
+                }
+            });
+        }
+        KP.with(|k| k.stop = true);
+        let done = DEMO.with(|d| d.done);
+        set(done);
+        finish()
+    }
+
+    /// The busy kernel thread: a held section, then a spin that never
+    /// calls the scheduler (only an interrupt's return can cut it).
+    extern "C" fn kspinner(_: usize) -> ! {
+        rt::preempt_disable();
+        let before = KP.with(|k| k.wakes);
+        let start = rt::ticks();
+        while rt::ticks().wrapping_sub(start) < HELD_TICKS {
+            core::hint::spin_loop();
+        }
+        let inside = KP.with(|k| k.wakes);
+        rt::preempt_enable();
+        // The sleeper's first wake, owed since 10 ms, ran inside the call.
+        let after = KP.with(|k| k.wakes);
+        KP.with(|k| {
+            k.cut = inside != before;
+            k.paid = after == inside + 1;
+        });
+        while !KP.with(|k| k.stop) {
+            core::hint::spin_loop();
         }
         let done = DEMO.with(|d| d.done);
         set(done);

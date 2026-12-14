@@ -90,6 +90,19 @@ into the loop. Ours, Linux's PREEMPT model on our terms:
 - **Kernel data stays non-preemptive** (ADR-0010 rule 4 holds for the
   kernel's own tables): only the shell's own threads, which hold none of
   them, switch on an interrupt's return.
+- **Every switch point runs with interrupts masked** (found 2026-12-13
+  writing M1's first piece): from choosing the next thread to switching
+  stacks, the previous mask kept on the switching thread's own stack and
+  restored when it runs again (a new thread starts unmasked). An
+  interrupt between the two would save the CPU as the wrong thread: the
+  rare crash kernel preemption is known for. The preemption count is
+  global, as a thread never switches away while holding it (a voluntary
+  switch inside one is a bug, Linux's "scheduling while atomic").
+- **As built (R779 M1a):** `rt::set_kernel_preemption`, `preempt_disable`,
+  `preempt_enable` (pays a preemption owed at once) and `preempt_count`;
+  proven by `rp-threads`' "THREADS kernel preempted": a kernel thread
+  spinning without a scheduler call is cut on time by a more urgent one,
+  never inside a held section, and at once when it ends.
 - **Stacks**: each shell thread's from the kernel's pages (4 KiB chunks,
   as `boot/kernel`), the sound thread's sized by the stack check
   (`xtask stacks`) like the loop's.

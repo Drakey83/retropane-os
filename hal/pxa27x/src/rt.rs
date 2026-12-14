@@ -2093,6 +2093,9 @@ pub fn set_signal_hook(f: fn(u32)) {
 /// call it then (the kernel is non-preemptive, ADR-0010 rule 4): they leave
 /// it owed, and it runs when that system call or user fault returns to user
 /// mode, so a quantum that ends inside the kernel isn't lost.
+/// With [`set_kernel_preemption`] on, an interrupt taken in kernel (SVC)
+/// mode calls it too, unless a [`preempt_disable`] section is held (then
+/// it runs when the section ends).
 pub fn set_preempt_hook(f: fn()) {
     // SAFETY: set during setup, before interrupts from user mode can occur.
     unsafe { core::ptr::addr_of_mut!(PREEMPT_HOOK).write(Some(f)) }
@@ -2157,7 +2160,12 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
     let cpsr = unsafe { frame.add(17).read() };
     // SAFETY: written once during setup.
     if let Some(h) = unsafe { core::ptr::addr_of!(PREEMPT_HOOK).read() } {
-        if cpsr & 0x1F == 0x10 {
+        // SAFETY: both words are written only with IRQs masked (here, in
+        // the handler, they're masked too).
+        let kernel_cut = cpsr & 0x1F == 0x13
+            && unsafe { core::ptr::addr_of!(KERNEL_PREEMPT).read() }
+            && unsafe { core::ptr::addr_of!(PREEMPT_COUNT).read() } == 0;
+        if cpsr & 0x1F == 0x10 || kernel_cut {
             h();
         } else {
             // The kernel isn't preemptible: the hook runs on its way back
@@ -2173,8 +2181,85 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
 /// the next return to user mode.
 static mut RESCHED_PENDING: bool = false;
 
-/// On the way back to user mode (end of a system call or user fault): runs
-/// the preempt hook if an interrupt asked for it while the kernel ran.
+/// Kernel-mode preemption is on (R779 M1, docs/design/multitasking.md):
+/// an interrupt taken in SVC mode runs the preempt hook too, so the shell's
+/// threads, which run in kernel mode, cut into each other on an
+/// interrupt's return (Linux's PREEMPT model). Off by default: ADR-0010
+/// rule 4's non-preemptive kernel (Game Mode's system calls) is unchanged.
+static mut KERNEL_PREEMPT: bool = false;
+/// Sections held against kernel-mode preemption ([`preempt_disable`]),
+/// nested. Global, not per thread: a thread never switches away while it
+/// holds one (a voluntary switch inside one is a bug, as Linux's
+/// "scheduling while atomic"), and preemption only happens at zero.
+static mut PREEMPT_COUNT: u32 = 0;
+
+/// Turns kernel-mode preemption on or off; the previous setting.
+///
+/// While it's on, every switch point (the scheduler's `reschedule`) must
+/// run with IRQs masked, restoring its own thread's saved mask after the
+/// switch: an interrupt between choosing the next thread and switching
+/// stacks would otherwise save the CPU as the wrong thread.
+pub fn set_kernel_preemption(on: bool) -> bool {
+    let was = irqs_enabled_now();
+    irq_disable();
+    // SAFETY: IRQs masked: the IRQ path, the only other reader, can't run.
+    let old = unsafe { core::ptr::addr_of_mut!(KERNEL_PREEMPT).replace(on) };
+    if was {
+        irq_enable();
+    }
+    old
+}
+
+/// Holds off kernel-mode preemption until the matching
+/// [`preempt_enable`]: for a section that must not be cut (a device's
+/// transfer in steps, a command stream) but may take interrupts. Never
+/// block or switch threads inside one.
+pub fn preempt_disable() {
+    let was = irqs_enabled_now();
+    irq_disable();
+    // SAFETY: IRQs masked: the IRQ path, the only other reader, can't run.
+    unsafe {
+        let c = core::ptr::addr_of_mut!(PREEMPT_COUNT);
+        c.write(c.read().saturating_add(1));
+    }
+    if was {
+        irq_enable();
+    }
+}
+
+/// Ends a [`preempt_disable`] section; at the outermost, a preemption an
+/// interrupt asked for meanwhile is paid at once (the hook runs here).
+pub fn preempt_enable() {
+    let was = irqs_enabled_now();
+    irq_disable();
+    // SAFETY: IRQs masked: the IRQ path, the only other reader, can't run.
+    let now = unsafe {
+        let c = core::ptr::addr_of_mut!(PREEMPT_COUNT);
+        let n = c.read().saturating_sub(1);
+        c.write(n);
+        n
+    };
+    if was {
+        irq_enable();
+    }
+    // Only with kernel-mode preemption on: otherwise what's owed is the
+    // return to user mode's (ADR-0010 rule 4), never paid mid-call.
+    // SAFETY: a plain read of a word written whole with IRQs masked.
+    if now == 0 && unsafe { core::ptr::addr_of!(KERNEL_PREEMPT).read_volatile() } {
+        preempt_if_pending();
+    }
+}
+
+/// How many [`preempt_disable`] sections are held (0: preemptible).
+#[must_use]
+pub fn preempt_count() -> u32 {
+    // SAFETY: a plain read of a word written whole with IRQs masked.
+    unsafe { core::ptr::addr_of!(PREEMPT_COUNT).read_volatile() }
+}
+
+/// On the way back to user mode (end of a system call or user fault), or
+/// at the end of a [`preempt_disable`] section: runs the preempt hook if an
+/// interrupt asked for it meanwhile.
 pub(crate) fn preempt_if_pending() {
     let was = irqs_enabled_now();
     irq_disable();

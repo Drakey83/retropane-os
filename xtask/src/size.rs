@@ -278,7 +278,10 @@ pub const BUDGETS: &[Budget] = &[
         // every run the loader starts (rp_hal_x51v::cardsink, quality audit
         // C24: each line onto the SD or CF card the loader set up, ~4.5 KiB
         // of sector writes and the sync); 33.5 KiB measured, + ~10%.
-        max_load: 40 * 1024,
+        // Ratcheted 40 -> 44 KiB on 2026-12-13 (test image rule): kernel-mode
+        // preemption's live test (R779 M1a: a held section and a spinner cut
+        // on time) and the masked switch point; 41,600 B measured, + ~8%.
+        max_load: 44 * 1024,
         // Lowered 30 -> 27 KiB on 2026-10-12: thread contexts moved onto the
         // threads' own stacks (24.3 KiB measured, +~10%).
         // Ratcheted 27 -> 31 KiB on 2026-10-15 (test image rule): 255
