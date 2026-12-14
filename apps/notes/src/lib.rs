@@ -2244,7 +2244,9 @@ impl Notes {
             for &(x, yy) in &self.live[..self.live_n] {
                 let sy = i32::from(yy) + self.live_dy + i32::from(iy);
                 if (i32::from(TOP)..i32::from(TRAY.y)).contains(&sy) {
-                    f.push(rp_app::Cmd::Fill {
+                    // a tint: the trail lightens the ink it crosses (a
+                    // translucent fill showed the wallpaper through it, R755)
+                    f.push(rp_app::Cmd::Tint {
                         r: Rect::new(ix + x as u16, sy as u16, 3, 3),
                         color: c,
                     });

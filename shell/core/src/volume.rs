@@ -550,7 +550,8 @@ impl Shell {
             color: rp_app::kit::alpha(TEXT, 0x50),
         });
         let at = TRACK.x + (u32::from(TRACK.w) * u32::from(v.level.min(100)) / 100) as u16;
-        f.push(Cmd::Fill {
+        // (a tint, as the signs: the light look makes these colors glass)
+        f.push(Cmd::Tint {
             r: Rect::new(TRACK.x, TRACK.y, at - TRACK.x, TRACK.h),
             color: if v.muted { DIM } else { FOCUS },
         });
