@@ -201,3 +201,715 @@ pub(super) fn trace_pass(
         }
     }
 }
+
+/// The backdrop a press or the focus would open a window on, made ahead
+/// while still so the window opens on it at once.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn window_pass(
+    pc: Option<rp_graphics::ClientId>,
+    ls: &mut Loop<'static>,
+    commit: &mut Option<(Option<rp_graphics::LayerState>, bool, bool)>,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    late: bool,
+    shell: &mut Shell,
+    shown: Option<rp_app::aurora::Backdrop>,
+    ahead_refused: &mut Option<rp_app::aurora::Backdrop>,
+    ahead: &mut Option<rp_app::aurora::Painter>,
+    held: &mut bool,
+    ahead_us: u32,
+    ahead_passes: u32,
+) {
+    if let (Some(pc), Some(h)) = (pc, ls.window_pic)
+        && commit.is_none()
+        && !ls.revealing
+        && !gfx.busy()
+        && !gfx.aside_held()
+        // (R777) never under a drag: its frames come first
+        && (late || !shell.stroke_moved())
+        && (late
+            || shown.is_none()
+                && !shell.needs_frame()
+                // (A window still closing reads the picture.)
+                && !shell.animating()
+                && !shell.opening_app()
+                && !shell.closing_app())
+    {
+        let want = if late {
+            shown
+        } else {
+            shell
+                .backdrop_ahead()
+                .filter(|w| Some(*w) != ls.window_key && Some(*w) != *ahead_refused)
+        };
+        // Another guess: the one begun is dropped (the picture is
+        // nobody's until one is finished).
+        if let Some(w) = want
+            && ahead.as_ref().is_none_or(|p| p.backdrop() != w)
+        {
+            *ahead = Some(rp_app::aurora::Painter::new(w));
+            (ls.ahead_us, ls.ahead_passes, ls.ahead_ok) = (0, 0, true);
+            ls.window_key = None;
+        }
+        if let Some(p) = ahead.as_mut()
+            && matches!(gfx.poll(&mut ls.gclock), Step::Idle)
+        {
+            let t0 = rt::ticks();
+            ls.ahead_ok &= backdrop_bands(gfx, pc, h, ls.window_lit.is_some(), p, AHEAD_BANDS);
+            ls.ahead_us += rt::ticks().wrapping_sub(t0) / 13 * 4;
+            ls.ahead_passes += 1;
+            *held = late && !p.done();
+            if p.done() {
+                let b = p.backdrop();
+                *ahead = None;
+                if ls.ahead_ok && gfx.floor_picture(pc, Some(h)).is_ok() {
+                    ls.window_key = Some(b);
+                } else {
+                    *ahead_refused = Some(b);
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "backdrop: {}, tint {:08X}, painted {} in {ahead_us} us over {ahead_passes} passes{}",
+                    rp_app::aurora::Style::NAMES[b.style as usize],
+                    b.tint,
+                    if late {
+                        "under its window, the frame held,"
+                    } else {
+                        "ahead of its window"
+                    },
+                    if ls.ahead_ok {
+                        ""
+                    } else {
+                        " (a write was refused: painted again at the open)"
+                    }
+                );
+            }
+        }
+    }
+}
+
+/// The frame: drawn when the shell or the carousel wants one and the
+/// engine is free, timed, its commit and flip handed to the graphics
+/// service.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn frame_pass(
+    commit: &mut Option<(Option<rp_graphics::LayerState>, bool, bool)>,
+    shell: &mut Shell,
+    ring_due: bool,
+    ls: &mut Loop<'static>,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    held: bool,
+    pics: &'static rp_draw::pics::Pics<'static>,
+    frame: &mut Frame,
+    pc: Option<rp_graphics::ClientId>,
+    ahead: &mut Option<rp_app::aurora::Painter>,
+    now_ms: u64,
+    pen_down: bool,
+    card: &mut Option<(crate::image::Card, u32)>,
+    pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
+    pages_lent: u8,
+    burst_cpu: &mut Latency,
+    cpu: &mut rp_gfx::render::CpuRenderer<'_>,
+    pics_missed: u32,
+    pending: &mut Option<u32>,
+    showing: &mut Option<u32>,
+) {
+    if (commit.is_some() || (shell.needs_frame() || ring_due) && !ls.revealing)
+        && !gfx.busy()
+        && !gfx.aside_held()
+        && !held
+    {
+        let t0 = rt::ticks();
+        let draw = commit.is_none_or(|(_, _, d)| d);
+        // A sky step alone leaves the app composed ahead as it was.
+        let sky_only = shell.only_sky_changed();
+        if draw {
+            // The chart's line painted before the frame that shows
+            // it (painted only when still, a chart opened over the
+            // last one's line, then swapped: the owner's video,
+            // 2026-11-01, "a fully different line graph").
+            if rp_today::keep_graph(shell, pics, &mut ls.graph_key) {
+                ls.pages_check = true;
+            }
+            rp_today::keep_chart(shell, pics, &mut ls.chart_key);
+            ls.z_shell.run(|| shell.frame(frame));
+            // The window's backdrop, painted before the frame that
+            // reads it: straight into the renderer's picture, with
+            // the engine idle. What was painted ahead of this open
+            // (R547) is kept; only what is left is painted here.
+            if frame.floor_picture()
+                && shell.backdrop_key() != ls.window_key
+                && let (Some(pc), Some(h), Some(backdrop)) =
+                    (pc, ls.window_pic, shell.backdrop_key())
+            {
+                let t0 = rt::ticks();
+                let begun = ahead.as_ref().is_some_and(|p| p.backdrop() == backdrop);
+                if !begun {
+                    *ahead = Some(rp_app::aurora::Painter::new(backdrop));
+                    (ls.ahead_us, ls.ahead_passes, ls.ahead_ok) = (0, 0, true);
+                }
+                let mut ok = ls.ahead_ok;
+                if let Some(p) = ahead.as_mut() {
+                    ok &= backdrop_bands(
+                        gfx,
+                        pc,
+                        h,
+                        ls.window_lit.is_some(),
+                        p,
+                        rp_app::aurora::BANDS,
+                    );
+                }
+                *ahead = None;
+                ok &= gfx.floor_picture(pc, Some(h)).is_ok();
+                ls.window_key = shell.backdrop_key();
+                let _ = writeln!(
+                    RunLog,
+                    "backdrop: {}, tint {:08X}, lightness {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
+                    rp_app::aurora::Style::NAMES[backdrop.style as usize],
+                    backdrop.tint,
+                    backdrop.lightness,
+                    if backdrop.light { "light" } else { "dark" },
+                    rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    ls.ahead_us,
+                    ls.ahead_passes,
+                    if ok { "" } else { " (a write was refused)" },
+                    if ls.window_lit.is_some() {
+                        ", with its copy lit for the glass"
+                    } else {
+                        ", no room for its copy lit for the glass (app glass has no streaks)"
+                    }
+                );
+            }
+            // Today left: its picture kept by the next draw (one
+            // engine copy). Back to it: the frame starts from that
+            // picture, drawing only where Today's list differs from
+            // the one kept, or whole if it can't (the owner's ruling
+            // of 2026-11-12 on R191).
+            if shell.take_left_today()
+                && let Some(pc) = pc
+            {
+                let _ = gfx.keep_screen(pc);
+                if let Some(l) = ls.recording.live.as_mut() {
+                    (l.keep, l.kept) = (true, true);
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "today: left at {now_ms} ms, its picture kept by the next draw"
+                );
+            }
+            if shell.take_from_kept() {
+                // While recording, only from a screen kept within
+                // the recording (the replay has none from before).
+                let kept_ok = ls.recording.live.as_ref().is_none_or(|l| l.kept);
+                // Not under the Classic desktop (R687): its card's glass
+                // and icons come from the 3D compose, which the kept 2D
+                // copy lacks, so a seeded return showed the wallpaper
+                // alone until something else redrew.
+                let ok = kept_ok
+                    && !shell.has_desk()
+                    && pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                if let Some(l) = ls.recording.live.as_mut() {
+                    l.seed = ok;
+                }
+                if !ok {
+                    frame.damage(rp_draw::Rect::new(0, 0, W as u16, H as u16));
+                }
+                ls.back_from_kept = Some((ok, frame.dirty().len()));
+            }
+            // Commands past the frame's room are dropped: never
+            // quietly (the tests walk every screen with the device's
+            // pictures; this names one they missed).
+            if frame.overflowed() && !ls.overflow_logged {
+                ls.overflow_logged = true;
+                let _ = writeln!(
+                    RunLog,
+                    "frame {}: full ({} commands), the rest dropped on {:?}",
+                    ls.frames + 1,
+                    rp_draw::MAX_CMDS,
+                    shell.screen()
+                );
+            }
+        } else {
+            frame.clear();
+        }
+        if shell.screen() == rp_shell::Screen::Today && !sky_only {}
+        // R442 L4: the first frame of a new look fades in.
+        if draw
+            && let Some(was) = ls.drawn_light.replace(shell.light())
+            && was != shell.light()
+            && look_fade(
+                gfx,
+                !was,
+                commit.is_some(),
+                pen_down || pen::line_down(),
+                now_ms,
+            )
+        {
+            // The replay fades the screen it shows over the next
+            // frame as the display's mixer does (R557).
+            rec_event(
+                &mut *ls.recording,
+                card,
+                now_ms,
+                rp_capture::event::FADE,
+                &[u8::from(!was)],
+            );
+        }
+        // A moving list's area changed in this frame, while a
+        // recording runs: the 3D compose cuts it from the frame's
+        // damage as it draws, and the recording must keep it, or
+        // the replay never composes the list and keeps its old
+        // pixels there (audit C112, 2026-12-06).
+        let list_damage = if ls.recording.live.is_some() {
+            list_damaged(frame)
+        } else {
+            None
+        };
+        let drew = ls.z_compositor.run(|| match (*commit, pc) {
+            (Some((layer, aside, _)), Some(pc)) => {
+                let r = gfx.frame_commit(pc, frame, layer, aside, &mut ls.gclock);
+                let cm = gfx.commits();
+                // A commit the service has no room for yet (Busy)
+                // is tried again next pass: counted, not a line
+                // each (an opening's ~230 of them, with their
+                // hand-off lines, filled the 64 KiB run log and
+                // dropped its last lines: emu-today, 2026-12-06).
+                if matches!(r, Err(rp_graphics::Error::Busy)) {
+                    ls.commits_busy += 1;
+                } else {
+                    let _ = writeln!(
+                        RunLog,
+                        "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
+                        match (layer.map(|l| l.src), aside) {
+                            (_, true) => "the app being composed aside for Reveal",
+                            (Some(Source::Picture(_)), _) =>
+                                "screen 0's chrome + a page on the layer",
+                            _ => "the layer off, the page drawn on screen 0",
+                        },
+                        cm.last_line,
+                        cm.late
+                    );
+                    if let Err(e) = r {
+                        let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                    }
+                }
+                r
+            }
+            _ => gfx.frame_moving(frame, &mut ls.gclock),
+        });
+        // The 3D-composed lists (R414): a line when a list stops
+        // going by the 3D core or its reason changes, at its first
+        // composed frame, and every 256 frames of either kind
+        // (emu-apps requires one; `logpace::Compose`).
+        if let Some(st) = gfx.compose_stats()
+            && ls
+                .compose_seen
+                .line(st.skipped, st.frames, st.why.map(|w| w as u8))
+        {
+            let t = st.tiles;
+            let _ = writeln!(
+                RunLog,
+                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
+                st.frames,
+                st.rows,
+                st.skipped,
+                st.why.map(|w| w as u8)
+            );
+        }
+        // A moving list refused for room (R559, the owner's run
+        // os-0009: "scrolling ... very slow and choppy"; Contacts'
+        // list went by the 2D path 183 times, ~15 fps, the last
+        // reason room: the compose gives its 3 MiB back each time a
+        // list rests, and the pages' rebuild took it meanwhile).
+        // Rule 0: Windows Mobile had no compositor to feed; Android
+        // and iOS trim what isn't on screen when the app in front
+        // needs memory (onTrimMemory, purgeable caches). Ours, as
+        // the radar's (ADR-0027: the client gives back, the
+        // service never evicts): Today's pages lend their pictures
+        // while an app is open, Hourly (2.3 MB, seldom the page
+        // returned to) first, then Now and 10 Day, and are made
+        // again once Today is back and still.
+        if matches!(
+            shell.screen(),
+            rp_shell::Screen::Today | rp_shell::Screen::Weather
+        ) {
+            ls.list_rounds = 0;
+        } else if shell.screen() == rp_shell::Screen::Program
+            && let Some(st) = gfx.compose_stats()
+            // Any refusal for room (R581: since 8eb8be23 named each
+            // room check, none is `Why::Memory`, and this never ran)
+            && st.why.is_some_and(rp_graphics::compose::Why::room)
+            && st.skipped != ls.list_room_seen
+            && ls.list_rounds < 2
+            && let Some(pc) = pc
+        {
+            ls.list_room_seen = st.skipped;
+            let (free, largest) = gfx.pool_room();
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let round: &[usize] = if ls.list_rounds == 0 { &[1] } else { &[0, 2] };
+            ls.list_rounds += 1;
+            for &i in round {
+                if let Some((h, k)) = pages[i].take() {
+                    if gfx.free_picture(pc, h).is_ok() {
+                        ls.pages_lent |= 1 << i;
+                    } else {
+                        pages[i] = Some((h, k));
+                    }
+                }
+            }
+            ls.pages_check |= ls.pages_lent != 0;
+            let _ = writeln!(
+                RunLog,
+                "list: refused for room at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
+            );
+        }
+        // A frame refused draws nothing, yet the shell keeps its list
+        // as drawn (the base the next frame's changes, a return to
+        // Today's among them, are found against): the next frame is
+        // drawn whole instead.
+        if drew.is_err() {
+            shell.redraw_all();
+        }
+        // The screen recorder (R554): the frame drawn, recorded;
+        // the screen drawn whole again while the recording lacks it.
+        rec_owed(&mut *ls.recording, shell);
+        if drew.is_ok() && draw {
+            if let Some(a) = list_damage {
+                frame.damage(a);
+            }
+            rec_frame(
+                &mut *ls.recording,
+                card,
+                shell,
+                frame,
+                pics,
+                ls.window_key,
+                now_ms,
+            );
+        }
+        let t1 = rt::ticks();
+        let us = t1.wrapping_sub(t0) / 13 * 4;
+        if let Some((ok, areas)) = ls.back_from_kept.take() {
+            let s = gfx.two_d().last;
+            let _ = writeln!(
+                RunLog,
+                "today: back at {now_ms} ms, CPU {us} us, {} ({areas} areas marked; {} blits, {} px converted)",
+                if ok && s.seeded {
+                    "started from the picture kept as it was left"
+                } else if ok {
+                    "the kept picture turned unusable: drawn whole"
+                } else {
+                    "no kept picture to start from: drawn whole"
+                },
+                s.blits,
+                s.px_convert
+            );
+        }
+        if core::mem::take(&mut ls.compare_frame) {
+            let _ = writeln!(
+                RunLog,
+                "compare: the whole screen redrawn over it: CPU {us} us"
+            );
+        }
+        // An app's window opening (R395): one line when it lands,
+        // the device's times for `cargo xtask motion-cost`'s prices.
+        {
+            let wait = gfx.two_d().last.wait_us;
+            let landed = frame.cmds().any(|c| {
+                matches!(
+                    c,
+                    rp_draw::Cmd::Layers {
+                        op: rp_draw::LayerOp::Land
+                    }
+                )
+            });
+            if shell.opening_app() || landed {
+                ls.closing |= shell.closing_app();
+                let o = ls.app_open.get_or_insert((now_ms, 0, 0));
+                o.1 += 1;
+                o.2 = o.2.max(wait);
+            }
+            if !shell.opening_app()
+                && let Some((t0, n, wait)) = ls.app_open.take()
+            {
+                let _ = writeln!(
+                    RunLog,
+                    "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}; onto the shown screen mid-way, since start: {}",
+                    if core::mem::take(&mut ls.closing) {
+                        "close"
+                    } else {
+                        "open"
+                    },
+                    if landed {
+                        "landed"
+                    } else {
+                        "ended early, drawn whole"
+                    },
+                    now_ms - t0,
+                    if core::mem::take(&mut ls.open_planes) {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                    gfx.starts().shown_mid_depth
+                );
+                // (R777) graded as an opening: its frames' mean
+                // period (they aren't timed one by one here)
+                if n > 1 {
+                    let mean = (now_ms - t0) * 1000 / u64::from(n);
+                    let fps10 = if mean > 0 { 10_000_000 / mean } else { 0 };
+                    let _ = writeln!(
+                        RunLog,
+                        "movement at {t0} ms (opening): {n} frames in {} ms, period median {mean} us (~{}.{} fps; the frames' mean), worst wait for the engine {wait} us; the app's window in depth (R777)",
+                        now_ms - t0,
+                        fps10 / 10,
+                        fps10 % 10
+                    );
+                }
+            }
+        }
+        if us > ls.draw_us_worst {
+            ls.draw_worst_at = (
+                now_ms,
+                shell.screen(),
+                shell.weather_page().0,
+                shell.animating(),
+            );
+        }
+        ls.draw_us_worst = ls.draw_us_worst.max(us);
+        if ls.revealing {
+            ls.reveal_cpu = (
+                ls.reveal_cpu.0.saturating_add(us),
+                ls.reveal_cpu.1 + 1,
+                ls.reveal_cpu.2.max(us),
+            );
+        }
+        ls.queueing.add(us);
+        ls.last_frame_us = us;
+        let s = gfx.two_d().last;
+        if ls.revealing {
+            for (k, v) in [
+                s.engine_us,
+                s.wait_us,
+                s.rects,
+                s.px_copy,
+                s.px_blend,
+                s.px_convert,
+                1,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ls.reveal_eng[k] = ls.reveal_eng[k].saturating_add(v);
+            }
+        }
+        // The movement this frame belongs to (or starts). A step of
+        // the living sky alone joins none (R777: an ambient pace of
+        // its own, said on its own "sky:" line; stepping under 250
+        // ms apart it chained 10 s of Today into the Weather
+        // opening that followed and graded both at 18.5 fps).
+        ls.burst = match ls.burst {
+            b if sky_only => b,
+            Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
+                let asked = ls.want_ticks.unwrap_or(t0);
+                match rp_today::logpace::period_us(pen_down, ls.burst_ticks, asked, t0) {
+                    Some(us) => ls.burst_period.add(us),
+                    None => ls.burst_idle += 1,
+                }
+                Some((first, now_ms))
+            }
+            _ => {
+                ls.burst_kind = 0;
+                ls.burst_down = 0;
+                // (the moves and holds since the last movement
+                // ended are this one's start)
+                ls.burst_moves = u32::from(pen_down);
+                ls.burst_held = [0; 4];
+                *burst_cpu = Latency::new();
+                *ls.burst_engine = Latency::new();
+                *ls.burst_period = Latency::new();
+                ls.burst_idle = 0;
+                ls.burst_cost = cost::now();
+                (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
+                Some((now_ms, now_ms))
+            }
+        };
+        ls.want_ticks = None;
+        if !sky_only {
+            ls.burst_ticks = t0;
+            burst_cpu.add(us);
+            ls.burst_down += u32::from(pen_down);
+            ls.burst_kind |= if pen_down { BURST_FINGER } else { 0 }
+                | if shell.opening_app() || shell.closing_app() {
+                    BURST_OPENING
+                } else {
+                    0
+                }
+                | if shell.animating() { BURST_ANIM } else { 0 }
+                | if shell.sky_live() || shell.notice().is_some() {
+                    BURST_LIVE
+                } else {
+                    0
+                };
+            ls.burst_bg_px += u64::from(s.background_px);
+            ls.burst_rows += s.rows_written;
+            ls.burst_reused += s.rows_reused;
+        }
+        let moving = shell.animating() || burst_cpu.summary().0 > 1;
+        if us > SLOW_FRAME_US
+            && ls.frames > 0
+            && (!REPLAY || LOOK_CHECK)
+            && (!moving || LOOK_CHECK)
+            && {
+                let uploads = s.atlases + s.glyphs + s.images;
+                let alike = moving
+                    && uploads == 0
+                    && ls.slow_last.is_some_and(|(scr, w, t)| {
+                        scr == shell.screen() && s.words.abs_diff(w) < 64 && us.abs_diff(t) * 10 < t
+                    });
+                if alike {
+                    ls.slow_alike += 1;
+                    ls.slow_alike_worst = ls.slow_alike_worst.max(us);
+                } else {
+                    ls.slow_last = Some((shell.screen(), s.words, us));
+                }
+                !alike
+            }
+        {
+            let _ = writeln!(
+                RunLog,
+                "slow frame {} at {} ms{}: {us} us (queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} commands drawn; {} glyph atlases begun ({} evicted), {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; {} waits for the engine mid-frame, {} copied forward, {} from the cache, {} commands hidden under a panel)",
+                ls.frames + 1,
+                now_ms,
+                if moving { " (moving)" } else { "" },
+                s.queue_us,
+                s.wait_us,
+                s.background,
+                s.background_px,
+                s.rows_written,
+                s.rows_reused,
+                s.rects,
+                s.px_dither,
+                s.words,
+                frame.cmds().count(),
+                s.atlases,
+                s.atlases_evicted,
+                s.glyphs,
+                s.images,
+                s.px_copy,
+                s.px_blend,
+                s.px_text,
+                s.px_convert,
+                s.blits,
+                s.waits,
+                s.forward,
+                s.cache_hits,
+                s.hidden
+            );
+        }
+        // Pictures drawn as nothing, by either renderer (R181).
+        let cpu_new = cpu.missed.n.wrapping_sub(ls.cpu_missed_seen);
+        ls.cpu_missed_seen = cpu.missed.n;
+        for (n, last, by) in [
+            (s.pics_missed.n, s.pics_missed.last, "the 2D engine"),
+            (cpu_new, cpu.missed.last, "the CPU"),
+        ] {
+            ls.pics_missed = ls.pics_missed.saturating_add(n);
+            if n > 0 && last != ls.missed_said && ls.missed_lines < 24 {
+                ls.missed_said = last;
+                ls.missed_lines += 1;
+                if let Some((pic, why)) = last {
+                    let _ = writeln!(
+                        RunLog,
+                        "pictures not drawn by {by}: {n} in frame {} at {now_ms} ms, the last picture {:#x} ({} x {}): {why:?}; {pics_missed} so far",
+                        ls.frames + 1,
+                        pic.key(),
+                        pic.w,
+                        pic.h
+                    );
+                }
+            }
+        }
+        ls.queue_worst = ls.queue_worst.max(s.queue_us);
+        ls.wait_worst = ls.wait_worst.max(s.wait_us);
+        ls.rebuilds += u32::from(s.background);
+        ls.frames += 1;
+        if ls.frames == 1 {
+            let _ = writeln!(RunLog, "{} first frame {us} us", rp_today::MARKER);
+            let _ = writeln!(
+                RunLog,
+                "start: the Today screen shown at {} ms after the image began",
+                rt::ticks().wrapping_sub(ls.t_image) / TICKS_MS
+            );
+            // The emulator check waits for this on the serial port.
+            let (stalls, fifo_full) = (gfx.two_d().stalls, gfx.two_d().fifo_full);
+            let _ = writeln!(
+                PxaUart::new(rt::emergency_uart()),
+                "{} (engine stalls {stalls}, FIFO full {fifo_full})",
+                rp_today::MARKER,
+            );
+        }
+        if let Some(at) = pending.take() {
+            // Answered by this frame: counted when it shows.
+            *showing = Some(showing.unwrap_or(at).min(at));
+        }
+    }
+}
+
+/// A movement over (no frame for a while): its one summary line.
+#[inline(never)]
+pub(super) fn burst_log(
+    ls: &mut Loop<'static>,
+    now_ms: u64,
+    showing: &mut Option<u32>,
+    burst_cpu: &mut Latency,
+) {
+    // A movement over (no frame for a while): its one summary line.
+    if let Some((first, last)) = ls.burst
+        && now_ms - last > BURST_GAP_MS
+        && showing.is_none()
+        && (!REPLAY || REPLAY_REALTIME)
+    {
+        ls.burst = None;
+        let (n, cpu_med, cpu_worst) = burst_cpu.summary();
+        let (periods, per_med, _) = ls.burst_period.summary();
+        // Only the movements worth reading: under their target
+        // (interaction.md, Motion: 60 fps when the finger drives it,
+        // 30 the floor for the rest; the owner 2026-12-06: "60 fps,
+        // 30 at the slowest") over five frames or more. A line each
+        // filled the 64 KiB run log (138 lines, 31 KB, the owner's
+        // run of 2026-10-31); the rest are counted, one line at the
+        // end. `cargo xtask cardlog` grades every line (R562).
+        let (kind, target) = burst_kind_name(ls.burst_kind, ls.burst_down * 2 > n);
+        let slow = periods >= 4 && per_med > target;
+        if kind == "repaint" {
+            ls.repaints += 1;
+        } else if n > 1 && !slow {
+            ls.movements_quiet += 1;
+        }
+        if n > 1 && slow {
+            let c = cost::now();
+            let per = |k: usize| u64::from(c[k].wrapping_sub(ls.burst_cost[k]) / 13 * 4 / n.max(1));
+            let (_, eng_med, eng_worst) = ls.burst_engine.summary();
+            let (_, per_med, per_worst) = ls.burst_period.summary();
+            movement_lines(&MovementLine {
+                first: first as u64,
+                ms: (last - first) as u64,
+                kind,
+                frames: u64::from(n),
+                cost: [per(0), per(1), per(2)],
+                moves: u64::from(ls.burst_moves),
+                held: ls.burst_held,
+                per_med: u64::from(per_med),
+                per_worst: u64::from(per_worst),
+                cpu: [u64::from(cpu_med), u64::from(cpu_worst)],
+                engine: [u64::from(eng_med), u64::from(eng_worst)],
+                bg_px: ls.burst_bg_px as u64,
+                rows: ls.burst_rows as u64,
+                reused: ls.burst_reused as u64,
+                idle: ls.burst_idle as u64,
+            });
+        }
+    }
+}

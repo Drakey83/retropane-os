@@ -774,7 +774,7 @@ pub(super) fn snap_write(
     step: &mut SnapStep,
     card: &mut Option<(Card, u32)>,
     shell: &rp_shell::Shell,
-    pics: &rp_draw::pics::Pics<'_>,
+    pics: &'static rp_draw::pics::Pics<'static>,
     pack: u8,
     look: (u8, bool),
     buf: &mut [u8],
@@ -1289,5 +1289,396 @@ pub(super) fn sky_log(
             now_ms.wrapping_sub(at)
         );
         *sky_logged = Some((k, now_ms, sky.steps, sky.moved));
+    }
+}
+
+/// The real radar (R184): the place's map coloured in the look shown, the
+/// rain's frames composed a step a pass, the frame shown blended over it.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn radar_pass(
+    real: &Option<Option<u8>>,
+    look: Option<rp_weather::maplayers::Look>,
+    ls: &mut Loop<'static>,
+    radar_view_map: &mut [u32],
+    shell: &mut Shell,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    spans_shown: &mut [Option<(u16, u16)>; rp_today::rain::BANDS],
+    radar_job: &mut Option<crate::image::weather::Job>,
+    rain_store: &mut rp_today::rain::Store<'_>,
+    pc: Option<rp_graphics::ClientId>,
+    pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
+    pages_lent: u8,
+    scratch: &mut RainScratch<'_>,
+    cpu: &mut rp_gfx::render::CpuRenderer<'_>,
+    frame: &mut Frame,
+    card: &mut Option<(crate::image::Card, u32)>,
+    pics: &'static rp_draw::pics::Pics<'static>,
+    now_ms: u64,
+) {
+    if real.is_some() {
+        // The place's map: its layers coloured in the look shown
+        // when either changed (Paper, Ink or Night from the same
+        // layers: R184, way C), written once into the wallpaper;
+        // the rain frames composed over it once each, a step a
+        // pass, into band slots (R184 step 2), a loop step only
+        // switching the wallpaper's bands to the frame shown.
+        let changed = recolour(
+            MapOf::Place,
+            look,
+            ls.layers_of,
+            &mut ls.coloured,
+            ls.map_layers,
+            radar_view_map,
+        );
+        let have = shell.radar_have();
+        if changed || look != ls.backdrop_shown {
+            // A new map or look: every composed frame is the old
+            // one's, given back (bands off first) and made again.
+            if let Ok((a, n)) = show_bands(gfx, ls.rc, &ls.band_pool, None, spans_shown) {
+                a[..n].iter().for_each(|&r| shell.redraw(r));
+            }
+            ls.banded = None;
+            if let Some(j) = radar_job.take() {
+                j.give_back(&mut ls.band_pool);
+            }
+            for f in 0..rp_weather::radar::PAST {
+                give_back(&mut ls.band_pool, &mut rain_store.take_composed(f));
+            }
+            ls.no_band_room = false;
+            let t0 = rt::ticks();
+            if ls.layers_of != Some(MapOf::Place) {
+                // The place's map failed: the map look's own water
+                // (dark water in the light look's Paper too, until
+                // R511's audit), never another place's map.
+                radar_view_map.fill(look.map_or(0xFF06_0E18, rp_weather::maplayers::water));
+                ls.coloured = None;
+            }
+            rp_today::show_radar(gfx.two_d(), radar_view_map, None);
+            // Its window round the map (R214: this path never
+            // painted it).
+            rp_today::show_window(gfx.two_d(), shell.radar_window());
+            ls.backdrop_shown = look;
+            let _ = writeln!(
+                RunLog,
+                "radar: the map into the wallpaper in {} us",
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+        }
+        // A frame no longer in (fetched again, or a new list) is
+        // given back, and its job dropped.
+        if radar_job.is_some_and(|j| have & 1 << j.f == 0)
+            && let Some(j) = radar_job.take()
+        {
+            j.give_back(&mut ls.band_pool);
+        }
+        for f in 0..rp_weather::radar::PAST {
+            if have & 1 << f == 0 && rain_store.composed(f).is_some() {
+                if ls.banded == Some(f)
+                    && let Ok((a, n)) = show_bands(gfx, ls.rc, &ls.band_pool, None, spans_shown)
+                {
+                    a[..n].iter().for_each(|&r| shell.redraw(r));
+                    ls.banded = None;
+                }
+                give_back(&mut ls.band_pool, &mut rain_store.take_composed(f));
+                ls.no_band_room = false;
+            }
+        }
+        // Room for the frames, once per opening (the owner's way A,
+        // 2026-11-06): the pages not on screen give their pictures
+        // back while Radar needs the room, Hourly's first (the
+        // largest), the others only if that isn't enough; each is
+        // made again when Radar closes. Phones and browsers drop
+        // what isn't on screen the same way; here the pages' own
+        // client gives them back (ADR-0027: no service eviction).
+        // Only with the page layer off: a page lent while the layer
+        // still showed one stopped the plane path from turning it
+        // off, and Now stayed over the radar (run today-0055).
+        if !ls.bands_tried && have != 0 && gfx.layer().is_none() && !gfx.commit_pending() {
+            ls.bands_tried = true;
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            for round in [&[1usize][..], &[0, 2][..]] {
+                if ls.band_pool.total() >= rp_today::rain::SLOTS {
+                    break;
+                }
+                if let Some(pc) = pc {
+                    for &i in round {
+                        if let Some((h, k)) = pages[i].take() {
+                            if gfx.free_picture(pc, h).is_ok() {
+                                ls.pages_lent |= 1 << i;
+                            } else {
+                                pages[i] = Some((h, k));
+                            }
+                        }
+                    }
+                }
+                for h in ls.band_pool.take_pics().into_iter().flatten() {
+                    let _ = gfx.free_picture(ls.rc, h);
+                }
+                take_band_pics(gfx, ls.rc, &mut ls.band_pool);
+            }
+            let _ = writeln!(
+                RunLog,
+                "radar: the pages lent their pictures for it: {pages_lent:#05b} (Hourly 0b010)"
+            );
+        }
+        // The frame to show composed first; the others behind it,
+        // the newest first, while there are slots (never by giving
+        // way: run today-0054's frames 1 and 2 took each other's
+        // slots 83 times).
+        let want = real.flatten().map(usize::from);
+        let needed = |f: usize| have & 1 << f != 0 && rain_store.composed(f).is_none();
+        if let Some(w) = want.filter(|&w| needed(w))
+            && radar_job.is_some_and(|j| j.f != w)
+            && let Some(j) = radar_job.take()
+        {
+            j.give_back(&mut ls.band_pool);
+        }
+        if radar_job.is_none() {
+            *radar_job = want.filter(|&w| needed(w)).map(Job::new).or_else(|| {
+                (0..rp_weather::radar::PAST)
+                    .rev()
+                    .find(|&f| needed(f) && !ls.no_band_room && ls.band_pool.free() > 0)
+                    .map(Job::new)
+            });
+        }
+        if let (Some(mut job), Some(l)) = (*radar_job, look) {
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let mut got = job_step(
+                gfx,
+                ls.rc,
+                &mut ls.band_pool,
+                rain_store,
+                &mut job,
+                radar_view_map,
+                l,
+                scratch,
+            );
+            // No slot for the frame on screen: one composed frame
+            // not shown gives way (one, then the next pass tries
+            // again); for one behind it, it waits for room.
+            if matches!(got, Err(rp_graphics::Error::NoMemory)) {
+                let victim = (Some(job.f) == want)
+                    .then(|| {
+                        (0..rp_weather::radar::PAST).find(|&j| {
+                            Some(j) != ls.banded
+                                && rain_store
+                                    .composed(j)
+                                    .is_some_and(|c| c.slots.iter().any(Option::is_some))
+                        })
+                    })
+                    .flatten();
+                match victim {
+                    Some(j) => {
+                        give_back(&mut ls.band_pool, &mut rain_store.take_composed(j));
+                        let _ =
+                            writeln!(RunLog, "radar: frame {j}'s bands given way for {}", job.f);
+                        got = Ok(false);
+                    }
+                    None => {
+                        ls.no_band_room = true;
+                        let _ = writeln!(
+                            RunLog,
+                            "radar: no band slot for frame {} ({} of {} free): it waits",
+                            job.f,
+                            ls.band_pool.free(),
+                            ls.band_pool.total()
+                        );
+                    }
+                }
+            }
+            match got {
+                Ok(true) if job.bad => {
+                    // Unreadable (audit C97): never shown dry.
+                    job.give_back(&mut ls.band_pool);
+                    rain_store.clear(job.f);
+                    *radar_job = None;
+                    shell.radar_forget(job.f as u8);
+                }
+                Ok(true) => {
+                    let bands = job.comp.spans.iter().filter(|b| b.is_some()).count();
+                    rain_store.set_composed(job.f, Some(job.comp));
+                    *radar_job = None;
+                    let _ = writeln!(
+                        RunLog,
+                        "radar: frame {} composed over the map in {} us of steps ({} decoding, {} composing; {} us since it began; {bands} of {} bands rain; {} of {} band slots free; the rain's PNGs {} bytes)",
+                        job.f,
+                        job.decode_us + job.write_us,
+                        job.decode_us,
+                        job.write_us,
+                        rt::ticks().wrapping_sub(job.t0) / 13 * 4,
+                        rp_today::rain::BANDS,
+                        ls.band_pool.free(),
+                        ls.band_pool.total(),
+                        rain_store.used()
+                    );
+                }
+                Ok(false) => *radar_job = Some(job),
+                Err(e) => {
+                    job.give_back(&mut ls.band_pool);
+                    *radar_job = None;
+                    if !matches!(e, rp_graphics::Error::NoMemory) {
+                        let _ = writeln!(
+                            RunLog,
+                            "radar: frame {} not composed ({e:?}): asked again once",
+                            job.f
+                        );
+                        // Audit C97: asked again once, then lost.
+                        rain_store.clear(job.f);
+                        shell.radar_forget(job.f as u8);
+                    }
+                }
+            }
+            // The frame shown with no room to compose it (audit
+            // C97): the radar says the rain is unavailable.
+            let shown_waits = ls.no_band_room
+                && want.is_some_and(|w| {
+                    have & 1 << w != 0
+                        && rain_store.composed(w).is_none()
+                        && radar_job.is_none_or(|j| j.f == w)
+                });
+            shell.set_radar_rain_room(!shown_waits && ls.band_pool.total() > 0);
+        }
+        let ready = (0..rp_weather::radar::PAST)
+            .filter(|&f| rain_store.composed(f).is_some())
+            .fold(0u16, |m, f| m | 1 << f);
+        shell.set_radar_ready(ready);
+        // A loop step: the bands switched to the frame shown.
+        let target = want.filter(|&f| rain_store.composed(f).is_some());
+        if target != ls.banded {
+            let t0 = rt::ticks();
+            let c = target.and_then(|f| rain_store.composed(f));
+            match show_bands(gfx, ls.rc, &ls.band_pool, c.as_ref(), spans_shown) {
+                Ok((a, n)) => {
+                    ls.banded = target;
+                    a[..n].iter().for_each(|&r| shell.redraw(r));
+                    let px: u32 = a[..n].iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
+                    let _ = writeln!(
+                        RunLog,
+                        "radar: frame {target:?} shown in {} us ({n} areas, {px} px redrawn)",
+                        rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(RunLog, "radar: frame {target:?} not shown ({e:?})");
+                }
+            }
+        }
+    } else {
+        ls.bands_tried = false;
+        ls.no_band_room = false;
+        // The radar's frames given back while it isn't shown (the
+        // pages have the pool to themselves again); their PNGs kept;
+        // the pages that lent their pictures made again now.
+        if ls.band_pool.total() > 0 || radar_job.is_some() {
+            if let Ok((a, n)) = show_bands(gfx, ls.rc, &ls.band_pool, None, spans_shown) {
+                a[..n].iter().for_each(|&r| shell.redraw(r));
+            }
+            ls.banded = None;
+            *radar_job = None;
+            for f in 0..rp_weather::radar::PAST {
+                rain_store.set_composed(f, None);
+            }
+            shell.set_radar_ready(0);
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            for h in ls.band_pool.take_pics().into_iter().flatten() {
+                let _ = gfx.free_picture(ls.rc, h);
+            }
+            let _ = writeln!(RunLog, "radar: its band pictures given back");
+        }
+        // Only the page about to be shown is made now; the others
+        // the radar borrowed are made ahead while still, one a pass
+        // (item 4, R172: the X51v's run r184s3d held the loop 465 ms
+        // leaving Radar for Weather settings, 212 ms of it Hourly's
+        // picture, which settings never shows).
+        let now_tab = matches!(shell.screen(), rp_shell::Screen::Weather)
+            .then(|| shell.weather_page().0)
+            .filter(|&t| t < 3 && ls.pages_lent & 1 << t != 0);
+        if ls.pages_lent != 0 && now_tab.is_none() {
+            ls.pages_check = true;
+        }
+        if let (Some(t), Some(pc)) = (now_tab, pc) {
+            let t0 = rt::ticks();
+            let i = usize::from(t);
+            if pages[i].is_none() {
+                pages[i] = build_page(
+                    gfx,
+                    pc,
+                    shell,
+                    cpu,
+                    frame,
+                    t,
+                    &mut RecTap {
+                        r: &mut *ls.recording,
+                        card: &mut *card,
+                        pics,
+                        now: now_ms,
+                        streaks: ls.window_lit.is_some(),
+                    },
+                );
+                ls.page_light[i] = Some(shell.light());
+            }
+            let _ = writeln!(
+                RunLog,
+                "radar: the page shown ({t}) of those it borrowed from ({pages_lent:#05b}) made again in {} us{}",
+                rt::ticks().wrapping_sub(t0) / 13 * 4,
+                if pages[i].is_some() {
+                    ""
+                } else {
+                    ": not made (no room), the plane path off"
+                }
+            );
+            // Lent until it is made: a page not made stays lent, so
+            // the layer's checks below see it as lent, not as lost
+            // (os-0016, the owner's photos, 2026-12-11: cleared
+            // here though not made, Hourly was neither held nor
+            // lent, no layer commit ever ran again, and Weather's
+            // Now page stayed on the layer over Today)
+            if pages[i].is_some() {
+                ls.pages_lent &= !(1 << i);
+            }
+            ls.pages_check |= ls.pages_lent != 0;
+        }
+        // Radar closed: the wallpaper. Radar open with no map of
+        // the place yet (read from the card or fetched, seconds on
+        // the first open): its window round the look's water, the
+        // page's loading chip over it, the map drawn in where it
+        // lands; never the wallpaper under a full-screen app (the
+        // owner on the X51v, 2026-11-24: "the wallpaper pops up for
+        // a few second before going back to being a full screen
+        // app, this looks very sloppy"; R214, R239).
+        let want = look;
+        if want != ls.backdrop_shown {
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let t0 = rt::ticks();
+            if let Some(l) = want {
+                radar_view_map.fill(rp_weather::maplayers::water(l));
+                // Whatever it held is gone: the map is coloured
+                // into it again when it lands.
+                ls.coloured = None;
+            }
+            let split = rp_today::show_backdrop(
+                gfx.two_d(),
+                ls.wallpaper,
+                want.map(|_| &*radar_view_map),
+                want.and(shell.radar_window()),
+                ls.wall,
+                ls.wall_id,
+            );
+            let _ = writeln!(
+                RunLog,
+                "backdrop: {} in {} us",
+                if want.is_some() {
+                    "the radar's window, its map still coming"
+                } else {
+                    "wallpaper"
+                },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+            if let Some(t) = split {
+                wall_split_line(t);
+            }
+            ls.backdrop_shown = want;
+        }
     }
 }

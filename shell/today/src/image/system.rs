@@ -59,3 +59,567 @@ pub(super) fn organiser_pass(
         }
     }
 }
+
+/// Back to the loader (Start > Back to loader): a recording saved first
+/// (R561), every service put down as found, the loader started.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn leave_pass(
+    back: bool,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    now_ms: u64,
+    shell: &mut Shell,
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    gpio: &rp_audio_x51v::SharedGpio,
+    frames: u32,
+    draw_us_worst: u32,
+    phantom: u32,
+    found_by_irq: u32,
+    found_by_poll: u32,
+    checks: u32,
+    check_tiles: u32,
+    check_wrong: u32,
+    commits_busy: u32,
+    queue_worst: u32,
+    wait_worst: u32,
+    engine_worst: u32,
+    rebuilds: u32,
+    pics_missed: u32,
+    movements_quiet: u32,
+    repaints: u32,
+    slow_alike: u32,
+    slow_alike_worst: u32,
+    before: &Snapshot,
+) {
+    if back {
+        // A recording still running saved first (R561: the owner's
+        // run os-0009 left by Start > Back to loader with one
+        // running, and it was lost): every way out finishes it,
+        // the carousel's owed faces read out whole first.
+        if let Some(rr) = ls.ring3d.as_mut() {
+            rec_carousel(
+                &mut *ls.recording,
+                card,
+                rr,
+                gfx,
+                true,
+                true,
+                now_ms,
+                ls.map_scratch,
+            );
+        }
+        rec_stop(&mut *ls.recording, card, shell, now_ms);
+        // A song still playing: its counts in the log (R753: kit
+        // os-0024's song was never stopped, so none were written).
+        sound::with(|p| {
+            if let Some(m) = p.music.as_mut() {
+                m.stop("stopped: the run ended");
+            }
+        });
+        // Bluetooth powered down by Dell's sequence (the radio was
+        // off when the OS started it), the pointer gone.
+        sound::bt(|bt| {
+            if let Some(b) = bt {
+                let (engine, mem) = gfx.two_d().parts();
+                bt_pointer(b, None, &mut engine.regs, mem);
+                let c = match audio.as_mut() {
+                    Some(a) => a.board_mut().cpld.as_mut(),
+                    None => ls.spare_cpld.as_mut(),
+                };
+                if let Some(c) = c {
+                    bt_power(b, false, gpio, c, card);
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: {} reports read; powered down ({} of what the sound thread read didn't fit its queue)",
+                    b.svc.reports, b.queue_lost
+                );
+            }
+        });
+        // Wi-Fi left and powered down (it is back on at the
+        // switch)
+        if let Some(w) = ls.wifi.as_mut()
+            && w.on()
+        {
+            let c = match audio.as_mut() {
+                Some(a) => a.board_mut().cpld.as_mut(),
+                None => ls.spare_cpld.as_mut(),
+            };
+            if let Some(c) = c {
+                crate::oswifi::queue(rp_app::radio::Ask::WifiPower(false));
+                wifi_pass(w, None, shell, gpio, Some(c), card, now_ms);
+            }
+        }
+        // Sound down, the board's two bits as they were found.
+        if let Some(mut a) = audio.take() {
+            let _ = a.down();
+            let c = a.board_mut().cpld.take();
+            rp_audio_x51v::put_back(c, ls.audio_found);
+        }
+        let (n, median, worst) = ls.latency.summary();
+        let (stalls, fifo_full) = (gfx.two_d().stalls, gfx.two_d().fifo_full);
+        let _ = writeln!(
+            RunLog,
+            "touch to flush: {n} answered, median {median} us, worst {worst} us \
+             (promise: 50 ms); {frames} frames, worst draw {draw_us_worst} us; pen line down without pressure {phantom} times; \
+             touches found by the interrupt {found_by_irq}, by the idle check {found_by_poll}; engine stalls {} (hangs, each a reset), \
+             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop",
+            stalls,
+            fifo_full,
+            ls.key_events.missed(),
+            pen::counts()[0],
+            pen::counts()[1],
+            pen::counts()[2]
+        );
+        let _ = writeln!(
+            RunLog,
+            "worst draw: {draw_us_worst} us at {} ms on {:?} page {}{}",
+            ls.draw_worst_at.0,
+            ls.draw_worst_at.1,
+            ls.draw_worst_at.2,
+            if ls.draw_worst_at.3 { ", moving" } else { "" }
+        );
+        let up = gfx.two_d().mem().stats();
+        let _ = writeln!(
+            RunLog,
+            "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
+            gfx.two_d().mem().staged(),
+            up.sent,
+            up.sent_words,
+            up.cpu_words,
+            up.failed
+        );
+        let _ = writeln!(
+            RunLog,
+            "3d check: {checks} checks of the 3D-composed lists, {check_tiles} tiles read, {check_wrong} unlike the CPU's reference (R471)"
+        );
+        // The list frames that went by the 2D path, by reason
+        // (R571).
+        if let Some(st) = gfx.compose_stats() {
+            let mut w = RunLog;
+            let _ = write!(
+                w,
+                "3d list: {} frames composed, {} by the 2D path:",
+                st.frames, st.skipped
+            );
+            for (name, n) in rp_graphics::compose::Why::NAMES.iter().zip(st.by) {
+                if n > 0 {
+                    let _ = write!(w, " {name} {n},");
+                }
+            }
+            let _ = w.write_str(
+                "
+",
+            );
+        }
+        let cm = gfx.commits();
+        let _ = writeln!(
+            RunLog,
+            "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
+            cm.done, cm.late, cm.last_line
+        );
+        let _ = writeln!(
+            RunLog,
+            "gpu frames: worst CPU queueing {queue_worst} us, worst wait for the previous frame and scan-out {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds} times, pictures not drawn {pics_missed}; flips waited for the blanking {}, slipped a refresh {}; copied behind the scan {}, flipped as large {}, flipped with no copy window {}; copy times {:?} us",
+            gfx.starts().flips_waited,
+            gfx.starts().flips_slipped,
+            gfx.starts().two_d_behind,
+            gfx.starts().flips_large,
+            gfx.starts().flips_no_window,
+            gfx.copy_times()
+        );
+        for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
+            let _ = writeln!(
+                RunLog,
+                "windowless copy: at line {line}, {n} rectangles (top, rows, pixels) {:?}, the copies' band {band:?} us",
+                &rects[..(*n).min(3)]
+            );
+        }
+        // Typical values (medians) of each part of a tap's answer.
+        for (name, l) in [
+            ("touch landing to the filter's verdict", &mut *ls.settle),
+            ("shell frame + CPU queueing", &mut *ls.queueing),
+            ("queue to flip (engine, polled every ms)", &mut *ls.to_flip),
+        ] {
+            let (n, median, worst) = l.summary();
+            let _ = writeln!(
+                RunLog,
+                "  {name}: {n} times, median {median} us, worst {worst} us"
+            );
+        }
+        let _ = writeln!(
+            RunLog,
+            "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one); {repaints} bursts of repaints as content arrived, nothing moving (not movements)"
+        );
+        if ls.slow_alike > 0 {
+            let _ = writeln!(
+                RunLog,
+                "slow frames: {slow_alike} more while moving, each like the one logged before it (worst {slow_alike_worst} us)"
+            );
+        }
+        if PROFILE {
+            for (name, z) in [
+                ("touch sample (SPI)", &ls.z_touch),
+                ("touch filter", &ls.z_filter),
+                ("shell frame (layout and draw list)", &ls.z_shell),
+                ("compositor (2D queueing)", &ls.z_compositor),
+            ] {
+                let _ = writeln!(RunLog, "PROFILE {name}: {}", z.tally.split());
+            }
+        }
+        // The organiser's changes still waiting reach the card
+        // before the image leaves.
+        if let (Some(files), Some((c, _))) = (ls.org.as_ref(), card.as_mut())
+            && let Some(s) = shell.pim()
+        {
+            rp_hal_x51v::cardsink::settle_sd();
+            let (n, _) = rp_today::organiser::save(&mut *c, files, s, 4096);
+            ls.org_saved.0 += n as u32;
+        }
+        let _ = writeln!(
+            RunLog,
+            "organiser: {} records; the load read {} sectors in {} us; {} sectors saved (slowest {} us){}",
+            shell.pim().map_or(0, |s| s.len()),
+            ls.org_load.0,
+            ls.org_load.1,
+            ls.org_saved.0,
+            ls.org_saved.1,
+            if shell.pim().is_some_and(|s| s.dirty()) {
+                "; CHANGES NOT SAVED"
+            } else {
+                ""
+            }
+        );
+        if let Some(n) = ls.net.as_mut() {
+            n.udc.disable();
+        }
+        before.restore(&mut gfx.two_d().parts().0.regs);
+        rp_image::finish()
+    }
+}
+
+/// The open program's card questions (rp_today::cardfiles: an import's
+/// list of files, a file, an export written), answered here with no dock,
+/// in the RAM pool while no network answer is coming into it.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn card_asks_pass(
+    card_free: bool,
+    serve_now: bool,
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    ask_cache: &mut rp_today::askcache::AskCache<'_>,
+    serve: &mut u8,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) {
+    loop {
+        let asked = if card_free || serve_now {
+            shell.card_ask()
+        } else {
+            None
+        };
+        // A page held behind Today (R504) settles once its questions
+        // stop: passes with the card free and nothing asked.
+        if shell.holds_behind() {
+            match (card_free, asked.is_some()) {
+                (true, false) => ls.warm.quiet = ls.warm.quiet.saturating_add(1),
+                (_, true) => ls.warm.quiet = 0,
+                _ => {}
+            }
+        }
+        let Some((what, arg, len)) = asked else {
+            break;
+        };
+        if rp_today::askcache::AskCache::keeps(what)
+            && let Some(kept) = ask_cache.get(what, arg.get())
+        {
+            shell.card_answer(true, kept);
+            *serve -= 1;
+            if *serve == 0 {
+                break;
+            }
+            continue;
+        }
+        {
+            if !ls.card_tried {
+                ls.card_tried = true;
+                *card = take_card();
+            }
+            let words = arg.get();
+            // R761 (os-0027's two watchdog resets, each log ending
+            // at the last question answered): each question said as
+            // it starts, a whole line (the card log takes a line once
+            // it ends), so a hang inside one names it.
+            let _ = writeln!(
+                RunLog,
+                "card files: {} {} asked",
+                core::str::from_utf8(what).unwrap_or("?"),
+                core::str::from_utf8(words).unwrap_or("?")
+            );
+            // Answered outside this function (R749: the loop's own
+            // body had grown past what its code can reach).
+            let answer = card_asked(
+                card,
+                ls.song_info,
+                (what, words, len),
+                now_ms as u32,
+                ls.net_buf,
+                ls.map_scratch,
+                &mut |at, out| shell.program_body(at, out),
+            );
+            let _ = writeln!(
+                RunLog,
+                "card files: {} {} -> {}",
+                core::str::from_utf8(what).unwrap_or("?"),
+                core::str::from_utf8(words).unwrap_or("?"),
+                match answer {
+                    Ok(_) => "done",
+                    Err(e) => e,
+                }
+            );
+            // Kept for the next time it is asked (a write forgets all).
+            match (answer, what) {
+                (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
+                    ask_cache.put(what, words, &ls.net_buf[..n]);
+                }
+                (Ok(_), b"CARDPUT" | b"CARDKEEP" | b"CARDPICK") => ask_cache.clear(),
+                _ => {}
+            }
+            // A refusal's reason as its body (an app may say it).
+            match answer {
+                Ok(n) => shell.card_answer(true, &ls.net_buf[..n]),
+                Err(e) => shell.card_answer(false, e.as_bytes()),
+            }
+        }
+        break;
+    }
+}
+
+/// The system's changes (O3), while nothing moves and the answer buffer
+/// holds nothing of a network answer: the wallpaper read and shown,
+/// Classic loaded, the packs.
+#[inline(never)]
+pub(super) fn system_pass(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    still: bool,
+    card: &mut Option<(crate::image::Card, u32)>,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    maker: &mut rp_today::Maker<'static>,
+) {
+    // The system's changes (O3), while nothing moves and the answer
+    // buffer holds nothing of a network answer (the card asks'
+    // rule): the wallpaper read and shown, Classic loaded, the
+    // record kept (one sector in place).
+    {
+        let night_dim = shell.system().dim_at_night && shell.night();
+        if night_dim != ls.sys.dimmed {
+            ls.sys.wall = true;
+        }
+    }
+    if still
+        && ls
+            .net
+            .as_ref()
+            .is_none_or(|n| !n.waiting || (n.hn == 0 && n.len.is_none() && n.got == 0 && !n.ping))
+    {
+        if ls.sys.wall && ls.backdrop_shown.is_none() {
+            ls.sys.wall = false;
+            if !ls.card_tried {
+                ls.card_tried = true;
+                *card = take_card();
+            }
+            let s = shell.system();
+            let dim = s.dim_at_night && shell.night();
+            let t0 = rt::ticks();
+            let got = wall_into(card, s.wallpaper, ls.net_buf, ls.wallpaper);
+            if let Err(e) = got {
+                let _ = wall_into(
+                    card,
+                    rp_app::system::Wallpaper::BuiltIn,
+                    ls.net_buf,
+                    ls.wallpaper,
+                );
+                shell.tell(match e {
+                    "no card" | "not on the card" => "That wallpaper isn't on the card",
+                    _ => "That wallpaper's file is damaged",
+                });
+            }
+            if dim {
+                rp_today::dim_wallpaper(ls.wallpaper);
+            }
+            ls.sys.dimmed = dim;
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            ls.wall.set_picture(s.contrast, s.original);
+            if maker.set_look(s.contrast, s.original) {
+                ls.keeper.remake();
+                // the kept pictures are the old look's
+                ls.snap_key = None;
+            }
+            ls.look_key = (s.contrast, s.original);
+            shell.set_dial(s.contrast, s.original);
+            rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
+            shell.set_wall_hue(ls.wall.hue());
+            gfx.two_d().wallpaper_changed();
+            ls.wall_id += 1;
+            gfx.two_d().wallpaper_is(ls.wall_id);
+            shell.wallpaper_changed();
+            let (k, n) = wall_tag(s.wallpaper);
+            let _ = writeln!(
+                RunLog,
+                "wallpaper: {k}{n}{}{} in {} us",
+                if dim { ", dimmed for the night" } else { "" },
+                match got {
+                    Ok(()) => "",
+                    Err(_) => " (refused: the built-in put back)",
+                },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+        }
+        if let Some(n) = ls.sys.own.take() {
+            if !ls.card_tried {
+                ls.card_tried = true;
+                *card = take_card();
+            }
+            let t0 = rt::ticks();
+            let made = match card.as_mut() {
+                Some((c, start)) => {
+                    rp_hal_x51v::cardsink::settle_sd();
+                    rp_today::ownwall::make(
+                        &mut *c,
+                        *start,
+                        n,
+                        ls.net_buf,
+                        ls.own_acc,
+                        ls.wallpaper,
+                        &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
+                    )
+                }
+                None => Err("no card"),
+            };
+            let _ = writeln!(
+                RunLog,
+                "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
+                match made {
+                    Ok(()) => "done",
+                    Err(e) => e,
+                },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+            if made.is_err() {
+                shell.tell("That picture can't be made a wallpaper");
+            }
+            // Shown from the copy kept (or the one before, refused).
+            ls.sys.wall = true;
+        }
+        if ls.sys.load_desk && !shell.has_desk() {
+            ls.sys.load_desk = false;
+            if !ls.card_tried {
+                ls.card_tried = true;
+                *card = take_card();
+            }
+            // Classic has no ring: no page behind it; the file
+            // buffer is the desktop's now.
+            shell.drop_behind();
+            ls.warm.card = None;
+            let (name, stem) = rp_today::program::CLASSIC;
+            let t0 = rt::ticks();
+            let read = card
+                .as_mut()
+                .and_then(|(c, start)| read_pack(c, *start, stem, ls.desk_slot));
+            let at = ls.desk_slot.as_ptr() as u32;
+            let loaded = read.map(|len| {
+                rp_today::program::load_in_place(ls.desk_slot, len, at, ls.prog_scratch)
+            });
+            match loaded {
+                Some(Ok(entry)) => {
+                    let mut opening = rp_app::Opening::new(shell.today_days());
+                    opening.system = shell.system();
+                    if !rt::call_program(entry as usize, ls.desk_slot, &mut opening) {
+                        opening_fault(&ls.slots);
+                        opening.desktop = None;
+                    }
+                    match opening.desktop.take() {
+                        Some(d) => {
+                            shell.set_desktop(Some(d));
+                            shell.restore_desk(ls.sys.desk.get());
+                            let _ = writeln!(
+                                RunLog,
+                                "desktop: {name} loaded in {} us ({} bytes)",
+                                rt::ticks().wrapping_sub(t0) / 13 * 4,
+                                read.unwrap_or(0)
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(
+                                RunLog,
+                                "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
+                                opening.layout, opening.theirs
+                            );
+                            shell.desktop_failed("Classic needs updating");
+                        }
+                    }
+                }
+                Some(Err(why)) => {
+                    let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                    shell.desktop_failed("Classic's file is damaged");
+                }
+                None => {
+                    let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                    shell.desktop_failed("Classic isn't on the card");
+                }
+            }
+            // Modern again after a refusal: kept so.
+            ls.sys.save |= !shell.has_desk();
+        }
+        // The desktop's arrangement changed (an icon moved, its
+        // widget or size): kept with the settings.
+        // written in place (it writes only when it returns a
+        // length): no 256-byte copy in main's frame, which sits
+        // under every deepest call path (`cargo xtask stacks`)
+        if let Some(n) = shell.desk_kept(&mut ls.sys.desk.b) {
+            ls.sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
+            ls.sys.save = true;
+        }
+        // The look set from the shade or Weather settings: kept
+        // with the system's settings (read after Weather settings'
+        // at start).
+        ls.sys.save |= shell.system_owed();
+        if ls.sys.save {
+            ls.sys.save = false;
+            if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
+                rp_hal_x51v::cardsink::settle_sd();
+                let s = shell.system();
+                if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &ls.sys.desk) {
+                    let _ = writeln!(RunLog, "system: not kept: {e}");
+                }
+            }
+        }
+        // The dock's time as the card's anchor (R587): the next
+        // start from the card carries it, not the staged file's.
+        if let Some(a) = ls.clock_owed.take() {
+            if !ls.card_tried {
+                ls.card_tried = true;
+                *card = take_card();
+            }
+            let kept = card.as_mut().is_some_and(|(c, start)| {
+                rp_hal_x51v::cardsink::settle_sd();
+                AnyVolume::mount(&mut *c, *start)
+                    .ok()
+                    .is_some_and(|mut vol| {
+                        rp_today::cardread::with(|scratch| {
+                            vol.put("RPCLKA.PAK", &a, scratch).is_ok()
+                        })
+                    })
+            });
+            let _ = writeln!(
+                RunLog,
+                "clock: the dock's time kept with the real-time clock ({})",
+                if kept { "on the card" } else { "not written" }
+            );
+        }
+    }
+}
