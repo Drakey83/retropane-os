@@ -159,6 +159,7 @@ pub mod look;
 pub mod music;
 pub mod organiser;
 pub mod ownwall;
+pub mod pentrack;
 pub mod program;
 pub mod queue;
 pub mod rain;

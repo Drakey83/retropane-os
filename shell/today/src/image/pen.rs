@@ -229,8 +229,11 @@ extern "C" fn thread(_: usize) -> ! {
         crash(format_args!("the pen's thread without its events"))
     };
     let every = super::PEN_DOWN_SLEEP_MS * super::TICKS_MS;
-    // a touch in progress: sampled until the pen reads up
-    let mut touching = false;
+    // a touch in progress: sampled until the pen has read up as many
+    // times in a row as the loop's filter takes for a lift
+    // (rp_today::pentrack: one empty sample was queued and the filter,
+    // taking it for a dropout, never lifted: emu-happy-m9)
+    let mut track = rp_today::pentrack::Track::new();
     loop {
         if STATE.with(|s| s.2) {
             STATE.with(|s| s.3 = true);
@@ -239,13 +242,12 @@ extern "C" fn thread(_: usize) -> ! {
             continue;
         }
         let at = rt::ticks();
-        if touching || line_down() {
+        if track.touching() || line_down() {
             let s = sample();
-            // a press, every move, and the one lift that ends it
-            if s.is_some() || touching {
+            // a press, every move, and the empty samples that end it
+            if track.step(s.is_some()).queue {
                 push((s, at));
             }
-            touching = s.is_some();
             // the next at the proven rate after this one
             let _ = wake.wait(Some(at.wrapping_add(every)));
             continue;

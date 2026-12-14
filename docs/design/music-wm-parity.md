@@ -129,7 +129,7 @@ offered, a row each (the registry's check, `docs/design/app-scope.md`).
 | Update Library | the menu's Read the card again | built | apps/music/src/music_app.rs |
 | Options: time elapsed or remaining | Settings: Time shown | built | apps/music/src/music_app.rs |
 | Options: start screen | Settings: Opens on | built | apps/music/src/music_app.rs |
-| Fast forward, rewind held | held Next and Back scrub, 5 s steps then 20 s | built | apps/music/src/music_events.rs, apps/music/src/music_app.rs |
+| Fast forward, rewind held | held Next and Back scrub, 5 s steps then 20 s | built | apps/music/src/music_events.rs, apps/music/src/music_app.rs, apps/home/src/lib.rs |
 | Now Playing list: remove, clear | a held Up Next row's Remove from queue; the menu's Clear the queue | built | apps/music/src/music_app.rs, shell/today/src/queue.rs |
 | Now Playing list: move | a held Up Next row's (or the D-pad's focused row's) Move up and Move down, the player's `up n` and `down n`; never past the song playing (drag grips: the look is on the owner's sheet, R770) | built | apps/music/src/music_app.rs, shell/today/src/queue.rs, shell/today/src/main.rs |
 | Now Playing list: save as a playlist | the menu's Save queue as playlist, a typed name, an M3U8 in RetroPane | built | apps/music/src/music_app.rs, shell/today/src/cardfiles.rs |
