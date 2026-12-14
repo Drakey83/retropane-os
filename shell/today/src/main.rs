@@ -5147,14 +5147,11 @@ mod image {
         // the second round.
         for _ in 0..2 {
             song_ahead(m, c, *start);
-            if let Some((at, room)) = m.player.wants() {
-                let got = m.cache.serve(at, room);
-                m.player.got(got);
-                if got > 0 {
-                    break;
-                }
-            } else {
-                break;
+            // (an empty read given the player only at the file's end:
+            // `Player::fed_from`, os-0030's crash)
+            match m.player.fed_from(&mut m.cache) {
+                Some(0) => {}
+                _ => break,
             }
         }
     }
@@ -5188,8 +5185,12 @@ mod image {
         }
         if let Some((_, room)) = m.player.wants() {
             let got = crate::osradio::read(room);
-            m.reads += u32::from(got > 0);
-            m.player.got(got);
+            // Nothing come yet is not the station's end (that is `Failed`,
+            // above): an empty read would end the player's stream.
+            if got > 0 {
+                m.reads += 1;
+                m.player.got(got);
+            }
         }
     }
 

@@ -99,6 +99,12 @@ impl<'a> SongCache<'a> {
         self.head = (self.head + n as u64).min(self.size);
     }
 
+    /// The song's size (0 before [`Self::begin`]).
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
     /// The player's turn: up to `out.len()` bytes of the file from place
     /// `at`, from RAM only. 0 when `at` isn't held: the filler is asked
     /// to start there, and the player retries. Bytes before `at` are

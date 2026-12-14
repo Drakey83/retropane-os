@@ -822,6 +822,22 @@ impl Player {
 
     /// `n` bytes were read into [`Self::wants`]' room (0: the card gave
     /// none; the song ends there rather than wait for ever).
+    /// One feed from the song cache (R779 M1b): the place the player wants
+    /// served from RAM; `None` when it wants nothing, else the bytes given.
+    /// An empty read is the file's end to the player, so it is given only
+    /// at the end: a place not read yet (a jump: an OGG's length at the
+    /// file's end, a seek) is nothing this round, the cache reading it next
+    /// (os-0030's crash: the OGG's end served empty, the player cut the
+    /// file there and its length scan read an empty window).
+    pub fn fed_from(&mut self, cache: &mut crate::songcache::SongCache<'_>) -> Option<usize> {
+        let (at, room) = self.wants()?;
+        let got = cache.serve(at, room);
+        if got > 0 || at >= cache.size() {
+            self.got(got);
+        }
+        Some(got)
+    }
+
     pub fn got(&mut self, n: usize) {
         if let Some((t, first, count)) = self.reading.take() {
             let width = match t {
@@ -1935,7 +1951,9 @@ impl Player {
         let b = &self.win[..self.have];
         let mut i = b.len().saturating_sub(27);
         loop {
-            if &b[i..i + 4] == b"OggS"
+            // `get`: a window shorter than a page head (an empty read)
+            // holds no page, never a fault
+            if b.get(i..i + 4) == Some(&b"OggS"[..])
                 && let Some(p) = ogg::page(&b[i..])
                 && i + p.head + p.body <= b.len()
                 && Some(p.serial) == self.ogg.serial
@@ -2670,6 +2688,38 @@ mod tests {
             assert!(turns < 200_000, "the player stopped moving");
         }
         (out, p)
+    }
+
+    /// os-0030's crash: an OGG longer than the window, fed from the song
+    /// cache as the shell feeds it (the cache filled in pieces after each
+    /// feed, as storage's turn), plays whole: its length read from its end
+    /// through a jump, never an empty window; the same as read straight.
+    #[test]
+    fn an_ogg_from_the_song_cache_plays_as_read_straight() {
+        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        assert!(file.len() > WINDOW);
+        let (straight, _) = played(file, 4096, 1024);
+        let mut ring = std::vec![0u8; 32_768];
+        let mut cache = crate::songcache::SongCache::new(&mut ring);
+        cache.begin(file.len() as u64);
+        let mut p = boxed();
+        p.open(file.len() as u64);
+        let (mut out, mut buf, mut turns) = (Vec::new(), std::vec![0i16; 2048], 0);
+        while !p.ended() {
+            if let Some((at, room)) = cache.room(8192) {
+                let at = at as usize;
+                let n = room.len().min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                cache.wrote(n);
+            }
+            let _ = p.fed_from(&mut cache);
+            let n = p.take(&mut buf);
+            out.extend_from_slice(&buf[..n * 2]);
+            turns += 1;
+            assert!(turns < 200_000, "the player stopped moving");
+        }
+        assert_eq!((p.secs(), p.ogg.total), (8, 8 * 44_100));
+        assert_eq!(out, straight, "the same from the cache as read straight");
     }
 
     /// R769 (the owner, kit os-0029: "the music player skipped while
