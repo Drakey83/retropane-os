@@ -26,18 +26,32 @@ use crate::{H, W, WALLPAPER_BYTES};
 pub const STEM: [u8; 5] = *b"WPOWN";
 /// The words [`make`] adds the picture into.
 pub const ACC_WORDS: usize = W * H;
-/// The decoder's words in the RAM pool (with room for its alignment):
-/// made in place by [`place`], never on the stack (the decoder's tables
-/// are past the stack rule's 4 KB a frame).
-pub const DEC_WORDS: usize = core::mem::size_of::<Decoder>().div_ceil(4) + 2;
+/// The words [`place`] carves [`Work`] from in the RAM pool: the sums and
+/// the decoder (with room for its alignment). The decoder is made in
+/// place, never on the stack: its tables are past the stack rule's 4 KB a
+/// frame.
+pub const WORK_WORDS: usize = ACC_WORDS + core::mem::size_of::<Decoder>().div_ceil(4) + 2;
 /// A fresh decoder at the wallpaper's size, copied from read-only data.
 const FRESH: Decoder = Decoder::sized(W as u16, H as u16);
 
-/// The decoder made in `words` (at least [`DEC_WORDS`]); `None` when
-/// they are too few.
-pub fn place(words: &'static mut [u32]) -> Option<&'static mut Decoder> {
-    let (at, _) = rp_hal_mem::uninit_in::<Decoder>(rp_hal_mem::words_as_bytes_mut(words))?;
-    Some(at.write(FRESH))
+/// What [`make`] works in: the picture's sums ([`ACC_WORDS`]) and its
+/// decoder, both kept in the RAM pool.
+pub struct Work<'a> {
+    /// The picture's sums ([`ACC_WORDS`]).
+    pub acc: &'a mut [u32],
+    /// The decoder, reset to a fresh one at each making.
+    pub dec: &'a mut Decoder,
+}
+
+/// [`Work`] made in `words` (at least [`WORK_WORDS`]); `None` when they
+/// are too few.
+pub fn place(words: &'static mut [u32]) -> Option<Work<'static>> {
+    let (acc, rest) = words.split_at_mut(ACC_WORDS.min(words.len()));
+    let (at, _) = rp_hal_mem::uninit_in::<Decoder>(rp_hal_mem::words_as_bytes_mut(rest))?;
+    Some(Work {
+        acc,
+        dec: at.write(FRESH),
+    })
 }
 /// The most pieces a file is read in (a 64 MB file at 256 KB a piece):
 /// a decoder that stops moving ends the read, never the loop.
@@ -46,8 +60,7 @@ const PIECES: usize = 256;
 /// The card's picture `n` (of the `pic` list, `crate::cardfiles`) made
 /// the wallpaper into `wall` and kept on the card; `buf` takes a piece of
 /// the file at a time (its first must hold every header: 64 KB or more),
-/// `acc` is [`ACC_WORDS`], `d` the decoder from [`place`], `scratch`
-/// rp-fat's (4 KiB). On an error `wall`
+/// `work` is [`place`]'s, `scratch` rp-fat's (4 KiB). On an error `wall`
 /// is untouched and nothing is written.
 ///
 /// # Errors
@@ -62,11 +75,11 @@ pub fn make<D: BlockDevice>(
     start: u32,
     n: u16,
     buf: &mut [u8],
-    acc: &mut [u32],
-    d: &mut Decoder,
+    work: &mut Work<'_>,
     wall: &mut [u8],
     scratch: &mut [u8],
 ) -> Result<(), &'static str> {
+    let (acc, d) = (&mut *work.acc, &mut *work.dec);
     *d = FRESH;
     let acc = acc.get_mut(..d.words()).ok_or("no room")?;
     if wall.len() != WALLPAPER_BYTES {
@@ -103,7 +116,7 @@ pub fn make<D: BlockDevice>(
     if !done {
         return Err("damaged");
     }
-    planes(&d, acc, wall);
+    planes(d, acc, wall);
     let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
     let name = [
         STEM[0], STEM[1], STEM[2], STEM[3], STEM[4], b'A', b'.', b'P', b'A', b'K',
@@ -205,6 +218,11 @@ mod tests {
         ]);
         let mut buf = vec![0u8; 256 * 1024];
         let mut acc = vec![0u32; ACC_WORDS];
+        let mut dec = Box::new(Decoder::new());
+        let mut work = Work {
+            acc: &mut acc,
+            dec: &mut dec,
+        };
         let mut wall = vec![0u8; WALLPAPER_BYTES];
         let mut scratch = vec![0u8; 4096];
         make(
@@ -212,7 +230,7 @@ mod tests {
             start,
             0,
             &mut buf,
-            &mut acc,
+            &mut work,
             &mut wall,
             &mut scratch,
         )
@@ -251,6 +269,11 @@ mod tests {
         }]);
         let mut buf = vec![0u8; 256 * 1024];
         let mut acc = vec![0u32; ACC_WORDS];
+        let mut dec = Box::new(Decoder::new());
+        let mut work = Work {
+            acc: &mut acc,
+            dec: &mut dec,
+        };
         let mut wall = vec![7u8; WALLPAPER_BYTES];
         let mut scratch = vec![0u8; 4096];
         // Cut short: the decoder pads it (a grey rest), never a stuck loop.
@@ -259,7 +282,7 @@ mod tests {
             start,
             0,
             &mut buf,
-            &mut acc,
+            &mut work,
             &mut wall,
             &mut scratch,
         );
@@ -270,7 +293,7 @@ mod tests {
                 start,
                 5,
                 &mut buf,
-                &mut acc,
+                &mut work,
                 &mut wall2,
                 &mut scratch
             ),
@@ -288,7 +311,7 @@ mod tests {
                 start,
                 0,
                 &mut buf,
-                &mut acc,
+                &mut work,
                 &mut wall2,
                 &mut scratch
             ),

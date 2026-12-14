@@ -1719,9 +1719,8 @@ mod image {
         // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
         // only while a picture is made the wallpaper (zeros the rest of the
         // time, which Game Mode's compression keeps for nothing).
-        let (own_acc, rest) = rest.split_at_mut(rp_today::ownwall::ACC_WORDS);
-        let (own_dec_words, rest) = rest.split_at_mut(rp_today::ownwall::DEC_WORDS);
-        let Some(own_dec) = rp_today::ownwall::place(own_dec_words) else {
+        let (own_words, rest) = rest.split_at_mut(rp_today::ownwall::WORK_WORDS);
+        let Some(own_work) = rp_today::ownwall::place(own_words) else {
             crash(format_args!("no room for the wallpaper's decoder"))
         };
         let (map_words, rest) = rest.split_at_mut(rp_weather::maplayers::BYTES.div_ceil(4));
@@ -3101,8 +3100,7 @@ mod image {
         let mut ls = Loop {
             t_image,
             wall,
-            own_acc,
-            own_dec,
+            own_work,
             stream_buf,
             snap_file,
             map_file,
