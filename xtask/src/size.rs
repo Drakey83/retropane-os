@@ -1331,7 +1331,7 @@ pub const BUDGETS: &[Budget] = &[
         // leaving, the system's and the relay's passes) were built for size
         // (8.4 KB back; the frame's, the pages' and the player's stay built
         // for speed); M5c's frozen pictures (rp_draw::frozen, LZ4's
-        // compressor): 2,279,588 B measured, the headset check's variant
+        // compressor): 2,279,524 B measured, the headset check's variant
         // ~4 KB on top.
         max_load: 2232 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app

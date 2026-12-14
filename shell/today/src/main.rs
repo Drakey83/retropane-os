@@ -219,7 +219,6 @@ mod image {
     /// (ADR-0030 G3), the pixels in SDRAM where the CPU composes (ADR-0022
     /// rule 2).
     static PICS: rt::Slot<rp_draw::pics::Pics<'static>> = rt::Slot::new();
-    static FROZEN: rt::Slot<rp_draw::frozen::Frozen<'static>> = rt::Slot::new();
 
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     /// The screen recorder (R554).
@@ -1836,6 +1835,10 @@ mod image {
         let (frozen_words, rest) = rest.split_at_mut(frozen_bytes / 4);
         let (frozen_table, rest) = rest.split_at_mut(rp_draw::frozen::TABLE / 2);
         let (frozen_piece, rest) = rest.split_at_mut(rp_draw::frozen::PIECE.div_ceil(4));
+        // the store itself (its 1,472 entries, 35 KB) in the pool too, not
+        // in the image's zeroed RAM (as R677's file-sharing session)
+        let (frozen_obj, rest) = rest
+            .split_at_mut(core::mem::size_of::<rp_draw::frozen::Frozen<'static>>().div_ceil(4) + 1);
         // Where each slot starts, so a fault names its offset in the
         // program's own file (R714: "a DataAbort at 0xa9b6bd5c" alone can't
         // be found in Calendar's code).
@@ -2041,17 +2044,18 @@ mod image {
         // The shell's slots and the app programs' apart (neither takes the
         // other's).
         pics.wall(&PIC_CLASSES[..rp_today::SHELL_PIC_CLASSES]);
-        let Some(frozen) = FROZEN.put_in(|m| {
-            rp_draw::frozen::Frozen::new_in(
-                m,
-                rp_hal_mem::words_as_bytes_mut(frozen_words),
-                rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(frozen_table))
-                    .unwrap_or_default(),
-                rp_hal_mem::words_as_bytes_mut(frozen_piece),
-            )
-        }) else {
-            crash(format_args!("started twice"))
+        let Some((frozen_at, _)) = rp_hal_mem::uninit_in::<rp_draw::frozen::Frozen<'static>>(
+            rp_hal_mem::words_as_bytes_mut(frozen_obj),
+        ) else {
+            crash(format_args!("no room for the frozen store"))
         };
+        let frozen = rp_draw::frozen::Frozen::new_in(
+            frozen_at,
+            rp_hal_mem::words_as_bytes_mut(frozen_words),
+            rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(frozen_table))
+                .unwrap_or_default(),
+            rp_hal_mem::words_as_bytes_mut(frozen_piece),
+        );
         let frozen: &'static rp_draw::frozen::Frozen<'static> = frozen;
         pics.set_frozen(frozen);
         gfx.two_d().set_pics(pics);
