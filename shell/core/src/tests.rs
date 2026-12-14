@@ -114,6 +114,19 @@ pub(crate) fn soft_right(s: &mut Shell) -> Action {
     a
 }
 
+/// A frame set up as [`Shell::frame`] sets one before it draws (the
+/// screen's window under it, R201; the backdrop picture; the look's glass
+/// streaks, R542), for the tests that draw a screen in full to compare:
+/// one place, so none of them misses what the frame sets (a light-look
+/// frame drawn against dark streaks differed by a shade everywhere).
+fn as_framed(s: &Shell) -> Frame {
+    let mut g = Frame::new();
+    g.set_floor(s.floor());
+    g.set_floor_picture(s.backdrops && s.floor().is_some());
+    g.set_streak_look(s.streaks());
+    g
+}
+
 pub(crate) fn tap(s: &mut Shell, r: Rect) -> Action {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     s.input(Input::PenDown { x, y });
@@ -558,9 +571,7 @@ fn incremental_frames_match_full_redraws() {
             PlaneFormat::Argb8888,
         );
         full.set_pics(store());
-        let mut g = Frame::new();
-        // The screen's own window under it, as `frame` gives it (R201).
-        g.set_floor(s.floor());
+        let mut g = as_framed(&s);
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));
@@ -3164,6 +3175,35 @@ fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
         cut: 0,
     });
     assert!(rp_app::kit::covered_text(&f).is_none());
+    // a layer's own keys over words the layer already hides (R778: the
+    // volume sheet's - over Today's line): hidden, not cut; a word beside
+    // the layer, under its key, still is
+    let mut f = Frame::new();
+    f.text(31, 100, &FONT, 0xFFFF_FFFF, b"Now playing");
+    f.text(
+        300,
+        300,
+        &FONT,
+        0xFFFF_FFFF,
+        b"beside the sheet, long enough",
+    );
+    f.push(Cmd::Panel {
+        r: Rect::new(8, 40, 464, 226),
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    f.push(Cmd::Panel {
+        r: Rect::new(20, 88, 54, 44),
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    assert!(rp_app::kit::covered_text(&f).is_none());
+    f.push(Cmd::Panel {
+        r: Rect::new(420, 280, 54, 44),
+        art: &crate::panel_art::KEY,
+        cut: 0,
+    });
+    assert!(rp_app::kit::covered_text(&f).is_some());
 }
 
 #[test]
@@ -3985,8 +4025,7 @@ fn every_word_reads_in_both_looks() {
     let mut check = |s: &mut Shell, what: &str| {
         for look in [Appearance::Dark, Appearance::Light] {
             s.wset.appearance = look;
-            let mut g = Frame::new();
-            g.set_floor(s.floor());
+            let mut g = as_framed(s);
             s.scene(&mut g);
             s.look(&mut g);
             // The same frame without its words: what lies behind each (a
@@ -4472,9 +4511,7 @@ fn the_sky_drawn_where_it_changes_matches_it_drawn_whole() {
             PlaneFormat::Argb8888,
         );
         full.set_pics(store());
-        let mut g = Frame::new();
-        // The screen's own window under it, as `frame` gives it (R201).
-        g.set_floor(s.floor());
+        let mut g = as_framed(&s);
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));
@@ -4836,7 +4873,7 @@ fn today_kept_and_back_marks_only_where_today_changed() {
             PlaneFormat::Argb8888,
         );
         r.set_pics(store());
-        let mut g = Frame::new();
+        let mut g = as_framed(&s);
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));
@@ -7049,6 +7086,149 @@ fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
         month: 1,
     });
     assert!(!s.reminder_shown());
+}
+
+#[test]
+fn the_title_bar_speaker_drops_the_volume_sheet_and_sets_the_level() {
+    use crate::volume::{CARD, VolAct};
+    // R778, the owner's pick C (2026-12-13).
+    let mut s = weather(0);
+    let screen = s.screen();
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    s.set_volume_state(60, false, false);
+    drawn(&mut s);
+    let key = s.volume_key();
+    assert!(key.w > 0 && key.y < 36, "the speaker in the title bar");
+    // a tap on the speaker drops it; the shade stays shut
+    tap(&mut s, key);
+    assert!(s.volume_open() && !s.shade_open());
+    let w = words(&mut s);
+    for word in [
+        &b"VOLUME"[..],
+        b"60",
+        b"PLAYING ON",
+        b"SPEAKER",
+        b"PAIR A HEADSET",
+        b"MUTE",
+        b"SETTINGS",
+    ] {
+        assert!(has(&w, word), "{}", String::from_utf8_lossy(word));
+    }
+    // + and - step it by 5, each asked of the image
+    tap(&mut s, Rect::new(CARD.x + CARD.w - 66, CARD.y + 48, 54, 44));
+    assert_eq!(s.take_volume(), Some(VolAct::Level(65)));
+    tap(&mut s, Rect::new(CARD.x + 12, CARD.y + 48, 54, 44));
+    assert_eq!(s.take_volume(), Some(VolAct::Level(60)));
+    // the slider: the pen down at its far end, dragged back to the start
+    s.input(Input::PenDown {
+        x: CARD.x + CARD.w - 100,
+        y: CARD.y + 70,
+    });
+    assert!(matches!(s.take_volume(), Some(VolAct::Level(l)) if l >= 95));
+    s.input(Input::PenMove {
+        x: 60,
+        y: CARD.y + 70,
+    });
+    s.input(Input::PenUp {
+        x: 60,
+        y: CARD.y + 70,
+    });
+    assert_eq!(s.take_volume(), Some(VolAct::Level(0)));
+    tap(&mut s, Rect::new(CARD.x + CARD.w - 66, CARD.y + 48, 54, 44));
+    assert_eq!(s.take_volume(), Some(VolAct::Level(5)));
+    // MUTE: the level 0 asked, the level kept, chimes silenced; again
+    // gives it back
+    let mute = Rect::new(CARD.x + 8, CARD.y + 174, (CARD.w - 24) / 2, 40);
+    tap(&mut s, mute);
+    assert_eq!(s.take_volume(), Some(VolAct::Level(0)));
+    assert!(s.volume_muted() && has(&words(&mut s), b"MUTED"));
+    s.set_volume_state(0, false, false);
+    assert!(s.volume_muted(), "the image's 0 is the mute, not a level");
+    tap(&mut s, mute);
+    assert_eq!(s.take_volume(), Some(VolAct::Level(5)));
+    assert!(!s.volume_muted());
+    // a level set elsewhere (the headset's wheel) while muted unmutes
+    tap(&mut s, mute);
+    s.take_volume();
+    s.set_volume_state(40, false, false);
+    assert!(!s.volume_muted());
+    // a tap outside only closes it: nothing under it pressed
+    soft_right(&mut s);
+    assert!(!s.volume_open());
+    assert_eq!(s.screen(), screen);
+    // the bar beside the speaker is still the shade's
+    tap(&mut s, Rect::new(150, 10, 10, 10));
+    assert!(s.shade_open() && !s.volume_open());
+    tap(&mut s, shade::GRIP);
+    // PLAYING ON with a headset: SPEAKER keeps the sound off it, HEADSET
+    // gives it back
+    s.set_volume_state(40, true, true);
+    let key = s.volume_key();
+    tap(&mut s, key);
+    tap(
+        &mut s,
+        Rect::new(CARD.x + 8, CARD.y + 126, (CARD.w - 24) / 2, 40),
+    );
+    assert_eq!(s.take_volume(), Some(VolAct::Speaker(true)));
+    s.set_volume_state(40, true, false);
+    tap(
+        &mut s,
+        Rect::new(
+            CARD.x + 16 + (CARD.w - 24) / 2,
+            CARD.y + 126,
+            (CARD.w - 24) / 2,
+            40,
+        ),
+    );
+    assert_eq!(s.take_volume(), Some(VolAct::Speaker(false)));
+    // the D-pad: Right and Left on the slider step it, Up closes
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.take_volume(), Some(VolAct::Level(45)));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.take_volume(), Some(VolAct::Level(40)));
+    s.input(Input::Key(Key::Up));
+    assert!(!s.volume_open());
+    // and reaches it: Start, Right to the bar, Right to the speaker, Enter
+    s.set_focus(Some(Target::Bar));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus, Some(Target::Volume));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.volume_open());
+    // the ring on the slider when the D-pad opened it; none by the pen
+    let ring = |s: &mut Shell| {
+        drawn(s)
+            .cmds()
+            .any(|c| matches!(c, Cmd::Outline { r, .. } if r.y > 36 && r.y < CARD.y + CARD.h))
+    };
+    assert!(ring(&mut s));
+    s.input(Input::Key(Key::Up));
+    let key = s.volume_key();
+    tap(&mut s, key);
+    assert!(
+        s.volume_open() && !ring(&mut s),
+        "the pen's sheet as the mock-up: no ring"
+    );
+    s.input(Input::Key(Key::Down));
+    assert!(ring(&mut s), "a key shows it");
+    // Home closes it and goes on
+    s.input(Input::Key(Key::Home));
+    assert!(!s.volume_open());
+    // SETTINGS opens Music's settings, the sheet closed
+    s.use_programs(true);
+    let key = s.volume_key();
+    tap(&mut s, key);
+    let a = tap(
+        &mut s,
+        Rect::new(
+            CARD.x + 16 + (CARD.w - 24) / 2,
+            CARD.y + 174,
+            (CARD.w - 24) / 2,
+            40,
+        ),
+    );
+    assert_eq!(a, Action::OpenProgram(8));
+    assert!(!s.volume_open());
 }
 
 #[test]

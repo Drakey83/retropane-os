@@ -611,6 +611,7 @@ impl Shell {
             && !self.place_menu
             && !self.weather_menu
             && !self.shade
+            && !self.volume_open()
             && self.chart.is_none()
             && self.align.is_none()
             && !self.bare

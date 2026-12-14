@@ -523,7 +523,11 @@ impl Shell {
     /// an audible alarm for when the task is set to be done, a
     /// notification system"; the banner was silent).
     pub fn take_chime(&mut self) -> Option<Sound> {
-        self.apps.chime.take()
+        // The title bar's MUTE (R778) silences the chimes; an alarm still
+        // rings (as a phone's does on silent: Windows Mobile's Off muted
+        // it too, and an alarm missed for a muted song is worse)
+        let muted = self.volume_muted() && !self.alarm_up();
+        self.apps.chime.take().filter(|_| !muted)
     }
 
     /// The open program's next question for the radios (R667: the

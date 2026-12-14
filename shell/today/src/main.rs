@@ -4334,6 +4334,9 @@ mod image {
         /// out once the song has ended (0: not ending).
         spk: Option<usize>,
         spk_end: u8,
+        /// R778: the sound kept on the speaker with a headset connected
+        /// (the title bar's PLAYING ON).
+        keep_speaker: bool,
         /// R769: the speaker's last look (ticks), the longest gap between
         /// looks (us), and the looks after the engine had lapped the ring.
         spk_seen: u32,
@@ -4401,6 +4404,7 @@ mod image {
                 unsent0: 0,
                 logged: 0,
                 spk: None,
+                keep_speaker: false,
                 spk_end: 0,
                 spk_seen: 0,
                 spk_gap: 0,
@@ -9252,7 +9256,44 @@ mod image {
                         m.volume = full * left / SLEEP_FADE_MS;
                     }
                 }
-                let hs = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
+                // R778: the title bar's volume sheet: what it asked, then
+                // what is so (drawn only on a change)
+                while let Some(v) = shell.take_volume() {
+                    match v {
+                        rp_shell::volume::VolAct::Level(l) => {
+                            let l = u32::from(l.min(100));
+                            // a sleep timer's fade keeps it for the end
+                            match m.sleep_volume.as_mut() {
+                                Some(s) => *s = l,
+                                None => m.volume = l,
+                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "music: volume {l} (the title bar) at {now_ms} ms"
+                            );
+                        }
+                        rp_shell::volume::VolAct::Speaker(keep) => {
+                            m.keep_speaker = keep;
+                            // off the headset mid-song: its stream rested,
+                            // the speaker's road takes the song on where it is
+                            if keep && let Some(b) = bt.as_deref_mut() {
+                                if m.pace.take().is_some() {
+                                    b.hs_idle = Some(now_ms as u32);
+                                    b.svc.music_rest();
+                                }
+                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "music: playing on the {} (the title bar) at {now_ms} ms",
+                                if keep { "speaker" } else { "headset" }
+                            );
+                        }
+                    }
+                }
+                let linked = bt.as_deref().is_some_and(|b| b.port.is_some() && hs_up(b));
+                let hs = linked && !m.keep_speaker;
+                let level = m.sleep_volume.unwrap_or(m.volume).min(100) as u8;
+                shell.set_volume_state(level, linked, hs);
                 match (bt.as_deref_mut(), audio.as_mut()) {
                     (Some(b), sp) if hs => {
                         if m.spk.take().is_some()

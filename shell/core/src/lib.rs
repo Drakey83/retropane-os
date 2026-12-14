@@ -45,11 +45,10 @@ pub mod pointer;
 pub mod prog_map;
 pub mod radio_notice;
 pub mod recorder;
-// R778's volume; its four layouts' drawing is in previews only until the
-// owner picks one (then the pick joins the image and the rest go).
 pub mod shade;
 mod standby;
 mod standby_sky;
+// R778: the title bar's speaker and its volume sheet.
 pub mod volume;
 /// The standby face's sky glyph's side (px): the picture store gives it a
 /// slot of its own (`rp_today::PIC_CLASSES`).
@@ -721,6 +720,9 @@ pub enum Target {
     /// The status bar right of Start: the shade (R448), the D-pad's way in
     /// (R555: Enter opens it, as a tap on the bar does).
     Bar,
+    /// The bar's speaker (R778): Right of the status bar, Enter drops the
+    /// volume sheet, as a tap on it does.
+    Volume,
     /// A quick button on the Today screen.
     Quick(u8),
     /// The left softkey (Calendar).
@@ -892,8 +894,10 @@ const KEYS: Rect = Rect::new(W / 2 - 36, H - 40, 72, 40);
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
 
-/// The title bar's clock and status (depends on the time).
-pub const TITLE_CLOCK: Rect = Rect::new(W - 170, 0, 170, 36);
+/// The title bar's clock and status (depends on the time): the speaker
+/// (R778) and the battery are placed from the clock's width, so they move
+/// with it (the online ring and the speaker beside the battery reach 240).
+pub const TITLE_CLOCK: Rect = Rect::new(W - 240, 0, 240, 36);
 /// The quick buttons (docs/design/ui.md "A PDA, proudly").
 const QUICK: [&str; 5] = ["Note", "Record", "Reader", "Media", "Games"];
 const QUICK_Y: u16 = 532;
@@ -1826,7 +1830,7 @@ macro_rules! shell_start {
             shade_down: None,
             shade_settings_focus: false,
             rec: recorder::Rec::off(),
-            volume: volume::Volume::OFF,
+            volume: volume::Volume::START,
             good_until: None,
             modified: None,
             utc_at_zero: None,
@@ -2843,6 +2847,7 @@ impl Shell {
         match t {
             Target::Start => START,
             Target::Bar => shade::BAR,
+            Target::Volume => self.volume_key(),
             Target::Quick(i) => quick_rect(i),
             Target::SoftLeft => SOFT_LEFT,
             Target::SoftRight => SOFT_RIGHT,
@@ -2892,7 +2897,7 @@ impl Shell {
         };
         // The organiser apps' controls and the reminder banner's buttons
         // before what they may lie over (the banner over Today's hero).
-        let today = [Target::Start, Target::Bar]
+        let today = [Target::Start, Target::Bar, Target::Volume]
             .into_iter()
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
@@ -2978,9 +2983,10 @@ impl Shell {
     }
 
     fn hit(&self, x: u16, y: u16) -> Option<Target> {
-        // The status bar's tap is the shade's own (`shade_input`), first.
+        // The status bar's tap is the shade's own (`shade_input`), its
+        // speaker's the volume's (`volume_input`), first.
         self.targets()
-            .filter(|&t| t != Target::Bar)
+            .filter(|&t| t != Target::Bar && t != Target::Volume)
             .find(|&t| self.rect_of(t).contains_point(x, y))
     }
 
@@ -3355,6 +3361,13 @@ impl Shell {
             }
             Target::Bar => {
                 self.set_shade(true);
+                return Action::Redraw;
+            }
+            Target::Volume => {
+                self.set_focus(None);
+                self.set_volume_open(true);
+                // opened by the D-pad: its ring on the slider at once
+                self.volume.keyed = true;
                 return Action::Redraw;
             }
             Target::Start => {
@@ -4874,6 +4887,25 @@ impl Shell {
                     self.set_focus(Some(Target::Start));
                     Action::Redraw
                 }
+                // Right to the speaker (R778).
+                Key::Right => {
+                    self.set_focus(Some(Target::Volume));
+                    Action::Redraw
+                }
+                Key::Down => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            // The bar's speaker (R778): the centre drops the volume sheet,
+            // Left back to the status bar, Down gives the arrows back.
+            Input::Key(k) if self.focus == Some(Target::Volume) => Some(match k {
+                Key::Enter => self.activate(Target::Volume),
+                Key::Left => {
+                    self.set_focus(Some(Target::Bar));
+                    Action::Redraw
+                }
                 Key::Down => {
                     self.set_focus(None);
                     Action::Redraw
@@ -5166,6 +5198,12 @@ impl Shell {
                 Some(o) => return self.carousel_out(o),
                 None => self.close_carousel(),
             }
+        }
+        // The volume sheet (R778) before the shade: down, every touch is
+        // its; up, a tap on the bar's speaker opens it (the bar's other
+        // taps the shade's).
+        if let Some(a) = self.volume_input(e) {
+            return a;
         }
         // The shade before anything (R448): open, every touch is its.
         if let Some(a) = self.shade_input(e) {
@@ -5500,6 +5538,9 @@ impl Shell {
             (Target::Agenda, Key::Right) => return Some(Target::TasksLine),
             // The status bar is right of Start, whatever lies near (R555).
             (Target::Start, Key::Right) => return Some(Target::Bar),
+            (Target::Bar, Key::Right) => return Some(Target::Volume),
+            (Target::Volume, Key::Left) => return Some(Target::Bar),
+            (Target::Volume, _) => return None,
             (Target::TasksLine, Key::Left) => return Some(Target::Agenda),
             (Target::TasksLine, Key::Right) => return None,
             (Target::TasksLine, _) => Target::Agenda,
@@ -5528,8 +5569,9 @@ impl Shell {
         self.targets()
             .filter(|&t| t != from && t != Target::TasksLine)
             // The status bar only by Right from Start (above, R555): Up from
-            // below still lands on Start, as the owner learned it.
-            .filter(|&t| t != Target::Bar)
+            // below still lands on Start, as the owner learned it; the
+            // speaker only by Right from the bar (R778).
+            .filter(|&t| t != Target::Bar && t != Target::Volume)
             .filter_map(|t| {
                 let r = self.rect_of(t);
                 let (x, y) = c(r);
@@ -6469,11 +6511,12 @@ impl Shell {
             });
         }
         // The speaker (R778), then a recording running (R554's previews).
-        #[cfg(not(target_os = "none"))]
         let lx = self.volume_icon(f, lx - 8) + 8;
         self.rec_bar(f, lx - 10);
-        // The D-pad's focus on the bar (R555: Enter opens the shade).
+        // The D-pad's focus on the bar (R555: Enter opens the shade) and
+        // on its speaker (R778).
         self.decorate(f, Target::Bar);
+        self.decorate(f, Target::Volume);
 
         // On the planes too (R470): screen 0 draws the app's part inside
         // the window, Today kept round it.
@@ -6580,7 +6623,6 @@ impl Shell {
         self.wl_card_scene(f);
         // The shade over the banner (R448).
         self.shade_scene(f);
-        #[cfg(not(target_os = "none"))]
         self.volume_scene(f);
         if self.menu_open {
             let r = self.menu_rect();

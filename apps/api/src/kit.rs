@@ -827,8 +827,9 @@ pub fn row_words(
 /// row's line ran under its FIND key, cut to "tap one above to pa.."):
 /// its ink, the key and its bytes. A key is a panel no bigger than a
 /// row's (56 px tall, 240 wide: a menu or a card over the words is a
-/// layer, not a key); its own word lies wholly inside it. `None` when no
-/// key sits on a word. The host checks of every app screen call it, with
+/// layer, not a key); its own word lies wholly inside it. A word wholly
+/// under a layer drawn after it is hidden by the layer, not cut by the
+/// layer's keys. `None` when no key sits on a word. The host checks of every app screen call it, with
 /// [`clipped_text`].
 #[must_use]
 pub fn covered_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
@@ -869,6 +870,17 @@ pub fn covered_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
                     let held = ink.intersect(&key) == ink;
                     if let (true, false, Some(t)) = (meets, held, text) {
                         return Some((ink, r, f.text_of(t)));
+                    }
+                }
+            }
+            // a layer over the words (a menu, the shade, the volume sheet):
+            // what lies wholly under it is hidden by it, never cut by a key
+            // of the layer's own (R778: Today's line under the sheet's -)
+            Cmd::Panel { r, .. } => {
+                let layer = r.intersect(&clip);
+                for w in &mut words[..n] {
+                    if w.0.intersect(&layer) == w.0 {
+                        w.1 = None;
                     }
                 }
             }

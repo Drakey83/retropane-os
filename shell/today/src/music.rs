@@ -820,8 +820,6 @@ impl Player {
         Some((self.next, &mut self.win[self.have..self.have + room]))
     }
 
-    /// `n` bytes were read into [`Self::wants`]' room (0: the card gave
-    /// none; the song ends there rather than wait for ever).
     /// One feed from the song cache (R779 M1b): the place the player wants
     /// served from RAM; `None` when it wants nothing, else the bytes given.
     /// An empty read is the file's end to the player, so it is given only
@@ -838,6 +836,8 @@ impl Player {
         Some(got)
     }
 
+    /// `n` bytes were read into [`Self::wants`]' room (0: the card gave
+    /// none; the song ends there rather than wait for ever).
     pub fn got(&mut self, n: usize) {
         if let Some((t, first, count)) = self.reading.take() {
             let width = match t {

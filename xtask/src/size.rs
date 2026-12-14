@@ -1271,7 +1271,13 @@ pub const BUDGETS: &[Budget] = &[
         // delegation): the station's 21,904 B moved to a .bss slot (made on
         // first use) and the song cache's code (+1.6 KB) in; 2,192,960 B
         // measured.
-        max_load: 2143 * 1024,
+        // 2143 -> 2147 KiB (R778, Claude's call, the same delegation): the
+        // title-bar volume the owner picked (C, 2026-12-13): the speaker in
+        // the bar, its sheet (- slider +, PLAYING ON, MUTE, SETTINGS) by
+        // pen and D-pad, chimes kept quiet while muted, the image's level
+        // and output from it. Its functions kept out of line measured 460 B
+        // larger than inlined; 2,198,192 B measured.
+        max_load: 2147 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

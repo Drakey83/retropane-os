@@ -1,9 +1,10 @@
 //! R778: volume in the title bar, on every screen (the owner 2026-12-13,
 //! kit os-0030: "I couldnt find a permanent (which is how it should be)
 //! dropdown that has a sound slider to turn the volume up and down. see
-//! windows mobile"). The four layouts are drawn by the shell itself
-//! (`rp_shell::volume`, the code the pick ships); this file is only the
-//! screen behind them, an app as any other.
+//! windows mobile"). The sheet is drawn by the shell itself
+//! (`rp_shell::volume`, the code that ships: the owner picked C of four
+//! layouts, 2026-12-13); this file is only the screen behind it, an app
+//! as any other.
 //!
 //! Found (research, 2026-12-13): Windows Mobile 5's speaker icon in the
 //! navigation bar, tapped from any program, dropped a small box under it:
@@ -19,8 +20,7 @@
 //! D-pad (left and right step the level, Enter mutes), one volume for the
 //! player and the chimes, set in the codec (no CPU a sample) or on the
 //! headset itself (AVRCP absolute volume). The X51v has no vibrator, so
-//! WM's three become Sound on and Mute. Four ways to lay it out (the
-//! fourth: a row in the shade); the owner picks.
+//! WM's three become a level and MUTE.
 
 use rp_app::kit::{self, FOCUS, TEXT};
 use rp_app::{Argb, Cmd, Ctx, Frame, MARGIN, Program, Rect, WIDE};

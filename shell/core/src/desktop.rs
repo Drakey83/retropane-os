@@ -460,7 +460,7 @@ impl Shell {
                 _ => Action::Nothing,
             });
         }
-        if !self.desk_home() || self.shade_open() {
+        if !self.desk_home() || self.shade_open() || self.volume_open() {
             return None;
         }
         match e {

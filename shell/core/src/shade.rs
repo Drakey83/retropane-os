@@ -37,9 +37,6 @@ use super::{Action, DIM, FOCUS, Input, Key, ON_TEXT, START, Shell, TEXT, W, pane
 /// Settings in [`rp_app::system::APPS`] (checked by the shell's tests).
 pub(crate) const SETTINGS_APP: u8 = 5;
 
-/// R778 look D's volume row in the shade (`volume::ROW_H`).
-pub(crate) const VOLUME_ROW_H: u16 = 76;
-
 /// The shade's sheet: from under the title bar down, the screen's width.
 pub const SHEET: Rect = Rect::new(0, 36, W, 348);
 /// The status bar a tap opens it from (Start keeps its own).
@@ -229,13 +226,11 @@ impl Shell {
         let light = self.light();
         // The screen recorder's row in the previews (R554, recorder.rs).
         let rec = self.rec_shown();
-        #[cfg(not(target_os = "none"))]
-        let vol = self.volume_row();
-        #[cfg(target_os = "none")]
-        let vol = false;
-        let extra =
-            if rec { super::recorder::ROW_H } else { 0 } + if vol { VOLUME_ROW_H } else { 0 };
-        let s = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra);
+        let s = if rec {
+            Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + super::recorder::ROW_H)
+        } else {
+            SHEET
+        };
         // The banner's colour under the glass (it reads over any screen),
         // tinted over the screen rather than filled: a translucent fill
         // would set the wallpaper behind it (R755's fill audit).
@@ -295,13 +290,8 @@ impl Shell {
         if rec {
             self.rec_row(f);
         }
-        #[cfg(not(target_os = "none"))]
-        if vol {
-            let at = SHEET.y + 218 + if rec { super::recorder::ROW_H } else { 0 };
-            self.volume_shade_row(f, at);
-        }
         // The reminders waiting.
-        let y = s.y + 232 + extra;
+        let y = s.y + 232 + if rec { super::recorder::ROW_H } else { 0 };
         f.push(Cmd::Tint {
             r: Rect::new(s.x + 20, y, s.w - 40, 1),
             color: DIM,
