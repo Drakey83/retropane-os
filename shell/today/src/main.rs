@@ -4631,6 +4631,24 @@ mod image {
         room: &mut [u8],
         body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
     ) -> Result<usize, &'static str> {
+        cost::timed(cost::CARD, || {
+            card_asked_in(card, music, bt, ask, now, out, room, body)
+        })
+    }
+
+    /// [`card_asked`]'s work (its time counted for R777).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn card_asked_in(
+        card: &mut Option<(Card, u32)>,
+        music: &mut Option<Music>,
+        bt: Option<&mut Bt>,
+        ask: (&[u8], &[u8], usize),
+        now: u32,
+        out: &mut [u8],
+        room: &mut [u8],
+        body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    ) -> Result<usize, &'static str> {
         let (what, words, len) = ask;
         let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
         let rest = words.get(first.len() + 1..).unwrap_or(&[]);
@@ -5187,6 +5205,41 @@ mod image {
         m.blocks += (i / 128) as u32;
     }
 
+    /// Where the loop's time goes between frames (R777, the owner
+    /// 2026-12-13: "is this os still running 60-30 fps?"): os-0030's
+    /// movements took ~2 ms of drawing a frame yet came 33-57 ms apart,
+    /// and nothing said where the rest went. Ticks the loop spent asleep,
+    /// in the music player and answering card asks, counted where each
+    /// happens (outside the loop's own body, which is at its reach), read
+    /// by each movement's line as a median-free total over its frames.
+    mod cost {
+        use rp_hal_pxa27x::rt;
+        /// Ticks asleep, in the music player, in card asks.
+        static TICKS: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
+        pub const SLEPT: usize = 0;
+        pub const MUSIC: usize = 1;
+        pub const CARD: usize = 2;
+        /// `f`'s ticks added to counter `k`.
+        #[inline(always)]
+        pub fn timed<R>(k: usize, f: impl FnOnce() -> R) -> R {
+            let t = rt::ticks();
+            let r = f();
+            let d = rt::ticks().wrapping_sub(t);
+            TICKS.with(|c| c[k] = c[k].wrapping_add(d));
+            r
+        }
+        /// The three counters now.
+        #[inline(never)]
+        pub fn now() -> [u32; 3] {
+            TICKS.with(|c| *c)
+        }
+        /// Asleep until `until` (ticks), counted.
+        #[inline(never)]
+        pub fn sleep_until(until: u32) {
+            timed(SLEPT, || rt::sleep_until(until, || false));
+        }
+    }
+
     /// R755 (the owner, kit os-0025: "the music player should be playable
     /// with a headset or on speakers"): the song to the speaker (or the
     /// wired headphones, as the jack says) through the I2S ring, looping
@@ -5195,6 +5248,21 @@ mod image {
     /// 186 ms late plays on unbroken.
     #[inline(never)]
     fn music_speaker(
+        m: &mut Music,
+        a: &mut rp_audio_x51v::Service<'_>,
+        dma: &mut dyn rp_hal_api::DmaRing,
+        ring: &mut [u8],
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+    ) {
+        cost::timed(cost::MUSIC, || {
+            music_speaker_in(m, a, dma, ring, card, card_tried)
+        });
+    }
+
+    /// [`music_speaker`]'s work (its time counted for R777).
+    #[inline(always)]
+    fn music_speaker_in(
         m: &mut Music,
         a: &mut rp_audio_x51v::Service<'_>,
         dma: &mut dyn rp_hal_api::DmaRing,
@@ -5294,6 +5362,18 @@ mod image {
 
     #[inline(never)]
     fn music_pass(
+        m: &mut Music,
+        b: &mut Bt,
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+        now: u32,
+    ) {
+        cost::timed(cost::MUSIC, || music_pass_in(m, b, card, card_tried, now));
+    }
+
+    /// [`music_pass`]'s work (its time counted for R777).
+    #[inline(always)]
+    fn music_pass_in(
         m: &mut Music,
         b: &mut Bt,
         card: &mut Option<(Card, u32)>,
@@ -8455,6 +8535,7 @@ mod image {
         // still shows.
         let mut want_ticks: Option<u32> = None;
         let mut burst_idle = 0u32;
+        let mut burst_cost = [0u32; 3];
         // What drove the movement's frames (interaction.md's motion
         // targets differ by it: 60 fps under the finger, 30 the floor):
         // `BURST_FINGER`, `BURST_OPENING`, `BURST_ANIM` bits.
@@ -13071,6 +13152,7 @@ mod image {
                         *burst_engine = Latency::new();
                         *burst_period = Latency::new();
                         burst_idle = 0;
+                        burst_cost = cost::now();
                         (burst_bg_px, burst_rows, burst_reused) = (0, 0, 0);
                         Some((now_ms, now_ms))
                     }
@@ -13228,6 +13310,15 @@ mod image {
                     movements_quiet += 1;
                 }
                 if n > 1 && slow {
+                    let c = cost::now();
+                    let per = |k: usize| c[k].wrapping_sub(burst_cost[k]) / 13 * 4 / n.max(1);
+                    let _ = writeln!(
+                        RunLog,
+                        "movement at {first} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us",
+                        per(0),
+                        per(1),
+                        per(2)
+                    );
                     let (_, eng_med, eng_worst) = burst_engine.summary();
                     let (_, per_med, per_worst) = burst_period.summary();
                     let fps10 = if per_med > 0 { 10_000_000 / per_med } else { 0 };
@@ -13338,7 +13429,7 @@ mod image {
                             ticks = ticks.min((until.max(1) as u32).saturating_mul(13) / 4);
                         }
                     }
-                    rt::sleep_until(rt::ticks().wrapping_add(ticks.max(1)), || false);
+                    cost::sleep_until(rt::ticks().wrapping_add(ticks.max(1)));
                     rt::check_in();
                 }
                 continue;
@@ -13346,7 +13437,7 @@ mod image {
             // Armed and slept on as one step (an alarm due at once fired
             // between the two and the loop slept until a key press: the
             // owner's run, 2026-10-31, 24 s frozen).
-            rt::sleep_until(rt::ticks().wrapping_add(wait_ticks), || false);
+            cost::sleep_until(rt::ticks().wrapping_add(wait_ticks));
         }
     }
 }
