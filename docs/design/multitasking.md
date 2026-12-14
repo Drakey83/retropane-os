@@ -71,6 +71,29 @@ deadline needs:
    deadlines in the card log; a missed sound deadline is a FAIL line, the
    same as a slow movement.
 
+## How the shell's threads preempt (found 2026-12-13, before M1)
+
+ADR-0010 rule 4 keeps the kernel non-preemptive: `rt::set_preempt_hook`
+runs only when an interrupt lands in **user** mode (Game Mode's game).
+The shell runs in kernel mode, so as built a sound thread could never cut
+into the loop. Ours, Linux's PREEMPT model on our terms:
+
+- **Shell threads are preemptible on an interrupt's return**, unless a
+  preemption count is held. `rt::Global::with` already masks interrupts
+  for every shared object, so no thread is ever switched inside one; the
+  count covers the few longer sections that need it (the card driver's
+  transfer, the graphics engine's command stream), each one named.
+- **Each thread owns its data outright**: the sound thread its decoder,
+  its RAM prefetch and the ring; the loop sends it words through a
+  `Global` queue ("play n", "seek", "level"). No `&mut` crosses threads,
+  so the compiler still proves the rest.
+- **Kernel data stays non-preemptive** (ADR-0010 rule 4 holds for the
+  kernel's own tables): only the shell's own threads, which hold none of
+  them, switch on an interrupt's return.
+- **Stacks**: each shell thread's from the kernel's pages (4 KiB chunks,
+  as `boot/kernel`), the sound thread's sized by the stack check
+  (`xtask stacks`) like the loop's.
+
 ## Apps: warm, frozen, saved (the owner 2026-12-13: "cleverly only loading the last 2 ran apps or something, look on line and see how other low ram modern os's handle it")
 
 **What the low-memory systems do (findings, 2026-12-13):**
