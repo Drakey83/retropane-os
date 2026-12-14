@@ -26,6 +26,19 @@ use crate::{H, W, WALLPAPER_BYTES};
 pub const STEM: [u8; 5] = *b"WPOWN";
 /// The words [`make`] adds the picture into.
 pub const ACC_WORDS: usize = W * H;
+/// The decoder's words in the RAM pool (with room for its alignment):
+/// made in place by [`place`], never on the stack (the decoder's tables
+/// are past the stack rule's 4 KB a frame).
+pub const DEC_WORDS: usize = core::mem::size_of::<Decoder>().div_ceil(4) + 2;
+/// A fresh decoder at the wallpaper's size, copied from read-only data.
+const FRESH: Decoder = Decoder::sized(W as u16, H as u16);
+
+/// The decoder made in `words` (at least [`DEC_WORDS`]); `None` when
+/// they are too few.
+pub fn place(words: &'static mut [u32]) -> Option<&'static mut Decoder> {
+    let (at, _) = rp_hal_mem::uninit_in::<Decoder>(rp_hal_mem::words_as_bytes_mut(words))?;
+    Some(at.write(FRESH))
+}
 /// The most pieces a file is read in (a 64 MB file at 256 KB a piece):
 /// a decoder that stops moving ends the read, never the loop.
 const PIECES: usize = 256;
@@ -33,7 +46,8 @@ const PIECES: usize = 256;
 /// The card's picture `n` (of the `pic` list, `crate::cardfiles`) made
 /// the wallpaper into `wall` and kept on the card; `buf` takes a piece of
 /// the file at a time (its first must hold every header: 64 KB or more),
-/// `acc` is [`ACC_WORDS`], `scratch` rp-fat's (4 KiB). On an error `wall`
+/// `acc` is [`ACC_WORDS`], `d` the decoder from [`place`], `scratch`
+/// rp-fat's (4 KiB). On an error `wall`
 /// is untouched and nothing is written.
 ///
 /// # Errors
@@ -49,10 +63,11 @@ pub fn make<D: BlockDevice>(
     n: u16,
     buf: &mut [u8],
     acc: &mut [u32],
+    d: &mut Decoder,
     wall: &mut [u8],
     scratch: &mut [u8],
 ) -> Result<(), &'static str> {
-    let mut d = Decoder::sized(W as u16, H as u16);
+    *d = FRESH;
     let acc = acc.get_mut(..d.words()).ok_or("no room")?;
     if wall.len() != WALLPAPER_BYTES {
         return Err("no room");

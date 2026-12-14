@@ -11,6 +11,7 @@ pub(super) struct Loop<'a> {
     pub(super) t_image: u32,
     pub(super) wall: &'a mut WallScratch,
     pub(super) own_acc: &'a mut [u32],
+    pub(super) own_dec: &'a mut rp_pim::jpeg::Decoder,
     pub(super) stream_buf: &'a mut [u8],
     pub(super) snap_file: &'a mut [u8],
     pub(super) map_file: &'a mut [u8],

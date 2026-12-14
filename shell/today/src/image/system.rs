@@ -536,6 +536,7 @@ fn system_own_wall(
                     n,
                     ls.net_buf,
                     ls.own_acc,
+                    ls.own_dec,
                     ls.wallpaper,
                     &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
                 )
