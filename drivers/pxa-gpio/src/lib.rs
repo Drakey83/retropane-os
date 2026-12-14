@@ -182,10 +182,56 @@ impl<B: RegisterBus> InputPin for GpioPin<'_, B> {
     }
 }
 
+/// One pin on a register block of its own (R779 M4a), for a thread that
+/// isn't the controller's owner: it only drives the pin through the set
+/// and clear registers and reads it through the level register, each one
+/// access of the pin's bit, so the owner's read-modify-writes (direction,
+/// function, edges) never race it. Configure the pin with [`Gpio`] first.
+pub struct OwnPin<B> {
+    regs: B,
+    pin: u8,
+}
+
+impl<B: RegisterBus> OwnPin<B> {
+    /// `pin` on `regs` (the controller's window, `rt::take_gpio_pin`).
+    pub fn new(regs: B, pin: u8) -> Self {
+        assert!(pin <= MAX_PIN, "GPIO {pin} doesn't exist");
+        Self { regs, pin }
+    }
+}
+
+impl<B: RegisterBus> OutputPin for OwnPin<B> {
+    fn set_high(&mut self) {
+        let (off, bit) = reg(Kind::Set, self.pin);
+        self.regs.write32(off, bit);
+    }
+    fn set_low(&mut self) {
+        let (off, bit) = reg(Kind::Clear, self.pin);
+        self.regs.write32(off, bit);
+    }
+}
+
+impl<B: RegisterBus> InputPin for OwnPin<B> {
+    fn is_high(&mut self) -> bool {
+        let (off, bit) = reg(Kind::Level, self.pin);
+        self.regs.read32(off) & bit != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rp_hal_mock::MockBus;
+
+    #[test]
+    fn an_own_pin_writes_only_its_set_and_clear_bits_and_reads_its_level() {
+        let mut p = OwnPin::new(MockBus::new(), 94);
+        p.set_high();
+        p.set_low();
+        let w = p.regs.writes();
+        assert_eq!(w, [(0x20, 1 << 30), (0x2C, 1 << 30)]);
+        assert!(!p.is_high());
+    }
 
     #[test]
     fn register_layout_matches_spec() {

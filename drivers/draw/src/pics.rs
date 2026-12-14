@@ -40,6 +40,11 @@ use crate::Argb;
 /// Music app's ten album covers (R756; the previews 278).
 pub const SLOTS: usize = if cfg!(target_os = "none") { 246 } else { 278 };
 
+/// The owners of programs kept warm (R779 M5: 16 + the program's number,
+/// clear of the shell's 0, a program's default 1 and the desktop's 2):
+/// their pictures may be taken by another program when no slot is free.
+pub const WARM_OWNERS: core::ops::Range<u8> = 16..32;
+
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +89,8 @@ pub struct Pics<'a> {
     /// The first slot that is the app programs' ([`Self::wall`]);
     /// `u8::MAX`: no wall.
     programs_from: Cell<u8>,
+    /// Owners that lost a picture to another's ([`Self::lost`]): bit `n`.
+    lost: Cell<u32>,
 }
 
 impl<'a> Pics<'a> {
@@ -97,6 +104,7 @@ impl<'a> Pics<'a> {
             slots: [const { None }; SLOTS],
             owner: Cell::new(0),
             programs_from: Cell::new(u8::MAX),
+            lost: Cell::new(0),
         };
         p.carve(block, classes);
         p
@@ -111,7 +119,7 @@ impl<'a> Pics<'a> {
         block: &'a mut [Argb],
         classes: &[(u16, u16, u8)],
     ) -> &'s mut Self {
-        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX) });
+        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0) });
         p.carve(block, classes);
         p
     }
@@ -181,19 +189,44 @@ impl<'a> Pics<'a> {
     }
 
     fn alloc_in(&self, w: u16, h: u16, exact: bool) -> Option<Pic> {
-        let (k, s) = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(k, s)| Some((k, s.as_ref()?)))
+        let me = self.owner.get();
+        let fits = |k: usize, s: &Slot<'_>| {
             // Each side of the wall takes only its own slots.
-            .filter(|(k, _)| {
-                let wall = usize::from(self.programs_from.get());
-                wall == usize::from(u8::MAX) || (self.owner.get() == 0) == (*k < wall)
-            })
-            .filter(|(_, s)| !s.used.get() && s.w >= w && s.h >= h)
-            .filter(|(_, s)| !exact || (s.w, s.h) == (w, h))
-            .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))?;
+            let wall = usize::from(self.programs_from.get());
+            (wall == usize::from(u8::MAX) || (me == 0) == (k < wall))
+                && s.w >= w
+                && s.h >= h
+                && (!exact || (s.w, s.h) == (w, h))
+        };
+        let slots = || {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(k, s)| Some((k, s.as_ref()?)))
+        };
+        let free = slots()
+            .filter(|&(k, s)| !s.used.get() && fits(k, s))
+            .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h));
+        // None free: a program kept warm gives one up (R779 M5), its owner
+        // marked as having lost it (it then opens fresh, not warm), never
+        // the shell's, the open program's or one outside the warm range.
+        let (k, s) = match free {
+            Some(f) => f,
+            None if me != 0 => {
+                let (k, s) = slots()
+                    .filter(|&(k, s)| {
+                        s.used.get()
+                            && s.owner.get() != me
+                            && WARM_OWNERS.contains(&s.owner.get())
+                            && fits(k, s)
+                    })
+                    .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))?;
+                self.lost
+                    .set(self.lost.get() | 1u32.checked_shl(u32::from(s.owner.get())).unwrap_or(0));
+                (k, s)
+            }
+            None => return None,
+        };
         s.used.set(true);
         s.sealed.set(false);
         s.owner.set(self.owner.get());
@@ -289,6 +322,16 @@ impl<'a> Pics<'a> {
                 s.era.set(s.era.get().wrapping_add(1));
             }
         }
+        self.lost
+            .set(self.lost.get() & !1u32.checked_shl(u32::from(owner)).unwrap_or(0));
+    }
+
+    /// Whether `owner` (a program kept warm) lost a picture to another
+    /// program since its pictures were last given back: it can't carry on
+    /// where it was (a handle of its draws nothing now).
+    #[must_use]
+    pub fn lost(&self, owner: u8) -> bool {
+        self.lost.get() & 1u32.checked_shl(u32::from(owner)).unwrap_or(0) != 0
     }
 
     /// `pic` as a new picture with the same pixels, to be changed again:
@@ -378,6 +421,39 @@ mod tests {
             Box::leak(vec![0; Pics::words(&CLASSES)].into_boxed_slice()),
             &CLASSES,
         )
+    }
+
+    /// R779 M5: a full store takes a warm program's picture for the one
+    /// open, never the shell's; the warm one is marked until its pictures
+    /// are given back.
+    #[test]
+    fn a_full_store_takes_a_warm_program_s_picture_and_says_so() {
+        let s = store();
+        // the shell's 8 px picture, then warm program 3's two 4 px ones
+        let shells = s.alloc(8, 8).expect("the shell's");
+        s.set_owner(16 + 3);
+        let a = s.alloc(4, 4).expect("warm's first");
+        let b = s.alloc(4, 4).expect("warm's second");
+        assert!(!s.lost(16 + 3));
+        // program 5 open: no slot free, one of 3's taken
+        s.set_owner(16 + 5);
+        let c = s.alloc(4, 4).expect("taken from the warm program");
+        assert!(s.lost(16 + 3), "the warm program knows");
+        assert!(!s.lost(16 + 5));
+        assert!(s.is_live(shells), "never the shell's");
+        assert!(
+            !s.is_live(a) || !s.is_live(b),
+            "one of its handles is stale"
+        );
+        assert!(s.is_live(c));
+        // the open program never takes its own, nor the shell's
+        assert!(s.alloc(8, 8).is_none());
+        // given back, the mark goes with them
+        s.free_owned(16 + 3);
+        assert!(!s.lost(16 + 3));
+        // the shell's side never takes a program's
+        s.set_owner(0);
+        assert!(s.alloc(4, 4).is_some(), "a slot the warm one gave back");
     }
 
     #[test]

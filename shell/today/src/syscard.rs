@@ -149,8 +149,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
                 .unwrap_or(rp_app::system::TodayCards::DEFAULT),
             rp_app::system::Sounds::of(&b[SOUNDS..TODAY])
                 .unwrap_or(rp_app::system::Sounds::DEFAULT),
-            rp_app::system::Power::of(&b[POWER..SOUNDS])
-                .unwrap_or(rp_app::system::Power::DEFAULT),
+            rp_app::system::Power::of(&b[POWER..SOUNDS]).unwrap_or(rp_app::system::Power::DEFAULT),
             rp_app::system::Buttons::of(&b[BUTTONS..POWER])
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
         ),

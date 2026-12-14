@@ -2955,6 +2955,17 @@ fn bars(f: &mut Frame, cx: &Ctx, r: Rect, n: u8, can: bool) {
 }
 
 impl Program for Wireless {
+    /// Kept warm (R779 M5b): on the page the opening names, as a fresh
+    /// one (Settings' Bluetooth row: Bluetooth; any other: Wi-Fi), the
+    /// rest (a search, a list) where it was.
+    fn reopen(&mut self, intent: u8) -> bool {
+        match intent {
+            0 => self.show_tab(Radio::WiFi),
+            rp_app::INTENT_BLUETOOTH => self.show_tab(Radio::Bluetooth),
+            _ => return false,
+        }
+        true
+    }
     fn title(&self) -> &'static str {
         "Wireless"
     }

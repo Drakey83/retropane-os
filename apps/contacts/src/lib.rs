@@ -2405,6 +2405,19 @@ impl Default for Contacts {
 }
 
 impl Program for Contacts {
+    /// Kept warm (R779 M5b): a plain opening carries on where it was;
+    /// Settings' YOUR APPS goes straight to its settings page, as a fresh
+    /// opening does.
+    fn reopen(&mut self, intent: u8) -> bool {
+        match intent {
+            0 => true,
+            rp_app::INTENT_SETTINGS => {
+                self.show_settings();
+                true
+            }
+            _ => false,
+        }
+    }
     fn accent(&self) -> Option<rp_app::Argb> {
         Some(rp_app::kit::tint::CONTACTS)
     }

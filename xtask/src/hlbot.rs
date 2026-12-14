@@ -19,8 +19,16 @@ use std::path::Path;
 /// `-rodir`, the client's), the bot, and a clock long enough for the
 /// campaign (`-rpend` in seconds of play).
 fn args(first: &str, end_s: u32) -> String {
+    // `resume:<folder>`: the saves kept from a stopped run, the game
+    // loaded from its last autosave (the owner, 2026-12-14: "i dont want
+    // you to lose progress")
+    let start = if first.starts_with("resume:") {
+        "+load autosave".to_string()
+    } else {
+        format!("+map {first}")
+    };
     format!(
-        "+map {first} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console \
+        "{start} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console \
          +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2"
     )
 }
@@ -98,6 +106,9 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     copy_dir(&xash.join("game"), &base)?;
     let bvalve = base.join("valve");
     std::fs::create_dir_all(&bvalve).map_err(|e| format!("{}: {e}", bvalve.display()))?;
+    if let Some(kept) = first.strip_prefix("resume:") {
+        copy_dir(Path::new(kept), &bvalve.join("save"))?;
+    }
     std::fs::copy(&routes, bvalve.join("rpbot.txt"))
         .map_err(|e| format!("{}: {e}", routes.display()))?;
     let play = game::Play {

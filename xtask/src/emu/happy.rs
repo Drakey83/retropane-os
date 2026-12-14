@@ -45,6 +45,13 @@ use rp_app::Program as _;
 use rp_app_settings::{Hit, Settings};
 use rp_shell::{Input, Key, Shell};
 
+/// How many times program `name` opened in `log`: read from the card
+/// ("read in") or carried on from warm (R779 M5b: "back warm").
+fn opened(log: &str, name: &str) -> usize {
+    log.matches(&format!("program: {name} read in")).count()
+        + log.matches(&format!("program: {name} back warm")).count()
+}
+
 /// The day the model's Settings is opened on (its pages don't depend on it).
 const TODAY: i32 = 19_723;
 /// The wallpaper tile picked: the pack's third picture.
@@ -999,9 +1006,9 @@ fn ring(
 ) -> Result<usize, String> {
     use rp_app_home::{APPLICATIONS, PAGES, Pages};
     let count = |log: &str, s: &str| log.matches(s).count();
-    let opened = |log: &str| count(log, "program: Pages read in");
+    let pages = |log: &str| opened(log, "Pages");
     let carousels = |log: &str| count(log, "carousel: opened");
-    let n0 = opened(&seen.borrow());
+    let n0 = pages(&seen.borrow());
     // Every page's face drawn behind Today while it was still, before the
     // ring first lifts (R504, the owner's run os-0007: "just loading as
     // colored cards until they are selected the first time, this is not
@@ -1038,7 +1045,7 @@ fn ring(
     }
     let glow = blue_glow(&at_rest(hands, "happy-carousel-games")?);
     hands.play(qmp, &[Input::Key(Key::Enter)])?;
-    *seen.borrow_mut() = until(hands, 60, "Games from the carousel", &|l| opened(l) > n0)?;
+    *seen.borrow_mut() = until(hands, 60, "Games from the carousel", &|l| pages(l) > n0)?;
     at_rest(hands, "happy-ring-games")?;
     for page in &PAGES[1..] {
         let line = format!(": on {page}");
@@ -1052,7 +1059,7 @@ fn ring(
     at_rest(hands, "happy-ring-today")?;
     // Every page left has left its face: the carousel again, right to
     // left this time, all eight cards with theirs and System in the glow.
-    let n1 = opened(&seen.borrow());
+    let n1 = pages(&seen.borrow());
     let c1 = carousels(&seen.borrow());
     hands.play(qmp, &swipe(470, 140, 400))?;
     *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe right", &|l| {
@@ -1066,7 +1073,7 @@ fn ring(
     }
     at_rest(hands, "happy-carousel-system")?;
     hands.play(qmp, &[Input::Key(Key::Enter)])?;
-    *seen.borrow_mut() = until(hands, 60, "System from the carousel", &|l| opened(l) > n1)?;
+    *seen.borrow_mut() = until(hands, 60, "System from the carousel", &|l| pages(l) > n1)?;
     at_rest(hands, "happy-ring-system-again")?;
     // The D-pad: the first press puts the glow on System's first key, the
     // next finds nothing left of it and turns to Agenda.
@@ -1126,17 +1133,17 @@ fn ring(
     }
     eprintln!("    carousel: a stroke up brought it nearer ({moved} pixels), Down sent it back");
     // (A page opened logs its read-in; ": on" lines are page turns.)
-    let n4 = opened(&seen.borrow());
+    let n4 = pages(&seen.borrow());
     hands.play(qmp, &tap(SOFT_RIGHT))?;
-    *seen.borrow_mut() = until(hands, 60, "Agenda by Open", &|l| opened(l) > n4)?;
+    *seen.borrow_mut() = until(hands, 60, "Agenda by Open", &|l| pages(l) > n4)?;
     at_rest(hands, "happy-ring-agenda-open")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
     // Start > Programs: Applications; its Notes tile where the PC's
     // model of the same program drew it.
-    let n2 = opened(&seen.borrow());
+    let n2 = pages(&seen.borrow());
     hands.play(qmp, &tap(rp_shell::START))?;
     hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
-    *seen.borrow_mut() = until(hands, 60, "Applications from Start", &|l| opened(l) > n2)?;
+    *seen.borrow_mut() = until(hands, 60, "Applications from Start", &|l| pages(l) > n2)?;
     at_rest(hands, "happy-ring-applications-start")?;
     let cx = crate::app_mockups::mock_ctx();
     let mut m = Pages::opened(
@@ -1147,10 +1154,10 @@ fn ring(
     let notes = m
         .spot(rp_app_home::Hit::Program(4))
         .ok_or("happy: Applications drew no Notes tile")?;
-    let n3 = count(&seen.borrow(), "program: Notes read in");
+    let n3 = opened(&seen.borrow(), "Notes");
     hands.play(qmp, &tap(notes))?;
     *seen.borrow_mut() = until(hands, 60, "Notes from Applications", &|l| {
-        count(l, "program: Notes read in") > n3
+        opened(l, "Notes") > n3
     })?;
     at_rest(hands, "happy-ring-notes")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
@@ -1204,14 +1211,14 @@ fn glass(
         m.draw(&mut rp_draw::Frame::new(), &cx);
         downs.push(Input::Key(Key::Down));
     }
-    let opened = count(&seen.borrow(), "program: Settings read in");
+    let before = opened(&seen.borrow(), "Settings");
     for d in downs {
         hands.play(qmp, &[d])?;
         hands.hold(150)?;
     }
     hands.play(qmp, &[Input::Key(Key::Enter)])?;
     *seen.borrow_mut() = until(hands, 60, "Settings from System", &|l| {
-        count(l, "program: Settings read in") > opened
+        opened(l, "Settings") > before
     })?;
     at_rest(hands, "happy-system-settings")?;
     let s = Model::new(rp_app::system::System {
@@ -1255,7 +1262,7 @@ fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<
     let mut m = Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + MUSIC);
     m.draw(&mut rp_draw::Frame::new(), &cx);
     let r = m
-        .spot(rp_app_home::Hit::Full)
+        .spot(rp_app_home::Hit::Music(rp_app_home::Target::Full))
         .ok_or("happy: the Music page drew no record")?;
     hands.play(qmp, &tap_at((r.x + 24, r.y + 24)))?;
     hands.hold(3000)?;
@@ -1329,12 +1336,12 @@ pub fn happy(root: &Path) -> Result<(), String> {
             let line = "program: Wireless read in";
             *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
             at_rest(&hands, "happy-app-wireless")?;
-            let settings = count(&seen.borrow(), "program: Settings read in");
+            let settings = opened(&seen.borrow(), "Settings");
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.play(&mut qmp, &tap(rp_shell::START))?;
             hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
             *seen.borrow_mut() = until(&hands, 60, "Settings again", &|l| {
-                count(l, "program: Settings read in") > settings
+                opened(l, "Settings") > settings
             })?;
             at_rest(&hands, "happy-settings-again")?;
         }
@@ -1420,10 +1427,10 @@ pub fn happy(root: &Path) -> Result<(), String> {
             ));
         }
         // 5. Back to Modern from Classic's Settings icon.
-        let opened = count(&seen.borrow(), "program: Settings read in");
+        let before = opened(&seen.borrow(), "Settings");
         hands.play(&mut qmp, &tap_at(CLASSIC_SETTINGS))?;
         *seen.borrow_mut() = until(&hands, 60, "Settings from Classic", &|l| {
-            count(l, "program: Settings read in") > opened
+            opened(l, "Settings") > before
         })?;
         sys.desktop = rp_app::system::Desktop::Classic;
         let mut m = Model::new(sys);

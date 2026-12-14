@@ -393,6 +393,8 @@ commands:
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
             RAM frozen and thawed; the probe's checks and the screen after.
+            --cf: a CF card in too (R788): the swap file made on it, the
+            store out to it and back for both games
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
             --xash --rec: the recorder on through the game (R570): Power
@@ -502,6 +504,12 @@ commands:
             48 kHz recorded at the same pitch back to back, taps and clicks
             within 10 ms, long sleeps with music alone, nothing late or dry,
             the limiter on the overload)
+  emu-today-sound  R779 M1b-2: the OS plays a chirp from the card with its
+            loop held 2 s; the speaker's recording rises unbroken with the
+            sound thread (and, built without it, shows the fault)
+  emu-today-hs-sound  R779 M1b-3: the same to a Bluetooth headset the
+            image pairs by itself: the stream never falls behind its lead
+            with the sound thread (built without it, the hold's 2 s)
   emu-audio-e3  ADR-0032 A6, audit E3 (rp-audio-s2 built with
             RP_AUDIO_E3): a 400 ms stall mid-music recorded as silence then
             the music carrying on, never a repeat; five forced races with
@@ -714,6 +722,8 @@ fn main() -> ExitCode {
         | "emu-dma-restart"
         | "emu-audio-s2"
         | "emu-audio-e3"
+        | "emu-today-sound"
+        | "emu-today-hs-sound"
         | "emu-silent-pc"
         | "emu-refresh"
         | "emu-screen-measure"
@@ -1272,6 +1282,9 @@ fn run_step(step: &str) -> Result {
                 )
             })
         }
+        "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
+            cross().and_then(|()| emu::game_cf(&workspace_root()))
+        }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "rec-video" => rec_video(),
         // R620: one slice of rec-video's split render (run by it).
@@ -1416,6 +1429,10 @@ fn run_step(step: &str) -> Result {
         "emu-dma-restart" => cross().and_then(|()| emu::boot_loader_dma_restart(&workspace_root())),
         "emu-audio-s2" => cross().and_then(|()| emu::boot_loader_audio_s2(&workspace_root())),
         "emu-audio-e3" => cross().and_then(|()| emu::boot_loader_audio_e3(&workspace_root())),
+        "emu-today-sound" => cross().and_then(|()| emu::boot_loader_today_sound(&workspace_root())),
+        "emu-today-hs-sound" => {
+            cross().and_then(|()| emu::boot_loader_today_hs_sound(&workspace_root()))
+        }
         "emu-silent-pc" => cross().and_then(|()| emu::boot_loader_silent_pc(&workspace_root())),
         "emu-refresh" => cross().and_then(|()| emu::boot_loader_refresh(&workspace_root())),
         "emu-scene" => cross().and_then(|()| emu::boot_loader_scene(&workspace_root(), false)),
@@ -1478,6 +1495,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_today", emu::boot_loader_today),
                 ("apps", emu::apps),
                 ("game", emu::game),
+                ("game_cf", emu::game_cf),
                 ("boot_loader_crash", emu::boot_loader_crash),
                 ("boot_loader_handover", emu::boot_loader_handover),
                 ("boot_loader_nightlight", emu::boot_loader_nightlight),
@@ -1511,6 +1529,11 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_dma_restart", emu::boot_loader_dma_restart),
                 ("boot_loader_audio_s2", emu::boot_loader_audio_s2),
                 ("boot_loader_audio_e3", emu::boot_loader_audio_e3),
+                ("boot_loader_today_sound", emu::boot_loader_today_sound),
+                (
+                    "boot_loader_today_hs_sound",
+                    emu::boot_loader_today_hs_sound,
+                ),
                 ("boot_loader_silent_pc", emu::boot_loader_silent_pc),
                 ("boot_loader_drive", emu::boot_loader_drive),
                 ("boot_loader_stale_view", emu::boot_loader_stale_view),
@@ -2151,6 +2174,27 @@ fn hl_bot(rest: &[String]) -> Result {
     // its file named when it starts (routes made during a 10 h run don't
     // rename it)
     let name = hlbot::routes(&root).1;
+    // The bot reads no pictures, but the PC host draws every frame through
+    // the 2700G model, a copy a thread, one per core less two by default:
+    // 26 on the owner's PC, 81% of it for hours (2026-12-14, "my computer
+    // is a beast ... it shouldn't need to be pegged"). Two for the bot
+    // (LEGACYSYNC_THREADS set by hand wins).
+    // The command runs itself again with it set (no unsafe env write).
+    if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let ok = Command::new(me)
+            .arg("hl-bot")
+            .args(rest)
+            .env("LEGACYSYNC_THREADS", "2")
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        return if ok {
+            Ok(())
+        } else {
+            Err("hl-bot failed".into())
+        };
+    }
     let out = hlbot::run(&root, &hl_files()?.join("valve"), first, secs)?;
     let f = root.join("local").join("runs").join(format!("{name}.txt"));
     std::fs::write(&f, &out).map_err(|e| format!("{}: {e}", f.display()))?;

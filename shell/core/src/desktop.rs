@@ -651,6 +651,7 @@ impl Shell {
                 self.tell_not_yet(name.get());
                 Action::Redraw
             }
+            Place::Lock(n) => self.lock_place(n),
         }
     }
 

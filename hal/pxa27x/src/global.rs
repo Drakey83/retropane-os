@@ -129,3 +129,74 @@ impl<T> Slot<T> {
         Some(init(unsafe { &mut *self.value.get() }))
     }
 }
+
+/// A value lent to one context at a time, any thread (R779 M1b-2: the
+/// shell's loop and its sound thread share the music player's parts):
+/// put in once, reached only through [`with`](Self::with). Taking it is
+/// a flag swapped with IRQs masked, so a second taker, on this thread
+/// (a nested `with`) or another that cut in, is a panic, never a second
+/// `&mut`: the scheduler's mutex around it (`rp_kernel_os::ShellShared`)
+/// is what makes the other wait instead.
+pub struct Lend<T> {
+    held: core::cell::Cell<bool>,
+    value: core::cell::UnsafeCell<Option<T>>,
+}
+
+// SAFETY: one core; the reference is made only by the context that swapped
+// `held` false -> true with IRQs masked, and `held` goes back only when it
+// is dropped (end of `with`), so exactly one context ever has it. As
+// `Slot`, `T` needn't be `Send`: the value never leaves this one core.
+unsafe impl<T> Sync for Lend<T> {}
+
+impl<T> Lend<T> {
+    /// Empty.
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            held: core::cell::Cell::new(false),
+            value: core::cell::UnsafeCell::new(None),
+        }
+    }
+
+    /// Takes the flag for `with` (one out-of-line path for every caller).
+    #[inline(never)]
+    fn enter(&self) {
+        assert!(self.take(), "a lent value asked for while lent");
+    }
+
+    /// Takes the flag; whether it was free.
+    fn take(&self) -> bool {
+        let was = irq_save();
+        let held = self.held.replace(true);
+        irq_restore(was);
+        !held
+    }
+
+    /// `v` put in (replacing what was); given back while it is lent.
+    ///
+    /// # Errors
+    /// The value, when another context holds the old one.
+    pub fn put(&self, v: T) -> Result<(), T> {
+        if !self.take() {
+            return Err(v);
+        }
+        // SAFETY: `held` taken just now: the only reference.
+        unsafe { *self.value.get() = Some(v) };
+        self.held.set(false);
+        Ok(())
+    }
+
+    /// `f` with the value (`None`: nothing put in).
+    ///
+    /// # Panics
+    /// When another context holds it (a nested call, or a thread that
+    /// cut in without the lock that should keep it out).
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        self.enter();
+        // SAFETY: `held` taken just now: the only reference, until it is
+        // given back below.
+        let r = unsafe { (*self.value.get()).as_mut() }.map(f);
+        self.held.set(false);
+        r
+    }
+}

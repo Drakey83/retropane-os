@@ -941,6 +941,7 @@ name = "rp-kernel-os"
 version = "0.0.0"
 dependencies = [
  "rp-crypto",
+ "rp-drv-cf",
  "rp-drv-pxa-mmc",
  "rp-drv-sdcard",
  "rp-hal-api",
@@ -1458,6 +1459,7 @@ dependencies = [
  "rp-app",
  "rp-app-classic",
  "rp-app-contacts",
+ "rp-crypto",
  "rp-draw",
  "rp-gfx",
  "rp-hal-mem",
@@ -1829,6 +1831,7 @@ dependencies = [
  "rp-drv-mbx-display",
  "rp-drv-mbx3d",
  "rp-fat",
+ "rp-flac",
  "rp-gfx",
  "rp-graphics",
  "rp-hal-api",

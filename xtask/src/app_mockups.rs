@@ -289,6 +289,85 @@ fn backdrop_mocks() -> Vec<Mock> {
             open(s, page);
         }),
     });
+    // R770 and R772: the Music layouts built under the delegation, for
+    // the owner's sheet (keep, or the other ways the rows name).
+    {
+        const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n3|Evening Train|Juniper Lane|Open Roads|2|201\n4|First Light|Northwind|Harbor Lights|3|176\n5|Golden Fields|The Tidelines|Summer Static|1|233\n6|Highway Song|The Tidelines|Summer Static|2|219\n7|Lanterns|Juniper Lane|Open Roads|3|205\n";
+        const PLAYER: &[u8] = b"P 0 61 214 1 1 1 220\nQ 0 0001020304050607\n";
+        all.push(Mock {
+            name: "music-playlists-group",
+            what: "R770: the card's playlists in a PLAYLISTS group at the top of Songs (no sixth tab)",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + rp_app_home::MUSIC);
+                p.show_music_playlists(LIB, PLAYER, b"0|Road trip.m3u8\n1|Morning run.m3u\n2|Rainy day.m3u8\n");
+                open(s, p);
+            }),
+        });
+        all.push(Mock {
+            name: "music-upnext-held",
+            what: "R770: an Up Next row held: Move up and Move down in its menu (no drag grips)",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_home::Pages::opened(
+                    rp_app::system::System::DEFAULT,
+                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
+                );
+                p.show_music_queue_menu(LIB, PLAYER, 2);
+                open(s, p);
+            }),
+        });
+        all.push(Mock {
+            name: "music-station-card",
+            what: "R772: a station playing: the station card in the deck's place",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_home::Pages::opened(
+                    rp_app::system::System::DEFAULT,
+                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
+                );
+                p.show_music_station(b"P 255 9 0\nR p Groove Radio\tNorthwind - Blue Hour\nQ 0 \n");
+                open(s, p);
+            }),
+        });
+        all.push(Mock {
+            name: "music-open-url",
+            what: "R772: Open URL: the typed address over the STATIONS kept",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_home::Pages::opened(
+                    rp_app::system::System::DEFAULT,
+                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
+                );
+                p.show_music_open_url(&[
+                    b"http://ice.example.org:8000/groove",
+                    b"http://radio.example.net/jazz.mp3",
+                    b"http://stream.example.com:8080/news",
+                ]);
+                open(s, p);
+            }),
+        });
+    }
+    // R784: the lock, three ways for the owner's sheet.
+    for (name, what, which) in [
+        (
+            "lock-a-clock",
+            "R784 lock A: the clock face's time over the PIN pad, the owner's line at its foot",
+            b'A',
+        ),
+        (
+            "lock-b-sheet",
+            "R784 lock B: a glass sheet over the wallpaper, the owner's initials over the pad",
+            b'B',
+        ),
+        (
+            "lock-c-owner",
+            "R784 lock C: Windows Mobile's owner card on top, the pad under it",
+            b'C',
+        ),
+    ] {
+        all.push(Mock {
+            name,
+            what,
+            prepare: Box::new(move |s| open(s, LockMock(which))),
+        });
+    }
     // R783: Settings' four pages that were "Not yet".
     for (name, what, page) in [
         (
@@ -3503,5 +3582,199 @@ mod layout {
             }
         }
         std::println!("FAULTS {n}");
+    }
+}
+
+/// R784's lock mock-ups (the owner's morning sheet, rule 5: how it looks is
+/// his): Windows Mobile 5's lock asks a PIN after the device sits unused
+/// and shows its Owner Information at power-on. Three ways, drawn with the
+/// kit the apps use (so the build can match them): `A` the clock face's
+/// time over the PIN pad, the owner's "if found" line at its foot; `B` a
+/// glass sheet over the wallpaper, the owner's initials over the pad; `C`
+/// Windows Mobile's owner card on top, the pad under it. Two digits typed.
+struct LockMock(u8);
+
+impl LockMock {
+    const NAME: &'static [u8] = b"Jordan Lee";
+    const PHONE: &'static [u8] = b"(555) 010-4477";
+
+    /// The pad: 1-9, then a blank, 0 and DEL; its top and key height.
+    fn pad(f: &mut rp_draw::Frame, cx: &rp_app::Ctx, x: u16, top: u16, w: u16, kh: u16) {
+        use rp_app::kit;
+        let kw = (w - 16) / 3;
+        let keys: [&[u8]; 12] = [
+            b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"", b"0", b"DEL",
+        ];
+        for (k, word) in keys.iter().enumerate() {
+            if word.is_empty() {
+                continue;
+            }
+            let r = rp_draw::Rect::new(
+                x + (k % 3) as u16 * (kw + 8),
+                top + (k / 3) as u16 * (kh + 8),
+                kw,
+                kh,
+            );
+            kit::key(f, cx, r, kit::KeyState::Rest);
+            let font = if word.len() == 1 {
+                cx.fonts.num
+            } else {
+                cx.fonts.label
+            };
+            let y = r.y + r.h / 2 + if word.len() == 1 { 13 } else { 6 };
+            kit::centred(f, r, y, font, kit::TEXT, word);
+        }
+    }
+
+    /// Four places for the PIN, `typed` of them filled, centred on `y`.
+    fn dots(f: &mut rp_draw::Frame, cx: &rp_app::Ctx, y: u16, typed: usize) {
+        use rp_app::kit;
+        let x0 = 240 - (4 * 28 - 12) / 2;
+        for k in 0..4u16 {
+            let fill = if usize::from(k) < typed {
+                kit::FOCUS
+            } else {
+                kit::track(cx)
+            };
+            let pic = cx.pics.and_then(|p| kit::disc(p, 16, fill, None));
+            kit::dot(f, pic, x0 + k * 28, y);
+        }
+    }
+}
+
+impl rp_app::Program for LockMock {
+    fn title(&self) -> &'static str {
+        "Locked"
+    }
+
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+
+    fn over_wallpaper(&self) -> bool {
+        self.0 == b'B'
+    }
+
+    fn draw(&mut self, f: &mut rp_draw::Frame, cx: &rp_app::Ctx) {
+        use rp_app::kit;
+        use rp_draw::Rect;
+        match self.0 {
+            b'A' => {
+                kit::centred(
+                    f,
+                    Rect::new(0, 40, 480, 120),
+                    140,
+                    cx.fonts.big,
+                    kit::TEXT,
+                    b"12:00",
+                );
+                kit::centred(
+                    f,
+                    Rect::new(0, 150, 480, 40),
+                    182,
+                    cx.fonts.ui,
+                    kit::DIM,
+                    b"Monday, January 1",
+                );
+                kit::centred(
+                    f,
+                    Rect::new(0, 200, 480, 30),
+                    226,
+                    cx.fonts.label,
+                    kit::DIM,
+                    b"ENTER PIN",
+                );
+                Self::dots(f, cx, 238, 2);
+                Self::pad(f, cx, 40, 278, 400, 62);
+                kit::centred(
+                    f,
+                    Rect::new(0, 560, 480, 40),
+                    586,
+                    cx.fonts.ui,
+                    kit::DIM,
+                    b"If found: Jordan Lee, (555) 010-4477",
+                );
+            }
+            b'B' => {
+                let sheet = Rect::new(32, 70, 416, 500);
+                kit::panel(f, cx, sheet);
+                let (ini, n) = kit::initials(Self::NAME);
+                if let Some(d) = cx
+                    .pics
+                    .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
+                {
+                    kit::dot(f, Some(d), 240 - 32, 92);
+                }
+                kit::centred(
+                    f,
+                    Rect::new(208, 92, 64, 64),
+                    134,
+                    cx.fonts.title,
+                    kit::TEXT,
+                    &ini[..n],
+                );
+                kit::centred(f, sheet, 186, cx.fonts.title, kit::TEXT, Self::NAME);
+                kit::centred(
+                    f,
+                    sheet,
+                    214,
+                    cx.fonts.ui,
+                    kit::DIM,
+                    b"Enter your PIN to unlock",
+                );
+                Self::dots(f, cx, 230, 2);
+                Self::pad(f, cx, 56, 268, 368, 64);
+            }
+            _ => {
+                let card = Rect::new(16, 64, 448, 176);
+                kit::card(f, cx, card, b"OWNER", kit::DIM);
+                kit::text(
+                    f,
+                    card.x + 16,
+                    card.y + 62,
+                    cx.fonts.title,
+                    kit::TEXT,
+                    Self::NAME,
+                );
+                kit::text(
+                    f,
+                    card.x + 16,
+                    card.y + 94,
+                    cx.fonts.ui,
+                    kit::DIM,
+                    b"Northwind Studio",
+                );
+                kit::text(
+                    f,
+                    card.x + 16,
+                    card.y + 124,
+                    cx.fonts.ui,
+                    kit::TEXT,
+                    Self::PHONE,
+                );
+                kit::text(
+                    f,
+                    card.x + 16,
+                    card.y + 152,
+                    cx.fonts.ui,
+                    kit::TEXT,
+                    b"jordan@northwind.example",
+                );
+                kit::centred(
+                    f,
+                    Rect::new(0, 250, 480, 30),
+                    274,
+                    cx.fonts.label,
+                    kit::DIM,
+                    b"ENTER PIN",
+                );
+                Self::dots(f, cx, 286, 2);
+                Self::pad(f, cx, 40, 316, 400, 52);
+            }
+        }
+    }
+
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
     }
 }

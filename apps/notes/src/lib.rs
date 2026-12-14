@@ -3414,6 +3414,24 @@ impl Notes {
 }
 
 impl Program for Notes {
+    /// Kept warm (R779 M5b): a plain opening carries on where it was; a
+    /// new note (Today's) and Settings' YOUR APPS as a fresh opening does
+    /// them (the new note made at the next frame, [`Program::draw`]).
+    fn reopen(&mut self, intent: u8) -> bool {
+        match intent {
+            0 => true,
+            rp_app::INTENT_NEW => {
+                self.page = None;
+                self.start_new = true;
+                true
+            }
+            rp_app::INTENT_SETTINGS => {
+                self.show_settings();
+                true
+            }
+            _ => false,
+        }
+    }
     fn accent(&self) -> Option<rp_app::Argb> {
         Some(rp_app::kit::tint::NOTES)
     }

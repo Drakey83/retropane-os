@@ -84,6 +84,20 @@ used" costs nothing to maintain.
 - **Kill background apps (Android's low-memory killer):** loses user state;
   compressing first keeps it.
 
+## Amendment 2026-12-14: a third tier on a card
+
+On the owner's word ("we should add/enable virtual memory whenever there
+is an SD or CF card available"; ADR-0005's amendment): when compressed RAM
+itself runs short and a card is in, the coldest compressed pages of idle
+apps go to one swap file on it, still compressed, written as a log in
+large sequential runs and faulted back on use. Never the foreground app,
+the shell, sound or a game; CF first, SD only when it's the only card (a
+CF card measured too slow to help, an app back in over about a second,
+falls to SD, logged); a card pulled closes those apps cleanly; the OS is
+sized and tested to multitask on RAM alone, so the card is a boost, never
+a need. Its bring-back time and bytes written a day are logged. Built
+with docs/design/multitasking.md M5 (R788).
+
 ## Consequences
 
 The scheduler must expose per-process last-run times; the page cache must

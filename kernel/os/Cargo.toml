@@ -15,6 +15,7 @@ rp-lz4 = { path = "../../lib/lz4" }
 rp-crypto = { path = "../../lib/crypto" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-cf = { path = "../../drivers/cf" }
 rp-hal-api = { path = "../../hal/api" }
 # `event-sampling`: Game Mode's profile call starts the event sampler
 # (`target/game.rs`); named here, where it is used, so a build of one image

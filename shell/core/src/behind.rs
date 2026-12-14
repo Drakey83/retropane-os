@@ -81,7 +81,7 @@ impl Shell {
         }
         self.behind_asking = false;
         if let Some(pics) = self.app_pics {
-            pics.free_owned(super::PROGRAM_PICS);
+            pics.free_owned(super::warm::warm_owner(rp_app::system::PAGES));
         }
         true
     }
@@ -94,9 +94,15 @@ impl Shell {
         let saved = (self.screen, self.menu_open, self.focus, self.pressed);
         (self.screen, self.menu_open, self.focus, self.pressed) =
             (Screen::Program, false, None, None);
+        // its pictures the ring page's own owner's (M5)
+        let owner = core::mem::replace(
+            &mut self.prog_owner,
+            super::warm::warm_owner(rp_app::system::PAGES),
+        );
         *self.program.borrow_mut() = Some(p);
         let r = f(self);
         self.behind = self.program.borrow_mut().take();
+        self.prog_owner = owner;
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
         Some(r)
     }

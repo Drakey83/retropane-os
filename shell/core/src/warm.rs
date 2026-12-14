@@ -1,0 +1,207 @@
+//! R779 M5 (docs/design/multitasking.md, "Apps: warm, frozen, saved"):
+//! a program left is kept as it was, warm, and opened again where it was.
+//!
+//! Rule 0: Windows Mobile never closed an app (its X only hid it) and ran
+//! out of memory for it; Windows Phone 7.5 kept the last few suspended and
+//! tombstoned the rest; Android and iOS keep processes cached and kill the
+//! least recent under pressure. Ours: every program has a slot of its own
+//! (the image's, M5a), so one left keeps its memory and nothing of it
+//! runs; its pictures stay its own (an owner of its own in the picture
+//! store) unless another program needs the slot, which then marks it. It
+//! is opened again warm only when nothing it saw at its opening has
+//! moved: the same day, its pictures all there, no question of its left
+//! unanswered, no fault, and the opening's intent one it takes
+//! ([`rp_app::Program::reopen`]); then it is told the settings as they
+//! are now. Anything else opens it fresh, as before: a warm opening is
+//! never wrong, only faster (no card read, no layout, no first frame
+//! rebuilt from nothing).
+
+use crate::{PROGRAM_PICS, Shell};
+use rp_app::guard::Guarded;
+
+/// The programs that can be kept (by number): the picture store's warm
+/// owners hold 16.
+pub(crate) const WARM: usize = 16;
+
+/// Program `n`'s owner in the picture store while open or warm.
+pub(crate) const fn warm_owner(n: u8) -> u8 {
+    rp_draw::pics::WARM_OWNERS.start + n
+}
+
+impl Shell {
+    /// Opens app program `n`, `p` fresh from its file ([`Screen::Program`]):
+    /// any warm copy of it let go first.
+    ///
+    /// [`Screen::Program`]: crate::Screen::Program
+    pub fn open_program_n(&mut self, n: u8, p: &'static mut dyn rp_app::Program) {
+        self.drop_warm(n);
+        let g = Guarded::new(p, self.guard);
+        self.open_guarded(Some(n), g);
+    }
+
+    /// Opens program `n` again from [`Self::take_warm`]: where it was.
+    pub fn resume_program(&mut self, n: u8, g: Guarded) {
+        self.open_guarded(Some(n), g);
+    }
+
+    /// Program `n` kept warm, taken to open again with `intent`, if it can
+    /// carry on where it was (see the module); else let go (its pictures
+    /// given back) and `None`: it opens fresh.
+    pub fn take_warm(&mut self, n: u8, intent: u8) -> Option<Guarded> {
+        let (mut g, day) = self.warm.get_mut(usize::from(n))?.take()?;
+        let owner = warm_owner(n);
+        let lost = self.app_pics.is_some_and(|p| p.lost(owner));
+        let ok = !g.fault()
+            && !lost
+            && day == self.today_days()
+            && self.owning_as(owner, || rp_app::Program::reopen(&mut g, intent))
+            && !g.fault();
+        if !ok {
+            if let Some(pics) = self.app_pics {
+                pics.free_owned(owner);
+            }
+            return None;
+        }
+        let s = self.system();
+        let _ = self.owning_as(owner, || rp_app::Program::system(&mut g, &s));
+        (!g.fault()).then_some(g)
+    }
+
+    /// Whether program `n` is kept warm (its slot isn't free).
+    #[must_use]
+    pub fn is_warm(&self, n: u8) -> bool {
+        self.warm.get(usize::from(n)).is_some_and(Option::is_some)
+    }
+
+    /// Program `n`'s warm copy let go, with its pictures (its slot is
+    /// wanted for something else).
+    pub fn drop_warm(&mut self, n: u8) {
+        if let Some(w) = self.warm.get_mut(usize::from(n))
+            && w.take().is_some()
+            && let Some(pics) = self.app_pics
+        {
+            pics.free_owned(warm_owner(n));
+        }
+    }
+
+    /// How many programs are kept warm (for the run log).
+    #[must_use]
+    pub fn warm_count(&self) -> usize {
+        self.warm.iter().flatten().count()
+    }
+
+    /// The open program left: kept warm when it can carry on later (no
+    /// fault, no question of its unanswered), else let go with its
+    /// pictures.
+    pub(crate) fn leave_program(&mut self) {
+        let g = self.program.borrow_mut().take();
+        let owner = core::mem::replace(&mut self.prog_owner, PROGRAM_PICS);
+        let open = self.open_n.take();
+        let Some(g) = g else {
+            return;
+        };
+        match open {
+            Some((n, day)) if !g.fault() && self.prog_held.is_none() && usize::from(n) < WARM => {
+                self.warm[usize::from(n)] = Some((g, day));
+            }
+            _ => {
+                if let Some(pics) = self.app_pics {
+                    pics.free_owned(owner);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use crate::tests::{drawn, shell};
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use rp_app::{Ctx, Event, Frame, Program, Reply};
+    use std::boxed::Box;
+
+    /// Settings told to a [`Counter`] reopened (one test reads it).
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+
+    /// A program that counts its events and takes intents up to `takes`.
+    struct Counter {
+        events: u32,
+        takes: u8,
+    }
+
+    impl Program for Counter {
+        fn title(&self) -> &'static str {
+            "Counter"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+        fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+            self.events += 1;
+            Reply::Nothing
+        }
+        fn reopen(&mut self, intent: u8) -> bool {
+            intent <= self.takes
+        }
+        fn system(&mut self, _s: &rp_app::system::System) -> Reply {
+            TOLD.fetch_add(1, Ordering::Relaxed);
+            Reply::Nothing
+        }
+    }
+
+    fn counter(takes: u8) -> &'static mut Counter {
+        Box::leak(Box::new(Counter { events: 0, takes }))
+    }
+
+    #[test]
+    fn a_program_left_is_kept_warm_and_opens_again_where_it_was() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        s.open_program_n(3, counter(0));
+        assert!(s.program_open());
+        s.go_today();
+        assert!(!s.program_open());
+        assert!(s.is_warm(3), "left, kept");
+        assert_eq!(s.warm_count(), 1);
+        let before = TOLD.load(Ordering::Relaxed);
+        let g = s.take_warm(3, 0).expect("back where it was");
+        assert!(
+            TOLD.load(Ordering::Relaxed) > before,
+            "told the settings now"
+        );
+        assert!(!s.is_warm(3));
+        s.resume_program(3, g);
+        assert!(s.program_open());
+    }
+
+    #[test]
+    fn an_intent_it_doesn_t_take_or_a_new_day_opens_it_fresh() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        s.open_program_n(5, counter(0));
+        s.go_today();
+        assert!(s.is_warm(5));
+        assert!(s.take_warm(5, 7).is_none(), "intent 7 not taken: fresh");
+        assert!(!s.is_warm(5), "and let go");
+        // one that takes intent 7 carries on with it
+        s.open_program_n(5, counter(7));
+        s.go_today();
+        assert!(s.take_warm(5, 7).is_some());
+        // opened fresh while warm: the warm copy goes
+        s.open_program_n(2, counter(0));
+        s.go_today();
+        assert!(s.is_warm(2));
+        s.open_program_n(2, counter(0));
+        assert!(!s.is_warm(2), "the fresh one replaced it");
+        // one app to another: the first kept warm
+        s.open_program_n(4, counter(0));
+        assert!(s.is_warm(2), "2 kept as 4 opened over it");
+        s.go_today();
+        assert!(s.is_warm(4));
+    }
+}

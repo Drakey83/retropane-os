@@ -30,11 +30,17 @@
 //!   deck is the same picture in both, so the eye follows it across.
 
 use super::{
-    Argb, Cmd, Ctx, Frame, Got, Hit, KeyState, MARGIN, Pages, Rect, Station, TEXT, Text, VIEW, W,
-    WIDE, Want, clock_of, join, kit, num,
+    ARM, BAR, BAR_H, BAR_W, DECK, I_MEDIA, I_PICTURES, ICON, MUSIC_ONLY, RING_ONLY, SLEEVE, THUMB,
+    seek_groove, side_half,
+};
+use super::{
+    ARM_NONE, ART, Argb, Cmd, Ctx, FileName, Frame, Got, Hit, Hits, KeyState, MARGIN, Pages,
+    Playing, Rect, STATIONS, Song, Station, TEXT, Text, VIEW, W, WIDE, Want, clock_of, join, kit,
+    num,
 };
 use crate::{Ask, Event, FILES, Key, Pic, Thumb};
 use rp_app::kit::DIM;
+use rp_app::{radio, turn};
 
 /// The app's tabs, along the foot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +92,52 @@ pub struct LibSong {
     pub track: u8,
     pub secs: u16,
     pub genre: u8,
+}
+
+/// What a touch or the D-pad can act on in the Music app (R787c: its own
+/// type, the ring's pages' `Hit::Music`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// Music, Videos: the player's keys (0 back, 1 play or pause, 2 next).
+    Player(u8),
+    /// Music: the record, which opens the full-screen app (R756).
+    Full,
+    /// The app's foot tab `n`.
+    Tab(u8),
+    /// The deck's seek bar.
+    Seek,
+    /// Shuffle on or off.
+    Shuffle,
+    /// Repeat off, all, one.
+    Repeat,
+    /// Up Next's song `n` (a song number).
+    Queue(u8),
+    /// A list's song `n` (a song number): the list plays from it.
+    Song(u8),
+    /// Album `n` (the library's number).
+    Album(u8),
+    /// Artist `n` (the library's number).
+    Artist(u8),
+    /// A genre in Genres (R763).
+    Genre(u8),
+    /// Songs' search field (R763).
+    Search,
+    /// A playlist in Songs' Playlists (R763).
+    Playlist(u8),
+    /// The letter rail's letter.
+    Letter(u8),
+    /// An album's or an artist's Play.
+    PlayAll,
+    /// An album's or an artist's Shuffle.
+    ShuffleAll,
+    /// Now Playing's volume slider (R764).
+    Volume,
+    /// Open URL's line, typed again (R763).
+    Url,
+    /// Open URL's station `k` of the history.
+    Station(u8),
+    /// The station card's keys: 0 pause or play, 1 stop.
+    Radio(u8),
 }
 
 impl LibSong {
@@ -455,39 +507,29 @@ impl Pages {
     /// Whether the full-screen app is open (or opening, or closing).
     #[must_use]
     pub fn music_app(&self) -> Option<Tab> {
-        self.app()
+        self.m.app()
     }
+}
 
-    /// The next album cover to read: an album the last frame drew without
-    /// its own (not one found to have none), into a free slot or one whose
-    /// album is off the screen; a read under way goes on first.
-    pub(crate) fn sleeve_ask(&self) -> Option<Ask> {
-        if let Some(k) = self.sleeving {
-            return Some(Ask::Sleeve(k, self.sleeve_of[usize::from(k)]));
-        }
-        let al = self.shown.iter().copied().find(|&al| al != u8::MAX)?;
-        let k = self.sleeves.iter().position(|t| *t == Thumb::No)?;
-        Some(Ask::Sleeve(k as u8, al))
-    }
-
+impl<H: Host> View<'_, H> {
     /// After a piece of slot `k`'s cover (album `al`): the read done (or
     /// failed: the album has none, and its made sleeve stays).
     pub(crate) fn sleeve_read(&mut self, k: u8, al: u8) {
         if self.started {
             return;
         }
-        self.sleeving = None;
+        self.m.sleeving = None;
         let k = usize::from(k);
-        if self.sleeves[k] == Thumb::Failed {
-            self.bare[usize::from(al / 32)] |= 1 << (al % 32);
-            (self.sleeves[k], self.sleeve_of[k]) = (Thumb::No, u8::MAX);
+        if self.m.sleeves[k] == Thumb::Failed {
+            self.m.bare[usize::from(al / 32)] |= 1 << (al % 32);
+            (self.m.sleeves[k], self.m.sleeve_of[k]) = (Thumb::No, u8::MAX);
         }
     }
 
     /// Album `al`'s cover, if read.
     fn sleeve_pic(&self, al: u8) -> Option<Pic> {
-        let k = self.sleeve_of.iter().position(|&a| a == al)?;
-        match self.sleeves[k] {
+        let k = self.m.sleeve_of.iter().position(|&a| a == al)?;
+        match self.m.sleeves[k] {
             Thumb::Made(p) if p.h == kit::MUSIC_ALBUM => Some(p),
             _ => None,
         }
@@ -501,19 +543,20 @@ impl Pages {
 
     /// Before a frame of covers: none wanted yet.
     fn sleeves_begin(&mut self) {
-        self.shown = [u8::MAX; SLEEVES];
+        self.m.shown = [u8::MAX; SLEEVES];
     }
 
     /// Album `al` drawn without its cover: wanted, unless it has none.
     fn sleeve_wanted(&mut self, al: u8) {
-        if self.bare[usize::from(al / 32)] & (1 << (al % 32)) != 0
+        if self.m.bare[usize::from(al / 32)] & (1 << (al % 32)) != 0
             || self
+                .m
                 .sleeving
-                .is_some_and(|k| self.sleeve_of[usize::from(k)] == al)
+                .is_some_and(|k| self.m.sleeve_of[usize::from(k)] == al)
         {
             return;
         }
-        if let Some(w) = self.shown.iter_mut().find(|w| **w == u8::MAX) {
+        if let Some(w) = self.m.shown.iter_mut().find(|w| **w == u8::MAX) {
             *w = al;
         }
     }
@@ -521,20 +564,20 @@ impl Pages {
     /// After a frame: while covers are wanted and no slot is free, the
     /// slots of albums off the screen given back (their pictures freed).
     fn sleeves_end(&mut self, cx: &Ctx, drawn: &[u8]) {
-        let wanted = self.shown.iter().filter(|&&w| w != u8::MAX).count();
-        let mut free = self.sleeves.iter().filter(|t| **t == Thumb::No).count();
+        let wanted = self.m.shown.iter().filter(|&&w| w != u8::MAX).count();
+        let mut free = self.m.sleeves.iter().filter(|t| **t == Thumb::No).count();
         for k in 0..SLEEVES {
             if free >= wanted {
                 break;
             }
-            let al = self.sleeve_of[k];
-            if self.sleeving == Some(k as u8) || al == u8::MAX || drawn.contains(&al) {
+            let al = self.m.sleeve_of[k];
+            if self.m.sleeving == Some(k as u8) || al == u8::MAX || drawn.contains(&al) {
                 continue;
             }
-            if let (Thumb::Made(p), Some(pics)) = (self.sleeves[k], cx.pics) {
+            if let (Thumb::Made(p), Some(pics)) = (self.m.sleeves[k], cx.pics) {
                 pics.free(p);
             }
-            (self.sleeves[k], self.sleeve_of[k]) = (Thumb::No, u8::MAX);
+            (self.m.sleeves[k], self.m.sleeve_of[k]) = (Thumb::No, u8::MAX);
             free += 1;
         }
     }
@@ -542,67 +585,112 @@ impl Pages {
     /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
     /// lines) and the player's answer `player` (previews, the PC's
     /// compose tests).
-    pub fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
-        self.lib.add(0, library);
-        self.playing = super::playing_of(player);
-        let (n, at) = super::queue_of(player, &mut self.queue);
-        (self.qlen, self.qat) = (n, at);
+    pub(crate) fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
+        self.m.lib.add(0, library);
+        self.m.playing = super::playing_of(player);
+        let (n, at) = super::queue_of(player, &mut self.m.queue);
+        (self.m.qlen, self.m.qat) = (n, at);
         if let Some(m) = super::modes_of(player) {
-            self.modes = m;
+            self.m.modes = m;
         }
-        self.app = Some(t);
-        (self.detail, self.opening) = (None, None);
-        self.list.top();
+        self.m.app = Some(t);
+        (self.m.detail, self.m.opening) = (None, None);
+        self.s.list.top();
     }
 
     /// The app shown on the page of the album named `album` (previews).
-    pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
+    pub(crate) fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
         self.show_music_app(Tab::Albums, library, player);
-        let na = usize::from(self.lib.na);
-        if let Some(k) = self.lib.albums[..na]
+        let na = usize::from(self.m.lib.na);
+        if let Some(k) = self.m.lib.albums[..na]
             .iter()
             .position(|g| g.name.get() == album)
         {
-            self.detail = Some(Detail::Album(k as u8));
+            self.m.detail = Some(Detail::Album(k as u8));
         }
+    }
+
+    /// Songs with the card's playlists in their group at its top, named
+    /// by `names` (`CARDFILES pls`'s lines: `k|name`) (previews, R770).
+    pub(crate) fn show_music_playlists(&mut self, library: &[u8], player: &[u8], names: &[u8]) {
+        self.show_music_app(Tab::Songs, library, player);
+        self.m.npls = 0;
+        for line in names.split(|&c| c == b'\n') {
+            if let Some(bar) = line.iter().position(|&c| c == b'|')
+                && usize::from(self.m.npls) < PLS
+            {
+                self.m.pls[usize::from(self.m.npls)] = super::FileName::of(&line[bar + 1..]);
+                self.m.npls += 1;
+            }
+        }
+        self.m.pls_got = super::Got::Yes;
+    }
+
+    /// Now Playing with Up Next's row `k` held: its menu open (previews,
+    /// R770: Move up and Move down).
+    pub(crate) fn show_music_queue_menu(&mut self, library: &[u8], player: &[u8], k: u8) {
+        self.show_music_app(Tab::Now, library, player);
+        // the menu's sheet is the program's (Music alone), as the device
+        // opens it
+        self.m.alone = true;
+        self.m.mtarget = Some(Target::Queue(k));
+        self.m.menu.open();
+    }
+
+    /// Now Playing while a station plays: the player's answer `player`
+    /// with its `R` line (previews, R772).
+    pub(crate) fn show_music_station(&mut self, player: &[u8]) {
+        self.show_music_app(Tab::Now, b"", player);
+        // a station is no card song (the player's 255)
+        self.m.playing = None;
+        self.m.station = super::station_of(player);
+    }
+
+    /// Open URL's page with `history` kept (previews, R772).
+    pub(crate) fn show_music_open_url(&mut self, history: &[&[u8]]) {
+        self.show_music_app(Tab::Now, b"", b"");
+        for (k, h) in history.iter().take(super::STATIONS).enumerate() {
+            self.m.stations[k] = super::Text::of(h);
+        }
+        self.m.detail = Some(Detail::Radio);
     }
 
     /// The app opened from the record (the D-pad's Enter on it, a tap).
     pub(crate) fn open_app(&mut self, ms: u32) {
-        if self.app().is_none() {
-            self.app = Some(Tab::Now);
-            self.detail = None;
-            self.opening = Some((ms, false));
-            self.list.top();
-            self.fsel = None;
+        if self.m.app().is_none() {
+            self.m.app = Some(Tab::Now);
+            self.m.detail = None;
+            self.m.opening = Some((ms, false));
+            self.s.list.top();
+            self.s.fsel = None;
         }
     }
 
     /// Back: a list opened from Albums or Artists to its tab; a library
     /// tab to Now Playing; Now Playing closes the app into the page.
     pub(crate) fn app_back(&mut self, ms: u32) {
-        if self.detail.take().is_some() {
-            self.list.top();
-        } else if self.app().is_some_and(|t| t != Tab::Now) {
+        if self.m.detail.take().is_some() {
+            self.s.list.top();
+        } else if self.m.app().is_some_and(|t| t != Tab::Now) {
             self.app_tab(Tab::Now);
-        } else if self.app().is_some() && self.opening.is_none() {
-            self.opening = Some((ms, true));
+        } else if self.m.app().is_some() && self.m.opening.is_none() {
+            self.m.opening = Some((ms, true));
         }
-        self.fsel = None;
+        self.s.fsel = None;
     }
 
     pub(crate) fn app_tab(&mut self, t: Tab) {
-        if self.app() != Some(t) || self.detail.is_some() {
-            self.app = Some(t);
-            self.detail = None;
-            self.list.top();
-            self.fsel = None;
+        if self.m.app() != Some(t) || self.m.detail.is_some() {
+            self.m.app = Some(t);
+            self.m.detail = None;
+            self.s.list.top();
+            self.s.fsel = None;
         }
     }
 
     /// The tab beside this one (`by` -1 or 1), past either end nothing.
     pub(crate) fn app_turn(&mut self, by: i8) -> bool {
-        let Some(t) = self.app() else { return false };
+        let Some(t) = self.m.app() else { return false };
         let k = TABS.iter().position(|&x| x == t).unwrap_or(0) as i8 + by;
         match TABS.get(k as usize).filter(|_| k >= 0) {
             Some(&t) => {
@@ -616,7 +704,7 @@ impl Pages {
     /// How far the opening (or closing) is, 0-1024 (1024: the app whole),
     /// smoothstep from rest; `None` when it isn't moving.
     pub(crate) fn opened_part(&self, ms: u32) -> Option<u32> {
-        let (t0, closing) = self.opening?;
+        let (t0, closing) = self.m.opening?;
         let t = ms.wrapping_sub(t0).min(OPEN_MS) * 1024 / OPEN_MS;
         let s = t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
         Some(if closing { 1024 - s } else { s })
@@ -624,17 +712,17 @@ impl Pages {
 
     /// The opening's or closing's end: the app whole, or the page again.
     pub(crate) fn settle_opening(&mut self, ms: u32) -> bool {
-        let Some((t0, closing)) = self.opening else {
+        let Some((t0, closing)) = self.m.opening else {
             return false;
         };
         if ms.wrapping_sub(t0) < OPEN_MS {
             return true;
         }
-        self.opening = None;
+        self.m.opening = None;
         if closing {
-            self.app = None;
-            self.detail = None;
-            self.list.top();
+            self.m.app = None;
+            self.m.detail = None;
+            self.s.list.top();
         }
         true
     }
@@ -655,49 +743,13 @@ impl Pages {
         )
     }
 
-    /// The softkeys while the app is open: Back (named for where it goes)
-    /// and the other half of the app.
-    pub(crate) fn app_softkeys(&self) -> (&'static str, &'static str) {
-        let left = match (self.detail, self.app()) {
-            (Some(Detail::Album(_)), _) => "Albums",
-            (Some(Detail::Artist(_)), _) => "Artists",
-            (Some(Detail::Genre(_)), _) => "Genres",
-            (Some(Detail::Playlist(_)), _) => "Songs",
-            (Some(Detail::Radio), _) => "Now Playing",
-            (None, Some(Tab::Now)) => "Back",
-            _ => "Now Playing",
-        };
-        let right = match (self.detail, self.app_next_tab()) {
-            (Some(_), _) | (None, Tab::Now) => "Now Playing",
-            (None, Tab::Songs) => "Songs",
-            (None, Tab::Albums) => "Albums",
-            (None, Tab::Artists) => "Artists",
-            (None, Tab::Genres) => "Genres",
-        };
-        (left, right)
-    }
-
-    /// The right softkey's tab: Now Playing to Songs, the library's tabs
-    /// round each other (Songs, Albums, Artists); from an album's or an
-    /// artist's list, Now Playing.
-    pub(crate) fn app_next_tab(&self) -> Tab {
-        match (self.detail, self.app()) {
-            (Some(_), _) => Tab::Now,
-            (None, Some(Tab::Now)) => Tab::Songs,
-            (None, Some(Tab::Songs)) => Tab::Albums,
-            (None, Some(Tab::Albums)) => Tab::Artists,
-            (None, Some(Tab::Artists)) => Tab::Genres,
-            (None, _) => Tab::Songs,
-        }
-    }
-
     /// The app's line under its name.
     pub(crate) fn app_summary(&self, out: &mut Text<48>) {
         let mut b = [0u8; 48];
         let mut d = [0u8; 4];
         let mut e = [0u8; 4];
-        let lib = &self.lib;
-        let k = match (self.detail, self.app()) {
+        let lib = &self.m.lib;
+        let k = match (self.m.detail, self.m.app()) {
             (Some(Detail::Album(a)), _) => {
                 let g = &lib.albums[usize::from(a)];
                 join(
@@ -721,14 +773,14 @@ impl Pages {
                 )
             }
             (Some(Detail::Radio), _) => join(&mut b, &[b"Internet radio over Wi-Fi"]),
-            (Some(Detail::Playlist(_)), _) if self.pls_read != Got::Yes => {
+            (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
             }
             (Some(Detail::Playlist(_)), _) => join(
                 &mut b,
                 &[
-                    num(usize::from(self.pls_n), &mut d),
-                    plural(self.pls_n, b" song", b" songs"),
+                    num(usize::from(self.m.pls_n), &mut d),
+                    plural(self.m.pls_n, b" song", b" songs"),
                 ],
             ),
             (Some(Detail::Genre(g)), _) => {
@@ -743,10 +795,10 @@ impl Pages {
                     ],
                 )
             }
-            (None, Some(Tab::Now)) if self.playing.is_none() && self.station.is_some() => {
+            (None, Some(Tab::Now)) if self.m.playing.is_none() && self.m.station.is_some() => {
                 join(&mut b, &[b"Internet radio"])
             }
-            (None, Some(Tab::Now)) => match self.playing {
+            (None, Some(Tab::Now)) => match self.m.playing {
                 Some(p) => join(
                     &mut b,
                     &[
@@ -755,9 +807,9 @@ impl Pages {
                         } else {
                             b"Playing "
                         },
-                        num(usize::from(self.qat) + 1, &mut d),
+                        num(usize::from(self.m.qat) + 1, &mut d),
                         b" of ",
-                        num(usize::from(self.qlen.max(1)), &mut e),
+                        num(usize::from(self.m.qlen.max(1)), &mut e),
                     ],
                 ),
                 None => join(&mut b, &[b"Nothing playing"]),
@@ -800,7 +852,7 @@ impl Pages {
     /// page drew under it is covered), its band, the tab's page in the
     /// scrolling window, the foot tabs. Returns the page's height.
     pub(crate) fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
-        let tab = self.app().unwrap_or(Tab::Now);
+        let tab = self.m.app().unwrap_or(Tab::Now);
         // black glass (A2, the owner's pick): the wallpaper dimmed
         f.push(Cmd::Fill {
             r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
@@ -808,11 +860,11 @@ impl Pages {
         });
         self.app_band(f, cx);
         self.sleeves_begin();
-        self.spots.clear();
-        self.rail.clear();
-        let outer = self.list.window(f, VIEW);
-        let top = i32::from(VIEW.y) - self.list.offset();
-        let tall = match (self.detail, tab) {
+        self.s.spots.clear();
+        self.m.rail.clear();
+        let outer = self.s.list.window(f, VIEW);
+        let top = i32::from(VIEW.y) - self.s.list.offset();
+        let tall = match (self.m.detail, tab) {
             (Some(d), _) => self.detail_page(f, cx, d),
             (None, Tab::Now) => self.now_page(f, cx, top),
             (None, Tab::Songs) => self.songs_page(f, cx, top),
@@ -822,7 +874,7 @@ impl Pages {
         };
         f.push(Cmd::Clip { r: outer });
         // the letters only over the whole list (a search's matches are few)
-        if tab == Tab::Songs && self.detail.is_none() && self.query_n == 0 {
+        if tab == Tab::Songs && self.m.detail.is_none() && self.m.query_n == 0 {
             self.letter_rail(f, cx);
         }
         // the foot tabs on their own black glass (fixed on the screen, in
@@ -831,12 +883,13 @@ impl Pages {
             r: kit::FOOT,
             color: 0x9000_0000,
         });
-        self.dots.clear();
+        self.s.dots.clear();
         let on = TABS.iter().position(|&x| x == tab).unwrap_or(0);
         kit::foot_tabs(f, cx, &TAB_WORDS, on, kit::tint::NOTES);
         for k in 0..TABS.len() {
-            self.dots
-                .add(kit::foot_tab(TABS.len(), k), Hit::Tab(k as u8));
+            self.s
+                .dots
+                .add(kit::foot_tab(TABS.len(), k), H::of(Target::Tab(k as u8)));
         }
         tall
     }
@@ -846,11 +899,11 @@ impl Pages {
     pub(crate) fn app_band(&self, f: &mut Frame, cx: &Ctx) {
         let mut sum = Text::<48>::EMPTY;
         self.app_summary(&mut sum);
-        let title: &[u8] = match self.detail {
-            Some(Detail::Album(a)) => self.lib.albums[usize::from(a)].name.get(),
-            Some(Detail::Artist(a)) => self.lib.artists[usize::from(a)].name.get(),
-            Some(Detail::Genre(g)) => self.lib.genres[usize::from(g)].name.get(),
-            Some(Detail::Playlist(k)) => playlist_title(self.pls[usize::from(k)].get()),
+        let title: &[u8] = match self.m.detail {
+            Some(Detail::Album(a)) => self.m.lib.albums[usize::from(a)].name.get(),
+            Some(Detail::Artist(a)) => self.m.lib.artists[usize::from(a)].name.get(),
+            Some(Detail::Genre(g)) => self.m.lib.genres[usize::from(g)].name.get(),
+            Some(Detail::Playlist(k)) => playlist_title(self.m.pls[usize::from(k)].get()),
             Some(Detail::Radio) => b"Open URL",
             None => b"Music",
         };
@@ -864,11 +917,11 @@ impl Pages {
     /// the seek bar, the orbs), shuffle and repeat, and what plays next.
     fn now_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // R763: a station in the deck's place while one is up
-        if let (None, Some(s)) = (self.playing, self.station) {
+        if let (None, Some(s)) = (self.m.playing, self.m.station) {
             return self.station_card(f, cx, top, s);
         }
-        let playing = self.playing;
-        let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
+        let playing = self.m.playing;
+        let said = playing.and_then(|p| Some(self.m.song).filter(|s| s.n == Some(p.n)));
         // the black-glass deck, or the plain card on an old card
         let y = if self.deck_failed() {
             self.plain_card(f, cx, top, playing, said, false);
@@ -878,7 +931,7 @@ impl Pages {
             super::DECK + 10
         };
         let kw = (WIDE - 8) / 2;
-        let (shuffle, repeat) = self.modes;
+        let (shuffle, repeat) = self.m.modes;
         let sw: &[u8] = if shuffle {
             b"SHUFFLE ON"
         } else {
@@ -894,7 +947,7 @@ impl Pages {
             cx,
             Rect::new(MARGIN, y, kw, 44),
             sw,
-            Hit::Shuffle,
+            H::of(Target::Shuffle),
             shuffle,
         );
         self.mode_key(
@@ -902,16 +955,16 @@ impl Pages {
             cx,
             Rect::new(MARGIN + kw + 8, y, kw, 44),
             rw,
-            Hit::Repeat,
+            H::of(Target::Repeat),
             repeat != 0,
         );
         let mut y = self.volume_row(f, cx, top, y + 52);
         // why the last song would not play (Windows Media Player's Error
         // details: there a dialog box, here a line where it is seen)
-        if let Some(why) = &self.failed {
+        if let Some(why) = &self.m.failed {
             let mut line = [0u8; 72];
             let k = super::join(&mut line, &[b"Couldn't play: ", why.get()]);
-            Self::fitted(
+            Pages::fitted(
                 f,
                 top,
                 MARGIN + 4,
@@ -923,11 +976,11 @@ impl Pages {
             );
             y += 28;
         }
-        Self::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
-        let after = usize::from(self.qat) + 1;
-        let left = usize::from(self.qlen).saturating_sub(after);
+        Pages::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
+        let after = usize::from(self.m.qat) + 1;
+        let left = usize::from(self.m.qlen).saturating_sub(after);
         if left == 0 {
-            Self::text(
+            Pages::text(
                 f,
                 top,
                 MARGIN + 4,
@@ -945,19 +998,19 @@ impl Pages {
             return y + 72;
         }
         let g = Rect::new(MARGIN, y + 24, WIDE, left as u16 * ROW + 8);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         for k in 0..left {
-            let s = self.queue[after + k];
+            let s = self.m.queue[after + k];
             let row = Rect::new(g.x, g.y + 4 + k as u16 * ROW, g.w, ROW);
-            self.song_row(f, cx, row, s, Hit::Queue(s), false);
+            self.song_row(f, cx, row, s, H::of(Target::Queue(s)), false);
         }
         g.bottom() + 8
     }
 
-    fn mode_key(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], h: Hit, on: bool) {
-        self.spot_at(r, h);
-        if let Some(s) = self.screen(r) {
-            let st = match self.state(h) {
+    fn mode_key(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], h: H, on: bool) {
+        self.s.spot_at(r, h);
+        if let Some(s) = self.s.screen(r) {
+            let st = match self.s.state(h) {
                 KeyState::Rest if on => KeyState::On,
                 st => st,
             };
@@ -971,14 +1024,14 @@ impl Pages {
     /// A song's row: its title, its artist under it, its length at the
     /// right; the one playing lit. Only drawn (and only a target) when it
     /// is near the window, so a list of 250 costs what the screen shows.
-    fn song_row(&mut self, f: &mut Frame, cx: &Ctx, row: Rect, s: u8, h: Hit, track: bool) {
+    fn song_row(&mut self, f: &mut Frame, cx: &Ctx, row: Rect, s: u8, h: H, track: bool) {
         if !self.near(row) {
             return;
         }
-        self.spot_at(row, h);
-        let Some(r) = self.screen(row) else { return };
-        let playing = self.playing.is_some_and(|p| p.n == s);
-        let st = self.state(h);
+        self.s.spot_at(row, h);
+        let Some(r) = self.s.screen(row) else { return };
+        let playing = self.m.playing.is_some_and(|p| p.n == s);
+        let st = self.s.state(h);
         if st != KeyState::Rest || playing {
             kit::key(
                 f,
@@ -994,7 +1047,7 @@ impl Pages {
         if r.h != row.h {
             return;
         }
-        let song = (s < self.lib.n).then(|| &self.lib.songs[usize::from(s)]);
+        let song = (s < self.m.lib.n).then(|| &self.m.lib.songs[usize::from(s)]);
         let lead = if track { 30 } else { 0 };
         let mut time = [0u8; 12];
         let tn = song.map_or(0, |x| {
@@ -1009,7 +1062,7 @@ impl Pages {
             _ => self.files[0].name(usize::from(s)),
         };
         let artist = song.map_or(&b""[..], |x| {
-            self.lib.artists[usize::from(x.artist)].name.get()
+            self.m.lib.artists[usize::from(x.artist)].name.get()
         });
         if track && let Some(x) = song.filter(|x| x.track > 0) {
             let mut d = [0u8; 4];
@@ -1037,7 +1090,7 @@ impl Pages {
     /// Whether content rect `r` is within two rows of the window (drawn
     /// and kept as a target; the rest of a long list isn't).
     fn near(&self, r: Rect) -> bool {
-        let off = self.list.offset();
+        let off = self.s.list.offset();
         let y = i32::from(r.y);
         y + i32::from(r.h) > off - 2 * i32::from(ROW)
             && y < off + i32::from(VIEW.h) + 2 * i32::from(ROW)
@@ -1048,36 +1101,38 @@ impl Pages {
     /// goes to Now Playing.
     fn mini_player(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // clear of the letters down the side in Songs
-        let w = if self.app() == Some(Tab::Songs) && self.detail.is_none() {
+        let w = if self.m.app() == Some(Tab::Songs) && self.m.detail.is_none() {
             WIDE - RAIL_W - 4
         } else {
             WIDE
         };
         let r = Rect::new(MARGIN, 0, w, MINI_H);
-        self.panel(f, cx, r);
-        self.spot_at(Rect::new(r.x, r.y, r.w - 152, r.h), Hit::Tab(0));
-        if let (Some((pic, _)), Ok(y)) = (self.label, i16::try_from(top + 6)) {
+        self.s.panel(f, cx, r);
+        self.s
+            .spot_at(Rect::new(r.x, r.y, r.w - 152, r.h), H::of(Target::Tab(0)));
+        if let (Some((pic, _)), Ok(y)) = (self.m.label, i16::try_from(top + 6)) {
             f.push(Cmd::Pic { x: r.x + 8, y, pic });
-        } else if let Some(s) = self.screen(Rect::new(r.x + 12, r.y + 10, 56, 56)) {
+        } else if let Some(s) = self.s.screen(Rect::new(r.x + 12, r.y + 10, 56, 56)) {
             kit::round_rect(f, cx, s, kit::alpha(0xFF10_1418, 0xE0));
         }
-        let (title, artist) = match self.playing {
+        let (title, artist) = match self.m.playing {
             Some(p) => {
                 let s = self
+                    .m
                     .lib
                     .songs
                     .get(usize::from(p.n))
-                    .filter(|_| p.n < self.lib.n);
+                    .filter(|_| p.n < self.m.lib.n);
                 (
                     s.map_or(self.files[0].name(usize::from(p.n)), |s| s.title.get()),
                     s.map_or(&b""[..], |s| {
-                        self.lib.artists[usize::from(s.artist)].name.get()
+                        self.m.lib.artists[usize::from(s.artist)].name.get()
                     }),
                 )
             }
             None => (&b"Nothing playing"[..], &b""[..]),
         };
-        Self::fitted(
+        Pages::fitted(
             f,
             top,
             r.x + 84,
@@ -1087,7 +1142,7 @@ impl Pages {
             title,
             r.w - 84 - 156,
         );
-        Self::fitted(
+        Pages::fitted(
             f,
             top,
             r.x + 84,
@@ -1097,24 +1152,24 @@ impl Pages {
             artist,
             r.w - 84 - 156,
         );
-        let go: &[u8] = if self.playing.is_some_and(|p| !p.held) {
+        let go: &[u8] = if self.m.playing.is_some_and(|p| !p.held) {
             b"PAUSE"
         } else {
             b"PLAY"
         };
-        self.word_key(
+        self.s.word_key(
             f,
             cx,
             Rect::new(r.right() - 148, r.y + 16, 72, 44),
             go,
-            Hit::Player(1),
+            H::of(Target::Player(1)),
         );
-        self.word_key(
+        self.s.word_key(
             f,
             cx,
             Rect::new(r.right() - 72, r.y + 16, 64, 44),
             b"NEXT",
-            Hit::Player(2),
+            H::of(Target::Player(2)),
         );
         MINI_H + 8
     }
@@ -1124,36 +1179,36 @@ impl Pages {
     /// compose however many groups the screen shows).
     fn songs_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let y0 = self.mini_player(f, cx, top);
-        if self.lib.got != Got::Yes {
+        if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, y0);
         }
         // the search (R763: today's players find a song by typing; Windows
         // Mobile had only its lists): its field, then the songs whose title,
         // artist, album or genre holds what is typed
         let field = Rect::new(MARGIN, y0, WIDE, 44);
-        let qcopy = self.query;
-        let q = &qcopy[..self.query_n];
+        let qcopy = self.m.query;
+        let q = &qcopy[..self.m.query_n];
         let mut shown = [0u8; 64];
         let words: &[u8] = if q.is_empty() {
             b"Search songs, artists, albums"
         } else {
-            let k = super::join(&mut shown, &[q, if self.searching { b"_" } else { b"" }]);
+            let k = super::join(&mut shown, &[q, if self.m.searching { b"_" } else { b"" }]);
             &shown[..k]
         };
-        self.spot_at(field, Hit::Search);
-        if let Some(s) = self.screen(field) {
+        self.s.spot_at(field, H::of(Target::Search));
+        if let Some(s) = self.s.screen(field) {
             kit::key(
                 f,
                 cx,
                 s,
-                if self.searching {
+                if self.m.searching {
                     KeyState::On
                 } else {
-                    self.state(Hit::Search)
+                    self.s.state(H::of(Target::Search))
                 },
             );
         }
-        Self::fitted(
+        Pages::fitted(
             f,
             top,
             field.x + 14,
@@ -1172,9 +1227,9 @@ impl Pages {
             let mut found = [0u8; FILES];
             let n = self.searched(&mut found);
             let g = Rect::new(MARGIN, y0, WIDE, n as u16 * ROW + 8);
-            self.panel(f, cx, g);
+            self.s.panel(f, cx, g);
             if n == 0 {
-                Self::text(
+                Pages::text(
                     f,
                     top,
                     g.x + 14,
@@ -1187,17 +1242,17 @@ impl Pages {
             }
             for (i, &s) in found[..n].iter().enumerate() {
                 let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
-                self.song_row(f, cx, row, s, Hit::Song(s), false);
+                self.song_row(f, cx, row, s, H::of(Target::Song(s)), false);
             }
             return g.bottom() + 8;
         }
         // the card's playlists first (Windows Media Player's My Playlists)
         let mut y0 = y0;
-        if self.npls > 0 {
-            let n = usize::from(self.npls);
+        if self.m.npls > 0 {
+            let n = usize::from(self.m.npls);
             let g = Rect::new(MARGIN, y0, WIDE - RAIL_W - 4, HEAD + n as u16 * ROW + 8);
-            self.panel(f, cx, g);
-            Self::text(
+            self.s.panel(f, cx, g);
+            Pages::text(
                 f,
                 top,
                 g.x + 14,
@@ -1211,15 +1266,17 @@ impl Pages {
                 if !self.near(row) {
                     continue;
                 }
-                let h = Hit::Playlist(k as u8);
-                self.spot_at(row, h);
-                let Some(r) = self.screen(row) else { continue };
-                let st = self.state(h);
+                let h = H::of(Target::Playlist(k as u8));
+                self.s.spot_at(row, h);
+                let Some(r) = self.s.screen(row) else {
+                    continue;
+                };
+                let st = self.s.state(h);
                 if st != KeyState::Rest {
                     kit::key(f, cx, r, st);
                 }
                 if r.h == row.h {
-                    let name = playlist_title(self.pls[k].get());
+                    let name = playlist_title(self.m.pls[k].get());
                     kit::row_words(f, cx, r, 0, name, b"Playlist", b"", DIM);
                 }
             }
@@ -1228,17 +1285,24 @@ impl Pages {
         let wide = WIDE - RAIL_W - 4;
         let tall = self.songs_tall();
         let g = Rect::new(MARGIN, y0, wide, tall);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         let mut y = g.y + 4;
         let mut k = 0;
-        let n = usize::from(self.lib.n);
+        let n = usize::from(self.m.lib.n);
         while k < n {
             let (letter, end) = self.group_at(k);
-            Self::text(f, top, g.x + 14, y + 20, cx.fonts.label, DIM, &[letter]);
+            Pages::text(f, top, g.x + 14, y + 20, cx.fonts.label, DIM, &[letter]);
             y += HEAD;
             for j in k..end {
-                let s = self.lib.by_title[j];
-                self.song_row(f, cx, Rect::new(g.x, y, g.w, ROW), s, Hit::Song(s), false);
+                let s = self.m.lib.by_title[j];
+                self.song_row(
+                    f,
+                    cx,
+                    Rect::new(g.x, y, g.w, ROW),
+                    s,
+                    H::of(Target::Song(s)),
+                    false,
+                );
                 y += ROW;
             }
             k = end;
@@ -1248,33 +1312,33 @@ impl Pages {
 
     /// The opened playlist's songs (none until the card's answer).
     fn playlist_songs(&self, out: &mut [u8; FILES]) -> usize {
-        if self.pls_read != Got::Yes {
+        if self.m.pls_read != Got::Yes {
             return 0;
         }
-        let n = usize::from(self.pls_n);
-        out[..n].copy_from_slice(&self.pls_songs[..n]);
+        let n = usize::from(self.m.pls_n);
+        out[..n].copy_from_slice(&self.m.pls_songs[..n]);
         n
     }
 
     /// The songs (by title) matching the search: its words in the title,
     /// the artist, the album or the genre, case ignored; how many.
     pub(crate) fn searched(&self, out: &mut [u8; FILES]) -> usize {
-        let q = &self.query[..self.query_n];
+        let q = &self.m.query[..self.m.query_n];
         let holds = |hay: &[u8]| {
             !q.is_empty()
                 && hay.len() >= q.len()
                 && hay.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
         };
         let mut n = 0;
-        for &s in &self.lib.by_title[..usize::from(self.lib.n)] {
-            let x = &self.lib.songs[usize::from(s)];
+        for &s in &self.m.lib.by_title[..usize::from(self.m.lib.n)] {
+            let x = &self.m.lib.songs[usize::from(s)];
             fn name(g: &[Group], k: u8) -> &[u8] {
                 g.get(usize::from(k)).map_or(&b""[..], |g| g.name.get())
             }
             if holds(x.title.get())
-                || holds(name(&self.lib.artists, x.artist))
-                || holds(name(&self.lib.albums, x.album))
-                || holds(name(&self.lib.genres, x.genre))
+                || holds(name(&self.m.lib.artists, x.artist))
+                || holds(name(&self.m.lib.albums, x.album))
+                || holds(name(&self.m.lib.genres, x.genre))
             {
                 out[n] = s;
                 n += 1;
@@ -1285,10 +1349,10 @@ impl Pages {
 
     /// The letter of song `k` of the title order, and where its group ends.
     fn group_at(&self, k: usize) -> (u8, usize) {
-        let n = usize::from(self.lib.n);
+        let n = usize::from(self.m.lib.n);
         let letter_of = |j: usize| {
             Library::letter(
-                self.lib.songs[usize::from(self.lib.by_title[j])]
+                self.m.lib.songs[usize::from(self.m.lib.by_title[j])]
                     .title
                     .get(),
             )
@@ -1304,7 +1368,7 @@ impl Pages {
     /// The Songs list's height: its groups' letters and rows.
     fn songs_tall(&self) -> u16 {
         let (mut h, mut k) = (8u16, 0);
-        while k < usize::from(self.lib.n) {
+        while k < usize::from(self.m.lib.n) {
             let (_, end) = self.group_at(k);
             h += HEAD + (end - k) as u16 * ROW;
             k = end;
@@ -1319,7 +1383,7 @@ impl Pages {
         let rank = |c: u8| if c == b'#' { 26 } else { c.wrapping_sub(b'A') };
         let mut y = MINI_H + 8 + 4;
         let mut k = 0;
-        while k < usize::from(self.lib.n) {
+        while k < usize::from(self.m.lib.n) {
             let (l, end) = self.group_at(k);
             if rank(l) >= rank(letter) {
                 return Some(y);
@@ -1340,7 +1404,7 @@ impl Pages {
         let step = (r.h - 8) / letters.len() as u16;
         for (k, &c) in letters.iter().enumerate() {
             let cell = Rect::new(r.x, r.y + 4 + k as u16 * step, r.w, step);
-            self.rail.add(cell, Hit::Letter(c));
+            self.m.rail.add(cell, Target::Letter(c));
             let has = self.letter_has(c);
             kit::centred(
                 f,
@@ -1354,9 +1418,9 @@ impl Pages {
     }
 
     fn letter_has(&self, c: u8) -> bool {
-        self.lib.by_title[..usize::from(self.lib.n)]
+        self.m.lib.by_title[..usize::from(self.m.lib.n)]
             .iter()
-            .any(|&s| Library::letter(self.lib.songs[usize::from(s)].title.get()) == c)
+            .any(|&s| Library::letter(self.m.lib.songs[usize::from(s)].title.get()) == c)
     }
 
     /// Albums: every album a sleeve on the wall, three across: its
@@ -1364,7 +1428,7 @@ impl Pages {
     /// covers), its name and artist under it.
     fn albums_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let y0 = self.mini_player(f, cx, top);
-        if self.lib.got != Got::Yes {
+        if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, y0);
         }
         // the sleeves on one glass card, three across, their words under
@@ -1373,13 +1437,13 @@ impl Pages {
         let inset = 12;
         let gap = (WIDE - 2 * inset - 3 * side) / 2;
         let cell_h = side + 52;
-        let n = usize::from(self.lib.na);
+        let n = usize::from(self.m.lib.na);
         let rows = n.div_ceil(3) as u16;
         let g = Rect::new(MARGIN, y0, WIDE, rows * cell_h + 2 * inset - 6);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         let (mut drawn, mut nd) = ([u8::MAX; 15], 0);
         for i in 0..n {
-            let al = self.lib.album_order[i];
+            let al = self.m.lib.album_order[i];
             let (col, row) = (i as u16 % 3, i as u16 / 3);
             let x = MARGIN + inset + col * (side + gap);
             let y = y0 + inset + row * cell_h;
@@ -1387,15 +1451,15 @@ impl Pages {
             if !self.near(cell) {
                 continue;
             }
-            let h = Hit::Album(al);
-            self.spot_at(cell, h);
-            let album = self.lib.albums[usize::from(al)];
+            let h = H::of(Target::Album(al));
+            self.s.spot_at(cell, h);
+            let album = self.m.lib.albums[usize::from(al)];
             if nd < drawn.len() {
                 drawn[nd] = al;
                 nd += 1;
             }
-            self.sleeve(f, cx, Rect::new(x, y, side, side), al, self.state(h));
-            Self::fitted(
+            self.sleeve(f, cx, Rect::new(x, y, side, side), al, self.s.state(h));
+            Pages::fitted(
                 f,
                 top,
                 x + 2,
@@ -1408,9 +1472,9 @@ impl Pages {
             let by: &[u8] = if album.other == VARIOUS {
                 b"Various artists"
             } else {
-                self.lib.artists[usize::from(album.other)].name.get()
+                self.m.lib.artists[usize::from(album.other)].name.get()
             };
-            Self::fitted(
+            Pages::fitted(
                 f,
                 top,
                 x + 2,
@@ -1429,7 +1493,7 @@ impl Pages {
     /// name (the same album, the same sleeve), its initial large, glass's
     /// sheen over its top half, the chosen one ringed.
     fn sleeve(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, al: u8, st: KeyState) {
-        let Some(s) = self.screen(r) else { return };
+        let Some(s) = self.s.screen(r) else { return };
         let ring = |f: &mut Frame| {
             if st != KeyState::Rest {
                 kit::key(
@@ -1446,7 +1510,7 @@ impl Pages {
             }
         };
         // the album's own cover, read from its first song (R756)
-        let y = i32::from(super::VIEW.y) + i32::from(r.y) - self.list.offset();
+        let y = i32::from(super::VIEW.y) + i32::from(r.y) - self.s.list.offset();
         if let (Some(pic), Ok(y)) = (self.sleeve_pic(al), i16::try_from(y)) {
             ring(f);
             f.push(Cmd::Pic16 { x: r.x, y, pic });
@@ -1458,7 +1522,7 @@ impl Pages {
             return;
         }
         self.sleeve_wanted(al);
-        let name = self.lib.albums[usize::from(al)].name;
+        let name = self.m.lib.albums[usize::from(al)].name;
         let name = name.get();
         let h = name.iter().fold(2_166_136_261u32, |h, &c| {
             (h ^ u32::from(c)).wrapping_mul(16_777_619)
@@ -1515,29 +1579,31 @@ impl Pages {
     /// Artists: every artist with their albums' and songs' count.
     fn artists_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let y = self.mini_player(f, cx, top);
-        if self.lib.got != Got::Yes {
+        if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, y);
         }
-        let n = usize::from(self.lib.nr);
+        let n = usize::from(self.m.lib.nr);
         let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         for i in 0..n {
-            let a = self.lib.artist_order[i];
+            let a = self.m.lib.artist_order[i];
             let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
             if !self.near(row) {
                 continue;
             }
-            let h = Hit::Artist(a);
-            self.spot_at(row, h);
-            let Some(r) = self.screen(row) else { continue };
-            let st = self.state(h);
+            let h = H::of(Target::Artist(a));
+            self.s.spot_at(row, h);
+            let Some(r) = self.s.screen(row) else {
+                continue;
+            };
+            let st = self.s.state(h);
             if st != KeyState::Rest {
                 kit::key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
             }
-            let ar = self.lib.artists[usize::from(a)];
+            let ar = self.m.lib.artists[usize::from(a)];
             let mut note = [0u8; 40];
             let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
             let k = join(
@@ -1557,29 +1623,31 @@ impl Pages {
     /// Genres: every genre with its artists' and songs' count (R763).
     fn genres_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let y = self.mini_player(f, cx, top);
-        if self.lib.got != Got::Yes {
+        if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, y);
         }
-        let n = usize::from(self.lib.ng);
+        let n = usize::from(self.m.lib.ng);
         let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         for i in 0..n {
-            let ge = self.lib.genre_order[i];
+            let ge = self.m.lib.genre_order[i];
             let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
             if !self.near(row) {
                 continue;
             }
-            let h = Hit::Genre(ge);
-            self.spot_at(row, h);
-            let Some(r) = self.screen(row) else { continue };
-            let st = self.state(h);
+            let h = H::of(Target::Genre(ge));
+            self.s.spot_at(row, h);
+            let Some(r) = self.s.screen(row) else {
+                continue;
+            };
+            let st = self.s.state(h);
             if st != KeyState::Rest {
                 kit::key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
             }
-            let gr = self.lib.genres[usize::from(ge)];
+            let gr = self.m.lib.genres[usize::from(ge)];
             let mut note = [0u8; 40];
             let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
             let k = join(
@@ -1601,9 +1669,9 @@ impl Pages {
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
         let mut songs = [0u8; FILES];
         let n = match d {
-            Detail::Album(a) => self.lib.album_songs(a, &mut songs),
-            Detail::Artist(a) => self.lib.artist_songs(a, &mut songs),
-            Detail::Genre(g) => self.lib.genre_songs(g, &mut songs),
+            Detail::Album(a) => self.m.lib.album_songs(a, &mut songs),
+            Detail::Artist(a) => self.m.lib.artist_songs(a, &mut songs),
+            Detail::Genre(g) => self.m.lib.genre_songs(g, &mut songs),
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
             Detail::Radio => return self.radio_page(f, cx),
         };
@@ -1612,49 +1680,55 @@ impl Pages {
             self.sleeve(f, cx, Rect::new(MARGIN, 0, side, side), a, KeyState::Rest);
             self.sleeves_end(cx, &[a]);
             let kw = WIDE - side - 16;
-            self.word_key(
+            self.s.word_key(
                 f,
                 cx,
                 Rect::new(MARGIN + 148, 20, kw, 44),
                 b"PLAY",
-                Hit::PlayAll,
+                H::of(Target::PlayAll),
             );
-            self.word_key(
+            self.s.word_key(
                 f,
                 cx,
                 Rect::new(MARGIN + 148, 76, kw, 44),
                 b"SHUFFLE",
-                Hit::ShuffleAll,
+                H::of(Target::ShuffleAll),
             );
             148
         } else {
             let kw = (WIDE - 8) / 2;
-            self.word_key(f, cx, Rect::new(MARGIN, 0, kw, 44), b"PLAY", Hit::PlayAll);
-            self.word_key(
+            self.s.word_key(
+                f,
+                cx,
+                Rect::new(MARGIN, 0, kw, 44),
+                b"PLAY",
+                H::of(Target::PlayAll),
+            );
+            self.s.word_key(
                 f,
                 cx,
                 Rect::new(MARGIN + kw + 8, 0, kw, 44),
                 b"SHUFFLE",
-                Hit::ShuffleAll,
+                H::of(Target::ShuffleAll),
             );
             60
         };
         let g = Rect::new(MARGIN, y, WIDE, n as u16 * ROW + 8);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         let album = matches!(d, Detail::Album(_));
         for (i, &s) in songs[..n].iter().enumerate() {
             let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
-            self.song_row(f, cx, row, s, Hit::Song(s), album);
+            self.song_row(f, cx, row, s, H::of(Target::Song(s)), album);
         }
         g.bottom() + 8
     }
 
     fn reading(&self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
-        let words: &[u8] = match self.lib.got {
+        let words: &[u8] = match self.m.lib.got {
             Got::Failed => b"The card's songs can't be read",
             _ => b"Reading the songs on the card",
         };
-        Self::text(f, top, MARGIN + 4, y + 30, cx.fonts.ui, DIM, words);
+        Pages::text(f, top, MARGIN + 4, y + 30, cx.fonts.ui, DIM, words);
         y + 48
     }
 
@@ -1663,38 +1737,39 @@ impl Pages {
     /// the shuffle's spread. Sent to the OS's queue (`CARDQUEUE`).
     pub(crate) fn queue_from(&mut self, s: u8) {
         let mut songs = [0u8; FILES];
-        let n = match self.detail {
-            Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
-            Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
-            Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
+        let n = match self.m.detail {
+            Some(Detail::Album(a)) => self.m.lib.album_songs(a, &mut songs),
+            Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
+            Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
             Some(Detail::Radio) => 0,
-            None if self.query_n > 0 => self.searched(&mut songs),
+            None if self.m.query_n > 0 => self.searched(&mut songs),
             None => {
-                let n = usize::from(self.lib.n);
-                songs[..n].copy_from_slice(&self.lib.by_title[..n]);
+                let n = usize::from(self.m.lib.n);
+                songs[..n].copy_from_slice(&self.m.lib.by_title[..n]);
                 n
             }
         };
         for (k, &x) in songs[..n].iter().enumerate() {
-            let artist = self.lib.songs.get(usize::from(x)).map_or(0, |s| s.artist);
-            self.qsend[k] = [x, artist];
+            let artist = self.m.lib.songs.get(usize::from(x)).map_or(0, |s| s.artist);
+            self.m.qsend[k] = [x, artist];
         }
-        self.qn = n as u8;
-        self.want = Some(Want::Queue(s));
+        self.m.qn = n as u8;
+        self.m.want = Some(Want::Queue(s));
     }
 
     /// One step of a held Back or Next: the needle moved by the step's
     /// seconds, told to the player, shown at once.
     pub(crate) fn scrub_step(&mut self, ahead: bool, steps: u16) {
-        let Some(p) = self.playing.as_mut() else {
+        let Some(p) = self.m.playing.as_mut() else {
             return;
         };
         let total = self
+            .m
             .lib
             .songs
             .get(usize::from(p.n))
-            .filter(|_| p.n < self.lib.n)
+            .filter(|_| p.n < self.m.lib.n)
             .map_or(0, |s| u32::from(s.secs))
             .max(if p.part > 0 {
                 p.secs * 1000 / u32::from(p.part)
@@ -1717,133 +1792,139 @@ impl Pages {
         };
         p.part = part;
         p.secs = total * u32::from(part) / 1000;
-        self.want = Some(Want::Seek(part));
+        self.m.want = Some(Want::Seek(part));
     }
 
     /// The app's own targets acted on (the rest are the page's).
-    pub(crate) fn app_act(&mut self, h: Hit, ms: u32) -> Option<super::Reply> {
+    pub(crate) fn app_act(&mut self, h: H, ms: u32) -> Option<super::Reply> {
         use super::Reply;
-        Some(match h {
-            Hit::Tab(k) => {
+        if h == H::MENU {
+            // a song row in the D-pad's focus: the menu is its (R763)
+            self.m.mtarget = self
+                .s
+                .fsel
+                .and_then(H::music)
+                .filter(|t| matches!(t, Target::Song(_) | Target::Queue(_)));
+            self.m.menu.open();
+            return Some(Reply::Redraw);
+        }
+        let t = h.music()?;
+        Some(match t {
+            Target::Tab(k) => {
                 if let Some(&t) = TABS.get(usize::from(k)) {
                     self.app_tab(t);
                 }
                 Reply::Redraw
             }
-            Hit::Song(s) => {
+            Target::Song(s) => {
                 self.queue_from(s);
                 Reply::Redraw
             }
-            Hit::Queue(s) => {
-                self.want = Some(Want::Song(s));
+            Target::Queue(s) => {
+                self.m.want = Some(Want::Song(s));
                 Reply::Redraw
             }
-            Hit::Album(a) => {
-                self.detail = Some(Detail::Album(a));
-                self.list.top();
-                self.fsel = None;
+            Target::Album(a) => {
+                self.m.detail = Some(Detail::Album(a));
+                self.s.list.top();
+                self.s.fsel = None;
                 Reply::Redraw
             }
-            Hit::Artist(a) => {
-                self.detail = Some(Detail::Artist(a));
-                self.list.top();
-                self.fsel = None;
+            Target::Artist(a) => {
+                self.m.detail = Some(Detail::Artist(a));
+                self.s.list.top();
+                self.s.fsel = None;
                 Reply::Redraw
             }
-            Hit::Search => {
-                self.searching = true;
+            Target::Search => {
+                self.m.searching = true;
                 Reply::Redraw
             }
             // R763's Open URL: the line typed again, a kept station
             // played, the station card's pause and stop
-            Hit::Url => {
-                self.typing_url = true;
+            Target::Url => {
+                self.m.typing_url = true;
                 Reply::Redraw
             }
-            Hit::Station(k) => {
-                self.url = self.stations[usize::from(k) % super::STATIONS];
+            Target::Station(k) => {
+                self.m.url = self.m.stations[usize::from(k) % super::STATIONS];
                 self.play_url();
                 Reply::Redraw
             }
-            Hit::Radio(0) => {
-                self.want = Some(Want::Pause);
+            Target::Radio(0) => {
+                self.m.want = Some(Want::Pause);
                 Reply::Redraw
             }
-            Hit::Radio(_) => {
-                self.want = Some(Want::Stop);
+            Target::Radio(_) => {
+                self.m.want = Some(Want::Stop);
                 Reply::Redraw
             }
-            Hit::Genre(g) => {
-                self.detail = Some(Detail::Genre(g));
-                self.list.top();
-                self.fsel = None;
+            Target::Genre(g) => {
+                self.m.detail = Some(Detail::Genre(g));
+                self.s.list.top();
+                self.s.fsel = None;
                 Reply::Redraw
             }
-            Hit::Playlist(k) => {
-                self.detail = Some(Detail::Playlist(k));
-                self.pls_for = Some(k);
-                self.pls_read = Got::No;
-                self.pls_n = 0;
-                self.list.top();
-                self.fsel = None;
+            Target::Playlist(k) => {
+                self.m.detail = Some(Detail::Playlist(k));
+                self.m.pls_for = Some(k);
+                self.m.pls_read = Got::No;
+                self.m.pls_n = 0;
+                self.s.list.top();
+                self.s.fsel = None;
                 Reply::Redraw
             }
-            Hit::PlayAll | Hit::ShuffleAll => {
+            Target::PlayAll | Target::ShuffleAll => {
                 let mut songs = [0u8; FILES];
-                let n = match self.detail {
-                    Some(Detail::Album(a)) => self.lib.album_songs(a, &mut songs),
-                    Some(Detail::Artist(a)) => self.lib.artist_songs(a, &mut songs),
-                    Some(Detail::Genre(g)) => self.lib.genre_songs(g, &mut songs),
+                let n = match self.m.detail {
+                    Some(Detail::Album(a)) => self.m.lib.album_songs(a, &mut songs),
+                    Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
+                    Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
                     Some(Detail::Radio) | None => 0,
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
                 }
-                if h == Hit::ShuffleAll && !self.modes.0 {
-                    self.modes.0 = true;
-                    self.after_queue = Some(Want::Shuffle(true));
-                } else if h == Hit::PlayAll && self.modes.0 {
-                    self.modes.0 = false;
-                    self.after_queue = Some(Want::Shuffle(false));
+                if t == Target::ShuffleAll && !self.m.modes.0 {
+                    self.m.modes.0 = true;
+                    self.m.after_queue = Some(Want::Shuffle(true));
+                } else if t == Target::PlayAll && self.m.modes.0 {
+                    self.m.modes.0 = false;
+                    self.m.after_queue = Some(Want::Shuffle(false));
                 }
                 // shuffled, any song may lead: the OS's queue is shuffled
                 // from the first, which the shuffle keeps first
                 self.queue_from(songs[0]);
                 Reply::Redraw
             }
-            Hit::Shuffle => {
-                self.modes.0 = !self.modes.0;
-                self.want = Some(Want::Shuffle(self.modes.0));
+            Target::Shuffle => {
+                self.m.modes.0 = !self.m.modes.0;
+                self.m.want = Some(Want::Shuffle(self.m.modes.0));
                 Reply::Redraw
             }
-            Hit::Repeat => {
-                self.modes.1 = (self.modes.1 + 1) % 3;
-                self.want = Some(Want::Repeat(self.modes.1));
+            Target::Repeat => {
+                self.m.modes.1 = (self.m.modes.1 + 1) % 3;
+                self.m.want = Some(Want::Repeat(self.m.modes.1));
                 Reply::Redraw
             }
-            Hit::Letter(c) => {
+            Target::Letter(c) => {
                 if let Some(y) = self.letter_y(c) {
-                    self.list
+                    self.s
+                        .list
                         .show(i32::from(y), i32::from(VIEW.h), i32::from(VIEW.h));
                 }
                 Reply::Redraw
             }
-            Hit::Seek => Reply::Nothing,
+            Target::Seek => Reply::Nothing,
             // From the page: the Music app's own program, opened by the
             // shell in depth (R763: an app opens the same from anywhere)
-            Hit::Full if !self.alone() => Reply::Open(super::Place::App(rp_app::system::MUSIC)),
-            Hit::Full => {
+            Target::Full if !self.m.alone() => {
+                Reply::Open(super::Place::App(rp_app::system::MUSIC))
+            }
+            Target::Full => {
                 self.open_app(ms);
                 Reply::Animate
-            }
-            Hit::Menu => {
-                // a song row in the D-pad's focus: the menu is its (R763)
-                self.mtarget = self
-                    .fsel
-                    .filter(|h| matches!(h, Hit::Song(_) | Hit::Queue(_)));
-                self.menu.open();
-                Reply::Redraw
             }
             _ => return None,
         })
@@ -1859,8 +1940,8 @@ impl Pages {
     /// focused) or a letter (Songs).
     pub(crate) fn app_side_key(&mut self, right: bool) -> bool {
         // the volume a step at a time (R764): 4 of the codec's 1 dB steps
-        if self.fsel == Some(Hit::Volume) {
-            let v = self.volume.unwrap_or(0);
+        if self.s.fsel == Some(H::of(Target::Volume)) {
+            let v = self.m.volume.unwrap_or(0);
             self.set_volume(if right {
                 v.saturating_add(4).min(100)
             } else {
@@ -1868,26 +1949,29 @@ impl Pages {
             });
             return true;
         }
-        if self.fsel == Some(Hit::Seek) {
-            if let Some(p) = self.playing {
+        if self.s.fsel == Some(H::of(Target::Seek)) {
+            if let Some(p) = self.m.playing {
                 let part = if right {
                     p.part.saturating_add(50).min(999)
                 } else {
                     p.part.saturating_sub(50)
                 };
-                self.want = Some(Want::Seek(part));
+                self.m.want = Some(Want::Seek(part));
             }
             return true;
         }
         // a letter at a time from a song (or nothing focused); from the
         // mini player's keys the D-pad moves between them
-        if self.app() == Some(Tab::Songs)
-            && self.detail.is_none()
-            && self.lib.got == Got::Yes
-            && matches!(self.fsel, None | Some(Hit::Song(_)))
+        if self.m.app() == Some(Tab::Songs)
+            && self.m.detail.is_none()
+            && self.m.lib.got == Got::Yes
+            && matches!(
+                self.s.fsel.map(H::music),
+                None | Some(Some(Target::Song(_)))
+            )
         {
             // the letter of the row in view's top, then the one beside it
-            let off = self.list.offset().max(0) as u16;
+            let off = self.s.list.offset().max(0) as u16;
             let letters = b"#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
             let have: [bool; 27] = core::array::from_fn(|k| self.letter_has(letters[k]));
             let here = letters
@@ -1903,9 +1987,10 @@ impl Pages {
                 (None, false) => None,
             };
             if let Some(y) = next.and_then(|j| self.letter_y(letters[j])) {
-                self.list
+                self.s
+                    .list
                     .show(i32::from(y), i32::from(VIEW.h), i32::from(VIEW.h));
-                self.fsel = None;
+                self.s.fsel = None;
                 return true;
             }
         }
@@ -2206,46 +2291,46 @@ const SET_LEVEL: usize = 8;
 const SET_EQ: usize = 9;
 const SET_TUNE: usize = 10;
 
-impl Pages {
+impl<H: Host> View<'_, H> {
     /// The player's sound settings as [`Want::Sound`]'s one number.
     fn sound(&self) -> u8 {
-        let p = &self.mprefs;
+        let p = &self.m.mprefs;
         p[SET_LEVEL].min(2) + 3 * (p[SET_EQ].min(3) + 4 * p[SET_TUNE].min(1))
     }
 }
 
-impl Pages {
+impl<H: Host> View<'_, H> {
     /// Whether the time shown is the time left (the Music app's Settings).
     pub(crate) fn time_left(&self) -> bool {
-        self.alone() && self.mprefs[SET_TIME] == 1
+        self.m.alone() && self.m.mprefs[SET_TIME] == 1
     }
 
     /// The Music app as its own program drawn (R763): a menu page, or the
     /// app with the menu's key and sheet over it. Always drawn here.
     pub(crate) fn music_alone_draw(&mut self, f: &mut Frame, cx: &Ctx) -> bool {
         use rp_app::menu::{self, Pick};
-        if !self.mprefs_read {
-            self.mprefs_read = true;
-            if menu::load(cx, b"Music", &mut self.mprefs) {
-                let t = usize::from(self.mprefs[SET_OPENS]).min(TABS.len() - 1);
-                self.app = Some(TABS[t]);
+        if !self.m.mprefs_read {
+            self.m.mprefs_read = true;
+            if menu::load(cx, b"Music", &mut self.m.mprefs) {
+                let t = usize::from(self.m.mprefs[SET_OPENS]).min(TABS.len() - 1);
+                self.m.app = Some(TABS[t]);
                 // the player starts by song after a restart: told once
                 if self.sound() != 0 {
-                    self.after_queue = Some(Want::Sound(self.sound()));
+                    self.m.after_queue = Some(Want::Sound(self.sound()));
                 }
             }
         }
-        (self.mprefs[SET_SHUFFLE], self.mprefs[SET_REPEAT]) =
-            (u8::from(self.modes.0), self.modes.1.min(2));
+        (self.m.mprefs[SET_SHUFFLE], self.m.mprefs[SET_REPEAT]) =
+            (u8::from(self.m.modes.0), self.m.modes.1.min(2));
         // the sleep timer as the player has it: Off once it has run out
-        if self.sleep.is_none() || self.mprefs[SET_SLEEP] == 0 {
-            self.mprefs[SET_SLEEP] = match self.sleep {
+        if self.m.sleep.is_none() || self.m.mprefs[SET_SLEEP] == 0 {
+            self.m.mprefs[SET_SLEEP] = match self.m.sleep {
                 None => 0,
                 Some(m) => SLEEP_MINS.iter().position(|&c| c >= m).unwrap_or(5) as u8,
             };
         }
         let tint = kit::tint::NOTES;
-        match self.mpage {
+        match self.m.mpage {
             Some(Pick::About) => {
                 menu::about(
                     f,
@@ -2267,10 +2352,10 @@ impl Pages {
                     b"Music",
                     tint,
                     &SETTINGS,
-                    &self.mprefs,
-                    self.mfocus,
-                    &mut self.mrows,
-                    &mut self.mscroll,
+                    &self.m.mprefs,
+                    self.m.mfocus,
+                    &mut self.m.mrows,
+                    &mut self.m.mscroll,
                 );
                 return true;
             }
@@ -2280,12 +2365,12 @@ impl Pages {
             }
             None => {}
         }
-        self.app = self.app().or(Some(Tab::Now));
-        self.tall = self.app_draw(f, cx);
-        self.list.fit(self.tall, VIEW.h);
-        self.dots.add(menu::MORE, Hit::Menu);
-        self.focus_ring(f);
-        if let Some(s) = self.confirm_del {
+        self.m.app = self.m.app().or(Some(Tab::Now));
+        self.s.tall = self.app_draw(f, cx);
+        self.s.list.fit(self.s.tall, VIEW.h);
+        self.s.dots.add(menu::MORE, H::MENU);
+        self.s.focus_ring(f);
+        if let Some(s) = self.m.confirm_del {
             // the delete asked: the song's title, Cancel and Delete
             f.push(Cmd::Tint {
                 r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
@@ -2301,6 +2386,7 @@ impl Pages {
                 b"DELETE FROM THE SD CARD",
             );
             let title = self
+                .m
                 .lib
                 .songs
                 .get(usize::from(s))
@@ -2335,7 +2421,7 @@ impl Pages {
                 );
             }
         }
-        if self.naming {
+        if self.m.naming {
             // the playlist's name, over the list's top, above the keyboard
             let r = Rect::new(MARGIN, VIEW.y + 8, WIDE, 76);
             kit::panel(f, cx, r);
@@ -2348,7 +2434,7 @@ impl Pages {
                 b"SAVE QUEUE AS PLAYLIST",
             );
             let mut shown = [0u8; 32];
-            let k = super::join(&mut shown, &[&self.pl_name[..self.pl_name_n], b"_"]);
+            let k = super::join(&mut shown, &[&self.m.pl_name[..self.m.pl_name_n], b"_"]);
             kit::text(
                 f,
                 r.x + 14,
@@ -2358,24 +2444,25 @@ impl Pages {
                 &shown[..k],
             );
         }
-        self.menu.key(f, cx);
-        let actions: &[rp_app::menu::Action] = match self.mtarget {
-            Some(Hit::Song(_)) => &SONG_ACTIONS,
-            Some(Hit::Queue(_)) => &QUEUE_ACTIONS,
-            _ if matches!(self.detail, Some(Detail::Playlist(_))) => &PLAYLIST_ACTIONS,
+        self.m.menu.key(f, cx);
+        let actions: &[rp_app::menu::Action] = match self.m.mtarget {
+            Some(Target::Song(_)) => &SONG_ACTIONS,
+            Some(Target::Queue(_)) => &QUEUE_ACTIONS,
+            _ if matches!(self.m.detail, Some(Detail::Playlist(_))) => &PLAYLIST_ACTIONS,
             _ => &ACTIONS,
         };
-        self.menu.draw(f, cx, actions, b"Music");
+        self.m.menu.draw(f, cx, actions, b"Music");
         true
     }
 
     /// A song's rating key: its title and length hashed (FNV-1a), never 0.
     fn rating_key(&self, s: u8) -> Option<u32> {
         let x = self
+            .m
             .lib
             .songs
             .get(usize::from(s))
-            .filter(|_| s < self.lib.n)?;
+            .filter(|_| s < self.m.lib.n)?;
         let mut h: u32 = 0x811C_9DC5;
         for &b in x.title.get().iter().chain(&x.secs.to_le_bytes()) {
             h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
@@ -2388,7 +2475,7 @@ impl Pages {
         let Some(k) = self.rating_key(s) else {
             return 0;
         };
-        self.ratings.iter().find(|r| r.0 == k).map_or(0, |r| r.1)
+        self.m.ratings.iter().find(|r| r.0 == k).map_or(0, |r| r.1)
     }
 
     /// Song `s` rated `stars` (0 clears it), kept in the store at once.
@@ -2396,14 +2483,15 @@ impl Pages {
         let Some(k) = self.rating_key(s) else { return };
         let stars = stars.min(5);
         let slot = self
+            .m
             .ratings
             .iter()
             .position(|r| r.0 == k)
-            .or_else(|| self.ratings.iter().position(|r| r.0 == 0));
+            .or_else(|| self.m.ratings.iter().position(|r| r.0 == 0));
         let Some(i) = slot else { return };
-        self.ratings[i] = if stars == 0 { (0, 0) } else { (k, stars) };
+        self.m.ratings[i] = if stars == 0 { (0, 0) } else { (k, stars) };
         let mut b = [0u8; RATED * 5];
-        for (i, r) in self.ratings.iter().enumerate() {
+        for (i, r) in self.m.ratings.iter().enumerate() {
             b[i * 5..i * 5 + 4].copy_from_slice(&r.0.to_le_bytes());
             b[i * 5 + 4] = r.1;
         }
@@ -2412,13 +2500,13 @@ impl Pages {
 
     /// The ratings read from the store once.
     pub(crate) fn read_ratings(&mut self, cx: &Ctx) {
-        if self.ratings_read {
+        if self.m.ratings_read {
             return;
         }
-        self.ratings_read = true;
+        self.m.ratings_read = true;
         let mut b = [0u8; RATED * 5];
         if rp_app::menu::load(cx, b"Music ratings", &mut b) {
-            for (i, r) in self.ratings.iter_mut().enumerate() {
+            for (i, r) in self.m.ratings.iter_mut().enumerate() {
                 let k = u32::from_le_bytes([b[i * 5], b[i * 5 + 1], b[i * 5 + 2], b[i * 5 + 3]]);
                 *r = (k, b[i * 5 + 4].min(5));
             }
@@ -2429,24 +2517,25 @@ impl Pages {
     /// Player's Properties), on the Settings page's layout.
     fn details_page(&mut self, f: &mut Frame, cx: &Ctx) {
         self.read_ratings(cx);
-        self.rating_row = None;
+        self.m.rating_row = None;
         let tint = kit::tint::NOTES;
         let mut y = rp_app::menu::settings_title(f, cx, b"Song details", tint);
         y = rp_app::menu::setting_section(f, cx, y, b"THE SONG", tint);
-        let held = match self.mtarget {
-            Some(Hit::Song(s) | Hit::Queue(s)) => Some(s),
+        let held = match self.m.mtarget {
+            Some(Target::Song(s) | Target::Queue(s)) => Some(s),
             _ => None,
         };
-        let Some(n) = held.or(self.playing.map(|p| p.n)) else {
+        let Some(n) = held.or(self.m.playing.map(|p| p.n)) else {
             let _ = rp_app::menu::setting_row(f, cx, y, b"Nothing is playing", b"", false);
             return;
         };
-        let said = (self.song.n == Some(n)).then_some(&self.song);
+        let said = (self.m.song.n == Some(n)).then_some(&self.m.song);
         let lib = self
+            .m
             .lib
             .songs
             .get(usize::from(n))
-            .filter(|_| n < self.lib.n);
+            .filter(|_| n < self.m.lib.n);
         let mut time = [0u8; 12];
         let tn = lib.map_or(0, |s| clock_of(u32::from(s.secs), &mut time));
         let mut tb = [0u8; 4];
@@ -2470,13 +2559,13 @@ impl Pages {
             ),
             (
                 b"Artist",
-                said.map_or(group(&self.lib.artists, lib.map(|s| s.artist)), |s| {
+                said.map_or(group(&self.m.lib.artists, lib.map(|s| s.artist)), |s| {
                     s.artist.get()
                 }),
             ),
             (
                 b"Album",
-                said.map_or(group(&self.lib.albums, lib.map(|s| s.album)), |s| {
+                said.map_or(group(&self.m.lib.albums, lib.map(|s| s.album)), |s| {
                     s.album.get()
                 }),
             ),
@@ -2499,7 +2588,7 @@ impl Pages {
             _ => b"5 stars",
         };
         let r = rp_app::menu::setting_row(f, cx, y, b"Rating", stars, true);
-        self.rating_row = Some((r, n));
+        self.m.rating_row = Some((r, n));
     }
 
     /// The Music app as its own program's events before the app's own
@@ -2508,54 +2597,54 @@ impl Pages {
     pub(crate) fn music_alone_event(&mut self, e: Event, cx: &Ctx) -> Option<super::Reply> {
         use super::Reply;
         use rp_app::menu::{Answer, Pick};
-        if let Some(page) = self.mpage {
+        if let Some(page) = self.m.mpage {
             return Some(self.menu_page_event(page, e, cx));
         }
         // the hold that opened the menu lifts: the menu stays
-        if self.held_open {
+        if self.m.held_open {
             match e {
                 Event::PenUp { .. } => {
-                    self.held_open = false;
+                    self.m.held_open = false;
                     return Some(Reply::Nothing);
                 }
                 Event::PenMove { .. } => return Some(Reply::Nothing),
-                _ => self.held_open = false,
+                _ => self.m.held_open = false,
             }
         }
-        let target = match self.mtarget {
-            Some(Hit::Song(s)) => Some((s, false)),
-            Some(Hit::Queue(s)) => Some((s, true)),
+        let target = match self.m.mtarget {
+            Some(Target::Song(s)) => Some((s, false)),
+            Some(Target::Queue(s)) => Some((s, true)),
             _ => None,
         };
-        let answer = self.menu.event(e);
-        if !self.menu.is_open() && !matches!(answer, Answer::Picked(_)) && answer != Answer::Not {
-            self.mtarget = None;
+        let answer = self.m.menu.event(e);
+        if !self.m.menu.is_open() && !matches!(answer, Answer::Picked(_)) && answer != Answer::Not {
+            self.m.mtarget = None;
         }
         if let (Some((s, queued)), Answer::Picked(Pick::Action(k))) = (target, answer) {
-            let artist = self.lib.songs.get(usize::from(s)).map_or(0, |x| x.artist);
+            let artist = self.m.lib.songs.get(usize::from(s)).map_or(0, |x| x.artist);
             match k {
-                0 if queued => self.want = Some(Want::Song(s)),
+                0 if queued => self.m.want = Some(Want::Song(s)),
                 0 => self.queue_from(s),
-                1 => self.want = Some(Want::After(s, artist)),
-                2 if queued => self.want = Some(Want::Drop(s)),
-                2 => self.want = Some(Want::Add(s, artist)),
-                4 | 5 if queued => self.want = Some(Want::Shift(s, k == 4)),
+                1 => self.m.want = Some(Want::After(s, artist)),
+                2 if queued => self.m.want = Some(Want::Drop(s)),
+                2 => self.m.want = Some(Want::Add(s, artist)),
+                4 | 5 if queued => self.m.want = Some(Want::Shift(s, k == 4)),
                 4 => {
                     // asked first: the file goes from the card for good
-                    self.confirm_del = Some(s);
-                    self.mtarget = None;
+                    self.m.confirm_del = Some(s);
+                    self.m.mtarget = None;
                     return Some(Reply::Redraw);
                 }
                 _ => {
                     // its details (the target kept for the page)
-                    self.mpage = Some(Pick::Action(2));
-                    self.mfocus = None;
+                    self.m.mpage = Some(Pick::Action(2));
+                    self.m.mfocus = None;
                     return Some(Reply::Redraw);
                 }
             }
-            self.mtarget = None;
+            self.m.mtarget = None;
             // the queue as the player now has it
-            self.asked_player = false;
+            self.m.asked_player = false;
             return Some(Reply::Redraw);
         }
         match answer {
@@ -2563,52 +2652,52 @@ impl Pages {
             Answer::Nothing => Some(Reply::Nothing),
             Answer::Redraw => Some(Reply::Redraw),
             Answer::Picked(Pick::Action(3)) => {
-                self.want = Some(Want::Clear);
-                self.asked_player = false;
+                self.m.want = Some(Want::Clear);
+                self.m.asked_player = false;
                 Some(Reply::Redraw)
             }
             Answer::Picked(Pick::Action(0)) => {
                 // stopped is back at the start: nothing to resume
-                self.resume = None;
-                self.want = Some(Want::Stop);
+                self.m.resume = None;
+                self.m.want = Some(Want::Stop);
                 Some(Reply::Redraw)
             }
             Answer::Picked(Pick::Action(1)) => {
                 // the card walked again from its first song
-                self.lib.got = Got::No;
-                self.pls_got = Got::No;
+                self.m.lib.got = Got::No;
+                self.m.pls_got = Got::No;
                 Some(Reply::Redraw)
             }
             Answer::Picked(Pick::Action(5)) => {
                 self.read_stations(cx);
-                self.detail = Some(Detail::Radio);
-                self.typing_url = true;
-                self.list.top();
-                self.fsel = None;
+                self.m.detail = Some(Detail::Radio);
+                self.m.typing_url = true;
+                self.s.list.top();
+                self.s.fsel = None;
                 Some(Reply::Redraw)
             }
             Answer::Picked(Pick::Action(4)) => {
-                if let Some(Detail::Playlist(k)) = self.detail {
+                if let Some(Detail::Playlist(k)) = self.m.detail {
                     // taken away, back to Songs
-                    self.pls_drop = Some(k);
-                    self.detail = None;
-                    self.pls_for = None;
+                    self.m.pls_drop = Some(k);
+                    self.m.detail = None;
+                    self.m.pls_for = None;
                 } else {
                     // a name typed for the queue, "Playlist n" to start
-                    self.naming = true;
+                    self.m.naming = true;
                     let mut d = [0u8; 4];
                     let k = super::join(
-                        &mut self.pl_name,
-                        &[b"Playlist ", num(usize::from(self.npls) + 1, &mut d)],
+                        &mut self.m.pl_name,
+                        &[b"Playlist ", num(usize::from(self.m.npls) + 1, &mut d)],
                     );
-                    self.pl_name_n = k;
+                    self.m.pl_name_n = k;
                 }
                 Some(Reply::Redraw)
             }
             Answer::Picked(p) => {
-                self.mpage = Some(p);
-                self.mscroll.top();
-                self.mfocus = None;
+                self.m.mpage = Some(p);
+                self.m.mscroll.top();
+                self.m.mfocus = None;
                 Some(Reply::Redraw)
             }
         }
@@ -2620,8 +2709,8 @@ impl Pages {
     /// Straight to the Music app's Settings page (Settings > YOUR APPS,
     /// `rp_app::INTENT_SETTINGS`: One Settings, R586; full-screen-apps.md
     /// F6), Back leaving it for the app as from its own menu.
-    pub fn show_settings(&mut self) {
-        self.mpage = Some(rp_app::menu::Pick::Settings);
+    pub(crate) fn show_settings(&mut self) {
+        self.m.mpage = Some(rp_app::menu::Pick::Settings);
     }
 
     fn menu_page_event(&mut self, page: rp_app::menu::Pick, e: Event, cx: &Ctx) -> super::Reply {
@@ -2630,14 +2719,14 @@ impl Pages {
         let n = SETTINGS.len();
         let tap = match e {
             Event::Key(Key::SoftLeft | Key::App) => {
-                self.mpage = None;
+                self.m.mpage = None;
                 return Reply::Redraw;
             }
             // Song details: its Rating row steps the stars (R763)
             Event::PenUp { .. } | Event::Key(Key::Enter)
-                if !on_settings && self.rating_row.is_some() =>
+                if !on_settings && self.m.rating_row.is_some() =>
             {
-                let (r, s) = self.rating_row.unwrap_or((Rect::new(0, 0, 0, 0), 0));
+                let (r, s) = self.m.rating_row.unwrap_or((Rect::new(0, 0, 0, 0), 0));
                 let inside = match e {
                     Event::PenUp { x, y } => x_in(r, x, y),
                     _ => true,
@@ -2653,22 +2742,23 @@ impl Pages {
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick
                 if on_settings =>
             {
-                match rp_app::menu::settings_scroll(&mut self.mscroll, e, cx.ms) {
+                match rp_app::menu::settings_scroll(&mut self.m.mscroll, e, cx.ms) {
                     Some(Some(p)) => Some(p),
-                    Some(None) if self.mscroll.moving() => return Reply::Animate,
+                    Some(None) if self.m.mscroll.moving() => return Reply::Animate,
                     Some(None) => return Reply::Redraw,
                     None => return Reply::Nothing,
                 }
             }
             Event::Key(Key::Enter) if on_settings => self
+                .m
                 .mfocus
-                .map(|k| (self.mrows[k].x + 4, self.mrows[k].y + 4)),
+                .map(|k| (self.m.mrows[k].x + 4, self.m.mrows[k].y + 4)),
             Event::Key(Key::Down) if on_settings => {
-                self.mfocus = Some(self.mfocus.map_or(0, |k| (k + 1).min(n - 1)));
+                self.m.mfocus = Some(self.m.mfocus.map_or(0, |k| (k + 1).min(n - 1)));
                 return Reply::Redraw;
             }
             Event::Key(Key::Up) if on_settings => {
-                self.mfocus = Some(self.mfocus.map_or(0, |k| k.saturating_sub(1)));
+                self.m.mfocus = Some(self.m.mfocus.map_or(0, |k| k.saturating_sub(1)));
                 return Reply::Redraw;
             }
             _ => None,
@@ -2676,28 +2766,29 @@ impl Pages {
         let Some((x, y)) = tap else {
             return Reply::Nothing;
         };
-        let Some(k) = rp_app::menu::settings_tap(&SETTINGS, &mut self.mprefs, &self.mrows, x, y)
+        let Some(k) =
+            rp_app::menu::settings_tap(&SETTINGS, &mut self.m.mprefs, &self.m.mrows, x, y)
         else {
             return Reply::Nothing;
         };
         match k {
             SET_SHUFFLE => {
-                self.modes.0 = self.mprefs[SET_SHUFFLE] == 1;
-                self.want = Some(Want::Shuffle(self.modes.0));
+                self.m.modes.0 = self.m.mprefs[SET_SHUFFLE] == 1;
+                self.m.want = Some(Want::Shuffle(self.m.modes.0));
             }
             SET_REPEAT => {
-                self.modes.1 = self.mprefs[SET_REPEAT];
-                self.want = Some(Want::Repeat(self.modes.1));
+                self.m.modes.1 = self.m.mprefs[SET_REPEAT];
+                self.m.want = Some(Want::Repeat(self.m.modes.1));
             }
             SET_SLEEP => {
-                let m = SLEEP_MINS[usize::from(self.mprefs[SET_SLEEP]).min(5)];
-                self.sleep = (m > 0).then_some(m);
-                self.want = Some(Want::Sleep(m));
+                let m = SLEEP_MINS[usize::from(self.m.mprefs[SET_SLEEP]).min(5)];
+                self.m.sleep = (m > 0).then_some(m);
+                self.m.want = Some(Want::Sleep(m));
             }
-            SET_LEVEL | SET_EQ | SET_TUNE => self.want = Some(Want::Sound(self.sound())),
+            SET_LEVEL | SET_EQ | SET_TUNE => self.m.want = Some(Want::Sound(self.sound())),
             _ => {}
         }
-        let _ = rp_app::menu::save(cx, b"Music", &self.mprefs);
+        let _ = rp_app::menu::save(cx, b"Music", &self.m.mprefs);
         Reply::Redraw
     }
 }
@@ -2910,16 +3001,16 @@ pub(crate) fn volume_at(x: u16) -> u8 {
     (u32::from(x.saturating_sub(g.x).min(g.w)) * 100 / u32::from(g.w.max(1))) as u8
 }
 
-impl Pages {
+impl<H: Host> View<'_, H> {
     /// The music's volume set (R764): shown at once, told to the player,
     /// kept in the store at the next frame.
     pub(crate) fn set_volume(&mut self, v: u8) {
         let v = v.min(100);
-        if self.volume != Some(v) {
-            self.volume = Some(v);
-            self.want = Some(Want::Volume(v));
-            self.vol_dirty = true;
-            self.vol_kept = None;
+        if self.m.volume != Some(v) {
+            self.m.volume = Some(v);
+            self.m.want = Some(Want::Volume(v));
+            self.m.vol_dirty = true;
+            self.m.vol_kept = None;
         }
     }
 
@@ -2927,35 +3018,36 @@ impl Pages {
     /// store at a new song, a pause, and every 30 s played (a card's store
     /// is written whole, so not at every answer); read once.
     pub(crate) fn keep_resume(&mut self, cx: &Ctx) {
-        if !self.resume_read {
-            self.resume_read = true;
+        if !self.m.resume_read {
+            self.m.resume_read = true;
             let mut b = [0u8; 7];
             if rp_app::menu::load(cx, b"Music resume", &mut b) && b[0] == 1 {
                 let secs = u32::from_le_bytes([b[2], b[3], b[4], 0]);
-                self.resume = Some((b[1], secs, u16::from_le_bytes([b[5], b[6]])));
-                self.resume_kept = Some((b[1], secs));
+                self.m.resume = Some((b[1], secs, u16::from_le_bytes([b[5], b[6]])));
+                self.m.resume_kept = Some((b[1], secs));
             }
         }
-        let Some(p) = self.playing else { return };
+        let Some(p) = self.m.playing else { return };
         let len = self
+            .m
             .lib
             .songs
             .get(usize::from(p.n))
-            .filter(|_| p.n < self.lib.n)
+            .filter(|_| p.n < self.m.lib.n)
             .map_or(0, |s| s.secs);
-        let due = match self.resume_kept {
+        let due = match self.m.resume_kept {
             Some((n, s)) => n != p.n || p.held || p.secs.abs_diff(s) >= 30,
             None => true,
         };
-        if !due || len == 0 || self.resume_kept == Some((p.n, p.secs)) {
+        if !due || len == 0 || self.m.resume_kept == Some((p.n, p.secs)) {
             return;
         }
         let s = p.secs.to_le_bytes();
         let l = len.to_le_bytes();
         let b = [1, p.n, s[0], s[1], s[2], l[0], l[1]];
         if rp_app::menu::save(cx, b"Music resume", &b) {
-            self.resume_kept = Some((p.n, p.secs));
-            self.resume = Some((p.n, p.secs, len));
+            self.m.resume_kept = Some((p.n, p.secs));
+            self.m.resume = Some((p.n, p.secs, len));
         }
     }
 
@@ -2963,12 +3055,13 @@ impl Pages {
     /// song of that number the same length (so the same song), its place
     /// short of its last 5 s.
     pub(crate) fn resume_ok(&self) -> Option<(u8, u16)> {
-        let (n, secs, len) = self.resume?;
+        let (n, secs, len) = self.m.resume?;
         let s = self
+            .m
             .lib
             .songs
             .get(usize::from(n))
-            .filter(|_| n < self.lib.n)?;
+            .filter(|_| n < self.m.lib.n)?;
         (s.secs == len && len > 0 && secs + 5 < u32::from(len))
             .then(|| (n, (secs * 1000 / u32::from(len)) as u16))
     }
@@ -2976,18 +3069,18 @@ impl Pages {
     /// The volume read from the store once, and kept when it changed (the
     /// apps' settings file, `rp_app::menu`: "Music volume").
     pub(crate) fn keep_volume(&mut self, cx: &Ctx) {
-        if !self.vol_read {
-            self.vol_read = true;
+        if !self.m.vol_read {
+            self.m.vol_read = true;
             let mut v = [u8::MAX];
             if rp_app::menu::load(cx, b"Music volume", &mut v) && v[0] <= 100 {
-                self.vol_kept = Some(v[0]);
+                self.m.vol_kept = Some(v[0]);
             }
         }
-        if self.vol_dirty
-            && !self.voluming
-            && let Some(v) = self.volume
+        if self.m.vol_dirty
+            && !self.m.voluming
+            && let Some(v) = self.m.volume
         {
-            self.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
+            self.m.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
         }
     }
 
@@ -3004,8 +3097,11 @@ impl Pages {
     pub(crate) fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
         let row = Rect::new(MARGIN, y, WIDE, 44);
         let g = volume_groove(row);
-        self.spot_at(Rect::new(g.x - 12, row.y, g.w + 24, row.h), Hit::Volume);
-        Self::text(
+        self.s.spot_at(
+            Rect::new(g.x - 12, row.y, g.w + 24, row.h),
+            H::of(Target::Volume),
+        );
+        Pages::text(
             f,
             top,
             row.x + 4,
@@ -3014,11 +3110,11 @@ impl Pages {
             DIM,
             b"VOLUME",
         );
-        let Some(v) = self.volume else {
+        let Some(v) = self.m.volume else {
             return row.bottom() + 8;
         };
         let lit = (u32::from(g.w) * u32::from(v) / 100) as u16;
-        let focused = self.fsel == Some(Hit::Volume) || self.voluming;
+        let focused = self.s.fsel == Some(H::of(Target::Volume)) || self.m.voluming;
         for (r, color) in [
             (g, 0x8C00_0000),
             (Rect::new(g.x, g.y + 3, g.w, 1), 0x4CFF_FFFF),
@@ -3029,14 +3125,14 @@ impl Pages {
                 if focused { 0xFFFF_FFFF } else { 0xFFB4_DCFF },
             ),
         ] {
-            if let Some(r) = self.screen(r) {
+            if let Some(r) = self.s.screen(r) {
                 f.push(Cmd::Tint { r, color });
             }
         }
         let mut d = [0u8; 4];
         let mut t = [0u8; 8];
         let k = join(&mut t, &[num(usize::from(v), &mut d), b"%"]);
-        Self::text(
+        Pages::text(
             f,
             top,
             g.right() + 16,
@@ -3050,18 +3146,18 @@ impl Pages {
 }
 
 /// R763's internet radio: Open URL's page, its history, the station card.
-impl Pages {
+impl<H: Host> View<'_, H> {
     /// The history read from the store once ("Music radio": a URL a line,
     /// newest first).
     pub(crate) fn read_stations(&mut self, cx: &Ctx) {
-        if self.stations_read {
+        if self.m.stations_read {
             return;
         }
-        self.stations_read = true;
+        self.m.stations_read = true;
         let mut b = [0u8; super::STATIONS * 201];
         if rp_app::menu::load(cx, b"Music radio", &mut b) {
             let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
-            for (slot, l) in self.stations.iter_mut().zip(lines) {
+            for (slot, l) in self.m.stations.iter_mut().zip(lines) {
                 *slot = Text::of(l);
             }
         }
@@ -3071,35 +3167,35 @@ impl Pages {
     /// the oldest let go past [`super::STATIONS`]); the store told at the
     /// next event ([`Self::keep_stations`]).
     pub(crate) fn play_url(&mut self) {
-        let url = self.url;
+        let url = self.m.url;
         if url.get().is_empty() {
             return;
         }
         let mut kept = [Text::<200>::EMPTY; super::STATIONS];
         kept[0] = url;
         let mut k = 1;
-        for s in self.stations {
+        for s in self.m.stations {
             if k < kept.len() && !s.get().is_empty() && s.get() != url.get() {
                 kept[k] = s;
                 k += 1;
             }
         }
-        self.stations = kept;
-        self.stations_dirty = true;
-        self.radio_go = true;
+        self.m.stations = kept;
+        self.m.stations_dirty = true;
+        self.m.radio_go = true;
         // Now Playing shows the station as it connects
-        self.detail = None;
-        self.app = Some(Tab::Now);
+        self.m.detail = None;
+        self.m.app = Some(Tab::Now);
     }
 
     /// The history kept in the store ("Music radio"), if it changed.
     pub(crate) fn keep_stations(&mut self, cx: &Ctx) {
-        if !core::mem::take(&mut self.stations_dirty) {
+        if !core::mem::take(&mut self.m.stations_dirty) {
             return;
         }
         let mut b = [0u8; super::STATIONS * 201];
         let mut n = 0;
-        for s in self.stations.iter().filter(|s| !s.get().is_empty()) {
+        for s in self.m.stations.iter().filter(|s| !s.get().is_empty()) {
             let l = s.get();
             b[n..n + l.len()].copy_from_slice(l);
             b[n + l.len()] = b'\n';
@@ -3111,11 +3207,11 @@ impl Pages {
     /// Open URL: the address being typed (tap to type again), then the
     /// stations played before.
     fn radio_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
-        let top = i32::from(VIEW.y) - self.list.offset();
+        let top = i32::from(VIEW.y) - self.s.list.offset();
         let r = Rect::new(MARGIN, 0, WIDE, 84);
-        self.panel(f, cx, r);
-        self.spot_at(r, Hit::Url);
-        Self::text(
+        self.s.panel(f, cx, r);
+        self.s.spot_at(r, H::of(Target::Url));
+        Pages::text(
             f,
             top,
             r.x + 14,
@@ -3125,17 +3221,17 @@ impl Pages {
             b"STATION ADDRESS",
         );
         let mut shown = [0u8; 201];
-        let u = self.url.get();
+        let u = self.m.url.get();
         shown[..u.len()].copy_from_slice(u);
         let mut k = u.len();
-        if self.typing_url {
+        if self.m.typing_url {
             shown[k] = b'_';
             k += 1;
         }
         let line: &[u8] = if k == 0 { b"http://" } else { &shown[..k] };
         // the address's end shown when it runs past the panel
         let fits = line.len().saturating_sub(34);
-        Self::fitted(
+        Pages::fitted(
             f,
             top,
             r.x + 14,
@@ -3145,9 +3241,14 @@ impl Pages {
             &line[fits..],
             r.w - 28,
         );
-        let kept = self.stations.iter().filter(|s| !s.get().is_empty()).count();
+        let kept = self
+            .m
+            .stations
+            .iter()
+            .filter(|s| !s.get().is_empty())
+            .count();
         if kept == 0 {
-            Self::text(
+            Pages::text(
                 f,
                 top,
                 MARGIN + 4,
@@ -3159,23 +3260,23 @@ impl Pages {
             return r.bottom() + 52;
         }
         let y = r.bottom() + 12;
-        Self::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
+        Pages::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
         let g = Rect::new(MARGIN, y + 28, WIDE, kept as u16 * ROW + 8);
-        self.panel(f, cx, g);
+        self.s.panel(f, cx, g);
         for i in 0..kept {
             let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
-            let h = Hit::Station(i as u8);
-            self.spot_at(row, h);
-            if let Some(s) = self.screen(row)
-                && self.state(h) != KeyState::Rest
+            let h = H::of(Target::Station(i as u8));
+            self.s.spot_at(row, h);
+            if let Some(s) = self.s.screen(row)
+                && self.s.state(h) != KeyState::Rest
             {
-                kit::key(f, cx, s, self.state(h));
+                kit::key(f, cx, s, self.s.state(h));
             }
-            let st = self.stations[i];
+            let st = self.m.stations[i];
             let a = st.get();
             // the address shown without its scheme
             let a = a.strip_prefix(b"http://").unwrap_or(a);
-            Self::fitted(
+            Pages::fitted(
                 f,
                 top,
                 row.x + 14,
@@ -3194,15 +3295,15 @@ impl Pages {
     /// keys. Returns the card's foot.
     pub(crate) fn station_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: Station) -> u16 {
         let r = Rect::new(MARGIN, 0, WIDE, 200);
-        self.panel(f, cx, r);
-        Self::text(f, top, r.x + 16, 26, cx.fonts.label, DIM, b"INTERNET RADIO");
+        self.s.panel(f, cx, r);
+        Pages::text(f, top, r.x + 16, 26, cx.fonts.label, DIM, b"INTERNET RADIO");
         let name: &[u8] = if s.name.get().is_empty() {
-            let u = self.url.get();
+            let u = self.m.url.get();
             u.strip_prefix(b"http://").unwrap_or(u)
         } else {
             s.name.get()
         };
-        Self::fitted(f, top, r.x + 16, 66, cx.fonts.ui, TEXT, name, r.w - 32);
+        Pages::fitted(f, top, r.x + 16, 66, cx.fonts.ui, TEXT, name, r.w - 32);
         let (line, c): (&[u8], _) = match s.phase {
             b'p' if !s.title.get().is_empty() => (s.title.get(), TEXT),
             b'p' if s.held => (b"Paused", DIM),
@@ -3210,31 +3311,931 @@ impl Pages {
             b'f' => (super::station_why(&s), DIM),
             _ => (b"Connecting", DIM),
         };
-        Self::fitted(f, top, r.x + 16, 100, cx.fonts.ui, c, line, r.w - 32);
+        Pages::fitted(f, top, r.x + 16, 100, cx.fonts.ui, c, line, r.w - 32);
         if s.phase == b'f' && s.why == 5 && s.status > 0 {
             let mut d = [0u8; 4];
             let mut b = [0u8; 24];
             let k = join(&mut b, &[b"HTTP ", num(usize::from(s.status), &mut d)]);
-            Self::text(f, top, r.x + 16, 128, cx.fonts.label, DIM, &b[..k]);
+            Pages::text(f, top, r.x + 16, 128, cx.fonts.label, DIM, &b[..k]);
         }
         let kw = (WIDE - 40) / 2;
         let pause: &[u8] = if s.held { b"PLAY" } else { b"PAUSE" };
         if s.phase != b'f' {
-            self.word_key(
+            self.s.word_key(
                 f,
                 cx,
                 Rect::new(r.x + 12, 140, kw, 44),
                 pause,
-                Hit::Radio(0),
+                H::of(Target::Radio(0)),
             );
-            self.word_key(
+            self.s.word_key(
                 f,
                 cx,
                 Rect::new(r.x + 28 + kw, 140, kw, 44),
                 b"STOP",
-                Hit::Radio(1),
+                H::of(Target::Radio(1)),
             );
         }
         r.bottom() + 10
+    }
+}
+
+/// The full-screen Music app's own state (R787c), gathered out of the
+/// pages' struct so it can stand as its own crate: its tab, lists, queue,
+/// volume, ratings, playlists, radio and covers. Made in place (the
+/// library alone is about 30 KB).
+pub(crate) struct Music {
+    // The player as the OS tells it and the deck's pictures (R787c step 3:
+    // the Music page's widget and the app are both Music's).
+    /// The word waiting to go to the music player, what it last answered,
+    /// and whether it has been asked since the Music page came up.
+    pub(crate) want: Option<Want>,
+    pub(crate) playing: Option<Playing>,
+    pub(crate) asked_player: bool,
+    /// The playing song's words, its cover decoded, the online search
+    /// for one, and a found cover's bytes waiting for the card (R749).
+    pub(crate) song: Song,
+    pub(crate) cover: Thumb,
+    /// The black-glass page's layers ([`ART`]), once read.
+    pub(crate) art: [Thumb; ART.len()],
+    /// The record's label as last turned, and the turn it shows.
+    pub(crate) label: Option<(Pic, u8)>,
+    /// The meters as drawn (sixteenths of a step: they fall smoothly) and
+    /// their peak caps, which hold and then fall slower.
+    pub(crate) bars: [u8; 8],
+    pub(crate) peaks: [u8; 8],
+    /// How far the needle is down on the record (0 lifted, 100 on).
+    pub(crate) land: u8,
+    /// The sleeve's cover flipped and faded for the glass floor, made once
+    /// a cover (the cover's picture it was made from).
+    pub(crate) mirror: Option<(Pic, Pic)>,
+    /// How far the record is out of its sleeve (0 in, 100 out).
+    pub(crate) out: u8,
+    /// The tonearm's place ([`ARM_PLACES`]) its drawn layers are at.
+    pub(crate) arm_at: u8,
+    /// The tonearm's next place read ahead into its own pair (black,
+    /// light), swapped in whole when the song reaches it: the arm drawn
+    /// never leaves the screen while its next place comes (the owner, kit
+    /// os-0030: "is the animation for the song playing supposed to have the
+    /// needle and needle arm dissapear?").
+    pub(crate) arm_in: [Thumb; 2],
+    /// The place [`Self::arm_in`] holds or is reading ([`ARM_NONE`]: none).
+    pub(crate) arm_in_at: u8,
+    /// The full-screen Music app (R756): its tab while open, a list opened
+    /// from Albums or Artists, and its opening or closing (when it began,
+    /// and whether it closes).
+    pub(crate) app: Option<Tab>,
+    pub(crate) detail: Option<Detail>,
+    pub(crate) opening: Option<(u32, bool)>,
+    /// The Music app as its own program (R763, `rp-app-music`): the shell's
+    /// window, opening and menu; its Back to the Music page.
+    pub(crate) alone: bool,
+    /// The apps' menu (`rp_app::menu`), the page it opened (Settings,
+    /// About, a song's details), the Settings' values and rows.
+    pub(crate) menu: rp_app::menu::Menu,
+    pub(crate) mpage: Option<rp_app::menu::Pick>,
+    pub(crate) mprefs: [u8; SETTINGS.len()],
+    pub(crate) mprefs_read: bool,
+    /// The Settings page's list (R763: eight rows, more than one screen).
+    pub(crate) mscroll: rp_app::scroll::List,
+    pub(crate) mrows: [Rect; SETTINGS.len()],
+    pub(crate) mfocus: Option<usize>,
+    /// The card's songs grouped and sorted, read a page at a time.
+    pub(crate) lib: Library,
+    /// The OS's queue as it last answered: the songs, how many, which is
+    /// playing; and shuffle, repeat (0 off, 1 all, 2 one).
+    pub(crate) queue: [u8; FILES],
+    pub(crate) qlen: u8,
+    pub(crate) qat: u8,
+    pub(crate) modes: (bool, u8),
+    /// A list sent as the queue (song, artist), how many; a word that
+    /// follows it (shuffle on or off).
+    pub(crate) qsend: [[u8; 2]; FILES],
+    pub(crate) qn: u8,
+    pub(crate) after_queue: Option<Want>,
+    /// The letter rail's targets (fixed on the screen).
+    pub(crate) rail: Hits<Target, 28>,
+    /// The pen is dragging the needle.
+    pub(crate) seeking: bool,
+    /// The music's volume as the player last said (R764), and the pen
+    /// dragging its slider.
+    pub(crate) volume: Option<u8>,
+    pub(crate) voluming: bool,
+    /// The volume kept in the store (R764: across restarts): read at the
+    /// first frame, told to the player once if it differs from the
+    /// player's (a restart's default); a change waits for the next frame to
+    /// be kept.
+    pub(crate) vol_kept: Option<u8>,
+    pub(crate) vol_read: bool,
+    pub(crate) vol_dirty: bool,
+    /// R763: a song row held (tap-and-hold, Windows Mobile's way to a
+    /// row's menu): when the pen went down; and the row the menu acts on.
+    pub(crate) held_at: Option<u32>,
+    pub(crate) mtarget: Option<Target>,
+    /// The hold's own lift still to come (not a tap outside the menu).
+    pub(crate) held_open: bool,
+    /// Back or Next held (R763, Windows Media Player's rewind and fast
+    /// forward): the scrub's direction, its last step (ms) and steps so far.
+    pub(crate) scrub: Option<(bool, u32, u16)>,
+    /// The last song that would not play and the player's reason (R763:
+    /// Windows Media Player's Error details), until a song plays.
+    pub(crate) failed: Option<Text<48>>,
+    /// The player's sleep timer, minutes left (R763), if set.
+    pub(crate) sleep: Option<u16>,
+    /// R763's resume: the last song played, where, and its length (kept
+    /// in the store: "Music resume"); when it was last kept (its secs);
+    /// a resume under way (the needle's part to send once it plays).
+    pub(crate) resume: Option<(u8, u32, u16)>,
+    pub(crate) resume_read: bool,
+    pub(crate) resume_kept: Option<(u8, u32)>,
+    pub(crate) resume_seek: Option<(u8, u16)>,
+    /// R763's ratings (Windows Media Player's stars): each rated song's
+    /// key (its title and length, so a card's songs renumbered keep
+    /// theirs) and its stars, kept in the store ("Music ratings"); read
+    /// once; Song details' Rating row as last drawn.
+    pub(crate) ratings: [(u32, u8); RATED],
+    pub(crate) ratings_read: bool,
+    pub(crate) rating_row: Option<(Rect, u8)>,
+    /// R763's search: what is typed, and whether the keyboard is up.
+    pub(crate) query: [u8; 24],
+    pub(crate) query_n: usize,
+    pub(crate) searching: bool,
+    /// R763's playlists: the card's (names as it gives them), read once
+    /// the library is; the one opened and its songs; a name being typed
+    /// for the queue kept as one; a save or a delete waiting to go.
+    pub(crate) pls: [FileName; PLS],
+    pub(crate) npls: u8,
+    pub(crate) pls_got: Got,
+    pub(crate) pls_for: Option<u8>,
+    pub(crate) pls_songs: [u8; FILES],
+    pub(crate) pls_n: u8,
+    pub(crate) pls_read: Got,
+    pub(crate) naming: bool,
+    pub(crate) pl_name: [u8; 24],
+    pub(crate) pl_name_n: usize,
+    pub(crate) pls_save: bool,
+    /// R763's internet radio: the station playing (or why it stopped),
+    /// Open URL's typed line and whether it is being typed, the
+    /// history (newest first, read from the store once) and a play asked.
+    pub(crate) station: Option<Station>,
+    pub(crate) url: Text<200>,
+    pub(crate) typing_url: bool,
+    pub(crate) stations: [Text<200>; STATIONS],
+    pub(crate) stations_read: bool,
+    pub(crate) stations_dirty: bool,
+    pub(crate) radio_go: bool,
+    pub(crate) pls_drop: Option<u8>,
+    /// R763's delete from the card: the song being confirmed, and the
+    /// one confirmed waiting to go.
+    pub(crate) confirm_del: Option<u8>,
+    pub(crate) deleting: Option<u8>,
+    /// The Music app's album covers (R756): the pictures, whose album each
+    /// is, the one being read, the albums found to have none (a bit
+    /// each), and the albums the last frame drew without theirs.
+    pub(crate) sleeves: [Thumb; SLEEVES],
+    pub(crate) sleeve_of: [u8; SLEEVES],
+    pub(crate) sleeving: Option<u8>,
+    pub(crate) bare: [u32; 8],
+    pub(crate) shown: [u8; SLEEVES],
+}
+
+impl Music {
+    /// Nothing open or read, made in place.
+    pub(crate) fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Music {
+            want: None,
+            playing: None,
+            asked_player: false,
+            song: Song::none(None),
+            cover: Thumb::No,
+            art: [Thumb::No; ART.len()],
+            label: None,
+            bars: [0; 8],
+            peaks: [0; 8],
+            land: 0,
+            mirror: None,
+            out: 0,
+            arm_at: 0,
+            arm_in: [Thumb::No; 2],
+            arm_in_at: ARM_NONE,
+            app: None,
+            detail: None,
+            opening: None,
+            alone: false,
+            menu: rp_app::menu::Menu::new(),
+            mpage: None,
+            mprefs: [0; SETTINGS.len()],
+            mprefs_read: false,
+            mscroll: rp_app::scroll::List::new(),
+            mrows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            mfocus: None,
+            lib: @with Library::make,
+            queue: [0; FILES],
+            qlen: 0,
+            qat: 0,
+            modes: (false, 0),
+            qsend: [[0; 2]; FILES],
+            qn: 0,
+            after_queue: None,
+            rail: Hits::new(),
+            seeking: false,
+            volume: None,
+            voluming: false,
+            vol_kept: None,
+            vol_read: false,
+            vol_dirty: false,
+            held_at: None,
+            mtarget: None,
+            held_open: false,
+            scrub: None,
+            failed: None,
+            sleep: None,
+            resume: None,
+            resume_read: false,
+            resume_kept: None,
+            resume_seek: None,
+            ratings: [(0, 0); RATED],
+            ratings_read: false,
+            rating_row: None,
+            query: [0; 24],
+            query_n: 0,
+            searching: false,
+            pls: [FileName::EMPTY; PLS],
+            npls: 0,
+            pls_got: Got::No,
+            pls_for: None,
+            pls_songs: [0; FILES],
+            pls_n: 0,
+            pls_read: Got::No,
+            naming: false,
+            pl_name: [0; 24],
+            pl_name_n: 0,
+            pls_save: false,
+            station: None,
+            url: Text::EMPTY,
+            typing_url: false,
+            stations: [Text::EMPTY; STATIONS],
+            stations_read: false,
+            stations_dirty: false,
+            radio_go: false,
+            pls_drop: None,
+            confirm_del: None,
+            deleting: None,
+            sleeves: [Thumb::No; SLEEVES],
+            sleeve_of: [u8::MAX; SLEEVES],
+            sleeving: None,
+            bare: [0; 8],
+            shown: [u8::MAX; SLEEVES],
+        })
+    }
+}
+
+/// The Music page's widget (the deck, or the plain card before its
+/// pieces are read) and the app's state getters, Music's (R787c step 3).
+impl<H: Host> View<'_, H> {
+    /// M, V: the player (none yet, said so), then the card's files.
+    /// The black-glass deck (R708, the owner's pick of 2026-12-12, A2 in
+    /// black glass; xtask's `a2_stage` is the mock-up it matches): the
+    /// song's sleeve with its cover, the record out of it and turning, the
+    /// tonearm on it, the song's words and time, the orb keys on a bar of
+    /// black glass.
+    pub(crate) fn deck(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        top: i32,
+        playing: Option<Playing>,
+        said: Option<Song>,
+    ) {
+        let card = Rect::new(MARGIN, 0, WIDE, DECK);
+        self.s.panel(f, cx, card);
+        // the sleeve and the record open the full-screen app (R756), as
+        // Today's card opens Weather
+        if self.m.app().is_none() {
+            let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
+            self.s.spot_at(
+                Rect::new(card.x + 24, card.y + 16, size + disc / 2 + 8, size),
+                H::of(Target::Full),
+            );
+        }
+        let Some(pics) = cx.pics.filter(|_| self.m.deck_ready()) else {
+            return;
+        };
+        let art = |k: usize| match self.m.art[k] {
+            Thumb::Made(p) => Some((p, ART[k].3)),
+            _ => None,
+        };
+        let sy = |y: u16| i16::try_from(top + i32::from(y)).ok();
+        let layer = |f: &mut Frame, k: usize, x: u16, y: u16| {
+            if let (Some((pic, color)), Some(y)) = (art(k), sy(y)) {
+                f.push(Cmd::Cover { x, y, pic, color });
+            }
+        };
+        let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
+        let (x, y) = (card.x + 24, card.y + 16);
+        // The record, then the sleeve over what of it is still inside.
+        let inside = x + size - disc - 6;
+        let shown = x + size - disc / 2 + 4;
+        let rx = inside + (shown - inside) * u16::from(self.m.out) / 100;
+        let ry = y + (size - disc) / 2;
+        layer(f, 0, rx, ry);
+        layer(f, 1, rx, ry);
+        let cover = match self.m.cover {
+            Thumb::Made(p) if said.is_some() && p.h == size => Some(p),
+            _ => None,
+        };
+        // The label: the cover cut round and turned, else the made
+        // sleeve's color.
+        if let Some(turn) = playing.map(|p| self.turn_at(p, cx.ms)) {
+            if self.m.label.is_none_or(|(_, t)| t != turn) {
+                if let Some((old, _)) = self.m.label.take() {
+                    pics.free(old);
+                }
+                let side = turn::SIDE as u16;
+                self.m.label = pics.alloc_exact(side, side).map(|pic| {
+                    let read = |px: &[u32]| {
+                        pics.write(pic, |out| {
+                            turn::label(
+                                turn,
+                                usize::from(size),
+                                |cx, cy| {
+                                    let w = px[cy * usize::from(size / 2) + cx / 2];
+                                    turn::rgb_of_565((w >> (16 * (cx & 1))) as u16)
+                                },
+                                out,
+                            );
+                        });
+                    };
+                    match cover {
+                        Some(c) if pics.read(c, read).is_some() => {}
+                        _ => {
+                            pics.write(pic, |out| turn::label(turn, 1, |_, _| SLEEVE, out));
+                        }
+                    }
+                    (pic, turn)
+                });
+            }
+            if let (Some((pic, _)), Some(ly)) = (self.m.label, sy(ry + disc / 2 - side_half())) {
+                f.push(Cmd::Pic {
+                    x: rx + disc / 2 - side_half(),
+                    y: ly,
+                    pic,
+                });
+            }
+        }
+        match (cover, sy(y)) {
+            (Some(pic), Some(cy)) => f.push(Cmd::Pic16 { x, y: cy, pic }),
+            (None, _) => {
+                if let Some(r) = self.s.screen(Rect::new(x, y, size, size)) {
+                    f.push(Cmd::Fill { r, color: SLEEVE });
+                }
+            }
+            _ => {}
+        }
+        layer(f, 2, x - 2, y - 2);
+        layer(f, 3, x - 2, y - 2);
+        // the glass floor: the record and the cover mirrored under them
+        let foot = y + size + 1;
+        layer(f, 10, rx, foot);
+        layer(f, 11, rx, foot);
+        if let Some(c) = cover {
+            if self.m.mirror.is_none_or(|(_, from)| from != c) {
+                if let Some((old, _)) = self.m.mirror.take() {
+                    pics.free(old);
+                }
+                self.m.mirror = pics
+                    .alloc_exact(size, kit::MUSIC_MIRROR)
+                    .map(|pic| (Pages::mirrored(pics, c, pic, size), c));
+            }
+            if let (Some((pic, _)), Some(my)) = (self.m.mirror, sy(foot)) {
+                f.push(Cmd::Pic { x, y: my, pic });
+            }
+        }
+        if playing.is_some() {
+            // the needle lowering: lifted, the arm's shadow falls further
+            // from it on the glass (6 px), and settles under it as it lands
+            let ax = card.x + card.w - kit::MUSIC_ARM.0;
+            let lift = u16::from(100 - self.m.land.min(100)) * 6 / 100;
+            layer(f, 4, ax + lift, card.y + 6 + lift);
+            layer(f, 5, ax, card.y + 6);
+        }
+        self.meters(f, card);
+        // The song's words: its title, who and what album.
+        // The one name it needs and the count, copied (R761: copying the
+        // whole list, 11 KB, made this an 11.7 KB frame on the shell's
+        // stack, which the apps share).
+        let files_n = self.files[0].n;
+        let pick = match playing {
+            Some(p) => usize::from(p.n),
+            None => 0,
+        };
+        let picked = self.files[0]
+            .names
+            .get(pick)
+            .copied()
+            .unwrap_or(FileName::EMPTY);
+        let title = said.filter(|s| !s.title.get().is_empty());
+        let name = match (playing, title.as_ref()) {
+            (Some(_), Some(s)) => s.title.get(),
+            (Some(_), None) => picked.get(),
+            // the first song cued, ready for Play, as iOS and Android show
+            // the next one (R755: "Nothing playing" with a song on the card)
+            (None, _) if files_n > 0 => picked.get(),
+            (None, _) => b"Nothing playing",
+        };
+        let wide = card.w - 32;
+        Pages::fitted(
+            f,
+            top,
+            card.x + 16,
+            card.y + 266,
+            cx.fonts.title,
+            TEXT,
+            name,
+            wide - 72,
+        );
+        // Where it plays, on the deck as iOS's and Android's players show
+        // their output (R755: the PLAYS TO row under the deck fell past the
+        // screen's foot, an empty strip of glass): the headset's name, else
+        // the speaker; a tap opens Bluetooth.
+        let headset = self.air.connected(radio::Kind::Headset);
+        let route: &[u8] = match headset {
+            Some(n) => &n[..n.len().min(12)],
+            None => b"SPEAKER",
+        };
+        if let Ok(ty) = u16::try_from(top + 262) {
+            kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, route);
+        }
+        self.s.spot_at(
+            Rect::new(card.right() - 128, card.y + 240, 128, 36),
+            H::ready(1),
+        );
+        let mut d = [0u8; 4];
+        let mut of = [0u8; 16];
+        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 288)) {
+            let mut e = [0u8; 4];
+            // the song's place in the OS's queue (R756: the app's order,
+            // shuffled or not), else in the card's list
+            let (at, of_n) = if self.m.qlen > 0 {
+                (usize::from(self.m.qat), usize::from(self.m.qlen))
+            } else {
+                (usize::from(p.n), usize::from(files_n))
+            };
+            let n = join(&mut of, &[num(at + 1, &mut d), b" OF ", num(of_n, &mut e)]);
+            kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &of[..n]);
+        }
+        let mut line = [0u8; 208];
+        let by = said
+            .as_ref()
+            .map_or((&[][..], &[][..]), |s| (s.artist.get(), s.album.get()));
+        let between: &[u8] = if by.0.is_empty() || by.1.is_empty() {
+            b""
+        } else {
+            b", "
+        };
+        let n = match playing {
+            Some(p) if by.0.is_empty() && by.1.is_empty() => join(
+                &mut line,
+                &[if p.held { &b"Paused"[..] } else { b"Playing" }],
+            ),
+            Some(p) => join(
+                &mut line,
+                &[
+                    if p.held { &b"Paused: "[..] } else { b"" },
+                    by.0,
+                    between,
+                    by.1,
+                ],
+            ),
+            None if files_n > 0 => join(&mut line, &[b"Ready: tap Play"]),
+            None => join(&mut line, &[b"No songs on the card"]),
+        };
+        Pages::fitted(
+            f,
+            top,
+            card.x + 16,
+            card.y + 288,
+            cx.fonts.ui,
+            DIM,
+            &line[..n],
+            wide - 72,
+        );
+        // The time: played, the groove with its glowing part, the bead.
+        let seek = card.y + 298;
+        if let Some(p) = playing {
+            let mut t = [0u8; 12];
+            // played, or what is left (the Music app's Settings, R763)
+            let total = self
+                .m
+                .lib
+                .songs
+                .get(usize::from(p.n))
+                .filter(|_| p.n < self.m.lib.n)
+                .map_or(0, |s| u32::from(s.secs));
+            let k = if self.time_left() && total > 0 {
+                let mut left = [0u8; 12];
+                let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);
+                t[0] = b'-';
+                t[1..=n].copy_from_slice(&left[..n]);
+                n + 1
+            } else {
+                clock_of(p.secs, &mut t)
+            };
+            Pages::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            let groove = seek_groove();
+            // a tap, a drag or the D-pad moves the needle (R756)
+            self.s.spot_at(
+                Rect::new(groove.x - 12, groove.y - 14, groove.w + 24, 32),
+                H::of(Target::Seek),
+            );
+            let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
+            for (r, color) in [
+                (groove, 0x8C00_0000),
+                (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
+                (Rect::new(groove.x, groove.y - 3, lit, 10), 0x264D_BFFF),
+                (Rect::new(groove.x, groove.y, lit, 3), 0xFF5A_C8FF),
+                (
+                    Rect::new(groove.x + lit.saturating_sub(4), groove.y - 4, 8, 11),
+                    0xFFB4_DCFF,
+                ),
+            ] {
+                // laid over the groove and the glass (a fill would show the
+                // wallpaper under its color, `Cmd::Fill`)
+                if let Some(r) = self.s.screen(r) {
+                    f.push(Cmd::Tint { r, color });
+                }
+            }
+        }
+        // The bar of black glass and its orbs: Back, Play or Pause, Next.
+        let bar = Rect::new(card.x + 56, card.y + 326, BAR_W, BAR_H);
+        match (self.m.art[BAR], sy(bar.y)) {
+            (Thumb::Made(pic), Some(by)) => f.push(Cmd::Pic {
+                x: bar.x,
+                y: by,
+                pic,
+            }),
+            // An old card without the bar's picture: its glass laid over
+            // what is there (a tint), never fills, which show the wallpaper
+            // under their color (`Cmd::Fill`) and left the top half clear.
+            _ => {
+                for (r, color) in [
+                    (bar, 0xC008_0A0E),
+                    (Rect::new(bar.x, bar.y, bar.w, bar.h / 2), 0x14FF_FFFF),
+                    (Rect::new(bar.x, bar.y, bar.w, 1), 0x59FF_FFFF),
+                    (Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), 0x2EFF_FFFF),
+                ] {
+                    if let Some(r) = self.s.screen(r) {
+                        f.push(Cmd::Tint { r, color });
+                    }
+                }
+            }
+        }
+        let mid = card.x + card.w / 2;
+        let cy = bar.y + bar.h / 2;
+        let go = if playing.is_some_and(|p| !p.held) {
+            7
+        } else {
+            6
+        };
+        for (k, orb, side, ox) in [
+            (0u8, 8usize, 40u16, mid - 31 - 18 - 40),
+            (1, go, 64, mid - 32),
+            (2, 9, 40, mid + 31 + 18),
+        ] {
+            let r = Rect::new(ox, cy - side / 2, side, side);
+            let h = H::of(Target::Player(k));
+            self.s.spot_at(r, h);
+            if self.s.state(h) != KeyState::Rest
+                && let Some(s) = self.s.screen(Rect::new(r.x - 4, r.y - 4, r.w + 8, r.h + 8))
+            {
+                kit::key(f, cx, s, self.s.state(h));
+            }
+            if let (Thumb::Made(pic), Some(oy)) = (self.m.art[orb], sy(r.y)) {
+                f.push(Cmd::Pic { x: r.x, y: oy, pic });
+            }
+        }
+    }
+    /// Whether a fixed piece of the deck can't be read (an old card): the
+    /// plain card then, for good. While the pieces are on their way the
+    /// deck's own glass shows empty, so the page never shows the plain card
+    /// first and swaps (R755: "the old version of the music player just
+    /// poped up for a second before switching back to the new one").
+    pub(crate) fn deck_failed(&self) -> bool {
+        self.m
+            .art
+            .iter()
+            .enumerate()
+            .any(|(k, a)| !ARM.contains(&k) && k != BAR && *a == Thumb::Failed)
+    }
+    /// The meters on the deck (R708): eight bars of lit glass at the card's
+    /// right, under the tonearm's pivot, each deep blue at its foot to cyan
+    /// at its head with the lamp's line down its left, a peak cap over it
+    /// and its reflection in the glass under it. Four fills a bar.
+    pub(crate) fn meters(&self, f: &mut Frame, card: Rect) {
+        if self.m.playing.is_none() {
+            return;
+        }
+        const PITCH: u16 = 14;
+        const TALL: u16 = 90;
+        let (mx, floor) = (card.right() - 16 - 112, card.y + 106 + TALL);
+        for k in 0..8 {
+            let (b, p) = (u32::from(self.m.bars[k]), u32::from(self.m.peaks[k]));
+            let h = (b * u32::from(TALL) / 240).max(3) as u16;
+            let x = mx + k as u16 * PITCH;
+            // its color by its height: blue to cyan
+            let t = u32::from(h) * 255 / u32::from(TALL);
+            let color = 0xFF00_0000 | (13 + 140 * t / 255) << 16 | (60 + 160 * t / 255) << 8 | 0xF0;
+            // opaque parts set, the lamp's line and the reflection laid
+            // over the bar and the glass (a translucent fill would show the
+            // wallpaper under it, `Cmd::Fill`)
+            let at = |r: Rect, color: u32, f: &mut Frame| {
+                if let Some(r) = self.s.screen(r) {
+                    f.push(if color >> 24 == 0xFF {
+                        Cmd::Fill { r, color }
+                    } else {
+                        Cmd::Tint { r, color }
+                    });
+                }
+            };
+            at(Rect::new(x, floor - h, PITCH - 4, h), color, f);
+            at(Rect::new(x + 1, floor - h, 2, h), 0x90FF_FFFF, f);
+            // the peak cap laid over the glass: the light look makes its
+            // white a translucent ink, which as a fill showed the
+            // wallpaper through the card (R756's previews)
+            let cap = (p * u32::from(TALL) / 240) as u16;
+            if let Some(r) = self
+                .s
+                .screen(Rect::new(x, floor - cap.max(3) - 3, PITCH - 4, 2))
+            {
+                f.push(Cmd::Tint {
+                    r,
+                    color: 0xFFE8_FCFF,
+                });
+            }
+            at(
+                Rect::new(x, floor + 2, PITCH - 4, (h / 3).max(1)),
+                color & 0x00FF_FFFF | 0x3000_0000,
+                f,
+            );
+        }
+    }
+    /// The record's turn now, in 256ths: 33 1/3 turns a minute (a turn in
+    /// 1.8 s) while it plays, still while held.
+    pub(crate) fn turn_at(&self, p: Playing, ms: u32) -> u8 {
+        if p.held {
+            return self.m.label.map_or(0, |(_, t)| t);
+        }
+        ((u64::from(ms) * 256 / 1800) & 255) as u8
+    }
+    /// The player's plain card (an old card without the black-glass deck's
+    /// pieces, and Videos): the song's cover or icon, its words, Back, Play
+    /// or Pause, Next. Its cover opens the full-screen Music app (R756).
+    pub(crate) fn plain_card(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        top: i32,
+        playing: Option<Playing>,
+        said: Option<Song>,
+        video: bool,
+    ) {
+        if !video && self.m.app().is_none() {
+            self.s.spot_at(
+                Rect::new(MARGIN + 16, 16, THUMB, THUMB),
+                H::of(Target::Full),
+            );
+        }
+        let card = Rect::new(MARGIN, 0, WIDE, 128);
+        self.s.panel(f, cx, card);
+        // The song the OS's player has (R708), or nothing; where it plays
+        // is the PLAYS TO row under this card. Its cover (R749) when the
+        // song or the card has one, else the page's own picture.
+        match (said.map(|_| self.m.cover), i16::try_from(top + 16)) {
+            (Some(Thumb::Made(pic)), Ok(y)) if pic.h == THUMB => f.push(Cmd::Pic16 {
+                x: card.x + 16,
+                y,
+                pic,
+            }),
+            _ => crate::icon_in(
+                self.icons,
+                f,
+                cx,
+                if video { I_PICTURES } else { I_MEDIA },
+                b"Media",
+                card.x + 16 + (THUMB - ICON) / 2,
+                top + 16 + i32::from((THUMB - ICON) / 2),
+            ),
+        }
+        // Its title as the song says it, else the file's name.
+        let song = &self.files[0];
+        let left = card.x + 16 + THUMB + 16;
+        let wide = card.w - (left - card.x) - 16;
+        let title = said.filter(|s| !s.title.get().is_empty());
+        let name = match (playing, title.as_ref()) {
+            (Some(_), Some(s)) => s.title.get(),
+            (Some(p), None) => song.name(usize::from(p.n)),
+            // the first song cued for Play (R755), Music only
+            (None, _) if !video && song.n > 0 => song.name(0),
+            (None, _) => b"Nothing playing",
+        };
+        Pages::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
+        // Under it: who and what album, "Paused" first while it is held.
+        let mut line = [0u8; 208];
+        let by = said
+            .as_ref()
+            .map_or((&[][..], &[][..]), |s| (s.artist.get(), s.album.get()));
+        let between: &[u8] = if by.0.is_empty() || by.1.is_empty() {
+            b""
+        } else {
+            b", "
+        };
+        let n = match (video, playing) {
+            (true, _) => join(&mut line, &[b"The video player is coming"]),
+            (_, Some(p)) if by.0.is_empty() && by.1.is_empty() => join(
+                &mut line,
+                &[if p.held { &b"Paused"[..] } else { b"Playing" }],
+            ),
+            (_, Some(p)) => join(
+                &mut line,
+                &[
+                    if p.held { &b"Paused: "[..] } else { b"" },
+                    by.0,
+                    between,
+                    by.1,
+                ],
+            ),
+            (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
+            (_, None) => join(&mut line, &[b"No songs on the card"]),
+        };
+        Pages::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
+        let kw = (wide - 16) / 3;
+        let go = if playing.is_some_and(|p| !p.held) {
+            &b"Pause"[..]
+        } else {
+            b"Play"
+        };
+        for (k, w) in [&b"Back"[..], go, b"Next"].into_iter().enumerate() {
+            self.s.word_key(
+                f,
+                cx,
+                Rect::new(left + k as u16 * (kw + 8), 78, kw, 40),
+                w,
+                H::of(Target::Player(k as u8)),
+            );
+        }
+    }
+}
+
+/// The Music app's code's view of the ring (R787c): its own state, the
+/// page's surface, the card's lists, and the few ring parts it reads.
+pub(crate) struct View<'a, H: Host> {
+    pub(crate) m: &'a mut Music,
+    pub(crate) s: &'a mut rp_app::page::Surface<H, 72>,
+    pub(crate) files: &'a mut [crate::Files; 3],
+    pub(crate) started: bool,
+    pub(crate) air: crate::Air,
+    pub(crate) icons: &'a [Option<Pic>; crate::ICONS],
+}
+
+/// The Music app's state read alone (R787c).
+impl Music {
+    /// Whether the deck's fixed pieces are read (the tonearm's place may
+    /// be on its way: the deck draws without it meanwhile).
+    pub(crate) fn deck_ready(&self) -> bool {
+        self.art
+            .iter()
+            .enumerate()
+            .all(|(k, a)| ARM.contains(&k) || k == BAR || matches!(a, Thumb::Made(_)))
+    }
+    /// The next album cover to read: an album the last frame drew without
+    /// its own (not one found to have none), into a free slot or one whose
+    /// album is off the screen; a read under way goes on first.
+    pub(crate) fn sleeve_ask(&self) -> Option<Ask> {
+        if let Some(k) = self.sleeving {
+            return Some(Ask::Sleeve(k, self.sleeve_of[usize::from(k)]));
+        }
+        let al = self.shown.iter().copied().find(|&al| al != u8::MAX)?;
+        let k = self.sleeves.iter().position(|t| *t == Thumb::No)?;
+        Some(Ask::Sleeve(k as u8, al))
+    }
+    /// The softkeys while the app is open: Back (named for where it goes)
+    /// and the other half of the app.
+    pub(crate) fn app_softkeys(&self) -> (&'static str, &'static str) {
+        let left = match (self.detail, self.app()) {
+            (Some(Detail::Album(_)), _) => "Albums",
+            (Some(Detail::Artist(_)), _) => "Artists",
+            (Some(Detail::Genre(_)), _) => "Genres",
+            (Some(Detail::Playlist(_)), _) => "Songs",
+            (Some(Detail::Radio), _) => "Now Playing",
+            (None, Some(Tab::Now)) => "Back",
+            _ => "Now Playing",
+        };
+        let right = match (self.detail, self.app_next_tab()) {
+            (Some(_), _) | (None, Tab::Now) => "Now Playing",
+            (None, Tab::Songs) => "Songs",
+            (None, Tab::Albums) => "Albums",
+            (None, Tab::Artists) => "Artists",
+            (None, Tab::Genres) => "Genres",
+        };
+        (left, right)
+    }
+    /// The Music app's tab up, if it is open (never, in the ring's own
+    /// program: the record opens the Music program, R763).
+    pub(crate) const fn app(&self) -> Option<Tab> {
+        if RING_ONLY { None } else { self.app }
+    }
+    /// Whether this is the Music app's own program (R763).
+    pub(crate) const fn alone(&self) -> bool {
+        if RING_ONLY {
+            false
+        } else {
+            MUSIC_ONLY || self.alone
+        }
+    }
+    /// The right softkey's tab: Now Playing to Songs, the library's tabs
+    /// round each other (Songs, Albums, Artists); from an album's or an
+    /// artist's list, Now Playing.
+    pub(crate) fn app_next_tab(&self) -> Tab {
+        match (self.detail, self.app()) {
+            (Some(_), _) => Tab::Now,
+            (None, Some(Tab::Now)) => Tab::Songs,
+            (None, Some(Tab::Songs)) => Tab::Albums,
+            (None, Some(Tab::Albums)) => Tab::Artists,
+            (None, Some(Tab::Artists)) => Tab::Genres,
+            (None, _) => Tab::Songs,
+        }
+    }
+}
+
+/// The Music app's calls the ring's program and the previews make
+/// (R787c: the work is the view's).
+impl Pages {
+    /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
+    /// lines) and the player's answer `player` (previews, the PC's
+    /// compose tests).
+    pub fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
+        self.view().show_music_app(t, library, player)
+    }
+    /// The app shown on the page of the album named `album` (previews).
+    pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
+        self.view().show_music_album(library, player, album)
+    }
+    /// Songs with the card's playlists in their group at its top, named
+    /// by `names` (`CARDFILES pls`'s lines: `k|name`) (previews, R770).
+    pub fn show_music_playlists(&mut self, library: &[u8], player: &[u8], names: &[u8]) {
+        self.view().show_music_playlists(library, player, names)
+    }
+    /// Now Playing with Up Next's row `k` held: its menu open (previews,
+    /// R770: Move up and Move down).
+    pub fn show_music_queue_menu(&mut self, library: &[u8], player: &[u8], k: u8) {
+        self.view().show_music_queue_menu(library, player, k)
+    }
+    /// Now Playing while a station plays: the player's answer `player`
+    /// with its `R` line (previews, R772).
+    pub fn show_music_station(&mut self, player: &[u8]) {
+        self.view().show_music_station(player)
+    }
+    /// Open URL's page with `history` kept (previews, R772).
+    pub fn show_music_open_url(&mut self, history: &[&[u8]]) {
+        self.view().show_music_open_url(history)
+    }
+    /// A menu page's events: Back to the app; on Settings a row's tap (or
+    /// the D-pad's) steps it, kept at once; Shuffle and Repeat told to the
+    /// OS's queue.
+    /// Straight to the Music app's Settings page (Settings > YOUR APPS,
+    /// `rp_app::INTENT_SETTINGS`: One Settings, R586; full-screen-apps.md
+    /// F6), Back leaving it for the app as from its own menu.
+    pub fn show_settings(&mut self) {
+        self.view().show_settings()
+    }
+}
+
+/// The page's target type the Music app draws into (R787c): its own
+/// targets wrapped, and the two host keys it uses (the apps' menu key, a
+/// Bluetooth row), so the app's code names no page's targets.
+pub trait Host: Copy + PartialEq + core::fmt::Debug {
+    /// The app's target `t` as the page's.
+    fn of(t: Target) -> Self;
+    /// The app's own target, if this is one.
+    fn music(self) -> Option<Target>;
+    /// The apps' menu key.
+    const MENU: Self;
+    /// A Bluetooth row (`n`: 0 the controller, 1 the sound).
+    fn ready(n: u8) -> Self;
+}
+
+impl Host for Hit {
+    fn of(t: Target) -> Self {
+        Hit::Music(t)
+    }
+    fn music(self) -> Option<Target> {
+        match self {
+            Hit::Music(t) => Some(t),
+            _ => None,
+        }
+    }
+    const MENU: Self = Hit::Menu;
+    fn ready(n: u8) -> Self {
+        Hit::Ready(n)
     }
 }

@@ -622,6 +622,10 @@ impl Shell {
     /// The page layer's view now (`None`: the page is drawn on screen 0).
     #[must_use]
     pub fn page_layer(&self) -> Option<PageView> {
+        // the lock up (R784): nothing of the pages shows under it
+        if self.lock_shown() {
+            return None;
+        }
         let tab = self.layer_tab()?;
         let row = i32::from(LAYER_MARGIN) + self.scroll.offset() - self.rise();
         let (win, row) = if let Some(r) = self.reveal() {

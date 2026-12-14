@@ -30,6 +30,7 @@ pub mod files;
 pub mod guard;
 pub mod kit;
 pub mod menu;
+pub mod page;
 pub mod radio;
 pub mod scroll;
 pub mod system;
@@ -624,6 +625,16 @@ pub trait Program {
     fn system(&mut self, s: &system::System) -> Reply {
         let _ = s;
         Reply::Nothing
+    }
+    /// Opened again while it was kept warm (R779 M5: left, its memory and
+    /// pictures as they were, nothing of it running): whether it carries
+    /// on where it was with `intent` ([`Opening::intent`]). By default only
+    /// a plain opening (`0`) does; an opening for something (a new note, a
+    /// settings page, a page of the ring) loads the program fresh, as
+    /// before, unless the program takes the intent here itself. The shell
+    /// sends the settings as they are now ([`Program::system`]) after a yes.
+    fn reopen(&mut self, intent: u8) -> bool {
+        intent == 0
     }
     /// What the app asks of the radios, if anything (taken: the shell
     /// hands it to the OS's radio service after each event).

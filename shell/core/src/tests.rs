@@ -9702,10 +9702,17 @@ fn a_program_button_opens_the_program_set_for_it() {
     s.change_system(Change::Buttons(Buttons {
         apps: [MUSIC, 2, 4],
     }));
-    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(MUSIC));
+    assert_eq!(
+        s.input(Input::Key(Key::Calendar)),
+        Action::OpenProgram(MUSIC)
+    );
     assert_eq!(s.input(Input::Key(Key::Contacts)), Action::OpenProgram(2));
     assert_eq!(s.input(Input::Key(Key::Record)), Action::OpenProgram(4));
-    assert_ne!(s.take_intent(), rp_app::INTENT_NEW, "Calculator: just opened");
+    assert_ne!(
+        s.take_intent(),
+        rp_app::INTENT_NEW,
+        "Calculator: just opened"
+    );
 }
 
 #[test]
@@ -9727,4 +9734,47 @@ fn a_drag_names_no_backdrop_ahead() {
     s.input(Input::PenUp { x: 240, y: 360 });
     assert!(!s.stroke_moved());
     assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(tint::WEATHER));
+}
+
+/// R779 M3b: for every target on Today and in the Start menu, what the
+/// press predicts is exactly what its release opens (a wrong guess only
+/// wastes a read, but a missed one loses the read-ahead, and the two lists
+/// must never drift).
+#[test]
+fn a_press_predicts_exactly_the_program_its_release_opens() {
+    let fresh = |menu: bool| {
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        if menu {
+            s.set_menu(true);
+            drawn(&mut s);
+        }
+        s
+    };
+    let mut opened = 0;
+    for menu in [false, true] {
+        let all: std::vec::Vec<Target> = fresh(menu).targets().collect();
+        assert!(!all.is_empty());
+        for t in all {
+            let mut s = fresh(menu);
+            let r = s.rect_of(t);
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            s.input(Input::PenDown { x, y });
+            if s.pressed != Some(t) {
+                // another target lies over its middle (it's that one's test)
+                continue;
+            }
+            let guess = s.press_opens();
+            let a = s.input(Input::PenUp { x, y });
+            match a {
+                Action::OpenProgram(n) => {
+                    opened += 1;
+                    assert_eq!(guess, Some(n), "{t:?} opens program {n}");
+                }
+                _ => assert_eq!(guess, None, "{t:?} opens no program ({a:?})"),
+            }
+        }
+    }
+    assert!(opened >= 6, "only {opened} targets opened programs");
 }

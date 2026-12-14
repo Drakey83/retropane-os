@@ -93,7 +93,17 @@ Ten rules, each owned by a layer and checked in CI where possible.
 - **Load everything at boot (static images):** simplest, but code alone would
   eat a large share of RAM, and every new feature would make it worse.
 - **Swap to SD:** too slow and wears the card; compressed RAM plus discarding
-  clean pages gives most of the benefit.
+  clean pages gives most of the benefit. *Amended 2026-12-14 (the owner:
+  "we should add/enable virtual memory whenever there is an SD or CF card
+  available"):* that judgment was never measured, and page-by-page swap
+  isn't the only way. Paging to a card is now ADR-0011's third tier: an
+  idle app's already-compressed pages written to one swap file as a log in
+  large sequential runs (the measured SD rates on the X51v: 5.1 MB/s read,
+  0.84-1.7 MB/s write, so an idle app's ~1.5 MB comes back in about 0.3 s),
+  **a boost only when a card is in, never relied on**, CF preferred over SD
+  (its own controller spreads wear and takes small writes far better), SD
+  the fallback. Plan: docs/design/multitasking.md "Paging to a card";
+  R788.
 
 ## Consequences
 

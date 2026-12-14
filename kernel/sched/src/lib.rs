@@ -649,6 +649,16 @@ impl Scheduler {
         self.summary != 0
     }
 
+    /// The most urgent ready priority, if any (CE numbering: lower is
+    /// more urgent). The shell's nap (R779 M2) asks whether a thread more
+    /// urgent than the idle thread is ready before it gives up the CPU: the
+    /// idle thread is always ready while another runs, so
+    /// [`has_ready`](Self::has_ready) can't say.
+    #[must_use]
+    pub fn best_ready_priority(&self) -> Option<u8> {
+        self.best_ready()
+    }
+
     /// Gives up the rest of the quantum: the next [`schedule`](Self::schedule)
     /// runs another thread of the same priority, if any.
     pub fn yield_now(&mut self, now: u32) {

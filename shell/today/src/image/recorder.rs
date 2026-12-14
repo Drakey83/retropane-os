@@ -1,0 +1,976 @@
+//! The owner's recordings (R697, out of main.rs, R787a): what a run records
+//! (input, frames, the carousel's faces) onto the card, a recording's start,
+//! its pause for a game, its stop and delete.
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+/// What a page's build records its bands into (R554).
+pub(super) struct RecTap<'a> {
+    pub(super) r: &'a mut Recording,
+    pub(super) card: &'a mut Option<(Card, u32)>,
+    pub(super) pics: &'static rp_draw::pics::Pics<'static>,
+    pub(super) now: u64,
+    /// The pages' glass lit by the streaks (the lit backdrop's copy
+    /// had room).
+    pub(super) streaks: bool,
+}
+
+/// The screen recorder (R554, `rp_today::rec`): the recorder and its
+/// ring, made once in the RAM pool, and the recording running.
+pub(super) struct Recording {
+    pub(super) rec: rp_capture::Recorder<'static>,
+    pub(super) ring: rp_today::rec::Ring<'static>,
+    pub(super) live: Option<RecLive>,
+    /// The last recording saved, for the banner's DELETE.
+    pub(super) saved: Option<[u8; 64]>,
+    /// The next recording's card run, looked for while the screen is
+    /// still (R573).
+    pub(super) ahead: rp_today::rec::Ahead,
+}
+
+/// A recording running: its file and what it last recorded outside
+/// the frames (`None`: nothing yet, recorded at the next frame).
+pub(super) struct RecLive {
+    pub(super) staged: rp_fat::Staged,
+    pub(super) name: [u8; 64],
+    pub(super) t0: u64,
+    pub(super) light: Option<(bool, u8)>,
+    pub(super) window: Option<Option<rp_app::aurora::Backdrop>>,
+    pub(super) layer: Option<Option<(u8, Window)>>,
+    pub(super) scene: Option<Option<(u16, u16, u16, u16)>>,
+    /// A screen kept within the recording: only then may a frame start
+    /// from it (the replay has no kept screen from before).
+    pub(super) kept: bool,
+    /// The compositor was told to keep the screen this pass.
+    pub(super) keep: bool,
+    /// The next frame starts from the kept screen.
+    pub(super) seed: bool,
+    /// The CPU's time in the recorder (frames and events made, the
+    /// ring's write-throughs) and in the card's writes, microseconds
+    /// (71 minutes of either fit): the cost the run log reports at the
+    /// stop.
+    pub(super) rec_us: u32,
+    pub(super) card_us: u32,
+    /// The carousel's faces the replay can't make itself, read out a
+    /// part at a time (R576), and the next one's id.
+    pub(super) owes: [Option<Owe>; 2 * rp_ring::PAGES],
+    pub(super) face_id: u16,
+    /// The faces there before the recording began named (held).
+    pub(super) faces_named: bool,
+    /// The screen as shown is not in the recording yet: its last frame
+    /// waited for its pictures (R561's share) and was dropped, or the
+    /// shade closed over a screen it restored without drawing. The
+    /// screen is drawn whole again until a frame of it is recorded
+    /// (`rec_owed`; run emu-game-rec, 2026-12-07: Classic's desktop at
+    /// rest, the key let go before a game and the desktop after it
+    /// were never recorded, the replay showing the key pressed).
+    pub(super) owed: bool,
+    /// The shade was open at the last pass.
+    pub(super) shade: bool,
+}
+
+/// A carousel face being read out into the recording (R576): its id
+/// there, the next byte, its picture, its card, the ring's memory
+/// epoch it was made in.
+#[derive(Clone, Copy)]
+pub(super) struct Owe {
+    pub(super) id: u16,
+    pub(super) at: u32,
+    pub(super) h: Handle,
+    pub(super) card: u8,
+    pub(super) epoch: u32,
+}
+
+/// A carousel face's bytes (`Ring::take_face`'s picture).
+pub(super) const FACE_BYTES: u32 = (8u32 << rp_ring::HALF_CODE) * 2 * FACE_ROWS as u32;
+
+/// The build a recording names.
+pub(super) const REC_BUILD: &[u8] =
+    concat!("RetroPane rp-today ", env!("CARGO_PKG_VERSION")).as_bytes();
+
+/// `f` with the recorder and its card sink (nothing while none runs).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_with(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    f: impl FnOnce(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+) {
+    let mut f = Some(f);
+    rec_with_dyn(r, card, &mut |rec, sink| {
+        if let Some(f) = f.take() {
+            f(rec, sink);
+        }
+    });
+}
+
+/// One event into the recording (nothing while none runs): the one
+/// copy every single-event site calls (R620: the chime's event paid
+/// for by the closures it replaced).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_event(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    now_ms: u64,
+    kind: u8,
+    data: &[u8],
+) {
+    rec_with_dyn(r, card, &mut |rec, sink| {
+        rec.event(now_ms, kind, data, sink)
+    });
+}
+
+/// [`rec_with`]'s body, once for all its callers.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_with_dyn(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    f: &mut dyn FnMut(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+) {
+    let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+        return;
+    };
+    let Some((c, start)) = card.as_mut() else {
+        return;
+    };
+    let start = *start;
+    let mut w = |at: u32, d: &[u8]| {
+        rp_hal_x51v::cardsink::settle_sd();
+        rp_today::rec::piece(&mut *c, start, &st, at, d)
+    };
+    let mut sink = rp_today::rec::ToCard {
+        ring: &mut r.ring,
+        write: &mut w,
+    };
+    let t0 = rt::ticks();
+    f(&mut r.rec, &mut sink);
+    if let Some(l) = r.live.as_mut() {
+        l.rec_us = l
+            .rec_us
+            .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+    }
+}
+
+/// The last wallpaper load's time by part (`rp_today::WallSplit`,
+/// backlog rank 1: os-0012 took 290 ms a load; the part to make faster
+/// is measured first). "convert" is YUV, the look, the dither and the
+/// frost's sums; the line is short because rp-today is at its budget.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn wall_split_line(t: rp_today::WallSplit) {
+    let us = |ticks: u32| ticks / 13 * 4;
+    let _ = writeln!(
+        RunLog,
+        "wallpaper load by part: convert {} us, upload {} us, frost blur {} us, frost written {} us",
+        us(t.convert),
+        us(t.upload),
+        us(t.blur),
+        us(t.frost)
+    );
+}
+
+/// The ring's next whole sectors written (up to `most` bytes).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most: usize) {
+    let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+        return;
+    };
+    if let Some((c, start)) = card.as_mut() {
+        let start = *start;
+        let t0 = rt::ticks();
+        let _ = r.ring.flush(
+            &mut |at, d| {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::rec::piece(&mut *c, start, &st, at, d)
+            },
+            most,
+        );
+        if let Some(l) = r.live.as_mut() {
+            l.card_us = l
+                .card_us
+                .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+        }
+    }
+}
+
+/// A recording started (the shade's RECORD SCREEN): its file reserved
+/// on the card, its header and the wallpaper written.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_start(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    shell: &mut Shell,
+    now_ms: u64,
+    scratch: &mut [u8],
+    wallpaper: &[u8],
+) {
+    if r.live.is_some() {
+        return;
+    }
+    let Some((c, start)) = card.as_mut() else {
+        shell.tell("No SD card");
+        return;
+    };
+    let start = *start;
+    let (year, t) = shell.rec_clock();
+    let mut s = (now_ms / 1000 % 60) as u8;
+    let mut name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+    // R573: each part of the start timed (os-0011's 10.5 s was one
+    // number for all of them).
+    let t_name = rt::ticks();
+    rp_hal_x51v::cardsink::settle_sd();
+    let settled = rt::ticks();
+    for _ in 0..60 {
+        if !rp_today::rec::taken(&mut *c, start, rp_today::rec::path(&name)) {
+            break;
+        }
+        s = (s + 1) % 60;
+        name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+    }
+    let t0 = rt::ticks();
+    // The run found ahead while the screen was still (R573), claimed
+    // whole now (R578); one looked for now only if it has none.
+    let ahead = r.ahead.take();
+    let found_ahead = ahead.is_some();
+    let staged =
+        match rp_today::rec::claim(&mut *c, start, rp_today::rec::path(&name), ahead, scratch) {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = writeln!(
+                    RunLog,
+                    "recorder: no run reserved on the card ({})",
+                    e.name()
+                );
+                shell.tell("Card is full");
+                return;
+            }
+        };
+    let claimed = rt::ticks();
+    r.ring.reset(staged.len());
+    r.live = Some(RecLive {
+        staged,
+        name,
+        t0: now_ms,
+        light: None,
+        window: None,
+        layer: None,
+        scene: None,
+        kept: false,
+        keep: false,
+        seed: false,
+        rec_us: 0,
+        card_us: 0,
+        owes: [None; 2 * rp_ring::PAGES],
+        face_id: 0,
+        faces_named: false,
+        owed: true,
+        shade: true,
+    });
+    rec_with(r, card, |rec, sink| rec.restart(REC_BUILD, now_ms, sink));
+    rec_wallpaper(
+        r,
+        card,
+        shell.system().wallpaper,
+        now_ms,
+        scratch,
+        wallpaper,
+    );
+    shell.set_recording(Some(rp_shell::recorder::Run::default()));
+    let _ = writeln!(
+        RunLog,
+        "recorder: started at {now_ms} ms into {} ({} KiB claimed, its run found {}, {} us: the card settled in {} us, the name free in {} us, the run claimed in {} us, the header and wallpaper in {} us)",
+        rp_today::rec::path(&name),
+        staged.len() >> 10,
+        if found_ahead { "ahead" } else { "now" },
+        rt::ticks().wrapping_sub(t_name) / 13 * 4,
+        settled.wrapping_sub(t_name) / 13 * 4,
+        t0.wrapping_sub(settled) / 13 * 4,
+        claimed.wrapping_sub(t0) / 13 * 4,
+        rt::ticks().wrapping_sub(claimed) / 13 * 4
+    );
+}
+
+/// R570 (the owner, run os-0010: "I want it to capture game play
+/// too"): a recording running as a game starts goes on through it.
+/// The game records itself: its engine's own demo (a few KB a second
+/// of the server's messages, streamed to the card by the port), asked
+/// of the port by the hand-over file ([`rp_today::rec::GAME_DEMO_FILE`]);
+/// a `GAME` event names it; and everything recorded so far goes to the
+/// card (a game that never gives the machine back leaves a recording
+/// that replays to here). False, and nothing recorded, if the
+/// hand-over could not be written: the recording is then finished as
+/// before the game ([`rec_stop`]).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_into_game(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    now_ms: u64,
+) -> bool {
+    let Some((name, st)) = r.live.as_ref().map(|l| (l.name, l.staged)) else {
+        return false;
+    };
+    let Some((demo, len)) = rp_today::rec::demo_name(&name) else {
+        return false;
+    };
+    let mut words = [0u8; 40];
+    words[..8].copy_from_slice(b"-rpdemo ");
+    words[8..8 + len].copy_from_slice(&demo[..len]);
+    words[8 + len] = b'\n';
+    let put = card.as_mut().is_some_and(|(c, start)| {
+        rp_hal_x51v::cardsink::settle_sd();
+        AnyVolume::mount(&mut *c, *start).is_ok_and(|mut vol| {
+            rp_today::cardread::with(|scratch| {
+                vol.put(rp_today::rec::GAME_DEMO_FILE, &words[..9 + len], scratch)
+                    .is_ok()
+            })
+        })
+    });
+    if !put {
+        let _ = writeln!(
+            RunLog,
+            "recorder: the game's hand-over ({}) could not be written: the recording finished before the game",
+            rp_today::rec::GAME_DEMO_FILE
+        );
+        return false;
+    }
+    rec_event(r, card, now_ms, rp_capture::event::GAME, &demo[..len]);
+    let t0 = rt::ticks();
+    let synced = card.as_mut().is_some_and(|(c, start)| {
+        let start = *start;
+        r.ring.sync(&mut |at, d| {
+            rp_hal_x51v::cardsink::settle_sd();
+            rp_today::rec::piece(&mut *c, start, &st, at, d)
+        })
+    });
+    let _ = writeln!(
+        RunLog,
+        "recorder: through the game at {now_ms} ms (R570): its demo {}.dem asked of the port, {} bytes recorded so far {} in {} us",
+        core::str::from_utf8(&demo[..len]).unwrap_or("?"),
+        r.ring.len(),
+        if synced {
+            "on the card"
+        } else {
+            "NOT on the card"
+        },
+        rt::ticks().wrapping_sub(t0) / 13 * 4
+    );
+    true
+}
+
+/// R588: the card's cut-short writes settled, at the start and after
+/// each game: a game's demo killed before its close (a fault, the hang
+/// watchdog, Power's forced way back, a power cut) kept as the demo so
+/// far where its claim's note says (`AnyVolume::node_keep_claims`),
+/// every other claim freed (`node_recover`; before this nothing in the
+/// OS freed one: each killed demo held its 64 MiB claim for good).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
+    let Some((c, start)) = card.as_mut() else {
+        return;
+    };
+    let Some((kept, freed)) = claims_kept(c, *start) else {
+        return;
+    };
+    if kept != Some(0) || freed != Some(0) {
+        let _ = writeln!(
+            RunLog,
+            "card: {when}: {} claim(s) kept as their files (R588), {} cut-short write(s) freed",
+            kept.map_or(-1, i64::from),
+            freed.map_or(-1, i64::from)
+        );
+    }
+}
+
+/// [`keep_claims`]'s card work, its volume in this frame alone and the
+/// log's formatting in the caller's: together they had put Today's
+/// deepest call path over its stack line (`cargo xtask stacks`,
+/// 2026-12-12). `None` when the card won't mount.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Option<u32>)> {
+    rp_hal_x51v::cardsink::settle_sd();
+    let mut vol = AnyVolume::mount(&mut *c, start).ok()?;
+    let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
+    Some((kept, vol.node_recover().ok()))
+}
+
+/// The recording on after the game (R570, [`rec_into_game`]): the
+/// 2700G's picture memory was the game's, so every picture is defined
+/// again when next used, and what was last recorded outside the frames
+/// (the look, the window, the layers, the 3D area, a kept screen) is
+/// recorded again with the next frame.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_after_game(r: &mut Recording, now_ms: u64) {
+    let Some(l) = r.live.as_mut() else {
+        return;
+    };
+    r.rec.lent_back();
+    l.light = None;
+    l.window = None;
+    l.layer = None;
+    l.scene = None;
+    l.kept = false;
+    let _ = writeln!(
+        RunLog,
+        "recorder: on after the game at {now_ms} ms ({} bytes so far)",
+        r.ring.len()
+    );
+}
+
+/// The recording stopped (STOP RECORDING, a full run or a refused
+/// write): what was made written out and linked, the banner up.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_stop(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    shell: &mut Shell,
+    now_ms: u64,
+) {
+    if r.live.is_none() {
+        return;
+    }
+    rec_with(r, card, |rec, sink| rec.end(now_ms, sink));
+    let Some(live) = r.live.take() else {
+        return;
+    };
+    let st = live.staged;
+    let len = r.ring.len() as usize;
+    let ring = &mut r.ring;
+    let t_end = rt::ticks();
+    let ok = card.as_mut().is_some_and(|(c, start)| {
+        let start = *start;
+        rp_hal_x51v::cardsink::settle_sd();
+        let flushed = ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d));
+        // Cut to what it wrote either way (the run's rest freed).
+        let cut =
+            rp_today::rec::finish(&mut *c, start, rp_today::rec::path(&live.name), len).is_ok();
+        flushed && cut
+    });
+    let card_us = live
+        .card_us
+        .saturating_add(rt::ticks().wrapping_sub(t_end) / 13 * 4);
+    shell.set_recording(None);
+    let run = rp_shell::recorder::Run {
+        ms: now_ms.saturating_sub(live.t0) as u32,
+        bytes: len as u32,
+    };
+    if ok {
+        r.saved = Some(live.name);
+        shell.rec_saved(Some(run));
+    } else {
+        shell.tell("Recording not saved");
+    }
+    let _ = writeln!(
+        RunLog,
+        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} waited for their pictures (R561), {} only defining before the first (R688), {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
+        if ok { "saved" } else { "NOT saved" },
+        rp_today::rec::path(&live.name),
+        r.rec.frames,
+        r.rec.same,
+        r.rec.waited,
+        r.rec.arming,
+        r.rec.def_bytes,
+        live.rec_us / r.rec.frames.max(1),
+        card_us / 1000,
+        match r.rec.stopped() {
+            Some(rp_capture::Stop::TooManyStatics) => "; frames stopped: too many fonts or images",
+            Some(rp_capture::Stop::FrameTooBig) => "; frames stopped: a frame too big",
+            None => "",
+        }
+    );
+}
+
+/// The banner's DELETE: the recording just saved removed.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_delete(r: &mut Recording, card: &mut Option<(Card, u32)>) {
+    let Some(name) = r.saved.take() else {
+        return;
+    };
+    let gone = card.as_mut().is_some_and(|(c, start)| {
+        rp_hal_x51v::cardsink::settle_sd();
+        rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
+    });
+    let _ = writeln!(
+        RunLog,
+        "recorder: {} {}",
+        rp_today::rec::path(&name),
+        if gone { "deleted" } else { "NOT deleted" }
+    );
+}
+
+/// A moving list's area when `frame` changed inside it (the 3D
+/// compose cuts it from the damage as it draws; the recorder keeps
+/// it: audit C112). Out of `main`'s frame (the stack rule).
+#[inline(never)]
+pub(super) fn list_damaged(frame: &rp_draw::Frame) -> Option<rp_draw::Rect> {
+    let (_, _, area) = rp_graphics::compose::eligible(frame).ok()?;
+    frame
+        .dirty()
+        .iter()
+        .any(|d| !d.intersect(&area).is_empty())
+        .then_some(area)
+}
+
+/// What the screen frame about to be recorded needs first (the look,
+/// the window's backdrop, the kept screen), then the frame itself
+/// (the recorder's own mark left out; nothing while the shade is up:
+/// it is never recorded).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_frame(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    shell: &Shell,
+    frame: &Frame,
+    pics: &'static rp_draw::pics::Pics<'static>,
+    window: Option<rp_app::aurora::Backdrop>,
+    now_ms: u64,
+) {
+    let Some(live) = r.live.as_mut() else {
+        return;
+    };
+    // The look and the streaks' strength (R560): the frost a replay
+    // lights.
+    let light = (shell.light(), shell.system().streaks);
+    let look = (live.light != Some(light)).then(|| {
+        live.light = Some(light);
+        light
+    });
+    let back = (frame.floor_picture() && live.window != Some(window)).then(|| {
+        live.window = Some(window);
+        rp_today::rec::backdrop_bytes(window)
+    });
+    let keep = core::mem::take(&mut live.keep);
+    let seed = core::mem::take(&mut live.seed);
+    let shade = shell.shade_open();
+    let hide = shell.rec_hidden();
+    let mut owed = live.owed;
+    let mut r_owed = Some(&mut owed);
+    rec_with(r, card, |rec, sink| {
+        use rp_capture::event;
+        if let Some((l, s)) = look {
+            rec.event(now_ms, event::LOOK, &[u8::from(l), s], sink);
+        }
+        if let Some((b, n)) = back {
+            rec.event(now_ms, event::BACKDROP, &b[..n], sink);
+        }
+        if keep {
+            rec.event(now_ms, event::KEEP, &[], sink);
+        }
+        if seed {
+            rec.event(now_ms, event::SEED, &[], sink);
+        }
+        if !shade {
+            let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            let waited = rec.waited;
+            rec.frame(now_ms, frame, hide, &words, sink);
+            if let Some(o) = r_owed.as_mut() {
+                **o = rec.waited != waited;
+            }
+        }
+    });
+    if let Some(live) = r.live.as_mut() {
+        live.owed = owed;
+    }
+}
+
+/// The screen drawn whole again while the recording lacks it
+/// ([`RecLive::owed`]): after a frame that waited for its pictures, and
+/// when the shade closes (it restores what it covered without a
+/// frame). Called every pass; a whole frame only while owed.
+#[inline(never)]
+pub(super) fn rec_owed(r: &mut Recording, shell: &mut Shell) {
+    let Some(live) = r.live.as_mut() else {
+        return;
+    };
+    let shade = shell.shade_open();
+    if live.shade && !shade {
+        live.owed = true;
+    }
+    live.shade = shade;
+    if live.owed && !shade {
+        shell.redraw_all();
+    }
+}
+
+/// A frame drawn elsewhere than the screen (a page's band, the kept
+/// screen's compose): the event naming where, then the frame.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_frame_to(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    frame: &Frame,
+    pics: &'static rp_draw::pics::Pics<'static>,
+    kind: u8,
+    data: &[u8],
+    now_ms: u64,
+) {
+    if r.live.is_none() {
+        return;
+    }
+    rec_with(r, card, |rec, sink| {
+        rec.event(now_ms, kind, data, sink);
+        let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+        rec.frame_to(now_ms, frame, &words, sink);
+    });
+}
+
+/// The carousel's changes recorded (R576, before this pass's frame, so
+/// a face taken from the shown screen is made by the replay from the
+/// screen it has now): every face dropped, a face freed, taken from
+/// the screen, held (pixels owed), the ring as set. Then owed faces
+/// read out, a part ([`rp_capture::PIC_PART`]) at a time: four while
+/// the screen is still, one while the ring is up, none otherwise
+/// (`all`: every part, as the recording stops). Nothing while no
+/// recording runs (and nothing kept for one).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_carousel(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    ring: &mut Ring,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    still: bool,
+    all: bool,
+    now_ms: u64,
+    scratch: &mut [u8],
+) {
+    use rp_capture::event;
+    let notes = core::mem::take(&mut ring.notes);
+    let Some(live) = r.live.as_mut() else {
+        ring.rec_owed = 0;
+        for h in ring.retired.iter_mut().filter_map(Option::take) {
+            let _ = gfx.free(ring.c, h);
+        }
+        return;
+    };
+    // The events, in order: at most 1 + 3 x 8 + 1.
+    let mut evs = [(0u8, [0u8; 15], 0u8); 2 + 3 * rp_ring::PAGES];
+    let mut n = 0;
+    let mut push = |kind: u8, d: &[u8]| {
+        let mut b = [0u8; 15];
+        b[..d.len()].copy_from_slice(d);
+        evs[n] = (kind, b, d.len() as u8);
+        n += 1;
+    };
+    let mut held = notes.held | notes.kept;
+    if !live.faces_named {
+        live.faces_named = true;
+        for (k, f) in ring.faces.iter().enumerate() {
+            if f.is_some() {
+                held |= 1 << k;
+            }
+        }
+    }
+    if notes.dropped {
+        push(event::FACES_DROPPED, &[]);
+    }
+    for k in 0..rp_ring::PAGES {
+        let b = 1u8 << k;
+        if notes.gone & b != 0 {
+            push(event::FACE_GONE, &[k as u8]);
+        }
+        if notes.shown & b != 0 {
+            push(event::FACE, &[k as u8]);
+        }
+        if held & b != 0
+            && let Some(h) = ring.faces[k]
+        {
+            let id = live.face_id;
+            live.face_id = live.face_id.wrapping_add(1);
+            let [i0, i1] = id.to_le_bytes();
+            push(event::FACE_HELD, &[k as u8, i0, i1]);
+            // The same picture owed twice is read once, as the newer.
+            for o in &mut live.owes {
+                if o.is_some_and(|o| o.h == h) {
+                    *o = None;
+                }
+            }
+            if let Some(o) = live.owes.iter_mut().find(|o| o.is_none()) {
+                *o = Some(Owe {
+                    id,
+                    at: 0,
+                    h,
+                    card: k as u8,
+                    epoch: ring.epoch,
+                });
+            }
+        }
+    }
+    if let Some((v, light, halo)) = notes.frame {
+        let mut d = [0u8; 15];
+        d[0] = u8::from(light);
+        d[1..5].copy_from_slice(&v.pull.to_le_bytes());
+        d[5..9].copy_from_slice(&v.swoop.unwrap_or(f32::NAN).to_le_bytes());
+        d[9..13].copy_from_slice(&v.spin.to_le_bytes());
+        d[13] = v.focus as u8;
+        d[14] = u8::from(halo);
+        push(event::RING, &d);
+    }
+    // A game took the 2700G: what was owed went with it.
+    for o in &mut live.owes {
+        if o.is_some_and(|o| o.epoch != ring.epoch) {
+            *o = None;
+        }
+    }
+    if n > 0 {
+        rec_with(r, card, |rec, sink| {
+            for (kind, b, len) in &evs[..n] {
+                rec.event(now_ms, *kind, &b[..usize::from(*len)], sink);
+            }
+        });
+    }
+    let parts = if all {
+        usize::MAX
+    } else if still {
+        4
+    } else if gfx.scene_area().is_some() {
+        1
+    } else {
+        0
+    };
+    let part = rp_capture::PIC_PART;
+    let Some(scratch) = scratch.get_mut(..part) else {
+        return;
+    };
+    let c = ring.c;
+    let mut done = 0;
+    while done < parts && !gfx.busy() {
+        let Some(o) = r
+            .live
+            .as_ref()
+            .and_then(|l| l.owes.iter().flatten().next().copied())
+        else {
+            break;
+        };
+        let slot = r
+            .live
+            .as_ref()
+            .and_then(|l| l.owes.iter().position(|x| x.is_some_and(|x| x.id == o.id)))
+            .unwrap_or(0);
+        let len = (FACE_BYTES - o.at).min(part as u32);
+        // Read 1 KB at a time (the stack rule), into the scratch.
+        let mut ok = true;
+        let mut words = [0u32; 256];
+        let mut off = 0;
+        while ok && off < len {
+            let k = (len - off).min(1024);
+            let w = &mut words[..(k / 4) as usize];
+            ok = gfx
+                .texture_words(c, o.h, o.at + off, rp_graphics::Words::Read(w))
+                .is_ok();
+            for (i, w) in w.iter().enumerate() {
+                let at = off as usize + 4 * i;
+                scratch[at..at + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            off += k;
+        }
+        let Some(l) = r.live.as_mut() else { return };
+        if !ok {
+            // Refused (freed, or the core went busy): dropped; the
+            // replay draws the plain card where it has no face.
+            l.owes[slot] = None;
+            continue;
+        }
+        let mut head = [0u8; 8];
+        head[..2].copy_from_slice(&o.id.to_le_bytes());
+        head[2..6].copy_from_slice(&o.at.to_le_bytes());
+        head[6..8].copy_from_slice(&(len as u16).to_le_bytes());
+        let raw = &scratch[..len as usize];
+        rec_with(r, card, |rec, sink| {
+            rec.event_squeezed(now_ms, event::FACE_PART, &head, raw, sink);
+        });
+        let Some(l) = r.live.as_mut() else { return };
+        let read_whole = l.owes[slot].as_mut().is_some_and(|x| {
+            x.at += len;
+            x.at >= FACE_BYTES
+        });
+        if read_whole {
+            l.owes[slot] = None;
+            let k = usize::from(o.card);
+            if ring.retired[k] == Some(o.h) {
+                ring.retired[k] = None;
+                let _ = gfx.free(c, o.h);
+            }
+        }
+        done += 1;
+    }
+    if let Some(l) = r.live.as_ref() {
+        ring.rec_owed = 0;
+        for o in l.owes.iter().flatten() {
+            if ring.faces[usize::from(o.card)] == Some(o.h) {
+                ring.rec_owed |= 1 << o.card;
+            }
+        }
+    }
+}
+
+/// The page layer and the 3D area as shown now, recorded when they
+/// change; the shell told how long and how big so far; the ring
+/// written out while the screen is still (or half full); stopped when
+/// the run is nearly full or a write was refused.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_pass(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    shell: &mut Shell,
+    layer: Option<LayerState>,
+    scene: Option<(u16, u16, u16, u16)>,
+    pages: &[Page; 3],
+    still: bool,
+    now_ms: u64,
+) {
+    let Some(live) = r.live.as_mut() else {
+        return;
+    };
+    let shown = layer.map(|l| {
+        let tab = match l.src {
+            Source::Picture(h) => pages
+                .iter()
+                .position(|p| p.is_some_and(|(ph, _)| ph == h))
+                .map_or(u8::MAX, |i| i as u8),
+            #[allow(unreachable_patterns)]
+            _ => u8::MAX,
+        };
+        (tab, l.win)
+    });
+    let layer_ev = (live.layer != Some(shown)).then(|| {
+        live.layer = Some(shown);
+        let mut d = [0u8; 13];
+        let n = match shown {
+            Some((tab, w)) => {
+                d[0] = tab;
+                for (i, v) in [w.x, w.y, w.w, w.h, w.row, w.col].into_iter().enumerate() {
+                    d[1 + 2 * i..3 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                }
+                13
+            }
+            None => 0,
+        };
+        (d, n)
+    });
+    let scene_ev = (live.scene != Some(scene)).then(|| {
+        live.scene = Some(scene);
+        let mut d = [0u8; 8];
+        let n = match scene {
+            Some((x, y, w, h)) => {
+                for (i, v) in [x, y, w, h].into_iter().enumerate() {
+                    d[2 * i..2 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                }
+                8
+            }
+            None => 0,
+        };
+        (d, n)
+    });
+    let t0 = live.t0;
+    if layer_ev.is_some() || scene_ev.is_some() {
+        rec_with(r, card, |rec, sink| {
+            if let Some((d, n)) = layer_ev {
+                rec.event(now_ms, rp_capture::event::LAYER, &d[..n], sink);
+            }
+            if let Some((d, n)) = scene_ev {
+                rec.event(now_ms, rp_capture::event::SCENE, &d[..n], sink);
+            }
+        });
+    }
+    let half = r.ring.pending() as usize > rp_today::rec::RING / 2;
+    if still || half {
+        rec_flush(r, card, if half { 64 << 10 } else { 32 << 10 });
+    }
+    shell.set_recording(Some(rp_shell::recorder::Run {
+        ms: now_ms.saturating_sub(t0) as u32,
+        bytes: r.ring.len() as u32,
+    }));
+    if r.ring.failed() || r.ring.nearly_full(1 << 20) {
+        let _ = writeln!(
+            RunLog,
+            "recorder: stopping at {now_ms} ms: {}",
+            if r.ring.failed() {
+                "a card write was refused or the run is full"
+            } else {
+                "the run reserved is nearly full"
+            }
+        );
+        rec_stop(r, card, shell, now_ms);
+    }
+}
+
+/// The wallpaper into a recording as the X51v keeps it (R573): the
+/// built-in packed from the image, a pack's packed file from the card
+/// a piece at a time, the user's own (kept as the screen's planes)
+/// raw. Run os-0011 recorded the planes, 460,802 B of the 898 KB it
+/// held before its first frame; the built-in packed is 97,794 B. Rule
+/// 0: a screen recorder (Windows' Game Bar, Android's) records pixels
+/// from the first frame; ours records what the screen is made of, and
+/// the wallpaper as the file it came from.
+#[optimize(size)]
+#[inline(never)]
+pub(super) fn rec_wallpaper(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    w: rp_app::system::Wallpaper,
+    now_ms: u64,
+    scratch: &mut [u8],
+    raw: &[u8],
+) {
+    use rp_app::system::Wallpaper;
+    use rp_capture::event;
+    let mut sent = 0usize;
+    match w {
+        Wallpaper::BuiltIn => {
+            for part in WALLPAPER_PACKED.chunks(PACK_CHUNK as usize) {
+                rec_event(r, card, now_ms, event::WALLPAPER_PACKED, part);
+            }
+            sent = WALLPAPER_PACKED.len();
+        }
+        Wallpaper::Pack(n) => {
+            let stem = [b'W', b'P', b'F', b'0', b'0' + n.min(9)];
+            let (mut part, mut off) = (0u8, 0u64);
+            while part < 26 {
+                let got = card
+                    .as_mut()
+                    .and_then(|(c, start)| read_chunk(c, *start, stem, part, off, scratch));
+                match got {
+                    Some(0) => (part, off) = (part + 1, 0),
+                    Some(k) => {
+                        let piece = &scratch[..k];
+                        rec_event(r, card, now_ms, event::WALLPAPER_PACKED, piece);
+                        off += k as u64;
+                        sent += k;
+                    }
+                    None => break,
+                }
+            }
+        }
+        Wallpaper::Own => {}
+    }
+    if sent == 0 {
+        rec_event(r, card, now_ms, event::WALLPAPER, raw);
+    }
+    let _ = writeln!(
+        RunLog,
+        "recorder: the wallpaper recorded {} ({} bytes)",
+        if sent == 0 {
+            "as the screen's planes"
+        } else {
+            "packed"
+        },
+        if sent == 0 { raw.len() } else { sent }
+    );
+}

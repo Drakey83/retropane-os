@@ -14,6 +14,8 @@ rp-touch-cal = { path = "../../drivers/touch-cal" }
 rp-weather = { path = "../weather" }
 rp-pim = { path = "../pim" }
 rp-app = { path = "../../apps/api" }
+# The lock's PIN: PBKDF2-HMAC-SHA256 (R784).
+rp-crypto = { path = "../../lib/crypto" }
 rp-ring = { path = "../../drivers/ring" }
 
 [dev-dependencies]

@@ -1857,6 +1857,19 @@ impl Classic {
 }
 
 impl Home for Classic {
+    fn press_opens(&self) -> Option<Place> {
+        let p = self.press?;
+        if p.held || self.menu != Menu::None || self.moving.is_some() {
+            return None;
+        }
+        match p.hit? {
+            HomeHit::Icon(k) if k < self.n => {
+                let id = *self.order.get(usize::from(k))?;
+                Some(ITEMS.get(usize::from(id))?.to)
+            }
+            _ => None,
+        }
+    }
     fn name(&self) -> &'static str {
         "Classic"
     }

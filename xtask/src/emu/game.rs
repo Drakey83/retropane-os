@@ -47,8 +47,9 @@ const STACK_MARGIN: usize = 128;
 
 /// The game Half-Life's icon starts in a run.
 enum Which {
-    /// `rp-game-probe`: every grant and call a game has, each checked.
-    Probe,
+    /// `rp-game-probe`: every grant and call a game has, each checked;
+    /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
+    Probe { cf: bool },
     /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
     /// with its folder (`folder`: path on the card, bytes) and the owner's
     /// `valve` (`valve`: path on the card, file on this PC; read only).
@@ -74,7 +75,7 @@ impl Which {
     /// cards are).
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
-            Self::Probe => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Probe { .. } => (release.join("rp-game-probe.pe"), CARD_BYTES),
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
@@ -134,7 +135,7 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe => own_icon_files()
+            Which::Probe { .. } => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
@@ -355,9 +356,20 @@ pub(super) fn same_screen_differ(got: &[u8], want: &[u8]) -> (usize, usize) {
 }
 
 pub fn game(root: &Path) -> Result<(), String> {
-    check(root, &Which::Probe, GAMES, 180, 1200)?;
+    probe_games(root, false)
+}
+
+/// `cargo xtask emu-game --cf` (R788): [`game`] with a CF card in too, the
+/// swap file made on it (CF first) and the store out to it and back.
+pub fn game_cf(root: &Path) -> Result<(), String> {
+    probe_games(root, true)
+}
+
+fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
+    check(root, &Which::Probe { cf }, GAMES, 180, 1200)?;
     eprintln!(
-        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back as it was (within one RGB565 step)"
+        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the {} card and back encrypted each time, the shell came back as it was (within one RGB565 step)",
+        if cf { "CF" } else { "SD" }
     );
     Ok(())
 }
@@ -749,6 +761,17 @@ fn check(
         Vec::new()
     };
     extra.extend(["-icount", "shift=0"].map(String::from));
+    // R788: a CF card beside the SD card (FAT, the loader attaches it for
+    // its card log): the swap file goes on it
+    let cf = matches!(which, Which::Probe { cf: true });
+    if cf {
+        let img = scratch(root, "game-cf.img")?;
+        super::card::cardlog_card(&img, b"the CF card", 0)?;
+        extra.extend([
+            "-drive".to_string(),
+            super::card::drive_arg(root, "ide", &img)?,
+        ]);
+    }
     if render {
         extra.extend(["-d", "guest_errors"].map(String::from));
     }
@@ -803,7 +826,7 @@ game: the run log so far:
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {
-        Which::Probe => "probe: the run log takes a game's line",
+        Which::Probe { .. } => "probe: the run log takes a game's line",
         Which::Runner { .. } => XASH_BANNER,
     })?;
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
@@ -811,6 +834,17 @@ game: the run log so far:
     // back both times, the card started again after each and the second
     // game read through it.
     let made = want("game: Game Mode's swap file made at block")?;
+    let on = if matches!(which, Which::Probe { cf: true }) {
+        "on the CF card"
+    } else {
+        "on the SD card"
+    };
+    if !made.contains(on) {
+        return Err(format!(
+            "game: the swap file wasn't made {on}: {}",
+            made.trim()
+        ));
+    }
     let swap_opens = log
         .lines()
         .filter(|l| l.contains("game: Game Mode's swap file"))
@@ -843,7 +877,9 @@ game: the run log so far:
             "game: the full tier didn't go out and back for each of the {rounds} games:{log}"
         ));
     }
-    if restarts != rounds {
+    // (on the CF card the SD card isn't the tier's: started again only if
+    // the game held it)
+    if restarts != rounds && !matches!(which, Which::Probe { cf: true }) {
         return Err(format!(
             "game: the card wasn't started again after each game ({restarts} of {rounds})"
         ));

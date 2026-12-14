@@ -2553,7 +2553,10 @@ mod tests {
         let mut asks = 0;
         let (total, free) = loop {
             asks += 1;
-            assert_eq!(space(&mut c, start, &mut s, asks == 1, &mut out), Ok(SPACE_ANSWER));
+            assert_eq!(
+                space(&mut c, start, &mut s, asks == 1, &mut out),
+                Ok(SPACE_ANSWER)
+            );
             if out[16] == 1 {
                 break (
                     u64::from_le_bytes(out[..8].try_into().unwrap()),
@@ -2564,7 +2567,10 @@ mod tests {
         };
         assert!(total > 15_000_000 && total < 16 * 1024 * 1024, "{total}");
         let used = total - free;
-        assert!(used >= 1_000_000 && used < 1_100_000, "the file's clusters: {used}");
+        assert!(
+            used >= 1_000_000 && used < 1_100_000,
+            "the file's clusters: {used}"
+        );
         // whole: asked again it answers at once, the same
         let before = out;
         space(&mut c, start, &mut s, false, &mut out).unwrap();
@@ -2577,7 +2583,10 @@ mod tests {
             out[16] == 0
         } {}
         assert_eq!(out, before, "from the start again");
-        assert_eq!(space(&mut c, start, &mut s, false, &mut [0u8; 4]), Err("no room"));
+        assert_eq!(
+            space(&mut c, start, &mut s, false, &mut [0u8; 4]),
+            Err("no room")
+        );
     }
 
     fn card_of(files: &[(&str, &[u8])]) -> (Card, u32) {

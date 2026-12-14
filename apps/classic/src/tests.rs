@@ -940,3 +940,32 @@ fn the_now_playing_line_comes_and_goes_with_its_song() {
     assert!(d.now_rect().is_none());
     assert_eq!(d.icons_top(), icons);
 }
+
+/// R779 M3b: a press on the desktop says where its lift opens, exactly:
+/// every point of the screen pressed, the answer while down is the lift's
+/// app when the lift opens one, and nothing when it doesn't.
+#[test]
+fn a_press_says_exactly_which_app_its_lift_opens() {
+    let mut said = 0;
+    for y in (0..320u16).step_by(6) {
+        for x in (0..240u16).step_by(6) {
+            let mut d = Classic::new(System::DEFAULT);
+            draw(&mut d);
+            d.event(Event::PenDown { x, y }, &ctx(0));
+            let before = d.press_opens();
+            let r = d.event(Event::PenUp { x, y }, &ctx(10));
+            match (before, r) {
+                (Some(Place::App(a)), Reply::Open(Place::App(b))) => {
+                    assert_eq!(a, b, "at {x},{y}");
+                    said += 1;
+                }
+                (Some(p), r) => assert_eq!(Reply::Open(p), r, "said {p:?} at {x},{y}"),
+                (None, Reply::Open(Place::App(b))) => {
+                    panic!("app {b} opened at {x},{y} without being said")
+                }
+                (None, _) => {}
+            }
+        }
+    }
+    assert!(said > 0, "some icon opens an app");
+}

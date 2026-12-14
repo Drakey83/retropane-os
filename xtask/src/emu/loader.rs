@@ -806,7 +806,7 @@ fn bt_card_of(root: &Path, script: &[u8], name: &str, bytes: usize) -> Result<Pa
 
 /// `data` written to `path` on the card image `sd` (the quirk list, the
 /// controller list).
-fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result<(), String> {
+pub(crate) fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result<(), String> {
     let mut vol = rp_fat::AnyVolume::mount(
         Disk(std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?),
         rp_fat::format::PARTITION_START,

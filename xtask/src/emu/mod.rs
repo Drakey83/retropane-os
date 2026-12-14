@@ -180,7 +180,7 @@ pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
 mod game;
-pub use game::{game, game_xash, rec_slice, rec_video};
+pub use game::{game, game_cf, game_xash, rec_slice, rec_video};
 mod happy;
 pub use happy::{btpair, btsound, happy, wifijoin};
 mod rec;

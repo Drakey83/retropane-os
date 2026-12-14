@@ -249,6 +249,9 @@ pub struct Swap {
     pub blocks: u32,
     /// The card.
     pub card: Identity,
+    /// R788: the file is on the CF card, of these sectors (0: on the SD
+    /// card, `card`). CF first when one is in (the owner 2026-12-14).
+    pub cf: u32,
 }
 
 /// What the full tier did, for the log.
@@ -562,7 +565,28 @@ pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
             *w = u32::from_le_bytes(*b);
         }
     });
-    let r = run_game_in(game);
+    let preempting = shell_threads_on() && rt::set_kernel_preemption(false);
+    // The shell's own threads frozen for the game (R779 M2): their stacks
+    // are the shell's RAM, frozen next, so not one may run until it is back
+    // (emu-happy, 2026-12-14: storage's worker, preempted by the loop the
+    // moment it said "parked" and before it blocked, was still ready, and
+    // ran on its frozen stack as the game's threads first waited:
+    // "kernel stack overflowed (switching to slot 3, 4096 words)"). The
+    // parks still come first (each stops at a clean point); this makes a
+    // late one harmless, by the scheduler's own group freeze.
+    let held = SCHED.with(|s| s.freeze(HELPERS, rt::ticks())).held;
+    let r = if held > 0 {
+        (
+            Outcome::Refused("a shell thread holds a lock"),
+            Costs::default(),
+        )
+    } else {
+        run_game_in(game)
+    };
+    SCHED.with(|s| s.thaw(HELPERS));
+    if preempting {
+        rt::set_kernel_preemption(true);
+    }
     HANDED.with(|h| {
         for (w, b) in h.0.iter().zip(game.handed.as_chunks_mut::<4>().0).take(h.1) {
             *b = w.to_le_bytes();
@@ -792,7 +816,7 @@ impl rp_mode::Steps for Steps<'_, '_> {
                 Ok((m, id)) => {
                     self.costs.tier.moved = m.moved;
                     self.costs.tier.retried = m.retried;
-                    self.costs.card = Some(id);
+                    self.costs.card = id;
                 }
                 // Nothing changed: tried again at the next watch (the
                 // map still names the file).
@@ -999,12 +1023,39 @@ type SwapSd = SdCard<CardHost>;
 /// staging megabyte is the tail no game holds between games, outside the
 /// frame allocator, so it never stands in a store frame's way back.
 struct SwapCard<'a> {
-    sd: SwapSd,
+    disk: SwapDisk,
     lba: u32,
     /// Runs the file holds.
     runs: u32,
     cipher: &'a ChaCha12,
     stage: &'a mut [u32],
+}
+
+/// The card the swap file is on (R788: CF first, SD else).
+enum SwapDisk {
+    Sd(SwapSd),
+    /// The CF card adopted from its windows (the shell's driver sits in
+    /// frozen RAM), in MULTIPLE mode if it offers it; its transfers PIO.
+    Cf(rp_drv_cf::CfCard<Mmio, Mmio>),
+}
+
+impl SwapDisk {
+    fn write(&mut self, lba: u32, bytes: &[u8]) -> Result<(), CardError> {
+        match self {
+            Self::Sd(sd) => sd.write_many(lba, bytes).map_err(|_| CardError),
+            Self::Cf(cf) => {
+                rp_hal_api::BlockDevice::write_blocks(cf, lba, bytes).map_err(|_| CardError)
+            }
+        }
+    }
+    fn read(&mut self, lba: u32, bytes: &mut [u8]) -> Result<(), CardError> {
+        match self {
+            Self::Sd(sd) => sd.read_many(lba, bytes).map_err(|_| CardError),
+            Self::Cf(cf) => {
+                rp_hal_api::BlockDevice::read_blocks(cf, lba, bytes).map_err(|_| CardError)
+            }
+        }
+    }
 }
 
 /// Blocks a run.
@@ -1045,7 +1096,7 @@ impl gtier::Card for SwapCard<'_> {
             self.cipher.xor_words(page_counter(run, k), page, out);
         }
         let bytes = rp_hal_mem::words_as_bytes(&self.stage[..words]);
-        self.sd.write_many(lba, bytes).map_err(|_| CardError)
+        self.disk.write(lba, bytes)
     }
 
     fn read_run<P: Pages>(
@@ -1056,7 +1107,7 @@ impl gtier::Card for SwapCard<'_> {
     ) -> Result<(), CardError> {
         let (lba, words) = self.place(run, frames)?;
         let bytes = rp_hal_mem::words_as_bytes_mut(&mut self.stage[..words]);
-        self.sd.read_many(lba, bytes).map_err(|_| CardError)?;
+        self.disk.read(lba, bytes)?;
         for (k, (&f, sealed)) in frames.iter().zip(self.stage.chunks_exact(1024)).enumerate() {
             let page = rp_hal_mem::bytes_as_words_mut(mem.page(usize::from(f))).ok_or(CardError)?;
             self.cipher.xor_words(page_counter(run, k), sealed, page);
@@ -1190,7 +1241,7 @@ fn with_card_parts<R>(
                             };
                             let id = sd.identity();
                             let mut card = SwapCard {
-                                sd,
+                                disk: SwapDisk::Sd(sd),
                                 lba,
                                 runs,
                                 cipher,
@@ -1198,7 +1249,9 @@ fn with_card_parts<R>(
                             };
                             let mut mem = Mem { k };
                             let r = step(&mut card, frames, &mut mem, store, map);
-                            *back = card.sd.host_mut().engine_mut().take();
+                            if let SwapDisk::Sd(sd) = &mut card.disk {
+                                *back = sd.host_mut().engine_mut().take();
+                            }
                             Ok((r?, id))
                         })
                     })
@@ -1207,6 +1260,53 @@ fn with_card_parts<R>(
         })
     })
 }
+
+/// R788: `step` with the swap file on the CF card of `sectors`: its
+/// windows lent from the frozen shell, the card adopted (as the shell
+/// left it: no reset) in MULTIPLE mode if it offers it, the staging
+/// megabyte, the cipher. No DMA channel (the CF card's transfers are PIO).
+#[inline(never)]
+#[optimize(size)]
+fn with_cf_swap<R>(sectors: u32, step: TierStep<'_, R>) -> Result<R, &'static str> {
+    let (runs, lba) = SWAP_FILE.with(|f| *f);
+    let _ = image_tail();
+    SWAP_CIPHER.with(|cipher| {
+        let cipher = cipher.as_ref().ok_or("the swap has no key")?;
+        FRAMES.with(|frames| {
+            KERNEL.with(|k| {
+                let (attr, common) = k
+                    .ram
+                    .as_mut()
+                    .and_then(devices::OsRam::lend_cf)
+                    .ok_or("the CF card's windows aren't the kernel's to lend")?;
+                ZPOOL.with(|store| {
+                    TIER.with(|map| {
+                        TAIL.with(|tail| {
+                            let stage = tail
+                                .as_deref_mut()
+                                .and_then(|w| w.get_mut(..RUN_FRAMES * 1024))
+                                .ok_or("no room to stage the swap")?;
+                            let mut cf = rp_drv_cf::CfCard::adopt(attr, common, sectors);
+                            let _ = cf.take_multiple();
+                            let mut card = SwapCard {
+                                disk: SwapDisk::Cf(cf),
+                                lba,
+                                runs,
+                                cipher,
+                                stage,
+                            };
+                            let mut mem = Mem { k };
+                            step(&mut card, frames, &mut mem, store, map)
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+/// The CF card's sectors when the swap file is on it (0: on the SD card).
+static SWAP_CF: Global<u32> = Global::new(0);
 
 /// The card the shell drove, taken over as it left it.
 static SWAP_ID: Global<Option<Identity>> = Global::new(None);
@@ -1223,21 +1323,30 @@ fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
     });
     SWAP_FILE.with(|f| *f = (swap.blocks / RUN_BLOCKS, swap.lba));
     SWAP_ID.with(|i| *i = Some(swap.card));
+    SWAP_CF.with(|c| *c = swap.cf);
     SWAP_CIPHER.with(|c| *c = Some(swap_cipher(n)));
-    let out = with_swap_card(
-        |host| match SWAP_ID.with(|i| *i) {
-            Some(id) => Ok(SdCard::adopt(host, id)),
-            None => Err(("no card", host)),
-        },
-        &mut |card, frames, mem, store, map| {
+    let out = if swap.cf != 0 {
+        with_cf_swap(swap.cf, &mut |card, frames, mem, store, map| {
             map.swap_out(store, frames, &mut StorePages(mem), card)
                 .map_err(tier_error)
-        },
-    );
+        })
+    } else {
+        with_swap_card(
+            |host| match SWAP_ID.with(|i| *i) {
+                Some(id) => Ok(SdCard::adopt(host, id)),
+                None => Err(("no card", host)),
+            },
+            &mut |card, frames, mem, store, map| {
+                map.swap_out(store, frames, &mut StorePages(mem), card)
+                    .map_err(tier_error)
+            },
+        )
+        .map(|(m, _)| m)
+    };
     if out.is_err() {
         forget_cipher();
     }
-    out.map(|(m, _)| m)
+    out
 }
 
 /// The full tier back: the card started afresh (the game may have started
@@ -1248,15 +1357,29 @@ fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
 /// watch).
 #[inline(never)]
 #[optimize(size)]
-fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Identity), &'static str> {
+fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Option<Identity>), &'static str> {
     let mut moves = Moves::new();
-    let back = with_swap_card(
-        |host| SdCard::try_init(host).map_err(|(_, h)| ("the card didn't start after the game", h)),
-        &mut |card, frames, mem, store, map| {
+    let cf = SWAP_CF.with(|c| *c);
+    // (on the CF card the SD card wasn't touched by the tier: its restart,
+    // if the game held it, is card_restart's)
+    let back = if cf != 0 {
+        with_cf_swap(cf, &mut |card, frames, mem, store, map| {
             map.swap_in(store, frames, &mut StorePages(mem), card, &mut moves)
                 .map_err(tier_error)
-        },
-    )?;
+        })
+        .map(|m| (m, None))?
+    } else {
+        with_swap_card(
+            |host| {
+                SdCard::try_init(host).map_err(|(_, h)| ("the card didn't start after the game", h))
+            },
+            &mut |card, frames, mem, store, map| {
+                map.swap_in(store, frames, &mut StorePages(mem), card, &mut moves)
+                    .map_err(tier_error)
+            },
+        )
+        .map(|(m, id)| (m, Some(id)))?
+    };
     TABLE.with(|t| {
         if let Some(table) = t.as_deref_mut().and_then(|t| t.get_mut(..shell_pages)) {
             for e in table
@@ -1709,6 +1832,18 @@ fn image_tail() -> (u32, u32) {
 
 extern "C" fn idle_thread(_: usize) -> ! {
     loop {
+        // The shell napping (R779 M2): the idle thread never idles under
+        // it. Its one page can't take the shell's interrupts, so it hands
+        // the CPU straight back (the shell's nap ends, its sleep idles in
+        // place on its own stack). shell_nap's own check leaves only the
+        // moment a thread it napped for blocks some other way (a lock).
+        if let (Some(e), true) = NAP.with(|n| *n) {
+            SCHED.with(|s| {
+                let _ = s.set_event(e);
+            });
+            reschedule();
+            continue;
+        }
         match SCHED.with(|s| s.next_deadline()) {
             Some(at) => rt::sleep_until(at, || SCHED.with(|s| s.has_ready())),
             None => rt::idle_until_interrupt(|| SCHED.with(|s| s.has_ready())),
@@ -1717,10 +1852,363 @@ extern "C" fn idle_thread(_: usize) -> ! {
     }
 }
 
-/// The preempt hook: a scheduling point while a game runs.
+/// The preempt hook: a scheduling point while a game runs, or between
+/// the shell's own threads once they are on (R779 M1b-2).
 fn preempt() {
-    if IN_GAME.with(|g| *g) {
+    SHELL_COUNTS.with(|c| c[0] = c[0].wrapping_add(1));
+    // the shell napping (R779 M2): any interrupt wakes it
+    if let (Some(e), true) = NAP.with(|n| *n) {
+        SCHED.with(|s| {
+            let _ = s.set_event(e);
+        });
+    }
+    if IN_GAME.with(|g| *g) || SHELL_THREADS.with(|t| *t) {
         reschedule();
+    }
+}
+
+/// (R779 M1b-2) the preempt hook's calls and the switches between threads
+/// it and the shell's waits made, for the run log.
+static SHELL_COUNTS: Global<[u32; 2]> = Global::new([0; 2]);
+
+/// [`SHELL_COUNTS`] read.
+#[must_use]
+pub fn shell_counts() -> [u32; 2] {
+    SHELL_COUNTS.with(|c| *c)
+}
+
+/// R779 M2: the shell's nap: its event, and whether the shell waits on it
+/// now. Before, the loop's sleep idled the CPU inside the shell's own
+/// thread, so to the scheduler the shell never slept and a thread less
+/// urgent than it (storage's worker) never ran: the emulator's check,
+/// 3,897 lends and 0 pieces read.
+static NAP: Global<(Option<Eid>, bool)> = Global::new((None, false));
+
+/// `rt::sleep_until`'s nap: the shell's thread waits in the scheduler
+/// until `until` or any interrupt (the preempt hook sets its event), a less
+/// urgent thread running meanwhile; false for any other caller or during a
+/// game (the CPU then idles in place, as before).
+fn shell_nap(until: u32) -> bool {
+    let Some(e) = NAP.with(|n| n.0) else {
+        return false;
+    };
+    if IN_GAME.with(|g| *g) {
+        return false;
+    }
+    let shell = RUN.with(|r| r.shell);
+    if shell.is_none() || SCHED.with(|s| s.running()) != shell {
+        return false;
+    }
+    // Only for a thread to run (one more urgent than the idle thread
+    // ready): otherwise the CPU idles in place, on the shell's own stack.
+    // Napping to the idle thread ran every interrupt on its one-page
+    // stack (emu-happy, 2026-12-14: "kernel stack overflowed (switching
+    // to)" as Today came up).
+    if !SCHED
+        .with(|s| s.best_ready_priority())
+        .is_some_and(|p| p < LOWEST)
+    {
+        return false;
+    }
+    NAP.with(|n| n.1 = true);
+    let _ = ShellEvent(e).wait(Some(until));
+    NAP.with(|n| n.1 = false);
+    true
+}
+
+/// The shell's own threads are on (R779 M1b-2, docs/design/multitasking.md):
+/// the scheduler made at the shell's start, kernel-mode preemption on
+/// outside a game.
+static SHELL_THREADS: Global<bool> = Global::new(false);
+
+/// R779 M1b-2: the shell's own threads, on the kernel's scheduler as Game
+/// Mode's are (ADR-0010): the shell runs as its thread (`SHELL_PRIORITY`),
+/// threads it spawns run in the kernel's slot beside it, and kernel-mode
+/// preemption (M1a) lets a more urgent one cut into the shell's loop on an
+/// interrupt's return. Linux gives a desktop's sound server a real-time
+/// priority and the kernel preempts for it; ours is the same on a deadline
+/// scheduler with priority inheritance, so the loop never needs to know.
+///
+/// # Errors
+/// No kernel pages or threads for the scheduler.
+pub fn shell_threads_start() -> Result<(), &'static str> {
+    prepare()?;
+    if NAP.with(|n| n.0.is_none()) {
+        let e = SCHED
+            .with(|s| s.create_event(false, false).ok())
+            .ok_or("no event for the shell's nap")?;
+        NAP.with(|n| n.0 = Some(e));
+    }
+    rt::set_idle_hook(Some(shell_nap));
+    SHELL_THREADS.with(|t| *t = true);
+    rt::set_kernel_preemption(true);
+    Ok(())
+}
+
+/// Whether [`shell_threads_start`] ran.
+#[must_use]
+pub fn shell_threads_on() -> bool {
+    SHELL_THREADS.with(|t| *t)
+}
+
+/// Whether `priority` suits a shell thread that cuts into the loop: more
+/// urgent than the shell's (CE numbering, ADR-0010: **0 is the most
+/// urgent**). R779 M1b-2's first sound thread took 95, read as "above 90",
+/// and so never ran beside the loop (the emulator's `emu-today-sound`:
+/// 3,819 cut-ins, 0 switches): a caller asserts this at compile time.
+#[must_use]
+pub const fn shell_priority_ok(priority: u8) -> bool {
+    priority < SHELL_PRIORITY
+}
+
+/// Whether `priority` suits a shell thread that works only in the loop's
+/// idle time (R779 M2's storage worker, M3's background jobs): less urgent
+/// than the shell's, more than the idle thread's. Below the games' (100)
+/// too, so it must be parked before a game as the sound thread is (the
+/// shell's RAM, its stack with it, is frozen then). A caller asserts this
+/// at compile time, as [`shell_priority_ok`]'s do.
+#[must_use]
+pub const fn shell_background_ok(priority: u8) -> bool {
+    priority > SHELL_PRIORITY && priority < LOWEST
+}
+
+/// A thread of the shell's at `priority` (more urgent than the loop:
+/// [`shell_priority_ok`]; or in its idle time: [`shell_background_ok`]),
+/// running `entry(arg)` on `stack`
+/// (the shell's own memory: frozen with it while a game runs, when the
+/// thread must be parked). `None`: the threads aren't on, or none left.
+pub fn shell_spawn(
+    priority: u8,
+    entry: extern "C" fn(usize) -> !,
+    arg: usize,
+    stack: &'static mut [u32],
+) -> Option<usize> {
+    if !shell_threads_on() || !(shell_priority_ok(priority) || shell_background_ok(priority)) {
+        return None;
+    }
+    let t = SCHED.with(|s| s.create(HELPERS, priority).ok())?;
+    RUN.with(|r| r.slots[t.index()] = 0);
+    thread::prepare(t.index(), stack, entry, arg);
+    Some(t.index())
+}
+
+/// The scheduler's process for the threads the shell spawns (its loop and
+/// the idle thread are process 0): one group, frozen whole while a game
+/// runs (`run_game`), their stacks being the shell's RAM.
+const HELPERS: u8 = 255;
+
+/// A scheduler event for the shell's threads (auto-reset): one waits on
+/// it, another (or the shell's loop) sets it.
+#[derive(Clone, Copy)]
+pub struct ShellEvent(Eid);
+
+/// A scheduler mutex for the shell's threads (priority inheritance: a
+/// thread waiting on it lends its priority to the one holding it).
+#[derive(Clone, Copy)]
+pub struct ShellMutex(Eid);
+
+/// The switch point from a shell thread: IRQs masked from choosing the next
+/// thread to switching stacks, this thread's own mask back when it runs
+/// again (M1a: an interrupt between the two saved the CPU as the wrong
+/// thread).
+fn reschedule_masked() {
+    let was = rt::irqs_enabled_now();
+    rt::irq_disable();
+    reschedule();
+    if was {
+        rt::irq_enable();
+    }
+}
+
+impl ShellEvent {
+    /// A new event, not set. `None`: none left.
+    #[must_use]
+    pub fn new() -> Option<Self> {
+        SCHED.with(|s| s.create_event(false, false).ok()).map(Self)
+    }
+
+    /// Wakes one waiter (or the next to wait).
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn set(self) {
+        let woke = SCHED.with(|s| s.set_event(self.0).unwrap_or(0));
+        // a more urgent thread woken runs now, not at the next interrupt
+        if woke > 0 && shell_threads_on() {
+            reschedule_masked();
+        }
+    }
+
+    /// The calling thread waits until set or until `deadline` (ticks);
+    /// whether it was set.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn wait(self, deadline: Option<u32>) -> bool {
+        let was = rt::irqs_enabled_now();
+        rt::irq_disable();
+        // A shell thread about to block while the shell naps (R779 M2):
+        // the shell woken first, so it, not the idle thread, has the CPU
+        // once no thread is left to run (it idles in place on its own
+        // stack; the idle thread's one page can't take the interrupts).
+        if let (Some(e), true) = NAP.with(|n| *n)
+            && e != self.0
+            && SCHED.with(|s| s.running()) != RUN.with(|r| r.shell)
+        {
+            SCHED.with(|s| {
+                let _ = s.set_event(e);
+            });
+        }
+        let r = match SCHED.with(|s| s.wait(self.0, deadline)) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                reschedule();
+                SCHED
+                    .with(|s| s.running().map(|t| s.wait_result(t)))
+                    .unwrap_or(rp_kernel_sched::WaitResult::TimedOut)
+            }
+            Err(_) => rp_kernel_sched::WaitResult::TimedOut,
+        };
+        if was {
+            rt::irq_enable();
+        }
+        r == rp_kernel_sched::WaitResult::Signalled
+    }
+}
+
+/// A value the shell's threads share, one at a time (R779 M1b-2): put
+/// in by the loop before any thread runs, then reached only through
+/// [`with`](Self::with), under a [`ShellMutex`] once one is attached (the
+/// HAL's [`rt::Lend`] makes a second taker a panic; the mutex makes it
+/// wait instead).
+pub struct ShellShared<T> {
+    cell: rt::Lend<T>,
+    lock: Global<Option<ShellMutex>>,
+}
+
+impl<T> ShellShared<T> {
+    /// Empty, no mutex.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cell: rt::Lend::new(),
+            lock: Global::new(None),
+        }
+    }
+
+    /// `v` put in; refused (given back) once a mutex is attached.
+    ///
+    /// # Errors
+    /// The value, when threads may already share it.
+    pub fn put(&self, v: T) -> Result<(), T> {
+        if self.lock.with(|l| l.is_some()) {
+            return Err(v);
+        }
+        self.cell.put(v)
+    }
+
+    /// From now on `with` holds `m` (attached once, before the threads
+    /// that share the value start).
+    pub fn attach(&self, m: ShellMutex) {
+        self.lock.with(|l| {
+            if l.is_none() {
+                *l = Some(m);
+            }
+        });
+    }
+
+    /// `f` with the value (`None`: nothing put in). Waits for the mutex
+    /// when another thread holds it.
+    #[inline(always)]
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let m = self.enter();
+        let r = self.cell.with(f);
+        Self::leave(m);
+        r
+    }
+
+    /// [`with`](Self::with) only if no other thread holds the value now
+    /// (`None` then, or with nothing put in): never waits.
+    #[inline(always)]
+    pub fn try_with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let m = self.lock.with(|l| *l);
+        if let Some(m) = m
+            && !m.try_lock()
+        {
+            return None;
+        }
+        let r = self.cell.with(f);
+        Self::leave(m);
+        r
+    }
+
+    /// The mutex held, if one is attached (out of line: once for every
+    /// caller).
+    #[inline(never)]
+    #[optimize(size)]
+    fn enter(&self) -> Option<ShellMutex> {
+        let m = self.lock.with(|l| *l);
+        if let Some(m) = m {
+            m.lock();
+        }
+        m
+    }
+
+    /// The mutex given back.
+    #[inline(never)]
+    #[optimize(size)]
+    fn leave(m: Option<ShellMutex>) {
+        if let Some(m) = m {
+            m.unlock();
+        }
+    }
+}
+
+impl ShellMutex {
+    /// A new mutex, free. `None`: none left.
+    #[must_use]
+    pub fn new() -> Option<Self> {
+        SCHED.with(|s| s.create_mutex(false).ok()).map(Self)
+    }
+
+    /// `f` with the mutex held (waiting for it, the holder lent this
+    /// thread's priority meanwhile).
+    #[inline(always)]
+    pub fn with<R>(self, f: impl FnOnce() -> R) -> R {
+        self.lock();
+        let r = f();
+        self.unlock();
+        r
+    }
+
+    /// Held (waiting for it); one out-of-line path for every caller.
+    #[inline(never)]
+    #[optimize(size)]
+    fn lock(self) {
+        let _ = ShellEvent(self.0).wait(None);
+    }
+
+    /// Held if no thread holds it, else false at once (R779 M1b-3: the
+    /// sound thread's try at Bluetooth's lock, so the loop may take the
+    /// player's lock under Bluetooth's and no order can deadlock). Between
+    /// the look and the lock nothing else runs: the caller is the most
+    /// urgent thread and interrupts never take a mutex.
+    #[inline(never)]
+    #[optimize(size)]
+    fn try_lock(self) -> bool {
+        if SCHED.with(|s| s.mutex_owner_of(self.0)).is_some() {
+            return false;
+        }
+        self.lock();
+        true
+    }
+
+    /// Given back, its most urgent waiter run at once.
+    #[inline(never)]
+    #[optimize(size)]
+    fn unlock(self) {
+        let woke = SCHED.with(|s| s.release_mutex(self.0).unwrap_or(false));
+        if woke {
+            reschedule_masked();
+        }
     }
 }
 
@@ -1735,14 +2223,17 @@ fn reschedule() {
     let Some(next) = next else {
         return;
     };
-    let (cur, slot) = RUN.with(|r| {
-        (
-            core::mem::replace(&mut r.current, next),
-            r.slots[next.index()],
-        )
+    let (cur, slot, was) = RUN.with(|r| {
+        let cur = core::mem::replace(&mut r.current, next);
+        (cur, r.slots[next.index()], r.slots[cur.index()])
     });
     if cur != next {
-        switch_to(u32::from(slot));
+        SHELL_COUNTS.with(|c| c[1] = c[1].wrapping_add(1));
+        // (R779 M1b-2) between the shell's own threads, all in the
+        // kernel's slot, the address space and domains stay as they are
+        if slot != was || slot != 0 {
+            switch_to(u32::from(slot));
+        }
         thread::switch(cur.index(), next.index());
     }
 }

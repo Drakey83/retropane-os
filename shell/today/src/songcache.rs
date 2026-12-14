@@ -67,6 +67,14 @@ impl<'a> SongCache<'a> {
         (self.head - self.tail) as usize
     }
 
+    /// Whether the filler must read now rather than in storage's idle
+    /// time (R779 M2): a jump the player waits on, or fewer than `low`
+    /// bytes held before the file's end.
+    #[must_use]
+    pub fn urgent(&self, low: usize) -> bool {
+        self.jump.is_some() || (self.held() < low && self.head < self.size)
+    }
+
     /// Whether everything to the file's end is held.
     #[must_use]
     pub fn all_read(&self) -> bool {
@@ -172,6 +180,35 @@ mod tests {
         assert_eq!(got, f, "every byte, in order, across the ring's wraps");
         assert_eq!(c.missed, 0);
         assert!(c.all_read());
+    }
+
+    #[test]
+    fn the_filler_is_urgent_only_on_a_jump_or_a_low_cache_before_the_end() {
+        // R779 M2: the loop reads for itself only then; else storage's
+        // worker fills the cache in the loop's sleeps
+        let f = file(50_000);
+        let mut buf = std::vec![0u8; 8192];
+        let mut c = SongCache::new(&mut buf);
+        c.begin(f.len() as u64);
+        assert!(c.urgent(2048), "nothing held yet");
+        fill(&mut c, &f, 8192);
+        assert!(!c.urgent(2048), "a full cache waits for idle time");
+        let mut out = [0u8; 7000];
+        assert_eq!(c.serve(0, &mut out), 7000);
+        assert!(c.urgent(2048), "1,192 bytes held, under the mark");
+        // a jump the player waits on is urgent however much is held
+        fill(&mut c, &f, 8192);
+        assert_eq!(c.serve(40_000, &mut out), 0);
+        assert!(c.urgent(0));
+        // near the end: what's left is all held, nothing to hurry
+        fill(&mut c, &f, 8192);
+        let mut at = 40_000;
+        while at < 49_000 {
+            at += c.serve(at as u64, &mut out[..1000]);
+            fill(&mut c, &f, 8192);
+        }
+        assert!(c.all_read());
+        assert!(!c.urgent(4096), "{} held, the file all read", c.held());
     }
 
     #[test]

@@ -76,6 +76,13 @@ const CMD_CFA_ERASE_SECTORS: u8 = 0xC0;
 /// CFA WRITE SECTORS WITHOUT ERASE: a write to sectors erased before.
 const CMD_CFA_WRITE_WITHOUT_ERASE: u8 = 0x38;
 const CMD_IDENTIFY: u8 = 0xEC;
+/// R788: a block of sectors a data request (ATA's MULTIPLE commands).
+const CMD_READ_MULTIPLE: u8 = 0xC4;
+const CMD_WRITE_MULTIPLE: u8 = 0xC5;
+const CMD_SET_MULTIPLE_MODE: u8 = 0xC6;
+const CMD_CFA_WRITE_MULTIPLE_WITHOUT_ERASE: u8 = 0xCD;
+/// The most sectors a block asked for: 128 (64 KiB), ATA's word 47 limit.
+const MULTIPLE_MOST: u8 = 128;
 const CMD_SET_FEATURES: u8 = 0xEF;
 const FEATURE_WRITE_CACHE_OFF: u8 = 0x82;
 
@@ -260,6 +267,10 @@ pub struct CfCard<A, C, D = NoDma> {
     /// IDENTIFY words 83 and 86: the command sets supported and enabled
     /// (bit 2: the CFA feature set, [`CfCard::cfa`]).
     command_sets: (u16, u16),
+    /// R788: sectors a data request in MULTIPLE mode (0: off, one a
+    /// request), and whether transfers use it ([`CfCard::use_multiple`]).
+    multiple: u8,
+    multiple_on: bool,
     /// A hash of the card's serial number, model and size (IDENTIFY words
     /// 10-19, 27-46, 60-61): [`CfCard::identity`].
     identity: u32,
@@ -465,6 +476,8 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             rated_ns: None,
             write_timing: None,
             command_sets: (0, 0),
+            multiple: 0,
+            multiple_on: true,
             identity: 0,
         }
     }
@@ -507,6 +520,8 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             rated_ns: self.rated_ns,
             write_timing: self.write_timing,
             command_sets: self.command_sets,
+            multiple: self.multiple,
+            multiple_on: self.multiple_on,
             identity: self.identity,
         };
         card.try_dma();
@@ -554,6 +569,8 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             rated_ns: cis.rated_ns,
             write_timing: None,
             command_sets: (0, 0),
+            multiple: 0,
+            multiple_on: true,
             identity: 0,
         };
         if let Err(e) = card.start(cis.config as usize, delay_us) {
@@ -654,7 +671,71 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             .command(CMD_SET_FEATURES, 0, 0)
             .and_then(|()| self.finish(SPIN_LIMIT))
             .is_ok();
+        // (MULTIPLE mode is the caller's: [`CfCard::take_multiple`]; the
+        // loader, at its size budget, reads too little from CF to want it)
         Ok(())
+    }
+
+    /// R788: MULTIPLE mode at the largest block the card offers (IDENTIFY
+    /// word 47's low byte, a power of two up to 128), if any; a card that
+    /// refuses keeps one sector a request.
+    fn set_multiple(&mut self, word47: u16) {
+        let most = (word47 & 0xFF) as u8;
+        if most < 2 {
+            return;
+        }
+        // the largest power of two the card takes, at most MULTIPLE_MOST
+        let n = 1u8 << (7 - most.min(MULTIPLE_MOST).leading_zeros().min(7));
+        let ok = self
+            .command(CMD_SET_MULTIPLE_MODE, 0, n)
+            .and_then(|()| self.finish(SPIN_LIMIT))
+            .is_ok();
+        self.multiple = if ok { n } else { 0 };
+    }
+
+    /// R788: the card put in MULTIPLE mode at the largest block it offers
+    /// (its IDENTIFY asked again: an adopted card's was never read): its
+    /// sectors a data request from now on (0: one, it offers none or
+    /// refused). Plain commands stay valid (another driver of the card,
+    /// the loader's card log, needs nothing changed).
+    pub fn take_multiple(&mut self) -> u8 {
+        if self.dead || self.multiple > 0 {
+            return self.multiple;
+        }
+        let word47 = (|| -> Result<u16, CfError> {
+            self.command(CMD_IDENTIFY, 0, 0)?;
+            self.wait_drq()?;
+            let mut w47 = 0;
+            for i in 0..256 {
+                let w = self.common.read16(reg::DATA);
+                if i == 47 {
+                    w47 = w;
+                }
+            }
+            self.finish(SPIN_LIMIT)?;
+            Ok(w47)
+        })();
+        if let Ok(w) = word47 {
+            self.set_multiple(w);
+        }
+        self.multiple
+    }
+
+    /// R788: the sectors a data request transfers move by (1: MULTIPLE
+    /// mode off or not taken).
+    #[must_use]
+    pub fn block_sectors(&self) -> u8 {
+        if self.multiple_on && self.multiple > 1 {
+            self.multiple
+        } else {
+            1
+        }
+    }
+
+    /// R788: transfers by MULTIPLE commands (`true`, the default when the
+    /// card took the mode) or one sector a request (to measure the two).
+    pub fn use_multiple(&mut self, on: bool) {
+        self.multiple_on = on;
     }
 
     /// Sectors on the card.
@@ -1230,14 +1311,22 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         if self.dead {
             return Err(BlockError::Device);
         }
-        // At most 256 sectors per command (a count of 0 means 256).
+        // At most 256 sectors per command (a count of 0 means 256); in
+        // MULTIPLE mode one data request a block of them (R788).
+        let block = usize::from(self.block_sectors());
+        let cmd = if block > 1 {
+            CMD_READ_MULTIPLE
+        } else {
+            CMD_READ_SECTORS
+        };
         for (i, run) in buf.chunks_mut(256 * SECTOR).enumerate() {
             let at = lba + (i * 256) as u32;
             let count = (run.len() / SECTOR) as u8; // 256 wraps to 0
-            self.command(CMD_READ_SECTORS, at, count)
-                .map_err(|e| self.failed(e))?;
-            for sector in run.as_chunks_mut::<SECTOR>().0 {
-                self.wait_drq().map_err(|e| self.failed(e))?;
+            self.command(cmd, at, count).map_err(|e| self.failed(e))?;
+            for (k, sector) in run.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+                if k % block == 0 {
+                    self.wait_drq().map_err(|e| self.failed(e))?;
+                }
                 self.read_sector(sector, self.path)
                     .map_err(|e| self.failed(e))?;
             }
@@ -1299,6 +1388,14 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         if self.dead {
             return Err(BlockError::Device);
         }
+        // MULTIPLE mode (R788): one data request a block, the card
+        // programming a block at a time rather than stopping every sector.
+        let block = usize::from(self.block_sectors());
+        let cmd = match cmd {
+            CMD_WRITE_SECTORS if block > 1 => CMD_WRITE_MULTIPLE,
+            CMD_CFA_WRITE_WITHOUT_ERASE if block > 1 => CMD_CFA_WRITE_MULTIPLE_WITHOUT_ERASE,
+            c => c,
+        };
         for (i, run) in buf.chunks(256 * SECTOR).enumerate() {
             let at = lba + (i * 256) as u32;
             let count = (run.len() / SECTOR) as u8;
@@ -1314,7 +1411,14 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
                 (t.set)(t.data);
             }
             mark(WritePhase::DataTiming);
-            for sector in run.as_chunks::<SECTOR>().0 {
+            for (k, sector) in run.as_chunks::<SECTOR>().0.iter().enumerate() {
+                if k % block != 0 {
+                    for pair in sector.as_chunks::<2>().0 {
+                        self.common.write16(reg::DATA, u16::from_le_bytes(*pair));
+                    }
+                    mark(WritePhase::Data);
+                    continue;
+                }
                 if let Err(e) = self.wait_drq() {
                     if let Some(t) = t {
                         (t.set)(t.command);

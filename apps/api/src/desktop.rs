@@ -164,4 +164,11 @@ pub trait Home {
     fn kept_changed(&mut self) -> bool {
         false
     }
+    /// Where the press in progress opens when it lifts where it is, if
+    /// anywhere (R779 M3b: the shell starts reading that app's program
+    /// while the stylus is down). Never a guess: `None` unless the lift
+    /// would open exactly this.
+    fn press_opens(&self) -> Option<crate::system::Place> {
+        None
+    }
 }

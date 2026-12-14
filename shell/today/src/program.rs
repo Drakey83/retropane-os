@@ -277,9 +277,250 @@ fn stored(s: &Section) -> (usize, usize, usize) {
     (s.raw_offset as usize, s.rva as usize, n as usize)
 }
 
+/// A program's file read from the card a piece at a time (R779 M3b): its
+/// parts (`<stem>A.PAK`, `<stem>B.PAK`, ... as `cargo xtask load` writes
+/// them) one after another into the slot, from where the last piece
+/// stopped. The opening reads through it whole, at once; a press on an
+/// app starts one in the storage worker's time first, so the opening finds
+/// most of the file read (M3's plan: the tap's 100-150 ms covers most of a
+/// 150-170 KB file at the card's ~1.6 MB/s).
+///
+/// Rule 0: Windows Mobile read an app when it was launched (from ROM or
+/// the file system, on the tap's release); Android and iOS keep processes
+/// warm or prewarm the ones a model predicts. Ours starts on the press
+/// itself, the one moment the next app is known for sure, in time that
+/// was idle (the loop's sleeps between a press and its release), into the
+/// slot the opening reads into anyway: no second buffer, no guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackRead {
+    stem: [u8; 5],
+    part: u8,
+    off: u64,
+    at: usize,
+    end: Option<PackEnd>,
+}
+
+/// How a [`PackRead`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackEnd {
+    /// The whole file read: its length.
+    Read(usize),
+    /// No part on the card, or the card not readable.
+    Missing,
+    /// Past the slot: how many bytes it reached.
+    TooBig(usize),
+}
+
+impl PackRead {
+    /// Program `stem`'s file, nothing read yet.
+    #[must_use]
+    pub const fn new(stem: [u8; 5]) -> Self {
+        Self {
+            stem,
+            part: b'A',
+            off: 0,
+            at: 0,
+            end: None,
+        }
+    }
+
+    /// The program's stem.
+    #[must_use]
+    pub const fn stem(&self) -> [u8; 5] {
+        self.stem
+    }
+
+    /// The bytes read so far.
+    #[must_use]
+    pub const fn read(&self) -> usize {
+        self.at
+    }
+
+    /// How it ended, once it has.
+    #[must_use]
+    pub const fn end(&self) -> Option<PackEnd> {
+        self.end
+    }
+
+    /// The next piece, at most `most` bytes, from the card's volume at
+    /// `start` into `out` (the slot, the same one every step). A part read
+    /// to its end moves to the next; a missing next part ends it.
+    pub fn step<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        card: &mut D,
+        start: u32,
+        out: &mut [u8],
+        most: usize,
+    ) {
+        if self.end.is_some() {
+            return;
+        }
+        // (as `&mut D`: the one copy of the FAT reader every card read
+        // uses, not a second built for this)
+        let Ok(mut vol) = rp_fat::AnyVolume::mount(&mut *card, start) else {
+            self.end = Some(PackEnd::Missing);
+            return;
+        };
+        let name = [
+            self.stem[0],
+            self.stem[1],
+            self.stem[2],
+            self.stem[3],
+            self.stem[4],
+            self.part,
+            b'.',
+            b'P',
+            b'A',
+            b'K',
+        ];
+        let Ok(file) = core::str::from_utf8(&name) else {
+            self.end = Some(PackEnd::Missing);
+            return;
+        };
+        let (at, mut over) = (self.at, false);
+        let mut got = 0usize;
+        let r = crate::cardread::with(|scratch| {
+            vol.read_range(file, self.off, most as u64, scratch, &mut |chunk| {
+                match out.get_mut(at + got..at + got + chunk.len()) {
+                    Some(o) => o.copy_from_slice(chunk),
+                    None => over = true,
+                }
+                got += chunk.len();
+            })
+        });
+        self.at += got;
+        match r {
+            _ if over => self.end = Some(PackEnd::TooBig(self.at)),
+            Ok((size, _)) => {
+                self.off += got as u64;
+                // the part read to its end (an empty one ends the file)
+                if self.off >= size {
+                    if size == 0 || self.part == b'Z' {
+                        self.end = Some(self.whole());
+                    } else {
+                        self.part += 1;
+                        self.off = 0;
+                    }
+                }
+            }
+            Err(rp_fat::Error::NotFound) if self.off == 0 => self.end = Some(self.whole()),
+            Err(_) => self.end = Some(PackEnd::Missing),
+        }
+    }
+
+    /// The end once no part is left: read if anything was.
+    const fn whole(&self) -> PackEnd {
+        if self.at > 0 {
+            PackEnd::Read(self.at)
+        } else {
+            PackEnd::Missing
+        }
+    }
+
+    /// The rest read at once (each part whole): how it ended.
+    pub fn finish<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        card: &mut D,
+        start: u32,
+        out: &mut [u8],
+    ) -> PackEnd {
+        loop {
+            if let Some(e) = self.end {
+                return e;
+            }
+            self.step(card, start, out, usize::MAX);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card holding `files` (name, bytes) and its volume's first sector.
+    fn card_of(files: &[(&str, &[u8])]) -> (std::vec::Vec<u8>, u32) {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, data)| rp_fat::format::Entry { name, data })
+            .collect();
+        let img = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: 16 * 1024 * 1024 / 512,
+            sectors_per_cluster: 8,
+            files: &files,
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
+        (img, start)
+    }
+
+    #[test]
+    fn a_pack_read_in_pieces_is_the_pack_read_whole() {
+        let a: Vec<u8> = (0..70_000u32).map(|i| (i * 7) as u8).collect();
+        let b: Vec<u8> = (0..33_333u32).map(|i| (i * 3 + 1) as u8).collect();
+        let (img, start) = card_of(&[("TESTPA.PAK", &a), ("TESTPB.PAK", &b)]);
+        let want = [&a[..], &b[..]].concat();
+        let mut whole = vec![0u8; 128 * 1024];
+        let mut r = PackRead::new(*b"TESTP");
+        assert_eq!(
+            r.finish(&mut Card(img.clone()), start, &mut whole),
+            PackEnd::Read(want.len())
+        );
+        assert_eq!(&whole[..want.len()], &want[..]);
+        // 8 KB pieces (each a fresh mount, as the worker's), then the rest
+        for piece in [8 * 1024, 32 * 1024, 4096 + 7] {
+            let mut out = vec![0u8; 128 * 1024];
+            let mut r = PackRead::new(*b"TESTP");
+            for _ in 0..5 {
+                r.step(&mut Card(img.clone()), start, &mut out, piece);
+            }
+            assert!(r.read() > 0 && r.end().is_none(), "part way at {piece}");
+            assert_eq!(
+                r.finish(&mut Card(img.clone()), start, &mut out),
+                PackEnd::Read(want.len())
+            );
+            assert_eq!(&out[..want.len()], &want[..], "pieces of {piece}");
+        }
+    }
+
+    #[test]
+    fn a_pack_missing_or_past_the_slot_says_so() {
+        let a = vec![9u8; 5000];
+        let (img, start) = card_of(&[("TESTPA.PAK", &a)]);
+        let mut out = vec![0u8; 4096];
+        assert_eq!(
+            PackRead::new(*b"OTHER").finish(&mut Card(img.clone()), start, &mut out),
+            PackEnd::Missing
+        );
+        assert_eq!(
+            PackRead::new(*b"TESTP").finish(&mut Card(img), start, &mut out),
+            PackEnd::TooBig(5000)
+        );
+    }
+
+    /// A card image as a block device.
+    struct Card(Vec<u8>);
+
+    impl rp_hal_api::BlockDevice for Card {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            let o = lba as usize * 512;
+            let src = self
+                .0
+                .get(o..o + buf.len())
+                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            let o = lba as usize * 512;
+            let dst = self
+                .0
+                .get_mut(o..o + buf.len())
+                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
+            dst.copy_from_slice(buf);
+            Ok(())
+        }
+    }
 
     /// A small program: code, data with listed addresses (one across a
     /// page's edge), zeroed RAM, its relocation table.

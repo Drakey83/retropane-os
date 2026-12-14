@@ -65,7 +65,30 @@ pub enum Place {
     /// (the owner, 2026-12-04: placeholders are fine for what hasn't
     /// started).
     NotYet(Name),
+    /// The shell's lock (R784): [`LOCK_SET`] a new PIN, [`LOCK_OFF`] the PIN
+    /// turned off (asked first), [`LOCK_NOW`] the device locked at once.
+    /// The shell keeps the PIN; a program never sees it.
+    Lock(u8),
 }
+
+/// [`Place::Lock`]: a new PIN chosen (or the PIN changed).
+pub const LOCK_SET: u8 = 0;
+/// [`Place::Lock`]: the PIN turned off, the PIN asked first.
+pub const LOCK_OFF: u8 = 1;
+/// [`Place::Lock`]: the device locked now.
+pub const LOCK_NOW: u8 = 2;
+/// The idle minutes before the lock comes up, Settings' choices in order
+/// (0: only when asked); kept by Settings as one byte, the index, under
+/// [`LOCK_AFTER_NAME`]. Five minutes until chosen (Windows Mobile's own
+/// choices ran 0 minutes to 24 hours; these are the ones worth a row).
+pub const LOCK_AFTER_MIN: [u16; 6] = [0, 1, 5, 15, 30, 60];
+/// [`LOCK_AFTER_MIN`]'s index until one is chosen.
+pub const LOCK_AFTER_DEFAULT: u8 = 2;
+/// Where Settings keeps [`LOCK_AFTER_MIN`]'s index.
+pub const LOCK_AFTER_NAME: &[u8] = b"LockAfter";
+/// Where the shell keeps the PIN's record (salted slow hash; the shell's
+/// alone: Settings reads only whether one is kept).
+pub const LOCK_NAME: &[u8] = b"Lock";
 
 /// [`Place::Tool`]: the screen's alignment (the pen lined up).
 pub const TOOL_ALIGN: u8 = 0;

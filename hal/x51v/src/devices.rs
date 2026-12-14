@@ -265,14 +265,24 @@ pub fn take_cf() -> Option<(Mmio, Mmio)> {
         // socket's and are only written here, under the flag above.
         unsafe { mc.byte_add(reg).write_volatile(value) };
     }
+    // SAFETY: the flag above guarantees one owner.
+    unsafe { cf_windows() }
+}
+
+/// The CF socket's attribute and common memory windows.
+///
+/// # Safety
+/// One owner at a time: [`take_cf`]'s, or the kernel's while that owner is
+/// frozen ([`OsRam::lend_cf`]).
+unsafe fn cf_windows() -> Option<(Mmio, Mmio)> {
     // Each window translated at its own address: the socket's base (its
     // I/O space) has no window under the kernel's device map.
     let base = region("pcmcia1_cf")?.base as usize;
     let attr = NonNull::new(va(base + CF_ATTR) as *mut u32)?;
     let common = NonNull::new(va(base + CF_COMMON) as *mut u32)?;
     // SAFETY: the socket's attribute and common memory windows (64 MiB
-    // each; 4 KiB handed out), identity-mapped device memory; the flag
-    // guarantees one owner.
+    // each; 4 KiB handed out), identity-mapped device memory; the caller
+    // keeps one owner.
     Some(unsafe { (Mmio::new(attr, 0x1000), Mmio::new(common, 0x1000)) })
 }
 
@@ -1202,6 +1212,19 @@ impl OsRam {
         // call while frozen (its card log flushed by its suspend, no card
         // command in flight), and the kernel drops this before the thaw.
         unsafe { rp_hal_pxa27x::rt::lend_mmc() }
+    }
+
+    /// The CF socket's windows lent to the kernel while the shell is
+    /// frozen, as [`Self::lend_mmc`] (R788: Game Mode's swap file on the
+    /// CF card). `None` unless frozen; dropped before the thaw.
+    pub fn lend_cf(&mut self) -> Option<(Mmio, Mmio)> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the windows' owner, the shell, is suspended in the call
+        // while frozen (no CF command in flight: its transfers are
+        // synchronous), and the kernel drops these before the thaw.
+        unsafe { cf_windows() }
     }
 
     /// Page `p` (counted from [`OS_RAM_BASE`]) for the kernel. `None` past

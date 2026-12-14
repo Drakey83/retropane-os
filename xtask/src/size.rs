@@ -1297,7 +1297,34 @@ pub const BUDGETS: &[Budget] = &[
         // kept out of the movements graded, the Reveal's steps timed in two
         // halves, no backdrop painted ahead under a drag; 2,208,784 B
         // measured.
-        max_load: 2158 * 1024,
+        // 2158 -> 2164 KiB (R779 M1b-2, the same call and delegation):
+        // the sound thread (the kernel's scheduler made at the shell's
+        // start, the thread, its rescue from the song cache, the shared
+        // parts' lock, the alarm shared by the loop and the scheduler) and
+        // the Reveal's 2D renderer counts in the log; 2,215,024 B measured
+        // (about 4 KB of it new code, the rest the compiler's inlining
+        // moved: run_game's body out of main). 2166 KiB to hold its
+        // emulator check's variant too (RP_TODAY_SOUND_TEST: 2,216,488 B,
+        // the test's steps built in), as the replay variants before it.
+        // 2172 KiB on 2026-12-14 (R779 M1b-3, Claude's call under the
+        // owner's delegation 2026-11-30): the headset kept fed by the sound
+        // thread (Bluetooth's state behind its own lock, each of the loop's
+        // Bluetooth steps a closure on it, the radio's answers queued for
+        // the loop, the rescue from the song cache): 2,220,452 B measured;
+        // its check's variant (RP_TODAY_SOUND_TEST=2, the image pairing the
+        // emulator's headset by itself) on top. 2192 KiB (2026-12-14, the
+        // same delegation): storage's worker (M2) and the scheduler nap that
+        // lets it run, a page made a band a pass (M3a), and the lock (R784:
+        // look B, PBKDF2, the waits; resident so a missing card never skips
+        // it): 2,238,656 B measured, the headset variant ~4 KB on top.
+        // 2208 KiB (2026-12-14, the same delegation): M2's group freeze
+        // and idle handoff, M3b's program file read on the press (the
+        // resumable reader, the slot lent with the card, pieces sized to
+        // the time free) and M4a's pen thread (a tap never lost to a busy
+        // loop: the sampler, its queue, the touch controller behind a lock
+        // with its own pins): 2,250,176 B measured, the headset check's
+        // variant ~4 KB on top.
+        max_load: 2208 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1464,7 +1491,11 @@ pub const BUDGETS: &[Budget] = &[
         // moved here from the image's .data (the same RAM, now zeroed and
         // not stored in the image; the load budget lowered with it);
         // 671,672 B measured.
-        max_zero: 657 * 1024,
+        // 657 -> 662 KiB zeroed on 2026-12-14 (R779 M4a, the same call and
+        // delegation): the pen thread's queue (64 samples with their
+        // settle traces, 320 ms of a busy loop) and its state; 676,236 B
+        // measured.
+        max_zero: 662 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

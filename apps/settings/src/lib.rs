@@ -391,6 +391,14 @@ pub enum Hit {
     Button(u8),
     /// Owner: field `n` ([`OWNER_FIELDS`]) typed into.
     OwnerField(u8),
+    /// Owner & lock: the PIN set or changed (the shell's pad, R784).
+    LockPin,
+    /// Owner & lock: the idle time before the lock comes up, stepped.
+    LockAfter,
+    /// Owner & lock: the PIN turned off (asked first).
+    LockOff,
+    /// Owner & lock: locked now.
+    LockNow,
 }
 
 /// The style tiles' size, and the room between them.
@@ -456,6 +464,10 @@ pub struct Settings {
     /// when the page first draws, kept as each is typed.
     owner: [Text<40>; 4],
     owner_read: bool,
+    /// R784: a PIN kept (read from the shell's record's first bytes each
+    /// time the page draws: the shell changes it), and the idle time's
+    /// index ([`rp_app::system::LOCK_AFTER_MIN`]), read once.
+    lock_after: Option<u8>,
     /// The owner's field being typed into.
     owner_at: Option<u8>,
     /// The image's answer to `CARDSPACE` (R783): the card's size and
@@ -530,6 +542,7 @@ macro_rules! settings_start {
             find: Text::EMPTY,
             owner: [Text::EMPTY; 4],
             owner_read: false,
+            lock_after: None,
             owner_at: None,
             space: None,
             typing: false,
@@ -1678,7 +1691,11 @@ impl Settings {
             }
         }
         for k in 0..3u8 {
-            self.target(Hit::Button(k), row, y + 4 + i32::from(k) * i32::from(kit::ROW));
+            self.target(
+                Hit::Button(k),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
         }
         y += 3 * i32::from(kit::ROW) + 8 + 10;
         f.push(Cmd::Clip { r: outer });
@@ -1745,9 +1762,52 @@ impl Settings {
             }
         }
         for k in 0..n {
-            self.target(Hit::OwnerField(k as u8), row, y + 4 + i32::from(k) * i32::from(kit::ROW));
+            self.target(
+                Hit::OwnerField(k as u8),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
         }
         y += i32::from(n) * i32::from(kit::ROW) + 8 + 10;
+        // R784: the lock (look B, the shell's pad; the PIN is the shell's,
+        // never this program's).
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"LOCK", DIM);
+        }
+        y += 24;
+        let kept = pin_kept(cx);
+        let after = self.lock_after_index(cx);
+        let mut words = [0u8; 16];
+        let rows: [(Hit, &[u8], &[u8], &[u8]); 4] = [
+            (
+                Hit::LockPin,
+                if kept { b"Change PIN" } else { b"Set a PIN" },
+                b"Asked when it wakes after the time below",
+                if kept { b"On" } else { b"Off" },
+            ),
+            (
+                Hit::LockAfter,
+                b"Lock after",
+                b"Unused this long",
+                lock_after_words(after, &mut words),
+            ),
+            (Hit::LockOff, b"Turn PIN off", b"Your PIN asked first", b""),
+            (Hit::LockNow, b"Lock now", b"The PIN to open it again", b""),
+        ];
+        let shown = if kept { 4 } else { 1 };
+        if let Some(c) = self.card_at(f, cx, y, shown) {
+            for (k, (_, name, note, value)) in rows.iter().take(usize::from(shown)).enumerate() {
+                if let Some(r) = c.row(k as u16) {
+                    kit::row_words(f, cx, r, 0, name, note, value, DIM);
+                }
+            }
+        }
+        for (k, (hit, ..)) in rows.iter().take(usize::from(shown)).enumerate() {
+            self.target(*hit, row, y + 4 + k as i32 * i32::from(kit::ROW));
+        }
+        y += i32::from(shown) * i32::from(kit::ROW) + 8 + 10;
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
     }
@@ -1835,6 +1895,30 @@ impl Settings {
         y += i32::from(kit::ROW) + 8 + 10;
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// The lock's idle time's index ([`rp_app::system::LOCK_AFTER_MIN`]),
+    /// read from the store the first time (R784).
+    fn lock_after_index(&mut self, cx: &Ctx) -> u8 {
+        if let Some(i) = self.lock_after {
+            return i;
+        }
+        let mut b = [rp_app::system::LOCK_AFTER_DEFAULT];
+        if !rp_app::menu::load(cx, rp_app::system::LOCK_AFTER_NAME, &mut b) {
+            b[0] = rp_app::system::LOCK_AFTER_DEFAULT;
+        }
+        let i = b[0].min(rp_app::system::LOCK_AFTER_MIN.len() as u8 - 1);
+        self.lock_after = Some(i);
+        i
+    }
+
+    /// The lock's idle time stepped (`by`, around the list) and kept.
+    fn step_lock_after(&mut self, cx: &Ctx, by: i8) -> Reply {
+        let n = rp_app::system::LOCK_AFTER_MIN.len() as i8;
+        let i = (self.lock_after_index(cx) as i8 + by).rem_euclid(n) as u8;
+        self.lock_after = Some(i);
+        rp_app::menu::save(cx, rp_app::system::LOCK_AFTER_NAME, &[i]);
+        Reply::Redraw
     }
 
     /// The owner's details kept (R783), as they stand.
@@ -2235,7 +2319,7 @@ impl Settings {
 
     // ---- Answering ----
 
-    fn tap(&mut self, h: Hit) -> Reply {
+    fn tap(&mut self, h: Hit, cx: &Ctx) -> Reply {
         match h {
             Hit::Find => {
                 self.typing = true;
@@ -2356,6 +2440,10 @@ impl Settings {
                 self.owner_at = Some(k);
                 Reply::Redraw
             }
+            Hit::LockPin => Reply::Open(Place::Lock(rp_app::system::LOCK_SET)),
+            Hit::LockOff => Reply::Open(Place::Lock(rp_app::system::LOCK_OFF)),
+            Hit::LockNow => Reply::Open(Place::Lock(rp_app::system::LOCK_NOW)),
+            Hit::LockAfter => self.step_lock_after(cx, 1),
             Hit::Button(k) => {
                 self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(k), 1)));
                 Reply::Redraw
@@ -2579,8 +2667,16 @@ impl Settings {
                 }) =>
             {
                 let by = if k == Key::Left { -1 } else { 1 };
-                self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(b), by)));
+                self.queue(Change::Buttons(
+                    self.sys.buttons.stepped(usize::from(b), by),
+                ));
                 Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::LockAfter) =>
+            {
+                self.step_lock_after(cx, if k == Key::Left { -1 } else { 1 })
             }
             Key::Left | Key::Right
                 if self.focus.rect().is_some()
@@ -2692,7 +2788,7 @@ impl Settings {
                     return Reply::Redraw;
                 };
                 match self.nav.at(x, y) {
-                    Some(h) => self.tap(h),
+                    Some(h) => self.tap(h, cx),
                     None => Reply::Nothing,
                 }
             }
@@ -2847,7 +2943,7 @@ impl Settings {
             Answer::Tap(x, y) => {
                 self.focus.clear();
                 match self.hits.at(x, y) {
-                    Some(h) => self.tap(h),
+                    Some(h) => self.tap(h, cx),
                     None => {
                         if self.typing {
                             self.typing = false;
@@ -2960,6 +3056,37 @@ const OWNER_FIELDS: [(&[u8], Field); 4] = [
 /// The owner's record: the four fields, each ended by a zero.
 const OWNER_BYTES: usize = 4 * 41;
 
+/// Whether the shell keeps a PIN (R784): its record's first bytes alone
+/// (the rest is the shell's: salt and slow hash, never read here).
+fn pin_kept(cx: &Ctx) -> bool {
+    let mut b = [0u8; 4];
+    rp_app::menu::load(cx, rp_app::system::LOCK_NAME, &mut b) && &b == b"RPL1"
+}
+
+/// The idle time's words: "5 minutes", "1 hour", "Only when asked".
+fn lock_after_words(i: u8, out: &mut [u8; 16]) -> &[u8] {
+    let m = rp_app::system::LOCK_AFTER_MIN
+        [usize::from(i).min(rp_app::system::LOCK_AFTER_MIN.len() - 1)];
+    let w: &[u8] = match m {
+        0 => b"When asked",
+        1 => b"1 minute",
+        60 => b"1 hour",
+        _ => {
+            let mut n = 0;
+            if m >= 10 {
+                out[n] = b'0' + (m / 10) as u8;
+                n += 1;
+            }
+            out[n] = b'0' + (m % 10) as u8;
+            n += 1;
+            out[n..n + 8].copy_from_slice(b" minutes");
+            return &out[..n + 8];
+        }
+    };
+    out[..w.len()].copy_from_slice(w);
+    &out[..w.len()]
+}
+
 /// The owner's fields as kept: each followed by a zero; its length.
 fn owner_record(o: &[Text<40>; 4], out: &mut [u8; OWNER_BYTES]) -> usize {
     let mut n = 0;
@@ -2978,7 +3105,11 @@ fn owner_record(o: &[Text<40>; 4], out: &mut [u8; OWNER_BYTES]) -> usize {
 fn owner_of(b: &[u8]) -> [Text<40>; 4] {
     let mut o = [Text::EMPTY; 4];
     for (t, part) in o.iter_mut().zip(b.split(|&c| c == 0)) {
-        let k = part.iter().position(|&c| c < b' ').unwrap_or(part.len()).min(40);
+        let k = part
+            .iter()
+            .position(|&c| c < b' ')
+            .unwrap_or(part.len())
+            .min(40);
         *t = Text::of(&part[..k]);
     }
     o
@@ -3112,6 +3243,18 @@ fn switch(f: &mut Frame, cx: &Ctx, r: Rect, on: bool) {
 }
 
 impl Program for Settings {
+    /// Kept warm (R779 M5b): a plain opening carries on where it was; the
+    /// wallpaper's and the volume sheet's openings go to their page, as a
+    /// fresh one does.
+    fn reopen(&mut self, intent: u8) -> bool {
+        match intent {
+            0 => {}
+            rp_app::INTENT_WALLPAPER => self.go(Page::Wallpaper),
+            rp_app::INTENT_SOUNDS => self.go(Page::Sounds),
+            _ => return false,
+        }
+        true
+    }
     fn title(&self) -> &'static str {
         "Settings"
     }

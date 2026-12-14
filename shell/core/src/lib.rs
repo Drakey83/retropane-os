@@ -30,6 +30,7 @@ pub mod apps;
 mod behind;
 mod caps;
 mod cards;
+mod warm;
 pub use cards::WIRELESS_PROGRAM;
 pub mod carousel;
 pub mod chart;
@@ -37,6 +38,7 @@ pub mod desktop;
 pub mod glass;
 pub mod hwkeys;
 mod keyboard;
+mod lock;
 pub mod motion;
 mod orb_art;
 pub mod panel;
@@ -1178,6 +1180,12 @@ pub struct Shell {
     program: core::cell::RefCell<Option<rp_app::guard::Guarded>>,
     /// A ring page held behind Today for its carousel face ([`behind`]).
     behind: Option<rp_app::guard::Guarded>,
+    /// R779 M5 ([`warm`]): the open program's number and the day it
+    /// opened on, the owner its pictures are asked under, and the programs
+    /// left and kept as they were (by number, with their day).
+    open_n: Option<(u8, i32)>,
+    prog_owner: u8,
+    warm: [Option<(rp_app::guard::Guarded, i32)>; warm::WARM],
     /// What every call into an app's code goes through (R694: a fault in
     /// it closes the app, not the OS): the device's guarded call, set by
     /// [`Self::set_guard`]; host builds only run the call.
@@ -1325,6 +1333,17 @@ pub struct Shell {
     standby_sky: core::cell::Cell<Option<(Pic, u8)>>,
     /// When the last input came (ms), for standby's idle time.
     last_input: u32,
+    /// R784: the lock up (or a PIN being set), the PIN's record as kept
+    /// (read from the organiser's store once), and the salt's pool: every
+    /// press and touch's time and place stirred into SHA-256 (a salt needs
+    /// to be unique, not secret).
+    lock: Option<lock::Lock>,
+    lock_rec: core::cell::Cell<Option<Option<lock::Record>>>,
+    pool: [u8; 32],
+    /// When the lock's due was last checked (ms), and a change of PIN
+    /// under way (the old one asked first).
+    lock_checked: u32,
+    lock_changing: bool,
     now: u32,
     damage: [Rect; MAX_DAMAGE],
     damaged: usize,
@@ -1650,6 +1669,9 @@ macro_rules! shell_start {
             shapes: rp_app::Shapes::new(),
             program: core::cell::RefCell::new(None),
             behind: None,
+            open_n: None,
+            prog_owner: PROGRAM_PICS,
+            warm: [const { None }; warm::WARM],
             guard: rp_app::guard::unguarded,
             behind_asking: false,
             desk: core::cell::RefCell::new(None),
@@ -1732,6 +1754,11 @@ macro_rules! shell_start {
             standby_ok: true,
             standby_sky: core::cell::Cell::new(None),
             last_input: 0,
+            lock: None,
+            lock_rec: core::cell::Cell::new(None),
+            pool: [0; 32],
+            lock_checked: 0,
+            lock_changing: false,
             wall_plain: false,
             bare: false,
             screen: Screen::Today,
@@ -2549,6 +2576,13 @@ impl Shell {
 
     /// The app's name in the title bar.
     fn title(&self) -> &'static str {
+        if let Some(l) = &self.lock {
+            return if l.mode == lock::Mode::Unlock {
+                "Locked"
+            } else {
+                "PIN"
+            };
+        }
         match self.screen {
             Screen::Today => "",
             Screen::Weather => "Weather",
@@ -3014,6 +3048,9 @@ impl Shell {
 
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        if self.lock_due(now_ms) {
+            self.lock_up(lock::Mode::Unlock);
+        }
         let entered = self.standby_due(now_ms);
         if entered {
             self.enter_standby();
@@ -3249,10 +3286,8 @@ impl Shell {
     /// every pass (R694).
     pub fn app_fault(&mut self) -> Option<&'static str> {
         if self.program.borrow().as_ref().is_some_and(|p| p.fault()) {
-            *self.program.borrow_mut() = None;
-            if let Some(pics) = self.app_pics {
-                pics.free_owned(PROGRAM_PICS);
-            }
+            // (never kept warm: a fault is a fresh opening next time)
+            self.leave_program();
             if self.screen == Screen::Program {
                 self.go_today();
             }
@@ -3347,6 +3382,43 @@ impl Shell {
             // Keep the D-pad where the user is only if they were using it.
             let f = if self.focus.is_some() { f } else { None };
             self.set_focus(f);
+        }
+    }
+
+    /// R779 M3b (docs/design/multitasking.md): the program the press held
+    /// now would open on its release, so its file can be read while the
+    /// stylus is still down. The same choices as [`Self::activate`]'s
+    /// arms that open a program; the test
+    /// `a_press_predicts_exactly_the_program_its_release_opens` holds the
+    /// two together for every target.
+    #[must_use]
+    pub fn press_opens(&self) -> Option<u8> {
+        if !self.programs || self.chart.is_some() {
+            return None;
+        }
+        let pages = rp_app::system::PAGES;
+        // the Classic desktop's icons: its own answer (its touches are its)
+        if self.desk_home()
+            && let Ok(d) = self.desk.try_borrow()
+            && let Some(rp_app::system::Place::App(n)) = d.as_ref().and_then(|d| d.press_opens())
+        {
+            return (usize::from(n) < rp_app::system::APPS.len()).then_some(n);
+        }
+        match self.pressed? {
+            Target::Quick(0) => Some(3),
+            Target::Quick(3 | 4) => Some(pages),
+            Target::SoftLeft if self.screen == Screen::Today && !self.desk_home() => Some(0),
+            Target::Agenda if self.today_card() == rp_app::system::TodayCard::Wireless => {
+                Some(cards::WIRELESS_PROGRAM)
+            }
+            Target::Agenda => Some(0),
+            Target::TasksLine => Some(2),
+            Target::Menu(i) => match self.menu_label(i) {
+                "Programs" => Some(pages),
+                label if label == BACK_TO_LOADER || DEV_MENU.contains(&label) => None,
+                label => rp_app::system::app(label.as_bytes()),
+            },
+            _ => None,
         }
     }
 
@@ -3568,12 +3640,9 @@ impl Shell {
                 self.prog_back = true;
             }
             self.left_app = true;
-            *self.program.borrow_mut() = None;
+            // kept warm (M5), or let go with its pictures
+            self.leave_program();
             self.prog_held = None;
-            // What it asked the picture store for goes with it.
-            if let Some(pics) = self.app_pics {
-                pics.free_owned(PROGRAM_PICS);
-            }
             self.shapes.forget();
             self.prog_map_closed();
         }
@@ -3690,6 +3759,9 @@ impl Shell {
 
     /// The softkeys' names on the screen up.
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.lock.is_some() {
+            return ("", "");
+        }
         if let Some(k) = self.chart_softkeys() {
             return k;
         }
@@ -3969,8 +4041,16 @@ impl Shell {
         }
     }
 
-    /// Opens the app program `p` ([`Screen::Program`]).
+    /// Opens the app program `p` ([`Screen::Program`]), its number not
+    /// known (never kept warm: [`Self::open_program_n`] is).
     pub fn open_program(&mut self, p: &'static mut dyn rp_app::Program) {
+        let g = rp_app::guard::Guarded::new(p, self.guard);
+        self.open_guarded(None, g);
+    }
+
+    /// Opens `g` as program `n` (if known): the one open before kept warm
+    /// or let go.
+    fn open_guarded(&mut self, n: Option<u8>, g: rp_app::guard::Guarded) {
         // Out of Today its window opens as Weather's does (the owner on
         // the X51v, 2026-11-15: "entering full screen app with animation
         // doesnt happen with these apps like how it does for the weather
@@ -4013,13 +4093,16 @@ impl Shell {
             && self.motion_allowed()
             && !in_place;
         self.set_menu(false);
-        // Its pictures are its own from here, given back when it closes.
-        if let Some(pics) = self.app_pics {
-            pics.free_owned(PROGRAM_PICS);
-        }
+        // The one open before kept warm or let go (M5); this one's
+        // pictures asked under its own owner, given back when it's let go.
+        self.leave_program();
+        self.open_n = n.map(|n| (n, self.today_days()));
+        self.prog_owner = n
+            .filter(|&n| usize::from(n) < warm::WARM)
+            .map_or(PROGRAM_PICS, warm::warm_owner);
         self.shapes.forget();
         self.prog_map_closed();
-        *self.program.borrow_mut() = Some(rp_app::guard::Guarded::new(p, self.guard));
+        *self.program.borrow_mut() = Some(g);
         self.prog_held = None;
         self.screen = Screen::Program;
         self.prog_field = None;
@@ -4220,6 +4303,13 @@ impl Shell {
         core::mem::take(&mut self.intent)
     }
 
+    /// The intent the next opening carries, left in place (M5: a warm
+    /// program asked first whether it takes it).
+    #[must_use]
+    pub fn peek_intent(&self) -> u8 {
+        self.intent
+    }
+
     /// The organiser's Start menu entries open app programs from now on
     /// ([`Action::OpenProgram`]).
     pub fn use_programs(&mut self, yes: bool) {
@@ -4402,8 +4492,14 @@ impl Shell {
     /// program itself asks for is its own (the shell's pictures made while
     /// an app is up stay the shell's).
     fn owning<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.owning_as(self.prog_owner, f)
+    }
+
+    /// [`Self::owning`] with the pictures named `owner`'s (a warm program
+    /// called before it's open again, M5).
+    fn owning_as<R>(&self, owner: u8, f: impl FnOnce() -> R) -> R {
         if let Some(pics) = self.app_pics {
-            pics.set_owner(PROGRAM_PICS);
+            pics.set_owner(owner);
         }
         let r = f();
         if let Some(pics) = self.app_pics {
@@ -5135,6 +5231,7 @@ impl Shell {
 
     fn input_inner(&mut self, e: Input) -> Action {
         self.last_input = self.now;
+        self.stir(e);
         // Standby (R136): any key or touch wakes it, and only wakes it (the
         // touch isn't also a tap on what lies under).
         if self.standby.is_some() {
@@ -5143,6 +5240,10 @@ impl Shell {
                 return Action::Redraw;
             }
             return Action::Nothing;
+        }
+        // The lock (R784): everything goes to it while it's up.
+        if self.lock.is_some() {
+            return self.lock_input(e);
         }
         match e {
             Input::PenUp { x, y } => self.tap = Some((x, y)),
@@ -5643,8 +5744,9 @@ impl Shell {
                 color: rp_ring::Look::of(self.light()).stage,
             });
         }
-        // A desktop program's home, its colours its own as a program's.
-        {
+        // A desktop program's home, its colours its own as a program's
+        // (never under the lock, R784).
+        if self.lock.is_none() {
             let start = f.len();
             self.desk_scene(f);
             if self.light() && f.len() > start {
@@ -5655,7 +5757,7 @@ impl Shell {
         // The previews' home, over everything (bars too), its colours its
         // own as a program's are, the light look's rule after.
         #[cfg(not(target_os = "none"))]
-        if self.screen == Screen::Today && self.preview_home.is_some() {
+        if self.screen == Screen::Today && self.preview_home.is_some() && self.lock.is_none() {
             let start = f.len();
             self.preview_home_scene(f);
             if self.light() {
@@ -6571,53 +6673,59 @@ impl Shell {
         if self.chart.is_some() {
             f.clip(Some(Rect::new(0, 36, W, chart::SHEET.y - 36)));
         }
-        match self.screen {
-            // (The previews' home is drawn after the look's pass: frame.)
-            #[cfg(not(target_os = "none"))]
-            Screen::Today if self.preview_home.is_some() => {}
-            // (A desktop program's home is drawn after the look's pass:
-            // frame.)
-            Screen::Today if self.has_desk() => {}
-            Screen::Today => self.today_scene(f),
-            Screen::Weather => {
-                // Reveal on the 2D renderer: the app inside the opening
-                // window over the wallpaper. On the X51v's plane path the
-                // window shows the app's picture over the Today screen
-                // (sheet weather-gpu-movement.md); the preview composes
-                // that look from these frames.
-                if reveal.is_some() {
-                    f.clip(reveal);
+        if self.lock.is_some() {
+            self.lock_scene(f);
+        } else {
+            match self.screen {
+                // (The previews' home is drawn after the look's pass: frame.)
+                #[cfg(not(target_os = "none"))]
+                Screen::Today if self.preview_home.is_some() => {}
+                // (A desktop program's home is drawn after the look's pass:
+                // frame.)
+                Screen::Today if self.has_desk() => {}
+                Screen::Today => self.today_scene(f),
+                Screen::Weather => {
+                    // Reveal on the 2D renderer: the app inside the opening
+                    // window over the wallpaper. On the X51v's plane path the
+                    // window shows the app's picture over the Today screen
+                    // (sheet weather-gpu-movement.md); the preview composes
+                    // that look from these frames.
+                    if reveal.is_some() {
+                        f.clip(reveal);
+                    }
+                    self.weather_scene(f, reveal);
+                    if self.place_menu {
+                        f.clip(None);
+                        self.place_menu_scene(f);
+                    }
+                    if self.weather_menu {
+                        f.clip(None);
+                        self.weather_menu_scene(f);
+                    }
                 }
-                self.weather_scene(f, reveal);
-                if self.place_menu {
-                    f.clip(None);
-                    self.place_menu_scene(f);
+                Screen::WeatherSettings | Screen::WeatherPlaces | Screen::WeatherFrom => {
+                    self.settings_scene(f);
                 }
-                if self.weather_menu {
-                    f.clip(None);
-                    self.weather_menu_scene(f);
-                }
+                Screen::AddPlace => self.add_place_scene(f),
+                Screen::KeyEntry => self.key_scene(f),
+                Screen::Station => self.station_scene(f),
+                Screen::Alert => self.alert_scene(f),
+                Screen::WeatherAbout => self.weather_about_scene(f),
+                Screen::Program => self.program_scene(f),
             }
-            Screen::WeatherSettings | Screen::WeatherPlaces | Screen::WeatherFrom => {
-                self.settings_scene(f);
-            }
-            Screen::AddPlace => self.add_place_scene(f),
-            Screen::KeyEntry => self.key_scene(f),
-            Screen::Station => self.station_scene(f),
-            Screen::Alert => self.alert_scene(f),
-            Screen::WeatherAbout => self.weather_about_scene(f),
-            Screen::Program => self.program_scene(f),
         }
         if self.chart.is_some() {
             f.clip(None);
         }
         // A reading pressed or focused, then the chart's sheet over all.
         for i in 0..8 {
-            if self.reading_shown(i) {
+            if self.lock.is_none() && self.reading_shown(i) {
                 self.decorate(f, Target::Reading(i));
             }
         }
-        if let Some(c) = self.chart {
+        if let Some(c) = self.chart
+            && self.lock.is_none()
+        {
             self.chart_scene(f, c);
         }
 

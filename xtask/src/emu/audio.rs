@@ -1444,3 +1444,487 @@ mod c_tone_tests {
         assert!(c_tone_in(&[0; 44_100], 44_100).is_err());
     }
 }
+
+/// R779 M1b-2's proof (docs/design/multitasking.md): the OS (rp-today
+/// built with `RP_TODAY_SOUND_TEST`) plays a made song from the card's
+/// Music folder and holds its loop 2 s in the middle, as os-0030's longest
+/// steps (an app opened, a song's details read) held it for up to 836 ms
+/// against a 743 ms ring. The song is a chirp rising 400 to 1200 Hz over 20
+/// s, so its pitch is its clock: the recording of the speaker must rise
+/// the whole way with no quiet stretch (a ring lapped replays sound of
+/// 743 ms earlier, which reads lower; a dry part reads as silence), and the
+/// song's line must say the sound thread refilled parts. Run again built
+/// with `RP_TODAY_SOUND_THREAD=0`, the same recording must show the fault,
+/// so the check is shown to catch it.
+pub fn boot_loader_today_sound(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        eprintln!("    today sound: skipped (this emulator has no USB controller model)");
+        return Ok(());
+    }
+    let with = today_sound_run(root, true, false)?;
+    let without = today_sound_run(root, false, false)?;
+    match (&with, &without) {
+        (Ok(a), Err(b)) => {
+            eprintln!("    today sound OK: with the thread {a}; without it, the fault shown: {b}");
+            Ok(())
+        }
+        (Err(a), _) => Err(format!("today sound: with the thread: {a}")),
+        (Ok(_), Ok(b)) => Err(format!(
+            "today sound: without the thread the recording was clean too ({b}): the check doesn't show the fault"
+        )),
+    }
+}
+
+/// R779 M1b-3: [`boot_loader_today_sound`] to a Bluetooth headset. The
+/// image pairs the emulator's headset by itself (the radio on, a search,
+/// the fixed PINs), streams the chirp to it and holds its loop 2 s; with
+/// the sound thread the stream never falls behind its lead (the thread
+/// sent the blocks from the song cache), built without it the stream falls
+/// the hold's 2 s behind.
+pub fn boot_loader_today_hs_sound(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        eprintln!("    today headset sound: skipped (this emulator has no USB controller model)");
+        return Ok(());
+    }
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err("today headset sound: the emulator has no BRF6150 (the CPLD's `bt-on`)".into());
+    }
+    let with = today_sound_run(root, true, true)?;
+    let without = today_sound_run(root, false, true)?;
+    match (&with, &without) {
+        (Ok(a), Err(b)) => {
+            eprintln!(
+                "    today headset sound OK: with the thread {a}; without it, the fault shown: {b}"
+            );
+            Ok(())
+        }
+        (Err(a), _) => Err(format!("today headset sound: with the thread: {a}")),
+        (Ok(_), Ok(b)) => Err(format!(
+            "today headset sound: without the thread the stream kept up too ({b}): the check doesn't show the fault"
+        )),
+    }
+}
+
+/// The chirp's left channel (both channels the same): 400 Hz rising
+/// 40 Hz a second, half scale, `n` samples at 44.1 kHz.
+fn chirp_samples(n: usize) -> Vec<i16> {
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / 44_100.0;
+            // f(t) = 400 + 40 t Hz: the phase is its integral
+            let ph = 2.0 * std::f64::consts::PI * (400.0 * t + 20.0 * t * t);
+            (0.5 * ph.sin() * 32_767.0) as i16
+        })
+        .collect()
+}
+
+/// Bits written most significant first (FLAC's order).
+struct Bits {
+    out: Vec<u8>,
+    acc: u64,
+    n: u32,
+}
+
+impl Bits {
+    fn put(&mut self, v: u64, bits: u32) {
+        for k in (0..bits).rev() {
+            self.acc = self.acc << 1 | (v >> k & 1);
+            self.n += 1;
+            if self.n == 8 {
+                self.out.push(self.acc as u8);
+                (self.acc, self.n) = (0, 0);
+            }
+        }
+    }
+
+    fn align(&mut self) {
+        while self.n != 0 {
+            self.put(0, 1);
+        }
+    }
+}
+
+/// FLAC's CRC-8 (x^8 + x^2 + x + 1) and CRC-16 (x^16 + x^15 + x^2 + 1).
+fn flac_crc(b: &[u8], bits: u32, poly: u32) -> u32 {
+    let top = 1u32 << (bits - 1);
+    let mask = (1u64 << bits) as u32 - 1;
+    let mut c = 0u32;
+    for &x in b {
+        c ^= u32::from(x) << (bits - 8);
+        for _ in 0..8 {
+            c = if c & top != 0 {
+                (c << 1) ^ poly
+            } else {
+                c << 1
+            } & mask;
+        }
+    }
+    c
+}
+
+/// The chirp as a FLAC file (R779 M1b-2's check: a compressed song, as the
+/// song cache is sized for; a WAV is ten times an MP3's bytes a second and
+/// the 256 KB cache held only 1.5 s of it). 4,096-sample frames, left and
+/// side: the left by fixed order-2 prediction with one Rice partition, the
+/// side (both channels equal) one constant 0. Read back by the
+/// player's decoder in a test.
+fn chirp_flac(secs: u32) -> Vec<u8> {
+    const BLOCK: usize = 4096;
+    let n = (secs as usize * 44_100) / BLOCK * BLOCK;
+    let x = chirp_samples(n);
+    let mut out = b"fLaC".to_vec();
+    // STREAMINFO, the last metadata block
+    out.extend_from_slice(&[0x80, 0, 0, 34]);
+    let mut si = Bits {
+        out: Vec::new(),
+        acc: 0,
+        n: 0,
+    };
+    si.put(BLOCK as u64, 16);
+    si.put(BLOCK as u64, 16);
+    si.put(0, 24);
+    si.put(0, 24);
+    si.put(44_100, 20);
+    si.put(1, 3); // two channels
+    si.put(15, 5); // 16 bits
+    si.put(n as u64, 36);
+    si.put(0, 64);
+    si.put(0, 64); // no MD5
+    out.extend_from_slice(&si.out);
+    for (fno, blk) in x.chunks_exact(BLOCK).enumerate() {
+        let mut f = Bits {
+            out: Vec::new(),
+            acc: 0,
+            n: 0,
+        };
+        f.put(0xFFF8, 16); // sync, fixed blocks
+        f.put(0b1100, 4); // 4096 samples
+        f.put(0b1001, 4); // 44.1 kHz
+        f.put(0b1000, 4); // left and side
+        f.put(0b100, 3); // 16 bits
+        f.put(0, 1);
+        // the frame number, UTF-8 coded
+        let v = fno as u32;
+        if v < 0x80 {
+            f.put(u64::from(v), 8);
+        } else {
+            assert!(v < 0x800);
+            f.put(u64::from(0xC0 | v >> 6), 8);
+            f.put(u64::from(0x80 | (v & 0x3F)), 8);
+        }
+        let crc8 = flac_crc(&f.out, 8, 0x07);
+        f.put(u64::from(crc8), 8);
+        // left: fixed, order 2
+        f.put(0, 1);
+        f.put(0b001010, 6);
+        f.put(0, 1);
+        f.put(u64::from(blk[0] as u16), 16);
+        f.put(u64::from(blk[1] as u16), 16);
+        let res: Vec<i32> = (2..BLOCK)
+            .map(|i| i32::from(blk[i]) - 2 * i32::from(blk[i - 1]) + i32::from(blk[i - 2]))
+            .collect();
+        let zig = |r: i32| ((r << 1) ^ (r >> 31)) as u32;
+        let mean = res.iter().map(|&r| u64::from(zig(r))).sum::<u64>() / res.len() as u64;
+        let k = (64 - mean.max(1).leading_zeros()).saturating_sub(1).min(14);
+        f.put(0, 2); // Rice, 4-bit parameters
+        f.put(0, 4); // one partition
+        f.put(u64::from(k), 4);
+        for &r in &res {
+            let u = zig(r);
+            for _ in 0..u >> k {
+                f.put(0, 1);
+            }
+            f.put(1, 1);
+            f.put(u64::from(u & ((1 << k) - 1)), k);
+        }
+        // side: constant 0 at 17 bits
+        f.put(0, 1);
+        f.put(0, 6);
+        f.put(0, 1);
+        f.put(0, 17);
+        f.align();
+        let crc16 = flac_crc(&f.out, 16, 0x8005);
+        f.put(u64::from(crc16), 16);
+        out.extend_from_slice(&f.out);
+    }
+    out
+}
+
+/// One run: `Ok(summary)` when the recording rises unbroken and (with the
+/// thread) the thread refilled; `Err(what)` for the fault found. The outer
+/// `Err` is a run that didn't happen (no log, no recording).
+fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String, String>, String> {
+    let name = match (hs, thread) {
+        (false, true) => "today sound",
+        (false, false) => "today sound (no thread)",
+        (true, true) => "today headset sound",
+        (true, false) => "today headset sound (no thread)",
+    };
+    let loader = raw_image(root, "rp-loader")?;
+    let test = ("RP_TODAY_SOUND_TEST", if hs { "2" } else { "1" });
+    let image = if thread {
+        variant_image(root, "rp-today", test)?
+    } else {
+        variant_image_with(root, "rp-today", test, Some(("RP_TODAY_SOUND_THREAD", "0")))?
+    };
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let release = crate::arm_release(root);
+    let sd = super::today::today_card(root, &release)?.ok_or(format!("{name}: no card image"))?;
+    super::loader::card_put(&sd, "Music/Sound test/chirp.flac", &chirp_flac(20), name)?;
+    if hs {
+        super::loader::card_put(
+            &sd,
+            "RetroPane/bt/TIInit_3_3_48.bts",
+            &super::loader::ti_script(),
+            name,
+        )?;
+        super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, name)?;
+    }
+    let tag = format!(
+        "today-{}sound{}",
+        if hs { "hs-" } else { "" },
+        if thread { "" } else { "-nothread" }
+    );
+    let wav = scratch(root, &format!("{tag}.wav"))?;
+    let _ = std::fs::remove_file(&wav);
+    let wav_path = match emulator(root)? {
+        Emulator::Wsl => to_wsl_path(&wav),
+        Emulator::Native(_) => wav.display().to_string(),
+    };
+    let port = monitor_port();
+    let mut args: Vec<String> = usb_args(2).into();
+    args.extend([
+        "-audiodev".into(),
+        format!("wav,id=snd,path={wav_path}{WAV_VOICE}"),
+        "-machine".into(),
+        "audiodev=snd".into(),
+        // guest time from instructions, as the Today checks (a busy host
+        // pushed the guest past the loader's run limit)
+        "-icount".into(),
+        "shift=0".into(),
+    ]);
+    if hs {
+        // the radio off at the hand-over, as btsound's
+        args.extend(super::wm_cpld_table_args_radios(false, false));
+        args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    }
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = std::cell::RefCell::new(String::new());
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(2)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        let mut mon = crate::screen::Monitor::connect(port)?;
+        // the headphones out: the model records the speaker's voice
+        mon.query("qom-set /machine/peripheral/jack pressed false")?;
+        s.write_all(&frame).map_err(|e| e.to_string())?;
+        // 2.2 MB over the emulated USB
+        usb_read_line(&mut s, "RPL OK sha256 ", 240)?;
+        *log.borrow_mut() = usb_read_until(&mut s, "RPL END", 240)?;
+        guest_hold(&mut mon, 500, "today-sound")?;
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(900),
+        },
+    )?;
+    let log = log.into_inner();
+    let keep = scratch(root, &format!("{tag}.log"))?;
+    let _ = std::fs::write(&keep, &log);
+    for want in [
+        "sound test: song 0 started at",
+        "sound test: the loop held 2000 ms",
+        "sound test: done at",
+    ] {
+        if !log.contains(want) {
+            return Err(format!(
+                "{name}: no {want:?} in the run log ({})",
+                keep.display()
+            ));
+        }
+    }
+    if log
+        .lines()
+        .any(|l| l.contains("sound test: song 0 started at") && !l.ends_with("Ok(())"))
+    {
+        return Err(format!(
+            "{name}: the song didn't start ({})",
+            keep.display()
+        ));
+    }
+    let line = log
+        .lines()
+        .find(|l| l.contains("stopped by the sound test"))
+        .ok_or(format!("{name}: no song line ({})", keep.display()))?
+        .to_string();
+    let count = |key: &str| -> u64 {
+        line.split(key)
+            .next()
+            .and_then(|h| h.rsplit([' ', ',']).find(|w| !w.is_empty()))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
+    let rescued = count(" parts refilled by the sound thread");
+    let lapped = count(" looks after its ring had lapped");
+    let thread_line = log
+        .lines()
+        .find(|l| l.starts_with("sound: its thread") || l.starts_with("sound: no thread"));
+    eprintln!("    {name}: {}", thread_line.unwrap_or("(no thread line)"));
+    eprintln!("    {name}: {line}");
+    for l in log.lines().filter(|l| {
+        l.starts_with("sound test: done")
+            || l.starts_with("sound test: interrupts")
+            || l.starts_with("sound test: headset")
+            || l.starts_with("sound test: storage")
+            || l.contains("ring lapped")
+    }) {
+        eprintln!("    {name}: {l}");
+    }
+    if hs {
+        // the stream's own measure: how far behind real time its blocks
+        // went (the headset plays what it holds, its lead, then skips)
+        let behind = count(" ms behind at most");
+        let sent = count(" headset blocks sent by it");
+        let streamed = log.contains("sound test: headset step 4");
+        return Ok(if !streamed {
+            Err(format!("no headset stream ({})", keep.display()))
+        } else if behind < 150 && thread && sent == 0 {
+            Err(format!(
+                "{behind} ms behind at most but the thread sent nothing"
+            ))
+        } else if behind < 150 {
+            Ok(format!(
+                "{behind} ms behind at most, {sent} blocks sent by the thread"
+            ))
+        } else {
+            Err(format!(
+                "{behind} ms behind at most ({sent} blocks sent by the thread)"
+            ))
+        });
+    }
+    // R779 M2: with the threads, the song's reads done by storage's worker
+    // in the loop's sleeps
+    let idle = count(" of the card reads in the loop's sleeps");
+    if thread && idle == 0 {
+        return Ok(Err(format!(
+            "storage's worker read none of the song ({})",
+            keep.display()
+        )));
+    }
+    Ok(match today_sound_recording(&wav) {
+        Ok(found) if thread && rescued == 0 => {
+            Err(format!("clean ({found}) but the thread refilled nothing"))
+        }
+        // the card log's lap count held to the recording, both ways
+        Ok(found) if thread && lapped > 0 => {
+            Err(format!("clean ({found}) but the log counts {lapped} laps"))
+        }
+        Err(e) if !thread && lapped == 0 => Err(format!("{e}, but the log counted no lap")),
+        Ok(found) => Ok(format!(
+            "{found}, {rescued} parts refilled by the thread, {idle} song reads in the loop's sleeps"
+        )),
+        Err(e) => Err(e),
+    })
+}
+
+/// The chirp's recording: from its first sound to its last, 20 ms windows
+/// whose pitch must never fall more than 20 Hz below the highest yet (two
+/// windows in a row), with no quiet stretch over 40 ms.
+fn today_sound_recording(wav: &Path) -> Result<String, String> {
+    let (x, rate) = wav_left(wav, "today sound")?;
+    let w = rate as usize / 50;
+    let levels: Vec<f64> = x.chunks_exact(w).map(rms).collect();
+    let mut loud: Vec<f64> = levels.iter().copied().filter(|&r| r > 1.0).collect();
+    if loud.len() < 50 {
+        return Err("no sound recorded".into());
+    }
+    loud.sort_by(f64::total_cmp);
+    let quiet_below = loud[loud.len() / 2] * 0.1;
+    let first = levels.iter().position(|&r| r > quiet_below).unwrap_or(0);
+    let last = levels.iter().rposition(|&r| r > quiet_below).unwrap_or(0);
+    let (mut high, mut below, mut quiet, mut worst_quiet, mut falls) =
+        (0.0f64, 0, 0usize, 0usize, 0);
+    let mut prev: Option<f64> = None;
+    for (k, c) in x.chunks_exact(w).enumerate().take(last + 1).skip(first) {
+        if levels[k] < quiet_below {
+            quiet += 1;
+            worst_quiet = worst_quiet.max(quiet);
+            prev = None;
+            continue;
+        }
+        quiet = 0;
+        let hz = fine_pitch(c, rate);
+        below = if hz + 20.0 < high { below + 1 } else { 0 };
+        if below == 2 {
+            falls += 1;
+        }
+        // the highest only from two windows that agree (a window across a
+        // join reads as any pitch)
+        if let Some(p) = prev
+            && (p - hz).abs() < 10.0
+        {
+            high = high.max(hz);
+        }
+        prev = Some(hz);
+    }
+    let secs = (last - first) as f64 / 50.0;
+    let summary = format!(
+        "{secs:.1} s recorded, rising to {high:.0} Hz, longest quiet {} ms",
+        worst_quiet * 20
+    );
+    if falls > 0 {
+        return Err(format!(
+            "{summary}: the pitch fell back {falls} times (sound replayed from the ring)"
+        ));
+    }
+    if worst_quiet * 20 > 40 {
+        return Err(format!("{summary}: a quiet stretch (the speaker ran dry)"));
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod chirp_tests {
+    /// The sound check's FLAC reads back through the player's own decoder
+    /// sample for sample (both channels the chirp), every frame's CRCs good.
+    #[test]
+    fn the_chirp_flac_decodes_to_the_chirp() {
+        let file = super::chirp_flac(2);
+        let want = super::chirp_samples(2 * 44_100 / 4096 * 4096);
+        let (info, last) = rp_flac::info(&file).expect("STREAMINFO");
+        assert!(last);
+        assert_eq!((info.rate, info.channels, info.bits), (44_100, 2, 16));
+        let mut d = Box::new(rp_flac::Decoder::new());
+        d.start(info);
+        let mut block: Box<rp_flac::Block> = vec![[0i32; rp_flac::MAX_BLOCK]; rp_flac::MAX_CH]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
+        let (mut at, mut got) = (rp_flac::HEAD, Vec::new());
+        while at < file.len() {
+            match d.frame(&mut block, &file[at..]) {
+                rp_flac::Frame::Ok { len, samples } => {
+                    let (l, r) = (d.samples(&block, 0), d.samples(&block, 1));
+                    assert_eq!(&l[..samples], &r[..samples], "channels differ");
+                    got.extend(l[..samples].iter().map(|&v| v as i16));
+                    at += len;
+                }
+                other => panic!("frame at {at}: {other:?}"),
+            }
+        }
+        assert_eq!(got, want);
+        // compressed: well under the WAV's 4 bytes a frame
+        assert!(file.len() < want.len() * 4 / 2, "{} bytes", file.len());
+    }
+}

@@ -726,6 +726,40 @@ pub fn emergency_gpio() -> Option<Mmio> {
     Some(unsafe { Mmio::new(base, 0x200) })
 }
 
+/// The pins handed out by [`take_gpio_pin`] (bit `n` of word `n / 32`).
+static mut GPIO_PINS_TAKEN: [u32; 4] = [0; 4];
+
+/// The GPIO window for one pin of a thread other than the controller's
+/// owner (R779 M4a: the pen's thread drives the touch controller's chip
+/// select and reads its pen line while the loop owns the rest), each pin
+/// once. Only for [`rp_drv_pxa_gpio`]-style single accesses of that pin's
+/// bit: the set and clear registers (write-only, one bit each) and the
+/// level register (read-only), never a read-modify-write, so it can't
+/// race the owner's (which never writes those registers for this pin).
+/// `None` if the pin doesn't exist or was handed out.
+pub fn take_gpio_pin(pin: u8) -> Option<Mmio> {
+    if pin > 120 {
+        return None;
+    }
+    let (w, bit) = (usize::from(pin / 32), 1u32 << (pin % 32));
+    // SAFETY: single core; the shell's threads start after the pins are
+    // taken (and the flag is only read and written here, on the loop).
+    let taken = unsafe {
+        let p = core::ptr::addr_of_mut!(GPIO_PINS_TAKEN);
+        let was = (*p)[w] & bit != 0;
+        (*p)[w] |= bit;
+        was
+    };
+    if taken {
+        return None;
+    }
+    let base = NonNull::new(va(0x40E0_0000) as *mut u32)?;
+    // SAFETY: the GPIO window (as `take_gpio`'s), aliased on purpose: its
+    // user touches only this pin's set, clear and level bits, each one
+    // access, which no other owner read-modify-writes.
+    Some(unsafe { Mmio::new(base, 0x200) })
+}
+
 /// Single-use guards for the I2C and I2S controllers.
 static mut I2C_TAKEN: bool = false;
 static mut I2S_TAKEN: bool = false;
@@ -997,6 +1031,26 @@ static mut TICK_PERIOD: u32 = 0;
 static mut TICKS: u32 = 0;
 /// OS timer match 1 is a one-shot alarm (tickless) rather than the tick.
 static mut ALARM_MODE: bool = false;
+/// The one alarm's two users (R779 M1b-2): a sleeping thread's own
+/// deadline ([`sleep_until`]) and the scheduler's next one
+/// ([`set_alarm`]). Match 1 is armed for the sooner still ahead, so a
+/// thread that sleeps while another is due later (the shell's loop
+/// beside its sound thread) can't push the other's wake back, nor the
+/// scheduler's re-arming cut a sleep short of nothing. Channels 4-11 share
+/// the run limit's FIQ and match 2 is the spare sampler's, so match 1 is
+/// shared rather than another taken. `None`, or a time passed: no
+/// deadline. Written with IRQs masked.
+static mut SLEEP_AT: Option<u32> = None;
+static mut SCHED_AT: Option<u32> = None;
+
+/// The sooner of `at` and `other` that is still ahead of `now` (`at` if
+/// neither is: arming it reports that it has passed).
+const fn sooner(at: u32, other: Option<u32>, now: u32) -> u32 {
+    match other {
+        Some(o) if (o.wrapping_sub(now) as i32) > 0 && (o.wrapping_sub(at) as i32) < 0 => o,
+        _ => at,
+    }
+}
 /// Run on every tick after the sample ([`set_tick_hook`]).
 static mut TICK_HOOK: Option<fn()> = None;
 /// Interrupt claims and signals (ADR-0007). Written by the IRQ handler and,
@@ -1435,7 +1489,7 @@ pub fn try_write(addr: usize, value: u32) -> bool {
     failed == 0
 }
 
-pub use crate::global::{Global, Slot};
+pub use crate::global::{Global, Lend, Slot};
 
 /// The SPSR at the last fault, kept by its exception entry.
 #[unsafe(export_name = "rp_fault_spsr")]
@@ -2165,6 +2219,21 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
         let kernel_cut = cpsr & 0x1F == 0x13
             && unsafe { core::ptr::addr_of!(KERNEL_PREEMPT).read() }
             && unsafe { core::ptr::addr_of!(PREEMPT_COUNT).read() } == 0;
+        // (R779 M1b-2) why an interrupt in kernel mode did or didn't cut in
+        // SAFETY: IRQs masked here; read with them masked.
+        unsafe {
+            let k = if cpsr & 0x1F != 0x13 {
+                3
+            } else if kernel_cut {
+                0
+            } else if !core::ptr::addr_of!(KERNEL_PREEMPT).read() {
+                1
+            } else {
+                2
+            };
+            let c = &mut (*core::ptr::addr_of_mut!(CUT_COUNTS))[k];
+            *c = c.wrapping_add(1);
+        }
         if cpsr & 0x1F == 0x10 || kernel_cut {
             h();
         } else {
@@ -2187,6 +2256,21 @@ static mut RESCHED_PENDING: bool = false;
 /// interrupt's return (Linux's PREEMPT model). Off by default: ADR-0010
 /// rule 4's non-preemptive kernel (Game Mode's system calls) is unchanged.
 static mut KERNEL_PREEMPT: bool = false;
+
+/// (R779 M1b-2) interrupts returning to kernel mode that cut in, that
+/// didn't (preemption off; held off by `preempt_disable`), and those from
+/// another mode.
+static mut CUT_COUNTS: [u32; 4] = [0; 4];
+
+/// [`CUT_COUNTS`] read (for a run log).
+#[must_use]
+pub fn cut_counts() -> [u32; 4] {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler is the only other writer.
+    let c = unsafe { core::ptr::addr_of!(CUT_COUNTS).read() };
+    irq_restore(was);
+    c
+}
 /// Sections held against kernel-mode preemption ([`preempt_disable`]),
 /// nested. Global, not per thread: a thread never switches away while it
 /// holds one (a voluntary switch inside one is a bug, as Linux's
@@ -2303,7 +2387,24 @@ fn rp_irq(frame: *const u32) {
         // reads it), and TICK_PERIOD is set before the tick interrupt is enabled.
         unsafe {
             if core::ptr::addr_of!(ALARM_MODE).read() {
-                ostimer().stop(); // one-shot: acknowledged and disarmed
+                // One-shot: acknowledged, then armed again for whichever
+                // of the two deadlines is still ahead (R779 M1b-2: the
+                // loop's sleep fired first and the scheduler's later one,
+                // the sound thread's wake, was never armed while the loop
+                // was busy: the emulator's 2 s hold lapped the ring with
+                // the thread asleep), else disarmed.
+                let now = ticks();
+                let ahead = |x: Option<u32>| x.filter(|t| (t.wrapping_sub(now) as i32) > 0);
+                let next = match (
+                    ahead(core::ptr::addr_of!(SLEEP_AT).read()),
+                    ahead(core::ptr::addr_of!(SCHED_AT).read()),
+                ) {
+                    (Some(a), b) => Some(sooner(a, b, now)),
+                    (None, b) => b,
+                };
+                if !next.is_some_and(|t| ostimer().alarm(t)) {
+                    ostimer().stop();
+                }
             } else {
                 ostimer().rearm(core::ptr::addr_of!(TICK_PERIOD).read());
             }
@@ -3003,6 +3104,17 @@ pub fn idle_until_interrupt(ready: impl FnOnce() -> bool) {
     irq_enable();
 }
 
+/// R779 M2: the sleep's nap (the kernel's shell threads install it): the
+/// caller waits in the scheduler until `at` or any interrupt, so a less
+/// urgent thread runs meanwhile; false when it can't (not the shell's
+/// thread, a game running), and the CPU idles here as before.
+static IDLE_HOOK: Global<Option<fn(u32) -> bool>> = Global::new(None);
+
+/// [`sleep_until`]'s nap installed (R779 M2).
+pub fn set_idle_hook(h: Option<fn(u32) -> bool>) {
+    IDLE_HOOK.with(|x| *x = h);
+}
+
 /// Sleeps until OS-timer value `at`, any signal, or `ready()` (checked with
 /// IRQs masked). The alarm is armed and the tick count taken with IRQs
 /// masked, before the sleep: arming the alarm, then calling
@@ -3017,7 +3129,13 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
     let start = tick_count();
     // SAFETY: written with IRQs masked; read only by the IRQ handler.
     unsafe { core::ptr::addr_of_mut!(ALARM_MODE).write(true) };
-    let armed = ostimer().alarm(at);
+    // SAFETY: IRQs masked: the only other writers mask them too.
+    let sched = unsafe {
+        core::ptr::addr_of_mut!(SLEEP_AT).write(Some(at));
+        core::ptr::addr_of!(SCHED_AT).read()
+    };
+    let now = ticks();
+    let armed = (at.wrapping_sub(now) as i32) > 0 && ostimer().alarm(sooner(at, sched, now));
     intc().enable(crate::soc::irq::OST1);
     if armed {
         loop {
@@ -3027,11 +3145,18 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
                 break;
             }
             // Idle with IRQs masked: a pending one ends it; then it is taken.
-            idle();
+            // With the shell's threads on, a nap in the scheduler instead
+            // (R779 M2: a less urgent thread runs; any interrupt wakes it).
+            let nap = IDLE_HOOK.with(|h| *h);
+            if !nap.is_some_and(|n| n(at)) {
+                idle();
+            }
             irq_enable();
             irq_disable();
         }
     }
+    // SAFETY: IRQs masked, as above.
+    unsafe { core::ptr::addr_of_mut!(SLEEP_AT).write(None) };
     irq_restore(was);
     irq_enable();
 }
@@ -3063,7 +3188,13 @@ pub fn set_alarm(at: u32) -> bool {
     // affects is enabled; read only by the IRQ handler.
     let was = irq_save();
     unsafe { core::ptr::addr_of_mut!(ALARM_MODE).write(true) };
-    let armed = ostimer().alarm(at);
+    // SAFETY: IRQs masked: the only other writers mask them too.
+    let sleep = unsafe {
+        core::ptr::addr_of_mut!(SCHED_AT).write(Some(at));
+        core::ptr::addr_of!(SLEEP_AT).read()
+    };
+    let now = ticks();
+    let armed = (at.wrapping_sub(now) as i32) > 0 && ostimer().alarm(sooner(at, sleep, now));
     intc().enable(crate::soc::irq::OST1);
     // Leaves the CPU's IRQ state as it was: this is also called from the
     // preempt hook, which must return with IRQs masked.

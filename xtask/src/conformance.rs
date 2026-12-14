@@ -317,3 +317,110 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
         problems.join("\n  ")
     );
 }
+
+/// R779 M5b: a program kept warm and opened again for something (a page of
+/// the ring, a new note, a settings page) draws what a fresh opening for
+/// it draws, after a frame of its own first (so state a frame takes, such
+/// as Notes' new note, is taken again); an opening it doesn't take is
+/// refused (the shell opens it fresh). Both looks.
+#[test]
+fn a_warm_program_opened_for_something_draws_what_a_fresh_one_does() {
+    use rp_app::system::System;
+    use rp_app::{
+        INTENT_BLUETOOTH, INTENT_NEW, INTENT_PAGE, INTENT_SETTINGS, INTENT_SOUNDS, INTENT_WALLPAPER,
+    };
+    fn slot<T>() -> &'static mut core::mem::MaybeUninit<T> {
+        Box::leak(Box::new_uninit())
+    }
+    fn kept<T: Program + 'static>(p: T) -> &'static mut dyn Program {
+        Box::leak(Box::new(p))
+    }
+    // (what's opened, the intent, the program as a fresh opening for it
+    // makes it, as its entry in apps/*/src/main.rs does)
+    type Fresh = fn() -> &'static mut dyn Program;
+    let mut cases: Vec<(&str, u8, Fresh)> = std::vec![
+        ("Notes", INTENT_NEW, || rp_app_notes::opened_in(
+            slot(),
+            TODAY,
+            INTENT_NEW
+        )),
+        ("Notes", INTENT_SETTINGS, || rp_app_notes::opened_in(
+            slot(),
+            TODAY,
+            INTENT_SETTINGS
+        )),
+        ("Settings", INTENT_WALLPAPER, || {
+            rp_app_settings::Settings::new_in(slot(), TODAY, System::DEFAULT, INTENT_WALLPAPER)
+        }),
+        ("Settings", INTENT_SOUNDS, || {
+            rp_app_settings::Settings::new_in(slot(), TODAY, System::DEFAULT, INTENT_SOUNDS)
+        }),
+        ("Wireless", INTENT_BLUETOOTH, || {
+            let mut w = rp_app_wireless::Wireless::new(rp_app_wireless::Layout::Tabs, false, false);
+            w.show_tab(rp_app_wireless::Radio::Bluetooth);
+            kept(w)
+        }),
+        ("Calendar", INTENT_SETTINGS, || {
+            let mut a = rp_app_calendar::opened(TODAY);
+            a.show_settings();
+            kept(a)
+        }),
+        ("Contacts", INTENT_SETTINGS, || {
+            let mut a = rp_app_contacts::opened(TODAY);
+            a.show_settings();
+            kept(a)
+        }),
+        ("Tasks", INTENT_SETTINGS, || {
+            let a = rp_app_tasks::opened_in(slot(), TODAY);
+            a.show_settings();
+            a
+        }),
+        ("Calculator", INTENT_SETTINGS, || {
+            let mut a = rp_app_calculator::opened(TODAY);
+            a.show_settings();
+            kept(a)
+        }),
+        ("Music", INTENT_SETTINGS, || {
+            let a = rp_app_home::Pages::music_in(slot(), System::DEFAULT);
+            a.show_settings();
+            a
+        }),
+    ];
+    // every page of the ring, from a ring opened on another
+    static RING: [Fresh; 7] = [
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 1),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 2),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 3),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 4),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 5),
+        || rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + 6),
+    ];
+    for (k, f) in RING.iter().enumerate() {
+        cases.push(("Pages", INTENT_PAGE + k as u8, *f));
+    }
+    for light in [false, true] {
+        let cx = ctx(light);
+        for &(name, intent, fresh) in &cases {
+            let fresh_state = state(fresh(), &cx);
+            // kept warm: opened plainly (the ring on another page), a
+            // frame drawn, left, opened again for `intent`
+            let warm: &mut dyn Program = if name == "Pages" {
+                let other = if intent == INTENT_PAGE { 1 } else { 0 };
+                rp_app_home::Pages::opened_in(slot(), System::DEFAULT, INTENT_PAGE + other)
+            } else {
+                open(name)
+            };
+            let _ = state(warm, &cx);
+            assert!(warm.reopen(intent), "{name} takes intent {intent} warm");
+            assert_eq!(
+                state(warm, &cx),
+                fresh_state,
+                "{name} warm for intent {intent} draws as a fresh opening (light {light})"
+            );
+            // a plain opening is always taken; one it doesn't know never
+            assert!(warm.reopen(0), "{name} carries on");
+            assert!(!warm.reopen(15), "{name} refuses an intent it doesn't know");
+        }
+    }
+}

@@ -32,6 +32,16 @@ struct Card {
     never_ready: bool,
     busy_reads: u32,
     commands: Vec<u8>,
+    /// R788: the MULTIPLE block set (0: none), the sectors moved in the
+    /// block under way, data moved while busy (a real card's garbage:
+    /// counted, and the word spoiled).
+    mult: u32,
+    in_block: u32,
+    busy_data: u32,
+    /// Data requests raised (one a sector, or one a block in MULTIPLE).
+    drqs: u32,
+    /// Sectors a data request in the command under way.
+    block: u32,
     /// Held in reset by the RESET line.
     in_reset: bool,
     /// Left wedged by an earlier owner (the device's hand-over finding):
@@ -129,6 +139,11 @@ impl Card {
             never_ready: false,
             busy_reads: 0,
             commands: Vec::new(),
+            mult: 0,
+            in_block: 0,
+            busy_data: 0,
+            drqs: 0,
+            block: 1,
             in_reset: false,
             wedged: false,
             ready_line_dead: false,
@@ -220,7 +235,30 @@ impl Card {
             u32::from(r[reg::COUNT])
         };
         self.busy_reads = 3;
+        self.in_block = 0;
+        self.drqs += 1;
+        let multiple = matches!(cmd, 0xC4 | 0xC5 | 0xCD);
+        if multiple && self.mult == 0 {
+            self.fail(0x04); // MULTIPLE without the mode: aborted
+            return;
+        }
+        self.block = if multiple { self.mult } else { 1 };
+        let cmd = match cmd {
+            0xC4 => CMD_READ_SECTORS,
+            0xC5 => CMD_WRITE_SECTORS,
+            0xCD => CMD_CFA_WRITE_WITHOUT_ERASE,
+            c => c,
+        };
         match cmd {
+            0xC6 => {
+                let n = u32::from(self.regs[reg::COUNT]);
+                let most = u32::from(self.identify[47] & 0xFF);
+                if n == 0 || !n.is_power_of_two() || n > most {
+                    self.fail(0x04);
+                } else {
+                    self.mult = n;
+                }
+            }
             CMD_IDENTIFY => {
                 self.buf = self.identify.iter().flat_map(|w| w.to_le_bytes()).collect();
                 self.pos = 0;
@@ -270,14 +308,24 @@ impl Card {
         if self.too_fast() {
             w ^= 0x0101;
         }
+        if self.busy_reads > 0 {
+            self.busy_data += 1;
+            w ^= 0x0404;
+        }
         self.pos += 2;
         if self.pos == self.buf.len() {
             self.left -= 1;
             self.lba += 1;
+            self.in_block += 1;
             if self.left == 0 {
                 self.phase = Phase::Idle;
             } else {
-                self.busy_reads = 2;
+                // busy (and a new data request) only between blocks
+                if self.in_block == self.block {
+                    self.in_block = 0;
+                    self.busy_reads = 2;
+                    self.drqs += 1;
+                }
                 self.start_sector();
             }
         }
@@ -292,6 +340,10 @@ impl Card {
         if timing::Timing::from_mcmem(self.mcmem).cycle_cycles() < self.write_below {
             w ^= 0x0202;
         }
+        if self.busy_reads > 0 {
+            self.busy_data += 1;
+            w ^= 0x0404;
+        }
         self.buf[self.pos..self.pos + 2].copy_from_slice(&w.to_le_bytes());
         self.pos += 2;
         if self.pos == SECTOR {
@@ -300,7 +352,15 @@ impl Card {
             self.disk[o..o + SECTOR].copy_from_slice(&data);
             self.left -= 1;
             self.lba += 1;
-            self.busy_reads = 5; // programming
+            self.in_block += 1;
+            // programming: after each block (each sector without MULTIPLE)
+            if self.in_block == self.block || self.left == 0 {
+                self.in_block = 0;
+                self.busy_reads = 5;
+                if self.left > 0 {
+                    self.drqs += 1;
+                }
+            }
             if self.left == 0 {
                 self.phase = Phase::Idle;
             } else {
@@ -1412,4 +1472,94 @@ fn writes_are_tuned_to_the_cards_own_limit_with_the_margin() {
     let w = cf.tune_writes(set_mcmem, now, was, limit, 40, 64, &mut buf, &mut back);
     assert_eq!(w, WriteTuned::Kept("writes wrong at the command timing"));
     TIMED.with(|t| *t.borrow_mut() = None);
+}
+
+/// R788: a card that offers MULTIPLE blocks is put in the mode at its
+/// largest power of two, and reads and writes then raise one data request
+/// a block, every byte right (data moved while the card was busy would be
+/// spoiled and counted); runs that end inside a block, across the 256-sector
+/// command limit and at odd lengths included. Both ways, against the same
+/// transfers one sector a request.
+#[test]
+fn multiple_mode_moves_a_block_a_request_and_every_byte_right() {
+    for (offered, set) in [
+        (0u16, 0u8),
+        (1, 0),
+        (16, 16),
+        (24, 16),
+        (0x8080, 128),
+        (255, 128),
+    ] {
+        let (c, attr, common) = card_with_data();
+        c.borrow_mut().identify[47] = offered;
+        let mut cf = init(&c, attr, common).map_err(|e| e.0).expect("taken");
+        assert_eq!(cf.block_sectors(), 1, "init leaves it to the caller");
+        assert_eq!(cf.take_multiple(), set, "offered {offered:#x}");
+        assert_eq!(cf.block_sectors(), set.max(1), "offered {offered:#x}");
+        let disk = c.borrow().disk.clone();
+        for &(lba, n) in &[(0u32, 1usize), (3, 17), (10, 256), (5, 300), (100, 129)] {
+            for multi in [true, false] {
+                cf.use_multiple(multi);
+                let before = c.borrow().drqs;
+                let mut buf = vec![0u8; n * SECTOR];
+                cf.read_blocks(lba, &mut buf).expect("read");
+                let o = lba as usize * SECTOR;
+                assert!(
+                    buf == disk[o..o + n * SECTOR],
+                    "read {lba}+{n} multi {multi}"
+                );
+                let block = if multi && set > 1 {
+                    usize::from(set)
+                } else {
+                    1
+                };
+                let commands = n.div_ceil(256);
+                let want = (0..commands)
+                    .map(|k| (n - k * 256).min(256).div_ceil(block))
+                    .sum::<usize>();
+                assert_eq!(
+                    c.borrow().drqs - before,
+                    want as u32,
+                    "requests {lba}+{n} multi {multi}"
+                );
+                // written back changed, read back the same
+                let changed: Vec<u8> = buf.iter().map(|b| b ^ 0x5A).collect();
+                cf.write_blocks(lba, &changed).expect("write");
+                assert!(
+                    c.borrow().disk[o..o + n * SECTOR] == changed[..],
+                    "write {lba}+{n} multi {multi}"
+                );
+                cf.write_blocks(lba, &buf).expect("write back");
+            }
+        }
+        assert_eq!(
+            c.borrow().busy_data,
+            0,
+            "nothing moved while busy (offered {offered:#x})"
+        );
+    }
+}
+
+/// R788: an adopted card (the OS takes the loader's) is put in MULTIPLE
+/// mode by asking its IDENTIFY itself; a card that refuses the mode keeps
+/// one sector a request and still moves every byte.
+#[test]
+fn an_adopted_card_takes_multiple_mode_or_keeps_single() {
+    let (c, attr, common) = card_with_data();
+    c.borrow_mut().identify[47] = 32;
+    let mut cf = CfCard::adopt(attr, common, SECTORS);
+    assert_eq!(cf.block_sectors(), 1);
+    assert_eq!(cf.take_multiple(), 32);
+    assert_eq!(cf.block_sectors(), 32);
+    let mut buf = vec![0u8; 64 * SECTOR];
+    cf.read_blocks(7, &mut buf).expect("read");
+    assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
+    // one that offers nothing
+    let (c, attr, common) = card_with_data();
+    let mut cf = CfCard::adopt(attr, common, SECTORS);
+    assert_eq!(cf.take_multiple(), 0);
+    assert_eq!(cf.block_sectors(), 1);
+    cf.read_blocks(7, &mut buf).expect("read");
+    assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
+    assert_eq!(c.borrow().busy_data, 0);
 }

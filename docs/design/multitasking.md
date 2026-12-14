@@ -17,9 +17,11 @@ its rules.
   (`kernel/os/src/target/game.rs`, `rt::set_preempt_hook`).
 - **Interrupts signal, owners serve** (ADR-0007): a first-level handler
   masks a line and wakes its owner; the owner runs the device.
-- **The shell is one loop** (`shell/today`): drawing, touch, music,
-  Bluetooth, Wi-Fi and every card read take turns in it. Anything long in
-  one turn delays all the others.
+- **The shell is one loop beside one thread** (`shell/today`): drawing,
+  touch, music, Bluetooth, Wi-Fi and every card read still take turns in
+  the loop, so anything long in one turn delays the others; since M1b-2
+  the sound thread cuts in to keep the speaker fed (M1b-3: the headset;
+  M2-M4 take the rest off the loop).
 
 ## What others do (findings, to beat)
 
@@ -107,31 +109,100 @@ into the loop. Ours, Linux's PREEMPT model on our terms:
   as `boot/kernel`), the sound thread's sized by the stack check
   (`xtask stacks`) like the loop's.
 
-## M1b-2: the sound thread, how it's built (planned 2026-12-13)
+## M1b-2: the sound thread, as built (2026-12-14)
+
+**What changed from the plan, and why.** The plan moved the player into
+the thread and sent it words. Built instead: **the loop stays the player
+and the thread is its safety net.** The loop keeps the card reads, the
+gapless song changes, the queue and every control, as before; the thread
+wakes every half part (46 ms), looks at the speaker's ring, and only when
+3 parts or fewer of sound remain ahead of the DMA does it refill the stale
+parts from the song cache (M1b-1), never the card. Rule 0: Windows Mobile
+refilled audio in a driver IST at a high priority (the whole player in
+interrupt context's shadow); Linux gives a sound server a real-time
+priority. Ours costs the thread almost nothing when the loop keeps up
+(one look per 46 ms, no copy), takes over only when the loop is late,
+and leaves one owner of every decision (the loop), so nothing the player
+does had to be rewritten into messages.
 
 - **One scheduler for the OS**, the kernel's (`kernel/os` `target/game.rs`
-  `SCHED`, Game Mode's today): made at the shell's start, not at a game's
-  (`prepare` split: the shell's thread, the idle thread and the hooks at
-  boot; a game's threads added and taken back per game as now). The shell
-  then always runs as thread 1 (`SHELL_PRIORITY`), the sound thread above
-  it, the idle thread at the bottom; Game Mode keeps its own rules
-  (kernel-mode preemption off while a game's system calls run).
-- **`rp_kernel_os::thread::spawn(priority, entry, stack)`** for the shell,
-  stacks from the kernel's pages (4 KiB chunks, sized by `xtask stacks`).
-- **The loop's sleeps go through the scheduler** (`sleep_until` as a
-  scheduler wait), so the sound thread runs whenever the loop sleeps and
-  cuts in whenever it doesn't (M1a).
-- **The sound thread owns the speaker's refill**: woken by the I2S DMA's
-  part interrupt (ADR-0007: masked, signalled, served by its owner) or a
-  timer at the part's end, it fills the parts the engine left from the
-  player, the player fed only from the song cache (M1b-1). The loop keeps
-  the library, the queue and the controls and sends words ("play n",
-  "pause", "seek", "level") through a `Global` mailbox; the player state
-  moves behind a scheduler mutex (priority inheritance, ADR-0010), never
-  an interrupt mask (USB and Bluetooth keep their interrupts).
-- **Proven by**: an emulator check where the loop is made to block 2 s
-  (a long card read) during play and the speaker's longest gap stays
-  under one part (93 ms); then os-0031's card log on the X51v.
+  `SCHED`), made at the shell's start (`shell_threads_start`): the shell
+  runs as its thread (`SHELL_PRIORITY`, 90), the sound thread more urgent
+  (80: CE numbering, **0 the most urgent**; `shell_priority_ok` holds the
+  direction at compile time), the idle thread at the bottom. Kernel-mode
+  preemption is on outside games and off inside `run_game`.
+- **`shell_spawn(priority, entry, arg, stack)`**: the thread's 32 KB stack
+  carved from the shell's pool; `ShellEvent` (wake, resume), `ShellMutex`
+  (priority inheritance) and `ShellShared<T>` (the player, the DMA channel
+  and the ring behind the mutex, lent by `rt::Lend`: the only `unsafe` is
+  in the HAL).
+- **One OS-timer match, two deadlines**: match 1 serves the loop's sleep
+  (`SLEEP_AT`) and the scheduler's next deadline (`SCHED_AT`); it is armed
+  for the sooner still ahead, and **re-armed from its own interrupt** for
+  the later one (channels 4-11 share the run limit's FIQ, match 2 is the
+  spare sampler's).
+- **Games**: the thread is parked before `run_game` (`sound::park`: the
+  shell's RAM, its stack with it, is frozen) and resumed after.
+- **The card log tells the truth**: "N parts refilled by the sound
+  thread", and a ring counted as lapped only when nobody (loop or thread)
+  refilled it for a whole ring.
+
+**Three bugs the emulator check found before any device saw them:**
+1. The timer: match 1 is one-shot; when the loop's sleep fired first, the
+   scheduler's later deadline was never armed while the loop stayed busy.
+   Fixed by the re-arm above.
+2. The priority's direction: 95 was read as "above 90"; in CE numbering it
+   is below, so the thread never ran (3,819 interrupts cut in, 0
+   switches). Now 80, held by a compile-time assert.
+3. An overflow: the half part's ticks (4,096 frames x 3,250,000) wrapped
+   32 bits and the thread woke every 2 ms instead of every 46. Worked in
+   64 bits; the same product in the game timer capped.
+
+**Proven by `cargo xtask emu-today-sound`** (in the emulator suite): the
+OS plays a 20 s FLAC chirp (400 Hz rising 40 Hz a second, made and
+round-trip tested against our own decoder in xtask) from the card and its
+loop is held busy 2 s mid-song. The speaker's recording must rise the
+whole way with no repeat and no quiet stretch over 40 ms, the log must
+show the thread's refills and no lap; built without the thread
+(`RP_TODAY_SOUND_THREAD=0`) the same check must show the fault. 2026-12-14:
+with the thread 20 parts refilled through the hold, the chirp unbroken;
+without it the sound replayed from the ring twice. (A WAV first: the
+256 KB song cache holds only 1.5 s of uncompressed sound, against about
+16 s of a 128 kbps MP3, so the check uses a compressed song as the cache
+is sized for.)
+
+## M1b-3: the headset on the sound thread, as built (2026-12-14)
+
+The same safety net for a Bluetooth headset. Rule 0: Windows Mobile sent
+A2DP from its Bluetooth stack's own threads, each with its locks, and a
+stalled shell still starved it when the stack waited on the UI's
+messages; Android's audio flinger owns its output thread outright.
+Ours keeps the loop as the headset's one feeder and lets the thread step
+in only when the loop has left it half its lead unfed, so nothing about
+how the stream is started, paused, turned or handed to a game changed.
+
+- **Bluetooth's state behind its own lock** (`sound::bt`, a second
+  `ShellShared`). The loop takes it only around Bluetooth's work: its
+  pass, Wi-Fi's word with it, the headset's chime, the music's pass, the
+  game hand-over; **never across a card read** (`card_asked` takes it
+  only for the music word itself, so a 750 ms song-details read leaves
+  the headset to the thread). The thread only **tries** the lock
+  (`ShellShared::try_with`, `ShellMutex::try_lock`: the owner looked up
+  in the scheduler, no wait), so the parts' lock and Bluetooth's can be
+  taken in either order without a deadlock.
+- **The thread's look** (`headset_rescue`, every 40 ms while a song
+  streams): when the stream's pace owes half its lead (75-150 ms of
+  sound, `music_lead`), it reads the radio's answers first (the sends'
+  credits come back in them), keeping what they ask of the OS (input,
+  events) in a small queue the loop's next Bluetooth pass handles as if
+  just read, then sends the blocks due from the song cache, never the
+  card. A song's end is the loop's (gapless changes stay in one place).
+- **Proven by `cargo xtask emu-today-hs-sound`**: the image (built with
+  `RP_TODAY_SOUND_TEST=2`) switches the emulator's radio on, searches,
+  pairs the first headset on the fixed PINs, streams the chirp to it and
+  holds its loop 2 s; with the thread the stream never falls behind its
+  lead and the thread's blocks are counted, built without it the stream
+  falls the hold's 2 s behind.
 
 ## Apps: warm, frozen, saved (the owner 2026-12-13: "cleverly only loading the last 2 ran apps or something, look on line and see how other low ram modern os's handle it")
 
@@ -161,7 +232,7 @@ foreground's or the services' memory".
    today's apps), each app's real size known from its program file.
 2. **Frozen** (zRAM's idea, done per app): an app pushed out of the warm
    pool has only its *changed* memory (its state and buffers, not its
-   code) compressed with our LZ4 (`kernel/lz4`) into a frozen pool; its
+   code) compressed with our LZ4 (`lib/lz4`) into a frozen pool; its
    code is read again from the card when it returns. Back in tens of
    milliseconds instead of a cold start, at a fraction of its size.
 3. **Saved** (tombstoning, which every app here already does): the app's
@@ -182,12 +253,276 @@ Plus:
 - **Measured:** every switch logs its tier and time; the task switcher
   shows the warm ones live.
 
+## M2: storage's worker, as built (2026-12-14)
+
+Rule 0: Windows CE's storage manager read on the caller's thread under
+the volume's lock (a slow read held the UI); Linux reads ahead from a
+kernel thread that competes with everything. Ours (`shell/today/src/storage.rs`):
+
+- **The loop stays the card's owner and lends it at each sleep** to a
+  worker less urgent than itself (95, the kernel's new
+  `shell_background_ok` band: below the shell, above idle), taking it
+  back on waking. None of the loop's ~180 card uses changed.
+- **Deadline-aware pieces:** the worker starts a piece only when its own
+  measured time for one (the longest lately, decaying an eighth a piece)
+  fits before the loop's wake, and reads 8 KB pieces where the loop reads
+  32 KB: os-0030's card took up to 41 ms for 32 KB on the X51v (the
+  emulator under 0.3 ms), so a piece must fit in the sleep between two
+  frames of a movement.
+- **The loop reads for itself only when the player would wait** (a jump,
+  or under half the cache held: what is held rides out a stall of the
+  loop; a quarter, 1.3 s of the check's song, ran the speaker dry 720 ms
+  under its 2 s hold), or with no worker. A piece put off for time also
+  shrinks the worker's estimate an eighth, so one slow piece (a first
+  mount, a preemption) can't keep every later sleep too short.
+- **The loop's sleep is a nap** (`rt::sleep_until`'s idle hook): the
+  shell's thread waits in the scheduler until its deadline or any
+  interrupt, so the less urgent worker runs. Before, the loop idled the CPU
+  inside its own thread and to the scheduler never slept: the check's
+  3,897 lends read nothing. It naps only when a thread is ready to use the
+  time; the idle thread, if it ever runs under a nap, hands the CPU
+  straight back (its one page can't take the shell's interrupts), and a
+  shell thread about to block wakes the napping shell first.
+- **Parked before a game, and frozen as a group** (the kernel's
+  `HELPERS` process, the scheduler's Game Mode freeze): the park stops
+  each at a clean point; the freeze makes a late one harmless. The
+  emulator found the race: the worker said "parked", the loop (more
+  urgent) took the CPU before the worker blocked, and the worker, still
+  ready, ran on its frozen stack as the game's threads first waited.
+- Its counts in the run log (lends, pieces, takes that waited, pieces put
+  off for time, wakes, wakes that found the card taken back).
+- **Proven by** `emu-today-sound`: with the threads the song's card reads
+  happen in the loop's sleeps (116 pieces in run 14, none before the nap).
+
+## M3: what the background worker takes first (from os-0030's log, 2026-12-14)
+
+The kit's slowest answers (the time from a touch to its frame) were CPU
+work done inside a frame, not card reads: 458, 454 and 445 ms as the
+Pages program opened (its first frame's CPU 195-211 ms), with the
+carousel's page pictures drawn by the CPU in 198-238 ms each (and 57 ms
+each to write) on the same frames; a program pack's read is 150-160 ms
+(252 KB at ~1.6 MB/s), its load 5 ms. So M3's worker (the same band as
+storage's, below the loop, preempted by it at every interrupt) takes, in
+order: the page pictures' CPU drawing into their buffers (the loop only
+writes the finished picture); the program pack read ahead from the card
+the moment a press lands on an app (the tap's ~100-150 ms covers most of
+it); then the program's own first-frame work where the app API allows a
+frame to be shown before it's whole. Each is proven by the motion
+verdict (R777) and by the "slow answer" lines falling under one frame.
+
+**M3a, as built (2026-12-14): a page made ahead, a band a pass.** A
+Weather page made again ahead while the screen is still (a look switch, a
+new hour, a page given back by the radar) was drawn whole in one pass
+(200-290 ms on the X51v: a touch landing then waited that long). Now its
+build is a job (`PageJob`: `page_begin`, `page_step`, `page_end` in
+`shell/today/src/image/pages.rs`): one 96-row band drawn **and its rows written**
+each pass, so the CPU's plane holds nothing between passes and every other
+use of it (the shown page made at once, Hourly's patch) can come between.
+The page counts as missing meanwhile (the lent mark), so if it's wanted
+the shown path makes it at once and the job is dropped. The synchronous
+builds call the same three, unchanged.
+
+**And the storage worker's nap (found by emu-today-sound, 3,897 lends and
+no piece read):** the loop's sleep idled the CPU inside the shell's own
+thread, so the scheduler never saw it asleep and a less urgent thread never
+ran. `rt::sleep_until` now naps in the scheduler (a kernel hook,
+`shell_nap`: the shell waits on an event until its deadline, and every
+interrupt's return sets it), so storage's worker, and M3's next jobs, run
+in the loop's sleeps.
+
+**M3b, as built (2026-12-14): a program's file read on the press.** An
+opening read the app's file only on the tap's release (154-169 KB at
+~1.6 MB/s: 100 ms before its first frame could start). Now the press
+itself says which program its release will open (`Shell::press_opens`,
+the same choices as the release's, held together for every target on
+Today and in the Start menu by the test
+`a_press_predicts_exactly_the_program_its_release_opens`), and the file is
+read from that moment into the program slot by storage's worker in the
+loop's sleeps (`rp_today::program::PackRead`, a read that resumes where
+its last piece stopped; the slot is lent with the card for each sleep,
+`storage::Ahead`). The opening finishes what's left at once and logs how
+much the press had read. Each piece is sized to the time free: half the
+ticks left before the loop's wake at the card's measured rate (1 KB to
+64 KB), because while the pen is down the loop samples it every 5 ms,
+leaving ~4 ms a sleep. One reader for both paths: `read_pack` is the
+same `PackRead` read whole. Since M5a each program has its own slot, so
+the read goes on whatever else is open (not when that program is open,
+held behind Today or warm). The Classic desktop's icons answer the same
+question through its own program (`Home::press_opens`, held to its lift
+by a test pressing every 6th pixel). Not covered: the hardware app
+buttons (they open on the key's first event, there is no press to read
+in). Rule 0: Windows Mobile read an
+app on the release; Android and iOS keep processes warm or prewarm what a
+model predicts; ours reads on the one moment the next app is certain, in
+time that was idle, into the slot the opening uses anyway (no second
+buffer, no guess).
+
+## M4a: the pen's thread, as built (2026-12-14)
+
+emu-happy found a tap lost: Settings' Done, pressed and lifted inside the
+loop's 200 ms of work on a new wallpaper, was never seen (the loop sampled
+the pen only between its passes), so Settings stayed on the Wallpaper page
+and the check's next tap picked another wallpaper. On the X51v the same
+loses any quick tap during a long pass (an app's opening, 450 ms in
+os-0030). It belongs in M4: input is a service the loop's work must not
+starve.
+
+Rule 0: Windows CE sampled the touch screen in its driver's interrupt
+thread, above the apps, into a queue the UI read; Linux's touch drivers
+use a threaded interrupt handler the same way; our loop polled the pen
+itself. Ours (`shell/today/src/image/pen.rs`): a thread more urgent than
+the loop (85: below the sound's 80) samples the pen at the rate the filter
+was proven at (every 5 ms while it's down) into a 64-sample queue (320 ms
+of a busy loop; past that the newest moves are dropped, never a press or a
+lift); the loop drains one a pass through the same filter, each with its
+own time, and comes straight back while samples wait. A busy loop answers
+a tap late; it never loses one. Idle costs nothing: with the loop asleep
+and the pen up the thread waits untimed (the loop's wake, which a pen
+interrupt brings, wakes it); only while the loop is busy does it look at
+the pen line every 5 ms (one register read). The touch controller is
+shared with the battery gauge (its auxiliary inputs) under one lock, and
+its chip select and pen line are the thread's own pins
+(`rp_drv_pxa_gpio::OwnPin`, `rt::take_gpio_pin`: single accesses of the set,
+clear and level registers, which never race the loop's GPIO owner). Parked
+with the sound and storage before a game; the run log's touch summary
+counts its samples, dropped moves and the most held for a busy loop.
+
+## M4b: the radios behind a busy loop, as built (2026-12-14)
+
+M4's line was "Bluetooth sound unbroken through app loads (R765)": the
+sound thread already keeps the headset fed through a held loop (M1b-3,
+`emu-today-hs-sound`), reading the radio's answers itself and queuing what
+they ask of the loop. What was left, found by reading every radio path:
+
+- **A station** (R763, the Wi-Fi's internet radio): the sound thread's
+  speaker and headset rescues skipped it, so a long pass ran its sound dry.
+  Now they feed the player from the bytes the Wi-Fi's pass already
+  received (`rescue_feed`: the station's 16 KiB, a second of a 128 kbit/s
+  stream, through an app's 450 ms opening), never the network; a station
+  that stopped is still the loop's to say. Not covered by an emulator
+  check (the emulator has no Wi-Fi): host-built and reasoned, proven on
+  the X51v with the kit.
+- **A controller's input and every other Bluetooth answer**: no thread,
+  Claude's call (the owner's delegation 2026-11-30). The radio's UART
+  runs with RTS/CTS flow control, so a busy loop holds the radio's bytes
+  in the radio, never loses them; and a thread that read them earlier
+  would only queue them for the loop's next pass, the same moment the loop
+  reads them now. A thread there buys nothing a measurement could show.
+- **The Wi-Fi link itself**: likewise the loop's. Its packets wait in the
+  chip and TCP paces itself; what must not wait (the station's sound) is
+  covered above.
+
+## M5a, M5b: a slot each, kept warm, as built (2026-12-14)
+
+**Rule 0.** Windows Mobile never closed an app (its X hid it) and ran
+out of memory for it; Windows Phone 7.5 kept the last few suspended and
+tombstoned the rest; Android and iOS keep processes cached and kill the
+least recent under pressure. Each of those chooses *which* apps to keep
+because an app is tens of megabytes. Ours are 90-250 KB, and there are
+nine programs: the budget above ("a warm pool of about 4 MB") holds every
+one of them. So nothing is chosen by recency at all:
+
+- **M5a, a slot each:** the image carves one `SLOT` (320 KiB) per
+  program, 2.8 MiB of the pool (26.8 of 60.8 MB used before, the rest
+  given back to the kernel's frames, 8,214 free on os-0030's log, about
+  7,570 now). A program is read into its own slot and laid out there, so
+  opening one never overwrites another. M3b's read on the press goes into
+  the pressed program's slot whatever else is open (before, only with
+  nothing open). A fault in any slot names it: "app slot 3 + 0x1f40".
+  In Game Mode the slots are frozen with the rest of the shell's RAM; an
+  unused one is zeros, which the freeze keeps for nothing.
+- **M5b, kept warm:** a program left (Today, another app) keeps its
+  object in its slot, nothing of it running (`shell/core/src/warm.rs`).
+  Opened again, it carries on where it was, with no card read, no layout
+  and no first frame rebuilt, when nothing it saw has moved: no fault, no
+  question of its unanswered, the same day, all its pictures still there,
+  and an intent it takes (`Program::reopen`, by default only a plain
+  opening; a "new note" or "this settings page" opens it fresh unless the
+  app takes that itself). It is then told the settings as they are now.
+  Anything else opens it fresh, as before, so a warm opening is never
+  wrong, only faster. Logged: "program: Calendar back warm in N us".
+- **Every app takes its own openings warm:** the ring turns to the page
+  a carousel card names (the busiest opening of all), Notes starts Today's
+  new note, Settings goes to Wallpaper or Sounds, Wireless to the tab its
+  row names, and every app with settings to its settings page (Settings >
+  YOUR APPS). A host test holds each to what a fresh opening for the same
+  intent draws, in both looks (`a_warm_program_opened_for_something_draws_what_a_fresh_one_does`,
+  in `cargo xtask ci`; a ring that didn't turn fails it). emu-happy counts
+  an opening by "read in" or "back warm" alike.
+- **Pressure is the picture store, not RAM:** each program asks for
+  pictures under an owner of its own (16 + its number). When the open
+  program finds no free slot, it takes one from a warm program
+  (`Pics::alloc`, never the shell's or its own), and that program is
+  marked (`Pics::lost`): it opens fresh next time. The ring page held
+  behind Today and a warm ring page share the ring's slot, so loading the
+  faces lets a warm ring page go.
+- **Frozen and saved, as designed above:** with every program fitting
+  warm there is no pressure that would push one down to frozen (LZ4) or
+  saved; those tiers are for when there are more programs than slots
+  (third-party apps), on [R779](../reminders.md) M5c. Saved needs nothing
+  new today: an app opened fresh already restores its saved state.
+
+M4a's first emulator run found its boot order wrong (the controller put
+in after the pen's lock attached, which refuses it: a crash at every
+boot); `pen::start` now takes the controller, so the order can't be
+wrong again.
+
+Tests: `a_program_left_is_kept_warm_and_opens_again_where_it_was` and
+`an_intent_it_doesn_t_take_or_a_new_day_opens_it_fresh` (rp-shell),
+`a_full_store_takes_a_warm_program_s_picture_and_says_so` (rp-draw).
+
+## Paging to a card (the owner 2026-12-14: "we should add/enable virtual memory whenever there is an SD or CF card available")
+
+This reverses part of ADR-0005 ("Swap to SD: too slow and wears the
+card"), so it's built as an amendment to ADR-0005 and ADR-0011, on the
+owner's word. Rule 0, the findings: Windows Mobile never paged data to
+storage (only code, re-read from its image); Linux swaps 4 KB pages
+wherever they fall, the pattern that is slowest on an SD card and wears it
+most; Android and iOS keep anonymous memory in compressed RAM and kill
+apps rather than swap to flash. Ours, a third tier under ADR-0011's two:
+
+1. Clean pages (program code, pictures read from the card) are dropped
+   and read again, as now.
+2. Idle apps' pages are compressed in RAM (ADR-0011), as now.
+3. **New:** when compressed RAM itself runs short and a card (SD or CF)
+   is in, the coldest compressed pages go to one swap file on it,
+   **already compressed** (2-3x fewer bytes than raw pages) and written
+   **as a log in large sequential runs** (the one write pattern SD and CF
+   handle fast and with the least wear), never page by page. A page faults
+   back in from the file and is decompressed; the file's space is
+   reclaimed log-wise. Never the foreground app, the shell, sound or a
+   game (Game Mode's RAM stays resident), and never a card that isn't
+   there: with the OS on flash and no card, tiers 1 and 2 only (storage
+   follows the install). A card pulled out with pages on it: those apps
+   are closed cleanly, nothing else.
+4. **A boost, never a need** (the owner 2026-12-14: "the os shouldn't
+   rely on this if there is no sd/cf card available, it should just get a
+   boost in performance if there is one"): the OS is sized, built and
+   tested to multitask fully on RAM alone (tiers 1-2); a card found at
+   start is measured and only then used, so more apps stay alive in the
+   background with their place kept (M5's "saved"); none waits for a card,
+   and a card pulled leaves the OS as if it had never been there.
+5. **CF first, SD as the fallback** (the owner 2026-12-14): a CF card is a
+   small disk with its own controller (wear spread over spare space,
+   small repeated writes handled well), most SD cards a camera's minimal
+   one; so the swap file goes on CF whenever one is in, on SD only when
+   it's the only card, unless the CF card is measured too slow to help
+   (an app brought back in over about a second), logged when it happens.
+6. Wear and speed are measured, not assumed: the card's sequential write
+   rate and the bytes written per day are logged; the file is sized from
+   free space and capped.
+
+Step: with M5 (apps kept warm, frozen or saved), whose "saved" is this
+tier; R788.
+
 ## Steps
 
 As built: M1a (kernel-mode preemption, ba4fe476, the emulator's "THREADS
 kernel preempted"); M1b-1 (the song cache, 40b0aaf0: the decoder served
-from RAM only, the card read ahead in 32 KB pieces). Next M1b-2 (the
-sound thread on the cache) and M1b-3 (Bluetooth's sound on it).
+from RAM only, the card read ahead in 32 KB pieces); M1b-2 (the sound
+thread, the speaker's safety net: `emu-today-sound`); M1b-3 (the
+headset on it: `emu-today-hs-sound`); M2 (storage's worker in the loop's
+sleeps). Next M3.
 
 | Step | What | Proves itself by |
 |---|---|---|

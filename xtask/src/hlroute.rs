@@ -592,9 +592,16 @@ impl Nav {
         let (min, max) = s.bounds();
         let nx = ((max[0] - min[0]) / CELL).ceil().max(1.0) as i32;
         let ny = ((max[1] - min[1]) / CELL).ceil().max(1.0) as i32;
-        let threads = std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .min(16);
+        // A quarter of the PC's cores, 4 at most (RP_HL_THREADS to change
+        // it): the owner works on this PC while the bot runs (2026-12-14,
+        // 16 threads held 81% of a 28-core PC for hours).
+        let threads = std::env::var("RP_HL_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(1, 4))
+            })
+            .max(1);
         let rows: Vec<i32> = (0..ny).collect();
         let chunk = rows.len().div_ceil(threads).max(1);
         let found: Vec<Vec<Node>> = std::thread::scope(|sc| {

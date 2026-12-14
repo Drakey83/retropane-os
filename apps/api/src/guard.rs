@@ -165,6 +165,11 @@ impl Program for Guarded {
         self.run(&mut |p| out = p.system(s));
         out
     }
+    fn reopen(&mut self, intent: u8) -> bool {
+        let mut out = false;
+        self.run(&mut |p| out = p.reopen(intent));
+        out
+    }
     fn radio_ask(&mut self) -> Option<radio::Ask> {
         let mut out = None;
         self.run(&mut |p| out = p.radio_ask());

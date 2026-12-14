@@ -161,7 +161,11 @@ fn no_applet_is_left_not_yet() {
             "{}: {r:?}",
             std::string::String::from_utf8_lossy(a.name)
         );
-        assert!(a.page.is_some() || a.opens.is_some(), "{}", std::string::String::from_utf8_lossy(a.name));
+        assert!(
+            a.page.is_some() || a.opens.is_some(),
+            "{}",
+            std::string::String::from_utf8_lossy(a.name)
+        );
     }
 }
 
@@ -1148,8 +1152,19 @@ fn brightness_and_power_sets_the_light_and_the_clock_face_s_times() {
     let s = &mut home;
     s.sys.charge = Some((73, false));
     let shown = shown_words(s);
-    for w in [&b"Brightness"[..], b"On battery", b"1 minute", b"5 minutes", b"73%", b"On battery"] {
-        assert!(shown.iter().any(|t| t == w), "{:?}", core::str::from_utf8(w));
+    for w in [
+        &b"Brightness"[..],
+        b"On battery",
+        b"1 minute",
+        b"5 minutes",
+        b"73%",
+        b"On battery",
+    ] {
+        assert!(
+            shown.iter().any(|t| t == w),
+            "{:?}",
+            core::str::from_utf8(w)
+        );
     }
     // the light: the D-pad steps the one brightness
     s.focus.set(s.nav.find(Hit::LightLevel).unwrap());
@@ -1157,12 +1172,22 @@ fn brightness_and_power_sets_the_light_and_the_clock_face_s_times() {
     assert_eq!(settle(s), [Change::LightLevel(90)]);
     // a tap steps on battery's time; past Never it comes round
     tap_hit(s, Hit::StandbyBattery);
-    assert_eq!(settle(s), [Change::Power(Power { battery: 2, docked: 1 })]);
+    assert_eq!(
+        settle(s),
+        [Change::Power(Power {
+            battery: 2,
+            docked: 1
+        })]
+    );
     for _ in 0..3 {
         tap_hit(s, Hit::StandbyBattery);
         settle(s);
     }
-    assert_eq!(s.sys.power.idle_ms(false), Some(30_000), "round to the first");
+    assert_eq!(
+        s.sys.power.idle_ms(false),
+        Some(30_000),
+        "round to the first"
+    );
     // the dock's by the D-pad, back to Never
     draw(s);
     s.focus.set(s.nav.find(Hit::StandbyDock).unwrap());
@@ -1171,7 +1196,14 @@ fn brightness_and_power_sets_the_light_and_the_clock_face_s_times() {
     draw(s);
     s.event(Event::Key(Key::Left), &ctx());
     let got = settle(s);
-    assert_eq!(got.last(), Some(&Change::Power(Power { battery: 0, docked: 4 })), "{got:?}");
+    assert_eq!(
+        got.last(),
+        Some(&Change::Power(Power {
+            battery: 0,
+            docked: 4
+        })),
+        "{got:?}"
+    );
     assert_eq!(s.sys.power.idle_ms(true), None);
     assert!(shown_words(s).iter().any(|t| t == b"Never"));
     // unread (the emulator, the PC): said so, no number
@@ -1205,8 +1237,17 @@ fn buttons_and_input_sets_each_program_button_s_program() {
     assert_eq!(home.page, Page::Buttons);
     let s = &mut home;
     let shown = shown_words(s);
-    for w in [&b"Calendar button"[..], b"Contacts button", b"Record button", b"Notes, on a new note"] {
-        assert!(shown.iter().any(|t| t == w), "{:?}", core::str::from_utf8(w));
+    for w in [
+        &b"Calendar button"[..],
+        b"Contacts button",
+        b"Record button",
+        b"Notes, on a new note",
+    ] {
+        assert!(
+            shown.iter().any(|t| t == w),
+            "{:?}",
+            core::str::from_utf8(w)
+        );
     }
     // Record: Notes, then Calculator, then Music
     tap_hit(s, Hit::Button(2));
@@ -1238,7 +1279,13 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
         .unwrap() as u8;
     assert_eq!(tap_hit(&mut s, Hit::Applet(at)), Reply::Redraw);
     assert_eq!(s.page, Page::Owner);
-    assert_eq!(shown_words(&mut s).iter().filter(|t| t == &b"Tap to add").count(), 4);
+    assert_eq!(
+        shown_words(&mut s)
+            .iter()
+            .filter(|t| t == &b"Tap to add")
+            .count(),
+        4
+    );
     tap_hit(&mut s, Hit::OwnerField(1));
     assert_eq!(s.keyboard(), Some(Field::Phone), "a phone's pad");
     let cx = ctx();
@@ -1259,8 +1306,43 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
     let mut b = [0u8; OWNER_BYTES];
     let n = owner_record(&s.owner, &mut b);
     assert_eq!(owner_of(&b[..n])[1].get(), b"555-0100");
-    assert_eq!(owner_of(b"Pat\0\x01bad\0")[1].get(), b"", "a control byte cuts it");
+    assert_eq!(
+        owner_of(b"Pat\0\x01bad\0")[1].get(),
+        b"",
+        "a control byte cuts it"
+    );
     assert_eq!(owner_of(b"")[0].get(), b"");
+}
+
+#[test]
+fn owner_and_lock_asks_the_shell_for_the_pin_and_steps_its_time() {
+    // R784: the PIN is the shell's (this program asks for its pad and
+    // never sees a digit); with none kept only "Set a PIN" shows; the idle
+    // time steps around Settings' choices by tap or D-pad.
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Owner & lock")
+        .unwrap() as u8;
+    tap_hit(&mut s, Hit::Applet(at));
+    let words = shown_words(&mut s);
+    assert!(words.iter().any(|t| t == b"Set a PIN"));
+    assert!(!words.iter().any(|t| t == b"Lock now"), "no PIN: one row");
+    assert_eq!(
+        tap_hit(&mut s, Hit::LockPin),
+        Reply::Open(Place::Lock(rp_app::system::LOCK_SET))
+    );
+    let cx = ctx();
+    assert_eq!(s.lock_after_index(&cx), rp_app::system::LOCK_AFTER_DEFAULT);
+    s.step_lock_after(&cx, 1);
+    assert_eq!(s.lock_after, Some(rp_app::system::LOCK_AFTER_DEFAULT + 1));
+    s.step_lock_after(&cx, -2);
+    assert_eq!(s.lock_after, Some(rp_app::system::LOCK_AFTER_DEFAULT - 1));
+    let mut w = [0u8; 16];
+    assert_eq!(lock_after_words(0, &mut w), b"When asked");
+    assert_eq!(lock_after_words(2, &mut w), b"5 minutes");
+    assert_eq!(lock_after_words(3, &mut w), b"15 minutes");
+    assert_eq!(lock_after_words(5, &mut w), b"1 hour");
 }
 
 #[test]
@@ -1292,16 +1374,29 @@ fn memory_and_programs_shows_the_ram_and_the_card_s_space() {
     assert_eq!(a.arg.get(), b"1");
     let shown = shown_words(&mut s);
     assert!(shown.iter().any(|t| t == b"Counting"));
-    assert!(shown.iter().any(|t| t == b"25 MB of 67 MB in use"), "{shown:?}");
-    s.net_answer(true, &answer(7_948_206_080, 3_400_000_000, true, 40 << 20), &cx);
+    assert!(
+        shown.iter().any(|t| t == b"25 MB of 67 MB in use"),
+        "{shown:?}"
+    );
+    s.net_answer(
+        true,
+        &answer(7_948_206_080, 3_400_000_000, true, 40 << 20),
+        &cx,
+    );
     assert!(s.card_ask().is_none(), "whole: asked no more");
     let shown = shown_words(&mut s);
     assert!(shown.iter().any(|t| t == b"3.4 GB free"), "{shown:?}");
-    assert!(shown.iter().any(|t| t == b"4.5 GB of 7.9 GB in use"), "{shown:?}");
+    assert!(
+        shown.iter().any(|t| t == b"4.5 GB of 7.9 GB in use"),
+        "{shown:?}"
+    );
     // no card: said so, the RAM still shown
     s.net_answer(true, &answer(0, 0, true, 40 << 20), &cx);
     assert!(shown_words(&mut s).iter().any(|t| t == b"No card in"));
     let mut b = [0u8; 12];
     assert_eq!(size_words(980, b"", &mut b), b"0.9 KB");
-    assert_eq!(size_words(123_456_789, b" free", &mut [0u8; 16]), b"123 MB free");
+    assert_eq!(
+        size_words(123_456_789, b" free", &mut [0u8; 16]),
+        b"123 MB free"
+    );
 }

@@ -176,7 +176,13 @@ pub fn switch(from: usize, to: usize) {
         stack_intact(from),
         "kernel stack overflowed (switching away)"
     );
-    assert!(stack_intact(to), "kernel stack overflowed (switching to)");
+    if !stack_intact(to) {
+        // which thread: its slot and its stack's size (R779 M2: emu-happy
+        // overflowed one as Today came up, the message alone not saying)
+        // SAFETY: a plain read of the slot's length, written by `prepare`.
+        let words = unsafe { addr_of_mut!(LENS[to]).read() };
+        panic!("kernel stack overflowed (switching to slot {to}, {words} words, from {from})");
+    }
     let was = crate::rt::irqs_enabled_now();
     crate::rt::irq_disable();
     // Media-unit access follows its owner (lazy iWMMXt switching).

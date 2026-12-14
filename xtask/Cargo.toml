@@ -54,5 +54,9 @@ rp-lz4 = { path = "../lib/lz4" }
 rp-inflate = { path = "../lib/inflate", features = ["pack"] }
 rp-kernel-mm = { path = "../kernel/mm" }
 
+[dev-dependencies]
+# the sound check's FLAC read back by the player's own decoder
+rp-flac = { path = "../lib/flac" }
+
 [lints]
 workspace = true
