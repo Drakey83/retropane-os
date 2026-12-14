@@ -120,6 +120,7 @@ name = "rp-app-home"
 version = "0.0.0"
 dependencies = [
  "rp-app",
+ "rp-app-music",
  "rp-draw",
  "rp-hal-mem",
  "rp-hal-user",
@@ -131,8 +132,10 @@ name = "rp-app-music"
 version = "0.0.0"
 dependencies = [
  "rp-app",
- "rp-app-home",
+ "rp-draw",
+ "rp-hal-mem",
  "rp-hal-user",
+ "rp-pim",
 ]
 
 [[package]]
@@ -1818,6 +1821,7 @@ dependencies = [
  "rp-app-classic",
  "rp-app-contacts",
  "rp-app-home",
+ "rp-app-music",
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",

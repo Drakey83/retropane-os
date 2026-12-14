@@ -1,0 +1,246 @@
+//! The Music app as its own program (R763; R787c step 6: its own type, no
+//! longer the ring's pages with a flag). It holds only what the app uses:
+//! the card pipeline ([`Media`]: the lists, the reader, the player's link
+//! and Music), the app's surface and the stroke under way; the ring's
+//! seven pages are not in it at all, so neither are their code paths.
+
+use super::media::Media;
+use super::music_app::{Host, Tab, Target, View};
+use super::music_events::Stroke;
+use super::{Air, MUSIC, TINTS, VIEW};
+use rp_app::page::Surface;
+use rp_app::system::System;
+use rp_app::{Argb, Ctx, Event, Frame, NetAsk, Program, Reply, radio};
+
+/// The Music app's targets as its own program: the app's, the band's
+/// three-dot key, and a Bluetooth row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spot {
+    /// One of the app's targets.
+    Music(Target),
+    /// The band's three-dot key.
+    Menu,
+    /// A Bluetooth row (`0`: the controller, `1`: the sound).
+    Ready(u8),
+}
+
+impl Host for Spot {
+    fn of(t: Target) -> Self {
+        Self::Music(t)
+    }
+    fn music(self) -> Option<Target> {
+        match self {
+            Self::Music(t) => Some(t),
+            _ => None,
+        }
+    }
+    const MENU: Self = Self::Menu;
+    fn ready(n: u8) -> Self {
+        Self::Ready(n)
+    }
+}
+
+/// Every field's start, made as a value or straight into a slot.
+macro_rules! music_start {
+    ($($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* MusicApp {
+            lib: @with Media::make,
+            s: Surface::new(VIEW),
+            stroke: None,
+            air: Air::NONE,
+            ms: 0,
+        })
+    };
+}
+
+/// The full-screen Music app.
+pub struct MusicApp {
+    pub(crate) lib: Media,
+    pub(crate) s: Surface<Spot, 72>,
+    stroke: Option<Stroke>,
+    air: Air,
+    ms: u32,
+}
+
+impl MusicApp {
+    /// Made in `slot` (the program's own memory, a field at a time: the
+    /// library is large), on Now Playing.
+    pub fn make_in(slot: &mut core::mem::MaybeUninit<Self>, _sys: System) -> &mut Self {
+        let a = music_start!(slot,);
+        a.on_now();
+        a
+    }
+
+    /// [`Self::make_in`] by value (the PC's tests and previews).
+    #[must_use]
+    pub fn new(_sys: System) -> Self {
+        let mut a = music_start!(value);
+        a.on_now();
+        a
+    }
+
+    /// The app alone, whole, on Now Playing.
+    fn on_now(&mut self) {
+        self.lib.here = MUSIC;
+        self.lib.m.alone = true;
+        self.lib.m.app = Some(Tab::Now);
+    }
+
+    /// Target `h`'s place on the screen, if it is shown.
+    #[must_use]
+    pub fn spot(&self, h: Spot) -> Option<rp_app::Rect> {
+        self.s.spot(h)
+    }
+
+    /// The app's view: its state, its surface.
+    pub fn view(&mut self) -> View<'_, Spot> {
+        View {
+            m: &mut self.lib.m,
+            s: &mut self.s,
+            files: &mut self.lib.files,
+            air: self.air,
+            icons: &self.lib.icons,
+        }
+    }
+
+    /// The tab shown.
+    #[must_use]
+    pub fn tab(&self) -> Option<Tab> {
+        self.lib.m.app()
+    }
+}
+
+impl Program for MusicApp {
+    /// Kept warm (R779 M5b): a plain opening carries on where it was;
+    /// Settings' YOUR APPS opens its Settings page.
+    fn reopen(&mut self, intent: u8) -> bool {
+        match intent {
+            0 => true,
+            rp_app::INTENT_SETTINGS => {
+                self.show_settings();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        "Music"
+    }
+
+    fn keyboard(&self) -> Option<rp_app::Field> {
+        let m = &self.lib.m;
+        if m.naming {
+            return Some(rp_app::Field::Name);
+        }
+        if m.typing_url {
+            return Some(rp_app::Field::Line);
+        }
+        (m.searching && m.app() == Some(Tab::Songs) && m.detail.is_none())
+            .then_some(rp_app::Field::Line)
+    }
+
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        let m = &self.lib.m;
+        if m.naming || m.typing_url {
+            return ("Cancel", "");
+        }
+        if m.confirm_del.is_some() {
+            return ("Cancel", "Delete");
+        }
+        if m.mpage.is_some() {
+            return ("Back", "");
+        }
+        m.app_softkeys()
+    }
+
+    fn accent(&self) -> Option<Argb> {
+        Some(TINTS[usize::from(MUSIC)])
+    }
+
+    /// A full-screen app: the opaque calm gradient, never the wallpaper
+    /// (R763, ADR-0023 R201).
+    fn over_wallpaper(&self) -> bool {
+        false
+    }
+
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.ms = cx.ms;
+        let mut v = self.view();
+        v.keep_volume(cx);
+        v.keep_resume(cx);
+        if v.music_alone_draw(f, cx) {
+            return;
+        }
+        let tall = v.app_draw(f, cx);
+        self.s.tall = tall;
+        self.s.list.fit(tall, VIEW.h);
+        self.s.focus_ring(f);
+    }
+
+    fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        self.ms = cx.ms;
+        let mut v = self.view();
+        v.keep_stations(cx);
+        if let Some(r) = v.text_event(e) {
+            return r;
+        }
+        if let Some(r) = v.music_alone_event(e, cx) {
+            return r;
+        }
+        if let Some(r) = v.search_event(e) {
+            return r;
+        }
+        match e {
+            Event::Key(k) => self.view().app_key(k),
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
+                if matches!(e, Event::Tick) && self.lib.m.playing.is_some() {
+                    // a song may have ended since: asked again
+                    self.lib.m.asked_player = false;
+                }
+                let r = {
+                    let MusicApp { lib, s, stroke, air, .. } = self;
+                    let mut v = View {
+                        m: &mut lib.m,
+                        s,
+                        files: &mut lib.files,
+                        air: *air,
+                        icons: &lib.icons,
+                    };
+                    v.app_pen(e, cx, stroke)
+                };
+                match (e, self.lib.deck_moves()) {
+                    (Event::Tick, true) => Reply::Animate,
+                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
+                    _ => r,
+                }
+            }
+            _ => Reply::Nothing,
+        }
+    }
+
+    fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
+        let _ = self.air.note(n);
+        Reply::Nothing
+    }
+
+    fn system(&mut self, _s: &System) -> Reply {
+        Reply::Redraw
+    }
+
+    fn card_ask(&mut self) -> Option<NetAsk> {
+        self.lib.card_ask()
+    }
+
+    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        self.lib.net_answer(ok, body, cx)
+    }
+
+    fn net_ask(&mut self) -> Option<NetAsk> {
+        self.lib.net_ask()
+    }
+
+    fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
+        self.lib.net_body(at, out, cx)
+    }
+}

@@ -5,14 +5,8 @@
 //! record is tapped, so it opens as every app opens (in depth, the owner's
 //! pick "4"), in the opaque window, with the apps' menu.
 //!
-//! Iterate, don't imitate (rule 0): Windows Mobile's Media Player was one
-//! program with its library and its Now Playing, and the Today screen's
-//! plug-in a second copy of the player's state; Android's and iOS's
-//! players are an app and a widget over one media session. Ours: one
-//! crate, two programs: the page's widget and this app are the same code
-//! over the OS's one player and queue, so nothing is said twice and
-//! neither can drift from the other. On the PC this is an empty program;
-//! the app is the library beside it.
+//! Iterate, don't imitate (rule 0): see the library beside it; on the PC
+//! this is an empty program, the app is the library.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
@@ -28,7 +22,7 @@ mod program {
         if !o.fits() {
             return;
         }
-        static SLOT: AppSlot<rp_app_home::Pages> = AppSlot::new();
+        static SLOT: AppSlot<rp_app_music::MusicApp> = AppSlot::new();
         let (system, intent) = (o.system, o.intent);
         o.program = SLOT
             .put_in(|m| {

@@ -1,0 +1,393 @@
+//! The Music app's input, whoever hosts it (R787c step 6): the ring while
+//! its Music page shows the app, and the Music program always. One copy,
+//! generic over the host's targets ([`Host`]), so the two never drift.
+
+use super::music_app::{Host, Target, View, confirm_key, volume_at, HOLD_MS, SCRUB_MS};
+use super::{Answer, Event, Key, MUSIC, Place, Reply, Text, Want};
+use rp_app::Ctx;
+
+/// A stroke under way: where the pen went down, and whether it has gone
+/// sideways (a swipe, not a scroll).
+#[derive(Clone, Copy)]
+pub struct Stroke {
+    pub x: u16,
+    pub y: u16,
+    pub across: bool,
+}
+
+/// How far the pen goes sideways to turn (a tab, or the ring's page).
+pub const SWIPE: u16 = 80;
+
+impl<H: Host> View<'_, H> {
+    /// The target under the pen: the band's, the letters' rail, then the
+    /// page's content.
+    pub fn hit(&self, x: u16, y: u16) -> Option<H> {
+        if let Some(h) = self.s.dots.at(x, y).or_else(|| self.m.rail.at(x, y).map(H::of)) {
+            return Some(h);
+        }
+        let (x, cy) = self.s.content(x, y)?;
+        self.s.spots.at(x, cy)
+    }
+
+    /// The text the app is taking first (R763): a delete being confirmed,
+    /// a station's address or a playlist's name being typed. `None`: none.
+    pub fn text_event(&mut self, e: Event) -> Option<Reply> {
+        if let Some(s) = self.m.confirm_del {
+            let yes = match e {
+                Event::Key(Key::SoftRight) => Some(true),
+                Event::Key(Key::SoftLeft | Key::App) => Some(false),
+                Event::PenUp { x, y } => [true, false]
+                    .into_iter()
+                    .find(|&y2| confirm_key(y2).contains_point(x, y)),
+                _ => None,
+            };
+            return Some(match yes {
+                Some(y) => {
+                    self.m.confirm_del = None;
+                    if y {
+                        self.m.deleting = Some(s);
+                    }
+                    Reply::Redraw
+                }
+                None => Reply::Nothing,
+            });
+        }
+        if self.m.typing_url {
+            return Some(match e {
+                Event::Char(c) if c.is_ascii_graphic() => {
+                    let mut t = [0u8; 200];
+                    let n = self.m.url.get().len();
+                    if n < t.len() {
+                        t[..n].copy_from_slice(self.m.url.get());
+                        t[n] = c;
+                        self.m.url = Text::of(&t[..=n]);
+                    }
+                    Reply::Redraw
+                }
+                Event::Delete => {
+                    let n = self.m.url.get().len().saturating_sub(1);
+                    let mut t = [0u8; 200];
+                    t[..n].copy_from_slice(&self.m.url.get()[..n]);
+                    self.m.url = Text::of(&t[..n]);
+                    Reply::Redraw
+                }
+                Event::Done => {
+                    self.m.typing_url = false;
+                    self.play_url();
+                    Reply::Redraw
+                }
+                Event::Key(Key::SoftLeft) => {
+                    self.m.typing_url = false;
+                    Reply::Redraw
+                }
+                _ => Reply::Nothing,
+            });
+        }
+        if self.m.naming {
+            return Some(match e {
+                Event::Char(c) if self.m.pl_name_n < self.m.pl_name.len() => {
+                    // only what a card's name may hold
+                    if c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'_') {
+                        self.m.pl_name[self.m.pl_name_n] = c;
+                        self.m.pl_name_n += 1;
+                    }
+                    Reply::Redraw
+                }
+                Event::Delete => {
+                    self.m.pl_name_n = self.m.pl_name_n.saturating_sub(1);
+                    Reply::Redraw
+                }
+                Event::Done => {
+                    self.m.naming = false;
+                    if self.m.pl_name_n > 0 && self.m.qlen > 0 {
+                        self.m.pls_save = true;
+                    }
+                    Reply::Redraw
+                }
+                Event::Key(Key::SoftLeft) => {
+                    self.m.naming = false;
+                    Reply::Redraw
+                }
+                _ => Reply::Nothing,
+            });
+        }
+        None
+    }
+
+    /// The search being typed (R763); `None` leaves the event on.
+    pub fn search_event(&mut self, e: Event) -> Option<Reply> {
+        if !self.m.searching {
+            return None;
+        }
+        match e {
+            Event::Char(c) if self.m.query_n < self.m.query.len() => {
+                self.m.query[self.m.query_n] = c;
+                self.m.query_n += 1;
+                self.s.list.top();
+                Some(Reply::Redraw)
+            }
+            Event::Delete => {
+                self.m.query_n = self.m.query_n.saturating_sub(1);
+                self.s.list.top();
+                Some(Reply::Redraw)
+            }
+            Event::Done => {
+                self.m.searching = false;
+                Some(Reply::Redraw)
+            }
+            _ => None,
+        }
+    }
+
+    /// A key of the player, the word for the OS's player. Back and next
+    /// stay inside the card's list.
+    pub fn play(&mut self, t: Target) -> Reply {
+        let songs = self.files[0].n;
+        let now = self.m.playing;
+        self.m.want = match (t, now) {
+            (Target::Player(1), Some(_)) => Some(Want::Pause),
+            // stopped: the last song from where it was left (R763)
+            (Target::Player(1), None) if self.resume_ok().is_some() => {
+                let (n, part) = self.resume_ok().unwrap_or((0, 0));
+                self.m.resume_seek = Some((n, part));
+                Some(Want::Song(n))
+            }
+            (Target::Player(1), None) if songs > 0 => Some(Want::Song(0)),
+            // Back, as every modern player has it (R755, the owner: the
+            // buttons "very broken"): past 3 s the song again from its
+            // start, else the one before; the first song starts over.
+            // (R756: the OS's queue decides which: the app's list, shuffled
+            // or not, repeat as set)
+            (Target::Player(0), Some(_)) => Some(Want::Back),
+            (Target::Player(2), Some(_)) => Some(Want::Next),
+            // Stopped: Back plays the first song (the one shown cued),
+            // Next the one after it.
+            (Target::Player(0), None) if songs > 0 => Some(Want::Song(0)),
+            (Target::Player(2), None) if songs > 0 => Some(Want::Song(1.min(songs - 1))),
+            _ => None,
+        };
+        Reply::Redraw
+    }
+
+    /// The app's target acted on: the player's keys, else the app's own.
+    pub fn act(&mut self, h: H) -> Reply {
+        match h.music() {
+            Some(t @ Target::Player(_)) => self.play(t),
+            _ => self.app_act(h).unwrap_or(Reply::Nothing),
+        }
+    }
+
+    /// The app's keys (R756): the softkeys Back and the app's other half,
+    /// the D-pad through its targets, its left and right the needle (the
+    /// seek bar focused) or a letter (Songs), else past the last target
+    /// the tab beside.
+    pub fn app_key(&mut self, k: Key) -> Reply {
+        match k {
+            // its own program's Now Playing: back to the Music page, as
+            // an app closes (R763)
+            Key::SoftLeft
+                if self.m.alone() && self.m.detail.is_none() && self.m.app() == Some(super::Tab::Now) =>
+            {
+                Reply::Open(Place::PageBack(MUSIC))
+            }
+            Key::SoftLeft => {
+                self.app_back();
+                Reply::Redraw
+            }
+            Key::SoftRight => {
+                let t = self.m.app_next_tab();
+                self.app_tab(t);
+                Reply::Redraw
+            }
+            Key::Enter => self.s.fsel.map_or(Reply::Nothing, |h| self.act(h)),
+            Key::Left | Key::Right if self.app_side_key(k == Key::Right) => Reply::Redraw,
+            // On the three-dot key (in the band, not the page's content):
+            // nothing above it; any other arrow back to the page's top
+            Key::Up if self.s.fsel == Some(H::MENU) => Reply::Nothing,
+            Key::Down | Key::Left | Key::Right if self.s.fsel == Some(H::MENU) => {
+                self.s.fsel = None;
+                if self.s.step_focus(Key::Down) {
+                    Reply::Redraw
+                } else {
+                    Reply::Nothing
+                }
+            }
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                if self.s.step_focus(k) {
+                    return Reply::Redraw;
+                }
+                match k {
+                    // Past the top: the three-dot key (full-screen-apps.md
+                    // F8; R775's conformance check found it out of the
+                    // D-pad's reach: it is a band target, not the page's)
+                    Key::Up if self.m.alone() && self.s.dots.find(H::MENU).is_some() => {
+                        self.s.fsel = Some(H::MENU);
+                        Reply::Redraw
+                    }
+                    Key::Left if self.app_turn(-1) => Reply::Redraw,
+                    Key::Right if self.app_turn(1) => Reply::Redraw,
+                    _ => Reply::Nothing,
+                }
+            }
+            Key::App => Reply::Nothing,
+        }
+    }
+
+    /// The pen in the app (R756, R763, R764): the needle and the volume
+    /// follow it, the letters' rail jumps, a row held opens its menu, Back
+    /// or Next held scrubs, a swipe turns the tab, a tap acts where it went
+    /// down and came up.
+    pub fn app_pen(&mut self, e: Event, cx: &Ctx, stroke: &mut Option<Stroke>) -> Reply {
+        let ms = cx.ms;
+        let view = self.s.view;
+        match e {
+            Event::PenDown { x, y } => {
+                *stroke = Some(Stroke { x, y, across: false });
+                self.s.down = self.hit(x, y);
+                match self.s.down.and_then(H::music) {
+                    Some(Target::Seek) if self.m.playing.is_some() => {
+                        self.m.seeking = true;
+                        self.m.want = Some(Want::Seek(self.seek_part(x)));
+                        return Reply::Redraw;
+                    }
+                    Some(Target::Volume) => {
+                        self.m.voluming = true;
+                        self.set_volume(volume_at(x));
+                        return Reply::Redraw;
+                    }
+                    Some(Target::Letter(_)) => {
+                        let h = self.s.down.take();
+                        return h.map_or(Reply::Nothing, |h| self.act(h));
+                    }
+                    _ => {}
+                }
+                let _ = self.s.list.event(e, view, ms);
+                let held = match self.s.down.and_then(H::music) {
+                    Some(Target::Song(_) | Target::Queue(_)) => self.m.alone(),
+                    Some(Target::Player(0 | 2)) => self.m.playing.is_some(),
+                    _ => false,
+                };
+                if held {
+                    // the hold timed by the ticks (R763)
+                    self.m.held_at = Some(ms);
+                    return Reply::Animate;
+                }
+                Reply::Redraw
+            }
+            Event::PenMove { x, y } => {
+                if self.m.seeking {
+                    self.m.want = Some(Want::Seek(self.seek_part(x)));
+                    return Reply::Redraw;
+                }
+                if self.m.voluming {
+                    self.set_volume(volume_at(x));
+                    return Reply::Redraw;
+                }
+                if let Some(t @ Target::Letter(_)) = self.m.rail.at(x, y) {
+                    return self.act(H::of(t));
+                }
+                if let Some(s) = stroke.as_mut()
+                    && !s.across
+                    && x.abs_diff(s.x) > rp_app::scroll::DRAG_PX
+                    && x.abs_diff(s.x) > y.abs_diff(s.y)
+                {
+                    s.across = true;
+                    self.s.down = None;
+                }
+                if stroke.is_some_and(|s| s.across) {
+                    return Reply::Nothing;
+                }
+                match self.s.list.event(e, view, ms) {
+                    Answer::Moved => {
+                        self.s.down = None;
+                        Reply::Animate
+                    }
+                    _ => Reply::Nothing,
+                }
+            }
+            Event::PenUp { x, y } => {
+                if core::mem::take(&mut self.m.voluming) {
+                    *stroke = None;
+                    self.s.down = None;
+                    self.set_volume(volume_at(x));
+                    return Reply::Redraw;
+                }
+                if core::mem::take(&mut self.m.seeking) {
+                    *stroke = None;
+                    self.s.down = None;
+                    self.m.want = Some(Want::Seek(self.seek_part(x)));
+                    return Reply::Redraw;
+                }
+                self.m.held_at = None;
+                if self.m.scrub.take().is_some() {
+                    // the scrub ends where it is: no Back or Next
+                    *stroke = None;
+                    self.s.down = None;
+                    self.m.asked_player = false;
+                    return Reply::Redraw;
+                }
+                let s = stroke.take();
+                let a = self.s.list.event(e, view, ms);
+                let down = self.s.down.take();
+                if let Some(s) = s
+                    && s.across
+                {
+                    if x.abs_diff(s.x) >= SWIPE {
+                        // the tab beside
+                        self.app_turn(if x < s.x { 1 } else { -1 });
+                    }
+                    return Reply::Redraw;
+                }
+                match a {
+                    Answer::Moved => Reply::Animate,
+                    _ => match (down, self.hit(x, y)) {
+                        // Acts where the touch went down and came up.
+                        (Some(d), Some(u)) if d == u => self.act(d),
+                        _ => Reply::Redraw,
+                    },
+                }
+            }
+            Event::Tick => {
+                // Back or Next held: the needle scrubs (R763)
+                if let Some((ahead, last, steps)) = self.m.scrub {
+                    if ms.wrapping_sub(last) >= SCRUB_MS {
+                        self.m.scrub = Some((ahead, ms, steps.saturating_add(1)));
+                        self.scrub_step(ahead, steps);
+                    }
+                    return Reply::Animate;
+                }
+                if let Some(t) = self.m.held_at {
+                    match self.s.down.and_then(H::music) {
+                        Some(Target::Player(p @ (0 | 2))) => {
+                            if ms.wrapping_sub(t) >= HOLD_MS {
+                                self.m.held_at = None;
+                                self.s.down = None;
+                                self.m.scrub = Some((p == 2, ms, 1));
+                                self.scrub_step(p == 2, 0);
+                            }
+                            return Reply::Animate;
+                        }
+                        // a row held long enough: its menu (R763)
+                        Some(Target::Song(_) | Target::Queue(_)) => {
+                            if ms.wrapping_sub(t) < HOLD_MS {
+                                return Reply::Animate;
+                            }
+                            self.m.held_at = None;
+                            self.m.mtarget = self.s.down.take().and_then(H::music);
+                            *stroke = None;
+                            self.m.held_open = true;
+                            self.m.menu.open();
+                            return Reply::Redraw;
+                        }
+                        _ => self.m.held_at = None,
+                    }
+                }
+                match self.s.list.event(e, view, ms) {
+                    Answer::Moved => Reply::Animate,
+                    _ => Reply::Nothing,
+                }
+            }
+            _ => Reply::Nothing,
+        }
+    }
+}

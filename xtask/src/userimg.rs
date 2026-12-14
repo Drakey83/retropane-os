@@ -39,16 +39,6 @@ pub const IMAGES: &[&str] = &[
     "rp-app-music",
 ];
 
-/// The features a program is built with (R780): the ring's pages and the
-/// Music app are one crate, and each program drops the other's half.
-pub fn features(name: &str) -> Option<&'static str> {
-    match name {
-        "rp-app-home" => Some("only-ring"),
-        "rp-app-music" => Some("rp-app-home/only-music"),
-        _ => None,
-    }
-}
-
 const SHT_REL: u32 = 9;
 const SHT_RELA: u32 = 4;
 /// A section with no bytes in the file: zeroed RAM.

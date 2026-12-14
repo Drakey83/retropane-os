@@ -93,9 +93,11 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// pool's (two: 512 KB more of its ~34 MB unused), and the build now
 /// refuses any program that doesn't load in it (`xtask` `package_all`).
 /// 512 -> 320 KiB on 2026-12-14 (R780, Claude's call, the same
-/// delegation): each of the two programs built from the pages' crate now
-/// drops the other's half at compile time (`rp-app-home`'s `only-ring` and
-/// `only-music`): the ring's program 231 -> 154 KB of code, Music's 231 ->
+/// delegation): each of the two programs built from the pages' crate
+/// dropped the other's half at compile time (features then; since R787c
+/// the Music app is its own crate, `rp-app-music`, which the ring's
+/// depends on for the shared card pipeline: neither carries the other's
+/// code at all): the ring's program 231 -> 154 KB of code, Music's 231 ->
 /// 169 KB, laid out about 278 and 291 KB with their state; the slot keeps
 /// a little over 10% above the largest, and the build still refuses any
 /// program past it. 384 KB of the RAM pool back, and both files a third

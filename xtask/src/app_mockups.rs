@@ -298,7 +298,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             name: "music-playlists-group",
             what: "R770: the card's playlists in a PLAYLISTS group at the top of Songs (no sixth tab)",
             prepare: Box::new(|s| {
-                let mut p = rp_app_home::Pages::opened(rp_app::system::System::DEFAULT, rp_app::INTENT_PAGE + rp_app_home::MUSIC);
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
                 p.show_music_playlists(LIB, PLAYER, b"0|Road trip.m3u8\n1|Morning run.m3u\n2|Rainy day.m3u8\n");
                 open(s, p);
             }),
@@ -307,10 +307,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             name: "music-upnext-held",
             what: "R770: an Up Next row held: Move up and Move down in its menu (no drag grips)",
             prepare: Box::new(|s| {
-                let mut p = rp_app_home::Pages::opened(
-                    rp_app::system::System::DEFAULT,
-                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
-                );
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
                 p.show_music_queue_menu(LIB, PLAYER, 2);
                 open(s, p);
             }),
@@ -319,10 +316,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             name: "music-station-card",
             what: "R772: a station playing: the station card in the deck's place",
             prepare: Box::new(|s| {
-                let mut p = rp_app_home::Pages::opened(
-                    rp_app::system::System::DEFAULT,
-                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
-                );
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
                 p.show_music_station(b"P 255 9 0\nR p Groove Radio\tNorthwind - Blue Hour\nQ 0 \n");
                 open(s, p);
             }),
@@ -331,10 +325,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             name: "music-open-url",
             what: "R772: Open URL: the typed address over the STATIONS kept",
             prepare: Box::new(|s| {
-                let mut p = rp_app_home::Pages::opened(
-                    rp_app::system::System::DEFAULT,
-                    rp_app::INTENT_PAGE + rp_app_home::MUSIC,
-                );
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
                 p.show_music_open_url(&[
                     b"http://ice.example.org:8000/groove",
                     b"http://radio.example.net/jazz.mp3",
@@ -2960,10 +2951,7 @@ mod music_app_glass {
         }
         let player = b"P 3 40 200 13579bdf 1 1 220\nQ 3 00010203040506070809\n";
         for tab in rp_app_home::music_app_tabs() {
-            let mut p = Box::new(rp_app_home::Pages::opened(
-                rp_app::system::System::DEFAULT,
-                rp_app::INTENT_PAGE + rp_app_home::MUSIC,
-            ));
+            let mut p = Box::new(rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT));
             p.show_music_app(tab, &lib, player);
             let mut f = Box::new(Frame::new());
             let mut steps = 0;

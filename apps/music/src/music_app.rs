@@ -30,11 +30,11 @@
 //!   deck is the same picture in both, so the eye follows it across.
 
 use super::{
-    ARM, BAR, BAR_H, BAR_W, DECK, I_MEDIA, I_PICTURES, ICON, MUSIC_ONLY, RING_ONLY, SLEEVE, THUMB,
+    ARM, BAR, BAR_H, BAR_W, DECK, I_MEDIA, I_PICTURES, ICON, SLEEVE, THUMB,
     seek_groove, side_half,
 };
 use super::{
-    ARM_NONE, ART, Argb, Cmd, Ctx, FileName, Frame, Got, Hit, Hits, KeyState, MARGIN, Pages,
+    ARM_NONE, ART, Argb, Cmd, Ctx, FileName, Frame, Got, Hits, KeyState, MARGIN,
     Playing, Rect, STATIONS, Song, Station, TEXT, Text, VIEW, W, WIDE, Want, clock_of, join, kit,
     num,
 };
@@ -75,10 +75,6 @@ pub enum Detail {
 
 /// The card's playlists the app lists at most.
 pub const PLS: usize = 32;
-
-/// How long the app takes to open or close from the record (Weather's
-/// Reveal: smoothstep, from rest).
-pub const OPEN_MS: u32 = 320;
 
 /// An album with songs by more than one artist.
 const VARIOUS: u8 = u8::MAX;
@@ -503,29 +499,7 @@ const MINI_H: u16 = 76;
 /// A letter's header in Songs.
 const HEAD: u16 = 28;
 
-impl Pages {
-    /// Whether the full-screen app is open (or opening, or closing).
-    #[must_use]
-    pub fn music_app(&self) -> Option<Tab> {
-        self.m.app()
-    }
-}
-
 impl<H: Host> View<'_, H> {
-    /// After a piece of slot `k`'s cover (album `al`): the read done (or
-    /// failed: the album has none, and its made sleeve stays).
-    pub(crate) fn sleeve_read(&mut self, k: u8, al: u8) {
-        if self.started {
-            return;
-        }
-        self.m.sleeving = None;
-        let k = usize::from(k);
-        if self.m.sleeves[k] == Thumb::Failed {
-            self.m.bare[usize::from(al / 32)] |= 1 << (al % 32);
-            (self.m.sleeves[k], self.m.sleeve_of[k]) = (Thumb::No, u8::MAX);
-        }
-    }
-
     /// Album `al`'s cover, if read.
     fn sleeve_pic(&self, al: u8) -> Option<Pic> {
         let k = self.m.sleeve_of.iter().position(|&a| a == al)?;
@@ -537,7 +511,7 @@ impl<H: Host> View<'_, H> {
 
     /// Album `al`'s cover, if read (tests).
     #[cfg(test)]
-    pub(crate) fn sleeve_pic_for(&self, al: u8) -> Option<Pic> {
+    pub fn sleeve_pic_for(&self, al: u8) -> Option<Pic> {
         self.sleeve_pic(al)
     }
 
@@ -585,7 +559,7 @@ impl<H: Host> View<'_, H> {
     /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
     /// lines) and the player's answer `player` (previews, the PC's
     /// compose tests).
-    pub(crate) fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
+    pub fn show_music_app(&mut self, t: Tab, library: &[u8], player: &[u8]) {
         self.m.lib.add(0, library);
         self.m.playing = super::playing_of(player);
         let (n, at) = super::queue_of(player, &mut self.m.queue);
@@ -594,12 +568,12 @@ impl<H: Host> View<'_, H> {
             self.m.modes = m;
         }
         self.m.app = Some(t);
-        (self.m.detail, self.m.opening) = (None, None);
+        self.m.detail = None;
         self.s.list.top();
     }
 
     /// The app shown on the page of the album named `album` (previews).
-    pub(crate) fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
+    pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
         self.show_music_app(Tab::Albums, library, player);
         let na = usize::from(self.m.lib.na);
         if let Some(k) = self.m.lib.albums[..na]
@@ -612,7 +586,7 @@ impl<H: Host> View<'_, H> {
 
     /// Songs with the card's playlists in their group at its top, named
     /// by `names` (`CARDFILES pls`'s lines: `k|name`) (previews, R770).
-    pub(crate) fn show_music_playlists(&mut self, library: &[u8], player: &[u8], names: &[u8]) {
+    pub fn show_music_playlists(&mut self, library: &[u8], player: &[u8], names: &[u8]) {
         self.show_music_app(Tab::Songs, library, player);
         self.m.npls = 0;
         for line in names.split(|&c| c == b'\n') {
@@ -628,7 +602,7 @@ impl<H: Host> View<'_, H> {
 
     /// Now Playing with Up Next's row `k` held: its menu open (previews,
     /// R770: Move up and Move down).
-    pub(crate) fn show_music_queue_menu(&mut self, library: &[u8], player: &[u8], k: u8) {
+    pub fn show_music_queue_menu(&mut self, library: &[u8], player: &[u8], k: u8) {
         self.show_music_app(Tab::Now, library, player);
         // the menu's sheet is the program's (Music alone), as the device
         // opens it
@@ -639,7 +613,7 @@ impl<H: Host> View<'_, H> {
 
     /// Now Playing while a station plays: the player's answer `player`
     /// with its `R` line (previews, R772).
-    pub(crate) fn show_music_station(&mut self, player: &[u8]) {
+    pub fn show_music_station(&mut self, player: &[u8]) {
         self.show_music_app(Tab::Now, b"", player);
         // a station is no card song (the player's 255)
         self.m.playing = None;
@@ -647,7 +621,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// Open URL's page with `history` kept (previews, R772).
-    pub(crate) fn show_music_open_url(&mut self, history: &[&[u8]]) {
+    pub fn show_music_open_url(&mut self, history: &[&[u8]]) {
         self.show_music_app(Tab::Now, b"", b"");
         for (k, h) in history.iter().take(super::STATIONS).enumerate() {
             self.m.stations[k] = super::Text::of(h);
@@ -655,31 +629,20 @@ impl<H: Host> View<'_, H> {
         self.m.detail = Some(Detail::Radio);
     }
 
-    /// The app opened from the record (the D-pad's Enter on it, a tap).
-    pub(crate) fn open_app(&mut self, ms: u32) {
-        if self.m.app().is_none() {
-            self.m.app = Some(Tab::Now);
-            self.m.detail = None;
-            self.m.opening = Some((ms, false));
-            self.s.list.top();
-            self.s.fsel = None;
-        }
-    }
 
     /// Back: a list opened from Albums or Artists to its tab; a library
-    /// tab to Now Playing; Now Playing closes the app into the page.
-    pub(crate) fn app_back(&mut self, ms: u32) {
+    /// tab to Now Playing (Now Playing's own Back is the program's: back
+    /// to the Music page, [`View::app_key`]).
+    pub fn app_back(&mut self) {
         if self.m.detail.take().is_some() {
             self.s.list.top();
         } else if self.m.app().is_some_and(|t| t != Tab::Now) {
             self.app_tab(Tab::Now);
-        } else if self.m.app().is_some() && self.m.opening.is_none() {
-            self.m.opening = Some((ms, true));
         }
         self.s.fsel = None;
     }
 
-    pub(crate) fn app_tab(&mut self, t: Tab) {
+    pub fn app_tab(&mut self, t: Tab) {
         if self.m.app() != Some(t) || self.m.detail.is_some() {
             self.m.app = Some(t);
             self.m.detail = None;
@@ -689,7 +652,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The tab beside this one (`by` -1 or 1), past either end nothing.
-    pub(crate) fn app_turn(&mut self, by: i8) -> bool {
+    pub fn app_turn(&mut self, by: i8) -> bool {
         let Some(t) = self.m.app() else { return false };
         let k = TABS.iter().position(|&x| x == t).unwrap_or(0) as i8 + by;
         match TABS.get(k as usize).filter(|_| k >= 0) {
@@ -701,50 +664,11 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// How far the opening (or closing) is, 0-1024 (1024: the app whole),
-    /// smoothstep from rest; `None` when it isn't moving.
-    pub(crate) fn opened_part(&self, ms: u32) -> Option<u32> {
-        let (t0, closing) = self.m.opening?;
-        let t = ms.wrapping_sub(t0).min(OPEN_MS) * 1024 / OPEN_MS;
-        let s = t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
-        Some(if closing { 1024 - s } else { s })
-    }
 
-    /// The opening's or closing's end: the app whole, or the page again.
-    pub(crate) fn settle_opening(&mut self, ms: u32) -> bool {
-        let Some((t0, closing)) = self.m.opening else {
-            return false;
-        };
-        if ms.wrapping_sub(t0) < OPEN_MS {
-            return true;
-        }
-        self.m.opening = None;
-        if closing {
-            self.m.app = None;
-            self.m.detail = None;
-            self.s.list.top();
-        }
-        true
-    }
 
-    /// The window the app shows through while it opens: from the deck on
-    /// the page to the whole screen under the title bar.
-    pub(crate) fn reveal_window(&self, part: u32) -> Rect {
-        let deck = Rect::new(MARGIN, VIEW.y, WIDE, super::DECK.min(VIEW.h));
-        let whole = Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP);
-        let part = part.min(1024) as i32;
-        let lerp =
-            |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * part / 1024) as u16;
-        Rect::new(
-            lerp(deck.x, whole.x),
-            lerp(deck.y, whole.y),
-            lerp(deck.w, whole.w),
-            lerp(deck.h, whole.h),
-        )
-    }
 
     /// The app's line under its name.
-    pub(crate) fn app_summary(&self, out: &mut Text<48>) {
+    pub fn app_summary(&self, out: &mut Text<48>) {
         let mut b = [0u8; 48];
         let mut d = [0u8; 4];
         let mut e = [0u8; 4];
@@ -851,7 +775,7 @@ impl<H: Host> View<'_, H> {
     /// The app drawn: its dark glass over the wallpaper (a fill: what the
     /// page drew under it is covered), its band, the tab's page in the
     /// scrolling window, the foot tabs. Returns the page's height.
-    pub(crate) fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+    pub fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
         let tab = self.m.app().unwrap_or(Tab::Now);
         // black glass (A2, the owner's pick): the wallpaper dimmed
         f.push(Cmd::Fill {
@@ -896,7 +820,7 @@ impl<H: Host> View<'_, H> {
 
     /// The app's band: "Music" (or the album's, the artist's name) and
     /// its live line.
-    pub(crate) fn app_band(&self, f: &mut Frame, cx: &Ctx) {
+    fn app_band(&self, f: &mut Frame, cx: &Ctx) {
         let mut sum = Text::<48>::EMPTY;
         self.app_summary(&mut sum);
         let title: &[u8] = match self.m.detail {
@@ -964,7 +888,7 @@ impl<H: Host> View<'_, H> {
         if let Some(why) = &self.m.failed {
             let mut line = [0u8; 72];
             let k = super::join(&mut line, &[b"Couldn't play: ", why.get()]);
-            Pages::fitted(
+            crate::shared::fitted(
                 f,
                 top,
                 MARGIN + 4,
@@ -976,11 +900,11 @@ impl<H: Host> View<'_, H> {
             );
             y += 28;
         }
-        Pages::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
+        crate::shared::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
         let after = usize::from(self.m.qat) + 1;
         let left = usize::from(self.m.qlen).saturating_sub(after);
         if left == 0 {
-            Pages::text(
+            crate::shared::text(
                 f,
                 top,
                 MARGIN + 4,
@@ -1132,7 +1056,7 @@ impl<H: Host> View<'_, H> {
             }
             None => (&b"Nothing playing"[..], &b""[..]),
         };
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             r.x + 84,
@@ -1142,7 +1066,7 @@ impl<H: Host> View<'_, H> {
             title,
             r.w - 84 - 156,
         );
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             r.x + 84,
@@ -1208,7 +1132,7 @@ impl<H: Host> View<'_, H> {
                 },
             );
         }
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             field.x + 14,
@@ -1229,7 +1153,7 @@ impl<H: Host> View<'_, H> {
             let g = Rect::new(MARGIN, y0, WIDE, n as u16 * ROW + 8);
             self.s.panel(f, cx, g);
             if n == 0 {
-                Pages::text(
+                crate::shared::text(
                     f,
                     top,
                     g.x + 14,
@@ -1252,7 +1176,7 @@ impl<H: Host> View<'_, H> {
             let n = usize::from(self.m.npls);
             let g = Rect::new(MARGIN, y0, WIDE - RAIL_W - 4, HEAD + n as u16 * ROW + 8);
             self.s.panel(f, cx, g);
-            Pages::text(
+            crate::shared::text(
                 f,
                 top,
                 g.x + 14,
@@ -1291,7 +1215,7 @@ impl<H: Host> View<'_, H> {
         let n = usize::from(self.m.lib.n);
         while k < n {
             let (letter, end) = self.group_at(k);
-            Pages::text(f, top, g.x + 14, y + 20, cx.fonts.label, DIM, &[letter]);
+            crate::shared::text(f, top, g.x + 14, y + 20, cx.fonts.label, DIM, &[letter]);
             y += HEAD;
             for j in k..end {
                 let s = self.m.lib.by_title[j];
@@ -1322,7 +1246,7 @@ impl<H: Host> View<'_, H> {
 
     /// The songs (by title) matching the search: its words in the title,
     /// the artist, the album or the genre, case ignored; how many.
-    pub(crate) fn searched(&self, out: &mut [u8; FILES]) -> usize {
+    pub fn searched(&self, out: &mut [u8; FILES]) -> usize {
         let q = &self.m.query[..self.m.query_n];
         let holds = |hay: &[u8]| {
             !q.is_empty()
@@ -1379,7 +1303,7 @@ impl<H: Host> View<'_, H> {
     /// The content row where `letter`'s group starts in Songs, else the
     /// next letter's that has songs (None: none at or after it). '#'
     /// files last, as the list does.
-    pub(crate) fn letter_y(&self, letter: u8) -> Option<u16> {
+    pub fn letter_y(&self, letter: u8) -> Option<u16> {
         let rank = |c: u8| if c == b'#' { 26 } else { c.wrapping_sub(b'A') };
         let mut y = MINI_H + 8 + 4;
         let mut k = 0;
@@ -1459,7 +1383,7 @@ impl<H: Host> View<'_, H> {
                 nd += 1;
             }
             self.sleeve(f, cx, Rect::new(x, y, side, side), al, self.s.state(h));
-            Pages::fitted(
+            crate::shared::fitted(
                 f,
                 top,
                 x + 2,
@@ -1474,7 +1398,7 @@ impl<H: Host> View<'_, H> {
             } else {
                 self.m.lib.artists[usize::from(album.other)].name.get()
             };
-            Pages::fitted(
+            crate::shared::fitted(
                 f,
                 top,
                 x + 2,
@@ -1728,14 +1652,14 @@ impl<H: Host> View<'_, H> {
             Got::Failed => b"The card's songs can't be read",
             _ => b"Reading the songs on the card",
         };
-        Pages::text(f, top, MARGIN + 4, y + 30, cx.fonts.ui, DIM, words);
+        crate::shared::text(f, top, MARGIN + 4, y + 30, cx.fonts.ui, DIM, words);
         y + 48
     }
 
     /// The order a list plays in, from song `s` of it: Songs by title, an
     /// album by track, an artist album by album; each with its artist for
     /// the shuffle's spread. Sent to the OS's queue (`CARDQUEUE`).
-    pub(crate) fn queue_from(&mut self, s: u8) {
+    pub fn queue_from(&mut self, s: u8) {
         let mut songs = [0u8; FILES];
         let n = match self.m.detail {
             Some(Detail::Album(a)) => self.m.lib.album_songs(a, &mut songs),
@@ -1760,7 +1684,7 @@ impl<H: Host> View<'_, H> {
 
     /// One step of a held Back or Next: the needle moved by the step's
     /// seconds, told to the player, shown at once.
-    pub(crate) fn scrub_step(&mut self, ahead: bool, steps: u16) {
+    pub fn scrub_step(&mut self, ahead: bool, steps: u16) {
         let Some(p) = self.m.playing.as_mut() else {
             return;
         };
@@ -1796,7 +1720,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The app's own targets acted on (the rest are the page's).
-    pub(crate) fn app_act(&mut self, h: H, ms: u32) -> Option<super::Reply> {
+    pub fn app_act(&mut self, h: H) -> Option<super::Reply> {
         use super::Reply;
         if h == H::MENU {
             // a song row in the D-pad's focus: the menu is its (R763)
@@ -1922,23 +1846,20 @@ impl<H: Host> View<'_, H> {
             Target::Full if !self.m.alone() => {
                 Reply::Open(super::Place::App(rp_app::system::MUSIC))
             }
-            Target::Full => {
-                self.open_app(ms);
-                Reply::Animate
-            }
+            Target::Full => Reply::Nothing,
             _ => return None,
         })
     }
 
     /// The seek bar's part at screen x (thousandths).
-    pub(crate) fn seek_part(&self, x: u16) -> u16 {
+    pub fn seek_part(&self, x: u16) -> u16 {
         let g = super::seek_groove();
         (u32::from(x.saturating_sub(g.x).min(g.w)) * 1000 / u32::from(g.w.max(1))) as u16
     }
 
     /// Whether the D-pad's left and right step the needle (the seek bar
     /// focused) or a letter (Songs).
-    pub(crate) fn app_side_key(&mut self, right: bool) -> bool {
+    pub fn app_side_key(&mut self, right: bool) -> bool {
         // the volume a step at a time (R764): 4 of the codec's 1 dB steps
         if self.s.fsel == Some(H::of(Target::Volume)) {
             let v = self.m.volume.unwrap_or(0);
@@ -2136,7 +2057,7 @@ const SONG_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
 const CONFIRM: Rect = Rect::new(MARGIN, 200, WIDE, 190);
 
 /// The confirm's key: Delete (`yes`) or Cancel.
-pub(crate) fn confirm_key(yes: bool) -> Rect {
+pub fn confirm_key(yes: bool) -> Rect {
     let w = (CONFIRM.w - 36) / 2;
     Rect::new(
         if yes {
@@ -2168,7 +2089,7 @@ fn playlist_title(name: &[u8]) -> &[u8] {
 }
 
 /// The songs a library keeps ratings for (5 bytes each in the store).
-pub(crate) const RATED: usize = 128;
+pub const RATED: usize = 128;
 
 fn x_in(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -2178,7 +2099,7 @@ fn x_in(r: Rect, x: u16, y: u16) -> bool {
 /// the first 2 s held, 20 s after (R763: Windows Media Player's fast
 /// forward ran at one speed; today's players speed up the longer it is
 /// held, so a long song is crossed in seconds and a near spot found).
-pub(crate) const SCRUB_MS: u32 = 250;
+pub const SCRUB_MS: u32 = 250;
 const SCRUB_SLOW_SECS: u32 = 5;
 const SCRUB_FAST_SECS: u32 = 20;
 const SCRUB_SLOW_STEPS: u16 = 8;
@@ -2186,7 +2107,7 @@ const SCRUB_SLOW_STEPS: u16 = 8;
 /// How long a row is held for its menu (ms): Windows Mobile's tap-and-hold
 /// drew a ring of dots for about a second; today's phones open at about
 /// half that, which a stylus's steady tip allows too.
-pub(crate) const HOLD_MS: u32 = 500;
+pub const HOLD_MS: u32 = 500;
 
 /// The Music app's Settings (R763, one layout as every app's): the first
 /// two kept in its settings file, Shuffle and Repeat the OS queue's own.
@@ -2301,13 +2222,13 @@ impl<H: Host> View<'_, H> {
 
 impl<H: Host> View<'_, H> {
     /// Whether the time shown is the time left (the Music app's Settings).
-    pub(crate) fn time_left(&self) -> bool {
+    pub fn time_left(&self) -> bool {
         self.m.alone() && self.m.mprefs[SET_TIME] == 1
     }
 
     /// The Music app as its own program drawn (R763): a menu page, or the
     /// app with the menu's key and sheet over it. Always drawn here.
-    pub(crate) fn music_alone_draw(&mut self, f: &mut Frame, cx: &Ctx) -> bool {
+    pub fn music_alone_draw(&mut self, f: &mut Frame, cx: &Ctx) -> bool {
         use rp_app::menu::{self, Pick};
         if !self.m.mprefs_read {
             self.m.mprefs_read = true;
@@ -2471,7 +2392,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// Song `s`'s stars (0: not rated).
-    pub(crate) fn rating(&self, s: u8) -> u8 {
+    pub fn rating(&self, s: u8) -> u8 {
         let Some(k) = self.rating_key(s) else {
             return 0;
         };
@@ -2479,7 +2400,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// Song `s` rated `stars` (0 clears it), kept in the store at once.
-    pub(crate) fn rate(&mut self, s: u8, stars: u8, cx: &Ctx) {
+    pub fn rate(&mut self, s: u8, stars: u8, cx: &Ctx) {
         let Some(k) = self.rating_key(s) else { return };
         let stars = stars.min(5);
         let slot = self
@@ -2499,7 +2420,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The ratings read from the store once.
-    pub(crate) fn read_ratings(&mut self, cx: &Ctx) {
+    pub fn read_ratings(&mut self, cx: &Ctx) {
         if self.m.ratings_read {
             return;
         }
@@ -2594,7 +2515,7 @@ impl<H: Host> View<'_, H> {
     /// The Music app as its own program's events before the app's own
     /// (R763): a menu page's, the menu's; `None` leaves the event to the
     /// app.
-    pub(crate) fn music_alone_event(&mut self, e: Event, cx: &Ctx) -> Option<super::Reply> {
+    pub fn music_alone_event(&mut self, e: Event, cx: &Ctx) -> Option<super::Reply> {
         use super::Reply;
         use rp_app::menu::{Answer, Pick};
         if let Some(page) = self.m.mpage {
@@ -2709,7 +2630,7 @@ impl<H: Host> View<'_, H> {
     /// Straight to the Music app's Settings page (Settings > YOUR APPS,
     /// `rp_app::INTENT_SETTINGS`: One Settings, R586; full-screen-apps.md
     /// F6), Back leaving it for the app as from its own menu.
-    pub(crate) fn show_settings(&mut self) {
+    pub fn show_settings(&mut self) {
         self.m.mpage = Some(rp_app::menu::Pick::Settings);
     }
 
@@ -2996,7 +2917,7 @@ fn volume_groove(row: Rect) -> Rect {
 
 /// The volume (0-100) at screen x on the slider: the row's place is the
 /// same at any scroll, only its x matters.
-pub(crate) fn volume_at(x: u16) -> u8 {
+pub fn volume_at(x: u16) -> u8 {
     let g = volume_groove(Rect::new(MARGIN, 0, WIDE, 44));
     (u32::from(x.saturating_sub(g.x).min(g.w)) * 100 / u32::from(g.w.max(1))) as u8
 }
@@ -3004,20 +2925,14 @@ pub(crate) fn volume_at(x: u16) -> u8 {
 impl<H: Host> View<'_, H> {
     /// The music's volume set (R764): shown at once, told to the player,
     /// kept in the store at the next frame.
-    pub(crate) fn set_volume(&mut self, v: u8) {
-        let v = v.min(100);
-        if self.m.volume != Some(v) {
-            self.m.volume = Some(v);
-            self.m.want = Some(Want::Volume(v));
-            self.m.vol_dirty = true;
-            self.m.vol_kept = None;
-        }
+    pub fn set_volume(&mut self, v: u8) {
+        self.m.set_volume(v);
     }
 
     /// R763's resume kept: the song playing and its second, written to the
     /// store at a new song, a pause, and every 30 s played (a card's store
     /// is written whole, so not at every answer); read once.
-    pub(crate) fn keep_resume(&mut self, cx: &Ctx) {
+    pub fn keep_resume(&mut self, cx: &Ctx) {
         if !self.m.resume_read {
             self.m.resume_read = true;
             let mut b = [0u8; 7];
@@ -3054,7 +2969,7 @@ impl<H: Host> View<'_, H> {
     /// The kept song and its needle's part if it can resume: the card's
     /// song of that number the same length (so the same song), its place
     /// short of its last 5 s.
-    pub(crate) fn resume_ok(&self) -> Option<(u8, u16)> {
+    pub fn resume_ok(&self) -> Option<(u8, u16)> {
         let (n, secs, len) = self.m.resume?;
         let s = self
             .m
@@ -3068,7 +2983,7 @@ impl<H: Host> View<'_, H> {
 
     /// The volume read from the store once, and kept when it changed (the
     /// apps' settings file, `rp_app::menu`: "Music volume").
-    pub(crate) fn keep_volume(&mut self, cx: &Ctx) {
+    pub fn keep_volume(&mut self, cx: &Ctx) {
         if !self.m.vol_read {
             self.m.vol_read = true;
             let mut v = [u8::MAX];
@@ -3094,14 +3009,14 @@ impl<H: Host> View<'_, H> {
     /// twice (the X51v and the headset's own wheel); ours is on the song's
     /// own screen, one drag, one taper for every output. Returns the y
     /// below it.
-    pub(crate) fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+    pub fn volume_row(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
         let row = Rect::new(MARGIN, y, WIDE, 44);
         let g = volume_groove(row);
         self.s.spot_at(
             Rect::new(g.x - 12, row.y, g.w + 24, row.h),
             H::of(Target::Volume),
         );
-        Pages::text(
+        crate::shared::text(
             f,
             top,
             row.x + 4,
@@ -3132,7 +3047,7 @@ impl<H: Host> View<'_, H> {
         let mut d = [0u8; 4];
         let mut t = [0u8; 8];
         let k = join(&mut t, &[num(usize::from(v), &mut d), b"%"]);
-        Pages::text(
+        crate::shared::text(
             f,
             top,
             g.right() + 16,
@@ -3149,7 +3064,7 @@ impl<H: Host> View<'_, H> {
 impl<H: Host> View<'_, H> {
     /// The history read from the store once ("Music radio": a URL a line,
     /// newest first).
-    pub(crate) fn read_stations(&mut self, cx: &Ctx) {
+    pub fn read_stations(&mut self, cx: &Ctx) {
         if self.m.stations_read {
             return;
         }
@@ -3166,7 +3081,7 @@ impl<H: Host> View<'_, H> {
     /// The typed station played and kept first in the history (one copy;
     /// the oldest let go past [`super::STATIONS`]); the store told at the
     /// next event ([`Self::keep_stations`]).
-    pub(crate) fn play_url(&mut self) {
+    pub fn play_url(&mut self) {
         let url = self.m.url;
         if url.get().is_empty() {
             return;
@@ -3189,7 +3104,7 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The history kept in the store ("Music radio"), if it changed.
-    pub(crate) fn keep_stations(&mut self, cx: &Ctx) {
+    pub fn keep_stations(&mut self, cx: &Ctx) {
         if !core::mem::take(&mut self.m.stations_dirty) {
             return;
         }
@@ -3211,7 +3126,7 @@ impl<H: Host> View<'_, H> {
         let r = Rect::new(MARGIN, 0, WIDE, 84);
         self.s.panel(f, cx, r);
         self.s.spot_at(r, H::of(Target::Url));
-        Pages::text(
+        crate::shared::text(
             f,
             top,
             r.x + 14,
@@ -3231,7 +3146,7 @@ impl<H: Host> View<'_, H> {
         let line: &[u8] = if k == 0 { b"http://" } else { &shown[..k] };
         // the address's end shown when it runs past the panel
         let fits = line.len().saturating_sub(34);
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             r.x + 14,
@@ -3248,7 +3163,7 @@ impl<H: Host> View<'_, H> {
             .filter(|s| !s.get().is_empty())
             .count();
         if kept == 0 {
-            Pages::text(
+            crate::shared::text(
                 f,
                 top,
                 MARGIN + 4,
@@ -3260,7 +3175,7 @@ impl<H: Host> View<'_, H> {
             return r.bottom() + 52;
         }
         let y = r.bottom() + 12;
-        Pages::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
+        crate::shared::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
         let g = Rect::new(MARGIN, y + 28, WIDE, kept as u16 * ROW + 8);
         self.s.panel(f, cx, g);
         for i in 0..kept {
@@ -3276,7 +3191,7 @@ impl<H: Host> View<'_, H> {
             let a = st.get();
             // the address shown without its scheme
             let a = a.strip_prefix(b"http://").unwrap_or(a);
-            Pages::fitted(
+            crate::shared::fitted(
                 f,
                 top,
                 row.x + 14,
@@ -3293,17 +3208,17 @@ impl<H: Host> View<'_, H> {
     /// Now Playing while a station plays: its card in the deck's place
     /// (the station's name, the song it names, where it is) and its two
     /// keys. Returns the card's foot.
-    pub(crate) fn station_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: Station) -> u16 {
+    pub fn station_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: Station) -> u16 {
         let r = Rect::new(MARGIN, 0, WIDE, 200);
         self.s.panel(f, cx, r);
-        Pages::text(f, top, r.x + 16, 26, cx.fonts.label, DIM, b"INTERNET RADIO");
+        crate::shared::text(f, top, r.x + 16, 26, cx.fonts.label, DIM, b"INTERNET RADIO");
         let name: &[u8] = if s.name.get().is_empty() {
             let u = self.m.url.get();
             u.strip_prefix(b"http://").unwrap_or(u)
         } else {
             s.name.get()
         };
-        Pages::fitted(f, top, r.x + 16, 66, cx.fonts.ui, TEXT, name, r.w - 32);
+        crate::shared::fitted(f, top, r.x + 16, 66, cx.fonts.ui, TEXT, name, r.w - 32);
         let (line, c): (&[u8], _) = match s.phase {
             b'p' if !s.title.get().is_empty() => (s.title.get(), TEXT),
             b'p' if s.held => (b"Paused", DIM),
@@ -3311,12 +3226,12 @@ impl<H: Host> View<'_, H> {
             b'f' => (super::station_why(&s), DIM),
             _ => (b"Connecting", DIM),
         };
-        Pages::fitted(f, top, r.x + 16, 100, cx.fonts.ui, c, line, r.w - 32);
+        crate::shared::fitted(f, top, r.x + 16, 100, cx.fonts.ui, c, line, r.w - 32);
         if s.phase == b'f' && s.why == 5 && s.status > 0 {
             let mut d = [0u8; 4];
             let mut b = [0u8; 24];
             let k = join(&mut b, &[b"HTTP ", num(usize::from(s.status), &mut d)]);
-            Pages::text(f, top, r.x + 16, 128, cx.fonts.label, DIM, &b[..k]);
+            crate::shared::text(f, top, r.x + 16, 128, cx.fonts.label, DIM, &b[..k]);
         }
         let kw = (WIDE - 40) / 2;
         let pause: &[u8] = if s.held { b"PLAY" } else { b"PAUSE" };
@@ -3344,164 +3259,162 @@ impl<H: Host> View<'_, H> {
 /// pages' struct so it can stand as its own crate: its tab, lists, queue,
 /// volume, ratings, playlists, radio and covers. Made in place (the
 /// library alone is about 30 KB).
-pub(crate) struct Music {
+pub struct Music {
     // The player as the OS tells it and the deck's pictures (R787c step 3:
     // the Music page's widget and the app are both Music's).
     /// The word waiting to go to the music player, what it last answered,
     /// and whether it has been asked since the Music page came up.
-    pub(crate) want: Option<Want>,
-    pub(crate) playing: Option<Playing>,
-    pub(crate) asked_player: bool,
+    pub want: Option<Want>,
+    pub playing: Option<Playing>,
+    pub asked_player: bool,
     /// The playing song's words, its cover decoded, the online search
     /// for one, and a found cover's bytes waiting for the card (R749).
-    pub(crate) song: Song,
-    pub(crate) cover: Thumb,
+    pub song: Song,
+    pub cover: Thumb,
     /// The black-glass page's layers ([`ART`]), once read.
-    pub(crate) art: [Thumb; ART.len()],
+    pub art: [Thumb; ART.len()],
     /// The record's label as last turned, and the turn it shows.
-    pub(crate) label: Option<(Pic, u8)>,
+    pub label: Option<(Pic, u8)>,
     /// The meters as drawn (sixteenths of a step: they fall smoothly) and
     /// their peak caps, which hold and then fall slower.
-    pub(crate) bars: [u8; 8],
-    pub(crate) peaks: [u8; 8],
+    pub bars: [u8; 8],
+    pub peaks: [u8; 8],
     /// How far the needle is down on the record (0 lifted, 100 on).
-    pub(crate) land: u8,
+    pub land: u8,
     /// The sleeve's cover flipped and faded for the glass floor, made once
     /// a cover (the cover's picture it was made from).
-    pub(crate) mirror: Option<(Pic, Pic)>,
+    pub mirror: Option<(Pic, Pic)>,
     /// How far the record is out of its sleeve (0 in, 100 out).
-    pub(crate) out: u8,
+    pub out: u8,
     /// The tonearm's place ([`ARM_PLACES`]) its drawn layers are at.
-    pub(crate) arm_at: u8,
+    pub arm_at: u8,
     /// The tonearm's next place read ahead into its own pair (black,
     /// light), swapped in whole when the song reaches it: the arm drawn
     /// never leaves the screen while its next place comes (the owner, kit
     /// os-0030: "is the animation for the song playing supposed to have the
     /// needle and needle arm dissapear?").
-    pub(crate) arm_in: [Thumb; 2],
+    pub arm_in: [Thumb; 2],
     /// The place [`Self::arm_in`] holds or is reading ([`ARM_NONE`]: none).
-    pub(crate) arm_in_at: u8,
-    /// The full-screen Music app (R756): its tab while open, a list opened
-    /// from Albums or Artists, and its opening or closing (when it began,
-    /// and whether it closes).
-    pub(crate) app: Option<Tab>,
-    pub(crate) detail: Option<Detail>,
-    pub(crate) opening: Option<(u32, bool)>,
+    pub arm_in_at: u8,
+    /// The full-screen Music app (R756): its tab while open, and a list
+    /// opened from Albums or Artists.
+    pub app: Option<Tab>,
+    pub detail: Option<Detail>,
     /// The Music app as its own program (R763, `rp-app-music`): the shell's
     /// window, opening and menu; its Back to the Music page.
-    pub(crate) alone: bool,
+    pub alone: bool,
     /// The apps' menu (`rp_app::menu`), the page it opened (Settings,
     /// About, a song's details), the Settings' values and rows.
-    pub(crate) menu: rp_app::menu::Menu,
-    pub(crate) mpage: Option<rp_app::menu::Pick>,
-    pub(crate) mprefs: [u8; SETTINGS.len()],
-    pub(crate) mprefs_read: bool,
+    pub menu: rp_app::menu::Menu,
+    pub mpage: Option<rp_app::menu::Pick>,
+    pub mprefs: [u8; SETTINGS.len()],
+    pub mprefs_read: bool,
     /// The Settings page's list (R763: eight rows, more than one screen).
-    pub(crate) mscroll: rp_app::scroll::List,
-    pub(crate) mrows: [Rect; SETTINGS.len()],
-    pub(crate) mfocus: Option<usize>,
+    pub mscroll: rp_app::scroll::List,
+    pub mrows: [Rect; SETTINGS.len()],
+    pub mfocus: Option<usize>,
     /// The card's songs grouped and sorted, read a page at a time.
-    pub(crate) lib: Library,
+    pub lib: Library,
     /// The OS's queue as it last answered: the songs, how many, which is
     /// playing; and shuffle, repeat (0 off, 1 all, 2 one).
-    pub(crate) queue: [u8; FILES],
-    pub(crate) qlen: u8,
-    pub(crate) qat: u8,
-    pub(crate) modes: (bool, u8),
+    pub queue: [u8; FILES],
+    pub qlen: u8,
+    pub qat: u8,
+    pub modes: (bool, u8),
     /// A list sent as the queue (song, artist), how many; a word that
     /// follows it (shuffle on or off).
-    pub(crate) qsend: [[u8; 2]; FILES],
-    pub(crate) qn: u8,
-    pub(crate) after_queue: Option<Want>,
+    pub qsend: [[u8; 2]; FILES],
+    pub qn: u8,
+    pub after_queue: Option<Want>,
     /// The letter rail's targets (fixed on the screen).
-    pub(crate) rail: Hits<Target, 28>,
+    pub rail: Hits<Target, 28>,
     /// The pen is dragging the needle.
-    pub(crate) seeking: bool,
+    pub seeking: bool,
     /// The music's volume as the player last said (R764), and the pen
     /// dragging its slider.
-    pub(crate) volume: Option<u8>,
-    pub(crate) voluming: bool,
+    pub volume: Option<u8>,
+    pub voluming: bool,
     /// The volume kept in the store (R764: across restarts): read at the
     /// first frame, told to the player once if it differs from the
     /// player's (a restart's default); a change waits for the next frame to
     /// be kept.
-    pub(crate) vol_kept: Option<u8>,
-    pub(crate) vol_read: bool,
-    pub(crate) vol_dirty: bool,
+    pub vol_kept: Option<u8>,
+    pub vol_read: bool,
+    pub vol_dirty: bool,
     /// R763: a song row held (tap-and-hold, Windows Mobile's way to a
     /// row's menu): when the pen went down; and the row the menu acts on.
-    pub(crate) held_at: Option<u32>,
-    pub(crate) mtarget: Option<Target>,
+    pub held_at: Option<u32>,
+    pub mtarget: Option<Target>,
     /// The hold's own lift still to come (not a tap outside the menu).
-    pub(crate) held_open: bool,
+    pub held_open: bool,
     /// Back or Next held (R763, Windows Media Player's rewind and fast
     /// forward): the scrub's direction, its last step (ms) and steps so far.
-    pub(crate) scrub: Option<(bool, u32, u16)>,
+    pub scrub: Option<(bool, u32, u16)>,
     /// The last song that would not play and the player's reason (R763:
     /// Windows Media Player's Error details), until a song plays.
-    pub(crate) failed: Option<Text<48>>,
+    pub failed: Option<Text<48>>,
     /// The player's sleep timer, minutes left (R763), if set.
-    pub(crate) sleep: Option<u16>,
+    pub sleep: Option<u16>,
     /// R763's resume: the last song played, where, and its length (kept
     /// in the store: "Music resume"); when it was last kept (its secs);
     /// a resume under way (the needle's part to send once it plays).
-    pub(crate) resume: Option<(u8, u32, u16)>,
-    pub(crate) resume_read: bool,
-    pub(crate) resume_kept: Option<(u8, u32)>,
-    pub(crate) resume_seek: Option<(u8, u16)>,
+    pub resume: Option<(u8, u32, u16)>,
+    pub resume_read: bool,
+    pub resume_kept: Option<(u8, u32)>,
+    pub resume_seek: Option<(u8, u16)>,
     /// R763's ratings (Windows Media Player's stars): each rated song's
     /// key (its title and length, so a card's songs renumbered keep
     /// theirs) and its stars, kept in the store ("Music ratings"); read
     /// once; Song details' Rating row as last drawn.
-    pub(crate) ratings: [(u32, u8); RATED],
-    pub(crate) ratings_read: bool,
-    pub(crate) rating_row: Option<(Rect, u8)>,
+    pub ratings: [(u32, u8); RATED],
+    pub ratings_read: bool,
+    pub rating_row: Option<(Rect, u8)>,
     /// R763's search: what is typed, and whether the keyboard is up.
-    pub(crate) query: [u8; 24],
-    pub(crate) query_n: usize,
-    pub(crate) searching: bool,
+    pub query: [u8; 24],
+    pub query_n: usize,
+    pub searching: bool,
     /// R763's playlists: the card's (names as it gives them), read once
     /// the library is; the one opened and its songs; a name being typed
     /// for the queue kept as one; a save or a delete waiting to go.
-    pub(crate) pls: [FileName; PLS],
-    pub(crate) npls: u8,
-    pub(crate) pls_got: Got,
-    pub(crate) pls_for: Option<u8>,
-    pub(crate) pls_songs: [u8; FILES],
-    pub(crate) pls_n: u8,
-    pub(crate) pls_read: Got,
-    pub(crate) naming: bool,
-    pub(crate) pl_name: [u8; 24],
-    pub(crate) pl_name_n: usize,
-    pub(crate) pls_save: bool,
+    pub pls: [FileName; PLS],
+    pub npls: u8,
+    pub pls_got: Got,
+    pub pls_for: Option<u8>,
+    pub pls_songs: [u8; FILES],
+    pub pls_n: u8,
+    pub pls_read: Got,
+    pub naming: bool,
+    pub pl_name: [u8; 24],
+    pub pl_name_n: usize,
+    pub pls_save: bool,
     /// R763's internet radio: the station playing (or why it stopped),
     /// Open URL's typed line and whether it is being typed, the
     /// history (newest first, read from the store once) and a play asked.
-    pub(crate) station: Option<Station>,
-    pub(crate) url: Text<200>,
-    pub(crate) typing_url: bool,
-    pub(crate) stations: [Text<200>; STATIONS],
-    pub(crate) stations_read: bool,
-    pub(crate) stations_dirty: bool,
-    pub(crate) radio_go: bool,
-    pub(crate) pls_drop: Option<u8>,
+    pub station: Option<Station>,
+    pub url: Text<200>,
+    pub typing_url: bool,
+    pub stations: [Text<200>; STATIONS],
+    pub stations_read: bool,
+    pub stations_dirty: bool,
+    pub radio_go: bool,
+    pub pls_drop: Option<u8>,
     /// R763's delete from the card: the song being confirmed, and the
     /// one confirmed waiting to go.
-    pub(crate) confirm_del: Option<u8>,
-    pub(crate) deleting: Option<u8>,
+    pub confirm_del: Option<u8>,
+    pub deleting: Option<u8>,
     /// The Music app's album covers (R756): the pictures, whose album each
     /// is, the one being read, the albums found to have none (a bit
     /// each), and the albums the last frame drew without theirs.
-    pub(crate) sleeves: [Thumb; SLEEVES],
-    pub(crate) sleeve_of: [u8; SLEEVES],
-    pub(crate) sleeving: Option<u8>,
-    pub(crate) bare: [u32; 8],
-    pub(crate) shown: [u8; SLEEVES],
+    pub sleeves: [Thumb; SLEEVES],
+    pub sleeve_of: [u8; SLEEVES],
+    pub sleeving: Option<u8>,
+    pub bare: [u32; 8],
+    pub shown: [u8; SLEEVES],
 }
 
 impl Music {
     /// Nothing open or read, made in place.
-    pub(crate) fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Music {
             want: None,
             playing: None,
@@ -3520,7 +3433,6 @@ impl Music {
             arm_in_at: ARM_NONE,
             app: None,
             detail: None,
-            opening: None,
             alone: false,
             menu: rp_app::menu::Menu::new(),
             mpage: None,
@@ -3599,7 +3511,7 @@ impl<H: Host> View<'_, H> {
     /// song's sleeve with its cover, the record out of it and turning, the
     /// tonearm on it, the song's words and time, the orb keys on a bar of
     /// black glass.
-    pub(crate) fn deck(
+    pub fn deck(
         &mut self,
         f: &mut Frame,
         cx: &Ctx,
@@ -3705,7 +3617,7 @@ impl<H: Host> View<'_, H> {
                 }
                 self.m.mirror = pics
                     .alloc_exact(size, kit::MUSIC_MIRROR)
-                    .map(|pic| (Pages::mirrored(pics, c, pic, size), c));
+                    .map(|pic| (crate::shared::mirrored(pics, c, pic, size), c));
             }
             if let (Some((pic, _)), Some(my)) = (self.m.mirror, sy(foot)) {
                 f.push(Cmd::Pic { x, y: my, pic });
@@ -3744,7 +3656,7 @@ impl<H: Host> View<'_, H> {
             (None, _) => b"Nothing playing",
         };
         let wide = card.w - 32;
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             card.x + 16,
@@ -3810,7 +3722,7 @@ impl<H: Host> View<'_, H> {
             None if files_n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             None => join(&mut line, &[b"No songs on the card"]),
         };
-        Pages::fitted(
+        crate::shared::fitted(
             f,
             top,
             card.x + 16,
@@ -3841,7 +3753,7 @@ impl<H: Host> View<'_, H> {
             } else {
                 clock_of(p.secs, &mut t)
             };
-            Pages::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
             let groove = seek_groove();
             // a tap, a drag or the D-pad moves the needle (R756)
             self.s.spot_at(
@@ -3920,7 +3832,7 @@ impl<H: Host> View<'_, H> {
     /// deck's own glass shows empty, so the page never shows the plain card
     /// first and swaps (R755: "the old version of the music player just
     /// poped up for a second before switching back to the new one").
-    pub(crate) fn deck_failed(&self) -> bool {
+    pub fn deck_failed(&self) -> bool {
         self.m
             .art
             .iter()
@@ -3931,7 +3843,7 @@ impl<H: Host> View<'_, H> {
     /// right, under the tonearm's pivot, each deep blue at its foot to cyan
     /// at its head with the lamp's line down its left, a peak cap over it
     /// and its reflection in the glass under it. Four fills a bar.
-    pub(crate) fn meters(&self, f: &mut Frame, card: Rect) {
+    pub fn meters(&self, f: &mut Frame, card: Rect) {
         if self.m.playing.is_none() {
             return;
         }
@@ -3981,7 +3893,7 @@ impl<H: Host> View<'_, H> {
     }
     /// The record's turn now, in 256ths: 33 1/3 turns a minute (a turn in
     /// 1.8 s) while it plays, still while held.
-    pub(crate) fn turn_at(&self, p: Playing, ms: u32) -> u8 {
+    pub fn turn_at(&self, p: Playing, ms: u32) -> u8 {
         if p.held {
             return self.m.label.map_or(0, |(_, t)| t);
         }
@@ -3990,7 +3902,7 @@ impl<H: Host> View<'_, H> {
     /// The player's plain card (an old card without the black-glass deck's
     /// pieces, and Videos): the song's cover or icon, its words, Back, Play
     /// or Pause, Next. Its cover opens the full-screen Music app (R756).
-    pub(crate) fn plain_card(
+    pub fn plain_card(
         &mut self,
         f: &mut Frame,
         cx: &Ctx,
@@ -4038,7 +3950,7 @@ impl<H: Host> View<'_, H> {
             (None, _) if !video && song.n > 0 => song.name(0),
             (None, _) => b"Nothing playing",
         };
-        Pages::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
+        crate::shared::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
         // Under it: who and what album, "Paused" first while it is held.
         let mut line = [0u8; 208];
         let by = said
@@ -4067,7 +3979,7 @@ impl<H: Host> View<'_, H> {
             (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             (_, None) => join(&mut line, &[b"No songs on the card"]),
         };
-        Pages::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
+        crate::shared::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
         let kw = (wide - 16) / 3;
         let go = if playing.is_some_and(|p| !p.held) {
             &b"Pause"[..]
@@ -4088,20 +4000,46 @@ impl<H: Host> View<'_, H> {
 
 /// The Music app's code's view of the ring (R787c): its own state, the
 /// page's surface, the card's lists, and the few ring parts it reads.
-pub(crate) struct View<'a, H: Host> {
-    pub(crate) m: &'a mut Music,
-    pub(crate) s: &'a mut rp_app::page::Surface<H, 72>,
-    pub(crate) files: &'a mut [crate::Files; 3],
-    pub(crate) started: bool,
-    pub(crate) air: crate::Air,
-    pub(crate) icons: &'a [Option<Pic>; crate::ICONS],
+pub struct View<'a, H: Host> {
+    pub m: &'a mut Music,
+    pub s: &'a mut rp_app::page::Surface<H, 72>,
+    pub files: &'a mut [crate::Files; 3],
+    pub air: crate::Air,
+    pub icons: &'a [Option<Pic>; crate::ICONS],
 }
 
 /// The Music app's state read alone (R787c).
 impl Music {
+    /// After a piece of slot `k`'s cover (album `al`): the read done (or
+    /// failed: the album has none, and its made sleeve stays); `started`:
+    /// the picture's reading is still under way.
+    pub fn sleeve_read(&mut self, started: bool, k: u8, al: u8) {
+        if started {
+            return;
+        }
+        self.sleeving = None;
+        let k = usize::from(k);
+        if self.sleeves[k] == Thumb::Failed {
+            self.bare[usize::from(al / 32)] |= 1 << (al % 32);
+            (self.sleeves[k], self.sleeve_of[k]) = (Thumb::No, u8::MAX);
+        }
+    }
+
+    /// The music's volume set (R764): shown at once, told to the player,
+    /// kept in the store at the next frame.
+    pub fn set_volume(&mut self, v: u8) {
+        let v = v.min(100);
+        if self.volume != Some(v) {
+            self.volume = Some(v);
+            self.want = Some(Want::Volume(v));
+            self.vol_dirty = true;
+            self.vol_kept = None;
+        }
+    }
+
     /// Whether the deck's fixed pieces are read (the tonearm's place may
     /// be on its way: the deck draws without it meanwhile).
-    pub(crate) fn deck_ready(&self) -> bool {
+    pub fn deck_ready(&self) -> bool {
         self.art
             .iter()
             .enumerate()
@@ -4110,7 +4048,7 @@ impl Music {
     /// The next album cover to read: an album the last frame drew without
     /// its own (not one found to have none), into a free slot or one whose
     /// album is off the screen; a read under way goes on first.
-    pub(crate) fn sleeve_ask(&self) -> Option<Ask> {
+    pub fn sleeve_ask(&self) -> Option<Ask> {
         if let Some(k) = self.sleeving {
             return Some(Ask::Sleeve(k, self.sleeve_of[usize::from(k)]));
         }
@@ -4120,7 +4058,7 @@ impl Music {
     }
     /// The softkeys while the app is open: Back (named for where it goes)
     /// and the other half of the app.
-    pub(crate) fn app_softkeys(&self) -> (&'static str, &'static str) {
+    pub fn app_softkeys(&self) -> (&'static str, &'static str) {
         let left = match (self.detail, self.app()) {
             (Some(Detail::Album(_)), _) => "Albums",
             (Some(Detail::Artist(_)), _) => "Artists",
@@ -4141,21 +4079,17 @@ impl Music {
     }
     /// The Music app's tab up, if it is open (never, in the ring's own
     /// program: the record opens the Music program, R763).
-    pub(crate) const fn app(&self) -> Option<Tab> {
-        if RING_ONLY { None } else { self.app }
+    pub const fn app(&self) -> Option<Tab> {
+        self.app
     }
     /// Whether this is the Music app's own program (R763).
-    pub(crate) const fn alone(&self) -> bool {
-        if RING_ONLY {
-            false
-        } else {
-            MUSIC_ONLY || self.alone
-        }
+    pub const fn alone(&self) -> bool {
+        self.alone
     }
     /// The right softkey's tab: Now Playing to Songs, the library's tabs
     /// round each other (Songs, Albums, Artists); from an album's or an
     /// artist's list, Now Playing.
-    pub(crate) fn app_next_tab(&self) -> Tab {
+    pub fn app_next_tab(&self) -> Tab {
         match (self.detail, self.app()) {
             (Some(_), _) => Tab::Now,
             (None, Some(Tab::Now)) => Tab::Songs,
@@ -4167,9 +4101,9 @@ impl Music {
     }
 }
 
-/// The Music app's calls the ring's program and the previews make
+/// The Music app's calls the previews and Settings' YOUR APPS make
 /// (R787c: the work is the view's).
-impl Pages {
+impl super::MusicApp {
     /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
     /// lines) and the player's answer `player` (previews, the PC's
     /// compose tests).
@@ -4224,18 +4158,3 @@ pub trait Host: Copy + PartialEq + core::fmt::Debug {
     fn ready(n: u8) -> Self;
 }
 
-impl Host for Hit {
-    fn of(t: Target) -> Self {
-        Hit::Music(t)
-    }
-    fn music(self) -> Option<Target> {
-        match self {
-            Hit::Music(t) => Some(t),
-            _ => None,
-        }
-    }
-    const MENU: Self = Hit::Menu;
-    fn ready(n: u8) -> Self {
-        Hit::Ready(n)
-    }
-}

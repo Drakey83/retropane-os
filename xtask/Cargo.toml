@@ -21,6 +21,7 @@ rp-app-classic = { path = "../apps/classic" }
 rp-app-settings = { path = "../apps/settings" }
 rp-app-wireless = { path = "../apps/wireless" }
 rp-app-home = { path = "../apps/home" }
+rp-app-music = { path = "../apps/music" }
 rp-weather = { path = "../shell/weather" }
 serde_json = "1"
 rp-drv-mbx-display = { path = "../drivers/mbx-display" }

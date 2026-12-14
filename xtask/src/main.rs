@@ -2602,9 +2602,6 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
     for name in userimg::IMAGES {
         let mut one = user.clone();
         one.extend(["-p", name]);
-        if let Some(f) = userimg::features(name) {
-            one.extend(["--features", f]);
-        }
         cargo_with(&mut env(None), &one)?;
     }
     userimg::package_all(&release)?;

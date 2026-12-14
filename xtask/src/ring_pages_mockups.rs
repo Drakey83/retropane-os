@@ -353,10 +353,7 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
                     s.set_appearance(look);
                     crate::emu::empty_organiser(s);
                     s.give_pics(crate::emu::preview_pics());
-                    let p = Box::leak(Box::new(Pages::opened(
-                        System::DEFAULT,
-                        rp_app::INTENT_PAGE + rp_app_home::MUSIC,
-                    )));
+                    let p = Box::leak(Box::new(rp_app_music::MusicApp::new(System::DEFAULT)));
                     match tab {
                         Some(t) => p.show_music_app(t, LIBRARY, PLAYER),
                         None => p.show_music_album(LIBRARY, PLAYER, b"Violator"),

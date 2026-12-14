@@ -1,33 +1,46 @@
-//! The full-screen Music app (R763): the pages' Music app made whole, its
-//! own program in the shell's window. The program beside this library
-//! (`main.rs`) makes it in its `.bss`; the app's code is the pages'
-//! crate's (`rp_app_home::Pages::music_in`), so the Music page's widget and
-//! this app never drift apart.
+//! The full-screen Music app (R763; R787c step 6: its own crate, its own
+//! type): Now Playing with the turning record, the library's tabs, the
+//! queue, playlists and stations, over the OS's one player. The program
+//! beside this library (`main.rs`) makes [`MusicApp`] in its `.bss`.
+//!
+//! Iterate, don't imitate (rule 0): Windows Mobile's Media Player was one
+//! program and its Today plug-in a second copy of the player's state;
+//! Android's and iOS's players are an app and a widget over one media
+//! session. Ours: this crate is the app and the card pipeline both hosts
+//! use ([`media`]); the ring's Music page (`rp-app-home`) draws its deck
+//! from the same code over the same player, so the widget and the app
+//! never drift, while each program carries only its own half (until
+//! 2026-12-14 one crate built twice with features folding the other half
+//! away, and the ring could still host the app in place: a path the device
+//! never ran, alive only in the previews).
 
 #![no_std]
 #![forbid(unsafe_code)]
 
-use rp_app::system::System;
-use rp_app_home::Pages;
+#[allow(clippy::wildcard_imports)]
+use shared::*;
+use rp_app::kit::{self, FOCUS, Hits, KeyState, TEXT};
+use rp_app::scroll::Answer;
+use rp_app::system::{Place, System};
+use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Rect, Reply, Text, W};
+
+#[doc(hidden)]
+pub mod media;
+#[doc(hidden)]
+pub mod music_app;
+#[doc(hidden)]
+pub mod music_events;
+mod music_program;
+#[doc(hidden)]
+pub mod shared;
+
+pub use music_app::{Tab, Target};
+pub use music_program::{MusicApp, Spot};
 
 /// The Music app made in `slot` (the program's own memory), on Now Playing.
-pub fn make_in(slot: &mut core::mem::MaybeUninit<Pages>, system: System) -> &mut Pages {
-    Pages::music_in(slot, system)
+pub fn make_in(slot: &mut core::mem::MaybeUninit<MusicApp>, system: System) -> &mut MusicApp {
+    MusicApp::make_in(slot, system)
 }
 
 #[cfg(test)]
-mod tests {
-    extern crate std;
-    use rp_app::Program as _;
-    use std::boxed::Box;
-
-    /// The program's app is a full-screen app: its own window, never the
-    /// wallpaper (R201), titled Music.
-    #[test]
-    fn the_program_opens_a_full_screen_app() {
-        let mut slot = Box::new(core::mem::MaybeUninit::uninit());
-        let p = super::make_in(&mut slot, rp_app::system::System::DEFAULT);
-        assert!(!p.over_wallpaper());
-        assert_eq!(p.title(), "Music");
-    }
-}
+mod tests;

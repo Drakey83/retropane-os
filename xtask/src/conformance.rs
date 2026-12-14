@@ -101,7 +101,7 @@ fn open(name: &str) -> &'static mut dyn Program {
             false,
             false,
         )),
-        "Music" => rp_app_home::Pages::music_in(slot(), System::DEFAULT),
+        "Music" => rp_app_music::MusicApp::make_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
     }
 }
@@ -381,7 +381,7 @@ fn a_warm_program_opened_for_something_draws_what_a_fresh_one_does() {
             kept(a)
         }),
         ("Music", INTENT_SETTINGS, || {
-            let a = rp_app_home::Pages::music_in(slot(), System::DEFAULT);
+            let a = rp_app_music::MusicApp::make_in(slot(), System::DEFAULT);
             a.show_settings();
             a
         }),
