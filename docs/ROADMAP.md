@@ -406,6 +406,15 @@ kit.
     eye, a tear at a size change (C109), the times; then the switch and the window look go.
   - [ ] O11g. The look-check's eyes (`layers::shown_parts_at`) read a video plane under the
     graphics plane (R534).
+- [ ] O12. **Multitasking by deadline** (the owner's yes, 2026-12-13: "I want to build in REAL
+  cleverly done, smart rule 0 multitasking"; [design/multitasking.md](design/multitasking.md),
+  R779): the shell on ADR-0010's threads as Game Mode uses them, each thread's priority from
+  its deadline.
+  - [ ] O12a (M1). The sound thread, woken by the audio DMA, decoding from a RAM prefetch (R776).
+  - [ ] O12b (M2). The card server: one owner, a deadline queue, the prefetch in it.
+  - [ ] O12c (M3). The background worker, cut off before each frame's deadline (R777).
+  - [ ] O12d (M4). The radios' threads (R765).
+  - [ ] O12e (M5). Services behind any app; a second live app priced in RAM.
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 
