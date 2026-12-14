@@ -14,7 +14,7 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0008](0008-virtual-memory-layer.md) | The virtual memory layer | Accepted | 2026-10-11 |  |
 | [0009](0009-pe-image-loading.md) | Loading PE images: an image view in the page cache, relocated on demand | Accepted | 2026-10-11 |  |
 | [0010](0010-threads-scheduling-syscalls.md) | Threads, scheduling and the system-call boundary | Accepted | 2026-10-11 | 1 |
-| [0011](0011-memory-reclaim.md) | Reclaiming memory without accessed bits | Accepted | 2026-10-11 |  |
+| [0011](0011-memory-reclaim.md) | Reclaiming memory without accessed bits | Accepted | 2026-10-11 | 1 |
 | [0012](0012-usb-device-link.md) | The USB device link (CDC-ACM first) | Accepted | 2026-10-11 |  |
 | [0013](0013-card-writes-over-usb.md) | Writing files on the SD card over USB | Accepted | 2026-10-11 |  |
 | [0014](0014-usb-mass-storage.md) | The SD card as a drive on the PC (USB mass storage) | Accepted | 2026-10-12 |  |

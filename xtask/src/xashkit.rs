@@ -1564,9 +1564,11 @@ engine c
         let flush = src
             .find("static void RP_StageFlush( void )")
             .expect("RP_StageFlush");
-        let body = &src[flush..flush + 400];
+        // the whole function, to its closing brace (a fixed window lost the
+        // copy once R737's range check grew the loop)
+        let body = &src[flush..flush + src[flush..].find("\n}\n").expect("RP_StageFlush's end")];
         assert!(
-            body.find("rp_gfx_wait( );") < body.find("memcpy("),
+            body.contains("memcpy(") && body.find("rp_gfx_wait( );") < body.find("memcpy("),
             "the held squares copied in only after the render before has ended"
         );
         let submit = src

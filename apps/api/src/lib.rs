@@ -23,6 +23,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "pc")]
+extern crate std;
+
 pub mod aurora;
 pub mod clock;
 pub mod desktop;

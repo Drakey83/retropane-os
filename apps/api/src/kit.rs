@@ -12,27 +12,36 @@ use rp_draw::{Argb, Cmd, Font, Frame, PanelArt, Rect};
 
 use crate::{Ctx, MARGIN, W, WIDE};
 
-/// R663 (community feedback the owner adopted 2026-12-09): no decorative
-/// accent bars, and no line under a title that only restates it. On by
-/// default since the owner's go (2026-12-10, R675: "follow all the
-/// feedback that I got from the community"), on the X51v too; the PC
-/// still switches it off to draw the mock-ups' "before".
-#[cfg(target_has_atomic = "8")]
-static PLAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+// R663 (community feedback the owner adopted 2026-12-09): no decorative
+// accent bars, and no line under a title that only restates it. On by
+// default since the owner's go (2026-12-10, R675: "follow all the
+// feedback that I got from the community"), on the X51v too; the PC
+// still switches it off to draw the mock-ups' "before".
+//
+// Per thread on the PC (the `pc` feature): a process-wide flag let one
+// test's "before" mock-up change the frames another test drew at the
+// same moment (conformance's warm-against-fresh hashes, the tagline and
+// glass checks failed only when run in parallel, 2026-12-14).
+#[cfg(feature = "pc")]
+std::thread_local! {
+    static PLAIN: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+}
 
-/// R663's plain look on or off (the mock-ups' before/after, PC only).
+/// R663's plain look on or off for this thread (the mock-ups'
+/// before/after, PC only; the device's is always on).
 pub fn set_plain(on: bool) {
-    #[cfg(target_has_atomic = "8")]
-    PLAIN.store(on, core::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(target_has_atomic = "8"))]
+    #[cfg(feature = "pc")]
+    PLAIN.with(|p| p.set(on));
+    #[cfg(not(feature = "pc"))]
     let _ = on;
 }
 
 /// Whether R663's plain look is on: no title bar, no app-tinted cards.
+#[must_use]
 pub fn plain() -> bool {
-    #[cfg(target_has_atomic = "8")]
-    return PLAIN.load(core::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(target_has_atomic = "8"))]
+    #[cfg(feature = "pc")]
+    return PLAIN.with(core::cell::Cell::get);
+    #[cfg(not(feature = "pc"))]
     true
 }
 

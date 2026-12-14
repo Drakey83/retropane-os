@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# PC only: R663's plain look switched per thread (the mock-ups' "before"
+# drawn on one test thread never changes another's frames).
+pc = []
+
 [dependencies]
 rp-draw = { path = "../../drivers/draw" }
 rp-pim = { path = "../../shell/pim" }

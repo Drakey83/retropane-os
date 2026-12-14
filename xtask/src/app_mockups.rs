@@ -3341,7 +3341,7 @@ mod title_lines {
     /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
     /// call, the owner's delegation 2026-11-30); a line not here and with
     /// no digit is taken for a tagline and fails.
-    const LIVE: [&str; 12] = [
+    const LIVE: [&str; 16] = [
         "Basic",
         "Scientific",
         "Units",
@@ -3354,6 +3354,11 @@ mod title_lines {
         "Dentist, Thursday 10:30 AM",
         "Seattle \u{b7} updated 12:00 PM",
         "Seattle \u{b7} rain from noon to 5 PM",
+        // a station's state on Music's Now (as a song's "Playing 3 of 12")
+        "Connecting",
+        "Playing live",
+        "Paused",
+        "Stopped",
     ];
     /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
     /// shipped): R586's Settings places and the Classic switch's sheet.

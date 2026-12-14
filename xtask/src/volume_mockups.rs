@@ -45,7 +45,7 @@ impl Program for Behind {
             cx,
             i32::from(kit::BAND_TOP),
             b"Music",
-            b"Now playing",
+            b"Playing 3 of 12",
             FOCUS,
         );
         kit::panel(f, cx, Rect::new(MARGIN, 120, WIDE, 330));

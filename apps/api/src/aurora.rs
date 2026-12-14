@@ -767,8 +767,16 @@ pub fn thumb(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
     const S: usize = THUMB_STEP;
     const N: usize = THUMB_MAX_W / S + 1;
     let mut grain = Grain::new(b);
-    let mut mul = [0i8; if THUMB_MAX_W > TILE { THUMB_MAX_W } else { TILE }];
-    let mut add = [0i8; if THUMB_MAX_W > TILE { THUMB_MAX_W } else { TILE }];
+    let mut mul = [0i8; if THUMB_MAX_W > TILE {
+        THUMB_MAX_W
+    } else {
+        TILE
+    }];
+    let mut add = [0i8; if THUMB_MAX_W > TILE {
+        THUMB_MAX_W
+    } else {
+        TILE
+    }];
     let w = w.clamp(2, THUMB_MAX_W) & !1;
     grain.width = w;
     let n = w.div_ceil(S);

@@ -690,7 +690,18 @@ impl<H: Host> View<'_, H> {
                     ],
                 )
             }
-            (Some(Detail::Radio), _) => join(&mut b, &[b"Internet radio over Wi-Fi"]),
+            // the stations kept, counted as a playlist's songs are (R663:
+            // a live line, not a tagline)
+            (Some(Detail::Radio), _) => {
+                let n = self.m.stations.iter().filter(|s| !s.is_empty()).count() as u8;
+                join(
+                    &mut b,
+                    &[
+                        num(usize::from(n), &mut d),
+                        plural(n, b" station", b" stations"),
+                    ],
+                )
+            }
             (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
             }
@@ -713,8 +724,22 @@ impl<H: Host> View<'_, H> {
                     ],
                 )
             }
+            // a station's state, as a song's "Playing 3 of 12" (R663)
             (None, Some(Tab::Now)) if self.m.playing.is_none() && self.m.station.is_some() => {
-                join(&mut b, &[b"Internet radio"])
+                let s = self
+                    .m
+                    .station
+                    .as_ref()
+                    .map_or(b'f', |s| if s.held { b'h' } else { s.phase });
+                join(
+                    &mut b,
+                    &[match s {
+                        b'c' => b"Connecting",
+                        b'p' => b"Playing live",
+                        b'h' => b"Paused",
+                        _ => b"Stopped",
+                    }],
+                )
             }
             (None, Some(Tab::Now)) => match self.m.playing {
                 Some(p) => join(

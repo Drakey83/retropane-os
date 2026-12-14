@@ -3668,9 +3668,9 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "today replay: the recorder left on (a card write every replayed sample: C58, C59)",
-        file: "shell/today/src/main.rs",
-        from: "            if (!REPLAY || REPLAY_RECORD)",
-        to: "            if (true || REPLAY_RECORD)",
+        file: "shell/today/src/image/recorder.rs",
+        from: "    if (!REPLAY || REPLAY_RECORD)",
+        to: "    if (true || REPLAY_RECORD)",
         check: Check::Emu(crate::emu::today_replay),
     },
     Mutant {
