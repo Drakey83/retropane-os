@@ -39,7 +39,7 @@ row with every new ADR that decides an area of code.
 | xtask/src/module.rs | 0039 |
 | kernel/power/ | 0031 |
 | services/wifi/ | 0041 |
-| kernel/crypto/ | 0029 |
+| lib/crypto/ | 0029 |
 | hal/pxa27x/src/clocks.rs | 0031 |
 | boot/loader/ | 0012, 0013, 0014, 0017, 0036, 0037 |
 | boot/usb/ | 0012, 0014 |

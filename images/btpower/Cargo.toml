@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
-rp-bt-x51v = { path = "../bt-x51v" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
 rp-drv-brf6150 = { path = "../../drivers/brf6150" }
 rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }

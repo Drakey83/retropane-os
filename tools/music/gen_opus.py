@@ -1,4 +1,4 @@
-"""Writes kernel/opus/src/tables.rs: CELT's fixed tables (RFC 6716), read as
+"""Writes lib/opus/src/tables.rs: CELT's fixed tables (RFC 6716), read as
 data from the FFmpeg build the owner allowed as a reference (its libopus
 copy), each found by its own opening values and checked for its size and
 shape before it is written.
@@ -102,7 +102,7 @@ def main():
         "//! from the reference FFmpeg build's libopus, each found by its opening\n"
         "//! values and checked for size and shape. Do not edit.\n\n"
     )
-    dst = ROOT / "kernel/opus/src/tables.rs"
+    dst = ROOT / "lib/opus/src/tables.rs"
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write(head + "\n".join(out))
     print("wrote", dst)

@@ -1,4 +1,4 @@
-"""Writes kernel/opus/src/silk_tables.rs: SILK's fixed tables, as RFC 6716
+"""Writes lib/opus/src/silk_tables.rs: SILK's fixed tables, as RFC 6716
 prints them (its Tables 4 to 53, read from the RFC's text), each turned into
 the form the decoder reads (inverse CDFs, packed selections) and then found,
 byte for byte, in the FFmpeg build the owner allowed as a reference (its
@@ -345,7 +345,7 @@ def main():
         assert abs(s - 32768) < 64, (p, s)
     table("FRAC_FIR", "i16", fir, 4)
 
-    path = ROOT / "kernel" / "opus" / "src" / "silk_tables.rs"
+    path = ROOT / "lib" / "opus" / "src" / "silk_tables.rs"
     head = ("//! SILK's fixed tables (RFC 6716 Tables 4 to 53 as the decoder reads them),\n"
             "//! written by `tools/music/gen_silk.py` from the RFC's text, each found byte\n"
             "//! for byte in libopus' build before it is written; the resampler's (non-\n"

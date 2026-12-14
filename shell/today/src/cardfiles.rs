@@ -2735,10 +2735,10 @@ mod tests {
     /// pieces, asked again from inside the last or from before it.
     #[test]
     fn an_ogg_song_s_cover_is_read_from_its_comments() {
-        let vorbis = include_bytes!("../../../kernel/vorbis/data/cover.ogg");
-        let opus = include_bytes!("../../../kernel/opus/data/cover.opus");
-        let front = include_bytes!("../../../kernel/vorbis/data/cover-front.jpg");
-        let bare = include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg");
+        let vorbis = include_bytes!("../../../lib/vorbis/data/cover.ogg");
+        let opus = include_bytes!("../../../lib/opus/data/cover.opus");
+        let front = include_bytes!("../../../lib/vorbis/data/cover-front.jpg");
+        let bare = include_bytes!("../../../lib/vorbis/data/stereo-q3.ogg");
         let (mut card, start) = card_of(&[("A.OGG", vorbis), ("B.OPUS", opus), ("C.OGG", bare)]);
         let mut covered = 0;
         for n in 0..3 {
@@ -2770,7 +2770,7 @@ mod tests {
     /// no cover or a short one, never a hang or a panic.
     #[test]
     fn a_broken_ogg_cover_never_hangs() {
-        let vorbis = include_bytes!("../../../kernel/vorbis/data/cover.ogg");
+        let vorbis = include_bytes!("../../../lib/vorbis/data/cover.ogg");
         for cut in (0..vorbis.len()).step_by(211) {
             let (mut card, start) = card_of(&[("A.OGG", &vorbis[..cut])]);
             if let Ok(mut s) = song(&mut card, start, 0)
@@ -3210,7 +3210,7 @@ mod tests {
     /// WAV by its INFO list; an MP3 as before.
     #[test]
     fn flac_and_wav_songs_are_listed_by_their_own_tags() {
-        let flac = include_bytes!("../../../kernel/flac/data/tagged.flac");
+        let flac = include_bytes!("../../../lib/flac/data/tagged.flac");
         let mut read = |at: u64, out: &mut [u8]| {
             let at = (at as usize).min(flac.len());
             let n = out.len().min(flac.len() - at);
@@ -3314,9 +3314,9 @@ mod tests {
             (b"TCON", "Synthpop"),
         ];
         let mut mp3 = tagged(&words, None, false);
-        mp3.extend_from_slice(include_bytes!("../../../kernel/mp3/data/tone-48k.mp3"));
-        let flac = include_bytes!("../../../kernel/flac/data/tone16.flac");
-        let wav = include_bytes!("../../../kernel/flac/data/tone24-48k.wav");
+        mp3.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+        let flac = include_bytes!("../../../lib/flac/data/tone16.flac");
+        let wav = include_bytes!("../../../lib/flac/data/tone24-48k.wav");
         let (mut card, start) = card_of(&[("ROOT.MP3", &mp3)]);
         let mut scratch = vec![0u8; SCRATCH];
         let mut piece = vec![0u8; 2048];
@@ -3360,8 +3360,8 @@ mod tests {
     /// song the card lacks) read too; only ours is taken away.
     #[test]
     fn playlists_are_kept_listed_opened_and_dropped() {
-        let flac = include_bytes!("../../../kernel/flac/data/tone16.flac");
-        let wav = include_bytes!("../../../kernel/flac/data/tone24-48k.wav");
+        let flac = include_bytes!("../../../lib/flac/data/tone16.flac");
+        let wav = include_bytes!("../../../lib/flac/data/tone24-48k.wav");
         let pc = b"#EXTM3U\r\n#EXTINF:1,x\r\nC:\\Users\\Me\\Music\\wave.WAV\r\nGone.mp3\r\nTone.flac\r\n";
         let (mut card, start) = card_of(&[]);
         let mut scratch = vec![0u8; SCRATCH];
@@ -3445,23 +3445,23 @@ mod tests {
                 n
             }
         };
-        let ogg = include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg");
+        let ogg = include_bytes!("../../../lib/vorbis/data/stereo-q3.ogg");
         let t = tags_of(ogg.len() as u64, &mut file(ogg));
         assert_eq!(
             (t.title.get(), t.artist.get(), t.album.get(), t.track),
             (&b"Tone"[..], &b"RetroPane"[..], &b"Tests"[..], 4)
         );
-        let long = include_bytes!("../../../kernel/vorbis/data/long44.ogg");
+        let long = include_bytes!("../../../lib/vorbis/data/long44.ogg");
         assert_eq!(secs_of(long.len() as u64, &mut file(long)), 8);
         // Opus: its OpusTags, and its length from the last granule less the
         // pre-skip, at 48 kHz
-        let opus = include_bytes!("../../../kernel/opus/data/celt20-music-128k.opus");
+        let opus = include_bytes!("../../../lib/opus/data/celt20-music-128k.opus");
         let t = tags_of(opus.len() as u64, &mut file(opus));
         assert_eq!(
             (t.title.get(), t.artist.get(), t.album.get(), t.track),
             (&b"Tone"[..], &b"RetroPane"[..], &b"Tests"[..], 4)
         );
-        let long = include_bytes!("../../../kernel/opus/data/long48.opus");
+        let long = include_bytes!("../../../lib/opus/data/long48.opus");
         assert_eq!(secs_of(long.len() as u64, &mut file(long)), 8);
         // a comment header across pages: a long comment first, laid out
         // one 255-byte segment to a page (746 bytes: three), the title on
@@ -3500,7 +3500,7 @@ mod tests {
 
     #[test]
     fn an_m4a_is_listed_by_its_itunes_tags() {
-        let m4a = include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a");
+        let m4a = include_bytes!("../../../lib/aac/data/stereo44-fast.m4a");
         let mut read = |at: u64, out: &mut [u8]| {
             let at = (at as usize).min(m4a.len());
             let n = out.len().min(m4a.len() - at);
@@ -3517,7 +3517,7 @@ mod tests {
         assert_eq!(&m4a[c.at as usize..c.at as usize + 4], b"\x89PNG");
         assert!(c.at as usize + c.len as usize <= m4a.len());
         // the moov-last file: no cover, the same words
-        let late = include_bytes!("../../../kernel/aac/data/stereo44-late.m4a");
+        let late = include_bytes!("../../../lib/aac/data/stereo44-late.m4a");
         let mut read = |at: u64, out: &mut [u8]| {
             let at = (at as usize).min(late.len());
             let n = out.len().min(late.len() - at);
@@ -3529,7 +3529,7 @@ mod tests {
             (t.title.get(), t.track, t.cover.is_none()),
             (&b"Tone"[..], 3, true)
         );
-        let long = include_bytes!("../../../kernel/aac/data/long16.m4a");
+        let long = include_bytes!("../../../lib/aac/data/long16.m4a");
         let mut read = |at: u64, out: &mut [u8]| {
             let at = (at as usize).min(long.len());
             let n = out.len().min(long.len() - at);

@@ -56,7 +56,7 @@ Facts that shape the design:
 > most recently run: ARMv5 has 16 domains, so the rest are *parked*
 > (domain 15, never enabled) and retagged when they next run
 > (`kernel/mm/src/domains.rs`). Drivers: only the display and input host
-> exists (`services/display-host`, the backlight). The call round trip
+> exists (`images/display-host`, the backlight). The call round trip
 > was measured in `rp-kernel` in the emulator (~12-17 us, docs/perf.md),
 > not yet in `rp-bench` or on the device.
 

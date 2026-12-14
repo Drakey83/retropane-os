@@ -51,7 +51,7 @@ pub enum Codec {
 
 macro_rules! data {
     ($krate:literal, $file:literal) => {
-        include_bytes!(concat!("../../../kernel/", $krate, "/data/", $file))
+        include_bytes!(concat!("../../../lib/", $krate, "/data/", $file))
     };
 }
 

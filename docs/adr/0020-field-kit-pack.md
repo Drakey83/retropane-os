@@ -75,7 +75,7 @@ Constraints that shape it:
    input. Anything adapted from elsewhere meets the same bar (decision 7).
 > **Correction (note added 2026-10-13):** docs/security.md principle 4 is
 > "Modern cryptography only"; it doesn't call for a single library. The
-> system's crypto library today is `rp-crypto` (kernel/crypto), with
+> system's crypto library today is `rp-crypto` (lib/crypto), with
 > SHA-256 and HMAC-SHA256 only.
 
 5. **Shared building blocks, once.** One terminal emulator (VT100/xterm

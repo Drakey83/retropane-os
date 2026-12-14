@@ -2,7 +2,7 @@
 
 Our own tones, encoded by the installed FFmpeg's AAC encoder into ADTS,
 and decoded by its AAC decoder into 16-bit PCM: the independent decoder
-kernel/aac/src/tests.rs proves ours against, sample for sample. Each
+lib/aac/src/tests.rs proves ours against, sample for sample. Each
 stream is short (a quarter to a third of a second) and made to call on a
 tool: M/S, intensity stereo, noise substitution, short windows and TNS,
 every sample rate's band layout.
@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "kernel" / "aac" / "data"
+OUT = ROOT / "lib" / "aac" / "data"
 FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe"
 
 # name, lavfi source, rate, channels, bitrate, extra encoder options

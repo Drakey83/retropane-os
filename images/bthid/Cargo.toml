@@ -8,17 +8,17 @@ repository.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
-rp-bt = { path = "../bt" }
-rp-bt-x51v = { path = "../bt-x51v" }
-rp-hid = { path = "../hid" }
-rp-devdb = { path = "../devdb" }
+rp-bt = { path = "../../services/bt" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
+rp-hid = { path = "../../services/hid" }
+rp-devdb = { path = "../../services/devdb" }
 rp-image = { path = "../../boot/image" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-brf6150 = { path = "../../drivers/brf6150" }
-rp-wifi-x51v = { path = "../wifi-x51v" }
-rp-crypto = { path = "../../kernel/crypto" }
+rp-wifi-x51v = { path = "../../services/wifi-x51v" }
+rp-crypto = { path = "../../lib/crypto" }
 
 [lints]
 workspace = true

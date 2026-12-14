@@ -11,4 +11,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rp-lz4 = { path = "../lz4" }
+rp-lz4 = { path = "../../lib/lz4" }

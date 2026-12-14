@@ -1,6 +1,6 @@
 [package]
-name = "rp-wifistart"
-description = "Wi-Fi's second device step (R569, docs/hw/acx100.md plan step 6): the ACX100's MAC firmware started by RetroPane's own driver: the ID, the reset, the download read back word for word, and the firmware's \"up\"; only on a chip found powered"
+name = "rp-wifinet"
+description = "ADR-0041 S3: the Wi-Fi service as the OS will run it, alone: the chip up through rp-wifi's Radio, the owner's network joined by rp-wifi's Session (open, WPA2 or WPA3), an address, the gateway pinged, then an idle served from the chip's interrupt line with the processor asleep"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,17 +16,12 @@ rp-hal-mem = { path = "../../hal/mem" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
-rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
-rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
-rp-drv-battmeter = { path = "../../drivers/battmeter" }
-rp-wifi = { path = "../wifi" }
-rp-drv-sdcard = { path = "../../drivers/sdcard" }
-rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
-rp-fat = { path = "../../kernel/fat" }
-rp-crypto = { path = "../../kernel/crypto" }
+rp-crypto = { path = "../../lib/crypto" }
 rp-wlan = { path = "../../services/wlan" }
 rp-net = { path = "../../services/net" }
+rp-wifi = { path = "../../services/wifi" }
+rp-wifi-x51v = { path = "../../services/wifi-x51v" }
 
 [lints]
 workspace = true

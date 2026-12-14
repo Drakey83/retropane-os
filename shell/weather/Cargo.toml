@@ -8,10 +8,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-rp-inflate = { path = "../../kernel/inflate" }
+rp-inflate = { path = "../../lib/inflate" }
 
 [dev-dependencies]
-rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [lints]
 workspace = true

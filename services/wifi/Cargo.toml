@@ -14,7 +14,7 @@ rp-drv-acx100 = { path = "../../drivers/acx100" }
 rp-hal-api = { path = "../../hal/api" }
 
 [dev-dependencies]
-rp-crypto = { path = "../../kernel/crypto" }
+rp-crypto = { path = "../../lib/crypto" }
 rp-wlan = { path = "../wlan", features = ["authenticator"] }
 
 [lints]

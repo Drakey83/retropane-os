@@ -204,7 +204,11 @@ pub fn runner_inputs(root: &Path) -> Result<String, String> {
     paths.dedup();
     let mut key = String::new();
     for p in &paths {
-        let id = run("git", &["rev-parse", &format!("HEAD:{p}")])?;
+        // a crate moved or added since HEAD (R787's lib/ move) has no tree
+        // there yet: its files are in the diff below (staged), so the key
+        // still changes with them
+        let id = run("git", &["rev-parse", &format!("HEAD:{p}")])
+            .unwrap_or_else(|_| "not in HEAD".into());
         key.push_str(&format!("{p} {}\n", id.trim()));
     }
     let mut args = vec!["diff", "HEAD", "--"];

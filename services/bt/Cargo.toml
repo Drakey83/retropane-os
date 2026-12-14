@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 rp-sbc = { path = "../sbc" }
 # the bond store sealed (ADR-0033 R6): ChaCha20-Poly1305
-rp-crypto = { path = "../../kernel/crypto" }
+rp-crypto = { path = "../../lib/crypto" }
 # the file-sharing session made in place in a scratch region (R677)
 rp-hal-mem = { path = "../../hal/mem" }
 

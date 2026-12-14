@@ -2,7 +2,7 @@
 
 Our own tones, encoded by the installed FFmpeg's libvorbis into Ogg, and
 decoded by FFmpeg's own Vorbis decoder into 16-bit PCM: the independent
-decoder kernel/vorbis/src/tests.rs proves ours against. Each is short and
+decoder lib/vorbis/src/tests.rs proves ours against. Each is short and
 made to call on a part of the codec: stereo coupling, both block sizes
 (clicks force short blocks), low and high quality (their codebooks and
 residue types), mono, a low rate's block sizes.
@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "kernel" / "vorbis" / "data"
+OUT = ROOT / "lib" / "vorbis" / "data"
 FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe"
 
 TONES = "sine=f=440:d=0.6,aformat=channel_layouts=mono[a];sine=f=660:d=0.6[b];[a][b]amerge=inputs=2"

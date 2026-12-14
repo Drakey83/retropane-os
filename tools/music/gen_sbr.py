@@ -1,4 +1,4 @@
-"""HE-AAC's SBR tables for rp-aac (C120): kernel/aac/src/sbr_tables.rs.
+"""HE-AAC's SBR tables for rp-aac (C120): lib/aac/src/sbr_tables.rs.
 
 - The ten Huffman tables of ISO 14496-3's SBR (Tables 4.A.x: the
   envelope's and noise floor's codes in time and in frequency, level and
@@ -129,7 +129,7 @@ def main():
     for i in range(0, 512, 4):
         lines.append("    " + " ".join(f"[{q31(noise[2 * j])}, {q31(noise[2 * j + 1])}]," for j in range(i, i + 4)))
     lines.append("];")
-    out = ROOT / "kernel/aac/src/sbr_tables.rs"
+    out = ROOT / "lib/aac/src/sbr_tables.rs"
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     print(f"{out.relative_to(ROOT)} written")

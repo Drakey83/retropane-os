@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-rp-bt-x51v = { path = "../bt-x51v" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rp-image = { path = "../../boot/image" }

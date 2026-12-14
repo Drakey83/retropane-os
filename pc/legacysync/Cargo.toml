@@ -50,12 +50,12 @@ rp-hal-cabi = { path = "../../hal/cabi" }
 rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
 rp-drv-blit2d = { path = "../../drivers/blit2d" }
 # A played frame kept small until the video takes it (pack_frame).
-rp-lz4 = { path = "../../kernel/lz4" }
+rp-lz4 = { path = "../../lib/lz4" }
 rp-audio = { path = "../../services/audio" }
 
 [dev-dependencies]
 # The wallpaper packed as the build packs it (R573's replay test).
-rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [lints]
 workspace = true

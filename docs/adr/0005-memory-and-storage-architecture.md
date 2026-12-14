@@ -34,7 +34,7 @@ uncompressed assets and general-purpose Rust machinery everywhere, doesn't fit.
 > `core::fmt::Write` (`rp-kernel`'s reports in `boot/kernel/src/main.rs`,
 > the console and crash box in `drivers/mbx-display`, `drivers/pxa-uart`).
 > `Debug` derives are unconditional in many kernel and driver crates (e.g.
-> `kernel/ipc/src/lib.rs`, `kernel/fat/src/lib.rs`; `kernel/lz4` limits
+> `kernel/ipc/src/lib.rs`, `kernel/fat/src/lib.rs`; `lib/lz4` limits
 > them to tests); unused impls are dropped at link time, but nothing
 > checks that.
 

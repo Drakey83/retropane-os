@@ -34,11 +34,14 @@ pub fn placement(rel_dir: &str) -> Option<Placement> {
     let top = rel_dir.split('/').next()?;
     Some(match top {
         "hal" => Placement::Os(Layer::Hal),
-        "kernel" | "drivers" | "boot" => Placement::Os(Layer::Core),
+        // `lib`: the shared libraries (decoders, inflate, lz4, crypto; R787)
+        "kernel" | "lib" | "drivers" | "boot" => Placement::Os(Layer::Core),
         "services" | "gwes" => Placement::Os(Layer::System),
         "personality" => Placement::Os(Layer::Personality),
         // `ports`: the port layer and the C programs over it (games).
-        "shell" | "apps" | "ports" => Placement::Os(Layer::Apps),
+        // `images`: device images built on the services (their bring-up
+        // steps, S1-S5): they may use any layer and nothing uses them (R787)
+        "shell" | "apps" | "ports" | "images" => Placement::Os(Layer::Apps),
         // `pc`: the PC companions users run (LegacySync, ADR-0028).
         "xtask" | "tools" | "pc" => Placement::Host,
         _ => return None,

@@ -8,8 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
-rp-bt = { path = "../bt" }
-rp-bt-x51v = { path = "../bt-x51v" }
+rp-bt = { path = "../../services/bt" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
 rp-image = { path = "../../boot/image" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }

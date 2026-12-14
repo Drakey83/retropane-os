@@ -43,7 +43,7 @@
 //!    comes back (frames, handles, ports), and a second worker reuses its
 //!    slot and record without seeing the first one's memory.
 //! 10. A real driver in a host (item 46, ADR-0016 decision 5): the
-//!     display+input host, a compiled Rust process (`services/display-host`,
+//!     display+input host, a compiled Rust process (`images/display-host`,
 //!     its own PE file embedded at build time), runs the backlight driver on
 //!     PWM0's registers, mapped into it uncached by the board's grant, and
 //!     waits for the power button's interrupt, granted to it alone. A client
@@ -392,7 +392,7 @@ mod image {
     /// address, and the power button's interrupt (GPIO0) as its line 0.
     const PWM0_PHYS: u32 = 0x40B0_0000;
     const POWER_BUTTON_GPIO: u8 = 0;
-    /// The host's thread roles (`services/display-host`).
+    /// The host's thread roles (`images/display-host`).
     const ROLE_HOST: u32 = 0;
     const ROLE_TEST_CLIENT: u32 = 1;
     const ROLE_TEST_FAULT: u32 = 2;

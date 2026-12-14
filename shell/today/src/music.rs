@@ -2514,7 +2514,7 @@ mod tests {
         assert!(got[..want.len()] == want[..]);
     }
 
-    const SONG: &[u8] = include_bytes!("../../../kernel/mp3/data/bench-128k.mp3");
+    const SONG: &[u8] = include_bytes!("../../../lib/mp3/data/bench-128k.mp3");
 
     /// R763's equalizer: each curve's level at a frequency, measured on
     /// a sine through the fixed-point filter, is the offline design's
@@ -2696,7 +2696,7 @@ mod tests {
     /// through a jump, never an empty window; the same as read straight.
     #[test]
     fn an_ogg_from_the_song_cache_plays_as_read_straight() {
-        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let file = &include_bytes!("../../../lib/vorbis/data/long44.ogg")[..];
         assert!(file.len() > WINDOW);
         let (straight, _) = played(file, 4096, 1024);
         let mut ring = std::vec![0u8; 32_768];
@@ -2807,12 +2807,12 @@ mod tests {
     fn a_song_at_any_rate_plays_at_its_pitch_length_and_level() {
         for (file, rate, secs) in [
             (
-                &include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..],
+                &include_bytes!("../../../lib/mp3/data/tone-48k.mp3")[..],
                 48_000,
                 3,
             ),
             (
-                &include_bytes!("../../../kernel/mp3/data/tone-32k-mono.mp3")[..],
+                &include_bytes!("../../../lib/mp3/data/tone-32k-mono.mp3")[..],
                 32_000,
                 2,
             ),
@@ -2864,19 +2864,19 @@ mod tests {
         for (name, file, secs, tone) in [
             (
                 "mp3",
-                &include_bytes!("../../../kernel/mp3/data/tone-48k.mp3")[..],
+                &include_bytes!("../../../lib/mp3/data/tone-48k.mp3")[..],
                 3.024,
                 1000,
             ),
             (
                 "flac",
-                &include_bytes!("../../../kernel/flac/data/tone16.flac")[..],
+                &include_bytes!("../../../lib/flac/data/tone16.flac")[..],
                 0.5,
                 1000,
             ),
             (
                 "wav",
-                &include_bytes!("../../../kernel/flac/data/tone24-48k.wav")[..],
+                &include_bytes!("../../../lib/flac/data/tone24-48k.wav")[..],
                 0.5,
                 1000,
             ),
@@ -2945,21 +2945,21 @@ mod tests {
         for (name, file, kind, rate, secs) in [
             (
                 "flac16",
-                &include_bytes!("../../../kernel/flac/data/tone16.flac")[..],
+                &include_bytes!("../../../lib/flac/data/tone16.flac")[..],
                 Kind::Flac,
                 44_100,
                 0.5,
             ),
             (
                 "wav24",
-                &include_bytes!("../../../kernel/flac/data/tone24-48k.wav")[..],
+                &include_bytes!("../../../lib/flac/data/tone24-48k.wav")[..],
                 Kind::Wav,
                 48_000,
                 0.5,
             ),
             (
                 "wav8",
-                &include_bytes!("../../../kernel/flac/data/tone8-22k-mono.wav")[..],
+                &include_bytes!("../../../lib/flac/data/tone8-22k-mono.wav")[..],
                 Kind::Wav,
                 22_050,
                 0.5,
@@ -2988,7 +2988,7 @@ mod tests {
             }
         }
         // the 24-bit 96 kHz FLAC: tone and noise, through the conversion
-        let file = &include_bytes!("../../../kernel/flac/data/hires24.flac")[..];
+        let file = &include_bytes!("../../../lib/flac/data/hires24.flac")[..];
         let (got, p) = played(file, 4096, 512);
         assert_eq!(
             (p.kind(), p.source_rate(), p.rate()),
@@ -3001,7 +3001,7 @@ mod tests {
     /// stepped over by its length, never read, and the song plays whole.
     #[test]
     fn a_flac_cover_is_stepped_over_unread() {
-        let src = &include_bytes!("../../../kernel/flac/data/tone16.flac")[..];
+        let src = &include_bytes!("../../../lib/flac/data/tone16.flac")[..];
         let pic = 300_000usize;
         let mut file = src[..rp_flac::HEAD].to_vec();
         file[4] &= 0x7F;
@@ -3096,8 +3096,8 @@ mod tests {
         assert!(p.ended() && total > 0);
     }
 
-    const STEREO44: &[u8] = include_bytes!("../../../kernel/aac/data/stereo44.aac");
-    const STEREO44_PCM: &[u8] = include_bytes!("../../../kernel/aac/data/stereo44.pcm");
+    const STEREO44: &[u8] = include_bytes!("../../../lib/aac/data/stereo44.aac");
+    const STEREO44_PCM: &[u8] = include_bytes!("../../../lib/aac/data/stereo44.pcm");
 
     fn pcm16(b: &[u8]) -> Vec<i16> {
         b.as_chunks::<2>()
@@ -3117,12 +3117,12 @@ mod tests {
             ("adts", STEREO44, Kind::Adts),
             (
                 "moov first",
-                &include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a")[..],
+                &include_bytes!("../../../lib/aac/data/stereo44-fast.m4a")[..],
                 Kind::M4a,
             ),
             (
                 "moov last",
-                &include_bytes!("../../../kernel/aac/data/stereo44-late.m4a")[..],
+                &include_bytes!("../../../lib/aac/data/stereo44-late.m4a")[..],
                 Kind::M4a,
             ),
         ] {
@@ -3152,16 +3152,16 @@ mod tests {
     /// step past the first frame, as rp-aac's own test holds them.
     #[test]
     fn he_aac_plays_ffmpeg_s_decode() {
-        let want = pcm16(include_bytes!("../../../kernel/aac/data/he44.pcm"));
+        let want = pcm16(include_bytes!("../../../lib/aac/data/he44.pcm"));
         for (name, file, kind) in [
             (
                 "adts",
-                &include_bytes!("../../../kernel/aac/data/he44.aac")[..],
+                &include_bytes!("../../../lib/aac/data/he44.aac")[..],
                 Kind::Adts,
             ),
             (
                 "m4a",
-                &include_bytes!("../../../kernel/aac/data/he44.m4a")[..],
+                &include_bytes!("../../../lib/aac/data/he44.m4a")[..],
                 Kind::M4a,
             ),
         ] {
@@ -3188,22 +3188,22 @@ mod tests {
         for (name, file, want, bits, ch) in [
             (
                 "16-bit stereo",
-                &include_bytes!("../../../kernel/alac/data/alac16-stereo.m4a")[..],
-                &include_bytes!("../../../kernel/alac/data/alac16-stereo.pcm")[..],
+                &include_bytes!("../../../lib/alac/data/alac16-stereo.m4a")[..],
+                &include_bytes!("../../../lib/alac/data/alac16-stereo.pcm")[..],
                 16,
                 2,
             ),
             (
                 "16-bit mono with gaps",
-                &include_bytes!("../../../kernel/alac/data/alac16-mono-gaps.m4a")[..],
-                &include_bytes!("../../../kernel/alac/data/alac16-mono-gaps.pcm")[..],
+                &include_bytes!("../../../lib/alac/data/alac16-mono-gaps.m4a")[..],
+                &include_bytes!("../../../lib/alac/data/alac16-mono-gaps.pcm")[..],
                 16,
                 1,
             ),
             (
                 "24-bit stereo",
-                &include_bytes!("../../../kernel/alac/data/alac24-stereo.m4a")[..],
-                &include_bytes!("../../../kernel/alac/data/alac24-stereo.pcm")[..],
+                &include_bytes!("../../../lib/alac/data/alac24-stereo.m4a")[..],
+                &include_bytes!("../../../lib/alac/data/alac24-stereo.pcm")[..],
                 24,
                 2,
             ),
@@ -3253,7 +3253,7 @@ mod tests {
     /// packets stand alone, so the sound after is the whole song's there.
     #[test]
     fn an_alac_seek_lands_exactly() {
-        let file = &include_bytes!("../../../kernel/alac/data/alac16-stereo.m4a")[..];
+        let file = &include_bytes!("../../../lib/alac/data/alac16-stereo.m4a")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [0, 333, 500, 900] {
             let mut p = boxed();
@@ -3295,8 +3295,8 @@ mod tests {
     /// tables read as it plays.
     #[test]
     fn an_m4a_is_trimmed_gapless_by_its_edit() {
-        let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];
-        let want = pcm16(include_bytes!("../../../kernel/aac/data/long16.pcm"));
+        let file = &include_bytes!("../../../lib/aac/data/long16.m4a")[..];
+        let want = pcm16(include_bytes!("../../../lib/aac/data/long16.pcm"));
         let (got, p) = played(file, 1000, 512);
         assert_eq!(
             (p.kind(), p.source_rate(), p.rate()),
@@ -3332,14 +3332,14 @@ mod tests {
         for (name, file, want, ch) in [
             (
                 "stereo",
-                &include_bytes!("../../../kernel/vorbis/data/stereo-q3.ogg")[..],
-                &include_bytes!("../../../kernel/vorbis/data/stereo-q3.pcm")[..],
+                &include_bytes!("../../../lib/vorbis/data/stereo-q3.ogg")[..],
+                &include_bytes!("../../../lib/vorbis/data/stereo-q3.pcm")[..],
                 2,
             ),
             (
                 "mono",
-                &include_bytes!("../../../kernel/vorbis/data/clicks-mono.ogg")[..],
-                &include_bytes!("../../../kernel/vorbis/data/clicks-mono.pcm")[..],
+                &include_bytes!("../../../lib/vorbis/data/clicks-mono.ogg")[..],
+                &include_bytes!("../../../lib/vorbis/data/clicks-mono.pcm")[..],
                 1,
             ),
         ] {
@@ -3372,7 +3372,7 @@ mod tests {
     /// once, from the file's end, before the music), exactly what plays.
     #[test]
     fn an_ogg_s_length_is_its_last_page_s() {
-        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let file = &include_bytes!("../../../lib/vorbis/data/long44.ogg")[..];
         assert!(file.len() > WINDOW);
         let (got, p) = played(file, 3000, 700);
         assert_eq!(got.len(), 2 * 8 * 44_100);
@@ -3384,7 +3384,7 @@ mod tests {
 
     #[test]
     fn an_ogg_seek_lands_at_its_part() {
-        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let file = &include_bytes!("../../../lib/vorbis/data/long44.ogg")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [500, 120, 900] {
             let mut p = boxed();
@@ -3424,7 +3424,7 @@ mod tests {
 
     #[test]
     fn a_broken_ogg_ends_without_a_hang() {
-        let file = &include_bytes!("../../../kernel/vorbis/data/long44.ogg")[..];
+        let file = &include_bytes!("../../../lib/vorbis/data/long44.ogg")[..];
         let mut seed = 77u32;
         for cut in [10, 60, 4000, 30_000, file.len() - 9] {
             let (_, p) = played(&file[..cut], 1000, 300);
@@ -3475,26 +3475,26 @@ mod tests {
         for (name, file, want, ch) in [
             (
                 "stereo",
-                &include_bytes!("../../../kernel/opus/data/celt20-music-128k.opus")[..],
-                &include_bytes!("../../../kernel/opus/data/celt20-music-128k.pcm")[..],
+                &include_bytes!("../../../lib/opus/data/celt20-music-128k.opus")[..],
+                &include_bytes!("../../../lib/opus/data/celt20-music-128k.pcm")[..],
                 2,
             ),
             (
                 "mono",
-                &include_bytes!("../../../kernel/opus/data/celt10-clicks-mono.opus")[..],
-                &include_bytes!("../../../kernel/opus/data/celt10-clicks-mono.pcm")[..],
+                &include_bytes!("../../../lib/opus/data/celt10-clicks-mono.opus")[..],
+                &include_bytes!("../../../lib/opus/data/celt10-clicks-mono.pcm")[..],
                 1,
             ),
             (
                 "SILK stereo, 60 ms",
-                &include_bytes!("../../../kernel/opus/data/silk-wb-stereo-60ms.opus")[..],
-                &include_bytes!("../../../kernel/opus/data/silk-wb-stereo-60ms.pcm")[..],
+                &include_bytes!("../../../lib/opus/data/silk-wb-stereo-60ms.opus")[..],
+                &include_bytes!("../../../lib/opus/data/silk-wb-stereo-60ms.pcm")[..],
                 2,
             ),
             (
                 "hybrid and CELT",
-                &include_bytes!("../../../kernel/opus/data/audio-clicks-60ms.opus")[..],
-                &include_bytes!("../../../kernel/opus/data/audio-clicks-60ms.pcm")[..],
+                &include_bytes!("../../../lib/opus/data/audio-clicks-60ms.opus")[..],
+                &include_bytes!("../../../lib/opus/data/audio-clicks-60ms.pcm")[..],
                 1,
             ),
         ] {
@@ -3523,7 +3523,7 @@ mod tests {
     /// less the pre-skip, and its bit rate from the file over that.
     #[test]
     fn an_opus_length_is_its_last_page_s() {
-        let file = &include_bytes!("../../../kernel/opus/data/long48.opus")[..];
+        let file = &include_bytes!("../../../lib/opus/data/long48.opus")[..];
         assert!(file.len() > WINDOW);
         let (got, p) = played(file, 3000, 700);
         assert_eq!(p.secs(), 8);
@@ -3542,7 +3542,7 @@ mod tests {
     /// (correlation over 0.995), not each sample.
     #[test]
     fn an_opus_seek_lands_at_its_part() {
-        let file = &include_bytes!("../../../kernel/opus/data/long48.opus")[..];
+        let file = &include_bytes!("../../../lib/opus/data/long48.opus")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         for part in [500, 120, 900] {
             let mut p = boxed();
@@ -3599,7 +3599,7 @@ mod tests {
 
     #[test]
     fn an_m4a_seek_lands_at_its_part() {
-        let file = &include_bytes!("../../../kernel/aac/data/long16.m4a")[..];
+        let file = &include_bytes!("../../../lib/aac/data/long16.m4a")[..];
         let (whole_song, _) = played(file, 4096, 1024);
         let mut p = boxed();
         p.open(file.len() as u64);
@@ -3648,7 +3648,7 @@ mod tests {
     /// a table's count lying, junk boxes.
     #[test]
     fn a_broken_m4a_ends_without_a_hang() {
-        let src = &include_bytes!("../../../kernel/aac/data/stereo44-fast.m4a")[..];
+        let src = &include_bytes!("../../../lib/aac/data/stereo44-fast.m4a")[..];
         for cut in (0..src.len()).step_by(97) {
             let _ = played(&src[..cut], 512, 256);
         }

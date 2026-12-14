@@ -1098,14 +1098,14 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "LZ4 accepts a match reaching before the output",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "        if offset == 0 || offset > o {",
         to: "        if offset == 0 {",
         check: Check::Host(&["-p", "rp-lz4"]),
     },
     Mutant {
         name: "constant-time compare ignores length",
-        file: "kernel/crypto/src/lib.rs",
+        file: "lib/crypto/src/lib.rs",
         from: "    if a.len() != b.len() {\n        return false;\n    }\n    let diff",
         to: "    let diff",
         check: Check::Host(&["-p", "rp-crypto", "tags_compare_whole"]),
@@ -3075,28 +3075,28 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "lz4: a match before the start of the output taken (the slow path)",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "if offset == 0 || offset > o {",
         to: "if offset == 0 {",
         check: Check::Host(&["-p", "rp-lz4", "rejects_hostile_blocks"]),
     },
     Mutant {
         name: "lz4: a match before the start of the output taken (the fast path)",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "if offset == 0 || offset > o2 {",
         to: "if offset == 0 {",
         check: Check::Host(&["-p", "rp-lz4", "hostile_input_never_panics"]),
     },
     Mutant {
         name: "lz4: a match running past the output's end taken",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "        if end > dst.len() {\n            return Err(Error::Overflow);\n        }\n        copy_match",
         to: "        copy_match",
         check: Check::Host(&["-p", "rp-lz4", "rejects_hostile_blocks"]),
     },
     Mutant {
         name: "lz4: the fast path's room check short of its largest sequence",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "o + 14 + 18 <= dst.len()",
         to: "o + 14 <= dst.len()",
         check: Check::Host(&["-p", "rp-lz4", "hostile_input_never_panics"]),
@@ -4105,7 +4105,7 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "lz4: a kept table's candidate taken without checking it lies before the position",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "if cand < i && i - cand <= 0xFFFF && read32(src, cand) == v {",
         to: "if i.wrapping_sub(cand) <= 0xFFFF && read32(src, cand) == v {",
         check: Check::Host(&[
@@ -4116,7 +4116,7 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "lz4: the hash back on the 32-bit multiplier (the XScale's long multiply)",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "    None => 0x04F1_BBCD,",
         to: "    None => 0x9E37_79B1,",
         check: Check::Host(&[
@@ -4127,7 +4127,7 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "lz4: the compress loop inlined back into its caller's 8 KiB frame",
-        file: "kernel/lz4/src/lib.rs",
+        file: "lib/lz4/src/lib.rs",
         from: "#[inline(never)]
 fn compress_k<const K: u32>(",
         to: "fn compress_k<const K: u32>(",

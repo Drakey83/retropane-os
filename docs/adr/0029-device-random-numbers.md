@@ -38,7 +38,7 @@ The plan, in one line each:
 
 - docs/security.md principle 4: "a real random-number source seeded from
   hardware noise before any key is made". Not built: `rp-crypto`
-  (`kernel/crypto`) has SHA-256, HMAC-SHA256 and a constant-time compare,
+  (`lib/crypto`) has SHA-256, HMAC-SHA256 and a constant-time compare,
   and nothing else; no entropy code exists anywhere (checked on 49061cb).
 - ADR-0017: no hardware RNG is documented for the PXA27x. The loader's
   pairing got around it by using a key the PC made. The device link can't:

@@ -41,7 +41,7 @@ rp-usb-mtp = { path = "../drivers/usb-mtp" }
 rp-fat = { path = "../kernel/fat", features = ["std"] }
 rp-hal-x51v = { path = "../hal/x51v" }
 rp-hal-api = { path = "../hal/api" }
-rp-crypto = { path = "../kernel/crypto" }
+rp-crypto = { path = "../lib/crypto" }
 # the bonded keyboard's sealed bond on the OS's card (emu-today-bt, R667)
 rp-bt = { path = "../services/bt" }
 rp-wlan = { path = "../services/wlan", features = ["authenticator"] }
@@ -50,8 +50,8 @@ rp-kernel-pe = { path = "../kernel/pe" }
 rp-kernel-trace = { path = "../kernel/trace" }
 rp-hal-pxa27x = { path = "../hal/pxa27x" }
 rp-port = { path = "../ports/sys" }
-rp-lz4 = { path = "../kernel/lz4" }
-rp-inflate = { path = "../kernel/inflate", features = ["pack"] }
+rp-lz4 = { path = "../lib/lz4" }
+rp-inflate = { path = "../lib/inflate", features = ["pack"] }
 rp-kernel-mm = { path = "../kernel/mm" }
 
 [lints]

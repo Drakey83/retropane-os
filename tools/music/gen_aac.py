@@ -16,7 +16,7 @@ MP3's). Nothing is taken on trust:
   1024 (long windows) or 128 (short), and each is matched to its rates by
   its band count;
 - the decode is proven end to end against FFmpeg's own decoder on our own
-  encoded tones (kernel/aac/src/tests.rs, tools/music/check_aac.py).
+  encoded tones (lib/aac/src/tests.rs, tools/music/check_aac.py).
 
 Then what the XScale decodes from (rule 0: computed offline): per codebook
 a first-level lookup of 8 bits and sub-tables below it, so a code word is
@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "kernel" / "aac" / "src" / "tables.rs"
+OUT = ROOT / "lib" / "aac" / "src" / "tables.rs"
 FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe"
 
 # Each spectral codebook: entries, dimensions, unsigned, largest value.

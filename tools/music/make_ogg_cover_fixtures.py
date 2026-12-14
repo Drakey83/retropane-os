@@ -24,8 +24,8 @@ FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Micr
 
 # source, output, header packets before the audio
 SONGS = [
-    (ROOT / "kernel/vorbis/data/stereo-q3.ogg", ROOT / "kernel/vorbis/data/cover.ogg", 3),
-    (ROOT / "kernel/opus/data/celt20-tones-24k.opus", ROOT / "kernel/opus/data/cover.opus", 2),
+    (ROOT / "lib/vorbis/data/stereo-q3.ogg", ROOT / "lib/vorbis/data/cover.ogg", 3),
+    (ROOT / "lib/opus/data/celt20-tones-24k.opus", ROOT / "lib/opus/data/cover.opus", 2),
 ]
 
 

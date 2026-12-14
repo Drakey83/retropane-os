@@ -10,24 +10,24 @@ publish.workspace = true
 # the music player's decoders (codecs.rs: their PCM's hashes are pinned
 # by the host test, so it builds on the PC too)
 [dependencies]
-rp-aac = { path = "../../kernel/aac" }
-rp-vorbis = { path = "../../kernel/vorbis" }
-rp-opus = { path = "../../kernel/opus" }
-rp-flac = { path = "../../kernel/flac" }
+rp-aac = { path = "../../lib/aac" }
+rp-vorbis = { path = "../../lib/vorbis" }
+rp-opus = { path = "../../lib/opus" }
+rp-flac = { path = "../../lib/flac" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-kernel-mm = { path = "../../kernel/mm" }
-rp-lz4 = { path = "../../kernel/lz4" }
-rp-crypto = { path = "../../kernel/crypto" }
+rp-lz4 = { path = "../../lib/lz4" }
+rp-crypto = { path = "../../lib/crypto" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-api = { path = "../../hal/api" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
 rp-vram-map = { path = "../../drivers/vram-map" }
-rp-mp3 = { path = "../../kernel/mp3" }
+rp-mp3 = { path = "../../lib/mp3" }
 
 [lints]
 workspace = true

@@ -525,7 +525,7 @@ on the host or in the emulator first.
 ## Eighth tier (added 2026-10-12, same rules)
 
 30. **SHA-256 for what the loader receives**: **done (emulator).**
-    `rp-crypto` (`kernel/crypto`): SHA-256 from FIPS 180-4, no unsafe, no
+    `rp-crypto` (`lib/crypto`): SHA-256 from FIPS 180-4, no unsafe, no
     allocation, a 16-word message schedule ring; the published vectors
     (empty, "abc", both multi-block messages, a million "a") and any split
     of the input give the same digest. The loader acknowledges an image
@@ -859,7 +859,7 @@ on the host or in the emulator first.
     the host restarts it without touching the kernel or other hosts.
     **Done (emulator), 2026-10-13; kernel budget waiting for the owner.**
     Owner's choices: compiled Rust (not assembly); sizes shown before any
-    budget raise. `services/display-host` (rp-display-host) runs the real
+    budget raise. `images/display-host` (rp-display-host) runs the real
     `rp-drv-pxa-pwm` driver in a user process: 1.2 KB of code, a 2 KB PE
     file built by `cargo xtask` (`userimg.rs`, ELF to PE) and embedded in
     the test kernel. PWM0's page is mapped into it uncached by the board's

@@ -1486,7 +1486,7 @@ impl Decoder {
 }
 
 /// A second of stereo at 128 kbit/s made by LAME from our own test
-/// signal (`kernel/mp3/data`), and its PCM's FNV-1a hash: the device
+/// signal (`lib/mp3/data`), and its PCM's FNV-1a hash: the device
 /// benchmark's check (an integer decoder gives the X51v the PC's bits).
 pub mod vector {
     /// The file.

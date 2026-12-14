@@ -2,7 +2,7 @@
 
 Our own tones, encoded by the installed FFmpeg's libopus into Ogg, and
 decoded by libopus itself (FFmpeg's `-c:a libopus` decoder) into 16-bit PCM
-at 48 kHz: the independent decoder kernel/opus/src/tests.rs proves ours
+at 48 kHz: the independent decoder lib/opus/src/tests.rs proves ours
 against. Each is short and made to call on a part of the codec: every CELT
 frame size (2.5 to 20 ms; "lowdelay" keeps libopus to CELT), mono and
 stereo, high and low rates (low ones bring intensity and dual stereo, the
@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "kernel" / "opus" / "data"
+OUT = ROOT / "lib" / "opus" / "data"
 FFMPEG = Path.home() / "AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe"
 
 TONES = "sine=f=440:d=0.6,aformat=channel_layouts=mono[a];sine=f=660:d=0.6[b];[a][b]amerge=inputs=2"

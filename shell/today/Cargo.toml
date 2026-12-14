@@ -31,7 +31,7 @@ rp-gfx = { path = "../../drivers/gfx" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }
 rp-mbx-render = { path = "../../drivers/mbx-render" }
 rp-drv-blit2d = { path = "../../drivers/blit2d" }
-rp-inflate = { path = "../../kernel/inflate" }
+rp-inflate = { path = "../../lib/inflate" }
 # The radar map kept on the card (R184 step 3, `kept`): also on the host,
 # where its tests write and read a card image.
 rp-fat = { path = "../../kernel/fat" }
@@ -46,21 +46,21 @@ rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-battmeter = { path = "../../drivers/battmeter" }
 # The music player's decoder (R708): the engine is tested on the PC too,
 # so every target has it.
-rp-mp3 = { path = "../../kernel/mp3" }
+rp-mp3 = { path = "../../lib/mp3" }
 # FLAC for the music player (R758): our own, beside the MP3 decoder.
-rp-alac = { path = "../../kernel/alac" }
-rp-flac = { path = "../../kernel/flac" }
+rp-alac = { path = "../../lib/alac" }
+rp-flac = { path = "../../lib/flac" }
 # AAC for the music player (R758): M4A and ADTS, our own.
-rp-aac = { path = "../../kernel/aac" }
-rp-vorbis = { path = "../../kernel/vorbis" }
-rp-opus = { path = "../../kernel/opus" }
+rp-aac = { path = "../../lib/aac" }
+rp-vorbis = { path = "../../lib/vorbis" }
+rp-opus = { path = "../../lib/opus" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }
-rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [dev-dependencies]
-rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
 
@@ -93,7 +93,7 @@ rp-devdb = { path = "../../services/devdb" }
 rp-hid = { path = "../../services/hid" }
 # ADR-0029's generator for pairing (a keyboard's PIN, the device key, each
 # bond file's nonce), seeded from source A on first need
-rp-crypto = { path = "../../kernel/crypto" }
+rp-crypto = { path = "../../lib/crypto" }
 rp-wifi-x51v = { path = "../../services/wifi-x51v" }
 # The OS's Wi-Fi (ADR-0041 S3, R681): the session and the chip
 rp-wifi = { path = "../../services/wifi" }
