@@ -491,3 +491,16 @@ fn ms_stores_the_number_shown_replacing_what_memory_held() {
     let (t, n) = c.targets();
     assert!(t[..n].contains(&Calculator::key_rect(top, 0, 4, 5)));
 }
+
+#[test]
+fn settings_your_apps_opens_the_calculator_on_its_settings_page() {
+    // R775 (full-screen-apps.md F6).
+    let cx = ctx();
+    let mut c = opened(19_723);
+    c.show_settings();
+    assert_eq!(c.page, Some(menu::Pick::Settings));
+    let mut f = Box::new(rp_app::Frame::new());
+    c.draw(&mut f, &cx);
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(c.page, None);
+}

@@ -2060,6 +2060,16 @@ pub fn opened_in(slot: &mut core::mem::MaybeUninit<Tasks>, _today: i32) -> &mut 
     Tasks::new_in(slot, &FIRST_LISTS)
 }
 
+impl Tasks {
+    /// Straight to the settings page (Settings' YOUR APPS opened it:
+    /// [`rp_app::INTENT_SETTINGS`], R775); Back leaves it for the app.
+    pub fn show_settings(&mut self) {
+        self.set_focus = None;
+        self.page = Some(menu::Pick::Settings);
+    }
+
+}
+
 impl Program for Tasks {
     fn accent(&self) -> Option<rp_app::Argb> {
         Some(rp_app::kit::tint::TASKS)

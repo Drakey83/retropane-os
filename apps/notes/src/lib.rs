@@ -3402,7 +3402,21 @@ pub fn opened_for(today: i32, intent: u8) -> Notes {
 pub fn opened_in(slot: &mut core::mem::MaybeUninit<Notes>, _today: i32, intent: u8) -> &mut Notes {
     let n = Notes::new_in(slot);
     n.start_new = intent == rp_app::INTENT_NEW;
+    // Settings' YOUR APPS: straight to its settings page (R775)
+    if intent == rp_app::INTENT_SETTINGS {
+        n.show_settings();
+    }
     n
+}
+
+impl Notes {
+    /// Straight to the settings page (Settings' YOUR APPS opened it:
+    /// [`rp_app::INTENT_SETTINGS`], R775); Back leaves it for the app.
+    pub fn show_settings(&mut self) {
+        self.set_focus = None;
+        self.page = Some(menu::Pick::Settings);
+    }
+
 }
 
 impl Program for Notes {

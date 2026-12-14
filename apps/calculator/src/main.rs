@@ -17,9 +17,16 @@ mod program {
             return;
         }
         static SLOT: AppSlot<rp_app_calculator::Calculator> = AppSlot::new();
-        let today = o.today;
+        let (today, intent) = (o.today, o.intent);
         o.program = SLOT
-            .put_with(|| rp_app_calculator::opened(today))
+            .put_with(|| {
+                let mut a = rp_app_calculator::opened(today);
+                // Settings' YOUR APPS: straight to its settings page (R775).
+                if intent == rp_app::INTENT_SETTINGS {
+                    a.show_settings();
+                }
+                a
+            })
             .map(|p| p as &mut dyn rp_app::Program);
     }
 

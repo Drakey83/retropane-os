@@ -1334,3 +1334,16 @@ fn tasks_are_imported_from_the_cards_list_and_exported_whole_in_pieces() {
         b"Saved in Documents\\RetroPane on your PC"
     );
 }
+
+#[test]
+fn settings_your_apps_opens_tasks_on_its_settings_page() {
+    // R775 (full-screen-apps.md F6).
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show_settings();
+    assert_eq!(t.page, Some(menu::Pick::Settings));
+    draw(&mut t, &cx);
+    t.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(t.page, None);
+}

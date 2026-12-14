@@ -1312,3 +1312,17 @@ fn no_apps_band_draws_over_the_title_bar() {
         assert_eq!(f.clip_now(), clip.unwrap_or(rp_draw::NO_CLIP));
     }
 }
+
+#[test]
+fn settings_your_apps_opens_notes_on_its_settings_page() {
+    // R775 (full-screen-apps.md F6): Settings > YOUR APPS opens Notes
+    // straight on its settings page; Back leaves it for the notes.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut slot = Box::new(core::mem::MaybeUninit::<Notes>::uninit());
+    let n = opened_in(&mut slot, 19_723, rp_app::INTENT_SETTINGS);
+    assert_eq!(n.page, Some(rp_app::menu::Pick::Settings));
+    draw(n, &cx);
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(n.page, None);
+}

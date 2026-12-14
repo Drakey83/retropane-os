@@ -54,11 +54,11 @@ added there first, then listed here.
 |---|---|---|---|---|---|
 | Calendar | yes | yes | yes | yes | |
 | Contacts | yes | yes | yes | yes | |
-| Notes | yes | yes | yes | **no** | its settings to list |
-| Tasks | yes | yes | yes | **no** | its settings to list |
-| Calculator | yes | yes | yes | **no** | its settings to list |
+| Notes | yes | yes | yes | yes (R775) | |
+| Tasks | yes | yes | yes | yes (R775) | |
+| Calculator | yes | yes | yes | yes (R775) | |
 | Weather | in the shell | its own sky (the owner's) | yes | yes | Reveal, not Depth (ROADMAP O11e) |
-| Music | yes | yes (alone, `over_wallpaper` false; the ring's page stays over the wallpaper as a card) | yes | **no** | Settings > YOUR APPS needs Music |
+| Music | yes | yes (alone, `over_wallpaper` false; the ring's page stays over the wallpaper as a card) | yes | yes (R775) | |
 
 ## 4. Making it impossible to drift (the build checks it)
 

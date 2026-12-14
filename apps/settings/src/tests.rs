@@ -864,6 +864,11 @@ fn your_apps_open_each_app_s_own_settings() {
         (&b"Weather"[..], Place::WeatherSettings),
         (b"Calendar", Place::AppSettings(0)),
         (b"Contacts", Place::AppSettings(1)),
+        // R775: every app with settings (full-screen-apps.md F6)
+        (b"Tasks", Place::AppSettings(2)),
+        (b"Notes", Place::AppSettings(3)),
+        (b"Calculator", Place::AppSettings(4)),
+        (b"Music", Place::AppSettings(8)),
     ] {
         assert_eq!(
             tap_hit(&mut s, Hit::Applet(at(name))),
