@@ -344,7 +344,9 @@ impl<const N: usize> Text<N> {
     /// The bytes.
     #[must_use]
     pub fn get(&self) -> &[u8] {
-        &self.b[..self.n]
+        // checked, not trusted: a `Text` crosses between a program and the
+        // shell (as `Name`, os-0030's crash)
+        &self.b[..self.n.min(N)]
     }
 
     /// Nothing in it.

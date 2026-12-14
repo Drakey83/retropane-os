@@ -93,10 +93,14 @@ impl Name {
         Self { b, n: n as u8 }
     }
 
-    /// The bytes.
+    /// The bytes. The length is checked here, not trusted: a `Name`
+    /// crosses from a program's image to the shell, and a program built
+    /// before a change to this type hands over another layout (os-0030's
+    /// crash: an old Settings app's 87 in a 24-byte name panicked the
+    /// shell). A bad length gives the whole buffer, never a panic.
     #[must_use]
     pub fn get(&self) -> &[u8] {
-        &self.b[..usize::from(self.n)]
+        &self.b[..usize::from(self.n).min(self.b.len())]
     }
 }
 
@@ -845,6 +849,16 @@ pub enum Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// os-0030's crash: a name handed over by a program built with
+    /// another layout has a length past its buffer; it reads as the whole
+    /// buffer, never a panic.
+    #[test]
+    fn a_name_s_bad_length_never_panics() {
+        let bad = Name { b: [b'x'; 24], n: 87 };
+        assert_eq!(bad.get().len(), 24);
+        assert_eq!(Name::of(b"Settings").get(), b"Settings");
+    }
 
     /// R665: Today's cards toggle (never the last one off), move with
     /// their switches, keep through their record, and a damaged or
