@@ -1066,9 +1066,6 @@ pub const MAX_DIRTY: usize = 8;
 // The `audit` feature: who pushed each command, by frame.
 #[cfg(feature = "audit")]
 std::thread_local! {
-    static AUDIT_BY: core::cell::RefCell<
-        std::collections::HashMap<usize, std::vec::Vec<&'static core::panic::Location<'static>>>,
-    > = core::cell::RefCell::new(std::collections::HashMap::new());
     static AUDIT_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
@@ -1091,13 +1088,11 @@ impl Drop for Frame {
             return;
         }
         if let Some((i, r, under)) = self.fill_over_drawn_at() {
-            let key = core::ptr::from_ref(self) as usize;
-            let by = AUDIT_BY.with(|m| {
-                m.borrow_mut()
-                    .remove(&key)
-                    .and_then(|v| v.get(i).map(|l| std::format!("{l}")))
-                    .unwrap_or_default()
-            });
+            let by = self
+                .by
+                .get(i)
+                .map(|l| std::format!("{l}"))
+                .unwrap_or_default();
             // the class is the apps' and the shell's drawing: a driver's
             // test of the renderer's own rules (synthetic scenes) is not it,
             // nor a frame whose pushes went unrecorded
@@ -1121,9 +1116,25 @@ impl Drop for Frame {
     }
 }
 
+/// [`Frame`]'s callers of each push: the `audit` feature's, nothing without it.
+#[cfg(feature = "audit")]
+type Callers = std::vec::Vec<&'static core::panic::Location<'static>>;
+#[cfg(not(feature = "audit"))]
+type Callers = ();
+#[cfg(feature = "audit")]
+const NO_CALLERS: Callers = std::vec::Vec::new();
+#[cfg(not(feature = "audit"))]
+const NO_CALLERS: Callers = ();
+
 /// One frame: what changed on screen, and the whole scene to draw there.
 pub struct Frame {
     cmds: [Option<Cmd>; MAX_CMDS],
+    /// Who pushed each command (the `audit` feature's test runs): kept in
+    /// the frame, so it moves with the commands. A table by the frame's
+    /// address lost it when a drawn frame moved, and a later frame at that
+    /// address read another frame's callers (a fill blamed on the wrong
+    /// line, only when two tests' boxes met at one address).
+    by: Callers,
     n: usize,
     text: [u8; MAX_TEXT],
     tn: usize,
@@ -1153,6 +1164,7 @@ impl Frame {
     pub const fn new() -> Self {
         Self {
             cmds: [None; MAX_CMDS],
+            by: NO_CALLERS,
             n: 0,
             text: [0; MAX_TEXT],
             tn: 0,
@@ -1173,6 +1185,7 @@ impl Frame {
     pub fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(slot, Frame {
             cmds: @each None,
+            by: NO_CALLERS,
             n: 0,
             text: @each 0,
             tn: 0,
@@ -1379,17 +1392,8 @@ impl Frame {
     pub fn push(&mut self, c: Cmd) {
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
-            let (key, n, at) = (
-                core::ptr::from_ref(self) as usize,
-                self.n,
-                core::panic::Location::caller(),
-            );
-            AUDIT_BY.with(|m| {
-                let mut m = m.borrow_mut();
-                let v = m.entry(key).or_default();
-                v.truncate(n);
-                v.push(at);
-            });
+            self.by.truncate(self.n);
+            self.by.push(core::panic::Location::caller());
         }
         match self.cmds.get_mut(self.n) {
             Some(slot) => {
