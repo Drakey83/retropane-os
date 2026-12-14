@@ -71,6 +71,55 @@ deadline needs:
    deadlines in the card log; a missed sound deadline is a FAIL line, the
    same as a slow movement.
 
+## Apps: warm, frozen, saved (the owner 2026-12-13: "cleverly only loading the last 2 ran apps or something, look on line and see how other low ram modern os's handle it")
+
+**What the low-memory systems do (findings, 2026-12-13):**
+
+| System | Its RAM | How apps are kept |
+|---|---|---|
+| Windows Phone 7.5 | 256-512 MB | Up to five apps in the back stack; the last ones kept in memory with their threads suspended ("fast app switching"), older ones *tombstoned* (their state saved, the process gone) and restored on return; each app capped at 90 MB, smaller apps kept alive longer |
+| Android Go | 512 MB-1 GB | Recent apps kept cached; `lmkd` kills the least important under memory pressure (`ro.config.low_ram`); zRAM compresses memory in RAM as swap |
+| KaiOS (Firefox OS) | 256-512 MB | zRAM compression; a killer daemon; apps killed under pressure stay in the card view and are revived from their saved state when picked |
+| Palm webOS | 256 MB | Every card a live app, as a PC: rich, but memory ran out; a flick up killed the app |
+| iOS | | Apps suspended, then killed by the system under pressure; state restoration and a snapshot picture make a killed app look as it was |
+
+**What's different here:** our apps are tiny. Each app's program is
+90-250 KB (Calculator 89,600 B, Music 252,416 B) and its state a few to
+tens of KB, against Windows Phone's 90 MB per app. 64 MB holds many of
+ours at once. So the question isn't "which two apps can we afford" but
+"how do we keep every recent app instant without ever risking the
+foreground's or the services' memory".
+
+**Ours: three tiers, chosen by a memory budget, not a count:**
+
+1. **Warm** (Windows Phone's fast switching): the last apps used stay
+   loaded with their state, their threads asleep, waking nothing. A
+   switch back is instant: no card read, no rebuild. Kept by recency
+   inside a warm pool (a budget, about 4 MB to start: ten or more of
+   today's apps), each app's real size known from its program file.
+2. **Frozen** (zRAM's idea, done per app): an app pushed out of the warm
+   pool has only its *changed* memory (its state and buffers, not its
+   code) compressed with our LZ4 (`kernel/lz4`) into a frozen pool; its
+   code is read again from the card when it returns. Back in tens of
+   milliseconds instead of a cold start, at a fraction of its size.
+3. **Saved** (tombstoning, which every app here already does): the app's
+   state written as it is today (app-scope.md) and its last picture kept
+   for the task switcher (iOS's snapshot), so even a cold return looks
+   and lands exactly where it was.
+
+Plus:
+
+- **Pressure goes down the tiers, never up into the foreground or the
+  services:** the foreground app, the shell and the services (music,
+  Bluetooth, the radio) have reserved memory; when a pool fills, the
+  least recent app moves down a tier. Nothing is killed at random
+  (Android's lmkd) and nothing is ever lost (every tier can come back).
+- **Prediction:** the background worker loads the app you're most likely
+  to open next while idle (Music while the Music page shows, the app
+  behind a card your finger rests on), so a first open is warm too.
+- **Measured:** every switch logs its tier and time; the task switcher
+  shows the warm ones live.
+
 ## Steps
 
 | Step | What | Proves itself by |
@@ -79,7 +128,7 @@ deadline needs:
 | M2 | The card server: one owner, the deadline queue, the prefetch moved into it | Song details and app loads never delay sound or a frame; card reads logged by class |
 | M3 | The background worker with the frame's cut-off: song details, covers, page pictures, app loading moved off the frame | The motion verdict passing (R777): no movement under 60 under the finger |
 | M4 | The radios' threads | Bluetooth sound unbroken through app loads (R765) |
-| M5 | Services behind any app; a second live app priced | The music and the radio keep playing through every app and screen |
+| M5 | Services behind any app; apps kept warm, frozen or saved by the budget above, with prediction | The music and the radio keep playing through every app; a switch back to a recent app logged under one frame |
 
 Each step names ADR-0010 (the threads) and ADR-0007 (the interrupts) in
 its commits; the kernel's rules aren't changed, only used by the shell.
