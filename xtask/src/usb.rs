@@ -1094,6 +1094,9 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     if what == "rp-today" {
         icon_packs(root)?;
     }
+    if !force {
+        card_matches_kit(root, what)?;
+    }
     let (payload, frame, frames) = image_frame(root, what)?;
     // rp-today asks the dock's relay for its forecast, places, Tempest and
     // the default icon pack: the relay runs alongside the load, in this
@@ -1636,6 +1639,81 @@ pub fn check_digest(theirs: &str, sent: &[u8], what: &str) -> Result<(), String>
 
 /// Sends a command to the resident loader (`drive rw` / `drive ro`) and
 /// prints its reply.
+/// An OS image (`target/os/...bin`) goes to the X51v only when the card
+/// holds that build's own files (R774: kit os-0030 was loaded with its apps
+/// never copied to the card, so the new shell ran the card's old apps: the
+/// Music app refused as another layout, an old Settings app crashed the
+/// shell, and a whole test was lost). The card's kit manifest (every file's
+/// SHA-256, written by `os-build --stage` after the files are compared) is
+/// hashed by the loader on the device (21 ms, no data over USB) and must
+/// equal this build's. Anything else is refused, naming the step to run.
+fn card_matches_kit(root: &Path, what: &str) -> Result<(), String> {
+    let p = Path::new(what);
+    let os_image = p.extension().is_some_and(|e| e == "bin")
+        && p.components().any(|c| c.as_os_str() == "os")
+        && p.components().any(|c| c.as_os_str() == "target");
+    if !os_image {
+        return Ok(());
+    }
+    let local = root.join("target/os/card/RetroPane/os/manifest.txt");
+    let bytes = std::fs::read(&local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let want =
+        String::from_utf8_lossy(&rp_crypto::hex(&rp_crypto::Sha256::digest(&bytes))).into_owned();
+    let unstaged = "run `cargo xtask os-build --stage <card drive>` first (drive mode), then load";
+    let reply = command_reply(root, "hash RetroPane/os/manifest.txt")
+        .map_err(|e| format!("the card's kit couldn't be checked ({e}): {unstaged}"))?;
+    let got = reply
+        .split_whitespace()
+        .skip_while(|w| *w != "sha256")
+        .nth(1)
+        .unwrap_or("");
+    if got.eq_ignore_ascii_case(&want) {
+        // Every app's file hashed on the device too: a copy in drive mode
+        // can be lost under a manifest that arrived (R411's lost writes).
+        let text = String::from_utf8_lossy(&bytes);
+        let mut apps = 0;
+        for line in text.lines().skip(1) {
+            let mut w = line.split_whitespace();
+            let (Some(sha), Some(size), Some(path)) = (w.next(), w.next(), w.next()) else {
+                continue;
+            };
+            if !path.starts_with("AP") || size == "0" {
+                continue;
+            }
+            let r = command_reply(root, &format!("hash {path}"))
+                .map_err(|e| format!("{path} couldn't be checked on the card ({e}): {unstaged}"))?;
+            let on_card = r
+                .split_whitespace()
+                .skip_while(|w| *w != "sha256")
+                .nth(1)
+                .unwrap_or("");
+            if !on_card.eq_ignore_ascii_case(sha) {
+                return Err(format!(
+                    "{path} on the card isn't this kit's (the card's {}, the kit's {}): {unstaged}",
+                    if on_card.is_empty() {
+                        "missing"
+                    } else {
+                        on_card
+                    },
+                    &sha[..12]
+                ));
+            }
+            apps += 1;
+        }
+        eprintln!(
+            "    the card holds this kit's files: its manifest {} and all {apps} app files, hashed on the X51v",
+            &want[..12]
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "the card holds another build's files (its manifest {}, this kit's {}): {unstaged}",
+            if got.is_empty() { "missing" } else { got },
+            &want[..12]
+        ))
+    }
+}
+
 pub fn command(root: &Path, command: &str) -> Result<(), String> {
     let detail = command_reply(root, command)?;
     eprintln!("    {detail}");
