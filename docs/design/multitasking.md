@@ -107,6 +107,32 @@ into the loop. Ours, Linux's PREEMPT model on our terms:
   as `boot/kernel`), the sound thread's sized by the stack check
   (`xtask stacks`) like the loop's.
 
+## M1b-2: the sound thread, how it's built (planned 2026-12-13)
+
+- **One scheduler for the OS**, the kernel's (`kernel/os` `target/game.rs`
+  `SCHED`, Game Mode's today): made at the shell's start, not at a game's
+  (`prepare` split: the shell's thread, the idle thread and the hooks at
+  boot; a game's threads added and taken back per game as now). The shell
+  then always runs as thread 1 (`SHELL_PRIORITY`), the sound thread above
+  it, the idle thread at the bottom; Game Mode keeps its own rules
+  (kernel-mode preemption off while a game's system calls run).
+- **`rp_kernel_os::thread::spawn(priority, entry, stack)`** for the shell,
+  stacks from the kernel's pages (4 KiB chunks, sized by `xtask stacks`).
+- **The loop's sleeps go through the scheduler** (`sleep_until` as a
+  scheduler wait), so the sound thread runs whenever the loop sleeps and
+  cuts in whenever it doesn't (M1a).
+- **The sound thread owns the speaker's refill**: woken by the I2S DMA's
+  part interrupt (ADR-0007: masked, signalled, served by its owner) or a
+  timer at the part's end, it fills the parts the engine left from the
+  player, the player fed only from the song cache (M1b-1). The loop keeps
+  the library, the queue and the controls and sends words ("play n",
+  "pause", "seek", "level") through a `Global` mailbox; the player state
+  moves behind a scheduler mutex (priority inheritance, ADR-0010), never
+  an interrupt mask (USB and Bluetooth keep their interrupts).
+- **Proven by**: an emulator check where the loop is made to block 2 s
+  (a long card read) during play and the speaker's longest gap stays
+  under one part (93 ms); then os-0031's card log on the X51v.
+
 ## Apps: warm, frozen, saved (the owner 2026-12-13: "cleverly only loading the last 2 ran apps or something, look on line and see how other low ram modern os's handle it")
 
 **What the low-memory systems do (findings, 2026-12-13):**
