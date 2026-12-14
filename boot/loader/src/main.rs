@@ -1726,14 +1726,14 @@ mod image {
         let (mut vol, _) = mount_path(lun, cf, OS_MANIFEST).ok()?;
         let mut got = 0usize;
         let mut over = false;
-        let read = vol.read_range(OS_MANIFEST, 0, u64::MAX, scratch, &mut |piece| match tail
-            .get_mut(got..got + piece.len())
-        {
-            Some(t) => {
-                t.copy_from_slice(piece);
-                got += piece.len();
-            }
-            None => over = true,
+        // The part of each piece that fits (a piece is up to the read
+        // scratch, 32 KB: a whole long manifest in one, the emulator found
+        // 2026-12-13), the rest marked cut.
+        let read = vol.read_range(OS_MANIFEST, 0, u64::MAX, scratch, &mut |piece| {
+            let n = piece.len().min(tail.len() - got);
+            tail[got..got + n].copy_from_slice(&piece[..n]);
+            got += n;
+            over |= n < piece.len();
         });
         if read.is_err() {
             // No OS build on this card: the loader as always, nothing said.
