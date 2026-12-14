@@ -92,8 +92,15 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// never opened (kit os-0030's emulator check); the slots are the RAM
 /// pool's (two: 512 KB more of its ~34 MB unused), and the build now
 /// refuses any program that doesn't load in it (`xtask` `package_all`).
-/// Splitting Music out of Pages (each program its own) is R780.
-pub const SLOT: usize = 512 * 1024;
+/// 512 -> 320 KiB on 2026-12-14 (R780, Claude's call, the same
+/// delegation): each of the two programs built from the pages' crate now
+/// drops the other's half at compile time (`rp-app-home`'s `only-ring` and
+/// `only-music`): the ring's program 231 -> 154 KB of code, Music's 231 ->
+/// 169 KB, laid out about 278 and 291 KB with their state; the slot keeps
+/// a little over 10% above the largest, and the build still refuses any
+/// program past it. 384 KB of the RAM pool back, and both files a third
+/// smaller to read from the card at each opening.
+pub const SLOT: usize = 320 * 1024;
 /// The buffer Game Mode's start keeps: the zeros written when the swap
 /// file is first made, and a small game's file when the kernel lends no
 /// megabytes for it (the probe game is 5,632 bytes). The apps and the

@@ -774,3 +774,45 @@ fn a_range_of_any_file_reads_exactly_those_bytes_on_every_format() {
         }
     }
 }
+
+/// R783 (Settings > Memory & programs): the free space counted a piece at
+/// a time agrees across every format with what was written, and FAT32's
+/// FSInfo answers at once when it is whole.
+#[test]
+fn free_space_is_counted_a_piece_at_a_time_on_every_format() {
+    let cases: [(u32, Option<Fs>); 4] = [
+        (4 * MIB, Some(Fs::Fat12)),
+        (300 * MIB, Some(Fs::Fat16)),
+        (512 * MIB, Some(Fs::Fat32)),
+        (64 * MIB, Some(Fs::ExFat)),
+    ];
+    for (total, fs) in cases {
+        let (d, l) = format(total, &opts(fs));
+        let mut v = AnyVolume::mount(d, l.part_start).unwrap();
+        let count = |v: &mut AnyVolume<Sparse>| {
+            let (mut at, mut free) = (2u32, 0u64);
+            loop {
+                let (f, next) = v.count_free(at, 1000).unwrap();
+                free += f;
+                match next {
+                    Some(n) => at = n,
+                    None => return free,
+                }
+            }
+        };
+        let empty = count(&mut v);
+        let cluster = l.cluster_bytes() as u64;
+        assert!(empty > v.bytes() - 8 * cluster, "{fs:?}: nearly all free ({empty} of {})", v.bytes());
+        let mut scratch = vec![0u8; 8192];
+        let data = pattern(5 * cluster as usize + 3, 7);
+        v.put("big.bin", &data, &mut scratch).unwrap();
+        let after = count(&mut v);
+        assert_eq!(empty - after, 6 * cluster, "{fs:?}: six clusters taken");
+        // one piece the whole volume, or past its end: the same
+        assert_eq!(v.count_free(2, u32::MAX).unwrap(), (after, None), "{fs:?}");
+        assert_eq!(v.count_free(u32::MAX - 5, 10).unwrap().1, None);
+        if fs == Some(Fs::Fat32) {
+            assert_eq!(v.free_known().unwrap(), Some(after), "FSInfo kept by our writes");
+        }
+    }
+}

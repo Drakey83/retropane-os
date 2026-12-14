@@ -134,11 +134,6 @@ const SPEAKER: Rect = Rect::new(CARD.x + 8, CARD.y + 126, HALF, 40);
 const HEADSET: Rect = Rect::new(CARD.x + 16 + HALF, CARD.y + 126, HALF, 40);
 const MUTE: Rect = Rect::new(CARD.x + 8, CARD.y + 174, HALF, 40);
 const SETTINGS: Rect = Rect::new(CARD.x + 16 + HALF, CARD.y + 174, HALF, 40);
-/// The Music app ([`rp_app::system::APPS`]): its settings hold the sound's
-/// (equalizer, leveling, speaker tuning) until Settings' Sounds page is
-/// built (R781).
-const MUSIC_APP: u8 = 8;
-
 /// The speaker icon at `x` in the bar: a body, a cone in three steps, up
 /// to three bars for the level, a cross when muted (tints, as the bar's
 /// battery: a fill would show the wallpaper through it in the light look).
@@ -210,6 +205,7 @@ impl Shell {
         if (shown, muted, headset, on_headset) == (v.level, v.muted, v.headset, v.on_headset) {
             return;
         }
+        let told = (shown, muted) != (v.level, v.muted);
         (v.level, v.muted, v.headset, v.on_headset) = (shown, muted, headset, on_headset);
         let open = v.open;
         let key = v.key.get();
@@ -217,11 +213,21 @@ impl Shell {
         if open {
             self.dirty(AREA);
         }
+        // Settings' Sounds page shows the level as it is (R781)
+        if told {
+            self.tell_program_system();
+        }
     }
 
     /// What the sheet asked of the image, taken.
     pub fn take_volume(&mut self) -> Option<VolAct> {
         self.volume.want.take()
+    }
+
+    /// The sound's level as the bar shows it, 0-100 (kept while muted).
+    #[must_use]
+    pub const fn volume_level_now(&self) -> u8 {
+        self.volume.level
     }
 
     /// Whether chimes are silenced (MUTE: WM's Off).
@@ -271,7 +277,7 @@ impl Shell {
     }
 
     /// The level asked (unmuted).
-    fn volume_level(&mut self, level: u8) {
+    pub(crate) fn volume_level(&mut self, level: u8) {
         let level = level.min(100);
         let v = &mut self.volume;
         if level == v.level && !v.muted {
@@ -284,7 +290,7 @@ impl Shell {
         self.dirty(key);
     }
 
-    fn volume_mute(&mut self) {
+    pub(crate) fn volume_mute(&mut self) {
         let v = &mut self.volume;
         v.muted = !v.muted;
         v.want = Some(VolAct::Level(if v.muted { 0 } else { v.level }));
@@ -315,7 +321,9 @@ impl Shell {
             Part::Mute => self.volume_mute(),
             Part::Settings => {
                 self.set_volume_open(false);
-                return self.open_place(rp_app::system::Place::AppSettings(MUSIC_APP));
+                // Settings' Sounds & notifications (R781; Music's own
+                // sound settings, the equalizer, are a row there)
+                return self.open_place(rp_app::system::Place::Sounds);
             }
             Part::Key | Part::Outside => self.set_volume_open(false),
             Part::Track | Part::Card => {}

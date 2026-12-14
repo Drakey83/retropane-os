@@ -455,7 +455,7 @@ impl Pages {
     /// Whether the full-screen app is open (or opening, or closing).
     #[must_use]
     pub fn music_app(&self) -> Option<Tab> {
-        self.app
+        self.app()
     }
 
     /// The next album cover to read: an album the last frame drew without
@@ -569,7 +569,7 @@ impl Pages {
 
     /// The app opened from the record (the D-pad's Enter on it, a tap).
     pub(crate) fn open_app(&mut self, ms: u32) {
-        if self.app.is_none() {
+        if self.app().is_none() {
             self.app = Some(Tab::Now);
             self.detail = None;
             self.opening = Some((ms, false));
@@ -583,16 +583,16 @@ impl Pages {
     pub(crate) fn app_back(&mut self, ms: u32) {
         if self.detail.take().is_some() {
             self.list.top();
-        } else if self.app.is_some_and(|t| t != Tab::Now) {
+        } else if self.app().is_some_and(|t| t != Tab::Now) {
             self.app_tab(Tab::Now);
-        } else if self.app.is_some() && self.opening.is_none() {
+        } else if self.app().is_some() && self.opening.is_none() {
             self.opening = Some((ms, true));
         }
         self.fsel = None;
     }
 
     pub(crate) fn app_tab(&mut self, t: Tab) {
-        if self.app != Some(t) || self.detail.is_some() {
+        if self.app() != Some(t) || self.detail.is_some() {
             self.app = Some(t);
             self.detail = None;
             self.list.top();
@@ -602,7 +602,7 @@ impl Pages {
 
     /// The tab beside this one (`by` -1 or 1), past either end nothing.
     pub(crate) fn app_turn(&mut self, by: i8) -> bool {
-        let Some(t) = self.app else { return false };
+        let Some(t) = self.app() else { return false };
         let k = TABS.iter().position(|&x| x == t).unwrap_or(0) as i8 + by;
         match TABS.get(k as usize).filter(|_| k >= 0) {
             Some(&t) => {
@@ -658,7 +658,7 @@ impl Pages {
     /// The softkeys while the app is open: Back (named for where it goes)
     /// and the other half of the app.
     pub(crate) fn app_softkeys(&self) -> (&'static str, &'static str) {
-        let left = match (self.detail, self.app) {
+        let left = match (self.detail, self.app()) {
             (Some(Detail::Album(_)), _) => "Albums",
             (Some(Detail::Artist(_)), _) => "Artists",
             (Some(Detail::Genre(_)), _) => "Genres",
@@ -681,7 +681,7 @@ impl Pages {
     /// round each other (Songs, Albums, Artists); from an album's or an
     /// artist's list, Now Playing.
     pub(crate) fn app_next_tab(&self) -> Tab {
-        match (self.detail, self.app) {
+        match (self.detail, self.app()) {
             (Some(_), _) => Tab::Now,
             (None, Some(Tab::Now)) => Tab::Songs,
             (None, Some(Tab::Songs)) => Tab::Albums,
@@ -697,7 +697,7 @@ impl Pages {
         let mut d = [0u8; 4];
         let mut e = [0u8; 4];
         let lib = &self.lib;
-        let k = match (self.detail, self.app) {
+        let k = match (self.detail, self.app()) {
             (Some(Detail::Album(a)), _) => {
                 let g = &lib.albums[usize::from(a)];
                 join(
@@ -800,7 +800,7 @@ impl Pages {
     /// page drew under it is covered), its band, the tab's page in the
     /// scrolling window, the foot tabs. Returns the page's height.
     pub(crate) fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
-        let tab = self.app.unwrap_or(Tab::Now);
+        let tab = self.app().unwrap_or(Tab::Now);
         // black glass (A2, the owner's pick): the wallpaper dimmed
         f.push(Cmd::Fill {
             r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
@@ -1048,7 +1048,7 @@ impl Pages {
     /// goes to Now Playing.
     fn mini_player(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // clear of the letters down the side in Songs
-        let w = if self.app == Some(Tab::Songs) && self.detail.is_none() {
+        let w = if self.app() == Some(Tab::Songs) && self.detail.is_none() {
             WIDE - RAIL_W - 4
         } else {
             WIDE
@@ -1832,7 +1832,7 @@ impl Pages {
             Hit::Seek => Reply::Nothing,
             // From the page: the Music app's own program, opened by the
             // shell in depth (R763: an app opens the same from anywhere)
-            Hit::Full if !self.alone => Reply::Open(super::Place::App(rp_app::system::MUSIC)),
+            Hit::Full if !self.alone() => Reply::Open(super::Place::App(rp_app::system::MUSIC)),
             Hit::Full => {
                 self.open_app(ms);
                 Reply::Animate
@@ -1881,7 +1881,7 @@ impl Pages {
         }
         // a letter at a time from a song (or nothing focused); from the
         // mini player's keys the D-pad moves between them
-        if self.app == Some(Tab::Songs)
+        if self.app() == Some(Tab::Songs)
             && self.detail.is_none()
             && self.lib.got == Got::Yes
             && matches!(self.fsel, None | Some(Hit::Song(_)))
@@ -2217,7 +2217,7 @@ impl Pages {
 impl Pages {
     /// Whether the time shown is the time left (the Music app's Settings).
     pub(crate) fn time_left(&self) -> bool {
-        self.alone && self.mprefs[SET_TIME] == 1
+        self.alone() && self.mprefs[SET_TIME] == 1
     }
 
     /// The Music app as its own program drawn (R763): a menu page, or the
@@ -2280,7 +2280,7 @@ impl Pages {
             }
             None => {}
         }
-        self.app = self.app.or(Some(Tab::Now));
+        self.app = self.app().or(Some(Tab::Now));
         self.tall = self.app_draw(f, cx);
         self.list.fit(self.tall, VIEW.h);
         self.dots.add(menu::MORE, Hit::Menu);
@@ -2983,10 +2983,11 @@ impl Pages {
                 self.vol_kept = Some(v[0]);
             }
         }
-        if self.vol_dirty && !self.voluming {
-            if let Some(v) = self.volume {
-                self.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
-            }
+        if self.vol_dirty
+            && !self.voluming
+            && let Some(v) = self.volume
+        {
+            self.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
         }
     }
 

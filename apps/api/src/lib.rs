@@ -496,6 +496,10 @@ pub const INTENT_SETTINGS: u8 = 3;
 /// [`Opening::intent`]: Wireless opened on its Bluetooth page
 /// ([`system::Place::Bluetooth`]).
 pub const INTENT_BLUETOOTH: u8 = 4;
+/// [`Opening::intent`]: Settings opened on its Sounds & notifications page
+/// ([`system::Place::Sounds`]: the title bar's volume sheet's SETTINGS,
+/// R781).
+pub const INTENT_SOUNDS: u8 = 5;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

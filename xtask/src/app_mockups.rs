@@ -278,6 +278,51 @@ fn backdrop_mocks() -> Vec<Mock> {
             open(s, page);
         }),
     });
+    // Sounds & notifications (R781): the volume and mute, which sounds
+    // play, Music's own sound settings.
+    all.push(Mock {
+        name: "settings-sounds",
+        what: "Settings > Sounds & notifications: the volume, which sounds play",
+        prepare: Box::new(|s| {
+            let page =
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Sounds);
+            open(s, page);
+        }),
+    });
+    // R783: Settings' four pages that were "Not yet".
+    for (name, what, page) in [
+        (
+            "settings-power",
+            "Settings > Brightness & power: the light, the clock face's times, the battery",
+            rp_app_settings::Page::Power,
+        ),
+        (
+            "settings-buttons",
+            "Settings > Buttons & input: the program each button opens",
+            rp_app_settings::Page::Buttons,
+        ),
+        (
+            "settings-owner",
+            "Settings > Owner: who it belongs to",
+            rp_app_settings::Page::Owner,
+        ),
+        (
+            "settings-memory",
+            "Settings > Memory & programs: the RAM and the card's space",
+            rp_app_settings::Page::Memory,
+        ),
+    ] {
+        all.push(Mock {
+            name,
+            what,
+            prepare: Box::new(move |s| {
+                let mut sys = s.system();
+                sys.charge = Some((73, false));
+                let p = rp_app_settings::Settings::at(TODAY, sys, page);
+                open(s, p);
+            }),
+        });
+    }
     // R136: the standby screen's clock face, a minute idle on battery: its
     // sky's outline glyph and the temperature over the time (the owner,
     // 2026-12-11), in four skies.

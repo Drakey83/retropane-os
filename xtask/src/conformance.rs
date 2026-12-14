@@ -62,7 +62,16 @@ fn ctx(light: bool) -> Ctx<'static> {
 }
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
-const NAMES: [&str; 8] = ["Calendar", "Contacts", "Tasks", "Notes", "Calculator", "Settings", "Wireless", "Music"];
+const NAMES: [&str; 8] = [
+    "Calendar",
+    "Contacts",
+    "Tasks",
+    "Notes",
+    "Calculator",
+    "Settings",
+    "Wireless",
+    "Music",
+];
 
 /// Settings' own screens: Settings and Wireless are where settings are
 /// changed, so they carry no three-dot menu of Settings and About
@@ -87,7 +96,11 @@ fn open(name: &str) -> &'static mut dyn Program {
         "Notes" => rp_app_notes::opened_in(slot(), TODAY, 0),
         "Calculator" => kept(rp_app_calculator::opened(TODAY)),
         "Settings" => kept(rp_app_settings::Settings::new(TODAY, System::DEFAULT)),
-        "Wireless" => kept(rp_app_wireless::Wireless::new(rp_app_wireless::Layout::Tabs, false, false)),
+        "Wireless" => kept(rp_app_wireless::Wireless::new(
+            rp_app_wireless::Layout::Tabs,
+            false,
+            false,
+        )),
         "Music" => rp_app_home::Pages::music_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
     }
@@ -171,8 +184,15 @@ fn frame(p: &mut dyn Program, cx: &Ctx) -> (Vec<(String, u16, u16)>, Vec<(String
     let mut texts = Vec::new();
     let mut reach = Vec::new();
     for (c, clip) in f.cmds_clipped() {
-        if let rp_draw::Cmd::Text { x, baseline, text, .. } = *c {
-            texts.push((String::from_utf8_lossy(f.text_of(text)).into_owned(), x, baseline));
+        if let rp_draw::Cmd::Text {
+            x, baseline, text, ..
+        } = *c
+        {
+            texts.push((
+                String::from_utf8_lossy(f.text_of(text)).into_owned(),
+                x,
+                baseline,
+            ));
         }
         let seen = c.bounds(&f).intersect(&clip);
         if seen.w > 0 && seen.h > 0 {
@@ -188,7 +208,9 @@ fn band_title(p: &mut dyn Program, cx: &Ctx) -> Option<(u16, u16)> {
     let mut f = Box::new(Frame::new());
     p.draw(&mut f, cx);
     f.cmds().find_map(|c| match *c {
-        rp_draw::Cmd::Text { x, baseline, font, .. } if core::ptr::eq(font, cx.fonts.title) => Some((x, baseline)),
+        rp_draw::Cmd::Text {
+            x, baseline, font, ..
+        } if core::ptr::eq(font, cx.fonts.title) => Some((x, baseline)),
         _ => None,
     })
 }
@@ -218,23 +240,31 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
             let p = open(name);
             // F3: its own window, its tint
             if p.over_wallpaper() {
-                problems.push(format!("{name} ({look}): over the wallpaper as it opens (F3)"));
+                problems.push(format!(
+                    "{name} ({look}): over the wallpaper as it opens (F3)"
+                ));
             }
             if p.accent().is_none() {
-                problems.push(format!("{name} ({look}): no tint for the shared background (F3)"));
+                problems.push(format!(
+                    "{name} ({look}): no tint for the shared background (F3)"
+                ));
             }
             let (texts, reach) = frame(p, &cx);
             let band = band_title(p, &cx);
             // F4: nothing in the title bar
             for (c, r) in &reach {
                 if r.y < 36 {
-                    problems.push(format!("{name} ({look}): draws in the title bar: {c} at {r:?} (F4)"));
+                    problems.push(format!(
+                        "{name} ({look}): draws in the title bar: {c} at {r:?} (F4)"
+                    ));
                     break;
                 }
             }
             // F4: the band's title where every app has it
             match band {
-                None => problems.push(format!("{name} ({look}): no band title in the title font (F4)")),
+                None => problems.push(format!(
+                    "{name} ({look}): no band title in the title font (F4)"
+                )),
                 Some((x, y)) => match title_at {
                     None => title_at = Some((name, x, y)),
                     Some((first, fx, fy)) if (fx, fy) != (x, y) => problems.push(format!(
@@ -251,13 +281,17 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
             tap(p, &cx, rp_app::menu::MORE);
             let (texts, _) = frame(p, &cx);
             if !menu_up(&texts) {
-                problems.push(format!("{name} ({look}): the three-dot key opens no menu ending Settings, About (F5)"));
+                problems.push(format!(
+                    "{name} ({look}): the three-dot key opens no menu ending Settings, About (F5)"
+                ));
             }
         }
         // F8: the menu's key reached by the D-pad
         for name in NAMES.iter().filter(|n| !SETTINGS_OWN.contains(n)) {
             if !dpad_reaches_menu(name, &cx) {
-                problems.push(format!("{name} ({look}): the D-pad never reaches the three-dot key (F8)"));
+                problems.push(format!(
+                    "{name} ({look}): the D-pad never reaches the three-dot key (F8)"
+                ));
             }
         }
     }
@@ -277,7 +311,9 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
             None => problems.push(format!("YOUR APPS: {name} isn't listed (F6)")),
         }
     }
-    assert!(problems.is_empty(), "full-screen-apps.md's rules broken:\n  {}", problems.join("\n  "));
+    assert!(
+        problems.is_empty(),
+        "full-screen-apps.md's rules broken:\n  {}",
+        problems.join("\n  ")
+    );
 }
-
-

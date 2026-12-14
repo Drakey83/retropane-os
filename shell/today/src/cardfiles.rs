@@ -169,6 +169,83 @@ pub fn count<D: BlockDevice>(card: D, start: u32, kind: &[u8]) -> Result<usize, 
     Ok(n)
 }
 
+/// The card's space counted over questions (R783, Settings > Memory &
+/// programs): FAT32's FSInfo answers at once when whole; otherwise the
+/// FAT or exFAT's bitmap is counted [`SPACE_PIECE`] clusters a question,
+/// the page asking again until it is done, so no pass of the loop reads
+/// more than a few milliseconds of the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    total: u64,
+    free: u64,
+    next: u32,
+    done: bool,
+    started: bool,
+}
+
+impl Space {
+    /// Nothing counted yet.
+    pub const NEW: Self = Self {
+        total: 0,
+        free: 0,
+        next: 2,
+        done: false,
+        started: false,
+    };
+}
+
+/// Clusters counted a question: 16,384 (a FAT32 card's 128 FAT sectors,
+/// exFAT's 4 bitmap sectors).
+pub const SPACE_PIECE: u32 = 16_384;
+
+/// The bytes of [`space`]'s answer: the volume's size and free bytes (each
+/// eight, little-endian), then 1 once the count is whole.
+pub const SPACE_ANSWER: usize = 17;
+
+/// The card's size and free space into `out` ([`SPACE_ANSWER`] bytes),
+/// counted on from `s` (`again`: from the start, the card having changed
+/// or the page opened anew).
+///
+/// # Errors
+/// The card unreadable.
+#[inline(never)]
+#[optimize(size)]
+pub fn space<D: BlockDevice>(
+    card: D,
+    start: u32,
+    s: &mut Space,
+    again: bool,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let out = out.get_mut(..SPACE_ANSWER).ok_or("no room")?;
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    if again || !s.started {
+        *s = Space {
+            total: vol.bytes(),
+            started: true,
+            next: 2,
+            ..Space::default()
+        };
+        if let Ok(Some(free)) = vol.free_known() {
+            (s.free, s.done) = (free, true);
+        }
+    }
+    if !s.done {
+        let (free, next) = vol
+            .count_free(s.next, SPACE_PIECE)
+            .map_err(|_| "the card not readable")?;
+        s.free += free;
+        match next {
+            Some(n) => s.next = n,
+            None => s.done = true,
+        }
+    }
+    out[..8].copy_from_slice(&s.total.to_le_bytes());
+    out[8..16].copy_from_slice(&s.free.to_le_bytes());
+    out[16] = u8::from(s.done);
+    Ok(SPACE_ANSWER)
+}
+
 /// The files of `kind` as "n|name" lines into `out`: the length.
 ///
 /// # Errors
@@ -2465,6 +2542,44 @@ mod tests {
     }
 
     /// A card with `files` on it.
+    #[test]
+    fn the_card_s_space_is_counted_over_questions() {
+        // R783: a piece a question until whole, the same total each time;
+        // asked again from the start, the same answer.
+        let big = std::vec![7u8; 1_000_000];
+        let (mut c, start) = card_of(&[("A.BIN", &big)]);
+        let mut s = Space::default();
+        let mut out = [0u8; SPACE_ANSWER];
+        let mut asks = 0;
+        let (total, free) = loop {
+            asks += 1;
+            assert_eq!(space(&mut c, start, &mut s, asks == 1, &mut out), Ok(SPACE_ANSWER));
+            if out[16] == 1 {
+                break (
+                    u64::from_le_bytes(out[..8].try_into().unwrap()),
+                    u64::from_le_bytes(out[8..16].try_into().unwrap()),
+                );
+            }
+            assert!(asks < 50, "it ends");
+        };
+        assert!(total > 15_000_000 && total < 16 * 1024 * 1024, "{total}");
+        let used = total - free;
+        assert!(used >= 1_000_000 && used < 1_100_000, "the file's clusters: {used}");
+        // whole: asked again it answers at once, the same
+        let before = out;
+        space(&mut c, start, &mut s, false, &mut out).unwrap();
+        assert_eq!(out, before);
+        let mut fresh = Space::default();
+        let mut n = 0;
+        while {
+            space(&mut c, start, &mut fresh, n == 0, &mut out).unwrap();
+            n += 1;
+            out[16] == 0
+        } {}
+        assert_eq!(out, before, "from the start again");
+        assert_eq!(space(&mut c, start, &mut s, false, &mut [0u8; 4]), Err("no room"));
+    }
+
     fn card_of(files: &[(&str, &[u8])]) -> (Card, u32) {
         let files: Vec<_> = files
             .iter()

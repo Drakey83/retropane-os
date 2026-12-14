@@ -37,7 +37,16 @@ const PICTURE: usize = GLASS - 4;
 /// Today's cards ([`rp_app::system::TodayCards::record`], R665: a record
 /// from before them has zeros there, so the default stands).
 const TODAY: usize = PICTURE - 4;
-const _: () = assert!(18 + KEEP <= TODAY);
+/// Which sounds the OS makes ([`rp_app::system::Sounds::record`], R781: a
+/// record from before them has zeros there, so the default stands).
+const SOUNDS: usize = TODAY - 4;
+/// When the screen goes to standby ([`rp_app::system::Power::record`],
+/// R783: a record from before it has zeros there, so the default stands).
+const POWER: usize = SOUNDS - 4;
+/// The program each program button opens ([`rp_app::system::Buttons::record`],
+/// R783: a record from before it has zeros there, so the default stands).
+const BUTTONS: usize = POWER - 4;
+const _: () = assert!(18 + KEEP <= BUTTONS);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +98,9 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[GLASS..LEVEL].copy_from_slice(&rp_app::system::glass_record(s.tints, s.streaks));
     b[PICTURE..GLASS].copy_from_slice(&rp_app::system::picture_record(s.contrast, s.original));
     b[TODAY..PICTURE].copy_from_slice(&s.today.record());
+    b[SOUNDS..TODAY].copy_from_slice(&s.sounds.record());
+    b[POWER..SOUNDS].copy_from_slice(&s.power.record());
+    b[BUTTONS..POWER].copy_from_slice(&s.buttons.record());
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -102,7 +114,12 @@ type Sector<'a> = (
     &'a [u8],
     Desk,
     (AppBackground, u8, ([u8; 2], u8), (u8, bool)),
-    rp_app::system::TodayCards,
+    (
+        rp_app::system::TodayCards,
+        rp_app::system::Sounds,
+        rp_app::system::Power,
+        rp_app::system::Buttons,
+    ),
 );
 
 /// A sector's sequence number, record and desktop bytes, if it is whole.
@@ -127,8 +144,16 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::picture_of(&b[PICTURE..GLASS])
                 .unwrap_or((rp_app::system::CONTRAST_DEFAULT, false)),
         ),
-        rp_app::system::TodayCards::of(&b[TODAY..PICTURE])
-            .unwrap_or(rp_app::system::TodayCards::DEFAULT),
+        (
+            rp_app::system::TodayCards::of(&b[TODAY..PICTURE])
+                .unwrap_or(rp_app::system::TodayCards::DEFAULT),
+            rp_app::system::Sounds::of(&b[SOUNDS..TODAY])
+                .unwrap_or(rp_app::system::Sounds::DEFAULT),
+            rp_app::system::Power::of(&b[POWER..SOUNDS])
+                .unwrap_or(rp_app::system::Power::DEFAULT),
+            rp_app::system::Buttons::of(&b[BUTTONS..POWER])
+                .unwrap_or(rp_app::system::Buttons::DEFAULT),
+        ),
     ))
 }
 
@@ -173,7 +198,7 @@ pub fn open<D: BlockDevice>(
             rec,
             desk,
             (backdrop, light_level, (tints, streaks), (contrast, original)),
-            today,
+            (today, sounds, power, buttons),
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
@@ -183,6 +208,9 @@ pub fn open<D: BlockDevice>(
                 contrast,
                 original,
                 today,
+                sounds,
+                power,
+                buttons,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
@@ -288,6 +316,18 @@ mod tests {
             // (R560).
             s.tints = [10 * n, 90 - 10 * n];
             s.streaks = 100 - 20 * n;
+            // Which sounds play beside them (R781).
+            s.sounds = rp_app::system::Sounds {
+                reminders: n % 2 == 0,
+                alarms_through_mute: n < 3,
+            };
+            // When the screen goes to standby beside them (R783).
+            s.power = rp_app::system::Power {
+                battery: n % 5,
+                docked: 4 - n % 5,
+            };
+            // The program buttons beside them (R783).
+            s.buttons = rp_app::system::Buttons::DEFAULT.stepped(usize::from(n % 3), 1);
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;

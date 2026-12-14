@@ -877,6 +877,18 @@ macro_rules! pages_start {
     };
 }
 
+/// R780: the two programs built from this crate each say which they are,
+/// so the compiler drops the other's half. Windows Mobile's Media Player
+/// and its Today plug-in were two copies of the player; ours stays one
+/// crate (the page's widget and the app never drift), and the features
+/// (`only-ring` for the ring's program, `only-music` for the Music
+/// program, both passed by `xtask` per program) fold the page, the app's
+/// tab and `alone` to constants: every path the program can't reach is
+/// gone at compile time, none of it decided at run time. The PC's tests and
+/// previews build neither, and see both.
+const RING_ONLY: bool = cfg!(feature = "only-ring");
+const MUSIC_ONLY: bool = cfg!(feature = "only-music");
+
 /// The pages.
 pub struct Pages {
     page: u8,
@@ -1201,7 +1213,22 @@ impl Pages {
     /// The page up.
     #[must_use]
     pub const fn page(&self) -> u8 {
-        self.page
+        if MUSIC_ONLY { MUSIC } else { self.page }
+    }
+
+    /// The Music app's tab up, if it is open (never, in the ring's own
+    /// program: the record opens the Music program, R763).
+    pub(crate) const fn app(&self) -> Option<music_app::Tab> {
+        if RING_ONLY { None } else { self.app }
+    }
+
+    /// Whether this is the Music app's own program (R763).
+    pub(crate) const fn alone(&self) -> bool {
+        if RING_ONLY {
+            false
+        } else {
+            MUSIC_ONLY || self.alone
+        }
     }
 
     /// The D-pad's focus.
@@ -1277,7 +1304,7 @@ impl Pages {
     // ---- turning ----
 
     fn turn(&mut self, by: i8) -> Reply {
-        let next = i16::from(self.page) + i16::from(by);
+        let next = i16::from(self.page()) + i16::from(by);
         if !(0..PAGES.len() as i16).contains(&next) {
             // Past either end: Today, the ring closed.
             return Reply::Close;
@@ -1291,7 +1318,7 @@ impl Pages {
     /// Today's way on every page; the softkeys, named for the pages
     /// beside, still turn straight to them.
     fn ring(&self, by: i8) -> Reply {
-        let next = i16::from(self.page) + i16::from(by);
+        let next = i16::from(self.page()) + i16::from(by);
         let card = if (0..PAGES.len() as i16).contains(&next) {
             next as u8 + 1
         } else {
@@ -1301,7 +1328,7 @@ impl Pages {
     }
 
     fn go(&mut self, p: u8) {
-        if p != self.page {
+        if p != self.page() {
             self.page = p;
             self.list.top();
             self.fsel = None;
@@ -1356,7 +1383,7 @@ impl Pages {
                 }
                 None => Reply::Nothing,
             },
-            Hit::Player(_) | Hit::File(_) if self.page == MUSIC => self.play(h),
+            Hit::Player(_) | Hit::File(_) if self.page() == MUSIC => self.play(h),
             // Asked only here, on the user's own key: the artist's and
             // album's names leave the device (security.md).
             Hit::FindCover => {
@@ -1440,9 +1467,9 @@ impl Pages {
                 f,
                 cx,
                 kit::BAND_TOP,
-                PAGES[usize::from(self.page)].as_bytes(),
+                PAGES[usize::from(self.page())].as_bytes(),
                 sum.get(),
-                TINTS[usize::from(self.page)],
+                TINTS[usize::from(self.page())],
             );
         }
         self.spots.clear();
@@ -1518,7 +1545,9 @@ impl Pages {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
             Key::SoftLeft
-                if self.alone && self.detail.is_none() && self.app == Some(music_app::Tab::Now) =>
+                if self.alone()
+                    && self.detail.is_none()
+                    && self.app() == Some(music_app::Tab::Now) =>
             {
                 Reply::Open(Place::PageBack(MUSIC))
             }
@@ -1537,7 +1566,11 @@ impl Pages {
             Key::Up if matches!(self.fsel, Some(Hit::Menu)) => Reply::Nothing,
             Key::Down | Key::Left | Key::Right if matches!(self.fsel, Some(Hit::Menu)) => {
                 self.fsel = None;
-                if self.step_focus(Key::Down) { Reply::Redraw } else { Reply::Nothing }
+                if self.step_focus(Key::Down) {
+                    Reply::Redraw
+                } else {
+                    Reply::Nothing
+                }
             }
             Key::Up | Key::Down | Key::Left | Key::Right => {
                 if self.step_focus(k) {
@@ -1547,7 +1580,7 @@ impl Pages {
                     // Past the top: the three-dot key (full-screen-apps.md
                     // F8; R775's conformance check found it out of the
                     // D-pad's reach: it is a band target, not the page's)
-                    Key::Up if self.alone && self.dots.find(Hit::Menu).is_some() => {
+                    Key::Up if self.alone() && self.dots.find(Hit::Menu).is_some() => {
                         self.fsel = Some(Hit::Menu);
                         Reply::Redraw
                     }
@@ -1612,7 +1645,7 @@ impl Pages {
                     // scrolls (System) only once the pen goes sideways, so
                     // a drag up the page started on the slider still
                     // scrolls it (a tap sets it as the pen lifts)
-                    Some(Hit::Volume) if self.app.is_some() => {
+                    Some(Hit::Volume) if self.app().is_some() => {
                         self.voluming = true;
                         self.set_volume(music_app::volume_at(x));
                         return Reply::Redraw;
@@ -1624,7 +1657,7 @@ impl Pages {
                     _ => {}
                 }
                 let _ = self.list.event(e, VIEW, ms);
-                let row = self.alone && matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_)));
+                let row = self.alone() && matches!(self.down, Some(Hit::Song(_) | Hit::Queue(_)));
                 let scrub = self.playing.is_some() && matches!(self.down, Some(Hit::Player(0 | 2)));
                 if row || scrub {
                     // the hold timed by the ticks (R763)
@@ -1707,7 +1740,7 @@ impl Pages {
                 if let Some(s) = s
                     && s.across
                 {
-                    if x.abs_diff(s.x) >= SWIPE && self.app.is_some() {
+                    if x.abs_diff(s.x) >= SWIPE && self.app().is_some() {
                         // in the Music app: the tab beside
                         self.app_turn(if x < s.x { 1 } else { -1 });
                         return Reply::Redraw;
@@ -1817,7 +1850,7 @@ impl Pages {
     }
 
     fn draw_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        match self.page {
+        match self.page() {
             GAMES => self.games(f, cx, top),
             APPLICATIONS => self.applications(f, cx, top),
             MUSIC | VIDEOS => self.media(f, cx, top),
@@ -1840,7 +1873,7 @@ impl Pages {
             }
         };
         let mut d = [0u8; 4];
-        match self.page {
+        match self.page() {
             // R663: a line that only restates the page goes in the plain look.
             GAMES if kit::plain() => {}
             GAMES => put(b"Half-Life, in Game Mode"),
@@ -1849,7 +1882,7 @@ impl Pages {
                 put(b" programs");
             }
             MUSIC | VIDEOS | PICTURES => {
-                let k = usize::from(self.page - MUSIC);
+                let k = usize::from(self.page() - MUSIC);
                 let f = &self.files[k];
                 match f.got {
                     Got::Yes => {
@@ -2113,7 +2146,7 @@ impl Pages {
         self.panel(f, cx, card);
         // the sleeve and the record open the full-screen app (R756), as
         // Today's card opens Weather
-        if self.app.is_none() {
+        if self.app().is_none() {
             let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
             self.spot_at(
                 Rect::new(card.x + 24, card.y + 16, size + disc / 2 + 8, size),
@@ -2483,7 +2516,7 @@ impl Pages {
     /// Whether the deck has motion to make: drawn, and its record not
     /// where the song wants it, or turning.
     fn deck_wants(&self) -> bool {
-        self.page == MUSIC && self.deck_ready() && self.deck_unsettled()
+        self.page() == MUSIC && self.deck_ready() && self.deck_unsettled()
     }
 
     /// Whether any of the deck's motion is still under way: the record not
@@ -2644,7 +2677,7 @@ impl Pages {
         said: Option<Song>,
         video: bool,
     ) {
-        if !video && self.app.is_none() {
+        if !video && self.app().is_none() {
             self.spot_at(Rect::new(MARGIN + 16, 16, THUMB, THUMB), Hit::Full);
         }
         let card = Rect::new(MARGIN, 0, WIDE, 128);
@@ -2727,7 +2760,7 @@ impl Pages {
     }
 
     fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        let video = self.page == VIDEOS;
+        let video = self.page() == VIDEOS;
         let playing = self.playing.filter(|_| !video);
         let said = playing.and_then(|p| Some(self.song).filter(|s| s.n == Some(p.n)));
         // The black-glass deck you picked (R708) once its baked pieces are
@@ -2805,7 +2838,7 @@ impl Pages {
             }
             below = g.bottom();
         }
-        let k = usize::from(self.page - MUSIC);
+        let k = usize::from(self.page() - MUSIC);
         // Its count and state, not the list (R761: as `deck`'s).
         let (got, files_n) = (self.files[k].got, self.files[k].n);
         if k == 0 && got == Got::Yes && files_n > 0 {
@@ -3349,13 +3382,13 @@ impl Pages {
         for k in 0..n {
             let r = Rect::new(x0 + k * each, DOTS.y, each, DOTS.h);
             self.dots.add(r, Hit::Dot(k as u8));
-            let on = k == u16::from(self.page) + 1;
+            let on = k == u16::from(self.page()) + 1;
             let side = if on { 12 } else { 8 };
             let d = Rect::new(r.x + (each - side) / 2, r.y + (r.h - side) / 2, side, side);
             f.push(Cmd::Tint {
                 r: d,
                 color: if on {
-                    TINTS[usize::from(self.page)]
+                    TINTS[usize::from(self.page())]
                 } else {
                     kit::alpha(TEXT, if cx.look.light { 0x90 } else { 0x60 })
                 },
@@ -3373,8 +3406,8 @@ impl Pages {
         if self.icons_got == Got::No {
             return Some(Ask::Icons);
         }
-        if (MUSIC..=PICTURES).contains(&self.page) {
-            let k = self.page - MUSIC;
+        if (MUSIC..=PICTURES).contains(&self.page()) {
+            let k = self.page() - MUSIC;
             if self.files[usize::from(k)].got == Got::No {
                 return Some(Ask::List(k));
             }
@@ -3384,11 +3417,11 @@ impl Pages {
         // below (R767: every tick asks the state again, and on a busy
         // screen the ticks came faster than the answers, so the song's
         // words and cover waited 13 refreshes, until a view changed)
-        if self.page == MUSIC && !self.asked_player && self.playing.is_none() {
+        if self.page() == MUSIC && !self.asked_player && self.playing.is_none() {
             return Some(Ask::Player(Want::State));
         }
         // System's Sound row (R764): the volume as the player keeps it
-        if self.page == SYSTEM && !self.asked_player && self.volume.is_none() {
+        if self.page() == SYSTEM && !self.asked_player && self.volume.is_none() {
             return Some(Ask::Player(Want::State));
         }
         // a word that follows a queue sent (shuffle as Play or Shuffle chose)
@@ -3398,12 +3431,12 @@ impl Pages {
         // the Music deck's baked art read ahead on any page (R755), so the
         // deck is whole the first time Music shows; on Music itself after
         // the song's own asks below
-        if self.page != MUSIC
+        if self.page() != MUSIC
             && let Some(k) = self.art.iter().position(|a| *a == Thumb::No)
         {
             return Some(Ask::Art(k as u8));
         }
-        if let (MUSIC, Some(p)) = (self.page, self.playing) {
+        if let (MUSIC, Some(p)) = (self.page(), self.playing) {
             // the song's own words, a found cover to the card, its cover
             if self.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
@@ -3415,19 +3448,19 @@ impl Pages {
                 return Some(Ask::Cover(p.n));
             }
         }
-        if self.page == MUSIC && !self.asked_player {
+        if self.page() == MUSIC && !self.asked_player {
             return Some(Ask::Player(Want::State));
         }
         // the page's own baked art, once: after the player's and the song's
         // asks, so a key pressed is answered first
-        if self.page == MUSIC
+        if self.page() == MUSIC
             && let Some(k) = self.art.iter().position(|a| *a == Thumb::No)
         {
             return Some(Ask::Art(k as u8));
         }
         // the tonearm's next place, read ahead of the arm drawn (once one
         // is: nothing to keep on the deck before, and an old card has none)
-        if self.page == MUSIC
+        if self.page() == MUSIC
             && self.arm_in_at != ARM_NONE
             && ARM.iter().all(|&k| matches!(self.art[k], Thumb::Made(_)))
             && let Some(k) = self.arm_in.iter().position(|a| *a == Thumb::No)
@@ -3436,7 +3469,7 @@ impl Pages {
         }
         // the Music app's library, a page at a time, while Music is up
         // (so the app opens on it whole); after the song's own asks and the deck's art
-        if self.page == MUSIC && self.files[0].got == Got::Yes {
+        if self.page() == MUSIC && self.files[0].got == Got::Yes {
             match self.lib.got {
                 Got::No => return Some(Ask::Lib(0)),
                 Got::Yes if self.lib.next > 0 => return Some(Ask::Lib(self.lib.next)),
@@ -3445,7 +3478,7 @@ impl Pages {
         }
         // R763's playlists: a save or a delete first, then the card's
         // list (once the library is whole), then the one opened
-        if self.page == MUSIC && self.app.is_some() {
+        if self.page() == MUSIC && self.app().is_some() {
             if let Some(s) = self.deleting {
                 return Some(Ask::Del(s));
             }
@@ -3466,14 +3499,14 @@ impl Pages {
             }
         }
         // the Music app's album covers, the ones on the screen
-        if self.page == MUSIC
-            && self.app.is_some()
+        if self.page() == MUSIC
+            && self.app().is_some()
             && let Some(a) = self.sleeve_ask()
         {
             return Some(a);
         }
         // "Find all missing covers": after the playing song's own asks
-        if self.page == MUSIC
+        if self.page() == MUSIC
             && let Some(s) = self.sweep
             && s.at < s.of
         {
@@ -3487,7 +3520,7 @@ impl Pages {
         if let Some((pic, n, Find::Asking)) = self.picked {
             return Some(Ask::Pick(pic, n));
         }
-        if self.page == PICTURES && self.files[2].got == Got::Yes {
+        if self.page() == PICTURES && self.files[2].got == Got::Yes {
             let n = usize::from(self.files[2].n).min(THUMBS);
             if let Some(k) = self.thumbs[..n].iter().position(|t| *t == Thumb::No) {
                 return Some(Ask::Thumb(k as u8));
@@ -3657,10 +3690,10 @@ fn split_time(t: &[u8]) -> (&[u8], &[u8]) {
 
 impl Program for Pages {
     fn title(&self) -> &'static str {
-        if self.alone {
+        if self.alone() {
             return "Music";
         }
-        PAGES[usize::from(self.page)]
+        PAGES[usize::from(self.page())]
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
@@ -3670,7 +3703,7 @@ impl Program for Pages {
         if self.typing_url {
             return Some(rp_app::Field::Line);
         }
-        (self.searching && self.app == Some(music_app::Tab::Songs) && self.detail.is_none())
+        (self.searching && self.app() == Some(music_app::Tab::Songs) && self.detail.is_none())
             .then_some(rp_app::Field::Line)
     }
 
@@ -3681,13 +3714,13 @@ impl Program for Pages {
         if self.confirm_del.is_some() {
             return ("Cancel", "Delete");
         }
-        if self.alone && self.mpage.is_some() {
+        if self.alone() && self.mpage.is_some() {
             return ("Back", "");
         }
-        if self.app.is_some() {
+        if self.app().is_some() {
             return self.app_softkeys();
         }
-        let p = usize::from(self.page);
+        let p = usize::from(self.page());
         (
             if p == 0 { "Today" } else { PAGES[p - 1] },
             PAGES.get(p + 1).copied().unwrap_or("Today"),
@@ -3695,7 +3728,7 @@ impl Program for Pages {
     }
 
     fn accent(&self) -> Option<Argb> {
-        Some(TINTS[usize::from(self.page)])
+        Some(TINTS[usize::from(self.page())])
     }
 
     /// The ring's pages are the home's cards, not full-screen apps: the
@@ -3707,18 +3740,18 @@ impl Program for Pages {
     /// The Music app as its own program is a full-screen app: the opaque
     /// calm gradient, never the wallpaper (R763, ADR-0023 R201).
     fn over_wallpaper(&self) -> bool {
-        !self.alone
+        !self.alone()
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
         self.keep_volume(cx);
         self.keep_resume(cx);
-        if self.alone && self.music_alone_draw(f, cx) {
+        if self.alone() && self.music_alone_draw(f, cx) {
             return;
         }
         let part = self.opened_part(cx.ms);
-        match (self.app, part) {
+        match (self.app(), part) {
             // The full-screen Music app (R756), whole once it has opened.
             (Some(_), None) => {
                 self.tall = self.app_draw(f, cx);
@@ -3838,7 +3871,7 @@ impl Program for Pages {
                 _ => return Reply::Nothing,
             }
         }
-        if self.alone
+        if self.alone()
             && let Some(r) = self.music_alone_event(e, cx)
         {
             return r;
@@ -3876,7 +3909,7 @@ impl Program for Pages {
             };
         }
         match e {
-            Event::Key(k) if self.app.is_some() => self.app_key(k),
+            Event::Key(k) if self.app().is_some() => self.app_key(k),
             Event::Key(k) => self.key(k),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
                 if matches!(e, Event::Tick) && self.playing.is_some() {
@@ -3901,14 +3934,15 @@ impl Program for Pages {
     fn log(&mut self, out: &mut [u8]) -> usize {
         // A page turned since the last event: which (the happy path and
         // the kit read it).
-        if core::mem::replace(&mut self.said, self.page) == self.page {
+        let page = self.page();
+        if core::mem::replace(&mut self.said, page) == page {
             return 0;
         }
-        join(out, &[b"on ", PAGES[usize::from(self.page)].as_bytes()])
+        join(out, &[b"on ", PAGES[usize::from(self.page())].as_bytes()])
     }
 
     fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
-        if self.air.note(n) && matches!(self.page, GAMES | SYSTEM) {
+        if self.air.note(n) && matches!(self.page(), GAMES | SYSTEM) {
             Reply::Redraw
         } else {
             Reply::Nothing
@@ -4434,7 +4468,7 @@ impl Program for Pages {
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {
-        if self.asking.is_some() || self.page != MUSIC {
+        if self.asking.is_some() || self.page() != MUSIC {
             return None;
         }
         // the playing song's own search first; a sweep's only while the

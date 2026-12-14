@@ -8,12 +8,12 @@ mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;
-#[cfg(test)]
-mod conformance;
 mod campaign;
 mod capture;
 mod cc;
 mod classic_mockups;
+#[cfg(test)]
+mod conformance;
 mod day_mockups;
 mod design_v3;
 mod deskicons;
@@ -421,6 +421,10 @@ commands:
             dark from the pixels the display shows (also part of emu-today)
   look-replay  makes the look check's tap recordings from the shell's
             layout (target/look-check-taps.txt for the X51v, -emu.txt)
+  motion-replay  R777's drags from the shell's layout (Weather's pages up
+            and down fast, slow and flicked; Today both ways) into
+            target/motion-taps.txt, for an image built with
+            RP_TODAY_REPLAY_REALTIME: drags measured on the X51v unattended
   emu-crash only the crash path check (an image's crash box on the plane
             on screen, then the loader's crash screen, log and card report)
   emu-probe only the probe's check (rp-probe: the device report, its
@@ -633,6 +637,7 @@ fn main() -> ExitCode {
         | "hl-campaign"
         | "hl-route"
         | "hl-demo-routes"
+        | "motion-replay"
         | "hl-bot"
         | "emu-xash-kit"
         | "xash-profile"
@@ -1354,6 +1359,20 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "motion-replay" => {
+            let root = workspace_root();
+            let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
+            lookcheck::motion_recording(&root, set.as_deref(), lookcheck::MOTION_RECORDING).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={} RP_TODAY_REPLAY_GAP_MS=12000 cargo xtask load rp-today",
+                    lookcheck::MOTION_RECORDING,
+                    lookcheck::MOTION_RECORDING
+                );
+            })
+        }
         "capture-check" => capture::check(&workspace_root()),
         "look-judge" => lookcheck::judge_file(&args().nth(2).unwrap_or_default()),
         "emu-today-look" => cross().and_then(|()| emu::today_look(&workspace_root())),
@@ -2539,6 +2558,9 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
     for name in userimg::IMAGES {
         let mut one = user.clone();
         one.extend(["-p", name]);
+        if let Some(f) = userimg::features(name) {
+            one.extend(["--features", f]);
+        }
         cargo_with(&mut env(None), &one)?;
     }
     userimg::package_all(&release)?;

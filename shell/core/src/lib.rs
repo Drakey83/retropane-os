@@ -1264,6 +1264,10 @@ pub struct Shell {
     ptr: pointer::Pointer,
     /// The strokes now going in are the pointer's (not the stylus's).
     ptr_pen: bool,
+    /// The stroke's landing, and whether it has since moved past the tap's
+    /// slop (R777: a drag is no press to paint a backdrop ahead for).
+    stroke_at: Option<(u16, u16)>,
+    stroke_moved: bool,
     /// The field the program's keyboard was set for, and the last
     /// character typed (the automatic capitals).
     prog_field: Option<rp_app::Field>,
@@ -1678,6 +1682,8 @@ macro_rules! shell_start {
             last_app: None,
             ptr: pointer::Pointer::new(),
             ptr_pen: false,
+            stroke_at: None,
+            stroke_moved: false,
             prog_field: None,
             kb_asked: None,
             kb_away: false,
@@ -3272,7 +3278,13 @@ impl Shell {
             self.dirty(TITLE_CLOCK);
         }
         let was_empty = self.battery_empty();
+        let told = self.battery.map(|b| (b.level, b.docked)) != Some((b.level, b.docked));
         self.battery = Some(b);
+        // The open program's copy of the settings says the charge (R783:
+        // Settings' Brightness & power shows it as it changes).
+        if told {
+            self.tell_program_system();
+        }
         // Empty off the dock (R707: never to the end unwarned): the face at
         // once, the light off; a touch still wakes it (a gauge still
         // learning its battery may be early) and the idle brings it back.
@@ -5103,6 +5115,17 @@ impl Shell {
         if !self.ptr_pen && matches!(e, Input::PenDown { .. }) {
             self.ptr.touched();
         }
+        match e {
+            Input::PenDown { x, y } => (self.stroke_at, self.stroke_moved) = (Some((x, y)), false),
+            Input::PenMove { x, y } => {
+                if let Some((x0, y0)) = self.stroke_at {
+                    let far = |a: u16, b: u16| (i32::from(a) - i32::from(b)).abs() > SLOP;
+                    self.stroke_moved |= far(x, x0) || far(y, y0);
+                }
+            }
+            Input::PenUp { .. } => (self.stroke_at, self.stroke_moved) = (None, false),
+            _ => {}
+        }
         let a = self.input_inner(e);
         if let Action::OpenProgram(n) = a {
             self.last_app = Some(n);
@@ -5227,15 +5250,22 @@ impl Shell {
             if !self.programs {
                 return Action::Nothing;
             }
+            // The program each button opens (Settings > Buttons & input,
+            // R783; as printed on them unless set otherwise).
+            let b = match k {
+                Key::Calendar => 0,
+                Key::Contacts => 1,
+                _ => 2,
+            };
+            let n = self.system.buttons.apps[b];
             // Its own button, pressed while the app is open, is the app's
             // to answer (Calendar steps through its views, as Windows
             // Mobile's does; Contacts goes back to its list): it is not
             // closed and opened again.
-            let own = match k {
-                Key::Calendar => "Calendar",
-                Key::Contacts => "Contacts",
-                _ => "",
-            };
+            let own = rp_app::system::APPS
+                .get(usize::from(n))
+                .copied()
+                .unwrap_or("");
             if self.screen == Screen::Program
                 && self
                     .program
@@ -5247,14 +5277,11 @@ impl Shell {
             }
             self.set_menu(false);
             self.go_today();
-            let n = match k {
-                Key::Calendar => 0,
-                Key::Contacts => 1,
-                _ => {
-                    self.intent = rp_app::INTENT_NEW;
-                    3
-                }
-            };
+            // Record on Notes: a new note (Windows Mobile's opened one
+            // recording)
+            if k == Key::Record && n == 3 {
+                self.intent = rp_app::INTENT_NEW;
+            }
             return Action::OpenProgram(n);
         }
         // The reminder banner over any screen, before what lies under it
@@ -6126,13 +6153,14 @@ impl Shell {
     /// take). The web's "preload on touch-down" on a device where the
     /// stylus is down ~150 ms before it lifts. A guess: a stroke that
     /// ends elsewhere leaves a picture nobody reads, and the open paints
-    /// its own as before. `None` when a window is up (it reads the
-    /// picture), or nothing pressed or focused opens one known here (a
+    /// its own as before. With nothing pressed or focused, Weather's (the
+    /// likeliest, R777). `None` when a window is up (it reads the
+    /// picture), or what is pressed or focused opens none known here (a
     /// ring page's tint is its own: painted at its open).
     #[must_use]
     pub fn backdrop_ahead(&self) -> Option<rp_app::aurora::Backdrop> {
         use rp_app::kit::tint;
-        if self.screen != Screen::Today || self.has_desk() {
+        if self.screen != Screen::Today || self.has_desk() || self.stroke_moved {
             return None;
         }
         // Each app's accent, in `rp_app::system::APPS`' order (Settings
@@ -6146,7 +6174,16 @@ impl Shell {
             tint::WEATHER,
         ];
         let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
-        let tint = match self.pressed.or(self.focus)? {
+        // (R777) nothing pressed or focused: Weather's, the likeliest open
+        // from Today (the hero is its largest target, Weather the default
+        // home): the motion replay's Weather opening painted 111 of its
+        // ~186 ms in its first frame, the press's ~150 ms of slices too few.
+        // Painted in the idle passes, so a frame never waits on it; a
+        // press elsewhere names its own as before.
+        let Some(pressed) = self.pressed.or(self.focus) else {
+            return Some(self.system.backdrop_for(tint::WEATHER, self.light()));
+        };
+        let tint = match pressed {
             Target::Hero | Target::Day(_) => Some(tint::WEATHER),
             Target::Agenda if self.today_card() == rp_app::system::TodayCard::Wireless => None,
             Target::Agenda | Target::SoftLeft if self.programs => app(0),
@@ -6158,6 +6195,14 @@ impl Shell {
             _ => None,
         }?;
         Some(self.system.backdrop_for(tint, self.light()))
+    }
+
+    /// The stroke under way has moved past the tap's slop: a drag, which
+    /// opens no window (R777: the host paints no backdrop ahead under it,
+    /// its slices then only delay the drag's frames).
+    #[must_use]
+    pub fn stroke_moved(&self) -> bool {
+        self.stroke_moved
     }
 
     /// The wallpaper's leading hue (`rp_app::system::leading_hue`), told

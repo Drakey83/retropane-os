@@ -267,6 +267,108 @@ mod image {
     /// on to measure what those lines cost.
     const REPLAY: bool = option_env!("RP_TODAY_REPLAY").is_some();
     const REPLAY_RECORD: bool = option_env!("RP_TODAY_REPLAY_RECORD").is_some();
+    /// R777's motion replay (`RP_TODAY_REPLAY_REALTIME`, `cargo xtask
+    /// motion-replay`'s drags): within a touch the recorded samples come at
+    /// the pen's own pace through the same wait a stylus takes (the replay's
+    /// one sample a pass skipped it, and os-0030's drags lost their frames
+    /// in it), and the movements' lines are written as on a person's run:
+    /// drags measured on the X51v with no one holding the stylus.
+    const REPLAY_REALTIME: bool = option_env!("RP_TODAY_REPLAY_REALTIME").is_some();
+    /// A slow movement's numbers, for its two run-log lines.
+    struct MovementLine {
+        first: u64,
+        ms: u64,
+        kind: &'static str,
+        frames: u64,
+        /// A frame's time between frames: asleep, music, card asks (us).
+        cost: [u64; 3],
+        moves: u64,
+        /// The passes a wanted frame was held: engine, aside, backdrop, reveal.
+        held: [u32; 4],
+        per_med: u64,
+        per_worst: u64,
+        cpu: [u64; 2],
+        engine: [u64; 2],
+        bg_px: u64,
+        rows: u64,
+        reused: u64,
+        idle: u64,
+    }
+
+    /// A slow movement's two lines (R777), out of the main loop: the loop
+    /// is one function of thousands of lines, and its formatting inline
+    /// pushed the replay build's literal pools out of an ARM load's 4 KB
+    /// reach ("out of range pc-relative fixup value").
+    #[inline(never)]
+    fn movement_lines(m: &MovementLine) {
+        let fps10 = if m.per_med > 0 {
+            10_000_000 / m.per_med
+        } else {
+            0
+        };
+        let _ = writeln!(
+            RunLog,
+            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal",
+            m.first,
+            m.cost[0],
+            m.cost[1],
+            m.cost[2],
+            m.moves,
+            m.held[0],
+            m.held[1],
+            m.held[2],
+            m.held[3]
+        );
+        let _ = writeln!(
+            RunLog,
+            "movement at {} ms ({}): {} frames in {} ms, period median {} us (~{}.{} fps), worst {} us; CPU median {} us, worst {} us; queue to flip median {} us, worst {} us; background rebuilt {} px, rows written {}, reused {}; {} waits for the stylus left out",
+            m.first,
+            m.kind,
+            m.frames,
+            m.ms,
+            m.per_med,
+            fps10 / 10,
+            fps10 % 10,
+            m.per_worst,
+            m.cpu[0],
+            m.cpu[1],
+            m.engine[0],
+            m.engine[1],
+            m.bg_px,
+            m.rows,
+            m.reused,
+            m.idle
+        );
+    }
+
+    /// The Reveal's glide as a graded movement (R777: `cargo xtask
+    /// cardlog`'s verdict reads it as an opening, target 30 fps): its
+    /// commits' periods (`gaps`, us, sorted here), and its frames' CPU
+    /// (sum, count, worst; us).
+    #[inline(never)]
+    fn reveal_line(t0: u64, gaps: &mut [u32], cpu: (u32, u32, u32), split: (u32, u32)) {
+        if gaps.is_empty() {
+            return;
+        }
+        gaps.sort_unstable();
+        let med = u64::from(gaps[gaps.len() / 2]);
+        let worst = gaps[gaps.len() - 1];
+        let all: u64 = gaps.iter().map(|&g| u64::from(g)).sum();
+        let fps10 = if med > 0 { 10_000_000 / med } else { 0 };
+        let _ = writeln!(
+            RunLog,
+            "movement at {t0} ms (opening): {} frames in {} ms, period median {med} us (~{}.{} fps), worst {worst} us; CPU mean {} us, worst {} us; a step staged to done {} us, done to the next staged {} us (means); the Reveal's glide, its commits alone (R777)",
+            gaps.len() + 1,
+            all / 1000,
+            fps10 / 10,
+            fps10 % 10,
+            cpu.0 / cpu.1.max(1),
+            cpu.2,
+            split.0 / gaps.len() as u32,
+            split.1 / gaps.len() as u32
+        );
+    }
+
     /// A build switch's decimal digits (anything else ends the number).
     const fn parse_u64(v: &str) -> u64 {
         let b = v.as_bytes();
@@ -4693,6 +4795,28 @@ mod image {
             m.radio(&url[..got]);
             return Ok(m.state(out));
         }
+        // R783's Memory & programs: "0" from the start, "1" on; the card's
+        // size and free space (cardfiles::space), then the RAM free and in
+        // all (four bytes each). The RAM is said with no card in.
+        if what == b"CARDSPACE" {
+            static SPACE: rt::Global<rp_today::cardfiles::Space> =
+                rt::Global::new(rp_today::cardfiles::Space::NEW);
+            let n = rp_today::cardfiles::SPACE_ANSWER;
+            let out = out.get_mut(..n + 8).ok_or("no room")?;
+            out[..n].fill(0);
+            out[n - 1] = 1;
+            if let Some((c, start)) = card.as_mut() {
+                rp_hal_x51v::cardsink::settle_sd();
+                let start = *start;
+                SPACE.with(|s| {
+                    rp_today::cardfiles::space(&mut *c, start, s, number != Some(1), &mut out[..n])
+                })?;
+            }
+            let free = rp_kernel_os::free_frames().0 * 4096;
+            out[n..n + 4].copy_from_slice(&(free as u32).to_le_bytes());
+            out[n + 4..].copy_from_slice(&(64u32 << 20).to_le_bytes());
+            return Ok(n + 8);
+        }
         let Some((c, start)) = card.as_mut() else {
             return Err("no card");
         };
@@ -8286,6 +8410,19 @@ mod image {
         // its start (ms, commits), and the openings so far.
         let mut revealing = false;
         let (mut reveal_t0, mut reveal_c0) = (0u64, 0u32);
+        // (R777) the Reveal's glide graded on its own frames: the periods
+        // between its commits (us), the last commit's ticks, and its
+        // frames' CPU (sum, count, worst). Its burst ran on into the
+        // page's repaints after it, whose median hid a slow glide.
+        let mut reveal_gaps = [0u32; 32];
+        let mut reveal_n = 0usize;
+        let mut reveal_last = 0u32;
+        let mut reveal_done = 0u32;
+        // (R777) each step's two halves: staged to done (the engine and the
+        // blanking), done to the next staged (the loop), summed in us
+        let mut reveal_staged = 0u32;
+        let mut reveal_split = (0u32, 0u32);
+        let mut reveal_cpu = (0u32, 0u32, 0u32);
         let mut opens = 0u32;
         // Movements not given a line of their own (smooth, or a tap's two
         // frames).
@@ -8608,6 +8745,14 @@ mod image {
         let mut burst_kind = 0u8;
         // Its frames drawn with the stylus down.
         let mut burst_down = 0u32;
+        // R777: what held its frames once wanted. The pen's moves in it,
+        // and the passes a wanted frame waited on the engine (the frame
+        // before still drawing or flipping), the aside, the backdrop being
+        // painted, a reveal: os-0030's drags slept ~37 ms a frame with 2.4
+        // ms of CPU, frames wanted within a refresh and drawn 40 ms apart,
+        // and nothing said which hold it was.
+        let mut burst_moves = 0u32;
+        let mut burst_held = [0u32; 4];
         // What is under the Weather app's page: the wallpaper (None) or the
         // radar map (Some(ink)).
         let mut backdrop_shown: Option<rp_weather::maplayers::Look> = None;
@@ -8691,6 +8836,9 @@ mod image {
         // the emulator's count, so a pass gives it under 4 ms.
         const AHEAD_BANDS: usize = 8;
         let (mut ahead_us, mut ahead_passes, mut ahead_ok) = (0u32, 0u32, true);
+        // A backdrop whose painting ahead was refused: not tried ahead
+        // again (it is painted at the open), so the loop never wakes for it.
+        let mut ahead_refused = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
             let _ = writeln!(
@@ -9412,6 +9560,12 @@ mod image {
             if raw.is_none() {
                 irq_seen = false;
             }
+            // The pen down this pass: the filter's, or a replayed touch's
+            // (R777: the motion replay's drags read as pen up, so card
+            // reads, face work and slices ran under them, and their frames
+            // were graded against 30 fps instead of a finger's 60). Every
+            // gate on the pen below reads this one.
+            let pen_down = filter.down() || REPLAY_REALTIME && replay_touching;
             let map = |x: u16, y: u16| cal.to_screen(x, y, (W as u16, H as u16));
             // The recorder (2026-10-13): every sample while the pen is down,
             // with the filter's verdict, into the run log, so the filter is
@@ -9500,6 +9654,7 @@ mod image {
                     // Lists follow the pen; swipes are measured as it goes.
                     Pen::Move(rx, ry) => {
                         let (x, y) = map(rx, ry);
+                        burst_moves += 1;
                         shell.input(Input::PenMove { x, y })
                     }
                     Pen::Hold(..) | Pen::Nothing => Action::Nothing,
@@ -9755,9 +9910,22 @@ mod image {
                         | Change::Streaks(_)
                         // Today's cards (R665): the slot draws them next
                         // frame; only kept.
-                        | Change::Today(_) => {}
+                        | Change::Today(_)
+                        // Which sounds the OS makes (R781): the shell's
+                        // chimes read it; only kept.
+                        | Change::Sounds(_)
+                        // When the clock face takes over (R783): the
+                        // shell's standby reads it; only kept.
+                        | Change::Power(_)
+                        // Which program each button opens (R783): the
+                        // shell's buttons read it; only kept.
+                        | Change::Buttons(_) => {}
+                        // The sound's level and mute (R781): the shell
+                        // asked them as the title bar does (taken below
+                        // with its asks); the image keeps its own level.
+                        Change::Volume(_) | Change::Mute(_) => {}
                     }
-                    sys.save = true;
+                    sys.save |= !matches!(c, Change::Volume(_) | Change::Mute(_));
                     log_system("changed", &shell.system());
                     pending.get_or_insert(since);
                 }
@@ -10319,7 +10487,7 @@ mod image {
             // reads its table from the card; the store keeps what the
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
-            let still = !filter.down() && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
             // The organiser's store (docs/design/pim-store.md), while
             // nothing moves: its load a piece a pass (32 KiB), then each
             // change's sectors one a pass, written in place. A save isn't
@@ -10368,7 +10536,13 @@ mod image {
             // as none of its answer is in the buffer yet (the port's bytes
             // wait in the controller while the card is read) and it isn't
             // the program's own.
+            // Never while the carousel is up (R777: the motion replay's
+            // lift ran 23.9 fps with 21.9 ms of card reads a frame, the
+            // Music page held behind Today reading its art packs in the
+            // passes the lifted ring stood still): its faces are already
+            // drawn, so nothing there needs the card until it closes.
             let card_free = still
+                && shell.carousel_view().is_none()
                 && net.as_ref().is_none_or(|n| {
                     !n.waiting
                         || (n.hn == 0
@@ -10789,7 +10963,7 @@ mod image {
             // under a moving sky one at most every 400 ms.
             let sky_gap = !still
                 && shell.sky_live()
-                && !filter.down()
+                && !pen_down
                 && !gfx.busy()
                 && now_ms.wrapping_sub(kept_moving_ms) >= 400;
             if sky_gap {
@@ -11422,7 +11596,7 @@ mod image {
                 map_scratch,
                 &mut layers_of,
                 &mut coloured,
-                filter.down(),
+                pen_down,
                 now_ms,
             );
 
@@ -11941,6 +12115,9 @@ mod image {
                             revealing = true;
                             reveal_t0 = now_ms;
                             reveal_c0 = gfx.commits().done;
+                            (reveal_n, reveal_last, reveal_cpu) = (0, 0, (0, 0, 0));
+                            (reveal_staged, reveal_split) = (0, (0, 0));
+                            reveal_done = reveal_c0;
                             trace_n = 0;
                             trace_end = None;
                             trace_on = true;
@@ -11957,10 +12134,34 @@ mod image {
                                 "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms (~{} fps), the app on its own planes",
                                 u64::from(n) * 1000 / ms
                             );
+                            reveal_line(
+                                reveal_t0,
+                                &mut reveal_gaps[..reveal_n],
+                                reveal_cpu,
+                                reveal_split,
+                            );
                             revealing = false;
                         }
+                        // (R777) each commit the engine finished while the
+                        // window glides, timed (a pass stages many; the
+                        // latest wins)
+                        if revealing && shell.gliding() && gfx.commits().done != reveal_done {
+                            reveal_done = gfx.commits().done;
+                            let t = rt::ticks();
+                            if reveal_staged != 0 {
+                                reveal_split.0 = reveal_split
+                                    .0
+                                    .saturating_add(t.wrapping_sub(reveal_staged) / 13 * 4);
+                                reveal_staged = 0;
+                            }
+                            if reveal_last != 0 && reveal_n < reveal_gaps.len() {
+                                reveal_gaps[reveal_n] = t.wrapping_sub(reveal_last) / 13 * 4;
+                                reveal_n += 1;
+                            }
+                            reveal_last = t;
+                        }
                         let want = shell.page_layer();
-                        let still = !(shell.animating() || filter.down());
+                        let still = !(shell.animating() || pen_down);
                         if want.map(|v| v.tab) != shown_tab {
                             // The picture as built: nothing is checked or
                             // drawn on the tap (the first device run: 40-70
@@ -12093,6 +12294,15 @@ mod image {
                             // busy engine: both wait a pass).
                             if shell.needs_frame() && !gfx.busy() {
                                 commit = Some((Some(st), false, true));
+                                if shell.gliding() && reveal_staged == 0 {
+                                    let t = rt::ticks();
+                                    if reveal_last != 0 {
+                                        reveal_split.1 = reveal_split
+                                            .1
+                                            .saturating_add(t.wrapping_sub(reveal_last) / 13 * 4);
+                                    }
+                                    reveal_staged = t;
+                                }
                             }
                         } else if gfx.layer().map(|l| l.win) != Some(st.win) {
                             let _ = gfx.move_layer(pc, st.win);
@@ -12128,7 +12338,7 @@ mod image {
                     && commit.is_none()
                     && now_ms.saturating_sub(input_ms) >= HANDS_OFF_MS
                     && !shell.animating()
-                    && !filter.down()
+                    && !pen_down
                     && !shell.needs_frame()
                     && !gfx.busy()
                     && !gfx.commit_pending()
@@ -12274,7 +12484,7 @@ mod image {
                 // today-0139: kept light, back dark, half the screen drawn).
                 if shell.screen() == rp_shell::Screen::Today
                     || shell.animating()
-                    || filter.down()
+                    || pen_down
                     || shell.needs_frame()
                 {
                     away_quiet_since = now_ms;
@@ -12335,7 +12545,7 @@ mod image {
                     let today_still = shell.screen() == rp_shell::Screen::Today
                         && shell.carousel_view().is_none()
                         && !shell.animating()
-                        && !filter.down()
+                        && !pen_down
                         // The living sky's own steps are not activity
                         // (R504: the owner's run os-0009, overcast, drew a
                         // frame every 133 ms, Today never still for the
@@ -12353,7 +12563,9 @@ mod image {
                     // start, after a game, at a look switch), those drawn
                     // since written out while Today is still (R504).
                     let mut carded = false;
-                    if idle && warm.card.is_none() {
+                    // (never under a movement: a piece is 32 KiB read, a
+                    // few ms, and a frame's whole budget is 16.7, R777)
+                    if idle && warm.card.is_none() && !shell.animating() && !pen_down {
                         if !card_tried {
                             card_tried = true;
                             *card = take_card();
@@ -12791,6 +13003,8 @@ mod image {
                 && !revealing
                 && !gfx.busy()
                 && !gfx.aside_held()
+                // (R777) never under a drag: its frames come first
+                && (late || !shell.stroke_moved())
                 && (late
                     || shown.is_none()
                         && !shell.needs_frame()
@@ -12802,7 +13016,9 @@ mod image {
                 let want = if late {
                     shown
                 } else {
-                    shell.backdrop_ahead().filter(|w| Some(*w) != window_key)
+                    shell
+                        .backdrop_ahead()
+                        .filter(|w| Some(*w) != window_key && Some(*w) != ahead_refused)
                 };
                 // Another guess: the one begun is dropped (the picture is
                 // nobody's until one is finished).
@@ -12826,6 +13042,8 @@ mod image {
                         *ahead = None;
                         if ahead_ok && gfx.floor_picture(pc, Some(h)).is_ok() {
                             window_key = Some(b);
+                        } else {
+                            ahead_refused = Some(b);
                         }
                         let _ = writeln!(
                             RunLog,
@@ -12850,7 +13068,7 @@ mod image {
             // (R576; its notes dropped while none runs), the layer and the
             // 3D area as shown, the time so far, the ring written out while
             // still.
-            let still = !shell.animating() && !gfx.busy() && !filter.down();
+            let still = !shell.animating() && !gfx.busy() && !pen_down;
             // The next recording's card run looked for while still and none
             // runs (R573): 64 FAT sectors a pass, one read.
             if still
@@ -12889,6 +13107,23 @@ mod image {
                 want_ticks.get_or_insert_with(rt::ticks);
             } else {
                 want_ticks = None;
+            }
+            // (R777) a wanted frame held this pass, by what
+            if commit.is_some() || shell.needs_frame() || ring_due {
+                let k = if revealing && commit.is_none() {
+                    Some(3)
+                } else if gfx.busy() {
+                    Some(0)
+                } else if gfx.aside_held() {
+                    Some(1)
+                } else if held {
+                    Some(2)
+                } else {
+                    None
+                };
+                if let Some(k) = k {
+                    burst_held[k] = burst_held[k].saturating_add(1);
+                }
             }
             if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
                 && !gfx.busy()
@@ -13017,7 +13252,7 @@ mod image {
                         gfx,
                         !was,
                         commit.is_some(),
-                        filter.down() || touch.pen_down(),
+                        pen_down || touch.pen_down(),
                         now_ms,
                     )
                 {
@@ -13227,6 +13462,19 @@ mod image {
                             },
                             gfx.starts().shown_mid_depth
                         );
+                        // (R777) graded as an opening: its frames' mean
+                        // period (they aren't timed one by one here)
+                        if n > 1 {
+                            let mean = (now_ms - t0) * 1000 / u64::from(n);
+                            let fps10 = if mean > 0 { 10_000_000 / mean } else { 0 };
+                            let _ = writeln!(
+                                RunLog,
+                                "movement at {t0} ms (opening): {n} frames in {} ms, period median {mean} us (~{}.{} fps; the frames' mean), worst wait for the engine {wait} us; the app's window in depth (R777)",
+                                now_ms - t0,
+                                fps10 / 10,
+                                fps10 % 10
+                            );
+                        }
                     }
                 }
                 if us > draw_us_worst {
@@ -13238,14 +13486,26 @@ mod image {
                     );
                 }
                 draw_us_worst = draw_us_worst.max(us);
+                if revealing {
+                    reveal_cpu = (
+                        reveal_cpu.0.saturating_add(us),
+                        reveal_cpu.1 + 1,
+                        reveal_cpu.2.max(us),
+                    );
+                }
                 queueing.add(us);
                 last_frame_us = us;
                 let s = gfx.two_d().last;
-                // The movement this frame belongs to (or starts).
+                // The movement this frame belongs to (or starts). A step of
+                // the living sky alone joins none (R777: an ambient pace of
+                // its own, said on its own "sky:" line; stepping under 250
+                // ms apart it chained 10 s of Today into the Weather
+                // opening that followed and graded both at 18.5 fps).
                 burst = match burst {
+                    b if sky_only => b,
                     Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                         let asked = want_ticks.unwrap_or(t0);
-                        match rp_today::logpace::period_us(filter.down(), burst_ticks, asked, t0) {
+                        match rp_today::logpace::period_us(pen_down, burst_ticks, asked, t0) {
                             Some(us) => burst_period.add(us),
                             None => burst_idle += 1,
                         }
@@ -13254,6 +13514,10 @@ mod image {
                     _ => {
                         burst_kind = 0;
                         burst_down = 0;
+                        // (the moves and holds since the last movement
+                        // ended are this one's start)
+                        burst_moves = u32::from(pen_down);
+                        burst_held = [0; 4];
                         *burst_cpu = Latency::new();
                         *burst_engine = Latency::new();
                         *burst_period = Latency::new();
@@ -13263,25 +13527,27 @@ mod image {
                         Some((now_ms, now_ms))
                     }
                 };
-                burst_ticks = t0;
                 want_ticks = None;
-                burst_cpu.add(us);
-                burst_down += u32::from(filter.down());
-                burst_kind |= if filter.down() { BURST_FINGER } else { 0 }
-                    | if shell.opening_app() || shell.closing_app() {
-                        BURST_OPENING
-                    } else {
-                        0
-                    }
-                    | if shell.animating() { BURST_ANIM } else { 0 }
-                    | if shell.sky_live() || shell.notice().is_some() {
-                        BURST_LIVE
-                    } else {
-                        0
-                    };
-                burst_bg_px += u64::from(s.background_px);
-                burst_rows += s.rows_written;
-                burst_reused += s.rows_reused;
+                if !sky_only {
+                    burst_ticks = t0;
+                    burst_cpu.add(us);
+                    burst_down += u32::from(pen_down);
+                    burst_kind |= if pen_down { BURST_FINGER } else { 0 }
+                        | if shell.opening_app() || shell.closing_app() {
+                            BURST_OPENING
+                        } else {
+                            0
+                        }
+                        | if shell.animating() { BURST_ANIM } else { 0 }
+                        | if shell.sky_live() || shell.notice().is_some() {
+                            BURST_LIVE
+                        } else {
+                            0
+                        };
+                    burst_bg_px += u64::from(s.background_px);
+                    burst_rows += s.rows_written;
+                    burst_reused += s.rows_reused;
+                }
                 let moving = shell.animating() || burst_cpu.summary().0 > 1;
                 if us > SLOW_FRAME_US
                     && frames > 0
@@ -13396,7 +13662,7 @@ mod image {
             if let Some((first, last)) = burst
                 && now_ms - last > BURST_GAP_MS
                 && showing.is_none()
-                && !REPLAY
+                && (!REPLAY || REPLAY_REALTIME)
             {
                 burst = None;
                 let (n, cpu_med, cpu_worst) = burst_cpu.summary();
@@ -13417,24 +13683,27 @@ mod image {
                 }
                 if n > 1 && slow {
                     let c = cost::now();
-                    let per = |k: usize| c[k].wrapping_sub(burst_cost[k]) / 13 * 4 / n.max(1);
-                    let _ = writeln!(
-                        RunLog,
-                        "movement at {first} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us",
-                        per(0),
-                        per(1),
-                        per(2)
-                    );
+                    let per =
+                        |k: usize| u64::from(c[k].wrapping_sub(burst_cost[k]) / 13 * 4 / n.max(1));
                     let (_, eng_med, eng_worst) = burst_engine.summary();
                     let (_, per_med, per_worst) = burst_period.summary();
-                    let fps10 = if per_med > 0 { 10_000_000 / per_med } else { 0 };
-                    let _ = writeln!(
-                        RunLog,
-                        "movement at {first} ms ({kind}): {n} frames in {} ms, period median {per_med} us (~{}.{} fps), worst {per_worst} us; CPU median {cpu_med} us, worst {cpu_worst} us; queue to flip median {eng_med} us, worst {eng_worst} us; background rebuilt {burst_bg_px} px, rows written {burst_rows}, reused {burst_reused}; {burst_idle} waits for the stylus left out",
-                        last - first,
-                        fps10 / 10,
-                        fps10 % 10
-                    );
+                    movement_lines(&MovementLine {
+                        first: first as u64,
+                        ms: (last - first) as u64,
+                        kind,
+                        frames: u64::from(n),
+                        cost: [per(0), per(1), per(2)],
+                        moves: u64::from(burst_moves),
+                        held: burst_held,
+                        per_med: u64::from(per_med),
+                        per_worst: u64::from(per_worst),
+                        cpu: [u64::from(cpu_med), u64::from(cpu_worst)],
+                        engine: [u64::from(eng_med), u64::from(eng_worst)],
+                        bg_px: burst_bg_px as u64,
+                        rows: burst_rows as u64,
+                        reused: burst_reused as u64,
+                        idle: burst_idle as u64,
+                    });
                 }
             }
 
@@ -13485,6 +13754,18 @@ mod image {
                 PEN_DOWN_SLEEP_MS
             } else if pressed != rp_drv_pxa_keypad::Pressed::NONE {
                 20
+            } else if shell
+                .backdrop_ahead()
+                .is_some_and(|w| Some(w) != window_key && Some(w) != ahead_refused)
+                && window_pic.is_some()
+                && shell.sky_due_in(now_ms as u32).is_none_or(|d| d > 22)
+            {
+                // (R777) an app's backdrop owed ahead of its opening: a
+                // slice between the sky's steps (the loop slept to each
+                // step, where a frame is always wanted, and the slices
+                // never ran: the motion replay's Weather opening painted
+                // 130 ms of it in its first frame)
+                1
             } else if let Some(due) = shell.sky_due_in(now_ms as u32) {
                 // The living sky's next step, when it is due.
                 due
@@ -13521,7 +13802,9 @@ mod image {
             // here without a sample (the first device run of the plane
             // path: samples 2-4 ms apart, strokes broken into short
             // touches, drags up and swipes lost).
-            if !REPLAY && (filter.down() || touch.pen_down()) {
+            if (!REPLAY && (filter.down() || touch.pen_down()))
+                || (REPLAY_REALTIME && (filter.down() || replay_touching))
+            {
                 let pen_at = sampled_at.wrapping_add(PEN_DOWN_SLEEP_MS * TICKS_MS);
                 loop {
                     let left = pen_at.wrapping_sub(rt::ticks()) as i32;

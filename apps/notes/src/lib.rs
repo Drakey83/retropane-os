@@ -3411,7 +3411,6 @@ impl Notes {
         self.set_focus = None;
         self.page = Some(menu::Pick::Settings);
     }
-
 }
 
 impl Program for Notes {

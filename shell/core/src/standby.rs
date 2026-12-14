@@ -20,10 +20,11 @@ use super::{Battery, Cmd, Frame, H, Rect, Shell, W};
 
 /// The backlight while on standby, % (of the brightness scale).
 pub const STANDBY_LIGHT: u8 = 5;
-/// Idle this long on battery before standby (ms).
+/// Idle this long on battery before standby (ms), a new device's
+/// (Settings > Brightness & power sets it, R783).
 pub const IDLE_BATTERY_MS: u32 = 60_000;
-/// Idle this long on the dock's power before standby (ms): the dock is
-/// where it sits being looked at.
+/// Idle this long on the dock's power before standby (ms), a new
+/// device's: the dock is where it sits being looked at.
 pub const IDLE_DOCKED_MS: u32 = 5 * 60_000;
 
 /// The face's black, the same in both looks (a kept colour: alpha's low
@@ -55,11 +56,10 @@ impl Shell {
         let Some(b) = self.battery else {
             return false;
         };
-        let docked = b.docked;
-        let wait = if docked {
-            IDLE_DOCKED_MS
-        } else {
-            IDLE_BATTERY_MS
+        // the time Settings > Brightness & power sets (R783; never: no
+        // standby at all)
+        let Some(wait) = self.system.power.idle_ms(b.docked) else {
+            return false;
         };
         self.standby.is_none() && self.standby_ok && now_ms.wrapping_sub(self.last_input) >= wait
     }

@@ -526,7 +526,10 @@ impl Shell {
         // The title bar's MUTE (R778) silences the chimes; an alarm still
         // rings (as a phone's does on silent: Windows Mobile's Off muted
         // it too, and an alarm missed for a muted song is worse)
-        let muted = self.volume_muted() && !self.alarm_up();
+        // (Settings > Sounds & notifications may keep an alarm muted too,
+        // R781)
+        let muted =
+            self.volume_muted() && !(self.alarm_up() && self.system.sounds.alarms_through_mute);
         self.apps.chime.take().filter(|_| !muted)
     }
 
@@ -582,7 +585,11 @@ impl Shell {
             });
         } else {
             self.apps.ringing = None;
-            self.apps.chime = Some(Sound { tone, level: 100 });
+            // Reminders' sounds off (Settings > Sounds & notifications,
+            // R781): the banner alone
+            if self.system.sounds.reminders {
+                self.apps.chime = Some(Sound { tone, level: 100 });
+            }
         }
     }
 

@@ -102,6 +102,27 @@ Mobile's repeat-the-sound setting, iOS and Android alarm-style reminders).
   stored), each played as it is tapped in the picker.
 - Test kits still ring at 5% volume.
 
+## Settings > Sounds & notifications (R781, built 2026-12-14)
+
+Windows Mobile 5's Sounds & Notifications had the volume, "enable sounds
+for" boxes (events, programs, notifications, screen taps, buttons) and a
+sound per event. Ours, on Settings' rows (the title bar's volume sheet's
+SETTINGS opens it):
+
+- **VOLUME:** the level's slider and MUTE, the same level and mute as the
+  title bar's sheet (the image owns them; the page asks them through the
+  shell, `Change::Volume`, `Change::Mute`, as the sheet does), so there is
+  one volume, reachable from both.
+- **SOUNDS FOR:** Reminders (off: the banner comes up silently) and Alarms
+  when muted (on by default: an alarm rings through mute, as a phone's
+  does; off, it follows mute). Kept on the card with the system's settings
+  (`Sounds` record).
+- **MUSIC:** Music's own sound settings (equalizer, leveling, the speaker's
+  tuning) a row away.
+- **Left (R781):** screen-tap and button sounds, which want a click that
+  never stalls a frame: chimes play synchronously in the loop today, so
+  they wait for R779 M1b-2's sound thread.
+
 ## Build list
 
 | Item | Status | Code |

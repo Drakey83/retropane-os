@@ -1305,6 +1305,39 @@ impl<D: BlockDevice> ExVolume<D> {
         Ok(())
     }
 
+    /// The free clusters among `from .. from + n` (numbered from 2) by the
+    /// allocation bitmap, and where the next piece starts (`2 + clusters`
+    /// once all are counted; R783): a byte's zero bits at a time.
+    #[optimize(size)]
+    pub(crate) fn count_free(&mut self, from: u32, n: u32) -> Result<(u32, u32), Error> {
+        let (lba0, _) = self.bitmap()?;
+        let end = 2 + self.clusters;
+        let from = from.clamp(2, end);
+        let to = from.saturating_add(n).min(end);
+        let bits = SECTOR as u32 * 8;
+        let mut free = 0;
+        let mut c = from;
+        let mut loaded = None;
+        while c < to {
+            let i = c - 2;
+            let sector = i / bits;
+            if loaded != Some(sector) {
+                self.dev.read_blocks(lba0 + sector, &mut self.buf)?;
+                loaded = Some(sector);
+            }
+            let byte = self.buf[(i % bits / 8) as usize];
+            let bit = i % 8;
+            if bit == 0 && c + 8 <= to {
+                free += byte.count_zeros();
+                c += 8;
+            } else {
+                free += u32::from(byte >> bit & 1 == 0);
+                c += 1;
+            }
+        }
+        Ok((free, to))
+    }
+
     /// The allocation bitmap: the root's bitmap entry, checked to cover
     /// every cluster and to be one run (as formatters write it).
     #[optimize(size)]

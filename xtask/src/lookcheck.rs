@@ -96,6 +96,45 @@ impl Script {
         act
     }
 
+    /// A drag from `a` to `b` in `n` moving samples after `wait_ms`, the pen
+    /// landing and lifting still as a person's does (three samples at the
+    /// start, two at the end), on the shell and into the recording. Whether
+    /// the drag changed what the shell draws.
+    fn drag(&mut self, a: (u16, u16), b: (u16, u16), n: u32, wait_ms: u32) -> bool {
+        let lerp = |i: u32| {
+            let t = f64::from(i) / f64::from(n.max(1));
+            let at =
+                |p: u16, q: u16| (f64::from(p) + (f64::from(q) - f64::from(p)) * t).round() as u16;
+            (at(a.0, b.0), at(a.1, b.1))
+        };
+        let path: Vec<(u16, u16)> = [a, a, a]
+            .into_iter()
+            .chain((1..=n).map(lerp))
+            .chain([b, b])
+            .collect();
+        self.at_ms += wait_ms;
+        for &(x, y) in &path {
+            let (rx, ry) = raw_for(&self.cal, x, y);
+            let _ = writeln!(self.text, "R {} {rx} {ry} {Z1}", self.at_ms);
+            self.at_ms += SAMPLE_MS;
+        }
+        let _ = writeln!(self.text, "R {} - - - - U", self.at_ms);
+        self.taps += 1;
+        let mut f = rp_draw::Frame::new();
+        self.shell.frame(&mut f);
+        self.shell.input(Input::PenDown { x: a.0, y: a.1 });
+        let mut moved = false;
+        for &(x, y) in &path[1..] {
+            self.shell.input(Input::PenMove { x, y });
+            let mut f = rp_draw::Frame::new();
+            self.shell.frame(&mut f);
+            moved |= !f.dirty().is_empty();
+        }
+        self.shell.input(Input::PenUp { x: b.0, y: b.1 });
+        self.shell.settle();
+        moved
+    }
+
     fn expect(&self, s: Screen, step: &str) -> Result<(), String> {
         if self.shell.screen() == s {
             Ok(())
@@ -165,6 +204,92 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok((s.taps, looks))
 }
+
+/// R777's motion replay's recording (`cargo xtask motion-replay`): drags
+/// a person makes, made from the shell's layout and checked on it: the
+/// Weather app's Hourly, 10 Day and Now pages dragged up and down (fast,
+/// slow, a flick), Today's screen dragged both ways, then Start, Back to
+/// loader. Each drag's samples 7 ms apart as the panel gives them; the
+/// image built with `RP_TODAY_REPLAY_REALTIME` feeds them at that pace
+/// through the stylus's own wait. Returns the drags and what each moved.
+pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<String>, String> {
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    if let Some(set) = set {
+        shell.settings_from_card(set);
+    }
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# R777 motion replay (cargo xtask motion-replay): made from the shell's layout, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+    };
+    let mut said = Vec::new();
+    s.expect(Screen::Today, "the start")?;
+    // the strokes: fast (10 px a sample, ~1.4 px a ms), slow (4), a flick (25)
+    let strokes: [((u16, u16), (u16, u16), u32, &str); 4] = [
+        ((240, 520), (240, 220), 30, "up, fast"),
+        ((240, 220), (240, 520), 75, "down, slow"),
+        ((240, 540), (240, 240), 12, "up, a flick"),
+        ((240, 240), (240, 540), 30, "down, fast"),
+    ];
+    s.tap(Target::Hero, GAP_MS);
+    s.expect(Screen::Weather, "the hero")?;
+    let mut scrolled = false;
+    for (tab, name) in [(1u8, "Hourly"), (2, "10 Day"), (0, "Now")] {
+        s.tap(Target::Tab(tab), 2_500);
+        if s.shell.weather_page().0 != tab {
+            return Err(format!("motion-replay: tab {tab} not shown"));
+        }
+        for (a, b, n, how) in strokes {
+            let before = s.shell.weather_page().1;
+            let moved = s.drag(a, b, n, 1_500);
+            let after = s.shell.weather_page().1;
+            scrolled |= before != after;
+            said.push(format!(
+                "{name} {how}: scrolled {before} -> {after}{}",
+                if moved { "" } else { ", nothing drawn" }
+            ));
+        }
+    }
+    if !scrolled {
+        return Err("motion-replay: no drag scrolled a Weather page".into());
+    }
+    s.tap(Target::Back, 3_000);
+    s.expect(Screen::Today, "back to Today")?;
+    for (a, b, n, how) in [
+        ((240, 500), (240, 200), 30, "up"),
+        ((240, 200), (240, 500), 30, "down"),
+        ((400, 400), (80, 400), 20, "left"),
+        ((80, 400), (400, 400), 20, "right"),
+    ] {
+        let moved = s.drag(a, b, n, 2_000);
+        let screen = s.shell.screen();
+        said.push(format!(
+            "Today {how}: {}, on {screen:?}",
+            if moved { "drawn" } else { "nothing drawn" }
+        ));
+        if screen != Screen::Today {
+            s.tap(Target::Back, 3_000);
+        }
+    }
+    s.expect(Screen::Today, "Today at the end")?;
+    s.tap(Target::Start, 2_500);
+    let last = Shell::menu_entries(true, true) - 1;
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("motion-replay: the Start menu's last entry isn't Back to loader".into());
+    }
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
+}
+
+/// Where the motion replay's recording is written.
+pub const MOTION_RECORDING: &str = "target/motion-taps.txt";
 
 /// `cargo xtask look-replay`: makes the recording and says what it taps.
 pub fn make(root: &Path) -> Result<(), String> {

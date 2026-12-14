@@ -1331,6 +1331,40 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    // --- Free space (R783) ---------------------------------------------------
+
+    /// The free clusters FSInfo keeps (FAT32), if it is whole and not
+    /// past the volume's clusters: an instant answer, else `None` (count
+    /// them with [`Self::count_free`]).
+    #[optimize(size)]
+    fn free_hint(&mut self) -> Result<Option<u32>, Error> {
+        let Some(lba) = self.fsinfo_lba else {
+            return Ok(None);
+        };
+        self.dev.read_blocks(lba, &mut self.buf)?;
+        if le32(&self.buf, 0) != 0x4161_5252 || le32(&self.buf, 484) != 0x6141_7272 {
+            return Ok(None);
+        }
+        let free = le32(&self.buf, 488);
+        Ok((free != FSINFO_UNKNOWN && free <= self.clusters).then_some(free))
+    }
+
+    /// The free clusters among `from .. from + n` (data clusters are
+    /// numbered from 2), and where the next piece starts: `2 + clusters`
+    /// once all are counted. Through the FAT's one-sector cache: a piece
+    /// reads each FAT sector once.
+    #[optimize(size)]
+    fn count_free(&mut self, from: u32, n: u32) -> Result<(u32, u32), Error> {
+        let end = 2 + self.clusters;
+        let from = from.clamp(2, end);
+        let to = from.saturating_add(n).min(end);
+        let mut free = 0;
+        for c in from..to {
+            free += u32::from(self.fat_raw(c)? == 0);
+        }
+        Ok((free, to))
+    }
+
     // --- FSInfo ------------------------------------------------------------
 
     /// Adjusts the free-cluster count by `delta` (when it's known) and sets
@@ -2679,6 +2713,48 @@ impl<D: BlockDevice> AnyVolume<D> {
             Self::Fat(v) => u64::from(v.clusters()) * v.cluster_bytes() as u64,
             Self::ExFat(v) => u64::from(v.clusters()) * v.cluster_bytes() as u64,
         }
+    }
+
+    /// The free space in bytes when the volume keeps it whole and trusted
+    /// (FAT32's FSInfo, checked against the clusters), else `None`: count
+    /// it with [`Self::count_free`] (R783's Memory & programs page). The
+    /// FAT16/FAT12 FAT and exFAT's bitmap are small enough to count, and
+    /// exFAT's PercentInUse is only a percentage.
+    ///
+    /// # Errors
+    /// The card's read.
+    #[optimize(size)]
+    pub fn free_known(&mut self) -> Result<Option<u64>, Error> {
+        match self {
+            Self::Fat(v) => {
+                let b = v.cluster_bytes() as u64;
+                Ok(v.free_hint()?.map(|f| u64::from(f) * b))
+            }
+            Self::ExFat(_) => Ok(None),
+        }
+    }
+
+    /// The free space among clusters `from .. from + n` in bytes, and
+    /// where the next piece starts (`None` once all are counted): a count
+    /// a piece at a time, so a caller with frames to keep spreads it over
+    /// quiet passes (R783; Windows Mobile's own count blocked its
+    /// Memory applet while a card was read).
+    ///
+    /// # Errors
+    /// The card's read.
+    #[optimize(size)]
+    pub fn count_free(&mut self, from: u32, n: u32) -> Result<(u64, Option<u32>), Error> {
+        let (free, next, end, b) = match self {
+            Self::Fat(v) => {
+                let (f, next) = v.count_free(from, n)?;
+                (f, next, 2 + v.clusters(), v.cluster_bytes() as u64)
+            }
+            Self::ExFat(v) => {
+                let (f, next) = v.count_free(from, n)?;
+                (f, next, 2 + v.clusters(), v.cluster_bytes() as u64)
+            }
+        };
+        Ok((u64::from(free) * b, (next < end).then_some(next)))
     }
 
     /// Reads the file in order, calling `f` with each piece.

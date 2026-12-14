@@ -33,7 +33,7 @@ use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{
     AppBackground, CONTRAST_DEFAULT, CONTRAST_MAX, Change, Color, Desktop, LIGHT_LEVEL_MIN, Light,
-    Motion, Name, Place, SWATCHES, System, Wallpaper,
+    Motion, Name, Place, Power, SWATCHES, System, Wallpaper,
 };
 use rp_app::{
     Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
@@ -62,6 +62,23 @@ pub enum Page {
     /// Today's cards (R665): which cards Today's slot pages through, and
     /// in what order.
     Today,
+    /// Sounds & notifications (R781; Windows Mobile 5's Sounds &
+    /// Notifications): the volume and mute, which sounds play, and Music's
+    /// own sound settings.
+    Sounds,
+    /// Brightness & power (R783; Windows Mobile 5's Backlight and Power):
+    /// the screen's light, when the clock face takes over on battery and
+    /// on the dock, and the battery's charge.
+    Power,
+    /// Buttons & input (R783; Windows Mobile 5's Buttons): the program
+    /// each of the Axim's program buttons opens.
+    Buttons,
+    /// Owner (R783; Windows Mobile 5's Owner Information): who the device
+    /// belongs to, kept in the organiser's store.
+    Owner,
+    /// Memory & programs (R783; Windows Mobile 5's Memory): the RAM in
+    /// use and the card's space.
+    Memory,
 }
 
 /// What the OS owes, on its About page: the icons' artist (his
@@ -114,30 +131,30 @@ const APPLETS: [Applet; 19] = [
     },
     Applet {
         name: b"Buttons & input",
-        note: b"The buttons' jobs, the keyboard",
+        note: b"Which program each button opens",
         group: 0,
-        page: None,
+        page: Some(Page::Buttons),
         opens: None,
     },
     Applet {
         name: b"Owner & lock",
-        note: b"Who it belongs to, a PIN",
+        note: b"Who it belongs to",
         group: 0,
-        page: None,
+        page: Some(Page::Owner),
         opens: None,
     },
     Applet {
         name: b"Sounds & notifications",
-        note: b"Event sounds and volumes",
+        note: b"The volume, which sounds play",
         group: 0,
-        page: None,
+        page: Some(Page::Sounds),
         opens: None,
     },
     Applet {
         name: b"Brightness & power",
         note: b"The light, the battery",
         group: 1,
-        page: None,
+        page: Some(Page::Power),
         opens: None,
     },
     Applet {
@@ -151,7 +168,7 @@ const APPLETS: [Applet; 19] = [
         name: b"Memory & programs",
         note: b"Storage and RAM in use",
         group: 1,
-        page: None,
+        page: Some(Page::Memory),
         opens: None,
     },
     Applet {
@@ -355,6 +372,25 @@ pub enum Hit {
     CardUp(u8),
     /// Today's cards: place `n` moved down.
     CardDown(u8),
+    /// Sounds: the volume's slider (R781).
+    Volume,
+    /// Sounds: the mute switch.
+    Mute,
+    /// Sounds: reminders' chime on or off.
+    Reminders,
+    /// Sounds: an alarm ringing through mute.
+    AlarmsMuted,
+    /// Sounds: Music's own sound settings (the equalizer, leveling, the
+    /// speaker's tuning).
+    MusicSound,
+    /// Brightness & power: the clock face's time on battery (R783).
+    StandbyBattery,
+    /// Brightness & power: the clock face's time on the dock.
+    StandbyDock,
+    /// Buttons & input: program button `n`'s program (R783).
+    Button(u8),
+    /// Owner: field `n` ([`OWNER_FIELDS`]) typed into.
+    OwnerField(u8),
 }
 
 /// The style tiles' size, and the room between them.
@@ -416,6 +452,15 @@ pub struct Settings {
     slide_k: u8,
     /// The find line's words and whether it is being typed.
     find: Text<24>,
+    /// The owner's details ([`OWNER_FIELDS`]; R783), read from the store
+    /// when the page first draws, kept as each is typed.
+    owner: [Text<40>; 4],
+    owner_read: bool,
+    /// The owner's field being typed into.
+    owner_at: Option<u8>,
+    /// The image's answer to `CARDSPACE` (R783): the card's size and
+    /// free bytes, whether that count is whole, the RAM free and in all.
+    space: Option<(u64, u64, bool, u32, u32)>,
     typing: bool,
     /// The apps' background when its page opened (Cancel puts it back:
     /// every choice there shows at once).
@@ -444,6 +489,8 @@ pub struct Settings {
     level_sliding: bool,
     /// Whether the pen is on the contrast slider.
     contrast_sliding: bool,
+    /// Whether the pen is on the Sounds page's volume slider (R781).
+    volume_sliding: bool,
     /// The scratch a tile's planes are unpacked into.
     thumb_buf: [u8; THUMB_BYTES],
 }
@@ -481,6 +528,10 @@ macro_rules! settings_start {
             sliding: false,
             slide_k: 0,
             find: Text::EMPTY,
+            owner: [Text::EMPTY; 4],
+            owner_read: false,
+            owner_at: None,
+            space: None,
             typing: false,
             was_backdrop: $sys.backdrop,
             styles: [None; 10],
@@ -492,6 +543,7 @@ macro_rules! settings_start {
             drag_tile: None,
             level_sliding: false,
             contrast_sliding: false,
+            volume_sliding: false,
             thumb_buf: @each 0,
         })
     };
@@ -523,6 +575,10 @@ impl Settings {
         let s = settings_start!(today, sys, slot,);
         if intent == rp_app::INTENT_WALLPAPER {
             s.go(Page::Wallpaper);
+        }
+        // the title bar's volume sheet's SETTINGS (R781)
+        if intent == rp_app::INTENT_SOUNDS {
+            s.go(Page::Sounds);
         }
         s
     }
@@ -562,6 +618,13 @@ impl Settings {
             self.was_glass = self.draft_glass;
             self.was_dim = self.sys.dim_at_night;
         }
+        if p == Page::Memory {
+            self.space = None;
+            self.ask = Some(NetAsk {
+                what: b"CARDSPACE",
+                arg: Text::of(b"0"),
+            });
+        }
         if p == Page::Own && !self.own_read {
             self.ask = Some(NetAsk {
                 what: b"CARDFILES",
@@ -577,6 +640,7 @@ impl Settings {
         self.drag = None;
         self.level_sliding = false;
         self.contrast_sliding = false;
+        self.volume_sliding = false;
         if p == Page::Home {
             self.draft_glass = glass_shown(&self.sys);
         }
@@ -589,6 +653,7 @@ impl Settings {
         };
         self.focus.clear();
         self.typing = false;
+        self.owner_at = None;
         self.sliding = false;
     }
 
@@ -1374,6 +1439,439 @@ impl Settings {
         self.list.fit((y - top) as u16, view.h);
     }
 
+    /// Sounds & notifications (R781): the volume and mute as the title
+    /// bar's sheet has them (the image's level, shown as it is), which
+    /// sounds the OS makes, and Music's own sound settings. Windows Mobile
+    /// 5's page had the volume, "enable sounds for" boxes and per-event
+    /// sounds; ours keeps one volume (the bar's, here too), and says what
+    /// each sound is for.
+    fn sounds_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Sounds & notifications",
+            kit::tagline(b"The volume, which sounds play"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let mut y = top + 4;
+        let head = |f: &mut Frame, s: &Self, y: &mut i32, words: &[u8]| {
+            if let Ok(sy) = u16::try_from(*y)
+                && s.list.shows(view, *y, 22)
+            {
+                kit::section(f, cx, sy, words, DIM);
+            }
+            *y += 24;
+        };
+        head(f, self, &mut y, b"VOLUME");
+        let sys = self.sys;
+        if let Some(c) = self.card_at(f, cx, y, 2) {
+            if let Some(r0) = c.row(0) {
+                kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Volume");
+                slider(
+                    f,
+                    cx,
+                    slider_track(r0),
+                    if sys.muted { 0 } else { sys.volume },
+                );
+            }
+            if let Some(r1) = c.row(1) {
+                kit::row_words(
+                    f,
+                    cx,
+                    r1,
+                    0,
+                    b"Mute",
+                    b"Chimes quiet too, the level kept",
+                    b"",
+                    DIM,
+                );
+                switch(f, cx, switch_rect(r1), sys.muted);
+            }
+        }
+        self.target(Hit::Volume, row, y + 4);
+        self.target(Hit::Mute, row, y + 4 + i32::from(kit::ROW));
+        y += 2 * i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"SOUNDS FOR");
+        if let Some(c) = self.card_at(f, cx, y, 2) {
+            if let Some(r0) = c.row(0) {
+                kit::row_words(
+                    f,
+                    cx,
+                    r0,
+                    0,
+                    b"Reminders",
+                    b"Calendar's alerts, a task's time",
+                    b"",
+                    DIM,
+                );
+                switch(f, cx, switch_rect(r0), sys.sounds.reminders);
+            }
+            if let Some(r1) = c.row(1) {
+                kit::row_words(
+                    f,
+                    cx,
+                    r1,
+                    0,
+                    b"Alarms when muted",
+                    b"An alarm rings anyway",
+                    b"",
+                    DIM,
+                );
+                switch(f, cx, switch_rect(r1), sys.sounds.alarms_through_mute);
+            }
+        }
+        self.target(Hit::Reminders, row, y + 4);
+        self.target(Hit::AlarmsMuted, row, y + 4 + i32::from(kit::ROW));
+        y += 2 * i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"MUSIC");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            kit::row_words(
+                f,
+                cx,
+                r0,
+                0,
+                b"Music's sound",
+                b"Equalizer, volume leveling, speaker tuning",
+                b">",
+                DIM,
+            );
+        }
+        self.target(Hit::MusicSound, row, y + 4);
+        y += i32::from(kit::ROW) + 8 + 10;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// Brightness & power (R783): the light (the same brightness as the
+    /// Screen page's, one setting), when the clock face takes over, and
+    /// the battery. Windows Mobile 5 kept these in two applets (Backlight,
+    /// Power), each with its own tabs and two timeouts apiece; ours dims to
+    /// the readable clock face (R136) rather than to a dark screen, so a
+    /// time on battery and one on the dock are the whole choice, each a
+    /// row a tap steps through (Left and Right by the D-pad).
+    fn power_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Brightness & power",
+            kit::tagline(b"The light, the battery"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let mut y = top + 4;
+        let head = |f: &mut Frame, s: &Self, y: &mut i32, words: &[u8]| {
+            if let Ok(sy) = u16::try_from(*y)
+                && s.list.shows(view, *y, 22)
+            {
+                kit::section(f, cx, sy, words, DIM);
+            }
+            *y += 24;
+        };
+        let sys = self.sys;
+        head(f, self, &mut y, b"LIGHT");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
+            slider(f, cx, slider_track(r0), sys.light_level);
+        }
+        self.target(Hit::LightLevel, row, y + 4);
+        y += i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"CLOCK FACE AFTER");
+        if let Some(c) = self.card_at(f, cx, y, 2) {
+            for (k, (name, docked)) in [(&b"On battery"[..], false), (b"On the dock", true)]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(r) = c.row(k as u16) {
+                    kit::row_words(
+                        f,
+                        cx,
+                        r,
+                        0,
+                        name,
+                        if docked {
+                            b"Plugged in, it waits longer"
+                        } else {
+                            b"Dims to the clock, a touch wakes it"
+                        },
+                        idle_words(sys.power, docked),
+                        DIM,
+                    );
+                }
+            }
+        }
+        self.target(Hit::StandbyBattery, row, y + 4);
+        self.target(Hit::StandbyDock, row, y + 4 + i32::from(kit::ROW));
+        y += 2 * i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"BATTERY");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let mut n = [0u8; 4];
+            let (pct, said): (&[u8], &[u8]) = match sys.charge {
+                Some((level, docked)) => (
+                    pct_words(level, &mut n),
+                    if docked {
+                        b"On the dock, charging"
+                    } else {
+                        b"On battery"
+                    },
+                ),
+                None => (b"", b"Not read here"),
+            };
+            kit::row_words(f, cx, r0, 0, b"Charge", said, pct, DIM);
+        }
+        y += i32::from(kit::ROW) + 8 + 10;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// Buttons & input (R783): the program each of the three program
+    /// buttons opens, a row each that a tap steps through (Left and Right
+    /// by the D-pad). Windows Mobile 5 listed the buttons and a program
+    /// list under them to pick from; a row each with its program on it is
+    /// one tap where that was two, and every choice is in sight.
+    fn buttons_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Buttons & input",
+            kit::tagline(b"Which program each button opens"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let mut y = top + 4;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"PROGRAM BUTTONS", DIM);
+        }
+        y += 24;
+        let apps = self.sys.buttons.apps;
+        if let Some(c) = self.card_at(f, cx, y, 3) {
+            for (k, name) in rp_app::system::Buttons::NAMES.iter().enumerate() {
+                if let Some(r) = c.row(k as u16) {
+                    let app = rp_app::system::APPS
+                        .get(usize::from(apps[k]))
+                        .copied()
+                        .unwrap_or("");
+                    let note: &[u8] = match (k, apps[k]) {
+                        (2, 3) => b"Notes, on a new note",
+                        (0, 0) | (1, 1) => b"As printed on it",
+                        _ => b"Tap to choose another",
+                    };
+                    kit::row_words(f, cx, r, 0, name.as_bytes(), note, app.as_bytes(), DIM);
+                }
+            }
+        }
+        for k in 0..3u8 {
+            self.target(Hit::Button(k), row, y + 4 + i32::from(k) * i32::from(kit::ROW));
+        }
+        y += 3 * i32::from(kit::ROW) + 8 + 10;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// Owner (R783; Windows Mobile 5's Owner Information): who the device
+    /// belongs to, a field a row, typed in place (the keyboard each field
+    /// wants: a phone's pad, an e-mail's `@`). Kept in the organiser's
+    /// store as every app's settings are (`rp_app::menu::save`), each
+    /// letter as typed, so nothing is lost to a reset.
+    fn owner_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        if !self.owner_read {
+            self.owner_read = true;
+            let mut b = [0u8; OWNER_BYTES];
+            if rp_app::menu::load(cx, b"Owner", &mut b) {
+                self.owner = owner_of(&b);
+            }
+        }
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Owner",
+            kit::tagline(b"Who it belongs to"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let mut y = top + 4;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"OWNER INFORMATION", DIM);
+        }
+        y += 24;
+        let n = OWNER_FIELDS.len() as u16;
+        if let Some(c) = self.card_at(f, cx, y, n) {
+            for (k, (label, _)) in OWNER_FIELDS.iter().enumerate() {
+                let Some(r) = c.row(k as u16) else { continue };
+                let on = self.owner_at == Some(k as u8);
+                if on {
+                    kit::focus_ring(f, r);
+                }
+                kit::text(f, r.x + 12, r.y + 28, cx.fonts.label, DIM, label);
+                let v = self.owner[k].get();
+                let (words, col): (&[u8], Argb) = if v.is_empty() && !on {
+                    (b"Tap to add", DIM)
+                } else {
+                    (v, TEXT)
+                };
+                let x = r.x + 110;
+                kit::text(f, x, r.y + 29, cx.fonts.ui, col, words);
+                if on {
+                    let w = cx.fonts.ui.width(v).min(r.w - 124);
+                    f.push(Cmd::Fill {
+                        r: Rect::new(x + w + 1, r.y + 10, 2, 24),
+                        color: kit::FOCUS,
+                    });
+                }
+            }
+        }
+        for k in 0..n {
+            self.target(Hit::OwnerField(k as u8), row, y + 4 + i32::from(k) * i32::from(kit::ROW));
+        }
+        y += i32::from(n) * i32::from(kit::ROW) + 8 + 10;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// Memory & programs (R783; Windows Mobile 5's Memory applet, its
+    /// Main and Storage Card tabs): the RAM in use and the card's space,
+    /// each a row with its bar. Windows Mobile split RAM between storage
+    /// and programs and showed both; ours keeps no files in RAM, so it is
+    /// one figure. The card's free space is counted a piece a question
+    /// when the card can't say it at once (the row says "Counting").
+    fn memory_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Memory & programs",
+            kit::tagline(b"Storage and RAM in use"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 4;
+        let head = |f: &mut Frame, s: &Self, y: &mut i32, words: &[u8]| {
+            if let Ok(sy) = u16::try_from(*y)
+                && s.list.shows(view, *y, 22)
+            {
+                kit::section(f, cx, sy, words, DIM);
+            }
+            *y += 24;
+        };
+        let space = self.space;
+        let bar = |f: &mut Frame, r: Rect, used: u64, all: u64| {
+            if all == 0 {
+                return;
+            }
+            let t = Rect::new(r.x + 12, r.y + r.h - 9, r.w - 24, 4);
+            f.push(Cmd::Tint {
+                r: t,
+                color: kit::track(cx),
+            });
+            let w = (u64::from(t.w) * used.min(all) / all) as u16;
+            f.push(Cmd::Fill {
+                r: Rect::new(t.x, t.y, w.max(1), t.h),
+                color: tint::WEATHER,
+            });
+        };
+        head(f, self, &mut y, b"MEMORY");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let (mut a, mut b) = ([0u8; 24], [0u8; 12]);
+            let (note, value): (&[u8], &[u8]) = match space {
+                Some((.., free, all)) if all > 0 => {
+                    let used = u64::from(all.saturating_sub(free));
+                    (
+                        of_words(used, u64::from(all), b" in use", &mut a),
+                        size_words(u64::from(free), b" free", &mut b),
+                    )
+                }
+                _ => (b"Asking", b""),
+            };
+            kit::row_words(f, cx, r0, 0, b"RAM", note, value, DIM);
+            if let Some((.., free, all)) = space {
+                bar(f, r0, u64::from(all.saturating_sub(free)), u64::from(all));
+            }
+        }
+        y += i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"STORAGE");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let (mut a, mut b) = ([0u8; 24], [0u8; 12]);
+            let (note, value): (&[u8], &[u8]) = match space {
+                None => (b"Asking", b""),
+                Some((0, ..)) => (b"No card in", b""),
+                Some((_, _, false, ..)) => (b"Counting", b""),
+                Some((all, free, true, ..)) => (
+                    of_words(all - free.min(all), all, b" in use", &mut a),
+                    size_words(free, b" free", &mut b),
+                ),
+            };
+            kit::row_words(f, cx, r0, 0, b"SD card", note, value, DIM);
+            if let Some((all, free, true, ..)) = space {
+                bar(f, r0, all - free.min(all), all);
+            }
+        }
+        y += i32::from(kit::ROW) + 8 + 10;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// The owner's details kept (R783), as they stand.
+    fn keep_owner(&mut self, cx: &Ctx) {
+        let mut b = [0u8; OWNER_BYTES];
+        let n = owner_record(&self.owner, &mut b);
+        rp_app::menu::save(cx, b"Owner", &b[..n]);
+    }
+
+    /// The clock face's time on battery or on the dock stepped (`by` +1 or
+    /// -1, around the list), asked for (R783).
+    fn step_idle(&mut self, docked: bool, by: i8) -> Reply {
+        let mut p = self.sys.power;
+        let (at, n) = if docked {
+            (&mut p.docked, Power::DOCKED_S.len() as u8)
+        } else {
+            (&mut p.battery, Power::BATTERY_S.len() as u8)
+        };
+        *at = ((i16::from(*at) + i16::from(by)).rem_euclid(i16::from(n))) as u8;
+        self.queue(Change::Power(p));
+        Reply::Redraw
+    }
+
+    /// The volume under the pen at `x`, asked for (to the nearest tenth,
+    /// as the D-pad steps it; R781).
+    fn volume_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::Volume) else {
+            return Reply::Nothing;
+        };
+        let v = kit::slider_at(slider_track(r), x);
+        if v == self.sys.volume && !self.sys.muted {
+            return Reply::Nothing;
+        }
+        self.queue(Change::Volume(v));
+        Reply::Redraw
+    }
+
     fn screen_page(&mut self, f: &mut Frame, cx: &Ctx) {
         kit::large_title(
             f,
@@ -1829,8 +2327,38 @@ impl Settings {
                 }
                 Reply::Redraw
             }
-            Hit::Glass(_) | Hit::Hue | Hit::Lightness | Hit::LightLevel | Hit::Contrast => {
-                Reply::Nothing
+            Hit::Glass(_)
+            | Hit::Hue
+            | Hit::Lightness
+            | Hit::LightLevel
+            | Hit::Contrast
+            | Hit::Volume => Reply::Nothing,
+            Hit::Mute => {
+                self.queue(Change::Mute(!self.sys.muted));
+                Reply::Redraw
+            }
+            Hit::Reminders => {
+                let mut v = self.sys.sounds;
+                v.reminders = !v.reminders;
+                self.queue(Change::Sounds(v));
+                Reply::Redraw
+            }
+            Hit::AlarmsMuted => {
+                let mut v = self.sys.sounds;
+                v.alarms_through_mute = !v.alarms_through_mute;
+                self.queue(Change::Sounds(v));
+                Reply::Redraw
+            }
+            Hit::MusicSound => Reply::Open(Place::AppSettings(rp_app::system::MUSIC)),
+            Hit::StandbyBattery => self.step_idle(false, 1),
+            Hit::StandbyDock => self.step_idle(true, 1),
+            Hit::OwnerField(k) => {
+                self.owner_at = Some(k);
+                Reply::Redraw
+            }
+            Hit::Button(k) => {
+                self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(k), 1)));
+                Reply::Redraw
             }
             Hit::Picture(i) => {
                 let original = i == 1;
@@ -2045,6 +2573,39 @@ impl Settings {
                 Reply::Nothing
             }
             Key::Left | Key::Right
+                if let Some(b) = (0..3u8).find(|&b| {
+                    self.focus.rect().is_some()
+                        && self.focus.rect() == self.nav.find(Hit::Button(b))
+                }) =>
+            {
+                let by = if k == Key::Left { -1 } else { 1 };
+                self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(b), by)));
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && (self.focus.rect() == self.nav.find(Hit::StandbyBattery)
+                        || self.focus.rect() == self.nav.find(Hit::StandbyDock)) =>
+            {
+                let docked = self.focus.rect() == self.nav.find(Hit::StandbyDock);
+                self.step_idle(docked, if k == Key::Left { -1 } else { 1 })
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::Volume) =>
+            {
+                let base = if self.sys.muted { 0 } else { self.sys.volume };
+                let v = if k == Key::Left {
+                    base.saturating_sub(10)
+                } else {
+                    (base + 10).min(100)
+                };
+                if v != base || self.sys.muted {
+                    self.queue(Change::Volume(v));
+                }
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
                 if self.focus.rect().is_some()
                     && self.focus.rect() == self.nav.find(Hit::LightLevel) =>
             {
@@ -2184,6 +2745,19 @@ impl Settings {
                 self.contrast_sliding = false;
                 return self.contrast_to(x);
             }
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::Volume)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.volume_sliding = true;
+                self.focus.clear();
+                return self.volume_to(x);
+            }
+            Event::PenMove { x, .. } if self.volume_sliding => return self.volume_to(x),
+            Event::PenUp { x, .. } if self.volume_sliding => {
+                self.volume_sliding = false;
+                return self.volume_to(x);
+            }
             Event::PenMove { x, .. } if self.level_sliding => return self.level_to(x),
             Event::PenUp { x, .. } if self.level_sliding => {
                 self.level_sliding = false;
@@ -2218,6 +2792,32 @@ impl Settings {
                 return Reply::Redraw;
             }
             _ => {}
+        }
+        if let Some(k) = self.owner_at.map(usize::from) {
+            match e {
+                Event::Char(c) => {
+                    let t = self.owner[k].get();
+                    let mut b = [0u8; 40];
+                    if t.len() < b.len() && c >= b' ' {
+                        b[..t.len()].copy_from_slice(t);
+                        b[t.len()] = c;
+                        self.owner[k] = Text::of(&b[..=t.len()]);
+                        self.keep_owner(cx);
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Delete => {
+                    let t = self.owner[k].get();
+                    self.owner[k] = Text::of(&t[..t.len().saturating_sub(1)]);
+                    self.keep_owner(cx);
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.owner_at = None;
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
         }
         match e {
             Event::Char(c) if self.typing => {
@@ -2350,6 +2950,126 @@ fn contrast_shown(step: u8) -> u8 {
 }
 
 /// The slider's track in a row.
+/// The owner's fields (R783): each one's label and the keyboard it wants.
+const OWNER_FIELDS: [(&[u8], Field); 4] = [
+    (b"NAME", Field::Name),
+    (b"PHONE", Field::Phone),
+    (b"E-MAIL", Field::Email),
+    (b"NOTES", Field::Sentence),
+];
+/// The owner's record: the four fields, each ended by a zero.
+const OWNER_BYTES: usize = 4 * 41;
+
+/// The owner's fields as kept: each followed by a zero; its length.
+fn owner_record(o: &[Text<40>; 4], out: &mut [u8; OWNER_BYTES]) -> usize {
+    let mut n = 0;
+    for t in o {
+        let v = t.get();
+        out[n..n + v.len()].copy_from_slice(v);
+        n += v.len();
+        out[n] = 0;
+        n += 1;
+    }
+    n
+}
+
+/// [`owner_record`] read back (a field missing or cut: empty or short;
+/// never past its 40 bytes, never a control byte).
+fn owner_of(b: &[u8]) -> [Text<40>; 4] {
+    let mut o = [Text::EMPTY; 4];
+    for (t, part) in o.iter_mut().zip(b.split(|&c| c == 0)) {
+        let k = part.iter().position(|&c| c < b' ').unwrap_or(part.len()).min(40);
+        *t = Text::of(&part[..k]);
+    }
+    o
+}
+
+/// `bytes` as a size in words with `tail` ("3.4 GB free"): KB, MB or GB
+/// (decimal, as cards are sold), a tenth shown under ten.
+fn size_words<'a>(bytes: u64, tail: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+    let (unit, div): (&[u8], u64) = match bytes {
+        b if b >= 1_000_000_000 => (b" GB", 1_000_000_000),
+        b if b >= 1_000_000 => (b" MB", 1_000_000),
+        _ => (b" KB", 1_000),
+    };
+    let tenths = bytes * 10 / div;
+    let mut d = [0u8; 20];
+    let mut n = 0;
+    let whole = tenths / 10;
+    let mut w = whole;
+    loop {
+        d[n] = b'0' + (w % 10) as u8;
+        n += 1;
+        w /= 10;
+        if w == 0 {
+            break;
+        }
+    }
+    let frac = [b'.', b'0' + (tenths % 10) as u8];
+    let frac: &[u8] = if whole < 10 { &frac } else { &[] };
+    let mut k = 0;
+    for &c in d[..n].iter().rev().chain(frac) {
+        if k < out.len() {
+            out[k] = c;
+            k += 1;
+        }
+    }
+    for &c in unit.iter().chain(tail) {
+        if k < out.len() {
+            out[k] = c;
+            k += 1;
+        }
+    }
+    &out[..k]
+}
+
+/// "`used` of `all` in use" in words ("1.2 GB of 7.9 GB in use").
+fn of_words<'a>(used: u64, all: u64, tail: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+    let mut a = [0u8; 12];
+    let mut b = [0u8; 12];
+    let x = size_words(used, b"", &mut a);
+    let y = size_words(all, b"", &mut b);
+    let mut k = 0;
+    for &c in x.iter().chain(b" of").chain(b" ").chain(y).chain(tail) {
+        if k < out.len() {
+            out[k] = c;
+            k += 1;
+        }
+    }
+    &out[..k]
+}
+
+/// `v`% in words (R783's charge): "73%".
+fn pct_words(v: u8, out: &mut [u8; 4]) -> &[u8] {
+    let v = v.min(100);
+    let mut k = 0;
+    if v >= 100 {
+        out[k] = b'1';
+        k += 1;
+    }
+    if v >= 10 {
+        out[k] = b'0' + v / 10 % 10;
+        k += 1;
+    }
+    out[k] = b'0' + v % 10;
+    out[k + 1] = b'%';
+    &out[..k + 2]
+}
+
+/// The clock face's time in words (R783): the row's value.
+fn idle_words(p: Power, docked: bool) -> &'static [u8] {
+    match p.idle_ms(docked).map(|ms| ms / 1000) {
+        None => b"Never",
+        Some(30) => b"30 seconds",
+        Some(60) => b"1 minute",
+        Some(120) => b"2 minutes",
+        Some(300) => b"5 minutes",
+        Some(600) => b"10 minutes",
+        Some(1800) => b"30 minutes",
+        Some(_) => b"",
+    }
+}
+
 fn slider_track(row: Rect) -> Rect {
     Rect::new(row.x + 190, row.y + row.h / 2 - 2, row.w - 190 - 24, 4)
 }
@@ -2413,6 +3133,9 @@ impl Program for Settings {
     }
 
     fn keyboard(&self) -> Option<Field> {
+        if let Some(k) = self.owner_at {
+            return OWNER_FIELDS.get(usize::from(k)).map(|f| f.1);
+        }
         self.typing.then_some(Field::Line)
     }
 
@@ -2429,6 +3152,11 @@ impl Program for Settings {
             Page::Screen => self.screen_page(f, cx),
             Page::About => rp_app::menu::about(f, cx, b"RetroPane OS", tint::WEATHER, &CREDITS),
             Page::Today => self.today_page(f, cx),
+            Page::Sounds => self.sounds_page(f, cx),
+            Page::Power => self.power_page(f, cx),
+            Page::Buttons => self.buttons_page(f, cx),
+            Page::Owner => self.owner_page(f, cx),
+            Page::Memory => self.memory_page(f, cx),
         }
         self.nav.follow(&mut self.focus, held);
         self.ring(f);
@@ -2489,6 +3217,30 @@ impl Program for Settings {
                     self.take_own(body);
                 } else {
                     self.own_read = true;
+                }
+            }
+            Page::Memory => {
+                let n = body.len();
+                let num = |a: usize, w: usize| {
+                    body.get(a..a + w).map_or(0, |b| {
+                        b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x))
+                    })
+                };
+                self.space = (ok && n >= 25).then(|| {
+                    (
+                        num(0, 8),
+                        num(8, 8),
+                        body[16] == 1,
+                        num(17, 4) as u32,
+                        num(21, 4) as u32,
+                    )
+                });
+                // counted on until whole (a piece a question)
+                if self.space.is_some_and(|s| !s.2) {
+                    self.ask = Some(NetAsk {
+                        what: b"CARDSPACE",
+                        arg: Text::of(b"1"),
+                    });
                 }
             }
             Page::Wallpaper => {

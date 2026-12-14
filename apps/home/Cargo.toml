@@ -7,6 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# R780: which program this build is (xtask passes one per program); the
+# PC's tests build neither and see both.
+only-ring = []
+only-music = []
+
 [dependencies]
 rp-app = { path = "../api" }
 rp-pim = { path = "../../shell/pim" }

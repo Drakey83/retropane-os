@@ -1277,7 +1277,27 @@ pub const BUDGETS: &[Budget] = &[
         // pen and D-pad, chimes kept quiet while muted, the image's level
         // and output from it. Its functions kept out of line measured 460 B
         // larger than inlined; 2,198,192 B measured.
-        max_load: 2147 * 1024,
+        // 2147 -> 2153 KiB (R781, R777; Claude's call, the same
+        // delegation, under the 8 KB step): Settings' Sounds &
+        // notifications kept on the card and honored by the chimes (the
+        // reminders' and the alarms' rules, the volume and mute asked
+        // through the shell), and R777's grading of every opening on its
+        // own frames (the Reveal's commits, the window in depth) with the
+        // holds that keep a wanted frame back. The slow movement's lines
+        // moved out of the loop; 2,203,824 B measured.
+        // 2153 -> 2155 KiB (R783, R777; the same call and delegation):
+        // Brightness & power's standby times kept and honored, the
+        // charge told to the open program, Weather's backdrop painted
+        // ahead from idle, and one pen-down test for every gate (the
+        // replay's drags held to a finger's rules), Buttons & input's
+        // program per button; 2,205,232 B measured.
+        // 2155 -> 2158 KiB (R783, R777; the same call and delegation):
+        // Memory & programs' answer (the card's space counted a piece a
+        // question, built for size; the RAM free), the living sky's steps
+        // kept out of the movements graded, the Reveal's steps timed in two
+        // halves, no backdrop painted ahead under a drag; 2,208,784 B
+        // measured.
+        max_load: 2158 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

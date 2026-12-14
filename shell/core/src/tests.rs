@@ -3606,6 +3606,30 @@ fn the_sky_moves_only_with_a_real_forecast_at_its_own_pace() {
     // Not again before its step; then again.
     assert_eq!(s.tick(2000 + sky::STEP_MS - 1), Action::Nothing);
     assert_eq!(s.tick(2000 + sky::STEP_MS), Action::Redraw);
+    // R777: on its own grid. A loop that comes 3 ms late every time still
+    // gets 30 steps a second (from `now` each step came 3 ms later, 27 a
+    // second: os-0030's 29.4 fps), and one held a second starts the grid
+    // again instead of catching up in a burst.
+    let mut steps = 0;
+    let mut t = 2000 + sky::STEP_MS;
+    let end = t + 3000;
+    while t < end {
+        t += 1;
+        if s.sky_due_in(t) == Some(1) && s.tick(t + 3) == Action::Redraw {
+            steps += 1;
+            t += 3;
+        }
+    }
+    assert!(
+        (89..=91).contains(&steps),
+        "{steps} steps in 3 s, 3 ms late each"
+    );
+    assert_eq!(s.tick(t + 1000), Action::Redraw);
+    assert_eq!(
+        s.tick(t + 1001),
+        Action::Nothing,
+        "no burst after a held loop"
+    );
     // Off the Today screen: still.
     tap(&mut s, HERO);
     assert!(!s.sky_live());
@@ -7227,7 +7251,9 @@ fn the_title_bar_speaker_drops_the_volume_sheet_and_sets_the_level() {
             40,
         ),
     );
-    assert_eq!(a, Action::OpenProgram(8));
+    // Settings on its Sounds & notifications page (R781)
+    assert_eq!(a, Action::OpenProgram(5));
+    assert_eq!(s.take_intent(), rp_app::INTENT_SOUNDS);
     assert!(!s.volume_open());
 }
 
@@ -7829,7 +7855,12 @@ fn the_backdrop_a_press_would_open_is_named_ahead_and_is_the_one_the_window_read
     let mut s = shell(true);
     s.use_programs(true);
     s.use_backdrops(true);
-    assert_eq!(s.backdrop_ahead(), None, "nothing pressed or focused");
+    // Nothing pressed or focused: Weather's, the likeliest (R777).
+    assert_eq!(
+        s.backdrop_ahead().map(|b| b.tint),
+        Some(tint::WEATHER),
+        "nothing pressed or focused"
+    );
     struct Cal;
     impl rp_app::Program for Cal {
         fn title(&self) -> &'static str {
@@ -9511,4 +9542,189 @@ fn a_hot_battery_rests_the_device_once_a_heat() {
     assert!(!s.on_standby());
     s.set_battery_hot(true);
     assert!(s.on_standby(), "a new heat rests it again");
+}
+
+#[test]
+fn settings_sounds_page_rules_the_chimes_and_asks_the_volume() {
+    // R781 (Settings > Sounds & notifications): reminders' chime off shows
+    // the banner silently; an alarm rings through mute unless that is off
+    // too; the page's volume and mute are asked of the image as the title
+    // bar's sheet asks them, and every copy of the settings says the level.
+    use rp_app::system::{Change, Sounds};
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    let put = |s: &mut Shell, ring: u8| {
+        let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+        s.pim()
+            .unwrap()
+            .put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, b"Dentist"),
+                    (tag::START, &start),
+                    (tag::REMIND, &10u32.to_le_bytes()),
+                    (tag::RING, &[ring]),
+                    (tag::TONE, &[1]),
+                ],
+            )
+            .unwrap()
+    };
+    // a reminder, its chime off: the banner, no sound
+    let mut s = organiser_at(14, 49);
+    s.change_system(Change::Sounds(Sounds {
+        reminders: false,
+        alarms_through_mute: true,
+    }));
+    put(&mut s, 0);
+    s.tick(1_000);
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown());
+    assert!(s.take_chime().is_none(), "silent, the banner alone");
+    // an alarm rings anyway, through mute too
+    let mut s = organiser_at(14, 49);
+    s.change_system(Change::Sounds(Sounds {
+        reminders: false,
+        alarms_through_mute: true,
+    }));
+    s.change_system(Change::Mute(true));
+    assert_eq!(s.take_volume(), Some(crate::volume::VolAct::Level(0)));
+    assert!(s.system().muted);
+    put(&mut s, 1);
+    s.tick(1_000);
+    s.set_time(at(14, 50));
+    assert!(s.take_chime().is_some(), "the alarm rings while muted");
+    // unless the page says it follows mute
+    let mut s = organiser_at(14, 49);
+    s.change_system(Change::Sounds(Sounds {
+        reminders: true,
+        alarms_through_mute: false,
+    }));
+    s.change_system(Change::Mute(true));
+    put(&mut s, 1);
+    s.tick(1_000);
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown());
+    assert!(s.take_chime().is_none(), "muted, the alarm quiet as asked");
+    // the volume asked as the bar's slider asks it, unmuting
+    s.change_system(Change::Volume(70));
+    assert_eq!(s.take_volume(), Some(crate::volume::VolAct::Level(70)));
+    assert!(!s.system().muted);
+    assert_eq!(s.system().volume, 70);
+    // a level the image reports reaches the settings' copy
+    s.set_volume_state(40, false, false);
+    assert_eq!(s.system().volume, 40);
+    // and the sheet's SETTINGS opens Settings on this page
+    s.use_programs(true);
+    assert_eq!(
+        s.open_place(rp_app::system::Place::Sounds),
+        Action::OpenProgram(5)
+    );
+    assert_eq!(s.take_intent(), rp_app::INTENT_SOUNDS);
+}
+
+/// R783 (Settings > Brightness & power): the clock face's times are the
+/// ones set, on battery and on the dock; Never keeps the screen lit; the
+/// open program's copy of the settings says the charge.
+#[test]
+fn standby_waits_the_time_brightness_and_power_sets() {
+    use rp_app::system::{Change, Power};
+    let mut s = shell(false);
+    drawn(&mut s);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    assert_eq!(s.system().charge, Some((64, false)));
+    // 30 seconds on battery
+    s.change_system(Change::Power(Power {
+        battery: 0,
+        docked: 1,
+    }));
+    s.input(Input::Key(Key::Down));
+    let t0 = s.now;
+    s.tick(t0 + 29_000);
+    assert!(!s.on_standby());
+    s.tick(t0 + 30_010);
+    assert!(s.on_standby(), "after the 30 seconds set");
+    // Never on battery: lit as long as it is left
+    s.input(Input::Key(Key::Down));
+    s.change_system(Change::Power(Power {
+        battery: 4,
+        docked: 1,
+    }));
+    s.input(Input::Key(Key::Down));
+    let t1 = s.now;
+    s.tick(t1 + 3_600_000);
+    assert!(!s.on_standby(), "Never: no clock face");
+    // on the dock its own time (10 minutes)
+    s.change_system(Change::Power(Power {
+        battery: 4,
+        docked: 2,
+    }));
+    s.set_battery(Battery {
+        mv: 4_100,
+        docked: true,
+        level: 65,
+    });
+    assert_eq!(s.system().charge, Some((65, true)));
+    s.input(Input::Key(Key::Down));
+    let t2 = s.now;
+    s.tick(t2 + 9 * 60_000);
+    assert!(!s.on_standby());
+    s.tick(t2 + 10 * 60_000 + 10);
+    assert!(s.on_standby());
+}
+
+/// R783 (Settings > Buttons & input): each program button opens the
+/// program set for it; its own program open, the press is the app's.
+#[test]
+fn a_program_button_opens_the_program_set_for_it() {
+    use rp_app::system::{Buttons, Change, MUSIC};
+    let mut s = shell(true);
+    s.use_programs(true);
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
+    assert_eq!(s.input(Input::Key(Key::Record)), Action::OpenProgram(3));
+    assert_eq!(s.take_intent(), rp_app::INTENT_NEW, "Record: a new note");
+    s.change_system(Change::Buttons(Buttons {
+        apps: [MUSIC, 2, 4],
+    }));
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(MUSIC));
+    assert_eq!(s.input(Input::Key(Key::Contacts)), Action::OpenProgram(2));
+    assert_eq!(s.input(Input::Key(Key::Record)), Action::OpenProgram(4));
+    assert_ne!(s.take_intent(), rp_app::INTENT_NEW, "Calculator: just opened");
+}
+
+#[test]
+fn a_drag_names_no_backdrop_ahead() {
+    // R777: a press may open a window (its backdrop painted ahead); once
+    // the stroke moves past the slop it is a drag, and nothing is painted
+    // under it; lifted, the idle guess (Weather's) is back.
+    use rp_app::kit::tint;
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_backdrops(true);
+    drawn(&mut s);
+    s.input(Input::PenDown { x: 240, y: 300 });
+    s.input(Input::PenMove { x: 243, y: 302 });
+    assert!(!s.stroke_moved(), "inside the slop: still a press");
+    s.input(Input::PenMove { x: 240, y: 360 });
+    assert!(s.stroke_moved());
+    assert_eq!(s.backdrop_ahead(), None, "a drag");
+    s.input(Input::PenUp { x: 240, y: 360 });
+    assert!(!s.stroke_moved());
+    assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(tint::WEATHER));
 }

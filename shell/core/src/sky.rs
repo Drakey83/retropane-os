@@ -22,7 +22,11 @@ use super::{Screen, Shell};
 /// Off: the Today picture stands still (the owner may revert, 2026-11-01).
 pub const LIVING_SKY: bool = true;
 
-/// How often the sky moves (ms): 30 a second, the owner's floor for
+/// How often the sky moves (ms), on its own grid (R777): 30 a second
+/// (Claude's call, the owner's delegation 2026-11-30: clouds move a whole
+/// pixel a few steps apart, so 60 would draw the same frame half the time at
+/// twice the CPU, against the battery rule; rain and snow are the heavy
+/// animations the floor is for). The owner's floor for
 /// anything that moves (the first build's 80 ms, ui.md's 10-15 Hz, measured
 /// ~10 fps on the X51v and read as ~5: "i specifically said ... i didnt
 /// want anything under 30 fps"). A step cost ~4 ms of CPU on the X51v
@@ -488,7 +492,16 @@ impl Shell {
         if self.prog_step.is_some() {
             return false;
         }
-        self.sky_at = now;
+        // On the step's grid, not from when the loop came to it (R777: from
+        // `now`, each step began a little late and os-0030's sky ran at
+        // 33,972 us a step, 29.4 fps, under the 30 floor); a loop held
+        // longer than a step starts the grid again rather than catching up.
+        let late = now.wrapping_sub(self.sky_at);
+        self.sky_at = if late < 2 * STEP_MS {
+            self.sky_at.wrapping_add(STEP_MS)
+        } else {
+            now
+        };
         let w = weather_of(self.sky_now());
         let before = self.cloud_places(w, i64::from(self.sky_n));
         self.sky_n = self.sky_n.wrapping_add(1);

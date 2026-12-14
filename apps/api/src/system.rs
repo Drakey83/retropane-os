@@ -51,6 +51,9 @@ pub enum Place {
     /// its side, Today's way on every page (R701: the owner, kit os-0018,
     /// "doesnt bring you to carousel view, it just goes to the next page").
     Ring(u8),
+    /// Settings on its Sounds & notifications page (the title bar's volume
+    /// sheet's SETTINGS, R781).
+    Sounds,
     /// Wireless on its Bluetooth page (Settings' Bluetooth row; Wi-Fi's
     /// row is [`Place::App`]`(`[`WIRELESS`]`)`, docs/design/wireless.md).
     Bluetooth,
@@ -265,6 +268,181 @@ pub struct System {
     /// The cards Today's slot pages through, in order, each on or off
     /// (R665, Settings > Today's cards).
     pub today: TodayCards,
+    /// Which sounds the OS makes (Settings > Sounds & notifications, R781).
+    pub sounds: Sounds,
+    /// The sound's level, 0-100, and whether it is muted: the image's
+    /// (it owns the codec and the headset), stamped by the shell on every
+    /// copy it hands out (`Shell::system`), never kept here. Settings'
+    /// Sounds page shows them and asks [`Change::Volume`], [`Change::Mute`].
+    pub volume: u8,
+    /// See [`Self::volume`].
+    pub muted: bool,
+    /// When the screen goes to standby, on battery and on the dock
+    /// (Settings > Brightness & power, R783).
+    pub power: Power,
+    /// The battery's charge, 0-100 (`None` unread: the emulator, the PC),
+    /// and whether the dock's power is in: the image's, stamped by the
+    /// shell on every copy it hands out as [`Self::volume`] is, never kept.
+    pub charge: Option<(u8, bool)>,
+    /// The program each of the Axim's program buttons opens (Settings >
+    /// Buttons & input, R783).
+    pub buttons: Buttons,
+}
+
+/// The program each of the Axim's three program buttons opens (Settings >
+/// Buttons & input, R783): Windows Mobile 5's Buttons applet let any
+/// button start any program. Ours keeps that and the D-pad and Home as
+/// they are (the owner's rule: keys behave like Windows Mobile's).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Buttons {
+    /// [`APPS`]' index for the Calendar, Contacts and Record buttons, in
+    /// that order; each one of [`Buttons::CHOICES`].
+    pub apps: [u8; 3],
+}
+
+impl Buttons {
+    /// The programs a button may open, in the order a tap steps through
+    /// them (the ring's pages are reached by their own orbs).
+    pub const CHOICES: [u8; 8] = [0, 1, 2, 3, 4, MUSIC, 5, WIRELESS];
+    /// The buttons' names, in [`Self::apps`]' order.
+    pub const NAMES: [&'static str; 3] = ["Calendar button", "Contacts button", "Record button"];
+    /// A new device's: as printed on them, Record a new note (Windows
+    /// Mobile's opened Notes recording one).
+    pub const DEFAULT: Self = Self { apps: [0, 1, 3] };
+
+    /// As kept beside the settings: a mark, then each button's program.
+    #[must_use]
+    pub const fn record(&self) -> [u8; 4] {
+        [0xB7, self.apps[0], self.apps[1], self.apps[2]]
+    }
+
+    /// A [`Self::record`] read back: `None` unless it is one, whole.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let b = b.get(..4)?;
+        let ok = b[0] == 0xB7 && b[1..].iter().all(|a| Self::CHOICES.contains(a));
+        ok.then(|| Self {
+            apps: [b[1], b[2], b[3]],
+        })
+    }
+
+    /// Button `k`'s program stepped `by` (+1 or -1) around [`Self::CHOICES`].
+    #[must_use]
+    pub fn stepped(mut self, k: usize, by: i8) -> Self {
+        if let Some(a) = self.apps.get_mut(k) {
+            let at = Self::CHOICES.iter().position(|c| c == a).unwrap_or(0);
+            let n = Self::CHOICES.len() as i16;
+            *a = Self::CHOICES[(at as i16 + i16::from(by)).rem_euclid(n) as usize];
+        }
+        self
+    }
+}
+
+/// When the screen goes to standby (R136's dimmed clock face) after the
+/// last touch or press (Settings > Brightness & power, R783). Windows
+/// Mobile 5's Backlight applet had two "turn off backlight if device is not
+/// used for" times, on battery and on external power, then a second pair
+/// to suspend; ours dims to the clock face (readable, R136), so one time
+/// each is the whole choice, picked from a short list (the D-pad steps it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Power {
+    /// The time on battery: an index into [`Power::BATTERY_S`].
+    pub battery: u8,
+    /// The time on the dock's power: an index into [`Power::DOCKED_S`].
+    pub docked: u8,
+}
+
+impl Power {
+    /// On battery's times, seconds (0: never).
+    pub const BATTERY_S: [u16; 5] = [30, 60, 120, 300, 0];
+    /// On the dock's times, seconds (0: never).
+    pub const DOCKED_S: [u16; 5] = [60, 300, 600, 1800, 0];
+    /// A new device's: a minute on battery, five on the dock (R136's).
+    pub const DEFAULT: Self = Self {
+        battery: 1,
+        docked: 1,
+    };
+
+    /// The idle time before standby, ms (`None`: never), on the dock's
+    /// power or on battery.
+    #[must_use]
+    pub fn idle_ms(&self, docked: bool) -> Option<u32> {
+        let (list, at) = if docked {
+            (&Self::DOCKED_S, self.docked)
+        } else {
+            (&Self::BATTERY_S, self.battery)
+        };
+        let s = list.get(usize::from(at)).copied().unwrap_or(0);
+        (s != 0).then(|| u32::from(s) * 1000)
+    }
+
+    /// As kept beside the settings: a mark, the two indexes, a zero.
+    #[must_use]
+    pub const fn record(&self) -> [u8; 4] {
+        [0xB0, self.battery, self.docked, 0]
+    }
+
+    /// A [`Self::record`] read back: `None` unless it is one, whole.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let b = b.get(..4)?;
+        let ok = b[0] == 0xB0
+            && usize::from(b[1]) < Self::BATTERY_S.len()
+            && usize::from(b[2]) < Self::DOCKED_S.len()
+            && b[3] == 0;
+        ok.then_some(Self {
+            battery: b[1],
+            docked: b[2],
+        })
+    }
+}
+
+/// Which sounds the OS makes (Settings > Sounds & notifications, R781;
+/// Windows Mobile 5's Sounds & Notifications "Enable sounds for" boxes).
+/// The volume itself is the title bar's (R778) and the image's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sounds {
+    /// A reminder (Calendar's alert, a task's time) chimes; off, it shows
+    /// its banner silently. An alarm rings either way.
+    pub reminders: bool,
+    /// An alarm rings while the sound is muted (as a phone's alarm does on
+    /// silent; Windows Mobile's Off silenced it too, and a missed alarm is
+    /// worse than a sound when muted).
+    pub alarms_through_mute: bool,
+}
+
+impl Sounds {
+    /// A new device's: reminders chime, alarms ring through mute.
+    pub const DEFAULT: Self = Self {
+        reminders: true,
+        alarms_through_mute: true,
+    };
+
+    /// As kept beside the settings: a mark, then a bit each, the rest zero
+    /// (room for the screen taps' and buttons' sounds, R779's sound
+    /// thread).
+    #[must_use]
+    pub const fn record(&self) -> [u8; 4] {
+        [
+            0x5D,
+            self.reminders as u8 | (self.alarms_through_mute as u8) << 1,
+            0,
+            0,
+        ]
+    }
+
+    /// A [`Self::record`] read back: `None` unless it is one, whole.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let b = b.get(..4)?;
+        if b[0] != 0x5D || b[1] > 3 || b[2] != 0 || b[3] != 0 {
+            return None;
+        }
+        Some(Self {
+            reminders: b[1] & 1 != 0,
+            alarms_through_mute: b[1] & 2 != 0,
+        })
+    }
 }
 
 /// A card Today's slot can show (R665, the community's "where my Today
@@ -671,6 +849,12 @@ impl System {
         contrast: CONTRAST_DEFAULT,
         original: false,
         today: TodayCards::DEFAULT,
+        sounds: Sounds::DEFAULT,
+        volume: 50,
+        muted: false,
+        power: Power::DEFAULT,
+        charge: None,
+        buttons: Buttons::DEFAULT,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -727,6 +911,15 @@ impl System {
             Change::Original(v) => s.original = v,
             Change::Today(t) if !t.on.contains(&true) => return None,
             Change::Today(t) => s.today = t,
+            Change::Volume(v) if v > 100 => return None,
+            // (a level set unmutes, as the title bar's slider does)
+            Change::Volume(v) => (s.volume, s.muted) = (v, false),
+            Change::Mute(m) => s.muted = m,
+            Change::Sounds(v) => s.sounds = v,
+            Change::Power(p) if Power::of(&p.record()).is_none() => return None,
+            Change::Power(p) => s.power = p,
+            Change::Buttons(b) if Buttons::of(&b.record()).is_none() => return None,
+            Change::Buttons(b) => s.buttons = b,
         }
         Some(s)
     }
@@ -796,6 +989,12 @@ impl System {
             contrast: CONTRAST_DEFAULT,
             original: false,
             today: TodayCards::DEFAULT,
+            sounds: Sounds::DEFAULT,
+            volume: 50,
+            muted: false,
+            power: Power::DEFAULT,
+            charge: None,
+            buttons: Buttons::DEFAULT,
         })
     }
 }
@@ -845,6 +1044,17 @@ pub enum Change {
     Original(bool),
     /// Today's cards, their order and which are on (R665).
     Today(TodayCards),
+    /// The sound's level, 0-100 (R781: the image's, asked through the
+    /// shell as the title bar's slider asks).
+    Volume(u8),
+    /// The sound muted or not (the title bar's MUTE).
+    Mute(bool),
+    /// Which sounds the OS makes (R781).
+    Sounds(Sounds),
+    /// When the screen goes to standby (R783).
+    Power(Power),
+    /// The program each program button opens (R783).
+    Buttons(Buttons),
 }
 
 #[cfg(test)]
@@ -896,6 +1106,61 @@ mod tests {
         assert_eq!(TodayCards::of(&[0xD7, 0x80, 0x81, 0]), None, "none on");
         assert_eq!(TodayCards::of(&[0xD5, 0, 1, 0]), None);
         assert_eq!(TodayCards::of(&[0xD7, 0, 1]), None);
+        // Which sounds play (R781): each kept, a damaged record refused
+        for v in [
+            Sounds::DEFAULT,
+            Sounds {
+                reminders: false,
+                alarms_through_mute: true,
+            },
+            Sounds {
+                reminders: true,
+                alarms_through_mute: false,
+            },
+        ] {
+            assert_eq!(Sounds::of(&v.record()), Some(v));
+        }
+        assert_eq!(
+            Sounds::of(&[0; 4]),
+            None,
+            "a record from before: the default"
+        );
+        assert_eq!(Sounds::of(&[0x5D, 4, 0, 0]), None);
+        // When the screen goes to standby (R783)
+        let p = Power {
+            battery: 4,
+            docked: 2,
+        };
+        assert_eq!(Power::of(&p.record()), Some(p));
+        assert_eq!((p.idle_ms(false), p.idle_ms(true)), (None, Some(600_000)));
+        assert_eq!(Power::DEFAULT.idle_ms(false), Some(60_000));
+        assert_eq!(Power::of(&[0xB0, 5, 0, 0]), None);
+        assert_eq!(Power::of(&[0; 4]), None);
+        let bad = Power {
+            battery: 9,
+            docked: 0,
+        };
+        assert_eq!(System::DEFAULT.with(Change::Power(bad)), None);
+        // The program buttons (R783): kept, stepped around, never Pages
+        let b = Buttons::DEFAULT.stepped(2, 1).stepped(0, -1);
+        assert_eq!(b.apps, [WIRELESS, 1, 4]);
+        assert_eq!(Buttons::of(&b.record()), Some(b));
+        assert_eq!(Buttons::of(&[0xB7, 0, 1, PAGES]), None);
+        assert_eq!(Buttons::of(&[0; 4]), None);
+        let mut round = Buttons::DEFAULT;
+        for _ in 0..Buttons::CHOICES.len() {
+            round = round.stepped(1, 1);
+        }
+        assert_eq!(round, Buttons::DEFAULT, "all the way round");
+        let bad = Buttons { apps: [9, 0, 0] };
+        assert_eq!(System::DEFAULT.with(Change::Buttons(bad)), None);
+        assert_eq!(System::DEFAULT.with(Change::Volume(101)), None);
+        let m = System::DEFAULT.with(Change::Mute(true)).unwrap();
+        assert!(m.muted);
+        assert_eq!(
+            m.with(Change::Volume(30)).map(|s| (s.volume, s.muted)),
+            Some((30, false))
+        );
         let s = System::DEFAULT;
         let mut off = TodayCards::DEFAULT;
         off.on = [false; TODAY_CARDS];

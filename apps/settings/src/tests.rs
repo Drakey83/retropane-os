@@ -150,11 +150,18 @@ fn about_shows_the_credits_and_goes_back() {
 }
 
 #[test]
-fn a_not_yet_applet_says_so_through_the_shell() {
-    let mut s = app();
-    match tap_hit(&mut s, Hit::Applet(6)) {
-        Reply::Open(Place::NotYet(n)) => assert_eq!(n.get(), b"Brightness & power"),
-        r => panic!("{r:?}"),
+fn no_applet_is_left_not_yet() {
+    // R783: every applet opens a page of its own or its app's settings
+    // (Windows Mobile 5's every Settings icon did something).
+    for (k, a) in APPLETS.iter().enumerate() {
+        let mut s = app();
+        let r = tap_hit(&mut s, Hit::Applet(k as u8));
+        assert!(
+            !matches!(r, Reply::Open(Place::NotYet(_))),
+            "{}: {r:?}",
+            std::string::String::from_utf8_lossy(a.name)
+        );
+        assert!(a.page.is_some() || a.opens.is_some(), "{}", std::string::String::from_utf8_lossy(a.name));
     }
 }
 
@@ -1071,4 +1078,230 @@ fn todays_cards_switch_and_move() {
         on: [true, false],
     };
     assert_eq!(changes(&mut s), [Change::Today(moved)]);
+}
+
+#[test]
+fn sounds_and_notifications_sets_the_volume_and_which_sounds_play() {
+    // R781 (Windows Mobile 5's Sounds & Notifications): the title bar's
+    // SETTINGS opens Settings here; the volume and mute are asked of the
+    // shell (the image's), the sounds kept with the system's settings.
+    let mut slot = Box::new(core::mem::MaybeUninit::uninit());
+    let s = Settings::new_in(&mut slot, 19_723, sys(), rp_app::INTENT_SOUNDS);
+    assert_eq!(s.page, Page::Sounds);
+    // the applet opens the same page
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Sounds & notifications")
+        .unwrap() as u8;
+    assert_eq!(tap_hit(&mut home, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(home.page, Page::Sounds);
+    // mute, and back
+    tap_hit(s, Hit::Mute);
+    assert_eq!(settle(s), [Change::Mute(true)]);
+    assert!(s.sys.muted);
+    tap_hit(s, Hit::Mute);
+    assert_eq!(settle(s), [Change::Mute(false)]);
+    // the slider: its right end is 100, the D-pad steps it by ten
+    draw(s);
+    let r = s.hits.find(Hit::Volume).expect("the slider on screen");
+    let t = slider_track(r);
+    let (x, y) = (t.x + t.w, r.y + r.h / 2);
+    s.event(Event::PenDown { x, y }, &ctx());
+    s.event(Event::PenUp { x, y }, &ctx());
+    assert_eq!(settle(s), [Change::Volume(100)]);
+    s.focus.set(s.nav.find(Hit::Volume).unwrap());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(settle(s), [Change::Volume(90)]);
+    // which sounds play
+    tap_hit(s, Hit::Reminders);
+    let got = settle(s);
+    assert!(
+        matches!(got[..], [Change::Sounds(v)] if !v.reminders && v.alarms_through_mute),
+        "{got:?}"
+    );
+    tap_hit(s, Hit::AlarmsMuted);
+    let got = settle(s);
+    assert!(
+        matches!(got[..], [Change::Sounds(v)] if !v.reminders && !v.alarms_through_mute),
+        "{got:?}"
+    );
+    // Music's own sound settings, a row here
+    assert_eq!(
+        tap_hit(s, Hit::MusicSound),
+        Reply::Open(Place::AppSettings(rp_app::system::MUSIC))
+    );
+}
+
+#[test]
+fn brightness_and_power_sets_the_light_and_the_clock_face_s_times() {
+    // R783 (Windows Mobile 5's Backlight and Power): the brightness is the
+    // Screen page's one setting; each standby time steps by a tap (around
+    // the list) and by the D-pad; the battery's charge is shown.
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Brightness & power")
+        .unwrap() as u8;
+    assert_eq!(tap_hit(&mut home, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(home.page, Page::Power);
+    let s = &mut home;
+    s.sys.charge = Some((73, false));
+    let shown = shown_words(s);
+    for w in [&b"Brightness"[..], b"On battery", b"1 minute", b"5 minutes", b"73%", b"On battery"] {
+        assert!(shown.iter().any(|t| t == w), "{:?}", core::str::from_utf8(w));
+    }
+    // the light: the D-pad steps the one brightness
+    s.focus.set(s.nav.find(Hit::LightLevel).unwrap());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(settle(s), [Change::LightLevel(90)]);
+    // a tap steps on battery's time; past Never it comes round
+    tap_hit(s, Hit::StandbyBattery);
+    assert_eq!(settle(s), [Change::Power(Power { battery: 2, docked: 1 })]);
+    for _ in 0..3 {
+        tap_hit(s, Hit::StandbyBattery);
+        settle(s);
+    }
+    assert_eq!(s.sys.power.idle_ms(false), Some(30_000), "round to the first");
+    // the dock's by the D-pad, back to Never
+    draw(s);
+    s.focus.set(s.nav.find(Hit::StandbyDock).unwrap());
+    s.event(Event::Key(Key::Left), &ctx());
+    settle(s);
+    draw(s);
+    s.event(Event::Key(Key::Left), &ctx());
+    let got = settle(s);
+    assert_eq!(got.last(), Some(&Change::Power(Power { battery: 0, docked: 4 })), "{got:?}");
+    assert_eq!(s.sys.power.idle_ms(true), None);
+    assert!(shown_words(s).iter().any(|t| t == b"Never"));
+    // unread (the emulator, the PC): said so, no number
+    s.sys.charge = None;
+    assert!(shown_words(s).iter().any(|t| t == b"Not read here"));
+}
+
+/// The words a page draws now.
+fn shown_words(s: &mut Settings) -> Vec<Vec<u8>> {
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &ctx());
+    f.cmds()
+        .filter_map(|c| match *c {
+            Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn buttons_and_input_sets_each_program_button_s_program() {
+    // R783 (Windows Mobile 5's Buttons): a row per program button, its
+    // program on it; a tap steps it on, the D-pad either way.
+    use rp_app::system::{Buttons, MUSIC};
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Buttons & input")
+        .unwrap() as u8;
+    assert_eq!(tap_hit(&mut home, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(home.page, Page::Buttons);
+    let s = &mut home;
+    let shown = shown_words(s);
+    for w in [&b"Calendar button"[..], b"Contacts button", b"Record button", b"Notes, on a new note"] {
+        assert!(shown.iter().any(|t| t == w), "{:?}", core::str::from_utf8(w));
+    }
+    // Record: Notes, then Calculator, then Music
+    tap_hit(s, Hit::Button(2));
+    assert_eq!(settle(s), [Change::Buttons(Buttons { apps: [0, 1, 4] })]);
+    tap_hit(s, Hit::Button(2));
+    settle(s);
+    assert_eq!(s.sys.buttons.apps[2], MUSIC);
+    assert!(shown_words(s).iter().any(|t| t == b"Music"));
+    // Calendar's by the D-pad, back round to Wireless
+    draw(s);
+    s.focus.set(s.nav.find(Hit::Button(0)).unwrap());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(
+        settle(s),
+        [Change::Buttons(Buttons {
+            apps: [rp_app::system::WIRELESS, 1, MUSIC]
+        })]
+    );
+}
+
+#[test]
+fn owner_keeps_who_it_belongs_to_as_typed() {
+    // R783 (Windows Mobile 5's Owner Information): each field typed in
+    // place with its own keyboard, kept as typed, back when reopened.
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Owner & lock")
+        .unwrap() as u8;
+    assert_eq!(tap_hit(&mut s, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(s.page, Page::Owner);
+    assert_eq!(shown_words(&mut s).iter().filter(|t| t == &b"Tap to add").count(), 4);
+    tap_hit(&mut s, Hit::OwnerField(1));
+    assert_eq!(s.keyboard(), Some(Field::Phone), "a phone's pad");
+    let cx = ctx();
+    for c in *b"555-0100x" {
+        s.event(Event::Char(c), &cx);
+    }
+    s.event(Event::Delete, &cx);
+    s.event(Event::Done, &cx);
+    assert_eq!(s.keyboard(), None);
+    assert_eq!(s.owner[1].get(), b"555-0100");
+    // a name past the field's room stops at it
+    tap_hit(&mut s, Hit::OwnerField(0));
+    for _ in 0..50 {
+        s.event(Event::Char(b'a'), &cx);
+    }
+    assert_eq!(s.owner[0].get().len(), 40);
+    // the record and back
+    let mut b = [0u8; OWNER_BYTES];
+    let n = owner_record(&s.owner, &mut b);
+    assert_eq!(owner_of(&b[..n])[1].get(), b"555-0100");
+    assert_eq!(owner_of(b"Pat\0\x01bad\0")[1].get(), b"", "a control byte cuts it");
+    assert_eq!(owner_of(b"")[0].get(), b"");
+}
+
+#[test]
+fn memory_and_programs_shows_the_ram_and_the_card_s_space() {
+    // R783 (Windows Mobile 5's Memory): asked of the image on opening, the
+    // card counted on until whole, sizes in words.
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Memory & programs")
+        .unwrap() as u8;
+    assert_eq!(tap_hit(&mut s, Hit::Applet(at)), Reply::Redraw);
+    assert_eq!(s.page, Page::Memory);
+    let a = s.card_ask().expect("asked on opening");
+    assert_eq!((a.what, a.arg.get()), (&b"CARDSPACE"[..], &b"0"[..]));
+    assert!(shown_words(&mut s).iter().any(|t| t == b"Asking"));
+    let answer = |total: u64, free: u64, done: bool, ram_free: u32| {
+        let mut b = std::vec::Vec::new();
+        b.extend_from_slice(&total.to_le_bytes());
+        b.extend_from_slice(&free.to_le_bytes());
+        b.push(u8::from(done));
+        b.extend_from_slice(&ram_free.to_le_bytes());
+        b.extend_from_slice(&(64u32 << 20).to_le_bytes());
+        b
+    };
+    let cx = ctx();
+    s.net_answer(true, &answer(7_948_206_080, 0, false, 40 << 20), &cx);
+    let a = s.card_ask().expect("counted on");
+    assert_eq!(a.arg.get(), b"1");
+    let shown = shown_words(&mut s);
+    assert!(shown.iter().any(|t| t == b"Counting"));
+    assert!(shown.iter().any(|t| t == b"25 MB of 67 MB in use"), "{shown:?}");
+    s.net_answer(true, &answer(7_948_206_080, 3_400_000_000, true, 40 << 20), &cx);
+    assert!(s.card_ask().is_none(), "whole: asked no more");
+    let shown = shown_words(&mut s);
+    assert!(shown.iter().any(|t| t == b"3.4 GB free"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == b"4.5 GB of 7.9 GB in use"), "{shown:?}");
+    // no card: said so, the RAM still shown
+    s.net_answer(true, &answer(0, 0, true, 40 << 20), &cx);
+    assert!(shown_words(&mut s).iter().any(|t| t == b"No card in"));
+    let mut b = [0u8; 12];
+    assert_eq!(size_words(980, b"", &mut b), b"0.9 KB");
+    assert_eq!(size_words(123_456_789, b" free", &mut [0u8; 16]), b"123 MB free");
 }

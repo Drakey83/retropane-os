@@ -47,6 +47,13 @@ impl Shell {
     pub fn system(&self) -> System {
         System {
             lit: self.light(),
+            // The sound's level and mute: the image's, as the title bar
+            // shows them (R781's Sounds page reads them here).
+            volume: self.volume_level_now(),
+            muted: self.volume_muted(),
+            // The battery's charge and the dock (R783's Brightness &
+            // power page shows them).
+            charge: self.battery.map(|b| (b.level, b.docked)),
             // The look as set (the shade and Weather settings set it too):
             // one answer wherever it is read or kept.
             light: light_of(self.wset.appearance),
@@ -572,7 +579,11 @@ impl Shell {
                 self.intent = rp_app::INTENT_WALLPAPER;
                 Action::OpenProgram(5)
             }
-            Place::Wallpaper => {
+            Place::Sounds if self.programs => {
+                self.intent = rp_app::INTENT_SOUNDS;
+                Action::OpenProgram(5)
+            }
+            Place::Wallpaper | Place::Sounds => {
                 self.tell_not_yet(b"Settings");
                 Action::Redraw
             }
@@ -686,6 +697,13 @@ impl Shell {
         };
         let was = self.system;
         self.set_system(s);
+        // The sound is the image's: asked as the title bar's sheet asks it
+        // (R781: Settings' Sounds page).
+        match c {
+            Change::Volume(v) => self.volume_level(v),
+            Change::Mute(m) if m != self.volume_muted() => self.volume_mute(),
+            _ => {}
+        }
         if let Change::Desktop(Desktop::Modern) = c
             && was.desktop != Desktop::Modern
         {
