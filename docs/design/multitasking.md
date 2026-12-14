@@ -158,6 +158,11 @@ Plus:
 
 ## Steps
 
+As built: M1a (kernel-mode preemption, ba4fe476, the emulator's "THREADS
+kernel preempted"); M1b-1 (the song cache, 40b0aaf0: the decoder served
+from RAM only, the card read ahead in 32 KB pieces). Next M1b-2 (the
+sound thread on the cache) and M1b-3 (Bluetooth's sound on it).
+
 | Step | What | Proves itself by |
 |---|---|---|
 | M1 | The sound thread: the speaker's and the headset's streams decoded from a RAM prefetch, woken by the DMA, the card read ahead by the loop for now | os-0030's longest gap (836 ms) gone: the card log's "speaker's longest gap" under one ring part with an app opening and song details read during play (R776) |
