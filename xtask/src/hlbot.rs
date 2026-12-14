@@ -25,14 +25,36 @@ fn args(first: &str, end_s: u32) -> String {
     )
 }
 
+/// The routes a run plays, and the name of its files: the ones a speedrun
+/// taught (R782, `cargo xtask hl-demo-routes`) when made since the
+/// generated ones (`hl-bot-taught`), else the generated (`hl-bot`).
+#[must_use]
+pub fn routes(root: &Path) -> (std::path::PathBuf, &'static str) {
+    let routes = root.join("target").join("hl-route").join("rpbot.txt");
+    let taught = routes.with_file_name("rpbot-demo.txt");
+    let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if when(&taught).is_some() && when(&taught) >= when(&routes) {
+        (taught, "hl-bot-taught")
+    } else {
+        (routes, "hl-bot")
+    }
+}
+
 /// Plays from `first` for at most `end_s` seconds of game time, the
-/// bot's lines into `local/runs/hl-bot.txt`; the counts summed.
+/// bot's lines into `local/runs/<name>.txt` ([`routes`]); the counts
+/// summed.
 ///
 /// # Errors
 /// No PC build, no routes, no game files, or the play failed.
 pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String, String> {
     use rp_legacysync::game;
-    let routes = root.join("target").join("hl-route").join("rpbot.txt");
+    let (routes, name) = routes(root);
+    if name != "hl-bot" {
+        eprintln!(
+            "    hl-bot: the routes taught by the speedrun ({})",
+            routes.display()
+        );
+    }
     if !routes.is_file() {
         return Err(format!(
             "{}: none yet (cargo xtask hl-route)",
@@ -63,7 +85,15 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         .to_path_buf();
     // a fresh base each run: its settings as the kit's, the routes in the
     // game's folder where the engine's file system finds them
-    let base = root.join("target").join("hl-bot").join("game");
+    // (its own per routes: a taught run beside a generated one)
+    let base = root
+        .join("target")
+        .join("hl-bot")
+        .join(if name == "hl-bot" {
+            "game".into()
+        } else {
+            format!("game-{name}")
+        });
     let _ = std::fs::remove_dir_all(&base);
     copy_dir(&xash.join("game"), &base)?;
     let bvalve = base.join("valve");
@@ -97,7 +127,10 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     })?;
     // the console's last lines beside the report: a run that stalls (the
     // bot's lines stop) shows what the engine was doing
-    let tail = root.join("local").join("runs").join("hl-bot-tail.txt");
+    let tail = root
+        .join("local")
+        .join("runs")
+        .join(format!("{name}-tail.txt"));
     let _ = std::fs::write(&tail, played.tail.join("\n") + "\n");
     let lines: Vec<&String> = played.kept.iter().collect();
     let mut out = String::new();

@@ -26,6 +26,7 @@ mod games_mockups;
 mod gate;
 mod hl_mockups;
 mod hlbot;
+mod hldemo;
 mod hlprep;
 mod hlroute;
 mod localart;
@@ -321,6 +322,12 @@ commands:
             as target/xash-modules/frame.png
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
+  hl-demo-routes [folder]  the bot taught by a speedrun (R782): the
+            run's GoldSrc demos (default local/hl-demos/pack) read as data,
+            each map's path given to the bot where it leads to the full
+            game's next map from the route's entry to its exit, into
+            target/hl-route/rpbot-demo.txt; the summary into
+            docs/reports/hl-campaign/demo-routes.md
   hl-route [map ...]  the campaign bot's routes (R737): each campaign
             map's way from its entry to its exit, worked from its
             collision hulls and trigger chains, into target/hl-route;
@@ -623,6 +630,7 @@ fn main() -> ExitCode {
         | "xash-kit"
         | "hl-campaign"
         | "hl-route"
+        | "hl-demo-routes"
         | "hl-bot"
         | "emu-xash-kit"
         | "xash-profile"
@@ -1291,6 +1299,7 @@ fn run_step(step: &str) -> Result {
         // R737: the campaign bot's routes, from the owner's maps
         "hl-route" => hl_route(&args().skip(2).collect::<Vec<_>>()),
         "hl-bot" => hl_bot(&args().skip(2).collect::<Vec<_>>()),
+        "hl-demo-routes" => hl_demo_routes(args().nth(2)),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
@@ -2096,12 +2105,33 @@ fn hl_route(only: &[String]) -> Result {
 
 /// `cargo xtask hl-bot [first-map] [seconds]` (R737): the campaign bot
 /// on the PC build, its lines into `local/runs/hl-bot.txt`.
+/// `cargo xtask hl-demo-routes [folder]` (R782): the generated routes
+/// with a speedrun's paths where they lead the same way.
+fn hl_demo_routes(dir: Option<String>) -> Result {
+    let root = workspace_root();
+    let dir = dir.map_or_else(
+        || root.join("local").join("hl-demos").join("pack"),
+        PathBuf::from,
+    );
+    let md = hldemo::run(&root, &dir)?;
+    let out = root.join("docs").join("reports").join("hl-campaign");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let f = out.join("demo-routes.md");
+    std::fs::write(&f, &md).map_err(|e| format!("{}: {e}", f.display()))?;
+    eprintln!("    {}", md.lines().nth(2).unwrap_or(""));
+    eprintln!("    the summary: {}", f.display());
+    Ok(())
+}
+
 fn hl_bot(rest: &[String]) -> Result {
     let root = workspace_root();
     let first = rest.first().map_or("c0a0", String::as_str);
     let secs = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(36_000);
+    // its file named when it starts (routes made during a 10 h run don't
+    // rename it)
+    let name = hlbot::routes(&root).1;
     let out = hlbot::run(&root, &hl_files()?.join("valve"), first, secs)?;
-    let f = root.join("local").join("runs").join("hl-bot.txt");
+    let f = root.join("local").join("runs").join(format!("{name}.txt"));
     std::fs::write(&f, &out).map_err(|e| format!("{}: {e}", f.display()))?;
     print!("{}", out.lines().last().unwrap_or(""));
     println!();
