@@ -1267,7 +1267,11 @@ pub const BUDGETS: &[Budget] = &[
         // outside the loop) and the checks where a program's text and
         // names cross into the shell (os-0030's crash). 2,197,220 B
         // measured; R773's 22 KB follow.
-        max_load: 2147 * 1024,
+        // 2147 -> 2143 KiB (R773, R779 M1b-1; Claude's call, the same
+        // delegation): the station's 21,904 B moved to a .bss slot (made on
+        // first use) and the song cache's code (+1.6 KB) in; 2,192,960 B
+        // measured.
+        max_load: 2143 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1429,7 +1433,12 @@ pub const BUDGETS: &[Budget] = &[
         // stack 64 KiB (+24 KiB, in the gap below the next megabyte Game
         // Mode never lends) and the music state in its slot; 649,284 B
         // measured.
-        max_zero: 637 * 1024,
+        // 637 -> 657 KiB zeroed on 2026-12-13 (R773, Claude's call, the
+        // owner's delegation 2026-11-30): the radio station's 21,904 B
+        // moved here from the image's .data (the same RAM, now zeroed and
+        // not stored in the image; the load budget lowered with it);
+        // 671,672 B measured.
+        max_zero: 657 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
