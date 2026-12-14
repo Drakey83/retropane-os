@@ -62,19 +62,35 @@ added there first, then listed here.
 
 ## 4. Making it impossible to drift (the build checks it)
 
-A rule kept by care drifts; a rule the build checks can't. Planned (R775):
+A rule kept by care drifts; a rule the build checks can't (R775, built
+2026-12-13):
 
-- **One frame call.** `kit::app_frame(f, cx, &Frame { title, live,
-  tint, tabs })` draws the band, the dots and the foot tabs and returns
-  the content rectangle; apps stop placing them one by one, so no app can
-  place them differently.
-- **The conformance test** (host, part of `cargo xtask ci`): opens every
-  full-screen app on the PC in both looks and checks, from the rendered
-  frame and the app's answers: the band's and tabs' pixels identical
-  across apps; nothing drawn outside the frame's bands; `over_wallpaper`
-  false except Settings' picker; the menu's last two rows Settings and
-  About; an applet under YOUR APPS for every app with settings; every hit
-  reachable by the D-pad.
+- **The conformance test** (`xtask/src/conformance.rs`, a host test, so
+  part of `cargo xtask ci`; about 6 s): opens every full-screen app on the
+  PC as its program opens it, in both looks, and checks from what it draws
+  and answers: nothing drawn in the title bar (F4); the band's title, the
+  first text in the title font, at the same place in every app (F4);
+  `over_wallpaper` false and a tint given as it opens (F3); the three-dot
+  key opening the menu with Settings above About (F5); the D-pad reaching
+  the three-dot key (F8: a few presses right then up, else a breadth-first
+  walk of every screen the arrows reach, each known by what it draws, with
+  Enter tried on each, so a focus with no ring on it also fails); and every
+  app with settings under YOUR APPS opening its own page (F6). Its first run
+  found three apps breaking F8: Tasks drew its home screen's ring before
+  the key joined its targets (focus on the key, no ring), Notes' first
+  arrow on an empty list chose a sheet that wasn't there, and Music's
+  D-pad never reached the key (a band target, outside the page's walk).
+  All three fixed; the D-pad's ring is one kit call, `kit::focus_ring`,
+  where an app keeps its own focus.
+- **Settings' own screens** (Settings and Wireless) carry no three-dot
+  menu: they are where settings change, and a Settings row there would
+  open itself (Claude's call under the owner's delegation 2026-11-30).
+- **One frame call** (`kit::app_frame`): not built. The band is already one
+  kit call (`kit::large_title`), the tabs one (`kit::foot_tabs`) and the
+  menu key one (`Menu::key`), and the conformance test fails any app that
+  places them differently, which is what the wrapper was for (Claude's call
+  under the owner's delegation 2026-11-30: a wrapper over three calls adds
+  code to every app program for no rule the test doesn't already hold).
 - **The card check at load** (built, R774): `xtask load` of an OS image
   hashes the card's kit manifest and every app file on the X51v and
   refuses a card that isn't this build's.

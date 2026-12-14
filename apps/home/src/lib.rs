@@ -1532,11 +1532,25 @@ impl Pages {
             }
             Key::Enter => self.fsel.map_or(Reply::Nothing, |h| self.act(h)),
             Key::Left | Key::Right if self.app_side_key(k == Key::Right) => Reply::Redraw,
+            // On the three-dot key (in the band, not the page's content):
+            // nothing above it; any other arrow back to the page's top
+            Key::Up if matches!(self.fsel, Some(Hit::Menu)) => Reply::Nothing,
+            Key::Down | Key::Left | Key::Right if matches!(self.fsel, Some(Hit::Menu)) => {
+                self.fsel = None;
+                if self.step_focus(Key::Down) { Reply::Redraw } else { Reply::Nothing }
+            }
             Key::Up | Key::Down | Key::Left | Key::Right => {
                 if self.step_focus(k) {
                     return Reply::Redraw;
                 }
                 match k {
+                    // Past the top: the three-dot key (full-screen-apps.md
+                    // F8; R775's conformance check found it out of the
+                    // D-pad's reach: it is a band target, not the page's)
+                    Key::Up if self.alone && self.dots.find(Hit::Menu).is_some() => {
+                        self.fsel = Some(Hit::Menu);
+                        Reply::Redraw
+                    }
                     Key::Left if self.app_turn(-1) => Reply::Redraw,
                     Key::Right if self.app_turn(1) => Reply::Redraw,
                     _ => Reply::Nothing,

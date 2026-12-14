@@ -228,6 +228,15 @@ const APPLETS: [Applet; 19] = [
     },
 ];
 
+/// Every app listed under YOUR APPS: its name and what it opens (R775's
+/// conformance check: every full-screen app with settings has one).
+pub fn your_apps() -> impl Iterator<Item = (&'static [u8], Place)> {
+    APPLETS
+        .iter()
+        .filter(|a| a.group == 3)
+        .filter_map(|a| a.opens.map(|p| (a.name, p)))
+}
+
 /// A wallpaper's tile from the card (`xtask/src/wallpacks.rs`: RGB565,
 /// two pixels a word, LZ4) into `words` ([`THUMB`]'s width / 2 x height,
 /// `Cmd::Pic16`'s rows), through `scratch` (the tile's bytes, kept in the

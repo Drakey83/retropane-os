@@ -1571,18 +1571,27 @@ impl Focus {
     fn ring_in(&self, f: &mut Frame, rects: &mut dyn Iterator<Item = Rect>) {
         let Some(r) = self.0 else { return };
         if Iterator::any(&mut { rects }, |q| q == r) {
-            for grow in [1u16, 2] {
-                f.push(Cmd::Outline {
-                    r: Rect::new(
-                        r.x.saturating_sub(grow),
-                        r.y.saturating_sub(grow),
-                        r.w + 2 * grow,
-                        r.h + 2 * grow,
-                    ),
-                    color: FOCUS,
-                });
-            }
+            focus_ring(f, r);
         }
+    }
+}
+
+/// The D-pad's focus ring round `r`: two rings just outside it, the one
+/// look every screen's focus has (full-screen-apps.md F8). For a screen
+/// that keeps its own focus (a list's chosen row) rather than a [`Focus`];
+/// a field being typed in keeps its own single edge.
+#[inline(never)]
+pub fn focus_ring(f: &mut Frame, r: Rect) {
+    for grow in [1u16, 2] {
+        f.push(Cmd::Outline {
+            r: Rect::new(
+                r.x.saturating_sub(grow),
+                r.y.saturating_sub(grow),
+                r.w + 2 * grow,
+                r.h + 2 * grow,
+            ),
+            color: FOCUS,
+        });
     }
 }
 

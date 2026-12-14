@@ -2201,10 +2201,7 @@ impl Contacts {
             let on = fld == row;
             kit::panel(f, cx, r);
             if on {
-                f.push(rp_app::Cmd::Outline {
-                    r,
-                    color: kit::FOCUS,
-                });
+                kit::focus_ring(f, r);
             }
             let x = r.x + 110;
             let caret = |f: &mut Frame, x: u16, value: &[u8], room: u16| {

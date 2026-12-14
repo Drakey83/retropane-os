@@ -2182,10 +2182,8 @@ impl Program for Tasks {
             None => {}
         }
         match self.view {
-            View::Home => {
-                self.home(f, cx);
-                self.focus.ring(f, self.hits.rects());
-            }
+            // (the home screen's ring after the three-dot key, below)
+            View::Home => self.home(f, cx),
             View::List(w) => {
                 self.list(f, cx, w);
                 let (t, n) = self.list_targets();
@@ -2206,6 +2204,14 @@ impl Program for Tasks {
             // The key is a target too (the home screen's D-pad walks hits).
             self.hits.add(menu::MORE, Hit::More);
             self.menu.key(f, cx);
+        }
+        // The home screen's ring once every target is in (the key joins
+        // above), over the key's glass, under the menu's sheet (R775's
+        // conformance check: the D-pad reached the key with no ring on it).
+        if matches!(self.view, View::Home) {
+            self.focus.ring(f, self.hits.rects());
+        }
+        if !self.typing {
             self.menu.draw(f, cx, &ACTIONS, b"Tasks");
         }
         if let Some((id, at)) = self.repeat_pick {

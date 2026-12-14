@@ -1927,12 +1927,7 @@ impl Notes {
         let mut y = top;
         let mut at = 0usize;
         let base = i32::from(top) - off;
-        let focus = |f: &mut Frame, r: Rect| {
-            f.push(rp_app::Cmd::Outline {
-                r: Rect::new(r.x - 2, r.y - 2, r.w + 4, r.h + 4),
-                color: kit::FOCUS,
-            });
-        };
+        let focus = |f: &mut Frame, r: Rect| kit::focus_ring(f, r);
         // The pinned note leads the first page as a whole sheet.
         if no > 0
             && let Some(note) = self.rows[usize::from(order[0])].filter(|n| n.pinned)
@@ -3493,10 +3488,7 @@ impl Program for Notes {
         if !self.typing {
             self.more.key(f, cx);
             if self.on_more && !self.more.is_open() {
-                f.push(rp_app::Cmd::Outline {
-                    r: menu::MORE,
-                    color: kit::FOCUS,
-                });
+                kit::focus_ring(f, menu::MORE);
             }
             let mut pin = [0u8; 24];
             let actions = self.more_actions(&mut pin);
@@ -4001,6 +3993,18 @@ impl Notes {
                 Reply::Redraw
             }
             (Event::Key(k @ (Key::Up | Key::Down)), View::Home) => {
+                // No sheets to choose (an empty list or filter): up is the
+                // three-dot key at once and down has nothing (the first
+                // arrow chose a sheet that wasn't there, and the screen
+                // didn't change: R775's conformance check).
+                if self.next == 0 && !self.on_more {
+                    if k == Key::Down {
+                        return Reply::Nothing;
+                    }
+                    self.on_more = true;
+                    self.keys = false;
+                    return Reply::Redraw;
+                }
                 if !self.keys {
                     self.keys = true;
                     self.sel = self.first;

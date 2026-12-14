@@ -8,6 +8,8 @@ mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;
+#[cfg(test)]
+mod conformance;
 mod campaign;
 mod capture;
 mod cc;

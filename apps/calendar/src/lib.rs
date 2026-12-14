@@ -1455,10 +1455,7 @@ impl Calendar {
             let r = Rect::new(MARGIN, y, WIDE, 40);
             kit::panel(f, cx, r);
             if on {
-                f.push(rp_app::Cmd::Outline {
-                    r,
-                    color: kit::FOCUS,
-                });
+                kit::focus_ring(f, r);
             }
             kit::text(f, r.x + 12, r.y + 26, cx.fonts.label, DIM, label);
             kit::fitted(f, r.x + 96, r.y + 27, cx.fonts.ui, TEXT, value, r.w - 108);
@@ -1693,12 +1690,7 @@ impl Calendar {
             );
         }
         if let Some(&(top, h)) = e.row.and_then(|r| EDIT_ROWS.get(usize::from(r))) {
-            for grow in [1u16, 2] {
-                f.push(rp_app::Cmd::Outline {
-                    r: Rect::new(MARGIN - grow, top - grow, WIDE + 2 * grow, h + 2 * grow),
-                    color: kit::FOCUS,
-                });
-            }
+            kit::focus_ring(f, Rect::new(MARGIN, top, WIDE, h));
         }
     }
 
