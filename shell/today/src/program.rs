@@ -86,7 +86,14 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 
 /// The program slot: the largest app's view and its zeroed RAM (the five
 /// measured 16-49 KB of file on 2026-11-14; the view is a little more).
-pub const SLOT: usize = 256 * 1024;
+/// 256 -> 512 KiB on 2026-12-13 (Claude's call, the owner's delegation
+/// 2026-11-30): the Pages and Music programs (one crate, each carrying the
+/// other's code and state) laid out at 360,448 bytes, past 256 KiB, and
+/// never opened (kit os-0030's emulator check); the slots are the RAM
+/// pool's (two: 512 KB more of its ~34 MB unused), and the build now
+/// refuses any program that doesn't load in it (`xtask` `package_all`).
+/// Splitting Music out of Pages (each program its own) is R780.
+pub const SLOT: usize = 512 * 1024;
 /// The buffer Game Mode's start keeps: the zeros written when the swap
 /// file is first made, and a small game's file when the kernel lends no
 /// megabytes for it (the probe game is 5,632 bytes). The apps and the

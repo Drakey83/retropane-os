@@ -348,7 +348,17 @@ pub fn package_all(release: &Path) -> Result<(), String> {
             load(&pe, &mut want, at, &mut scratch),
             load_in_place(&mut slot, pe.len(), at, &mut scratch),
         );
-        if a != b || (a.is_ok() && slot != want) {
+        // It must load at all: two refusals agree too (kit os-0030's
+        // emulator check: the Pages and Music programs, 360,448 bytes laid
+        // out with their zeroed RAM, past the 256 KiB slot, passed here
+        // and never opened on the device).
+        if let Err(why) = b {
+            return Err(format!(
+                "{name}.pe doesn't load in the shell's {SLOT}-byte program slot ({why:?}): its view and zeroed RAM are {} bytes (rp_today::program::SLOT)",
+                rp_kernel_pe::Image::parse(&pe).map_or(0, |i| i.image_size)
+            ));
+        }
+        if a != b || slot != want {
             return Err(format!(
                 "{name}.pe: loaded in its slot ({b:?}) it differs from the two-buffer load ({a:?}) at byte {:?}",
                 slot.iter().zip(&want).position(|(x, y)| x != y)

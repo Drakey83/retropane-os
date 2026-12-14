@@ -6597,6 +6597,25 @@ mod image {
     /// Nothing is logged while it reads (a log line would send the card
     /// log's sector mid-read).
     #[optimize(size)]
+    /// A page made ready behind Today, or why not (never silent: kit
+    /// os-0030's emulator check found all seven "not loaded" with no
+    /// reason): `why` 1 no file read, 2 not relocated, 3 the app's shapes
+    /// aren't the shell's (it needs rebuilding), else it gave no program.
+    #[inline(never)]
+    fn carousel_line(k: usize, held: bool, why: u8, us: u32) {
+        let what = match (held, why) {
+            (true, _) => "held",
+            (false, 1) => "not loaded: no file read from the card",
+            (false, 2) => "not loaded: the program wouldn't relocate",
+            (false, 3) => "not loaded: the app's shapes aren't the shell's (rebuild it)",
+            (false, _) => "not loaded: the app gave no program",
+        };
+        let _ = writeln!(
+            RunLog,
+            "carousel: card {k}'s page {what} behind Today in {us} us"
+        );
+    }
+
     fn read_pack(card: &mut Card, start: u32, stem: [u8; 5], out: &mut [u8]) -> Option<usize> {
         rp_hal_x51v::cardsink::settle_sd();
         // FAT or exFAT alike (audit C98).
@@ -12351,6 +12370,11 @@ mod image {
                                 let mut opening = rp_app::Opening::new(shell.today_days());
                                 opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
                                 opening.system = shell.system();
+                                let mut why = match &loaded {
+                                    None => 1u8,
+                                    Some(Err(_)) => 2,
+                                    Some(Ok(_)) => 0,
+                                };
                                 let held = match loaded {
                                     Some(Ok(entry)) => {
                                         if !rt::call_program(
@@ -12360,6 +12384,9 @@ mod image {
                                         ) {
                                             opening_fault(&slots);
                                             opening.program = None;
+                                        }
+                                        if opening.layout != opening.theirs {
+                                            why = 3;
                                         }
                                         opening.program.take().is_some_and(|p| shell.hold_behind(p))
                                     }
@@ -12375,12 +12402,7 @@ mod image {
                                 } else {
                                     warm.failed |= 1 << k;
                                 }
-                                let _ = writeln!(
-                                    RunLog,
-                                    "carousel: card {k}'s page {} behind Today in {} us",
-                                    if held { "held" } else { "not loaded" },
-                                    rt::ticks().wrapping_sub(t0) / 13 * 4
-                                );
+                                carousel_line(k, held, why, rt::ticks().wrapping_sub(t0) / 13 * 4);
                             }
                         }
                         Some((k, since))
