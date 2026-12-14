@@ -24,10 +24,10 @@
 //! What it decodes: object type 2 (LC) at every rate the standard numbers,
 //! mono and stereo (single and paired channel elements), M/S and intensity
 //! stereo, noise substitution (with paired noise), TNS, pulses, both window
-//! shapes and all four sequences. An HE-AAC stream (SBR) is played by its
-//! LC core at half its rate (the SBR fill elements stepped over); more than
-//! two channels, 960-sample frames and the Main, SSR and LTP profiles are
-//! refused.
+//! shapes and all four sequences. An HE-AAC stream plays whole: its SBR
+//! extension rebuilds the top octave at twice the core's rate (`sbr.rs`,
+//! C120, 1e53b4a1); more than two channels, 960-sample frames and the
+//! Main, SSR and LTP profiles are refused.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]

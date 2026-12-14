@@ -43,9 +43,8 @@ own apps were allowed on the platform.
 
 ## What the X51v can carry and decode (ours, measured where noted)
 
-- **Decoders we have:** MP3, AAC-LC (an HE-AAC/aacPlus stream plays its LC
-  core at half the rate: the SBR tables are in `lib/aac/src/sbr.rs`, the
-  band extension isn't run yet), Vorbis, Opus, FLAC, ALAC (`lib/`).
+- **Decoders we have:** MP3, AAC-LC and HE-AAC (aacPlus, SBR: C120,
+  1e53b4a1, proven against FFmpeg), Vorbis, Opus, FLAC, ALAC (`lib/`).
 - **The link:** 802.11b, a few Mbit/s in practice, so even 320 kbit/s is
   far below the link. The radio already plays stations over Wi-Fi
   (`shell/player/src/stream.rs`, the station's sound kept through a busy
@@ -82,8 +81,8 @@ it takes the three routes that are open, legal and lasting:
 3. **Radio for any country (radio-browser.info):** Music's Radio page
    searches the directory by country, genre and language (the
    international rule) instead of typing a station's URL; a station's
-   favicon as its cover; HE-AAC's band extension built so aacPlus stations
-   sound full (the SBR tables are already in).
+   favicon as its cover (aacPlus stations already play whole: SBR is
+   built).
 
 Why ours wins: it gives the owner every service at once (through the
 phone), his own music with no subscription (his server), and the world's
@@ -95,7 +94,7 @@ keeps working when a service changes its rules.
 | Step | What | Waits on |
 |---|---|---|
 | S1 | Radio search on radio-browser.info (HTTP; HTTPS mirrors with R642) | the Radio page's search look (the owner's sheet) |
-| S2 | HE-AAC's band extension (SBR) run, tested against FFmpeg's decode of the same stream | nothing |
+| S2 | HE-AAC's band extension (SBR) | done: C120, 1e53b4a1 (found built while planning; rp-aac's own doc said otherwise and is corrected) |
 | S3 | A2DP sink and AVRCP controller: the X51v as the phone's speaker, the song and cover on Now | Music's "From your phone" look (the owner's sheet); a device run with his phone |
 | S4 | R642 TLS (rustls on rp-crypto) | the owner's yes (given: "yes, fetch rustls") |
 | S5 | OpenSubsonic client: browse, play, covers, offline stars | S4 for a server off the dock; the look (the owner's sheet) |
