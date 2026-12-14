@@ -127,6 +127,7 @@ members = [
     "services/audio-x51v",
     "shell/core",
     "shell/today",
+    "shell/player",
     "shell/weather",
     "shell/pim",
     "apps/api",

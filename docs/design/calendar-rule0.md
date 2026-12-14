@@ -103,7 +103,7 @@ not.
 | Tasks on their due days in the agenda | sheet | built | apps/calendar/src/lib.rs, apps/calendar/src/tests.rs |
 | Today screen's calendar panel fed from the store | sheet | built | shell/core/src/today_feed.rs, shell/core/src/lib.rs, shell/core/src/tests.rs |
 | Search in Calendar | sheet | built | apps/calendar/src/lib.rs, apps/calendar/src/tests.rs |
-| .ics import and export (a file from the PC or the card) | sheet | built | shell/pim/src/ics.rs, apps/calendar/src/files.rs, shell/today/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs, apps/calendar/src/tests.rs |
+| .ics import and export (a file from the PC or the card) | sheet | built | shell/pim/src/ics.rs, apps/calendar/src/files.rs, shell/player/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs, apps/calendar/src/tests.rs |
 | Time zones: events kept in UTC with their zone; shown in the device's zone | sheet | built | shell/pim/src/zone.rs, shell/pim/src/zone_table.rs, tools/zones/gen.py, shell/pim/src/ics.rs, apps/calendar/src/files.rs, apps/calendar/src/lib.rs |
 | Week starts on the region's day (Sunday in the US) | sheet | built | apps/calendar/src/lib.rs, apps/calendar/src/tests.rs |
 | The Calendar button cycles the views | sheet | built | shell/core/src/lib.rs, apps/calendar/src/lib.rs, apps/calendar/src/tests.rs |

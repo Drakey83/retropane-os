@@ -1,0 +1,31 @@
+//! The music player (R787a, R779 M1), its own crate: what the shell's
+//! image did in its loop and the PC could test only in part. Its modules
+//! were the shell's library's (`rp_today` still names them, re-exported,
+//! so no caller changed):
+//!
+//! - [`music`]: the decoders' front (MP3, FLAC, ALAC, AAC, Vorbis, Opus),
+//!   the resampler, the meters, the equalizer;
+//! - [`queue`]: what plays next (order, shuffle, repeat, edits);
+//! - [`songcache`]: the song read ahead into RAM (R779 M1b);
+//! - [`cardfiles`], [`cardread`]: the card's music, its tags, covers and
+//!   lists, and the card's one scratch;
+//! - [`stream`]: the internet radio's station (R763);
+//! - [`engine`]: the player's state and its commands, the OS behind
+//!   [`engine::Os`].
+//!
+//! The image keeps the device's part: the speaker's ring and the sound
+//! thread, the headset's stream, storage's worker (docs/design/
+//! multitasking.md).
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+// The card files' code built for size where its generics land, as
+// rp-fat's (R208, ADR-0005 rule 8).
+#![feature(optimize_attribute)]
+
+pub mod cardfiles;
+pub mod cardread;
+pub mod engine;
+pub mod music;
+pub mod queue;
+pub mod songcache;
+pub mod stream;

@@ -186,91 +186,61 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     }
 }
 
-/// The music player's part in the OS's loop (R708 step 5): the song
-/// open, its pace to the headset, the block being filled, and what the
-/// run's log says of it.
-pub(super) struct Music {
-    pub(super) player: &'static mut rp_today::music::Player,
-    /// The song read ahead into RAM (R779 M1b).
-    pub(super) cache: rp_today::songcache::SongCache<'static>,
-    /// The song playing and its number in the card's list.
-    pub(super) song: Option<(rp_today::cardfiles::Opened, u8)>,
-    pub(super) paused: bool,
-    /// None until the stream's first block (and after a hold: a chime,
-    /// a pause), so the count starts from then.
-    pub(super) pace: Option<rp_today::music::Pace>,
-    pub(super) pcm: [i16; 2 * 128],
-    pub(super) fill: usize,
-    /// The song's log: card reads and the longest (us), passes with
-    /// sound owed and none decoded (the card late), blocks sent.
-    pub(super) reads: u32,
-    pub(super) read_us: u32,
-    pub(super) dry: u32,
-    pub(super) blocks: u32,
-    /// R753's music mode: passes that found the radio's buffers full
-    /// with sound owed, the most behind real time (ms), the packets the
-    /// radio dropped since the song began (the host's count then), and
-    /// when the song's counts were last written.
-    pub(super) full: u32,
-    pub(super) behind_max: u32,
-    pub(super) unsent0: u32,
-    pub(super) logged: u32,
-    /// R755's speaker road: the ring's half filled next while the
-    /// speaker plays (None: it doesn't), and the halves still to play
-    /// out once the song has ended (0: not ending).
-    pub(super) spk: Option<usize>,
-    pub(super) spk_end: u8,
-    /// R778: the sound kept on the speaker with a headset connected
-    /// (the title bar's PLAYING ON).
-    pub(super) keep_speaker: bool,
-    /// R769: the speaker's last look (ticks), the longest gap between
-    /// looks (us), and the looks after the engine had lapped the ring.
-    pub(super) spk_seen: u32,
-    pub(super) spk_gap: u32,
-    pub(super) spk_lapped: u32,
-    /// R779 M1b-2: the sound thread's rescues (parts it refilled with
-    /// the loop away), and whether the ring goes to the speaker (its
-    /// tuning applies: the loop's audio service says, each look).
-    pub(super) spk_rescued: u32,
-    /// (R779 M1b-2) the sound thread's looks at the speaker, and the most
-    /// parts it saw stale
-    pub(super) spk_looks: u32,
-    pub(super) spk_stalest: u8,
-    /// R779 M1b-3: blocks the sound thread sent to the headset with
-    /// the loop away, this song
-    pub(super) hs_rescued: u32,
-    /// R779 M2: the song's card reads done by storage's worker in the
-    /// loop's sleeps (the rest the loop's, when the player would wait)
-    pub(super) idle_reads: u32,
-    /// When the ring was last refilled, by the loop or the thread.
-    pub(super) spk_fed: u32,
-    pub(super) spk_speaker: bool,
-    /// What plays next (R756: the Music app's order, shuffle, repeat),
-    /// kept here so songs go on while the app is closed.
-    pub(super) queue: &'static mut rp_today::queue::Queue,
-    /// The music's volume (R764), 0-100 on the codec's taper: the
-    /// speaker's codec level, a headset's sample gain the same loudness.
-    pub(super) volume: u32,
-    /// The headset keeps the volume itself (AVRCP absolute volume).
-    pub(super) absolute: bool,
-    /// R763's sleep timer: when the music stops (ms), its last
-    /// [`SLEEP_FADE_MS`] faded down.
-    pub(super) sleep_at: Option<u32>,
-    /// The volume before the sleep timer's fade (given back after).
-    pub(super) sleep_volume: Option<u32>,
-    /// The sleep timer's ms left at the last pass (for the state).
-    pub(super) sleep_left: u32,
-    /// R763's volume leveling (ReplayGain): 0 by song, 1 by album,
-    /// 2 off (the Music app's Settings, told by `level n`).
-    pub(super) level: u8,
-    /// R763's speaker tuning: the X51v speaker's curve, on that road
-    /// alone (the headphones' jack and a headset never hear it).
-    pub(super) spk_eq: rp_today::music::Eq,
-    /// R763's internet radio: a station plays (song number
-    /// [`RADIO`]), or why the last one stopped, for the app.
-    pub(super) radio: bool,
-    pub(super) radio_why: Option<crate::osradio::Why>,
+/// The OS the music player runs in ([`rp_player::engine::Os`], R787a):
+/// the image's run log, clock, card and station.
+pub(super) struct ImageOs;
+
+impl core::fmt::Write for ImageOs {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        RunLog.write_str(s)
+    }
 }
+
+impl rp_player::engine::Os for ImageOs {
+    type Card = Card;
+    fn ticks(&self) -> u32 {
+        rt::ticks()
+    }
+    fn settle_card(&mut self) {
+        rp_hal_x51v::cardsink::settle_sd();
+    }
+    fn take_card(&mut self) -> Option<(Card, u32)> {
+        take_card()
+    }
+    fn worker(&self) -> bool {
+        crate::storage::on()
+    }
+    fn wifi_on(&self) -> bool {
+        crate::oswifi::is_on()
+    }
+    fn radio_open(&mut self, url: &[u8]) -> Result<(), crate::osradio::Why> {
+        crate::osradio::open(url)
+    }
+    fn radio_close(&mut self) {
+        crate::osradio::close();
+    }
+    fn radio_hold(&mut self, on: bool) {
+        crate::osradio::hold(on);
+    }
+    fn radio_now(&self) -> crate::osradio::Now {
+        crate::osradio::now()
+    }
+    fn radio_names(
+        &self,
+        name: &mut [u8; 48],
+        title: &mut [u8; rp_today::stream::TITLE_MAX],
+    ) -> (usize, usize) {
+        crate::osradio::names(name, title)
+    }
+    fn radio_read(&mut self, out: &mut [u8]) -> usize {
+        crate::osradio::read(out)
+    }
+}
+
+/// The music player (its own crate since R787a: rp-player's engine), in
+/// the image's OS.
+pub(super) type Music = rp_player::engine::Music<ImageOs>;
+pub(super) use rp_player::engine::{music_fill, music_read, rescue_feed, rescue_fill, song_ahead};
 
 /// R753's music mode: the loop's longest sleep while a song plays (a
 /// 128-sample block is 2.9 ms at 44.1 kHz: the radio's buffers are
@@ -279,247 +249,6 @@ pub(super) const MUSIC_WAKE_MS: u32 = 4;
 
 pub(super) static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
 pub(super) static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
-
-impl Music {
-    pub(super) fn new(
-        player: &'static mut rp_today::music::Player,
-        queue: &'static mut rp_today::queue::Queue,
-        cache: &'static mut [u8],
-    ) -> Self {
-        Self {
-            player,
-            cache: rp_today::songcache::SongCache::new(cache),
-            song: None,
-            paused: false,
-            pace: None,
-            pcm: [0; 2 * 128],
-            fill: 0,
-            reads: 0,
-            read_us: 0,
-            dry: 0,
-            blocks: 0,
-            full: 0,
-            behind_max: 0,
-            unsent0: 0,
-            logged: 0,
-            spk: None,
-            keep_speaker: false,
-            spk_end: 0,
-            spk_seen: 0,
-            spk_gap: 0,
-            spk_lapped: 0,
-            spk_rescued: 0,
-            spk_looks: 0,
-            spk_stalest: 0,
-            hs_rescued: 0,
-            idle_reads: 0,
-            spk_fed: 0,
-            spk_speaker: false,
-            queue,
-            volume: CHIME_LEVEL,
-            absolute: false,
-            sleep_at: None,
-            sleep_volume: None,
-            sleep_left: 0,
-            level: 0,
-            spk_eq: rp_today::music::Eq::OFF,
-            radio: false,
-            radio_why: None,
-        }
-    }
-
-    /// Song `n` of the card's list from its start.
-    pub(super) fn start(&mut self, card: &mut Card, at: u32, n: u8) -> Result<(), &'static str> {
-        self.end_radio();
-        self.radio_why = None;
-        rp_hal_x51v::cardsink::settle_sd();
-        let song = rp_today::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
-        self.player.open(song.size);
-        self.cache.begin(u64::from(song.size));
-        // R763: ReplayGain as Settings asks (0 by song, 1 by album,
-        // 2 off), from the song's tags read once here
-        let g = if self.level >= 2 {
-            4096
-        } else {
-            rp_today::cardfiles::gain_of(&mut *card, at, &song).q12(self.level == 1)
-        };
-        self.player.set_gain(g);
-        let _ = writeln!(
-            RunLog,
-            "music: song {n} opened, {} bytes, gain {}/4096",
-            song.size, g
-        );
-        self.song = Some((song, n));
-        (self.paused, self.pace, self.fill) = (false, None, 0);
-        (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
-        (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
-        Ok(())
-    }
-
-    /// R763's gapless playback: the song ended and the queue has one
-    /// after it, started in its place at once, so the speaker's ring and
-    /// the headset's stream never stop or drain between songs (the
-    /// block being filled and the stream's pace kept). Whether it did.
-    pub(super) fn advance(&mut self, card: &mut Option<(Card, u32)>) -> bool {
-        // a station has no next: the queue waits for its own Play
-        if self.radio || !self.queue.has_next() {
-            return false;
-        }
-        let (fill, pace) = (self.fill, self.pace);
-        self.stop("ended");
-        let next = self.queue.next(true);
-        let ok = card
-            .as_mut()
-            .zip(next)
-            .is_some_and(|((c, start), n)| self.start(c, *start, n).is_ok());
-        if ok {
-            (self.fill, self.pace) = (fill, pace);
-        }
-        ok
-    }
-
-    /// The song over or stopped: what its play was, in the run's log.
-    pub(super) fn stop(&mut self, why: &str) {
-        if let Some((_, n)) = self.song.take() {
-            let _ = writeln!(
-                RunLog,
-                "music: song {n}'s cache (R779 M1b): {} served from RAM, {} waited on the card",
-                self.cache.served, self.cache.missed
-            );
-            let _ = writeln!(
-                RunLog,
-                "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped, {} parts refilled by the sound thread ({} looks, {} parts stale at most), {} headset blocks sent by it; {} of the card reads in the loop's sleeps (storage's worker)",
-                self.player.played() / u64::from(self.player.rate().max(1)),
-                self.player.source_rate(),
-                self.blocks,
-                self.reads,
-                self.read_us,
-                self.dry,
-                self.full,
-                self.behind_max,
-                self.player.skipped(),
-                self.spk_gap,
-                self.spk_lapped,
-                self.spk_rescued,
-                self.spk_looks,
-                self.spk_stalest,
-                self.hs_rescued,
-                self.idle_reads
-            );
-        }
-        (
-            self.paused,
-            self.pace,
-            self.fill,
-            self.hs_rescued,
-            self.idle_reads,
-        ) = (false, None, 0, 0, 0);
-        self.end_radio();
-    }
-
-    /// R763: station `url` played in place of any song (the app's Open
-    /// URL); a refusal kept for the app to say.
-    pub(super) fn radio(&mut self, url: &[u8]) {
-        self.stop("changed");
-        self.radio_why = None;
-        if !crate::oswifi::is_on() {
-            self.radio_why = Some(crate::osradio::Why::NoWifi);
-            return;
-        }
-        if let Err(w) = crate::osradio::open(url) {
-            self.radio_why = Some(w);
-            return;
-        }
-        self.player.open(u64::MAX);
-        self.player.set_gain(4096);
-        self.song = Some((rp_today::cardfiles::Opened::stream(), RADIO));
-        self.radio = true;
-        (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
-        (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
-        let _ = writeln!(
-            RunLog,
-            "music: a station asked for ({} bytes of URL)",
-            url.len()
-        );
-    }
-
-    /// The station's connection let go, if one played.
-    pub(super) fn end_radio(&mut self) {
-        if core::mem::take(&mut self.radio) {
-            crate::osradio::close();
-        }
-    }
-
-    /// The state as the page reads it: `P` playing, `H` held (paused)
-    /// or `S` stopped; the song's number; seconds played; thousandths
-    /// of the file gone.
-    pub(super) fn state(&self, out: &mut [u8]) -> usize {
-        let mut w = rp_app::Bytes::new(out);
-        let _ = match self.song.as_ref() {
-            Some((_, n)) => {
-                // the meters as eight hex digits (R708), silent held
-                let m = if self.paused {
-                    [0; 8]
-                } else {
-                    self.player.meters()
-                };
-                let mut hex = [b'0'; 8];
-                for (h, v) in hex.iter_mut().zip(m) {
-                    *h = b"0123456789abcdef"[usize::from(v & 15)];
-                }
-                let (shuffle, repeat) = self.queue.modes();
-                writeln!(
-                    w,
-                    "{} {n} {} {} {} {} {} {}",
-                    if self.paused { 'H' } else { 'P' },
-                    self.player.played() / u64::from(self.player.rate().max(1)),
-                    self.player.part(),
-                    core::str::from_utf8(&hex).unwrap_or("00000000"),
-                    u8::from(shuffle),
-                    repeat as u8,
-                    self.player.secs()
-                )
-            }
-            None => {
-                let (shuffle, repeat) = self.queue.modes();
-                writeln!(w, "S {} {}", u8::from(shuffle), repeat as u8)
-            }
-        };
-        // R756: the queue as the second line, "Q at" and each song's
-        // number in two hex digits, for the app's Up Next.
-        let (order, at) = self.queue.order();
-        let _ = write!(w, "Q {at} ");
-        for n in order {
-            let _ = write!(w, "{n:02x}");
-        }
-        let _ = writeln!(w);
-        // R763: a station's line: `R c` connecting, `R p name<TAB>title`
-        // playing, `R f why status` stopped
-        if self.radio {
-            let (mut name, mut title) = ([0u8; 48], [0u8; rp_today::stream::TITLE_MAX]);
-            let (nn, tn) = crate::osradio::names(&mut name, &mut title);
-            let _ = match crate::osradio::now() {
-                crate::osradio::Now::Playing => writeln!(
-                    w,
-                    "R p {}\t{}",
-                    core::str::from_utf8(&name[..nn]).unwrap_or(""),
-                    core::str::from_utf8(&title[..tn]).unwrap_or("")
-                ),
-                _ => writeln!(w, "R c"),
-            };
-        } else if let Some(why) = self.radio_why {
-            let (k, status) = radio_code(why);
-            let _ = writeln!(w, "R f {k} {status}");
-        }
-        // R764: the volume, a line of its own
-        let _ = writeln!(w, "V {}", self.sleep_volume.unwrap_or(self.volume));
-        // R763: the sleep timer's minutes left, rounded up
-        if self.sleep_at.is_some() {
-            let _ = writeln!(w, "Z {}", self.sleep_left.div_ceil(60_000));
-        }
-        w.len()
-    }
-}
 
 /// Song `n` of the card's list as its page asks of it (R749): found
 /// when first asked (its tag walked, its cover placed) and kept while
@@ -899,11 +628,10 @@ pub(super) fn music_button(
     );
 }
 
-/// The page's word to the player (`CARDPLAY`): a number plays that
-/// song of the card's list, `pause` holds or goes on, `stop` stops,
-/// anything else only asks; the answer is [`Music::state`].
-#[inline(never)]
-#[optimize(size)]
+/// The page's word to the player (`CARDPLAY`), answered by the player
+/// ([`rp_player::engine::ask`]); a pause or a stop rests the headset's
+/// link.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn music_ask(
     m: &mut Music,
     bt: Option<&mut Bt>,
@@ -913,218 +641,12 @@ pub(super) fn music_ask(
     now: u32,
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
-    let number = core::str::from_utf8(words)
-        .ok()
-        .and_then(|w| w.parse::<u8>().ok());
-    let (verb, arg) = match words.iter().position(|&c| c == b' ') {
-        Some(i) => (&words[..i], &words[i + 1..]),
-        None => (words, &[][..]),
-    };
-    let arg_n = core::str::from_utf8(arg)
-        .ok()
-        .and_then(|w| w.parse::<u16>().ok());
-    match (number, verb) {
-        (Some(n), _) => {
-            m.stop("changed");
-            // The headset when one is connected, else the speaker
-            // (R755: kit os-0026 refused every Play here with "no
-            // headset is connected", a check left from before the
-            // speaker's road; the loop picks the road each pass).
-            // A song outside the queue makes the card's list the queue.
-            if !m.queue.go_to(n) {
-                let count = rp_today::cardfiles::count(&mut *card, at, b"mus")?;
-                let all: [[u8; 2]; rp_today::queue::MAX] = core::array::from_fn(|k| [k as u8, 0]);
-                m.queue.set(&all[..count], n, now);
-            }
-            m.start(card, at, n)?;
-        }
-        // R756's queue keys: the next song, the one before (this one's
-        // start after its first three seconds), the needle moved.
-        (_, b"next") => {
-            m.stop("skipped");
-            if let Some(n) = m.queue.next(false) {
-                m.start(card, at, n)?;
-            }
-        }
-        (_, b"back") => {
-            let secs = m.player.played() / u64::from(m.player.rate().max(1));
-            if m.song.is_some() && secs >= 3 && !m.radio {
-                m.player.seek(0);
-                m.pace = None;
-            } else {
-                m.stop("back");
-                if let Some(n) = m.queue.back() {
-                    m.start(card, at, n)?;
-                }
-            }
-        }
-        (_, b"seek") if m.song.is_some() && !m.radio => {
-            if m.player.seek(arg_n.unwrap_or(0).min(999)) {
-                // the stream's count begins again from here
-                m.pace = None;
-            }
-        }
-        (_, b"shuffle") => m.queue.set_shuffle(arg == b"on"),
-        (_, b"repeat") => m.queue.set_repeat(match arg {
-            b"all" => rp_today::queue::Repeat::All,
-            b"one" => rp_today::queue::Repeat::One,
-            _ => rp_today::queue::Repeat::Off,
-        }),
-        (_, b"pause") if m.song.is_some() => {
-            m.paused = !m.paused;
-            m.pace = None;
-            if m.radio {
-                crate::osradio::hold(m.paused);
-            }
-            if let (true, Some(b)) = (m.paused, bt) {
-                b.hs_idle = Some(now);
-                b.svc.music_rest();
-            }
-        }
-        // R764: "volume n", 0-100 (the speaker's codec follows on its
-        // next pass; a headset's gain on its next block)
-        // R763's queue editing (Windows Media Player's Queue Up and
-        // its Now Playing list's Remove and Clear): "after n a" plays
-        // song n (by artist a) next, "add n a" at the end, "drop n"
-        // takes it out, "clear" leaves the song playing alone
-        (_, b"after" | b"add" | b"drop") => {
-            let mut it = arg.split(|&c| c == b' ').map(|w| {
-                core::str::from_utf8(w)
-                    .ok()
-                    .and_then(|w| w.parse::<u8>().ok())
-            });
-            if let Some(n) = it.next().flatten() {
-                let a = it.next().flatten().unwrap_or(0);
-                match verb {
-                    b"after" => m.queue.play_next(n, a),
-                    b"add" => m.queue.add(n, a),
-                    _ => {
-                        let _ = m.queue.remove(n);
-                    }
-                }
-                let _ = writeln!(
-                    RunLog,
-                    "music: song {n} {} at {now} ms, the queue {} long",
-                    match verb {
-                        b"after" => "to play next",
-                        b"add" => "added to the queue",
-                        _ => "out of the queue",
-                    },
-                    m.queue.order().0.len()
-                );
-            }
-        }
-        (_, b"clear") => m.queue.clear_rest(),
-        // R763: "sound n": volume leveling (ReplayGain, from the next
-        // song) + 3 x (the equalizer + 4 x the speaker's tuning)
-        (_, b"sound") => {
-            let n = arg_n.unwrap_or(0).min(23) as u8;
-            m.level = n % 3;
-            m.player.set_eq(n / 3 % 4);
-            m.spk_eq.set(if n / 12 == 1 {
-                rp_today::music::SPEAKER_CURVE
-            } else {
-                0
-            });
-        }
-        // R763: "up n" / "down n", the Now Playing list's Move Up and
-        // Move Down
-        (_, b"up" | b"down") => {
-            if let Some(n) = arg_n.and_then(|n| u8::try_from(n).ok()) {
-                let _ = m.queue.shift(n, verb == b"up");
-            }
-        }
-        // R763: the sleep timer, minutes (0 off)
-        (_, b"sleep") => {
-            let mins = u32::from(arg_n.unwrap_or(0)).min(600);
-            m.sleep_at = (mins > 0).then(|| now.wrapping_add(mins * 60_000));
-            m.sleep_left = mins * 60_000;
-            // a fade under way given back its volume
-            if let Some(v) = m.sleep_volume.take() {
-                m.volume = v;
-            }
-            let _ = writeln!(RunLog, "music: the sleep timer {mins} min at {now} ms");
-        }
-        (_, b"volume") if m.sleep_volume.is_some() => {
-            m.sleep_volume = Some(u32::from(arg_n.unwrap_or(22)).min(100));
-        }
-        (_, b"volume") => {
-            if let Some(v) = core::str::from_utf8(arg)
-                .ok()
-                .and_then(|a| a.parse::<u32>().ok())
-            {
-                m.volume = v.min(100);
-                let _ = writeln!(RunLog, "music: volume {} at {now} ms", m.volume);
-            }
-        }
-        (_, b"stop") => {
-            m.stop("stopped");
-            if let Some(b) = bt {
-                b.hs_idle = Some(now);
-                b.svc.music_rest();
-            }
-        }
-        _ => {}
+    let (n, rest) = rp_player::engine::ask(m, card, at, words, now, out)?;
+    if let (true, Some(b)) = (rest, bt) {
+        b.hs_idle = Some(now);
+        b.svc.music_rest();
     }
-    Ok(m.state(out))
-}
-
-/// One pass of the music: the file's next bytes read when the player's
-/// window wants them (one read a pass, so the loop is never held for
-/// more), the blocks owed by now decoded and sent while the radio has
-/// room, never waiting; the next song when this one ends.
-#[inline(never)]
-/// The song's next bytes from the card, when the player wants them.
-pub(super) fn music_read(m: &mut Music, card: &mut Option<(Card, u32)>, card_tried: &mut bool) {
-    if m.radio {
-        return radio_read(m);
-    }
-    if m.song.is_none() {
-        return;
-    }
-    if !*card_tried {
-        *card_tried = true;
-        *card = take_card();
-    }
-    let Some((c, start)) = card.as_mut() else {
-        return;
-    };
-    // The song read ahead into RAM, a bounded piece, then the player
-    // served from RAM only (R779 M1b). Storage's worker reads ahead in
-    // the loop's sleeps (M2); the loop reads here only when the player
-    // would wait (a jump, the cache under a quarter) or there is no
-    // worker. A place not held (a seek, an MP4 table) is read on the
-    // second round.
-    let urgent = !crate::storage::on() || m.cache.urgent(SONG_LOW);
-    for _ in 0..2 {
-        if urgent {
-            song_ahead(m, c, *start, SONG_PIECE);
-        }
-        // (an empty read given the player only at the file's end:
-        // `Player::fed_from`, os-0030's crash)
-        match m.player.fed_from(&mut m.cache) {
-            Some(0) => {}
-            _ => break,
-        }
-    }
-}
-
-/// R779 M1b: the song cache filled from the card by one bounded piece
-/// ([`SONG_PIECE`]), its time kept as the song's card reads.
-#[inline(never)]
-pub(super) fn song_ahead(m: &mut Music, c: &mut Card, start: u32, most: usize) {
-    let Some((song, _)) = m.song.as_ref() else {
-        return;
-    };
-    let Some((at, room)) = m.cache.room(most) else {
-        return;
-    };
-    rp_hal_x51v::cardsink::settle_sd();
-    let t0 = rt::ticks();
-    let got = rp_today::cardfiles::part(&mut *c, start, song, at, room).unwrap_or(0);
-    m.reads += 1;
-    m.read_us = m.read_us.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
-    m.cache.wrote(got);
+    Ok(n)
 }
 
 /// The loop's sleep until `until` (ticks) with the card lent to
@@ -1204,78 +726,6 @@ fn song_job(slot: &mut crate::storage::Slot) -> bool {
         m.idle_reads += 1;
         m.cache.room(1).is_some()
     })
-}
-
-/// R763: a station's sound into the player as it asks; a station that
-/// stopped (and didn't come back) stops the player, its reason kept.
-#[inline(never)]
-pub(super) fn radio_read(m: &mut Music) {
-    if let crate::osradio::Now::Failed(w) = crate::osradio::now() {
-        m.radio_why = Some(w);
-        m.stop("the station stopped");
-        return;
-    }
-    if let Some((_, room)) = m.player.wants() {
-        let got = crate::osradio::read(room);
-        // Nothing come yet is not the station's end (that is `Failed`,
-        // above): an empty read would end the player's stream.
-        if got > 0 {
-            m.reads += 1;
-            m.player.got(got);
-        }
-    }
-}
-
-/// R755: `out` (whole stereo frames for the I2S ring) filled with the
-/// song's next sound at the music's level, the card read as the player
-/// asks; silence where the song has ended or the card is late.
-pub(super) fn music_fill(
-    m: &mut Music,
-    out: &mut [u8],
-    card: &mut Option<(Card, u32)>,
-    card_tried: &mut bool,
-    speaker: bool,
-) {
-    let frames = out.as_chunks_mut::<4>().0;
-    let (mut i, mut tries) = (0usize, 0u8);
-    while i < frames.len() {
-        let want = (frames.len() - i).min(128);
-        let got = m.player.take(&mut m.pcm[..2 * want]);
-        // R763's speaker tuning: the speaker's own road only
-        if speaker {
-            m.spk_eq.run(&mut m.pcm[..2 * got]);
-        }
-        // Full scale: the codec's own level makes the test kit's 5%
-        // (`CHIME_LEVEL`), as it does the chime's (R766: the owner, kit
-        // os-0028, heard nothing from the speaker; the samples were cut
-        // to 5% here as well, about -52 dB in all).
-        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
-            let (l, r) = (lr[0] as u16, lr[1] as u16);
-            *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
-        }
-        i += got;
-        if got < want {
-            if m.player.ended() {
-                // the next song straight on in the same part (gapless)
-                if m.advance(card) {
-                    // its first reads are its own tries
-                    tries = 0;
-                    continue;
-                }
-                break;
-            }
-            if tries >= 6 {
-                m.dry += 1;
-                break;
-            }
-            tries += 1;
-            music_read(m, card, card_tried);
-        }
-    }
-    for f in &mut frames[i..] {
-        *f = [0; 4];
-    }
-    m.blocks += (i / 128) as u32;
 }
 
 /// R779 M1b-2 (docs/design/multitasking.md, the owner 2026-12-13: "REAL
@@ -1731,68 +1181,6 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     b.queue_lost += lost.get();
     m.pace = Some(pace);
     LOOK
-}
-
-/// R779 M4b: the player fed while the loop is away: a song from its RAM
-/// cache, a station from the bytes the Wi-Fi's pass already received (16
-/// KiB, a second of a 128 kbit/s station: an app's 450 ms opening plays
-/// through), never the card or the network. A station that stopped is
-/// the loop's to say and stop.
-fn rescue_feed(m: &mut Music) {
-    if !m.radio {
-        let _ = m.player.fed_from(&mut m.cache);
-        return;
-    }
-    if matches!(crate::osradio::now(), crate::osradio::Now::Failed(_)) {
-        return;
-    }
-    if let Some((_, room)) = m.player.wants() {
-        let got = crate::osradio::read(room);
-        // nothing come yet is not the station's end (an empty read would
-        // end the player's stream)
-        if got > 0 {
-            m.reads += 1;
-            m.player.got(got);
-        }
-    }
-}
-
-/// [`music_fill`] from the song cache alone (the sound thread's: the
-/// card is the loop's); false when the song has ended first (the loop
-/// changes songs, gaplessly).
-pub(super) fn rescue_fill(m: &mut Music, out: &mut [u8], speaker: bool) -> bool {
-    if m.player.ended() {
-        return false;
-    }
-    let frames = out.as_chunks_mut::<4>().0;
-    let (mut i, mut tries) = (0usize, 0u8);
-    while i < frames.len() {
-        let want = (frames.len() - i).min(128);
-        let got = m.player.take(&mut m.pcm[..2 * want]);
-        if speaker {
-            m.spk_eq.run(&mut m.pcm[..2 * got]);
-        }
-        for (f, lr) in frames[i..i + got].iter_mut().zip(m.pcm.chunks_exact(2)) {
-            let (l, r) = (lr[0] as u16, lr[1] as u16);
-            *f = (u32::from(r) << 16 | u32::from(l)).to_le_bytes();
-        }
-        i += got;
-        if got < want {
-            if m.player.ended() || tries >= 2 {
-                if !m.player.ended() {
-                    m.dry += 1;
-                }
-                break;
-            }
-            tries += 1;
-            rescue_feed(m);
-        }
-    }
-    for f in &mut frames[i..] {
-        *f = [0; 4];
-    }
-    m.blocks += (i / 128) as u32;
-    true
 }
 
 /// Where the loop's time goes between frames (R777, the owner

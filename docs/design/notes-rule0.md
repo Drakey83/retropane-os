@@ -61,7 +61,7 @@ Catch a thought in a second, by stylus or keyboard, and find it again.
 | A note as blocks: text, ink and checklists in any order | sheet | built | apps/notes/src/doc.rs, apps/notes/src/lib.rs, apps/notes/src/tests_d.rs, xtask/src/app_mockups.rs |
 | Checklists with the round tick | apps-and-packs: checklists | built | apps/notes/src/lib.rs, apps/notes/src/tests.rs |
 | Search over typed text and titles with the match highlighted | apps-and-packs: search typed notes | built | apps/notes/src/lib.rs, apps/notes/src/tests.rs |
-| Export as text or Markdown, ink as SVG or PNG; import text files | apps-and-packs: export | built | apps/notes/src/export.rs, apps/notes/src/import.rs, shell/today/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/emu/apps.rs |
+| Export as text or Markdown, ink as SVG or PNG; import text files | apps-and-packs: export | built | apps/notes/src/export.rs, apps/notes/src/import.rs, shell/player/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/emu/apps.rs |
 | Notes of any length | sheet | built | apps/notes/src/doc.rs, shell/pim/src/store.rs, apps/notes/src/tests_d.rs |
 | Undo and redo for typing and strokes | sheet | built | apps/notes/src/lib.rs, apps/notes/src/tests.rs |
 | Sentence capitals and word suggestions in text blocks | sheet | built | apps/notes/src/words.rs, apps/notes/words/en-US.txt, apps/notes/build.rs, shell/core/src/caps.rs |

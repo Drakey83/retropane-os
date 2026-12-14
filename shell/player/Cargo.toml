@@ -1,0 +1,35 @@
+[package]
+name = "rp-player"
+description = "The music player (R787a, R779 M1): the decoders' front, the queue, the song cache, the card's music files, the internet radio's station and the player's state and commands, host-tested; the shell's image keeps only the device's part (the speaker's ring, the headset's stream, the sound thread)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# R763's internet radio: the station machine on the network stack
+rp-net = { path = "../../services/net" }
+rp-app = { path = "../../apps/api" }
+# every rate converted with the mixer's resampler (R758)
+rp-audio = { path = "../../services/audio" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-hal-api = { path = "../../hal/api" }
+rp-fat = { path = "../../kernel/fat" }
+# our own decoders (R758)
+rp-mp3 = { path = "../../lib/mp3" }
+rp-alac = { path = "../../lib/alac" }
+rp-flac = { path = "../../lib/flac" }
+rp-aac = { path = "../../lib/aac" }
+rp-vorbis = { path = "../../lib/vorbis" }
+rp-opus = { path = "../../lib/opus" }
+
+[dev-dependencies]
+rp-fat = { path = "../../kernel/fat", features = ["std"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+# the card's scratch on a cache line (`cardread`)
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+
+[lints]
+workspace = true

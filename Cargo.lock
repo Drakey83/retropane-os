@@ -1250,6 +1250,25 @@ name = "rp-pim"
 version = "0.0.0"
 
 [[package]]
+name = "rp-player"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-alac",
+ "rp-app",
+ "rp-audio",
+ "rp-fat",
+ "rp-flac",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-mp3",
+ "rp-net",
+ "rp-opus",
+ "rp-vorbis",
+]
+
+[[package]]
 name = "rp-port"
 version = "0.0.0"
 dependencies = [
@@ -1569,6 +1588,7 @@ dependencies = [
  "rp-net",
  "rp-opus",
  "rp-pim",
+ "rp-player",
  "rp-ring",
  "rp-shell",
  "rp-touch-cal",

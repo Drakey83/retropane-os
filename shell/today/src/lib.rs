@@ -126,8 +126,8 @@ const _: () = assert!({
 });
 
 pub mod askcache;
-pub mod cardfiles;
-pub mod cardread;
+// The music player, its own crate (R787a): its modules by their old names.
+pub use rp_player::{cardfiles, cardread, music, queue, songcache, stream};
 pub mod clock;
 pub mod fonts;
 
@@ -156,18 +156,14 @@ pub mod kept;
 pub mod link;
 pub mod logpace;
 pub mod look;
-pub mod music;
 pub mod organiser;
 pub mod ownwall;
 pub mod pentrack;
 pub mod program;
-pub mod queue;
 pub mod rain;
 pub mod rec;
 pub mod replay;
 pub mod snap;
-pub mod songcache;
-pub mod stream;
 pub mod swapfile;
 pub mod syscard;
 pub mod trail;

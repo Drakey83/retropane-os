@@ -61,6 +61,12 @@ impl<'a> SongCache<'a> {
         (self.served, self.missed) = (0, 0);
     }
 
+    /// The cache's length (the most it can hold).
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
     /// Bytes held ahead of the player.
     #[must_use]
     pub fn held(&self) -> usize {

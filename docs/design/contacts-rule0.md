@@ -71,7 +71,7 @@ without fighting the keyboard; the same people as the phone and the PC.
 | Favourites grid of large photos or initials | apps-and-packs: favourites | built | apps/contacts/src/lib.rs |
 | Coloured initials for everyone without a photo | apps-and-packs: initials when there's no photo | built | apps/api/src/kit.rs, apps/contacts/src/lib.rs |
 | Photos: chosen from the avatar (the card's or the editor's) out of the pictures in the photos folder on the PC, over the dock; cropped to a circle and kept small (about 6.9 KB a person: the disc only, brightness at five bits, colour at a quarter of the resolution); shown on the card, the list and the favourites; removed by a key, and with the person | apps-and-packs: photos | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs, xtask/src/usb.rs |
-| Photos from a picture file on the card, and from vCard PHOTO | apps-and-packs: photos | built | shell/pim/src/jpeg.rs, apps/contacts/src/io.rs, apps/contacts/src/photo.rs, shell/today/src/cardfiles.rs, apps/contacts/src/tests.rs |
+| Photos from a picture file on the card, and from vCard PHOTO | apps-and-packs: photos | built | shell/pim/src/jpeg.rs, apps/contacts/src/io.rs, apps/contacts/src/photo.rs, shell/player/src/cardfiles.rs, apps/contacts/src/tests.rs |
 | Search over every field with the match highlighted | apps-and-packs: Fast search | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
 | Letter strip with the large letter bubble | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
 | The card: the poster, the action row's Copy, and every line (three numbers, the e-mail, the address) copied by a tap or the D-pad with a COPIED mark | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
@@ -84,7 +84,7 @@ without fighting the keyboard; the same people as the phone and the PC.
 | Structured address, + add for more phones and e-mails, custom labels, birthday, anniversary, website | sheet | built | shell/pim/src/contact.rs, apps/contacts/src/form.rs, apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
 | Map: the address on the radar's map tiles with a pin | sheet | built | apps/contacts/src/map.rs, apps/contacts/src/lib.rs, shell/core/src/prog_map.rs, shell/today/src/main.rs, shell/pim/src/net.rs, drivers/draw/src/lib.rs |
 | Duplicates offered as one merge | sheet | built | shell/pim/src/contact.rs, shell/pim/src/vcard.rs, apps/contacts/src/io.rs, apps/contacts/src/tests.rs |
-| vCard 3 and 4 import and export | apps-and-packs: vCard import/export | built | shell/pim/src/vcard.rs, shell/pim/src/jpeg_out.rs, apps/contacts/src/io.rs, shell/today/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs |
+| vCard 3 and 4 import and export | apps-and-packs: vCard import/export | built | shell/pim/src/vcard.rs, shell/pim/src/jpeg_out.rs, apps/contacts/src/io.rs, shell/player/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs |
 | CardDAV and Google contacts sync, read and write, over any connection | apps-and-packs: online contacts (CardDAV, Google) | blocked: owner 2026-11-15 sign off without it: CalDAV, CardDAV and Google sign-in need an app registration and accounts only the owner can create, and a server to test against | |
 | Birthdays feed Calendar's Birthdays calendar | sheet | built | shell/pim/src/birthdays.rs, shell/pim/src/contact.rs, apps/calendar/src/lib.rs, shell/core/src/today_feed.rs |
 | The Contacts button opens Contacts | sheet | built | shell/core/src/lib.rs, shell/core/src/tests.rs |

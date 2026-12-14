@@ -486,25 +486,6 @@ mod image {
     /// owner's test level, 5% of full amplitude (the codec's taper: level 22
     /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
     /// at 5%); his own builds at 70.
-    /// R763: the song number a station plays as (the card's list holds
-    /// 255 at most below it).
-    const RADIO: u8 = 255;
-
-    /// A station's refusal as the app reads it: its number, and the
-    /// station's HTTP status where it gave one.
-    fn radio_code(w: crate::osradio::Why) -> (u8, u16) {
-        use crate::osradio::Why;
-        match w {
-            Why::NoWifi => (0, 0),
-            Why::Secure => (1, 0),
-            Why::BadUrl => (2, 0),
-            Why::Lookup => (3, 0),
-            Why::NoAnswer => (4, 0),
-            Why::Refused(s) => (5, s),
-            Why::Lost => (6, 0),
-        }
-    }
-
     const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
         22
     } else {
@@ -526,8 +507,6 @@ mod image {
     /// of a 128 kbps MP3 and ~1.5 s of the heaviest FLAC, past os-0030's
     /// longest stall (836 ms).
     const SONG_CACHE: usize = 262_144;
-    /// The most the cache is filled by in one pass (a bounded card read).
-    const SONG_PIECE: usize = 32_768;
     /// The sleep timer's fade (ms), R763: today's players fade, Windows
     /// Mobile had no sleep timer.
     const SLEEP_FADE_MS: u32 = 20_000;
@@ -541,13 +520,6 @@ mod image {
     /// read of one piece under the shell's loop's frames (the loop sleeps
     /// then: its frames are short).
     const STORAGE_STACK_WORDS: usize = 4096;
-    /// R779 M2: under this many bytes of the song held ahead (half the
-    /// cache), the loop reads for itself rather than leave it to storage's
-    /// worker in its sleeps. Half, not a quarter: what's held is what rides
-    /// out a stall of the loop (a quarter, 64 KB, was 1.3 s of the check's
-    /// song, and its 2 s hold ran the speaker dry 720 ms); the worker keeps
-    /// the rest full.
-    const SONG_LOW: usize = SONG_CACHE / 2;
     /// R779 M2: storage's worker's piece of a song: 8 KB, about 10 ms on
     /// the X51v's card (os-0030: 32 KB took up to 41 ms), so a piece fits
     /// in the loop's sleep between two frames of a movement.
@@ -2669,9 +2641,15 @@ mod image {
         let made = QUEUE
             .put_in(|m| m.write(rp_today::queue::Queue::new()))
             .and_then(|q| {
-                MUSIC
-                    .put_in(rp_today::music::Player::make)
-                    .map(|p| Music::new(p, q, rp_hal_mem::words_as_bytes_mut(song_words)))
+                MUSIC.put_in(rp_today::music::Player::make).map(|p| {
+                    Music::new(
+                        ImageOs,
+                        CHIME_LEVEL,
+                        p,
+                        q,
+                        rp_hal_mem::words_as_bytes_mut(song_words),
+                    )
+                })
             });
         let Some(music) = MUSIC_STATE.put_with(|| made) else {
             crash(format_args!("started twice"))

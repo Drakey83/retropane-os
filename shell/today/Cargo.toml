@@ -12,6 +12,8 @@ publish.workspace = true
 # (its station machine host-tested in the library)
 rp-net = { path = "../../services/net" }
 rp-app = { path = "../../apps/api" }
+# The music player, its own crate (R787a)
+rp-player = { path = "../player" }
 # Also on the host: the music player converts every rate with the mixer's
 # resampler (R758), and its tests run here.
 rp-audio = { path = "../../services/audio" }

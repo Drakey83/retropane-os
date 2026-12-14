@@ -248,7 +248,7 @@ accuracy, measured by those RMS and peak bounds, on every vector.
    profile: the window (30 ms), then the IMDCT's own fast form.
 5. The player in Pages and the Classic widget; the ring, Bluetooth (A2DP's
    rate control from R699) and the speaker.
-   *(2026-12-12: the engine begun, `shell/today/src/music.rs`: a song's
+   *(2026-12-12: the engine begun, `shell/player/src/music.rs`: a song's
    bytes in as the loop reads them from the card (a window of 8 KiB, a
    tag at the start stepped over unread), its samples out as the sound's
    road asks; three host tests on the decoder's own sample file (in
