@@ -2617,6 +2617,13 @@ impl Pages {
     /// A menu page's events: Back to the app; on Settings a row's tap (or
     /// the D-pad's) steps it, kept at once; Shuffle and Repeat told to the
     /// OS's queue.
+    /// Straight to the Music app's Settings page (Settings > YOUR APPS,
+    /// `rp_app::INTENT_SETTINGS`: One Settings, R586; full-screen-apps.md
+    /// F6), Back leaving it for the app as from its own menu.
+    pub fn show_settings(&mut self) {
+        self.mpage = Some(rp_app::menu::Pick::Settings);
+    }
+
     fn menu_page_event(&mut self, page: rp_app::menu::Pick, e: Event, cx: &Ctx) -> super::Reply {
         use super::Reply;
         let on_settings = page == rp_app::menu::Pick::Settings;

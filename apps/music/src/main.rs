@@ -29,9 +29,16 @@ mod program {
             return;
         }
         static SLOT: AppSlot<rp_app_home::Pages> = AppSlot::new();
-        let system = o.system;
+        let (system, intent) = (o.system, o.intent);
         o.program = SLOT
-            .put_in(|m| rp_app_music::make_in(m, system))
+            .put_in(|m| {
+                let a = rp_app_music::make_in(m, system);
+                // Settings' YOUR APPS: straight to its settings page.
+                if intent == rp_app::INTENT_SETTINGS {
+                    a.show_settings();
+                }
+                a
+            })
             .map(|p| p as &mut dyn rp_app::Program);
     }
 
