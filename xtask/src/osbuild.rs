@@ -734,11 +734,16 @@ const SAMPLES: [(&str, &[&str]); 6] = [
     ("wav", &["-c:a", "pcm_s16le"]),
 ];
 
-/// The kit's test songs as card files, made into `target/music-samples`
+/// The kit's test songs as card files, made into `target/music-samples-v2`
 /// first when any is missing: 25 s of stepped tones (two voices a third
 /// apart over a low A), tagged so the library groups them as one album.
+/// Each half-second note rises and falls under a raised-cosine envelope
+/// (zero at both ends): a note stepped with the wave mid-swing is a jump,
+/// heard as a click every step (os-0030, the owner 2026-12-13: "a loud
+/// popping or clicking"); the low A runs on unbroken (one frequency).
+/// The folder's name carries the version, so a kit never keeps old files.
 fn music_samples(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let dir = root.join("target/music-samples");
+    let dir = root.join("target/music-samples-v2");
     let name = |k: usize, ext: &str| format!("0{} Test tones.{ext}", k + 1);
     let missing = SAMPLES
         .iter()
@@ -747,7 +752,7 @@ fn music_samples(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     if missing {
         let ffmpeg = ffmpeg().ok_or("FFmpeg not found (winget install Gyan.FFmpeg)")?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let src = "aevalsrc=exprs='0.25*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2)/12)*t)+0.12*sin(2*PI*110*t)|0.25*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2+4)/12)*t)+0.12*sin(2*PI*110*t)':s=44100:d=25";
+        let src = "aevalsrc=exprs='0.25*pow(sin(PI*mod(t*2\\,1))\\,2)*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2)/12)*t)+0.12*sin(2*PI*110*t)|0.25*pow(sin(PI*mod(t*2\\,1))\\,2)*sin(2*PI*220*pow(2\\,(floor(mod(t*2\\,8))*2+4)/12)*t)+0.12*sin(2*PI*110*t)':s=44100:d=25";
         for (k, (ext, codec)) in SAMPLES.iter().enumerate() {
             let out = dir.join(name(k, ext));
             let title = format!("title=Test tones ({})", ext.to_uppercase());
