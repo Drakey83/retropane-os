@@ -199,7 +199,13 @@ impl Program for MusicApp {
                     self.lib.m.asked_player = false;
                 }
                 let r = {
-                    let MusicApp { lib, s, stroke, air, .. } = self;
+                    let MusicApp {
+                        lib,
+                        s,
+                        stroke,
+                        air,
+                        ..
+                    } = self;
                     let mut v = View {
                         m: &mut lib.m,
                         s,

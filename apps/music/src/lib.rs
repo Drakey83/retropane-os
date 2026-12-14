@@ -17,12 +17,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-#[allow(clippy::wildcard_imports)]
-use shared::*;
 use rp_app::kit::{self, FOCUS, Hits, KeyState, TEXT};
 use rp_app::scroll::Answer;
 use rp_app::system::{Place, System};
 use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Rect, Reply, Text, W};
+#[allow(clippy::wildcard_imports)]
+use shared::*;
 
 #[doc(hidden)]
 pub mod media;

@@ -591,6 +591,12 @@ pub struct Files {
     pub names: [FileName; FILES],
 }
 
+impl Default for Files {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Files {
     pub const fn new() -> Self {
         Self {
@@ -619,7 +625,6 @@ pub struct Air {
 
 /// A paired device as told: id, kind, connected, name and its length.
 pub type Told = (u8, radio::Kind, bool, [u8; 32], u8);
-
 
 impl Air {
     pub const NONE: Self = Self {
@@ -819,8 +824,6 @@ pub fn mirrored(pics: &rp_app::Pics<'static>, c: Pic, pic: Pic, size: u16) -> Pi
     }
     pic
 }
-
-
 
 /// A pixel at 16 bits, the 2 x 2 ordered dither at (x, y) (Contacts'
 /// chooser's).

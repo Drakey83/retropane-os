@@ -1863,7 +1863,7 @@ macro_rules! shell_start {
             shade_down: None,
             shade_settings_focus: false,
             rec: recorder::Rec::off(),
-            volume: volume::Volume::START,
+            volume: volume::Volume::new(),
             good_until: None,
             modified: None,
             utc_at_zero: None,

@@ -91,20 +91,31 @@ pub struct Volume {
     want: Option<VolAct>,
 }
 
+impl Default for Volume {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Volume {
-    /// The level at 60 until the image says.
-    pub const START: Self = Self {
-        level: 60,
-        muted: false,
-        headset: false,
-        on_headset: false,
-        open: false,
-        down: None,
-        focus: 0,
-        keyed: false,
-        key: Cell::new(Rect::new(0, 0, 0, 0)),
-        want: None,
-    };
+    /// The level at 60 until the image says (a function, not a constant:
+    /// the key's place is a `Cell`, and a constant would copy it at each
+    /// use).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            level: 60,
+            muted: false,
+            headset: false,
+            on_headset: false,
+            open: false,
+            down: None,
+            focus: 0,
+            keyed: false,
+            key: Cell::new(Rect::new(0, 0, 0, 0)),
+            want: None,
+        }
+    }
 }
 
 /// The speaker's width in the bar, and its key's.

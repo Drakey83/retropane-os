@@ -275,6 +275,10 @@ pub fn unpack_tile(body: &[u8], scratch: &mut [u8], words: &mut [u32]) -> bool {
     true
 }
 
+/// A row of Security's lock section: its target, its title, the line
+/// under it and its value.
+type LockRow<'a> = (Hit, &'a [u8], &'a [u8], &'a [u8]);
+
 /// The Wi-Fi row's applet (it opens Wireless; the emulator's happy path
 /// taps it).
 pub const WIFI_APPLET: u8 = 10;
@@ -1780,7 +1784,7 @@ impl Settings {
         let kept = pin_kept(cx);
         let after = self.lock_after_index(cx);
         let mut words = [0u8; 16];
-        let rows: [(Hit, &[u8], &[u8], &[u8]); 4] = [
+        let rows: [LockRow<'_>; 4] = [
             (
                 Hit::LockPin,
                 if kept { b"Change PIN" } else { b"Set a PIN" },

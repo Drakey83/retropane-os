@@ -2,7 +2,7 @@
 //! its Music page shows the app, and the Music program always. One copy,
 //! generic over the host's targets ([`Host`]), so the two never drift.
 
-use super::music_app::{Host, Target, View, confirm_key, volume_at, HOLD_MS, SCRUB_MS};
+use super::music_app::{HOLD_MS, Host, SCRUB_MS, Target, View, confirm_key, volume_at};
 use super::{Answer, Event, Key, MUSIC, Place, Reply, Text, Want};
 use rp_app::Ctx;
 
@@ -22,7 +22,12 @@ impl<H: Host> View<'_, H> {
     /// The target under the pen: the band's, the letters' rail, then the
     /// page's content.
     pub fn hit(&self, x: u16, y: u16) -> Option<H> {
-        if let Some(h) = self.s.dots.at(x, y).or_else(|| self.m.rail.at(x, y).map(H::of)) {
+        if let Some(h) = self
+            .s
+            .dots
+            .at(x, y)
+            .or_else(|| self.m.rail.at(x, y).map(H::of))
+        {
             return Some(h);
         }
         let (x, cy) = self.s.content(x, y)?;
@@ -186,7 +191,9 @@ impl<H: Host> View<'_, H> {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
             Key::SoftLeft
-                if self.m.alone() && self.m.detail.is_none() && self.m.app() == Some(super::Tab::Now) =>
+                if self.m.alone()
+                    && self.m.detail.is_none()
+                    && self.m.app() == Some(super::Tab::Now) =>
             {
                 Reply::Open(Place::PageBack(MUSIC))
             }
@@ -242,7 +249,11 @@ impl<H: Host> View<'_, H> {
         let view = self.s.view;
         match e {
             Event::PenDown { x, y } => {
-                *stroke = Some(Stroke { x, y, across: false });
+                *stroke = Some(Stroke {
+                    x,
+                    y,
+                    across: false,
+                });
                 self.s.down = self.hit(x, y);
                 match self.s.down.and_then(H::music) {
                     Some(Target::Seek) if self.m.playing.is_some() => {

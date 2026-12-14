@@ -178,7 +178,10 @@ fn dpad_reaches_menu(name: &str, cx: &Ctx) -> bool {
 
 /// One frame of `p`: every text it draws with where (x, baseline), and
 /// every command's reach on screen (its bounds inside its clip).
-fn frame(p: &mut dyn Program, cx: &Ctx) -> (Vec<(String, u16, u16)>, Vec<(String, rp_draw::Rect)>) {
+/// A frame's texts (each with x and baseline) and its commands' reaches.
+type Drawn = (Vec<(String, u16, u16)>, Vec<(String, rp_draw::Rect)>);
+
+fn frame(p: &mut dyn Program, cx: &Ctx) -> Drawn {
     let mut f = Box::new(Frame::new());
     p.draw(&mut f, cx);
     let mut texts = Vec::new();

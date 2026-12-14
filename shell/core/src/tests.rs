@@ -4897,7 +4897,7 @@ fn today_kept_and_back_marks_only_where_today_changed() {
             PlaneFormat::Argb8888,
         );
         r.set_pics(store());
-        let mut g = as_framed(&s);
+        let mut g = as_framed(s);
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));

@@ -405,7 +405,10 @@ fn up_next_shows_the_os_s_queue_and_the_modes_its_keys() {
     let mut p = music_app(&cx);
     p.lib.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 2 3 10 00000000 1 2 70\nQ 1 000203\n", &cx);
-    assert_eq!((p.lib.m.qlen, p.lib.m.qat, p.lib.m.modes), (3, 1, (true, 2)));
+    assert_eq!(
+        (p.lib.m.qlen, p.lib.m.qat, p.lib.m.modes),
+        (3, 1, (true, 2))
+    );
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"D song 3".to_vec()), "{t:?}");
     assert!(!t.contains(&b"A song 0".to_vec()), "played already");
@@ -575,7 +578,10 @@ fn the_record_keeps_turning_once_the_app_is_open() {
         q
     });
     let done = p.event(Event::Tick, &ctx(1000));
-    assert!(matches!(done, Reply::Animate), "the first tick's reply: {done:?}");
+    assert!(
+        matches!(done, Reply::Animate),
+        "the first tick's reply: {done:?}"
+    );
 }
 
 /// The Music app's own program (R763) playing song `n` with its library
@@ -842,7 +848,9 @@ fn next_held_scrubs_and_a_tap_still_skips() {
     p.lib.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 10 100\n", &cx);
     draw_in(&mut p, &cx);
-    let r = p.spot(Spot::Music(Target::Player(2))).expect("the Next orb");
+    let r = p
+        .spot(Spot::Music(Target::Player(2)))
+        .expect("the Next orb");
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     assert_eq!(p.event(Event::PenDown { x, y }, &ctx(1000)), Reply::Animate);
     assert_eq!(p.event(Event::Tick, &ctx(1510)), Reply::Animate);
@@ -976,7 +984,11 @@ fn genres_name_the_numbers_and_play_a_genre() {
     let rock = (0..3)
         .find(|&g| p.lib.m.lib.genres[g].name.get() == b"Rock")
         .unwrap() as u8;
-    assert_eq!(p.lib.m.lib.genres[usize::from(rock)].other, 2, "two artists");
+    assert_eq!(
+        p.lib.m.lib.genres[usize::from(rock)].other,
+        2,
+        "two artists"
+    );
     let r = p.spot(Spot::Music(Target::Genre(rock))).unwrap();
     tap(&mut p, r.x + 30, r.y + r.h / 2);
     let t = texts(&draw(&mut p));
@@ -1083,7 +1095,9 @@ fn songs_search_finds_by_any_word() {
 fn playlists_listed_opened_saved_and_deleted() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
-    p.lib.m.lib
+    p.lib
+        .m
+        .lib
         .take(b"0|One|A|X|1|60|\n1|Two|B|X|2|61|\n2|Three|A|Y|1|62|\n");
     p.view().app_tab(Tab::Songs);
     // the helper's generic answer stood for the list: asked afresh

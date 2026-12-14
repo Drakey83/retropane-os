@@ -1591,7 +1591,7 @@ fn chirp_flac(secs: u32) -> Vec<u8> {
     si.put(0, 64);
     si.put(0, 64); // no MD5
     out.extend_from_slice(&si.out);
-    for (fno, blk) in x.chunks_exact(BLOCK).enumerate() {
+    for (fno, blk) in x.as_chunks::<BLOCK>().0.iter().enumerate() {
         let mut f = Bits {
             out: Vec::new(),
             acc: 0,

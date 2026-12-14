@@ -30,13 +30,11 @@
 //!   deck is the same picture in both, so the eye follows it across.
 
 use super::{
-    ARM, BAR, BAR_H, BAR_W, DECK, I_MEDIA, I_PICTURES, ICON, SLEEVE, THUMB,
-    seek_groove, side_half,
+    ARM, BAR, BAR_H, BAR_W, DECK, I_MEDIA, I_PICTURES, ICON, SLEEVE, THUMB, seek_groove, side_half,
 };
 use super::{
-    ARM_NONE, ART, Argb, Cmd, Ctx, FileName, Frame, Got, Hits, KeyState, MARGIN,
-    Playing, Rect, STATIONS, Song, Station, TEXT, Text, VIEW, W, WIDE, Want, clock_of, join, kit,
-    num,
+    ARM_NONE, ART, Argb, Cmd, Ctx, FileName, Frame, Got, Hits, KeyState, MARGIN, Playing, Rect,
+    STATIONS, Song, Station, TEXT, Text, VIEW, W, WIDE, Want, clock_of, join, kit, num,
 };
 use crate::{Ask, Event, FILES, Key, Pic, Thumb};
 use rp_app::kit::DIM;
@@ -629,7 +627,6 @@ impl<H: Host> View<'_, H> {
         self.m.detail = Some(Detail::Radio);
     }
 
-
     /// Back: a list opened from Albums or Artists to its tab; a library
     /// tab to Now Playing (Now Playing's own Back is the program's: back
     /// to the Music page, [`View::app_key`]).
@@ -663,9 +660,6 @@ impl<H: Host> View<'_, H> {
             None => false,
         }
     }
-
-
-
 
     /// The app's line under its name.
     pub fn app_summary(&self, out: &mut Text<48>) {
@@ -1921,102 +1915,6 @@ impl<H: Host> View<'_, H> {
 
 fn plural(n: u8, one: &'static [u8], many: &'static [u8]) -> &'static [u8] {
     if n == 1 { one } else { many }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    extern crate std;
-    use std::boxed::Box;
-
-    const BODY: &[u8] = b"0|The Village|Fixture Band|Low Life|4|277\n\
-1|Age of Consent|Fixture Band|Low Life|1|316\n\
-2|99 Red|Other Act|Mixed|0|200\n\
-3|Elegia|Fixture Band|Low Life|2|295\n\
-4|Bizarre|The Cure||0|0\n\
-5|Angel|Other Act|Low Life|3|10\n";
-
-    #[test]
-    fn the_library_groups_and_files_songs_as_a_person_reads_them() {
-        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
-        let l = Library::make(&mut m);
-        l.take(BODY);
-        assert_eq!((l.got, l.n, l.na, l.nr), (Got::Yes, 6, 3, 3));
-        // by title: "The Village" under V, numbers last
-        let titles: std::vec::Vec<_> = l.by_title[..6]
-            .iter()
-            .map(|&s| {
-                std::string::String::from_utf8_lossy(l.songs[usize::from(s)].title.get())
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                "Age of Consent",
-                "Angel",
-                "Bizarre",
-                "Elegia",
-                "The Village",
-                "99 Red"
-            ]
-        );
-        // an album by track, the unnumbered last; two artists: various
-        let mut out = [0u8; FILES];
-        let low = l.songs[0].album;
-        let n = l.album_songs(low, &mut out);
-        assert_eq!(&out[..n], &[1, 3, 5, 0]);
-        assert_eq!(l.albums[usize::from(low)].other, VARIOUS);
-        // an empty album named as unknown; "The Cure" filed under C
-        assert_eq!(
-            l.albums[usize::from(l.songs[4].album)].name.get(),
-            b"Unknown album"
-        );
-        let names: std::vec::Vec<_> = l.artist_order[..3]
-            .iter()
-            .map(|&a| l.artists[usize::from(a)].name.get().to_vec())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                b"The Cure".to_vec(),
-                b"Fixture Band".to_vec(),
-                b"Other Act".to_vec()
-            ]
-        );
-        // an artist's songs album by album (Low Life, then Mixed)
-        let other = l.songs[2].artist;
-        let n = l.artist_songs(other, &mut out);
-        assert_eq!(&out[..n], &[5, 2]);
-        assert_eq!(Library::letter(b"the Cure"), b'C');
-        assert_eq!(Library::letter(b"99 Red"), b'#');
-    }
-
-    #[test]
-    fn the_library_fills_a_page_at_a_time() {
-        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
-        let l = Library::make(&mut m);
-        l.add(0, b"0|B|X|Al|1|1\n1|A|Y|Al|2|1\n+2\n");
-        assert_eq!((l.n, l.next, l.got), (2, 2, Got::Yes));
-        l.add(2, b"2|C|X|Other|1|1\n");
-        assert_eq!((l.n, l.next, l.na, l.nr), (3, 0, 2, 2));
-        assert_eq!(&l.by_title[..3], &[1, 0, 2]);
-        // X has two albums, counted once each
-        assert_eq!(l.artists[usize::from(l.songs[0].artist)].other, 1);
-        // read again from the start: begun afresh
-        l.add(0, b"0|Z|X|Al|1|1\n");
-        assert_eq!((l.n, l.na), (1, 1));
-    }
-
-    #[test]
-    fn a_damaged_answer_keeps_what_it_can() {
-        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
-        let l = Library::make(&mut m);
-        l.take(b"0|One|A|B|1|60\nnot a line\n1|Two|A|B\n9|Skipped|A|B|1|1\n");
-        // a line short of its numbers is still a song; one out of order isn't
-        assert_eq!(l.n, 2);
-        assert_eq!(l.songs[1].secs, 0);
-    }
 }
 
 /// The menu's actions on every screen of the Music app as its own program
@@ -4158,3 +4056,98 @@ pub trait Host: Copy + PartialEq + core::fmt::Debug {
     fn ready(n: u8) -> Self;
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::boxed::Box;
+
+    const BODY: &[u8] = b"0|The Village|Fixture Band|Low Life|4|277\n\
+1|Age of Consent|Fixture Band|Low Life|1|316\n\
+2|99 Red|Other Act|Mixed|0|200\n\
+3|Elegia|Fixture Band|Low Life|2|295\n\
+4|Bizarre|The Cure||0|0\n\
+5|Angel|Other Act|Low Life|3|10\n";
+
+    #[test]
+    fn the_library_groups_and_files_songs_as_a_person_reads_them() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.take(BODY);
+        assert_eq!((l.got, l.n, l.na, l.nr), (Got::Yes, 6, 3, 3));
+        // by title: "The Village" under V, numbers last
+        let titles: std::vec::Vec<_> = l.by_title[..6]
+            .iter()
+            .map(|&s| {
+                std::string::String::from_utf8_lossy(l.songs[usize::from(s)].title.get())
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Age of Consent",
+                "Angel",
+                "Bizarre",
+                "Elegia",
+                "The Village",
+                "99 Red"
+            ]
+        );
+        // an album by track, the unnumbered last; two artists: various
+        let mut out = [0u8; FILES];
+        let low = l.songs[0].album;
+        let n = l.album_songs(low, &mut out);
+        assert_eq!(&out[..n], &[1, 3, 5, 0]);
+        assert_eq!(l.albums[usize::from(low)].other, VARIOUS);
+        // an empty album named as unknown; "The Cure" filed under C
+        assert_eq!(
+            l.albums[usize::from(l.songs[4].album)].name.get(),
+            b"Unknown album"
+        );
+        let names: std::vec::Vec<_> = l.artist_order[..3]
+            .iter()
+            .map(|&a| l.artists[usize::from(a)].name.get().to_vec())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                b"The Cure".to_vec(),
+                b"Fixture Band".to_vec(),
+                b"Other Act".to_vec()
+            ]
+        );
+        // an artist's songs album by album (Low Life, then Mixed)
+        let other = l.songs[2].artist;
+        let n = l.artist_songs(other, &mut out);
+        assert_eq!(&out[..n], &[5, 2]);
+        assert_eq!(Library::letter(b"the Cure"), b'C');
+        assert_eq!(Library::letter(b"99 Red"), b'#');
+    }
+
+    #[test]
+    fn the_library_fills_a_page_at_a_time() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.add(0, b"0|B|X|Al|1|1\n1|A|Y|Al|2|1\n+2\n");
+        assert_eq!((l.n, l.next, l.got), (2, 2, Got::Yes));
+        l.add(2, b"2|C|X|Other|1|1\n");
+        assert_eq!((l.n, l.next, l.na, l.nr), (3, 0, 2, 2));
+        assert_eq!(&l.by_title[..3], &[1, 0, 2]);
+        // X has two albums, counted once each
+        assert_eq!(l.artists[usize::from(l.songs[0].artist)].other, 1);
+        // read again from the start: begun afresh
+        l.add(0, b"0|Z|X|Al|1|1\n");
+        assert_eq!((l.n, l.na), (1, 1));
+    }
+
+    #[test]
+    fn a_damaged_answer_keeps_what_it_can() {
+        let mut m = Box::new(core::mem::MaybeUninit::<Library>::uninit());
+        let l = Library::make(&mut m);
+        l.take(b"0|One|A|B|1|60\nnot a line\n1|Two|A|B\n9|Skipped|A|B|1|1\n");
+        // a line short of its numbers is still a song; one out of order isn't
+        assert_eq!(l.n, 2);
+        assert_eq!(l.songs[1].secs, 0);
+    }
+}

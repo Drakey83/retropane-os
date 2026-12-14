@@ -205,6 +205,9 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     Ok((s.taps, looks))
 }
 
+/// A drawn stroke: from, to, the ms between samples, its name.
+type Stroke = ((u16, u16), (u16, u16), u32, &'static str);
+
 /// R777's motion replay's recording (`cargo xtask motion-replay`): drags
 /// a person makes, made from the shell's layout and checked on it: the
 /// Weather app's Hourly, 10 Day and Now pages dragged up and down (fast,
@@ -231,7 +234,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     let mut said = Vec::new();
     s.expect(Screen::Today, "the start")?;
     // the strokes: fast (10 px a sample, ~1.4 px a ms), slow (4), a flick (25)
-    let strokes: [((u16, u16), (u16, u16), u32, &str); 4] = [
+    let strokes: [Stroke; 4] = [
         ((240, 520), (240, 220), 30, "up, fast"),
         ((240, 220), (240, 520), 75, "down, slow"),
         ((240, 540), (240, 240), 12, "up, a flick"),
