@@ -39,22 +39,20 @@ use rp_app::page::Surface;
 use rp_app::radio;
 use rp_app::scroll::Answer;
 use rp_app::system::{Change, Name, Place, System};
-use rp_app::{
-    Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Program, Rect, Reply, Text, W, clock,
-};
+use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Program, Rect, Reply, Text, W, clock};
 
 /// A ready card's row: title, note, value, target.
 type ReadyRow<'a> = (&'a [u8], &'a [u8], &'a [u8], Option<Hit>);
 
+use rp_app_music::music_events::{SWIPE, Stroke};
 #[allow(clippy::wildcard_imports)]
 use rp_app_music::shared::*;
-use rp_app_music::music_events::{SWIPE, Stroke};
-use rp_app_music::{media, music_app};
 pub use rp_app_music::shared::{
     AGENDA, APPLICATIONS, FILES, GAMES, MUSIC, PAGES, PICTURES, RADIO_SONG, STATIONS, SYSTEM,
     Station, THUMBS, VIDEOS, VIEW, station_why,
 };
 pub use rp_app_music::{MusicApp, Spot, Tab, Target};
+use rp_app_music::{media, music_app};
 
 /// The Music app's tabs in order (previews, the PC's compose tests).
 #[must_use]
@@ -62,11 +60,8 @@ pub fn music_app_tabs() -> [Tab; 5] {
     music_app::TABS
 }
 
-
-
 /// The page dots' strip (the kit's foot).
 const DOTS: Rect = kit::FOOT;
-
 
 /// Where a program's tile goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,10 +147,6 @@ pub enum Hit {
     Music(music_app::Target),
 }
 
-
-
-
-
 /// System's status keys, and each one's state word: Wi-Fi and Bluetooth
 /// open Wireless (its own program, docs/design/wireless.md); Sound says
 /// the music's volume, its slider under the keys (R764); the battery has
@@ -173,27 +164,6 @@ const DEVICE: [(&[u8], &[u8]); 3] = [
     (b"Screen", b"480 x 640, 16-bit"),
     (b"Memory", b"64 MB"),
 ];
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// Every field's start, made as a value or straight into a slot
 /// (`rp_hal_mem::in_place!`): one list for [`Pages::opened`] and
@@ -213,7 +183,6 @@ macro_rules! pages_start {
         })
     };
 }
-
 
 /// The pages.
 pub struct Pages {
@@ -237,9 +206,6 @@ pub struct Pages {
     /// player, Music): its own part, `media`.
     lib: media::Media,
 }
-
-
-
 
 impl Pages {
     /// The pages as an opening asks: on page `intent - INTENT_PAGE`
@@ -269,8 +235,6 @@ impl Pages {
         p
     }
 
-
-
     /// The page an opening names (Games when it names none).
     fn first_page(intent: u8) -> u8 {
         intent
@@ -298,9 +262,6 @@ impl Pages {
     pub fn spot(&self, h: Hit) -> Option<Rect> {
         self.s.spot(h)
     }
-
-
-
 
     // ---- turning ----
 
@@ -441,9 +402,7 @@ impl Pages {
                 Reply::Redraw
             }
             // the full-screen Music app's (R756)
-            _ => {
-                self.view().app_act(h).unwrap_or(Reply::Nothing)
-            }
+            _ => self.view().app_act(h).unwrap_or(Reply::Nothing),
         }
     }
 
@@ -473,17 +432,12 @@ impl Pages {
     // ---- input ----
 
     fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
-        if let Some(h) = self
-            .s
-            .dots
-            .at(x, y)
-        {
+        if let Some(h) = self.s.dots.at(x, y) {
             return Some(h);
         }
         let (x, cy) = self.s.content(x, y)?;
         self.s.spots.at(x, cy)
     }
-
 
     fn key(&mut self, k: Key) -> Reply {
         match k {
@@ -686,7 +640,6 @@ impl Pages {
         icon_in(&self.lib.icons, f, cx, i, name, x, y);
     }
 
-
     pub(crate) fn view(&mut self) -> music_app::View<'_, Hit> {
         music_app::View {
             m: &mut self.lib.m,
@@ -708,7 +661,6 @@ impl Pages {
         }
     }
 }
-
 
 impl Pages {
     /// The page's summary under its name.
@@ -764,8 +716,6 @@ impl Pages {
             kit::section_on_wall(f, cx, sy, s, DIM);
         }
     }
-
-
 
     /// G: the game to continue, then every game.
     fn games(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
@@ -928,12 +878,6 @@ impl Pages {
         }
         168 + rows * 100 + 24
     }
-
-
-
-
-
-
 
     fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let video = self.page() == VIDEOS;
@@ -1578,11 +1522,7 @@ impl Pages {
     }
 
     // ---- the card ----
-
-
 }
-
-
 
 const WEEKDAYS: [&[u8]; 7] = [
     b"Monday",
@@ -1607,8 +1547,6 @@ const MONTHS: [&[u8]; 12] = [
     b"November",
     b"December",
 ];
-
-
 
 /// "9:41 AM" as its digits and its "AM" ("15:05": all digits).
 fn split_time(t: &[u8]) -> (&[u8], &[u8]) {
@@ -1735,8 +1673,6 @@ impl Program for Pages {
 }
 
 impl Pages {
-
-
     /// The "Find all missing covers" row below `below`: its key, or how
     /// the sweep stands. Where the next row starts.
     fn sweep_row(&mut self, f: &mut Frame, cx: &Ctx, below: u16) -> u16 {
@@ -1787,10 +1723,7 @@ impl Pages {
         }
         g.bottom()
     }
-
 }
-
-
 
 /// Whether icon `i` is drawn by any page (only those are cut).
 fn wanted(i: u8) -> bool {

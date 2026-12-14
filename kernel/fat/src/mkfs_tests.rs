@@ -802,7 +802,11 @@ fn free_space_is_counted_a_piece_at_a_time_on_every_format() {
         };
         let empty = count(&mut v);
         let cluster = l.cluster_bytes() as u64;
-        assert!(empty > v.bytes() - 8 * cluster, "{fs:?}: nearly all free ({empty} of {})", v.bytes());
+        assert!(
+            empty > v.bytes() - 8 * cluster,
+            "{fs:?}: nearly all free ({empty} of {})",
+            v.bytes()
+        );
         let mut scratch = vec![0u8; 8192];
         let data = pattern(5 * cluster as usize + 3, 7);
         v.put("big.bin", &data, &mut scratch).unwrap();
@@ -812,7 +816,11 @@ fn free_space_is_counted_a_piece_at_a_time_on_every_format() {
         assert_eq!(v.count_free(2, u32::MAX).unwrap(), (after, None), "{fs:?}");
         assert_eq!(v.count_free(u32::MAX - 5, 10).unwrap().1, None);
         if fs == Some(Fs::Fat32) {
-            assert_eq!(v.free_known().unwrap(), Some(after), "FSInfo kept by our writes");
+            assert_eq!(
+                v.free_known().unwrap(),
+                Some(after),
+                "FSInfo kept by our writes"
+            );
         }
     }
 }

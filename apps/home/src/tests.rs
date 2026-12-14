@@ -438,7 +438,8 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     }
     p.net_answer(true, &file, &cx);
     assert!(
-        p.lib.icons
+        p.lib
+            .icons
             .iter()
             .enumerate()
             .all(|(i, pic)| pic.is_some() == wanted(i as u8))
@@ -1260,7 +1261,10 @@ fn the_deck_moves_with_the_sound() {
     p.lib.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 31 101 00000000\n", &cx);
     p.event(Event::Tick, &cx);
-    assert!(p.lib.m.bars[0] < 15 * 16 && p.lib.m.bars[0] > 0, "falls, not drops");
+    assert!(
+        p.lib.m.bars[0] < 15 * 16 && p.lib.m.bars[0] > 0,
+        "falls, not drops"
+    );
     assert!(
         p.lib.m.peaks[0] > p.lib.m.bars[0] && p.lib.m.peaks[0] <= peak,
         "the cap behind it"
