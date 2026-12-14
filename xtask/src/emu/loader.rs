@@ -3179,7 +3179,22 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     crate::sdkit::raw_binary(&release.join("rp-light"), &light)?;
     let os = std::fs::read(&light).map_err(|e| format!("{}: {e}", light.display()))?;
-    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    // A manifest as long as a full kit's and more (300 more files, ~26 KB,
+    // past the loader's 16 KiB read): the image's line first, so the card
+    // still starts (the emulator caught a 16,465 B one refused whole,
+    // 2026-12-13).
+    let mut listed = vec![(OS_IMAGE.to_string(), os.clone())];
+    listed.extend((0..300).map(|n| {
+        (
+            format!("Music/RetroPane Samples/listed-{n:03}.mp3"),
+            Vec::new(),
+        )
+    }));
+    let manifest = crate::osbuild::manifest(&listed);
+    assert!(
+        manifest.len() > rp_loadproto::OS_MANIFEST_READ,
+        "the check's manifest is long"
+    );
     let good = scratch(root, "os-card.img")?;
     files_card(
         &good,

@@ -50,7 +50,11 @@ pub struct Entry {
 }
 
 /// The manifest for `files` (each a card path and its bytes), sorted by
-/// path so two builds of the same files give the same manifest.
+/// path so two builds of the same files give the same manifest, the OS
+/// image's line first: the loader needs only that line and reads only the
+/// manifest's first `rp_loadproto::OS_MANIFEST_READ` bytes (the emulator
+/// caught a 16,465 B manifest with the image's line past a 16 KiB read,
+/// 2026-12-13), so the card can hold any number of files.
 pub fn manifest(files: &[(String, Vec<u8>)]) -> String {
     let mut lines: Vec<String> = files
         .iter()
@@ -62,7 +66,10 @@ pub fn manifest(files: &[(String, Vec<u8>)]) -> String {
             )
         })
         .collect();
-    lines.sort_by(|a, b| a.split(' ').nth(2).cmp(&b.split(' ').nth(2)));
+    lines.sort_by(|a, b| {
+        let (a, b) = (a.split(' ').nth(2), b.split(' ').nth(2));
+        (a != Some(OS_IMAGE), a).cmp(&(b != Some(OS_IMAGE), b))
+    });
     let mut out = format!("{MANIFEST_MAGIC}\n");
     for l in lines {
         let _ = writeln!(out, "{l}");
@@ -638,11 +645,13 @@ mod tests {
         let m = manifest(&files());
         let e = parse(&m).unwrap();
         assert_eq!(e.len(), 3);
-        assert_eq!(e[0].path, "APCALA.PAK");
-        assert_eq!(e[2].path, "RetroPane/os/os.bin");
-        assert_eq!(e[2].size, 3);
+        // The image first (the loader reads only the manifest's start),
+        // then by path.
+        assert_eq!(e[0].path, "RetroPane/os/os.bin");
+        assert_eq!(e[0].size, 3);
+        assert_eq!(e[1].path, "APCALA.PAK");
         assert_eq!(
-            e[1].sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            e[2].sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "the empty part's SHA-256"
         );
         // The same files in another order: the same manifest.

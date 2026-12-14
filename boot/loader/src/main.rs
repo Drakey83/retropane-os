@@ -1715,10 +1715,12 @@ mod image {
         scratch: &mut [u8],
         log: &mut Line,
     ) -> Option<(usize, u32)> {
-        use rp_loadproto::{OS_IMAGE, OS_MANIFEST, os_entry};
-        /// The manifest's room (43 lines of ~90 bytes today), read into
-        /// the image area's end before the image fills its start.
-        const MANIFEST_MAX: usize = 16 * 1024;
+        use rp_loadproto::{OS_IMAGE, OS_MANIFEST, OS_MANIFEST_READ, os_entry, whole_lines};
+        /// The manifest's start, read into the image area's end before the
+        /// image fills its start: the image's line comes first, so a longer
+        /// manifest is cut, not refused (the emulator, 2026-12-13: 201
+        /// files, 16,465 B, refused whole).
+        const MANIFEST_MAX: usize = OS_MANIFEST_READ;
         let room = dest.len().checked_sub(MANIFEST_MAX)?;
         let (image, tail) = dest.split_at_mut(room);
         let (mut vol, _) = mount_path(lun, cf, OS_MANIFEST).ok()?;
@@ -1737,7 +1739,7 @@ mod image {
             // No OS build on this card: the loader as always, nothing said.
             return None;
         }
-        let Some((want, size)) = os_entry(&tail[..got], OS_IMAGE.as_bytes()).filter(|_| !over)
+        let Some((want, size)) = os_entry(whole_lines(&tail[..got], over), OS_IMAGE.as_bytes())
         else {
             let _ = writeln!(
                 log,

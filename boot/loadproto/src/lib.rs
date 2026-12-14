@@ -370,6 +370,23 @@ pub const OS_MANIFEST_MAGIC: &[u8] = b"RPOS1";
 pub const OS_IMAGE: &str = "RetroPane/os/os.bin";
 /// Where the OS build keeps its manifest on the card.
 pub const OS_MANIFEST: &str = "RetroPane/os/manifest.txt";
+/// How much of the manifest the loader reads: the OS build writes the
+/// image's line first, so the rest of a long manifest (any number of the
+/// card's files) is never needed to start it.
+pub const OS_MANIFEST_READ: usize = 16 * 1024;
+
+/// The part of a manifest read up to [`OS_MANIFEST_READ`] that holds whole
+/// lines: a read that stopped mid-line drops the cut line, so a cut field
+/// can never parse as a shorter one.
+#[must_use]
+pub fn whole_lines(read: &[u8], cut: bool) -> &[u8] {
+    if !cut {
+        return read;
+    }
+    read.iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&read[..0], |end| &read[..=end])
+}
 
 /// The SHA-256 (64 lowercase hex digits) and size the manifest gives
 /// `path`: `None` if the manifest isn't one (its first line), names the
@@ -418,6 +435,30 @@ pub fn os_entry(manifest: &[u8], path: &[u8]) -> Option<([u8; 64], u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A manifest longer than the loader's read, the image's line first:
+    /// its entry is found in the read's whole lines, and a read cut inside
+    /// the image's own line never yields a shorter size (R779's kit,
+    /// 2026-12-13: a 16,465 B manifest refused whole).
+    #[test]
+    fn a_long_manifest_cut_at_the_read_still_gives_the_image() {
+        let h = "ab".repeat(32);
+        let mut m = std::format!("RPOS1\n{h} 123456 {OS_IMAGE}\n");
+        for n in 0..300 {
+            m.push_str(&std::format!("{h} 0 Music/listed-{n:03}.mp3\n"));
+        }
+        let m = m.as_bytes();
+        assert!(m.len() > OS_MANIFEST_READ);
+        let read = &m[..OS_MANIFEST_READ];
+        let (_, size) = os_entry(whole_lines(read, true), OS_IMAGE.as_bytes()).unwrap();
+        assert_eq!(size, 123_456);
+        // Cut inside the image's line, at its size's middle: no entry,
+        // never the size "123".
+        let mid = 6 + 64 + 1 + 3;
+        assert!(os_entry(whole_lines(&m[..mid], true), OS_IMAGE.as_bytes()).is_none());
+        // Uncut: the read as it is.
+        assert_eq!(whole_lines(m, false).len(), m.len());
+    }
 
     #[test]
     fn stray_bytes_never_start_a_frame_and_a_real_one_does() {
