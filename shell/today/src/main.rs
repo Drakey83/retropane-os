@@ -414,6 +414,13 @@ mod image {
     /// at a time. The most the audio channel's 32 descriptors carry
     /// (`dma_map`: 4 KB each) with no RAM taken from any other image.
     const CHIME_RING: usize = 131_072;
+    /// The song cache (R779 M1b): a song read ahead into RAM, so the
+    /// player decodes from RAM and never waits on the card: 256 KB is ~16 s
+    /// of a 128 kbps MP3 and ~1.5 s of the heaviest FLAC, past os-0030's
+    /// longest stall (836 ms).
+    const SONG_CACHE: usize = 262_144;
+    /// The most the cache is filled by in one pass (a bounded card read).
+    const SONG_PIECE: usize = 32_768;
     /// The sleep timer's fade (ms), R763: today's players fade, Windows
     /// Mobile had no sleep timer.
     const SLEEP_FADE_MS: u32 = 20_000;
@@ -4298,6 +4305,8 @@ mod image {
     /// run's log says of it.
     struct Music {
         player: &'static mut rp_today::music::Player,
+        /// The song read ahead into RAM (R779 M1b).
+        cache: rp_today::songcache::SongCache<'static>,
         /// The song playing and its number in the card's list.
         song: Option<(rp_today::cardfiles::Opened, u8)>,
         paused: bool,
@@ -4373,9 +4382,11 @@ mod image {
         fn new(
             player: &'static mut rp_today::music::Player,
             queue: &'static mut rp_today::queue::Queue,
+            cache: &'static mut [u8],
         ) -> Self {
             Self {
                 player,
+                cache: rp_today::songcache::SongCache::new(cache),
                 song: None,
                 paused: false,
                 pace: None,
@@ -4415,6 +4426,7 @@ mod image {
             rp_hal_x51v::cardsink::settle_sd();
             let song = rp_today::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
             self.player.open(song.size);
+            self.cache.begin(u64::from(song.size));
             // R763: ReplayGain as Settings asks (0 by song, 1 by album,
             // 2 off), from the song's tags read once here
             let g = if self.level >= 2 {
@@ -4460,6 +4472,11 @@ mod image {
         /// The song over or stopped: what its play was, in the run's log.
         fn stop(&mut self, why: &str) {
             if let Some((_, n)) = self.song.take() {
+                let _ = writeln!(
+                    RunLog,
+                    "music: song {n}'s cache (R779 M1b): {} served from RAM, {} waited on the card",
+                    self.cache.served, self.cache.missed
+                );
                 let _ = writeln!(
                     RunLog,
                     "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped",
@@ -5114,27 +5131,50 @@ mod image {
         if m.radio {
             return radio_read(m);
         }
-        let Some((song, _)) = m.song.as_ref() else {
+        if m.song.is_none() {
             return;
-        };
+        }
         if !*card_tried {
             *card_tried = true;
             *card = take_card();
         }
-        if let Some((at, room)) = m.player.wants() {
-            let got = match card.as_mut() {
-                Some((c, start)) => {
-                    rp_hal_x51v::cardsink::settle_sd();
-                    let t0 = rt::ticks();
-                    let got = rp_today::cardfiles::part(&mut *c, *start, song, at, room);
-                    m.reads += 1;
-                    m.read_us = m.read_us.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
-                    got.unwrap_or(0)
+        let Some((c, start)) = card.as_mut() else {
+            return;
+        };
+        // Storage's turn (the storage server's at M2): the song read ahead
+        // into RAM, a bounded piece; then the player served from RAM only
+        // (R779 M1b). A place not held (a seek, an MP4 table) is read on
+        // the second round.
+        for _ in 0..2 {
+            song_ahead(m, c, *start);
+            if let Some((at, room)) = m.player.wants() {
+                let got = m.cache.serve(at, room);
+                m.player.got(got);
+                if got > 0 {
+                    break;
                 }
-                None => 0,
-            };
-            m.player.got(got);
+            } else {
+                break;
+            }
         }
+    }
+
+    /// R779 M1b: the song cache filled from the card by one bounded piece
+    /// ([`SONG_PIECE`]), its time kept as the song's card reads.
+    #[inline(never)]
+    fn song_ahead(m: &mut Music, c: &mut Card, start: u32) {
+        let Some((song, _)) = m.song.as_ref() else {
+            return;
+        };
+        let Some((at, room)) = m.cache.room(SONG_PIECE) else {
+            return;
+        };
+        rp_hal_x51v::cardsink::settle_sd();
+        let t0 = rt::ticks();
+        let got = rp_today::cardfiles::part(&mut *c, start, song, at, room).unwrap_or(0);
+        m.reads += 1;
+        m.read_us = m.read_us.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
+        m.cache.wrote(got);
     }
 
     /// R763: a station's sound into the player as it asks; a station that
@@ -7452,6 +7492,8 @@ mod image {
         let (compose_words, rest) = rest.split_at_mut(rp_graphics::compose::WORDS);
         // The reminder's sound: the ring its samples go out through (DMA).
         let (ring_words, rest) = rest.split_at_mut(CHIME_RING / 4);
+        // The song cache (R779 M1b), 256 KB: in the pool, not the image's.
+        let (song_words, rest) = rest.split_at_mut(SONG_CACHE / 4);
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
@@ -8338,7 +8380,7 @@ mod image {
             .and_then(|q| {
                 MUSIC
                     .put_in(rp_today::music::Player::make)
-                    .map(|p| Music::new(p, q))
+                    .map(|p| Music::new(p, q, rp_hal_mem::words_as_bytes_mut(song_words)))
             });
         let Some(music) = MUSIC_STATE.put_with(|| made) else {
             crash(format_args!("started twice"))

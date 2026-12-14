@@ -165,6 +165,7 @@ pub mod rain;
 pub mod rec;
 pub mod replay;
 pub mod snap;
+pub mod songcache;
 pub mod stream;
 pub mod swapfile;
 pub mod syscard;
