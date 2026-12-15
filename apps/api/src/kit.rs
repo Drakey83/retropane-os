@@ -831,6 +831,59 @@ pub fn row_words(
     }
 }
 
+/// A grouped row with a meter (Settings' Memory & programs: RAM, the
+/// card): `title` higher than [`row_words`] puts it, `note` under it, and
+/// under both a bar of `used` in `all` across the row, clear of every
+/// word (kit os-0032, the owner's photo: the bar at the row's foot ran
+/// through the note's letters). `value` at the right as in [`row_words`];
+/// no bar while `all` is 0 (still counting).
+#[allow(clippy::too_many_arguments)]
+pub fn meter_row(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    title: &[u8],
+    note: &[u8],
+    value: &[u8],
+    used: u64,
+    all: u64,
+) {
+    let vw = if value.is_empty() {
+        0
+    } else {
+        cx.fonts.label.width(value).min(r.w / 2) + 12
+    };
+    let x = r.x + 12;
+    let w = r.w.saturating_sub(24 + vw);
+    fitted(f, x, r.y + 19, cx.fonts.ui, TEXT, title, w);
+    fitted(f, x, r.y + 36, cx.fonts.label, DIM, note, w);
+    if !value.is_empty() {
+        let vw = vw - 12;
+        fitted(
+            f,
+            r.x + r.w - 12 - vw,
+            r.y + 27,
+            cx.fonts.label,
+            DIM,
+            value,
+            vw,
+        );
+    }
+    if all == 0 {
+        return;
+    }
+    let t = Rect::new(r.x + 12, r.y + r.h - 8, r.w.saturating_sub(24), 4);
+    f.push(Cmd::Tint {
+        r: t,
+        color: track(cx),
+    });
+    let fill = (u64::from(t.w) * used.min(all) / all) as u16;
+    f.push(Cmd::Fill {
+        r: Rect::new(t.x, t.y, fill.max(1), t.h),
+        color: tint::WEATHER,
+    });
+}
+
 /// The first text of `f` a key drawn after it partly covers (R726: the
 /// owner's photo, kit os-0020, "the UI is broken with text clipping": a
 /// row's line ran under its FIND key, cut to "tap one above to pa.."):

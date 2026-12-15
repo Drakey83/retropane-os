@@ -230,6 +230,55 @@ mod tests {
         );
     }
 
+    /// Draws a marker colour over its whole area.
+    struct Painter;
+
+    const MARK: rp_draw::Argb = 0xFF12_3456;
+
+    impl Program for Painter {
+        fn title(&self) -> &'static str {
+            "Settings"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, f: &mut Frame, _cx: &Ctx) {
+            f.push(rp_draw::Cmd::Fill {
+                r: rp_draw::Rect::new(0, 36, 480, 500),
+                color: MARK,
+            });
+        }
+        fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+            Reply::Nothing
+        }
+    }
+
+    fn marked(f: &Frame) -> bool {
+        f.cmds()
+            .any(|c| matches!(c, rp_draw::Cmd::Fill { color, .. } if *color == MARK))
+    }
+
+    /// Kit os-0032, the owner's photo of Set a PIN: Settings' Owner page
+    /// drawn over the lock's keys. The lock is modal: the open program
+    /// draws nothing while its pad is up, and again once it's gone.
+    #[test]
+    fn set_a_pin_s_pad_is_never_drawn_over_by_the_open_program() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        let settings = rp_app::system::app(b"Settings").unwrap();
+        s.open_program_n(settings, Box::leak(Box::new(Painter)));
+        s.end_opening();
+        assert!(
+            marked(&drawn(&mut s)),
+            "the program draws when no pad is up"
+        );
+        let _ = s.open_place(rp_app::system::Place::Lock(rp_app::system::LOCK_SET));
+        assert!(s.lock_shown());
+        s.dirty(rp_draw::Rect::new(0, 0, 480, 640));
+        assert!(!marked(&drawn(&mut s)), "the program drew over the PIN pad");
+    }
+
     #[test]
     fn a_program_left_is_kept_warm_and_opens_again_where_it_was() {
         let mut s = shell(true);

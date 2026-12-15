@@ -4544,7 +4544,10 @@ impl Shell {
     /// chooses its own colours (its rounded shapes' corners are pictures
     /// the pass can't recolour, so the pass would split body from corner).
     fn program_content(&self, f: &mut Frame) {
-        if self.screen != Screen::Program {
+        // The lock is modal: nothing of the program over its pad (kit
+        // os-0032, the owner's photo of Set a PIN: Settings' Owner page
+        // drawn over the keys, "clearly broken").
+        if self.screen != Screen::Program || self.lock.is_some() {
             return;
         }
         // (Before the program is borrowed: the style asks it its accent.)
@@ -5766,6 +5769,10 @@ impl Shell {
     /// Classic's desktop, never matched, and every app's close landed on a
     /// bare picture before Classic was drawn whole over it).
     fn home_over(&self, f: &mut Frame) {
+        // (Nothing of a home over the lock's pad: see program_content.)
+        if self.lock.is_some() {
+            return;
+        }
         // The carousel over Today: its stage under the 3D area (the area is
         // whole 16-row tiles, 560 of the window's 564 rows: the last four
         // are 2D's, in the stage's colour; the scene draws the rest).
@@ -6801,6 +6808,10 @@ impl Shell {
     /// notification centre's, docs/design/calendar-rule0.md) and the Start
     /// menu over everything.
     fn overlays(&self, f: &mut Frame) {
+        // (No banner, card or menu over the lock's pad: it is modal.)
+        if self.lock.is_some() {
+            return;
+        }
         let ui = self.fonts.ui;
         self.banner_scene(f);
         self.rec_banner(f);

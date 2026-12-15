@@ -1845,21 +1845,6 @@ impl Settings {
             *y += 24;
         };
         let space = self.space;
-        let bar = |f: &mut Frame, r: Rect, used: u64, all: u64| {
-            if all == 0 {
-                return;
-            }
-            let t = Rect::new(r.x + 12, r.y + r.h - 9, r.w - 24, 4);
-            f.push(Cmd::Tint {
-                r: t,
-                color: kit::track(cx),
-            });
-            let w = (u64::from(t.w) * used.min(all) / all) as u16;
-            f.push(Cmd::Fill {
-                r: Rect::new(t.x, t.y, w.max(1), t.h),
-                color: tint::WEATHER,
-            });
-        };
         head(f, self, &mut y, b"MEMORY");
         if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
             let (mut a, mut b) = ([0u8; 24], [0u8; 12]);
@@ -1873,10 +1858,11 @@ impl Settings {
                 }
                 _ => (b"Asking", b""),
             };
-            kit::row_words(f, cx, r0, 0, b"RAM", note, value, DIM);
-            if let Some((.., free, all)) = space {
-                bar(f, r0, u64::from(all.saturating_sub(free)), u64::from(all));
-            }
+            let (used, all) = match space {
+                Some((.., free, all)) => (u64::from(all.saturating_sub(free)), u64::from(all)),
+                None => (0, 0),
+            };
+            kit::meter_row(f, cx, r0, b"RAM", note, value, used, all);
         }
         y += i32::from(kit::ROW) + 8 + 10;
         head(f, self, &mut y, b"STORAGE");
@@ -1891,10 +1877,11 @@ impl Settings {
                     size_words(free, b" free", &mut b),
                 ),
             };
-            kit::row_words(f, cx, r0, 0, b"SD card", note, value, DIM);
-            if let Some((all, free, true, ..)) = space {
-                bar(f, r0, all - free.min(all), all);
-            }
+            let (used, all) = match space {
+                Some((all, free, true, ..)) => (all - free.min(all), all),
+                _ => (0, 0),
+            };
+            kit::meter_row(f, cx, r0, b"SD card", note, value, used, all);
         }
         y += i32::from(kit::ROW) + 8 + 10;
         f.push(Cmd::Clip { r: outer });
