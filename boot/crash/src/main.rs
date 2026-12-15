@@ -11,7 +11,9 @@
 //! prefetch abort (a jump there), `RP_CRASH_UNDEFINED` an undefined
 //! instruction, `RP_CRASH_SWI` a system call with no handler,
 //! `RP_CRASH_RUN_LIMIT` the soft run limit (a 1 s limit, then a spin with
-//! interrupts off: the FIQ stops it). `emu-crash` runs all six.
+//! interrupts off: the FIQ stops it), `RP_CRASH_LDRD` an `LDRD` off an
+//! 8-byte boundary (the PXA27x's alignment fault, R790). `emu-crash` runs
+//! them all.
 //!
 //! Built with frame pointers (xtask's list, ADR-0001): each crash's report
 //! carries its backtrace (`CHAIN ...`), which `emu-crash` follows back to
@@ -31,6 +33,14 @@ pub const MARKER: &str = "RETROPANE-CRASH-TEST";
 /// An address nothing is mapped at in the bring-up map.
 pub const UNMAPPED: usize = 0x8000_0000;
 
+/// Four words on an 8-byte boundary: the doubleword probe reads from the
+/// second (R790).
+#[repr(C, align(8))]
+pub struct Eight(pub [u32; 4]);
+
+/// The doubleword probe's words (plain RAM, no side effects).
+pub static EIGHT: Eight = Eight([1, 2, 3, 4]);
+
 /// The crash this build makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -46,6 +56,9 @@ pub enum Kind {
     Swi,
     /// A spin past a 1 s run limit, interrupts off.
     RunLimit,
+    /// An `LDRD` from plain RAM 4 bytes off an 8-byte boundary (R790: the
+    /// PXA27x's alignment fault, which the emulator once let through).
+    Doubleword,
 }
 
 /// Built with `RP_CRASH_BOARD` (the emulator's check of quality audit C39):
@@ -69,6 +82,8 @@ pub const KIND: Kind = if option_env!("RP_CRASH_DATA").is_some() {
     Kind::Swi
 } else if option_env!("RP_CRASH_RUN_LIMIT").is_some() {
     Kind::RunLimit
+} else if option_env!("RP_CRASH_LDRD").is_some() {
+    Kind::Doubleword
 } else {
     Kind::Panic
 };
@@ -81,7 +96,7 @@ mod image {
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_pxa27x::rt;
 
-    use super::{BOARD, KIND, Kind, MARKER, UNMAPPED};
+    use super::{BOARD, EIGHT, KIND, Kind, MARKER, UNMAPPED};
 
     /// `RP_CRASH_BOARD`: every kind of kept board state changed (see
     /// [`BOARD`]); `regs` the 2700G's window.
@@ -155,6 +170,11 @@ mod image {
             }
             Kind::PrefetchAbort => rt::prefetch_probe(UNMAPPED),
             Kind::Undefined => rt::undefined_probe(),
+            Kind::Doubleword => {
+                let at = core::ptr::addr_of!(EIGHT.0) as usize + 4;
+                let _ = core::hint::black_box(rt::ldrd_probe(core::hint::black_box(at)));
+                rp_image::fail("the doubleword probe 4 off its boundary didn't fault")
+            }
             Kind::Swi => rt::swi_probe(),
             Kind::RunLimit => {
                 // As rp-hang: interrupts on (the tick), then off, and spin,

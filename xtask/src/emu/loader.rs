@@ -2775,6 +2775,11 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
         ("RP_CRASH_SWI", "FAULT Swi at ", (MAIN, false)),
         // Interrupted in `spin`: its caller first.
         ("RP_CRASH_RUN_LIMIT", "FAULT RunLimit at ", (MAIN, true)),
+        // R790: an LDRD 4 off its 8-byte boundary, the PXA27x's alignment
+        // fault (kit os-0031's every Pages and Music open; the emulator
+        // let it through before rp-v0.54.0). As the data abort: `main`
+        // in the chain, or where it faulted.
+        ("RP_CRASH_LDRD", "FAULT DataAbort at ", (MAIN, false)),
     ] {
         let image = variant_image(root, "rp-crash", (switch, "1"))?;
         let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;

@@ -3043,6 +3043,29 @@ pub fn prefetch_probe(addr: usize) -> ! {
     unsafe { core::arch::asm!("bx {a}", a = in(reg) addr, options(noreturn)) }
 }
 
+/// Loads a doubleword (`LDRD`) from `addr`, to exercise the XScale's
+/// alignment fault (R718, R790): off an 8-byte boundary it takes a data
+/// abort on the PXA27x (kit os-0031: every Pages and Music open), which
+/// the fault handler reports and never returns from. Only for self-tests
+/// (`rp-crash`) on plain RAM.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[must_use]
+pub fn ldrd_probe(addr: usize) -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: a read of plain RAM the caller names (no side effects); off
+    // 8 bytes it aborts into the fault handler, which doesn't return.
+    unsafe {
+        core::arch::asm!(
+            "ldrd r2, r3, [r0]",
+            in("r0") addr,
+            out("r2") lo,
+            out("r3") hi,
+            options(nostack, readonly)
+        );
+    }
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
 /// Runs a permanently undefined instruction (`UDF #0`, 0xE7F000F0) to
 /// exercise the fault path's undefined-instruction report, which doesn't
 /// return. Only for self-tests (`rp-crash`).
