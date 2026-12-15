@@ -317,29 +317,40 @@ pub struct PackRead {
     run: Option<(u32, u64)>,
 }
 
-/// Where the first part of program `stem`'s file lies when it is one run
-/// on the card at `start` (staged packs are): its first sector and size,
-/// found once in a long sleep so a press's read-ahead never mounts or looks
-/// up (`PackRead::known`). `None`: no such file, empty, or in pieces.
-pub fn find_run<D: rp_hal_api::BlockDevice>(
+/// Where the first part of each program's file lies (`PROGRAMS`' order)
+/// when it is one run on the card at `start` (staged packs are): its first
+/// sector and size, all found with one mount at the shell's start, so a
+/// press's read-ahead and an opening read straight off the card, no mount
+/// or lookup (`PackRead::known`; on the X51v a mount and a lookup took ~90
+/// ms, past any of the loop's sleeps). `None`: no such file, empty, or in
+/// pieces.
+pub fn find_runs<D: rp_hal_api::BlockDevice>(
     card: &mut D,
     start: u32,
-    stem: [u8; 5],
-) -> Option<(u32, u64)> {
-    let mut vol = rp_fat::AnyVolume::mount(&mut *card, start).ok()?;
-    let name = [
-        stem[0], stem[1], stem[2], stem[3], stem[4], b'A', b'.', b'P', b'A', b'K',
-    ];
-    let file = core::str::from_utf8(&name).ok()?;
-    let (size, _) =
-        crate::cardread::with(|scratch| vol.read_range(file, 0, 0, scratch, &mut |_| {})).ok()?;
-    if size == 0 {
-        return None;
+) -> [Option<(u32, u64)>; PROGRAMS.len()] {
+    let mut out = [None; PROGRAMS.len()];
+    let Ok(mut vol) = rp_fat::AnyVolume::mount(&mut *card, start) else {
+        return out;
+    };
+    for (k, (_, stem)) in PROGRAMS.iter().enumerate() {
+        let name = [
+            stem[0], stem[1], stem[2], stem[3], stem[4], b'A', b'.', b'P', b'A', b'K',
+        ];
+        let Ok(file) = core::str::from_utf8(&name) else {
+            continue;
+        };
+        let Ok((size, _)) =
+            crate::cardread::with(|scratch| vol.read_range(file, 0, 0, scratch, &mut |_| {}))
+        else {
+            continue;
+        };
+        out[k] = vol
+            .extent(file)
+            .ok()
+            .filter(|e| size > 0 && u64::from(e.sectors) * 512 >= size)
+            .map(|e| (e.lba, size));
     }
-    vol.extent(file)
-        .ok()
-        .filter(|e| u64::from(e.sectors) * 512 >= size)
-        .map(|e| (e.lba, size))
+    out
 }
 
 /// The least of a sleep a direct piece starts in: 2 ms (ticks at 3.25
@@ -373,7 +384,7 @@ impl PackRead {
     }
 
     /// Program `stem`'s file, nothing read yet, its first part known to
-    /// lie in one run (`run`, from [`find_run`]): every piece of that part
+    /// lie in one run (`run`, from [`find_runs`]): every piece of that part
     /// one read straight off the card, the first too (K9: a press's
     /// read-ahead in the pen's 4 ms sleeps, where a mount and lookup never
     /// fit).
@@ -584,6 +595,37 @@ mod tests {
     use super::*;
 
     /// A card holding `files` (name, bytes) and its volume's first sector.
+    #[test]
+    fn every_programs_place_is_found_with_one_mount() {
+        // K9: Calendar's and Music's files on the card, the rest not
+        let cal: Vec<u8> = (0..70_000u32).map(|i| (i * 7) as u8).collect();
+        let mus: Vec<u8> = (0..9_000u32).map(|i| (i * 3) as u8).collect();
+        let (img, start) = card_of(&[("APCALA.PAK", &cal), ("APMUSA.PAK", &mus)]);
+        let runs = find_runs(&mut Card(img.clone()), start);
+        let at = |stem: &[u8; 5]| PROGRAMS.iter().position(|(_, s)| s == stem).unwrap();
+        assert_eq!(runs[at(b"APCAL")].map(|r| r.1), Some(cal.len() as u64));
+        assert_eq!(
+            runs.iter().flatten().count(),
+            usize::from(PROGRAMS.iter().any(|(_, s)| s == b"APMUS")) + 1
+        );
+        // the place read back gives the file, the first piece one command
+        let mut card = Counting(Card(img), 0);
+        let mut out = vec![0u8; 128 * 1024];
+        let mut r = PackRead::known(*b"APCAL", runs[at(b"APCAL")]);
+        r.step(&mut card, start, &mut out, 8 * 1024);
+        assert_eq!(card.1, 1);
+        assert_eq!(
+            r.finish(&mut card, start, &mut out),
+            PackEnd::Read(cal.len())
+        );
+        assert_eq!(&out[..cal.len()], &cal[..]);
+        // a card that won't mount: none found, never a wrong place
+        assert_eq!(
+            find_runs(&mut Card(vec![0u8; 512 * 64]), 0),
+            [None; PROGRAMS.len()]
+        );
+    }
+
     fn card_of(files: &[(&str, &[u8])]) -> (std::vec::Vec<u8>, u32) {
         let files: Vec<_> = files
             .iter()
@@ -647,9 +689,14 @@ mod tests {
         assert_eq!(card.1 - before, 1, "one read for an aligned 8 KB piece");
         // K9: the run found ahead (a long sleep): the first piece direct too,
         // one command, no mount or lookup, and the same bytes in the end
-        let run = find_run(&mut Card(img.clone()), start, *b"TESTP");
+        let run = {
+            let mut c = Card(img.clone());
+            let mut vol = rp_fat::AnyVolume::mount(&mut c, start).unwrap();
+            vol.extent("TESTPA.PAK")
+                .ok()
+                .map(|e| (e.lba, a.len() as u64))
+        };
         assert!(run.is_some());
-        assert_eq!(find_run(&mut Card(img.clone()), start, *b"OTHER"), None);
         let mut known = PackRead::known(*b"TESTP", run);
         assert!(known.direct() && known.fits(DIRECT_PIECE, u32::MAX / 2));
         let mut card2 = Counting(Card(img.clone()), 0);

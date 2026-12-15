@@ -2434,6 +2434,17 @@ mod image {
                 kept_anchor[..n].copy_from_slice(&stream_buf[..n]);
                 n
             });
+        // K9: every program's place on the card, one mount for all
+        let places_t0 = rt::ticks();
+        if let Some((c, start)) = card.as_mut() {
+            let n = find_places(c, *start);
+            let _ = writeln!(
+                RunLog,
+                "program: {n} of {} programs' files found in one run on the card in {} us",
+                rp_today::program::PROGRAMS.len(),
+                rt::ticks().wrapping_sub(places_t0) / 13 * 4
+            );
+        }
         let rtc_now = rp_hal_pxa27x::rtc::seconds();
         let (time_file, how, fresh) = clock::resolve(
             tf_n.map(|n| &tf[..n]),

@@ -227,9 +227,10 @@ pub(super) fn act_pass(
                         Some(p) => {
                             let _ = writeln!(
                                 RunLog,
-                                "program: {name} read in {read_us} us ({} bytes, {ahead} of them read ahead on the press), loaded in {} us",
+                                "program: {name} read in {read_us} us ({} bytes, {ahead} of them read ahead on the press), loaded in {} us; its place on the card {}",
                                 read.unwrap_or(0),
-                                rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us
+                                rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us,
+                                place_said(ni)
                             );
                             shell.open_program_n(n, p);
                             ls.open_slot = Some(ni);

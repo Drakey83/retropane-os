@@ -688,16 +688,12 @@ pub(super) fn storage_job(
         return true;
     }
     crate::storage::PIECE.with(|p| p.0 = 3);
-    if cardlog_job(slot, left) {
-        return true;
-    }
-    crate::storage::PIECE.with(|p| p.0 = 4);
-    place_job(slot, left)
+    cardlog_job(slot, left)
 }
 
-/// K9: where each program's file lies on the card (`find_run`), in
+/// K9: where each program's file lies on the card (`find_runs`), in
 /// `PROGRAMS`' order: `None` not looked yet, `Some(None)` looked and not
-/// one run. Found once a session (the shell keeps the card it started
+/// one run. Found once a session, at the start (the shell keeps the card it started
 /// with; packs move only when the card is staged, the OS off).
 static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
     rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
@@ -710,25 +706,26 @@ pub(super) fn pack_read(ni: usize, stem: [u8; 5]) -> rp_today::program::PackRead
     rp_today::program::PackRead::known(stem, run)
 }
 
-/// One program's place found, in a sleep long enough for a mount and a
-/// lookup (twice what one took lately); whether any is left to find.
-fn place_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
-    let Some(k) = PLACES.with(|p| p.iter().position(Option::is_none)) else {
-        return false;
-    };
-    if left < FIND_COST.with(|f| *f).saturating_mul(2) {
-        return false;
+/// What the run log says of program `ni`'s place (K9).
+pub(super) fn place_said(ni: usize) -> &'static str {
+    match PLACES.with(|p| p.get(ni).copied().flatten()) {
+        None => "not looked for yet",
+        Some(None) => "not one run (or not on the card)",
+        Some(Some(_)) => "known: read straight off the card",
     }
-    let Some((c, start)) = slot.as_mut() else {
-        return false;
-    };
+}
+
+/// Every program's place, found at the shell's start (`find_runs`, one
+/// mount): how many were one run.
+pub(super) fn find_places(card: &mut Card, start: u32) -> usize {
     rp_hal_x51v::cardsink::settle_sd();
-    let t0 = rt::ticks();
-    let run = rp_today::program::find_run(c, *start, rp_today::program::PROGRAMS[k].1);
-    let took = rt::ticks().wrapping_sub(t0);
-    FIND_COST.with(|f| *f = (*f + took) / 2);
-    PLACES.with(|p| p[k] = Some(run));
-    PLACES.with(|p| p.iter().any(Option::is_none))
+    let found = rp_today::program::find_runs(card, start);
+    PLACES.with(|p| {
+        for (slot, run) in p.iter_mut().zip(found) {
+            *slot = Some(run);
+        }
+    });
+    found.iter().flatten().count()
 }
 
 /// R563 (kit os-0032: 563 KB of the session dropped, the card log paused
