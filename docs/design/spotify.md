@@ -131,12 +131,13 @@ control as a bridge and screens, with no new radio work.
   playlists, albums, liked songs, recently played, and search, each item
   with its URI, which Soloist then plays. The X51v sees only short lists
   and small covers.
-- **On the X51v:** a Spotify app of our own (our screens, Spotify's
-  official engine and API under it; named and branded as Spotify's design
-  guidelines require for a third-party app), or Music's "Spotify" source: Now (cover, title, artist,
-  album, position interpolated from `position_sync`), the queue, shuffle
-  and repeat, volume, "Play on this Axim" (`activate`). When Soloist is
-  logged out, Now says to pick the device in the Spotify app once.
+- **On the X51v:** Spotify is a source in the core Music app (the owner,
+  2026-12-14), not an app of its own: Music's library pages list Spotify's
+  playlists, albums, liked songs and search beside the card's music, and
+  its Now page plays either: cover, title, artist, album, position
+  interpolated from `position_sync`, the queue, shuffle and repeat,
+  volume. When Soloist is logged out, Now says to sign it in on the PC
+  once.
 - **The sound:** the companion's output set to the X51v (Route A's sink);
   docked, the control goes over USB and Wi-Fi can stay off.
 

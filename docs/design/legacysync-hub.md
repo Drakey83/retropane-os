@@ -76,7 +76,8 @@ its own pairing and its own security. Ours: **one hub, one link**.
   decision (2026-12-14):** LegacySync takes Soloist's sound on the PC
   (Windows' per-process loopback capture of Soloist alone, never the
   PC's other sound) and streams it over the hub's encrypted session to
-  the X51v's Spotify app, at home over Wi-Fi or the dock and away through
+  the X51v's core Music app (Spotify one of its sources, not an app of
+  its own), at home over Wi-Fi or the dock and away through
   Tailscale. Nothing is saved anywhere: the stream is played and gone.
   At home the X51v can still be the PC's Bluetooth speaker (spotify.md route
   B), and the phone's route A stays for when no PC is up.
