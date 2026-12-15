@@ -652,6 +652,14 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
         // A commit draws into the picture not on screen: a fade's old one.
         self.fade_frame(false);
+        // The compose's scene is only a speed-up: a layer takes the 3D
+        // core from it, as a client's own scene and a one-off render do
+        // (os-0037-paging-4 on the X51v, 2026-12-15: Weather's page,
+        // composed once its see-through dim was taken, held the core
+        // through the Reveal; every commit refused, the screen still).
+        if layer.is_some() {
+            self.compose_yield();
+        }
         if layer.is_some() && self.scene_open() {
             return Err(Error::LayerAnd3d);
         }

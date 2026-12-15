@@ -1621,16 +1621,30 @@ pub(super) fn radar_pass(
                 );
                 ls.page_light[i] = Some(shell.light());
             }
-            let _ = writeln!(
-                RunLog,
-                "radar: the page shown ({t}) of those it borrowed from ({pages_lent:#05b}) made again in {} us{}",
-                rt::ticks().wrapping_sub(t0) / 13 * 4,
+            // (a page not made is tried again each pass: said once until
+            // it is made; os-0037-paging-4 filled its whole card log with
+            // the line, 2,675 times, and lost the run's end)
+            let said = RADAR_UNMADE.with(|u| {
+                let was = *u & 1 << t != 0;
                 if pages[i].is_some() {
-                    ""
+                    *u &= !(1 << t);
                 } else {
-                    ": not made (no room), the plane path off"
+                    *u |= 1 << t;
                 }
-            );
+                was && pages[i].is_none()
+            });
+            if !said {
+                let _ = writeln!(
+                    RunLog,
+                    "radar: the page shown ({t}) of those it borrowed from ({pages_lent:#05b}) made again in {} us{}",
+                    rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    if pages[i].is_some() {
+                        ""
+                    } else {
+                        ": not made (no room), the plane path off (tried again each pass, said once)"
+                    }
+                );
+            }
             // Lent until it is made: a page not made stays lent, so
             // the layer's checks below see it as lent, not as lost
             // (os-0016, the owner's photos, 2026-12-11: cleared
@@ -1685,3 +1699,7 @@ pub(super) fn radar_pass(
         }
     }
 }
+
+/// The radar's borrowed pages (a bit each) whose "not made" was already
+/// said, until each is made.
+static RADAR_UNMADE: rt::Global<u8> = rt::Global::new(0);

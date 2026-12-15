@@ -3386,6 +3386,35 @@ mod moving {
         }
     }
 
+    /// A layer's commit (a page's Reveal) takes the 3D core from the
+    /// compose's scene: the X51v's os-0037-paging-4 froze on Weather, its
+    /// composed page holding the core and every commit refused
+    /// (LayerAnd3d). A client's own scene still refuses it.
+    #[test]
+    fn a_layer_commit_takes_the_3d_core_from_the_compose() {
+        let dim = Cmd::Fill {
+            r: Rect::new(0, 36, 480, 604),
+            color: 0x5800_0000,
+        };
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list_under(0, None, Some(dim), None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        let c = r.g.client(4 << 20).unwrap();
+        let h = r.g.picture(c, 480, 1332).unwrap();
+        r.g.write_picture(c, h, 0, &[0]).unwrap();
+        let st = LayerState {
+            src: Source::Picture(h),
+            win: page_win(0),
+        };
+        assert_eq!(
+            r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock)
+                .map(|_| ()),
+            Ok(())
+        );
+    }
+
     #[test]
     fn the_device_check_finds_a_composed_frame_right_and_names_a_tile_gone() {
         // R471: what the X51v reads back after a composed frame. Right,

@@ -1261,24 +1261,15 @@ pub fn check_in_every_ms() -> u32 {
 /// plus [`WATCHDOG_MARGIN_MS`], keeping the soft limit first. The one way
 /// images check in (2026-10-13: images feeding the watchdog only as long as
 /// the run limit let it win the race, and an idle image reset the device).
-#[track_caller]
 pub fn check_in() {
     // The stack's guard (C27): an overflow stops here with its name, before
     // what it overwrote below the stack is used.
     if !stack_guard_intact() {
         panic!("stack overflow: the guard words at the SVC stack's bottom were written");
     }
-    // A main loop stuck in a wait that checks in: neither deadline fires
-    // (each check-in starts them again), so the run is stopped here,
-    // its place named (the caller's, `track_caller`), and it returns to
-    // the loader with its log.
-    let (t, limit) = LOOP_WATCH.with(|w| *w);
-    if limit != 0 && ticks().wrapping_sub(t) > limit {
-        LOOP_WATCH.with(|w| w.1 = 0);
-        panic!(
-            "the main loop made no pass in {} s: stuck in a wait that checks in",
-            limit / TICK_HZ
-        );
+    // SAFETY: one word, written by the main loop's `loop_pass` only.
+    if let Some(f) = unsafe { core::ptr::addr_of!(LOOP_HOOK).read() } {
+        f();
     }
     // SAFETY: as in `on_check_in`.
     if let Some(f) = unsafe { core::ptr::addr_of!(CHECK_IN_HOOK).read() } {
@@ -1301,10 +1292,31 @@ pub fn check_in() {
 /// card until the owner's reset.
 static LOOP_WATCH: Global<(u32, u32)> = Global::new((0, 0));
 
+/// [`loop_watch`] once a loop has armed it ([`loop_pass`]), for
+/// [`check_in`] to run.
+static mut LOOP_HOOK: Option<fn()> = None;
+
+/// A main loop stuck in a wait that checks in: neither deadline fires
+/// (each check-in starts them again), so the run is stopped here and
+/// returns to the loader with its log (the crash report's return address
+/// names the wait). Reached through [`LOOP_HOOK`], which only
+/// [`loop_pass`] sets: an image that never arms it links none of this (a
+/// `track_caller` version cost the small test images up to 1.5 KB, an
+/// out-of-line one still 12 B past rp-reconnect's budget).
+fn loop_watch() {
+    let (t, limit) = LOOP_WATCH.with(|w| *w);
+    if limit != 0 && ticks().wrapping_sub(t) > limit {
+        LOOP_WATCH.with(|w| w.1 = 0);
+        panic!("the main loop made no pass in 60 s: stuck in a wait that checks in");
+    }
+}
+
 /// A main loop's pass: [`check_in`] stops the run (returning to the
 /// loader with its place named) once `limit_ms` pass with no other.
 pub fn loop_pass(limit_ms: u32) {
     LOOP_WATCH.with(|w| *w = (ticks(), limit_ms.saturating_mul(TICK_HZ / 1000)));
+    // SAFETY: one word, the main loop its only writer.
+    unsafe { core::ptr::addr_of_mut!(LOOP_HOOK).write(Some(loop_watch)) };
 }
 
 /// The loop's watch off until its next [`loop_pass`] (a game runs in its
