@@ -678,12 +678,26 @@ pub(super) fn storage_job(
     // first, up to ~10 ms: a program piece estimated at ~1 ms held the
     // loop 4-7 ms past its wake, every time. The card busy: the sleep
     // given back (polled, never waited), the read in the next.
+    // (M4's sound test: what each lend with a program's read found)
+    let wanted = ahead.as_ref().is_some_and(|a| a.read.end().is_none());
+    if wanted {
+        AHEAD_SEEN.with(|s| s[0] = s[0].wrapping_add(1));
+    }
     if let Some((c, _)) = slot.as_mut()
         && !c.log_ready()
     {
+        if wanted {
+            AHEAD_SEEN.with(|s| s[1] = s[1].wrapping_add(1));
+        }
         return false;
     }
-    let pressed = ahead.as_ref().is_some_and(|a| a.read.end().is_none());
+    if wanted && !ahead.as_ref().is_some_and(|a| a.read.fits(left, FIND_COST.with(|f| *f))) {
+        AHEAD_SEEN.with(|s| s[2] = s[2].wrapping_add(1));
+    }
+    if wanted && slot.is_none() {
+        AHEAD_SEEN.with(|s| s[3] = s[3].wrapping_add(1));
+    }
+    let pressed = wanted;
     // a piece that doesn't fit the time left waits for a longer sleep;
     // the song's smaller pieces may fit it meanwhile
     if let Some(a) = ahead.as_mut()
@@ -714,6 +728,8 @@ pub(super) fn storage_job(
 /// `PROGRAMS`' order: `None` not looked yet, `Some(None)` looked and not
 /// one run. Found once a session, at the start (the shell keeps the card it started
 /// with; packs move only when the card is staged, the OS off).
+static AHEAD_SEEN: rt::Global<[u32; 4]> = rt::Global::new([0; 4]);
+
 static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
     rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
 
@@ -1203,6 +1219,12 @@ pub(super) fn sound_test(
             };
             let st = sound::STATS.with(|s| *s);
             let sc = crate::storage::counts();
+            let a = AHEAD_SEEN.with(|s| *s);
+            let _ = writeln!(
+                RunLog,
+                "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep, {} without the card",
+                a[0], a[1], a[2], a[3]
+            );
             let _ = writeln!(
                 RunLog,
                 "sound test: storage: {} lends, {} pieces read in them, {} takes waited for a piece ({} us at most), {} put off for time, the worker woke {} times, {} found the card taken back",
