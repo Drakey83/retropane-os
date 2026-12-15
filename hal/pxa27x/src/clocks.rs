@@ -572,6 +572,12 @@ mod target {
         change_by(to, super::plan_past_rating)
     }
 
+    // Never inlined: its asm pads to a 32-byte line (`.p2align 5`, up to
+    // 28 bytes), which LLVM's literal-pool placement counts as nothing;
+    // inlined into a large function (the shell's 73 KB start-up), a literal
+    // load across it landed 4096 bytes away, one past ARM's reach, and the
+    // build failed (the sound test's no-thread variant, 2026-12-15).
+    #[inline(never)]
     #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
     fn change_by(to: Point, plan: fn(Raw, Point) -> Option<Plan>) -> bool {
         let was = crate::rt::irqs_enabled_now();
@@ -692,6 +698,12 @@ mod target {
 
     /// Writes `CLKCFG` (turbo / half-turbo switch, no F unless given) from
     /// one I-cache line.
+    // Never inlined: its asm pads to a 32-byte line (`.p2align 5`, up to
+    // 28 bytes), which LLVM's literal-pool placement counts as nothing;
+    // inlined into a large function (the shell's 73 KB start-up), a literal
+    // load across it landed 4096 bytes away, one past ARM's reach, and the
+    // build failed (the sound test's no-thread variant, 2026-12-15).
+    #[inline(never)]
     #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
     pub fn set_clkcfg(v: u32) {
         // SAFETY: a CLKCFG write with the multipliers unchanged switches the
