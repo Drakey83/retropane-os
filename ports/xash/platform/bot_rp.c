@@ -121,6 +121,8 @@ static struct
 	int         loads;             // the map loaded again (a death or a trap's reload) this visit
 	double      assist_t;          // when the last put-on was made (game time; 0: none to check)
 	int         assist_from;       // the route point before it, to step back to
+	int         stuck_at;          // the point whose put-on last ended in something solid
+	int         stuck_n;           // how many times in a row it did
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -697,8 +699,55 @@ void RP_Bot( void )
 	   a door shut on the spot), stepped back to the route's point before */
 	if( bot.assist_t > 0.0 && now - bot.assist_t >= 1.0 )
 	{
+		int k, ahead = -1;
+
 		bot.assist_t = 0.0;
-		if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
+
+		if( Bot_Solid( me, me->v.origin ))
+		{
+			bot.stuck_n = bot.stuck_at == bot.assist_from ? bot.stuck_n + 1 : 1;
+			bot.stuck_at = bot.assist_from;
+		}
+		/* the same put-on ending in something solid a third time (the
+		   full run's c3a1b: put on at point 29, carried 300 units into a
+		   wall by something moving, stepped back to 28 and put on again
+		   for the map's whole 15 minutes): on to the first point past it
+		   that is clear, or the level change at the route's end */
+		if( Bot_Solid( me, me->v.origin ) && bot.stuck_n >= 3 )
+		{
+			for( k = bot.assist_from + 2; k < bot.n && k <= bot.assist_from + 6; k++ )
+			{
+				vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+
+				if( !Bot_Solid( me, c ))
+				{
+					ahead = k;
+					break;
+				}
+			}
+			bot.stuck_n = 0;
+			if( ahead >= 0 )
+			{
+				const botpoint_t *b = &bot.p[ahead];
+
+				Bot_Say( "rp-bot: the put-on at point %d ended in something solid three times: put on at point %d\n",
+					bot.assist_from + 2, ahead + 1 );
+				bot.at = ahead;
+				bot.best_d = 1e9f;
+				bot.best_t = now;
+				Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", b->x, b->y, b->z + 37.0f, cl.viewangles[YAW] ));
+			}
+			else if( bot.to[0] )
+			{
+				bot.assists++;
+				bot.total_assists++;
+				bot.forced_t = now;
+				Bot_Say( "rp-bot: assist %d on %s: the put-on ended in something solid three times and nothing ahead is clear: changed level to %s\n",
+					bot.assists, bot.map, bot.to );
+				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			}
+		}
+		else if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
 		{
 			const botpoint_t *b = &bot.p[bot.assist_from];
 			Bot_Say( "rp-bot: stuck in something solid after the put-on at (%.0f %.0f %.0f): stepped back to point %d\n",
