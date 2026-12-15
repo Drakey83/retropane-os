@@ -364,9 +364,15 @@ fn classic_s_start_menu_over_the_weather_app_takes_the_page_off_its_layer() {
     assert!(s.page_layer().is_some(), "the page on its layer");
     tap(&mut s, START);
     assert!(s.desk_start, "Classic's Start menu open");
-    assert!(s.page_layer().is_none(), "the page drawn on screen 0, under the menu");
+    assert!(
+        s.page_layer().is_none(),
+        "the page drawn on screen 0, under the menu"
+    );
     tap(&mut s, START);
     drawn(&mut s);
     assert!(!s.desk_start);
-    assert!(s.page_layer().is_some(), "back on its layer once the menu closes");
+    assert!(
+        s.page_layer().is_some(),
+        "back on its layer once the menu closes"
+    );
 }
