@@ -32,8 +32,27 @@ fn args(first: &str, end_s: u32) -> String {
     };
     format!(
         "{start} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console -log \
-         +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2"
+         +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2{}",
+        avoid_words()
     )
+}
+
+/// ` -rpavoid <map:point;...>`: the put-ons that came just before an
+/// engine stop in this run's earlier attempts (RP_BOT_AVOID, set by the
+/// attempt loop; R791), or nothing. Only the list's own characters are
+/// kept (a map name, digits, `:` and `;`), so it is always one word.
+fn avoid_words() -> String {
+    let list: String = std::env::var("RP_BOT_AVOID")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | ';' | '_'))
+        .take(200)
+        .collect();
+    if list.is_empty() {
+        String::new()
+    } else {
+        format!(" -rpavoid {list}")
+    }
 }
 
 /// The routes a run plays, and the name of its files: the ones a speedrun
@@ -250,6 +269,7 @@ mod tests {
     fn the_bot_s_words_start_the_map_with_the_bot_and_the_card_s_folders() {
         let a = super::args("c1a0", 600);
         assert!(a.starts_with("+map c1a0 -rpbot -rpend 600"));
+        assert!(!a.contains("-rpavoid") || std::env::var_os("RP_BOT_AVOID").is_some());
         assert!(a.contains("-rpbase /rp-xash/game -rodir /Ports"));
     }
 }

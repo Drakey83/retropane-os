@@ -380,9 +380,42 @@ static int Bot_Enemy( const vec3_t eye )
    speedrun tool's teleport or a deathmatch bot's respawn trusts the spot;
    ours checks it with the engine's own trace, as the player's movement
    would. */
+/* Whether a put-on at point `at` (1-based) on `map` came just before an
+   engine stop in an earlier attempt of this run: the runner lists them in
+   -rpavoid as "map:point;..." when it resumes (R791: c2a5d's point 13,
+   516 units on, stopped the engine twice, the same save and route walking
+   into it each time). A command-line word, as the engine's other options:
+   the runner's C library has no getenv (ADR-0039 rules 6 and 7). */
+static int Bot_Avoided( const char *map, int at )
+{
+	static char list[256];
+	static int  have = -1;
+	char        want[48];
+
+	if( have < 0 )
+		have = Sys_GetParmFromCmdLine( "-rpavoid", list ) ? 1 : 0;
+	if( !have )
+		return 0;
+	Q_snprintf( want, sizeof( want ), "%s:%d;", map, at );
+	return Q_stristr( list, want ) != NULL;
+}
+
 static void Bot_Assist( const botpoint_t *p, float d )
 {
 	edict_t *me = Bot_Player( );
+
+	/* a put-on that stopped the engine before is never made again: on to
+	   the map the route leads to, an assist like any other */
+	if( Bot_Avoided( bot.map, bot.at + 1 ) && bot.to[0] )
+	{
+		bot.assists++;
+		bot.total_assists++;
+		Bot_Say( "rp-bot: assist %d on %s: point %d's put-on stopped the engine before: changed level to %s\n",
+			bot.assists, bot.map, bot.at + 1, bot.to );
+		bot.forced_t = sv.time;
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		return;
+	}
 	vec3_t  at = { p->x, p->y, p->z + 37.0f };
 	int     lift = 0;
 

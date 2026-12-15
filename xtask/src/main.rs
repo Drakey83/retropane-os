@@ -2197,13 +2197,20 @@ fn hl_bot(rest: &[String]) -> Result {
         // (bot_rp.c's Bot_Watch) handles a stopped game clock; this, an
         // engine that stops altogether.
         const RESUMES: u32 = 5;
-        let base = root.join("target").join("hl-bot").join(if name == "hl-bot" {
-            "game".into()
-        } else {
-            format!("game-{name}")
-        });
+        let base = root
+            .join("target")
+            .join("hl-bot")
+            .join(if name == "hl-bot" {
+                "game".into()
+            } else {
+                format!("game-{name}")
+            });
         let mut args: Vec<String> = rest.to_vec();
         let mut log = String::new();
+        // put-ons that came just before an engine stop ("map:point;"),
+        // handed to the bot so a resume never walks into one again
+        // (RP_BOT_AVOID set by hand: a stop seen in an earlier run)
+        let mut avoid = std::env::var("RP_BOT_AVOID").unwrap_or_default();
         for attempt in 0..=RESUMES {
             let part = live.with_extension(format!("{attempt}.txt"));
             let code = Command::new(&me)
@@ -2211,10 +2218,15 @@ fn hl_bot(rest: &[String]) -> Result {
                 .args(&args)
                 .env("LEGACYSYNC_THREADS", "2")
                 .env("RP_BOT_LOG", &part)
+                .env("RP_BOT_AVOID", &avoid)
                 .status()
                 .map_err(|e| e.to_string())?
                 .code();
-            log.push_str(&std::fs::read_to_string(&part).unwrap_or_default());
+            let lines = std::fs::read_to_string(&part).unwrap_or_default();
+            if let Some(spot) = last_put_on(&lines) {
+                avoid.push_str(&spot);
+            }
+            log.push_str(&lines);
             let _ = std::fs::write(&live, &log);
             match code {
                 Some(0) => return Ok(()),
@@ -2250,6 +2262,19 @@ fn hl_bot(rest: &[String]) -> Result {
     print!("{}", out.lines().last().unwrap_or(""));
     println!();
     Ok(())
+}
+
+/// The last put-on in a bot's lines, as "map:point;" (R791), when it is
+/// the last thing the bot said before its engine stopped.
+fn last_put_on(lines: &str) -> Option<String> {
+    let last = lines.lines().rev().find(|l| l.starts_with("rp-bot:"))?;
+    let rest = last.strip_prefix("rp-bot: assist ")?;
+    let (_, rest) = rest.split_once(" on ")?;
+    let (map, rest) = rest.split_once(": put ")?;
+    let (_, rest) = rest.split_once(", at point ")?;
+    let point = rest.split(' ').next()?;
+    point.parse::<u32>().ok()?;
+    Some(format!("{map}:{point};"))
 }
 
 /// `from` copied into `to`, folders and all.
@@ -2763,6 +2788,16 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn the_put_on_before_an_engine_stop_is_named_for_the_resume() {
+        let stopped = "rp-bot: playing again\nrp-bot: assist 3 on c2a5d: put 516 units on, at point 13 of 69 (426 -514 -288)\nengine noise\n";
+        assert_eq!(super::last_put_on(stopped).as_deref(), Some("c2a5d:13;"));
+        // the bot said something after the put-on: it wasn't the stop
+        let after = "rp-bot: assist 3 on c2a5d: put 516 units on, at point 13 of 69 (1 2 3)\nrp-bot: playing again\n";
+        assert_eq!(super::last_put_on(after), None);
+        assert_eq!(super::last_put_on(""), None);
+    }
 
     /// Class guard (R620, 2026-12-08: `rec-slice` was given a `run_step`
     /// arm but not a place in `main`'s list of steps, so every slice the
