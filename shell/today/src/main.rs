@@ -3557,6 +3557,8 @@ mod image {
             compare_frame,
             compose_seen,
             compose_renders: (0, 0, 0, 0, 0),
+            compose_cpu: (0, 0, 0),
+            compose_gaps: (0, 0, 0, 0),
             check_seen,
             checks,
             check_tiles,

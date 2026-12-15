@@ -507,7 +507,19 @@ pub(super) fn frame_pass(
                 }
                 r
             }
-            _ => gfx.frame_moving(frame, &mut ls.gclock),
+            _ => {
+                // K9: the service's share of a moving frame (its rows drawn
+                // into the ring, the 2D frame, the render's start)
+                let t = rt::ticks();
+                let r = gfx.frame_moving(frame, &mut ls.gclock);
+                let us = rt::ticks().wrapping_sub(t) / 13 * 4;
+                ls.compose_cpu = (
+                    ls.compose_cpu.0 + 1,
+                    ls.compose_cpu.1.saturating_add(us),
+                    ls.compose_cpu.2.max(us),
+                );
+                r
+            }
         });
         // The 3D-composed lists (R414): a line when a list stops
         // going by the 3D core or its reason changes, at its first
@@ -537,7 +549,7 @@ pub(super) fn frame_pass(
             let t = st.tiles;
             let _ = writeln!(
                 RunLog,
-                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?}); renders since the last line {}, mean {} us, worst {} us, {} past a refresh",
+                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?}); renders since the last line {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us",
                 st.frames,
                 st.rows,
                 st.skipped,
@@ -545,8 +557,12 @@ pub(super) fn frame_pass(
                 ls.compose_renders.1,
                 ls.compose_renders.2 / ls.compose_renders.1.max(1),
                 ls.compose_renders.3,
-                ls.compose_renders.4
+                ls.compose_renders.4,
+                ls.compose_cpu.0,
+                ls.compose_cpu.1 / ls.compose_cpu.0.max(1),
+                ls.compose_cpu.2,
             );
+            ls.compose_cpu = (0, 0, 0);
             let at = ls.compose_renders.0;
             ls.compose_renders = (at, 0, 0, 0, 0);
         }
