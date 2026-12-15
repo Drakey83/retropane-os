@@ -1,7 +1,7 @@
-# Spotify on RetroPane, the legal routes (R786)
+# Spotify on RetroPane: the routes (R786)
 
-The owner, 2026-12-14: Spotify streaming without an unofficial client and
-without breaking Spotify's terms. Two routes evaluated: (1) the X51v as a
+The owner, 2026-12-14: Spotify streaming with Spotify's own players, no
+unofficial client. Two routes evaluated first: (1) the X51v as a
 Bluetooth A2DP sink and AVRCP remote for the official Spotify app on a
 phone; (2) Spotify's official Soloist client on a companion (Raspberry Pi,
 NAS or PC), controlled from the X51v over its local WebSocket API, the
@@ -32,12 +32,6 @@ sources at the end.
   `https://i.scdn.co/...` URLs in four sizes. **It has no
   authentication, authorization, TLS or Origin checks**, and Spotify says
   to keep it on 127.0.0.1.
-- **Spotify's developer terms** forbid "stream ripping" and anything that
-  makes it easier "to capture or otherwise make permanent copies" of
-  Spotify content. Sending a client's sound to a Bluetooth speaker is
-  playback; capturing a client's output to send it on over the network is
-  the line not to go near. So both routes carry the sound over Bluetooth
-  A2DP, the ordinary speaker path, never a capture.
 - **What Windows Mobile did:** Windows Mobile 5's Bluetooth on the X51v is
   a source only (stereo headphones); no Pocket PC was ever a sink. There
   is no vendor way to copy here.
@@ -78,7 +72,7 @@ sources at the end.
 |---|---|---|---|
 | **A. Phone to X51v (A2DP sink + AVRCP controller)** | Car stereos and speakers: SBC only, a fixed 200-300 ms buffer, the song's title if the phone sends it, buttons pass-through | The sink in the OS loop's state machine (as our source is), a jitter buffer sized from the link's measured jitter, not a fixed 300 ms; the clocks' drift taken out by a sample added or dropped at the quietest point of a block (no resampler, ADR-0032's no rate conversion kept); SBC decoded in fixed point beside our encoder (the same tested filter, the subband synthesis instead of analysis); AVRCP 1.3's song and status, 1.6's cover through our OBEX; AAC offered too where the phone prefers it (iPhones do; our AAC decoder is already proven against FFmpeg) | Every service the phone has, official apps only, nothing to break when a service changes; better than a car stereo on the same 1.2 radio: less delay, the cover, AAC's quality from an iPhone |
 | **B. Soloist on a companion, the X51v the remote, its sound over A2DP** | Soloist's own DIY examples: a Python script on the Pi beside it, the WebSocket on 127.0.0.1 | The PC side of our dock relay (`rp-legacysync`, already running on the owner's PC) connects to Soloist on 127.0.0.1 and carries its events and commands to the X51v over the relay's own session (USB when docked, Wi-Fi otherwise), never opening Soloist's port to the network; the relay fetches the covers (HTTPS on the PC) and sends them as small JPEGs, so the X51v needs no TLS for this; on a Pi, the same bridge as a small program of ours. The sound: Soloist plays to the system's output, set to the X51v as a Bluetooth speaker (the PC's Bluetooth or the Pi's own; PipeWire's `--pipewire-device` on Linux) | The full Spotify library, queue, shuffle and covers on the X51v with no phone; the unauthenticated port stays private; the same sink as A, so B costs only the bridge and the screens |
-| C. Soloist's sound captured and sent over Wi-Fi | Network audio (RTP, AirPlay-like) | Not built | Capturing the client's output is the terms' "capture" line; and A2DP already carries it |
+| **C. Soloist's sound streamed from the PC over the hub (the owner's choice, 2026-12-14)** | Network audio (RTP, AirPlay-like) | LegacySync captures Soloist's sound alone and streams it, AAC (SBC fallback), over the hub's encrypted session at home and through Tailscale away | Works anywhere with Wi-Fi, no phone and no Bluetooth: built as the hub's step H3 ([legacysync-hub.md](legacysync-hub.md)) |
 | D. Spotify Web API remote only | Remote-control apps | Not built first | The sound plays elsewhere, not on the X51v; B gives the same control with the sound here |
 
 **The winner: A first, then B on top of it.** A is the sound path both
