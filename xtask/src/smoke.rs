@@ -96,10 +96,16 @@ pub fn grade(log: &str) -> Vec<Check> {
             "the sound test began but never said \"done\"",
         )),
     }
-    // nothing crashed
-    let crash = log
-        .lines()
-        .find(|l| l.contains("panicked") || l.contains("crash:") || l.starts_with("abort"));
+    // nothing crashed: the lines rp_image's crash path writes (a fault, a
+    // panic, a failed setup, the backtrace that ends every crash report),
+    // not any line naming a crash (the load's size table lists rp-crash)
+    let crash = log.lines().find(|l| {
+        let l = l.trim_start();
+        ["FAULT ", "PANIC ", "SETUP-FAIL ", "CHAIN ", "abort"]
+            .iter()
+            .any(|p| l.starts_with(p))
+            || l.contains("panicked")
+    });
     out.push(check(
         "nothing crashed",
         crash.is_none(),
@@ -169,7 +175,12 @@ mod tests {
         // a run that never returned
         let cut = GOOD.lines().take(2).collect::<Vec<_>>().join("\n");
         assert!(!grade(&cut)[0].pass);
-        // a panic
+        // a panic, a fault, a crash's backtrace
         assert!(!grade(&format!("{GOOD}panicked at main.rs:1\n"))[3].pass);
+        assert!(!grade(&format!("{GOOD}PANIC oops at main.rs:1\n"))[3].pass);
+        assert!(!grade(&format!("{GOOD}FAULT DataAbort at 0x4 word 0x0 spsr 0x0\n"))[3].pass);
+        assert!(!grade(&format!("{GOOD}the card wasn't given back\nCHAIN 0x1 0x2\n"))[3].pass);
+        // the load's size table naming the crash test image is no crash
+        assert!(grade(&format!("    rp-crash: 24600 B loaded (budget 26624)\n{GOOD}"))[3].pass);
     }
 }
