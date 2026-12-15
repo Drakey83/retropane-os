@@ -426,6 +426,62 @@ pub fn sync_with(io: &mut dyn LoaderCards) {
     sync(s, &mut Loader(io), sector());
 }
 
+/// Whether lines are logged that no card holds yet.
+#[must_use]
+pub fn behind() -> bool {
+    current().is_some_and(|s| (s.synced as usize) < len())
+}
+
+/// The sync of a program that owns the cards itself (the OS: its storage
+/// worker in the loop's sleeps, R563): `units` (bit per unit) are its own
+/// and written through `io`, at most `sectors` a call so the worker's
+/// time stays bounded. A unit marked taken is usable again for this
+/// writer (kit os-0032: the OS took both cards at its start, the log
+/// "paused" for the loader to finish at the return, and the 128 KiB ring
+/// dropped 563 KB of the session: Half-Life's end and the motion
+/// verdict). Rule 0: Windows CE's CeLog and Android's logd keep one
+/// writer that owns the storage; ours keeps the loader's file and lets
+/// whoever owns the card write it, so no line waits for the run's end.
+pub fn sync_owned(io: &mut dyn LoaderCards, units: u32, sectors: usize) {
+    let Some(s) = current() else { return };
+    if s.busy != 0 {
+        return;
+    }
+    // taken (the low bits) cleared for this writer's units; a refused
+    // write (0x100 << unit) stays given up on
+    s.off &= !(units & 0x3);
+    s.noted &= !1;
+    let cap = (s.synced as usize / SECTOR + sectors) * SECTOR;
+    sync(s, &mut Owned { io, units, cap }, sector());
+}
+
+struct Owned<'a> {
+    io: &'a mut dyn LoaderCards,
+    units: u32,
+    cap: usize,
+}
+
+impl Io for Owned<'_> {
+    fn logged(&self) -> usize {
+        len().min(self.cap)
+    }
+    fn copy(&self, at: usize, out: &mut [u8]) {
+        copy(at, out);
+    }
+    fn note(&mut self, text: &[u8]) {
+        devices::log_append(text);
+    }
+    fn free(&mut self, unit: usize) -> bool {
+        self.units & (1 << unit) != 0
+    }
+    fn write(&mut self, unit: usize, lba: u32, sector: &[u8; SECTOR]) -> bool {
+        self.io.write(unit, lba, sector)
+    }
+    fn ticks(&self) -> u32 {
+        rt::ticks()
+    }
+}
+
 /// The loader, at its next start: drops the files that aren't the run's
 /// any more ([`crate::cardlog::keep_after_reset`]); the units dropped.
 pub fn keep_after_reset(read: &mut dyn FnMut(usize, u32, &mut [u8; SECTOR]) -> bool) -> u32 {

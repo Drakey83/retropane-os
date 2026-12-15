@@ -679,7 +679,44 @@ pub(super) fn storage_job(
         pack_ahead_piece(a, c, *start, left);
         return true;
     }
-    song_job(slot)
+    if song_job(slot) {
+        return true;
+    }
+    cardlog_job(slot, left)
+}
+
+/// R563 (kit os-0032: 563 KB of the session dropped, the card log paused
+/// from the OS's start to its end): the card log written by the card's
+/// owner, the OS, a few sectors a sleep after the song's and the
+/// programs' reads (they're waited on; the log isn't); whether more is
+/// left.
+fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
+    if !rp_hal_x51v::cardsink::behind() {
+        return false;
+    }
+    let Some((c, _)) = slot.as_mut() else {
+        return false;
+    };
+    struct Owner<'a>(&'a mut Card);
+    impl rp_hal_x51v::cardsink::LoaderCards for Owner<'_> {
+        fn write(&mut self, unit: usize, lba: u32, sector: &[u8; 512]) -> bool {
+            let mine = match self.0 {
+                Card::Sd(_) => rp_hal_x51v::cardlog::SD,
+                Card::Cf(_) => rp_hal_x51v::cardlog::CF,
+            };
+            unit == mine && rp_hal_api::BlockDevice::write_blocks(self.0, lba, sector).is_ok()
+        }
+    }
+    let unit = match c {
+        Card::Sd(_) => rp_hal_x51v::cardlog::SD,
+        Card::Cf(_) => rp_hal_x51v::cardlog::CF,
+    };
+    // ~4 ms a sector at the worst the X51v's cards took (os-0032: 138 ms
+    // once in 906): a quarter of the time left, 1 to 16 sectors
+    let sectors = ((left / 4) / (4 * 3250)).clamp(1, 16) as usize;
+    rp_hal_x51v::cardsink::settle_sd();
+    rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, sectors);
+    rp_hal_x51v::cardsink::behind()
 }
 
 /// The card's read rate for program files lately (bytes per 1,000 ticks):

@@ -1735,8 +1735,20 @@ mod image {
         // The 3D compose of the apps' moving lists (R414): its strip, the
         // rows ring's keys and classes, ~50 KB.
         let (compose_words, rest) = rest.split_at_mut(rp_graphics::compose::WORDS);
-        // The reminder's sound: the ring its samples go out through (DMA).
+        // The reminder's sound and the music's: the ring its samples go out
+        // through (DMA), on a cache line, which the DMA's start requires (kit
+        // os-0032: the carves before it had moved since os-0030 and every
+        // song stopped at once, "the speaker's ring was refused"). Never
+        // left to where the carves before it end.
+        let skip = (rest.as_ptr() as usize).next_multiple_of(32) - rest.as_ptr() as usize;
+        let (_, rest) = rest.split_at_mut(skip / 4);
         let (ring_words, rest) = rest.split_at_mut(CHIME_RING / 4);
+        let _ = writeln!(
+            RunLog,
+            "sound: the speaker's ring at {:#010x}, {} bytes",
+            ring_words.as_ptr() as usize,
+            CHIME_RING
+        );
         // The song cache (R779 M1b), 256 KB: in the pool, not the image's.
         let (song_words, rest) = rest.split_at_mut(SONG_CACHE / 4);
         // The sound thread's stack (R779 M1b-2), 32 KB: in the pool,
