@@ -484,6 +484,10 @@ pub(super) fn frame_pass(
                 // dropped its last lines: emu-today, 2026-12-06).
                 if matches!(r, Err(rp_graphics::Error::Busy)) {
                     ls.commits_busy += 1;
+                } else if r.is_ok() && ls.revealing && ls.reveal_started {
+                    // (a Reveal's steps after its first: ~30 at 60 fps,
+                    // said by its "Reveal done" line; one each filled
+                    // os-0037-paging-9's 64 KiB log and cut its last line)
                 } else {
                     let _ = writeln!(
                         RunLog,

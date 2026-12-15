@@ -1115,6 +1115,13 @@ mod image {
             // the rate measured, smoothed (a quarter of each step)
             let now = (n as u64 * 1000 / u64::from(took_us)).min(u64::from(u32::MAX)) as u32;
             FROZEN_CARD.with(|f| f.2 = (f.2 / 4 * 3 + now / 4).max(64));
+            // K10's device proof (os-0037-paging-9: 9 copied, the store
+            // never short again, so 0 released and 0 read back): the test
+            // image gives back each copied picture's RAM at once, so the
+            // next warm return reads it back off the card.
+            if PAGING_TEST {
+                while z.release_one(0) {}
+            }
         } else if !z.has_card() {
             FROZEN_CARD.with(|f| f.0 = None);
             let _ = writeln!(
