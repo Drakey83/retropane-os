@@ -618,6 +618,20 @@ a frame); it now merges only touching or cheapest pieces (a0eafd38, host:
 20-55 K px a frame). M4's emulator proof now loads an app's file off the
 card mid-song (93f895be).
 
+**2026-12-15 morning, on the X51v and in the emulator:** M2: the shell's
+card reads multi-block runs by DMA (the loader's self-test first; writes
+stay programmed I/O; Game Mode borrows the channel from the frozen shell),
+and storage's worker never starts a read while the card programs a card
+log sector (it polls and gives the sleep back): program files open in
+19-48 ms on the device, from ~100-120 ms (b2ad6ded). M4 in the emulator:
+an app's whole file read off the card mid-song, the speaker 0 ms behind
+and the headset 25 ms, the same in every run once the emulator's clock no
+longer followed the PC's (R793, `-icount sleep=off`). M5c on the device:
+pictures frozen and put back with the store cut to 96 KiB (the paging
+test), every program back warm in 1-10 ms; the card tier not set up in
+that run (K10, its idle passes now logged). M3: the motion verdict still
+fails; what each failure was and what was done is on the roadmap's K9.
+
 | Step | What | Proves itself by |
 |---|---|---|
 | M1 | The sound thread: the speaker's and the headset's streams decoded from a RAM prefetch, woken by the DMA, the card read ahead by the loop for now | os-0030's longest gap (836 ms) gone: the card log's "speaker's longest gap" under one ring part with an app opening and song details read during play (R776) |
