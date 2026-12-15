@@ -886,7 +886,7 @@ mod tests {
         fn write_blocks(&mut self, at: u32, data: &[u8]) -> bool {
             let at = at as usize * crate::frozen::CARD_BLOCK;
             if self.fail
-                || data.len() % crate::frozen::CARD_BLOCK != 0
+                || !data.len().is_multiple_of(crate::frozen::CARD_BLOCK)
                 || at + data.len() > self.b.len()
             {
                 return false;
@@ -898,7 +898,7 @@ mod tests {
         fn read_blocks(&mut self, at: u32, buf: &mut [u8]) -> bool {
             let at = at as usize * crate::frozen::CARD_BLOCK;
             if self.fail
-                || buf.len() % crate::frozen::CARD_BLOCK != 0
+                || !buf.len().is_multiple_of(crate::frozen::CARD_BLOCK)
                 || at + buf.len() > self.b.len()
             {
                 return false;
