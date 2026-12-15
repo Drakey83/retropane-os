@@ -423,6 +423,83 @@ impl Rate {
     }
 }
 
+/// The window [`Window`] measures over (ms): the game's
+/// (`rp_sys::headset`).
+pub const WINDOW_MS: u32 = 500;
+
+/// [`Rate`] fed as the game's headset feeds it, for a stream whose sends
+/// wait on a full radio rather than a hold of its own (the OS's music):
+/// each [`WINDOW_MS`], the radio's delivered rate over the time sends
+/// waited, the share of the window they waited and the lag, to [`Rate`].
+///
+/// Kit os-0032 (the owner: "BT sounds great in HL" while the music
+/// "glitched alot" and "cut in and out"): the music held one level
+/// (bitpool 24 a whole song, the radio full 4,725 times in 4 s, 307 ms
+/// behind, past the headset's 200 ms), the game steered and played clean
+/// on the same headset and air. Rule 0: Android holds one level and cuts
+/// out; PipeWire steps at every backlog and is heard stepping; this steps
+/// on a window's measure only, never under the floor for a lag the link
+/// can repay, and climbs back on an idle radio.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Window {
+    rate: Rate,
+    t: u32,
+    bytes: u64,
+    wait: u32,
+    last: u32,
+}
+
+impl Window {
+    /// No measure yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            rate: Rate::new(),
+            t: 0,
+            bytes: 0,
+            wait: 0,
+            last: 0,
+        }
+    }
+
+    /// `n` bytes the radio took.
+    pub const fn sent(&mut self, n: usize) {
+        self.bytes += n as u64;
+    }
+
+    /// A pass at `ms`: `waiting` if sends due found the radio full,
+    /// `behind` the stream's lag (ms); at a window's end the bitpool to
+    /// set (from `now` in `range`, `bps_of` a bitpool's rate).
+    pub fn pass(
+        &mut self,
+        ms: u32,
+        waiting: bool,
+        behind: u32,
+        now: u8,
+        range: (u8, u8),
+        bps_of: &dyn Fn(u8) -> u32,
+    ) -> Option<u8> {
+        if waiting {
+            self.wait += ms.wrapping_sub(self.last).min(WINDOW_MS);
+        }
+        self.last = ms;
+        if self.t == 0 {
+            self.t = ms.max(1);
+            return None;
+        }
+        let w = ms.wrapping_sub(self.t);
+        if w < WINDOW_MS {
+            return None;
+        }
+        let span = if self.wait == 0 { w } else { self.wait.max(1) };
+        let d_bps = (self.bytes * 8 * 1000 / u64::from(span)) as u32;
+        let pct = self.wait * 100 / w;
+        let b = self.rate.window(now, range, d_bps, pct, behind, ms, bps_of);
+        (self.t, self.bytes, self.wait) = (ms.max(1), 0, 0);
+        Some(b)
+    }
+}
+
 /// One step of the bitpool.
 pub const STEP: u8 = 4;
 /// Behind real time past this (ms) is congestion as a long queue is: the
@@ -516,9 +593,13 @@ impl Steer {
         self.held = Some(b);
     }
 
-    /// The bitpool set from outside (clamped to the range).
+    /// The bitpool set from outside (clamped to the range): the caller's
+    /// rate control steers from here, so a held level lets go (kit
+    /// os-0032: the music's start level stayed held and every step its
+    /// steering set was ignored, the song cutting out at 24).
     pub fn set(&mut self, b: u8) {
         self.now = b.clamp(self.min, self.max);
+        self.held = None;
     }
 
     /// The agreed range.

@@ -89,18 +89,16 @@ pub struct Sink {
     over: u32,
     /// When the play last stepped down mid-song ([`Sink::music_pass`]).
     rescued: Option<u32>,
+    /// The music's steering, the game's (`rp_bt::a2dp::Window`).
+    steer: rp_bt::a2dp::Window,
+    /// The lowest level this play reached (what [`Sink::learned`] judges).
+    low: u8,
     /// R764: the OS's volume (0-100) for the headset, and a change made
     /// on the headset itself (its wheel, under absolute volume) for the
     /// OS to follow.
     volume: u8,
     turned: Option<u8>,
 }
-
-/// R765's step: how far one emergency step goes down (bitpools).
-pub const RESCUE_STEP: u8 = 2;
-/// The least time between two emergency steps (ms): one change, then the
-/// link's time to catch up at the lower level.
-pub const RESCUE_GAP_MS: u32 = 10_000;
 
 impl Sink {
     /// A session for `addr`, paged by the caller (`ssrc`: RTP's stream
@@ -133,6 +131,8 @@ impl Sink {
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
             rescued: None,
+            steer: rp_bt::a2dp::Window::new(),
+            low: 0,
             volume: 50,
             turned: None,
         }
@@ -145,7 +145,10 @@ impl Sink {
             let (lo, hi) = st.range();
             st.hold_bitpool(rp_bt::a2dp::level::start(self.kept, lo, hi));
             self.level_at = st.bitpool();
+            self.low = self.level_at;
         }
+        // each play measured afresh from the learned level
+        self.steer = rp_bt::a2dp::Window::new();
     }
 
     /// The OS's volume (0-100) for this headset (R764): where it has
@@ -193,14 +196,10 @@ impl Sink {
     /// out"; its log: the music held at bitpool 26-28 a whole song while
     /// Wi-Fi shared the air, the radio full 25,000 times, up to a second
     /// behind, where the game's stream stepped to 19-22 and played clean):
-    /// a play holds its level, as M6c learned (every change mid-song heard
-    /// as a cut-out, bta2dp-0039), except when the music is past what the
-    /// headset holds, a cut-out under way: then one step of
-    /// [`RESCUE_STEP`] down, at most every [`RESCUE_GAP_MS`], never up
-    /// until the next play. Rule 0: Android never moves, and cuts out;
-    /// PipeWire steps at every backlog, and is heard at each step; ours
-    /// moves only when a cut-out is the other choice, once, and lets the
-    /// lower level catch the music up.
+    /// R765 tried holding the level with a rare emergency step; kit
+    /// os-0032 still cut in and out (one level, bitpool 24, 307 ms behind),
+    /// while the game's steering played clean on the same headset and air.
+    /// So the music now steers as the game does ([`Sink::steer`]).
     pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32) {
         self.judge.pass(ms, full);
         let holds = u32::from(self.delay_ms().map_or(300, |d| d.clamp(60, 300)));
@@ -209,18 +208,29 @@ impl Sink {
             self.judge.lost(over - self.over);
             self.over = over;
         }
-        if over > 0
-            && self
-                .rescued
-                .is_none_or(|t| ms.wrapping_sub(t) >= RESCUE_GAP_MS)
-            && let Some(st) = self.stream.as_mut()
-        {
-            let was = st.bitpool();
-            st.hold_bitpool(was.saturating_sub(RESCUE_STEP));
-            if st.bitpool() < was {
-                self.level_at = st.bitpool();
+        self.steer(ms, full, behind);
+    }
+
+    /// The window's bitpool set ([`rp_bt::a2dp::Window`], the game's
+    /// steering), the play's lowest kept for what it teaches.
+    fn steer(&mut self, ms: u32, full: bool, behind: u32) {
+        let Some(st) = self.stream.as_mut() else {
+            return;
+        };
+        let (now_b, range) = (st.bitpool(), st.range());
+        let b = {
+            let st = &*st;
+            self.steer
+                .pass(ms, full, behind, now_b, range, &|b| st.bps_of(b))
+        };
+        if let Some(b) = b {
+            st.set_bitpool(b);
+            let b = st.bitpool();
+            if b < now_b {
                 self.rescued = Some(ms);
             }
+            self.low = if self.low == 0 { b } else { self.low.min(b) };
+            self.level_at = self.low;
         }
     }
 
@@ -529,8 +539,11 @@ impl Sink {
         let (Some(st), Some(c)) = (self.stream.as_mut(), self.media) else {
             return;
         };
+        let sent = &mut self.steer;
         st.push(pcm, &mut |b| {
-            if !host.try_send_on(port, c, b) {
+            if host.try_send_on(port, c, b) {
+                sent.sent(b.len());
+            } else {
                 // the radio filled between the check and the send: this
                 // packet is dropped, counted by the host's unsent
                 host.unsent = host.unsent.saturating_add(1);

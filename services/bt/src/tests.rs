@@ -3423,3 +3423,62 @@ mod sink_side {
         assert_eq!(out[0].len(), 12);
     }
 }
+
+/// Kit os-0032's music: the radio full most of every window, the link
+/// carrying ~120 kbps, the music falling behind. Held at 24 it cut out
+/// (the owner heard it); the game's steering steps down within seconds,
+/// never under the floor while the lag is one the link can repay.
+#[test]
+fn a_congested_link_steps_the_music_down_as_the_game_does() {
+    use crate::a2dp::{FLOOR_BITPOOL, Stream, Window};
+    let joint = crate::avdtp::Sbc {
+        freq_mode: 0x21,
+        blocks_bands: 0x15,
+        min: 2,
+        max: 53,
+    };
+    let mut st = Stream::new(&joint, 895, 7).unwrap();
+    st.hold_bitpool(24);
+    let mut w = Window::new();
+    let mut ms = 1_000;
+    for k in 0..40u32 {
+        for _ in 0..10 {
+            ms += 50;
+            w.sent(750);
+            let (now, range) = (st.bitpool(), st.range());
+            let s2 = st.clone();
+            if let Some(b) = w.pass(ms, true, (k * 10).min(180), now, range, &|b| s2.bps_of(b)) {
+                st.set_bitpool(b);
+            }
+        }
+    }
+    let b = st.bitpool();
+    assert!(b < 24, "still at {b}: the music held its level");
+    assert!(b >= FLOOR_BITPOOL, "under the floor: {b}");
+}
+
+/// A clear radio (never full, all taken) never steps the music down.
+#[test]
+fn a_clear_link_never_steps_the_music_down() {
+    use crate::a2dp::{Stream, Window};
+    let joint = crate::avdtp::Sbc {
+        freq_mode: 0x21,
+        blocks_bands: 0x15,
+        min: 2,
+        max: 53,
+    };
+    let mut st = Stream::new(&joint, 895, 7).unwrap();
+    st.hold_bitpool(24);
+    let mut w = Window::new();
+    let mut ms = 1_000;
+    for _ in 0..400 {
+        ms += 50;
+        w.sent(1_500);
+        let (now, range) = (st.bitpool(), st.range());
+        let s2 = st.clone();
+        if let Some(b) = w.pass(ms, false, 0, now, range, &|b| s2.bps_of(b)) {
+            st.set_bitpool(b);
+        }
+    }
+    assert!(st.bitpool() >= 24, "stepped down to {}", st.bitpool());
+}
