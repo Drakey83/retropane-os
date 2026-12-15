@@ -1000,6 +1000,16 @@ pub(super) fn hs_test_ask(
 /// the loop held 2,000 ms at 4 s into it (the CPU busy, interrupts on:
 /// only the sound thread can refill meanwhile), stopped at 10 s (its
 /// line has the counts) and the run ended.
+/// The sound test's level on the X51v (`RP_TODAY_SOUND_TEST_VOLUME`,
+/// 0-100), or the saved one.
+const TEST_VOLUME: Option<u32> = match option_env!("RP_TODAY_SOUND_TEST_VOLUME") {
+    Some(v) => match u32::from_str_radix(v, 10) {
+        Ok(n) if n <= 100 => Some(n),
+        _ => panic!("RP_TODAY_SOUND_TEST_VOLUME: 0-100"),
+    },
+    None => None,
+};
+
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn sound_test(
@@ -1023,6 +1033,13 @@ pub(super) fn sound_test(
                 let (Some(m), Some((c, start))) = (p.music.as_mut(), card.as_mut()) else {
                     return Err("no player or no card");
                 };
+                // an unattended run on the X51v plays at the owner's test
+                // level (5%: his standing rule), built with
+                // RP_TODAY_SOUND_TEST_VOLUME; the emulator's check keeps
+                // the saved level, its pitch read from the samples
+                if let Some(v) = TEST_VOLUME {
+                    m.volume = v;
+                }
                 m.start(c, *start, 0)
             });
             let _ = writeln!(

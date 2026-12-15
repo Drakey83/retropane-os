@@ -1739,10 +1739,10 @@ mod image {
         // through (DMA), on a cache line, which the DMA's start requires (kit
         // os-0032: the carves before it had moved since os-0030 and every
         // song stopped at once, "the speaker's ring was refused"). Never
-        // left to where the carves before it end.
-        let skip = (rest.as_ptr() as usize).next_multiple_of(32) - rest.as_ptr() as usize;
-        let (_, rest) = rest.split_at_mut(skip / 4);
-        let (ring_words, rest) = rest.split_at_mut(CHIME_RING / 4);
+        // left to where the carves before it end: `take_lines`, as every
+        // buffer a DMA channel fills or plays (K14).
+        let (ring_words, rest) =
+            rp_hal_mem::take_lines(rest, CHIME_RING / 4).expect("the pool's DMA carves");
         let _ = writeln!(
             RunLog,
             "sound: the speaker's ring at {:#010x}, {} bytes",
@@ -1750,7 +1750,8 @@ mod image {
             CHIME_RING
         );
         // The song cache (R779 M1b), 256 KB: in the pool, not the image's.
-        let (song_words, rest) = rest.split_at_mut(SONG_CACHE / 4);
+        let (song_words, rest) =
+            rp_hal_mem::take_lines(rest, SONG_CACHE / 4).expect("the pool's DMA carves");
         // The sound thread's stack (R779 M1b-2), 32 KB: in the pool,
         // frozen with the shell while a game runs (the thread parked).
         let (sound_stack, rest) = rest.split_at_mut(SOUND_STACK_WORDS);
@@ -1766,13 +1767,17 @@ mod image {
         // picture stream read in, the radar map's file, the filter's rows.
         // Every card read's scratch, on a cache line so its reads go by
         // DMA, 64 sectors a command (R153 step 1, rp_today::cardread).
-        let (read_words, rest) = rest.split_at_mut(rp_today::cardread::WORDS);
+        let (read_words, rest) =
+            rp_hal_mem::take_lines(rest, rp_today::cardread::WORDS).expect("the pool's DMA carves");
         rp_today::cardread::give(read_words);
-        let (def_words, rest) = rest.split_at_mut(DEF_FILE / 4);
+        let (def_words, rest) =
+            rp_hal_mem::take_lines(rest, DEF_FILE / 4).expect("the pool's DMA carves");
         let def_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(def_words);
-        let (stream_words, rest) = rest.split_at_mut(STREAM_BUF / 4);
+        let (stream_words, rest) =
+            rp_hal_mem::take_lines(rest, STREAM_BUF / 4).expect("the pool's DMA carves");
         let stream_buf: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(stream_words);
-        let (snap_words, rest) = rest.split_at_mut(SNAP_BUF / 4);
+        let (snap_words, rest) =
+            rp_hal_mem::take_lines(rest, SNAP_BUF / 4).expect("the pool's DMA carves");
         let snap_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(snap_words);
         let (big_px, rest) = rest.split_at_mut(rp_today::BIG_WORDS);
         let (shrink_words, rest) = rest.split_at_mut(rp_today::Maker::shrink_words());

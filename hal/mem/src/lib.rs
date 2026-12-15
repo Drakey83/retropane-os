@@ -235,6 +235,31 @@ pub fn words_as_bytes_mut(words: &mut [u32]) -> &mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), len) }
 }
 
+/// The cache line DMA moves whole (the PXA27x's 32 bytes).
+pub const DMA_LINE: usize = 32;
+
+/// `words` words carved from the front of `rest` on whole DMA lines: the
+/// part starts on a line, the words before it are skipped (at most 7),
+/// and the rest begins after the part's last whole line (the part is
+/// exactly `words` long for its users; a receive of all of it whose
+/// length is whole lines goes by DMA).
+///
+/// For every buffer a DMA channel fills or plays from: the PXA27x's
+/// channel refuses a ring that doesn't start on a line and drops a
+/// receive that isn't whole lines to programmed I/O (`rp-hal-pxa27x`'s
+/// `dma::arm`), so a carve that drifts off a line when an earlier one
+/// grows silenced the speaker (os-0032, K2). Carved this way, no earlier
+/// carve can move one off.
+///
+/// `None` when `rest` is too short (the start's memory map is wrong).
+#[must_use]
+pub fn take_lines(rest: &mut [u32], words: usize) -> Option<(&mut [u32], &mut [u32])> {
+    let skip = (rest.as_ptr() as usize).next_multiple_of(DMA_LINE) - rest.as_ptr() as usize;
+    let (_, rest) = rest.split_at_mut_checked(skip / 4)?;
+    let (lines, rest) = rest.split_at_mut_checked(words.next_multiple_of(DMA_LINE / 4))?;
+    Some((lines.split_at_mut_checked(words)?.0, rest))
+}
+
 /// Views 16-bit pixels as bytes (little-endian on the X51v), for copying a
 /// composed RAM surface into the framebuffer with the burst `memcpy`.
 /// Always sound, for the same reasons as [`words_as_bytes_mut`].
@@ -940,6 +965,32 @@ mod exports {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dma_carve_is_on_whole_lines_whatever_came_before_it() {
+        let mut pool = [0u32; 256];
+        for before in 0..9 {
+            let (_, rest) = pool.split_at_mut(before);
+            let start = rest.as_ptr() as usize;
+            let (part, after) = super::take_lines(rest, 13).expect("room");
+            assert_eq!(
+                part.as_ptr() as usize % super::DMA_LINE,
+                0,
+                "{before} words before"
+            );
+            assert_eq!(part.len(), 13);
+            // at most 7 words skipped; the rest after the part's 2 lines
+            assert!(part.as_ptr() as usize - start <= 28);
+            assert_eq!(
+                after.as_ptr() as usize,
+                part.as_ptr() as usize + 2 * super::DMA_LINE
+            );
+        }
+        assert!(
+            super::take_lines(&mut pool[..10], 13).is_none(),
+            "too short"
+        );
+    }
+
     #[test]
     fn a_part_is_carved_aligned_from_bytes_or_refused_when_they_are_too_few() {
         #[repr(align(8))]
