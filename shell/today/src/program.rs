@@ -311,6 +311,10 @@ pub struct PackRead {
     off: u64,
     at: usize,
     end: Option<PackEnd>,
+    /// The part's first sector and size once its first piece found it in
+    /// one run (staged packs are): its later pieces each one read straight
+    /// off the card, no mount, no lookup, no FAT (K9, as songs).
+    run: Option<(u32, u64)>,
 }
 
 /// How a [`PackRead`] ended.
@@ -334,6 +338,7 @@ impl PackRead {
             off: 0,
             at: 0,
             end: None,
+            run: None,
         }
     }
 
@@ -366,6 +371,20 @@ impl PackRead {
         most: usize,
     ) {
         if self.end.is_some() {
+            return;
+        }
+        if let Some((lba, size)) = self.run {
+            let want = (most as u64).min(size - self.off) as usize;
+            let Some(o) = out.get_mut(self.at..self.at + want) else {
+                self.end = Some(PackEnd::TooBig(self.at + want));
+                return;
+            };
+            if direct(card, lba, self.off, o).is_err() {
+                self.end = Some(PackEnd::Missing);
+                return;
+            }
+            self.at += want;
+            self.advance(want, size);
             return;
         }
         // (as `&mut D`: the one copy of the FAT reader every card read
@@ -405,19 +424,35 @@ impl PackRead {
         match r {
             _ if over => self.end = Some(PackEnd::TooBig(self.at)),
             Ok((size, _)) => {
-                self.off += got as u64;
-                // the part read to its end (an empty one ends the file)
-                if self.off >= size {
-                    if size == 0 || self.part == b'Z' {
-                        self.end = Some(self.whole());
-                    } else {
-                        self.part += 1;
-                        self.off = 0;
-                    }
+                let first = self.off == 0;
+                self.advance(got, size);
+                // the part's run learned on its first piece, if more is left
+                if first && self.off > 0 {
+                    self.run = vol
+                        .extent(file)
+                        .ok()
+                        .filter(|e| u64::from(e.sectors) * 512 >= size)
+                        .map(|e| (e.lba, size));
                 }
             }
             Err(rp_fat::Error::NotFound) if self.off == 0 => self.end = Some(self.whole()),
             Err(_) => self.end = Some(PackEnd::Missing),
+        }
+    }
+
+    /// `got` bytes of a part of `size` read: the next part (its run not
+    /// known yet) once this one is read to its end (an empty one ends the
+    /// file).
+    fn advance(&mut self, got: usize, size: u64) {
+        self.off += got as u64;
+        if self.off >= size {
+            self.run = None;
+            if size == 0 || self.part == b'Z' {
+                self.end = Some(self.whole());
+            } else {
+                self.part += 1;
+                self.off = 0;
+            }
         }
     }
 
@@ -444,6 +479,40 @@ impl PackRead {
             self.step(card, start, out, usize::MAX);
         }
     }
+}
+
+/// `out` from byte `offset` of a file lying in one run from sector `lba`:
+/// whole sectors straight into `out` in one command, a partial first or
+/// last sector through the card scratch.
+fn direct<D: rp_hal_api::BlockDevice>(
+    card: &mut D,
+    lba: u32,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<(), rp_hal_api::BlockError> {
+    const S: usize = 512;
+    let (mut at, mut off) = (0usize, offset);
+    while at < out.len() {
+        let sector = lba + (off / S as u64) as u32;
+        let in_sec = (off % S as u64) as usize;
+        let left = out.len() - at;
+        let n = if in_sec == 0 && left >= S {
+            let n = left / S * S;
+            card.read_blocks(sector, &mut out[at..at + n])?;
+            n
+        } else {
+            let n = left.min(S - in_sec);
+            crate::cardread::with(|scratch| {
+                card.read_blocks(sector, &mut scratch[..S])?;
+                out[at..at + n].copy_from_slice(&scratch[in_sec..in_sec + n]);
+                Ok::<(), rp_hal_api::BlockError>(())
+            })?;
+            n
+        };
+        at += n;
+        off += n as u64;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -493,6 +562,32 @@ mod tests {
                 PackEnd::Read(want.len())
             );
             assert_eq!(&out[..want.len()], &want[..], "pieces of {piece}");
+        }
+        // K9: after a part's first piece, each piece is one command
+        let mut card = Counting(Card(img), 0);
+        let mut out = vec![0u8; 128 * 1024];
+        let mut r = PackRead::new(*b"TESTP");
+        r.step(&mut card, start, &mut out, 8 * 1024);
+        let before = card.1;
+        r.step(&mut card, start, &mut out, 8 * 1024);
+        assert_eq!(card.1 - before, 1, "one read for an aligned 8 KB piece");
+        assert_eq!(
+            r.finish(&mut card, start, &mut out),
+            PackEnd::Read(want.len())
+        );
+        assert_eq!(&out[..want.len()], &want[..]);
+    }
+
+    /// A card counting its read commands.
+    struct Counting(Card, u32);
+
+    impl rp_hal_api::BlockDevice for Counting {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            self.1 += 1;
+            self.0.read_blocks(lba, buf)
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            self.0.write_blocks(lba, buf)
         }
     }
 
