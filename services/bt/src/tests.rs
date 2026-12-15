@@ -3264,3 +3264,158 @@ fn the_os_s_volume_and_avrcp_s_go_both_ways() {
         assert_eq!(level_of_volume(volume_of_level(v)), v, "{v}");
     }
 }
+
+/// The sink side (R786: the X51v as a phone's speaker), as a phone's
+/// source drives it.
+mod sink_side {
+    use crate::avdtp::{HIGH_BITPOOL, Note, Role, Sbc, Source, State};
+    use std::vec::Vec;
+
+    fn ask(s: &mut Source, p: &[u8]) -> (Vec<Vec<u8>>, Note) {
+        let mut out = Vec::new();
+        let n = s.input(p, &mut |b| out.push(b.to_vec()));
+        (out, n)
+    }
+
+    #[test]
+    fn a_phone_finds_an_audio_sink_and_its_decoders_settings() {
+        let mut s = Source::sink();
+        assert_eq!(s.role(), Role::Sink);
+        // DISCOVER: one end point, not in use, audio, TSEP sink
+        let (out, _) = ask(&mut s, &[0x10, 0x01]);
+        assert_eq!(out, [vec![0x12, 0x01, 0x04, 0x08]]);
+        // GET_ALL_CAPABILITIES: 44.1 and 48 kHz, every mode, every block
+        // length, 8 subbands, both allocations, 2-53, delay reporting
+        let (out, _) = ask(&mut s, &[0x20, 0x0C, 0x04]);
+        assert_eq!(
+            out,
+            [vec![
+                0x22,
+                0x0C,
+                1,
+                0,
+                7,
+                6,
+                0,
+                0,
+                0x3F,
+                0xF7,
+                2,
+                HIGH_BITPOOL,
+                8,
+                0
+            ]]
+        );
+        // the 1.2 question gets the 1.2 answer: no delay reporting
+        let (out, _) = ask(&mut s, &[0x30, 0x02, 0x04]);
+        assert_eq!(out[0].len(), 12);
+    }
+
+    /// A phone's usual configuration: 44.1 kHz joint stereo, 16 blocks,
+    /// 8 subbands, loudness, bitpool 2-53, delay reporting taken.
+    const PHONE_CONFIG: [u8; 14] = [0x04, 0x04, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53, 8, 0];
+
+    #[test]
+    fn the_phones_configuration_is_taken_and_the_delay_reported_through_start() {
+        let mut s = Source::sink();
+        let mut p = vec![0x40, 0x03];
+        p.extend_from_slice(&PHONE_CONFIG);
+        let (out, n) = ask(&mut s, &p);
+        let want = Sbc {
+            freq_mode: 0x21,
+            blocks_bands: 0x15,
+            min: 2,
+            max: 53,
+        };
+        assert_eq!(n, Note::Configured(want));
+        assert_eq!(out[0], [0x42, 0x03]);
+        // then our first delay report to the phone's end point (1): 150 ms
+        let label = out[1][0] >> 4;
+        assert_eq!(out[1], [label << 4, 0x0D, 0x04, 0x05, 0xDC]);
+        // its answer, OPEN, START
+        assert_eq!(ask(&mut s, &[label << 4 | 2, 0x0D]).1, Note::Nothing);
+        assert_eq!(ask(&mut s, &[0x50, 0x06, 0x04]).1, Note::MediaChannel);
+        assert_eq!(ask(&mut s, &[0x60, 0x07, 0x04]).1, Note::Streaming);
+        assert_eq!(s.state(), State::Streaming);
+        // the jitter buffer grew: reported at once
+        let mut sent = Vec::new();
+        s.set_delay_ms(220, &mut |b| sent.push(b.to_vec()));
+        assert_eq!(sent[0][1..], [0x0D, 0x04, 0x08, 0x98]);
+        // the same delay again: nothing sent
+        let mut again = 0;
+        s.set_delay_ms(220, &mut |_| again += 1);
+        assert_eq!(again, 0);
+    }
+
+    #[test]
+    fn settings_the_decoder_doesnt_play_are_refused() {
+        for (fm, bb, max) in [
+            (0x81u8, 0x15u8, 53u8), // 16 kHz
+            (0x21, 0x19, 53),       // 4 subbands (to be measured)
+            (0x21, 0x15, 60),       // past the sink's top bitpool
+            (0x23, 0x15, 53),       // two modes at once
+        ] {
+            let mut s = Source::sink();
+            let mut p = vec![0x40, 0x03, 0x04, 0x04, 1, 0, 7, 6, 0, 0, fm, bb, 2, max];
+            let (out, n) = ask(&mut s, &p);
+            assert_eq!(n, Note::Nothing, "{fm:02x} {bb:02x} {max}");
+            assert_eq!(out[0][..2], [0x43, 0x03]);
+            assert_eq!(s.state(), State::Idle);
+            p.clear();
+        }
+        // a higher top, set from the air's measurement, takes 60
+        let mut s = Source::sink();
+        s.set_sink_max(60);
+        let p = [0x40, 0x03, 0x04, 0x04, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 60];
+        assert!(matches!(ask(&mut s, &p).1, Note::Configured(_)));
+    }
+
+    #[test]
+    fn a_reconnecting_sink_finds_the_phones_source_and_configures_it() {
+        let mut s = Source::sink();
+        let mut out = Vec::new();
+        s.begin(&mut |b| out.push(b.to_vec()));
+        let l = out[0][0] >> 4;
+        // the phone's answer: SEID 2 a sink (skipped), SEID 3 an audio source
+        let (out, _) = ask(&mut s, &[l << 4 | 2, 0x01, 2 << 2, 0x08, 3 << 2, 0x00]);
+        assert_eq!(out[0][1..], [0x0C, 3 << 2]);
+        let l = out[0][0] >> 4;
+        // the source's capabilities: 44.1 and 48, joint and stereo, all
+        // blocks, 8 subbands, both allocations, 2-53, delay reporting
+        let (out, _) = ask(
+            &mut s,
+            &[l << 4 | 2, 0x0C, 1, 0, 7, 6, 0, 0, 0x33, 0xF7, 2, 53, 8, 0],
+        );
+        // SET_CONFIGURATION: theirs 3, ours 1, 44.1 kHz joint, 16 blocks,
+        // 8 subbands, SNR, 2-53, delay reporting
+        assert_eq!(
+            out[0][1..],
+            [
+                0x03,
+                3 << 2,
+                1 << 2,
+                1,
+                0,
+                7,
+                6,
+                0,
+                0,
+                0x21,
+                0x16,
+                2,
+                53,
+                8,
+                0
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_side_is_unchanged_by_the_sink() {
+        let mut s = Source::new();
+        let (out, _) = ask(&mut s, &[0x10, 0x01]);
+        assert_eq!(out, [vec![0x12, 0x01, 0x04, 0x00]]);
+        let (out, _) = ask(&mut s, &[0x20, 0x0C, 0x04]);
+        assert_eq!(out[0].len(), 12);
+    }
+}

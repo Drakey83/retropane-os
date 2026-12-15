@@ -1,6 +1,11 @@
 //! A2DP's signalling (AVDTP 1.3), this side the audio source: finding a
 //! headset's sink, agreeing SBC's settings, opening and starting the
-//! stream; and answering a headset that starts it the other way. No
+//! stream; and answering a headset that starts it the other way. Or this
+//! side the sink ([`Source::sink`], R786: the X51v as a phone's speaker):
+//! answering the phone's discovery as an audio sink, taking its
+//! configuration inside what `rp-sbc`'s decoder plays, reporting the
+//! delay the receive path holds, or finding the phone's source when the
+//! X51v reconnects to it. No
 //! allocation and no I/O: packets come in whole on the signalling channel
 //! and go out through the caller's `send`; the media channel (a second
 //! L2CAP channel on the same PSM) is the caller's to open when told.
@@ -91,6 +96,15 @@ mod cat {
 
 /// This side's one end point.
 pub const OUR_SEID: u8 = 1;
+
+/// Which end of the stream this side is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// The audio comes from here (a headset or speaker plays it).
+    Source,
+    /// The audio plays here (a phone sends it).
+    Sink,
+}
 /// The bitpool at the top of the agreed range (ADR-0033 R5).
 pub const HIGH_BITPOOL: u8 = 53;
 
@@ -113,6 +127,19 @@ pub struct Sbc {
 /// every block length, 8 subbands, both allocations, bitpool 2-53.
 pub const OUR_SBC: Sbc = Sbc {
     freq_mode: 0x20 | 0x0F,
+    blocks_bands: 0xF7,
+    min: 2,
+    max: HIGH_BITPOOL,
+};
+
+/// What this side can decode as a sink (`rp-sbc`'s decoder): 44.1 and
+/// 48 kHz (both mandatory for an A2DP sink), every channel mode, every
+/// block length, 8 subbands, both allocations; the bitpool from 2 to the
+/// top the caller sets ([`Source::set_sink_max`], [`HIGH_BITPOOL`] until
+/// then: above it nothing is audible, and the BRF6150's basic-rate air is
+/// shared with Wi-Fi).
+pub const OUR_SINK_SBC: Sbc = Sbc {
+    freq_mode: 0x30 | 0x0F,
     blocks_bands: 0xF7,
     min: 2,
     max: HIGH_BITPOOL,
@@ -146,23 +173,28 @@ impl Sbc {
     /// (A2DP's bits: 1 joint stereo, 2 stereo, 4 dual, 8 mono).
     #[must_use]
     pub fn choose_in(&self, modes: &[u8]) -> Option<Self> {
+        self.choose_from(&OUR_SBC, modes)
+    }
+
+    /// The best single configuration both `self` (the other side's) and
+    /// `ours` can do, channel modes in `modes`' order, 44.1 kHz before 48.
+    #[must_use]
+    pub fn choose_from(&self, ours: &Self, modes: &[u8]) -> Option<Self> {
         let pick = |have: u8, order: &[u8]| order.iter().copied().find(|b| have & b != 0);
-        if self.freq_mode & 0x20 == 0 {
-            return None;
-        }
+        let rate = pick(self.freq_mode & ours.freq_mode & 0xF0, &[0x20, 0x10])?;
         let mode = pick(self.freq_mode & 0x0F, modes)?;
         let blocks = pick(self.blocks_bands & 0xF0, &[0x10, 0x20, 0x40, 0x80])?;
         // 8 subbands: every A2DP sink takes them, and `rp-sbc` encodes
         // only those.
         let bands = pick(self.blocks_bands & 0x0C, &[0x04])?;
         let alloc = pick(self.blocks_bands & 0x03, &[0x02, 0x01])?;
-        let min = self.min.max(OUR_SBC.min);
-        let max = self.max.min(OUR_SBC.max);
+        let min = self.min.max(ours.min);
+        let max = self.max.min(ours.max);
         if min > max || self.min < 2 || self.max > 250 {
             return None;
         }
         Some(Self {
-            freq_mode: 0x20 | mode,
+            freq_mode: rate | mode,
             blocks_bands: blocks | bands | alloc,
             min,
             max,
@@ -173,16 +205,24 @@ impl Sbc {
     /// each field, inside what this side has.
     #[must_use]
     pub fn playable(&self) -> bool {
+        self.playable_by(&OUR_SBC)
+    }
+
+    /// Whether this is one configuration inside `ours`: one bit in each
+    /// field, each a bit `ours` has, the bitpool range inside its.
+    #[must_use]
+    pub fn playable_by(&self, ours: &Self) -> bool {
         let one = |v: u8| v.count_ones() == 1;
         one(self.freq_mode & 0xF0)
-            && self.freq_mode & 0xF0 & OUR_SBC.freq_mode != 0
+            && self.freq_mode & 0xF0 & ours.freq_mode != 0
             && one(self.freq_mode & 0x0F)
             && one(self.blocks_bands & 0xF0)
             && one(self.blocks_bands & 0x0C)
+            && self.blocks_bands & 0x0C & ours.blocks_bands != 0
             && one(self.blocks_bands & 0x03)
-            && self.min >= OUR_SBC.min
+            && self.min >= ours.min
             && self.min <= self.max
-            && self.max <= OUR_SBC.max
+            && self.max <= ours.max
     }
 
     fn bytes(&self) -> [u8; 6] {
@@ -236,6 +276,15 @@ pub const MODES: [u8; 4] = [1, 2, 4, 8];
 /// One headset's signalling channel.
 #[derive(Clone, Debug)]
 pub struct Source {
+    role: Role,
+    /// What this end point can do ([`OUR_SBC`] or [`OUR_SINK_SBC`], the
+    /// sink's top bitpool as set).
+    have: Sbc,
+    /// A sink's delay, tenths of a millisecond: reported to the source
+    /// once configured (when it took delay reporting) and on each change.
+    my_delay: u16,
+    /// The source configured delay reporting.
+    reports: bool,
     state: State,
     /// The channel modes tried, best first ([`MODES`] unless a test asks).
     modes: &'static [u8],
@@ -274,6 +323,10 @@ impl Source {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            role: Role::Source,
+            have: OUR_SBC,
+            my_delay: 0,
+            reports: false,
             state: State::Idle,
             modes: &MODES,
             scms_t: false,
@@ -284,6 +337,57 @@ impl Source {
             label: 0,
             sinks: [0; 4],
             n_sinks: 0,
+        }
+    }
+
+    /// The sink side: the X51v as the phone's speaker (R786). Its delay
+    /// starts at 150 ms (the receive path's first jitter buffer) until
+    /// [`Self::set_delay_ms`].
+    #[must_use]
+    pub const fn sink() -> Self {
+        let mut s = Self::new();
+        s.role = Role::Sink;
+        s.have = OUR_SINK_SBC;
+        s.my_delay = 1500;
+        s
+    }
+
+    /// Which end this side is.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// The sink's top bitpool (from 2 to 250): what the air, measured,
+    /// carries; a configuration already agreed is kept.
+    pub fn set_sink_max(&mut self, max: u8) {
+        if self.role == Role::Sink {
+            self.have.max = max.clamp(2, 250);
+        }
+    }
+
+    /// The sink's delay (what the receive path holds before playing), in
+    /// milliseconds: reported to the source at once when it took delay
+    /// reporting and the stream is configured.
+    pub fn set_delay_ms(&mut self, ms: u16, send: &mut dyn FnMut(&[u8])) {
+        let d = ms.saturating_mul(10);
+        if self.role != Role::Sink || d == self.my_delay {
+            return;
+        }
+        self.my_delay = d;
+        self.report_delay(send);
+    }
+
+    /// A sink's DELAY_REPORT, when the source took it and a stream is set.
+    fn report_delay(&mut self, send: &mut dyn FnMut(&[u8])) {
+        if let (Role::Sink, true, Some(r), false) = (
+            self.role,
+            self.reports,
+            self.remote,
+            self.state == State::Idle,
+        ) {
+            let [hi, lo] = self.my_delay.to_be_bytes();
+            self.command(sig::DELAY_REPORT, &[r << 2, hi, lo], send);
         }
     }
 
@@ -380,10 +484,16 @@ impl Source {
         match signal {
             sig::DISCOVER => {
                 self.n_sinks = 0;
+                // the other end: a sink (TSEP 1) for a source, a source
+                // (TSEP 0) for a sink
+                let want = if self.role == Role::Sink { 0 } else { 8 };
                 for e in body.as_chunks::<2>().0 {
                     let (seid, in_use) = (e[0] >> 2, e[0] & 2 != 0);
-                    // audio (0), sink (TSEP 1)
-                    if !in_use && e[1] >> 4 == 0 && e[1] & 8 != 0 && self.n_sinks < self.sinks.len()
+                    // audio (media type 0), the wanted end
+                    if !in_use
+                        && e[1] >> 4 == 0
+                        && e[1] & 8 == want
+                        && self.n_sinks < self.sinks.len()
                     {
                         self.sinks[self.n_sinks] = seid;
                         self.n_sinks += 1;
@@ -392,9 +502,11 @@ impl Source {
                 self.next_sink(send)
             }
             sig::GET_CAPABILITIES | sig::GET_ALL_CAPABILITIES => {
-                let modes = self.modes;
+                let (modes, have) = (self.modes, self.have);
                 let read = caps(body);
-                let chosen = read.and_then(|c| c.1).and_then(|c| c.choose_in(modes));
+                let chosen = read
+                    .and_then(|c| c.1)
+                    .and_then(|c| c.choose_from(&have, modes));
                 // delay reporting where the sink offers it (AVDTP 1.3, as
                 // Android's and Widcomm's Broadcom stack configure it)
                 let delay = offers(body, cat::DELAY_REPORTING);
@@ -423,6 +535,7 @@ impl Source {
                             n += 2;
                         }
                         self.scms_t = scms_t;
+                        self.reports = delay;
                         self.command(sig::SET_CONFIGURATION, &b[..n], send);
                         Note::Nothing
                     }
@@ -432,11 +545,14 @@ impl Source {
             sig::SET_CONFIGURATION => {
                 self.state = State::Configured;
                 let r = self.remote.unwrap_or(0);
+                // a sink's first delay report waits for OPEN's answer (one
+                // command at a time from this side)
                 self.command(sig::OPEN, &[r << 2], send);
                 self.config.map_or(Note::Nothing, Note::Configured)
             }
             sig::OPEN => {
                 self.state = State::Open;
+                self.report_delay(send);
                 Note::MediaChannel
             }
             sig::START => {
@@ -490,6 +606,8 @@ impl Source {
         self.state = State::Idle;
         self.config = None;
         self.remote = None;
+        self.reports = false;
+        self.scms_t = false;
         if was == State::Idle {
             Note::Nothing
         } else {
@@ -508,9 +626,11 @@ impl Source {
         let ours = b.first().is_some_and(|&s| s >> 2 == OUR_SEID);
         match signal {
             sig::DISCOVER => {
-                // One audio source, in use once configured.
+                // One audio end point (a source, or a sink: TSEP 1), in use
+                // once configured.
                 let used = u8::from(self.state != State::Idle) << 1;
-                accept(send, &[OUR_SEID << 2 | used, 0x00]);
+                let tsep = if self.role == Role::Sink { 0x08 } else { 0x00 };
+                accept(send, &[OUR_SEID << 2 | used, tsep]);
                 Note::Nothing
             }
             sig::GET_CAPABILITIES | sig::GET_ALL_CAPABILITIES => {
@@ -519,22 +639,30 @@ impl Source {
                 } else if !ours {
                     reject(send, &[err::BAD_ACP_SEID]);
                 } else {
-                    let s = OUR_SBC.bytes();
-                    accept(
-                        send,
-                        &[
-                            cat::MEDIA_TRANSPORT,
-                            0,
-                            cat::MEDIA_CODEC,
-                            6,
-                            s[0],
-                            s[1],
-                            s[2],
-                            s[3],
-                            s[4],
-                            s[5],
-                        ],
-                    );
+                    let s = self.have.bytes();
+                    let c = [
+                        cat::MEDIA_TRANSPORT,
+                        0,
+                        cat::MEDIA_CODEC,
+                        6,
+                        s[0],
+                        s[1],
+                        s[2],
+                        s[3],
+                        s[4],
+                        s[5],
+                        cat::DELAY_REPORTING,
+                        0,
+                    ];
+                    // a sink reports its delay (AVDTP 1.3: in the full list
+                    // only; the basic one stays 1.2's), so the phone holds
+                    // its video back by the X51v's jitter buffer
+                    let n = if self.role == Role::Sink && signal == sig::GET_ALL_CAPABILITIES {
+                        12
+                    } else {
+                        10
+                    };
+                    accept(send, &c[..n]);
                 }
                 Note::Nothing
             }
@@ -560,12 +688,16 @@ impl Source {
                         reject(send, &[cat::MEDIA_TRANSPORT, err::BAD_SERV_CATEGORY]);
                         Note::Nothing
                     }
-                    Some((true, c)) => match c.filter(Sbc::playable) {
+                    Some((true, c)) => match c.filter(|c| c.playable_by(&self.have)) {
                         Some(c) => {
                             self.remote = Some(b[1] >> 2);
                             self.config = Some(c);
                             self.state = State::Configured;
+                            self.reports = offers(&b[2..], cat::DELAY_REPORTING);
                             accept(send, &[]);
+                            // a sink's first delay report, once configured
+                            // (AVDTP 1.3 8.19)
+                            self.report_delay(send);
                             Note::Configured(c)
                         }
                         None => {
