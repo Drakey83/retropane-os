@@ -534,6 +534,13 @@ pub fn apps(root: &Path) -> Result<(), String> {
         steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
         steps.extend(tap(rp_app_notes::menu_key(format, 4)));
     }
+    // Back to Notes' home before leaving it (R779 M5b: a program left is
+    // kept warm and a plain opening carries on where it was, here the
+    // inked note; whether it is kept depends on what it saw, which the
+    // PC's model and the image may not share, so kit step 12's "Notes,
+    // New" found the note on one and the home's New on the other, os-0033's
+    // emu-apps). From its home both open on the home, warm or fresh.
+    steps.extend(tap(rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40)));
     steps.push(Input::Key(Key::Calendar));
     at.push(("calendar-button".into(), steps.len()));
     // Calendar's views along the foot: Week is the fourth of five.

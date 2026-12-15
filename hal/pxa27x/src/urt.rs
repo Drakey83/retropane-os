@@ -161,6 +161,19 @@ pub(crate) fn irq_restore(was_enabled: bool) {
     }
 }
 
+/// `f` with interrupts masked (no thread switch, no handler): for a
+/// short copy several threads share, such as the run log's append.
+/// Nests (an inner call leaves them masked). No re-entry check, unlike
+/// [`Global`]: nothing to panic about, so no panic text in the smallest
+/// images.
+#[inline]
+pub fn masked<R>(f: impl FnOnce() -> R) -> R {
+    let was = irq_save();
+    let r = f();
+    irq_restore(was);
+    r
+}
+
 /// Whether this thread runs unmasked.
 #[must_use]
 pub fn irqs_enabled_now() -> bool {

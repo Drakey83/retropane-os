@@ -450,7 +450,9 @@ pub fn sync_owned(io: &mut dyn LoaderCards, units: u32, sectors: usize) {
     // taken (the low bits) cleared for this writer's units; a refused
     // write (0x100 << unit) stays given up on
     s.off &= !(units & 0x3);
-    s.noted &= !1;
+    // the pause stays noted once: cleared, the shell's own next line
+    // found the card taken and said it again (743 times in emu-happy's
+    // run, 74 KB of a 256 KB file)
     let cap = (s.synced as usize / SECTOR + sectors) * SECTOR;
     sync(s, &mut Owned { io, units, cap }, sector());
 }

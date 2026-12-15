@@ -564,12 +564,25 @@ pub fn log_write(data: &[u8]) {
 /// [`log_write`] without the card: the card log's own notes (it is the
 /// one writing), and the loader's lines (it syncs the card itself, and so
 /// carries none of a program's card writes). Whether the run has a log.
+///
+/// One writer at a time: the shell's threads (the sound thread, the
+/// storage worker writing the card log, the pen's) each log, and a
+/// thread preempted mid-append had its length word overwritten by the
+/// next (emu-happy, os-0033's build: the PC's view of the log stopped
+/// 20 s before the run did once the storage worker wrote the card log).
+/// Interrupts are masked for the copy (a line, microseconds); a fault
+/// taken inside it (the panic handler logs) appends nested, as before.
 #[inline(never)]
 pub fn log_append(data: &[u8]) -> bool {
+    rp_hal_pxa27x::rt::masked(|| log_append_now(data))
+}
+
+/// [`log_append`]'s copy, its caller holding the writer's place.
+fn log_append_now(data: &[u8]) -> bool {
     let Some(used) = log_used() else { return false };
     let n = data.len().min(LOG_CAPACITY - used);
     // SAFETY: LOG_BASE + LOG_HEADER + used.. stays inside the reservation
-    // (n is clamped to the capacity left); single core, so no other writer.
+    // (n is clamped to the capacity left); the one writer (`log_append`).
     unsafe {
         let dst = (LOG_BASE + LOG_HEADER + used) as *mut u8;
         core::ptr::copy_nonoverlapping(data.as_ptr(), dst, n);
