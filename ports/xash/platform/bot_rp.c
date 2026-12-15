@@ -394,9 +394,47 @@ void RP_Bot( void )
 	double  now;
 	vec3_t  feet, eye, to;
 
-	if( !me || !CL_Active( ) || !sv.name[0] )
-		return;
+	/* why the bot can't act, logged when it changes: a client stuck after a
+	   load shows in the live log instead of as silence (R782) */
+	{
+		static int why_last = -1;
+		int        why = !me ? 1 : !CL_Active( ) ? 2 : !sv.name[0] ? 3 : 0;
+		if( why != why_last && ( why || why_last > 0 ))
+			Bot_Say( "rp-bot: %s\n", why == 1 ? "no player" : why == 2 ? "the client isn't active (loading or paused)" :
+				why == 3 ? "no map" : "playing again" );
+		why_last = why;
+		if( why )
+			return;
+	}
 	now = sv.time;
+	/* the same map with the clock gone back: a load (a death's reload, or
+	   an autosave's), which restores an earlier game time; every timer of
+	   the bot is moved with it, or the stuck clock and the map's limit
+	   wait out the gap and the bot stands still (the 6 hours in c2a5d,
+	   2026-12-14) */
+	if( bot.map[0] && !Q_stricmp( sv.name, bot.map ) && now + 0.5 < bot.last_t )
+	{
+		double back = bot.last_t - now;
+		Bot_Say( "rp-bot: on %s the game was loaded (the clock %.0f s back), at point %d of %d (%.0f %.0f %.0f)\n",
+			bot.map, back, bot.at + 1, bot.n, me->v.origin[0], me->v.origin[1], me->v.origin[2] );
+		bot.t0 -= back;
+		bot.best_t = now;
+		bot.point_t = now;
+		bot.beat_t = now;
+		bot.enemy_since -= back;
+		bot.pressed_until = 0.0;
+		if( bot.forced_t )
+			bot.forced_t -= back;
+		bot.started = 0; // god mode and the weapons again: a load restores the player
+	}
+	/* a death, logged once with where (the game's reload follows) */
+	{
+		static int dead;
+		if( me->v.health <= 0.0f && !dead )
+			Bot_Say( "rp-bot: died on %s at point %d of %d (%.0f %.0f %.0f)\n", sv.name, bot.at + 1, bot.n,
+				me->v.origin[0], me->v.origin[1], me->v.origin[2] );
+		dead = me->v.health <= 0.0f;
+	}
 	/* a map entered: its route */
 	if( Q_stricmp( sv.name, bot.map ))
 	{
