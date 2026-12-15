@@ -632,6 +632,12 @@ test), every program back warm in 1-10 ms; the card tier not set up in
 that run (K10, its idle passes now logged). M3: the motion verdict still
 fails; what each failure was and what was done is on the roadmap's K9.
 
+**2026-12-15 midday, on the X51v (unattended, the speaker at level 22):**
+- **M1, proven:** os-0037-sound-1 played song 0 for 10 s through a 2 s held loop with the speaker's ring never lapped (0 ms behind, 0 frames skipped); smoke-grade's M1 check PASS. The headset's half waits for the A50.
+- **M2, working:** storage's worker took 2,025-2,575 lends a 10 s run, 1,500-2,200 song pieces in them, the longest take 0.5 ms.
+- **K10 (paging), proven:** os-0037-paging-10 copied, released and read back 9 pictures off the CF card; every program came back warm (see ROADMAP K10). Two starvations were found on the way: the card tier never got a sleep longer than its step while music woke the loop every 4 ms (3b0de33d: it now steps on still passes too, one each 40 ms), and the paging test never ran short of room again, so nothing was released (1f7589b3).
+- **M4, not yet:** Music's file, asked during play, read 0 bytes in every run (os-0037-sound-1..6). Every lend that saw the read had under 2 ms left (the most 952 us) because the loop's wait was 1 ms: a 2D frame was still in the engine at each pass, and frames came about 5 a second. The 12 ms pause given to a waiting read under music (8954b7cc) never applied, since the engine's branch comes first. os-0037-sound-7 counts the engine's job at every waiting pass.
+
 | Step | What | Proves itself by |
 |---|---|---|
 | M1 | The sound thread: the speaker's and the headset's streams decoded from a RAM prefetch, woken by the DMA, the card read ahead by the loop for now | os-0030's longest gap (836 ms) gone: the card log's "speaker's longest gap" under one ring part with an app opening and song details read during play (R776) |
