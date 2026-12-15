@@ -1354,7 +1354,12 @@ pub const BUDGETS: &[Budget] = &[
         // Reveal counted once, each carousel frame's render logged:
         // 2,302,620 B measured on the replay's build before the last
         // (668 B past 2248).
-        max_load: 2256 * 1024,
+        // 2256 -> 2259 KiB on 2026-12-15 (Claude's call, the owner's
+        // delegation 2026-11-30): to hold K9's clock check's variant
+        // (RP_TODAY_CLOCK_TOP: the 2700G at ADR-0035's top rung, a test
+        // image only), as the replay and sound variants before it;
+        // 2,312,532 B measured, the kit itself unchanged.
+        max_load: 2259 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
