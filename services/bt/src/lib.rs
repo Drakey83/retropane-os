@@ -78,6 +78,7 @@ pub mod sco;
 pub mod sdp;
 pub mod share;
 pub mod signal;
+pub mod sink;
 
 /// A device's address (BD_ADDR), in the order HCI carries it (least
 /// significant byte first).
