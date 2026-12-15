@@ -72,12 +72,31 @@ its own pairing and its own security. Ours: **one hub, one link**.
 - **Spotify:** Soloist on the same PC (Spotify's official build for x86_64
   Windows), started and watched by LegacySync, its WebSocket kept on
   127.0.0.1 and reached only through the hub's link; browsing through the
-  Web API app with its token kept on the PC. **The sound:** at home, from
-  the PC to the X51v as a Bluetooth speaker (spotify.md route B). Away
-  from home Bluetooth can't reach, and capturing Soloist's sound to send it
-  over the internet is the terms' "capture" line, so away from home
-  Spotify plays from the phone to the X51v (spotify.md route A), with the
-  app's browsing and control still working through the hub.
+  Web API app with its token kept on the PC. **The sound, the owner's
+  decision (2026-12-14):** LegacySync takes Soloist's sound on the PC
+  (Windows' per-process loopback capture of Soloist alone, never the
+  PC's other sound) and streams it over the hub's encrypted session to
+  the X51v's Spotify app, at home over Wi-Fi or the dock and away through
+  Tailscale. Nothing is saved anywhere: the stream is played and gone.
+  The owner was told first, plainly, that Spotify's developer terms name
+  "capture" of the stream and that the worst case is Spotify switching off
+  the Web API app or acting on the account; his words: "this wouldnt be
+  anyting other then projecting a paid service onto another device". At
+  home the X51v can still be the PC's Bluetooth speaker (spotify.md route
+  B), and the phone's route A stays for when no PC is up.
+- **The stream's codec (Claude's call, the owner's delegation
+  2026-11-30):** what Remote Desktop and most casting do is send
+  uncompressed or fixed-rate audio. Ours: AAC-LC at 256 kbit/s on a
+  home link and HE-AAC at 64 to 96 kbit/s away, chosen from the link's
+  measured rate and changed on the fly, encoded on the PC by Windows'
+  own Media Foundation AAC encoder (nothing to download) and decoded on
+  the X51v by `lib/aac` (HE-AAC whole via SBR, C120), SBC as the fallback
+  (the decoder of R786 step 1). Every packet carries a sequence number and
+  its first sample's time, so the X51v's receive path (`rp-bt`'s
+  `sink::Receiver`: the jitter buffer that grows and shrinks with the
+  link, the clock matching) plays the PC's stream exactly as it plays a
+  phone's. Why it wins: a quarter of SBC's bits for better sound, so a
+  café's Wi-Fi carries it, and one receive path for both sources.
 
 Why ours wins: one program to install, one pairing, one encrypted link
 that works docked, at home and anywhere with Wi-Fi; each heavy job runs
@@ -104,7 +123,7 @@ without the X51v's key.
 |---|---|---|
 | H1 | The hub's link as one session with channels (today's `RPNET` lines become one channel of it), over USB first | ADR-0028 L5's partnership (the device's random number source, its line in ADR-0028) |
 | H2 | The same session over Wi-Fi at home (LegacySync found on the LAN by name, the X51v's yes once) | H1 |
-| H3 | Spotify through the hub (spotify.md route B), after route A's Bluetooth sink | spotify.md's first slice |
+| H3 | Spotify through the hub: Soloist started by LegacySync, its sound captured per process and streamed (AAC, SBC fallback) on a channel of the session to the X51v's receive path, browsing through the Web API | H1, R786 step 3 (the receive path) |
 | H4 | Away from home: Tailscale Funnel to LegacySync's port, TLS on the X51v | R642 (TLS), H2 |
 | H5 | The browser's helper, Assist then Bridge | the browser's Tier 1 (Phase 8's NetSurf port) |
 
