@@ -231,16 +231,28 @@ impl Writer<'_> {
 }
 
 /// The specification's bit allocation over `need` (`ch` channels sharing
-/// the pool: 1 for mono and each channel of dual, 2 for stereo).
-fn allocate(need: &[[i32; SUBBANDS]; 2], ch: usize, bitpool: i32, bits: &mut [[i32; SUBBANDS]; 2]) {
-    let max = need[..ch].iter().flatten().copied().max().unwrap_or(0);
+/// the pool: 1 for mono and each channel of dual, 2 for stereo), `nsb`
+/// subbands (4 or 8: the decoder's; the encoder's are 8).
+fn allocate(
+    need: &[[i32; SUBBANDS]; 2],
+    ch: usize,
+    nsb: usize,
+    bitpool: i32,
+    bits: &mut [[i32; SUBBANDS]; 2],
+) {
+    let max = need[..ch]
+        .iter()
+        .flat_map(|r| &r[..nsb])
+        .copied()
+        .max()
+        .unwrap_or(0);
     let mut bitslice = max + 1;
     let (mut bitcount, mut slicecount) = (0, 0);
     loop {
         bitslice -= 1;
         bitcount += slicecount;
         slicecount = 0;
-        for &n in need[..ch].iter().flatten() {
+        for &n in need[..ch].iter().flat_map(|r| &r[..nsb]) {
             if n > bitslice + 1 && n < bitslice + 16 {
                 slicecount += 1;
             } else if n == bitslice + 1 {
@@ -256,7 +268,7 @@ fn allocate(need: &[[i32; SUBBANDS]; 2], ch: usize, bitpool: i32, bits: &mut [[i
         bitslice -= 1;
     }
     for c in 0..ch {
-        for sb in 0..SUBBANDS {
+        for sb in 0..nsb {
             let n = need[c][sb];
             bits[c][sb] = if n < bitslice + 2 {
                 0
@@ -267,7 +279,7 @@ fn allocate(need: &[[i32; SUBBANDS]; 2], ch: usize, bitpool: i32, bits: &mut [[i
     }
     // Leftover bits, subband by subband, the channels alternating.
     let mut i = 0;
-    while bitcount < bitpool && i < SUBBANDS * ch {
+    while bitcount < bitpool && i < nsb * ch {
         let (c, sb) = (i % ch, i / ch);
         let b = &mut bits[c][sb];
         if (2..16).contains(b) {
@@ -280,7 +292,7 @@ fn allocate(need: &[[i32; SUBBANDS]; 2], ch: usize, bitpool: i32, bits: &mut [[i
         i += 1;
     }
     let mut i = 0;
-    while bitcount < bitpool && i < SUBBANDS * ch {
+    while bitcount < bitpool && i < nsb * ch {
         let (c, sb) = (i % ch, i / ch);
         if bits[c][sb] < 16 {
             bits[c][sb] += 1;
@@ -299,17 +311,24 @@ fn scale_of(peak: i32) -> u8 {
     sf
 }
 
-/// Each subband's bit need under `alloc` (the specification's).
-fn needs(scale: &[[u8; SUBBANDS]; 2], ch: usize, alloc: Alloc) -> [[i32; SUBBANDS]; 2] {
+/// Each subband's bit need under `alloc` (the specification's), the
+/// first `offsets.len()` subbands (the encoder's 8 at 44.1 kHz:
+/// [`OFFSET8`]; the decoder's per rate and subband count).
+fn needs(
+    scale: &[[u8; SUBBANDS]; 2],
+    ch: usize,
+    alloc: Alloc,
+    offsets: &[i32],
+) -> [[i32; SUBBANDS]; 2] {
     let mut need = [[0i32; SUBBANDS]; 2];
     for c in 0..ch {
-        for k in 0..SUBBANDS {
+        for (k, &off) in offsets.iter().enumerate() {
             let sf = i32::from(scale[c][k]);
             need[c][k] = match alloc {
                 Alloc::Snr => sf,
                 Alloc::Loudness if sf == 0 => -5,
                 Alloc::Loudness => {
-                    let l = sf - OFFSET8[k];
+                    let l = sf - off;
                     if l > 0 { l / 2 } else { l }
                 }
             };
@@ -360,8 +379,9 @@ fn best_join(
         }
         let mut bits = [[0i32; SUBBANDS]; 2];
         allocate(
-            &needs(&scale, 2, cfg.alloc),
+            &needs(&scale, 2, cfg.alloc, &OFFSET8),
             2,
+            SUBBANDS,
             i32::from(cfg.bitpool),
             &mut bits,
         );
@@ -543,17 +563,17 @@ impl Encoder {
                 }
             }
         }
-        let need = needs(&scale, ch, cfg.alloc);
+        let need = needs(&scale, ch, cfg.alloc, &OFFSET8);
         let mut bits = [[0i32; SUBBANDS]; 2];
         let pool = i32::from(cfg.bitpool);
         if cfg.mode == Mode::Dual {
             let mut one = [[0i32; SUBBANDS]; 2];
             for c in 0..2 {
-                allocate(&[need[c], [0; SUBBANDS]], 1, pool, &mut one);
+                allocate(&[need[c], [0; SUBBANDS]], 1, SUBBANDS, pool, &mut one);
                 bits[c] = one[0];
             }
         } else {
-            allocate(&need, ch, pool, &mut bits);
+            allocate(&need, ch, SUBBANDS, pool, &mut bits);
         }
         out[..len].fill(0);
         let freq = 2u32; // 44.1 kHz
@@ -608,6 +628,9 @@ impl Encoder {
         Ok(len)
     }
 }
+
+mod decode;
+pub use decode::{DecodeError, Decoder, Header};
 
 #[cfg(test)]
 mod tests;

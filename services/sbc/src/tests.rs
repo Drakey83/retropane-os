@@ -291,3 +291,194 @@ fn song_for_an_outside_decoder() {
     }
     std::fs::write(outp, out).unwrap();
 }
+
+/// A stereo test signal: a tone left, a sweep right, a little noise.
+fn signal(n: usize) -> Vec<[i16; 2]> {
+    let mut s = 7u32;
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / 44_100.0;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let noise = f64::from(s % 401) - 200.0;
+            let l = 10_000.0 * (2.0 * core::f64::consts::PI * 440.0 * t).sin() + noise;
+            let f = 200.0 + 6_000.0 * t;
+            let r = 10_000.0 * (2.0 * core::f64::consts::PI * f * t).sin() + noise;
+            [l as i16, r as i16]
+        })
+        .collect()
+}
+
+/// `pcm` through the encoder at `c`, as one stream.
+fn stream_of(c: &Config, pcm: &[[i16; 2]]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    let mut out = vec![0u8; MAX_FRAME];
+    let mut stream = Vec::new();
+    for chunk in pcm.chunks_exact(c.samples()) {
+        let frame: Vec<i16> = if c.mode == Mode::Mono {
+            chunk.iter().map(|p| p[0]).collect()
+        } else {
+            chunk.iter().flat_map(|p| [p[0], p[1]]).collect()
+        };
+        let k = e.encode(c, &frame, &mut out).unwrap();
+        stream.extend_from_slice(&out[..k]);
+    }
+    stream
+}
+
+/// A stream decoded whole: interleaved PCM and the frames refused.
+fn decode_all(stream: &[u8]) -> (Vec<i16>, usize) {
+    let mut d = Decoder::new();
+    let mut out = vec![0i16; 16 * SUBBANDS * 2];
+    let (mut pcm, mut refused, mut at) = (Vec::new(), 0, 0);
+    while at < stream.len() {
+        match d.decode(&stream[at..], &mut out) {
+            Ok((h, len)) => {
+                pcm.extend_from_slice(&out[..h.samples() * h.mode.channels()]);
+                at += len;
+            }
+            Err(_) => {
+                refused += 1;
+                break;
+            }
+        }
+    }
+    (pcm, refused)
+}
+
+/// The signal-to-noise ratio of `got` against `want` after the codec's
+/// delay (found as the lag with the least error), in dB.
+fn snr_db(want: &[i16], got: &[i16], ch: usize) -> f64 {
+    let mut best = f64::MAX;
+    let mut sig = 0.0;
+    for lag in 0..400usize {
+        let (mut e, mut s) = (0.0f64, 0.0f64);
+        let n = got.len() / ch - lag - 1;
+        for i in 1_000..n.min(want.len() / ch) {
+            for c in 0..ch {
+                let w = f64::from(want[i * ch + c]);
+                let g = f64::from(got[(i + lag) * ch + c]);
+                e += (w - g) * (w - g);
+                s += w * w;
+            }
+        }
+        if e < best {
+            best = e;
+            sig = s;
+        }
+    }
+    10.0 * (sig / best.max(1.0)).log10()
+}
+
+#[test]
+fn decoded_frames_rebuild_the_signal_in_every_mode() {
+    let pcm = signal(44_100 / 2);
+    for (c, min_db) in [
+        (cfg(16, Mode::Joint, Alloc::Loudness, 53), 25.0),
+        (cfg(16, Mode::Stereo, Alloc::Snr, 53), 25.0),
+        (cfg(8, Mode::Dual, Alloc::Loudness, 32), 18.0),
+        (cfg(12, Mode::Mono, Alloc::Snr, 31), 18.0),
+        (cfg(4, Mode::Joint, Alloc::Snr, 250), 40.0),
+    ] {
+        let stream = stream_of(&c, &pcm);
+        let (got, refused) = decode_all(&stream);
+        assert_eq!(refused, 0, "{c:?}");
+        let ch = c.mode.channels();
+        let want: Vec<i16> = if ch == 1 {
+            pcm.iter().map(|p| p[0]).collect()
+        } else {
+            pcm.iter().flat_map(|p| [p[0], p[1]]).collect()
+        };
+        let db = snr_db(&want, &got, ch);
+        assert!(db >= min_db, "{c:?}: {db:.1} dB");
+    }
+}
+
+#[test]
+fn dequantizing_by_reciprocal_matches_the_division_for_every_level() {
+    for nb in 1..=16u32 {
+        let levels = (1i64 << nb) - 1;
+        for sf in 0..16u32 {
+            let shift = sf + 1 + 4;
+            let qs: Vec<i64> = if levels < 4096 {
+                (0..levels).collect()
+            } else {
+                (0..levels).step_by(97).chain([levels - 1]).collect()
+            };
+            for q in qs {
+                // the encoder's model of the decoder (quant_error)
+                let want = (((2 * q + 1) << shift) + levels / 2) / levels - (1 << shift);
+                let got = i64::from(decode::dequant_for_test(q as u32, nb, sf));
+                assert!(
+                    (got - want).abs() <= 1,
+                    "nb {nb} sf {sf} q {q}: {got} {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn damaged_frames_are_refused_whole_and_the_filter_kept() {
+    let c = cfg(16, Mode::Joint, Alloc::Loudness, 53);
+    let stream = stream_of(&c, &signal(c.samples() * 4));
+    let len = c.frame_len();
+    let mut d = Decoder::new();
+    let mut out = vec![0i16; c.samples() * 2];
+    // a scale factor's bit flipped: the CRC refuses it
+    let mut bad = stream[..len].to_vec();
+    bad[6] ^= 0x10;
+    assert_eq!(d.decode(&bad, &mut out), Err(DecodeError::Crc));
+    // cut short, no sync, a bitpool past the mode's limit, out too short
+    assert_eq!(
+        d.decode(&stream[..len - 1], &mut out),
+        Err(DecodeError::Short)
+    );
+    assert_eq!(d.decode(&[0u8; 8], &mut out), Err(DecodeError::Header));
+    let mut big = stream[..len].to_vec();
+    big[2] = 0;
+    assert_eq!(d.decode(&big, &mut out), Err(DecodeError::Header));
+    let mut small = vec![0i16; 10];
+    assert_eq!(d.decode(&stream, &mut small), Err(DecodeError::Size));
+    // a refused frame left nothing behind: the same as a fresh decoder
+    let mut fresh = Decoder::new();
+    let (mut a, mut b) = (out.clone(), out.clone());
+    d.decode(&stream, &mut a).unwrap();
+    fresh.decode(&stream, &mut b).unwrap();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn random_bytes_never_panic_the_decoder() {
+    let mut s = 1u32;
+    let mut d = Decoder::new();
+    let mut out = vec![0i16; 16 * SUBBANDS * 2];
+    for _ in 0..20_000 {
+        let mut f = [0u8; 300];
+        for b in &mut f {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            *b = s as u8;
+        }
+        f[0] = 0x9C;
+        let n = (s as usize) % 300;
+        let _ = d.decode(&f[..n], &mut out);
+    }
+}
+
+/// An outside stream decoded by ours for comparison with an outside
+/// decoder: run by hand with `RP_SBC_IN=<sbc> RP_SBC_PCM=<raw out>`
+/// (tools/sbc/decode_check.py); skipped otherwise.
+#[test]
+fn decode_for_an_outside_check() {
+    let (Ok(inp), Ok(outp)) = (std::env::var("RP_SBC_IN"), std::env::var("RP_SBC_PCM")) else {
+        return;
+    };
+    let stream = std::fs::read(inp).unwrap();
+    let (pcm, refused) = decode_all(&stream);
+    assert_eq!(refused, 0, "a frame refused");
+    let raw: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    std::fs::write(outp, raw).unwrap();
+}
