@@ -1644,7 +1644,11 @@ pub const BUDGETS: &[Budget] = &[
         // 224 -> 226 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 230,460 B measured.
-        max_load: 226 * 1024,
+        // 226 -> 227 KiB on 2026-12-15 (test image; Claude's call, the
+        // owner's delegation 2026-11-30): the graphics service plans a
+        // composed list's frame from its own tiles (K9, Calendar's drag);
+        // 231,444 B measured, 20 B over.
+        max_load: 227 * 1024,
         max_zero: 58 * 1024,
         device: OnDevice::Returns,
     },
