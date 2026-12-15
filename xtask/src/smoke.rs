@@ -179,8 +179,18 @@ mod tests {
         assert!(!grade(&format!("{GOOD}panicked at main.rs:1\n"))[3].pass);
         assert!(!grade(&format!("{GOOD}PANIC oops at main.rs:1\n"))[3].pass);
         assert!(!grade(&format!("{GOOD}FAULT DataAbort at 0x4 word 0x0 spsr 0x0\n"))[3].pass);
-        assert!(!grade(&format!("{GOOD}the card wasn't given back\nCHAIN 0x1 0x2\n"))[3].pass);
+        assert!(
+            !grade(&format!(
+                "{GOOD}the card wasn't given back\nCHAIN 0x1 0x2\n"
+            ))[3]
+                .pass
+        );
         // the load's size table naming the crash test image is no crash
-        assert!(grade(&format!("    rp-crash: 24600 B loaded (budget 26624)\n{GOOD}"))[3].pass);
+        assert!(
+            grade(&format!(
+                "    rp-crash: 24600 B loaded (budget 26624)\n{GOOD}"
+            ))[3]
+                .pass
+        );
     }
 }

@@ -97,7 +97,7 @@ check; a frame whose lists outgrow it moves them to `PARAMS` once
 scene open keeps them in `PARAMS` (`Graphics::lists_on_die(false)`).
 
 ### The frost (2026-12-04, SPB-7b)
-`FROST` (`0x79A000`, 600 KiB, RGB565 laid out as the screen): the
+`FROST` (`0x79C000` since 2026-12-15, `0x79A000` before; 600 KiB, RGB565 laid out as the screen): the
 wallpaper blurred, read under Aero glass in place of the wallpaper
 (docs/design/spb-pages.md SPB-7b). It moved the pool's start to
 `0x840000` (~7.75 MiB, from ~8.4); the pool and the frost together still
