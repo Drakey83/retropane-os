@@ -3556,6 +3556,7 @@ mod image {
             gclock,
             compare_frame,
             compose_seen,
+            compose_renders: (0, 0, 0, 0, 0),
             check_seen,
             checks,
             check_tiles,

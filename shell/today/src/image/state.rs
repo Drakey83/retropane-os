@@ -44,6 +44,9 @@ pub(super) struct Loop<'a> {
     pub(super) gclock: TickClock,
     pub(super) compare_frame: bool,
     pub(super) compose_seen: rp_today::logpace::Compose,
+    /// K9: the 3D renders seen between two "3d list" lines (the last
+    /// start seen, count, summed us, worst us, past a refresh).
+    pub(super) compose_renders: (u32, u32, u32, u32, u32),
     pub(super) check_seen: u32,
     pub(super) checks: u32,
     pub(super) check_tiles: u32,

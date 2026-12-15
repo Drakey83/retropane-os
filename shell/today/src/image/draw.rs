@@ -513,6 +513,22 @@ pub(super) fn frame_pass(
         // going by the 3D core or its reason changes, at its first
         // composed frame, and every 256 frames of either kind
         // (emu-apps requires one; `logpace::Compose`).
+        // K9: each render's time once (a new start means the last one
+        // finished), summed for the next line: the list's renders measured
+        // on the X51v at no cost a frame
+        let sts = gfx.starts();
+        if let (Some(at), Some(us)) = (sts.last_start_us, sts.last_render_us)
+            && at != ls.compose_renders.0
+        {
+            let r = &mut ls.compose_renders;
+            *r = (
+                at,
+                r.1 + 1,
+                r.2.saturating_add(us),
+                r.3.max(us),
+                r.4 + u32::from(us > 16_700),
+            );
+        }
         if let Some(st) = gfx.compose_stats()
             && ls
                 .compose_seen
@@ -521,12 +537,18 @@ pub(super) fn frame_pass(
             let t = st.tiles;
             let _ = writeln!(
                 RunLog,
-                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
+                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?}); renders since the last line {}, mean {} us, worst {} us, {} past a refresh",
                 st.frames,
                 st.rows,
                 st.skipped,
-                st.why.map(|w| w as u8)
+                st.why.map(|w| w as u8),
+                ls.compose_renders.1,
+                ls.compose_renders.2 / ls.compose_renders.1.max(1),
+                ls.compose_renders.3,
+                ls.compose_renders.4
             );
+            let at = ls.compose_renders.0;
+            ls.compose_renders = (at, 0, 0, 0, 0);
         }
         // A moving list refused for room (R559, the owner's run
         // os-0009: "scrolling ... very slow and choppy"; Contacts'
