@@ -676,12 +676,15 @@ pub(super) fn storage_job(
         && a.read.end().is_none()
         && let Some((c, start)) = slot.as_mut()
     {
+        crate::storage::PIECE.with(|p| p.0 = 1);
         pack_ahead_piece(a, c, *start, left);
         return true;
     }
+    crate::storage::PIECE.with(|p| p.0 = 2);
     if song_job(slot) {
         return true;
     }
+    crate::storage::PIECE.with(|p| p.0 = 3);
     cardlog_job(slot, left)
 }
 

@@ -63,6 +63,12 @@ static CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// card lent (the loop had taken it back).
 static STATS: rt::Global<[u32; 7]> = rt::Global::new([0; 7]);
 
+/// The piece under way (K9, proving which piece makes the loop wait): its
+/// kind (1 a program's file, 2 a song, 3 the card log; set by the job),
+/// the ticks of the loop's sleep left when it started, and the worker's
+/// estimate then.
+pub static PIECE: rt::Global<(u8, u32, u32)> = rt::Global::new((0, 0, 0));
+
 /// The worker started on `stack` (the shell's own RAM), running `job` in
 /// the loop's sleeps; the shell's threads must be on (`sound::start`).
 /// Why not, when a part is missing: the loop then reads for itself.
@@ -124,6 +130,26 @@ pub fn lent(
             s[2] = s[2].wrapping_add(1);
             s[3] = s[3].max(waited);
         });
+        // K9: a wait over 2 ms named, with what the worker knew when it
+        // started the piece
+        if waited > 13 * 2000 / 4 {
+            let (kind, left, est) = PIECE.with(|p| *p);
+            let _ = core::fmt::Write::write_fmt(
+                &mut rp_hal_x51v::devices::RunLog,
+                format_args!(
+                    "storage: the loop waited {} us for the worker's {} piece (started with {} us of the sleep left, its estimate {} us)\n",
+                    waited / 13 * 4,
+                    match kind {
+                        1 => "program",
+                        2 => "song",
+                        3 => "card log",
+                        _ => "other",
+                    },
+                    left / 13 * 4,
+                    est / 13 * 4
+                ),
+            );
+        }
     }
     match back {
         Some(c) => c,
@@ -196,6 +222,7 @@ extern "C" fn worker(_: usize) -> ! {
             }
             let t0 = rt::ticks();
             let left = until.wrapping_sub(rt::ticks());
+            PIECE.with(|p| *p = (0, left, est));
             let more = LENT
                 .with(|l| match l.as_mut() {
                     Some((slot, ahead)) => {
