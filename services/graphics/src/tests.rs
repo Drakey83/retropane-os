@@ -2930,6 +2930,15 @@ mod moving {
     /// in the focus colour), as Contacts' (R420): its app clip set back
     /// after the list, 26 letters down the right.
     fn list_with(offset: i32, odd: Option<i32>, under: bool, strip: Option<u16>) -> Frame {
+        let chrome = Cmd::Fill {
+            r: Rect::new(400, 480, 40, 40),
+            color: BLUE,
+        };
+        list_under(offset, odd, under.then_some(chrome), strip)
+    }
+
+    /// [`list_with`], with `under` drawn before the list.
+    fn list_under(offset: i32, odd: Option<i32>, under: Option<Cmd>, strip: Option<u16>) -> Frame {
         let mut f = Frame::new();
         f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
         f.set_floor_picture(true);
@@ -2938,11 +2947,8 @@ mod moving {
             r: Rect::new(0, 0, 480, 100),
             color: WHITE,
         });
-        if under {
-            f.push(Cmd::Fill {
-                r: Rect::new(400, 480, 40, 40),
-                color: BLUE,
-            });
+        if let Some(c) = under {
+            f.push(c);
         }
         f.push(Cmd::Moving { r: WIN, offset });
         for k in 0..60 {
@@ -3322,6 +3328,62 @@ mod moving {
             bad.is_empty(),
             "frames unlike the 2D path's (n, offset, held, pixels): {bad:?}; {st:?}"
         );
+    }
+
+    /// K9: Music's black glass (A2) dims the wallpaper with one
+    /// see-through fill under its list; the compose takes the list (it was
+    /// refused as covered, 20-22 fps on the X51v) and its frames are the
+    /// 2D path's on screen, frame after frame as it moves. An opaque fill,
+    /// or one over part of the area, stays the 2D path's.
+    #[test]
+    fn a_dimmed_floor_under_the_list_is_composed_as_the_2d_path_draws_it() {
+        let dim = Cmd::Fill {
+            r: Rect::new(0, 36, 480, 604),
+            color: 0x5800_0000,
+        };
+        assert_eq!(
+            compose::eligible(&list_under(0, None, Some(dim), None)).map(|e| e.2),
+            Ok(AREA)
+        );
+        for c in [
+            Cmd::Fill {
+                r: Rect::new(0, 36, 480, 604),
+                color: 0xFF00_0000,
+            },
+            Cmd::Fill {
+                r: Rect::new(0, 200, 480, 40),
+                color: 0x5800_0000,
+            },
+        ] {
+            assert_eq!(
+                compose::eligible(&list_under(0, None, Some(c), None)),
+                Err(compose::Why::Covered)
+            );
+        }
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        for (k, offset) in [0, 13, 61, -9].into_iter().enumerate() {
+            let mut f = list_under(offset, None, Some(dim), None);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {k}");
+            assert_eq!(r.g.compose_stats().unwrap().frames, k as u32 + 1);
+            let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+            for _ in 0..bands {
+                let c = r.g.check_compose(&f).expect("checked");
+                assert_eq!(c.wrong, 0, "frame {k}: {c:?}");
+            }
+            two.frame(&list_under(offset, None, Some(dim), None));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {k} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

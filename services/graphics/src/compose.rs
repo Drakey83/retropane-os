@@ -221,10 +221,12 @@ pub enum Why {
     RoomRingRows,
     /// A list layer's draw refused by the renderer.
     RoomLayer,
-    /// An app's window opening in depth holds the planes (K9, os-0037 on
-    /// the X51v: Notes' list composed on the 3D core during its opening,
-    /// the opening's frames held 334 passes by the engine, 16 fps): the
-    /// list draws by 2D until the window lands.
+    /// An app's window opening (K9, os-0037 on the X51v: Notes' list
+    /// composed on the 3D core during its opening, the opening's frames
+    /// held 334 passes by the engine, 16 fps; refused in depth alone, the
+    /// list's ring still built in the opening's first frames, 736 rows, and
+    /// the list apps still opened at 22-25 fps against 34-43 for the rest):
+    /// the list draws by 2D until the window lands.
     Depth,
 }
 
@@ -370,11 +372,17 @@ pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
         return Err(Why::Floor);
     }
     let mut clip = NO_CLIP;
+    let mut dimmed = false;
     for c in frame.cmds() {
         match *c {
             // The list and its overlay: composed.
             Cmd::Moving { .. } => break,
             Cmd::Clip { r } => clip = r,
+            // One see-through fill over the whole area under the list: a
+            // dim, laid on the list's bare pixels ([`dim_under`])
+            Cmd::Fill { r, color } if !dimmed && dim_of(r, color, clip, area).is_some() => {
+                dimmed = true;
+            }
             _ => {
                 if !c.bounds(frame).intersect(&clip).intersect(&area).is_empty() {
                     return Err(Why::Covered);
@@ -496,6 +504,50 @@ type RowOf<'a> = &'a dyn Fn(usize) -> Option<u16>;
 /// screen's rows from `y0`) by the CPU renderer: the rows' own pixels; or,
 /// with `over` (its box on the screen), its overlay alone (R420).
 #[inline(never)]
+/// `color` (ARGB) when a fill of it over `r` covers the whole `area`
+/// inside `clip` and is see-through (neither clear nor opaque): a dim.
+fn dim_of(r: Rect, color: u32, clip: Rect, area: Rect) -> Option<u32> {
+    let a = color >> 24;
+    (a > 0 && a < 0xFF && r.intersect(&clip).intersect(&area) == area).then_some(color)
+}
+
+/// K9 (os-0037 on the X51v: Music's Songs list refused as covered, its
+/// drags 20-22 fps, ~19 ms of 2D engine and ~22 ms of CPU a frame): the
+/// see-through fill under the list over its whole area (Music's black
+/// glass, A2: the wallpaper dimmed), 0 if none. The 2D path blends a
+/// see-through fill in a window over the window's floor picture, not over
+/// what was drawn before it: the dim shows only where the list draws
+/// nothing; its rows' see-through pixels lie over the floor undimmed. So
+/// the compose lays the dim on the strip's bare pixels alone
+/// ([`lay_dim`]) and keeps the floor's copy as it is: the same pixels,
+/// the rows still the floor's to move over (cached in the ring).
+#[must_use]
+pub fn dim_under(frame: &Frame, area: Rect) -> u32 {
+    let mut clip = NO_CLIP;
+    for c in frame.cmds() {
+        match *c {
+            Cmd::Moving { .. } => break,
+            Cmd::Clip { r } => clip = r,
+            Cmd::Fill { r, color } => {
+                if let Some(d) = dim_of(r, color, clip, area) {
+                    return d;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+/// The strip's bare pixels (clear) given `dim` (0: none).
+fn lay_dim(strip: &mut [u32], dim: u32) {
+    if dim != 0 {
+        for p in strip.iter_mut().filter(|p| **p >> 24 == 0) {
+            *p = dim;
+        }
+    }
+}
+
 fn draw_strip(
     strip: &mut [u32],
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
@@ -932,6 +984,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         let (floor, lit) = self.floor_of(frame)?;
         let floor = floor.0;
+        let dim = dim_under(frame, area);
         // Under the list's Aero panels the lit backdrop, as composed
         // (R536).
         let mut pieces = [Piece::default(); LITS];
@@ -983,6 +1036,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         for ty in first..last {
             let y0 = u32::from(area.y + 16 * ty);
             draw_strip(&mut w[..STRIP], pics, frame, y0, None).ok()?;
+            lay_dim(&mut w[..STRIP], dim);
             for tx in 0..cols {
                 let mut off = 0u8;
                 let mut sample = (0, 0);
@@ -1160,7 +1214,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.layer().is_some() || self.layer_due() {
             return Err(Why::Layer);
         }
-        if self.two_d.depth_busy() {
+        if self.two_d.depth_busy() || self.opening {
             return Err(Why::Depth);
         }
         let (floor, lit_at) = self.floor_of(frame).ok_or(Why::Floor)?;
@@ -1442,8 +1496,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let (ax, cols) = (usize::from(area.x), usize::from(area.w) / 8);
         let _ = content_keys(frame, c0, &mut w[NOW..NOW + 2 * n]);
         let ring_row = |i: usize| (c0 + i as i32).rem_euclid(RING as i32) as usize;
-        // Content keys are never 0 (0: nothing held): the low bit set.
-        let fresh = |w: &[u32], i: usize| key_at(&w[NOW..], i) | 1;
+        // Content keys are never 0 (0: nothing held): the low bit set; a
+        // dim in each (a new dim draws the rows again).
+        let dim = dim_under(frame, area);
+        let salt = u64::from(dim).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
         let mut drawn = 0;
         let mut i = 0;
         while i < n {
@@ -1459,6 +1516,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let rows = i - start;
             let y0 = u32::from(area.y) + start as u32;
             draw_strip(&mut w[..MAX_W * rows], pics, frame, y0, None)?;
+            lay_dim(&mut w[..MAX_W * rows], dim);
             for j in 0..rows {
                 let m = classes(&w[j * MAX_W + ax..j * MAX_W + ax + 8 * cols]);
                 let t = ring_row(start + j);

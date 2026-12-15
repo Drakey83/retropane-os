@@ -954,6 +954,11 @@ mod image {
     static FROZEN_CARD: rt::Global<(Option<(u32, u32, bool)>, bool, u32)> =
         rt::Global::new((None, false, 256));
 
+    /// K10 (os-0037's paging run on the X51v: pictures frozen and put back,
+    /// the card tier never set up, no line said why): the idle passes that
+    /// reached the tier, and those with nothing frozen, for the run log.
+    pub(crate) static FROZEN_IDLE: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
     /// A step's target time on the card (ms): a touch landing in it waits
     /// at most this.
     const FROZEN_STEP_MS: u32 = 8;
@@ -1013,15 +1018,24 @@ mod image {
         z: &rp_draw::frozen::Frozen<'_>,
     ) {
         let (place, tried, rate) = FROZEN_CARD.with(|f| *f);
+        FROZEN_IDLE.with(|c| {
+            c.0 = c.0.wrapping_add(1);
+            c.1 = c.1.wrapping_add(u32::from(z.is_empty()));
+        });
         if place.is_none() {
             if tried || z.is_empty() {
                 return;
             }
-            FROZEN_CARD.with(|f| f.1 = true);
             let cf_ok = !CF_SWAP_SLOW.with(|s| *s);
             if cf_ok && cf.is_none() {
                 *cf = take_cf_card();
             }
+            // (no card at all this pass, the SD one lent or not taken yet:
+            // tried again next pass, never given up on silently)
+            if card.is_none() && cf.as_ref().filter(|_| cf_ok).is_none() {
+                return;
+            }
+            FROZEN_CARD.with(|f| f.1 = true);
             let mut scratch = [0u8; BLOCK];
             let t0 = rt::ticks();
             let (found, on, on_cf) = match (cf.as_mut().filter(|_| cf_ok), card.as_mut()) {
@@ -1708,10 +1722,12 @@ mod image {
                 let (cc, cr, cb, cw) = shell.frozen().map_or((0, 0, 0, 0), |z| z.card_counts.get());
                 let _ = writeln!(
                     RunLog,
-                    "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held; the card tier: {cc} copied, {cr} released, {cb} read back, {} KiB written)",
+                    "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held; the card tier: {cc} copied, {cr} released, {cb} read back, {} KiB written; its idle passes {}, {} with nothing frozen)",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
                     shell.warm_count(),
-                    cw / 1024
+                    cw / 1024,
+                    FROZEN_IDLE.with(|c| c.0),
+                    FROZEN_IDLE.with(|c| c.1)
                 );
                 true
             }

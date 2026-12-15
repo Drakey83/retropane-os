@@ -505,6 +505,9 @@ pub struct Graphics<'a, R, M> {
     clients: [ClientRec; CLIENTS],
     job: Job,
     copy_stalls: u32,
+    /// K9: an app's window opening (the shell says so each frame): the
+    /// moving list's 3D compose waits until it lands ([`compose::Why::Depth`]).
+    pub(crate) opening: bool,
     /// R20: the scene's recent render times.
     sched: Schedule,
     /// R20: recent copy times between the screens, per whole screen.
@@ -571,6 +574,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             clients: [ClientRec::default(); CLIENTS],
             job: Job::None,
             copy_stalls: 0,
+            opening: false,
             sched: Schedule::new(),
             copies: Schedule::new(),
             steady: false,
@@ -739,6 +743,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     #[must_use]
     pub fn copy_times(&self) -> Option<(u32, u32)> {
         self.copies.band()
+    }
+
+    /// K9: whether an app's window is opening (the shell's
+    /// `opening_app`, said before each frame): the moving list's 3D
+    /// compose waits until it lands.
+    pub fn set_opening(&mut self, on: bool) {
+        self.opening = on;
     }
 
     /// The band of render times the next 3D frame is planned for, us

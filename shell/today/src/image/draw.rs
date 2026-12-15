@@ -472,6 +472,7 @@ pub(super) fn frame_pass(
         } else {
             None
         };
+        gfx.set_opening(shell.opening_app());
         let drew = ls.z_compositor.run(|| match (*commit, pc) {
             (Some((layer, aside, _)), Some(pc)) => {
                 let r = gfx.frame_commit(pc, frame, layer, aside, &mut ls.gclock);
