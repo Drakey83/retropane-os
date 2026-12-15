@@ -1261,11 +1261,24 @@ pub fn check_in_every_ms() -> u32 {
 /// plus [`WATCHDOG_MARGIN_MS`], keeping the soft limit first. The one way
 /// images check in (2026-10-13: images feeding the watchdog only as long as
 /// the run limit let it win the race, and an idle image reset the device).
+#[track_caller]
 pub fn check_in() {
     // The stack's guard (C27): an overflow stops here with its name, before
     // what it overwrote below the stack is used.
     if !stack_guard_intact() {
         panic!("stack overflow: the guard words at the SVC stack's bottom were written");
+    }
+    // A main loop stuck in a wait that checks in: neither deadline fires
+    // (each check-in starts them again), so the run is stopped here,
+    // its place named (the caller's, `track_caller`), and it returns to
+    // the loader with its log.
+    let (t, limit) = LOOP_WATCH.with(|w| *w);
+    if limit != 0 && ticks().wrapping_sub(t) > limit {
+        LOOP_WATCH.with(|w| w.1 = 0);
+        panic!(
+            "the main loop made no pass in {} s: stuck in a wait that checks in",
+            limit / TICK_HZ
+        );
     }
     // SAFETY: as in `on_check_in`.
     if let Some(f) = unsafe { core::ptr::addr_of!(CHECK_IN_HOOK).read() } {
@@ -1279,6 +1292,25 @@ pub fn check_in() {
             .saturating_add(WATCHDOG_MARGIN_MS);
         wd.feed(ms.saturating_mul(TICK_HZ / 1000));
     }
+}
+
+/// The main loop's last pass (ticks) and how long it may go without one
+/// (ticks; 0: not watched). The X51v's unattended run os-0037-paging-3
+/// (2026-12-15) never came back: a loop stuck in a wait that checks in
+/// keeps both deadlines fed, so nothing ended it and its log stayed on the
+/// card until the owner's reset.
+static LOOP_WATCH: Global<(u32, u32)> = Global::new((0, 0));
+
+/// A main loop's pass: [`check_in`] stops the run (returning to the
+/// loader with its place named) once `limit_ms` pass with no other.
+pub fn loop_pass(limit_ms: u32) {
+    LOOP_WATCH.with(|w| *w = (ticks(), limit_ms.saturating_mul(TICK_HZ / 1000)));
+}
+
+/// The loop's watch off until its next [`loop_pass`] (a game runs in its
+/// place, checking in the while).
+pub fn loop_watch_off() {
+    LOOP_WATCH.with(|w| w.1 = 0);
 }
 
 /// Checks in with the soft watchdog: the run limit starts again from now

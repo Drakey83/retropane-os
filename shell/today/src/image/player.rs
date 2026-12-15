@@ -70,7 +70,8 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
         .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming)
         && rt::ticks().wrapping_sub(t0) < 400 * 3250
     {
-        let ms = rt::ticks() / 3250;
+        // (the loop's clock, as every other call the service sees: K1)
+        let ms = music_ms();
         b.svc.poll(
             port,
             &mut b.scratch[at..],
@@ -1277,6 +1278,25 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
     part_ticks / 2
 }
 
+/// K1 (the owner's first priority, R765 "the bt music keeps cutting in
+/// and out"): the clock the headset stream is paced and its radio timed
+/// by, for the loop and the sound thread alike. The loop's own `now_ms`
+/// (from 0 at its start) and the thread's `ticks() / TICKS_MS` (from the
+/// image's timer, back to 0 every 22 minutes) differed by seconds, so
+/// each hand-over of the stream between them read as a stall: the pace
+/// started its count again (a lead's burst, then a gap), and the radio's
+/// timers saw time jump. The loop sets it each pass from its own clock
+/// (its ms and the tick that ms began at); the thread reads it forward
+/// from there while the loop is away (held seconds at most, far inside
+/// the timer's 22 minutes).
+pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
+/// Now on [`MUSIC_CLOCK`] (ms).
+pub(super) fn music_ms() -> u32 {
+    let (ms, t) = MUSIC_CLOCK.with(|c| *c);
+    ms.wrapping_add(rt::ticks().wrapping_sub(t) / TICKS_MS)
+}
+
 /// R779 M1b-3: the sound thread's look at the headset: when the loop
 /// has left it half its lead (75-150 ms of sound) unfed, the radio's
 /// answers read (its sends' credits come back in them; what they ask of
@@ -1295,7 +1315,8 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     if m.song.is_none() || m.paused || m.keep_speaker || b.hs.is_some() || !hs_up(b) {
         return IDLE;
     }
-    let now = rt::ticks() / TICKS_MS;
+    // (the loop's clock, carried forward: one clock for the stream)
+    let now = music_ms();
     let lead = music_lead(b);
     let mut owed = pace.owed(now);
     if owed < lead / 2 {
@@ -1334,7 +1355,7 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     let g = if m.absolute {
         32_767
     } else {
-        i32::from(rp_audio::level_gain_q15(m.volume))
+        i32::from(rp_audio::level_gain_q15(out_level(m.volume)))
     };
     let mut tries = 0u8;
     read(b, &mut port);
@@ -1450,12 +1471,12 @@ pub(super) fn music_speaker_in(
     let part_len = ring.len() / SPK_PARTS;
     // the volume (R764) in the codec: 1 dB steps at zero crossings, no
     // CPU a sample
-    if m.spk.is_some() && a.level() != m.volume {
-        let _ = a.set_level(m.volume);
+    if m.spk.is_some() && a.level() != out_level(m.volume) {
+        let _ = a.set_level(out_level(m.volume));
     }
     match m.spk {
         None => {
-            let _ = a.set_level(m.volume);
+            let _ = a.set_level(out_level(m.volume));
             if a.up().is_err() {
                 m.stop("stopped: the speaker didn't come up");
                 return;
@@ -1614,7 +1635,7 @@ pub(super) fn music_pass_in(
     // absolute volume) the stream goes at full scale and the headset
     // makes it soft (the encoder's bits all kept), else scaled here on
     // the codec's taper; its own wheel turned moves the OS's volume
-    let absolute = b.svc.sink_volume(port, m.volume.min(100) as u8);
+    let absolute = b.svc.sink_volume(port, out_level(m.volume).min(100) as u8);
     if let Some(v) = b.svc.headset_turned() {
         m.volume = u32::from(v);
         let _ = writeln!(
@@ -1633,7 +1654,7 @@ pub(super) fn music_pass_in(
     let g = if absolute {
         32_767
     } else {
-        i32::from(rp_audio::level_gain_q15(m.volume))
+        i32::from(rp_audio::level_gain_q15(out_level(m.volume)))
     };
     let mut owed = pace.owed(now);
     while owed >= 128 && b.svc.can_play() {

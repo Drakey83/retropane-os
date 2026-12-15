@@ -520,6 +520,8 @@ pub(super) fn act_pass(
                         c.settle_sent();
                     }
                     let handed_len = sound::bt(|bt| bt.map_or(0, |b| hs_to_game(b, &mut handed)));
+                    // (the game checks in in the loop's place: R796)
+                    rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
                         image: if lent {
                             rp_kernel_os::GameImage::Lent(len)

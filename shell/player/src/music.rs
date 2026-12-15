@@ -2430,9 +2430,14 @@ impl Pace {
         let due = ms * u64::from(self.rate) / 1000 + u64::from(self.lead);
         let owed = due.saturating_sub(self.sent);
         if owed > u64::from(self.rate + self.lead) {
-            let ms =
-                owed.saturating_sub(u64::from(self.lead)) / u64::from((self.rate / 1000).max(1));
-            self.dropped_ms = self.dropped_ms.max(u32::try_from(ms).unwrap_or(u32::MAX));
+            // (a clock that went backwards, `now` before `start`, wraps
+            // to ~49 days: not a stall; the headset check's first run
+            // read 4,294,967,295 ms)
+            if now.wrapping_sub(self.start) < 1 << 31 {
+                let ms = owed.saturating_sub(u64::from(self.lead))
+                    / u64::from((self.rate / 1000).max(1));
+                self.dropped_ms = self.dropped_ms.max(u32::try_from(ms).unwrap_or(u32::MAX));
+            }
             self.start = now;
             self.sent = 0;
             return self.lead;
@@ -2487,6 +2492,10 @@ mod tests {
         q.sent(n);
         assert_eq!(q.behind_ms(2_001), 0);
         assert_eq!(q.take_stall_ms(), 1_904);
+        // a clock that went backwards is no stall
+        let mut r = Pace::new(44_100, 4_410, 5_000);
+        assert_eq!(r.owed(4_000), 4_410);
+        assert_eq!(r.take_stall_ms(), 0);
     }
 
     /// A player on the heap: several held by value in one test's frame,

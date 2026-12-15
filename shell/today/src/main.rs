@@ -492,12 +492,32 @@ mod image {
     /// owner's test level, 5% of full amplitude (the codec's taper: level 22
     /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
     /// at 5%); his own builds at 70.
-    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
+    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() || UNATTENDED {
         22
     } else {
         70
     };
     const CHIME_AMPLITUDE: u16 = 12_000;
+    /// A build that runs unattended (a replay, the paging, look or sound
+    /// test): every sound it makes is held at the owner's test level, the
+    /// music's and the headset's included, whatever the saved volume or a
+    /// tap on the volume says. 2026-12-15: the motion replay tapped into
+    /// Music and played the owner's songs at his own level on the dock;
+    /// his rule since 2026-11-23 is every test at 5%.
+    const UNATTENDED: bool = REPLAY || PAGING_TEST || LOOK_CHECK || SOUND_TEST;
+    /// The level an unattended build holds every sound under (0-100, the
+    /// codec's audio taper, the music's scale): 22 is 4.8% of full
+    /// amplitude, the owner's 5% (`xashkit::TEST_LEVEL`, [`CHIME_LEVEL`];
+    /// level 5 is -49 dB, silent: his "i said 5% not 0%", 2026-11-23).
+    const UNATTENDED_LEVEL: u32 = 22;
+    /// `v` as an unattended build may play it ([`UNATTENDED`]).
+    pub(crate) const fn out_level(v: u32) -> u32 {
+        if UNATTENDED && v > UNATTENDED_LEVEL {
+            UNATTENDED_LEVEL
+        } else {
+            v
+        }
+    }
     /// The speaker's ring: the reminder's chime and the music. R769 (the
     /// owner, kit os-0029: the speaker "skipped ... alot" where Windows
     /// Mobile plays the file clean): 128 KB, 743 ms at 44.1 kHz, in
@@ -3702,6 +3722,13 @@ mod image {
             ls.last_ticks = t;
             now_ms += u64::from(ls.sub_ms / TICKS_MS);
             ls.sub_ms %= TICKS_MS;
+            // K1: the headset stream's clock, the loop's, for the sound
+            // thread to read forward while the loop is away
+            MUSIC_CLOCK.with(|c| *c = (now_ms as u32, t.wrapping_sub(ls.sub_ms)));
+            // R796: a pass at least every 60 s, or the run stops where it
+            // waits and comes back with its log (a hang had kept the
+            // X51v's run on the card until the owner's reset)
+            rt::loop_pass(60_000);
 
             // A frame the engine finished goes on the screen; the latency
             // counts to then (the flip), not to the end of queueing. First
