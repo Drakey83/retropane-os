@@ -413,7 +413,11 @@ fn weather_of(sky: rp_weather::Sky) -> Weather {
 
 impl Shell {
     /// Whether the sky moves now: on the Today screen, nothing over it, a
-    /// real forecast (or the previews' word, [`Shell::preview_sky`]).
+    /// real forecast (or the previews' word, [`Shell::preview_sky`]). Not
+    /// under the carousel (K9, os-0033 on the X51v: the sky stepped ~23
+    /// times a second under the ring, hidden, its 2D work on the same local
+    /// memory as the ring's 3D render, 34-42 ms a frame; the ring took
+    /// Today's face as it opened and draws Today whole as it closes).
     #[must_use]
     pub fn sky_live(&self) -> bool {
         LIVING_SKY
@@ -422,6 +426,7 @@ impl Shell {
             && self.screen == Screen::Today
             && !self.bare
             && self.align.is_none()
+            && self.carousel.is_none()
             && (self.kept_for.is_some() || self.sky_forced || self.sky_test > 0)
     }
 

@@ -9815,3 +9815,28 @@ fn a_press_predicts_exactly_the_program_its_release_opens() {
     }
     assert!(opened >= 6, "only {opened} targets opened programs");
 }
+
+#[test]
+fn the_living_sky_holds_still_under_the_carousel() {
+    // K9 (os-0033 on the X51v): the sky stepped under the ring, hidden,
+    // its 2D work beside the ring's 3D render on the same local memory.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.preview_sky(true);
+    let mut t = 10_000;
+    s.tick(t);
+    assert!(s.sky_live(), "the sky moves on Today");
+    s.input(Input::PenDown { x: 400, y: 300 });
+    for k in 1..=20u16 {
+        t += 10;
+        s.tick(t);
+        s.input(Input::PenMove {
+            x: 400 - 10 * k,
+            y: 302,
+        });
+    }
+    s.input(Input::PenUp { x: 200, y: 302 });
+    assert!(s.carousel_view().is_some(), "the ring is up");
+    assert!(!s.sky_live(), "nothing to move under the ring");
+    assert_eq!(s.sky_due_in(t), None, "no wake for it either");
+}
