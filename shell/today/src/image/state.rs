@@ -171,6 +171,8 @@ pub(super) struct Loop<'a> {
     pub(super) burst_down: u32,
     pub(super) burst_moves: u32,
     pub(super) burst_held: [u32; 4],
+    /// K9: the engine-held passes by the job holding them (`job_kind`)
+    pub(super) burst_jobs: [u16; 9],
     pub(super) backdrop_shown: Option<rp_weather::maplayers::Look>,
     pub(super) burst_bg_px: u64,
     pub(super) burst_rows: u32,

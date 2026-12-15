@@ -769,6 +769,7 @@ pub(super) fn frame_pass(
                 // ended are this one's start)
                 ls.burst_moves = u32::from(pen_down);
                 ls.burst_held = [0; 4];
+                ls.burst_jobs = [0; 9];
                 *burst_cpu = Latency::new();
                 *ls.burst_engine = Latency::new();
                 *ls.burst_period = Latency::new();
@@ -947,6 +948,7 @@ pub(super) fn burst_log(
                 cost: [per(0), per(1), per(2)],
                 moves: u64::from(ls.burst_moves),
                 held: ls.burst_held,
+                jobs: ls.burst_jobs,
                 per_med: u64::from(per_med),
                 per_worst: u64::from(per_worst),
                 cpu: [u64::from(cpu_med), u64::from(cpu_worst)],

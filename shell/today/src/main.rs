@@ -293,6 +293,9 @@ mod image {
         moves: u64,
         /// The passes a wanted frame was held: engine, aside, backdrop, reveal.
         held: [u32; 4],
+        /// K9: the engine's passes by job (2D, flip, armed, 3D, aside,
+        /// copy, commit, compose; index 0 unused)
+        jobs: [u16; 9],
         per_med: u64,
         per_worst: u64,
         cpu: [u64; 2],
@@ -316,7 +319,7 @@ mod image {
         };
         let _ = writeln!(
             RunLog,
-            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal",
+            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal (the engine's: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
             m.first,
             m.cost[0],
             m.cost[1],
@@ -325,7 +328,15 @@ mod image {
             m.held[0],
             m.held[1],
             m.held[2],
-            m.held[3]
+            m.held[3],
+            m.jobs[1],
+            m.jobs[2],
+            m.jobs[3],
+            m.jobs[4],
+            m.jobs[5],
+            m.jobs[6],
+            m.jobs[7],
+            m.jobs[8]
         );
         let _ = writeln!(
             RunLog,
@@ -3386,6 +3397,7 @@ mod image {
         // and nothing said which hold it was.
         let burst_moves = 0u32;
         let burst_held = [0u32; 4];
+        let burst_jobs = [0u16; 9];
         // What is under the Weather app's page: the wallpaper (None) or the
         // radar map (Some(ink)).
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
@@ -3670,6 +3682,7 @@ mod image {
             burst_down,
             burst_moves,
             burst_held,
+            burst_jobs,
             backdrop_shown,
             burst_bg_px,
             burst_rows,
@@ -4988,6 +5001,8 @@ mod image {
                 let k = if ls.revealing && commit.is_none() {
                     Some(3)
                 } else if gfx.busy() {
+                    let j = usize::from(gfx.job_kind()).min(8);
+                    ls.burst_jobs[j] = ls.burst_jobs[j].saturating_add(1);
                     Some(0)
                 } else if gfx.aside_held() {
                     Some(1)

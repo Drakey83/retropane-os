@@ -732,6 +732,24 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.job != Job::None
     }
 
+    /// What the engine is busy with, for the run log's held frames (K9):
+    /// 0 none, 1 a 2D frame, 2 its flip, 3 the 3D area armed, 4 a 3D
+    /// frame, 5 aside, 6 a copy, 7 a commit, 8 the compose.
+    #[must_use]
+    pub const fn job_kind(&self) -> u8 {
+        match self.job {
+            Job::None => 0,
+            Job::TwoD => 1,
+            Job::Flip { .. } => 2,
+            Job::Armed { .. } => 3,
+            Job::ThreeD => 4,
+            Job::Aside { .. } => 5,
+            Job::Copy { .. } | Job::Copy2d { .. } => 6,
+            Job::Commit { .. } => 7,
+            Job::Compose { .. } => 8,
+        }
+    }
+
     /// How the 3D frames started so far (R20).
     #[must_use]
     pub const fn starts(&self) -> Starts {
