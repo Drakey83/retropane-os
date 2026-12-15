@@ -71,7 +71,10 @@ pub fn today_look(root: &Path) -> Result<(), String> {
 /// the image returns cleanly; the log is kept for `motion` and
 /// `smoke-grade`.
 pub fn today_motion_replay(root: &Path) -> Result<(), String> {
-    let out = crate::lookcheck::MOTION_RECORDING;
+    // its own file: the X51v's (`motion-replay`, MOTION_RECORDING) is made
+    // from the owner's saved settings, and overwriting it sent the next
+    // device run's taps to Calendar instead of Weather (os-0037-paging-5)
+    let out = "target/motion-taps-emu.txt";
     crate::lookcheck::motion_recording(root, None, out)?;
     let envs = [
         ("RP_TODAY_REPLAY", "1"),
