@@ -100,6 +100,11 @@ pub(super) fn leave_pass(
     before: &Snapshot,
 ) {
     if back {
+        // R795: the card log's last sector programmed before the way out
+        // writes the card (the recording, the loader's own card log)
+        if let Some((c, _)) = card.as_mut() {
+            c.settle_sent();
+        }
         // A recording still running saved first (R561: the owner's
         // run os-0009 left by Start > Back to loader with one
         // running, and it was lost): every way out finishes it,

@@ -394,6 +394,42 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         3_000,
     );
     s.expect(Screen::Today, "back from Music")?;
+    // M5 and K10 (the owner, 2026-12-15: "what about multitasking,
+    // paging"): every program Start opens, twice round. The first round
+    // loads each and leaves it warm or frozen; the second opens each from
+    // warm (M5's proof, the switch logged), and enough of them overflow
+    // the frozen store so pictures go to the card and come back (K10's
+    // proof, the log's "frozen:" lines). Each opening is the device's: the
+    // model stays on Today, so the back tap goes into the recording only.
+    let back = s.shell.rect_of(Target::Back);
+    let rows: Vec<(u8, String)> = (0..Shell::menu_entries(true, false))
+        .map(|i| (i, s.shell.menu_label(i).to_string()))
+        .filter(|(_, l)| rp_today::program::PROGRAMS.iter().any(|(n, _)| n == l))
+        .collect();
+    if rows.len() < 4 {
+        return Err(format!(
+            "motion-replay: Start opens only {} programs",
+            rows.len()
+        ));
+    }
+    for round in ["first", "warm"] {
+        for (i, label) in &rows {
+            s.tap(Target::Start, 2_500);
+            if !matches!(s.tap(Target::Menu(*i), 5_000), Action::OpenProgram(_)) {
+                return Err(format!(
+                    "motion-replay: Start's {label} didn't ask for its program"
+                ));
+            }
+            s.record_drag(
+                (back.x + back.w / 2, back.y + back.h / 2),
+                (back.x + back.w / 2, back.y + back.h / 2),
+                0,
+                3_000,
+            );
+            s.expect(Screen::Today, "back from a program")?;
+            said.push(format!("{label} opened ({round} round) and back"));
+        }
+    }
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {

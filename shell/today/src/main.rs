@@ -761,14 +761,23 @@ mod image {
         Cf(CfDisk),
     }
 
+    /// R795 (M2): a card log sector sent to the SD card and maybe still
+    /// programming. While it is, nothing but a poll may reach the card, so
+    /// every read and write through [`Card`] settles it first; the storage
+    /// worker polls instead and gives its sleep back. One SD card, so one
+    /// flag.
+    static SENT: rt::Global<bool> = rt::Global::new(false);
+
     impl rp_hal_api::BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            self.settle_sent();
             match self {
                 Self::Sd(c) => c.read_blocks(lba, buf),
                 Self::Cf(c) => c.read_blocks(lba, buf),
             }
         }
         fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            self.settle_sent();
             match self {
                 Self::Sd(c) => c.write_blocks(lba, buf),
                 Self::Cf(c) => c.write_blocks(lba, buf),
@@ -777,6 +786,44 @@ mod image {
     }
 
     impl Card {
+        /// R795: the sector the card log sent, programmed before anything
+        /// else reaches the card (a wait only when one is still pending).
+        #[inline(never)]
+        pub(crate) fn settle_sent(&mut self) {
+            if let Self::Sd(c) = self
+                && SENT.with(|s| core::mem::take(s))
+            {
+                let _ = c.settle();
+            }
+        }
+        /// R795: whether the card is free for a card log sector now: none
+        /// pending, or the pending one programmed (a poll, never a wait).
+        pub(crate) fn log_ready(&mut self) -> bool {
+            match self {
+                Self::Sd(c) if SENT.with(|s| *s) => {
+                    let done = c.programmed().unwrap_or(true);
+                    if done {
+                        SENT.with(|s| *s = false);
+                    }
+                    done
+                }
+                _ => true,
+            }
+        }
+        /// R795: a card log sector to the SD card, its programming not
+        /// waited for ([`log_ready`](Self::log_ready) before the next); the
+        /// CF card's written as before.
+        pub(crate) fn send_log(&mut self, lba: u32, sector: &[u8; BLOCK]) -> bool {
+            self.settle_sent();
+            match self {
+                Self::Sd(c) => {
+                    let ok = c.send(lba, sector).is_ok();
+                    SENT.with(|s| *s = ok);
+                    ok
+                }
+                Self::Cf(c) => rp_hal_api::BlockDevice::write_blocks(c, lba, sector).is_ok(),
+            }
+        }
         /// The SD card's identity (`None`: the CF card).
         fn sd_identity(&self) -> Option<Identity> {
             match self {

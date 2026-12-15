@@ -747,7 +747,8 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
                 Card::Sd(_) => rp_hal_x51v::cardlog::SD,
                 Card::Cf(_) => rp_hal_x51v::cardlog::CF,
             };
-            unit == mine && rp_hal_api::BlockDevice::write_blocks(self.0, lba, sector).is_ok()
+            // R795: sent, its programming polled before the next piece
+            unit == mine && self.0.send_log(lba, sector)
         }
     }
     let unit = match c {
@@ -757,7 +758,14 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     // sized by what a sector took lately (`log_sectors`: half the time
     // left; none without the time for one; os-0035: at a fixed 4 ms, 49
     // writes ran 14 ms past the loop's wake on average)
-    let sectors = rp_today::program::log_sectors(left, LOG_COST.with(|c| *c));
+    // R795 (M2): the card still programming the last sector: the sleep
+    // given back, never waited in (os-0035's fifth motion run: every one
+    // of the loop's storage waits was this wait); one sector a piece, each
+    // sent and left to program
+    if !c.log_ready() {
+        return false;
+    }
+    let sectors = rp_today::program::log_sectors(left, LOG_COST.with(|c| *c)).min(1);
     if sectors == 0 {
         return false;
     }

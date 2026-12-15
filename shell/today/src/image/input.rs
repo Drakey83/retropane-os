@@ -514,6 +514,11 @@ pub(super) fn act_pass(
                     if !crate::storage::park() {
                         let _ = writeln!(RunLog, "storage: its worker didn't park before the game");
                     }
+                    // R795: the card log's last sector programmed before the
+                    // game's own card driver reaches the card
+                    if let Some((c, _)) = card.as_mut() {
+                        c.settle_sent();
+                    }
                     let handed_len = sound::bt(|bt| bt.map_or(0, |b| hs_to_game(b, &mut handed)));
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
                         image: if lent {
