@@ -126,14 +126,17 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     };
     let started = std::time::Instant::now();
     let mut last = std::time::Instant::now();
-    // R782: a run whose bot makes no progress ends itself with its lines
-    // and tail (the owner's run of 2026-12-14 sat 6 hours in c2a5d, a
-    // core busy, and the stop lost its log): progress is a new save (the
-    // engine autosaves at every level change)
-    let saves = bvalve.join("save");
-    let mut progress = std::time::Instant::now();
-    let mut newest = newest_in(&saves);
-    let limit = stall_limit();
+    // R782: the bot writes each line to the live log as it plays
+    // (RP_BOT_LOG, set by the command that runs this); a run whose bot
+    // writes nothing new for the limit ends here, its lines already safe
+    // in that file (the owner's run of 2026-12-14 sat 6 hours in c2a5d and
+    // the stop lost its log; the play hands a bot run no frames, so the
+    // watch is a thread of its own)
+    if let Some(live) = std::env::var_os("RP_BOT_LOG") {
+        let live = std::path::PathBuf::from(live);
+        let limit = stall_limit();
+        std::thread::spawn(move || watch_live(&live, limit));
+    }
     let played = game::play(&play, &mut |n, _rgb| {
         if last.elapsed().as_secs() >= 30 {
             last = std::time::Instant::now();
@@ -141,17 +144,6 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
                 "    hl-bot: {n} frames ({:.0} s of play)",
                 f64::from(n) / 30.0
             );
-            let now = newest_in(&saves);
-            if now > newest {
-                newest = now;
-                progress = std::time::Instant::now();
-            } else if progress.elapsed() >= limit {
-                eprintln!(
-                    "    hl-bot: no new level for {} s of real time: the bot is stuck, the run ends with its lines",
-                    limit.as_secs()
-                );
-                return false;
-            }
         }
         true
     })?;
@@ -183,7 +175,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     Ok(out)
 }
 
-/// How long a run may go without a new level (`RP_HLBOT_STALL_S`, default
+/// How long the bot may write nothing (`RP_HLBOT_STALL_S`, default
 /// 10 minutes of real time: the owner, 2026-12-14, "a time limit 6 hours
 /// is rediculous"; the slowest map so far took 13 at low priority).
 fn stall_limit() -> std::time::Duration {
@@ -195,15 +187,26 @@ fn stall_limit() -> std::time::Duration {
     )
 }
 
-/// The newest change time of a file in `dir` (none: the epoch).
-fn newest_in(dir: &Path) -> std::time::SystemTime {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .max()
-        .unwrap_or(std::time::UNIX_EPOCH)
+/// Ends the process when the bot's live log hasn't grown for `limit`:
+/// its lines are already in the file (a stuck engine or bot never hands
+/// the play back).
+fn watch_live(live: &Path, limit: std::time::Duration) {
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let (mut seen, mut since) = (size(live), std::time::Instant::now());
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let now = size(live);
+        if now != seen {
+            (seen, since) = (now, std::time::Instant::now());
+        } else if since.elapsed() >= limit {
+            eprintln!(
+                "    hl-bot: the bot wrote nothing for {} s: stuck; the run ends, its lines in {}",
+                limit.as_secs(),
+                live.display()
+            );
+            std::process::exit(3);
+        }
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {

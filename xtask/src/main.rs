@@ -2182,10 +2182,18 @@ fn hl_bot(rest: &[String]) -> Result {
     // The command runs itself again with it set (no unsafe env write).
     if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        // the bot's live log (R782): read while it plays, kept if it stops
+        let live = root
+            .join("local")
+            .join("runs")
+            .join(format!("{}-live.txt", hlbot::routes(&root).1));
+        let _ = std::fs::write(&live, "");
+        eprintln!("    hl-bot: live log {}", live.display());
         let ok = Command::new(me)
             .arg("hl-bot")
             .args(rest)
             .env("LEGACYSYNC_THREADS", "2")
+            .env("RP_BOT_LOG", &live)
             .status()
             .map_err(|e| e.to_string())?
             .success();

@@ -51,7 +51,44 @@ reached with its time, every fight and assist.
 #include "server.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <math.h>
+
+/* Each report line to the console (the run's kept lines) and, on the PC,
+   to the live log the runner names in RP_BOT_LOG, flushed at once: a run
+   that never ends (the owner's of 2026-12-14, 6 hours in c2a5d) is read
+   while it plays, and a stop loses nothing (R782). */
+static void Bot_Say( const char *fmt, ... )
+{
+	/* formatted by the engine's own Q_vsnprintf, written with the one
+	   fprintf the bot always used: no new name asked of the runner's C
+	   library (ADR-0039 rules 6 and 7) */
+	char    line[512];
+	va_list ap;
+
+	va_start( ap, fmt );
+	Q_vsnprintf( line, sizeof( line ), fmt, ap );
+	va_end( ap );
+#ifdef _WIN32
+	{
+		static FILE *live;
+		static int  tried;
+		if( !tried )
+		{
+			const char *path = getenv( "RP_BOT_LOG" );
+			tried = 1;
+			if( path && path[0] )
+				live = fopen( path, "a" );
+		}
+		if( live )
+		{
+			fputs( line, live );
+			fflush( live );
+		}
+	}
+#endif
+	fprintf( stderr, "%s", line );
+}
 
 /* a route point: where the feet go, and how */
 enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK };
@@ -97,6 +134,7 @@ static struct
 	double      pressed_until;     // a use or jump being held
 	int         assists, maps;
 	int         total_assists;
+	int         untaken;           // forced level changes in a row that didn't take
 } bot;
 
 static char bot_prev[32];
@@ -163,12 +201,12 @@ static void Bot_Load( const char *map, const char *from )
 	{
 		if( file )
 			Mem_Free( file );
-		fprintf( stderr, "rp-bot: no memory for a route\n" );
+		Bot_Say( "rp-bot: no memory for a route\n" );
 		return;
 	}
 	if( !file )
 	{
-		fprintf( stderr, "rp-bot: no rpbot.txt in the game's folder (cargo xtask hl-route writes it)\n" );
+		Bot_Say( "rp-bot: no rpbot.txt in the game's folder (cargo xtask hl-route writes it)\n" );
 		return;
 	}
 	/* two passes: which visit, then its points */
@@ -258,7 +296,7 @@ static void Bot_Load( const char *map, const char *from )
 	}
 	Mem_Free( file );
 	bot.have = bot.n > 0;
-	fprintf( stderr, "rp-bot: %s entered from %s: %s (%d points, %d legs)\n", map, from,
+	Bot_Say( "rp-bot: %s entered from %s: %s (%d points, %d legs)\n", map, from,
 		bot.have ? "its route" : "no route", bot.n, bot.legs );
 }
 
@@ -345,7 +383,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 {
 	bot.assists++;
 	bot.total_assists++;
-	fprintf( stderr, "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)\n", bot.assists,
+	Bot_Say( "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)\n", bot.assists,
 		bot.map, d, bot.at + 1, bot.n, p->x, p->y, p->z );
 	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", p->x, p->y, p->z + 37.0f, cl.viewangles[YAW] ));
 }
@@ -364,7 +402,7 @@ void RP_Bot( void )
 	{
 		if( bot.map[0] )
 		{
-			fprintf( stderr, "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, bot.last_t - bot.t0,
+			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, bot.last_t - bot.t0,
 				bot.assists );
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
@@ -380,6 +418,7 @@ void RP_Bot( void )
 		bot.point_t = now;
 		bot.no_fights = 0;
 		bot.forced_t = 0.0;
+		bot.untaken = 0;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
 		Bot_Hold( "forward", &bot.forward, 0 );
@@ -390,7 +429,7 @@ void RP_Bot( void )
 			bot.assists++;
 			bot.total_assists++;
 			bot.forced_t = now; // again in 30 s if it doesn't take
-			fprintf( stderr, "rp-bot: assist %d on %s: entered from %s a third time (a loop), changed level to %s\n",
+			Bot_Say( "rp-bot: assist %d on %s: entered from %s a third time (a loop), changed level to %s\n",
 				bot.assists, bot.map, bot.from, bot.to );
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 			return;
@@ -415,9 +454,20 @@ void RP_Bot( void )
 	   on, goes on to the map its route leads to, counted and logged */
 	if( bot.to[0] && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
 	{
+		/* three forced changes in a row that didn't take: the level it
+		   leads to can't be loaded from here, and another try is the
+		   same; the run ends with its report instead of looping (R782) */
+		if( bot.forced_t && ++bot.untaken >= 3 )
+		{
+			Bot_Say( "rp-bot: gave up on %s: the change to %s didn't take 3 times; the run ends\n", bot.map,
+				bot.to );
+			Cbuf_AddText( "quit\n" );
+			bot.to[0] = 0;
+			return;
+		}
 		bot.assists++;
 		bot.total_assists++;
-		fprintf( stderr, "rp-bot: assist %d on %s: %s after %.0f s at point %d of %d, changed level to %s\n", bot.assists,
+		Bot_Say( "rp-bot: assist %d on %s: %s after %.0f s at point %d of %d, changed level to %s\n", bot.assists,
 			bot.map, bot.forced_t ? "the level change didn't take" : "the map held him too long", now - bot.t0,
 			bot.at + 1, bot.n, bot.to );
 		bot.forced_t = now;
@@ -437,7 +487,7 @@ void RP_Bot( void )
 			bot.forced_t = now; // again in 30 s if it doesn't take
 			bot.assists++;
 			bot.total_assists++;
-			fprintf( stderr, "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
+			Bot_Say( "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
 				bot.have ? "the route ended short" : "no route", bot.to );
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		}
@@ -468,7 +518,7 @@ void RP_Bot( void )
 	{
 		bot.no_fights = 1;
 		bot.enemy = 0;
-		fprintf( stderr, "rp-bot: fights held point %d of %d on %s 30 s: walking on\n", bot.at + 1, bot.n, bot.map );
+		Bot_Say( "rp-bot: fights held point %d of %d on %s 30 s: walking on\n", bot.at + 1, bot.n, bot.map );
 	}
 	if( !bot.enemy && !bot.no_fights )
 	{
@@ -476,7 +526,7 @@ void RP_Bot( void )
 		if( bot.enemy )
 		{
 			bot.enemy_since = now;
-			fprintf( stderr, "rp-bot: fighting a %s on %s\n", SV_ClassName( &svgame.edicts[bot.enemy] ), bot.map );
+			Bot_Say( "rp-bot: fighting a %s on %s\n", SV_ClassName( &svgame.edicts[bot.enemy] ), bot.map );
 		}
 	}
 	if( bot.enemy )
@@ -524,7 +574,7 @@ void RP_Bot( void )
 
 					Bot_Face( eye, aim, 1 );
 					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
-					fprintf( stderr, "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
+					Bot_Say( "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
 				}
 			}
 			bot.at++;
