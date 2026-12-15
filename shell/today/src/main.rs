@@ -4072,6 +4072,15 @@ mod image {
                         });
                         (None, raw)
                     }
+                    // A touch's next sample not due yet: no sample this
+                    // pass, not a lift (as the pen thread's none waiting).
+                    // Fed as a lift, os-0037-paging-5 and -6 chopped each
+                    // 84 ms tap into presses the filter dropped: their
+                    // first taps never opened Weather.
+                    None if replay_touching => {
+                        pen_fed = false;
+                        (None, None)
+                    }
                     None => (None, None),
                 }
             } else if pen::on() {
