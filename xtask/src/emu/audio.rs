@@ -1754,6 +1754,18 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
             ));
         }
     }
+    // M4 (R765): an app's whole file read off the card during play
+    let load = log
+        .lines()
+        .find(|l| l.starts_with("sound test: the program's file during play"))
+        .unwrap_or("(none)");
+    eprintln!("    {name}: {load}");
+    if !load.contains("Some(Read(") {
+        return Err(format!(
+            "{name}: the program's file wasn't read whole during play: {load} ({})",
+            keep.display()
+        ));
+    }
     if log
         .lines()
         .any(|l| l.contains("sound test: song 0 started at") && !l.ends_with("Ok(())"))

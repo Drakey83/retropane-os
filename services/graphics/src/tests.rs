@@ -891,8 +891,9 @@ fn the_service_stays_small() {
     // the memory epoch (a game's return heard by every client).
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
     // 1,112 since 2026-12-06: a steady scene's plan and its put-off carry
-    // (R571), 16 bytes.
-    assert!(size <= 1112, "{size} bytes");
+    // (R571), 16 bytes. 1,128 since 2026-12-15: the renders' time by
+    // target, on the die and in SDRAM (K9's measure), 16 bytes.
+    assert!(size <= 1128, "{size} bytes");
 }
 
 #[test]

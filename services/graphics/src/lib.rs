@@ -358,6 +358,10 @@ pub struct Starts {
     /// saw it done (an upper bound: the poll looks once the predicted time
     /// has come), us.
     pub last_render_us: Option<u32>,
+    /// Renders seen done by where they rendered (K9: on the die, screen 0
+    /// behind the scan, against screen 1 in SDRAM): each path's summed
+    /// time (us, at the poll that saw it done) and count.
+    pub render_by_target: [(u32, u32); 2],
     /// The scan line when 2D's changes were last copied into screen 0
     /// while it was shown (a frame with 3D work).
     pub last_2d_line: Option<u32>,
@@ -591,6 +595,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 last_window: None,
                 last_start_us: None,
                 last_render_us: None,
+                render_by_target: [(0, 0); 2],
                 last_2d_line: None,
                 two_d_behind: 0,
                 two_d_now: 0,
@@ -2028,9 +2033,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
 
     /// A render seen done (its time into the schedule) or hung (the
     /// schedule forgets: the next frame redraws everything).
-    fn learn(&mut self, p: Poll) {
+    fn learn(&mut self, p: Poll, target: usize) {
         match p {
             Poll::Done(st) => {
+                let t = &mut self.starts.render_by_target[target & 1];
+                *t = (t.0.saturating_add(st.done_us), t.1 + 1);
                 // Bounded both ways: the band's fast side from the last look
                 // that saw the core running (C92).
                 self.sched.record_bounds(st.running_us, st.done_us);
@@ -2293,7 +2300,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     None => Poll::Idle,
                 };
                 self.after_3d();
-                self.learn(p);
+                self.learn(p, 1);
                 match p {
                     Poll::Wait(t) => return Step::Wait(t),
                     Poll::Recovered => {
@@ -2365,7 +2372,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     None => (Poll::Idle, None),
                 };
                 self.after_3d();
-                self.learn(p);
+                self.learn(p, 0);
                 let mut shown = match p {
                     Poll::Wait(t) => return Step::Wait(t),
                     Poll::Recovered => Step::Recovered,

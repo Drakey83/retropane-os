@@ -661,6 +661,15 @@ impl Ring {
                     gfx.render_times(),
                     gfx.copy_times()
                 );
+                // K9: where the renders' time goes, on the die (screen 0
+                // behind the scan) against SDRAM (screen 1), the run so far
+                let [(d, dn), (m, mn)] = st.render_by_target;
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: renders so far, on the die {} us on average of {dn}, into screen 1 in SDRAM {} us of {mn}",
+                    d / dn.max(1),
+                    m / mn.max(1)
+                );
                 (self.open, self.drawn) = (false, None);
                 (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
             }

@@ -3913,6 +3913,7 @@ mod image {
                     card,
                     &mut ls.card_tried,
                     &mut back,
+                    &mut ls.pack_ahead,
                 );
             }
             music_loop_pass(

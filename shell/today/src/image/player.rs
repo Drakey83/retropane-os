@@ -1087,6 +1087,9 @@ pub(super) fn hs_test_ask(
     ask
 }
 
+/// Whether the sound test's program load started (M4).
+static LOAD_SEEN: rt::Global<bool> = rt::Global::new(false);
+
 /// R779 M1b-2's emulator check (`SOUND_TEST`): song 0 started at 2 s,
 /// the loop held 2,000 ms at 4 s into it (the CPU busy, interrupts on:
 /// only the sound thread can refill meanwhile), stopped at 10 s (its
@@ -1109,7 +1112,21 @@ pub(super) fn sound_test(
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
     back: &mut bool,
+    pack: &mut Option<(usize, rp_today::program::PackRead)>,
 ) {
+    // M4's proof (R765): an app's load on the card while the song plays,
+    // the same read a press on a program starts (M3b), read by storage's
+    // worker in the loop's sleeps beside the song's pieces
+    const LOAD: usize = rp_today::program::PROGRAMS.len() - 1;
+    if step.0 == 1 && now.wrapping_sub(step.1) >= 1_000 && LOAD_SEEN.with(|s| !*s) {
+        LOAD_SEEN.with(|s| *s = true);
+        let (name, stem) = rp_today::program::PROGRAMS[LOAD];
+        *pack = Some((LOAD, pack_read(LOAD, stem)));
+        let _ = writeln!(
+            RunLog,
+            "sound test: {name}'s file read during play from {now} ms"
+        );
+    }
     match *step {
         (0, _) if now >= 120_000 && SOUND_TEST_HS && HS_TEST.with(|t| t.0) < 4 => {
             let _ = writeln!(RunLog, "sound test: no headset streaming by {now} ms");
@@ -1153,6 +1170,18 @@ pub(super) fn sound_test(
                     m.stop("stopped by the sound test");
                 }
             });
+            let _ = match pack.as_ref() {
+                Some((_, r)) => writeln!(
+                    RunLog,
+                    "sound test: the program's file during play: {} bytes read, {:?}",
+                    r.read(),
+                    r.end()
+                ),
+                None => writeln!(
+                    RunLog,
+                    "sound test: the program's file during play: none started"
+                ),
+            };
             let st = sound::STATS.with(|s| *s);
             let sc = crate::storage::counts();
             let _ = writeln!(
