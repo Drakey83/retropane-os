@@ -54,40 +54,22 @@ reached with its time, every fight and assist.
 #include <stdarg.h>
 #include <math.h>
 
-/* Each report line to the console (the run's kept lines) and, on the PC,
-   to the live log the runner names in RP_BOT_LOG, flushed at once: a run
-   that never ends (the owner's of 2026-12-14, 6 hours in c2a5d) is read
-   while it plays, and a stop loses nothing (R782). */
+/* Each report line to the stderr the runner keeps (the run's report) and
+   to the engine's console, which -log writes to engine.log flushed line
+   by line: a run that never ends (the owner's of 2026-12-14, 6 hours in
+   c2a5d) is read while it plays, and a stop loses nothing (R782). The
+   runner's C library has no getenv or file of the bot's own to open
+   (ADR-0039 rules 6 and 7), so the engine's own log is the live one. */
 static void Bot_Say( const char *fmt, ... )
 {
-	/* formatted by the engine's own Q_vsnprintf, written with the one
-	   fprintf the bot always used: no new name asked of the runner's C
-	   library (ADR-0039 rules 6 and 7) */
 	char    line[512];
 	va_list ap;
 
 	va_start( ap, fmt );
 	Q_vsnprintf( line, sizeof( line ), fmt, ap );
 	va_end( ap );
-#ifdef _WIN32
-	{
-		static FILE *live;
-		static int  tried;
-		if( !tried )
-		{
-			const char *path = getenv( "RP_BOT_LOG" );
-			tried = 1;
-			if( path && path[0] )
-				live = fopen( path, "a" );
-		}
-		if( live )
-		{
-			fputs( line, live );
-			fflush( live );
-		}
-	}
-#endif
 	fprintf( stderr, "%s", line );
+	Con_Printf( "%s", line );
 }
 
 /* a route point: where the feet go, and how */

@@ -117,7 +117,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     let play = game::Play {
         dlls,
         mounts: vec![("/Ports".into(), ports), ("/rp-xash".into(), xash.clone())],
-        base: ("/rp-xash/game".into(), base),
+        base: ("/rp-xash/game".into(), base.clone()),
         args: args(first, end_s),
         tape: None,
         // the bot's lines, and the engine's on a level change or an
@@ -135,10 +135,14 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     // in that file (the owner's run of 2026-12-14 sat 6 hours in c2a5d and
     // the stop lost its log; the play hands a bot run no frames, so the
     // watch is a thread of its own)
-    if let Some(live) = std::env::var_os("RP_BOT_LOG") {
-        let live = std::path::PathBuf::from(live);
+    // the engine's own log is the live one (the bot prints through its
+    // console, -log flushes each line); copied to the runner's named live
+    // file as it grows
+    {
+        let engine_log = base.join("engine.log");
+        let named = std::env::var_os("RP_BOT_LOG").map(std::path::PathBuf::from);
         let limit = stall_limit();
-        std::thread::spawn(move || watch_live(&live, limit));
+        std::thread::spawn(move || watch_live(&engine_log, named.as_deref(), limit));
     }
     let played = game::play(&play, &mut |n, _rgb| {
         if last.elapsed().as_secs() >= 30 {
@@ -190,20 +194,32 @@ fn stall_limit() -> std::time::Duration {
     )
 }
 
-/// Ends the process when the bot's live log hasn't grown for `limit`:
-/// its lines are already in the file (a stuck engine or bot never hands
-/// the play back).
-fn watch_live(live: &Path, limit: std::time::Duration) {
+/// Ends the process when the engine's log (`live`) hasn't grown for
+/// `limit`, its bot lines copied to `named` as it grows (a stuck engine or
+/// bot never hands the play back).
+fn watch_live(live: &Path, named: Option<&Path>, limit: std::time::Duration) {
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let copy = || {
+        if let (Some(to), Ok(text)) = (named, std::fs::read_to_string(live)) {
+            let bot: String = text
+                .lines()
+                .filter_map(|l| l.find("rp-bot:").map(|at| &l[at..]))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            let _ = std::fs::write(to, bot);
+        }
+    };
     let (mut seen, mut since) = (size(live), std::time::Instant::now());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let now = size(live);
         if now != seen {
             (seen, since) = (now, std::time::Instant::now());
+            copy();
         } else if since.elapsed() >= limit {
+            copy();
             eprintln!(
-                "    hl-bot: the bot wrote nothing for {} s: stuck; the run ends, its lines in {}",
+                "    hl-bot: the engine's log stopped for {} s: stuck; the run ends, its lines in {}",
                 limit.as_secs(),
                 live.display()
             );
