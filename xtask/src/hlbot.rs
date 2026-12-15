@@ -19,6 +19,9 @@ use std::path::Path;
 /// `-rodir`, the client's), the bot, and a clock long enough for the
 /// campaign (`-rpend` in seconds of play).
 fn args(first: &str, end_s: u32) -> String {
+    // -log: the engine's console to engine.log, flushed line by line (its
+    // own Sys_PrintLog): a level that hangs before the bot's first frame
+    // still shows where (R782, c2a5d 2026-12-14).
     // `resume:<folder>`: the saves kept from a stopped run, the game
     // loaded from its last autosave (the owner, 2026-12-14: "i dont want
     // you to lose progress")
@@ -28,7 +31,7 @@ fn args(first: &str, end_s: u32) -> String {
         format!("+map {first}")
     };
     format!(
-        "{start} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console \
+        "{start} -rpbot -rpend {end_s} -rpnoholdend -rpbase /rp-xash/game -rodir /Ports -console -log \
          +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2"
     )
 }

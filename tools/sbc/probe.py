@@ -9,7 +9,10 @@ compared with Windows Mobile's own table (`sbc.dll`, ROM a08, Q19 shorts
 in its encoder's order) as a second, independent source: the multiset of
 magnitudes must agree.
 
-Usage: python -I tools/sbc/probe.py <ffmpeg> [<sbc.dll>]
+With `--bands=4` it measures the 4-subband prototype (40 taps) the same
+way, for rp-sbc's decoder (an A2DP sink must play 4 subbands).
+
+Usage: python -I tools/sbc/probe.py <ffmpeg> [<sbc.dll>] [--bands=4]
 """
 
 import math
@@ -21,7 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
-M = 8          # subbands
+M = 4 if "--bands=4" in sys.argv else 8  # subbands
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 BLOCKS = 4
 BITPOOL = 64   # 8 bits a subband with SNR allocation and equal scale factors
 SF = 13        # scale factor: samples up to 2^14
@@ -106,7 +110,7 @@ def frame(levels_of):
     sample."""
     scale = [SF] * M
     bits = allocation(scale, BITPOOL)
-    hdr = (2 << 6) | ({4: 0, 8: 1, 12: 2, 16: 3}[BLOCKS] << 4) | (0 << 2) | (1 << 1) | 1
+    hdr = (2 << 6) | ({4: 0, 8: 1, 12: 2, 16: 3}[BLOCKS] << 4) | (0 << 2) | (1 << 1) | (1 if M == 8 else 0)
     crc_bits = []
     for byte in (hdr, BITPOOL):
         crc_bits += [(byte >> i) & 1 for i in range(7, -1, -1)]
@@ -148,7 +152,7 @@ def synth(subband_samples, proto):
 
 
 def main():
-    ffmpeg = sys.argv[1]
+    ffmpeg = ARGS[0]
     # One stream: a full-scale sample in each subband in turn, 8 frames
     # apart (well past the filter's 80 samples), the rest silence.
     stream = bytearray()
@@ -194,7 +198,7 @@ def main():
         e = [0.0] * (10 * M)
         e[t] = 1.0
         A[:, t] = synth(samples, e)
-    # Taps 4, 20, 36, 52 and 68 meet a cosine that is zero for every
+    # (8 subbands) Taps 4, 20, 36, 52 and 68 meet a cosine that is zero for every
     # subband: unidentifiable here, taken from the filter's symmetry
     # (p[i] = p[80 - i]).
     blind = [i for i in range(10 * M) if np.max(np.abs(A[:, i])) < 1e-6 * np.max(np.abs(A))]
@@ -203,18 +207,27 @@ def main():
         proto[i] = proto[(10 * M - i) % (10 * M)]
     print(f"taps unseen, filled by symmetry: {blind}")
     asym = max(abs(abs(proto[i]) - abs(proto[10 * M - i])) for i in range(1, 10 * M) if i not in blind and 10 * M - i not in blind)
-    print(f"symmetry of the fit: worst ||p[i]| - |p[80-i]|| {asym:.2e} of the peak {np.max(np.abs(proto)):.2f}")
+    print(f"symmetry of the fit: worst ||p[i]| - |p[{10 * M}-i]|| {asym:.2e} of the peak {np.max(np.abs(proto)):.2f}")
     fit = A @ proto
     err = np.sqrt(np.mean((fit - got) ** 2))
     print(f"fit: rms error {err:.3f} of output peak {np.max(np.abs(got)):.0f}")
+    if M == 4:
+        # rp-sbc's decoder multiplies Q4 matrix outputs by the window and
+        # shifts right 18, negated (decode.rs): the fitted taps are output
+        # per unit of V, so its window is -2^14 times them
+        q = [round(-v * 2**14) for v in proto]
+        print("rp-sbc decoder window, 4 subbands (40 taps):")
+        for i in range(0, 40, 10):
+            print("    " + ", ".join(str(v) for v in q[i:i + 10]) + ",")
+        return
     # The specification's scale: tap 8 is 2.01182542e-3 (Windows Mobile's
     # table has it as 1055 in Q19, 2.0122e-3), its sign tap 1's.
     proto = proto * (2.01182542e-3 / proto[8])
     print("prototype, natural order, the specification's scale:")
     for i in range(0, 80, 8):
         print("  " + ", ".join(f"{v:+.8f}" for v in proto[i:i + 8]))
-    if len(sys.argv) > 2:
-        dll = Path(sys.argv[2]).read_bytes()
+    if len(ARGS) > 1:
+        dll = Path(ARGS[1]).read_bytes()
         # Its encoder keeps the small taps in Q19 and the rest in Q15, in
         # its own order: each tap's magnitude must be one of its entries
         # at one of the two scales.
