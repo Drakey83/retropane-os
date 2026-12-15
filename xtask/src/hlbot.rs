@@ -126,6 +126,14 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     };
     let started = std::time::Instant::now();
     let mut last = std::time::Instant::now();
+    // R782: a run whose bot makes no progress ends itself with its lines
+    // and tail (the owner's run of 2026-12-14 sat 6 hours in c2a5d, a
+    // core busy, and the stop lost its log): progress is a new save (the
+    // engine autosaves at every level change)
+    let saves = bvalve.join("save");
+    let mut progress = std::time::Instant::now();
+    let mut newest = newest_in(&saves);
+    let limit = stall_limit();
     let played = game::play(&play, &mut |n, _rgb| {
         if last.elapsed().as_secs() >= 30 {
             last = std::time::Instant::now();
@@ -133,6 +141,17 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
                 "    hl-bot: {n} frames ({:.0} s of play)",
                 f64::from(n) / 30.0
             );
+            let now = newest_in(&saves);
+            if now > newest {
+                newest = now;
+                progress = std::time::Instant::now();
+            } else if progress.elapsed() >= limit {
+                eprintln!(
+                    "    hl-bot: no new level for {} s of real time: the bot is stuck, the run ends with its lines",
+                    limit.as_secs()
+                );
+                return false;
+            }
         }
         true
     })?;
@@ -162,6 +181,28 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         started.elapsed().as_secs_f64()
     ));
     Ok(out)
+}
+
+/// How long a run may go without a new level (`RP_HLBOT_STALL_S`, default
+/// 20 minutes of real time: the slowest map so far took 13).
+fn stall_limit() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("RP_HLBOT_STALL_S")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20 * 60),
+    )
+}
+
+/// The newest change time of a file in `dir` (none: the epoch).
+fn newest_in(dir: &Path) -> std::time::SystemTime {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .max()
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
