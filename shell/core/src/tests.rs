@@ -230,7 +230,7 @@ fn menu_entries_close_the_menu_and_today_says_nothing() {
     assert!(!s.menu_open());
     assert_eq!(s.notice(), None);
     tap(&mut s, START);
-    tap(&mut s, Shell::menu_entry(11)); // Settings
+    tap(&mut s, Shell::menu_entry(12)); // Settings (after Music, kit os-0031)
     assert_eq!(s.notice(), Some("Not yet: Settings"));
 }
 

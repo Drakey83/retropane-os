@@ -125,6 +125,11 @@ pub enum Refused {
     WritableCode,
     /// No entry point inside the image.
     NoEntry,
+    /// The slot doesn't start on a page: the image's sections keep their
+    /// alignment only from a page-aligned base (an 8-byte value read by
+    /// `ldrd` faults on the X51v's ARMv5 off an 8-byte boundary; kit
+    /// os-0031: slot 6 at ...642c, every Pages and Music open a DataAbort).
+    Misaligned,
 }
 
 /// Lays `file` out in `slot` (whose first byte is at address `at`),
@@ -134,6 +139,9 @@ pub enum Refused {
 pub fn load(file: &[u8], slot: &mut [u8], at: u32, scratch: &mut [u8]) -> Result<u32, Refused> {
     if scratch.len() < SCRATCH {
         return Err(Refused::TooBig);
+    }
+    if at % PAGE != 0 {
+        return Err(Refused::Misaligned);
     }
     let (table, page) = scratch.split_at_mut(RELOCS);
     let page: &mut [u8; PAGE as usize] = (&mut page[..PAGE as usize])
@@ -197,6 +205,9 @@ pub fn load_in_place(
 ) -> Result<u32, Refused> {
     if scratch.len() < RELOCS || len > slot.len() {
         return Err(Refused::TooBig);
+    }
+    if at % PAGE != 0 {
+        return Err(Refused::Misaligned);
     }
     let image = Image::parse(&slot[..len]).map_err(|_| Refused::NotProgram)?;
     if image.machine != MACHINE_ARM {
@@ -590,6 +601,26 @@ mod tests {
             .unwrap();
         out.truncate(n);
         out
+    }
+
+    #[test]
+    fn a_slot_off_a_page_is_refused_by_both_loads() {
+        // kit os-0031: slot 6 began at ...642c; every 8-byte load in the
+        // program faulted on the X51v. Both loads refuse any base off a page.
+        let file = program();
+        let mut sc = vec![0u8; SCRATCH];
+        for at in [0xA9F7_642C, 0xA900_0004, 0xA900_0800] {
+            assert_eq!(
+                load(&file, &mut vec![0u8; SLOT], at, &mut sc),
+                Err(Refused::Misaligned)
+            );
+            let mut slot = vec![0u8; SLOT];
+            slot[..file.len()].copy_from_slice(&file);
+            assert_eq!(
+                load_in_place(&mut slot, file.len(), at, &mut sc),
+                Err(Refused::Misaligned)
+            );
+        }
     }
 
     #[test]

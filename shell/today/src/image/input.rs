@@ -409,6 +409,21 @@ pub(super) fn act_pass(
                         RunLog,
                         "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
                     );
+                    // The warm programs, their frozen pictures and the
+                    // picture store's free room given to the game as zero
+                    // pages (Game Mode frees those): kit os-0031 kept them
+                    // whole and Half-Life ran out loading a map.
+                    let dropped = shell.drop_all_warm();
+                    for (i, slot) in ls.prog_slots.iter_mut().enumerate() {
+                        if dropped & (1 << i) != 0 && ls.open_slot != Some(i) {
+                            slot.fill(0);
+                        }
+                    }
+                    let _ = writeln!(
+                        RunLog,
+                        "game: the warm programs let go for it ({} of them, bits {dropped:#b}), their slots and the pictures' free room zeroed",
+                        dropped.count_ones()
+                    );
                     // The 2700G lent (os-build.md O4c-7): the
                     // display's registers kept, the screen shown
                     // copied into the page layer's scratch (idle in

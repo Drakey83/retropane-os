@@ -915,12 +915,16 @@ fn quick_rect(i: u8) -> Rect {
 const DEG_BIG: u8 = 0xB0;
 
 /// The Start menu (docs/design/ui.md), "Back to loader" only in test images.
-const MENU: [&str; 12] = [
+const MENU: [&str; 13] = [
     "Today",
     "Calendar",
     "Contacts",
     "Tasks",
     "Notes",
+    // The full-screen Music app (R763), a row like the other apps' (the
+    // owner, kit os-0031: "start menu has no music app, like the rest of
+    // the other apps have").
+    "Music",
     "Calculator",
     "Documents",
     "File Explorer",
@@ -957,13 +961,14 @@ const DEV_TOOLS: [u8; 3] = [
 const MENU_X: u16 = 0;
 const MENU_Y: u16 = 36;
 const MENU_W: u16 = 280;
-/// 33 px: the test image's sixteen rows fit between the title bar and the
-/// softkeys, and the menu's area open and closed (280 x 536, RGB565) both
-/// fit the renderer's area cache (a screen's bytes): at 34 px they were
-/// 618 KB of its 614 KB, each pushed the other out and every opening was
-/// drawn again (rp-today's test `gpu_today_matches_the_cpu_renderer`
-/// counts the cache's hits).
-const MENU_ROW: u16 = 33;
+/// 32 px: the test image's seventeen rows (Music joined the OS's, kit
+/// os-0031) fit between the title bar and the softkeys, and the menu's
+/// area open and closed (280 x 552, RGB565) both fit the renderer's area
+/// cache (a screen's bytes): at 34 px with sixteen rows they were 618 KB of
+/// its 614 KB, each pushed the other out and every opening was drawn again
+/// (rp-today's test `gpu_today_matches_the_cpu_renderer` counts the
+/// cache's hits).
+const MENU_ROW: u16 = 32;
 
 // ---- Colours (the smoked glass, docs/design/ui.md) -------------
 

@@ -220,6 +220,19 @@ impl<'a> Frozen<'a> {
         Some(w - at)
     }
 
+    /// The live blobs moved down and everything past them zeroed, with
+    /// the compressor's table and piece (rebuilt on each use): Game Mode
+    /// frees a zero page ([`crate::pics::Pics::blank_free`]).
+    pub fn blank_free(&self) {
+        self.compact();
+        let top = self.top.get();
+        if let Some(rest) = self.arena.borrow_mut().get_mut(top..) {
+            rest.fill(0);
+        }
+        self.table.borrow_mut().fill(0);
+        self.piece.borrow_mut().fill(0);
+    }
+
     /// Moves the live blobs down to the arena's start, oldest first, so
     /// the free room is one run at its end.
     fn compact(&self) {

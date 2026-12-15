@@ -88,6 +88,28 @@ impl Shell {
         }
     }
 
+    /// Every warm program let go, its pictures with it, and the picture
+    /// store's free room zeroed: before a game (Android's way under memory
+    /// pressure: the cached apps go first). Game Mode frees a zero page and
+    /// keeps every other, so the game gets this memory (kit os-0031: the
+    /// warm programs and their frozen pictures held 6 of the game's 1 MB
+    /// sections and Half-Life ran out loading a map). The programs open
+    /// fresh after the game. The warm programs' slots are the image's to
+    /// zero (their numbers returned as a bit set).
+    pub fn drop_all_warm(&mut self) -> u32 {
+        let mut dropped = 0;
+        for n in 0..WARM as u8 {
+            if self.is_warm(n) {
+                self.drop_warm(n);
+                dropped |= 1 << n;
+            }
+        }
+        if let Some(pics) = self.app_pics {
+            pics.blank_free();
+        }
+        dropped
+    }
+
     /// The frozen pictures (M5c), for the run log: pictures frozen, put
     /// back and refused so far, and the bytes held now.
     #[must_use]

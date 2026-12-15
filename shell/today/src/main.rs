@@ -1795,6 +1795,13 @@ mod image {
         // its own slot whatever else is open. Nine of 320 KiB: 2.8 MiB of
         // the pool's ~34 MiB unused (Game Mode compresses what's in them;
         // an empty one is zeros, kept for nothing).
+        // On a page: the programs' sections keep their alignment only from
+        // a page-aligned base, and SLOT is whole pages, so every slot is on
+        // one (kit os-0031: the slots began at whatever word came next, slot
+        // 6 at ...642c, and Pages' and Music's 8-byte loads faulted on every
+        // open; the loader now refuses a slot off a page).
+        let skip = (rest.as_ptr() as usize).next_multiple_of(4096) - rest.as_ptr() as usize;
+        let (_, rest) = rest.split_at_mut(skip / 4);
         let (slot_words, rest) =
             rest.split_at_mut(rp_today::program::SLOT / 4 * rp_today::program::PROGRAMS.len());
         let apps_at = (slot_words.as_ptr() as u32, (slot_words.len() * 4) as u32);

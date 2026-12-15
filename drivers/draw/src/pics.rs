@@ -363,6 +363,23 @@ impl<'a> Pics<'a> {
         Some(Pic { era, ..pic })
     }
 
+    /// Zeroes the pixels of every free slot, and the frozen store's free
+    /// room: before a game, so Game Mode, which frees a zero page and
+    /// keeps every other, gives that memory to the game (kit os-0031: the
+    /// pictures left in free slots were kept whole, and Half-Life ran out
+    /// loading a map). A free slot's pixels are never read again before
+    /// they are written, so this changes nothing drawn.
+    pub fn blank_free(&self) {
+        for s in self.slots.iter().flatten() {
+            if !s.used.get() {
+                s.px.borrow_mut().fill(0);
+            }
+        }
+        if let Some(z) = self.frozen.get() {
+            z.blank_free();
+        }
+    }
+
     /// Gives every slot back: every handle so far is stale.
     pub fn clear(&self) {
         for s in self.slots.iter().flatten() {
@@ -616,6 +633,31 @@ mod tests {
         assert!(s.write(r, |px| px[0] = 3), "a new picture is open again");
         s.free(p);
         assert!(s.is_live(q), "freeing a stale handle leaves the new one");
+    }
+
+    /// Kit os-0031: before a game, every free slot's pixels are zero (Game
+    /// Mode frees zero pages only); a used slot keeps its picture.
+    #[test]
+    fn blank_free_zeroes_free_slots_and_keeps_used_ones() {
+        let s = store();
+        let kept = s.alloc(4, 4).unwrap();
+        assert!(s.write(kept, |px| px.fill(7)));
+        let gone = s.alloc(8, 8).unwrap();
+        assert!(s.write(gone, |px| px.fill(9)));
+        s.free(gone);
+        let free_dirty = || {
+            s.slots
+                .iter()
+                .flatten()
+                .any(|x| !x.used.get() && x.px.borrow().iter().any(|&p| p != 0))
+        };
+        assert!(
+            free_dirty(),
+            "a freed slot keeps its old pixels until blanked"
+        );
+        s.blank_free();
+        assert!(!free_dirty());
+        assert_eq!(s.read(kept, |px| px[15]), Some(7), "a used one untouched");
     }
 
     /// Why a picture can't be had is told, never left silent (R181): an
