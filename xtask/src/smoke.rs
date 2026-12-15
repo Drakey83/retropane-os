@@ -60,12 +60,30 @@ pub fn grade(log: &str) -> Vec<Check> {
         format!("{refused} songs stopped with the speaker's ring refused"),
     ));
     // the sound test played and finished
+    // (the thread's "no speaker ring" early returns are its passes before
+    // the song starts and after it stops: today-0030 on the X51v had 11
+    // with the song played whole; what counts is the song's own line)
+    let played = log
+        .lines()
+        .find(|l| l.contains(" stopped by the sound test: "))
+        .and_then(|l| {
+            let s = l.split(" stopped by the sound test: ").nth(1)?;
+            let secs = s.split(" s played").next()?.trim().parse::<u32>().ok()?;
+            Some((secs, s.contains(" 0 ms behind"), l))
+        });
     match log.lines().find(|l| l.starts_with("sound test: done")) {
-        Some(l) => out.push(check(
-            "the sound test finished",
-            l.contains(" 0 no speaker ring"),
-            l.to_string(),
-        )),
+        Some(_) => out.push(match played {
+            Some((secs, on_time, l)) => check(
+                "the sound test's song played through",
+                secs >= 8 && on_time,
+                l.to_string(),
+            ),
+            None => check(
+                "the sound test's song played through",
+                false,
+                "the test said done but no song stopped by it",
+            ),
+        }),
         // an ordinary run (no sound test in its image) has nothing to check
         None if !log.contains("sound test: ") => out.push(check(
             "the sound test finished",
@@ -121,7 +139,7 @@ pub fn run(path: &str) -> Result<(), String> {
 mod tests {
     use super::grade;
 
-    const GOOD: &str = "music: song 0 opened\nsound test: done at 12017 ms; the thread: 9 passes, 0 waits timed out, 3 set, early returns: 0 no player or DMA, 0 no speaker ring, 0 the song's state\n[card log closed: the run returned; 906 sector writes before this line, 0 refused, slowest 138236 us, 0 bytes dropped]\n";
+    const GOOD: &str = "music: song 0 opened\nmusic: song 0 stopped by the sound test: 9 s played from 44100 Hz, 3424 blocks sent, 0 ms behind at most\nsound test: done at 12017 ms; the thread: 9 passes, 0 waits timed out, 3 set, early returns: 0 no player or DMA, 0 no speaker ring, 0 the song's state\n[card log closed: the run returned; 906 sector writes before this line, 0 refused, slowest 138236 us, 0 bytes dropped]\n";
 
     #[test]
     fn a_clean_run_passes_every_check() {
