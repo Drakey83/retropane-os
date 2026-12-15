@@ -2879,7 +2879,9 @@ impl Shell {
         )
     }
 
-    fn menu_label(&self, i: u8) -> &'static str {
+    /// Start's row `i`'s label.
+    #[must_use]
+    pub fn menu_label(&self, i: u8) -> &'static str {
         let i = usize::from(i);
         MENU.get(i)
             .or_else(|| DEV_MENU.get(i - MENU.len()).filter(|_| self.start_tools))

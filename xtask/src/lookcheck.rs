@@ -111,6 +111,25 @@ impl Script {
         act
     }
 
+    /// A drag (or with `n` 0 a tap) written into the recording only, for a
+    /// screen the model can't show (a program the device hosts).
+    fn record_drag(&mut self, a: (u16, u16), b: (u16, u16), n: u32, wait_ms: u32) {
+        let lerp = |i: u32| {
+            let t = f64::from(i) / f64::from(n.max(1));
+            let at =
+                |p: u16, q: u16| (f64::from(p) + (f64::from(q) - f64::from(p)) * t).round() as u16;
+            (at(a.0, b.0), at(a.1, b.1))
+        };
+        self.at_ms += wait_ms;
+        for (x, y) in [a, a, a].into_iter().chain((1..=n).map(lerp)).chain([b, b]) {
+            let (rx, ry) = raw_for(&self.cal, x, y);
+            let _ = writeln!(self.text, "R {} {rx} {ry} {Z1}", self.at_ms);
+            self.at_ms += SAMPLE_MS;
+        }
+        let _ = writeln!(self.text, "R {} - - - - U", self.at_ms);
+        self.taps += 1;
+    }
+
     /// A drag from `a` to `b` in `n` moving samples after `wait_ms`, the pen
     /// landing and lifting still as a person's does (three samples at the
     /// start, two at the end), on the shell and into the recording. Whether
@@ -347,6 +366,34 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         said.push(format!("Today's next card ({k})"));
     }
     s.expect(Screen::Today, "Today after the cards")?;
+    // the Music app itself (K9, the owner: "the music card/app"): opened
+    // from Start, its list dragged up, down and flicked, then back
+    s.tap(Target::Start, 2_500);
+    let music = (0..Shell::menu_entries(true, false))
+        .find(|&i| s.shell.menu_label(i) == "Music")
+        .ok_or("motion-replay: Start has no Music")?;
+    // (the model hosts no program: the shell asks for Music's and the
+    // device opens it, so the strokes and the back tap go into the
+    // recording only, the model staying on Today as the device returns to)
+    if !matches!(s.tap(Target::Menu(music), 4_000), Action::OpenProgram(_)) {
+        return Err("motion-replay: Start's Music didn't ask for its program".into());
+    }
+    for (a, b, n, how) in [
+        ((240, 520), (240, 220), 30, "up"),
+        ((240, 220), (240, 520), 30, "down"),
+        ((240, 540), (240, 240), 12, "up, a flick"),
+    ] {
+        s.record_drag(a, b, n, 1_500);
+        said.push(format!("Music {how} (the device's program)"));
+    }
+    let back = s.shell.rect_of(Target::Back);
+    s.record_drag(
+        (back.x + back.w / 2, back.y + back.h / 2),
+        (back.x + back.w / 2, back.y + back.h / 2),
+        0,
+        3_000,
+    );
+    s.expect(Screen::Today, "back from Music")?;
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
