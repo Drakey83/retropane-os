@@ -1669,7 +1669,7 @@ mod image {
         }
         let (name, stem) = programs[ni];
         if pack.as_ref().is_none_or(|(i, _)| *i != ni) {
-            *pack = Some((ni, rp_today::program::PackRead::new(stem)));
+            *pack = Some((ni, pack_read(ni, stem)));
             let _ = writeln!(
                 RunLog,
                 "program: {name} read ahead on the press at {now_ms} ms"

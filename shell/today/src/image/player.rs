@@ -688,7 +688,47 @@ pub(super) fn storage_job(
         return true;
     }
     crate::storage::PIECE.with(|p| p.0 = 3);
-    cardlog_job(slot, left)
+    if cardlog_job(slot, left) {
+        return true;
+    }
+    crate::storage::PIECE.with(|p| p.0 = 4);
+    place_job(slot, left)
+}
+
+/// K9: where each program's file lies on the card (`find_run`), in
+/// `PROGRAMS`' order: `None` not looked yet, `Some(None)` looked and not
+/// one run. Found once a session (the shell keeps the card it started
+/// with; packs move only when the card is staged, the OS off).
+static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
+    rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
+
+/// Program `ni`'s file to read, from its place if found (every piece one
+/// read straight off the card, the first too: a press's read-ahead fits
+/// the pen's 4 ms sleeps).
+pub(super) fn pack_read(ni: usize, stem: [u8; 5]) -> rp_today::program::PackRead {
+    let run = PLACES.with(|p| p.get(ni).copied().flatten().flatten());
+    rp_today::program::PackRead::known(stem, run)
+}
+
+/// One program's place found, in a sleep long enough for a mount and a
+/// lookup (twice what one took lately); whether any is left to find.
+fn place_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
+    let Some(k) = PLACES.with(|p| p.iter().position(Option::is_none)) else {
+        return false;
+    };
+    if left < FIND_COST.with(|f| *f).saturating_mul(2) {
+        return false;
+    }
+    let Some((c, start)) = slot.as_mut() else {
+        return false;
+    };
+    rp_hal_x51v::cardsink::settle_sd();
+    let t0 = rt::ticks();
+    let run = rp_today::program::find_run(c, *start, rp_today::program::PROGRAMS[k].1);
+    let took = rt::ticks().wrapping_sub(t0);
+    FIND_COST.with(|f| *f = (*f + took) / 2);
+    PLACES.with(|p| p[k] = Some(run));
+    PLACES.with(|p| p.iter().any(Option::is_none))
 }
 
 /// R563 (kit os-0032: 563 KB of the session dropped, the card log paused

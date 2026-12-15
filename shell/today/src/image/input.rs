@@ -201,7 +201,7 @@ pub(super) fn act_pass(
                 Some((i, r)) if i == ni => r,
                 other => {
                     ls.pack_ahead = other;
-                    rp_today::program::PackRead::new(stem)
+                    pack_read(ni, stem)
                 }
             };
             let ahead = pr.read();

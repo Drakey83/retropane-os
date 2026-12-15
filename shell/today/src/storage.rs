@@ -143,6 +143,7 @@ pub fn lent(
                         1 => "program",
                         2 => "song",
                         3 => "card log",
+                        4 => "program place",
                         _ => "other",
                     },
                     left / 13 * 4,
