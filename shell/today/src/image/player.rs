@@ -1232,13 +1232,14 @@ pub(super) fn sound_test(
             let a = AHEAD_SEEN.with(|s| *s);
             let _ = writeln!(
                 RunLog,
-                "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep (the most left {} us), wait {} ms (why {:#010b})",
+                "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep (the most left {} us), wait {} ms (why {:#010b}, the engine's job {})",
                 a[0],
                 a[1],
                 a[2],
                 a[3],
                 WAIT_SEEN.with(|w| *w & 0xFFFF),
-                WAIT_SEEN.with(|w| *w >> 16)
+                WAIT_SEEN.with(|w| *w >> 16 & 0xFF),
+                WAIT_SEEN.with(|w| *w >> 24)
             );
             let _ = writeln!(
                 RunLog,

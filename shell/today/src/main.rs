@@ -5164,7 +5164,8 @@ mod image {
                     | u32::from(gfx.commit_pending()) << 4
                     | u32::from(net_busy) << 5
                     | u32::from(radar_job.is_some()) << 6
-                    | u32::from(shell.animating()) << 7;
+                    | u32::from(shell.animating()) << 7
+                    | u32::from(gfx.job_kind()) << 8;
                 WAIT_SEEN.with(|w| *w = wait_ms | why << 16);
             }
             let mut wait_ticks = wait_ms * TICKS_MS;
