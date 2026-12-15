@@ -123,6 +123,8 @@ static struct
 	int         assist_from;       // the route point before it, to step back to
 	int         stuck_at;          // the point whose put-on last ended in something solid
 	int         stuck_n;           // how many times in a row it did
+	int         same_at;           // the point the last assist was made at (-1: none this map)
+	int         same_n;            // assists in a row made at it
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -406,6 +408,50 @@ static void Bot_Assist( const botpoint_t *p, float d )
 {
 	edict_t *me = Bot_Player( );
 
+	/* the same point assisted three times in a row and never got past
+	   (the full run's c3a1b: put on at point 40, raised clear, eight
+	   times in a row): whatever holds him there (a wall between it and the
+	   next, a door that needs the route's other way) holds him again, so
+	   on to the first clear point past it, a few ahead at most, or the
+	   route's level change at its end */
+	bot.same_n = bot.same_at == bot.at ? bot.same_n + 1 : 1;
+	bot.same_at = bot.at;
+	if( bot.same_n >= 3 && me )
+	{
+		int k, ahead = -1;
+
+		for( k = bot.at + 1; k < bot.n && k <= bot.at + 5; k++ )
+		{
+			vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+
+			if( !Bot_Solid( me, c ))
+			{
+				ahead = k;
+				break;
+			}
+		}
+		if( ahead >= 0 )
+		{
+			Bot_Say( "rp-bot: point %d of %d on %s assisted three times in a row without getting past it: on at point %d\n",
+				bot.at + 1, bot.n, bot.map, ahead + 1 );
+			bot.at = ahead;
+			p = &bot.p[ahead];
+			bot.same_at = ahead;
+			bot.same_n = 0;
+		}
+		else if( bot.to[0] && bot.at + 6 >= bot.n )
+		{
+			bot.assists++;
+			bot.total_assists++;
+			Bot_Say( "rp-bot: assist %d on %s: point %d assisted three times in a row, nothing clear past it: changed level to %s\n",
+				bot.assists, bot.map, bot.at + 1, bot.to );
+			bot.forced_t = sv.time;
+			bot.same_n = 0;
+			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			return;
+		}
+	}
+
 	/* a put-on that stopped the engine before is never made again: on to
 	   the map the route leads to, an assist like any other */
 	if( Bot_Avoided( bot.map, bot.at + 1 ) && bot.to[0] )
@@ -657,6 +703,8 @@ void RP_Bot( void )
 		bot.t0 = now;
 		bot.started = 0;
 		bot.assists = 0;
+		bot.same_at = -1;
+		bot.same_n = 0;
 		bot.enemy = 0;
 		bot.maps++;
 		memset( bot.ignored, 0, sizeof( bot.ignored ));
