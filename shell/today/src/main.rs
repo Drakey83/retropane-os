@@ -5098,7 +5098,12 @@ mod image {
                 // too short a sleep for a piece): a program's read waiting,
                 // the loop sleeps long enough for one (the sound thread
                 // keeps the song through far longer: M1, a 2 s hold)
-                if SOUND_THREAD && ls.pack_ahead.as_ref().is_some_and(|(_, r)| r.end().is_none()) {
+                if SOUND_THREAD
+                    && ls
+                        .pack_ahead
+                        .as_ref()
+                        .is_some_and(|(_, r)| r.end().is_none())
+                {
                     MUSIC_READ_WAKE_MS
                 } else {
                     MUSIC_WAKE_MS
@@ -5143,6 +5148,14 @@ mod image {
             // Never past the next check-in: sleeping through the loader's
             // run limit returns us to it (or worse, the watchdog resets).
             let wait_ms = wait_ms.min(rt::check_in_every_ms()).max(1);
+            if SOUND_TEST
+                && ls
+                    .pack_ahead
+                    .as_ref()
+                    .is_some_and(|(_, r)| r.end().is_none())
+            {
+                WAIT_SEEN.with(|w| *w = wait_ms);
+            }
             let mut wait_ticks = wait_ms * TICKS_MS;
             // The frame in flight's own time, if sooner (R115: woken at its
             // flip's deadline, not up to a millisecond after).

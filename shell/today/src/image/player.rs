@@ -685,7 +685,10 @@ pub(super) fn storage_job(
     // (M4's sound test: what each lend with a program's read found)
     let wanted = ahead.as_ref().is_some_and(|a| a.read.end().is_none());
     if wanted {
-        AHEAD_SEEN.with(|s| s[0] = s[0].wrapping_add(1));
+        AHEAD_SEEN.with(|s| {
+            s[0] = s[0].wrapping_add(1);
+            s[3] = s[3].max(left / 13 * 4);
+        });
     }
     if let Some((c, _)) = slot.as_mut()
         && !c.log_ready()
@@ -701,9 +704,6 @@ pub(super) fn storage_job(
             .is_some_and(|a| a.read.fits(left, FIND_COST.with(|f| *f)))
     {
         AHEAD_SEEN.with(|s| s[2] = s[2].wrapping_add(1));
-    }
-    if wanted && slot.is_none() {
-        AHEAD_SEEN.with(|s| s[3] = s[3].wrapping_add(1));
     }
     let pressed = wanted;
     // a piece that doesn't fit the time left waits for a longer sleep;
@@ -737,6 +737,8 @@ pub(super) fn storage_job(
 /// one run. Found once a session, at the start (the shell keeps the card it started
 /// with; packs move only when the card is staged, the OS off).
 static AHEAD_SEEN: rt::Global<[u32; 4]> = rt::Global::new([0; 4]);
+/// (M4's sound test) the loop's wait at the last pass a read waited
+pub(super) static WAIT_SEEN: rt::Global<u32> = rt::Global::new(0);
 
 static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
     rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
@@ -1230,8 +1232,12 @@ pub(super) fn sound_test(
             let a = AHEAD_SEEN.with(|s| *s);
             let _ = writeln!(
                 RunLog,
-                "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep, {} without the card",
-                a[0], a[1], a[2], a[3]
+                "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep (the most left {} us), wait {} ms",
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                WAIT_SEEN.with(|w| *w)
             );
             let _ = writeln!(
                 RunLog,
