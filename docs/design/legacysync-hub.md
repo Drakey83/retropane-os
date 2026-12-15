@@ -79,8 +79,6 @@ its own pairing and its own security. Ours: **one hub, one link**.
   the X51v's core Music app (Spotify one of its sources, not an app of
   its own), at home over Wi-Fi or the dock and away through
   Tailscale. Nothing is saved anywhere: the stream is played and gone.
-  At home the X51v can still be the PC's Bluetooth speaker (spotify.md route
-  B), and the phone's route A stays for when no PC is up.
 - **The stream's codec (Claude's call, the owner's delegation
   2026-11-30):** what Remote Desktop and most casting do is send
   uncompressed or fixed-rate audio. Ours: AAC-LC, encoded on the PC by

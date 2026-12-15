@@ -60,7 +60,7 @@ letting that app exist. Today the services that allow devices at all
 allow only licensed partners. So ours doesn't chase each service's API;
 it takes the three routes that are open, legal and lasting:
 
-1. **Play from your phone (Bluetooth A2DP sink + AVRCP):** the X51v
+1. *(Dropped by the owner, 2026-12-14: not to be built; streaming comes through the home hub, legacysync-hub.md H3.)* **Play from your phone (Bluetooth A2DP sink + AVRCP):** the X51v
    becomes a Bluetooth speaker for the owner's phone. Every service the
    phone has (Pandora, Spotify, Apple Music, anything) plays through the
    X51v's speaker or its headset, with the song's title, artist and cover
@@ -95,7 +95,7 @@ keeps working when a service changes its rules.
 |---|---|---|
 | S1 | Radio search on radio-browser.info (HTTP; HTTPS mirrors with R642) | the Radio page's search look (the owner's sheet) |
 | S2 | HE-AAC's band extension (SBR) | done: C120, 1e53b4a1 (found built while planning; rp-aac's own doc said otherwise and is corrected) |
-| S3 | A2DP sink and AVRCP controller: the X51v as the phone's speaker, the song and cover on Now | Music's "From your phone" look (the owner's sheet); a device run with his phone |
+| S3 | ~~A2DP sink and AVRCP controller: the X51v as the phone's speaker~~ | dropped by the owner, 2026-12-14 ("i dont want this built"): streaming comes through the home hub (legacysync-hub.md, H3) |
 | S4 | R642 TLS (rustls on rp-crypto) | the owner's yes (given: "yes, fetch rustls") |
 | S5 | OpenSubsonic client: browse, play, covers, offline stars | S4 for a server off the dock; the look (the owner's sheet) |
 

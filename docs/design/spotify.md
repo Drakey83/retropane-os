@@ -75,10 +75,12 @@ sources at the end.
 | **C. Soloist's sound streamed from the PC over the hub (the owner's choice, 2026-12-14)** | Network audio (RTP, AirPlay-like) | LegacySync captures Soloist's sound alone and streams it, AAC (SBC fallback), over the hub's encrypted session at home and through Tailscale away | Works anywhere with Wi-Fi, no phone and no Bluetooth: built as the hub's step H3 ([legacysync-hub.md](legacysync-hub.md)) |
 | D. Spotify Web API remote only | Remote-control apps | Not built first | The sound plays elsewhere, not on the X51v; B gives the same control with the sound here |
 
-**The winner: A first, then B on top of it.** A is the sound path both
-routes need (B's audio is A's sink), it works with any service on any
-phone, and it is the most useful thing on its own. B adds the companion
-control as a bridge and screens, with no new radio work.
+**Built: C** (the owner, 2026-12-14: "i just want to be able to tunnel and
+seemlessly listen to spotify when i am at a hotspot"; A and B, the
+Bluetooth routes, are not to be built: "i dont want this built"). Routes A
+and B stay below as the evaluation's record. Of their work, the SBC
+decoder and the receive path (`rp-bt`'s `sink::Receiver`) serve C's
+stream too; AVDTP's sink side is built and kept, unused.
 
 ## Route A, in full
 
@@ -193,16 +195,11 @@ control as a bridge and screens, with no new radio work.
 
 ## The first slice
 
-Route A's smallest useful version: the X51v as a Bluetooth speaker for the
-owner's phone. SBC only, A2DP sink with the jitter buffer and drift
-correction, AVRCP controller pass-through (play, pause, next, previous)
-and AVRCP 1.3's title, artist and status on Music's Now page, "Use as a
-speaker" in Settings. Covers, AAC and Route B follow. The order inside the
-slice: the SBC decoder first (testable on the PC against FFmpeg, nothing
-waits on the device), then AVDTP's sink side and the receive path (tested
-against our own source in the emulator's Bluetooth loop), then AVRCP's
-controller, then one device run with the owner's phone (after the kit:
-the owner's no-new-tests rule until multitasking is done).
+C's: the hub's step H3 ([legacysync-hub.md](legacysync-hub.md)): the PC's
+AAC stream encoder (built: LegacySync's `stream::aac`), Soloist's sound
+captured per process, the stream on the hub's session, the X51v's receive
+path playing it in Music, Spotify's library in Music's pages through the
+Web API.
 
 ## Sources
 
