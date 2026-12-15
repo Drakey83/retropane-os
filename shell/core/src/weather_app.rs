@@ -608,6 +608,9 @@ impl Shell {
             && self.screen == super::Screen::Weather
             && self.tab < RADAR
             && !self.menu_open
+            // Classic's own Start menu, drawn on screen 0 too (the owner,
+            // 2026-12-15: under Classic it showed behind the page's layer)
+            && !self.desk_start
             && !self.place_menu
             && !self.weather_menu
             && !self.shade

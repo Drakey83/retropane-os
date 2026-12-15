@@ -347,3 +347,26 @@ fn the_radio_toast_stays_down_over_the_wireless_app() {
         "over the Wireless app: its own rows say it"
     );
 }
+
+#[test]
+fn classic_s_start_menu_over_the_weather_app_takes_the_page_off_its_layer() {
+    // The owner on the X51v, 2026-12-15 (os-0037-paging-11, Classic): "start
+    // menu is appearing behind the glass planes sometimes ... in the
+    // weather app". The page's layer is above screen 0, where the menu is
+    // drawn: Classic's own Start menu (`desk_start`) took the layer off
+    // nowhere; the Modern one (`menu_open`) always did.
+    let mut s = classic();
+    s.use_planes(true);
+    s.open_place(rp_app::system::Place::Weather);
+    s.settle();
+    drawn(&mut s);
+    assert_eq!(s.screen(), Screen::Weather);
+    assert!(s.page_layer().is_some(), "the page on its layer");
+    tap(&mut s, START);
+    assert!(s.desk_start, "Classic's Start menu open");
+    assert!(s.page_layer().is_none(), "the page drawn on screen 0, under the menu");
+    tap(&mut s, START);
+    drawn(&mut s);
+    assert!(!s.desk_start);
+    assert!(s.page_layer().is_some(), "back on its layer once the menu closes");
+}
