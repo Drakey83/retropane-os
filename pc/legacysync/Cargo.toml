@@ -54,6 +54,8 @@ rp-lz4 = { path = "../../lib/lz4" }
 rp-audio = { path = "../../services/audio" }
 
 [dev-dependencies]
+# the hub's AAC stream checked by the decoder the X51v plays it with
+rp-aac = { path = "../../lib/aac" }
 # The wallpaper packed as the build packs it (R573's replay test).
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 

@@ -17,13 +17,18 @@
 
 use std::ffi::{c_char, c_void};
 
-type Hresult = i32;
+pub(crate) type Hresult = i32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Guid(u32, u16, u16, [u8; 8]);
+pub(crate) struct Guid(
+    pub(crate) u32,
+    pub(crate) u16,
+    pub(crate) u16,
+    pub(crate) [u8; 8],
+);
 
-const fn media(fourcc: u32) -> Guid {
+pub(crate) const fn media(fourcc: u32) -> Guid {
     Guid(
         fourcc,
         0x0000,
@@ -33,116 +38,116 @@ const fn media(fourcc: u32) -> Guid {
 }
 
 // The SDK's own values (mfapi.h, mfreadwrite.h of Windows Kits 10.0.26100).
-const MF_MT_MAJOR_TYPE: Guid = Guid(
+pub(crate) const MF_MT_MAJOR_TYPE: Guid = Guid(
     0x48eb_a18e,
     0xf8c9,
     0x4687,
     [0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f],
 );
-const MF_MT_SUBTYPE: Guid = Guid(
+pub(crate) const MF_MT_SUBTYPE: Guid = Guid(
     0xf7e3_4c9a,
     0x42e8,
     0x4714,
     [0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5],
 );
-const MF_MT_AVG_BITRATE: Guid = Guid(
+pub(crate) const MF_MT_AVG_BITRATE: Guid = Guid(
     0x2033_2624,
     0xfb0d,
     0x4d9e,
     [0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e],
 );
-const MF_MT_INTERLACE_MODE: Guid = Guid(
+pub(crate) const MF_MT_INTERLACE_MODE: Guid = Guid(
     0xe272_4bb8,
     0xe676,
     0x4806,
     [0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd],
 );
-const MF_MT_FRAME_SIZE: Guid = Guid(
+pub(crate) const MF_MT_FRAME_SIZE: Guid = Guid(
     0x1652_c33d,
     0xd6b2,
     0x4012,
     [0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d],
 );
-const MF_MT_FRAME_RATE: Guid = Guid(
+pub(crate) const MF_MT_FRAME_RATE: Guid = Guid(
     0xc459_a2e8,
     0x3d2c,
     0x4e44,
     [0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0],
 );
-const MF_MT_PIXEL_ASPECT_RATIO: Guid = Guid(
+pub(crate) const MF_MT_PIXEL_ASPECT_RATIO: Guid = Guid(
     0xc637_6a1e,
     0x8d0a,
     0x4027,
     [0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6],
 );
-const MF_MT_DEFAULT_STRIDE: Guid = Guid(
+pub(crate) const MF_MT_DEFAULT_STRIDE: Guid = Guid(
     0x644b_4e48,
     0x1e02,
     0x4516,
     [0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6],
 );
-const MF_MT_MPEG2_PROFILE: Guid = Guid(
+pub(crate) const MF_MT_MPEG2_PROFILE: Guid = Guid(
     0xad76_a80b,
     0x2d5c,
     0x4e0b,
     [0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36],
 );
-const MF_MT_AUDIO_NUM_CHANNELS: Guid = Guid(
+pub(crate) const MF_MT_AUDIO_NUM_CHANNELS: Guid = Guid(
     0x37e4_8bf5,
     0x645e,
     0x4c5b,
     [0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a],
 );
-const MF_MT_AUDIO_SAMPLES_PER_SECOND: Guid = Guid(
+pub(crate) const MF_MT_AUDIO_SAMPLES_PER_SECOND: Guid = Guid(
     0x5fae_eae7,
     0x0290,
     0x4c31,
     [0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba],
 );
-const MF_MT_AUDIO_BITS_PER_SAMPLE: Guid = Guid(
+pub(crate) const MF_MT_AUDIO_BITS_PER_SAMPLE: Guid = Guid(
     0xf2de_b57f,
     0x40fa,
     0x4764,
     [0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69],
 );
-const MF_MT_AUDIO_AVG_BYTES_PER_SECOND: Guid = Guid(
+pub(crate) const MF_MT_AUDIO_AVG_BYTES_PER_SECOND: Guid = Guid(
     0x1aab_75c8,
     0xcfef,
     0x451c,
     [0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31],
 );
-const MF_MT_AUDIO_BLOCK_ALIGNMENT: Guid = Guid(
+pub(crate) const MF_MT_AUDIO_BLOCK_ALIGNMENT: Guid = Guid(
     0x322d_e230,
     0x9eeb,
     0x43bd,
     [0xab, 0x7a, 0xff, 0x41, 0x22, 0x51, 0x54, 0x1d],
 );
-const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: Guid = Guid(
+pub(crate) const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: Guid = Guid(
     0xa634_a91c,
     0x822b,
     0x41b9,
     [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0],
 );
-const MF_SINK_WRITER_DISABLE_THROTTLING: Guid = Guid(
+pub(crate) const MF_SINK_WRITER_DISABLE_THROTTLING: Guid = Guid(
     0x08b8_45d8,
     0x2b74,
     0x4afe,
     [0x9d, 0x53, 0xbe, 0x16, 0xd2, 0xd5, 0xae, 0x4f],
 );
-const MF_MEDIA_TYPE_VIDEO: Guid = media(0x7364_6976);
-const MF_MEDIA_TYPE_AUDIO: Guid = media(0x7364_7561);
-const MF_VIDEO_FORMAT_H264: Guid = media(u32::from_le_bytes(*b"H264"));
-const MF_VIDEO_FORMAT_NV12: Guid = media(u32::from_le_bytes(*b"NV12"));
-const MF_AUDIO_FORMAT_PCM: Guid = media(0x0001);
-const MF_AUDIO_FORMAT_AAC: Guid = media(0x1610);
+pub(crate) const MF_MEDIA_TYPE_VIDEO: Guid = media(0x7364_6976);
+pub(crate) const MF_MEDIA_TYPE_AUDIO: Guid = media(0x7364_7561);
+pub(crate) const MF_VIDEO_FORMAT_H264: Guid = media(u32::from_le_bytes(*b"H264"));
+pub(crate) const MF_VIDEO_FORMAT_NV12: Guid = media(u32::from_le_bytes(*b"NV12"));
+pub(crate) const MF_AUDIO_FORMAT_PCM: Guid = media(0x0001);
+pub(crate) const MF_AUDIO_FORMAT_AAC: Guid = media(0x1610);
 /// `MF_VERSION` (MF_SDK_VERSION 2, MF_API_VERSION 0x70).
-const MF_VERSION: u32 = 0x0002_0070;
+pub(crate) const MF_VERSION: u32 = 0x0002_0070;
 const H264_HIGH: u32 = 100;
 const PROGRESSIVE: u32 = 2;
 /// The rates Windows' AAC encoder takes; others are resampled to 48 kHz.
 const AAC_RATES: [u32; 2] = [44_100, 48_000];
 /// 100 ns units a second (Media Foundation's clock).
-const UNITS: u64 = 10_000_000;
+pub(crate) const UNITS: u64 = 10_000_000;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -152,14 +157,14 @@ unsafe extern "system" {
 
 /// A COM object: its first word the table of its methods.
 #[derive(Clone, Copy)]
-struct Com(*mut c_void);
+pub(crate) struct Com(pub(crate) *mut c_void);
 
 impl Com {
     /// Method `k` of the object's table, as the type `F`.
     ///
     /// # Safety
     /// `F` is that method's signature (the SDK's header order).
-    unsafe fn method<F: Copy>(self, k: usize) -> F {
+    pub(crate) unsafe fn method<F: Copy>(self, k: usize) -> F {
         // SAFETY: a live COM object's first word is its table, `k` within
         // it by the caller.
         unsafe {
@@ -168,21 +173,21 @@ impl Com {
         }
     }
 
-    fn release(self) {
+    pub(crate) fn release(self) {
         if !self.0.is_null() {
             // SAFETY: IUnknown::Release, slot 2 of every table.
             unsafe { self.method::<unsafe extern "system" fn(*mut c_void) -> u32>(2)(self.0) };
         }
     }
 
-    fn set_guid(self, key: &Guid, v: &Guid) -> Result<(), String> {
+    pub(crate) fn set_guid(self, key: &Guid, v: &Guid) -> Result<(), String> {
         // SAFETY: IMFAttributes::SetGUID (24).
         ok("SetGUID", unsafe {
             self.method::<unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid) -> Hresult>(24)(self.0, key, v)
         })
     }
 
-    fn set_u32(self, key: &Guid, v: u32) -> Result<(), String> {
+    pub(crate) fn set_u32(self, key: &Guid, v: u32) -> Result<(), String> {
         // SAFETY: IMFAttributes::SetUINT32 (21).
         ok("SetUINT32", unsafe {
             self.method::<unsafe extern "system" fn(*mut c_void, *const Guid, u32) -> Hresult>(21)(
@@ -191,7 +196,7 @@ impl Com {
         })
     }
 
-    fn set_u64(self, key: &Guid, v: u64) -> Result<(), String> {
+    pub(crate) fn set_u64(self, key: &Guid, v: u64) -> Result<(), String> {
         // SAFETY: IMFAttributes::SetUINT64 (22).
         ok("SetUINT64", unsafe {
             self.method::<unsafe extern "system" fn(*mut c_void, *const Guid, u64) -> Hresult>(22)(
@@ -201,7 +206,7 @@ impl Com {
     }
 }
 
-fn ok(what: &str, hr: Hresult) -> Result<(), String> {
+pub(crate) fn ok(what: &str, hr: Hresult) -> Result<(), String> {
     if hr < 0 {
         Err(format!(
             "Media Foundation: {what} failed (0x{:08X})",
@@ -212,28 +217,36 @@ fn ok(what: &str, hr: Hresult) -> Result<(), String> {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
 /// The functions used, from the DLLs Windows carries.
-struct Mf {
-    startup: unsafe extern "system" fn(u32, u32) -> Hresult,
-    shutdown: unsafe extern "system" fn() -> Hresult,
-    media_type: unsafe extern "system" fn(*mut *mut c_void) -> Hresult,
-    attributes: unsafe extern "system" fn(*mut *mut c_void, u32) -> Hresult,
-    sample: unsafe extern "system" fn(*mut *mut c_void) -> Hresult,
-    buffer: unsafe extern "system" fn(u32, *mut *mut c_void) -> Hresult,
-    writer: unsafe extern "system" fn(
+pub(crate) struct Mf {
+    pub(crate) startup: unsafe extern "system" fn(u32, u32) -> Hresult,
+    pub(crate) shutdown: unsafe extern "system" fn() -> Hresult,
+    pub(crate) media_type: unsafe extern "system" fn(*mut *mut c_void) -> Hresult,
+    pub(crate) attributes: unsafe extern "system" fn(*mut *mut c_void, u32) -> Hresult,
+    pub(crate) sample: unsafe extern "system" fn(*mut *mut c_void) -> Hresult,
+    pub(crate) buffer: unsafe extern "system" fn(u32, *mut *mut c_void) -> Hresult,
+    pub(crate) writer: unsafe extern "system" fn(
         *const u16,
         *mut c_void,
         *mut c_void,
         *mut *mut c_void,
     ) -> Hresult,
-    co_init: unsafe extern "system" fn(*mut c_void, u32) -> Hresult,
+    pub(crate) co_init: unsafe extern "system" fn(*mut c_void, u32) -> Hresult,
+    /// `CoCreateInstance` (the hub's AAC stream makes the encoder itself).
+    pub(crate) co_create: unsafe extern "system" fn(
+        *const Guid,
+        *mut c_void,
+        u32,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> Hresult,
 }
 
-fn load() -> Result<Mf, String> {
+pub(crate) fn load() -> Result<Mf, String> {
     let lib = |n: &str| {
         // SAFETY: a system DLL by name.
         let h = unsafe { LoadLibraryW(wide(n).as_ptr()) };
@@ -273,6 +286,7 @@ fn load() -> Result<Mf, String> {
         buffer: f(plat, b"MFCreateMemoryBuffer\0")?,
         writer: f(rw, b"MFCreateSinkWriterFromURL\0")?,
         co_init: f(ole, b"CoInitializeEx\0")?,
+        co_create: f(ole, b"CoCreateInstance\0")?,
     })
 }
 

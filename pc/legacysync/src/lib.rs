@@ -24,3 +24,4 @@ pub mod ini;
 pub mod registration;
 pub mod select;
 pub mod stage;
+pub mod stream;
