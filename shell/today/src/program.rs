@@ -353,6 +353,29 @@ pub fn find_runs<D: rp_hal_api::BlockDevice>(
     out
 }
 
+/// The card log's sectors to write in a sleep with `left` ticks to go,
+/// when a sector took `cost` ticks lately: as many as half the time left
+/// holds, up to 16; none without the time for one at that cost (K9,
+/// os-0035's fourth motion run: sized at a fixed 4 ms a sector, 49 writes
+/// ran past the loop's wake, 14 ms on average, 24 ms the worst).
+#[must_use]
+pub const fn log_sectors(left: u32, cost: u32) -> usize {
+    let n = (left / 2) / if cost == 0 { 1 } else { cost };
+    if n > 16 { 16 } else { n as usize }
+}
+
+/// A sector's write cost after one measured at `per` ticks: up at once
+/// to a slower one (a card's slow write repeats), down an eighth of the
+/// way to a faster one.
+#[must_use]
+pub const fn log_cost(cost: u32, per: u32) -> u32 {
+    if per >= cost {
+        per
+    } else {
+        cost - (cost - per) / 8
+    }
+}
+
 /// The least of a sleep a direct piece starts in: 2 ms (ticks at 3.25
 /// MHz), a command's setup and 1 KB at the card's rate, with the rest of
 /// half the time left to spare.
@@ -595,6 +618,21 @@ mod tests {
     use super::*;
 
     /// A card holding `files` (name, bytes) and its volume's first sector.
+    #[test]
+    fn the_card_logs_pieces_follow_what_a_sector_took() {
+        let ms = 3250;
+        // 50 ms left at 4 ms a sector: 6; at 21 ms (os-0035's card): 1
+        assert_eq!(log_sectors(50 * ms, 4 * ms), 6);
+        assert_eq!(log_sectors(50 * ms, 21 * ms), 1);
+        // none without the time for one; never past 16
+        assert_eq!(log_sectors(20 * ms, 21 * ms), 0);
+        assert_eq!(log_sectors(u32::MAX, 1), 16);
+        assert_eq!(log_sectors(10, 0), 5);
+        // up at once, down an eighth of the way
+        assert_eq!(log_cost(4 * ms, 21 * ms), 21 * ms);
+        assert_eq!(log_cost(21 * ms, 5 * ms), 21 * ms - 2 * ms);
+    }
+
     #[test]
     fn every_programs_place_is_found_with_one_mount() {
         // K9: Calendar's and Music's files on the card, the rest not

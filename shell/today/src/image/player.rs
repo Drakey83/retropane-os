@@ -754,18 +754,24 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
         Card::Sd(_) => rp_hal_x51v::cardlog::SD,
         Card::Cf(_) => rp_hal_x51v::cardlog::CF,
     };
-    // ~4 ms a sector at the worst the X51v's cards took (os-0032: 138 ms
-    // once in 906): a quarter of the time left, up to 16 sectors; none
-    // started without the time for one (os-0035: a sector started with
-    // 0.9 ms left held the loop 16 ms)
-    let sectors = ((left / 4) / (4 * 3250)).min(16) as usize;
+    // sized by what a sector took lately (`log_sectors`: half the time
+    // left; none without the time for one; os-0035: at a fixed 4 ms, 49
+    // writes ran 14 ms past the loop's wake on average)
+    let sectors = rp_today::program::log_sectors(left, LOG_COST.with(|c| *c));
     if sectors == 0 {
         return false;
     }
     rp_hal_x51v::cardsink::settle_sd();
+    let t0 = rt::ticks();
     rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, sectors);
+    let per = rt::ticks().wrapping_sub(t0) / sectors as u32;
+    LOG_COST.with(|c| *c = rp_today::program::log_cost(*c, per));
     rp_hal_x51v::cardsink::behind()
 }
+
+/// What one card log sector's write took lately (ticks): 4 ms to start
+/// (`log_cost`: up at once, down slowly).
+static LOG_COST: rt::Global<u32> = rt::Global::new(4 * 3250);
 
 /// The card's read rate lately (bytes per 1,000 ticks), program packs and
 /// songs alike since both read straight off the card in one command a
