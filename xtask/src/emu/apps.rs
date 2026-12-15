@@ -48,7 +48,15 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
 /// have no row of their own).
 /// Wireless has no row: it opens from Settings' Wi-Fi row, which
 /// emu-happy taps (`happy.rs`).
-const MENU_ROWS: [u8; 7] = [1, 2, 3, 4, 5, 11, 10];
+const MENU_ROWS: [&str; 7] = [
+    "Calendar",
+    "Contacts",
+    "Tasks",
+    "Notes",
+    "Calculator",
+    "Settings",
+    "Programs",
+];
 
 /// The card's size: 16 MiB (a power of two, as QEMU wants). On the other
 /// checks' 8 MiB, with Settings and the pages on it too (R538), the run
@@ -495,7 +503,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
     let mut at: Vec<(String, usize)> = Vec::new();
     for (row, (name, _)) in MENU_ROWS.iter().zip(rp_today::program::PROGRAMS) {
         steps.extend(tap(rp_shell::START));
-        steps.extend(tap(Shell::menu_entry(*row)));
+        steps.extend(tap(Shell::menu_entry(Shell::menu_row(row))));
         at.push((name.to_ascii_lowercase(), steps.len()));
         steps.push(Input::Key(Key::Home));
     }
@@ -557,14 +565,14 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.push(Input::Key(Key::Home));
     // 11: Tasks, New, the add line (its keyboard up).
     steps.extend(tap(rp_shell::START));
-    steps.extend(tap(Shell::menu_entry(3)));
+    steps.extend(tap(Shell::menu_entry(Shell::menu_row("Tasks"))));
     steps.extend(tap(right_softkey));
     steps.extend(tap(rp_app_tasks::ADD_LINE));
     at.push(("kit11-add-line".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     // 12: Notes, New, Menu: the row with IMPORT and EXPORT.
     steps.extend(tap(rp_shell::START));
-    steps.extend(tap(Shell::menu_entry(4)));
+    steps.extend(tap(Shell::menu_entry(Shell::menu_row("Notes"))));
     steps.extend(tap(right_softkey));
     // 12: in the new note, the three dots and Export: the strip's formats.
     steps.extend(tap(rp_app::menu::MORE));
@@ -578,7 +586,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // is the event the program's line rides on (Program::log).
     let left_softkey = rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40);
     steps.extend(tap(rp_shell::START));
-    steps.extend(tap(Shell::menu_entry(3)));
+    steps.extend(tap(Shell::menu_entry(Shell::menu_row("Tasks"))));
     steps.extend(tap(rp_app::menu::MORE));
     steps.extend(tap(rp_app::menu::Menu::row(4, 3)));
     steps.extend(tap(rp_app::files::TO_CARD));

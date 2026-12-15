@@ -140,7 +140,7 @@ pub fn load(file: &[u8], slot: &mut [u8], at: u32, scratch: &mut [u8]) -> Result
     if scratch.len() < SCRATCH {
         return Err(Refused::TooBig);
     }
-    if at % PAGE != 0 {
+    if !at.is_multiple_of(PAGE) {
         return Err(Refused::Misaligned);
     }
     let (table, page) = scratch.split_at_mut(RELOCS);
@@ -206,7 +206,7 @@ pub fn load_in_place(
     if scratch.len() < RELOCS || len > slot.len() {
         return Err(Refused::TooBig);
     }
-    if at % PAGE != 0 {
+    if !at.is_multiple_of(PAGE) {
         return Err(Refused::Misaligned);
     }
     let image = Image::parse(&slot[..len]).map_err(|_| Refused::NotProgram)?;

@@ -2841,6 +2841,24 @@ impl Shell {
         )
     }
 
+    /// Start menu entry `label`'s row, by name, so a test that taps Start
+    /// never counts rows (kit os-0031: Music's row moved every row below
+    /// it and the emulator's happy path tapped Programs' old place).
+    ///
+    /// # Panics
+    /// `label` isn't one of the OS's entries (a test's typo, at once).
+    #[must_use]
+    pub fn menu_row(label: &str) -> u8 {
+        let mut i = 0;
+        while i < MENU.len() {
+            if MENU[i].eq_ignore_ascii_case(label) {
+                return i as u8;
+            }
+            i += 1;
+        }
+        panic!("no such Start menu entry");
+    }
+
     /// Where Start menu entry `i` is.
     #[must_use]
     pub fn menu_entry(i: u8) -> Rect {

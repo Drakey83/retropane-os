@@ -50,7 +50,7 @@ fn tour() -> Vec<Option<Input>> {
     t.push(Some(Input::Key(Key::Home)));
     // The Start menu, Calendar from it, its days by the D-pad.
     t.extend(tap(52, 18));
-    let cal = rp_shell::Shell::menu_entry(1);
+    let cal = rp_shell::Shell::menu_entry(rp_shell::Shell::menu_row("Calendar"));
     t.extend(tap(cal.x + 20, cal.y + 10));
     for k in [Key::Down, Key::Down, Key::Right, Key::Enter, Key::Home] {
         t.push(Some(Input::Key(k)));

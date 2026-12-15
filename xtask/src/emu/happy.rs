@@ -61,7 +61,14 @@ const TILE: u8 = 3;
 /// and the widget).
 const CLASSIC_SETTINGS: (u16, u16) = (2 * 120 + 60, 36 + 222 + 2 * 94 + 47);
 /// Modern's Start menu rows of the six programs (`shell/core` MENU).
-const MENU_ROWS: [u8; 6] = [1, 2, 3, 4, 5, 11];
+const MENU_ROWS: [&str; 6] = [
+    "Calendar",
+    "Contacts",
+    "Tasks",
+    "Notes",
+    "Calculator",
+    "Settings",
+];
 /// What the run says the game is when it is the real one.
 const RUNNER: &str = "the runner";
 /// The probe's end (seconds on its clock): the stand-in when the game's
@@ -343,7 +350,10 @@ pub fn btpair(root: &Path) -> Result<(), String> {
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         // Settings, then its Bluetooth row: Wireless on its Bluetooth page.
         hands.play(&mut qmp, &tap(rp_shell::START))?;
-        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+        hands.play(
+            &mut qmp,
+            &tap(Shell::menu_entry(Shell::menu_row("Settings"))),
+        )?;
         let line = "program: Settings read in";
         *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
         at_rest(&hands, "btpair-settings")?;
@@ -527,7 +537,7 @@ pub fn btpair(root: &Path) -> Result<(), String> {
 
 /// Start's Settings row on Today's desktop: the shell's own menu.
 pub(super) fn today_settings() -> rp_draw::Rect {
-    Shell::menu_entry(11)
+    Shell::menu_entry(Shell::menu_row("Settings"))
 }
 
 /// Start's Settings row on the Classic desktop (a game card starts on
@@ -815,7 +825,10 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         at_rest(&hands, "wifijoin-today")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         hands.play(&mut qmp, &tap(rp_shell::START))?;
-        hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+        hands.play(
+            &mut qmp,
+            &tap(Shell::menu_entry(Shell::menu_row("Settings"))),
+        )?;
         let line = "program: Settings read in";
         *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
         at_rest(&hands, "wifijoin-settings")?;
@@ -1142,7 +1155,7 @@ fn ring(
     // model of the same program drew it.
     let n2 = pages(&seen.borrow());
     hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
     *seen.borrow_mut() = until(hands, 60, "Applications from Start", &|l| pages(l) > n2)?;
     at_rest(hands, "happy-ring-applications-start")?;
     let cx = crate::app_mockups::mock_ctx();
@@ -1187,7 +1200,7 @@ fn glass(
     let line = ": on System";
     let before = count(&seen.borrow(), line);
     hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
     hands.hold(2000)?;
     for _ in APPLICATIONS..SYSTEM {
         hands.play(qmp, &tap(SOFT_RIGHT))?;
@@ -1252,7 +1265,7 @@ fn glass(
 fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<Vec<u8>, String> {
     use rp_app_home::{MUSIC, Pages};
     hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
     hands.hold(2000)?;
     hands.play(qmp, &tap(SOFT_RIGHT))?;
     hands.hold(2500)?;
@@ -1285,7 +1298,7 @@ fn differ_share(a: &[u8], b: &[u8]) -> (usize, usize) {
 }
 
 /// Modern's Start menu row of Programs (`shell/core` MENU).
-const PROGRAMS_ROW: u8 = 10;
+const PROGRAMS_ROW: &str = "Programs";
 
 pub fn happy(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;
@@ -1317,7 +1330,10 @@ pub fn happy(root: &Path) -> Result<(), String> {
             .enumerate()
         {
             hands.play(&mut qmp, &tap(rp_shell::START))?;
-            hands.play(&mut qmp, &tap(Shell::menu_entry(MENU_ROWS[n])))?;
+            hands.play(
+                &mut qmp,
+                &tap(Shell::menu_entry(Shell::menu_row(MENU_ROWS[n]))),
+            )?;
             let line = format!("program: {name} read in");
             *seen.borrow_mut() = until(&hands, 60, &line, &|l| l.contains(&line))?;
             at_rest(&hands, &format!("happy-app-{}", name.to_ascii_lowercase()))?;
@@ -1339,7 +1355,10 @@ pub fn happy(root: &Path) -> Result<(), String> {
             let settings = opened(&seen.borrow(), "Settings");
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.play(&mut qmp, &tap(rp_shell::START))?;
-            hands.play(&mut qmp, &tap(Shell::menu_entry(11)))?;
+            hands.play(
+                &mut qmp,
+                &tap(Shell::menu_entry(Shell::menu_row("Settings"))),
+            )?;
             *seen.borrow_mut() = until(&hands, 60, "Settings again", &|l| {
                 opened(l, "Settings") > settings
             })?;

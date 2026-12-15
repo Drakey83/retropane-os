@@ -161,7 +161,10 @@ pub fn rec(root: &Path) -> Result<(), String> {
         // The Start menu, then Calendar from it.
         hands.play(&mut qmp, &tap(rp_shell::START))?;
         shot("start")?;
-        hands.play(&mut qmp, &tap(Shell::menu_entry(1)))?;
+        hands.play(
+            &mut qmp,
+            &tap(Shell::menu_entry(Shell::menu_row("Calendar"))),
+        )?;
         shot("calendar")?;
         // Home over Today would lift the carousel and the tour would hang:
         // stop here if Calendar never opened.
