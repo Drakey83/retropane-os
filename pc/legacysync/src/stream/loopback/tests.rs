@@ -1,0 +1,89 @@
+use super::*;
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(sound: *const u8, module: *mut c_void, flags: u32) -> i32;
+}
+const SND_ASYNC: u32 = 0x1;
+const SND_MEMORY: u32 = 0x4;
+
+/// A WAV in memory: `secs` of `hz` at 44.1 kHz stereo, at `amp` (quiet).
+fn wav(hz: f64, secs: f64, amp: f64) -> Vec<u8> {
+    let n = (44_100.0 * secs) as u32;
+    let data = n * 4;
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 0x0002_0001, 44_100, 44_100 * 4, 0x0010_0004] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for i in 0..n {
+        let v = (amp * (2.0 * std::f64::consts::PI * hz * f64::from(i) / 44_100.0).sin()) as i16;
+        w.extend_from_slice(&v.to_le_bytes());
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w
+}
+
+/// This test process plays a tone 40 dB below full scale (barely audible,
+/// 1.5 s) and captures its own process tree: the tone comes back at its
+/// pitch. Ignored by default: it needs the PC's audio service and plays a
+/// sound; run it by name (`-- --ignored loopback`).
+#[test]
+#[ignore = "plays a quiet tone through the PC's audio"]
+fn a_programs_own_tone_comes_back_at_its_pitch() {
+    let mut cap = Loopback::start(std::process::id(), 44_100, 2).unwrap();
+    let w = wav(1_000.0, 1.5, 100.0);
+    // SAFETY: a whole WAV in memory, kept alive past the sound (stopped
+    // below with a null sound before `w` drops).
+    let started = unsafe { PlaySoundW(w.as_ptr(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC) };
+    assert_ne!(started, 0);
+    let mut got = Vec::new();
+    let t = std::time::Instant::now();
+    while t.elapsed().as_millis() < 1_800 {
+        cap.read(&mut got, 50).unwrap();
+    }
+    // SAFETY: stops any sound of ours.
+    unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) };
+    let left: Vec<i16> = got.chunks(2).map(|f| f[0]).collect();
+    let loud: Vec<i16> = left.iter().copied().skip_while(|s| s.abs() < 30).collect();
+    assert!(
+        loud.len() > 44_100,
+        "{} frames of the tone ({} in all)",
+        loud.len(),
+        left.len()
+    );
+    let mid = &loud[4_410..44_100];
+    let crossings = mid.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+    let hz = crossings as f64 / 2.0 / (mid.len() as f64 / 44_100.0);
+    assert!((hz - 1_000.0).abs() < 10.0, "{hz:.1} Hz");
+}
+
+#[test]
+fn a_quiet_program_gives_only_silence_and_no_error() {
+    // a program that plays nothing (a child waiting; this test process may
+    // be playing the other test's tone): the capture starts and a read only
+    // waits
+    let mut child = std::process::Command::new("cmd")
+        .args(["/c", "ping -n 3 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let cap = Loopback::start(child.id(), 48_000, 2);
+    let mut got = Vec::new();
+    let r = cap.map(|mut c| c.read(&mut got, 30));
+    let _ = child.kill();
+    let _ = child.wait();
+    let Ok(read) = r else {
+        return; // no audio service (a build machine)
+    };
+    read.unwrap();
+    // Silence is at most one step either way: Windows dithers its float
+    // mix down to the 16-bit samples asked for (AUTOCONVERTPCM; R792's
+    // runs: 212 of 960 samples at +-1, none larger), inaudible and gone
+    // in the AAC encoder's quantization.
+    let most = got.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    assert!(most <= 1, "a quiet program gave samples up to {most}");
+}

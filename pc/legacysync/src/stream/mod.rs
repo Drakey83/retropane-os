@@ -3,3 +3,4 @@
 //! receive path (`rp-bt`'s `sink::Receiver`).
 
 pub mod aac;
+pub mod loopback;
