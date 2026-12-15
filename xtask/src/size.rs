@@ -1344,8 +1344,17 @@ pub const BUDGETS: &[Budget] = &[
         // run, pieces sized to the time left, the read-ahead's first piece
         // waiting for a long enough sleep, the waits named in the run log)
         // and the sleep that ends at its own deadline: 2,293,784 B
-        // measured, 24 B past 2240.
-        max_load: 2248 * 1024,
+        // measured, 24 B past 2240. 2256 KiB (2026-12-15, the same
+        // delegation, one planned step): K9 and K10 from the X51v's motion
+        // runs: the shell's card reads by DMA with the loader's self-test,
+        // a see-through dim under a moving list composed by the 3D core
+        // (laid on the strip's bare pixels), the compose held through an
+        // app's opening, the card tier's idle passes counted, the realtime
+        // replay fed at the pen thread's pace, each fresh 2D frame of the
+        // Reveal counted once, each carousel frame's render logged:
+        // 2,302,620 B measured on the replay's build before the last
+        // (668 B past 2248).
+        max_load: 2256 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

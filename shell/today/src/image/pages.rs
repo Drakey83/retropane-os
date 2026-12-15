@@ -163,6 +163,12 @@ pub(super) struct Ring {
     pub(super) gaps: u32,
     pub(super) worst: u32,
     pub(super) last: Option<u32>,
+    /// K9: each frame's render (ms, the service's last render as the
+    /// frame was set), the first 24 of a swoop, to find which renders
+    /// widen the plan's band past a refresh (os-0037: a band to 45 ms for
+    /// renders of ~20 ms on average, so 14-18 of 20 frames went aside and
+    /// paid a copy).
+    pub(super) renders: [u8; 24],
     /// What changed since the screen recorder last looked (R576).
     pub(super) notes: RingNotes,
     /// The cards whose face the recorder still reads out (a bit a
@@ -244,6 +250,7 @@ impl Ring {
             gaps: 0,
             worst: 0,
             last: None,
+            renders: [0; 24],
             notes: RingNotes::default(),
             rec_owed: 0,
             retired: [None; rp_ring::PAGES],
@@ -670,6 +677,13 @@ impl Ring {
                     d / dn.max(1),
                     m / mn.max(1)
                 );
+                let k = (self.frames as usize).min(self.renders.len());
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: each frame's last render (ms) {:?}",
+                    &self.renders[..k]
+                );
+                self.renders = [0; 24];
                 (self.open, self.drawn) = (false, None);
                 (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
             }
@@ -814,6 +828,12 @@ impl Ring {
         // A frame while it moves: the time since the last one (a pause
         // at rest, over 100 ms, isn't a frame's time).
         let t = rt::ticks();
+        if let Some(r) = self.renders.get_mut(self.frames as usize) {
+            *r = gfx
+                .starts()
+                .last_render_us
+                .map_or(0, |u| (u / 1000).min(255) as u8);
+        }
         if let Some(l) = self.last.replace(t) {
             let gap = t.wrapping_sub(l);
             if gap < 100_000 / 4 * 13 {
