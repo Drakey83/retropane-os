@@ -454,6 +454,20 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				VectorSet( at, p->x, p->y, p->z + 37.0f );
 				lift = 0;
 			}
+			else if( bot.at + 1 >= bot.n && bot.to[0] )
+			{
+				/* the route's end (its level change's middle) in something
+				   solid: put back before it, he walks into the same place
+				   (the full run's c3a1a, 20 times in 8 minutes): on to the
+				   map it leads to */
+				bot.assists++;
+				bot.total_assists++;
+				Bot_Say( "rp-bot: assist %d on %s: the route's end is inside something solid: changed level to %s\n",
+					bot.assists, bot.map, bot.to );
+				bot.forced_t = sv.time;
+				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+				return;
+			}
 			else if( bot.at > 0 )
 			{
 				const botpoint_t *b = &bot.p[bot.at - 1];
