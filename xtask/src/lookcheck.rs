@@ -69,11 +69,26 @@ struct Script {
     text: String,
     at_ms: u32,
     taps: u32,
+    /// Where the shell's clock was last run to ([`Script::run_clock`]).
+    clock: u32,
 }
 
 impl Script {
     /// Taps target `t` (its centre) after `wait_ms`, on the shell and into
     /// the recording: what the shell did.
+    /// The shell's clock run on to where the script is, a refresh at a
+    /// time (the carousel's swoops are timed; `settle` ends only pages'
+    /// arrivals and scrolls).
+    fn run_clock(&mut self) {
+        let mut f = rp_draw::Frame::new();
+        let from = self.clock;
+        for t in (from..self.at_ms).step_by(16) {
+            let _ = self.shell.tick(t);
+            self.shell.frame(&mut f);
+        }
+        self.clock = self.at_ms;
+    }
+
     fn tap(&mut self, t: Target, wait_ms: u32) -> Action {
         let r = self.shell.rect_of(t);
         let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
@@ -166,6 +181,7 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
         ),
         at_ms: 0,
         taps: 0,
+        clock: 0,
     };
     s.expect(Screen::Today, "the start")?;
     s.tap(Target::Hero, GAP_MS);
@@ -220,6 +236,13 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     if let Some(set) = set {
         shell.settings_from_card(set);
     }
+    // As the device runs it (os-0033 on the X51v: with no programs hosted
+    // the model's Today swipes stayed on Today while the device's opened
+    // the carousel, and every tap after them landed on it)
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
     let mut f = rp_draw::Frame::new();
     shell.frame(&mut f);
     let mut s = Script {
@@ -230,6 +253,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         ),
         at_ms: 0,
         taps: 0,
+        clock: 0,
     };
     let mut said = Vec::new();
     s.expect(Screen::Today, "the start")?;
@@ -264,6 +288,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     }
     s.tap(Target::Back, 3_000);
     s.expect(Screen::Today, "back to Today")?;
+    s.clock = s.at_ms;
     for (a, b, n, how) in [
         ((240, 500), (240, 200), 30, "up"),
         ((240, 200), (240, 500), 30, "down"),
@@ -271,13 +296,27 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         ((80, 400), (400, 400), 20, "right"),
     ] {
         let moved = s.drag(a, b, n, 2_000);
+        s.at_ms += 1_500;
+        s.run_clock();
         let screen = s.shell.screen();
+        let carousel = s.shell.carousel_view().is_some();
         said.push(format!(
-            "Today {how}: {}, on {screen:?}",
-            if moved { "drawn" } else { "nothing drawn" }
+            "Today {how}: {}, on {screen:?}{}",
+            if moved { "drawn" } else { "nothing drawn" },
+            if carousel { ", the carousel open" } else { "" }
         ));
-        if screen != Screen::Today {
+        if carousel {
+            // its left softkey, Today
+            s.tap(Target::SoftLeft, 0);
+            s.at_ms += 1_500;
+            s.run_clock();
+        } else if screen != Screen::Today {
             s.tap(Target::Back, 3_000);
+        }
+        if s.shell.carousel_view().is_some() {
+            return Err(format!(
+                "motion-replay: the carousel stayed open after Today {how}"
+            ));
         }
     }
     s.expect(Screen::Today, "Today at the end")?;
@@ -309,7 +348,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     }
     s.expect(Screen::Today, "Today after the cards")?;
     s.tap(Target::Start, 2_500);
-    let last = Shell::menu_entries(true, true) - 1;
+    let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
         return Err("motion-replay: the Start menu's last entry isn't Back to loader".into());
     }
