@@ -66,10 +66,16 @@ pub fn grade(log: &str) -> Vec<Check> {
             l.contains(" 0 no speaker ring"),
             l.to_string(),
         )),
+        // an ordinary run (no sound test in its image) has nothing to check
+        None if !log.contains("sound test: ") => out.push(check(
+            "the sound test finished",
+            true,
+            "not a sound-test run",
+        )),
         None => out.push(check(
             "the sound test finished",
             false,
-            "no \"sound test: done\" line",
+            "the sound test began but never said \"done\"",
         )),
     }
     // nothing crashed
