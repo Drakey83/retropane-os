@@ -47,6 +47,7 @@ members = [
     "kernel/os",
     "kernel/fat",
     "lib/crypto",
+    "lib/tls",
     "services/net",
     "services/bt",
     "services/hid",
