@@ -417,7 +417,7 @@ kit.
   - [ ] O12b (M2). The storage server (the SD card, CF or flash, whichever the OS is installed on: storage follows the install): one owner, a deadline queue, the prefetch in it.
   - [ ] O12c (M3). The background worker, cut off before each frame's deadline (R777).
   - [ ] O12d (M4). The radios' threads (R765).
-  - [ ] O12e (M5). Services behind any app; a second live app priced in RAM.
+  - [ ] O12e (M5). Services behind any app; a second live app priced in RAM. **Warm switches proven on the X51v 2026-12-15** (local/runs/os-0036-m5-replay.txt, the motion replay opening every Start program twice, baa58b81): all seven came back warm in 968-1,056 us each (six kept), no crash, the card log whole (234 sectors, 0 dropped). Left: K10's card tier on the device (`RP_TODAY_PAGING_TEST`, a0eafd38: the run without it froze nothing, RAM held them all), the music through every app (M4's run).
 
 ## Now: kit os-0033, a solid kit by morning (the owner, 2026-12-14 night)
 

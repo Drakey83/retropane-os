@@ -607,6 +607,17 @@ thread, the speaker's safety net: `emu-today-sound`); M1b-3 (the
 headset on it: `emu-today-hs-sound`); M2 (storage's worker in the loop's
 sleeps). Next M3.
 
+**2026-12-15, on the X51v and the host:** M5's warm switch proven on the
+device (every Start program opened twice by the motion replay: each back
+warm in about 1 ms, local/runs/os-0036-m5-replay.txt). M2's card log no
+longer waits for the card's programming in the loop's sleeps (R795,
+baa58b81: sent, polled, settled before any other use of the card). M3's
+Reveal: the shell's damage list folded everything into one rectangle when
+full, so with the engine busy the glide drew its whole window (283,000 px
+a frame); it now merges only touching or cheapest pieces (a0eafd38, host:
+20-55 K px a frame). M4's emulator proof now loads an app's file off the
+card mid-song (93f895be).
+
 | Step | What | Proves itself by |
 |---|---|---|
 | M1 | The sound thread: the speaker's and the headset's streams decoded from a RAM prefetch, woken by the DMA, the card read ahead by the loop for now | os-0030's longest gap (836 ms) gone: the card log's "speaker's longest gap" under one ring part with an app opening and song details read during play (R776) |
