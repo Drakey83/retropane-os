@@ -831,13 +831,20 @@ void RP_Bot( void )
 		if( me->v.groundentity && !me->v.groundentity->free
 			&& VectorLength( me->v.groundentity->v.velocity ) > 1.0f )
 			riding = 1;
-		if( d < bot.best_d - 16.0f || riding )
+		/* a ride is progress only while it brings him closer; one that
+		   doesn't is given longer than a walk (a lift's or a train's way
+		   round), not forever: the full run stood 600 s and more on
+		   c3a1a's point 30, on something moving that went nowhere, every
+		   frame counted as progress and no assist made */
+		if( d < bot.best_d - 16.0f )
 		{
 			bot.best_d = Q_min( d, bot.best_d );
 			bot.best_t = now;
 		}
-		else if( now - bot.best_t > 10.0 )
+		else if( now - bot.best_t > ( riding ? 45.0 : 10.0 ))
 		{
+			if( riding )
+				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 45 s\n", bot.map, bot.at );
 			Bot_Assist( p, d );
 			bot.best_t = now;
 			bot.best_d = 1e9f;
