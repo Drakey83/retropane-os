@@ -1352,6 +1352,9 @@ pub struct Shell {
     now: u32,
     damage: [Rect; MAX_DAMAGE],
     damaged: usize,
+    /// Every mark counted (K9): a mark merged into the list may leave its
+    /// length as it was, so a pass asks this whether it marked anything.
+    marks: u32,
     /// Data changed that may show anywhere (a picture, a forecast, a radar
     /// frame): the next frame finds where by comparing its draw list with
     /// the last one drawn ([`rp_draw::changes`], R191), not by drawing the
@@ -1745,6 +1748,7 @@ macro_rules! shell_start {
             now: 0,
             damage: [Rect::default(); MAX_DAMAGE],
             damaged: 0,
+            marks: 0,
             restated: false,
             shown: None,
             shown_at: 0,
@@ -2122,15 +2126,12 @@ impl Shell {
         if r.is_empty() {
             return;
         }
-        if self.damaged < MAX_DAMAGE {
-            self.damage[self.damaged] = r;
-            self.damaged += 1;
-        } else {
-            // Out of room: everything so far in one rectangle.
-            let all = self.damage.iter().fold(r, |a, d| a.union(d));
-            self.damage[0] = all;
-            self.damaged = 1;
-        }
+        // K9 (2026-12-15): the renderer's own merge, never everything in
+        // one rectangle when the list is full (Weather's Reveal, three
+        // refreshes' thin edges piled up while the engine was busy, drew
+        // its whole window: 283,000 pixels a frame for ~60,000 changed)
+        rp_draw::add_damage(&mut self.damage, &mut self.damaged, r);
+        self.marks = self.marks.wrapping_add(1);
     }
 
     /// The forecast every screen reads.
@@ -5430,10 +5431,10 @@ impl Shell {
         {
             return a;
         }
-        let before = self.damaged;
+        let before = self.marks;
         if let Some(a) = self.chart_input(e) {
             return match a {
-                Action::Nothing if self.damaged != before => Action::Redraw,
+                Action::Nothing if self.marks != before => Action::Redraw,
                 a => a,
             };
         }
@@ -5689,7 +5690,7 @@ impl Shell {
             }
         };
         match act {
-            Action::Nothing if self.damaged != before => Action::Redraw,
+            Action::Nothing if self.marks != before => Action::Redraw,
             a => a,
         }
     }

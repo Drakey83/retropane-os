@@ -1714,53 +1714,103 @@ pub mod pics;
 pub mod shrink;
 
 /// Adds `r` to the changed rectangles `list[..*n]` so no pixel is listed
-/// twice where it can be helped: `r` inside one already adds nothing; any
-/// already listed inside `r` goes; `r` and one it overlaps merge when their
-/// union is no bigger than the two (drawing the union costs no more pixels
-/// and one rectangle's work less); past `list`'s length it is merged into
-/// the one it grows least. (R172, 2026-11-09: a look switch listed a row,
-/// a panel, then the whole screen, kept all three, and the 2D engine drew
-/// 1.84 screens of glass and dither, ~93 ms on the X51v.)
+/// twice where it can be helped, and as few pixels as can be drawn that
+/// aren't changed: `r` inside one already adds nothing; any already listed
+/// inside `r` goes; `r` and one it overlaps or touches merge when their
+/// union wastes no more than an eighth of the two (R172's rule, no bigger
+/// than the two together, widened to touching pieces, K9); past `list`'s
+/// length the two listed (or `r` and one) that waste least together merge.
+/// (R172, 2026-11-09: a look switch listed a row, a panel, then the whole
+/// screen, kept all three, and the 2D engine drew 1.84 screens of glass
+/// and dither, ~93 ms on the X51v. K9, 2026-12-15: Weather's Reveal, three
+/// refreshes' thin edges piled into one frame while the engine was busy,
+/// filled the list, and the merge into the one grown least, then the fold
+/// round them all, drew the whole window, 283,000 pixels a frame for a
+/// change of about 60,000: the glide at 20 fps.)
 pub fn add_damage(list: &mut [Rect], n: &mut usize, r: Rect) {
-    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
-    let mut r = r;
     if r.is_empty() || list[..*n].iter().any(|d| d.intersect(&r) == r) {
         return;
     }
-    // Every one inside `r`, or worth merging with it, folds into it (and
-    // the grown `r` is checked again against the rest).
+    let mut r = r;
+    fold_damage(list, n, &mut r);
+    if *n < list.len() {
+        list[*n] = r;
+        *n += 1;
+        return;
+    }
+    // Full: the pair wasting least merges, `r` (index `n`) among them.
+    let at = |list: &[Rect], i: usize| if i == *n { r } else { list[i] };
+    let mut best = (u32::MAX, 0, 0);
+    for i in 0..*n {
+        for j in i + 1..=*n {
+            let w = waste(&at(list, i), &at(list, j));
+            if w < best.0 {
+                best = (w, i, j);
+            }
+        }
+    }
+    let (_, i, j) = best;
+    let m = at(list, i).union(&at(list, j));
+    let rest = (j < *n).then_some(r);
+    let drop = |list: &mut [Rect], n: &mut usize, k: usize| {
+        *n -= 1;
+        list[k] = list[*n];
+    };
+    if j < *n {
+        drop(list, n, j);
+    }
+    drop(list, n, i);
+    for mut x in [Some(m), rest].into_iter().flatten() {
+        if list[..*n].iter().any(|d| d.intersect(&x) == x) {
+            continue;
+        }
+        fold_damage(list, n, &mut x);
+        list[*n] = x;
+        *n += 1;
+    }
+    // A full list merged this way can overlap itself: once the rectangles
+    // listed add up to more than the one rectangle round them all, that
+    // one is fewer pixels and drawn once (R532, 2026-12-05: Calendar's
+    // unfolding listed eight overlapping pieces of its window, and the
+    // engine copied 486,000 pixels for a 229,000-pixel change).
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let round = list[1..*n].iter().fold(list[0], |a, d| a.union(d));
+    if area(&round) <= list[..*n].iter().map(area).sum() {
+        list[0] = round;
+        *n = 1;
+    }
+}
+
+/// Pixels the union of `a` and `b` draws that neither changed.
+fn waste(a: &Rect, b: &Rect) -> u32 {
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    (area(&a.union(b)) + area(&a.intersect(b))).saturating_sub(area(a) + area(b))
+}
+
+/// Whether `a` and `b` overlap or share an edge's run (not a corner alone).
+fn touching(a: &Rect, b: &Rect) -> bool {
+    let xs = a.x.max(b.x) <= a.right().min(b.right());
+    let ys = a.y.max(b.y) <= a.bottom().min(b.bottom());
+    let xo = a.x.max(b.x) < a.right().min(b.right());
+    let yo = a.y.max(b.y) < a.bottom().min(b.bottom());
+    (xs && yo) || (xo && ys)
+}
+
+/// Every listed one inside `r`, or touching it and worth merging with it,
+/// folded into it (the grown `r` checked again against the rest).
+fn fold_damage(list: &mut [Rect], n: &mut usize, r: &mut Rect) {
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
     let mut k = 0;
     while k < *n {
         let d = list[k];
-        let u = d.union(&r);
-        if d.intersect(&r) == d || (!d.intersect(&r).is_empty() && area(&u) <= area(&d) + area(&r))
-        {
-            r = u;
+        if d.intersect(r) == d || (touching(&d, r) && waste(&d, r) <= (area(&d) + area(r)) / 8) {
+            *r = d.union(r);
             *n -= 1;
             list[k] = list[*n];
             k = 0;
         } else {
             k += 1;
         }
-    }
-    if *n < list.len() {
-        list[*n] = r;
-        *n += 1;
-        return;
-    }
-    let best = (0..*n)
-        .min_by_key(|&i| area(&list[i].union(&r)) - area(&list[i]))
-        .unwrap_or(0);
-    list[best] = list[best].union(&r);
-    // A full list merged this way overlaps itself: once the rectangles
-    // listed add up to more than the one rectangle round them all, that
-    // one is fewer pixels and drawn once (R532, 2026-12-05: Calendar's
-    // unfolding listed eight overlapping pieces of its window, and the
-    // engine copied 486,000 pixels for a 229,000-pixel change).
-    let round = list[1..*n].iter().fold(list[0], |a, d| a.union(d));
-    if area(&round) <= list[..*n].iter().map(area).sum() {
-        list[0] = round;
-        *n = 1;
     }
 }
 

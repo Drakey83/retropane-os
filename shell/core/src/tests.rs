@@ -1143,7 +1143,14 @@ fn a_swipe_moves_the_underline_as_it_goes_and_turns_the_page_on_lift() {
     s.input(Input::PenMove { x: 350, y: 302 });
     assert_eq!(s.swipe_dx(), -50);
     let f = drawn(&mut s);
-    assert!(f.dirty().contains(&weather_app::TABS));
+    // (covered: a touching piece may join it, K9's merge)
+    assert!(
+        f.dirty()
+            .iter()
+            .any(|d| d.intersect(&weather_app::TABS) == weather_app::TABS),
+        "{:?}",
+        f.dirty()
+    );
     // Short of the turn, back: nothing turns, nothing scrolled.
     s.input(Input::PenMove { x: 380, y: 300 });
     s.input(Input::PenUp { x: 380, y: 300 });
@@ -9839,4 +9846,39 @@ fn the_living_sky_holds_still_under_the_carousel() {
     assert!(s.carousel_view().is_some(), "the ring is up");
     assert!(!s.sky_live(), "nothing to move under the ring");
     assert_eq!(s.sky_due_in(t), None, "no wake for it either");
+}
+
+/// K9 (2026-12-15, os-0035 on the X51v: the Reveal at 20 fps, each frame
+/// 283,000 pixels converted): with the engine busy, three refreshes' steps
+/// pile into one frame; the shell's list, once full, put everything in one
+/// rectangle, the whole window. Its edges and band stay what's drawn.
+#[test]
+fn a_reveal_with_steps_piled_up_draws_its_edges_not_its_window() {
+    let mut s = shell(true);
+    s.use_planes(true);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    drawn(&mut s);
+    let mut t = 0u32;
+    let mut frames = 0;
+    while s.reveal_window().is_some() {
+        for _ in 0..3 {
+            t += 17;
+            s.tick(t);
+        }
+        let win = s.reveal_window();
+        let f = drawn(&mut s);
+        let px: u32 = f
+            .dirty()
+            .iter()
+            .map(|d| u32::from(d.w) * u32::from(d.h))
+            .sum();
+        assert!(
+            px <= 64_000,
+            "t={t}: {px} px for its edges, {:?} in {win:?}",
+            f.dirty()
+        );
+        frames += 1;
+    }
+    assert!(frames > 5, "the Reveal ran {frames} frames");
 }

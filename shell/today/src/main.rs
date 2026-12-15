@@ -271,6 +271,9 @@ mod image {
     /// quality audit C58, C59), unless `RP_TODAY_REPLAY_RECORD` keeps it
     /// on to measure what those lines cost.
     const REPLAY: bool = option_env!("RP_TODAY_REPLAY").is_some();
+    /// K10's device proof: program picture slots held and a small frozen
+    /// store, so the card tier copies, releases and reads back (a test image).
+    const PAGING_TEST: bool = option_env!("RP_TODAY_PAGING_TEST").is_some();
     const REPLAY_RECORD: bool = option_env!("RP_TODAY_REPLAY_RECORD").is_some();
     /// R777's motion replay (`RP_TODAY_REPLAY_REALTIME`, `cargo xtask
     /// motion-replay`'s drags): within a touch the recorded samples come at
@@ -2353,15 +2356,31 @@ mod image {
         ) else {
             crash(format_args!("no room for the frozen store"))
         };
+        // K10's device proof (`RP_TODAY_PAGING_TEST`): the store 96 KiB,
+        // so the warm programs' frozen pictures spill to the card
+        let frozen_bytes = rp_hal_mem::words_as_bytes_mut(frozen_words);
+        let frozen_bytes = if PAGING_TEST {
+            let n = frozen_bytes.len().min(96 * 1024);
+            &mut frozen_bytes[..n]
+        } else {
+            frozen_bytes
+        };
         let frozen = rp_draw::frozen::Frozen::new_in(
             frozen_at,
-            rp_hal_mem::words_as_bytes_mut(frozen_words),
+            frozen_bytes,
             rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(frozen_table))
                 .unwrap_or_default(),
             rp_hal_mem::words_as_bytes_mut(frozen_piece),
         );
         let frozen: &'static rp_draw::frozen::Frozen<'static> = frozen;
         pics.set_frozen(frozen);
+        if PAGING_TEST {
+            let held = pics.hold_programs(3);
+            let _ = writeln!(
+                RunLog,
+                "paging test: {held} of the programs' picture slots held, the frozen store 96 KiB (K10)"
+            );
+        }
         gfx.two_d().set_pics(pics);
         let keeper = rp_today::Keeper::new();
         let Some(maker) = MAKER

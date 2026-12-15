@@ -319,6 +319,26 @@ impl<'a> Pics<'a> {
             .set(n.min(self.slots()).min(usize::from(u8::MAX) - 1) as u8);
     }
 
+    /// K10's device proof (a test image only): of the programs' slots,
+    /// all but one in `keep` held by no program, so a few warm programs
+    /// fill the rest, freeze, and the frozen store spills to the card.
+    /// How many were held.
+    pub fn hold_programs(&self, keep: usize) -> usize {
+        let from = usize::from(self.programs_from.get());
+        let mut held = 0;
+        for (k, s) in self.slots.iter().enumerate().skip(from) {
+            if let Some(s) = s
+                && !s.used.get()
+                && (k - from) % keep.max(1) != 0
+            {
+                s.used.set(true);
+                s.owner.set(u8::MAX);
+                held += 1;
+            }
+        }
+        held
+    }
+
     /// Pictures asked for from now on belong to `owner` (0: the shell's
     /// own): the shell names an app program while it is open, so what the
     /// program asked for can be given back when it closes

@@ -135,6 +135,40 @@ fn a_full_dirty_list_that_overlaps_itself_folds_to_one() {
     assert_eq!(f.dirty().len(), MAX_DIRTY);
 }
 
+/// K9 (2026-12-15): thin strips that touch, a growing window's edges one
+/// refresh after another, join into strips, and a full list merges the
+/// two pieces wasting least, never the window round them.
+#[test]
+fn touching_strips_join_and_a_full_list_merges_its_cheapest_pair() {
+    let area = |rs: &[Rect]| {
+        rs.iter()
+            .map(|r| u32::from(r.w) * u32::from(r.h))
+            .sum::<u32>()
+    };
+    let mut f = Frame::new();
+    // a window's left edge growing a column a step, and its foot a few rows
+    for k in 0..6u16 {
+        f.damage(Rect::new(20 - k, 100 - k, 1, 200 + 2 * k));
+        f.damage(Rect::new(20 - k, 300 + 3 * k, 400, 3));
+    }
+    assert!(f.dirty().len() <= 2, "{:?}", f.dirty());
+    // (changed: about 1,230 + 7,200 px)
+    assert!(area(f.dirty()) < 9_000, "{:?}", f.dirty());
+    // Corners alone don't count as touching.
+    let mut f = Frame::new();
+    f.damage(Rect::new(0, 0, 10, 10));
+    f.damage(Rect::new(10, 10, 10, 10));
+    assert_eq!(f.dirty().len(), 2);
+    // Full: the two nearest merge, the far ones stay apart.
+    let mut f = Frame::new();
+    for i in 0..MAX_DIRTY as u16 {
+        f.damage(Rect::new(i * 60, 0, 10, 10));
+    }
+    f.damage(Rect::new(0, 400, 10, 10));
+    assert_eq!(f.dirty().len(), MAX_DIRTY);
+    assert!(area(f.dirty()) <= 10 * 10 * 8 + 60 * 10, "{:?}", f.dirty());
+}
+
 /// R172: a rectangle that covers ones already listed replaces them, and
 /// overlapping ones merge when the union is no bigger than the two: the
 /// look switch's row, panel and whole screen are one whole screen, not
