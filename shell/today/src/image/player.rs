@@ -672,8 +672,11 @@ pub(super) fn storage_job(
     ahead: &mut Option<crate::storage::Ahead>,
     left: u32,
 ) -> bool {
+    // a piece that doesn't fit the time left waits for a longer sleep;
+    // the song's and the log's smaller pieces may fit it meanwhile
     if let Some(a) = ahead.as_mut()
         && a.read.end().is_none()
+        && a.read.fits(left, FIND_COST.with(|f| *f))
         && let Some((c, start)) = slot.as_mut()
     {
         crate::storage::PIECE.with(|p| p.0 = 1);
@@ -732,6 +735,11 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
 /// piece (K9): 1.6 MB/s to start (os-0030: a 252 KB pack in 150-160 ms).
 static PACK_RATE: rt::Global<u32> = rt::Global::new(490);
 
+/// What a pack piece through the mount and the lookup took lately
+/// (ticks): 8 ms to start, then halfway to each one measured (os-0035 on
+/// the X51v: 27 ms for a first piece).
+static FIND_COST: rt::Global<u32> = rt::Global::new(8 * 3250);
+
 /// M3b: one piece of the pressed program's file, as much as half the time
 /// left reads at the rate measured (the rest for the mount, the lookup and
 /// a slow sector), 1 KB to 64 KB: a pen sampled every 5 ms leaves ~4 ms a
@@ -741,9 +749,14 @@ fn pack_ahead_piece(a: &mut crate::storage::Ahead, c: &mut Card, start: u32, lef
     let bytes =
         ((u64::from(left / 2) * u64::from(rate) / 1000) as usize).clamp(1024, 64 * 1024) & !511;
     rp_hal_x51v::cardsink::settle_sd();
-    let (t0, before) = (rt::ticks(), a.read.read());
+    let (t0, before, found) = (rt::ticks(), a.read.read(), !a.read.direct());
     a.read.step(c, start, a.buf, bytes);
     let (took, got) = (rt::ticks().wrapping_sub(t0).max(1), a.read.read() - before);
+    // a piece through the mount and the lookup measures what the next such
+    // needs (its own read included, so an upper bound)
+    if found {
+        FIND_COST.with(|f| *f = (*f + took) / 2);
+    }
     // a full piece measures the rate (a part's short end says less)
     if got == bytes {
         let now = (got as u64 * 1000 / u64::from(took)) as u32;

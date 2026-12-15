@@ -317,6 +317,11 @@ pub struct PackRead {
     run: Option<(u32, u64)>,
 }
 
+/// The least of a sleep a direct piece starts in: 2 ms (ticks at 3.25
+/// MHz), a command's setup and 1 KB at the card's rate, with the rest of
+/// half the time left to spare.
+pub const DIRECT_PIECE: u32 = 2 * 3250;
+
 /// How a [`PackRead`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackEnd {
@@ -358,6 +363,28 @@ impl PackRead {
     #[must_use]
     pub const fn end(&self) -> Option<PackEnd> {
         self.end
+    }
+
+    /// Whether the next piece fits a sleep with `left` ticks to go, when
+    /// a piece that mounts the card and finds the part took `found` ticks
+    /// lately: one read straight off the card (the part's run known) needs
+    /// [`DIRECT_PIECE`]; one that mounts and looks up needs twice `found`
+    /// (os-0035's motion run on the X51v: a first piece started with 132
+    /// us left took 27 ms, the carousel's frame waiting on it).
+    #[must_use]
+    pub const fn fits(&self, left: u32, found: u32) -> bool {
+        if self.run.is_some() {
+            left >= DIRECT_PIECE
+        } else {
+            left >= found.saturating_mul(2)
+        }
+    }
+
+    /// Whether the next piece reads straight off the card (the part's run
+    /// known), not through the mount and the lookup.
+    #[must_use]
+    pub const fn direct(&self) -> bool {
+        self.run.is_some()
     }
 
     /// The next piece, at most `most` bytes, from the card's volume at
@@ -567,7 +594,17 @@ mod tests {
         let mut card = Counting(Card(img), 0);
         let mut out = vec![0u8; 128 * 1024];
         let mut r = PackRead::new(*b"TESTP");
+        // os-0035: a first piece (the mount, the lookup) waits for a sleep
+        // twice what one took lately; a direct one needs DIRECT_PIECE
+        let found = 27 * 3250;
+        assert!(!r.direct());
+        assert!(!r.fits(132 * 13 / 4, found));
+        assert!(!r.fits(2 * found - 1, found));
+        assert!(r.fits(2 * found, found));
         r.step(&mut card, start, &mut out, 8 * 1024);
+        assert!(r.direct());
+        assert!(!r.fits(DIRECT_PIECE - 1, found));
+        assert!(r.fits(DIRECT_PIECE, found));
         let before = card.1;
         r.step(&mut card, start, &mut out, 8 * 1024);
         assert_eq!(card.1 - before, 1, "one read for an aligned 8 KB piece");
