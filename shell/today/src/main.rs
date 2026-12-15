@@ -5093,7 +5093,16 @@ mod image {
                 // as the last is on the screen.
                 1
             } else if music_on {
-                MUSIC_WAKE_MS
+                // M4 (os-0037-sound-2 on the X51v: a program's file asked
+                // during play read 0 bytes, all 1,393 lends that saw it
+                // too short a sleep for a piece): a program's read waiting,
+                // the loop sleeps long enough for one (the sound thread
+                // keeps the song through far longer: M1, a 2 s hold)
+                if SOUND_THREAD && ls.pack_ahead.as_ref().is_some_and(|(_, r)| r.end().is_none()) {
+                    MUSIC_READ_WAKE_MS
+                } else {
+                    MUSIC_WAKE_MS
+                }
             } else if REPLAY && !replay_touching {
                 // The pause before the next touch.
                 ls.replay_until

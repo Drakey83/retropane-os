@@ -248,6 +248,10 @@ pub(super) use rp_player::engine::{music_fill, music_read, rescue_feed, rescue_f
 /// refilled about as fast as it frees them).
 pub(super) const MUSIC_WAKE_MS: u32 = 4;
 
+/// M4: the loop's sleep while a song plays and a program's file waits to
+/// be read (a piece needs 2 ms of a sleep after the pass's own work).
+pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
+
 pub(super) static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
 pub(super) static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
 
@@ -691,7 +695,11 @@ pub(super) fn storage_job(
         }
         return false;
     }
-    if wanted && !ahead.as_ref().is_some_and(|a| a.read.fits(left, FIND_COST.with(|f| *f))) {
+    if wanted
+        && !ahead
+            .as_ref()
+            .is_some_and(|a| a.read.fits(left, FIND_COST.with(|f| *f)))
+    {
         AHEAD_SEEN.with(|s| s[2] = s[2].wrapping_add(1));
     }
     if wanted && slot.is_none() {
