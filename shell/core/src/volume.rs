@@ -133,7 +133,8 @@ const AREA: Rect = Rect::new(0, 36, W, CARD.y + CARD.h + 16 - 36);
 const MINUS: Rect = Rect::new(CARD.x + 12, CARD.y + 48, 54, 44);
 const PLUS: Rect = Rect::new(CARD.x + CARD.w - 66, CARD.y + 48, 54, 44);
 /// The slider's track, and the band a pen takes it in (the row's height).
-const TRACK: Rect = Rect::new(
+/// Public for the unattended runs' drags (R777's motion replay).
+pub const TRACK: Rect = Rect::new(
     MINUS.x + 54 + 22,
     CARD.y + 48 + 19,
     PLUS.x - MINUS.x - 54 - 44,

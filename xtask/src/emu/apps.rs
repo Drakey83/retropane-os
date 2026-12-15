@@ -576,6 +576,12 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.extend(tap(right_softkey));
     steps.extend(tap(rp_app_tasks::ADD_LINE));
     at.push(("kit11-add-line".into(), steps.len()));
+    // Back to Tasks' home before leaving it, as Notes' steps do (R779
+    // M5b: kept warm, a plain opening carries on in this list, and R506's
+    // walk below starts from the home's menu; os-0033's emu-apps found no
+    // export asked).
+    steps.extend(tap(rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40)));
+    at.push(("kit11-back".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     // 12: Notes, New, Menu: the row with IMPORT and EXPORT.
     steps.extend(tap(rp_shell::START));

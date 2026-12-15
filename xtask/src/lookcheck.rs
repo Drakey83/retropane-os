@@ -281,6 +281,33 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         }
     }
     s.expect(Screen::Today, "Today at the end")?;
+    // K9 (the owner, kit os-0032: "especially in the music card/app ...
+    // VERY low and extremely unresponsive"): the volume sheet's drag, its
+    // level ending near 5% (his test level), and each of Today's cards in
+    // turn, the Music card among them.
+    s.tap(Target::Volume, 2_500);
+    let t = rp_shell::volume::TRACK;
+    let (y, x0) = (t.y + t.h / 2, t.x);
+    let at = |pct: u16| x0 + t.w * pct / 100;
+    let moved = s.drag((at(75), y), (at(5), y), 40, 1_500);
+    said.push(format!(
+        "volume drag 75% -> 5%: {}, level {}",
+        if moved { "drawn" } else { "nothing drawn" },
+        s.shell.volume_level_now()
+    ));
+    if s.shell.volume_level_now() > 10 {
+        return Err(format!(
+            "motion-replay: the volume drag left the level at {} (wanted about 5)",
+            s.shell.volume_level_now()
+        ));
+    }
+    s.tap(Target::Volume, 1_500);
+    s.expect(Screen::Today, "the volume sheet closed")?;
+    for k in 0..8 {
+        s.tap(Target::Cards, 2_500);
+        said.push(format!("Today's next card ({k})"));
+    }
+    s.expect(Screen::Today, "Today after the cards")?;
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, true) - 1;
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
