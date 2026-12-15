@@ -3040,9 +3040,6 @@ mod moving {
         let words =
             std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
         assert!(r.g.lend_rows(words));
-        // the model's renders (21-54 ms) are no X51v's: these check the
-        // compose's pictures, never its pace against the scan
-        r.g.three_d.as_deref_mut().unwrap().compose.yield_at = u8::MAX;
         r
     }
 
@@ -3187,73 +3184,6 @@ mod moving {
         assert_eq!(r.frame_moving(&mut f), Step::Shown);
         assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
         r.g.close_scene(c).unwrap();
-    }
-
-    /// A composed list whose renders can't keep behind the scan (two in a
-    /// row started aside into screen 1: Calendar's sideways drag on the
-    /// X51v, os-0037-paging-12, 25.5 fps) goes by the 2D path for the rest
-    /// of its movement, its picture the reference's; still, the next
-    /// movement tries the 3D core again. A client's scene never counts.
-    #[test]
-    fn a_composed_list_too_slow_for_the_scan_draws_by_2d_until_still() {
-        let back = backdrop();
-        let mut r = rig_moving(&back);
-        // the pace judged by the test's own asides (the model's renders,
-        // 21-54 ms, are no X51v's)
-        r.g.three_d.as_deref_mut().unwrap().compose.yield_at = compose::ASIDE_YIELD;
-        let mut f = list(0, None);
-        assert_eq!(r.frame_moving(&mut f), Step::Shown);
-        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
-        r.g.three_d.as_deref_mut().unwrap().compose.aside_run = 0;
-        // one aside is a spike: still composed
-        r.g.compose_paced(false);
-        let mut f = list(13, None);
-        assert_eq!(r.frame_moving(&mut f), Step::Shown);
-        assert_eq!(r.g.compose_stats().unwrap().frames, 2);
-        // a render behind the scan forgives it (the model's own render
-        // just now went aside: set as the test means)
-        r.g.compose_paced(true);
-        r.g.compose_paced(false);
-        r.g.compose_paced(false);
-        let mut f = list(26, None);
-        assert_eq!(r.frame_moving(&mut f), Step::Shown);
-        let st = r.g.compose_stats().unwrap();
-        assert_eq!((st.frames, st.why), (2, Some(compose::Why::Slow)), "{st:?}");
-        assert_eq!(st.by[compose::Why::Slow as usize], 1);
-        assert!(r.g.open().is_none(), "the scene closed, the area 2D's");
-        // its picture the 2D path's own (a rig that never composes)
-        let mut two = rig_moving(&back);
-        two.frame(&list(26, None));
-        for y in (0..640).step_by(7) {
-            for x in (0..480).step_by(5) {
-                let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
-                assert_eq!(a, b, "({x}, {y}): yielded {a:06x} vs 2D {b:06x}");
-            }
-        }
-        // moving on: still by 2D
-        let mut f = list(39, None);
-        assert_eq!(r.frame_moving(&mut f), Step::Shown);
-        assert_eq!(r.g.compose_stats().unwrap().frames, 2);
-        // still (nothing in the area changed), then a new movement: composed
-        let mut f = list(39, None);
-        f.cut_damage(Rect::new(0, 0, 480, 640));
-        r.frame_moving(&mut f);
-        let mut f = list(52, None);
-        assert_eq!(r.frame_moving(&mut f), Step::Shown);
-        assert_eq!(r.g.compose_stats().unwrap().frames, 3, "the 3D core again");
-        // a client's own scene's asides never refuse the compose
-        let before = r.g.three_d.as_deref().unwrap().compose.aside_run;
-        let c = r.g.client(2 << 20).unwrap();
-        r.g.open_scene(c, 0, 36, 480, 560).unwrap();
-        for _ in 0..4 {
-            r.g.compose_paced(false);
-        }
-        r.g.close_scene(c).unwrap();
-        assert_eq!(
-            r.g.three_d.as_deref().unwrap().compose.aside_run,
-            before,
-            "the carousel's renders aren't the list's"
-        );
     }
 
     #[test]
@@ -3637,7 +3567,6 @@ mod moving {
             let words =
                 std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
             assert!(r.g.lend_rows(words));
-            r.g.three_d.as_deref_mut().unwrap().compose.yield_at = u8::MAX;
             r
         };
         let wall_list = |offset| {
@@ -3710,7 +3639,6 @@ mod moving {
         let words =
             std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
         assert!(r.g.lend_rows(words));
-        r.g.three_d.as_deref_mut().unwrap().compose.yield_at = u8::MAX;
         r
     }
 

@@ -228,18 +228,11 @@ pub enum Why {
     /// the list apps still opened at 22-25 fps against 34-43 for the rest):
     /// the list draws by 2D until the window lands.
     Depth,
-    /// Its renders can't keep behind the scan this movement: two in a row
-    /// went into screen 1 in SDRAM and waited for their copy (Calendar's
-    /// sideways drag, os-0037-paging-12: every tile changes, a frame held
-    /// 97 passes by the aside and its copy, 25.5 fps, where list drags by
-    /// the 2D path ran 58.8 on 7 ms of CPU in the same run). The list
-    /// draws by 2D until it is still, then the 3D core is tried again.
-    Slow,
 }
 
 impl Why {
     /// How many reasons there are.
-    pub const COUNT: usize = Self::Slow as usize + 1;
+    pub const COUNT: usize = Self::Depth as usize + 1;
     /// Each reason in a few words, by `Why as usize`, for the run's log.
     pub const NAMES: [&'static str; Self::COUNT] = [
         "no list",
@@ -263,7 +256,6 @@ impl Why {
         "no room (ring rows)",
         "no room (layer)",
         "an opening in depth",
-        "too slow for the scan",
     ];
 
     /// Whether it is a refusal for room ([`Why::Memory`] or a named one).
@@ -316,21 +308,8 @@ pub(crate) struct State {
     check_row: u16,
     /// The scene's slot layout (R592), the selection set for it.
     layout: Layout,
-    /// Its renders in a row that couldn't keep behind the scan (started
-    /// into screen 1, copied after): at [`ASIDE_YIELD`] the list goes by
-    /// the 2D path until it is still ([`Why::Slow`]).
-    pub(crate) aside_run: u8,
-    /// The asides in a row that send the list to 2D ([`ASIDE_YIELD`]; the
-    /// host's model, whose renders are no X51v's, sets it out of reach).
-    pub(crate) yield_at: u8,
     stats: Stats,
 }
-
-/// How many of the compose's renders in a row may go aside before the
-/// list goes by 2D for the rest of its movement: one can be a frame that
-/// changed more than the steady ones (a first frame, a spike); two is the
-/// movement's pace.
-pub(crate) const ASIDE_YIELD: u8 = 2;
 
 impl State {
     pub(crate) const NEW: Self = Self {
@@ -343,8 +322,6 @@ impl State {
         kinds: [[0; 3]; TILE_ROWS],
         check_row: 0,
         layout: Layout::NARROW,
-        aside_run: 0,
-        yield_at: ASIDE_YIELD,
         stats: Stats {
             frames: 0,
             rows: 0,
@@ -1248,18 +1225,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             None => false,
         };
         if !frame.dirty().iter().any(|d| !d.intersect(&area).is_empty()) {
-            if !ours_same && let Some(t) = self.three_d.as_deref_mut() {
-                // still: the next movement tries the 3D core again
-                t.compose.aside_run = 0;
-            }
             return if ours_same { Ok(None) } else { Err(Why::Still) };
-        }
-        if self
-            .three_d
-            .as_deref()
-            .is_some_and(|t| t.compose.aside_run >= t.compose.yield_at)
-        {
-            return Err(Why::Slow);
         }
         let c = match mine {
             Some(c) => c,

@@ -967,20 +967,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let area = Rect::new(s.x, s.y, s.w, s.h);
         let top_down = s.r.tile_order().top_down();
         let opaque = s.r.background().is_some();
-        // The compose's own list scene: its frames are alike too (the same
-        // tiles moved: a list dragged), so planned from the steady band as
-        // the carousel's ring (R571). Under the spike rule ("twice the
-        // last") a 9-14 ms render had no window in a refresh, and every
-        // frame of Calendar's sideways drag went into screen 1 and waited
-        // for its copy: 25.5 fps (os-0037-paging-12). Its carry is not put
-        // off (that needs an opaque background): only the plan changes.
-        let ours = self
-            .three_d
-            .as_deref()
-            .and_then(|t| t.compose.client)
-            .is_some_and(|c| c.0 == s.owner);
         self.planned_slow = 0;
-        if (self.steady && opaque || ours) && self.spike_guard == 0 && top_down {
+        if self.steady && opaque && self.spike_guard == 0 && top_down {
             if let Some(times) = self.sched.band_steady()
                 && let Some((from, to)) = scan.and_then(|sc| scan::window_for(&sc, times, band))
             {
@@ -1068,27 +1056,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             self.copies.record(u32::try_from(whole).unwrap_or(u32::MAX));
         }
         ok
-    }
-
-    /// A render of the open scene started: behind the scan (`kept`) or
-    /// aside into screen 1. The compose's own scene counts its asides in a
-    /// row ([`compose::Why::Slow`]); a client's scene (the carousel's) is
-    /// never refused for it.
-    fn compose_paced(&mut self, kept: bool) {
-        let Some(t) = self.three_d.as_deref_mut() else {
-            return;
-        };
-        let ours = t.compose.client.map(|c| c.0);
-        if t.scene
-            .as_ref()
-            .is_some_and(|s| s.live && Some(s.owner) == ours)
-        {
-            t.compose.aside_run = if kept {
-                0
-            } else {
-                t.compose.aside_run.saturating_add(1)
-            };
-        }
     }
 
     /// The open scene, if any.
@@ -1958,7 +1925,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let Start::Screen0 { from, to } = start else {
             return Step::Idle;
         };
-        self.compose_paced(true);
         let safe = self.two_d.screens()[0];
         let Some(s) = self
             .three_d
@@ -2015,12 +1981,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 self.starts.last_start_us = Some(t0);
                 self.starts.screen1 += 1;
                 self.starts.screen1_cured += u32::from(on);
-                // judged only against a scan measured and the renders'
-                // times known (four): before them every render goes
-                // aside, its pace unknown
-                if self.scan().is_some() && self.sched.band_steady().is_some() {
-                    self.compose_paced(false);
-                }
                 self.job = Job::Aside { held, from, to };
                 Step::Wait(due)
             }
