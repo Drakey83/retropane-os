@@ -555,6 +555,49 @@ apps rather than swap to flash. Ours, a third tier under ADR-0011's two:
 Step: with M5 (apps kept warm, frozen or saved), whose "saved" is this
 tier; R788.
 
+### As built (2026-12-15, K10)
+
+What the tier pages is what a warm program loses: its frozen pictures
+(M5c), already LZ4-compressed. Rule 0 again, at the build: Linux writes a
+page out at the moment memory runs short, so making room waits on the
+card; ours **writes behind**:
+
+- **Copied while idle** (`Frozen::copy_step`, from the loop's long sleeps
+  with nothing moving, `frozen_idle` in rp-today): the oldest frozen blob
+  not yet on the card, one step at a time, end to end into a log over the
+  swap file. A step is sized from the card's measured write rate to about
+  8 ms (`FROZEN_STEP_MS`: SD about 16 KiB, a slow CF card less), so a
+  touch landing in one waits a few milliseconds at most; the rate is
+  re-measured on every step.
+- **Room made for free** (`Frozen::release_one`, from `Pics::freeze_out`):
+  when the store is full, a blob already copied gives up its RAM before
+  any program is let go; nothing is written at that moment. Never the
+  program being thawed (`Pics::thawing`).
+- **Read back before a warm open** (`Frozen::bring_back`, from the
+  program's opening, `frozen_bring_back`): its blobs kept only on the card
+  come back into the store, other programs' card copies giving up their
+  RAM for the room, so `Pics::thaw` stays in RAM.
+- **Never a missing picture:** a blob whose log space was written over,
+  a failed write, or a card gone marks its owner gone
+  (`Frozen::take_gone`), and the program opens fresh (its state restored,
+  as every app does).
+- **The file** (`swapfile::open_frozen`, `RPSYS/FROZEN.SWP`, 16 MiB) is
+  found or made the first time anything is frozen, on the CF card when one
+  is in, else the SD card (the owner's rule, as Game Mode's), apart from
+  Game Mode's file (each game writes over that one). It is made with
+  `stage` and `commit`: a run of clusters linked with nothing written into
+  it (the tier reads only what it wrote), in milliseconds instead of the
+  ~5 s zeros would take.
+- **Logged:** the file found or made (card, block, time); each warm
+  opening's pictures read back; a failed write turning the tier off.
+
+Tests: rp-draw `a_picture_on_the_card_gives_up_its_ram_and_comes_back_exact`,
+`a_picture_lost_on_the_card_opens_its_program_fresh` (written over, and
+the card pulled), `no_card_no_card_tier`, `a_big_blob_goes_over_several_steps`;
+rp-today `the_frozen_swap_is_made_with_nothing_written_into_it`. Proven on
+the X51v when a run opens enough programs to fill the store (its log's
+"frozen:" lines).
+
 ## Steps
 
 As built: M1a (kernel-mode preemption, ba4fe476, the emulator's "THREADS

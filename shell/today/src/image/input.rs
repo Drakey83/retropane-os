@@ -183,7 +183,11 @@ pub(super) fn act_pass(
             let ni = usize::from(n).min(programs.len() - 1);
             let (name, stem) = programs[ni];
             // R779 M5: kept warm, it carries on where it was (no
-            // card read, no layout) when it can.
+            // card read, no layout) when it can; R788: its pictures kept
+            // only on the card read back first.
+            if shell.is_warm(n) {
+                frozen_bring_back(card, ls.cf, shell, n);
+            }
             if resume_warm(shell, n, name) {
                 ls.open_slot = Some(ni);
                 *serve_now = true;

@@ -70,6 +70,59 @@ pub fn open<D: BlockDevice>(
     }
 }
 
+/// The frozen pictures' swap file (R788, the card tier:
+/// `rp_draw::frozen`), beside Game Mode's and apart from it (each game
+/// writes over Game Mode's).
+pub const FROZEN_PATH: &str = "RPSYS/FROZEN.SWP";
+/// Its size: 16 MiB. The frozen store in RAM is 4.4 MB and holds two or
+/// three programs' pictures, compressed; the card tier holds about four
+/// times that, every warm program's set with room for the log to run on
+/// before it writes over a copy still wanted. Claude's call (the owner's
+/// delegation 2026-11-30): a few programs' worth against a card's room.
+pub const FROZEN_MIB: u32 = 16;
+
+/// Finds the frozen pictures' swap file, or makes it: one run of
+/// clusters linked with nothing written into it (the tier reads only what
+/// it wrote, so no zeros are needed: made in milliseconds, not the ~5 s
+/// zeros would take at the X51v's 3.4 MB/s, and never in the loop's way).
+///
+/// # Errors
+/// The card isn't readable, or has no run of free clusters that long.
+#[optimize(size)]
+pub fn open_frozen<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    scratch: &mut [u8],
+) -> Result<Place, &'static str> {
+    let blocks = FROZEN_MIB * 2048;
+    let bytes = (FROZEN_MIB as usize) << 20;
+    let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+    match vol.extent(FROZEN_PATH) {
+        Ok(r) if r.sectors >= blocks => Ok(Place {
+            lba: r.lba,
+            blocks,
+            made: false,
+        }),
+        Ok(_) | Err(Error::NotFound | Error::Fragmented) => {
+            let room = |e| match e {
+                Error::Fragmented | Error::NoRoom => {
+                    "no room on the card for the frozen pictures' swap"
+                }
+                _ => "the card not writable",
+            };
+            let st = vol.stage(FROZEN_PATH, bytes, scratch).map_err(room)?;
+            let lba = st.lba;
+            vol.commit(FROZEN_PATH, st, scratch).map_err(room)?;
+            Ok(Place {
+                lba,
+                blocks,
+                made: true,
+            })
+        }
+        Err(_) => Err("the card's folder not readable"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -167,5 +220,32 @@ mod tests {
         );
         let mut vol = AnyVolume::mount(&mut c, start).unwrap();
         assert!(matches!(vol.extent(PATH), Err(Error::NotFound)));
+    }
+
+    /// R788: the frozen pictures' file made in one run with nothing
+    /// written into it (the card's old bytes left as they were), found
+    /// after, and apart from Game Mode's.
+    #[test]
+    fn the_frozen_swap_is_made_with_nothing_written_into_it() {
+        let (mut c, start) = card(64, &[]);
+        let mut scratch = [0u8; 4096];
+        let p = open_frozen(&mut c, start, &mut scratch).unwrap();
+        assert!(p.made);
+        assert_eq!(p.blocks, 32_768);
+        let at = p.lba as usize * 512;
+        assert!(at + (16 << 20) <= c.0.len(), "inside the card");
+        let g = open(&mut c, start, &mut scratch).unwrap();
+        let (a, b) = (p.lba..p.lba + p.blocks, g.lba..g.lba + g.blocks);
+        assert!(
+            a.end <= b.start || b.end <= a.start,
+            "apart from Game Mode's"
+        );
+        let before = c.0.clone();
+        let again = open_frozen(&mut c, start, &mut scratch).unwrap();
+        assert_eq!(again, Place { made: false, ..p });
+        assert!(c.0 == before, "finding it writes nothing");
+        // what the tier writes there reads back
+        let mut vol = AnyVolume::mount(&mut c, start).unwrap();
+        assert_eq!(vol.extent(FROZEN_PATH).unwrap().lba, p.lba);
     }
 }

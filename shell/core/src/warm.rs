@@ -110,8 +110,22 @@ impl Shell {
         dropped
     }
 
-    /// The frozen pictures (M5c), for the run log: pictures frozen, put
-    /// back and refused so far, and the bytes held now.
+    /// The frozen pictures' store (M5c), if the programs have one (R788:
+    /// the image steps its card tier).
+    #[must_use]
+    pub fn frozen(&self) -> Option<&'static rp_draw::frozen::Frozen<'static>> {
+        self.app_pics?.frozen()
+    }
+
+    /// Program `n`'s owner number in the picture store (the image's card
+    /// tier reads its pictures back by it before [`Self::take_warm`]).
+    #[must_use]
+    pub const fn warm_owner_of(n: u8) -> u8 {
+        warm_owner(n)
+    }
+
+    /// The frozen store's counts for the run log: frozen, put back,
+    /// refused, bytes held.
     #[must_use]
     pub fn frozen_counts(&self) -> Option<(u32, u32, u32, usize)> {
         let z = self.app_pics?.frozen()?;

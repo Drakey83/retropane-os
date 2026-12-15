@@ -897,6 +897,190 @@ mod image {
         }
     }
 
+    /// R788, the frozen pictures' card tier (`rp_draw::frozen`): its
+    /// swap file (first block, blocks, on the CF card), whether finding it
+    /// was tried, and the card's measured write rate (bytes a millisecond)
+    /// that sizes each idle step.
+    static FROZEN_CARD: rt::Global<(Option<(u32, u32, bool)>, bool, u32)> =
+        rt::Global::new((None, false, 256));
+
+    /// A step's target time on the card (ms): a touch landing in it waits
+    /// at most this.
+    const FROZEN_STEP_MS: u32 = 8;
+
+    /// The swap file through the card it's on (settled first: a sector
+    /// the card log sent is programmed before the tier drives the card).
+    struct FrozenIo<'c> {
+        card: &'c mut Card,
+        lba: u32,
+        cf: bool,
+    }
+
+    impl rp_draw::frozen::CardIo for FrozenIo<'_> {
+        fn write_blocks(&mut self, at: u32, data: &[u8]) -> bool {
+            if self.cf {
+                rp_hal_x51v::cardsink::settle_cf();
+            } else {
+                rp_hal_x51v::cardsink::settle_sd();
+            }
+            rp_hal_api::BlockDevice::write_blocks(self.card, self.lba.wrapping_add(at), data)
+                .is_ok()
+        }
+        fn read_blocks(&mut self, at: u32, buf: &mut [u8]) -> bool {
+            if self.cf {
+                rp_hal_x51v::cardsink::settle_cf();
+            } else {
+                rp_hal_x51v::cardsink::settle_sd();
+            }
+            rp_hal_api::BlockDevice::read_blocks(self.card, self.lba.wrapping_add(at), buf).is_ok()
+        }
+    }
+
+    /// The tier's card and file, if it has them.
+    fn frozen_io<'c>(
+        card: &'c mut Option<(Card, u32)>,
+        cf: &'c mut Option<(Card, u32)>,
+    ) -> Option<FrozenIo<'c>> {
+        let (place, _, _) = FROZEN_CARD.with(|f| *f);
+        let (lba, _, on_cf) = place?;
+        let (c, _) = if on_cf { cf.as_mut() } else { card.as_mut() }?;
+        Some(FrozenIo {
+            card: c,
+            lba,
+            cf: on_cf,
+        })
+    }
+
+    /// R788: one idle pass of the frozen pictures' card tier (the loop
+    /// about to sleep, nothing moving): the swap file found or made the
+    /// first time something is frozen (CF first, the owner 2026-12-14,
+    /// as Game Mode's), then each pass one step of copying, sized from the
+    /// card's measured rate to [`FROZEN_STEP_MS`].
+    #[inline(never)]
+    pub(crate) fn frozen_idle(
+        card: &mut Option<(Card, u32)>,
+        cf: &mut Option<(Card, u32)>,
+        z: &rp_draw::frozen::Frozen<'_>,
+    ) {
+        let (place, tried, rate) = FROZEN_CARD.with(|f| *f);
+        if place.is_none() {
+            if tried || z.is_empty() {
+                return;
+            }
+            FROZEN_CARD.with(|f| f.1 = true);
+            let cf_ok = !CF_SWAP_SLOW.with(|s| *s);
+            if cf_ok && cf.is_none() {
+                *cf = take_cf_card();
+            }
+            let mut scratch = [0u8; BLOCK];
+            let t0 = rt::ticks();
+            let (found, on, on_cf) = match (cf.as_mut().filter(|_| cf_ok), card.as_mut()) {
+                (Some((c, start)), _) => {
+                    rp_hal_x51v::cardsink::settle_cf();
+                    (
+                        rp_today::swapfile::open_frozen(&mut *c, *start, &mut scratch),
+                        "CF",
+                        true,
+                    )
+                }
+                (None, Some((c, start))) => {
+                    rp_hal_x51v::cardsink::settle_sd();
+                    (
+                        rp_today::swapfile::open_frozen(&mut *c, *start, &mut scratch),
+                        "SD",
+                        false,
+                    )
+                }
+                (None, None) => return,
+            };
+            match found {
+                Ok(p) => {
+                    FROZEN_CARD.with(|f| f.0 = Some((p.lba, p.blocks, on_cf)));
+                    z.set_card(p.blocks);
+                    let _ = writeln!(
+                        RunLog,
+                        "frozen: the card tier's swap file {} at block {} ({} MiB) on the {on} card in {} us (R788)",
+                        if p.made { "made" } else { "found" },
+                        p.lba,
+                        p.blocks / 2048,
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        RunLog,
+                        "frozen: the card tier's swap file on the {on} card: {e} (pictures stay in RAM)"
+                    );
+                }
+            }
+            return;
+        }
+        let Some(mut io) = frozen_io(card, cf) else {
+            return;
+        };
+        let max = (rate.saturating_mul(FROZEN_STEP_MS) as usize).max(rp_draw::frozen::CARD_BLOCK);
+        let t0 = rt::ticks();
+        let wrote = z.copy_step(&mut io, max);
+        let took_us = (rt::ticks().wrapping_sub(t0) / 13 * 4).max(1);
+        if let Some(n) = wrote {
+            // the rate measured, smoothed (a quarter of each step)
+            let now = (n as u64 * 1000 / u64::from(took_us)).min(u64::from(u32::MAX)) as u32;
+            FROZEN_CARD.with(|f| f.2 = (f.2 / 4 * 3 + now / 4).max(64));
+        } else if !z.has_card() {
+            FROZEN_CARD.with(|f| f.0 = None);
+            let _ = writeln!(
+                RunLog,
+                "frozen: a write to the card tier's swap file failed: the tier off, pictures on the card alone dropped (their programs open fresh)"
+            );
+        }
+    }
+
+    /// R788: program `n`'s pictures kept only on the card read back
+    /// before it opens warm (the thaw then works in RAM), logged when any
+    /// were; false when one couldn't be (it opens fresh).
+    #[inline(never)]
+    pub(crate) fn frozen_bring_back(
+        card: &mut Option<(Card, u32)>,
+        cf: &mut Option<(Card, u32)>,
+        shell: &Shell,
+        n: u8,
+    ) {
+        let Some(z) = shell.frozen() else { return };
+        let owner = Shell::warm_owner_of(n);
+        let before = z.card_counts.get().2;
+        let t0 = rt::ticks();
+        let ok = match frozen_io(card, cf) {
+            Some(mut io) => z.bring_back(owner, &mut io),
+            None => z.bring_back(owner, &mut NoCard),
+        };
+        let read = z.card_counts.get().2.wrapping_sub(before);
+        if read > 0 || !ok {
+            let _ = writeln!(
+                RunLog,
+                "frozen: program {n}'s {read} pictures read back from the card in {} us{}",
+                rt::ticks().wrapping_sub(t0) / 13 * 4,
+                if ok {
+                    ""
+                } else {
+                    ": one couldn't be (it opens fresh)"
+                }
+            );
+        }
+    }
+
+    /// No card: every access fails (a picture on the card alone is then
+    /// lost, its program opens fresh).
+    struct NoCard;
+
+    impl rp_draw::frozen::CardIo for NoCard {
+        fn write_blocks(&mut self, _: u32, _: &[u8]) -> bool {
+            false
+        }
+        fn read_blocks(&mut self, _: u32, _: &mut [u8]) -> bool {
+            false
+        }
+    }
+
     /// The SD card, taken over as the loader left it when its card log is
     /// on (no command sent: the log keeps writing through the same
     /// controller between the image's reads, `cardsink::settle` first),
@@ -1439,11 +1623,15 @@ mod image {
                 shell.take_intent();
                 shell.resume_program(n, g);
                 let (f, t, r, b) = shell.frozen_counts().unwrap_or_default();
+                // R788: the card tier's counts (bytes written logged, the
+                // amendment's wear rule)
+                let (cc, cr, cb, cw) = shell.frozen().map_or((0, 0, 0, 0), |z| z.card_counts.get());
                 let _ = writeln!(
                     RunLog,
-                    "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held)",
+                    "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held; the card tier: {cc} copied, {cr} released, {cb} read back, {} KiB written)",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
-                    shell.warm_count()
+                    shell.warm_count(),
+                    cw / 1024
                 );
                 true
             }
@@ -4790,6 +4978,15 @@ mod image {
                     rt::check_in();
                 }
                 continue;
+            }
+            // R788: a long sleep with nothing moving: one step of the
+            // frozen pictures to the card first (sized to ~8 ms)
+            if wait_ticks > 30 * TICKS_MS
+                && !gfx.busy()
+                && !gfx.commit_pending()
+                && let Some(z) = shell.frozen()
+            {
+                frozen_idle(card, ls.cf, z);
             }
             // Armed and slept on as one step (an alarm due at once fired
             // between the two and the loop slept until a key press: the

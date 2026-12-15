@@ -99,6 +99,8 @@ pub struct Pics<'a> {
     /// Where a warm program's picture goes when its slot is taken (R779
     /// M5c): kept compressed and put back by [`Self::thaw`].
     frozen: Cell<Option<&'a crate::frozen::Frozen<'a>>>,
+    /// The owner being thawed (0: none): its card copies keep their RAM.
+    thawing: Cell<u8>,
 }
 
 impl<'a> Pics<'a> {
@@ -114,6 +116,7 @@ impl<'a> Pics<'a> {
             programs_from: Cell::new(u8::MAX),
             lost: Cell::new(0),
             frozen: Cell::new(None),
+            thawing: Cell::new(0),
         };
         p.carve(block, classes);
         p
@@ -128,7 +131,7 @@ impl<'a> Pics<'a> {
         block: &'a mut [Argb],
         classes: &[(u16, u16, u8)],
     ) -> &'s mut Self {
-        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None) });
+        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None), thawing: Cell::new(0) });
         p.carve(block, classes);
         p
     }
@@ -418,11 +421,16 @@ impl<'a> Pics<'a> {
         let owner = s.owner.get();
         let kept = self.frozen.get().is_some_and(|z| {
             s.px.try_borrow().is_ok_and(|px| {
-                // no room: the program frozen longest ago gives way (its
-                // pictures dropped, it opens fresh), the most recent kept
+                // no room: a picture already copied to the card gives up
+                // its RAM first (R788: free, nothing lost); then the
+                // program frozen longest ago gives way (its pictures
+                // dropped, it opens fresh), the most recent kept
                 loop {
                     if z.put(owner, k as u8, s.era.get(), s.sealed.get(), &px) {
                         return true;
+                    }
+                    if z.release_one(self.thawing.get()) {
+                        continue;
                     }
                     match z.oldest() {
                         Some(o) if o != owner => {
@@ -445,12 +453,23 @@ impl<'a> Pics<'a> {
     /// carries on warm), false when it lost one (it opens fresh: its
     /// pictures are then given back by [`Self::free_owned`]).
     pub fn thaw(&self, owner: u8) -> bool {
+        let Some(z) = self.frozen.get() else {
+            return !self.lost(owner);
+        };
+        // a picture kept only on the card and lost there (R788): fresh
+        if z.take_gone(owner) {
+            self.mark_lost(owner);
+        }
         if self.lost(owner) {
             return false;
         }
-        let Some(z) = self.frozen.get() else {
-            return true;
-        };
+        self.thawing.set(owner);
+        let back = self.thaw_in(z, owner);
+        self.thawing.set(0);
+        back
+    }
+
+    fn thaw_in(&self, z: &crate::frozen::Frozen<'a>, owner: u8) -> bool {
         // one at a time, in place (a copy of the list would be 10 KB of
         // the shell's stack): each pass puts one back or gives up
         while let Some((i, k, era, sealed, words)) = z.of(owner).next() {
@@ -843,6 +862,211 @@ mod tests {
         let second = if first == 16 + 3 { 16 + 4 } else { 16 + 3 };
         assert!(!s.lost(second), "the newest kept");
         assert_eq!(z.len(), 1);
+    }
+
+    /// A swap file in RAM for the card tier's tests (R788), counting
+    /// its writes; `fail` makes every access fail (a card pulled).
+    struct Swap {
+        b: Vec<u8>,
+        writes: usize,
+        fail: bool,
+    }
+
+    impl Swap {
+        fn new(blocks: usize) -> Self {
+            Self {
+                b: vec![0xA5; blocks * crate::frozen::CARD_BLOCK],
+                writes: 0,
+                fail: false,
+            }
+        }
+    }
+
+    impl crate::frozen::CardIo for Swap {
+        fn write_blocks(&mut self, at: u32, data: &[u8]) -> bool {
+            let at = at as usize * crate::frozen::CARD_BLOCK;
+            if self.fail
+                || data.len() % crate::frozen::CARD_BLOCK != 0
+                || at + data.len() > self.b.len()
+            {
+                return false;
+            }
+            self.b[at..at + data.len()].copy_from_slice(data);
+            self.writes += 1;
+            true
+        }
+        fn read_blocks(&mut self, at: u32, buf: &mut [u8]) -> bool {
+            let at = at as usize * crate::frozen::CARD_BLOCK;
+            if self.fail
+                || buf.len() % crate::frozen::CARD_BLOCK != 0
+                || at + buf.len() > self.b.len()
+            {
+                return false;
+            }
+            buf.copy_from_slice(&self.b[at..at + buf.len()]);
+            true
+        }
+    }
+
+    fn noisy(seed: u32) -> impl Fn(&mut [Argb]) {
+        move |px: &mut [Argb]| {
+            px.iter_mut()
+                .enumerate()
+                .for_each(|(i, p)| *p = (i as u32 + seed).wrapping_mul(0x9E37_79B9));
+        }
+    }
+
+    /// R788, the card tier: the store that let the oldest program go
+    /// (above) keeps both once the first is copied to the card while
+    /// idle: its RAM is given up for the second at no card write, and it
+    /// comes back from the card exact, under its own handle, when it
+    /// opens again; the program whose slot it takes back is frozen in
+    /// turn, its copy never the thawing program's room.
+    #[test]
+    fn a_picture_on_the_card_gives_up_its_ram_and_comes_back_exact() {
+        let s = store();
+        let z = frozen(80);
+        s.set_frozen(z);
+        let mut card = Swap::new(64);
+        z.set_card(64);
+        let _shells = s.alloc(8, 8).unwrap();
+        s.set_owner(16 + 3);
+        let a = s.alloc(4, 4).unwrap();
+        assert!(s.write(a, noisy(1)));
+        let a_px = s.read(a, |px| px.to_vec()).unwrap();
+        s.set_owner(16 + 4);
+        let b = s.alloc(4, 4).unwrap();
+        assert!(s.write(b, noisy(7)));
+        s.set_owner(16 + 5);
+        let _ = s.alloc(4, 4).unwrap();
+        let (first, first_pic, first_px) = if s.is_live(a) {
+            (16 + 4, b, s.read(b, |px| px.to_vec()))
+        } else {
+            (16 + 3, a, Some(a_px.clone()))
+        };
+        let _ = first_px;
+        // idle: the first frozen copied to the card
+        while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+        assert_eq!(z.card_counts.get().0, 1, "one blob copied");
+        let writes = card.writes;
+        // the second freeze finds no room: the copy's RAM, not a program
+        let c = s.alloc(4, 4).unwrap();
+        assert!(s.write(c, |px| px.fill(0xFF00_FF00)));
+        assert_eq!(card.writes, writes, "making room wrote nothing");
+        assert!(!s.lost(16 + 3) && !s.lost(16 + 4), "both kept");
+        assert_eq!(z.len(), 2);
+        // the second copied too, then the first opens again
+        while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+        assert!(z.bring_back(first, &mut card), "read back");
+        s.set_owner(first);
+        assert!(s.thaw(first), "back warm from the card");
+        assert!(s.is_live(first_pic));
+        if first == 16 + 3 {
+            assert_eq!(s.read(a, |px| px.to_vec()).unwrap(), a_px, "exact");
+        }
+        assert!(!s.lost(16 + 5), "5 frozen in turn, kept");
+    }
+
+    /// R788: a picture kept only on the card is never thawed missing: the
+    /// card pulled, its program opens fresh (lost) and a program still in
+    /// RAM is untouched; and a log too small for both copies keeps the
+    /// older one and stops copying (never a write loop).
+    #[test]
+    fn a_picture_lost_on_the_card_opens_its_program_fresh() {
+        for pulled in [false, true] {
+            let s = store();
+            let z = frozen(80);
+            s.set_frozen(z);
+            // a log of 1 block holds one blob
+            let mut card = Swap::new(1);
+            z.set_card(1);
+            let _shells = s.alloc(8, 8).unwrap();
+            s.set_owner(16 + 3);
+            let a = s.alloc(4, 4).unwrap();
+            assert!(s.write(a, noisy(1)));
+            s.set_owner(16 + 4);
+            let b = s.alloc(4, 4).unwrap();
+            assert!(s.write(b, noisy(9)));
+            s.set_owner(16 + 5);
+            let _ = s.alloc(4, 4).unwrap();
+            let first = if s.is_live(a) { 16 + 4 } else { 16 + 3 };
+            let second = if first == 16 + 3 { 16 + 4 } else { 16 + 3 };
+            while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+            let _ = s.alloc(4, 4).unwrap();
+            assert!(!s.lost(first), "on the card");
+            if pulled {
+                card.fail = true;
+                z.card_gone();
+                assert!(!z.bring_back(first, &mut card));
+                s.set_owner(first);
+                assert!(!s.thaw(first), "fresh, never a picture missing");
+            } else {
+                // the second can't go over the first's (older) copy
+                let writes = card.writes;
+                for _ in 0..10 {
+                    assert_eq!(z.copy_step(&mut card, crate::frozen::STEP), None);
+                }
+                assert_eq!(card.writes, writes, "no write loop");
+                // read back if the arena has room (here it holds one blob
+                // and the second has no copy to give way): back warm, else
+                // fresh, never a picture missing
+                s.set_owner(first);
+                let back = z.bring_back(first, &mut card);
+                assert_eq!(s.thaw(first), back, "warm only when read back");
+            }
+            s.set_owner(second);
+            assert!(s.thaw(second), "the one in RAM untouched ({pulled})");
+        }
+    }
+
+    /// R788: with no card the card tier changes nothing: nothing copied,
+    /// nothing released, the oldest let go as before.
+    #[test]
+    fn no_card_no_card_tier() {
+        let z = frozen(4096);
+        let mut card = Swap::new(8);
+        assert!(z.put(16 + 3, 1, 1, false, &[0xFF00_0000; 16]));
+        assert_eq!(z.copy_step(&mut card, crate::frozen::STEP), None);
+        assert!(!z.release_one(0));
+        assert_eq!(card.writes, 0);
+    }
+
+    /// R788: a blob larger than one step goes to the card over several
+    /// idle steps, whole blocks each, and the copy starts again on a blob
+    /// that changed under it (thawed meanwhile) instead of finishing a
+    /// stale one.
+    #[test]
+    fn a_big_blob_goes_over_several_steps() {
+        let z = frozen(200_000);
+        let mut card = Swap::new(512);
+        z.set_card(512);
+        let noise: Vec<u32> = (0..12_000u32)
+            .map(|i| i.wrapping_mul(0x9E37_79B9) ^ (i << 7))
+            .collect();
+        assert!(z.put(16 + 3, 1, 1, false, &noise));
+        let mut steps = 0;
+        while let Some(n) = z.copy_step(&mut card, crate::frozen::STEP) {
+            assert!(n <= crate::frozen::STEP);
+            steps += 1;
+        }
+        assert!(steps >= 3, "48 KB in 16 KB steps: {steps}");
+        assert!(z.release_one(0));
+        assert!(z.bring_back(16 + 3, &mut card));
+        let mut back = vec![0u32; noise.len()];
+        let (i, ..) = z.of(16 + 3).next().unwrap();
+        assert!(z.take(i, &mut back));
+        assert_eq!(back, noise, "exact through the card");
+        // a copy cut off by a thaw: the next step starts a new blob
+        assert!(z.put(16 + 4, 2, 1, false, &noise));
+        assert!(z.copy_step(&mut card, crate::frozen::STEP).is_some());
+        let (j, ..) = z.of(16 + 4).next().unwrap();
+        assert!(z.take(j, &mut back));
+        assert!(z.put(16 + 4, 2, 2, false, &noise));
+        while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+        assert!(z.release_one(0) && z.bring_back(16 + 4, &mut card));
+        let (j, ..) = z.of(16 + 4).next().unwrap();
+        assert!(z.take(j, &mut back));
+        assert_eq!(back, noise);
     }
 
     /// The frozen store itself: exact for pictures that shrink and for

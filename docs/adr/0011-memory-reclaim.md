@@ -98,6 +98,15 @@ sized and tested to multitask on RAM alone, so the card is a boost, never
 a need. Its bring-back time and bytes written a day are logged. Built
 with docs/design/multitasking.md M5 (R788).
 
+*As built 2026-12-15 (K10):* what is paged is what a warm program loses,
+its frozen pictures, and it is written **behind**: copied to the card in
+small steps while the shell is idle, so making room only drops RAM whose
+copy is already on the card, never waiting on a write; a program's
+pictures are read back before it opens warm; a copy lost (written over,
+a failed write, a card pulled) opens its program fresh. The file is
+`RPSYS/FROZEN.SWP`, 16 MiB, apart from Game Mode's. docs/design/multitasking.md
+"Paging to a card", "As built".
+
 ## Consequences
 
 The scheduler must expose per-process last-run times; the page cache must

@@ -24,6 +24,21 @@
 //! pieces (LZ4's blocks are at most 64 KiB), each a 2-byte length then
 //! its bytes (a length of 0 marks a piece stored raw: it didn't shrink).
 //! No allocator, no `unsafe`.
+//!
+//! **The card tier (R788, docs/design/multitasking.md "Paging to a
+//! card").** Linux swaps a page out at the moment memory runs short, 4 KB
+//! where it falls, the slowest and most wearing pattern on an SD card;
+//! Windows Mobile never paged data at all. Ours writes *behind*: while the
+//! shell is idle, [`Frozen::copy_step`] copies the oldest frozen blobs
+//! (already compressed) to a swap file on the card, a few blocks a step,
+//! end to end as a log (the card's fast, least-wearing pattern). When the
+//! store then needs room, a blob already on the card gives up its RAM at
+//! once ([`Frozen::release_one`]): making room never waits on a card
+//! write. A program opening again has its blobs read back first
+//! ([`Frozen::bring_back`]), so the thaw itself stays in RAM. A blob whose
+//! log space is written over, or a card taken out, marks its owner gone
+//! ([`Frozen::take_gone`]): it opens fresh, never with a picture missing.
+//! A boost, never a need: with no card nothing changes.
 
 use core::cell::{Cell, RefCell};
 
@@ -50,6 +65,11 @@ pub struct Entry {
     words: u32,
     /// Freeze order (the oldest goes first when room runs out).
     age: u32,
+    /// Its blob is in the arena (else on the card alone).
+    ram: bool,
+    /// A whole copy of its blob is on the card, from log block `card`.
+    on_card: bool,
+    card: u32,
 }
 
 impl Entry {
@@ -63,7 +83,34 @@ impl Entry {
         len: 0,
         words: 0,
         age: 0,
+        ram: false,
+        on_card: false,
+        card: 0,
     };
+}
+
+/// The swap file's blocks (bytes each).
+pub const CARD_BLOCK: usize = 512;
+/// Bytes a [`Frozen::copy_step`] writes at most (whole blocks: 16 KiB, a
+/// few milliseconds on the X51v's SD card, 5.0 MB/s into a kept file).
+pub const STEP: usize = 16 * 1024;
+
+/// The swap file, in [`CARD_BLOCK`]s counted from its start.
+pub trait CardIo {
+    /// `data` (whole blocks) written from block `at`.
+    fn write_blocks(&mut self, at: u32, data: &[u8]) -> bool;
+    /// `buf` (whole blocks) read from block `at`.
+    fn read_blocks(&mut self, at: u32, buf: &mut [u8]) -> bool;
+}
+
+/// The card tier's log: the file's blocks (0: no card), the next block
+/// written (counting up; the file holds it at `head % blocks`), and a copy
+/// under way (its entry, freeze age, first block and bytes done).
+#[derive(Clone, Copy, Default)]
+struct Log {
+    blocks: u32,
+    head: u32,
+    copy: Option<(usize, u32, u32, u32)>,
 }
 
 /// The frozen store: an arena, its entries and the compressor's table.
@@ -79,6 +126,12 @@ pub struct Frozen<'a> {
     clock: Cell<u32>,
     /// Counts for the run log: frozen, thawed, refused (no room).
     pub counts: Cell<(u32, u32, u32)>,
+    log: Cell<Log>,
+    /// Owners (bit each) who lost a blob kept only on the card.
+    gone: Cell<u32>,
+    /// Counts for the run log: blobs copied to the card, RAM released,
+    /// blobs read back, bytes written.
+    pub card_counts: Cell<(u32, u32, u32, u32)>,
 }
 
 /// Entries [`Frozen::new`]'s `table` needs (LZ4's hash table).
@@ -101,6 +154,13 @@ impl<'a> Frozen<'a> {
             top: Cell::new(0),
             clock: Cell::new(0),
             counts: Cell::new((0, 0, 0)),
+            log: Cell::new(Log {
+                blocks: 0,
+                head: 0,
+                copy: None,
+            }),
+            gone: Cell::new(0),
+            card_counts: Cell::new((0, 0, 0, 0)),
         }
     }
 
@@ -120,13 +180,16 @@ impl<'a> Frozen<'a> {
             top: Cell::new(0),
             clock: Cell::new(0),
             counts: Cell::new((0, 0, 0)),
+            log: Cell::new(Log { blocks: 0, head: 0, copy: None }),
+            gone: Cell::new(0),
+            card_counts: Cell::new((0, 0, 0, 0)),
         })
     }
 
     /// Bytes the frozen pictures hold now.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.live().map(|e| e.len as usize).sum()
+        self.in_ram().map(|e| e.len as usize).sum()
     }
 
     /// Pictures held.
@@ -143,6 +206,11 @@ impl<'a> Frozen<'a> {
 
     fn live(&self) -> impl Iterator<Item = Entry> + '_ {
         self.entries.iter().map(Cell::get).filter(|e| e.owner != 0)
+    }
+
+    /// The live entries whose blobs are in the arena.
+    fn in_ram(&self) -> impl Iterator<Item = Entry> + '_ {
+        self.live().filter(|e| e.ram)
     }
 
     /// Freezes `px` (a picture of `owner`'s in `slot` at generation `era`):
@@ -180,6 +248,9 @@ impl<'a> Frozen<'a> {
             len: len as u32,
             words: px.len() as u32,
             age,
+            ram: true,
+            on_card: false,
+            card: 0,
         });
         self.top.set(start + len);
         let (f, t, r) = self.counts.get();
@@ -248,7 +319,7 @@ impl<'a> Frozen<'a> {
             .iter()
             .map(Cell::get)
             .enumerate()
-            .filter(|(_, e)| e.owner != 0 && e.at >= floor)
+            .filter(|(_, e)| e.owner != 0 && e.ram && e.at >= floor)
             .min_by_key(|(_, e)| e.at)
         {
             let (at, len) = (e.at as usize, e.len as usize);
@@ -283,7 +354,7 @@ impl<'a> Frozen<'a> {
             return false;
         };
         let e = c.get();
-        if e.owner == 0 || dst.len() != e.words as usize {
+        if e.owner == 0 || !e.ram || dst.len() != e.words as usize {
             return false;
         }
         let arena = self.arena.borrow();
@@ -322,6 +393,7 @@ impl<'a> Frozen<'a> {
     pub fn drop_owner(&self, owner: u8) {
         if owner != 0 {
             self.drop_where(|e| e.owner == owner);
+            self.gone.set(self.gone.get() & !bit(owner));
         }
     }
 
@@ -339,7 +411,7 @@ impl<'a> Frozen<'a> {
     /// common case: the last frozen is the first thawed).
     fn shrink_top(&self) {
         let top = self
-            .live()
+            .in_ram()
             .map(|e| (e.at + e.len) as usize)
             .max()
             .unwrap_or(0);
@@ -352,4 +424,273 @@ impl<'a> Frozen<'a> {
     pub fn oldest(&self) -> Option<u8> {
         self.live().min_by_key(|e| e.age).map(|e| e.owner)
     }
+
+    /// A swap file of `blocks` [`CARD_BLOCK`]s to copy blobs to (R788),
+    /// its log started afresh; 0: no card ([`Self::card_gone`]).
+    pub fn set_card(&self, blocks: u32) {
+        self.card_gone();
+        self.log.set(Log {
+            blocks,
+            head: 0,
+            copy: None,
+        });
+    }
+
+    /// The card taken out (or failing): every blob kept only there is
+    /// lost (its owner marked gone), the rest forget their copies.
+    pub fn card_gone(&self) {
+        for c in &self.entries {
+            let mut e = c.get();
+            if e.owner == 0 {
+                continue;
+            }
+            if !e.ram {
+                self.gone.set(self.gone.get() | bit(e.owner));
+                c.set(Entry::EMPTY);
+            } else {
+                e.on_card = false;
+                c.set(e);
+            }
+        }
+        self.log.set(Log::default());
+    }
+
+    /// Whether the card tier has a card.
+    #[must_use]
+    pub fn has_card(&self) -> bool {
+        self.log.get().blocks > 0
+    }
+
+    /// Whether `owner` lost a blob kept only on the card, cleared by the
+    /// asking (the owner is then marked lost: it opens fresh).
+    pub fn take_gone(&self, owner: u8) -> bool {
+        let b = bit(owner);
+        let was = self.gone.get() & b != 0;
+        self.gone.set(self.gone.get() & !b);
+        was
+    }
+
+    /// One step of copying to the card (call it only while idle): up to
+    /// `max` bytes (whole blocks, at least one, at most [`STEP`]) of the
+    /// oldest blob not yet there written into the log; the bytes written, or `None` with nothing to copy (or no
+    /// card). A card write that fails takes the card away
+    /// ([`Self::card_gone`]).
+    pub fn copy_step(&self, io: &mut dyn CardIo, max: usize) -> Option<usize> {
+        let max = (max / CARD_BLOCK * CARD_BLOCK).clamp(CARD_BLOCK, STEP);
+        let mut log = self.log.get();
+        if log.blocks == 0 {
+            return None;
+        }
+        // the copy under way, if its entry is still the same blob
+        let current = log.copy.filter(|&(i, age, _, _)| {
+            let e = self.entries[i].get();
+            e.owner != 0 && e.ram && !e.on_card && e.age == age
+        });
+        let (i, age, first, done) = match current {
+            Some(c) => c,
+            None => {
+                let (i, e) = self
+                    .entries
+                    .iter()
+                    .map(Cell::get)
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        e.owner != 0
+                            && e.ram
+                            && !e.on_card
+                            && blocks_of(e.len as usize) <= log.blocks
+                    })
+                    .min_by_key(|(_, e)| e.age)?;
+                let n = blocks_of(e.len as usize);
+                // a blob never wraps: past the file's end, the log goes on
+                // from its start
+                let mut next = log;
+                let into = next.head % next.blocks;
+                if into + n > next.blocks {
+                    next.head = next.head.wrapping_add(next.blocks - into);
+                }
+                let first = next.head;
+                next.head = next.head.wrapping_add(n);
+                // never over an older blob's copy: the coldest are the ones
+                // worth keeping on the card, and copies writing over each
+                // other would never end (a log smaller than the set: the
+                // card written for nothing, forever)
+                if self.live().any(|x| {
+                    x.on_card && x.age < e.age && x.card.wrapping_add(next.blocks) < next.head
+                }) {
+                    return None;
+                }
+                log = next;
+                self.log.set(log);
+                self.overwritten(log);
+                (i, e.age, first, 0)
+            }
+        };
+        let e = self.entries[i].get();
+        let len = e.len as usize;
+        let n = (len - done as usize).min(max);
+        let padded = n.div_ceil(CARD_BLOCK) * CARD_BLOCK;
+        let ok = {
+            let arena = self.arena.borrow();
+            let mut piece = self.piece.borrow_mut();
+            let from = e.at as usize + done as usize;
+            match piece.get_mut(..padded) {
+                Some(stage) => {
+                    stage[..n].copy_from_slice(&arena[from..from + n]);
+                    stage[n..].fill(0);
+                    let at = (first % log.blocks) + done / CARD_BLOCK as u32;
+                    io.write_blocks(at, stage)
+                }
+                None => false,
+            }
+        };
+        if !ok {
+            self.card_gone();
+            return None;
+        }
+        let done = done + n as u32;
+        let (a, r, b, w) = self.card_counts.get();
+        if done as usize == len {
+            let mut e = e;
+            e.on_card = true;
+            e.card = first;
+            self.entries[i].set(e);
+            self.card_counts
+                .set((a + 1, r, b, w.wrapping_add(padded as u32)));
+            log.copy = None;
+        } else {
+            self.card_counts
+                .set((a, r, b, w.wrapping_add(padded as u32)));
+            log.copy = Some((i, age, first, done));
+        }
+        self.log.set(log);
+        Some(n)
+    }
+
+    /// Copies the log's head has now written over: forgotten, and a blob
+    /// kept only there lost (its owner gone).
+    fn overwritten(&self, log: Log) {
+        for c in &self.entries {
+            let mut e = c.get();
+            if e.owner != 0 && e.on_card && e.card.wrapping_add(log.blocks) < log.head {
+                if e.ram {
+                    e.on_card = false;
+                    c.set(e);
+                } else {
+                    self.gone.set(self.gone.get() | bit(e.owner));
+                    c.set(Entry::EMPTY);
+                }
+            }
+        }
+    }
+
+    /// The RAM of the oldest blob already copied to the card given back
+    /// (the blob stays on the card), never one of `keep`'s (the owner
+    /// being thawed; 0: none): false when none is.
+    pub fn release_one(&self, keep: u8) -> bool {
+        let Some((i, mut e)) = self
+            .entries
+            .iter()
+            .map(Cell::get)
+            .enumerate()
+            .filter(|(_, e)| e.owner != 0 && e.owner != keep && e.ram && e.on_card)
+            .min_by_key(|(_, e)| e.age)
+        else {
+            return false;
+        };
+        e.ram = false;
+        self.entries[i].set(e);
+        self.shrink_top();
+        let (a, r, b, w) = self.card_counts.get();
+        self.card_counts.set((a, r + 1, b, w));
+        true
+    }
+
+    /// `owner`'s blobs kept only on the card read back into the arena,
+    /// other owners' card copies giving up their RAM for the room: false
+    /// when one can't be (no room, a failed read, its copy written over),
+    /// and then the owner is gone (it opens fresh).
+    pub fn bring_back(&self, owner: u8, io: &mut dyn CardIo) -> bool {
+        if owner == 0 {
+            return true;
+        }
+        let log = self.log.get();
+        while let Some((i, mut e)) = self
+            .entries
+            .iter()
+            .map(Cell::get)
+            .enumerate()
+            .find(|(_, e)| e.owner == owner && !e.ram)
+        {
+            let len = e.len as usize;
+            let valid = log.blocks > 0 && e.on_card && e.card.wrapping_add(log.blocks) >= log.head;
+            let room = valid && self.room_for(len, owner);
+            // whole blocks straight into the arena, the last part block
+            // through the piece (no padding room needed in the arena)
+            let read = room && {
+                let top = self.top.get();
+                let full = len / CARD_BLOCK * CARD_BLOCK;
+                let at = e.card % log.blocks;
+                let mut arena = self.arena.borrow_mut();
+                let mut piece = self.piece.borrow_mut();
+                (full == 0 || io.read_blocks(at, &mut arena[top..top + full]))
+                    && (full == len
+                        || piece.get_mut(..CARD_BLOCK).is_some_and(|p| {
+                            io.read_blocks(at + (full / CARD_BLOCK) as u32, p) && {
+                                arena[top + full..top + len].copy_from_slice(&p[..len - full]);
+                                true
+                            }
+                        }))
+            };
+            if !read {
+                self.gone.set(self.gone.get() | bit(owner));
+                self.drop_where(|x| x.owner == owner);
+                return false;
+            }
+            e.at = self.top.get() as u32;
+            e.ram = true;
+            self.entries[i].set(e);
+            self.top.set(e.at as usize + e.len as usize);
+            let (a, r, b, w) = self.card_counts.get();
+            self.card_counts.set((a, r, b + 1, w));
+        }
+        // a blob lost there before (written over, the card pulled): false
+        self.gone.get() & bit(owner) == 0
+    }
+
+    /// `need` bytes free at the arena's end: compacted first, then other
+    /// owners' card copies give up their RAM, oldest first.
+    fn room_for(&self, need: usize, owner: u8) -> bool {
+        let len = self.arena.borrow().len();
+        if self.top.get() + need <= len {
+            return true;
+        }
+        self.compact();
+        while self.top.get() + need > len {
+            let Some((i, mut e)) = self
+                .entries
+                .iter()
+                .map(Cell::get)
+                .enumerate()
+                .filter(|(_, e)| e.owner != 0 && e.owner != owner && e.ram && e.on_card)
+                .min_by_key(|(_, e)| e.age)
+            else {
+                return false;
+            };
+            e.ram = false;
+            self.entries[i].set(e);
+            self.compact();
+        }
+        true
+    }
+}
+
+/// `owner`'s bit (owners are under 32).
+fn bit(owner: u8) -> u32 {
+    1u32.checked_shl(u32::from(owner)).unwrap_or(0)
+}
+
+/// Card blocks `bytes` take.
+fn blocks_of(bytes: usize) -> u32 {
+    bytes.div_ceil(CARD_BLOCK) as u32
 }
