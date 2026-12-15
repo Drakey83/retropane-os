@@ -135,14 +135,16 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   listener's plain HTTP stream of ADTS frames, keyed with a 128-bit key
   the PC made. `legacysync spotify` runs it and prints the address. On
   the X51v, Music's Open URL plays it as a station, the address kept in
-  its history, so it is typed once. At home only for now (the PC's LAN
-  address), because the station path refuses `https://`.
+  its history, so it is typed once. The route is the Tailscale tunnel
+  (the owner's rule); until K12b the station path refuses `https://`, so
+  the PC's LAN address is only the development check of the stream
+  itself, not the way it is listened to.
 - **K12b, next:** TLS in the station path (rustls, R642's yes), so the
   Tailscale Funnel address (HTTPS) plays away from home.
 - **K12c, next:** Spotify's library through the Web API on the PC, its
   lists handed to Music's pages.
 
-Steps to try K12a: on the PC, start Soloist and play something, then run
+Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it
 printed, Play.
 
