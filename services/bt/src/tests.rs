@@ -3285,7 +3285,7 @@ mod sink_side {
         let (out, _) = ask(&mut s, &[0x10, 0x01]);
         assert_eq!(out, [vec![0x12, 0x01, 0x04, 0x08]]);
         // GET_ALL_CAPABILITIES: 44.1 and 48 kHz, every mode, every block
-        // length, 8 subbands, both allocations, 2-53, delay reporting
+        // length, 4 and 8 subbands, both allocations, 2-53, delay reporting
         let (out, _) = ask(&mut s, &[0x20, 0x0C, 0x04]);
         assert_eq!(
             out,
@@ -3299,7 +3299,7 @@ mod sink_side {
                 0,
                 0,
                 0x3F,
-                0xF7,
+                0xFF,
                 2,
                 HIGH_BITPOOL,
                 8,
@@ -3351,7 +3351,7 @@ mod sink_side {
     fn settings_the_decoder_doesnt_play_are_refused() {
         for (fm, bb, max) in [
             (0x81u8, 0x15u8, 53u8), // 16 kHz
-            (0x21, 0x19, 53),       // 4 subbands (to be measured)
+            (0x21, 0x1D, 53),       // 4 and 8 subbands at once
             (0x21, 0x15, 60),       // past the sink's top bitpool
             (0x23, 0x15, 53),       // two modes at once
         ] {
@@ -3363,6 +3363,10 @@ mod sink_side {
             assert_eq!(s.state(), State::Idle);
             p.clear();
         }
+        // 4 subbands: played
+        let mut s = Source::sink();
+        let p = [0x40, 0x03, 0x04, 0x04, 1, 0, 7, 6, 0, 0, 0x21, 0x19, 2, 53];
+        assert!(matches!(ask(&mut s, &p).1, Note::Configured(_)));
         // a higher top, set from the air's measurement, takes 60
         let mut s = Source::sink();
         s.set_sink_max(60);

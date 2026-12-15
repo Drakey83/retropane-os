@@ -18,18 +18,18 @@
 //! - **The synthesis filter.** The specification's: a 16-row matrix into a
 //!   160-word history, then the 80-tap window. Ours keeps the history as a
 //!   ring (an index moved instead of 144 words copied every block) and the
-//!   window is the encoder's own measured prototype (`tools/sbc/probe.py`),
-//!   so the encoder and decoder are one filter checked twice; products in
+//!   windows are measured from an independent decoder (`tools/sbc/probe.py`:
+//!   impulses through FFmpeg, fitted by least squares), not copied from a
+//!   table, for 8 and 4 subbands both; products in
 //!   32 x 32 -> 64-bit multiply-accumulates, which the XScale does in one
 //!   instruction (SMLAL). The iWMMXt version is R636's measurement, shared
 //!   with the encoder.
 //! - **Proven** against FFmpeg's decoder on streams FFmpeg's own encoder
 //!   wrote (an independent encoder, as a phone's is):
 //!   `tools/sbc/decode_check.py`, 44.1 and 48 kHz at 128 to 328 kbit/s.
-//!   Measured 2026-12-14: ours is FFmpeg's times 1.0012 (0.01 dB: our
-//!   window is the encoder's measured prototype, FFmpeg's the
-//!   specification's table) with under 1 LSB left on average after that
-//!   gain, the largest difference 19 of 32,767 on a full-scale tone.
+//!   Measured 2026-12-14: every sample within 4 of FFmpeg's (of 32,767),
+//!   0.8 on average, at 16, 32, 44.1 and 48 kHz, 4 and 8 subbands, 64 to
+//!   328 kbit/s.
 //!   The round trip through our encoder is in `tests.rs`.
 
 use super::{Alloc, Mode, SUBBANDS, allocate, needs};
@@ -81,6 +81,47 @@ const N8: [[i32; 8]; 16] = {
     }
     n
 };
+
+/// The synthesis matrix for 4 subbands, `cos((i + 1/2)(k + 2)π/4)` in
+/// Q14, 8 rows of 4.
+const N4: [[i32; 4]; 8] = {
+    let mut n = [[0i32; 4]; 8];
+    let mut k = 0;
+    while k < 8 {
+        let mut i = 0;
+        while i < 4 {
+            // (2i + 1)(k + 2) eighths of π: twice that in 32nds of a turn
+            n[k][i] = COS32[(2 * (2 * i + 1) * (k + 2)) % 32];
+            i += 1;
+        }
+        k += 1;
+    }
+    n
+};
+
+/// The 8-subband window (80 taps), fitted to FFmpeg's decoder like the
+/// 4-band one (`tools/sbc/probe.py`, 2026-12-14): the encoder's measured
+/// prototype times 0.99877 (the encoder's own table played FFmpeg's output
+/// 1.0012 loud, 7 LSB off on average; this one meets it).
+const PROTO8: [i32; 80] = [
+    0, 21, 45, 73, 107, 150, 194, 234, 263, 276, 261, 212, 118, -23, -216, -458, 742, 1053, 1371,
+    1671, 1921, 2085, 2127, 2008, 1696, 1161, 383, -644, -1920, -3422, -5121, -6971, 8913, 10877,
+    12789, 14575, 16156, 17468, 18449, 19057, 19261, 19057, 18449, 17468, 16156, 14575, 12789,
+    10877, -8913, -6971, -5121, -3422, -1920, -644, 383, 1161, 1696, 2008, 2127, 2085, 1921, 1671,
+    1371, 1053, -742, -458, -216, -23, 118, 212, 261, 276, 263, 234, 194, 150, 107, 73, 45, 21,
+];
+
+/// The 4-subband window (40 taps), measured like the 8-band one: one
+/// impulse a subband through FFmpeg's decoder, fitted by least squares
+/// (`tools/sbc/probe.py --bands=4`, 2026-12-14: rms error 0.51 of a
+/// 17,065 peak, symmetric to 4e-5), scaled for this decoder's shift (the
+/// fitted taps times -2^14, so [`Decoder::synthesize`] treats both band
+/// counts alike).
+const PROTO4: [i32; 40] = [
+    0, 35, 98, 179, 251, 256, 122, -201, 715, 1339, 1892, 2110, 1696, 402, -1889, -5088, 8886,
+    12779, 16164, 18469, 19287, 18469, 16164, 12779, -8886, -5088, -1889, 402, 1696, 2110, 1892,
+    1339, -715, -201, 122, 256, 251, 179, 98, 35,
+];
 
 /// `cos(2πa/32)` in Q14, a = 0..32 (the 8-subband matrix's angles).
 const COS32: [i32; 32] = [
@@ -177,8 +218,8 @@ pub enum DecodeError {
     Short,
     /// The header's CRC doesn't match: a damaged frame.
     Crc,
-    /// A setting this decoder doesn't play (4 subbands: their prototype is
-    /// still to be measured, R786).
+    /// A setting this decoder doesn't play (none today: kept so a caller's
+    /// match stays whole if one is ever refused).
     Unsupported,
     /// `out` is shorter than the frame's samples times its channels.
     Size,
@@ -231,8 +272,11 @@ pub(crate) fn dequant_for_test(q: u32, nb: u32, sf: u32) -> i32 {
 pub struct Decoder {
     /// The specification's V, 160 words a channel, as a ring.
     v: [[i32; 160]; 2],
-    /// Where V's newest 16 words start (moves down 16 each block).
+    /// Where V's newest 2M words start (moves down 2M each block).
     top: usize,
+    /// The subbands the history holds (a stream that changes them starts
+    /// its history afresh).
+    bands: usize,
 }
 
 impl Default for Decoder {
@@ -248,6 +292,7 @@ impl Decoder {
         Self {
             v: [[0; 160]; 2],
             top: 0,
+            bands: 8,
         }
     }
 
@@ -264,9 +309,6 @@ impl Decoder {
         out: &mut [i16],
     ) -> Result<(Header, usize), DecodeError> {
         let h = Header::read(frame).ok_or(DecodeError::Header)?;
-        if h.subbands != 8 {
-            return Err(DecodeError::Unsupported);
-        }
         let len = h.frame_len();
         if frame.len() < len {
             return Err(DecodeError::Short);
@@ -314,6 +356,12 @@ impl Decoder {
         } else {
             allocate(&need, ch, nsb, pool, &mut bits);
         }
+        if nsb != self.bands {
+            self.v = [[0; 160]; 2];
+            self.top = 0;
+            self.bands = nsb;
+        }
+        let ring = 20 * nsb;
         for blk in 0..blocks {
             let mut sb = [[0i32; SUBBANDS]; 2];
             for c in 0..ch {
@@ -334,11 +382,11 @@ impl Decoder {
                     }
                 }
             }
-            self.top = (self.top + 160 - 16) % 160;
+            self.top = (self.top + ring - 2 * nsb) % ring;
             for (c, s) in sb.iter().enumerate().take(ch) {
                 let mut pcm = [0i16; SUBBANDS];
                 self.synthesize(c, s, &mut pcm);
-                for (j, &p) in pcm.iter().enumerate() {
+                for (j, &p) in pcm.iter().enumerate().take(nsb) {
                     out[(blk * nsb + j) * ch + c] = p;
                 }
             }
@@ -346,34 +394,40 @@ impl Decoder {
         Ok((h, len))
     }
 
-    /// One block of one channel: 8 subband samples (Q4) in, 8 PCM samples
-    /// out, the history's newest 16 words already made room for.
+    /// One block of one channel: M subband samples (Q4) in, M PCM
+    /// samples out (M the history's band count), the history's newest 2M
+    /// words already made room for.
     fn synthesize(&mut self, c: usize, s: &[i32; SUBBANDS], out: &mut [i16; SUBBANDS]) {
+        let m = self.bands;
+        let ring = 20 * m;
         let v = &mut self.v[c];
         let top = self.top;
-        for (k, row) in N8.iter().enumerate() {
-            let acc: i64 = row
+        let row = |k: usize| -> &[i32] { if m == 8 { &N8[k] } else { &N4[k] } };
+        for k in 0..2 * m {
+            let acc: i64 = row(k)
                 .iter()
                 .zip(s)
                 .map(|(&n, &x)| i64::from(n) * i64::from(x))
                 .sum();
             // Q14 × Q4 = Q18, kept at Q4
-            v[(top + k) % 160] = ((acc + (1 << 13)) >> 14) as i32;
+            v[(top + k) % ring] = ((acc + (1 << 13)) >> 14) as i32;
         }
-        // U from V: words i·32 + j and i·32 + 24 + j of V, for i 0..5
-        for (j, o) in out.iter_mut().enumerate() {
+        let window: &[i32] = if m == 8 { &PROTO8 } else { &PROTO4 };
+        for (j, o) in out.iter_mut().enumerate().take(m) {
             let mut acc = 0i64;
             for i in 0..10 {
-                // W[j + 8i] = U[j + 8i] × D[j + 8i]; U's word j + 8i is V's
-                // (j + 8i) / 16 · 32 + (j + 8i) % 16, the second half of each
-                // 16 shifted by 16 more
-                let u = j + 8 * i;
-                let vi = u / 16 * 32 + if u % 16 < 8 { u % 16 } else { u % 16 + 16 };
-                acc += i64::from(v[(top + vi) % 160]) * i64::from(super::PROTO[u]);
+                // W[j + Mi] = U[j + Mi] × D[j + Mi]; U's word u is V's
+                // u / 2M · 4M + u % 2M, the second half of each 2M shifted
+                // by 2M more
+                let u = j + m * i;
+                let (blk, at) = (u / (2 * m), u % (2 * m));
+                let vi = blk * 4 * m + if at < m { at } else { at + 2 * m };
+                acc += i64::from(v[(top + vi) % ring]) * i64::from(window[u]);
             }
             // D = -8 × C (C the prototype in Q17; the sign measured: +8
             // played the signal inverted, 73 samples late, the codec's
-            // delay): Q4 × Q17 × 8 → Q0 is a right shift of 4 + 17 - 3
+            // delay): Q4 × Q17 × 8 → Q0 is a right shift of 4 + 17 - 3.
+            // The 4-band window is fitted in these units already.
             let x = (-acc + (1 << 17)) >> 18;
             *o = x.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
         }

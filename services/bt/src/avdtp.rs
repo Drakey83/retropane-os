@@ -134,13 +134,14 @@ pub const OUR_SBC: Sbc = Sbc {
 
 /// What this side can decode as a sink (`rp-sbc`'s decoder): 44.1 and
 /// 48 kHz (both mandatory for an A2DP sink), every channel mode, every
-/// block length, 8 subbands, both allocations; the bitpool from 2 to the
+/// block length, 4 and 8 subbands (both mandatory too), both allocations;
+/// the bitpool from 2 to the
 /// top the caller sets ([`Source::set_sink_max`], [`HIGH_BITPOOL`] until
 /// then: above it nothing is audible, and the BRF6150's basic-rate air is
 /// shared with Wi-Fi).
 pub const OUR_SINK_SBC: Sbc = Sbc {
     freq_mode: 0x30 | 0x0F,
-    blocks_bands: 0xF7,
+    blocks_bands: 0xFF,
     min: 2,
     max: HIGH_BITPOOL,
 };
@@ -186,7 +187,7 @@ impl Sbc {
         let blocks = pick(self.blocks_bands & 0xF0, &[0x10, 0x20, 0x40, 0x80])?;
         // 8 subbands: every A2DP sink takes them, and `rp-sbc` encodes
         // only those.
-        let bands = pick(self.blocks_bands & 0x0C, &[0x04])?;
+        let bands = pick(self.blocks_bands & ours.blocks_bands & 0x0C, &[0x04, 0x08])?;
         let alloc = pick(self.blocks_bands & 0x03, &[0x02, 0x01])?;
         let min = self.min.max(ours.min);
         let max = self.max.min(ours.max);

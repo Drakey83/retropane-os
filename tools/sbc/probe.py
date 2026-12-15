@@ -211,15 +211,16 @@ def main():
     fit = A @ proto
     err = np.sqrt(np.mean((fit - got) ** 2))
     print(f"fit: rms error {err:.3f} of output peak {np.max(np.abs(got)):.0f}")
-    if M == 4:
+    if True:
         # rp-sbc's decoder multiplies Q4 matrix outputs by the window and
         # shifts right 18, negated (decode.rs): the fitted taps are output
         # per unit of V, so its window is -2^14 times them
         q = [round(-v * 2**14) for v in proto]
-        print("rp-sbc decoder window, 4 subbands (40 taps):")
-        for i in range(0, 40, 10):
+        print(f"rp-sbc decoder window, {M} subbands ({10 * M} taps):")
+        for i in range(0, 10 * M, 10):
             print("    " + ", ".join(str(v) for v in q[i:i + 10]) + ",")
-        return
+        if M == 4:
+            return
     # The specification's scale: tap 8 is 2.01182542e-3 (Windows Mobile's
     # table has it as 1055 in Q19, 2.0122e-3), its sign tap 1's.
     proto = proto * (2.01182542e-3 / proto[8])
