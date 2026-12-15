@@ -129,6 +129,33 @@ pub fn grade(log: &str) -> Vec<Check> {
             l.to_string(),
         ));
     }
+    // K10's proof (a paging-test run: its store cut so the card tier is
+    // used): pictures copied to the card, released from RAM, read back
+    // before a program opened warm, and no program opened fresh for a
+    // picture lost (the last warm return's cumulative counts)
+    if log.contains("paging test: ") {
+        let last = log
+            .lines()
+            .filter(|l| l.contains(" back warm in ") && l.contains("the card tier: "))
+            .last();
+        let counts = last.and_then(|l| {
+            let t = l.split("the card tier: ").nth(1)?;
+            let n =
+                |k: &str| -> Option<u32> { t.split(k).next()?.rsplit(' ').next()?.parse().ok() };
+            Some((n(" copied")?, n(" released")?, n(" read back")?))
+        });
+        out.push(check(
+            "the card tier copied, released and read back (K10)",
+            counts.is_some_and(|(c, r, b)| c > 0 && r > 0 && b > 0),
+            last.unwrap_or("no warm return logged").to_string(),
+        ));
+        let fresh = log.lines().find(|l| l.contains("was kept but opens fresh"));
+        out.push(check(
+            "no kept program opened fresh (K10)",
+            fresh.is_none(),
+            fresh.unwrap_or("none").to_string(),
+        ));
+    }
     // nothing crashed: the lines rp_image's crash path writes (a fault, a
     // panic, a failed setup, the backtrace that ends every crash report),
     // not any line naming a crash (the load's size table lists rp-crash)
@@ -183,6 +210,39 @@ mod tests {
     #[test]
     fn a_clean_run_passes_every_check() {
         assert!(grade(GOOD).iter().all(|c| c.pass));
+    }
+
+    #[test]
+    fn k10_s_card_tier_is_graded_on_a_paging_run() {
+        let warm = |c: u32| {
+            format!(
+                "program: Notes back warm in 9592 us (6 kept; pictures frozen 12, put back 8, refused 0, 13190 bytes held; the card tier: {c} copied, {c} released, {c} read back, 40 KiB written; its idle passes 9, 1 with nothing frozen)\n"
+            )
+        };
+        let run = format!(
+            "paging test: 122 of the programs' picture slots held, the frozen store 96 KiB (K10)\n{GOOD}{}",
+            warm(3)
+        );
+        assert!(grade(&run).iter().all(|c| c.pass));
+        let none = format!("paging test: held\n{GOOD}{}", warm(0));
+        let failed: Vec<&str> = grade(&none)
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            failed,
+            ["the card tier copied, released and read back (K10)"]
+        );
+        let fresh = format!(
+            "{run}program: Notes was kept but opens fresh (intent 0, a new day, a picture lost or a fault)\n"
+        );
+        let failed: Vec<&str> = grade(&fresh)
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(failed, ["no kept program opened fresh (K10)"]);
     }
 
     #[test]
