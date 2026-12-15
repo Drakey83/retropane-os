@@ -1173,6 +1173,16 @@ type TierStep<'s, R> = &'s mut dyn FnMut(
 /// in it comes back).
 type StartCard = fn(CardHost) -> Result<SwapSd, (&'static str, CardHost)>;
 
+/// The SD card's DMA channel for the kernel's card work in Game Mode:
+/// taken if free, else borrowed from the shell, which owns it for its own
+/// card reads (K9) and is frozen while a game runs, its reads done (each
+/// waits for its transfer's end).
+fn sd_channel() -> Option<Dma> {
+    rt::take_dma(dma_map::SD).or_else(|| {
+        KERNEL.with(|k| k.ram.as_mut().and_then(|r| r.lend_dma(dma_map::SD)))
+    })
+}
+
 /// `step` with the swap card: the controller lent from the frozen shell
 /// and made a card by `start`, the card's DMA channel put in (and taken
 /// back out, whatever happens), the staging megabyte (the image area's
@@ -1189,7 +1199,7 @@ fn with_swap_card<R>(
     let _ = image_tail();
     let dma = CHANNELS.with(|c| {
         if c[dma_map::SD as usize].is_none() {
-            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+            c[dma_map::SD as usize] = sd_channel();
         }
         c[dma_map::SD as usize].take()
     });
@@ -1782,7 +1792,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
     });
     CHANNELS.with(|c| {
         if c[dma_map::SD as usize].is_none() {
-            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+            c[dma_map::SD as usize] = sd_channel();
         }
         // The shell, these channels' owner, is frozen (the token lends
         // them only then): its audio ring runs only inside a chime's call
@@ -3090,7 +3100,9 @@ fn take_back() {
     let (armed, ring) = RUN.with(|r| (core::mem::take(&mut r.armed), r.ring.take()));
     CHANNELS.with(|c| {
         for ch in [dma_map::SD, dma_map::AUDIO, dma_map::UDC, dma_map::BTUART] {
-            let lent = ch != dma_map::SD;
+            // (K9: the SD card's channel is the shell's too now, for its
+            // card's reads by DMA: lent like the rest, dropped each thaw)
+            let lent = true;
             let Some(d) = c[ch as usize].as_mut() else {
                 continue;
             };

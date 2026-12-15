@@ -139,7 +139,7 @@ fn a_full_dirty_list_that_overlaps_itself_folds_to_one() {
 /// refresh after another, join into strips, and a full list merges the
 /// two pieces wasting least, never the window round them.
 #[test]
-fn touching_strips_join_and_a_full_list_merges_its_cheapest_pair() {
+fn growing_edges_stay_their_strips_and_a_full_list_merges_its_cheapest_pair() {
     let area = |rs: &[Rect]| {
         rs.iter()
             .map(|r| u32::from(r.w) * u32::from(r.h))
@@ -151,8 +151,9 @@ fn touching_strips_join_and_a_full_list_merges_its_cheapest_pair() {
         f.damage(Rect::new(20 - k, 100 - k, 1, 200 + 2 * k));
         f.damage(Rect::new(20 - k, 300 + 3 * k, 400, 3));
     }
-    assert!(f.dirty().len() <= 2, "{:?}", f.dirty());
-    // (changed: about 1,230 + 7,200 px)
+    // (changed: about 1,230 + 7,200 px; the pieces kept apart where a
+    // union would draw more than the two, the full list merging its
+    // cheapest pair)
     assert!(area(f.dirty()) < 9_000, "{:?}", f.dirty());
     // Corners alone don't count as touching.
     let mut f = Frame::new();

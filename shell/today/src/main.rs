@@ -1146,12 +1146,38 @@ mod image {
         // Taking the controller settles the card log and marks the card
         // taken (the PC re-reads it after the run).
         let mmc = rt::take_mmc()?;
+        // K9 (M2): multi-block reads by DMA, the card's own channel, not the
+        // CPU copying the controller's byte-wide FIFO (os-0036: programs
+        // and songs read at 1.75 MB/s, the CPU busy all of it). Writes
+        // stay programmed I/O, as the loader keeps them. Game Mode borrows
+        // the channel while the shell is frozen (`lend_dma`).
+        let mut host = PxaMmc::with_dma(mmc, rt::take_dma(rp_hal_pxa27x::dma_map::SD));
+        host.set_dma(true, false);
         let mut card = match id {
-            Some(id) if id.rca != 0 => SdCard::adopt(PxaMmc::with_dma(mmc, None), id),
-            _ => SdCard::try_init(PxaMmc::with_dma(mmc, None)).ok()?,
+            Some(id) if id.rca != 0 => SdCard::adopt(host, id),
+            _ => SdCard::try_init(host).ok()?,
         };
         let mut block = [0u8; BLOCK];
         card.read(0, &mut block).ok()?;
+        // Its self-test, as the loader's: two blocks by DMA (a line-aligned
+        // buffer) against the same read a block at a time; DMA off unless
+        // they match.
+        #[repr(align(32))]
+        struct Two([u8; 2 * BLOCK]);
+        let mut two = Two([0; 2 * BLOCK]);
+        let mut one = [0u8; BLOCK];
+        let dma_ok = card.read_many(0, &mut two.0).is_ok()
+            && card.host().dma_transfers() > 0
+            && (0..2u32).all(|k| {
+                card.read(k, &mut one).is_ok()
+                    && one[..] == two.0[k as usize * BLOCK..(k as usize + 1) * BLOCK]
+            });
+        card.host_mut().set_dma(dma_ok, false);
+        let _ = writeln!(
+            RunLog,
+            "sd: reads by DMA {}",
+            if dma_ok { "on (self-test passed)" } else { "off (the self-test failed or no channel)" }
+        );
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
@@ -3965,6 +3991,20 @@ mod image {
                             None
                         }
                     }
+                    // K9 (os-0037): a touch's samples at the pen thread's
+                    // pace (one each PEN_DOWN_SLEEP_MS, M4a), not one per
+                    // pass of a loop slept 5 ms between passes: that put
+                    // the finger's frames two samples apart (22 ms, 44.6
+                    // fps) on a path the device doesn't take
+                    Some(_)
+                        if REPLAY_REALTIME
+                            && replay_touching
+                            && ls.replay_last.is_some_and(|l| {
+                                read_at.wrapping_sub(l) < PEN_DOWN_SLEEP_MS * TICKS_MS
+                            }) =>
+                    {
+                        None
+                    }
                     Some(_) => replay.next(),
                     None => None,
                 };
@@ -5029,9 +5069,18 @@ mod image {
             // here without a sample (the first device run of the plane
             // path: samples 2-4 ms apart, strokes broken into short
             // touches, drags up and swipes lost).
-            if (!REPLAY && !pen::on() && (filter.down() || pen::line_down()))
-                || (REPLAY_REALTIME && (filter.down() || replay_touching))
+            // (the realtime replay as the pen thread feeds the device's
+            // loop: woken for its next sample, otherwise by its frames)
+            if REPLAY_REALTIME
+                && (filter.down() || replay_touching)
+                && let Some(last) = ls.replay_last
             {
+                let due = last
+                    .wrapping_add(PEN_DOWN_SLEEP_MS * TICKS_MS)
+                    .wrapping_sub(rt::ticks()) as i32;
+                wait_ticks = wait_ticks.min(due.max(1) as u32);
+            }
+            if !REPLAY && !pen::on() && (filter.down() || pen::line_down()) {
                 let pen_at = sampled_at.wrapping_add(PEN_DOWN_SLEEP_MS * TICKS_MS);
                 loop {
                     let left = pen_at.wrapping_sub(rt::ticks()) as i32;

@@ -672,8 +672,19 @@ pub(super) fn storage_job(
     ahead: &mut Option<crate::storage::Ahead>,
     left: u32,
 ) -> bool {
+    // K9 (os-0037 on the X51v): a read started while the card still
+    // programs the last card log sector (R795) waits out that programming
+    // first, up to ~10 ms: a program piece estimated at ~1 ms held the
+    // loop 4-7 ms past its wake, every time. The card busy: the sleep
+    // given back (polled, never waited), the read in the next.
+    if let Some((c, _)) = slot.as_mut()
+        && !c.log_ready()
+    {
+        return false;
+    }
+    let pressed = ahead.as_ref().is_some_and(|a| a.read.end().is_none());
     // a piece that doesn't fit the time left waits for a longer sleep;
-    // the song's and the log's smaller pieces may fit it meanwhile
+    // the song's smaller pieces may fit it meanwhile
     if let Some(a) = ahead.as_mut()
         && a.read.end().is_none()
         && a.read.fits(left, FIND_COST.with(|f| *f))
@@ -686,6 +697,13 @@ pub(super) fn storage_job(
     crate::storage::PIECE.with(|p| p.0 = 2);
     if song_job(slot, left) {
         return true;
+    }
+    // the card log waits while a pressed program's file is wanted: a
+    // sector sent now keeps the card programming into the next sleep,
+    // the program's read's (the log is never waited on; the press's
+    // file is, at the release)
+    if pressed {
+        return false;
     }
     crate::storage::PIECE.with(|p| p.0 = 3);
     cardlog_job(slot, left)

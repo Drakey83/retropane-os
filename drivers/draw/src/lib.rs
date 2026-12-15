@@ -1796,14 +1796,18 @@ fn touching(a: &Rect, b: &Rect) -> bool {
     (xs && yo) || (xo && ys)
 }
 
-/// Every listed one inside `r`, or touching it and worth merging with it,
-/// folded into it (the grown `r` checked again against the rest).
+/// Every listed one inside `r`, or touching it with a union no bigger than
+/// the two, folded into it (the grown `r` checked again against the rest).
 fn fold_damage(list: &mut [Rect], n: &mut usize, r: &mut Rect) {
     let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
     let mut k = 0;
     while k < *n {
         let d = list[k];
-        if d.intersect(r) == d || (touching(&d, r) && waste(&d, r) <= (area(&d) + area(r)) / 8) {
+        // (the union no bigger than the two: R172's rule, now for strips
+        // sharing an edge too; a looser eighth's waste changed the menu's
+        // stable rectangles frame to frame, and the renderer's area cache,
+        // keyed by them, missed every reopening: rp-today's GPU test)
+        if d.intersect(r) == d || (touching(&d, r) && waste(&d, r) <= area(&d.intersect(r))) {
             *r = d.union(r);
             *n -= 1;
             list[k] = list[*n];

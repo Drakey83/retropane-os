@@ -221,11 +221,16 @@ pub enum Why {
     RoomRingRows,
     /// A list layer's draw refused by the renderer.
     RoomLayer,
+    /// An app's window opening in depth holds the planes (K9, os-0037 on
+    /// the X51v: Notes' list composed on the 3D core during its opening,
+    /// the opening's frames held 334 passes by the engine, 16 fps): the
+    /// list draws by 2D until the window lands.
+    Depth,
 }
 
 impl Why {
     /// How many reasons there are.
-    pub const COUNT: usize = Self::RoomLayer as usize + 1;
+    pub const COUNT: usize = Self::Depth as usize + 1;
     /// Each reason in a few words, by `Why as usize`, for the run's log.
     pub const NAMES: [&'static str; Self::COUNT] = [
         "no list",
@@ -248,12 +253,14 @@ impl Why {
         "no room (rows)",
         "no room (ring rows)",
         "no room (layer)",
+        "an opening in depth",
     ];
 
     /// Whether it is a refusal for room ([`Why::Memory`] or a named one).
     #[must_use]
     pub const fn room(self) -> bool {
-        matches!(self, Self::Memory) || self as usize > Self::Glass as usize
+        matches!(self, Self::Memory)
+            || (self as usize > Self::Glass as usize && self as usize <= Self::RoomLayer as usize)
     }
 }
 
@@ -1152,6 +1159,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if self.layer().is_some() || self.layer_due() {
             return Err(Why::Layer);
+        }
+        if self.two_d.depth_busy() {
+            return Err(Why::Depth);
         }
         let (floor, lit_at) = self.floor_of(frame).ok_or(Why::Floor)?;
         let mine = self.three_d.as_deref().and_then(|t| t.compose.client);

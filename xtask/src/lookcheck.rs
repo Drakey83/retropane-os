@@ -378,6 +378,13 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     if !matches!(s.tap(Target::Menu(music), 4_000), Action::OpenProgram(_)) {
         return Err("motion-replay: Start's Music didn't ask for its program".into());
     }
+    // Music opens on Now Playing, where nothing scrolls (os-0036's replay:
+    // its drags made no frames, so the verdict never saw the list): its
+    // Songs tab first, the list the owner dragged
+    let songs = rp_app::kit::foot_tab(rp_app_music::music_app::TABS.len(), 1);
+    let (sx, sy) = (songs.x + songs.w / 2, songs.y + songs.h / 2);
+    s.record_drag((sx, sy), (sx, sy), 0, 2_500);
+    said.push("Music's Songs tab (the device's program)".into());
     for (a, b, n, how) in [
         ((240, 520), (240, 220), 30, "up"),
         ((240, 220), (240, 520), 30, "down"),

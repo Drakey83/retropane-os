@@ -1672,6 +1672,13 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     let release = crate::arm_release(root);
     let sd = super::today::today_card(root, &release)?.ok_or(format!("{name}: no card image"))?;
     super::loader::card_put(&sd, "Music/Sound test/chirp.flac", &chirp_flac(20), name)?;
+    // M4's load during play: Music's program file on the card, in its
+    // parts as the image reads them (the device's card has every program)
+    let pe = release.join("rp-app-music.pe");
+    let music = std::fs::read(&pe).map_err(|e| format!("{name}: {}: {e}", pe.display()))?;
+    for (part, data) in super::apps::card_parts("APMUS", &music) {
+        super::loader::card_put(&sd, &part, &data, name)?;
+    }
     if hs {
         super::loader::card_put(
             &sd,
@@ -1700,9 +1707,13 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         "-machine".into(),
         "audiodev=snd".into(),
         // guest time from instructions, as the Today checks (a busy host
-        // pushed the guest past the loader's run limit)
+        // pushed the guest past the loader's run limit); and asleep, time
+        // jumps to the next timer instead of following the host's clock
+        // (R793: with sleep on, a busy PC woke the guest late from each
+        // of the loop's sleeps and the headset's lead measured 40, 151 and
+        // 177 ms on the same image)
         "-icount".into(),
-        "shift=0".into(),
+        "shift=0,sleep=off".into(),
     ]);
     if hs {
         // the radio off at the hand-over, as btsound's
@@ -1760,7 +1771,15 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         .find(|l| l.starts_with("sound test: the program's file during play"))
         .unwrap_or("(none)");
     eprintln!("    {name}: {load}");
-    if !load.contains("Some(Read(") {
+    // (the whole file's bytes in; its end is seen a step later, at the
+    // empty next part)
+    let read: usize = load
+        .split("during play: ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    if !load.contains("Some(Read(") && read < music.len() {
         return Err(format!(
             "{name}: the program's file wasn't read whole during play: {load} ({})",
             keep.display()
