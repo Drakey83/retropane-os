@@ -426,12 +426,41 @@ static void Bot_Assist( const botpoint_t *p, float d )
 			lift += 18;
 			at[2] = p->z + 37.0f + lift;
 		}
-		if( lift > 72 && bot.at > 0 )
+		if( lift > 72 )
 		{
-			const botpoint_t *b = &bot.p[bot.at - 1];
-			Bot_Say( "rp-bot: point %d of %d on %s is inside something solid: put back at point %d\n", bot.at + 1,
-				bot.n, bot.map, bot.at );
-			VectorSet( at, b->x, b->y, b->z + 37.0f );
+			/* the point is in something solid (the full run: c3a1a's
+			   point 30, put back at 29 a dozen times and walked into the
+			   same place each time): on to the first point after it that
+			   is clear, a few ahead at most; only if none is, back to the
+			   one before */
+			int k, ahead = -1;
+
+			for( k = bot.at + 1; k < bot.n && k <= bot.at + 4; k++ )
+			{
+				vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+
+				if( !Bot_Solid( me, c ))
+				{
+					ahead = k;
+					break;
+				}
+			}
+			if( ahead >= 0 )
+			{
+				Bot_Say( "rp-bot: point %d of %d on %s is inside something solid: put on at point %d\n",
+					bot.at + 1, bot.n, bot.map, ahead + 1 );
+				bot.at = ahead;
+				p = &bot.p[ahead];
+				VectorSet( at, p->x, p->y, p->z + 37.0f );
+				lift = 0;
+			}
+			else if( bot.at > 0 )
+			{
+				const botpoint_t *b = &bot.p[bot.at - 1];
+				Bot_Say( "rp-bot: point %d of %d on %s is inside something solid: put back at point %d\n",
+					bot.at + 1, bot.n, bot.map, bot.at );
+				VectorSet( at, b->x, b->y, b->z + 37.0f );
+			}
 		}
 	}
 	bot.assists++;
