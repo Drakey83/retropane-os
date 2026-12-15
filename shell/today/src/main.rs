@@ -533,6 +533,26 @@ mod image {
     /// of the card played from 2 s, the loop held 2 s at 4 s into it (as
     /// os-0030's longest steps), stopped at 10 s and back to the loader.
     const SOUND_TEST: bool = matches!(option_env!("RP_TODAY_SOUND_TEST"), Some(v) if v.len() == 1 && matches!(v.as_bytes()[0], b'1' | b'2'));
+    /// K9's measurement (`RP_TODAY_CLOCK_TOP=1`, a test image only, never
+    /// a kit): the 2700G stepped to ADR-0035's divide-2 top rung, 149.50 /
+    /// 2 (the cores at 74.75 MHz, Intel's rated 75; the owner's ruling of
+    /// 2026-10-29), as the graphics service is set up, Windows Mobile's
+    /// clock put back on the way out and on a crash. The kit keeps Windows
+    /// Mobile's until the per-device check (R71) and the guard (R76).
+    const CLOCK_TOP: bool = option_env!("RP_TODAY_CLOCK_TOP").is_some();
+    /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
+    /// the system clock on its reference a moment (G4).
+    const GFX_UNDERRUN: u32 = 1 << 4;
+    fn set_cs3(c: rp_drv_mbx_display::clock::Cs3) {
+        let _ = rp_hal_pxa27x::diag::set_cs3_vlio(c.0, c.1, c.2);
+    }
+    /// Windows Mobile's clock and bus timing back ([`CLOCK_TOP`]'s crash
+    /// path: no state kept).
+    fn clock_put_back() {
+        if let Some((mut regs, _)) = rp_hal_x51v::devices::emergency_mbx() {
+            let _ = rp_drv_mbx_display::clock::put_back(&mut regs, rt::delay_us, set_cs3);
+        }
+    }
     /// R779 M1b-3's check (`RP_TODAY_SOUND_TEST=2`): the same, to a
     /// headset the image pairs by itself first (the emulator's).
     const SOUND_TEST_HS: bool = matches!(option_env!("RP_TODAY_SOUND_TEST"), Some(v) if v.len() == 1 && v.as_bytes()[0] == b'2');
@@ -2042,6 +2062,28 @@ mod image {
         };
         if LIST_3D && !gfx.lend_rows(compose_words) {
             crash(format_args!("the 3D compose's RAM"))
+        }
+        if CLOCK_TOP {
+            use rp_drv_mbx_display::clock;
+            use rp_hal_api::RegisterBus as _;
+            rp_image::on_crash(clock_put_back);
+            let regs = &mut gfx.two_d().parts().0.regs;
+            let a = clock::step(regs, clock::Rung::TOP, rt::delay_us, set_cs3);
+            let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
+            let (pll, clk) = (regs.read32(clock::COREPLL), regs.read32(clock::MBXCLK));
+            if a.is_none() {
+                let _ = clock::put_back(regs, rt::delay_us, set_cs3);
+            }
+            gfx.clock_changed();
+            let _ = writeln!(
+                RunLog,
+                "clock: the 2700G to 149.50 / 2 (K9's measurement): {a:?}; COREPLL {pll:08x} MBXCLK {clk:08x}; underrun flag {under}{}",
+                if a.is_none() {
+                    "; failed, Windows Mobile's put back"
+                } else {
+                    ""
+                }
+            );
         }
         let mut gclock = TickClock {
             last: rt::ticks(),

@@ -301,6 +301,14 @@ pub(super) fn leave_pass(
         if let Some(n) = ls.net.as_mut() {
             n.udc.disable();
         }
+        if CLOCK_TOP {
+            let a = rp_drv_mbx_display::clock::put_back(
+                &mut gfx.two_d().parts().0.regs,
+                rt::delay_us,
+                set_cs3,
+            );
+            let _ = writeln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
+        }
         before.restore(&mut gfx.two_d().parts().0.regs);
         rp_image::finish()
     }

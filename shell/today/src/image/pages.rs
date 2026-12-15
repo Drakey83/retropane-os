@@ -1587,11 +1587,16 @@ pub(super) fn plane_pass(
                     );
                 } else if ls.revealing && !shell.gliding() && !shell.needs_frame() {
                     let n = gfx.commits().done - ls.reveal_c0;
-                    let ms = (now_ms - ls.reveal_t0).max(1);
+                    let ms = now_ms - ls.reveal_t0;
+                    // (the pace from the glide's first commit to its last:
+                    // os-0033 on the X51v counted 1.4 s waiting on a card
+                    // answer after the glide into its "~6 fps")
+                    let glide: u32 = ls.reveal_gaps[..ls.reveal_n].iter().sum();
                     let _ = writeln!(
                         RunLog,
-                        "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms (~{} fps), the app on its own planes",
-                        u64::from(n) * 1000 / ms
+                        "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms, the glide's {} at ~{} fps, the app on its own planes",
+                        ls.reveal_n + 1,
+                        ls.reveal_n as u64 * 1_000_000 / u64::from(glide.max(1))
                     );
                     reveal_line(
                         ls.reveal_t0,
