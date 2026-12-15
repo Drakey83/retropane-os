@@ -75,10 +75,10 @@ its own pairing and its own security. Ours: **one hub, one link**.
   Web API app with its token kept on the PC. **The sound, the owner's
   decision (2026-12-14):** LegacySync takes Soloist's sound on the PC
   (Windows' per-process loopback capture of Soloist alone, never the
-  PC's other sound) and streams it over the hub's encrypted session to
-  the X51v's core Music app (Spotify one of its sources, not an app of
-  its own), at home over Wi-Fi or the dock and away through
-  Tailscale. Nothing is saved anywhere: the stream is played and gone.
+  PC's other sound) and streams it through the Tailscale tunnel (the
+  owner: "Its only going to steam though a tailscale tunnel, not through
+  bt"), at home and away alike, into the X51v's core Music app (Spotify
+  one of its sources, not an app of its own). Nothing is saved anywhere: the stream is played and gone.
 - **The stream's codec (Claude's call, the owner's delegation
   2026-11-30):** what Remote Desktop and most casting do is send
   uncompressed or fixed-rate audio. Ours: AAC-LC, encoded on the PC by
@@ -120,7 +120,7 @@ without the X51v's key.
 |---|---|---|
 | H1 | The hub's link as one session with channels (today's `RPNET` lines become one channel of it), over USB first | ADR-0028 L5's partnership (the device's random number source, its line in ADR-0028) |
 | H2 | The same session over Wi-Fi at home (LegacySync found on the LAN by name, the X51v's yes once) | H1 |
-| H3 | Spotify through the hub: Soloist started by LegacySync, its sound captured per process and streamed (AAC, SBC fallback) on a channel of the session to the X51v's receive path, browsing through the Web API | H1, R786 step 3 (the receive path) |
+| H3 | Spotify through the hub: Soloist started by LegacySync, its sound captured per process and streamed (AAC, SBC fallback) through the Tailscale tunnel to the X51v's receive path, browsing through the Web API | H1, R786 step 3 (the receive path) |
 | H4 | Away from home: Tailscale Funnel to LegacySync's port, TLS on the X51v | R642 (TLS), H2 |
 | H5 | The browser's helper, Assist then Bridge | the browser's Tier 1 (Phase 8's NetSurf port) |
 
