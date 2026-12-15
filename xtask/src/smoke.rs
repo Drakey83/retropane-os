@@ -137,7 +137,7 @@ pub fn grade(log: &str) -> Vec<Check> {
         let last = log
             .lines()
             .filter(|l| l.contains(" back warm in ") && l.contains("the card tier: "))
-            .last();
+            .next_back();
         let counts = last.and_then(|l| {
             let t = l.split("the card tier: ").nth(1)?;
             let n =
