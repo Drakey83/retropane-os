@@ -2189,25 +2189,83 @@ fn hl_bot(rest: &[String]) -> Result {
             .join(format!("{}-live.txt", hlbot::routes(&root).1));
         let _ = std::fs::write(&live, "");
         eprintln!("    hl-bot: live log {}", live.display());
-        let ok = Command::new(me)
-            .arg("hl-bot")
-            .args(rest)
-            .env("LEGACYSYNC_THREADS", "2")
-            .env("RP_BOT_LOG", &live)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success();
-        return if ok {
-            Ok(())
+        // R791 (c2a5d, 2026-12-14: the engine went silent and the run
+        // ended, the night's progress with it): a stall (the child's exit
+        // 3) keeps the saves and plays on from the last autosave, at most
+        // RESUMES times, each attempt's lines added to the live log, so a
+        // run reaches the game's end unattended. The bot's own watchdog
+        // (bot_rp.c's Bot_Watch) handles a stopped game clock; this, an
+        // engine that stops altogether.
+        const RESUMES: u32 = 5;
+        let base = root.join("target").join("hl-bot").join(if name == "hl-bot" {
+            "game".into()
         } else {
-            Err("hl-bot failed".into())
-        };
+            format!("game-{name}")
+        });
+        let mut args: Vec<String> = rest.to_vec();
+        let mut log = String::new();
+        for attempt in 0..=RESUMES {
+            let part = live.with_extension(format!("{attempt}.txt"));
+            let code = Command::new(&me)
+                .arg("hl-bot")
+                .args(&args)
+                .env("LEGACYSYNC_THREADS", "2")
+                .env("RP_BOT_LOG", &part)
+                .status()
+                .map_err(|e| e.to_string())?
+                .code();
+            log.push_str(&std::fs::read_to_string(&part).unwrap_or_default());
+            let _ = std::fs::write(&live, &log);
+            match code {
+                Some(0) => return Ok(()),
+                Some(3) if attempt < RESUMES => {
+                    let kept = root
+                        .join("local")
+                        .join("runs")
+                        .join(format!("{name}-saves-{}", attempt + 1));
+                    let _ = std::fs::remove_dir_all(&kept);
+                    copy_tree(&base.join("valve").join("save"), &kept)?;
+                    let line = format!(
+                        "rp-bot: the engine stopped (attempt {}); played on from the last autosave, kept in {}\n",
+                        attempt + 1,
+                        kept.display()
+                    );
+                    eprint!("    hl-bot: {line}");
+                    log.push_str(&line);
+                    let first = format!("resume:{}", kept.display());
+                    if args.is_empty() {
+                        args.push(first);
+                    } else {
+                        args[0] = first;
+                    }
+                }
+                _ => return Err("hl-bot failed".into()),
+            }
+        }
+        return Err(format!("hl-bot: stopped {RESUMES} times; the run ends"));
     }
     let out = hlbot::run(&root, &hl_files()?.join("valve"), first, secs)?;
     let f = root.join("local").join("runs").join(format!("{name}.txt"));
     std::fs::write(&f, &out).map_err(|e| format!("{}: {e}", f.display()))?;
     print!("{}", out.lines().last().unwrap_or(""));
     println!();
+    Ok(())
+}
+
+/// `from` copied into `to`, folders and all.
+fn copy_tree(from: &Path, to: &Path) -> Result {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for e in std::fs::read_dir(from)
+        .map_err(|e| format!("{}: {e}", from.display()))?
+        .flatten()
+    {
+        let (s, d) = (e.path(), to.join(e.file_name()));
+        if s.is_dir() {
+            copy_tree(&s, &d)?;
+        } else {
+            std::fs::copy(&s, &d).map_err(|e| format!("{}: {e}", s.display()))?;
+        }
+    }
     Ok(())
 }
 

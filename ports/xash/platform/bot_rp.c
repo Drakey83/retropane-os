@@ -119,7 +119,16 @@ static struct
 	int         untaken;           // forced level changes in a row that didn't take
 	double      beat_t;            // the last heartbeat line (game time)
 	int         loads;             // the map loaded again (a death or a trap's reload) this visit
+	double      assist_t;          // when the last put-on was made (game time; 0: none to check)
+	int         assist_from;       // the route point before it, to step back to
 } bot;
+
+/* whether the player's hull at `at` starts in something solid */
+static int Bot_Solid( edict_t *me, const vec3_t at )
+{
+	trace_t tr = SV_Move( at, me->v.mins, me->v.maxs, at, MOVE_NORMAL, me, false );
+	return tr.startsolid || tr.allsolid;
+}
 
 static char bot_prev[32];
 
@@ -363,13 +372,102 @@ static int Bot_Enemy( const vec3_t eye )
 	return best;
 }
 
+/* A put-on (R791, c2a5d 2026-12-14: assist 4 put him 516 units on and
+   the game's clock never moved again, the run silent 300 s): the place is
+   tested with his own hull first, raised up to 72 units out of a floor
+   or a ramp, else the route's point before it; and a second after, if
+   he stands in something solid anyway, he is stepped back. Rule 0: a
+   speedrun tool's teleport or a deathmatch bot's respawn trusts the spot;
+   ours checks it with the engine's own trace, as the player's movement
+   would. */
 static void Bot_Assist( const botpoint_t *p, float d )
 {
+	edict_t *me = Bot_Player( );
+	vec3_t  at = { p->x, p->y, p->z + 37.0f };
+	int     lift = 0;
+
+	if( me )
+	{
+		while( lift <= 72 && Bot_Solid( me, at ))
+		{
+			lift += 18;
+			at[2] = p->z + 37.0f + lift;
+		}
+		if( lift > 72 && bot.at > 0 )
+		{
+			const botpoint_t *b = &bot.p[bot.at - 1];
+			Bot_Say( "rp-bot: point %d of %d on %s is inside something solid: put back at point %d\n", bot.at + 1,
+				bot.n, bot.map, bot.at );
+			VectorSet( at, b->x, b->y, b->z + 37.0f );
+		}
+	}
 	bot.assists++;
 	bot.total_assists++;
-	Bot_Say( "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)\n", bot.assists,
-		bot.map, d, bot.at + 1, bot.n, p->x, p->y, p->z );
-	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", p->x, p->y, p->z + 37.0f, cl.viewangles[YAW] ));
+	Bot_Say( "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)%s\n", bot.assists,
+		bot.map, d, bot.at + 1, bot.n, at[0], at[1], at[2] - 37.0f, lift && lift <= 72 ? ", raised clear" : "" );
+	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
+	bot.assist_t = sv.time;
+	bot.assist_from = bot.at > 0 ? bot.at - 1 : 0;
+}
+
+/* The game's clock watched by the real one (R791): the bot's own timers
+   and its heartbeat run on game time, so a game whose clock stopped (a
+   pause, a server stuck in a frame's physics, a load that never ended)
+   silenced all of them and the run ended at the runner's 300 s with no
+   word why. Real time instead: 20 s with the game's clock still, the
+   state said (paused, the server's and the client's state, where he is,
+   whether in something solid) and the pause lifted; 40 s, the last
+   autosave loaded; 80 s, on to the next map; 120 s, the run ends with
+   its report. Each a counted assist. */
+static void Bot_Watch( edict_t *me )
+{
+	static double seen = -1.0, since;
+	static int    stage;
+	double        still;
+
+	if( sv.time != seen )
+	{
+		if( stage )
+			Bot_Say( "rp-bot: the game's clock goes again (%.0f s still)\n", host.realtime - since );
+		seen = sv.time;
+		since = host.realtime;
+		stage = 0;
+		return;
+	}
+	still = host.realtime - since;
+	if( stage == 0 && still > 20.0 )
+	{
+		stage = 1;
+		Bot_Say( "rp-bot: the game's clock stopped at %.1f for 20 s of real time on %s: paused %d, server state %d, client state %d, active %d, at (%.0f %.0f %.0f), in something solid %d\n",
+			sv.time, bot.map, sv.paused, sv.state, cls.state, CL_Active( ), me ? me->v.origin[0] : 0.0f,
+			me ? me->v.origin[1] : 0.0f, me ? me->v.origin[2] : 0.0f, me ? Bot_Solid( me, me->v.origin ) : -1 );
+		if( sv.paused )
+			Cbuf_AddText( "pause\n" );
+	}
+	else if( stage == 1 && still > 40.0 )
+	{
+		stage = 2;
+		bot.assists++;
+		bot.total_assists++;
+		Bot_Say( "rp-bot: assist %d on %s: the game's clock still for 40 s: the last autosave loaded\n", bot.assists,
+			bot.map );
+		Cbuf_AddText( "load autosave\n" );
+	}
+	else if( stage == 2 && still > 80.0 && bot.to[0] )
+	{
+		stage = 3;
+		bot.assists++;
+		bot.total_assists++;
+		Bot_Say( "rp-bot: assist %d on %s: the game's clock still for 80 s: changed level to %s\n", bot.assists,
+			bot.map, bot.to );
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+	}
+	else if( stage >= 2 && still > 120.0 )
+	{
+		stage = 4;
+		Bot_Say( "rp-bot: gave up on %s: the game's clock never went again; the run ends\n", bot.map );
+		Cbuf_AddText( "quit\n" );
+	}
 }
 
 void RP_Bot( void )
@@ -378,6 +476,7 @@ void RP_Bot( void )
 	double  now;
 	vec3_t  feet, eye, to;
 
+	Bot_Watch( me );
 	/* why the bot can't act, logged when it changes: a client stuck after a
 	   load shows in the live log instead of as silence (R782) */
 	{
@@ -410,6 +509,7 @@ void RP_Bot( void )
 		if( bot.forced_t )
 			bot.forced_t -= back;
 		bot.started = 0; // god mode and the weapons again: a load restores the player
+		bot.assist_t = 0.0; // a put-on before the load is the load's to undo
 		/* three loads on one visit: something on the route reloads the
 		   game each time it is walked (c2a5d's pressure plates fire a
 		   player_loadsaved, 2026-12-14): on to the map the route leads
@@ -486,6 +586,20 @@ void RP_Bot( void )
 			Cbuf_AddText( "god\n" );
 		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
 		bot.best_t = now;
+	}
+	/* a second after a put-on: in something solid anyway (a moving wall,
+	   a door shut on the spot), stepped back to the route's point before */
+	if( bot.assist_t > 0.0 && now - bot.assist_t >= 1.0 )
+	{
+		bot.assist_t = 0.0;
+		if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
+		{
+			const botpoint_t *b = &bot.p[bot.assist_from];
+			Bot_Say( "rp-bot: stuck in something solid after the put-on at (%.0f %.0f %.0f): stepped back to point %d\n",
+				me->v.origin[0], me->v.origin[1], me->v.origin[2], bot.assist_from + 1 );
+			bot.at = bot.assist_from;
+			Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", b->x, b->y, b->z + 37.0f, cl.viewangles[YAW] ));
+		}
 	}
 	/* a heartbeat every 30 s of play: where he is, so a live log shows a
 	   stall's place, and its silence means the engine stopped (R782) */
