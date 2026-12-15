@@ -565,18 +565,16 @@ pub fn log_write(data: &[u8]) {
 /// one writing), and the loader's lines (it syncs the card itself, and so
 /// carries none of a program's card writes). Whether the run has a log.
 ///
-/// One writer at a time: the shell's threads (the sound thread, the
-/// storage worker writing the card log, the pen's) each log, and a
-/// thread preempted mid-append had its length word overwritten by the
-/// next (emu-happy, os-0033's build: the PC's view of the log stopped
-/// 20 s before the run did once the storage worker wrote the card log).
-/// No thread switch during the copy, interrupts still taken
-/// (`rt::unswitched`; masking them held the headset's stream behind); a
-/// fault taken inside it (the panic handler logs) appends nested, as
-/// before.
+/// No lock (2026-12-15): every lock tried around it (interrupts masked;
+/// thread switches held off) took the headset's stream from 40 to 147-194
+/// ms behind in emu-today-hs-sound (R793, how still open), and the race it
+/// guarded was the storage worker's card-log pause note written 743 times
+/// a run over the shell's lines (emu-happy, os-0033's build: the PC's view
+/// of the log stopped 20 s early); that note is said once now (cardsink
+/// `noted`), so the worker writes no line in a run's normal course.
 #[inline(never)]
 pub fn log_append(data: &[u8]) -> bool {
-    rp_hal_pxa27x::rt::unswitched(|| log_append_now(data))
+    log_append_now(data)
 }
 
 /// [`log_append`]'s copy, its caller holding the writer's place.
