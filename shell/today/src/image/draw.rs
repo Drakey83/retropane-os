@@ -575,7 +575,17 @@ pub(super) fn frame_pass(
         // as drawn (the base the next frame's changes, a return to
         // Today's among them, are found against): the next frame is
         // drawn whole instead.
-        if drew.is_err() {
+        // K9 (emu-today-motion's Reveal probe, os-0037's 20 fps glide): a
+        // commit Busy (the engine still on the last; tried again next
+        // pass, ~230 an opening) drew nothing either, but only its own
+        // changes are owed: marking the whole screen made each Reveal step
+        // after the second a 307,200-pixel frame (~13 ms of engine, three
+        // refreshes a step).
+        if matches!(drew, Err(rp_graphics::Error::Busy)) {
+            for &r in frame.dirty() {
+                shell.redraw(r);
+            }
+        } else if drew.is_err() {
             shell.redraw_all();
         }
         // The screen recorder (R554): the frame drawn, recorded;
