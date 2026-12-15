@@ -49,6 +49,19 @@ pub(super) struct Loop<'a> {
     pub(super) compose_renders: (u32, u32, u32, u32, u32),
     /// K9: `frame_moving`'s time since that line (count, summed us, worst).
     pub(super) compose_cpu: (u32, u32, u32),
+    /// K9: the loop's frame was built while the engine was busy (its rows
+    /// drawn ahead), to be handed in as it is.
+    pub(super) frame_prepared: bool,
+    /// K9: rows drawn ahead since the last "3d list" line.
+    pub(super) rows_ahead: u32,
+    /// K9: aside frames and copy waits at the last "3d list" line.
+    pub(super) copy_seen: (u32, u32),
+    /// K9's trace: the engine's job changes (us, job), a ring.
+    pub(super) jobs_seen: [(u32, u8); 96],
+    pub(super) jobs_seen_n: u32,
+    /// K9: the last checkpoint's time in the loop's pass (us).
+    pub(super) mark_t: u32,
+    pub(super) jobs_seen_last: u8,
     /// K9: the service's copy-wait and idle sums at the last line.
     pub(super) compose_gaps: (u32, u32, u32, u32),
     pub(super) check_seen: u32,

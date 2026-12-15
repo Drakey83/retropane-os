@@ -362,6 +362,11 @@ pub struct Starts {
     /// behind the scan, against screen 1 in SDRAM): each path's summed
     /// time (us, at the poll that saw it done) and count.
     pub render_by_target: [(u32, u32); 2],
+    /// K9: each wait of an aside frame's copy for its window (a copy
+    /// started at the first wait counts one; each window missed one more).
+    pub copy_waits: u32,
+    /// The window (scan lines) the last aside frame's copy waited for.
+    pub copy_window: (u16, u16),
     /// The scan line when 2D's changes were last copied into screen 0
     /// while it was shown (a frame with 3D work).
     pub last_2d_line: Option<u32>,
@@ -600,6 +605,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 last_start_us: None,
                 last_render_us: None,
                 render_by_target: [(0, 0); 2],
+                copy_waits: 0,
+                copy_window: (0, 0),
                 last_2d_line: None,
                 two_d_behind: 0,
                 two_d_now: 0,
@@ -2351,6 +2358,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Job::Copy { held, from, to } => {
                 let line = self.scan_line();
                 if !(from..=to).contains(&line) {
+                    self.starts.copy_waits += 1;
+                    self.starts.copy_window = (from as u16, to as u16);
                     return Step::Wait(self.when_line(from, clock));
                 }
                 let Some(area) = self.open().map(|s| Rect::new(s.x, s.y, s.w, s.h)) else {

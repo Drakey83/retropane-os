@@ -1359,7 +1359,15 @@ pub const BUDGETS: &[Budget] = &[
         // (RP_TODAY_CLOCK_TOP: the 2700G at ADR-0035's top rung, a test
         // image only), as the replay and sound variants before it;
         // 2,312,532 B measured, the kit itself unchanged.
-        max_load: 2259 * 1024,
+        // 2259 -> 2261 KiB the same day (the same call): the motion
+        // replay's variant with K9's job trace (each change of the
+        // engine's job timed, printed with a finger drag's line; the kit
+        // carries none of it); 2,314,512 B measured.
+        // 2261 -> 2266 KiB the same day (the same call): K9's rows drawn
+        // ahead (the graphics service's `rows_ahead`, the loop's frame
+        // built while the engine works); 2,319,224 B measured on the
+        // replay's build.
+        max_load: 2266 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1654,7 +1662,9 @@ pub const BUDGETS: &[Budget] = &[
         // composed list's frame from its own tiles (K9, Calendar's drag);
         // 231,444 B measured, 20 B over.
         max_load: 227 * 1024,
-        max_zero: 58 * 1024,
+        // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
+        // K9's copy waits and their window in the service; 59,400 B.
+        max_zero: 59 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),

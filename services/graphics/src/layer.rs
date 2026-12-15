@@ -931,6 +931,19 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     // held to size as the crate's profile means (R427's class).
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn poll<C: Clock>(&mut self, clock: &mut C) -> Step {
+        let s = self.poll_inner(clock);
+        // K9: when it next wants polling, for rows drawn ahead meanwhile
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.wake = match s {
+                Step::Wait(w) => Some(w),
+                _ => None,
+            };
+        }
+        s
+    }
+
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn poll_inner<C: Clock>(&mut self, clock: &mut C) -> Step {
         let job = self.poll_job(clock);
         if self.layer.staged.is_none_or(|s| s.held) || matches!(self.job, Job::Commit { .. }) {
             return job;

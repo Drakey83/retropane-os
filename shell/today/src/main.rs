@@ -3558,6 +3558,13 @@ mod image {
             compose_seen,
             compose_renders: (0, 0, 0, 0, 0),
             compose_cpu: (0, 0, 0),
+            frame_prepared: false,
+            rows_ahead: 0,
+            copy_seen: (0, 0),
+            jobs_seen: [(0, 0); 96],
+            jobs_seen_n: 0,
+            mark_t: 0,
+            jobs_seen_last: 0,
             compose_gaps: (0, 0, 0, 0),
             check_seen,
             checks,
@@ -3759,6 +3766,7 @@ mod image {
             // waits and comes back with its log (a hang had kept the
             // X51v's run on the card until the owner's reset)
             rt::loop_pass(60_000);
+            trace_mark(&mut ls, 0);
 
             // A frame the engine finished goes on the screen; the latency
             // counts to then (the flip), not to the end of queueing. First
@@ -3767,6 +3775,7 @@ mod image {
             // scan past it (today-0013: touch to flush +4.3 ms median with
             // the poll after the sample).
             let step = gfx.poll(&mut ls.gclock);
+            trace_mark(&mut ls, 1);
             // A frame that ended without landing whole (a drop on a full
             // FIFO, a stalled copy, a hung render: R396) left the screen
             // stale: the next frame, drawn whole, comes now.
@@ -4701,28 +4710,32 @@ mod image {
                 &mut ls.sky_log_gap,
                 &mut ls.sky_log_pace,
             );
+            trace_mark(&mut ls, 2);
             let real = shell.backdrop().and(shell.radar_real());
             let look = shell.backdrop();
-            radar_pass(
-                &real,
-                look,
-                &mut ls,
-                &mut *radar_view_map,
-                shell,
-                &mut *gfx,
-                &mut spans_shown,
-                &mut radar_job,
-                &mut rain_store,
-                pc,
-                &mut pages,
-                pages_lent,
-                &mut scratch,
-                &mut cpu,
-                frame,
-                &mut *card,
-                pics,
-                now_ms,
-            );
+            // a frame built ahead (K9) is the loop's frame until handed in
+            if !ls.frame_prepared {
+                radar_pass(
+                    &real,
+                    look,
+                    &mut ls,
+                    &mut *radar_view_map,
+                    shell,
+                    &mut *gfx,
+                    &mut spans_shown,
+                    &mut radar_job,
+                    &mut rain_store,
+                    pc,
+                    &mut pages,
+                    pages_lent,
+                    &mut scratch,
+                    &mut cpu,
+                    frame,
+                    &mut *card,
+                    pics,
+                    now_ms,
+                );
+            }
 
             // The plane path: what the page layer shows. A hand-off (the
             // layer on, off, another page, a page redrawn) is a commit with
@@ -4737,10 +4750,12 @@ mod image {
             // Radar for Now (Hourly still lent) put no page back on the
             // layer, the bare wallpaper showing 4 s each time, until
             // Settings; and the rebuild ahead, inside this block, never ran.
+            trace_mark(&mut ls, 3);
             let on_radar =
                 shell.weather_page().0 >= 3 && matches!(shell.screen(), rp_shell::Screen::Weather);
             if let Some(pc) = pc
                 && !on_radar
+                && !ls.frame_prepared
                 && let Some(v) = shell.page_layer()
             {
                 let i = usize::from(v.tab);
@@ -4798,28 +4813,32 @@ mod image {
                 shell.use_planes(true);
                 let _ = writeln!(RunLog, "plane path: back on, the three pages held again");
             }
+            trace_mark(&mut ls, 4);
             let want_held = shell
                 .page_layer()
                 .is_some_and(|v| pages[usize::from(v.tab)].is_some());
             let layer_down = ls.shown_tab.is_some() && !want_held;
-            plane_pass(
-                pc,
-                pages_ready,
-                layer_down,
-                want_refused,
-                &mut *gfx,
-                &mut ls,
-                shell,
-                now_ms,
-                opens,
-                pen_down,
-                &mut pages,
-                &mut cpu,
-                &mut *frame,
-                &mut *card,
-                pics,
-                &mut commit,
-            );
+            // a frame built ahead (K9) is the loop's frame until handed in
+            if !ls.frame_prepared {
+                plane_pass(
+                    pc,
+                    pages_ready,
+                    layer_down,
+                    want_refused,
+                    &mut *gfx,
+                    &mut ls,
+                    shell,
+                    now_ms,
+                    opens,
+                    pen_down,
+                    &mut pages,
+                    &mut cpu,
+                    &mut *frame,
+                    &mut *card,
+                    pics,
+                    &mut commit,
+                );
+            }
 
             plane_guard(
                 now_ms,
@@ -4869,6 +4888,9 @@ mod image {
                 && st.frames != ls.check_seen
                 && !gfx.busy()
                 && !gfx.commit_pending()
+                // the loop's frame built ahead (K9) is the next frame, not
+                // the one on the screen: the reference waits for its turn
+                && !ls.frame_prepared
             {
                 ls.check_seen = st.frames;
                 if st.frames % 3 == 0
@@ -4941,6 +4963,7 @@ mod image {
             let shown = shell.backdrop_key();
             let late = shown.is_some_and(|k| Some(k) != ls.window_key);
             let mut held = false;
+            trace_mark(&mut ls, 5);
             window_pass(
                 pc,
                 &mut ls,
@@ -5018,6 +5041,7 @@ mod image {
                     ls.burst_held[k] = ls.burst_held[k].saturating_add(1);
                 }
             }
+            trace_mark(&mut ls, 6);
             frame_pass(
                 &mut commit,
                 shell,
@@ -5049,6 +5073,7 @@ mod image {
                 pending = None;
             }
 
+            trace_mark(&mut ls, 7);
             burst_log(&mut ls, now_ms, &mut showing, &mut *burst_cpu);
 
             // The look's fade: its next alpha, in the blanking (woken each

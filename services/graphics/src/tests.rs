@@ -893,7 +893,8 @@ fn the_service_stays_small() {
     // 1,112 since 2026-12-06: a steady scene's plan and its put-off carry
     // (R571), 16 bytes. 1,128 since 2026-12-15: the renders' time by
     // target, on the die and in SDRAM (K9's measure), 16 bytes.
-    assert!(size <= 1128, "{size} bytes");
+    // 1,136 since 2026-12-15 (later): K9's copy waits and their window.
+    assert!(size <= 1136, "{size} bytes");
 }
 
 #[test]
@@ -3184,6 +3185,66 @@ mod moving {
         assert_eq!(r.frame_moving(&mut f), Step::Shown);
         assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
         r.g.close_scene(c).unwrap();
+    }
+
+    /// K9: a drag's next frame has its rows drawn into the ring while the
+    /// last frame renders and is copied ([`Graphics::rows_ahead`]): the
+    /// screens show the very pixels of the same frames composed in turn,
+    /// no row the render in flight samples is drawn before it ends, and the
+    /// frame's own compose draws only what was left.
+    #[test]
+    fn a_drag_s_rows_drawn_ahead_while_the_last_frame_renders_are_the_frames_composed_in_turn() {
+        let back = backdrop();
+        let mut ahead = rig_moving(&back);
+        let mut turn = rig_moving(&back);
+        // a drag: each frame scrolls in new rows, as a finger moves it
+        let offsets = [0, 18, 37, 55, 74, 90, 71, 52, 30, 9];
+        assert_eq!(ahead.frame_moving(&mut list(offsets[0], None)), Step::Shown);
+        assert_eq!(turn.frame_moving(&mut list(offsets[0], None)), Step::Shown);
+        let (mut early, mut own_rows, mut turn_rows) = (0u32, 0u32, 0u32);
+        for (n, &o) in offsets.iter().enumerate().skip(1) {
+            let rows0 = ahead.g.compose_stats().unwrap().rows;
+            let mut f = list(o, None);
+            let mut step = ahead.g.frame_moving(&mut f, &mut ahead.clock).unwrap();
+            own_rows += ahead.g.compose_stats().unwrap().rows - rows0;
+            let next = offsets.get(n + 1).map(|&o2| list(o2, None));
+            for _ in 0..10_000 {
+                if let Some(nf) = next.as_ref() {
+                    early += ahead.g.rows_ahead(nf, &mut ahead.clock);
+                }
+                match step {
+                    Step::Wait(t) => {
+                        ahead.clock.set(t);
+                        step = ahead.g.poll(&mut ahead.clock);
+                    }
+                    _ => break,
+                }
+            }
+            assert_eq!(step, Step::Shown, "frame {n}");
+            let t0 = turn.g.compose_stats().unwrap().rows;
+            assert_eq!(
+                turn.frame_moving(&mut list(o, None)),
+                Step::Shown,
+                "frame {n}"
+            );
+            turn_rows += turn.g.compose_stats().unwrap().rows - t0;
+            for y in 0..640 {
+                for x in 0..480 {
+                    assert_eq!(
+                        ahead.on_screen(x, y),
+                        turn.on_screen(x, y),
+                        "frame {n} ({x}, {y})"
+                    );
+                }
+            }
+        }
+        std::println!(
+            "{early} rows drawn ahead; {own_rows} at the frames' own composes, {turn_rows} in turn"
+        );
+        assert!(early > 0, "no row drawn ahead");
+        assert!(own_rows < turn_rows, "{own_rows} vs {turn_rows}");
+        // every row drawn once: ahead or at its frame, never both
+        assert_eq!(early + own_rows, turn_rows);
     }
 
     #[test]

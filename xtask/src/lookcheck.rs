@@ -427,6 +427,26 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
                     "motion-replay: Start's {label} didn't ask for its program"
                 ));
             }
+            // K9 (the owner, 2026-12-15: Calendar's drag "is considered an
+            // animation so 30fps will fit our rule"): its agenda list
+            // dragged on purpose at its first opening, six strokes up and
+            // down over its rows (228-550 on the X51v), ~120 samples each:
+            // about 5 s, ~150 frames, a measured line every run (the drags
+            // before were the back press, taken by the list as a half-second
+            // drag and sometimes not logged; a later opening from Start met
+            // a menu one entry longer on the device and opened Notes,
+            // os-0037-paging-27)
+            if round == "first" && label == "Calendar" {
+                for k in 0..6 {
+                    let (a, b) = if k % 2 == 0 {
+                        ((240, 520), (240, 270))
+                    } else {
+                        ((240, 270), (240, 520))
+                    };
+                    s.record_drag(a, b, 120, if k == 0 { 1_500 } else { 300 });
+                }
+                said.push("Calendar's agenda list dragged six times (~5 s)".into());
+            }
             s.record_drag(
                 (back.x + back.w / 2, back.y + back.h / 2),
                 (back.x + back.w / 2, back.y + back.h / 2),

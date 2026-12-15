@@ -308,6 +308,16 @@ pub(crate) struct State {
     check_row: u16,
     /// The scene's slot layout (R592), the selection set for it.
     layout: Layout,
+    /// The ring's rows the last composed frame reads (its first row's
+    /// content co-ordinate, its height): the render in flight samples
+    /// these, so [`Graphics::rows_ahead`] draws none of them until it ends.
+    inflight: Option<(i32, u16)>,
+    /// When the service next wants polling (the last `Step::Wait`): rows
+    /// drawn ahead stop short of it, so the render's end is seen and the
+    /// copy starts on time.
+    pub(crate) wake: Option<u32>,
+    /// One strip's time drawn ahead, us (the next strip's estimate).
+    strip_us: u32,
     stats: Stats,
 }
 
@@ -322,6 +332,9 @@ impl State {
         kinds: [[0; 3]; TILE_ROWS],
         check_row: 0,
         layout: Layout::NARROW,
+        inflight: None,
+        wake: None,
+        strip_us: 0,
         stats: Stats {
             frames: 0,
             rows: 0,
@@ -1121,6 +1134,116 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.frame(frame, clock)
     }
 
+    /// K9: the next frame's moving-list rows drawn into the ring while
+    /// the last frame renders or is copied (Calendar's drag on the X51v,
+    /// os-0037-paging-27's trace: ~19 ms of rows drawn after each frame was
+    /// handed in, before its render could start; 16 ms of render and
+    /// 12.6 ms of copy after it, the CPU idle through both: ~49 ms a frame).
+    /// A row the render in flight samples is left until it has ended; each
+    /// strip (16 rows) is drawn only if it ends before the service next
+    /// wants polling, so the render's end is seen and the copy starts as
+    /// before. The rows' keys mark them drawn: the frame's own compose
+    /// draws only what is left. Only for the compose's scene open over the
+    /// same area. Rows drawn.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn rows_ahead<C: r3d::Clock>(&mut self, frame: &Frame, clock: &mut C) -> u32 {
+        let done = match self.job {
+            crate::Job::Copy { .. } => true,
+            crate::Job::Aside { .. } | crate::Job::ThreeD => false,
+            _ => return 0,
+        };
+        let Ok((win, offset, area)) = eligible(frame) else {
+            return 0;
+        };
+        let Some(t) = self.three_d.as_deref() else {
+            return 0;
+        };
+        let st = &t.compose;
+        let (Some(c), Some(_), Some(wake)) = (st.client, st.ring, st.wake) else {
+            return 0;
+        };
+        let (inflight, strip_us) = (st.inflight, st.strip_us);
+        if !self
+            .open()
+            .is_some_and(|s| s.owner == c.0 && Rect::new(s.x, s.y, s.w, s.h) == area)
+        {
+            return 0;
+        }
+        let Ok(ring) = self.ring_texture(c) else {
+            return 0;
+        };
+        let c0 = i32::from(area.y) - i32::from(win.y) + offset;
+        // a ring row the render in flight samples (none once it is done)
+        let sampled = move |row: i32| {
+            !done
+                && inflight
+                    .is_some_and(|(f0, n)| (row - f0).rem_euclid(r3d::RING as i32) < i32::from(n))
+        };
+        let pics = self.two_d.pics();
+        let (_, mem) = self.two_d.parts();
+        let Some(w) = self.rows.as_deref_mut() else {
+            return 0;
+        };
+        let n = usize::from(area.h);
+        let ax = usize::from(area.x);
+        let _ = content_keys(frame, c0, &mut w[NOW..NOW + 2 * n]);
+        let ring_row = |i: usize| (c0 + i as i32).rem_euclid(r3d::RING as i32) as usize;
+        let dim = dim_under(frame, area);
+        let salt = u64::from(dim).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
+        let wanted = |w: &[u32], i: usize| {
+            key_at(&w[KEYS..], ring_row(i)) != fresh(w, i) && !sampled(c0 + i as i32)
+        };
+        let (mut drawn, mut i, mut last_us) = (0u32, 0usize, strip_us);
+        while i < n {
+            if !wanted(w, i) {
+                i += 1;
+                continue;
+            }
+            // the strip ends before the service's next poll, or waits
+            let now = clock.now_us();
+            if wake.wrapping_sub(now) > (1 << 31) || wake.wrapping_sub(now) < last_us + 300 {
+                break;
+            }
+            let start = i;
+            while i < n && i - start < STRIP_ROWS && wanted(w, i) {
+                i += 1;
+            }
+            let rows = i - start;
+            let y0 = u32::from(area.y) + start as u32;
+            if draw_strip(&mut w[..MAX_W * rows], pics, frame, y0, None).is_err() {
+                break;
+            }
+            lay_dim(&mut w[..MAX_W * rows], dim);
+            for j in 0..rows {
+                let m = classes(&w[j * MAX_W + ax..j * MAX_W + ax + usize::from(area.w)]);
+                let t = ring_row(start + j);
+                let k = fresh(w, start + j);
+                for (s, v) in m.into_iter().enumerate() {
+                    put64(w, CLASSES + 8 * t + 2 * s, v);
+                }
+                put64(w, KEYS + 2 * t, k);
+            }
+            if !r3d::ring_store(
+                mem,
+                &ring,
+                c0 + start as i32,
+                &w[ax..],
+                (u32::from(area.w), MAX_W, rows as u32),
+            ) {
+                break;
+            }
+            last_us = last_us.max(clock.now_us().wrapping_sub(now));
+            drawn += rows as u32;
+        }
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.stats.rows += drawn;
+            t.compose.strip_us = last_us;
+        }
+        drawn
+    }
+
     /// The compose's copies in the 2700G's memory lost (Game Mode's
     /// hand-back): the ring's rows hold nothing, the overlay nothing drawn,
     /// no last frame; the backdrop is copied again (its key no floor's).
@@ -1282,6 +1405,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         let c0 = i32::from(area.y) - i32::from(win.y) + offset;
         let kinds = self.draw_rows(frame, ring, area, c0, layout)?;
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.inflight = Some((c0, area.h));
+        }
         let over = self.overlay(frame, c, area)?;
         self.place(frame, area, c0, (ring, back), &kinds, over, layout)?;
         self.place_lit(area, lit, &pieces[..n], layout)?;

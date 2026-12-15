@@ -321,11 +321,58 @@ pub(super) fn frame_pass(
     pending: &mut Option<u32>,
     showing: &mut Option<u32>,
 ) {
-    if (commit.is_some() || (shell.needs_frame() || ring_due) && !ls.revealing)
+    // K9: the engine's job as each pass sees it, each change kept with its
+    // time (the last 48), printed with a finger drag's movement line
+    let k = gfx.job_kind();
+    if REPLAY_REALTIME && k != ls.jobs_seen_last {
+        ls.jobs_seen_last = k;
+        trace_push(ls, k);
+    }
+    // K9: the next frame built while the last one's 3D list renders or is
+    // copied, and its rows drawn into the ring meanwhile (each pass, in
+    // strips that end before the service next wants polling): Calendar's
+    // drag drew ~19 ms of rows after each frame was handed in, the CPU idle
+    // through the render and the copy (os-0037-paging-27). The frame is
+    // handed in as built by the next pass that may draw; nothing else
+    // draws into it before then.
+    if matches!(gfx.job_kind(), 4..=6)
+        && commit.is_none()
+        && !ls.revealing
+        && !ring_due
+        && !held
+        && (ls.frame_prepared || shell.needs_frame())
+    {
+        if !ls.frame_prepared {
+            if rp_today::keep_graph(shell, pics, &mut ls.graph_key) {
+                ls.pages_check = true;
+            }
+            rp_today::keep_chart(shell, pics, &mut ls.chart_key);
+            ls.z_shell.run(|| shell.frame(frame));
+            ls.frame_prepared = true;
+        }
+        // its backdrop painted already (one painted in its own pass is
+        // what the compose copies)
+        if !(frame.floor_picture() && shell.backdrop_key() != ls.window_key) {
+            ls.rows_ahead += gfx.rows_ahead(frame, &mut ls.gclock);
+        }
+    }
+    if ls.frame_prepared
+        && !gfx.busy()
+        && (commit.is_some() || ls.revealing || gfx.aside_held() || held)
+    {
+        // not handed in after all: the frame goes, its damage marked again
+        ls.frame_prepared = false;
+        for d in frame.dirty() {
+            shell.redraw(*d);
+        }
+        frame.clear();
+    }
+    if (commit.is_some() || (shell.needs_frame() || ring_due || ls.frame_prepared) && !ls.revealing)
         && !gfx.busy()
         && !gfx.aside_held()
         && !held
     {
+        let ahead_built = core::mem::take(&mut ls.frame_prepared);
         let t0 = rt::ticks();
         let draw = commit.is_none_or(|(_, _, d)| d);
         // A sky step alone leaves the app composed ahead as it was.
@@ -335,11 +382,13 @@ pub(super) fn frame_pass(
             // it (painted only when still, a chart opened over the
             // last one's line, then swapped: the owner's video,
             // 2026-11-01, "a fully different line graph").
-            if rp_today::keep_graph(shell, pics, &mut ls.graph_key) {
-                ls.pages_check = true;
+            if !ahead_built {
+                if rp_today::keep_graph(shell, pics, &mut ls.graph_key) {
+                    ls.pages_check = true;
+                }
+                rp_today::keep_chart(shell, pics, &mut ls.chart_key);
+                ls.z_shell.run(|| shell.frame(frame));
             }
-            rp_today::keep_chart(shell, pics, &mut ls.chart_key);
-            ls.z_shell.run(|| shell.frame(frame));
             // The window's backdrop, painted before the frame that
             // reads it: straight into the renderer's picture, with
             // the engine idle. What was painted ahead of this open
@@ -473,6 +522,9 @@ pub(super) fn frame_pass(
             None
         };
         gfx.set_opening(shell.opening_app());
+        if REPLAY_REALTIME && commit.is_none() {
+            trace_push(ls, 9);
+        }
         let drew = ls.z_compositor.run(|| match (*commit, pc) {
             (Some((layer, aside, _)), Some(pc)) => {
                 let r = gfx.frame_commit(pc, frame, layer, aside, &mut ls.gclock);
@@ -547,21 +599,39 @@ pub(super) fn frame_pass(
                 .line(st.skipped, st.frames, st.why.map(|w| w as u8))
         {
             let t = st.tiles;
-            let _ = writeln!(
+            let _ = write!(
                 RunLog,
-                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?}); renders since the last line {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us",
+                "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
                 st.frames,
                 st.rows,
                 st.skipped,
                 st.why.map(|w| w as u8),
-                ls.compose_renders.1,
-                ls.compose_renders.2 / ls.compose_renders.1.max(1),
-                ls.compose_renders.3,
-                ls.compose_renders.4,
-                ls.compose_cpu.0,
-                ls.compose_cpu.1 / ls.compose_cpu.0.max(1),
-                ls.compose_cpu.2,
             );
+            // the renders and the service's share, on a line that had
+            // renders only (the 64 KiB run log: os-0037-paging-26 filled
+            // before its last drag)
+            let r = ls.compose_renders;
+            if r.1 > 0 {
+                let _ = write!(
+                    RunLog,
+                    "; renders {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us; {} rows drawn ahead; copies {} waited {} times, the last window lines {}-{}",
+                    r.1,
+                    r.2 / r.1,
+                    r.3,
+                    r.4,
+                    ls.compose_cpu.0,
+                    ls.compose_cpu.1 / ls.compose_cpu.0.max(1),
+                    ls.compose_cpu.2,
+                    ls.rows_ahead,
+                    sts.screen1.wrapping_sub(ls.copy_seen.0),
+                    sts.copy_waits.wrapping_sub(ls.copy_seen.1),
+                    sts.copy_window.0,
+                    sts.copy_window.1,
+                );
+                ls.copy_seen = (sts.screen1, sts.copy_waits);
+                ls.rows_ahead = 0;
+            }
+            let _ = writeln!(RunLog);
             ls.compose_cpu = (0, 0, 0);
             let at = ls.compose_renders.0;
             ls.compose_renders = (at, 0, 0, 0, 0);
@@ -944,6 +1014,30 @@ pub(super) fn frame_pass(
 // cold: once an occasion, a log or a check (built for size: R787a's
 // call boundaries kept the image in its budget)
 #[cfg_attr(target_os = "none", optimize(size))]
+/// K9's trace: `k` (the engine's job, or 9 for a frame handed in) at now.
+fn trace_push(ls: &mut Loop<'static>, k: u8) {
+    let i = ls.jobs_seen_n as usize % ls.jobs_seen.len();
+    ls.jobs_seen[i] = (rt::ticks() / 13 * 4, k);
+    ls.jobs_seen_n = ls.jobs_seen_n.wrapping_add(1);
+}
+
+/// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
+/// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
+/// at its start (the next entry is its end), so a long stall names the
+/// part of the pass it was in. Replay builds only.
+pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
+    if !REPLAY_REALTIME {
+        return;
+    }
+    let now = rt::ticks() / 13 * 4;
+    if id != 0 && now.wrapping_sub(ls.mark_t) > 3_000 {
+        let i = ls.jobs_seen_n as usize % ls.jobs_seen.len();
+        ls.jobs_seen[i] = (ls.mark_t, 10 + id);
+        ls.jobs_seen_n = ls.jobs_seen_n.wrapping_add(1);
+    }
+    ls.mark_t = now;
+}
+
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     now_ms: u64,
@@ -1000,6 +1094,25 @@ pub(super) fn burst_log(
                 reused: ls.burst_reused as u64,
                 idle: ls.burst_idle as u64,
             });
+            if kind == "finger" && REPLAY_REALTIME {
+                // K9: the drag's frames step by step (job@ms since the
+                // first kept: 0 idle, 1 2D, 2 flip, 3 armed, 4 3D, 5 aside,
+                // 6 copy, 7 commit, 8 compose, 9 a frame handed in; 11-17
+                // a stretch over 3 ms of the pass, from the entry's time,
+                // ending at checkpoint 1 the poll, 2 radar, 3 the pages,
+                // 4 the planes, 5 the window, 6 the frame, 7 the log)
+                let len = ls.jobs_seen.len();
+                let n = (ls.jobs_seen_n as usize).min(len);
+                let start = ls.jobs_seen_n as usize + len - n;
+                let t0 = ls.jobs_seen[start % len].0;
+                let _ = write!(RunLog, "trace:");
+                for j in 0..n {
+                    let (t, k) = ls.jobs_seen[(start + j) % len];
+                    let ms10 = t.wrapping_sub(t0) / 100;
+                    let _ = write!(RunLog, " {k}@{}.{}", ms10 / 10, ms10 % 10);
+                }
+                let _ = writeln!(RunLog);
+            }
         }
     }
 }

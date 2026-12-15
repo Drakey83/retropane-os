@@ -392,16 +392,22 @@ pub(super) fn card_asks_pass(
                 ls.map_scratch,
                 &mut |at, out| shell.program_body(at, out),
             );
-            let _ = writeln!(
-                RunLog,
-                "card files: {} {} -> {}",
-                core::str::from_utf8(what).unwrap_or("?"),
-                core::str::from_utf8(words).unwrap_or("?"),
-                match answer {
-                    Ok(_) => "done",
-                    Err(e) => e,
-                }
-            );
+            // said each time, but the music card's state poll answered
+            // (48 "CARDPLAY state -> done" lines filled 1.7 KB of a
+            // replay's 64 KiB log, os-0037-paging-26; a refusal still said,
+            // and its "asked" line names a hang)
+            if answer.is_err() || what != b"CARDPLAY" {
+                let _ = writeln!(
+                    RunLog,
+                    "card files: {} {} -> {}",
+                    core::str::from_utf8(what).unwrap_or("?"),
+                    core::str::from_utf8(words).unwrap_or("?"),
+                    match answer {
+                        Ok(_) => "done",
+                        Err(e) => e,
+                    }
+                );
+            }
             // Kept for the next time it is asked (a write forgets all).
             match (answer, what) {
                 (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
