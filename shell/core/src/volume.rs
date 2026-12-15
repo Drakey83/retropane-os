@@ -139,6 +139,12 @@ const TRACK: Rect = Rect::new(
     PLUS.x - MINUS.x - 54 - 44,
     6,
 );
+/// What a change of level alone redraws (K9, kit os-0032: each step of
+/// a drag redrew the whole sheet, 118,000 px converted a frame, the drag
+/// at 20-30 fps): the numerals at the card's top and the slider's row with
+/// its knob and focus ring, the card's width.
+pub(crate) const LEVEL_AREA: Rect =
+    Rect::new(CARD.x, CARD.y + 8, CARD.w, TRACK.y + 21 - (CARD.y + 8));
 const TRACK_HIT: Rect = Rect::new(MINUS.x + 54 + 4, CARD.y + 44, TRACK.w + 36, 52);
 const HALF: u16 = (CARD.w - 24) / 2;
 const SPEAKER: Rect = Rect::new(CARD.x + 8, CARD.y + 126, HALF, 40);
@@ -217,12 +223,14 @@ impl Shell {
             return;
         }
         let told = (shown, muted) != (v.level, v.muted);
+        // the level alone changed: its band, not the whole sheet
+        let level_only = (muted, headset, on_headset) == (v.muted, v.headset, v.on_headset);
         (v.level, v.muted, v.headset, v.on_headset) = (shown, muted, headset, on_headset);
         let open = v.open;
         let key = v.key.get();
         self.dirty(key);
         if open {
-            self.dirty(AREA);
+            self.dirty(if level_only { LEVEL_AREA } else { AREA });
         }
         // Settings' Sounds page shows the level as it is (R781)
         if told {
@@ -294,10 +302,12 @@ impl Shell {
         if level == v.level && !v.muted {
             return;
         }
+        // a mute lifted changes the MUTE key too: the whole sheet
+        let was_muted = v.muted;
         (v.level, v.muted) = (level, false);
         v.want = Some(VolAct::Level(level));
         let key = v.key.get();
-        self.dirty(AREA);
+        self.dirty(if was_muted { AREA } else { LEVEL_AREA });
         self.dirty(key);
     }
 

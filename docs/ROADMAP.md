@@ -419,6 +419,45 @@ kit.
   - [ ] O12d (M4). The radios' threads (R765).
   - [ ] O12e (M5). Services behind any app; a second live app priced in RAM.
 
+## Now: kit os-0033, a solid kit by morning (the owner, 2026-12-14 night)
+
+The owner, going to bed after kit os-0032: "add all of these fixes to your
+list, music over bt being the main one, add the spotify work and add the
+list of all the other open things, especially structural and
+functionality. I want this to be a solid kit. Spend your time with unit
+testing and making sure it works ... dont park anything ... the answer is
+yes if you have a question ... you are allowed to do any unattended test
+on hardware that you need to." Every row closes with its commit and its
+proof (host test, emulator check, or an unattended X51v run); nothing goes
+to him untested (emu-happy on the exact build first).
+
+The owner's order (2026-12-14 night): K1 (Bluetooth music) first; K13 (the
+full Half-Life run) second; "everything else is a huge priority too, dont
+drop ANYTHING".
+
+- [ ] K13. **The full Half-Life run** (second priority): R791's c2a5d stall (two reloads, then silent 300 s after the bot's fourth assist) diagnosed from its log and fixed, then the unattended run resumed from the c2a5c save to the end of the game on the X51v.
+
+Functionality (from os-0032's card log, `local/cardlog/os-0032-0001.txt`, and his photos):
+- [ ] K1. **Bluetooth music breaks up and cuts out** (the main one; test tones and MP3s "glitched alot", while "BT sounds great in HL"): the music held its learned level (bitpool 24 a whole song; the radio full 4,725 times in 4 s; 307 ms behind, past the headset's 200 ms) where the game steers by `rp_bt::a2dp::Rate`. Fix: the music steers as the game does (`a2dp::Window`), and a level set from outside lets go of the play's hold (it pinned every step). Then the rest of the music path proven against the game's: the encoder's cost, the radio's sends, the sound thread's wakes.
+- [ ] K2. **Songs don't play on the speaker** ("songs didnt play at first with just regular speakers"): every song stopped at once, "the speaker's ring was refused": the ring carved after carves that moved since os-0030 was no longer on a 32-byte cache line, which the DMA's start requires. Fix: aligned in the carve, its address logged; the class: every DMA buffer carved from the pool checked.
+- [ ] K3. **Pause does nothing / the player froze** ("the ouse button does nothing", then "the pause button just worked in the full screen app"): follows K2's refusals (a song stopped at once, the button acting on nothing); proven after K2.
+- [ ] K4. **The player's animation isn't working** (the record and its arm): follows K2 too (no song ever played); proven after K2 in the emulator.
+- [ ] K5. **Set a PIN draws its keypad over the Owner page** (his photo: the keys under the LOCK heading, the row's text over them): the PIN entry made a proper layer.
+- [ ] K6. **Memory & programs: the bar runs through its note** (his photo): `kit::meter_row`, the bar under both lines.
+- [ ] K7. **The full-screen Music app showed the carousel orb**: done 9e62a25c.
+- [ ] K8. **The card log filled** (563 KB dropped: the game's closing lines lost, the motion verdict cut): the log's budget (R563) so a whole kit fits.
+
+Structural:
+- [ ] K9. **M3, the background worker** (R777: motion FAIL in os-0032, animations 20 fps, openings down to 7.6 fps); the owner: "the fps of the os, especially in the music card/app seemed VERY low and it was extreamly unresponsive" (the log: slow answers 45-345 ms on the Music card, the volume sheet's drags 50-80 ms a frame). **Found (os-0029..0032 compared):** the movements' CPU is 2-7 ms a frame in every kit; frames come every 2-3 refreshes (60 Hz panel, 16.7 ms) because each waits on the 2D engine (the Music card: 354,000 px copied and 119,000 converted a frame, 11-29 ms of engine; "a wanted frame held 168 passes by the engine"; queue to flip 34 ms) and the loop starts the next frame only after the flip. Fixes in order: (a) the slow-answer line's frame CPU was a constant 0 (fixed: `ls.last_frame_us`); (b) frames copy only what changed (the engine's copies per frame cut to the moving rows); (c) the next frame drawn while the last waits for its flip (two in flight); (d) M3's worker for the page pictures and app first frames. Proven by the motion verdict and a frame-by-frame log of engine time.: song details, covers, page pictures and app loading off the frame.
+- [ ] K10. **Virtual memory on a card** (R788): the third tier, CF first, SD as the fallback, a boost never a need.
+- [ ] K11. R790 the emulator faults a misaligned `ldrd` as the PXA270 does (the class that let os-0031's crash through); R791 Half-Life c2a5d's stall; R792 the loopback capture's silence test.
+
+Process (the owner: "why did you 1 send me an unfinished test to test and 2 send me something that was so untested and broken"):
+- [ ] K14. **An unattended X51v smoke run before any kit reaches him**: songs on the speaker and on the headset (cut-outs measured from the card log), every app opened, a PIN set with an app open, Half-Life started and left, the card log read and graded by xtask; the kit goes to him only when it passes on the device, after emu-happy, emu-today-sound, emu-today-hs-sound and emu-apps all pass on its exact build (os-0032's speaker refusal is the same HAL code the emulator runs: emu-today-sound would have caught it, but only emu-happy, which plays no song, was run). Plus the emulator made as strict as the PXA270 (R790: misaligned `ldrd`/`strd` fault, a DMA start refused off a cache line) and every DMA buffer carved from the pool asserted aligned.
+
+Spotify (R786, docs/design/spotify.md):
+- [ ] K12. Hub H3: LegacySync captures Soloist's sound (process loopback), encodes it (AAC, built), serves it through the Tailscale tunnel; the core Music app plays it as a source; the library through the Web API.
+
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 
 The owner: Half-Life (Xash3D) built into the OS as its showcase, "a 30-60fps

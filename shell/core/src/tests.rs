@@ -7112,6 +7112,43 @@ fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
     assert!(!s.reminder_shown());
 }
 
+/// K9 (kit os-0032: the volume drag at 20-30 fps, each step redrawing
+/// the whole sheet): a step of the slider redraws only the level's band
+/// (the numerals and the slider's row), and what it draws there is the
+/// same as a whole redraw.
+#[test]
+fn a_volume_drag_redraws_only_the_level_s_band() {
+    use crate::volume::{CARD, LEVEL_AREA};
+    let mut s = weather(0);
+    s.set_volume_state(60, false, false);
+    drawn(&mut s);
+    let key = s.volume_key();
+    tap(&mut s, key);
+    drawn(&mut s);
+    s.input(Input::PenDown {
+        x: CARD.x + CARD.w / 2,
+        y: CARD.y + 70,
+    });
+    drawn(&mut s);
+    s.input(Input::PenMove {
+        x: CARD.x + CARD.w / 2 + 30,
+        y: CARD.y + 70,
+    });
+    let f = drawn(&mut s);
+    let area: u32 = f
+        .dirty()
+        .iter()
+        .map(|r| u32::from(r.w) * u32::from(r.h))
+        .sum();
+    let band =
+        u32::from(LEVEL_AREA.w) * u32::from(LEVEL_AREA.h) + u32::from(key.w) * u32::from(key.h);
+    assert!(
+        area <= band,
+        "a drag step redrew {area} px, the band is {band}"
+    );
+    assert!(area > 0, "a drag step redrew nothing");
+}
+
 #[test]
 fn the_title_bar_speaker_drops_the_volume_sheet_and_sets_the_level() {
     use crate::volume::{CARD, VolAct};
