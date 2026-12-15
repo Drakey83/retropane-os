@@ -128,6 +128,24 @@ captured per process, the stream through the Tailscale tunnel, the X51v's
 receive path (built) playing it in Music, Spotify's library in Music's
 pages through the Web API.
 
+Where it stands (2026-12-14 night, K12 in the roadmap):
+
+- **K12a, built (host-tested):** the capture (`stream::loopback`, Soloist's
+  process alone), the encoder, and the server (`stream::serve`): one
+  listener's plain HTTP stream of ADTS frames, keyed with a 128-bit key
+  the PC made. `legacysync spotify` runs it and prints the address. On
+  the X51v, Music's Open URL plays it as a station, the address kept in
+  its history, so it is typed once. At home only for now (the PC's LAN
+  address), because the station path refuses `https://`.
+- **K12b, next:** TLS in the station path (rustls, R642's yes), so the
+  Tailscale Funnel address (HTTPS) plays away from home.
+- **K12c, next:** Spotify's library through the Web API on the PC, its
+  lists handed to Music's pages.
+
+Steps to try K12a: on the PC, start Soloist and play something, then run
+`legacysync spotify`; on the X51v, Music > Open URL, type the address it
+printed, Play.
+
 ## Sources
 
 - [Spotify Soloist overview](https://developer.spotify.com/documentation/soloist), [its GitHub README](https://github.com/spotify/soloist), [the launch post](https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist)
