@@ -979,6 +979,11 @@ mod image {
     /// reached the tier, and those with nothing frozen, for the run log.
     pub(crate) static FROZEN_IDLE: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 
+    /// K10: the last card-tier step's ticks, and the least time between
+    /// steps on passes that don't sleep past one (music playing).
+    pub(crate) static FROZEN_LAST: rt::Global<u32> = rt::Global::new(0);
+    pub(crate) const FROZEN_PACE_MS: u32 = 40;
+
     /// A step's target time on the card (ms): a touch landing in it waits
     /// at most this.
     const FROZEN_STEP_MS: u32 = 8;
@@ -5169,9 +5174,23 @@ mod image {
             // commit pending, the step stopped being reached the moment
             // pictures were first frozen (its idle passes 1,483 by 149 s,
             // then none), the card tier never used.
-            if wait_ticks > 10 * TICKS_MS
+            //
+            // K10 (os-0037-paging-8): music playing wakes the loop every
+            // MUSIC_WAKE_MS (4 ms), so no sleep was ever longer than a
+            // step and the tier never ran from the first song on. Also,
+            // then: a pass with nothing moving (no movement, no touch,
+            // the engine idle), at most one step each FROZEN_PACE_MS (the
+            // sound's own thread keeps its ring through the step, M1).
+            let still = !shell.animating()
+                && !filter.down()
+                && !replay_touching
+                && !gfx.busy()
+                && !gfx.commit_pending()
+                && rt::ticks().wrapping_sub(FROZEN_LAST.with(|l| *l)) >= FROZEN_PACE_MS * TICKS_MS;
+            if (wait_ticks > 10 * TICKS_MS || still)
                 && let Some(z) = shell.frozen()
             {
+                FROZEN_LAST.with(|l| *l = rt::ticks());
                 frozen_idle(card, ls.cf, z);
             }
             // Armed and slept on as one step (an alarm due at once fired
