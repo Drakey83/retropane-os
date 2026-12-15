@@ -41,9 +41,11 @@ tunnel, a Raspberry Pi for a Spotify speaker), each with its own port,
 its own pairing and its own security. Ours: **one hub, one link**.
 
 - **One link, every job on it:** the X51v and LegacySync keep one
-  authenticated, encrypted session (ADR-0028 L5's partnership key; the
-  cipher from `rp-crypto`, ChaCha20-Poly1305 with X25519, already tested
-  against OpenSSL). Weather, files, Spotify, the browser's helper and the
+  authenticated, encrypted session: the device link already designed and
+  accepted (docs/legacysync/device-link.md: Noise XX pairing with a
+  6-digit code on the X51v's screen, then Noise KK each time; `rp-crypto`'s
+  X25519 and ChaCha20-Poly1305, tested against OpenSSL), not a second
+  security scheme. Weather, files, Spotify, the browser's helper and the
   rest are channels inside it, each with its own priority (a key press
   before a page tile, sound control before a download). The same session
   runs over whatever carries it: **USB** in the dock, **Wi-Fi** at home,
