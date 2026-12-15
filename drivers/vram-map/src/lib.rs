@@ -144,17 +144,23 @@ pub const BACKGROUND: Region = r("background", 0x005D_6000, PICTURE32_BYTES, 0x1
 /// The dither pattern's four rows (32-bit, the work picture's stride
 /// apart).
 pub const DITHER: Region = r("dither rows", 0x0070_2000, 4 * 480 * 4, 4);
-/// Finished areas kept for reuse: screen pixels, RGB565.
-pub const CACHE: Region = r("area cache", 0x0070_4000, SCREEN_BYTES, 0x1000);
+/// Finished areas kept for reuse: screen pixels, RGB565. A screen's bytes
+/// and 8 KiB (2026-12-15): Start's menu open and closed (280 x 552 each,
+/// seventeen rows since Music joined it) are 618,240 B together, 3,840
+/// past a screen, so each pushed the other out and every opening was drawn
+/// again (rp-today's `gpu_today_matches_the_cpu_renderer`: 0 hits); the
+/// 8 KiB came from the gap before the pool, the frost and the pointer
+/// moved up by it.
+pub const CACHE: Region = r("area cache", 0x0070_4000, SCREEN_BYTES + 0x2000, 0x1000);
 /// The wallpaper blurred (RGB565, laid out as the screen): read under Aero
 /// glass in place of the wallpaper (SPB-7b, the owner's sign-off of
 /// 2026-12-04; `rp_draw::frost`), written once a wallpaper change.
-pub const FROST: Region = r("frost", 0x0079_A000, SCREEN_BYTES, 0x1000);
+pub const FROST: Region = r("frost", 0x0079_C000, SCREEN_BYTES, 0x1000);
 /// The mouse's pointer (ADR-0033 P4-A, R667): the hardware cursor plane's
 /// 32 x 32 ARGB4444 picture (`rp_shell::pointer::PICTURE`), written once
 /// when a mouse first connects; in the 64 KiB between the frost and the
 /// pool.
-pub const CURSOR: Region = r("pointer", 0x0083_0000, 32 * 32 * 2, 16);
+pub const CURSOR: Region = r("pointer", 0x0083_2000, 32 * 32 * 2, 16);
 /// The 2D engine's fence word (its page).
 pub const FENCE: Region = r("2D fence", 0x00FF_F000, 0x1000, 4);
 

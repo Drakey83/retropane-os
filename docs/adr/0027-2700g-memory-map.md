@@ -43,6 +43,15 @@ is a pool, handed out at run time.
 | `0x7A0000` | ~8.4 MiB | **pool**: textures, the 3D per-tile buffer and region arrays, depth, video frames | **proposed** |
 | `0xFFF000` | 4 KiB | 2D engine fence | accepted |
 
+*Amended 2026-12-15 (Claude's call, the owner's delegation 2026-11-30;
+nothing on screen changes):* the area cache is a screen's bytes and 8 KiB
+(608 KiB at `0x704000`): Start's menu open and closed, seventeen rows
+since Music joined it (kit os-0031), are 618,240 B together, 3,840 past a
+screen, so each pushed the other out and every opening of Start was drawn
+again. The 8 KiB comes from the 64 KiB gap before the pool: the frost
+(`0x79C000`) and the mouse pointer (`0x832000`) move up by it; the pool
+(`0x840000`) is unchanged. `drivers/vram-map` holds the live map.
+
 The test images keep the map below (`rp_vram_map::bench32`), at the
 addresses their device runs were measured at; an image uses one map or
 the other, never both for drawing (they overlap).

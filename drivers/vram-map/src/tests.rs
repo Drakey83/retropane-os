@@ -110,7 +110,10 @@ fn l1_frees_at_least_1_2_mib_and_keeps_the_32_bit_pictures() {
     // picture and the background stay 32-bit.
     assert_eq!(SCREENS[0].size, 480 * 640 * 2);
     assert_eq!(WALLPAPER.size, SCREEN_BYTES);
-    assert_eq!(CACHE.size, SCREEN_BYTES);
+    // 16-bit, a screen and 8 KiB (2026-12-15: Start's menu open and closed
+    // both kept, 618,240 B)
+    assert_eq!(CACHE.size, SCREEN_BYTES + 0x2000);
+    const { assert!(CACHE.size >= 2 * 280 * 552 * 2) };
     assert_eq!(WORK.size, 480 * 640 * 4);
     assert_eq!(BACKGROUND.size, PICTURE32_BYTES);
     // The frost (SPB-7b, 2026-12-04) spends 600 KiB of what L1 freed, by

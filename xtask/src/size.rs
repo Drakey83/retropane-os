@@ -1332,8 +1332,11 @@ pub const BUDGETS: &[Budget] = &[
         // (8.4 KB back; the frame's, the pages' and the player's stay built
         // for speed); M5c's frozen pictures (rp_draw::frozen, LZ4's
         // compressor): 2,279,524 B measured, the headset check's variant
-        // ~4 KB on top.
-        max_load: 2232 * 1024,
+        // ~4 KB on top. 2240 KiB (2026-12-15, the same delegation, one
+        // planned step): K10's card tier (rp_draw::frozen's copy, release
+        // and read-back; the frozen swap file found or made; the idle step
+        // and the warm opening's read-back): 2,288,052 B measured.
+        max_load: 2240 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
