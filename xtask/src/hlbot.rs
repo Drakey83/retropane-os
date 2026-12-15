@@ -184,13 +184,14 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
 }
 
 /// How long a run may go without a new level (`RP_HLBOT_STALL_S`, default
-/// 20 minutes of real time: the slowest map so far took 13).
+/// 10 minutes of real time: the owner, 2026-12-14, "a time limit 6 hours
+/// is rediculous"; the slowest map so far took 13 at low priority).
 fn stall_limit() -> std::time::Duration {
     std::time::Duration::from_secs(
         std::env::var("RP_HLBOT_STALL_S")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(20 * 60),
+            .unwrap_or(10 * 60),
     )
 }
 
