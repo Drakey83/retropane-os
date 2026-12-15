@@ -118,6 +118,7 @@ static struct
 	int         total_assists;
 	int         untaken;           // forced level changes in a row that didn't take
 	double      beat_t;            // the last heartbeat line (game time)
+	int         loads;             // the map loaded again (a death or a trap's reload) this visit
 } bot;
 
 static char bot_prev[32];
@@ -409,6 +410,21 @@ void RP_Bot( void )
 		if( bot.forced_t )
 			bot.forced_t -= back;
 		bot.started = 0; // god mode and the weapons again: a load restores the player
+		/* three loads on one visit: something on the route reloads the
+		   game each time it is walked (c2a5d's pressure plates fire a
+		   player_loadsaved, 2026-12-14): on to the map the route leads
+		   to, an assist like any other; the route's own way round them
+		   is the route's fix */
+		if( ++bot.loads >= 3 && bot.to[0] )
+		{
+			bot.assists++;
+			bot.total_assists++;
+			bot.forced_t = now;
+			Bot_Say( "rp-bot: assist %d on %s: the map reloaded %d times (a trap on the route), changed level to %s\n",
+				bot.assists, bot.map, bot.loads, bot.to );
+			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			return;
+		}
 	}
 	/* a death, logged once with where (the game's reload follows) */
 	{
@@ -441,6 +457,7 @@ void RP_Bot( void )
 		bot.forced_t = 0.0;
 		bot.untaken = 0;
 		bot.beat_t = now;
+		bot.loads = 0;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
 		Bot_Hold( "forward", &bot.forward, 0 );
