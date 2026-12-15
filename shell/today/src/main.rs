@@ -5078,16 +5078,19 @@ mod image {
                 // (M4a) samples the thread took while the loop was busy:
                 // the next at once
                 1
-            } else if showing.is_some()
-                || fading
-                || gfx.busy()
-                || gfx.commit_pending()
-                || net_busy
-                || radar_job.is_some()
-            {
+            } else if showing.is_some() || fading || net_busy || radar_job.is_some() {
                 // A frame is with the engine or waiting for the blanking:
                 // flip it as soon as it's due.
                 1
+            } else if gfx.busy() || gfx.commit_pending() {
+                // The engine's job told its own time (a line to copy
+                // behind, a flip's deadline): slept to it (capped below by
+                // `flip_due`), not looked at each millisecond. M4
+                // (os-0037-sound-7 on the X51v): the 3D area's copy
+                // waiting for its line held every pass of a 9 s read at a
+                // 1 ms wait (aside 1,641 passes, copy 340, 2D 106), so
+                // storage's worker never had 2 ms for a program's piece.
+                if flip_due.is_some() { 16 } else { 1 }
             } else if shell.animating() {
                 // A fling, a rebound or an entrance: the next frame as soon
                 // as the last is on the screen.
@@ -5250,7 +5253,9 @@ mod image {
                 && !gfx.busy()
                 && !gfx.commit_pending()
                 && rt::ticks().wrapping_sub(FROZEN_LAST.with(|l| *l)) >= FROZEN_PACE_MS * TICKS_MS;
-            if (wait_ticks > 10 * TICKS_MS || still)
+            // (never while the engine waits on a line or a flip: the
+            // loop now sleeps to those, and a step past it would be late)
+            if (wait_ticks > 10 * TICKS_MS && !gfx.busy() && !gfx.commit_pending() || still)
                 && let Some(z) = shell.frozen()
             {
                 FROZEN_LAST.with(|l| *l = rt::ticks());
