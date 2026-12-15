@@ -935,10 +935,10 @@ pub(super) fn burst_log(
         } else if n > 1 && !slow {
             ls.movements_quiet += 1;
         }
-        // the motion replay names every finger drag, met or not: a drag
-        // fixed shows its own line on the X51v, never only an absence
-        // (Calendar's sideways drag, os-0037-paging-13)
-        let named = REPLAY_REALTIME && periods >= 4 && kind == "finger";
+        // the motion replay names every movement, met or not, whatever its
+        // kind: a movement fixed shows its own line on the X51v, never only
+        // an absence (Calendar's list drag, os-0037-paging-13 and -18)
+        let named = REPLAY_REALTIME && periods >= 4 && kind != "repaint";
         if n > 1 && (slow || named) {
             let c = cost::now();
             let per = |k: usize| u64::from(c[k].wrapping_sub(ls.burst_cost[k]) / 13 * 4 / n.max(1));
