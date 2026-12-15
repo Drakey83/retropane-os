@@ -543,6 +543,36 @@ void RP_Bot( void )
 			bot.forced_t -= back;
 		bot.started = 0; // god mode and the weapons again: a load restores the player
 		bot.assist_t = 0.0; // a put-on before the load is the load's to undo
+		/* the route rejoined where the load put him: the point nearest
+		   him at or before where the bot was (a load only goes back). Kept
+		   where it was, the bot walked for a point the save never reached,
+		   and the assist that followed put him 516 units on, the put-on
+		   that stopped the engine twice on c2a5d (R791, 2026-12-14) */
+		{
+			int   i, best = 0;
+			float bd = 1e30f;
+
+			for( i = 0; i <= bot.at && i < bot.n; i++ )
+			{
+				float dx = bot.p[i].x - me->v.origin[0];
+				float dy = bot.p[i].y - me->v.origin[1];
+				float dz = bot.p[i].z - me->v.origin[2];
+				float d = dx * dx + dy * dy + dz * dz;
+
+				if( d < bd )
+				{
+					bd = d;
+					best = i;
+				}
+			}
+			if( best != bot.at )
+			{
+				Bot_Say( "rp-bot: on %s the route rejoined at point %d of %d (%.0f units from him), not %d\n",
+					bot.map, best + 1, bot.n, sqrtf( bd ), bot.at + 1 );
+				bot.at = best;
+				bot.best_d = 1e9f;
+			}
+		}
 		/* three loads on one visit: something on the route reloads the
 		   game each time it is walked (c2a5d's pressure plates fire a
 		   player_loadsaved, 2026-12-14): on to the map the route leads
