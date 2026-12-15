@@ -371,6 +371,12 @@ pub struct Starts {
     /// K9: the last such frame's 2D rectangles (the first two) and the
     /// scene's area.
     pub with_2d_last: [Rect; 3],
+    /// K9's render cost by tile kind: each list render's time (us) and the
+    /// tiles it drew by kind (content, banded, opaque, bare), the last 32
+    /// (ring at `costs_n`), for a least-squares fit offline.
+    pub costs: [(u32, [u16; 4]); 32],
+    pub costs_n: u32,
+    costs_seen: [u32; 4],
     /// The window (scan lines) the last aside frame's copy waited for.
     pub copy_window: (u16, u16),
     /// The scan line when 2D's changes were last copied into screen 0
@@ -614,6 +620,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 copy_waits: 0,
                 with_2d: (0, 0),
                 with_2d_last: [Rect::new(0, 0, 0, 0); 3],
+                costs: [(0, [0; 4]); 32],
+                costs_n: 0,
+                costs_seen: [0; 4],
                 copy_window: (0, 0),
                 last_2d_line: None,
                 two_d_behind: 0,
@@ -2095,6 +2104,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 // that saw the core running (C92).
                 self.sched.record_bounds(st.running_us, st.done_us);
                 self.starts.last_render_us = Some(st.done_us);
+                // K9: a list render's time beside its tiles by kind
+                if let Some(t) = self.three_d.as_deref()
+                    && self.compose_scene()
+                {
+                    let now = t.compose.stats.tiles;
+                    let mut d = [0u16; 4];
+                    for k in 0..4 {
+                        d[k] = now[k].wrapping_sub(self.starts.costs_seen[k]) as u16;
+                    }
+                    self.starts.costs_seen = now;
+                    let i = self.starts.costs_n as usize % 32;
+                    self.starts.costs[i] = (st.done_us, d);
+                    self.starts.costs_n = self.starts.costs_n.wrapping_add(1);
+                }
                 self.spike_guard = self.spike_guard.saturating_sub(1);
                 let planned = core::mem::take(&mut self.planned_slow);
                 if planned != 0 && st.running_us > planned {

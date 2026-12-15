@@ -318,7 +318,7 @@ pub(crate) struct State {
     pub(crate) wake: Option<u32>,
     /// One strip's time drawn ahead, us (the next strip's estimate).
     strip_us: u32,
-    stats: Stats,
+    pub(crate) stats: Stats,
 }
 
 impl State {

@@ -60,6 +60,8 @@ pub(super) struct Loop<'a> {
     pub(super) replay_stroke: (u32, u64, (u16, u16)),
     /// K9: whether the shell wanted a frame at the last pass (the trace's 21).
     pub(super) want_seen: bool,
+    /// K9: the render costs' count at the last "3d costs" line.
+    pub(super) costs_said: u32,
     /// K9's trace: the engine's job changes (us, job), a ring.
     pub(super) jobs_seen: [(u32, u8); 96],
     pub(super) jobs_seen_n: u32,

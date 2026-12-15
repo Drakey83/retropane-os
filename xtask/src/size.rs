@@ -1373,7 +1373,11 @@ pub const BUDGETS: &[Budget] = &[
         // 2D part riding each list frame's copy, its rectangles); 2,322,544
         // B on the replay's build. They go when K9's drag closes, and the
         // budget back with them.
-        max_load: 2269 * 1024,
+        // 2269 -> 2274 KiB (the same day): the OS's 2700G clock in every
+        // kit (the owner's vote 2026-12-15, ADR-0035: its step at start
+        // and after a game) and K9's render costs by tile kind (a
+        // measurement, to go with the others); 2,328,012 B on the replay.
+        max_load: 2274 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

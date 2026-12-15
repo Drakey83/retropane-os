@@ -896,7 +896,9 @@ fn the_service_stays_small() {
     // 1,144 since 2026-12-15 (later): K9's copy waits and their window,
     // the frames whose 2D part rode the scene's copy (1,168 with the last
     // one's rectangles).
-    assert!(size <= 1168, "{size} bytes");
+    // 1,576 with K9's render costs by tile kind (32 kept, a measurement:
+    // they go when K9 closes).
+    assert!(size <= 1576, "{size} bytes");
 }
 
 #[test]

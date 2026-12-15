@@ -578,6 +578,11 @@ pub(super) fn act_pass(
                     let px = cpu.scratch();
                     let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
                     px.fill(0);
+                    // the OS's clock again (the game's runner put Windows
+                    // Mobile's back as it ended)
+                    if CLOCK_TOP {
+                        clock_top(gfx, "after the game");
+                    }
                     rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
                     shell.set_wall_hue(ls.wall.hue());
                     gfx.two_d().wallpaper_changed();

@@ -648,6 +648,18 @@ pub(super) fn frame_pass(
                 ls.rows_ahead = 0;
             }
             let _ = writeln!(RunLog);
+            // K9: the last list renders' cost beside their tiles by kind
+            // (us:content/banded/opaque/bare), for the fit
+            if REPLAY_REALTIME && sts.costs_n != ls.costs_said {
+                ls.costs_said = sts.costs_n;
+                let n = (sts.costs_n as usize).min(32);
+                let _ = write!(RunLog, "3d costs:");
+                for j in 0..n {
+                    let (us, t) = sts.costs[(sts.costs_n as usize + 32 - n + j) % 32];
+                    let _ = write!(RunLog, " {us}:{}/{}/{}/{}", t[0], t[1], t[2], t[3]);
+                }
+                let _ = writeln!(RunLog);
+            }
             ls.compose_cpu = (0, 0, 0);
             let at = ls.compose_renders.0;
             ls.compose_renders = (at, 0, 0, 0, 0);

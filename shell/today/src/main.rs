@@ -567,13 +567,40 @@ mod image {
     /// of the card played from 2 s, the loop held 2 s at 4 s into it (as
     /// os-0030's longest steps), stopped at 10 s and back to the loader.
     const SOUND_TEST: bool = matches!(option_env!("RP_TODAY_SOUND_TEST"), Some(v) if v.len() == 1 && matches!(v.as_bytes()[0], b'1' | b'2'));
-    /// K9's measurement (`RP_TODAY_CLOCK_TOP=1`, a test image only, never
-    /// a kit): the 2700G stepped to ADR-0035's divide-2 top rung, 149.50 /
-    /// 2 (the cores at 74.75 MHz, Intel's rated 75; the owner's ruling of
-    /// 2026-10-29), as the graphics service is set up, Windows Mobile's
-    /// clock put back on the way out and on a crash. The kit keeps Windows
-    /// Mobile's until the per-device check (R71) and the guard (R76).
-    const CLOCK_TOP: bool = option_env!("RP_TODAY_CLOCK_TOP").is_some();
+    /// The OS's 2700G clock (ADR-0035, the owner's vote of 2026-12-15: "use
+    /// the 74.75 clock"): the divide-2 top rung, 149.50 / 2 (the cores at
+    /// 74.75 MHz, Intel's rated 75; the ladder ruled 2026-10-29, R103's
+    /// soak inside the region and GC2DE's at screen 1 both clean), stepped
+    /// to as the graphics service is set up and again after a game (whose
+    /// runner puts Windows Mobile's back), Windows Mobile's put back on the
+    /// way out and on a crash. Windows Mobile runs it at 49.83 MHz; K9
+    /// measured Calendar's list renders 17.1 ms here against 18-23.5.
+    /// `RP_TODAY_CLOCK_WM=1` keeps Windows Mobile's (a comparison image).
+    const CLOCK_TOP: bool = option_env!("RP_TODAY_CLOCK_WM").is_none();
+    /// The 2700G to [`CLOCK_TOP`]'s rung (put back to Windows Mobile's if
+    /// the step fails), the service told, the run log said.
+    #[inline(never)]
+    fn clock_top(gfx: &mut Graphics<'static, rp_hal_pxa27x::Mmio, Vram>, when: &str) {
+        use rp_drv_mbx_display::clock;
+        use rp_hal_api::RegisterBus as _;
+        let regs = &mut gfx.two_d().parts().0.regs;
+        let a = clock::step(regs, clock::Rung::TOP, rt::delay_us, set_cs3);
+        let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
+        let (pll, clk) = (regs.read32(clock::COREPLL), regs.read32(clock::MBXCLK));
+        if a.is_none() {
+            let _ = clock::put_back(regs, rt::delay_us, set_cs3);
+        }
+        gfx.clock_changed();
+        let _ = writeln!(
+            RunLog,
+            "clock: the 2700G to 149.50 / 2 {when}: {a:?}; COREPLL {pll:08x} MBXCLK {clk:08x}; underrun flag {under}{}",
+            if a.is_none() {
+                "; failed, Windows Mobile's put back"
+            } else {
+                ""
+            }
+        );
+    }
     /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
     /// the system clock on its reference a moment (G4).
     const GFX_UNDERRUN: u32 = 1 << 4;
@@ -2391,26 +2418,8 @@ mod image {
             crash(format_args!("the 3D compose's RAM"))
         }
         if CLOCK_TOP {
-            use rp_drv_mbx_display::clock;
-            use rp_hal_api::RegisterBus as _;
             rp_image::on_crash(clock_put_back);
-            let regs = &mut gfx.two_d().parts().0.regs;
-            let a = clock::step(regs, clock::Rung::TOP, rt::delay_us, set_cs3);
-            let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
-            let (pll, clk) = (regs.read32(clock::COREPLL), regs.read32(clock::MBXCLK));
-            if a.is_none() {
-                let _ = clock::put_back(regs, rt::delay_us, set_cs3);
-            }
-            gfx.clock_changed();
-            let _ = writeln!(
-                RunLog,
-                "clock: the 2700G to 149.50 / 2 (K9's measurement): {a:?}; COREPLL {pll:08x} MBXCLK {clk:08x}; underrun flag {under}{}",
-                if a.is_none() {
-                    "; failed, Windows Mobile's put back"
-                } else {
-                    ""
-                }
-            );
+            clock_top(gfx, "at start");
         }
         let mut gclock = TickClock {
             last: rt::ticks(),
@@ -3567,6 +3576,7 @@ mod image {
             copy_seen: (0, 0, 0, 0, 0),
             replay_stroke: (0, 0, (0, 0)),
             want_seen: false,
+            costs_said: 0,
             jobs_seen: [(0, 0); 96],
             jobs_seen_n: 0,
             mark_t: 0,
