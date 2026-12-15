@@ -1970,6 +1970,15 @@ impl Shell {
         if self.screen != Screen::Program || self.opening_app() {
             return None;
         }
+        // the ring's pages are the Pages program's: the full-screen Music
+        // app is titled "Music" too, and showed the carousel's orb (the
+        // owner, kit os-0032: "the full screen app souldnt have the
+        // carousel button on it")
+        if let Some((n, _)) = self.open_n
+            && Some(n) != rp_app::system::app(b"Pages")
+        {
+            return None;
+        }
         let t = self.title();
         rp_app::system::RING_PAGES
             .iter()

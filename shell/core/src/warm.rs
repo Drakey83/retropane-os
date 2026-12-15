@@ -191,6 +191,45 @@ mod tests {
         Box::leak(Box::new(Counter { events: 0, takes }))
     }
 
+    /// A program titled as a ring page.
+    struct Titled(&'static str);
+
+    impl Program for Titled {
+        fn title(&self) -> &'static str {
+            self.0
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+        fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+            Reply::Nothing
+        }
+    }
+
+    /// Kit os-0032: the full-screen Music app, titled "Music" as the ring's
+    /// Music page is, showed the carousel's orb; only the Pages program's
+    /// pages are ring pages.
+    #[test]
+    fn the_full_screen_music_app_is_no_ring_page_and_has_no_orb() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        let music = rp_app::system::app(b"Music").unwrap();
+        s.open_program_n(music, Box::leak(Box::new(Titled("Music"))));
+        s.end_opening();
+        assert_eq!(s.ring_page_shown(), None);
+        assert!(!s.orb_shown());
+        s.go_today();
+        let pages = rp_app::system::app(b"Pages").unwrap();
+        s.open_program_n(pages, Box::leak(Box::new(Titled("Music"))));
+        s.end_opening();
+        assert!(
+            s.ring_page_shown().is_some(),
+            "the Music page in Pages is one"
+        );
+    }
+
     #[test]
     fn a_program_left_is_kept_warm_and_opens_again_where_it_was() {
         let mut s = shell(true);
