@@ -54,7 +54,10 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // (no P: stop at the match; a channel starts at an OSCRx write after its
 // OMCRx write) in place of rp-v0.14.0's table (emu-noise); the BTUART's
 // IER UUE/DMAE bits and its transmit DMA request (M7a).
-pub const QEMU_RELEASE: &str = "rp-v0.53.0";
+// rp-v0.54.0 (2026-12-15, R718, R790): an XScale LDRD or STRD off an
+// 8-byte boundary takes an alignment data abort, as the PXA27x does (the
+// class behind os-0031's crash; emu-crash, emu-happy, emu-apps passed on it).
+pub const QEMU_RELEASE: &str = "rp-v0.54.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
