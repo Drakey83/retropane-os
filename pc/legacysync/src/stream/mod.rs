@@ -4,5 +4,6 @@
 
 pub mod aac;
 pub mod loopback;
+pub mod process;
 pub mod random;
 pub mod serve;

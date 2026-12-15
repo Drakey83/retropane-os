@@ -22,7 +22,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync spotify [--port <n>] [--kbps <96|128|160|192>] [--program <file.exe>]\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +31,8 @@ fn main() -> ExitCode {
         Some("receive") => receive(&args[1..]),
         Some("watch") => watch(&args[1..]),
         Some("install") => install(),
+        #[cfg(windows)]
+        Some("spotify") => spotify(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match res {
@@ -40,6 +42,50 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `legacysync spotify` (hub step H3, R786): Soloist's sound served to
+/// the X51v's Music app as a station. The key (made once, kept beside
+/// LegacySync's other files, never on the X51v but in its station's URL)
+/// and the station's address are printed; one X51v is served at a time,
+/// each listen capturing Soloist afresh (found by name when it starts).
+#[cfg(windows)]
+fn spotify(args: &[String]) -> Result<(), String> {
+    use rp_legacysync::stream::{loopback::Loopback, process, serve};
+    let (mut port, mut kbps, mut program) = (8443u16, 160u32, "Soloist.exe".to_string());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().ok_or(format!("{a}: a value"));
+        match a.as_str() {
+            "--port" => port = val()?.parse().map_err(|_| "--port: a number")?,
+            "--kbps" => kbps = val()?.parse().map_err(|_| "--kbps: 96, 128, 160 or 192")?,
+            "--program" => program = val()?.clone(),
+            other => return Err(format!("{other}: not an option\n{USAGE}")),
+        }
+    }
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("no LOCALAPPDATA")?)
+        .join("LegacySync");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let kf = dir.join("spotify-key.txt");
+    let key = match std::fs::read_to_string(&kf) {
+        Ok(k) if k.trim().len() == 32 => k.trim().to_string(),
+        _ => {
+            let k = serve::new_key()?;
+            std::fs::write(&kf, &k).map_err(|e| format!("{}: {e}", kf.display()))?;
+            k
+        }
+    };
+    let listener =
+        std::net::TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?;
+    println!("legacysync: serving {program}'s sound at {kbps} kbit/s");
+    println!(
+        "legacysync: on the X51v, Music > Open URL: http://<this PC's address>:{port}{}?k={key}",
+        serve::PATH
+    );
+    serve::serve(&listener, &key, (48_000, 2, kbps), || {
+        let pid = process::find(&program).ok_or(format!("{program} isn't running"))?;
+        Loopback::start(pid, 48_000, 2)
+    })
 }
 
 fn capture(args: &[String]) -> Result<(), String> {
