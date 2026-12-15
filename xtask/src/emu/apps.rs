@@ -794,13 +794,17 @@ pub fn apps(root: &Path) -> Result<(), String> {
         used * 100 / size.max(1)
     );
     for (name, _) in &rp_today::program::PROGRAMS[..MENU_ROWS.len()] {
+        // (its first line may be the read ahead on the press, R779 M1:
+        // the load's own line follows it)
+        let named = |l: &&str| l.contains("program:") && l.contains(&format!(" {name} "));
+        if !log.lines().any(|l| named(&l)) {
+            return Err(format!("apps: the log never names {name}:{log}"));
+        }
         let line = log
             .lines()
-            .find(|l| l.contains("program:") && l.contains(name))
-            .ok_or_else(|| format!("apps: the log never names {name} loaded:{log}"))?;
-        if !line.contains("loaded in") {
-            return Err(format!("apps: {name} didn't load: {line}"));
-        }
+            .filter(named)
+            .find(|l| l.contains("loaded in"))
+            .ok_or_else(|| format!("apps: {name} was named but never loaded"))?;
         eprintln!("    {}", line.trim());
     }
     eprintln!(
