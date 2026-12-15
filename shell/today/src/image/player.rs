@@ -681,7 +681,7 @@ pub(super) fn storage_job(
         return true;
     }
     crate::storage::PIECE.with(|p| p.0 = 2);
-    if song_job(slot) {
+    if song_job(slot, left) {
         return true;
     }
     crate::storage::PIECE.with(|p| p.0 = 3);
@@ -715,15 +715,21 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
         Card::Cf(_) => rp_hal_x51v::cardlog::CF,
     };
     // ~4 ms a sector at the worst the X51v's cards took (os-0032: 138 ms
-    // once in 906): a quarter of the time left, 1 to 16 sectors
-    let sectors = ((left / 4) / (4 * 3250)).clamp(1, 16) as usize;
+    // once in 906): a quarter of the time left, up to 16 sectors; none
+    // started without the time for one (os-0035: a sector started with
+    // 0.9 ms left held the loop 16 ms)
+    let sectors = ((left / 4) / (4 * 3250)).min(16) as usize;
+    if sectors == 0 {
+        return false;
+    }
     rp_hal_x51v::cardsink::settle_sd();
     rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, sectors);
     rp_hal_x51v::cardsink::behind()
 }
 
-/// The card's read rate for program files lately (bytes per 1,000 ticks):
-/// 1.6 MB/s to start (os-0030: a 252 KB pack in 150-160 ms).
+/// The card's read rate lately (bytes per 1,000 ticks), program packs and
+/// songs alike since both read straight off the card in one command a
+/// piece (K9): 1.6 MB/s to start (os-0030: a 252 KB pack in 150-160 ms).
 static PACK_RATE: rt::Global<u32> = rt::Global::new(490);
 
 /// M3b: one piece of the pressed program's file, as much as half the time
@@ -747,7 +753,17 @@ fn pack_ahead_piece(a: &mut crate::storage::Ahead, c: &mut Card, start: u32, lef
 
 /// R779 M2: the song read ahead by one bounded piece; whether more is
 /// wanted.
-fn song_job(slot: &mut crate::storage::Slot) -> bool {
+fn song_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
+    // sized to half the time left at the card's rate lately, as a program's
+    // pack is (os-0035: a fixed 8 KB piece started with 1-4 ms left held
+    // the loop 55-63 ms); none under 2 KB (the loop reads for itself when
+    // the song's cache runs low, so a skipped piece never starves it)
+    let rate = PACK_RATE.with(|r| *r);
+    let bytes =
+        ((u64::from(left / 2) * u64::from(rate) / 1000) as usize).min(STORAGE_PIECE * 4) & !511;
+    if bytes < 2048 {
+        return false;
+    }
     sound::with(|p| {
         let Some(m) = p.music.as_mut() else {
             return false;
@@ -758,8 +774,16 @@ fn song_job(slot: &mut crate::storage::Slot) -> bool {
         if m.radio || m.song.is_none() {
             return false;
         }
-        let reads = m.reads;
-        song_ahead(m, c, *start, STORAGE_PIECE);
+        let (reads, before, t0) = (m.reads, m.cache.held(), rt::ticks());
+        song_ahead(m, c, *start, bytes);
+        let (took, got) = (
+            rt::ticks().wrapping_sub(t0).max(1),
+            m.cache.held().saturating_sub(before),
+        );
+        if got == bytes {
+            let now = (got as u64 * 1000 / u64::from(took)) as u32;
+            PACK_RATE.with(|r| *r = (*r * 3 + now) / 4);
+        }
         if m.reads == reads {
             return false;
         }
