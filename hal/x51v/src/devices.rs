@@ -570,11 +570,13 @@ pub fn log_write(data: &[u8]) {
 /// thread preempted mid-append had its length word overwritten by the
 /// next (emu-happy, os-0033's build: the PC's view of the log stopped
 /// 20 s before the run did once the storage worker wrote the card log).
-/// Interrupts are masked for the copy (a line, microseconds); a fault
-/// taken inside it (the panic handler logs) appends nested, as before.
+/// No thread switch during the copy, interrupts still taken
+/// (`rt::unswitched`; masking them held the headset's stream behind); a
+/// fault taken inside it (the panic handler logs) appends nested, as
+/// before.
 #[inline(never)]
 pub fn log_append(data: &[u8]) -> bool {
-    rp_hal_pxa27x::rt::masked(|| log_append_now(data))
+    rp_hal_pxa27x::rt::unswitched(|| log_append_now(data))
 }
 
 /// [`log_append`]'s copy, its caller holding the writer's place.

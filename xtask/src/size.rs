@@ -2250,7 +2250,10 @@ pub const BUDGETS: &[Budget] = &[
         // 29 -> 30 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 30,700 B measured.
-        max_load: 30 * 1024,
+        // 30 -> 31 KiB on 2026-12-15 (test image): the run log's one
+        // writer at a time (`rt::unswitched`, no thread switch mid-line);
+        // 30,724 B measured.
+        max_load: 31 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

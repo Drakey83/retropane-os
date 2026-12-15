@@ -2490,6 +2490,31 @@ pub(crate) fn irq_restore(was_enabled: bool) {
     }
 }
 
+/// `f` with no thread switch inside it, interrupts still taken: for a
+/// short copy several threads share, such as the run log's append. Masking
+/// every interrupt for it (`masked`, 7f8365b7) held the headset's radio
+/// and DMA interrupts behind each log line: emu-today-hs-sound's stream
+/// fell 178-194 ms behind against 40 without. The count bumped in place,
+/// not through [`preempt_disable`] (whose pending-switch payment is code
+/// the smallest images, with no threads, can't spare: 28-176 B over seven
+/// budgets): whatever cuts in between its read and its write (a handler
+/// that logs, a thread) puts the count back before this one goes on, so a
+/// plain increment is whole; a switch an interrupt wanted meanwhile comes
+/// at the next interrupt (the hook runs on every one). (Paying it as the
+/// section ends measured no better, 175 ms, and cost four small images
+/// their budgets.)
+#[inline]
+pub fn unswitched<R>(f: impl FnOnce() -> R) -> R {
+    let c = core::ptr::addr_of_mut!(PREEMPT_COUNT);
+    // SAFETY: a word only threads write, each section restoring it (see
+    // above); the IRQ path only reads it.
+    unsafe { c.write_volatile(c.read_volatile().wrapping_add(1)) };
+    let r = f();
+    // SAFETY: as above.
+    unsafe { c.write_volatile(c.read_volatile().wrapping_sub(1)) };
+    r
+}
+
 /// `f` with interrupts masked (no thread switch, no handler): for a
 /// short copy several threads share, such as the run log's append.
 /// Nests (an inner call leaves them masked). No re-entry check, unlike

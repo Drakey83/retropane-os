@@ -174,6 +174,14 @@ pub fn masked<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// [`masked`] here: a program's mask is its own lock on its threads,
+/// never the CPU's interrupts (the kernel's `rt::unswitched` keeps those
+/// taken).
+#[inline]
+pub fn unswitched<R>(f: impl FnOnce() -> R) -> R {
+    masked(f)
+}
+
 /// Whether this thread runs unmasked.
 #[must_use]
 pub fn irqs_enabled_now() -> bool {
