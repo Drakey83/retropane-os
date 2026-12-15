@@ -31,7 +31,8 @@ one program with one secure link to the X51v. A plan; nothing built yet.
   with it.
 - **Spotify (docs/design/spotify.md):** Soloist on the PC, its local
   WebSocket bridged by LegacySync, browsing through the owner's personal
-  Web API app, the sound to the X51v over Bluetooth.
+  Web API app, the sound streamed to the X51v through the Tailscale
+  tunnel.
 
 ## Ours (rule 0)
 
