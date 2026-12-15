@@ -327,6 +327,13 @@ pub struct Opened {
     len: usize,
     /// The file's size.
     pub size: u64,
+    /// The file's first sector if it lies in one run on the card (found
+    /// once at [`open`]), else 0: each [`part`] is then one read straight
+    /// off the card, with no mount, no folder walk and no FAT chain
+    /// followed from the file's start (K9: those were a dozen or more
+    /// one-sector reads for every 8 KB of a song, 41-55 ms on the X51v,
+    /// each a wait of the shell's loop).
+    pub lba: u32,
 }
 
 impl Opened {
@@ -337,6 +344,7 @@ impl Opened {
             path: [0; PATH],
             len: 0,
             size: u64::MAX,
+            lba: 0,
         }
     }
 
@@ -364,7 +372,19 @@ pub fn open<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut path = [0u8; PATH];
     let (len, size) = find(&mut vol, kind, n, &mut path).ok_or("no such file")?;
-    Ok(Opened { path, len, size })
+    // one run (the usual: a song copied onto a card) is read straight off
+    // it from now on; a fragmented one walks the FAT as before
+    let lba = core::str::from_utf8(&path[..len])
+        .ok()
+        .and_then(|p| vol.extent(p).ok())
+        .filter(|r| u64::from(r.sectors) * 512 >= size)
+        .map_or(0, |r| r.lba);
+    Ok(Opened {
+        path,
+        len,
+        size,
+        lba,
+    })
 }
 
 /// `file`'s bytes from `offset` into `out`: how many (fewer than `out`
@@ -384,6 +404,9 @@ pub fn part<D: BlockDevice>(
     if want == 0 {
         return Ok(0);
     }
+    if file.lba != 0 {
+        return part_direct(card, file.lba, offset, &mut out[..want as usize]);
+    }
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let path =
         core::str::from_utf8(&file.path[..file.len]).map_err(|_| "a name that isn't text")?;
@@ -398,6 +421,44 @@ pub fn part<D: BlockDevice>(
         .map_err(|_| "not readable")?;
         Ok(at.min(out.len()))
     })
+}
+
+/// `out` filled from byte `offset` of a file lying in one run from sector
+/// `lba`: the whole sectors inside `out` read into it at once (one command
+/// for a song's 8 KB piece), a partial first or last sector through the
+/// scratch.
+#[inline(never)]
+fn part_direct<D: BlockDevice>(
+    mut card: D,
+    lba: u32,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    const S: usize = 512;
+    let (mut at, mut off) = (0usize, offset);
+    while at < out.len() {
+        let sector = lba + (off / S as u64) as u32;
+        let in_sec = (off % S as u64) as usize;
+        let left = out.len() - at;
+        if in_sec == 0 && left >= S {
+            let n = left / S * S;
+            card.read_blocks(sector, &mut out[at..at + n])
+                .map_err(|_| "not readable")?;
+            at += n;
+            off += n as u64;
+            continue;
+        }
+        let n = left.min(S - in_sec);
+        crate::cardread::with(|scratch| {
+            card.read_blocks(sector, &mut scratch[..S])
+                .map_err(|_| "not readable")?;
+            out[at..at + n].copy_from_slice(&scratch[in_sec..in_sec + n]);
+            Ok::<(), &'static str>(())
+        })?;
+        at += n;
+        off += n as u64;
+    }
+    Ok(at)
 }
 
 /// File `n` of `kind`'s list into `out`: its length. A vCard or a
@@ -1970,6 +2031,7 @@ fn kept_cover<D: BlockDevice>(
             path,
             len: COVERS.len() + 1 + key.len(),
             size,
+            lba: 0,
         };
         let mut magic = [0u8; 4];
         let n = part(&mut *card, start, &kept, 0, &mut magic)?;
@@ -2130,6 +2192,7 @@ fn folder_pic<D: BlockDevice>(
         path,
         len: cut + 1 + len,
         size,
+        lba: 0,
     };
     let mut magic = [0u8; 4];
     let n = part(&mut *card, start, &pic, 0, &mut magic)?;
@@ -2542,6 +2605,48 @@ mod tests {
         ));
         // only songs: no other kind's file opens as one
         assert!(open(&mut card, start, b"vid", 0).is_err());
+    }
+
+    /// K9: a song in one run is read straight off the card, one command a
+    /// part (no mount, no folder, no FAT), the same bytes as the FAT's way;
+    /// a song not in one run reads the FAT's way.
+    #[test]
+    fn a_song_in_one_run_is_read_in_one_command_a_part() {
+        struct Counting<'a>(&'a mut Card, u32);
+        impl BlockDevice for Counting<'_> {
+            fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.1 += 1;
+                self.0.read_blocks(lba, buf)
+            }
+            fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+                self.0.write_blocks(lba, buf)
+            }
+        }
+        let (mut card, start) = fat_card();
+        let song = open(&mut card, start, b"mus", 0).unwrap();
+        assert_ne!(song.lba, 0, "the fixture's song lies in one run");
+        let fat = Opened { lba: 0, ..song };
+        let mut c = Counting(&mut card, 0);
+        // aligned whole sectors: one command
+        let mut buf = [0u8; 4096];
+        assert_eq!(part(&mut c, start, &song, 512, &mut buf), Ok(4096));
+        assert_eq!((c.1, &buf[..]), (1, &SONG[512..4608]));
+        // any window from any place matches the FAT's way, the end short
+        let (mut a, mut b) = ([0u8; 1500], [0u8; 1500]);
+        for (at, want) in [
+            (0u64, 1usize),
+            (1, 511),
+            (511, 2),
+            (700, 1500),
+            (8000, 1500),
+            (9000, 5),
+        ] {
+            let n = part(&mut c, start, &song, at, &mut a[..want]).unwrap();
+            let m = part(&mut c, start, &fat, at, &mut b[..want]).unwrap();
+            assert_eq!((n, &a[..n]), (m, &b[..m]), "at {at}, {want} bytes");
+            assert_eq!(&a[..n], &SONG[at as usize..at as usize + n]);
+        }
+        assert_eq!(part(&mut c, start, &song, 9001, &mut buf), Ok(0));
     }
 
     /// A card with `files` on it.
