@@ -5162,11 +5162,14 @@ mod image {
                 }
                 continue;
             }
-            // R788: a long sleep with nothing moving: one step of the
-            // frozen pictures to the card first (sized to ~8 ms)
-            if wait_ticks > 30 * TICKS_MS
-                && !gfx.busy()
-                && !gfx.commit_pending()
+            // R788: a sleep longer than a step: one step of the frozen
+            // pictures to the card first (sized to ~8 ms; the CPU and the
+            // card only, never the 2700G). K10 (os-0037-paging-7 on the
+            // X51v): gated on a 30 ms sleep with the engine idle and no
+            // commit pending, the step stopped being reached the moment
+            // pictures were first frozen (its idle passes 1,483 by 149 s,
+            // then none), the card tier never used.
+            if wait_ticks > 10 * TICKS_MS
                 && let Some(z) = shell.frozen()
             {
                 frozen_idle(card, ls.cf, z);
