@@ -2942,9 +2942,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "draw: damage under a later rectangle kept, drawn twice (R172)",
         file: "drivers/draw/src/lib.rs",
-        from: "        if d.intersect(&r) == d || (!d.intersect(&r).is_empty() && area(&u) <= area(&d) + area(&r))
+        from: "        if d.intersect(r) == d || (touching(&d, r) && waste(&d, r) <= area(&d.intersect(r))) {
 ",
-        to: "        if false && (d.intersect(&r) == d || (!d.intersect(&r).is_empty() && area(&u) <= area(&d) + area(&r)))
+        to: "        if false && (d.intersect(r) == d || (touching(&d, r) && waste(&d, r) <= area(&d.intersect(r)))) {
 ",
         check: Check::Host(&[
             "-p",

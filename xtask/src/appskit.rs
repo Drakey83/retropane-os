@@ -438,7 +438,7 @@ mod tests {
         let flat = |s: &str| s.split_whitespace().collect::<String>();
         let src = flat(include_str!("../../shell/today/src/main.rs"));
         let want = flat(&format!(
-            "option_env!(\"RP_KIT_QUIET\").is_some() {{ {} }}",
+            "option_env!(\"RP_KIT_QUIET\").is_some() || UNATTENDED {{ {} }}",
             crate::xashkit::TEST_LEVEL
         ));
         assert!(
