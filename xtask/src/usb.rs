@@ -145,14 +145,19 @@ $done = $false
 $lastKick = Get-Date
 while (-not $done -and (Get-Date) -lt $deadline) {{
     Start-Sleep -Milliseconds 500
-    # The relay has the image's port: not opened, not restarted.
-    if ({relay_up}) {{ $lastKick = Get-Date; continue }}
-    if (((Get-Date) - $lastKick).TotalSeconds -ge 8) {{
+    # The relay has the image's port: never opened or restarted here, but
+    # the loader's own port (its `MI_` entry) is watched for meanwhile, so
+    # an image back at the loader is seen at once (2026-12-15: the owner
+    # said "it's back at the loader" four times while the load sat out its
+    # whole wait with the relay up).
+    $relay = {relay_up}
+    if ($relay) {{ $lastKick = Get-Date }}
+    elseif (((Get-Date) - $lastKick).TotalSeconds -ge 8) {{
         {kick}
         $lastKick = Get-Date
         Start-Sleep -Milliseconds 2500
     }}
-    $dev = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' }} | Select-Object -First 1
+    $dev = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' -and (-not $relay -or ($_.Status -eq 'OK' -and $_.PNPDeviceID -like '*MI_*')) }} | Select-Object -First 1
     if (-not $dev) {{ continue }}
     $port = [regex]::Match($dev.Name, 'COM\d+').Value
     try {{
