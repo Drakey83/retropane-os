@@ -511,9 +511,12 @@ pub const BUDGETS: &[Budget] = &[
     // Ratcheted 23 -> 26 KiB on 2026-10-22 (test image): built with frame
     // pointers and the backtrace walker (ADR-0001), its run-limit variant
     // (RP_CRASH_RUN_LIMIT) is 23,768 B; + ~10%.
+    // Ratcheted 26 -> 29 KiB on 2026-12-15 (test image): its misaligned
+    // doubleword variant (RP_CRASH_LDRD, K11 / R790) with frame pointers is
+    // 26,960 B; + ~10%.
     Budget {
         image: "rp-crash",
-        max_load: 26 * 1024,
+        max_load: 29 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
