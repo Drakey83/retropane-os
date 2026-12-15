@@ -135,6 +135,7 @@ static struct
 	int         assists, maps;
 	int         total_assists;
 	int         untaken;           // forced level changes in a row that didn't take
+	double      beat_t;            // the last heartbeat line (game time)
 } bot;
 
 static char bot_prev[32];
@@ -457,6 +458,7 @@ void RP_Bot( void )
 		bot.no_fights = 0;
 		bot.forced_t = 0.0;
 		bot.untaken = 0;
+		bot.beat_t = now;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
 		Bot_Hold( "forward", &bot.forward, 0 );
@@ -485,6 +487,14 @@ void RP_Bot( void )
 			Cbuf_AddText( "god\n" );
 		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
 		bot.best_t = now;
+	}
+	/* a heartbeat every 30 s of play: where he is, so a live log shows a
+	   stall's place, and its silence means the engine stopped (R782) */
+	if( now - bot.beat_t >= 30.0 )
+	{
+		bot.beat_t = now;
+		Bot_Say( "rp-bot: on %s %.0f s in, point %d of %d, at (%.0f %.0f %.0f), %d assists\n", bot.map, now - bot.t0,
+			bot.at + 1, bot.n, me->v.origin[0], me->v.origin[1], me->v.origin[2], bot.assists );
 	}
 	/* never stuck forever, whatever holds him (fights that keep coming, a
 	   route that loops, a level change that didn't take): a map longer
