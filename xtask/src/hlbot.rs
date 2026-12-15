@@ -161,7 +161,8 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         let engine_log = base.join("engine.log");
         let named = std::env::var_os("RP_BOT_LOG").map(std::path::PathBuf::from);
         let limit = stall_limit();
-        std::thread::spawn(move || watch_live(&engine_log, named.as_deref(), limit));
+        let progress = progress_limit();
+        std::thread::spawn(move || watch_live(&engine_log, named.as_deref(), limit, progress));
     }
     let played = game::play(&play, &mut |n, _rgb| {
         if last.elapsed().as_secs() >= 30 {
@@ -195,9 +196,11 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
     let assists = lines.iter().filter(|l| l.contains(": assist ")).count();
     let fights = lines.iter().filter(|l| l.contains(": fighting a ")).count();
     out.push_str(&format!(
-        "hl-bot: {:.0} s of real time; {entered} maps entered, {left} left by their exits, {fights} fights, {assists} assists\n",
-        started.elapsed().as_secs_f64()
+        "hl-bot: {:.0} s of real time; {entered} maps entered ({} different), {left} left by their exits, {fights} fights, {assists} assists\n",
+        started.elapsed().as_secs_f64(),
+        maps_entered(&out)
     ));
+    out.push_str(&format!("hl-bot: {}\n", ending(&out)));
     Ok(out)
 }
 
@@ -213,10 +216,56 @@ fn stall_limit() -> std::time::Duration {
     )
 }
 
+/// How long the run may go without entering a map it hasn't entered yet
+/// (`RP_HLBOT_PROGRESS_S`, default 30 minutes of real time: the slowest
+/// map so far took 13 at low priority). A bot that goes round writes all
+/// the while, so the log's growth alone never ends it: the run of
+/// 2026-12-15 went between c4a3 and c5a1 for six hours.
+fn progress_limit() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("RP_HLBOT_PROGRESS_S")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30 * 60),
+    )
+}
+
+/// The different maps the bot's lines say it entered.
+fn maps_entered(bot: &str) -> usize {
+    let mut seen: Vec<&str> = bot
+        .lines()
+        .filter(|l| l.contains(" entered from "))
+        .filter_map(|l| l.split("rp-bot: ").nth(1)?.split_whitespace().next())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    seen.len()
+}
+
+/// How the run ended, from the bot's lines, plainly.
+fn ending(bot: &str) -> String {
+    let said = |w: &str| bot.lines().rev().find(|l| l.contains(w));
+    if let Some(l) = said("the game's end reached") {
+        return format!("PASS: {}", l.split("rp-bot: ").nth(1).unwrap_or(l));
+    }
+    for w in ["going round:", "gave up on "] {
+        if let Some(l) = said(w) {
+            return format!("FAIL: {}", l.split("rp-bot: ").nth(1).unwrap_or(l));
+        }
+    }
+    "FAIL: the run ended before the game's end (no line from the bot says why)".into()
+}
+
 /// Ends the process when the engine's log (`live`) hasn't grown for
-/// `limit`, its bot lines copied to `named` as it grows (a stuck engine or
-/// bot never hands the play back).
-fn watch_live(live: &Path, named: Option<&Path>, limit: std::time::Duration) {
+/// `limit`, or no map new to the run has been entered for `progress`, its
+/// bot lines copied to `named` as it grows (a stuck engine or bot never
+/// hands the play back; one going round writes all the while).
+fn watch_live(
+    live: &Path,
+    named: Option<&Path>,
+    limit: std::time::Duration,
+    progress: std::time::Duration,
+) {
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let copy = || {
         if let (Some(to), Ok(text)) = (named, std::fs::read_to_string(live)) {
@@ -229,9 +278,31 @@ fn watch_live(live: &Path, named: Option<&Path>, limit: std::time::Duration) {
         }
     };
     let (mut seen, mut since) = (size(live), std::time::Instant::now());
+    let (mut maps, mut new_at) = (0, std::time::Instant::now());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let now = size(live);
+        let m = std::fs::read_to_string(live).map_or(maps, |t| maps_entered(&t));
+        if m > maps {
+            (maps, new_at) = (m, std::time::Instant::now());
+        } else if new_at.elapsed() >= progress {
+            copy();
+            let last = std::fs::read_to_string(live)
+                .ok()
+                .and_then(|t| {
+                    t.lines()
+                        .rev()
+                        .find(|l| l.contains("rp-bot: on "))
+                        .map(|l| l[l.find("rp-bot: ").unwrap_or(0)..].to_string())
+                })
+                .unwrap_or_default();
+            eprintln!(
+                "    hl-bot: no new map for {} s ({maps} different so far; the bot's last place: {last}): going round; the run ends, its lines in {}",
+                progress.as_secs(),
+                live.display()
+            );
+            std::process::exit(4);
+        }
         if now != seen {
             (seen, since) = (now, std::time::Instant::now());
             copy();
@@ -265,6 +336,34 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn going_round_two_maps_is_no_new_map_and_the_end_is_a_pass() {
+        // the 2026-12-15 run's lines: c4a3 and c5a1 again and again
+        let mut round = String::new();
+        for _ in 0..20 {
+            round.push_str("rp-bot: c5a1 entered from c4a3: its route (2 points, 1 legs)\n");
+            round.push_str("rp-bot: c4a3 entered from c5a1: its route (265 points, 4 legs)\n");
+        }
+        assert_eq!(super::maps_entered(&round), 2);
+        assert!(super::ending(&round).starts_with("FAIL: the run ended before"));
+        let stuck = format!(
+            "{round}rp-bot: going round: c4a3 and c5a1 lead only to each other (entered a fourth time); the run ends\n"
+        );
+        assert_eq!(
+            super::ending(&stuck),
+            "FAIL: going round: c4a3 and c5a1 lead only to each other (entered a fourth time); the run ends"
+        );
+        let end = "rp-bot: c4a3 entered from c4a1f: its route\nrp-bot: c5a1 entered from c4a3: its route\n\
+                   rp-bot: the game's end reached: c5a1, the campaign's last map, after 98 maps and 412 assists; the run ends\n";
+        assert_eq!(super::maps_entered(end), 2);
+        assert!(super::ending(end).starts_with("PASS: the game's end reached: c5a1"));
+        // the console's color codes before the bot's words don't count
+        assert_eq!(
+            super::maps_entered("^7rp-bot: c1a0 entered from c0a0e: its route\n"),
+            1
+        );
+    }
+
     #[test]
     fn the_bot_s_words_start_the_map_with_the_bot_and_the_card_s_folders() {
         let a = super::args("c1a0", 600);

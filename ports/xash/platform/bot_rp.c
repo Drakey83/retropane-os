@@ -384,6 +384,15 @@ static int Bot_Enemy( const vec3_t eye )
    speedrun tool's teleport or a deathmatch bot's respawn trusts the spot;
    ours checks it with the engine's own trace, as the player's movement
    would. */
+/* Whether the route leads to a level: "(end)" on the campaign's last map,
+   where the game ends (cargo xtask hl-route writes it; c5a1's one
+   changelevel is the landmark back to c4a3, and a skip "ahead" to it sent
+   the run round the two maps for six hours, 2026-12-15). */
+static int Bot_Next( void )
+{
+	return bot.to[0] && bot.to[0] != '(';
+}
+
 /* Whether a put-on at point `at` (1-based) on `map` came just before an
    engine stop in an earlier attempt of this run: the runner lists them in
    -rpavoid as "map:point;..." when it resumes (R791: c2a5d's point 13,
@@ -439,7 +448,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 			bot.same_at = ahead;
 			bot.same_n = 0;
 		}
-		else if( bot.to[0] && bot.at + 6 >= bot.n )
+		else if( Bot_Next( ) && bot.at + 6 >= bot.n )
 		{
 			bot.assists++;
 			bot.total_assists++;
@@ -454,7 +463,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 
 	/* a put-on that stopped the engine before is never made again: on to
 	   the map the route leads to, an assist like any other */
-	if( Bot_Avoided( bot.map, bot.at + 1 ) && bot.to[0] )
+	if( Bot_Avoided( bot.map, bot.at + 1 ) && Bot_Next( ))
 	{
 		bot.assists++;
 		bot.total_assists++;
@@ -502,7 +511,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				VectorSet( at, p->x, p->y, p->z + 37.0f );
 				lift = 0;
 			}
-			else if( bot.at + 1 >= bot.n && bot.to[0] )
+			else if( bot.at + 1 >= bot.n && Bot_Next( ))
 			{
 				/* the route's end (its level change's middle) in something
 				   solid: put back before it, he walks into the same place
@@ -577,7 +586,7 @@ static void Bot_Watch( edict_t *me )
 			bot.map );
 		Cbuf_AddText( "load autosave\n" );
 	}
-	else if( stage == 2 && still > 80.0 && bot.to[0] )
+	else if( stage == 2 && still > 80.0 && Bot_Next( ))
 	{
 		stage = 3;
 		bot.assists++;
@@ -669,7 +678,7 @@ void RP_Bot( void )
 		   player_loadsaved, 2026-12-14): on to the map the route leads
 		   to, an assist like any other; the route's own way round them
 		   is the route's fix */
-		if( ++bot.loads >= 3 && bot.to[0] )
+		if( ++bot.loads >= 3 && Bot_Next( ))
 		{
 			bot.assists++;
 			bot.total_assists++;
@@ -691,6 +700,8 @@ void RP_Bot( void )
 	/* a map entered: its route */
 	if( Q_stricmp( sv.name, bot.map ))
 	{
+		int ways;
+
 		if( bot.map[0] )
 		{
 			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, bot.last_t - bot.t0,
@@ -719,7 +730,32 @@ void RP_Bot( void )
 		Bot_Hold( "forward", &bot.forward, 0 );
 		Bot_Hold( "duck", &bot.ducking, 0 );
 		Bot_Hold( "attack", &bot.attacking, 0 );
-		if( Bot_Way( bot.map, bot.from ) >= 3 && bot.to[0] && Q_stricmp( bot.to, bot.from ))
+		/* the campaign's last map: the game ends here (its ending plays
+		   by itself), and so does the run, its report said */
+		if( !Q_stricmp( bot.to, "(end)" ))
+		{
+			Bot_Say( "rp-bot: the game's end reached: %s, the campaign's last map, after %d maps and %d assists; the run ends\n",
+				bot.map, bot.maps, bot.total_assists );
+			Cbuf_AddText( "quit\n" );
+			bot.to[0] = 0;
+			return;
+		}
+		/* a fourth entry the same way whose route leads straight back where
+		   it came from: no skip breaks it (the skip is the way back), so
+		   the run ends with the two maps named, never goes round them. The
+		   fourth, not the third: a pair where the other map's way on does
+		   differ (run 5's c1a1c and c1a1d) is broken by that map's own
+		   third entry, below, first. */
+		ways = Bot_Way( bot.map, bot.from );
+		if( ways >= 4 && Bot_Next( ) && !Q_stricmp( bot.to, bot.from ))
+		{
+			Bot_Say( "rp-bot: going round: %s and %s lead only to each other (entered a fourth time); the run ends\n",
+				bot.map, bot.from );
+			Cbuf_AddText( "quit\n" );
+			bot.to[0] = 0;
+			return;
+		}
+		if( ways >= 3 && Bot_Next( ) && Q_stricmp( bot.to, bot.from ))
 		{
 			bot.assists++;
 			bot.total_assists++;
@@ -785,7 +821,7 @@ void RP_Bot( void )
 				bot.best_t = now;
 				Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", b->x, b->y, b->z + 37.0f, cl.viewangles[YAW] ));
 			}
-			else if( bot.to[0] )
+			else if( Bot_Next( ))
 			{
 				bot.assists++;
 				bot.total_assists++;
@@ -816,7 +852,7 @@ void RP_Bot( void )
 	   route that loops, a level change that didn't take): a map longer
 	   than 15 minutes of play, or a forced change that left him here 30 s
 	   on, goes on to the map its route leads to, counted and logged */
-	if( bot.to[0] && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
+	if( Bot_Next( ) && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
 	{
 		/* three forced changes in a row that didn't take: the level it
 		   leads to can't be loaded from here, and another try is the
@@ -846,7 +882,7 @@ void RP_Bot( void )
 		   points, run 1 of the whole campaign): the maps' exception files
 		   are to come (7h9), so 10 s, then on to the map it leads to,
 		   counted as an assist */
-		if( bot.to[0] && !bot.forced_t && now - bot.best_t > 10.0 )
+		if( Bot_Next( ) && !bot.forced_t && now - bot.best_t > 10.0 )
 		{
 			bot.forced_t = now; // again in 30 s if it doesn't take
 			bot.assists++;

@@ -66,6 +66,15 @@ const CHAPTERS: &[(&str, &[&str])] = &[
     ("Endgame", &["c5a1"]),
 ];
 
+/// The campaign's last map (its last chapter's): the game ends on it, so
+/// a route there leaves to no level (the 2026-12-15 bot run went back and
+/// forth between it and `c4a3` for six hours, its only changelevel being
+/// the landmark back).
+#[must_use]
+pub fn last_map() -> &'static str {
+    CHAPTERS[CHAPTERS.len() - 1].1[0]
+}
+
 /// A map's chapter, or `None` for a map outside the campaign.
 #[must_use]
 pub fn chapter(map: &str) -> Option<&'static str> {

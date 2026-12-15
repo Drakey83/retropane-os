@@ -2028,6 +2028,18 @@ pub fn is_campaign(name: &str) -> bool {
     b.len() >= 4 && b[0] == b'c' && b[1].is_ascii_digit() && b[2] == b'a' && b[3].is_ascii_digit()
 }
 
+/// Where a visit's route leads, as written: `(end)` on the campaign's
+/// last map, where the game ends and its one changelevel only goes back
+/// (the bot read `c5a1 ... to c4a3` and its skip ahead went back, six
+/// hours round the two maps, 2026-12-15).
+fn leaves_to<'a>(map: &str, v: &'a Visit) -> &'a str {
+    if map.eq_ignore_ascii_case(crate::campaign::last_map()) {
+        "(end)"
+    } else {
+        &v.to
+    }
+}
+
 /// A route as text: the legs' turning points and what is done at each.
 pub fn route_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> String {
     let mut s = String::new();
@@ -2035,7 +2047,7 @@ pub fn route_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> S
         s,
         "map {map} from {} to {}{}",
         v.from.as_deref().unwrap_or("(start)"),
-        v.to,
+        leaves_to(map, v),
         if v.again { " (again)" } else { "" }
     );
     let _ = writeln!(s, "reached {}", r.reached);
@@ -2086,7 +2098,7 @@ pub fn bot_text(map: &str, v: &Visit, nav: &Nav, ents: &[Ent], r: &Route) -> Str
         s,
         "map {map} from {} to {}",
         v.from.as_deref().unwrap_or("(start)"),
-        v.to
+        leaves_to(map, v)
     );
     let _ = writeln!(s, "reached {}", r.reached);
     for leg in &r.legs {
@@ -2633,6 +2645,22 @@ mod tests {
                 ]),
             ],
         }
+    }
+
+    #[test]
+    fn the_campaign_s_last_map_leads_to_the_end_never_back() {
+        // its one changelevel is the landmark back to c4a3: written so, the
+        // bot's skip ahead went back (six hours round the two, 2026-12-15)
+        let v = |map: &str, to: &str| Visit {
+            map: map.into(),
+            from: Some("c4a3".into()),
+            to: to.into(),
+            again: false,
+        };
+        assert_eq!(leaves_to("c5a1", &v("c5a1", "c4a3")), "(end)");
+        assert_eq!(leaves_to("C5A1", &v("C5A1", "c4a3")), "(end)");
+        assert_eq!(leaves_to("c4a3", &v("c4a3", "c5a1")), "c5a1");
+        assert_eq!(crate::campaign::last_map(), "c5a1");
     }
 
     #[test]
