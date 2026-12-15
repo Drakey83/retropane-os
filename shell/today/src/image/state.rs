@@ -55,7 +55,11 @@ pub(super) struct Loop<'a> {
     /// K9: rows drawn ahead since the last "3d list" line.
     pub(super) rows_ahead: u32,
     /// K9: aside frames and copy waits at the last "3d list" line.
-    pub(super) copy_seen: (u32, u32),
+    pub(super) copy_seen: (u32, u32, u32, u32, u32),
+    /// K9: the replay's touch in progress (samples, start ms, first raw).
+    pub(super) replay_stroke: (u32, u64, (u16, u16)),
+    /// K9: whether the shell wanted a frame at the last pass (the trace's 21).
+    pub(super) want_seen: bool,
     /// K9's trace: the engine's job changes (us, job), a ring.
     pub(super) jobs_seen: [(u32, u8); 96],
     pub(super) jobs_seen_n: u32,

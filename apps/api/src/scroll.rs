@@ -281,7 +281,10 @@ impl List {
 
     /// The content is `content` px tall in a window `view_h` tall.
     pub fn fit(&mut self, content: u16, view_h: u16) {
-        self.scroll.set_max(content.saturating_sub(view_h));
+        // the window as [`Self::window`] shows it (whole tiles), so the
+        // list's end still scrolls fully into it
+        let h = whole_tiles(crate::Rect::new(0, 0, 1, view_h)).h;
+        self.scroll.set_max(content.saturating_sub(h));
     }
 
     /// Back to the top, still.
@@ -342,7 +345,7 @@ impl List {
     /// to put back after the rows (`Cmd::Clip { r: outer }`).
     pub fn window(&self, f: &mut crate::Frame, view: crate::Rect) -> crate::Rect {
         let outer = f.clip_now();
-        let r = view.intersect(&outer);
+        let r = whole_tiles(view).intersect(&outer);
         // Content row c is drawn at view.y - offset + c: from the
         // window's own top, offset + (r.y - view.y).
         let offset = self.offset() + i32::from(r.y) - i32::from(view.y);
@@ -357,6 +360,8 @@ impl List {
     /// the caller moves its focus ring with them (R475: every screen by
     /// the D-pad and the stylus alike).
     pub fn reveal(&mut self, r: crate::Rect, view: crate::Rect) -> i32 {
+        // the window as shown (K9: whole tiles)
+        let view = whole_tiles(view);
         let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
         let (y0, y1) = (i32::from(r.y), i32::from(r.y) + i32::from(r.h));
         let d = if y0 < top {
@@ -392,6 +397,22 @@ impl Default for List {
     }
 }
 
+
+/// K9: a list's window cut to end on a whole 16-row tile, so the 3D
+/// compose (whole tiles only) holds all of it. Calendar's 322-row agenda
+/// left a 2-row sliver to the 2D frame, changed every frame, and a frame
+/// with a 2D part goes aside and is copied (the owner's ruling 2026-10-29:
+/// the two shown in one refresh): 29.7 fps on the X51v (os-0037-paging-38,
+/// -39). At most 15 rows less window; [`List::fit`] counts the same rows.
+#[must_use]
+pub const fn whole_tiles(view: crate::Rect) -> crate::Rect {
+    let mut v = view;
+    if v.h > 16 {
+        v.h -= v.h % 16;
+    }
+    v
+}
+
 #[cfg(test)]
 mod list_tests {
     use super::*;
@@ -401,18 +422,19 @@ mod list_tests {
         let mut l = List::new();
         let view = crate::Rect::new(0, 100, 480, 300);
         l.fit(1000, 300);
+        // (the window shown is 288 rows, whole tiles: K9)
         // A row under the window: scrolled up by its overhang.
-        assert_eq!(l.reveal(crate::Rect::new(16, 380, 448, 52), view), 32);
-        assert_eq!(l.offset(), 32);
+        assert_eq!(l.reveal(crate::Rect::new(16, 380, 448, 52), view), 44);
+        assert_eq!(l.offset(), 44);
         // Inside: nothing moves.
         assert_eq!(l.reveal(crate::Rect::new(16, 200, 448, 52), view), 0);
         // Above it: down by as much.
         assert_eq!(l.reveal(crate::Rect::new(16, 80, 448, 52), view), -20);
-        assert_eq!(l.offset(), 12);
+        assert_eq!(l.offset(), 24);
         // Past the end: as far as the content goes.
         assert_eq!(
             l.reveal(crate::Rect::new(16, 1500, 448, 52), view),
-            700 - 12
+            712 - 24
         );
     }
 

@@ -2859,7 +2859,11 @@ mod image {
                 rt::ticks().wrapping_sub(t0) / 13 * 4
             );
         }
-        sys.load_desk = system.desktop == rp_app::system::Desktop::Classic;
+        // A replay starts from the default desktop, as `xtask motion-replay`'s
+        // model does (R800: the card's saved Classic made Today's swipes
+        // taps on its icons, every later step on another screen); one the
+        // replay picks in Settings still loads.
+        sys.load_desk = !REPLAY && system.desktop == rp_app::system::Desktop::Classic;
         // The forecast kept on the card (R155), shown before any answer.
         kept_forecast(shell, card, stream_buf, utc_offset);
 
@@ -3560,7 +3564,9 @@ mod image {
             compose_cpu: (0, 0, 0),
             frame_prepared: false,
             rows_ahead: 0,
-            copy_seen: (0, 0),
+            copy_seen: (0, 0, 0, 0, 0),
+            replay_stroke: (0, 0, (0, 0)),
+            want_seen: false,
             jobs_seen: [(0, 0); 96],
             jobs_seen_n: 0,
             mark_t: 0,
@@ -4102,6 +4108,35 @@ mod image {
                             ls.period.add(read_at.wrapping_sub(last) / 13 * 4);
                         }
                         ls.replay_last = Some(read_at);
+                        // K9: a long stroke said as it ends (its samples,
+                        // its time, the screen it ended on): os-0037-paging-
+                        // 32 to -34's Calendar strokes left no frames counted
+                        if REPLAY_REALTIME {
+                            match st.sample {
+                                Some(s) => {
+                                    if ls.replay_stroke.0 == 0 {
+                                        ls.replay_stroke = (0, now_ms, (s.x, s.y));
+                                    }
+                                    ls.replay_stroke.0 += 1;
+                                }
+                                None if ls.replay_stroke.0 >= 40 => {
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "replay: a stroke of {} samples from raw {:?} in {} ms, ended at {now_ms} ms on {:?} (opening {})",
+                                        ls.replay_stroke.0,
+                                        ls.replay_stroke.2,
+                                        now_ms - ls.replay_stroke.1,
+                                        shell.screen(),
+                                        shell.opening_app()
+                                    );
+                                    if shell.screen() == rp_shell::Screen::Program {
+                                        trace_print(&ls);
+                                    }
+                                    ls.replay_stroke.0 = 0;
+                                }
+                                None => ls.replay_stroke.0 = 0,
+                            }
+                        }
                         replay_touching = st.sample.is_some();
                         let raw = st.sample.map(|s| rp_drv_tsc2046::RawTouch {
                             x: s.x,
@@ -4893,7 +4928,9 @@ mod image {
                 && !ls.frame_prepared
             {
                 ls.check_seen = st.frames;
-                if st.frames % 3 == 0
+                // every frame a replay leaves on the screen (K9: a drag's
+                // last frame, its rows drawn ahead, checked each time)
+                if (REPLAY || st.frames % 3 == 0)
                     && let Some(c) = gfx.check_compose(frame)
                 {
                     ls.checks += 1;

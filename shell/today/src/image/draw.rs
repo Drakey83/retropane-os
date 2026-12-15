@@ -328,6 +328,12 @@ pub(super) fn frame_pass(
         ls.jobs_seen_last = k;
         trace_push(ls, k);
     }
+    // 21: the shell came to want a frame (a pen move it acted on, a tick)
+    let want = shell.needs_frame();
+    if REPLAY_REALTIME && want && !ls.want_seen {
+        trace_push(ls, 21);
+    }
+    ls.want_seen = want;
     // K9: the next frame built while the last one's 3D list renders or is
     // copied, and its rows drawn into the ring meanwhile (each pass, in
     // strips that end before the service next wants polling): Calendar's
@@ -614,7 +620,7 @@ pub(super) fn frame_pass(
             if r.1 > 0 {
                 let _ = write!(
                     RunLog,
-                    "; renders {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us; {} rows drawn ahead; copies {} waited {} times, the last window lines {}-{}",
+                    "; renders {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us; {} rows drawn ahead; copies {} waited {} times, the last window lines {}-{}; behind the scan {}, with 2D {} ({} px; the last {:?})",
                     r.1,
                     r.2 / r.1,
                     r.3,
@@ -627,8 +633,18 @@ pub(super) fn frame_pass(
                     sts.copy_waits.wrapping_sub(ls.copy_seen.1),
                     sts.copy_window.0,
                     sts.copy_window.1,
+                    sts.behind.wrapping_sub(ls.copy_seen.2),
+                    sts.with_2d.0.wrapping_sub(ls.copy_seen.3),
+                    sts.with_2d.1.wrapping_sub(ls.copy_seen.4),
+                    sts.with_2d_last,
                 );
-                ls.copy_seen = (sts.screen1, sts.copy_waits);
+                ls.copy_seen = (
+                    sts.screen1,
+                    sts.copy_waits,
+                    sts.behind,
+                    sts.with_2d.0,
+                    sts.with_2d.1,
+                );
                 ls.rows_ahead = 0;
             }
             let _ = writeln!(RunLog);
@@ -1021,6 +1037,22 @@ fn trace_push(ls: &mut Loop<'static>, k: u8) {
     ls.jobs_seen_n = ls.jobs_seen_n.wrapping_add(1);
 }
 
+/// K9: the job and pass trace's entries kept (oldest first) on one
+/// "trace:" line, ms from the first (see [`burst_log`] for the kinds).
+pub(super) fn trace_print(ls: &Loop<'static>) {
+    let len = ls.jobs_seen.len();
+    let n = (ls.jobs_seen_n as usize).min(len);
+    let start = ls.jobs_seen_n as usize + len - n;
+    let t0 = ls.jobs_seen[start % len].0;
+    let _ = write!(RunLog, "trace:");
+    for j in 0..n {
+        let (t, k) = ls.jobs_seen[(start + j) % len];
+        let ms10 = t.wrapping_sub(t0) / 100;
+        let _ = write!(RunLog, " {k}@{}.{}", ms10 / 10, ms10 % 10);
+    }
+    let _ = writeln!(RunLog);
+}
+
 /// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
 /// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
 /// at its start (the next entry is its end), so a long stall names the
@@ -1071,7 +1103,20 @@ pub(super) fn burst_log(
         // kind: a movement fixed shows its own line on the X51v, never only
         // an absence (Calendar's list drag, os-0037-paging-13 and -18)
         let named = REPLAY_REALTIME && periods >= 4 && kind != "repaint";
-        if n > 1 && (slow || named) {
+        // K9: a long "repaint" (no finger, opening or animation seen) in a
+        // replay said too, with its trace: os-0037-paging-32 and -33's
+        // Calendar strokes drew 30 list frames and no movement line
+        let long_repaint = REPLAY_REALTIME && kind == "repaint" && n >= 8;
+        if long_repaint {
+            let _ = writeln!(
+                RunLog,
+                "movement at {first} ms (repaint): {n} frames in {} ms, {} under the pen, {} pen moves, period median {per_med} us of {periods}; CPU median {cpu_med} us",
+                last - first,
+                ls.burst_down,
+                ls.burst_moves,
+            );
+        }
+        if n > 1 && (slow || named || long_repaint) {
             let c = cost::now();
             let per = |k: usize| u64::from(c[k].wrapping_sub(ls.burst_cost[k]) / 13 * 4 / n.max(1));
             let (_, eng_med, eng_worst) = ls.burst_engine.summary();
@@ -1094,24 +1139,14 @@ pub(super) fn burst_log(
                 reused: ls.burst_reused as u64,
                 idle: ls.burst_idle as u64,
             });
-            if kind == "finger" && REPLAY_REALTIME {
+            if (kind == "finger" || long_repaint) && REPLAY_REALTIME {
                 // K9: the drag's frames step by step (job@ms since the
                 // first kept: 0 idle, 1 2D, 2 flip, 3 armed, 4 3D, 5 aside,
                 // 6 copy, 7 commit, 8 compose, 9 a frame handed in; 11-17
                 // a stretch over 3 ms of the pass, from the entry's time,
                 // ending at checkpoint 1 the poll, 2 radar, 3 the pages,
                 // 4 the planes, 5 the window, 6 the frame, 7 the log)
-                let len = ls.jobs_seen.len();
-                let n = (ls.jobs_seen_n as usize).min(len);
-                let start = ls.jobs_seen_n as usize + len - n;
-                let t0 = ls.jobs_seen[start % len].0;
-                let _ = write!(RunLog, "trace:");
-                for j in 0..n {
-                    let (t, k) = ls.jobs_seen[(start + j) % len];
-                    let ms10 = t.wrapping_sub(t0) / 100;
-                    let _ = write!(RunLog, " {k}@{}.{}", ms10 / 10, ms10 % 10);
-                }
-                let _ = writeln!(RunLog);
+                trace_print(ls);
             }
         }
     }

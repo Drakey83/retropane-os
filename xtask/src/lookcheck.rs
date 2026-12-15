@@ -437,6 +437,15 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
             // a menu one entry longer on the device and opened Notes,
             // os-0037-paging-27)
             if round == "first" && label == "Calendar" {
+                // Calendar opens on its Home board (no list): its Agenda tab
+                // first, the 3D-composed list (os-0037-paging-36: strokes on
+                // Home drew one 2D frame each), and Home's tab after, so the
+                // Back below leaves the app as in every other round
+                let tab = |i: usize| {
+                    let r = rp_app::kit::foot_tab(5, i);
+                    (r.x + r.w / 2, r.y + r.h / 2)
+                };
+                s.record_drag(tab(1), tab(1), 0, 1_500);
                 for k in 0..6 {
                     let (a, b) = if k % 2 == 0 {
                         ((240, 520), (240, 270))
@@ -445,6 +454,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
                     };
                     s.record_drag(a, b, 120, if k == 0 { 1_500 } else { 300 });
                 }
+                s.record_drag(tab(0), tab(0), 0, 1_000);
                 said.push("Calendar's agenda list dragged six times (~5 s)".into());
             }
             s.record_drag(

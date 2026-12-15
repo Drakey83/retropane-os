@@ -1367,7 +1367,13 @@ pub const BUDGETS: &[Budget] = &[
         // ahead (the graphics service's `rows_ahead`, the loop's frame
         // built while the engine works); 2,319,224 B measured on the
         // replay's build.
-        max_load: 2266 * 1024,
+        // 2266 -> 2267 KiB (the same call): the replay variant's stroke
+        // and pass trace (replay builds only); 2,321,200 B measured.
+        // 2267 -> 2269 KiB (the same call): K9's measurement lines (the
+        // 2D part riding each list frame's copy, its rectangles); 2,322,544
+        // B on the replay's build. They go when K9's drag closes, and the
+        // budget back with them.
+        max_load: 2269 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -1891,7 +1891,7 @@ fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
     {
         let mut g = pim.borrow_mut();
         let s = g.as_mut().unwrap();
-        for d in 0..12u32 {
+        for d in 0..12i32 {
             let at = (rp_pim::date::start_of(19_723 + d as i32) + 9 * 60).to_le_bytes();
             s.put(
                 Kind::Appointment,
@@ -2414,4 +2414,51 @@ fn opened_for_settings_it_starts_on_its_settings_page() {
     c.show_settings();
     assert_eq!(c.view, View::Settings);
     assert_eq!(c.softkeys(), ("Back", ""));
+}
+
+/// K9 (os-0037-paging-35: Calendar's drag composed ~6 frames a second,
+/// ~160 ring rows drawn a frame): the agenda's rows keep their content
+/// keys as the list moves, so the 3D compose draws only the rows scrolled
+/// in.
+#[test]
+fn the_agenda_s_rows_keep_their_keys_as_the_list_moves() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for d in 0..12i32 {
+            let at = (date::start_of(19_723 + d) + 15 * 60).to_le_bytes();
+            s.put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, b"Dentist"), (tag::START, &at), (tag::PLACE, b"Main St")],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.show(View::Agenda);
+    let keys = |c: &mut Calendar| {
+        let mut f = Box::new(Frame::new());
+        c.draw(&mut f, &cx);
+        let mut out = vec![0u32; 2 * 900];
+        let (_, off) = rp_draw::changes::content_keys(&f, 0, &mut out).expect("a moving list");
+        (out, off)
+    };
+    let (a, off_a) = keys(&mut c);
+    let v = c.agenda_view;
+    let (x, y0) = (v.x + v.w / 2, v.y + v.h - 20);
+    c.event(Event::PenDown { x, y: y0 }, &cx);
+    for k in 1..=6u16 {
+        c.event(Event::PenMove { x, y: y0 - 6 * k }, &cx);
+    }
+    let (b, off_b) = keys(&mut c);
+    assert!(off_b > off_a, "the list moved ({off_a} -> {off_b})");
+    // rows shown in both frames (content rows off_b .. off_a + h)
+    let (lo, hi) = (off_b as usize, (off_a + i32::from(v.h)) as usize);
+    let changed: std::vec::Vec<usize> =
+        (lo..hi).filter(|&r| a[2 * r..2 * r + 2] != b[2 * r..2 * r + 2]).collect();
+    std::println!("moved {} px; {} of {} rows shown in both changed their key: {:?}", off_b - off_a, changed.len(), hi - lo, &changed[..changed.len().min(12)]);
+    assert!(changed.is_empty());
 }

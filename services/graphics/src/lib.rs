@@ -365,6 +365,12 @@ pub struct Starts {
     /// K9: each wait of an aside frame's copy for its window (a copy
     /// started at the first wait counts one; each window missed one more).
     pub copy_waits: u32,
+    /// K9: frames whose 2D part and scene went aside and were copied
+    /// together (the owner's ruling 2026-10-29), and that 2D part's pixels.
+    pub with_2d: (u32, u32),
+    /// K9: the last such frame's 2D rectangles (the first two) and the
+    /// scene's area.
+    pub with_2d_last: [Rect; 3],
     /// The window (scan lines) the last aside frame's copy waited for.
     pub copy_window: (u16, u16),
     /// The scan line when 2D's changes were last copied into screen 0
@@ -606,6 +612,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 last_render_us: None,
                 render_by_target: [(0, 0); 2],
                 copy_waits: 0,
+                with_2d: (0, 0),
+                with_2d_last: [Rect::new(0, 0, 0, 0); 3],
                 copy_window: (0, 0),
                 last_2d_line: None,
                 two_d_behind: 0,
@@ -973,7 +981,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let band = (u32::from(s.y), u32::from(s.h));
         let area = Rect::new(s.x, s.y, s.w, s.h);
         let top_down = s.r.tile_order().top_down();
-        let opaque = s.r.background().is_some();
+        let opaque = s.r.background().is_some() || self.compose_scene();
         self.planned_slow = 0;
         if self.steady && opaque && self.spike_guard == 0 && top_down {
             if let Some(times) = self.sched.band_steady()
@@ -994,6 +1002,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
         }
         Some(Start::Hold)
+    }
+
+    /// K9: the open scene is the moving list's compose (R414), whose every
+    /// tile holds the backdrop object: opaque as a scene with a background
+    /// colour is (no tile shows what lies under the scene).
+    fn compose_scene(&self) -> bool {
+        let mine = self.three_d.as_deref().and_then(|t| t.compose.client);
+        self.open()
+            .is_some_and(|s| mine.is_some_and(|c| c.0 == s.owner))
     }
 
     /// The window a copy of `rects` (in order) may start in on the
@@ -2210,6 +2227,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     // the scan could lead the render.
                     let mut rects = [Rect::default(); MAX_DIRTY + 1];
                     let k = copy_rects(&mut rects, area, &drawn[..n]);
+                    // K9: frames whose 2D part rode the scene's copy, and
+                    // the pixels that 2D part held
+                    self.starts.with_2d.0 += 1;
+                    self.starts.with_2d_last = [
+                        drawn[..n].first().copied().unwrap_or_default(),
+                        drawn[..n].get(1).copied().unwrap_or_default(),
+                        area,
+                    ];
+                    self.starts.with_2d.1 = self.starts.with_2d.1.saturating_add(
+                        drawn[..n]
+                            .iter()
+                            .map(|r| u32::from(r.w) * u32::from(r.h))
+                            .sum(),
+                    );
                     if let Some((from, to)) = self.copy_window(&rects[..k]) {
                         // Screen 1's area holds 2D's fresh layer where 2D
                         // drew under it: the scene draws those tiles again.
@@ -2423,7 +2454,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 // the scene again before anything is shown from screen 1.
                 let put_off = self.steady
                     && shown == Step::Shown
-                    && self.open().is_some_and(|s| s.r.background().is_some());
+                    && (self.open().is_some_and(|s| s.r.background().is_some())
+                        || self.compose_scene());
                 if put_off {
                     // Alike frames over an opaque background: the next one
                     // draws the area whole on screen 0 again; screen 1

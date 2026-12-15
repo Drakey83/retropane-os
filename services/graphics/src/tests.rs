@@ -893,8 +893,10 @@ fn the_service_stays_small() {
     // 1,112 since 2026-12-06: a steady scene's plan and its put-off carry
     // (R571), 16 bytes. 1,128 since 2026-12-15: the renders' time by
     // target, on the die and in SDRAM (K9's measure), 16 bytes.
-    // 1,136 since 2026-12-15 (later): K9's copy waits and their window.
-    assert!(size <= 1136, "{size} bytes");
+    // 1,144 since 2026-12-15 (later): K9's copy waits and their window,
+    // the frames whose 2D part rode the scene's copy (1,168 with the last
+    // one's rectangles).
+    assert!(size <= 1168, "{size} bytes");
 }
 
 #[test]
@@ -3238,8 +3240,11 @@ mod moving {
                 }
             }
         }
+        let st = ahead.g.starts();
         std::println!(
-            "{early} rows drawn ahead; {own_rows} at the frames' own composes, {turn_rows} in turn"
+            "{early} rows drawn ahead; {own_rows} at the frames' own composes, {turn_rows} in turn; {} behind the scan, {} aside",
+            st.behind,
+            st.screen1
         );
         assert!(early > 0, "no row drawn ahead");
         assert!(own_rows < turn_rows, "{own_rows} vs {turn_rows}");

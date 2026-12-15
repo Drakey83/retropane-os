@@ -1150,7 +1150,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     pub fn rows_ahead<C: r3d::Clock>(&mut self, frame: &Frame, clock: &mut C) -> u32 {
         let done = match self.job {
             crate::Job::Copy { .. } => true,
-            crate::Job::Aside { .. } | crate::Job::ThreeD => false,
+            crate::Job::Aside { .. } => false,
+            // K9: never beside a render chasing the scan on the shown
+            // screen: the CPU's drawing shares SDRAM with the render, and
+            // one outrun render (os-0037-paging-41: 41 ms against a 19.5
+            // ms mean) sends the frames after it aside, a refresh more each
+            crate::Job::ThreeD => return 0,
             _ => return 0,
         };
         let Ok((win, offset, area)) = eligible(frame) else {
@@ -1397,6 +1402,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 t.compose.layout = layout;
             }
         }
+        // K9: a moving list's frames are alike (the same layers, the rows
+        // moved): the steady rule plans them (5/4 of the last render, never
+        // under the slowest recent x 11/10) where the spike rule's twice
+        // the last sent every one aside and copied (os-0037-paging-37:
+        // 13-16 ms renders, a 24.5 ms band, every frame aside, ~34 ms a
+        // frame, 29.5 fps); one that outruns its plan sends the next ones
+        // back to the spike rule for a while (`spike_guard`).
+        self.steady = true;
         let ring = self.ring_texture(c)?;
         let back = self.back_texture(c, false, floor, area)?;
         let lit = match lit_at {
