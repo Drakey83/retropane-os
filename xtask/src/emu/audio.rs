@@ -1779,7 +1779,9 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         .and_then(|r| r.split(' ').next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    if !load.contains("Some(Read(") && read < music.len() {
+    // (with the shell's threads only: without them nothing reads in the
+    // loop's sleeps by design, a program's file read whole at its open)
+    if thread && !load.contains("Some(Read(") && read < music.len() {
         return Err(format!(
             "{name}: the program's file wasn't read whole during play: {load} ({})",
             keep.display()

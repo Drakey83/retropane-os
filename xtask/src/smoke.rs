@@ -96,6 +96,39 @@ pub fn grade(log: &str) -> Vec<Check> {
             "the sound test began but never said \"done\"",
         )),
     }
+    // M1's proof (docs/design/multitasking.md "Steps"): through the song
+    // (the loop held 2 s, an app's file read mid-song) the speaker's ring
+    // never lapped (a lapped look is a gap heard)
+    // (logs before the count was said have nothing to check)
+    if let Some((_, _, l)) = played.filter(|p| p.2.contains(" looks after its ring had lapped")) {
+        let lapped = l
+            .split(" looks after its ring had lapped")
+            .next()
+            .and_then(|h| h.rsplit(' ').next())
+            .and_then(|n| n.parse::<u32>().ok());
+        out.push(check(
+            "the speaker's ring never lapped (M1)",
+            lapped == Some(0),
+            l.to_string(),
+        ));
+    }
+    // M4 (R765): the app's file read off the card during play, whole
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.starts_with("sound test: the program's file during play: "))
+    {
+        let read = l
+            .split("during play: ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0);
+        out.push(check(
+            "an app's file read during play (M4)",
+            read > 0 && (l.contains("Some(Read(") || l.ends_with("None") && read >= 4096),
+            l.to_string(),
+        ));
+    }
     // nothing crashed: the lines rp_image's crash path writes (a fault, a
     // panic, a failed setup, the backtrace that ends every crash report),
     // not any line naming a crash (the load's size table lists rp-crash)
@@ -150,6 +183,39 @@ mod tests {
     #[test]
     fn a_clean_run_passes_every_check() {
         assert!(grade(GOOD).iter().all(|c| c.pass));
+    }
+
+    #[test]
+    fn m1_s_lapped_ring_and_m4_s_unread_file_fail() {
+        let now = GOOD.replace(
+            "0 ms behind at most\n",
+            "0 ms behind at most, 0 frames skipped; the speaker's longest gap between looks 2002800 us, 0 looks after its ring had lapped, 20 parts\nsound test: the program's file during play: 187904 bytes read, Some(Read(187904))\n",
+        );
+        assert!(
+            grade(&now).iter().all(|c| c.pass),
+            "{:?}",
+            grade(&now)
+                .iter()
+                .filter(|c| !c.pass)
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        );
+        let bad = now.replace("0 looks after", "3 looks after").replace(
+            "187904 bytes read, Some(Read(187904))",
+            "0 bytes read, None",
+        );
+        let failed: Vec<&str> = grade(&bad)
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                "the speaker's ring never lapped (M1)",
+                "an app's file read during play (M4)"
+            ]
+        );
     }
 
     #[test]

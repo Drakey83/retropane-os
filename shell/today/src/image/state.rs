@@ -97,7 +97,7 @@ pub(super) struct Loop<'a> {
     pub(super) reveal_done: u32,
     pub(super) reveal_staged: u32,
     pub(super) reveal_split: (u32, u32),
-    pub(super) reveal_eng: [u32; 7],
+    pub(super) reveal_eng: [u32; 8],
     pub(super) reveal_cpu: (u32, u32, u32),
     pub(super) opens: u32,
     pub(super) movements_quiet: u32,

@@ -1176,7 +1176,11 @@ mod image {
         let _ = writeln!(
             RunLog,
             "sd: reads by DMA {}",
-            if dma_ok { "on (self-test passed)" } else { "off (the self-test failed or no channel)" }
+            if dma_ok {
+                "on (self-test passed)"
+            } else {
+                "off (the self-test failed or no channel)"
+            }
         );
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
@@ -2942,7 +2946,7 @@ mod image {
         // (R777) the 2D renderer's work over the Reveal's frames: engine
         // us, waits us, rectangles, pixels copied, blended, converted, and
         // the frames counted
-        let reveal_eng = [0u32; 7];
+        let reveal_eng = [0u32; 8];
         let reveal_cpu = (0u32, 0u32, 0u32);
         let opens = 0u32;
         // Movements not given a line of their own (smooth, or a tap's two

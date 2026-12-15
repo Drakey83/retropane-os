@@ -694,7 +694,16 @@ pub(super) fn frame_pass(
         ls.queueing.add(us);
         ls.last_frame_us = us;
         let s = gfx.two_d().last;
-        if ls.revealing {
+        // (a pass whose frame went by a commit or the 3D path leaves the
+        // 2D renderer's last frame as it was: counted once, not again
+        // each pass; os-0037's "389,000 px copied" a frame summed the
+        // landing's whole-screen frame over many passes)
+        let fresh = s.engine_us
+            ^ s.px_copy.rotate_left(7)
+            ^ s.queue_us.rotate_left(13)
+            ^ s.px_convert.rotate_left(19);
+        if ls.revealing && fresh != ls.reveal_eng[7] {
+            ls.reveal_eng[7] = fresh;
             for (k, v) in [
                 s.engine_us,
                 s.wait_us,

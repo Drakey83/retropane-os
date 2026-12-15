@@ -1178,9 +1178,8 @@ type StartCard = fn(CardHost) -> Result<SwapSd, (&'static str, CardHost)>;
 /// card reads (K9) and is frozen while a game runs, its reads done (each
 /// waits for its transfer's end).
 fn sd_channel() -> Option<Dma> {
-    rt::take_dma(dma_map::SD).or_else(|| {
-        KERNEL.with(|k| k.ram.as_mut().and_then(|r| r.lend_dma(dma_map::SD)))
-    })
+    rt::take_dma(dma_map::SD)
+        .or_else(|| KERNEL.with(|k| k.ram.as_mut().and_then(|r| r.lend_dma(dma_map::SD))))
 }
 
 /// `step` with the swap card: the controller lent from the frozen shell
