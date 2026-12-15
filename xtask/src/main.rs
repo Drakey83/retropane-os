@@ -55,6 +55,7 @@ mod sdkit;
 mod serve;
 mod settings_place_mockups;
 mod size;
+mod smoke;
 mod spot;
 mod stacks;
 mod switcher_mockups;
@@ -423,6 +424,9 @@ commands:
             dark from the pixels the display shows (also part of emu-today)
   look-replay  makes the look check's tap recordings from the shell's
             layout (target/look-check-taps.txt for the X51v, -emu.txt)
+  smoke-grade <log>  K14: an unattended X51v run's card log graded, each
+            failure ever found (dropped log bytes, the speaker's ring
+            refused, the sound test, a crash) a PASS or FAIL line
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -677,6 +681,7 @@ fn main() -> ExitCode {
         | "look-replay"
         | "capture-check"
         | "look-judge"
+        | "smoke-grade"
         | "emu-today-look"
         | "ui-preview"
         | "motion-cost"
@@ -1388,6 +1393,7 @@ fn run_step(step: &str) -> Result {
         }
         "capture-check" => capture::check(&workspace_root()),
         "look-judge" => lookcheck::judge_file(&args().nth(2).unwrap_or_default()),
+        "smoke-grade" => smoke::run(&args().nth(2).unwrap_or_default()),
         "emu-today-look" => cross().and_then(|()| emu::today_look(&workspace_root())),
         "emu-crash" => cross().and_then(|()| emu::boot_loader_crash(&workspace_root())),
         "emu-probe" => cross().and_then(|()| emu::boot_probe(&workspace_root())),
