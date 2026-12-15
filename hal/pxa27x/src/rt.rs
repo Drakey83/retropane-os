@@ -3164,7 +3164,9 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
         loop {
             // SAFETY: IRQs are masked (exclusive access to DISPATCH).
             let signalled = unsafe { (*core::ptr::addr_of!(DISPATCH)).any_signalled() };
-            if signalled || ready() || tick_count() != start {
+            // its deadline reached ends it too: the alarm's tick can be
+            // lost (`sleep_over`, kit os-0035's hang)
+            if crate::elapsed::sleep_over(signalled, ready(), tick_count() != start, at, ticks()) {
                 break;
             }
             // Idle with IRQs masked: a pending one ends it; then it is taken.

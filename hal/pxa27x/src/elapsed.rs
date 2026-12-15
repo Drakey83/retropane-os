@@ -19,6 +19,24 @@ pub const TICK_HZ: u32 = 3_250_000;
 /// milliseconds (2^32 ticks at 3.25 MHz).
 pub const WRAP_MS: u64 = (1u64 << 32) * 1000 / TICK_HZ as u64;
 
+/// Whether a sleep until OS-timer value `at` is over at `now`: a signal,
+/// the caller's own condition, the alarm's tick, or `at` itself reached.
+///
+/// The last is what the alarm's tick stands for, read off the counter: a
+/// tick can be lost. `rt::set_alarm` (the scheduler arming a thread's
+/// deadline while the loop sleeps) clears the timer's match flag before
+/// re-arming, so a match of the sleeper's deadline pending behind masked
+/// interrupts was cleared with it, and the deadline, passed, was armed for
+/// no more. Waiting for the tick then waited forever: the sleeper napped,
+/// each nap a wait for a passed deadline that returned at once, the CPU
+/// circling through `set_alarm` with IRQs masked, no thread checking in
+/// (kit os-0035's motion run on the X51v, 2026-12-15: `FAULT RunLimit` in
+/// `set_alarm`, the carousel just opened).
+#[must_use]
+pub const fn sleep_over(signalled: bool, ready: bool, ticked: bool, at: u32, now: u32) -> bool {
+    signalled || ready || ticked || at.wrapping_sub(now) as i32 <= 0
+}
+
 /// Time since a start, past any number of timer wraps.
 ///
 /// Counts whole milliseconds plus a remainder of ticks, with only 32-bit
@@ -60,6 +78,21 @@ impl Elapsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleep_ends_at_its_deadline_without_the_alarms_tick() {
+        // os-0035: the tick lost, the deadline passed: over all the same
+        assert!(sleep_over(false, false, false, 1000, 1000));
+        assert!(sleep_over(false, false, false, 1000, 1001));
+        // before it, only a signal, the condition or the tick ends it
+        assert!(!sleep_over(false, false, false, 1000, 999));
+        assert!(sleep_over(true, false, false, 1000, 0));
+        assert!(sleep_over(false, true, false, 1000, 0));
+        assert!(sleep_over(false, false, true, 1000, 0));
+        // across the counter's wrap, both ways
+        assert!(!sleep_over(false, false, false, 5, u32::MAX - 5));
+        assert!(sleep_over(false, false, false, u32::MAX - 5, 5));
+    }
 
     #[test]
     fn the_wrap_is_22_minutes() {
