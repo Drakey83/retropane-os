@@ -1603,6 +1603,7 @@ pub(super) fn plane_pass(
                     ls.revealing = true;
                     ls.reveal_t0 = now_ms;
                     ls.reveal_c0 = gfx.commits().done;
+                    ls.reveal_started = false;
                     (ls.reveal_n, ls.reveal_last, ls.reveal_cpu) = (0, 0, (0, 0, 0));
                     (ls.reveal_staged, ls.reveal_split, ls.reveal_eng) = (0, (0, 0), [0; 8]);
                     ls.reveal_done = ls.reveal_c0;

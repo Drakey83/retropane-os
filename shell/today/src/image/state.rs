@@ -91,6 +91,8 @@ pub(super) struct Loop<'a> {
     pub(super) revealing: bool,
     pub(super) reveal_t0: u64,
     pub(super) reveal_c0: u32,
+    /// K9: the Reveal's clock started again from its first frame shown
+    pub(super) reveal_started: bool,
     pub(super) reveal_gaps: [u32; 32],
     pub(super) reveal_n: usize,
     pub(super) reveal_last: u32,

@@ -581,6 +581,19 @@ pub(super) fn frame_pass(
         // changes are owed: marking the whole screen made each Reveal step
         // after the second a 307,200-pixel frame (~13 ms of engine, three
         // refreshes a step).
+        // K9 (os-0037-paging-9 on the X51v: two Reveals of 2 commits,
+        // their first frame 512 ms, the backdrop and the page made in it
+        // after an app had borrowed Today's pictures): the Reveal's clock
+        // starts when its first frame is drawn (the shell's own rule,
+        // `restart_entrance`), so it glides from the card whatever making
+        // the app's first frame took.
+        if ls.revealing && !ls.reveal_started && commit.is_some() && drew.is_ok() {
+            ls.reveal_started = true;
+            let ms = super::player::music_ms();
+            if ms.wrapping_sub(now_ms as u32) > 25 {
+                shell.restart_entrance(ms);
+            }
+        }
         if matches!(drew, Err(rp_graphics::Error::Busy)) {
             for &r in frame.dirty() {
                 shell.redraw(r);

@@ -9882,3 +9882,32 @@ fn a_reveal_with_steps_piled_up_draws_its_edges_not_its_window() {
     }
     assert!(frames > 5, "the Reveal ran {frames} frames");
 }
+
+#[test]
+fn reveal_restarted_at_its_first_frame_glides_from_the_card() {
+    // K9 (os-0037-paging-9 on the X51v): a first frame that took 512 ms
+    // (the app's backdrop and page made in it) left the Reveal 2 commits,
+    // its time all spent. Started again where that frame was drawn, it
+    // glides from the card as if the frame had been instant.
+    let mut s = shell(false);
+    s.use_planes(true);
+    s.tick(1000);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    s.tick(1000);
+    drawn(&mut s);
+    s.restart_entrance(1512);
+    s.tick(1529);
+    let r = s.reveal_window().expect("still revealing");
+    assert!(r.y + r.h <= HERO.y + HERO.h + 8, "from the card: {r:?}");
+    let mut steps = 0;
+    for k in 1..60u32 {
+        s.tick(1529 + k * 17);
+        if s.reveal_window().is_none() {
+            break;
+        }
+        steps += 1;
+    }
+    assert!(steps > 20, "a whole glide after the restart: {steps}");
+    assert_eq!(s.reveal_window(), None);
+}

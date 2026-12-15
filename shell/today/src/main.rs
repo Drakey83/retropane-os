@@ -2972,6 +2972,7 @@ mod image {
         // its start (ms, commits), and the openings so far.
         let revealing = false;
         let (reveal_t0, reveal_c0) = (0u64, 0u32);
+        let reveal_started = false;
         // (R777) the Reveal's glide graded on its own frames: the periods
         // between its commits (us), the last commit's ticks, and its
         // frames' CPU (sum, count, worst). Its burst ran on into the
@@ -3583,6 +3584,7 @@ mod image {
             revealing,
             reveal_t0,
             reveal_c0,
+            reveal_started,
             reveal_gaps,
             reveal_n,
             reveal_last,
