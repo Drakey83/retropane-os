@@ -61,3 +61,77 @@ pub fn today_look(root: &Path) -> Result<(), String> {
     eprintln!("    today look OK (log {})", kept.display());
     Ok(())
 }
+
+/// `cargo xtask emu-today-motion`: R777's motion replay (the X51v's
+/// unattended drags, `motion-replay`'s recording) with the paging test's
+/// small store (K10), run in the emulator to the loader. Its point is the
+/// run coming back: an X51v run that hangs keeps its log on the card until
+/// the owner resets it (os-0037-paging-3, 2026-12-15); here the log comes
+/// back either way (the loader's, or the monitor's last lines). Passes when
+/// the image returns cleanly; the log is kept for `motion` and
+/// `smoke-grade`.
+pub fn today_motion_replay(root: &Path) -> Result<(), String> {
+    let out = crate::lookcheck::MOTION_RECORDING;
+    crate::lookcheck::motion_recording(root, None, out)?;
+    let envs = [
+        ("RP_TODAY_REPLAY", "1"),
+        ("RP_TODAY_REPLAY_FILE", out),
+        ("RP_TODAY_REPLAY_GAP_MS", "12000"),
+        ("RP_TODAY_PAGING_TEST", "1"),
+    ];
+    let bin = variant_image_envs(root, "rp-today", &envs)?;
+    let loader = emu_dir(root)?.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // the apps' card (the eight programs, the icon pack, the clock) with
+    // room for the frozen pictures' 16 MiB swap file: the replay opens
+    // every program, and the paging test's card tier is used
+    let (disk, _) = super::apps::card(&crate::arm_release(root), 64 << 20)?;
+    let sd = scratch(root, "today-motion-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=1"],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: None,
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(2400),
+        },
+    );
+    let kept = scratch(root, "today-motion-log.txt")?;
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = std::fs::write(&kept, &e);
+            return Err(format!(
+                "today motion: {} (kept in {})",
+                &e[e.len().saturating_sub(4000)..],
+                kept.display()
+            ));
+        }
+    };
+    let _ = std::fs::write(&kept, &output);
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or_else(|| {
+            format!(
+                "today motion: never came back to the loader (kept in {})",
+                kept.display()
+            )
+        })?;
+    if crashed(log) || log.contains("did not return") {
+        return Err(format!(
+            "today motion: didn't return cleanly (kept in {})",
+            kept.display()
+        ));
+    }
+    eprintln!("    today motion OK (log {})", kept.display());
+    Ok(())
+}

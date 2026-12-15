@@ -422,6 +422,8 @@ commands:
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
+  emu-today-motion  R777's motion replay with the paging test's small
+            store (K10) in the emulator: the run must come back to the loader
   look-replay  makes the look check's tap recordings from the shell's
             layout (target/look-check-taps.txt for the X51v, -emu.txt)
   smoke-grade <log>  K14: an unattended X51v run's card log graded, each
@@ -683,6 +685,7 @@ fn main() -> ExitCode {
         | "look-judge"
         | "smoke-grade"
         | "emu-today-look"
+        | "emu-today-motion"
         | "ui-preview"
         | "motion-cost"
         | "emu-crash"
@@ -1395,6 +1398,7 @@ fn run_step(step: &str) -> Result {
         "look-judge" => lookcheck::judge_file(&args().nth(2).unwrap_or_default()),
         "smoke-grade" => smoke::run(&args().nth(2).unwrap_or_default()),
         "emu-today-look" => cross().and_then(|()| emu::today_look(&workspace_root())),
+        "emu-today-motion" => cross().and_then(|()| emu::today_motion_replay(&workspace_root())),
         "emu-crash" => cross().and_then(|()| emu::boot_loader_crash(&workspace_root())),
         "emu-probe" => cross().and_then(|()| emu::boot_probe(&workspace_root())),
         "emu-cf" => cross().and_then(|()| emu::boot_loader_cf_alone(&workspace_root())),
