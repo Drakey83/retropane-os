@@ -5154,7 +5154,18 @@ mod image {
                     .as_ref()
                     .is_some_and(|(_, r)| r.end().is_none())
             {
-                WAIT_SEEN.with(|w| *w = wait_ms);
+                // (the wait, and in its upper bits why: pen pending, a
+                // frame shown, a fade, the engine, a commit, the network,
+                // the radar, a movement)
+                let why = u32::from(pen::pending() > 0)
+                    | u32::from(showing.is_some()) << 1
+                    | u32::from(fading) << 2
+                    | u32::from(gfx.busy()) << 3
+                    | u32::from(gfx.commit_pending()) << 4
+                    | u32::from(net_busy) << 5
+                    | u32::from(radar_job.is_some()) << 6
+                    | u32::from(shell.animating()) << 7;
+                WAIT_SEEN.with(|w| *w = wait_ms | why << 16);
             }
             let mut wait_ticks = wait_ms * TICKS_MS;
             // The frame in flight's own time, if sooner (R115: woken at its
