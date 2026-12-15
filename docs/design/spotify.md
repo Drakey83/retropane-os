@@ -1,11 +1,11 @@
-# Spotify on RetroPane: the routes (R786)
+# Spotify on RetroPane (R786)
 
 The owner, 2026-12-14: Spotify on the X51v from his Premium account.
 What is built: Spotify's official Soloist player runs on his PC, started
 and managed by LegacySync; LegacySync streams Soloist's sound through the
 Tailscale tunnel to the X51v, at home and away, where it plays in the core
 Music app with Spotify's library (playlists, albums, liked songs, search)
-in Music's pages through the Web API (route C below, the hub's step H3 in
+in Music's pages through the Web API (the hub's step H3 in
 [legacysync-hub.md](legacysync-hub.md)). Out of scope by the owner's
 rule: librespot, reverse-engineered protocols, credential extraction,
 redistributing Spotify's binaries. Researched 2026-12-14; sources at the
@@ -33,178 +33,103 @@ end.
   `https://i.scdn.co/...` URLs in four sizes. **It has no
   authentication, authorization, TLS or Origin checks**, and Spotify says
   to keep it on 127.0.0.1.
-- **What Windows Mobile did:** Windows Mobile 5's Bluetooth on the X51v is
-  a source only (stereo headphones); no Pocket PC was ever a sink. There
-  is no vendor way to copy here.
-- **Our Bluetooth stack today** (`services/bt`, `services/bt-x51v`,
-  `services/sbc`):
-  - Has: HCI over the BTUART (921,600 baud, HCILL sleep), L2CAP, SDP client
-    and server (the allowed profiles' records only, ADR-0033 R11), legacy
-    PIN pairing and bonds, Class of Device, AVDTP **as the source**
-    (discover, agree SBC, open, start, a sink starting it), A2DP's media
-    path **as the source** (RTP packing, BBR-style rate control from the
-    radio's completed packets), AVRCP **as the target** (a headset's
-    buttons) and as an absolute-volume controller, Wi-Fi coexistence
-    (TI's Soft Gemini plus the Wi-Fi channel given to AFH), OBEX (Object
-    Push and File Transfer servers), and an SBC **encoder** (6.2% of the
-    CPU at 44.1 kHz, measured to the A50).
-  - Missing for either route: AVDTP's sink side (a sink stream endpoint
-    answering discover, capabilities and configuration, and taking the
-    phone's start), the media path's receive side (RTP read, a jitter
-    buffer, the two clocks' drift), an **SBC decoder**, the SDP records
-    of an Audio Sink and an AVRCP controller, AVRCP **as the controller**
-    (pass-through Play, Pause, Next, Previous sent; AVRCP 1.3's
-    GetElementAttributes and RegisterNotification for the song, its
-    status and its changes; AVRCP 1.6's cover art over BIP, an OBEX
-    client), a discoverable "speaker" mode (Class of Device Audio,
-    loudspeaker; inquiry scan on while pairing).
-- **The BRF6150's limits:** Bluetooth 1.2, basic rate only (no EDR, no
-  LE, no Secure Simple Pairing: a phone pairs with a PIN). Basic rate DH5
-  carries 630-700 kbps on most hardware; the link to the owner's A50
-  measured 198-231 kbps (that headset time-shares its radio with its base;
-  docs/hw/bluetooth.md). A phone sending to a basic-rate sink uses SBC at
-  about 229-328 kbps (Android caps a non-EDR sink at 229), which fits.
-  The ACL buffers are 6 of 339 bytes. Wi-Fi shares 2.4 GHz: Soft Gemini
-  plus the AFH host map already keep the hops off Wi-Fi's channel.
+- **Spotify's Web API** gives the library and search that Soloist's
+  WebSocket lacks: the owner's Premium allows a personal Web API app
+  (Development Mode since 2026-02-11: the Premium owner, up to 5 users, a
+  smaller set of endpoints).
 
-## The routes compared (rule 0)
+## How it works
 
-| | What others do | Ours | Why ours wins |
-|---|---|---|---|
-| **A. Phone to X51v (A2DP sink + AVRCP controller)** | Car stereos and speakers: SBC only, a fixed 200-300 ms buffer, the song's title if the phone sends it, buttons pass-through | The sink in the OS loop's state machine (as our source is), a jitter buffer sized from the link's measured jitter, not a fixed 300 ms; the clocks' drift taken out by a sample added or dropped at the quietest point of a block (no resampler, ADR-0032's no rate conversion kept); SBC decoded in fixed point beside our encoder (the same tested filter, the subband synthesis instead of analysis); AVRCP 1.3's song and status, 1.6's cover through our OBEX; AAC offered too where the phone prefers it (iPhones do; our AAC decoder is already proven against FFmpeg) | Every service the phone has, official apps only, nothing to break when a service changes; better than a car stereo on the same 1.2 radio: less delay, the cover, AAC's quality from an iPhone |
-| **B. Soloist on a companion, the X51v the remote, its sound over A2DP** | Soloist's own DIY examples: a Python script on the Pi beside it, the WebSocket on 127.0.0.1 | The PC side of our dock relay (`rp-legacysync`, already running on the owner's PC) connects to Soloist on 127.0.0.1 and carries its events and commands to the X51v over the relay's own session (USB when docked, Wi-Fi otherwise), never opening Soloist's port to the network; the relay fetches the covers (HTTPS on the PC) and sends them as small JPEGs, so the X51v needs no TLS for this; on a Pi, the same bridge as a small program of ours. The sound: Soloist plays to the system's output, set to the X51v as a Bluetooth speaker (the PC's Bluetooth or the Pi's own; PipeWire's `--pipewire-device` on Linux) | The full Spotify library, queue, shuffle and covers on the X51v with no phone; the unauthenticated port stays private; the same sink as A, so B costs only the bridge and the screens |
-| **C. Soloist's sound streamed from the PC over the hub (the owner's choice, 2026-12-14)** | Network audio (RTP, AirPlay-like) | LegacySync captures Soloist's sound alone and streams it, AAC (SBC fallback), through the Tailscale tunnel, at home and away | Works anywhere with Wi-Fi, no phone and no Bluetooth: built as the hub's step H3 ([legacysync-hub.md](legacysync-hub.md)) |
-| D. Spotify Web API remote only | Remote-control apps | Not built first | The sound plays elsewhere, not on the X51v; B gives the same control with the sound here |
-
-**Built: C** (the owner, 2026-12-14: "i just want to be able to tunnel and
-seemlessly listen to spotify when i am at a hotspot"; A and B, the
-Bluetooth routes, are not to be built: "i dont want this built"). Routes A
-and B stay below as the evaluation's record. Of their work, the SBC
-decoder and the receive path (`rp-bt`'s `sink::Receiver`) serve C's
-stream too; AVDTP's sink side is built and kept, unused.
-
-## Route A, in full
-
-- **A2DP sink:** a sink stream endpoint (SBC: 44.1 and 48 kHz, every
-  channel mode, 16 blocks, 8 subbands, both allocations, bitpool 2-53;
-  AAC as a second endpoint once measured). 48 kHz: played by the WM8750 at
-  48 kHz if its clock tree allows (docs/hw/audio.md), else refused in the
-  capabilities so the phone sends 44.1 (most phones default to 44.1).
-- **The media path:** RTP read with its sequence numbers (a gap is counted
-  and filled with silence, never stalls), frames into a ring of SBC frames
-  (not PCM: 4 to 10 times smaller), decoded just ahead of the sound thread.
-  The buffer's target depth starts at 120 ms and follows the measured
-  arrival jitter (the 99th percentile over the last 10 s, plus a margin),
-  between 60 and 300 ms.
-- **The two clocks:** the phone's 44.1 kHz and the WM8750's drift tens of
-  ppm apart (a few samples a second). The buffer's depth is the error; one
-  sample is added or dropped per block at its quietest point while the
-  depth is off target. Measured on the device (R-new below).
-- **SBC decoder** (`services/sbc`): fixed point, the encoder's filter
-  reused, bit-exact against FFmpeg's decoder on `tools/sbc`'s streams,
-  then the synthesis in iWMMXt where it pays (R636's measurement shared).
-  Decoding is lighter than encoding: under the encoder's 6.2%.
-- **AVRCP controller:** pass-through Play, Pause, Next, Previous, sent from
-  Music's keys, the hardware buttons and the volume sheet; absolute volume
-  as the target (the phone's volume slider moves ours); AVRCP 1.3's title,
-  artist, album, track number and length, play status and position, the
-  changes by notification; AVRCP 1.6's cover through BIP's image thumbnail
-  (200 x 200 JPEG, our JPEG decoder into a picture slot) where the phone
-  offers it (Android does since version 10; iPhones send the song, and
-  covers only on newer iOS: measured, not assumed).
-- **Pairing:** Settings > Bluetooth > "Use as a speaker": discoverable for
-  two minutes, Class of Device Audio/loudspeaker, PIN pairing (the phone
-  asks for the PIN the X51v shows); the bond kept, the phone reconnecting
-  on its own afterwards.
-
-## Route B, in full
-
-- **The bridge:** the relay on the PC (or our program on a Pi) starts
-  Soloist with `--ws 127.0.0.1:0`, reads `ws.addr` and `ws.port`, keeps one
-  WebSocket, and maps its events to small binary messages for the X51v
-  (strings cut to what the screens show, the queue's first 20, covers
-  fetched once per album at 200 px and cached). Commands go back the other
-  way, checked against the last `available_actions`.
-- **Browsing and search (Spotify's Web API):** Soloist's API plays a URI
-  but has no library, search or playlists. The owner's Premium allows a
-  personal Web API app (Development Mode since 2026-02-11: Premium owner,
-  up to 5 users, a smaller set of endpoints); the bridge holds its OAuth
-  token on the PC (signed in once in the PC's browser, never on the X51v,
-  never stored in the repo) and answers the X51v's asks: the library's
-  playlists, albums, liked songs, recently played, and search, each item
-  with its URI, which Soloist then plays. The X51v sees only short lists
-  and small covers.
+- **On the PC (LegacySync):** LegacySync starts Soloist with `--ws
+  127.0.0.1:0`, reads `ws.addr` and `ws.port`, and keeps one WebSocket to
+  it, never opened to the network. It takes Soloist's sound alone
+  (Windows' per-process loopback capture, never the PC's other sound),
+  encodes it as AAC-LC with Windows' own encoder (`stream::aac`, built:
+  96 to 192 kbit/s, chosen from the link's measured rate and changed on
+  the fly), and sends each frame with a sequence number and its first
+  sample's time. Soloist's events become small binary messages (strings cut
+  to what the screens show, the queue's first 20, covers fetched once per
+  album at 200 px and sent as small JPEGs); the X51v's commands go back,
+  checked against Soloist's last `available_actions`. Browsing and search
+  go through the Web API app, its OAuth token kept on the PC (signed in
+  once in the PC's browser; never on the X51v, never in the repo): the
+  library's playlists, albums, liked songs, recently played and search,
+  each item with its URI for Soloist to play.
+- **The tunnel:** the stream and the control go through Tailscale, at home
+  and away alike (the owner: "Its only going to steam though a tailscale
+  tunnel, not through bt"): Tailscale's Funnel to LegacySync's one port
+  (legacysync-hub.md's way A), TLS on the X51v (R642), LegacySync's own
+  partnership-keyed session inside it.
 - **On the X51v:** Spotify is a source in the core Music app (the owner,
   2026-12-14), not an app of its own: Music's library pages list Spotify's
   playlists, albums, liked songs and search beside the card's music, and
   its Now page plays either: cover, title, artist, album, position
   interpolated from `position_sync`, the queue, shuffle and repeat,
-  volume. When Soloist is logged out, Now says to sign it in on the PC
+  volume. The sound: the stream's frames into `rp-bt`'s `sink::Receiver`
+  (built: the jitter buffer that grows at an underrun and shrinks after a
+  clean minute, lost packets as silence of their length, the PC's and the
+  X51v's clocks matched by a resampler under a PI loop), decoded by
+  `lib/aac`. When Soloist is logged out, Now says to sign it in on the PC
   once.
-- **The sound:** the companion's output set to the X51v (Route A's sink);
-  docked, the control goes over USB and Wi-Fi can stay off.
+
+## Rule 0
+
+| | What others do | Ours | Why ours wins |
+|---|---|---|---|
+| The sound | Remote Desktop and casting send PCM (1.4 Mbit/s) or a fixed rate | AAC-LC from Windows' own encoder, 96 to 192 kbit/s from the measured link | A hotspot carries it; nothing installed on the PC |
+| The buffer | A fixed 200-500 ms, PCM | Compressed frames, the depth the link needs (60-500 ms), the clocks matched continuously | Less delay on a good link, no dropouts on a bad one, a quarter of the memory |
+| Control | A remote app beside the player | Spotify inside Music, the card's music and Spotify's in one library | One place for all the owner's music |
 
 ## Costs
 
-| | Route A | Route B (on top of A) |
-|---|---|---|
-| CPU | SBC decode under 6.2% (to measure); AAC more (to measure) | JSON is parsed on the PC; the X51v reads small binary messages: negligible |
-| RAM | jitter ring of SBC frames: 300 ms at 328 kbps is 12 KB; decoder state about 1 KB; cover 200 x 200 in a picture slot (80 KB, the pool's) | queue and strings: 4 KB; covers in picture slots |
-| Latency | 60-300 ms sound delay (the jitter target); AVRCP commands tens of ms | commands over the relay: tens of ms docked, more on Wi-Fi (measured) |
-| Battery | Wi-Fi off: the radio receiving plus the speaker. Measured against local playback | Wi-Fi on for control unless docked: the ACX100's cost (measured) |
-| rp-today size | sink, receive path and SBC decoder: about 10-16 KB of code, built for size. rp-today has about 6 KB left in its budget (2,279,524 of 2,285,568 B): the budget step goes with the measured size, recorded in the commit (the budget rule) | the client in the Music program (its own slot, not rp-today) |
+| | |
+|---|---|
+| Network | 96 to 192 kbit/s of sound plus small control messages |
+| CPU | AAC-LC decode on the PXA270 (to measure on the device) and the resampler's few multiplies a sample |
+| RAM | the receive path's 24 KB ring and the AAC decoder's arena; covers in picture slots |
+| Latency | the jitter depth (60-500 ms) plus the link's; commands in a round trip |
+| Battery | Wi-Fi on while streaming: the ACX100's cost, measured against local playback |
 
 ## Where it lives
 
-- **The shell (resident):** the sink session, the receive path, the SBC
-  decoder and the AVRCP controller, beside the Bluetooth source already
-  there. The sound must keep playing in any program, as the radio does.
-- **The Music program (its own slot):** the screens (the phone's or
-  Spotify's Now, the queue, the controls) and the bridge's client.
-- **Settings:** "Use as a speaker" and the paired phones.
-- **No pack.** The PC side is the relay's (`pc/legacysync`).
+- **The shell (resident):** the receive path and the AAC decode, so the
+  sound keeps playing in any program, as the radio does.
+- **The Music program (its own slot):** the screens and the client of
+  LegacySync's Spotify channel.
+- **LegacySync on the PC:** Soloist, the capture, the encoder, the Web API.
 
 ## Failure modes and reconnects
 
-- The phone walks out of range: the buffer plays out, then Now says
-  "Paused: the phone is out of range"; the X51v pages the bonded phone
-  every 5 s for a minute, then every 30 s, with no user step.
-- A call on the phone: the phone suspends the stream; Now says "Paused on
-  the phone" and resumes when the phone starts it again.
-- A gap in the packets: silence for the gap, counted in the log.
-- The phone sends a setting the sink can't play: refused in the
-  capabilities, never accepted and dropped.
-- Soloist restarts (a new port) or logs out: the bridge rereads the port
+- The hotspot drops: the buffer plays out, then Now says "Reconnecting";
+  the session comes back on its own and the stream resumes, the buffer a
+  step deeper.
+- The link slows: LegacySync steps the bit rate down (192, 160, 128, 96)
+  before the buffer runs dry, and back up after.
+- The PC sleeps or LegacySync stops: Now says so; nothing on the X51v waits
+  forever.
+- Soloist restarts (a new port) or logs out: LegacySync rereads the port
   files; Now shows the state; commands wait for `auth_state` logged in.
-- The relay or Wi-Fi drops: Now keeps the last state, greyed, and the
-  sound (over Bluetooth) is not affected.
 
 ## Device tests (each with its measurement)
 
-1. Pair the owner's phone, stream 10 minutes at 5% volume: underruns,
-   packet gaps, the jitter target's range, decode CPU %, the clocks'
-   drift in ppm.
-2. The same with Wi-Fi on and busy (the weather fetching): underruns with
-   coexistence on against off.
-3. Walk away and back: time to pause, time to resume after return.
-4. AVRCP: each command's round trip in ms; the song's details on screen
-   within a second of a track change; cover shown or not (which phone).
-5. Battery: mA over 30 minutes, against the same song played from the
-   card.
-6. Route B: command round trip docked and on Wi-Fi; Now correct after the
-   relay reconnects; cover time.
+1. Ten minutes on the owner's home Wi-Fi through Tailscale at 5% volume:
+   underruns, lost packets, the depth's range, the clocks' drift in ppm,
+   AAC decode CPU %.
+2. The same on a phone hotspot: the bit rates chosen, underruns.
+3. The hotspot switched off and on: time to "Reconnecting", time to sound.
+4. Commands' round trips; Now correct after a reconnect; cover time.
+5. Battery: mA over 30 minutes against the same song from the card.
 
 ## The first slice
 
-C's: the hub's step H3 ([legacysync-hub.md](legacysync-hub.md)): the PC's
-AAC stream encoder (built: LegacySync's `stream::aac`), Soloist's sound
-captured per process, the stream on the hub's session, the X51v's receive
-path playing it in Music, Spotify's library in Music's pages through the
-Web API.
+The hub's step H3 ([legacysync-hub.md](legacysync-hub.md)): the PC's AAC
+stream encoder (built: LegacySync's `stream::aac`), Soloist's sound
+captured per process, the stream through the Tailscale tunnel, the X51v's
+receive path (built) playing it in Music, Spotify's library in Music's
+pages through the Web API.
 
 ## Sources
 
 - [Spotify Soloist overview](https://developer.spotify.com/documentation/soloist), [its GitHub README](https://github.com/spotify/soloist), [the launch post](https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist)
 - [Soloist WebSocket API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api), [Soloist command line](https://developer.spotify.com/personal/documentation/soloist/reference/command-line)
-- [Spotify Developer Terms](https://developer.spotify.com/personal/documentation/terms)
-- Our stack: `services/bt/src/{avdtp,a2dp,avrcp,coex,sdp,obex}.rs`, `services/sbc`, docs/hw/bluetooth.md
+- Ours: `pc/legacysync/src/stream/aac.rs`, `services/bt/src/sink.rs`, `lib/aac`, legacysync-hub.md
