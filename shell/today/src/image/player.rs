@@ -739,6 +739,9 @@ pub(super) fn storage_job(
 static AHEAD_SEEN: rt::Global<[u32; 4]> = rt::Global::new([0; 4]);
 /// (M4's sound test) the loop's wait at the last pass a read waited
 pub(super) static WAIT_SEEN: rt::Global<u32> = rt::Global::new(0);
+/// (M4's sound test) the passes a read waited, by the engine's job (0
+/// idle), and [9] those whose wait was over 1 ms
+pub(super) static WAIT_JOBS: rt::Global<[u32; 10]> = rt::Global::new([0; 10]);
 
 static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
     rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
@@ -1230,6 +1233,12 @@ pub(super) fn sound_test(
             let st = sound::STATS.with(|s| *s);
             let sc = crate::storage::counts();
             let a = AHEAD_SEEN.with(|s| *s);
+            let wj = WAIT_JOBS.with(|w| *w);
+            let _ = writeln!(
+                RunLog,
+                "sound test: the passes the read waited, by the engine's job: idle {}, 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {}; {} waited over 1 ms",
+                wj[0], wj[1], wj[2], wj[3], wj[4], wj[5], wj[6], wj[7], wj[8], wj[9]
+            );
             let _ = writeln!(
                 RunLog,
                 "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep (the most left {} us), wait {} ms (why {:#010b}, the engine's job {})",

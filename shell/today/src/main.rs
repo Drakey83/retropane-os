@@ -5167,6 +5167,11 @@ mod image {
                     | u32::from(shell.animating()) << 7
                     | u32::from(gfx.job_kind()) << 8;
                 WAIT_SEEN.with(|w| *w = wait_ms | why << 16);
+                let j = usize::from(gfx.job_kind()).min(8);
+                WAIT_JOBS.with(|w| w[j] = w[j].wrapping_add(1));
+                if wait_ms > 1 {
+                    WAIT_JOBS.with(|w| w[9] = w[9].wrapping_add(1));
+                }
             }
             let mut wait_ticks = wait_ms * TICKS_MS;
             // The frame in flight's own time, if sooner (R115: woken at its
