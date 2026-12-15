@@ -2399,6 +2399,13 @@ pub struct Pace {
     lead: u32,
     start: u32,
     sent: u64,
+    /// How far behind (ms) it was when it last started its count again,
+    /// until [`Self::take_stall_ms`] says so once: a stall past a second
+    /// must still be counted (the restart had read as 0 ms behind, so the
+    /// headset check's 2 s hold never showed, 2026-12-15). Kept apart from
+    /// [`Self::behind_ms`], which steers the radio's bitpool: a loop away
+    /// is not the air full, and must not lower the sound's quality.
+    dropped_ms: u32,
 }
 
 impl Pace {
@@ -2411,6 +2418,7 @@ impl Pace {
             lead,
             start: now,
             sent: 0,
+            dropped_ms: 0,
         }
     }
 
@@ -2422,6 +2430,9 @@ impl Pace {
         let due = ms * u64::from(self.rate) / 1000 + u64::from(self.lead);
         let owed = due.saturating_sub(self.sent);
         if owed > u64::from(self.rate + self.lead) {
+            let ms =
+                owed.saturating_sub(u64::from(self.lead)) / u64::from((self.rate / 1000).max(1));
+            self.dropped_ms = self.dropped_ms.max(u32::try_from(ms).unwrap_or(u32::MAX));
             self.start = now;
             self.sent = 0;
             return self.lead;
@@ -2441,6 +2452,12 @@ impl Pace {
         let owed = self.owed(now);
         owed.saturating_sub(self.lead) / (self.rate / 1000).max(1)
     }
+
+    /// The longest stall (ms behind its lead) the count started again
+    /// after since the last ask, 0 if none.
+    pub fn take_stall_ms(&mut self) -> u32 {
+        core::mem::take(&mut self.dropped_ms)
+    }
 }
 
 #[cfg(test)]
@@ -2448,6 +2465,29 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// A stall past a second (the count started again from then) still
+    /// reads as how far it fell behind its lead (100 ms here) once, then
+    /// the stream is on time again.
+    #[test]
+    fn a_stall_past_a_second_reads_as_its_length_once() {
+        let mut p = Pace::new(44_100, 4_410, 0);
+        let n = p.owed(0);
+        p.sent(n);
+        assert_eq!(p.behind_ms(500), 400);
+        assert_eq!(p.take_stall_ms(), 0);
+        assert_eq!(p.behind_ms(2_000), 0);
+        assert_eq!(p.take_stall_ms(), 1_904);
+        assert_eq!(p.take_stall_ms(), 0);
+        let mut q = Pace::new(44_100, 4_410, 0);
+        let n = q.owed(0);
+        q.sent(n);
+        let n = q.owed(2_000);
+        assert_eq!(n, 4_410);
+        q.sent(n);
+        assert_eq!(q.behind_ms(2_001), 0);
+        assert_eq!(q.take_stall_ms(), 1_904);
+    }
 
     /// A player on the heap: several held by value in one test's frame,
     /// with their copies as they returned, outgrew the test thread's stack
@@ -2486,6 +2526,8 @@ mod tests {
         p.sent(4410);
         assert_eq!(p.owed(3010), 441);
         assert_eq!(p.behind_ms(3010), 0);
+        // (the three seconds away counted apart, once)
+        assert_eq!(p.take_stall_ms(), 2_906);
         // 210 ms gone, 100 ms of sound sent: 110 ms with nothing to play
         assert_eq!(p.behind_ms(3210), 110);
     }

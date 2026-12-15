@@ -1661,14 +1661,17 @@ pub(super) fn music_pass_in(
             break;
         }
     }
+    let behind = pace.behind_ms(now);
+    let stall = pace.take_stall_ms();
     if m.song.is_some() {
         m.pace = Some(pace);
     }
-    let behind = pace.behind_ms(now);
     let full = owed >= 128 && !b.svc.can_play();
     b.svc.music_pass(now, full, behind);
     m.full += u32::from(full);
-    m.behind_max = m.behind_max.max(behind);
+    // (a stall past a second counted too: the pace starts again after
+    // one and reads on time, which had hidden the headset check's hold)
+    m.behind_max = m.behind_max.max(behind).max(stall);
     // Every 10 s: the song's counts so far (R753: a run that ends
     // mid-song still says how it played).
     if now.wrapping_sub(m.logged) >= 10_000 {
