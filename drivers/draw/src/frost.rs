@@ -402,8 +402,13 @@ pub fn light_packed(y: usize, words: &mut [u32], s: Streaks) {
     let (base, b) = (y * 11 / 20, BAYER[y & 3]);
     for (i, w) in words.iter_mut().enumerate().take(W / 2) {
         let x = 2 * i;
-        let lo = lit_at(s.share(base + x), b[x & 3], *w as u16);
-        let hi = lit_at(s.share(base + x + 1), b[(x + 1) & 3], (*w >> 16) as u16);
+        let (j, k) = (s.share(base + x), s.share(base + x + 1));
+        if j | k == 0 {
+            // (between two streaks: as it is)
+            continue;
+        }
+        let lo = lit_at(j, b[x & 3], *w as u16);
+        let hi = lit_at(k, b[(x + 1) & 3], (*w >> 16) as u16);
         *w = u32::from(lo) | u32::from(hi) << 16;
     }
 }

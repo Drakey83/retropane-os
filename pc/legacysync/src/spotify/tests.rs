@@ -1,6 +1,6 @@
 use super::auth::{base64url, came_back, challenge, percent, sign_in_url, token_of};
 use super::json::Json;
-use super::library::{Find, List, Row, lines, mine};
+use super::library::{Find, List, Row, added, last_page, lines, mine};
 
 #[test]
 fn json_reads_what_spotify_sends_and_refuses_the_rest() {
@@ -56,7 +56,23 @@ fn the_sign_in_is_pkces() {
     );
     assert!(u.contains("state=ST") && u.contains("code_challenge=CH"));
     // it never asks to change the library or the playlists
-    assert!(!u.contains("library-modify") && !u.contains("playlist-modify"));
+    // the rights asked for, all of them: the library read, the player, and a
+    // song kept (2026-12-16); no name, address, follow or picture right
+    let asked: Vec<&str> = super::auth::SCOPES.split(' ').collect();
+    assert_eq!(
+        asked,
+        [
+            "playlist-read-private",
+            "playlist-read-collaborative",
+            "user-library-read",
+            "user-read-recently-played",
+            "user-read-playback-state",
+            "user-modify-playback-state",
+            "user-library-modify",
+            "playlist-modify-private",
+            "playlist-modify-public",
+        ]
+    );
 }
 
 #[test]
@@ -143,6 +159,51 @@ fn only_lists_we_know_are_asked_for() {
         List::Playlist("x".into()).path(50),
         "/v1/playlists/x/items?limit=50&offset=50"
     );
+}
+
+#[test]
+fn a_song_is_kept_where_it_was_asked_to_be_and_nowhere_else() {
+    let u = "spotify:track:4iV5W9";
+    let (how, path, body, list) = added(u, "spotify:playlist:aB1").unwrap();
+    assert_eq!((how, path.as_str()), ("POST", "/v1/playlists/aB1/items"));
+    assert_eq!(body, r#"{"uris":["spotify:track:4iV5W9"]}"#);
+    assert_eq!(list, List::Playlist("aB1".into()));
+    let (how, path, body, list) = added(u, "liked").unwrap();
+    assert_eq!(
+        (how, path.as_str()),
+        ("PUT", "/v1/me/library?uris=spotify%3Atrack%3A4iV5W9")
+    );
+    assert!(body.is_empty() && list == List::Songs);
+    for (u, to) in [
+        ("spotify:album:a", "liked"),
+        ("spotify:track:a\",\"b", "liked"),
+        ("spotify:track:", "liked"),
+        (u, "spotify:album:a"),
+        (u, "spotify:playlist:../me"),
+        (u, ""),
+    ] {
+        assert!(added(u, to).is_none(), "{u} {to}");
+    }
+    for (n, from) in [(0, 0), (1, 0), (50, 0), (51, 50), (100, 50), (101, 100)] {
+        assert_eq!(last_page(n), from, "{n}");
+    }
+}
+
+#[test]
+fn what_plays_next_and_the_owners_own_playlists_are_lists() {
+    let j = r#"{"currently_playing":{"uri":"spotify:track:0","name":"Now"},"queue":[{"uri":"spotify:track:1","name":"One","duration_ms":5},{"uri":"spotify:track:2","name":"Two"}]}"#;
+    let j = Json::parse(j).unwrap();
+    let (r, n) = List::Queue.rows(&j);
+    let names: Vec<&str> = r.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!((names, n), (vec!["One", "Two"], 2));
+    assert_eq!(List::Queue.next(&j, 0), None);
+    assert_eq!(List::asked("l=queue&from=0"), Some((List::Queue, 0)));
+    let j = r#"{"total":60,"items":[{"uri":"spotify:playlist:a","name":"Mine","items":{"total":3}},{"uri":"spotify:playlist:b","name":"Theirs"}]}"#;
+    let j = Json::parse(j).unwrap();
+    let (r, _) = List::Mine.rows(&j);
+    assert_eq!((r.len(), r[0].name.as_str()), (1, "Mine"));
+    // (on by what Spotify sent, the one left out too)
+    assert_eq!(List::Mine.next(&j, 0), Some(2));
 }
 
 #[test]

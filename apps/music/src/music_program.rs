@@ -291,6 +291,16 @@ impl Program for MusicApp {
     /// connection keeps one answer), before the rest of the card's.
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.lib.hub_busy = self.cloud.asking();
+        // what Spotify plays next, where it is in view: read as the song
+        // changes
+        let near = match self.lib.m.detail {
+            None => self.tab() == Some(Tab::Now),
+            Some(crate::music_app::Detail::Cloud) => self.cloud.list == crate::cloud::List::Queue,
+            _ => false,
+        };
+        if near && !self.lib.m.hub_song.is_empty() && self.cloud.there() {
+            self.cloud.queue(self.lib.m.hub_song.get());
+        }
         // the rows' covers: the page shown's alone, and after everything
         // else the connection is wanted for
         let rows = self.lib.m.detail == Some(crate::music_app::Detail::Cloud)

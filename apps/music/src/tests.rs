@@ -1950,6 +1950,20 @@ impl Pc {
                     self.plays = u.split(' ').next().unwrap().into();
                 }
                 let t = match q {
+                    "page l=queue&from=0" => {
+                        "T\t2\t0\t\nS\tspotify:track:q1\tNext up\tBand\tNight Drive\t61000\t\n\
+                         S\tspotify:track:q2\tAfter it\tBand\tNight Drive\t62000\t\n"
+                    }
+                    "page l=mine&from=0" => {
+                        "T\t1\t0\t\nP\tspotify:playlist:m\tRoad trip\tMe\t\t51\t\n"
+                    }
+                    "add spotify:track:q2 spotify:playlist:m" => {
+                        "T\t52\t50\t\nS\tspotify:track:z\tOld\tBand\t\t61000\t\n\
+                         S\tspotify:track:q2\tAfter it\tBand\t\t62000\t\n"
+                    }
+                    "add spotify:track:q2 liked" => {
+                        "T\t9\t0\t\nS\tspotify:track:q2\tAfter it\tBand\t\t62000\t\n"
+                    }
                     "page l=albums&from=0" => {
                         "T\t1\t0\nA\tspotify:album:aB1\tNight Drive\tBand\t\t2\t\n"
                     }
@@ -2090,6 +2104,12 @@ fn spotifys_lists_open_and_its_songs_play_on_the_deck() {
         t.contains(&b"Spotify on your PC picks the next song".to_vec()),
         "{t:?}"
     );
+    // its next two once they are read
+    pc.run(&mut p, &mut ms, 10);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in ["Next up", "After it", "1:02", "ON SPOTIFY  >"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
     assert!(!t.iter().any(|w| w.starts_with(b"256")), "{t:?}");
     p.lib.m.want = Some(Want::Next);
     pc.run(&mut p, &mut ms, 1);
@@ -2170,6 +2190,80 @@ fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
         p.lib.m.sleeve_of.iter().all(|&n| n == u8::MAX),
         "another page's covers are given back"
     );
+}
+
+/// What Spotify plays next (K12): Now Playing's heading opens all of it; a
+/// song of it held is put in the queue, in a playlist chosen from the
+/// owner's own, in the liked songs; Back is to where it was held; read once
+/// a song, and again after one was added.
+#[test]
+fn spotifys_queue_is_up_next_and_a_held_song_is_kept() {
+    use crate::cloud::{List, Load};
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc {
+        plays: "spotify:track:s1".into(),
+        ..Pc::default()
+    };
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    p.view().app_tab(Tab::Now);
+    draw_in(&mut p, &ctx(ms));
+    pc.run(&mut p, &mut ms, 60);
+    let reads = |pc: &Pc| pc.asked.iter().filter(|a| a.contains("l=queue")).count();
+    assert_eq!((p.cloud.list, p.cloud.load), (List::Queue, Load::Ready));
+    assert_eq!(reads(&pc), 1, "once a song: {:?}", pc.asked);
+    let at = |p: &mut MusicApp, t: Target, ms: u32| {
+        draw_in(p, &ctx(ms));
+        p.spot(Spot::Music(t)).unwrap_or_else(|| panic!("{t:?}"))
+    };
+    let r = at(&mut p, Target::UpNext, ms);
+    tap(&mut p, r.x + 20, r.y + 10);
+    assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Cloud));
+    pc.run(&mut p, &mut ms, 10);
+    assert_eq!(reads(&pc), 1, "what Now Playing read is it");
+    // held: its menu, the stylus lifted, then the key pressed
+    let pick = |p: &mut MusicApp, pc: &mut Pc, k: usize, ms: &mut u32| {
+        let r = at(p, Target::Cloud(1), *ms);
+        let (x, y) = (r.x + 20, r.y + 10);
+        p.event(Event::PenDown { x, y }, &ctx(*ms));
+        pc.run(p, ms, 14);
+        assert!(p.lib.m.menu.is_open(), "the hold opened its menu");
+        p.event(Event::PenUp { x, y }, &ctx(*ms));
+        let t = texts(&draw_in(p, &ctx(*ms)));
+        assert!(t.contains(&b"Add to a playlist".to_vec()), "{t:?}");
+        for _ in 0..k {
+            p.event(Event::Key(Key::Down), &ctx(*ms));
+        }
+        p.event(Event::Key(Key::Enter), &ctx(*ms));
+        assert!(!p.lib.m.menu.is_open());
+    };
+    pick(&mut p, &mut pc, 1, &mut ms);
+    pc.run(&mut p, &mut ms, 20);
+    let n = |pc: &Pc, w: &str| pc.asked.iter().filter(|a| *a == w).count();
+    assert_eq!(n(&pc, "CARDHUB ask queue spotify:track:q2"), 1);
+    assert_eq!(reads(&pc), 2, "read again with it");
+    // a playlist of his
+    pick(&mut p, &mut pc, 3, &mut ms);
+    assert_eq!(p.cloud.list, List::Mine);
+    pc.run(&mut p, &mut ms, 10);
+    let r = at(&mut p, Target::Cloud(0), ms);
+    tap(&mut p, r.x + 20, r.y + 10);
+    pc.run(&mut p, &mut ms, 20);
+    let add = "CARDHUB ask add spotify:track:q2 spotify:playlist:m";
+    assert_eq!((n(&pc, add), p.cloud.load), (1, Load::Ready));
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in ["Road trip", "After it", "Earlier in the list"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // Back: what plays next, where the song was held
+    p.event(Event::Key(Key::SoftLeft), &ctx(ms));
+    assert_eq!(p.cloud.list, List::Queue);
+    pc.run(&mut p, &mut ms, 10);
+    pick(&mut p, &mut pc, 2, &mut ms);
+    pc.run(&mut p, &mut ms, 10);
+    assert_eq!(n(&pc, "CARDHUB ask add spotify:track:q2 liked"), 1);
+    assert_eq!((p.cloud.list, p.cloud.page.len()), (List::Songs, 1));
+    assert_eq!(n(&pc, add), 1, "never added twice");
 }
 
 /// The D-pad reaches Spotify's rows, and a page that failed says why and is
