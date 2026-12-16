@@ -145,6 +145,67 @@ pub mod event {
     /// (`rp_audio::chime::Chime`): 3 bytes where the speaker's samples
     /// would be 60 KB a chime, and no tap on the device's sound.
     pub const SOUND: u8 = 19;
+    /// The task switcher's cards as set for the 3D core (R479): the look (1
+    /// light), then each quad in order ([`crate::cards`]), the pictures
+    /// named by [`FACE`], [`FACE_HELD`] and [`FACE_GONE`] under
+    /// [`crate::cards::FACE_AT`] and the app's number.
+    pub const CARDS: u8 = 20;
+}
+
+/// The task switcher's frames in a recording ([`event::CARDS`], R479): the
+/// quads the image set, to the sixteenth of a pixel, so the replay draws
+/// those and knows no rule of the switcher's: 11 bytes a card a frame.
+pub mod cards {
+    /// App `n`'s picture is face `FACE_AT + n` (the ring's cards are the
+    /// faces below).
+    pub const FACE_AT: u8 = 32;
+    /// Apps with a picture at most.
+    pub const APPS: usize = 16;
+    /// A quad's bytes.
+    pub const QUAD: usize = 11;
+    /// A frame's at most: the look, every app's card and the glow.
+    pub const MAX: usize = 1 + (APPS + 1) * QUAD;
+
+    /// One quad: an upright rectangle showing a picture.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Quad {
+        /// The app whose picture it shows; `None`: the focus glow.
+        pub app: Option<u8>,
+        /// How solid it is and its light (a grey), 255 full.
+        pub alpha: u8,
+        /// See `alpha`.
+        pub lit: u8,
+        /// Left, top, right, bottom, in the 3D area's sixteenths of a pixel.
+        pub at: [i16; 4],
+    }
+
+    impl Quad {
+        /// Its bytes.
+        #[must_use]
+        pub fn bytes(&self) -> [u8; QUAD] {
+            let mut b = [0; QUAD];
+            b[0] = self.app.unwrap_or(u8::MAX);
+            (b[1], b[2]) = (self.alpha, self.lit);
+            for (to, v) in b[3..]
+                .iter_mut()
+                .zip(self.at.map(i16::to_le_bytes).as_flattened())
+            {
+                *to = *v;
+            }
+            b
+        }
+
+        /// It from its bytes.
+        #[must_use]
+        pub fn read(b: &[u8; QUAD]) -> Self {
+            Self {
+                app: (b[0] != u8::MAX).then_some(b[0]),
+                alpha: b[1],
+                lit: b[2],
+                at: core::array::from_fn(|k| i16::from_le_bytes([b[3 + 2 * k], b[4 + 2 * k]])),
+            }
+        }
+    }
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20

@@ -34,12 +34,81 @@ pub(super) struct Cards {
     worst: u32,
     sum: u32,
     last: Option<u32>,
+    /// What a screen recording is told, taken each pass.
+    pub(super) notes: CardNotes,
+    /// Pictures the recorder still reads out (a bit an app): a new one goes
+    /// beside, the old kept in `retired` until read.
+    pub(super) owed: u32,
+    pub(super) retired: [Option<Handle>; WARM],
 }
+
+/// The cards' changes since the last pass: pictures taken from the shown
+/// screen, from the kept one, or gone (a bit an app, the last change
+/// counts), and the frame set ([`rp_capture::event::CARDS`]'s bytes).
+#[derive(Clone, Copy)]
+pub(super) struct CardNotes {
+    pub(super) shown: u32,
+    pub(super) kept: u32,
+    pub(super) gone: u32,
+    pub(super) frame: [u8; rp_capture::cards::MAX],
+    /// The frame's bytes; 0: none set.
+    pub(super) n: u8,
+}
+
+impl Default for CardNotes {
+    fn default() -> Self {
+        Self {
+            shown: 0,
+            kept: 0,
+            gone: 0,
+            frame: [0; rp_capture::cards::MAX],
+            n: 0,
+        }
+    }
+}
+
+impl CardNotes {
+    /// App `n`'s picture changed to `how` (one of the bit sets).
+    fn changed(&mut self, n: usize, how: fn(&mut Self) -> &mut u32) {
+        let b = 1u32 << n;
+        for m in [&mut self.shown, &mut self.kept, &mut self.gone] {
+            *m &= !b;
+        }
+        *how(self) |= b;
+    }
+}
+
+impl CardNotes {
+    /// Quad `q` of the frame being set: app `app`'s card, or the glow.
+    fn tell(&mut self, app: Option<u8>, q: &rp_graphics::Quad, tint: u32) {
+        let at = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let (a, b) = (q.corners[0], q.corners[2]);
+        let n = usize::from(self.n);
+        if let Some(to) = self.frame.get_mut(n..n + rp_capture::cards::QUAD) {
+            let q = rp_capture::cards::Quad {
+                app,
+                alpha: (tint >> 24) as u8,
+                lit: tint as u8,
+                at: [at(a.x), at(a.y), at(b.x), at(b.y)],
+            };
+            to.copy_from_slice(&q.bytes());
+            self.n += rp_capture::cards::QUAD as u8;
+        }
+    }
+}
+
+const _: () = assert!(WARM == rp_capture::cards::APPS);
 
 impl Cards {
     /// The 2700G's memory is new (back from a game): nothing is held.
     pub(super) fn forget(&mut self) {
         *self = Self::default();
+        self.notes.gone = u32::MAX;
+    }
+
+    /// App `n`'s picture.
+    pub(super) fn picture(&self, n: usize) -> Option<Handle> {
+        self.pics.get(n).copied().flatten()
     }
 
     /// The look or the glass changed: every picture is of the old one.
@@ -71,7 +140,14 @@ impl Ring {
             if !open.apps().contains(&(n as u8))
                 && let Some(h) = h.take()
             {
-                let _ = gfx.free(self.c, h);
+                self.apps.notes.changed(n, |m| &mut m.gone);
+                // (one a recording still reads out is freed when read)
+                let old = &mut self.apps.retired[n];
+                if self.apps.owed & 1 << n != 0 && old.is_none() {
+                    *old = Some(h);
+                } else {
+                    let _ = gfx.free(self.c, h);
+                }
             }
         }
         let k = usize::from(was);
@@ -109,6 +185,10 @@ impl Ring {
     ) -> bool {
         let t0 = rt::ticks();
         let k = usize::from(was);
+        if self.apps.owed & 1 << k != 0 && self.apps.retired[k].is_none() {
+            self.apps.retired[k] = self.apps.pics[k].take();
+            self.apps.owed &= !(1 << k);
+        }
         let pic = self.apps.pics[k].or_else(|| {
             gfx.picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
                 .ok()
@@ -135,12 +215,21 @@ impl Ring {
                 let bit = 1 << (was & 31);
                 self.apps.stale &= !bit;
                 self.apps.failed &= !bit;
+                self.apps.notes.changed(
+                    k,
+                    if matches!(from, rp_graphics::Shot::Shown) {
+                        |m| &mut m.shown
+                    } else {
+                        |m| &mut m.kept
+                    },
+                );
                 true
             }
             Err(e) => {
                 let _ = writeln!(RunLog, "switcher: app {was}'s picture refused ({e:?})");
                 // half made, never shown
                 self.apps.pics[k] = None;
+                self.apps.notes.changed(k, |m| &mut m.gone);
                 let _ = gfx.free(self.c, pic);
                 false
             }
@@ -207,6 +296,9 @@ impl Ring {
             return false;
         }
         let mut slot = 0;
+        let mut told = CardNotes::default();
+        told.frame[0] = u8::from(self.light);
+        told.n = 1;
         for c in cards.iter().flatten() {
             // the glow under the card it is round
             if c.focus
@@ -214,6 +306,7 @@ impl Ring {
                 && let Some(h) = self.halo
             {
                 let q = quad(c, rp_ring::HALO_SCALE, h, (1.0, 1.0), 0xFFFF_FFFF);
+                told.tell(None, &q, 0xFFFF_FFFF);
                 let _ = gfx.set(self.c, slot, Some(&q));
                 slot += 1;
             }
@@ -225,7 +318,9 @@ impl Ring {
                 None => (self.plain[n % rp_ring::PAGES], (1.0, 1.0)),
             };
             if let Some(h) = pic {
-                let _ = gfx.set(self.c, slot, Some(&quad(c, 1.0, h, part, c.tint())));
+                let q = quad(c, 1.0, h, part, c.tint());
+                told.tell(Some(c.app), &q, c.tint());
+                let _ = gfx.set(self.c, slot, Some(&q));
                 slot += 1;
             }
         }
@@ -233,6 +328,7 @@ impl Ring {
             let _ = gfx.set(self.c, s, None);
         }
         let a = &mut self.apps;
+        (a.notes.frame, a.notes.n) = (told.frame, told.n);
         a.drawn = (cards, glow);
         let t = rt::ticks();
         if let Some(l) = a.last.replace(t) {
@@ -256,13 +352,13 @@ fn quad(c: &Card, grow: f32, tex: Handle, part: (f32, f32), tint: u32) -> rp_gra
     let clear = tint >> 24 != 0xFF || grow > 1.0;
     rp_graphics::Quad {
         corners: at.map(|(x, y)| rp_mbx3d_render::Point { x, y }),
-        fill: rp_graphics::Fill::Texture {
+        // (flat, yet "projected": the core darkens an opaque picture only
+        // so; a plain textured quad's tint is let be)
+        fill: rp_graphics::Fill::Projected {
             tex,
             uv: [(0, 0), (u, 0), (u, v), (0, v)],
-            tint,
-            u_mode: rp_mbx3d_render::address::CLAMP,
-            v_mode: rp_mbx3d_render::address::CLAMP,
-            linear: true,
+            tints: [tint; 4],
+            rhw: [1.0f32.to_bits(); 4],
         },
         blend: clear.then_some((
             rp_mbx3d_render::factor::SRC_ALPHA,

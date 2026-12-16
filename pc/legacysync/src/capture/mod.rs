@@ -792,9 +792,13 @@ pub fn play(
                         screen.ring.held(usize::from(d[0]), held.get(&id));
                     }
                 }
-                event::RING => {
+                event::RING | event::CARDS => {
                     fade = None;
-                    screen.ring.frame(data);
+                    if kind == event::RING {
+                        screen.ring.frame(data);
+                    } else {
+                        screen.ring.cards(data);
+                    }
                     each(t, screen.shown());
                     end = t;
                 }

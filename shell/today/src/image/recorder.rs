@@ -54,8 +54,11 @@ pub(super) struct RecLive {
     pub(super) card_us: u32,
     /// The carousel's faces the replay can't make itself, read out a
     /// part at a time (R576), and the next one's id.
-    pub(super) owes: [Option<Owe>; 2 * rp_ring::PAGES],
+    pub(super) owes: [Option<Owe>; 2 * rp_ring::PAGES + rp_capture::cards::APPS],
     pub(super) face_id: u16,
+    /// The open apps whose card the replay has as it is now (a bit each,
+    /// R479): the others' pictures go in as the switcher opens, by need.
+    pub(super) cards_named: u32,
     /// The faces there before the recording began named (held).
     pub(super) faces_named: bool,
     /// The screen as shown is not in the recording yet: its last frame
@@ -68,6 +71,30 @@ pub(super) struct RecLive {
     pub(super) owed: bool,
     /// The shade was open at the last pass.
     pub(super) shade: bool,
+}
+
+impl RecLive {
+    /// Picture `h` (face `card` of the replay's) owed to the recording: its
+    /// id. The same picture owed twice is read once, as the newer.
+    fn owe(&mut self, h: Handle, card: u8, epoch: u32) -> u16 {
+        let id = self.face_id;
+        self.face_id = self.face_id.wrapping_add(1);
+        for o in &mut self.owes {
+            if o.is_some_and(|o| o.h == h) {
+                *o = None;
+            }
+        }
+        if let Some(o) = self.owes.iter_mut().find(|o| o.is_none()) {
+            *o = Some(Owe {
+                id,
+                at: 0,
+                h,
+                card,
+                epoch,
+            });
+        }
+        id
+    }
 }
 
 /// A carousel face being read out into the recording (R576): its id
@@ -265,8 +292,9 @@ pub(super) fn rec_start(
         seed: false,
         rec_us: 0,
         card_us: 0,
-        owes: [None; 2 * rp_ring::PAGES],
+        owes: [None; 2 * rp_ring::PAGES + rp_capture::cards::APPS],
         face_id: 0,
+        cards_named: 0,
         faces_named: false,
         owed: true,
         shade: true,
@@ -651,8 +679,10 @@ pub(super) fn rec_carousel(
     use rp_capture::event;
     let notes = core::mem::take(&mut ring.notes);
     let Some(live) = r.live.as_mut() else {
-        ring.rec_owed = 0;
-        for h in ring.retired.iter_mut().filter_map(Option::take) {
+        (ring.rec_owed, ring.apps.owed) = (0, 0);
+        ring.apps.notes = Default::default();
+        let old = ring.retired.iter_mut().chain(&mut ring.apps.retired);
+        for h in old.filter_map(Option::take) {
             let _ = gfx.free(ring.c, h);
         }
         return;
@@ -689,25 +719,8 @@ pub(super) fn rec_carousel(
         if held & b != 0
             && let Some(h) = ring.faces[k]
         {
-            let id = live.face_id;
-            live.face_id = live.face_id.wrapping_add(1);
-            let [i0, i1] = id.to_le_bytes();
+            let [i0, i1] = live.owe(h, k as u8, ring.epoch).to_le_bytes();
             push(event::FACE_HELD, &[k as u8, i0, i1]);
-            // The same picture owed twice is read once, as the newer.
-            for o in &mut live.owes {
-                if o.is_some_and(|o| o.h == h) {
-                    *o = None;
-                }
-            }
-            if let Some(o) = live.owes.iter_mut().find(|o| o.is_none()) {
-                *o = Some(Owe {
-                    id,
-                    at: 0,
-                    h,
-                    card: k as u8,
-                    epoch: ring.epoch,
-                });
-            }
         }
     }
     if let Some((v, light, halo)) = notes.frame {
@@ -733,6 +746,7 @@ pub(super) fn rec_carousel(
             }
         });
     }
+    rec_cards(r, card, ring, now_ms);
     let parts = if all {
         usize::MAX
     } else if still {
@@ -800,21 +814,79 @@ pub(super) fn rec_carousel(
         });
         if read_whole {
             l.owes[slot] = None;
-            let k = usize::from(o.card);
-            if ring.retired[k] == Some(o.h) {
-                ring.retired[k] = None;
+            let mut old = ring.retired.iter_mut().chain(&mut ring.apps.retired);
+            if let Some(old) = old.find(|x| **x == Some(o.h)) {
+                *old = None;
                 let _ = gfx.free(c, o.h);
             }
         }
         done += 1;
     }
     if let Some(l) = r.live.as_ref() {
-        ring.rec_owed = 0;
+        (ring.rec_owed, ring.apps.owed) = (0, 0);
         for o in l.owes.iter().flatten() {
-            if ring.faces[usize::from(o.card)] == Some(o.h) {
+            let k = usize::from(o.card);
+            if let Some(n) = k.checked_sub(usize::from(rp_capture::cards::FACE_AT)) {
+                if ring.apps.picture(n) == Some(o.h) {
+                    ring.apps.owed |= 1 << n;
+                }
+            } else if ring.faces[k] == Some(o.h) {
                 ring.rec_owed |= 1 << o.card;
             }
         }
+    }
+}
+
+/// The task switcher's cards recorded (R479): a picture taken from the
+/// shown screen is made by the replay from its own, a byte; one it can't
+/// make (taken before the recording began, or from a screen nobody was
+/// shown) is read out, and only once the switcher shows it; then the frame
+/// set, its quads as set.
+#[inline(never)]
+#[optimize(size)]
+fn rec_cards(r: &mut Recording, card: &mut Option<(Card, u32)>, ring: &mut Ring, now_ms: u64) {
+    use rp_capture::{cards, event};
+    let notes = core::mem::take(&mut ring.apps.notes);
+    let Some(live) = r.live.as_mut() else { return };
+    // (a picture's: at most one that went or came, and one held)
+    let mut evs = [(0u8, [0u8; 3], 0usize); 2 * cards::APPS];
+    let mut n = 0;
+    let mut push = |kind: u8, b: [u8; 3], len: usize| {
+        evs[n] = (kind, b, len);
+        n += 1;
+    };
+    for k in 0..cards::APPS {
+        let (b, face) = (1u32 << k, cards::FACE_AT + k as u8);
+        if notes.gone & b != 0 {
+            if live.cards_named & b != 0 {
+                push(event::FACE_GONE, [face, 0, 0], 1);
+            }
+            live.cards_named &= !b;
+        } else if notes.shown & b != 0 {
+            push(event::FACE, [face, 0, 0], 1);
+            live.cards_named |= b;
+        } else if notes.kept & b != 0 {
+            live.cards_named &= !b;
+        }
+        if notes.n > 0
+            && live.cards_named & b == 0
+            && let Some(h) = ring.apps.picture(k)
+        {
+            let [i0, i1] = live.owe(h, face, ring.epoch).to_le_bytes();
+            push(event::FACE_HELD, [face, i0, i1], 3);
+            live.cards_named |= b;
+        }
+    }
+    let frame = &notes.frame[..usize::from(notes.n)];
+    if n > 0 || !frame.is_empty() {
+        rec_with(r, card, |rec, sink| {
+            for (kind, b, len) in &evs[..n] {
+                rec.event(now_ms, *kind, &b[..*len], sink);
+            }
+            if !frame.is_empty() {
+                rec.event(now_ms, event::CARDS, frame, sink);
+            }
+        });
     }
 }
 
