@@ -23,9 +23,10 @@ fn classic() -> Shell {
 }
 
 /// Desktop icon place `k`'s cell (48 px, four columns under the large
-/// widget: Classic's default).
+/// widget and the music line, R810: Classic's default; three rows tighten
+/// to 83 so all twelve fit the page).
 fn cell(k: u16) -> Rect {
-    Rect::new((k % 4) * 120, 36 + 222 + (k / 4) * 94, 120, 94)
+    Rect::new((k % 4) * 120, 36 + 306 + (k / 4) * 83, 120, 83)
 }
 
 #[test]
@@ -89,7 +90,11 @@ fn classic_asks_the_card_for_its_icons_only_when_no_app_asks() {
         s.card_answer(false, b"not on the card");
         assert!(asked.len() < 8);
     }
-    assert_eq!(asked, [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX"]);
+    // (the music line's Play key last: the line is always there, R810)
+    assert_eq!(
+        asked,
+        [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX", b"MUSOP"]
+    );
     // Drawn plainly without them.
     assert!(!drawn(&mut s).overflowed());
 }
