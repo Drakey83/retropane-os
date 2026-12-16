@@ -201,6 +201,8 @@ mod image {
     static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
     /// What was pressed and whether it was answered (`main`'s trail).
     static TRAIL: rt::Slot<rp_today::trail::Trail> = rt::Slot::new();
+    /// The card's sectors kept ([`KEPT_SECTORS`] lends them).
+    static SECTORS: rt::Slot<rp_today::sectors::Sectors> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
@@ -855,16 +857,41 @@ mod image {
     /// flag.
     static SENT: rt::Global<bool> = rt::Global::new(false);
 
+    /// The card's sectors kept (R801, [`rp_today::sectors`]): taken out for
+    /// each read and put back, so nothing is locked while the card answers.
+    /// Only the card's one owner reaches it.
+    static KEPT_SECTORS: rt::Global<Option<&'static mut rp_today::sectors::Sectors>> =
+        rt::Global::new(None);
+
+    /// The sectors kept let go: something else drove the card (a game), or
+    /// it is another one.
+    pub(crate) fn forget_sectors() {
+        KEPT_SECTORS.with(|k| {
+            if let Some(k) = k {
+                k.forget();
+            }
+        });
+    }
+
     impl rp_hal_api::BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
             self.settle_sent();
-            match self {
-                Self::Sd(c) => c.read_blocks(lba, buf),
-                Self::Cf(c) => c.read_blocks(lba, buf),
-            }
+            let Some(kept) = KEPT_SECTORS.with(Option::take) else {
+                return match self {
+                    Self::Sd(c) => c.read_blocks(lba, buf),
+                    Self::Cf(c) => c.read_blocks(lba, buf),
+                };
+            };
+            let r = match self {
+                Self::Sd(c) => kept.read(c, 1, lba, buf),
+                Self::Cf(c) => kept.read(c, 2, lba, buf),
+            };
+            KEPT_SECTORS.with(|k| *k = Some(kept));
+            r
         }
         fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
             self.settle_sent();
+            self.wrote(lba, buf.len());
             match self {
                 Self::Sd(c) => c.write_blocks(lba, buf),
                 Self::Cf(c) => c.write_blocks(lba, buf),
@@ -873,6 +900,16 @@ mod image {
     }
 
     impl Card {
+        /// `len` bytes from sector `lba` about to be written: nothing old of
+        /// them kept.
+        fn wrote(&self, lba: u32, len: usize) {
+            let of = if matches!(self, Self::Sd(_)) { 1 } else { 2 };
+            KEPT_SECTORS.with(|k| {
+                if let Some(k) = k {
+                    k.written(of, lba, (len / BLOCK) as u32);
+                }
+            });
+        }
         /// R795: the sector the card log sent, programmed before anything
         /// else reaches the card (a wait only when one is still pending).
         #[inline(never)]
@@ -902,6 +939,7 @@ mod image {
         /// CF card's written as before.
         pub(crate) fn send_log(&mut self, lba: u32, sector: &[u8; BLOCK]) -> bool {
             self.settle_sent();
+            self.wrote(lba, BLOCK);
             match self {
                 Self::Sd(c) => {
                     let ok = c.send(lba, sector).is_ok();
@@ -956,6 +994,7 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
+        forget_sectors();
         Some((Card::Cf(cf), start))
     }
 
@@ -1295,6 +1334,7 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
+        forget_sectors();
         Some((Card::Sd(card), start))
     }
 
@@ -2289,6 +2329,8 @@ mod image {
         let (cache_words, rest) = rest.split_at_mut(ASK_CACHE / 4);
         let mut ask_cache =
             rp_today::askcache::AskCache::new(rp_hal_mem::words_as_bytes_mut(cache_words));
+        let sectors = SECTORS.put_in(rp_today::sectors::Sectors::make);
+        KEPT_SECTORS.with(|k| *k = sectors);
         // The screen recorder (R554): its working room and its ring (~290
         // KB), made once; untouched while nothing is recorded.
         let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
@@ -3626,6 +3668,9 @@ mod image {
             jobs_seen: [(0, 0); 96],
             jobs_seen_n: 0,
             mark_t: 0,
+            mark_worst: (0, 0),
+            late: [(0, 0, 0, 0); 5],
+            late_n: 0,
             jobs_seen_last: 0,
             check_seen,
             checks,

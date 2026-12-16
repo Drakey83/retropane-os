@@ -389,17 +389,24 @@ pub fn open<D: BlockDevice>(
     let (len, size) = find(&mut vol, kind, n, &mut path).ok_or("no such file")?;
     // one run (the usual: a song copied onto a card) is read straight off
     // it from now on; a fragmented one walks the FAT as before
-    let lba = core::str::from_utf8(&path[..len])
-        .ok()
-        .and_then(|p| vol.extent(p).ok())
-        .filter(|r| u64::from(r.sectors) * 512 >= size)
-        .map_or(0, |r| r.lba);
+    let lba = one_run(&mut vol, &path[..len], size);
     Ok(Opened {
         path,
         len,
         size,
         lba,
     })
+}
+
+/// The first sector of the file at `path` when its `size` bytes lie in one
+/// run on the card, else 0 ([`Opened::lba`]).
+#[optimize(size)]
+fn one_run<D: BlockDevice>(vol: &mut AnyVolume<D>, path: &[u8], size: u64) -> u32 {
+    core::str::from_utf8(path)
+        .ok()
+        .and_then(|p| vol.extent(p).ok())
+        .filter(|r| u64::from(r.sectors) * 512 >= size)
+        .map_or(0, |r| r.lba)
 }
 
 /// `file`'s bytes from `offset` into `out`: how many (fewer than `out`
@@ -798,25 +805,11 @@ fn drop_on<D: BlockDevice>(
 /// R763: the song's ReplayGain from its tags (any format the library
 /// reads); none said, [`rp_mp3::id3::Gain::NONE`].
 #[optimize(size)]
-pub fn gain_of<D: BlockDevice>(card: D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
-    let Ok(mut vol) = AnyVolume::mount(card, start) else {
-        return rp_mp3::id3::Gain::NONE;
-    };
-    let Ok(path) = core::str::from_utf8(&file.path[..file.len]) else {
-        return rp_mp3::id3::Gain::NONE;
-    };
+pub fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
+    // (through [`part`], straight to the song: each small read had looked
+    // its name up again and followed the FAT from the song's start)
     tags_of(file.size, &mut |at, out| {
-        let want = file.size.saturating_sub(at).min(out.len() as u64);
-        crate::cardread::with(|scratch| {
-            let mut got = 0;
-            let _ = vol.read_range(path, at, want, scratch, &mut |c| {
-                if let Some(o) = out.get_mut(got..got + c.len()) {
-                    o.copy_from_slice(c);
-                }
-                got += c.len();
-            });
-            got.min(out.len())
-        })
+        part(&mut *card, start, file, at, out).unwrap_or(0)
     })
     .gain
 }
@@ -1874,7 +1867,7 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
 /// its file's name). The card mounted once and every song's path found in
 /// one walk; then each song's head read (its tags and length, never its
 /// music or its picture). The paths wait in `out`'s tail ([`LIST_MAX`]
-/// of them, 36 KB), the lines written from its start.
+/// of them), the lines written from its start.
 ///
 /// A page at a time: the songs from `from`, [`LIB_PAGE`] of them, then a
 /// last line `+k` when song `k` is next (none: the list is done), so the
@@ -1886,17 +1879,17 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
 #[optimize(size)]
 #[inline(never)]
 pub fn library<D: BlockDevice>(
-    card: D,
+    card: &mut D,
     start: u32,
     from: usize,
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
-    const ONE: usize = PATH + 9;
+    const ONE: usize = PATH + 13;
     let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
         return Err("no room for the paths");
     };
     let (out, room) = out.split_at_mut(keep);
-    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
     // each path, its length and the file's size, in `room`
     let mut count = 0;
     each(&mut vol, b"mus", &mut |k, dir, name, size| {
@@ -1914,74 +1907,79 @@ pub fn library<D: BlockDevice>(
     });
     let mut at = 0;
     let end = count.min(from + LIB_PAGE);
-    crate::cardread::with(|scratch| {
-        for k in from.min(end)..end {
-            let e = &room[k * ONE..(k + 1) * ONE];
-            let len = usize::from(e[PATH]);
-            let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
-            let Ok(path) = core::str::from_utf8(&e[..len]) else {
-                continue;
-            };
-            let mut read = |offset: u64, buf: &mut [u8]| {
-                let want = size.saturating_sub(offset).min(buf.len() as u64);
-                if want == 0 {
-                    return 0;
+    // where each of the page's songs lies, found once: every read of its
+    // tags then goes straight there (each had looked the name up again and
+    // followed the FAT from the song's start: the first page of eight held
+    // the X51v 2.5 s, today-0113)
+    for k in from.min(end)..end {
+        let e = &mut room[k * ONE..(k + 1) * ONE];
+        let len = usize::from(e[PATH]);
+        let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
+        let lba = one_run(&mut vol, &e[..len], size);
+        e[PATH + 9..].copy_from_slice(&lba.to_le_bytes());
+    }
+    drop(vol);
+    for k in from.min(end)..end {
+        let e = &room[k * ONE..(k + 1) * ONE];
+        let len = usize::from(e[PATH]);
+        let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
+        let mut file = Opened {
+            path: [0; PATH],
+            len,
+            size,
+            lba: u32::from_le_bytes(e[PATH + 9..].try_into().unwrap_or([0; 4])),
+        };
+        file.path[..len].copy_from_slice(&e[..len]);
+        let Ok(path) = core::str::from_utf8(&e[..len]) else {
+            continue;
+        };
+        let mut read =
+            |offset: u64, buf: &mut [u8]| part(&mut *card, start, &file, offset, buf).unwrap_or(0);
+        let tags = tags_of(size, &mut read);
+        let secs = secs_of(size, &mut read);
+        let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
+        let title = if tags.title.is_empty() {
+            // the file's name without its extension
+            name.iter()
+                .rposition(|c| *c == b'.')
+                .map_or(name, |d| &name[..d])
+        } else {
+            tags.title.get()
+        };
+        let mut line = [0u8; 4 * rp_mp3::id3::TEXT + 32];
+        let mut n = 0;
+        let mut put = |b: &[u8], clean: bool| {
+            for &c in b {
+                if n < line.len() {
+                    line[n] = if clean && (c == b'|' || c < b' ') {
+                        b' '
+                    } else {
+                        c
+                    };
+                    n += 1;
                 }
-                let mut got = 0;
-                let r = vol.read_range(path, offset, want, &mut *scratch, &mut |c| {
-                    if let Some(o) = buf.get_mut(got..got + c.len()) {
-                        o.copy_from_slice(c);
-                    }
-                    got += c.len();
-                });
-                if r.is_err() { 0 } else { got.min(buf.len()) }
-            };
-            let tags = tags_of(size, &mut read);
-            let secs = secs_of(size, &mut read);
-            let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
-            let title = if tags.title.is_empty() {
-                // the file's name without its extension
-                name.iter()
-                    .rposition(|c| *c == b'.')
-                    .map_or(name, |d| &name[..d])
-            } else {
-                tags.title.get()
-            };
-            let mut line = [0u8; 4 * rp_mp3::id3::TEXT + 32];
-            let mut n = 0;
-            let mut put = |b: &[u8], clean: bool| {
-                for &c in b {
-                    if n < line.len() {
-                        line[n] = if clean && (c == b'|' || c < b' ') {
-                            b' '
-                        } else {
-                            c
-                        };
-                        n += 1;
-                    }
-                }
-            };
-            let mut num = [0u8; 10];
-            put(dec(k as u32, &mut num), false);
-            for w in [title, tags.artist.get(), tags.album.get()] {
-                put(b"|", false);
-                put(w, true);
             }
+        };
+        let mut num = [0u8; 10];
+        put(dec(k as u32, &mut num), false);
+        for w in [title, tags.artist.get(), tags.album.get()] {
             put(b"|", false);
-            put(dec(u32::from(tags.track), &mut num), false);
-            put(b"|", false);
-            put(dec(secs, &mut num), false);
-            // the genre (R763), last so an older reader takes the rest
-            put(b"|", false);
-            put(tags.genre.get(), true);
-            put(b"\n", false);
-            let Some(o) = out.get_mut(at..at + n) else {
-                break;
-            };
-            o.copy_from_slice(&line[..n]);
-            at += n;
+            put(w, true);
         }
-    });
+        put(b"|", false);
+        put(dec(u32::from(tags.track), &mut num), false);
+        put(b"|", false);
+        put(dec(secs, &mut num), false);
+        // the genre (R763), last so an older reader takes the rest
+        put(b"|", false);
+        put(tags.genre.get(), true);
+        put(b"\n", false);
+        let Some(o) = out.get_mut(at..at + n) else {
+            break;
+        };
+        o.copy_from_slice(&line[..n]);
+        at += n;
+    }
     if end < count {
         let mut num = [0u8; 10];
         let d = dec(end as u32, &mut num);
@@ -2738,6 +2736,45 @@ mod tests {
             space(&mut c, start, &mut s, false, &mut [0u8; 4]),
             Err("no room")
         );
+    }
+
+    /// R801: the library's page and a song's gain read each song's tags
+    /// straight from where it lies: no name looked up again for a read, no
+    /// FAT followed from the song's start.
+    #[test]
+    fn a_library_page_finds_each_song_once() {
+        struct Reads<'a>(&'a mut Card, u32);
+        impl BlockDevice for Reads<'_> {
+            fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.1 += 1;
+                self.0.read_blocks(lba, buf)
+            }
+            fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+                self.0.write_blocks(lba, buf)
+            }
+        }
+        let mut song = tagged(
+            &[(b"TIT2", "One"), (b"TPE1", "Two"), (b"TALB", "Three")],
+            None,
+            false,
+        );
+        song.resize(600_000, 0);
+        let files: Vec<(std::string::String, &[u8])> = (0..8)
+            .map(|k| (std::format!("SONG{k}.MP3"), &song[..]))
+            .collect();
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+        let (mut card, start) = card_of(&files);
+        let mut out = vec![0u8; LIST_MAX * (PATH + 13) + 64 * 1024];
+        let mut c = Reads(&mut card, 0);
+        let n = library(&mut c, start, 0, &mut out).unwrap();
+        assert!(out[..n].starts_with(b"0|One|Two|Three|"));
+        let page = c.1;
+        let file = open(&mut c, start, b"mus", 7).unwrap();
+        c.1 = 0;
+        let _ = gain_of(&mut c, start, &file);
+        std::println!("a page {page} reads, a gain {}", c.1);
+        assert!(page <= 8 * 24, "{page} reads for eight songs");
+        assert!(c.1 <= 12, "{} reads for a gain", c.1);
     }
 
     /// R801: a song is looked for no further than its own folder: the albums

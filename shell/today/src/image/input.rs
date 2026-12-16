@@ -581,6 +581,7 @@ pub(super) fn act_pass(
                     // The card as the kernel started it again after
                     // the game (which may have given it another
                     // address): driven as it is from now on.
+                    forget_sectors();
                     if let Some(id) = costs.card {
                         *card = match card.take() {
                             Some((Card::Sd(c), start)) => {

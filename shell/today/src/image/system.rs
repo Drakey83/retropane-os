@@ -428,6 +428,7 @@ pub(super) fn card_asks_pass(
             );
             // Answered outside this function (R749: the loop's own
             // body had grown past what its code can reach).
+            let t0 = rt::ticks();
             let answer = card_asked(
                 card,
                 ls.song_info,
@@ -441,10 +442,11 @@ pub(super) fn card_asks_pass(
             // (48 "CARDPLAY state -> done" lines filled 1.7 KB of a
             // replay's 64 KiB log, os-0037-paging-26; a refusal still said,
             // and its "asked" line names a hang)
-            if answer.is_err() || what != b"CARDPLAY" {
+            let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            if answer.is_err() || what != b"CARDPLAY" || read_us > 20_000 {
                 let _ = writeln!(
                     RunLog,
-                    "card files: {} {} -> {}",
+                    "card files: {} {} -> {} in {read_us} us",
                     core::str::from_utf8(what).unwrap_or("?"),
                     core::str::from_utf8(words).unwrap_or("?"),
                     match answer {
@@ -465,6 +467,11 @@ pub(super) fn card_asks_pass(
             match answer {
                 Ok(n) => shell.card_answer(true, &ls.net_buf[..n]),
                 Err(e) => shell.card_answer(false, e.as_bytes()),
+            }
+            // (the app's own part said when a frame could feel it)
+            let app_us = rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us;
+            if app_us > 10_000 {
+                let _ = writeln!(RunLog, "card files: its answer took the app {app_us} us");
             }
         }
         break;

@@ -1580,7 +1580,12 @@ pub const BUDGETS: &[Budget] = &[
         // 663 -> 716 KiB on 2026-12-16 (R642, the same step): the relay
         // between the station and the TLS worker (15 KB) and the stream's
         // body (32 KB); 731,360 B measured.
-        max_zero: 716 * 1024,
+        // 716 -> 749 KiB on 2026-12-16 (R801, one planned step, Claude's
+        // call under the owner's delegation 2026-11-30): the card's last
+        // eight 4 KB pieces kept (shell/today/src/sectors.rs): a folder
+        // walk's one-sector commands were most of a song's start and of
+        // every picture and list read.
+        max_zero: 749 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
