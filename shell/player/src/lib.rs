@@ -28,4 +28,5 @@ pub mod engine;
 pub mod music;
 pub mod queue;
 pub mod songcache;
+pub mod speaker;
 pub mod stream;

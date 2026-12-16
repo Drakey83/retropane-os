@@ -559,6 +559,8 @@ fn stepped_up_is_the_same_and_holds_nobody() {
                 break p;
             }
             assert!(!b.is_up() && !b.is_asleep());
+            assert_eq!(b.output(), None);
+            assert!(b.heading().is_none_or(|o| o == whole.output));
             assert!(!b.idle(), "never put to sleep on its way up");
             v.borrow_mut().us += 4_000;
             steps += 1;

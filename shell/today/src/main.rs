@@ -552,8 +552,8 @@ mod image {
     /// The sleep timer's fade (ms), R763: today's players fade, Windows
     /// Mobile had no sleep timer.
     const SLEEP_FADE_MS: u32 = 20_000;
-    /// The speaker ring's parts (16 KB, 93 ms each).
-    const SPK_PARTS: usize = 8;
+    /// The speaker ring's parts (4 KB, 23 ms each: the DMA's descriptors').
+    const SPK_PARTS: usize = rp_player::speaker::PARTS;
     /// R779 M1b-2: the sound thread's stack (words): 32 KB, the decoder's
     /// path well inside it (the whole image's deepest is 37 KB of 64, the
     /// song path with the loop's frames under it).

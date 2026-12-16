@@ -253,6 +253,20 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         }
     }
 
+    /// Where sound will go: [`Self::output`], and on the way up as soon as
+    /// the jack has been read (the amplifier still coming on), so a song's
+    /// first sound is made for it meanwhile.
+    #[must_use]
+    pub fn heading(&self) -> Option<Output> {
+        match &self.codec {
+            Codec::Coming {
+                settling: Some((to, _)),
+                ..
+            } => Some(*to),
+            _ => self.output(),
+        }
+    }
+
     /// Whether a jack edge came while down and hasn't been read yet.
     #[must_use]
     pub fn jack_dirty(&self) -> bool {
