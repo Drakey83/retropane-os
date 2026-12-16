@@ -110,8 +110,13 @@ pub fn same_keys(f: &Frame, keys: &[u32]) -> bool {
 }
 
 /// One command's key (`None`: a `Clip`, folded into the commands after it).
+/// What it draws and where it shows are told apart: a clip only crops, so
+/// the hash leaves it out and the area holds its whole effect. A list's
+/// window made shorter (R809's cue coming and going) then changes nothing
+/// of the rows inside it; with the clip in the hash every row was new, the
+/// whole window painted again, 56 ms of CPU a frame (today-0095).
 fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
-    let h = hash(f, c, Some(clip), 0)?;
+    let h = hash(f, c, None, 0)?;
     let b = c.bounds(f).intersect(&clip);
     Some([
         h as u32,
@@ -297,14 +302,52 @@ fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
     }
 }
 
+/// Whether two keys draw the same thing, each where its area shows it.
+fn same_draw(a: &[u32], b: &[u32]) -> bool {
+    a[..2] == b[..2]
+}
+
+/// The parts of `a` outside `b`: a band over it, one under, one each side.
+fn outside(a: Rect, b: Rect, mark: &mut impl FnMut(Rect)) {
+    if a.w == 0 || a.h == 0 {
+        return;
+    }
+    let i = a.intersect(&b);
+    if i.w == 0 || i.h == 0 {
+        mark(a);
+        return;
+    }
+    for r in [
+        Rect::new(a.x, a.y, a.w, i.y - a.y),
+        Rect::new(a.x, i.bottom(), a.w, a.bottom() - i.bottom()),
+        Rect::new(a.x, i.y, i.x - a.x, i.h),
+        Rect::new(i.right(), i.y, a.right() - i.right(), i.h),
+    ] {
+        if r.w > 0 && r.h > 0 {
+            mark(r);
+        }
+    }
+}
+
+/// A matched pair's change: only where one shows and the other doesn't.
+fn cropped(a: &[u32], b: &[u32], mark: &mut impl FnMut(Rect)) {
+    if a[2..] != b[2..] {
+        let (a, b) = (area(a), area(b));
+        outside(a, b, mark);
+        outside(b, a, mark);
+    }
+}
+
 /// Each area where a frame drawn from `new` differs from one drawn from
-/// `old` (keys from [`cmd_keys`]), passed to `mark`: the commands both lists share at the start and
-/// at the end are matched, and every command between (of either list)
-/// marks the pixels it may touch. Lists of one length are matched command
-/// by command, so a change in the middle marks only what changed.
+/// `old` (keys from [`cmd_keys`]), passed to `mark`: the commands both lists
+/// share at the start and at the end are matched (one drawn the same but
+/// cropped otherwise marks only what one crop shows and the other hides),
+/// and every command between (of either list) marks the pixels it may
+/// touch. Lists of one length are matched command by command, so a change
+/// in the middle marks only what changed.
 ///
-/// Sound because a pixel no marked command touches is drawn by matched
-/// commands alone, the same ones in the same order in both frames.
+/// Sound because a pixel no marked area holds is drawn by matched commands
+/// alone, the same ones in the same order in both frames.
 pub fn changed_areas(old: &[u32], new: &[u32], mut mark: impl FnMut(Rect)) {
     let (old, new) = (
         old.as_chunks::<KEY_WORDS>().0,
@@ -312,20 +355,29 @@ pub fn changed_areas(old: &[u32], new: &[u32], mut mark: impl FnMut(Rect)) {
     );
     if old.len() == new.len() {
         for (a, b) in old.iter().zip(new) {
-            if a != b {
+            if same_draw(a, b) {
+                cropped(a, b, &mut mark);
+            } else {
                 mark(area(a));
                 mark(area(b));
             }
         }
         return;
     }
-    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let pair = |(a, b): &(&[u32; KEY_WORDS], &[u32; KEY_WORDS])| same_draw(*a, *b);
+    let head = old.iter().zip(new).take_while(pair).count();
     let tail = old[head..]
         .iter()
         .rev()
         .zip(new[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
+        .take_while(pair)
         .count();
+    for (a, b) in old[..head].iter().zip(new) {
+        cropped(a, b, &mut mark);
+    }
+    for (a, b) in old[old.len() - tail..].iter().zip(&new[new.len() - tail..]) {
+        cropped(a, b, &mut mark);
+    }
     for k in &old[head..old.len() - tail] {
         mark(area(k));
     }
@@ -437,10 +489,60 @@ mod tests {
         fill(&mut a, 0, 1);
         b.clip(Some(NO_CLIP));
         fill(&mut b, 0, 1);
-        assert_eq!(
-            marked(&a, &b),
-            [Rect::new(0, 0, 5, 5), Rect::new(0, 0, 10, 10)]
-        );
+        // (what the first clip hid, and nothing it showed)
+        let bands = [Rect::new(0, 5, 10, 5), Rect::new(5, 0, 5, 5)];
+        assert_eq!(marked(&a, &b), bands);
+        assert_eq!(marked(&b, &a), bands);
+    }
+
+    /// R809's cue on the X51v (today-0095): a list's window ended on a whole
+    /// row and a key drawn under it, then whole again for a drag. Only the
+    /// foot is painted again, never the rows above it.
+    #[test]
+    fn a_list_s_window_made_shorter_changes_only_its_foot() {
+        let whole = list(0, None);
+        let mut rest = list(0, None);
+        rest.trim_list(260);
+        rest.push(Cmd::Fill {
+            r: Rect::new(200, 262, 80, 30),
+            color: 9,
+        });
+        for m in [marked(&whole, &rest), marked(&rest, &whole)] {
+            assert!(!m.is_empty());
+            assert!(m.iter().all(|r| r.y >= 260), "{m:?}");
+            assert!(m.iter().any(|r| r.bottom() >= 298), "{m:?}");
+        }
+    }
+
+    /// Any two crops of one command: the marks cover each pixel only one
+    /// shows, and none both show.
+    #[test]
+    fn a_crop_s_marks_are_exactly_the_difference() {
+        let cut = |x, y, w, h| {
+            let mut f = Frame::new();
+            f.clip(Some(Rect::new(x, y, w, h)));
+            fill(&mut f, 0, 1);
+            f
+        };
+        for (p, q) in [
+            ((0, 0, 10, 10), (2, 3, 4, 5)),
+            ((0, 0, 4, 4), (6, 6, 4, 4)),
+            ((0, 2, 10, 3), (3, 0, 2, 10)),
+            ((1, 1, 5, 5), (3, 3, 7, 7)),
+            ((0, 0, 10, 10), (50, 50, 5, 5)),
+        ] {
+            let m = marked(&cut(p.0, p.1, p.2, p.3), &cut(q.0, q.1, q.2, q.3));
+            let has = |r: (u16, u16, u16, u16), x: u16, y: u16| {
+                x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3
+            };
+            for y in 0..10 {
+                for x in 0..10 {
+                    let one = has(p, x, y) != has(q, x, y);
+                    let marked = m.iter().any(|r| has((r.x, r.y, r.w, r.h), x, y));
+                    assert_eq!(one, marked, "{p:?} {q:?} at {x},{y}: {m:?}");
+                }
+            }
+        }
     }
 
     /// A list at `offset` in a window at rows 100..300: rows of 20 at
