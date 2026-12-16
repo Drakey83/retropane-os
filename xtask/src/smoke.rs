@@ -243,10 +243,12 @@ fn os_0038(log: &str) -> Vec<Check> {
             l.trim().to_string(),
         ));
     }
-    // a kit's pixel check has to run to mean anything (R803)
-    if let Some(l) = log
-        .lines()
-        .rfind(|l| l.starts_with("3d check: ") && l.contains(" unlike the CPU's"))
+    // a kit's pixel check has to run to mean anything (R803); a run
+    // that drew no list (the sound test) says so, and has none to check
+    if !log.contains("3d list: 0 frames composed, 0 by the 2D path")
+        && let Some(l) = log
+            .lines()
+            .rfind(|l| l.starts_with("3d check: ") && l.contains(" unlike the CPU's"))
     {
         let (n, wrong) = (after(l, "3d check: "), after(l, "tiles read, "));
         out.push(check(
@@ -375,6 +377,23 @@ mod tests {
     }
 
     const GOOD: &str = "music: song 0 opened\nmusic: song 0 stopped by the sound test: 9 s played from 44100 Hz, 3424 blocks sent, 0 ms behind at most\nsound test: done at 12017 ms; the thread: 9 passes, 0 waits timed out, 3 set, early returns: 0 no player or DMA, 0 no speaker ring, 0 the song's state\n[card log closed: the run returned; 906 sector writes before this line, 0 refused, slowest 138236 us, 0 bytes dropped]\n";
+
+    /// The sound test draws no list and says so: its "0 checks" is no failure, where a
+    /// motion replay's is (R803).
+    #[test]
+    fn only_a_run_with_lists_must_have_checked_them() {
+        let none = "3d check: 0 checks of the 3D-composed lists, 0 tiles read, 0 unlike the CPU's reference (R471)\n";
+        let failed = |log: &str| {
+            grade(log)
+                .iter()
+                .any(|c| !c.pass && c.name.contains("R803"))
+        };
+        assert!(!failed(&format!(
+            "{GOOD}3d list: 0 frames composed, 0 by the 2D path:\n{none}"
+        )));
+        assert!(failed(&format!("{GOOD}{none}")));
+        assert!(failed(none));
+    }
 
     #[test]
     fn a_clean_run_passes_every_check() {

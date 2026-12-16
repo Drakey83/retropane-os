@@ -2771,6 +2771,10 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         } else {
             0
         };
+        // and its own steps (2026-12-16, Claude's call under the owner's
+        // delegation 2026-11-30: 2,365,628 B where the OS itself is
+        // 2,359,100, the OS's budget unchanged)
+        let steps = if record != 0 { 8 * 1024 } else { 0 };
         // a replay's own build carries the recorded strokes it plays
         // (19,760 B for the motion replay of 2026-12-15) and its checks'
         // timers; the OS without them is held to its own budget, which the
@@ -2780,7 +2784,7 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         } else {
             0
         };
-        if s.load > b.max_load + strokes || s.zero > b.max_zero + record {
+        if s.load > b.max_load + strokes + steps || s.zero > b.max_zero + record {
             over.push(b.image);
         }
         // An image loaded where the loader puts every image must end, zeroed
