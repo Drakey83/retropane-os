@@ -49,7 +49,7 @@ pub const BLOCK: usize = 16 * 1024;
 /// program's pictures frozen at once (its programs' picture slots times
 /// the programs but one, held to it by a build check in the image), and
 /// sixteen programs' own memory.
-pub const ENTRIES: usize = 1728;
+pub const ENTRIES: usize = 1808;
 
 /// The slot number of a program's own memory ([`Frozen::put_memory`]): no
 /// picture's (the store has fewer).

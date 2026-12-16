@@ -22,6 +22,8 @@ pub enum Kind {
     Playlist,
     /// A playlist Spotify lists no songs of: it plays whole.
     Whole,
+    /// An artist.
+    Artist,
 }
 
 /// One row, its words where they lie.
@@ -53,6 +55,7 @@ impl<'a> Row<'a> {
             "A" => Kind::Album,
             "P" => Kind::Playlist,
             "p" => Kind::Whole,
+            "R" => Kind::Artist,
             _ => return None,
         };
         let r = Self {
@@ -82,6 +85,8 @@ pub struct Page {
     pub total: u32,
     /// This page's first row's place in the list.
     pub from: u32,
+    /// Where the page after this one begins (none: the list ends here).
+    next: Option<u32>,
 }
 
 impl Default for Page {
@@ -99,6 +104,7 @@ impl Page {
             n: 0,
             total: 0,
             from: 0,
+            next: None,
         })
     }
 
@@ -111,13 +117,14 @@ impl Page {
             n: 0,
             total: 0,
             from: 0,
+            next: None,
         }
     }
 
     /// LegacySync's answer taken in place of the page before; `false` (and
     /// no rows) if it isn't a page. A row that doesn't read is left out.
     pub fn take(&mut self, body: &[u8]) -> bool {
-        (self.n, self.total, self.from) = (0, 0, 0);
+        (self.n, self.total, self.from, self.next) = (0, 0, 0, None);
         // (cut to the last whole line that fits)
         let room = &body[..body.len().min(BYTES)];
         let Some(end) = room.iter().rposition(|&c| c == b'\n') else {
@@ -134,6 +141,9 @@ impl Page {
             return false;
         };
         (self.total, self.from) = (total, from);
+        // (only ever on: never a page that leads back to itself)
+        let next = head.next().and_then(|n| n.parse().ok());
+        self.next = next.filter(|&n: &u32| n > from);
         let mut at = 0;
         for (i, line) in text.split_inclusive('\n').enumerate() {
             let to = at + line.len();
@@ -145,6 +155,10 @@ impl Page {
             at = to;
         }
         self.text[..text.len()].copy_from_slice(text.as_bytes());
+        if body.len() > BYTES {
+            // (cut: on from the first row that isn't here)
+            self.next = Some(from + self.n as u32);
+        }
         true
     }
 
@@ -171,12 +185,7 @@ impl Page {
     /// Where the page after this one begins, if the list goes on.
     #[must_use]
     pub const fn next(&self) -> Option<u32> {
-        let at = self.from + self.n as u32;
-        if self.n > 0 && at < self.total {
-            Some(at)
-        } else {
-            None
-        }
+        self.next
     }
 }
 
@@ -187,7 +196,7 @@ mod tests {
     use std::string::String;
 
     fn page(rows: usize, name: &str) -> String {
-        let mut s = std::format!("T\t{}\t50\n", 50 + rows + 1);
+        let mut s = std::format!("T\t{}\t50\t{}\n", 50 + rows + 1, 50 + rows);
         for i in 0..rows {
             s += &std::format!(
                 "S\tspotify:track:{i}\t{name} {i}\tBand\tAlbum\t{}\thttps://i.scdn.co/image/{i}\n",

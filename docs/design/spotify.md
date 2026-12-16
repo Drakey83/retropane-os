@@ -221,6 +221,19 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
   run on the X51v or against Spotify):** Lists shows Liked Songs, Albums,
   Playlists and Recently Played over the card's playlists once the dock has
   given the address; a search of the card offers the same words on Spotify.
+  **Search Spotify** is Lists' first row (the owner, 2026-12-16: "search for
+  play list and navigate spotify from the music app"): a field on the screen's
+  keys and four kinds, Songs, Albums, Playlists and Artists. It asks by
+  itself once the typing rests for 0.7 s (a phone asks at every letter, and
+  each would be a round trip and a page here); a playlist search shows the
+  owner's own first, matched on the PC, because Spotify's search leaves
+  private ones out; an artist opens to their albums. Back goes through up to
+  three lists, each where it was left.
+- **Covers on the rows** (the same day): 44 px, from Spotify's 64 px picture
+  (2 KB), for the rows on the screen alone, one at a time, after every list
+  and key has had the connection, and dropped the moment one wants it. A
+  streaming app asks for a whole list's at once. An album's songs show none:
+  they all have its one cover.
   `apps/music/src/cloud.rs` asks (one page of fifty rows held, one question
   at a time, an answer looked for every 100 ms and given up after 30 s),
   `cloud_view.rs` draws, in the card's own rows. Until then no app's

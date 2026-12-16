@@ -11,6 +11,7 @@
 //! pieces where they lie, copying nothing and holding no whole message.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 /// What a piece carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -37,11 +37,35 @@ pub struct Media {
     pub cover_in: bool,
     pub cover_ms: Option<(u32, u32)>,
     pub hub_busy: bool,
+    /// The row of Spotify's page whose cover is on its way (one at a time:
+    /// the connection keeps one answer).
+    pub row: Option<RowCover>,
     /// The page shown (the host's, set before each question or answer).
     pub here: u8,
     /// Which of the card's icons the host draws (only those are cut).
     pub wanted: fn(u8) -> bool,
 }
+
+/// A row's cover on its way from LegacySync (K12). Rule 0: a streaming app
+/// asks for every picture of a list at once and keeps them all; ours asks for
+/// those on the screen alone, the 64 px ones (2 KB each), behind every list
+/// and key, and drops one under way the moment a tap wants the connection.
+pub struct RowCover {
+    /// Its picture's slot, its row, and which page that is of.
+    pub k: u8,
+    pub n: u8,
+    pub epoch: u8,
+    pub at: Text<160>,
+    told: bool,
+    look: bool,
+    reading: bool,
+    /// When it was asked for and last looked for (ms).
+    when: Option<(u32, u32)>,
+}
+
+/// How often a row's cover is looked for (ms), and how long it may take.
+const ROW_POLL_MS: u32 = 40;
+const ROW_WAIT_MS: u32 = 8_000;
 
 /// How often a tick asks the playing song's state again (ms): its place
 /// and its end. os-0038: every tick asked it, at the frame rate while
@@ -63,12 +87,120 @@ impl Media {
             self.m.state_at = ms;
             self.m.asked_player = false;
         }
+        self.row_step(ms);
         if self.cover_waits() && !self.cover_in {
             let (asked, looked) = *self.cover_ms.get_or_insert((ms, ms));
             if ms.wrapping_sub(asked) >= crate::cloud::WAIT_MS {
                 (self.m.cover, self.cover_told) = (Thumb::Failed, false);
             } else if ms.wrapping_sub(looked) >= crate::cloud::POLL_MS {
                 (self.cover_ms, self.cover_look) = (Some((asked, ms)), true);
+            }
+        }
+    }
+
+    /// A row's cover on its way looked for at `ms`, or given up.
+    fn row_step(&mut self, ms: u32) {
+        let Some(r) = self.row.as_mut().filter(|r| r.told && !r.reading) else {
+            return;
+        };
+        let (asked, looked) = *r.when.get_or_insert((ms, ms));
+        if ms.wrapping_sub(asked) >= ROW_WAIT_MS {
+            self.row_done(false);
+        } else if ms.wrapping_sub(looked) >= ROW_POLL_MS {
+            (r.when, r.look) = (Some((asked, ms)), true);
+        }
+    }
+
+    /// Whether a row's cover can be asked for: nothing else is half read,
+    /// asked for over the connection, or wanted of it first.
+    #[must_use]
+    pub fn row_free(&self) -> bool {
+        let deck = self.m.song.n == Some(RADIO_SONG)
+            && self.m.song.kind == b'J'
+            && self.m.cover == Thumb::No;
+        self.row.is_none() && !self.started && !self.hub_busy && !deck
+    }
+
+    /// The slot and the row a cover is wanted for.
+    #[must_use]
+    pub fn row_want(&self) -> Option<(u8, u8)> {
+        let n = self.m.shown.iter().copied().find(|&n| n < 64)?;
+        let k = self.m.sleeves.iter().position(|t| *t == Thumb::No)?;
+        Some((k as u8, n))
+    }
+
+    /// Row `n`'s cover begun, into slot `k`, from `at`.
+    pub fn row_begin(&mut self, k: u8, n: u8, epoch: u8, at: &[u8]) {
+        self.row = Some(RowCover {
+            k,
+            n,
+            epoch,
+            at: Text::of(at),
+            told: false,
+            look: false,
+            reading: false,
+            when: None,
+        });
+        // (an address cut short would be another's)
+        if at.is_empty() || at.len() > 160 {
+            self.row_done(false);
+        }
+    }
+
+    /// The cover under way left: something else wants the connection, or its
+    /// page is gone.
+    pub fn row_drop(&mut self) {
+        if self.row.take().is_some_and(|r| r.reading) {
+            (self.reading, self.started) = (0, false);
+        }
+    }
+
+    /// It is in (`true`), or it has none.
+    fn row_done(&mut self, made: bool) {
+        let Some(r) = self.row.take() else { return };
+        let k = usize::from(r.k);
+        if made {
+            self.m.sleeve_of[k] = r.n;
+        } else {
+            self.m.row_bare |= 1u64 << (r.n % 64);
+            if self.m.sleeves[k] == Thumb::Failed {
+                self.m.sleeves[k] = Thumb::No;
+            }
+        }
+        for w in self.m.shown.iter_mut().filter(|w| **w == r.n) {
+            *w = u8::MAX;
+        }
+    }
+
+    /// The next step of a row's cover.
+    fn row_next(&self) -> Option<Ask> {
+        use crate::cloud::Hub;
+        let r = self.row.as_ref()?;
+        if !r.told {
+            return Some(Ask::Hub(Hub::Row));
+        }
+        (r.reading || r.look).then_some(Ask::Hub(Hub::RowTaken))
+    }
+
+    /// A row's piece, or why there is none.
+    fn row_piece(&mut self, ok: bool, body: &[u8], cx: &Ctx) {
+        // (dropped while it was asked: nobody's)
+        let Some(r) = self.row.as_mut() else { return };
+        r.look = false;
+        let slot = music_app::SLEEVE0 + r.k;
+        match body.split_first() {
+            Some((b'-', _)) if ok => {}
+            Some((b'+', b)) if ok => {
+                r.reading = true;
+                self.thumb_piece(slot, true, b, cx);
+                if !self.started {
+                    let made = matches!(*self.slot(slot), Thumb::Made(_));
+                    self.row_done(made);
+                }
+            }
+            _ => {
+                self.thumb_piece(slot, false, b"", cx);
+                self.row_done(false);
             }
         }
     }
@@ -89,7 +221,7 @@ impl Media {
     /// Whether a step of the clock has something to look for.
     #[must_use]
     pub fn waits(&self) -> bool {
-        self.here == MUSIC && (self.connecting() || self.cover_waits())
+        self.here == MUSIC && (self.connecting() || self.cover_waits() || self.row.is_some())
     }
 
     /// The player's answer about LegacySync's song (its `L` line, K12): on
@@ -149,7 +281,7 @@ impl Media {
         if self.cover_in {
             return Some(Ask::Hub(Hub::CoverTaken));
         }
-        if self.started || self.hub_busy {
+        if self.started || self.hub_busy || self.row.is_some() {
             return None;
         }
         if !self.cover_told {
@@ -178,6 +310,7 @@ impl Media {
             cover_in: false,
             cover_ms: None,
             hub_busy: false,
+            row: None,
             m: @with music_app::Music::make,
             here: 0,
             wanted: music_icons,
@@ -327,6 +460,12 @@ impl Media {
             if let (Some(k), Got::No) = (self.m.pls_for, self.m.pls_read) {
                 return Some(Ask::PlsOpen(k));
             }
+        }
+        // a row's of Spotify's page
+        if self.here == MUSIC
+            && let Some(a) = self.row_next()
+        {
+            return Some(a);
         }
         // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
@@ -744,6 +883,11 @@ impl Media {
                     }
                 }
             }
+            Ask::Hub(crate::cloud::Hub::Row) => match self.row.as_mut() {
+                Some(r) if ok && body.first() == Some(&b'1') => r.told = true,
+                _ => self.row_done(false),
+            },
+            Ask::Hub(crate::cloud::Hub::RowTaken) => self.row_piece(ok, body, cx),
             Ask::Hub(q) if q != crate::cloud::Hub::Sound => {}
             Ask::Player(_) | Ask::Radio | Ask::Hub(_) => {
                 let w = match a {
@@ -970,6 +1114,11 @@ impl Media {
         use crate::cloud::Hub;
         match a {
             Ask::Hub(Hub::Cover) => join(out, &[b"ask cover ", self.cover_at.get()]),
+            Ask::Hub(Hub::Row) => {
+                let at = self.row.as_ref().map_or(&b""[..], |r| r.at.get());
+                join(out, &[b"ask cover ", at])
+            }
+            Ask::Hub(Hub::RowTaken) => join(out, &[b"take ", digits(self.reading, &mut [0; 20])]),
             Ask::Hub(Hub::CoverTaken) => join(out, &[b"take ", digits(self.reading, &mut [0; 20])]),
             _ => 0,
         }

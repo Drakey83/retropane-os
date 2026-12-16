@@ -39,10 +39,11 @@ use crate::Argb;
 /// previews 267). 246 on 2026-12-13: the transport's pill (R755) and the
 /// Music app's ten album covers (R756; the previews 278). 276 on
 /// 2026-12-16: Albums' row, the Music card's four and the dock's (R813;
-/// the previews 308). A handle names its slot in 16 bits since: in 8, the
+/// the previews 308). 286 the same day: the ten covers on the rows of
+/// Spotify's lists (K12; the previews 318). A handle names its slot in 16 bits since: in 8, the
 /// slots past 256 gave handles of no picture, in silence (the previews had
 /// had them since 258).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 276 } else { 308 };
+pub const SLOTS: usize = if cfg!(target_os = "none") { 286 } else { 318 };
 
 /// The owners of programs kept warm (R779 M5: 16 + the program's number,
 /// clear of the shell's 0, a program's default 1 and the desktop's 2):

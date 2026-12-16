@@ -1,6 +1,6 @@
 use super::auth::{base64url, came_back, challenge, percent, sign_in_url, token_of};
 use super::json::Json;
-use super::library::{List, lines};
+use super::library::{Find, List, Row, lines, mine};
 
 #[test]
 fn json_reads_what_spotify_sends_and_refuses_the_rest() {
@@ -107,8 +107,12 @@ fn only_lists_we_know_are_asked_for() {
         Some((List::Album("4aawyAB9".into()), 0))
     );
     assert_eq!(
-        a("l=search&q=a%26b+c"),
-        Some((List::Search("a&b c".into()), 0))
+        a("l=search&t=playlist&q=a%26b+c&from=10"),
+        Some((List::Search(Find::Playlists, "a&b c".into()), 10))
+    );
+    assert_eq!(
+        a("l=artist&q=AC%2FDC"),
+        Some((List::Artist("AC/DC".into()), 0))
     );
     for bad in [
         "",
@@ -116,19 +120,25 @@ fn only_lists_we_know_are_asked_for() {
         "l=album",
         "l=album&id=../me",
         "l=playlist&id=a%2Fb",
-        "l=search&q=",
-        "l=search&q=%",
-        "l=search&q=%FF",
+        "l=search&q=x",
+        "l=search&t=show&q=x",
+        "l=search&t=track&q=",
+        "l=search&t=track&q=%",
+        "l=search&t=track&q=%FF",
+        "l=artist&q=",
         "l=songs&from=-1",
         "l=songs&from=999999999",
     ] {
         assert_eq!(a(bad), None, "{bad}");
     }
-    let s = List::Search("a&limit=50".into()).path(0);
-    assert!(
-        s.ends_with("q=a%26limit%3D50") && s.contains("limit=10"),
-        "{s}"
+    let s = List::Search(Find::Artists, "a&limit=50".into()).path(20);
+    assert_eq!(
+        s,
+        "/v1/search?type=artist&limit=10&offset=20&q=a%26limit%3D50"
     );
+    // a quote in a name never ends the field it stands in
+    let s = List::Artist("The \"X\"".into()).path(0);
+    assert!(s.ends_with("q=artist%3A%22The%20%20X%20%22"), "{s}");
     assert_eq!(
         List::Playlist("x".into()).path(50),
         "/v1/playlists/x/items?limit=50&offset=50"
@@ -146,8 +156,8 @@ fn an_answer_becomes_the_screens_lines() {
     );
     let (r, total) = List::Songs.rows(&Json::parse(&songs).unwrap());
     assert_eq!(
-        lines(&r, total, 50),
-        "T\t120\t50\nS\tspotify:track:1\tOne Two\tA, B\tAl\t61000\thttps://i/300\n"
+        lines(&r, total, 50, Some(100)),
+        "T\t120\t50\t100\nS\tspotify:track:1\tOne Two\tA, B\tAl\t61000\thttps://i/300\n"
     );
     // a playlist's entries by their new name, or the old one
     for k in ["item", "track"] {
@@ -166,19 +176,36 @@ fn an_answer_becomes_the_screens_lines() {
     let (r, _) = List::Playlists.rows(&j.unwrap());
     assert_eq!((r[0].kind, r[0].size, r[0].by.as_str()), ('P', 9, "Me"));
     assert_eq!((r.len(), r[1].kind), (2, 'p'));
-    // a search's three kinds, some missing
-    let j = Json::parse(&format!(
-        r#"{{"tracks":{{"total":3,"items":[{track}]}},"albums":{{"total":40,"items":[{{"uri":"spotify:album:z","name":"Z","total_tracks":11}}]}}}}"#
-    ));
-    let (r, total) = List::Search("z".into()).rows(&j.unwrap());
-    assert_eq!((r.len(), r[1].kind, r[1].size, total), (2, 'A', 11, 40));
+    // a search's kinds: the next page begins after what was sent, what
+    // plays nothing (null) counted too
+    let j = Json::parse(
+        r#"{"playlists":{"total":40,"items":[null,{"uri":"spotify:playlist:z","name":"Z"},null]},"artists":{"total":1,"items":[{"uri":"spotify:artist:q","name":"Q"}]}}"#,
+    )
+    .unwrap();
+    let s = |f| List::Search(f, "z".into());
+    let (r, total) = s(Find::Playlists).rows(&j);
+    assert_eq!((r.len(), r[0].kind, total), (1, 'p', 40));
+    assert_eq!(s(Find::Playlists).next(&j, 10), Some(13));
+    assert_eq!(s(Find::Playlists).next(&j, 37), None);
+    assert_eq!(s(Find::Artists).rows(&j).0[0].kind, 'R');
+    assert_eq!(s(Find::Artists).next(&j, 0), None);
+    assert_eq!(s(Find::Songs).rows(&j), (Vec::new(), 0));
+    // the owner's own, by every word in any case
+    let own = |n: &str| Row {
+        name: n.into(),
+        ..r[0].clone()
+    };
+    let own = [own("Road Trip 2025"), own("Gym"), own("trip to the coast")];
+    let found: Vec<_> = mine(&own, "TRIP ro").into_iter().map(|r| r.name).collect();
+    assert_eq!(found, ["Road Trip 2025"]);
+    assert_eq!(mine(&own, "trip").len(), 2);
     // a name too long is cut at a letter
     let long = "\u{e9}".repeat(200);
     let j = Json::parse(&format!(
         r#"{{"items":[{{"uri":"spotify:track:1","name":"{long}"}}]}}"#
     ));
     let (r, _) = List::Album("x".into()).rows(&j.unwrap());
-    assert!(lines(&r, 1, 0).len() < 200);
+    assert!(lines(&r, 1, 0, None).len() < 200);
 }
 
 #[cfg(windows)]

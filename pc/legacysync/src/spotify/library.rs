@@ -19,8 +19,32 @@ pub enum List {
     Album(String),
     /// A playlist's songs (the owner's own playlists only, since 2026-02).
     Playlist(String),
-    /// Songs, albums and playlists found by words.
-    Search(String),
+    /// What is found by words, of one kind.
+    Search(Find, String),
+    /// An artist's albums, by the artist's name.
+    Artist(String),
+}
+
+/// What a search looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Find {
+    Songs,
+    Albums,
+    Playlists,
+    Artists,
+}
+
+impl Find {
+    /// The Web API's word for it, and its answer's field.
+    const fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Songs => ("track", "tracks"),
+            Self::Albums => ("album", "albums"),
+            Self::Playlists => ("playlist", "playlists"),
+            Self::Artists => ("artist", "artists"),
+        }
+    }
 }
 
 /// Rows a page: the Web API's most, 10 for a search since 2026-02.
@@ -31,7 +55,7 @@ const FOUND: u32 = 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     /// `S` a song, `A` an album, `P` a playlist that opens, `p` one that
-    /// only plays whole (someone else's).
+    /// only plays whole (someone else's), `R` an artist.
     pub kind: char,
     /// What Soloist plays.
     pub uri: String,
@@ -43,7 +67,7 @@ pub struct Row {
     pub album: String,
     /// A song's length, or how many songs.
     pub size: u32,
-    /// Its cover, about 300 px.
+    /// Its cover, the smallest (a row's picture is 44 px).
     pub cover: String,
 }
 
@@ -94,13 +118,21 @@ impl List {
             "recent" => Self::Recent,
             "album" => Self::Album(id(field("id"))?),
             "playlist" => Self::Playlist(id(field("id"))?),
-            "search" => {
+            l @ ("search" | "artist") => {
                 let q = unpercent(field("q"))?;
                 let q = q.trim();
                 if q.is_empty() || q.len() > 200 {
                     return None;
                 }
-                Self::Search(q.to_string())
+                let find = match field("t") {
+                    _ if l == "artist" => return Some((Self::Artist(q.to_string()), from)),
+                    "track" => Find::Songs,
+                    "album" => Find::Albums,
+                    "playlist" => Find::Playlists,
+                    "artist" => Find::Artists,
+                    _ => return None,
+                };
+                Self::Search(find, q.to_string())
             }
             _ => return None,
         };
@@ -119,16 +151,53 @@ impl List {
             Self::Recent => format!("/v1/me/player/recently-played?limit={PAGE}"),
             Self::Album(i) => format!("/v1/albums/{i}/tracks?{page}"),
             Self::Playlist(i) => format!("/v1/playlists/{i}/items?{page}"),
-            Self::Search(q) => format!(
-                "/v1/search?type=track,album,playlist&limit={FOUND}&offset={from}&q={}",
+            Self::Search(t, q) => format!(
+                "/v1/search?type={}&limit={FOUND}&offset={from}&q={}",
+                t.words().0,
                 percent(q)
             ),
+            // (through the search: an artist's own list isn't given to a
+            // personal app; a quote in the name would end the field)
+            Self::Artist(n) => format!(
+                "/v1/search?type=album&limit={FOUND}&offset={from}&q={}",
+                percent(&format!("artist:\"{}\"", n.replace('"', " ")))
+            ),
         }
+    }
+
+    /// The part of an answer that holds the list.
+    fn part<'a>(&self, j: &'a Json) -> Option<&'a Json> {
+        match self {
+            Self::Search(t, _) => j.get(t.words().1),
+            Self::Artist(_) => j.get("albums"),
+            _ => Some(j),
+        }
+    }
+
+    /// Where the page after the one from row `from` begins, if the list goes
+    /// on: by what Spotify sent, not by the rows kept of it (an entry that
+    /// plays nothing is left out, and counting the rest would show some
+    /// twice).
+    #[must_use]
+    pub fn next(&self, j: &Json, from: u32) -> Option<u32> {
+        let p = self.part(j).filter(|_| *self != Self::Recent)?;
+        let sent = u32::try_from(p.list("items").len()).ok()?;
+        // (a search goes no deeper than 1,000)
+        let most = if matches!(self, Self::Search(..) | Self::Artist(_)) {
+            1000
+        } else {
+            u32::MAX
+        };
+        let at = from + sent;
+        (sent > 0 && at < p.count("total").min(most)).then_some(at)
     }
 
     /// The rows of an answer, and how many the whole list has.
     #[must_use]
     pub fn rows(&self, j: &Json) -> (Vec<Row>, u32) {
+        let Some(j) = self.part(j) else {
+            return (Vec::new(), 0);
+        };
         let items = j.list("items");
         let rows = match self {
             Self::Playlists => items.iter().filter_map(playlist).collect(),
@@ -150,21 +219,18 @@ impl List {
                 .iter()
                 .filter_map(|i| song(i.get("item").or_else(|| i.get("track"))?))
                 .collect(),
-            Self::Search(_) => {
-                let of = |k: &str| j.get(k).map_or(&[][..], |p| p.list("items"));
-                let mut r: Vec<Row> = of("tracks").iter().filter_map(song).collect();
-                r.extend(of("albums").iter().filter_map(album));
-                r.extend(of("playlists").iter().filter_map(playlist));
-                r
+            Self::Search(t, _) => {
+                let one = match t {
+                    Find::Songs => song,
+                    Find::Albums => album,
+                    Find::Playlists => playlist,
+                    Find::Artists => |j: &Json| row(j, 'R'),
+                };
+                items.iter().filter_map(one).collect()
             }
+            Self::Artist(_) => items.iter().filter_map(album).collect(),
         };
         let total = match self {
-            Self::Search(_) => ["tracks", "albums", "playlists"]
-                .iter()
-                .filter_map(|k| j.get(k))
-                .map(|p| p.count("total"))
-                .max()
-                .unwrap_or(0),
             Self::Recent => rows.len() as u32,
             _ => j.count("total"),
         };
@@ -178,13 +244,13 @@ fn artists(j: &Json) -> String {
     n.join(", ")
 }
 
-/// The cover nearest 300 px (Spotify lists 640, 300 and 64), over TLS
-/// only.
+/// The cover nearest 64 px (Spotify lists 640, 300 and 64: 2 KB against
+/// 20 for a row's 44 px), over TLS only.
 fn cover(j: &Json) -> String {
     j.list("images")
         .iter()
         .filter(|i| i.text("url").starts_with("https://"))
-        .min_by_key(|i| i.count("width").abs_diff(300))
+        .min_by_key(|i| i.count("width").abs_diff(64))
         .map_or(String::new(), |i| i.text("url").to_string())
 }
 
@@ -251,11 +317,31 @@ fn field(s: &str) -> String {
     out
 }
 
-/// The answer's lines: `T` with the whole list's count and where this page
-/// began, then a row a line, its fields by tabs.
+/// The playlists of `own` whose names hold every one of `words`, in any
+/// case: Spotify's search knows only public ones.
 #[must_use]
-pub fn lines(rows: &[Row], total: u32, from: u32) -> String {
-    let mut out = format!("T\t{total}\t{from}\n");
+pub fn mine(own: &[Row], words: &str) -> Vec<Row> {
+    let words = words.to_lowercase();
+    own.iter()
+        .filter(|r| {
+            let n = r.name.to_lowercase();
+            words.split_whitespace().all(|w| n.contains(w))
+        })
+        .take(MINE)
+        .cloned()
+        .collect()
+}
+
+/// The most of the owner's own playlists before a search's.
+const MINE: usize = 30;
+
+/// The answer's lines: `T` with the whole list's count, where this page
+/// began and where the next does (nothing: no more), then a row a line, its
+/// fields by tabs.
+#[must_use]
+pub fn lines(rows: &[Row], total: u32, from: u32, next: Option<u32>) -> String {
+    let next = next.map_or(String::new(), |n| n.to_string());
+    let mut out = format!("T\t{total}\t{from}\t{next}\n");
     for r in rows {
         out.push(r.kind);
         for f in [&r.uri, &r.name, &r.by, &r.album] {

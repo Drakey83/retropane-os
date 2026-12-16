@@ -48,6 +48,12 @@ pub struct Recent {
     n: usize,
 }
 
+impl Default for Recent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Recent {
     /// None used yet.
     #[must_use]

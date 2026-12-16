@@ -54,6 +54,21 @@ pub fn more_key(f: &mut Frame, cx: &Ctx, win: Rect, end: u16, words: &[u8]) -> R
     r
 }
 
+/// A grouped card's row lit (pressed, focused, the one playing): its key 8
+/// px in from the card's sides (with the 4 above the first row, the corner's
+/// 12), so in the first and last rows it lies on
+/// the card's glass and not over its round corners. Over a corner the list
+/// left the 3D core for the 2D path as long as the row was lit
+/// (`rp_draw::on_glass`, R702: Music's lists while its song was the first).
+pub fn row_key(f: &mut Frame, cx: &Ctx, r: Rect, st: KeyState) {
+    key(
+        f,
+        cx,
+        Rect::new(r.x + 8, r.y, r.w.saturating_sub(16), r.h),
+        st,
+    );
+}
+
 /// The arrow that says there is more: 18 px wide about `x`, its top at
 /// `y`; down for what opens, up for what closes.
 pub fn arrow(f: &mut Frame, x: u16, y: u16, down: bool, color: Argb) {
@@ -226,7 +241,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 26] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -287,6 +302,8 @@ pub const PIC_CLASSES: [(u16, u16, u8); 26] = [
     // Songs' covers beside their songs, the dock's small cover, and its
     // Play, Pause and record (R813: 155, 6 and 32 KB).
     (MUSIC_BESIDE / 2, MUSIC_BESIDE, 10),
+    // The covers on the rows of Spotify's lists (K12), 39 KB.
+    (MUSIC_ROW / 2, MUSIC_ROW, 10),
     (MUSIC_DOCK / 2, MUSIC_DOCK, 1),
     (52, 52, 3),
     // Albums' row of sleeves (R813), each with its reflection: those turned
@@ -315,6 +332,8 @@ pub const MUSIC_SLEEVE: u16 = 176;
 pub const MUSIC_ALBUM: u16 = 128;
 /// An album's cover beside its songs in the Music app's Songs (R813).
 pub const MUSIC_BESIDE: u16 = 88;
+/// A cover on a row of Spotify's lists (K12).
+pub const MUSIC_ROW: u16 = 44;
 /// An album on the Music card (R813).
 pub const MUSIC_CARD: u16 = 98;
 /// The playing song's cover in the Music app's dock (R813).

@@ -3,9 +3,9 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::cloud::{Cloud, LISTS, List, Load, row_value};
-use crate::music_app::{Detail, Host, Target, View};
-use kit::DIM;
+use crate::cloud::{Cloud, FINDS, LISTS, List, Load, row_value};
+use crate::music_app::{Detail, Host, SLEEVES, Target, View};
+use kit::{DIM, MUSIC_ROW};
 use rp_app::MARGIN;
 
 impl<H: Host> View<'_, H> {
@@ -26,7 +26,7 @@ impl<H: Host> View<'_, H> {
             st => st,
         };
         if st != KeyState::Rest {
-            kit::key(f, cx, r, st);
+            kit::row_key(f, cx, r, st);
         }
         (r.h == row.h).then_some(r)
     }
@@ -37,10 +37,15 @@ impl<H: Host> View<'_, H> {
         if !self.clouded() {
             return 0;
         }
-        let g = Rect::new(x, 0, w, LISTS.len() as u16 * kit::ROW + 8);
+        let g = Rect::new(x, 0, w, (LISTS.len() as u16 + 1) * kit::ROW + 8);
         self.s.panel(f, cx, g);
+        let row = Rect::new(g.x, g.y + 4, g.w, kit::ROW);
+        if let Some(r) = self.cloud_row(f, cx, row, H::of(Target::CloudFind), false) {
+            let what = b"Songs, albums, playlists, artists";
+            kit::row_words(f, cx, r, 0, b"Search Spotify", what, b"", DIM);
+        }
         for (k, (_, name)) in LISTS.iter().enumerate() {
-            let row = Rect::new(g.x, g.y + 4 + k as u16 * kit::ROW, g.w, kit::ROW);
+            let row = Rect::new(g.x, g.y + 4 + (k as u16 + 1) * kit::ROW, g.w, kit::ROW);
             let h = H::of(Target::CloudList(k as u8));
             if let Some(r) = self.cloud_row(f, cx, row, h, false) {
                 kit::row_words(f, cx, r, 0, name, b"Spotify", b"", DIM);
@@ -65,6 +70,68 @@ impl<H: Host> View<'_, H> {
         g.bottom()
     }
 
+    /// A key of the search, `on` lit: its words go where the answer is.
+    fn cloud_key(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        at: Rect,
+        t: Target,
+        on: bool,
+    ) -> Option<Rect> {
+        let h = H::of(t);
+        self.s.spot_at(at, h);
+        let r = self.s.screen(at).filter(|r| r.h == at.h)?;
+        let st = match self.s.state(h) {
+            KeyState::Rest if on => KeyState::On,
+            st => st,
+        };
+        kit::key(f, cx, r, st);
+        Some(r)
+    }
+
+    /// The search's field and the kinds it looks for; where its rows begin.
+    fn cloud_search(&mut self, f: &mut Frame, cx: &Ctx, c: &Cloud, x: u16, w: u16) -> u16 {
+        let field = Rect::new(x, 0, w, 44);
+        if let Some(r) = self.cloud_key(f, cx, field, Target::CloudType, c.typing) {
+            let mut b = [0u8; 48];
+            let n = join(&mut b, &[c.find.get(), if c.typing { b"_" } else { b"" }]);
+            let (word, ink) = if c.find.get().is_empty() && !c.typing {
+                (&b"Tap to search"[..], DIM)
+            } else {
+                (&b[..n], kit::TEXT)
+            };
+            kit::fitted(f, r.x + 14, r.y + 28, cx.fonts.ui, ink, word, r.w - 28);
+        }
+        let n = FINDS.len() as u16;
+        let kw = (w - 6 * (n - 1)) / n;
+        for (k, (word, _)) in FINDS.iter().enumerate() {
+            let r = Rect::new(x + k as u16 * (kw + 6), 52, kw, 44);
+            let on = usize::from(c.kind) == k;
+            if let Some(r) = self.cloud_key(f, cx, r, Target::CloudKind(k as u8), on) {
+                kit::centred(f, r, r.y + 28, cx.fonts.ui, kit::TEXT, word);
+            }
+        }
+        108
+    }
+
+    /// Row `i`'s cover on it (`at`: its address), or its place while it is
+    /// read; wanted if it isn't.
+    fn cloud_cover(&mut self, f: &mut Frame, r: Rect, i: u8, at: &str) {
+        let (x, y) = (r.x + 8, r.y + (r.h - MUSIC_ROW) / 2);
+        if let (Some(pic), Ok(y)) = (self.sleeve_pic(i), i16::try_from(y)) {
+            f.push(Cmd::Pic16 { x, y, pic });
+            return;
+        }
+        f.push(Cmd::Tint {
+            r: Rect::new(x, y, MUSIC_ROW, MUSIC_ROW),
+            color: 0x2E80_98A8,
+        });
+        if !at.is_empty() && self.m.row_bare & (1u64 << i) == 0 {
+            self.row_wanted(i);
+        }
+    }
+
     /// A page of a list: Play and Shuffle where it has songs, its rows, the
     /// pages beside it.
     pub fn cloud_page(&mut self, f: &mut Frame, cx: &Ctx, x: u16, w: u16) -> u16 {
@@ -77,13 +144,25 @@ impl<H: Host> View<'_, H> {
 
     fn cloud_rows(&mut self, f: &mut Frame, cx: &Ctx, c: &Cloud, x: u16, w: u16) -> u16 {
         let mut y = 0;
+        // (the rows' pictures are one page's)
+        if c.epoch != self.m.row_epoch {
+            self.m.row_epoch = c.epoch;
+            self.rows_drop(cx);
+        }
+        if c.list == List::Found {
+            y = self.cloud_search(f, cx, c, x, w);
+            if c.load == Load::Idle {
+                return y;
+            }
+        }
         if c.load != Load::Ready || c.page.is_empty() {
-            let g = Rect::new(x, 0, w, kit::ROW + 8);
+            let g = Rect::new(x, y, w, kit::ROW + 8);
             self.s.panel(f, cx, g);
-            let row = Rect::new(g.x, 4, g.w, kit::ROW);
+            let row = Rect::new(g.x, g.y + 4, g.w, kit::ROW);
             let words: (&[u8], &[u8]) = match c.load {
                 Load::Failed => (c.why.get(), b"Tap to try again"),
                 Load::Ready => (b"Nothing here", b""),
+                _ if c.list == List::Found => (b"Searching Spotify", b"through your PC"),
                 _ => (b"Reading Spotify", b"through your PC"),
             };
             let r = if c.load == Load::Failed {
@@ -96,7 +175,10 @@ impl<H: Host> View<'_, H> {
             }
             return g.bottom() + 8;
         }
-        if matches!(c.list, List::Album | List::Playlist | List::Songs) {
+        if matches!(
+            c.list,
+            List::Album | List::Playlist | List::Songs | List::Artist
+        ) {
             let kw = (W - 2 * MARGIN - 8) / 2;
             for (k, (word, t)) in [
                 (&b"PLAY"[..], Target::PlayAll),
@@ -122,6 +204,10 @@ impl<H: Host> View<'_, H> {
             }
             row.y += kit::ROW;
         }
+        // (an album's songs all have its one cover: none on each)
+        let covers = c.list != List::Album;
+        let lead = if covers { MUSIC_ROW + 4 } else { 0 };
+        let (mut drawn, mut nd) = ([0u8; SLEEVES], 0);
         for i in 0..c.page.len() {
             if let Some(e) = c.page.row(i) {
                 let uri = e.uri.as_bytes();
@@ -131,7 +217,13 @@ impl<H: Host> View<'_, H> {
                     let mut v = [0u8; 12];
                     let k = row_value(&e, &mut v);
                     let (t, by) = (e.name.as_bytes(), e.by.as_bytes());
-                    kit::row_words(f, cx, r, 0, t, by, &v[..k], DIM);
+                    if covers {
+                        self.cloud_cover(f, r, i as u8, e.cover);
+                        if let Some(d) = drawn.get_mut(nd) {
+                            (*d, nd) = (i as u8, nd + 1);
+                        }
+                    }
+                    kit::row_words(f, cx, r, lead, t, by, &v[..k], DIM);
                 }
             }
             row.y += kit::ROW;
@@ -141,6 +233,9 @@ impl<H: Host> View<'_, H> {
             if let Some(r) = self.cloud_row(f, cx, row, h, false) {
                 kit::row_words(f, cx, r, 0, b"More of the list", b"", b"", DIM);
             }
+        }
+        if covers {
+            self.sleeves_end(cx, &drawn[..nd]);
         }
         g.bottom() + 8
     }
@@ -153,6 +248,14 @@ impl<H: Host> View<'_, H> {
             Target::CloudList(k) => {
                 c.show(LISTS[usize::from(k) % LISTS.len()].0);
                 self.m.detail = Some(Detail::Cloud);
+                true
+            }
+            Target::CloudType => {
+                c.typing = true;
+                return Some(Reply::Redraw);
+            }
+            Target::CloudKind(k) => {
+                c.look_for(k);
                 true
             }
             Target::CloudFind => {

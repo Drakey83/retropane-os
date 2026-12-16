@@ -1706,7 +1706,7 @@ mod tests {
             "no length yet"
         );
         let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
-        let mut play = |net: &mut Net, on: u8, at: u32| {
+        let play = |net: &mut Net, on: u8, at: u32| {
             let l =
                 std::format!("1\t{on}\t{at}\t200000\t0\t0\tspotify:track:1\tSong\tBand\tAlbum\t");
             net.reply.extend(head(Kind::State, 0, true, l.len()));

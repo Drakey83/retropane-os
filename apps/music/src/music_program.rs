@@ -158,6 +158,9 @@ impl Program for MusicApp {
         if m.typing_url {
             return Some(rp_app::Field::Line);
         }
+        if m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
+            return Some(rp_app::Field::Line);
+        }
         (m.searching && m.app() == Some(Tab::Songs) && m.detail.is_none())
             .then_some(rp_app::Field::Line)
     }
@@ -222,6 +225,19 @@ impl Program for MusicApp {
         if let Some(r) = v.search_event(e) {
             return r;
         }
+        if self.lib.m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
+            match e {
+                Event::Char(c) => self.cloud.letter(Some(c), cx.ms),
+                Event::Delete => self.cloud.letter(None, cx.ms),
+                Event::Done => self.cloud.typed(),
+                _ => {}
+            }
+            // (stepped on: the search is asked for once the typing rests)
+            if matches!(e, Event::Char(_) | Event::Delete | Event::Done) {
+                self.s.list.top();
+                return Reply::Animate;
+            }
+        }
         match e {
             Event::Key(k) => self.view().app_key(k, cx.ms),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
@@ -275,6 +291,27 @@ impl Program for MusicApp {
     /// connection keeps one answer), before the rest of the card's.
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.lib.hub_busy = self.cloud.asking();
+        // the rows' covers: the page shown's alone, and after everything
+        // else the connection is wanted for
+        let rows = self.lib.m.detail == Some(crate::music_app::Detail::Cloud)
+            && self.cloud.load == crate::cloud::Load::Ready;
+        let waits = self.cloud.next(!self.lib.m.hub_song.is_empty()).is_some();
+        if self.lib.asking.is_none() {
+            if let Some(r) = &self.lib.row
+                && (!rows || waits || r.epoch != self.cloud.epoch)
+            {
+                self.lib.row_drop();
+            }
+            if rows
+                && !waits
+                && self.lib.row_free()
+                && let Some((k, n)) = self.lib.row_want()
+            {
+                let at = self.cloud.page.row(usize::from(n)).map_or("", |r| r.cover);
+                let epoch = self.cloud.epoch;
+                self.lib.row_begin(k, n, epoch, at.as_bytes());
+            }
+        }
         if self.lib.asking.is_none()
             && self.lib.m.want.is_none()
             && !self.lib.cover_waits()
@@ -321,7 +358,7 @@ impl Program for MusicApp {
 
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
         if let Some(Ask::Hub(q)) = self.lib.asking
-            && !matches!(q, Hub::Cover | Hub::CoverTaken)
+            && !matches!(q, Hub::Cover | Hub::CoverTaken | Hub::Row | Hub::RowTaken)
         {
             let mut b = [0; WORDS];
             let n = self.cloud.words(q, &mut b);

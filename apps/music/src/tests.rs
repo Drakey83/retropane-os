@@ -1957,9 +1957,17 @@ impl Pc {
                         "T\t2\t0\nS\tspotify:track:s1\tOne\tBand\tNight Drive\t120000\t\n\
                          S\tspotify:track:s2\tTwo\tBand\tNight Drive\t61000\t\n"
                     }
+                    "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
+                    "page l=search&t=playlist&q=road&from=0" => {
+                        "T\t30\t0\t10\nP\tspotify:playlist:m\tRoad trip\tMe\t\t40\thttps://i.scdn.co/image/r\n\
+                         p\tspotify:playlist:x\tRoad songs\tSomeone\t\t0\t\n"
+                    }
                     _ => "",
                 };
                 (self.page, self.wait) = (t.into(), 1);
+                if q == "cover https://i.scdn.co/image/r" {
+                    self.page = COVER_JPEG.to_vec();
+                }
                 said(if self.open { "1" } else { "0" })
             }
             // (not in at the first look)
@@ -2071,12 +2079,97 @@ fn spotifys_lists_open_and_its_songs_play_on_the_deck() {
     assert_eq!(p.cloud.list, List::Albums);
     p.event(Event::Key(Key::SoftLeft), &ctx(ms));
     assert_eq!((p.lib.m.detail, p.tab()), (None, Some(Tab::Lists)));
+    // its name on the bar at the bottom, as a card song's
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"One".to_vec()), "{t:?}");
     // the keys go to the one player, as ever
     p.view().app_tab(Tab::Now);
     draw_in(&mut p, &ctx(ms));
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(
+        t.contains(&b"Spotify on your PC picks the next song".to_vec()),
+        "{t:?}"
+    );
+    assert!(!t.iter().any(|w| w.starts_with(b"256")), "{t:?}");
     p.lib.m.want = Some(Want::Next);
     pc.run(&mut p, &mut ms, 1);
     assert!(pc.asked.iter().any(|a| a == "CARDPLAY next"));
+}
+
+/// The owner, 2026-12-16: "search for play list and navigate spotify from the
+/// music app", and its covers: Search Spotify in Lists, words typed on the
+/// screen's keys, Playlists chosen, his own found with its cover on the row;
+/// a row without one is asked for nothing, and the pictures go with the page.
+#[test]
+fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
+    use crate::cloud::{List, Load};
+    let mut ms = 1000;
+    let full = |ms| ctx_full(ms, Some(pics()), None);
+    let mut p = music_program(&full(ms), 0);
+    let mut pc = Pc::default();
+    p.view().app_tab(Tab::Lists);
+    pc.run(&mut p, &mut ms, 10);
+    let press = |p: &mut MusicApp, t: Target, ms: u32| {
+        draw_in(p, &full(ms));
+        let r = p.spot(Spot::Music(t)).unwrap_or_else(|| panic!("{t:?}"));
+        tap(p, r.x + 20, r.y + 10);
+    };
+    press(&mut p, Target::CloudFind, ms);
+    assert!(p.keyboard().is_some() && p.cloud.typing);
+    for c in b"road" {
+        p.event(Event::Char(*c), &full(ms));
+    }
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    assert!(t.contains(&b"road_".to_vec()), "{t:?}");
+    for w in ["Songs", "Albums", "Playlists", "Artists"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // asked once the typing rests, the keys still up
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(p.cloud.load, Load::Ready);
+    assert!(p.keyboard().is_some());
+    p.event(Event::Done, &full(ms));
+    assert!(p.keyboard().is_none());
+    press(&mut p, Target::CloudKind(2), ms);
+    pc.run(&mut p, &mut ms, 10);
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    for w in ["Road trip", "Me", "40", "Road songs", "More of the list"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    for _ in 0..12 {
+        draw_in(&mut p, &full(ms));
+        ms += 50;
+        p.event(Event::Tick, &full(ms));
+        while let Some(a) = p.card_ask() {
+            let mut b = [0u8; 300];
+            let k = match a.what {
+                b"CARDHUB" => p.net_body(0, &mut b, &full(ms)),
+                _ => 0,
+            };
+            let w = std::string::String::from_utf8(b[..k].to_vec()).unwrap();
+            let r = pc.answer(a.what, &w);
+            p.net_answer(r.is_some(), r.as_deref().unwrap_or(b""), &full(ms));
+        }
+    }
+    let covers = pc.asked.iter().filter(|a| a.contains("ask cover"));
+    assert_eq!(covers.count(), 1, "{:?}", pc.asked);
+    let pic = p.view().sleeve_pic_for(0).expect("the first row's");
+    assert_eq!((pic.w, pic.h), (kit::MUSIC_ROW / 2, kit::MUSIC_ROW));
+    assert!(p.view().sleeve_pic_for(1).is_none() && p.lib.row.is_none());
+    // his own opens; Back, and the search is as it was left
+    press(&mut p, Target::Cloud(0), ms);
+    assert_eq!(p.cloud.list, List::Playlist);
+    p.event(Event::Key(Key::SoftLeft), &full(ms));
+    assert_eq!(
+        (p.cloud.list, p.cloud.find.get()),
+        (List::Found, &b"road"[..])
+    );
+    pc.run(&mut p, &mut ms, 10);
+    draw_in(&mut p, &full(ms));
+    assert!(
+        p.lib.m.sleeve_of.iter().all(|&n| n == u8::MAX),
+        "another page's covers are given back"
+    );
 }
 
 /// The D-pad reaches Spotify's rows, and a page that failed says why and is
@@ -2090,6 +2183,8 @@ fn a_spotify_page_that_fails_says_so_and_is_tried_again() {
     p.view().app_tab(Tab::Lists);
     pc.run(&mut p, &mut ms, 10);
     draw_in(&mut p, &ctx(ms));
+    p.event(Event::Key(Key::Down), &ctx(ms));
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::CloudFind)));
     p.event(Event::Key(Key::Down), &ctx(ms));
     assert_eq!(p.s.fsel, Some(Spot::Music(Target::CloudList(0))));
     p.event(Event::Key(Key::Enter), &ctx(ms));

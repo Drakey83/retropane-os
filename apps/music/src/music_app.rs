@@ -168,6 +168,9 @@ pub enum Target {
     CloudTurn(bool),
     CloudFind,
     CloudAgain,
+    /// Its search's field, and the kind looked for.
+    CloudType,
+    CloudKind(u8),
 }
 
 impl LibSong {
@@ -579,6 +582,27 @@ impl<H: Host> View<'_, H> {
         }
         if let Some(w) = self.m.shown.iter_mut().find(|w| **w == u8::MAX) {
             *w = al;
+        }
+    }
+
+    /// Row `i` of a page of Spotify's drawn without its cover: wanted.
+    pub fn row_wanted(&mut self, i: u8) {
+        if self.m.shown.contains(&i) {
+            return;
+        }
+        if let Some(w) = self.m.shown.iter_mut().find(|w| **w == u8::MAX) {
+            *w = i;
+        }
+    }
+
+    /// Another page's rows: the covers of the last one given back.
+    pub fn rows_drop(&mut self, cx: &Ctx) {
+        self.m.row_bare = 0;
+        for k in (0..SLEEVES).filter(|&k| self.m.sleeving != Some(k as u8)) {
+            if let (Thumb::Made(p), Some(pics)) = (self.m.sleeves[k], cx.pics) {
+                pics.free(p);
+            }
+            (self.m.sleeves[k], self.m.sleeve_of[k]) = (Thumb::No, u8::MAX);
         }
     }
 
@@ -1022,7 +1046,7 @@ impl<H: Host> View<'_, H> {
             if self.s.state(h) != KeyState::Rest
                 && let Some(r) = self.s.screen(head)
             {
-                kit::key(f, cx, r, self.s.state(h));
+                kit::row_key(f, cx, r, self.s.state(h));
             }
         }
         crate::shared::text(f, top, g.x + 14, y + 18, cx.fonts.label, DIM, b"UP NEXT");
@@ -1035,7 +1059,9 @@ impl<H: Host> View<'_, H> {
                 y + 60,
                 cx.fonts.ui,
                 DIM,
-                if playing && self.m.modes.1 != 1 {
+                if playing && !self.m.hub_song.is_empty() {
+                    b"Spotify on your PC picks the next song"
+                } else if playing && self.m.modes.1 != 1 {
                     b"Nothing after this song"
                 } else if playing {
                     b"The queue plays again from its start"
@@ -1060,7 +1086,7 @@ impl<H: Host> View<'_, H> {
                 continue;
             };
             if self.s.state(h) != KeyState::Rest {
-                kit::key(f, cx, r, self.s.state(h));
+                kit::row_key(f, cx, r, self.s.state(h));
             }
             if r.h != row.h {
                 continue;
@@ -1147,7 +1173,7 @@ impl<H: Host> View<'_, H> {
         let playing = self.m.playing.is_some_and(|p| p.n == s);
         let st = self.s.state(h);
         if st != KeyState::Rest || playing {
-            kit::key(
+            kit::row_key(
                 f,
                 cx,
                 r,
@@ -1359,7 +1385,7 @@ impl<H: Host> View<'_, H> {
             };
             let st = self.s.state(h);
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
@@ -1403,7 +1429,7 @@ impl<H: Host> View<'_, H> {
             };
             let st = self.s.state(h);
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
@@ -3361,6 +3387,10 @@ pub struct Music {
     pub sleeve_of: [u8; SLEEVES],
     pub sleeving: Option<u8>,
     pub bare: [u32; 8],
+    /// The rows of Spotify's page found to have no cover, and which page
+    /// the rows' covers are of ([`crate::cloud::Cloud::epoch`]).
+    pub row_bare: u64,
+    pub row_epoch: u8,
     pub shown: [u8; SLEEVES],
 }
 
@@ -3457,6 +3487,8 @@ impl Music {
             sleeve_of: [u8::MAX; SLEEVES],
             sleeving: None,
             bare: [0; 8],
+            row_bare: 0,
+            row_epoch: 0,
             shown: [u8::MAX; SLEEVES],
         })
     }
@@ -3658,7 +3690,12 @@ impl<H: Host> View<'_, H> {
             } else {
                 (usize::from(p.n), usize::from(files_n))
             };
-            let n = join(&mut of, &[num(at + 1, &mut d), b" OF ", num(of_n, &mut e)]);
+            let n = if p.n == super::RADIO_SONG {
+                // (no list here holds it: where it comes from instead)
+                join(&mut of, &[b"SPOTIFY"])
+            } else {
+                join(&mut of, &[num(at + 1, &mut d), b" OF ", num(of_n, &mut e)])
+            };
             kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &of[..n]);
         }
         let mut line = [0u8; 208];
@@ -4049,7 +4086,9 @@ impl Music {
     /// album is off the screen; a read under way goes on first.
     /// The covers' side on the page up: smaller beside their songs.
     pub fn sleeve_side(&self) -> u16 {
-        if self.app().is_none() {
+        if self.detail == Some(Detail::Cloud) {
+            kit::MUSIC_ROW
+        } else if self.app().is_none() {
             kit::MUSIC_CARD
         } else if self.detail.is_none() && self.app() == Some(Tab::Songs) {
             kit::MUSIC_BESIDE
@@ -4060,6 +4099,10 @@ impl Music {
     pub fn sleeve_ask(&self) -> Option<Ask> {
         if let Some(k) = self.sleeving {
             return Some(Ask::Sleeve(k, self.sleeve_of[usize::from(k)]));
+        }
+        // (a page of Spotify's wants rows', which the PC has)
+        if self.detail == Some(Detail::Cloud) {
+            return None;
         }
         let al = self.shown.iter().copied().find(|&al| al != u8::MAX)?;
         let k = self.sleeves.iter().position(|t| *t == Thumb::No)?;
@@ -4127,6 +4170,14 @@ impl super::MusicApp {
             self.cloud.load = crate::cloud::Load::Ready;
             self.lib.m.detail = Some(Detail::Cloud);
         }
+    }
+    /// Spotify searched for `words`, `kind` chosen, `lines` found (previews,
+    /// K12).
+    pub fn show_spotify_search(&mut self, words: &[u8], kind: u8, typing: bool, lines: &[u8]) {
+        self.cloud.find = Text::of(words);
+        self.cloud.kind = kind;
+        self.show_spotify(crate::cloud::List::Found, b"", lines);
+        self.cloud.typing = typing;
     }
     /// Now Playing with Up Next's row `k` held: its menu open (previews,
     /// R770: Move up and Move down).

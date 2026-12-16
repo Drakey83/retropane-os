@@ -32,6 +32,9 @@ pub enum Hub {
     /// The playing song's cover asked for; its next piece.
     Cover,
     CoverTaken,
+    /// A row's cover asked for; its next piece.
+    Row,
+    RowTaken,
 }
 
 /// The lists.
@@ -44,8 +47,44 @@ pub enum List {
     /// An album's or a playlist's songs ([`Cloud::of`]).
     Album,
     Playlist,
+    /// An artist's albums ([`Cloud::name`]).
+    Artist,
     /// What a search found ([`Cloud::find`]).
     Found,
+}
+
+/// What a search looks for: its key's word, and LegacySync's.
+pub const FINDS: [(&[u8], &[u8]); 4] = [
+    (b"Songs", b"track"),
+    (b"Albums", b"album"),
+    (b"Playlists", b"playlist"),
+    (b"Artists", b"artist"),
+];
+
+/// How long after the last letter a search is asked for (ms): nobody
+/// presses a key to be shown what they typed, and no letter but the last is
+/// paid for.
+pub const TYPED_MS: u32 = 700;
+
+/// Rows a page of a search steps by (Spotify's own most).
+const FOUND: u32 = 10;
+
+/// A list left for one of its rows: to come back to.
+#[derive(Clone, Copy)]
+struct Behind {
+    list: List,
+    from: u32,
+    of: Text<80>,
+    name: Text<64>,
+}
+
+impl Behind {
+    const NONE: Self = Self {
+        list: List::Songs,
+        from: 0,
+        of: Text::EMPTY,
+        name: Text::EMPTY,
+    };
 }
 
 /// Lists' rows for them, in order: the list, its name.
@@ -83,13 +122,22 @@ pub struct Cloud {
     read: bool,
     keep: bool,
     asked: bool,
-    /// The list shown, the one behind an album or a playlist and where it
-    /// stood, what was opened, what is searched for.
+    /// The list shown, those behind it and where they stood (a search, an
+    /// artist of it, an album of theirs), what was opened, what is searched
+    /// for and of which kind ([`FINDS`]).
     pub list: List,
-    back: Option<(List, u32)>,
+    back: [Behind; 3],
+    back_n: usize,
     pub of: Text<80>,
     pub name: Text<64>,
-    pub find: Text<24>,
+    pub find: Text<40>,
+    pub kind: u8,
+    /// The search's field has the keys; when its last letter came, until it
+    /// is asked for.
+    pub typing: bool,
+    typed: Option<u32>,
+    /// Counts the pages read: the rows' pictures are one page's.
+    pub epoch: u8,
     from: u32,
     pub page: Page,
     pub load: Load,
@@ -115,10 +163,15 @@ impl Cloud {
             keep: false,
             asked: false,
             list: List::Songs,
-            back: None,
+            back: @each Behind::NONE,
+            back_n: 0,
             of: Text::EMPTY,
             name: Text::EMPTY,
             find: Text::EMPTY,
+            kind: 0,
+            typing: false,
+            typed: None,
+            epoch: 0,
             from: 0,
             page: @with Page::make,
             load: Load::Idle,
@@ -135,6 +188,7 @@ impl Cloud {
 
     /// Nothing known.
     #[cfg(test)]
+    #[allow(clippy::new_without_default)]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -143,10 +197,15 @@ impl Cloud {
             keep: false,
             asked: false,
             list: List::Songs,
-            back: None,
+            back: [Behind::NONE; 3],
+            back_n: 0,
             of: Text::EMPTY,
             name: Text::EMPTY,
             find: Text::EMPTY,
+            kind: 0,
+            typing: false,
+            typed: None,
+            epoch: 0,
             from: 0,
             page: Page::new(),
             load: Load::Idle,
@@ -207,18 +266,62 @@ impl Cloud {
 
     /// `list` shown from its start.
     pub fn show(&mut self, list: List) {
-        self.back = None;
+        (self.back_n, self.typing, self.typed) = (0, false, None);
         (self.list, self.from) = (list, 0);
         self.load();
     }
 
-    /// `words` searched for.
+    /// The search opened on `words`; on none, its field ready for them.
     pub fn search(&mut self, words: &[u8]) {
         self.find = Text::of(words);
         self.show(List::Found);
+        self.typing = words.is_empty();
+    }
+
+    /// The same words looked for as another kind ([`FINDS`]).
+    pub fn look_for(&mut self, kind: u8) {
+        if usize::from(kind) < FINDS.len() && kind != self.kind {
+            (self.kind, self.from) = (kind, 0);
+            self.load();
+        }
+    }
+
+    /// A letter typed in the search (`None`: the last one taken back) at
+    /// `ms`. Spotify's words are UTF-8; the keys' are Latin-1.
+    pub fn letter(&mut self, c: Option<u8>, ms: u32) {
+        let (mut b, old) = ([0u8; 42], self.find);
+        let mut n = old.get().len();
+        b[..n].copy_from_slice(old.get());
+        match c {
+            Some(c) if n + 2 <= 40 => n += char::from(c).encode_utf8(&mut b[n..]).len(),
+            Some(_) => return,
+            None => {
+                while n > 0 {
+                    n -= 1;
+                    if b[n] & 0xC0 != 0x80 {
+                        break;
+                    }
+                }
+            }
+        }
+        self.find = Text::of(&b[..n]);
+        (self.typed, self.from) = (Some(ms), 0);
+    }
+
+    /// The search asked for now: typing is done.
+    pub fn typed(&mut self) {
+        self.typing = false;
+        if self.typed.take().is_some() {
+            self.load();
+        }
     }
 
     fn load(&mut self) {
+        // (no words, nothing to ask)
+        if self.list == List::Found && self.find.get().iter().all(|&c| c == b' ') {
+            (self.load, self.why) = (Load::Idle, Text::EMPTY);
+            return;
+        }
         (self.load, self.again, self.why) = (Load::Due, false, Text::EMPTY);
     }
 
@@ -245,18 +348,25 @@ impl Cloud {
         if self.from == 0 {
             None
         } else {
-            Some(self.from.saturating_sub(ROWS as u32))
+            let step = match self.list {
+                List::Found | List::Artist => FOUND,
+                _ => ROWS as u32,
+            };
+            Some(self.from.saturating_sub(step))
         }
     }
 
     /// Back from an album or a playlist to its list; `false`: none is
     /// behind this one.
     pub fn back(&mut self) -> bool {
-        let Some((list, from)) = self.back.take() else {
+        (self.typing, self.typed) = (false, None);
+        let Some(n) = self.back_n.checked_sub(1) else {
             self.load = Load::Idle;
             return false;
         };
-        (self.list, self.from) = (list, from);
+        let b = self.back[n];
+        self.back_n = n;
+        (self.list, self.from, self.of, self.name) = (b.list, b.from, b.of, b.name);
         self.load();
         true
     }
@@ -282,9 +392,23 @@ impl Cloud {
             }
             Kind::Album => List::Album,
             Kind::Playlist => List::Playlist,
+            Kind::Artist => List::Artist,
         };
-        let (of, name) = (Text::of(r.uri.as_bytes()), Text::of(r.name.as_bytes()));
-        self.back = Some((self.list, self.from));
+        // (cut where a letter begins: an artist's is asked for by name)
+        let cut = r.name.floor_char_boundary(64);
+        let (of, name) = (
+            Text::of(r.uri.as_bytes()),
+            Text::of(&r.name.as_bytes()[..cut]),
+        );
+        (self.typing, self.typed) = (false, None);
+        let n = self.back_n.min(self.back.len() - 1);
+        self.back[n] = Behind {
+            list: self.list,
+            from: self.from,
+            of: self.of,
+            name: self.name,
+        };
+        self.back_n = n + 1;
         (self.list, self.of, self.name, self.from) = (list, of, name, 0);
         self.load();
         false
@@ -293,7 +417,7 @@ impl Cloud {
     /// All of the list played: an album or a playlist whole, the others from
     /// the page's first song.
     pub fn play_all(&mut self) -> bool {
-        if matches!(self.list, List::Album | List::Playlist) {
+        if matches!(self.list, List::Album | List::Playlist | List::Artist) {
             self.play = Some((self.of, Text::EMPTY));
             return true;
         }
@@ -314,7 +438,7 @@ impl Cloud {
     /// Whether something is on its way (the app steps on, to look for it).
     #[must_use]
     pub const fn waiting(&self) -> bool {
-        matches!(self.load, Load::Due | Load::Asked) || self.play.is_some()
+        matches!(self.load, Load::Due | Load::Asked) || self.play.is_some() || self.typed.is_some()
     }
 
     /// Whether the connection's one answer is this page's just now.
@@ -325,6 +449,10 @@ impl Cloud {
 
     /// A step at `ms`: an answer on its way looked for again, or given up.
     pub fn step(&mut self, ms: u32) {
+        if self.typed.is_some_and(|t| ms.wrapping_sub(t) >= TYPED_MS) {
+            self.typed = None;
+            self.load();
+        }
         if self.load == Load::Asked {
             if ms.wrapping_sub(self.since) >= WAIT_MS {
                 self.fail(b"Your PC didn't answer");
@@ -371,7 +499,7 @@ impl Cloud {
                 join(out, &[b"ask play ", uri.get(), gap, of.get()])
             }
             Hub::Page => {
-                let mut q = [0u8; 80];
+                let mut q = [0u8; 3 * 64];
                 let word: &[u8] = match self.list {
                     List::Songs => b"songs",
                     List::Albums => b"albums",
@@ -379,7 +507,8 @@ impl Cloud {
                     List::Recent => b"recent",
                     List::Album => b"album&id=",
                     List::Playlist => b"playlist&id=",
-                    List::Found => b"search&q=",
+                    List::Artist => b"artist&q=",
+                    List::Found => b"search&t=",
                 };
                 let n = match self.list {
                     // (its address's last part is its id)
@@ -387,22 +516,32 @@ impl Cloud {
                         let id = self.of.get().rsplit(|&c| c == b':').next().unwrap_or(b"");
                         join(&mut q, &[id])
                     }
+                    List::Artist => percent(self.name.get(), &mut q),
                     List::Found => percent(self.find.get(), &mut q),
                     _ => 0,
                 };
                 let mut d = [0u8; 20];
+                let mut b = [0u8; 16];
+                let find: &[u8] = if self.list == List::Found {
+                    let k = usize::from(self.kind) % FINDS.len();
+                    let k = join(&mut b, &[FINDS[k].1, b"&q="]);
+                    &b[..k]
+                } else {
+                    b""
+                };
                 join(
                     out,
                     &[
                         b"ask page l=",
                         word,
+                        find,
                         &q[..n],
                         b"&from=",
                         digits(u64::from(self.from), &mut d),
                     ],
                 )
             }
-            Hub::Cover | Hub::CoverTaken => 0,
+            Hub::Cover | Hub::CoverTaken | Hub::Row | Hub::RowTaken => 0,
         }
     }
 
@@ -425,6 +564,7 @@ impl Cloud {
                     Some((b'-', _)) if ok => {}
                     Some((b'+', b)) if ok && self.page.take(b.get(4..).unwrap_or(&[])) => {
                         self.load = Load::Ready;
+                        self.epoch = self.epoch.wrapping_add(1);
                     }
                     Some((b'!', why)) if ok && !why.is_empty() => self.fail(why),
                     _ => self.fail(b"That list couldn't be read"),
@@ -433,7 +573,7 @@ impl Cloud {
             // (refused, the station's card says why)
             Hub::Sound if ok => self.sound = true,
             Hub::Sound | Hub::Play => (self.play, self.sound) = (None, false),
-            Hub::Cover | Hub::CoverTaken => {}
+            Hub::Cover | Hub::CoverTaken | Hub::Row | Hub::RowTaken => {}
         }
     }
 
@@ -441,8 +581,8 @@ impl Cloud {
     #[must_use]
     pub fn title(&self) -> &[u8] {
         match self.list {
-            List::Album | List::Playlist => self.name.get(),
-            List::Found => b"Spotify search",
+            List::Album | List::Playlist | List::Artist => self.name.get(),
+            List::Found => b"Search Spotify",
             l => LISTS.iter().find(|x| x.0 == l).map_or(b"", |x| x.1),
         }
     }
@@ -452,7 +592,13 @@ impl Cloud {
         let (mut a, mut b, mut c) = ([0u8; 20], [0u8; 20], [0u8; 20]);
         let (n, all) = (self.page.len() as u32, self.page.total);
         match self.load {
+            Load::Idle => 0,
             Load::Ready if n == 0 => join(out, &[b"Nothing here"]),
+            // (how many a search has is only Spotify's guess: never said)
+            Load::Ready if matches!(self.list, List::Found | List::Artist) => {
+                let at = self.page.from / FOUND + 1;
+                join(out, &[b"Page ", digits(u64::from(at), &mut a)])
+            }
             Load::Ready if n < all => join(
                 out,
                 &[
@@ -471,7 +617,7 @@ impl Cloud {
 }
 
 /// `words` as a query's value: anything but a letter or a digit as `%XX`.
-fn percent(words: &[u8], out: &mut [u8; 80]) -> usize {
+fn percent(words: &[u8], out: &mut [u8; 3 * 64]) -> usize {
     let mut n = 0;
     for &c in words {
         if c.is_ascii_alphanumeric() {
@@ -504,8 +650,8 @@ pub fn row_value(r: &Row<'_>, out: &mut [u8; 12]) -> usize {
     }
 }
 
-// (the longest search, all of it escaped, fits its room)
-const _: () = assert!(3 * 24 <= 80);
+// (the longest name, all of it escaped, fits its question's room)
+const _: () = assert!(21 + 3 * 64 + 6 + 10 <= WORDS);
 
 #[cfg(test)]
 mod tests {
@@ -534,7 +680,7 @@ mod tests {
         v
     }
 
-    const ALBUMS: &str = "T\t60\t0\nA\tspotify:album:aB1\tNight Drive\tThe Band\t\t12\t\n\
+    const ALBUMS: &str = "T\t60\t0\t2\nA\tspotify:album:aB1\tNight Drive\tThe Band\t\t12\t\n\
                           A\tspotify:album:c2\tTwo\tX\t\t1\t\n";
 
     #[test]
@@ -609,6 +755,65 @@ mod tests {
         assert_eq!(&v[..k], b"1:01");
     }
 
+    /// A search by kind: asked once the typing rests, an artist of it opened
+    /// and an album of theirs, and Back through both to the same page.
+    #[test]
+    fn a_search_is_typed_looked_for_by_kind_and_walked_into() {
+        let mut c = set_up();
+        c.answer(Hub::Open, true, b"1", 0);
+        c.search(b"");
+        assert!(c.typing && c.load == Load::Idle && c.next(false).is_none());
+        for (i, l) in b"bj\xF6rx".iter().enumerate() {
+            c.letter(Some(*l), 100 * i as u32);
+        }
+        c.letter(None, 500);
+        assert_eq!(c.find.get(), "bj\u{f6}r".as_bytes());
+        c.step(500 + TYPED_MS - 1);
+        assert!(c.next(false).is_none() && c.waiting(), "still typing");
+        c.step(500 + TYPED_MS);
+        let asked = |t: &str, n: u32| std::format!("ask page l=search&t={t}&q=bj%C3%B6r&from={n}");
+        assert_eq!(words(&c, Hub::Page), asked("track", 0));
+        c.look_for(3);
+        assert_eq!(words(&c, Hub::Page), asked("artist", 0));
+        let found = "T\t900\t0\t10\nR\tspotify:artist:q\tBj\u{f6}rk\t\t\t0\t\n";
+        let take = |c: &mut Cloud, t: &str| {
+            c.answer(Hub::Page, true, b"1", 0);
+            c.answer(Hub::Taken, true, &page(t), 0);
+            assert_eq!(c.load, Load::Ready);
+        };
+        take(&mut c, found);
+        assert!(c.turn(true));
+        assert_eq!(words(&c, Hub::Page), asked("artist", 10));
+        assert_eq!(c.before(), Some(0));
+        take(&mut c, &found.replace("\t0\t10\n", "\t10\t\n"));
+        assert!(!c.turn(true), "the last page");
+        assert!(!c.tap(0));
+        assert_eq!((c.list, c.typing), (List::Artist, false));
+        assert_eq!(
+            words(&c, Hub::Page),
+            "ask page l=artist&q=Bj%C3%B6rk&from=0"
+        );
+        take(&mut c, ALBUMS);
+        assert!(!c.tap(1) && c.title() == b"Two");
+        assert!(c.back());
+        assert_eq!((c.list, c.title()), (List::Artist, "Bj\u{f6}rk".as_bytes()));
+        assert!(c.back());
+        assert_eq!(words(&c, Hub::Page), asked("artist", 10));
+        assert!(!c.back());
+        // a page that says it leads to itself ends there
+        c.show(List::Songs);
+        take(&mut c, "T\t9\t0\t0\n");
+        assert!(!c.turn(true));
+        // the field never takes more than it has room for, nor half a letter
+        for _ in 0..60 {
+            c.letter(Some(0xE9), 0);
+        }
+        assert!(core::str::from_utf8(c.find.get()).is_ok());
+        c.name = Text::of(&[0xC3; 64]);
+        c.list = List::Artist;
+        assert!(words(&c, Hub::Page).ends_with("&from=0"));
+    }
+
     #[test]
     fn what_goes_wrong_is_said_and_tried_once_more() {
         let mut c = set_up();
@@ -616,7 +821,7 @@ mod tests {
         c.answer(Hub::Open, true, b"1", 0);
         assert_eq!(
             words(&c, Hub::Page),
-            "ask page l=search&q=A%26B%20%C3%A9&from=0"
+            "ask page l=search&t=track&q=A%26B%20%C3%A9&from=0"
         );
         // the connection was let go while Music sat idle: opened once more
         c.answer(Hub::Page, true, b"0", 0);

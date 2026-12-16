@@ -44,15 +44,30 @@
 /// How many of [`PIC_CLASSES`] are the shell's own (the rest are the app
 /// programs', behind the store's wall: `rp_draw::pics::Pics::wall`).
 pub const SHELL_PIC_CLASSES: usize = 7;
-// (The app programs' are the kit's whole list.)
-const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len());
 
 /// The weather conditions a pack holds a picture of (`Shell::wanted`
 /// asks at most one picture a size of each).
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 33] = [
+pub const PIC_CLASSES: [(u16, u16, u8); SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len()] = {
+    // (The app programs' marks, avatars and covers are the kit's whole list,
+    // whatever it holds: a size added there is here.)
+    let mut all = [(0, 0, 0); SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len()];
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = if i < SHELL_PIC_CLASSES {
+            OWN_PIC_CLASSES[i]
+        } else {
+            rp_app::kit::PIC_CLASSES[i - SHELL_PIC_CLASSES]
+        };
+        i += 1;
+    }
+    all
+};
+
+/// The shell's own sizes.
+const OWN_PIC_CLASSES: [(u16, u16, u8); SHELL_PIC_CLASSES] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -87,38 +102,7 @@ pub const PIC_CLASSES: [(u16, u16, u8); 33] = [
     // none and the face showed no sky (2026-12-11, the owner: "i still dont
     // see the weather icons").
     (rp_shell::STANDBY_GLYPH, rp_shell::STANDBY_GLYPH, 1),
-    // The app programs' marks, avatars and the card's big avatar
-    // (rp_app::kit::PIC_CLASSES, design-language.md version 2).
-    rp_app::kit::PIC_CLASSES[0],
-    rp_app::kit::PIC_CLASSES[1],
-    rp_app::kit::PIC_CLASSES[2],
-    rp_app::kit::PIC_CLASSES[3],
-    rp_app::kit::PIC_CLASSES[4],
-    rp_app::kit::PIC_CLASSES[5],
-    rp_app::kit::PIC_CLASSES[6],
-    rp_app::kit::PIC_CLASSES[7],
-    rp_app::kit::PIC_CLASSES[8],
-    rp_app::kit::PIC_CLASSES[9],
-    rp_app::kit::PIC_CLASSES[10],
-    rp_app::kit::PIC_CLASSES[11],
-    rp_app::kit::PIC_CLASSES[12],
-    rp_app::kit::PIC_CLASSES[13],
-    rp_app::kit::PIC_CLASSES[14],
-    rp_app::kit::PIC_CLASSES[15],
-    rp_app::kit::PIC_CLASSES[16],
-    rp_app::kit::PIC_CLASSES[17],
-    rp_app::kit::PIC_CLASSES[18],
-    rp_app::kit::PIC_CLASSES[19],
-    rp_app::kit::PIC_CLASSES[20],
-    rp_app::kit::PIC_CLASSES[21],
-    rp_app::kit::PIC_CLASSES[22],
-    rp_app::kit::PIC_CLASSES[23],
-    rp_app::kit::PIC_CLASSES[24],
-    rp_app::kit::PIC_CLASSES[25],
 ];
-// Every size the app programs may ask for (a size added to the kit's
-// list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 26);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({

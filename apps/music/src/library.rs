@@ -242,6 +242,10 @@ impl<H: Host> View<'_, H> {
                 s.title.get(),
                 self.m.lib.artists[usize::from(s.artist)].name.get(),
             ),
+            // (Spotify's, through the PC: no song of the card's)
+            (Some(p), None, _) if p.n == super::RADIO_SONG => {
+                (self.m.song.title.get(), self.m.song.artist.get())
+            }
             (Some(p), None, _) => (self.files[0].name(usize::from(p.n)), b""),
             (None, _, Some(s)) if s.title.get().is_empty() => (s.name.get(), b""),
             (None, _, Some(s)) => (s.title.get(), s.name.get()),
@@ -425,7 +429,7 @@ impl<H: Host> View<'_, H> {
             };
             let st = self.s.state(h);
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h == row.h {
                 let name = playlist_title(self.m.pls[k].get());
@@ -501,7 +505,7 @@ impl<H: Host> View<'_, H> {
                 st => st,
             };
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
