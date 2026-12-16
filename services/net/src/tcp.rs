@@ -336,6 +336,12 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         self.cwnd
     }
 
+    /// How much [`Self::write`] would take.
+    #[must_use]
+    pub const fn room(&self) -> usize {
+        TX - self.tx_len
+    }
+
     /// Queues data to send: how much was taken (the buffer's room).
     pub fn write(&mut self, data: &[u8]) -> usize {
         if !matches!(

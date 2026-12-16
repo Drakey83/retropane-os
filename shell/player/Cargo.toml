@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # R763's internet radio: the station machine on the network stack
 rp-net = { path = "../../services/net" }
+# LegacySync's one connection (K12)
+rp-hublink = { path = "../../lib/hublink" }
 rp-app = { path = "../../apps/api" }
 # every rate converted with the mixer's resampler (R758)
 rp-audio = { path = "../../services/audio" }

@@ -61,7 +61,8 @@ pub const PIECE: usize = 1024;
 /// The header of a piece of `len` bytes (at most [`PIECE`]).
 #[must_use]
 pub const fn head(kind: Kind, ask: u8, last: bool, len: usize) -> [u8; HEAD] {
-    let l = (if len > PIECE { PIECE } else { len } as u16).to_le_bytes();
+    debug_assert!(len <= PIECE);
+    let l = (len as u16).to_le_bytes();
     [kind.byte(), ask, last as u8, l[0], l[1]]
 }
 

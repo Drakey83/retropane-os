@@ -527,6 +527,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     fresh: bool,
     /// Paused: the stream held, its quiet not counted.
     held: bool,
+    /// Connections answered so far.
+    links: u32,
 }
 
 impl<const RX: usize> Default for Station<RX> {
@@ -568,6 +570,46 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             up: false,
             fresh: false,
             held: false,
+            links: 0,
+        }
+    }
+
+    /// Connections answered so far: one more each time the stream starts
+    /// afresh ([`crate::hub`]).
+    #[must_use]
+    pub const fn connections(&self) -> u32 {
+        self.links
+    }
+
+    /// `b` sent up the open stream, whole or not at all.
+    pub fn tell(&mut self, b: &[u8]) -> bool {
+        let Phase::Body { sock, .. } = self.phase else {
+            return false;
+        };
+        if self.secure {
+            if !self.tls.to_send().is_empty() {
+                self.carry(sock);
+            }
+            let sent = match self.tls.write(b) {
+                Ok(sent) => sent,
+                Err(w) => {
+                    self.broken.get_or_insert(w);
+                    false
+                }
+            };
+            self.carry(sock);
+            return sent;
+        }
+        self.net
+            .tcp(sock)
+            .is_some_and(|t| t.room() >= b.len() && t.write(b) == b.len())
+    }
+
+    /// The connection dropped and asked again (what came wasn't what it
+    /// should be).
+    pub fn reconnect(&mut self) {
+        if let Phase::Body { .. } = self.phase {
+            self.broken.get_or_insert(Broken::Lost);
         }
     }
 
@@ -968,6 +1010,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.icy = Icy::new(h.metaint);
         self.pend = usize::from(h.len);
         self.retries = 0;
+        self.links = self.links.wrapping_add(1);
         self.phase = Phase::Body { sock, heard: now };
     }
 }
@@ -1308,7 +1351,7 @@ mod tests {
         /// the test's tunnel, its proof after the hello first.
         fn may(&self) -> usize {
             if !self.tunnel {
-                return if self.asked.ends_with(b"\r\n\r\n") {
+                return if self.asked.windows(4).any(|w| w == b"\r\n\r\n") {
                     self.reply.len()
                 } else {
                     0
@@ -1316,7 +1359,7 @@ mod tests {
             }
             if self.asked.len() < HELLO.len() {
                 0
-            } else if self.asked.ends_with(&xor(b"\r\n\r\n")) {
+            } else if self.asked.windows(4).any(|w| w == xor(b"\r\n\r\n")) {
                 self.reply.len()
             } else {
                 PROOF.len()
@@ -1411,6 +1454,110 @@ mod tests {
                 st.input(et, &b, now);
             }
         }
+    }
+
+    /// LegacySync's one connection: the asks go up it in order, the sound
+    /// comes out whole with a page and the state split from it, an answer
+    /// to an older ask is let go, and a new connection is told again what
+    /// is wanted. Plain and through the tunnel alike.
+    fn the_hub<T: Tunnel>(st: &mut Station<8192, T>, tunnel: bool) {
+        use crate::hub::Hub;
+        use rp_hublink::{Do, Kind, PIECE, head};
+        let seal = |b: &[u8]| if tunnel { xor(b) } else { b.to_vec() };
+        let piece = |k: Kind, ask: u8, last: bool, d: &[u8]| {
+            let mut v = head(k, ask, last, d.len()).to_vec();
+            v.extend_from_slice(d);
+            seal(&v)
+        };
+        let proof: &[u8] = if tunnel { PROOF } else { b"" };
+        let hello = [proof, &seal(b"HTTP/1.1 200 OK\r\n\r\n")].concat();
+        let mut net = Net::new(&hello);
+        net.tunnel = tunnel;
+        st.link(MAC, Some(lease()));
+        st.open(if tunnel {
+            b"https://hub.example.org:80/link?k=secret"
+        } else {
+            b"http://hub.example.org/link?k=secret"
+        })
+        .unwrap();
+        let mut h = Hub::new();
+        h.sound(true);
+        assert!(h.ask(&Do::Page("l=albums")));
+        assert!(h.ask(&Do::Page("l=songs"))); // (in place of the first)
+        assert!(h.ask(&Do::Pause) && h.ask(&Do::Next));
+        assert!(h.waiting());
+        let (mut heard, mut body, mut buf) = (Vec::new(), [0u8; 3000], [0u8; 700]);
+        let mut t = 0;
+        let mut go = |net: &mut Net, st: &mut _, h: &mut Hub, heard: &mut Vec<u8>, body: &mut _| {
+            for _ in 0..60 {
+                net.round(st, t);
+                t += 10;
+                let n = h.read(st, &mut buf, body);
+                heard.extend_from_slice(&buf[..n]);
+            }
+        };
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        let asked = |net: &Net| {
+            let a = &net.asked[if tunnel { HELLO.len() } else { 0 }..];
+            String::from_utf8(seal(a)).unwrap()
+        };
+        assert!(
+            asked(&net).ends_with("\r\n\r\n5 sound 1\n3 pause\n4 next\n2 page l=songs\n"),
+            "{}",
+            asked(&net)
+        );
+        let page: Vec<u8> = (0..1500u32).map(|i| (i % 251) as u8).collect();
+        let sound: Vec<u8> = (0..4000u32).map(|i| (i * 7 % 241) as u8).collect();
+        for p in [
+            piece(Kind::State, 0, true, b"1\t1"),
+            piece(Kind::Page, 1, true, b"an older ask's"),
+            piece(Kind::Sound, 0, true, &sound[..900]),
+            piece(Kind::Page, 2, false, &page[..PIECE]),
+            piece(Kind::Sound, 0, true, &sound[900..1900]),
+            piece(Kind::Page, 2, true, &page[PIECE..]),
+            piece(Kind::Sound, 0, true, &sound[1900..2900]),
+            piece(Kind::Sound, 0, true, &sound[2900..3900]),
+            piece(Kind::Sound, 0, true, &sound[3900..]),
+        ] {
+            net.reply.extend_from_slice(&p);
+        }
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        assert!(heard == sound, "{} of {}", heard.len(), sound.len());
+        assert_eq!(h.state(), Some("1\t1"));
+        assert_eq!(h.state(), None);
+        assert_eq!(h.answer(), Some(Ok(1500)));
+        assert!(body[..1500] == page[..] && !h.waiting() && h.answer().is_none());
+        // a refusal, and an answer longer than the room for it
+        assert!(h.ask(&Do::Cover("https://i.scdn.co/a")));
+        net.reply.extend(piece(Kind::No, 6, true, b"no cover"));
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        assert_eq!(h.answer(), Some(Err(8)));
+        assert_eq!(&body[..8], b"no cover");
+        assert!(h.ask(&Do::Page("l=recent")));
+        for i in 0..4 {
+            net.reply
+                .extend(piece(Kind::Page, 7, i == 3, &page[..1000]));
+        }
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        assert_eq!(h.answer(), Some(Err(0)));
+        // bytes that aren't ours: a new connection, told again
+        assert!(h.ask(&Do::Page("l=songs&from=50")));
+        let links = st.connections();
+        net.reply.extend(seal(b"garbage!"));
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        assert!(st.connections() > links, "{:?}", st.now());
+        net.reply.truncate(hello.len());
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        go(&mut net, st, &mut h, &mut heard, &mut body);
+        let a = asked(&net);
+        assert!(a.contains(" sound 1\n8 page l=songs&from=50\n"), "{a}");
+        assert!(h.waiting());
+    }
+
+    #[test]
+    fn the_hubs_one_connection_carries_it_all() {
+        the_hub(&mut Station::<8192>::new(), false);
+        the_hub(&mut Station::<8192, Toy>::with(Toy::default()), true);
     }
 
     fn icy_body(every: usize, sound: &[u8], title: &[u8]) -> Vec<u8> {

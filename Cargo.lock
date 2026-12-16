@@ -1334,6 +1334,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
+ "rp-hublink",
  "rp-mp3",
  "rp-net",
  "rp-opus",
