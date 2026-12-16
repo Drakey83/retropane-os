@@ -2134,6 +2134,12 @@ impl Renderer {
         self.dirty.add_rect(r, self.cols);
     }
 
+    /// Marks `tiles` (numbered in this target's own grid) to be rendered
+    /// again.
+    pub fn invalidate_tiles(&mut self, tiles: &Tiles) {
+        self.dirty.add_all(tiles);
+    }
+
     /// Tile selection (R414, `docs/design/list-3d-compose.md`): with
     /// `Some(allow)`, a tile of kind `k` ([`Self::set_kind`]) lists only
     /// the quads that touch it **and** are in `allow[k]` (bit `s` slot

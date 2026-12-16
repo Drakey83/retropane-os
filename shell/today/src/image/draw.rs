@@ -953,7 +953,7 @@ pub(super) fn frame_pass(
                 ls.burst_cost = cost::now();
                 (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
                 // (after this first frame's own rows)
-                ls.burst_spent = gfx.compose_stats().map_or([0; 6], |t| t.spent);
+                ls.burst_spent = gfx.compose_stats().map_or([0; 7], |t| t.spent);
                 ls.burst_list = gfx.compose_stats().map_or([0; 2], |t| [t.rows, t.frames]);
                 Some((now_ms, now_ms))
             }
@@ -1211,8 +1211,8 @@ pub(super) fn burst_log(
                 }
                 let _ = writeln!(
                     RunLog,
-                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us; the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}",
-                    us[0], us[1], us[2], us[3], us[4], t.backs, us[5], t.cold, t.warm_end
+                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}",
+                    us[0], us[1], us[2], us[3], us[4], t.backs, us[5], us[6], t.cold, t.warm_end
                 );
             }
             if (kind == "finger" || long_repaint) && REPLAY_REALTIME {

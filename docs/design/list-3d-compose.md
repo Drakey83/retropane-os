@@ -458,10 +458,13 @@ found nothing moving.
 | today-0100 (the still list before any page drawn ahead) | 30.1 fps | 30.1, 34.2, 32.5 fps | 40-47 fps |
 | today-0101 (the backdrop held by the screen's rows) | 31.2 fps | 35.6, 31.2, 32.2 fps | 38-44 fps; first frame 9 ms of CPU, was 84 |
 | today-0102 (a frame's keys made once, `Frame::stamp`) | 30.5 fps | 35.8, 30.5, 32.1 fps | 38-48 fps |
+| today-0103 (tiles marked a row at a time) | 30.4 fps | 31.6, 30.4, 34.6 fps | 39-49 fps; the compose 2.6 ms a frame, was 4.5 |
 
 The keys made once took 97 ms of a Calendar drag's CPU down to 10, but
-not its frame rate: the whole compose stayed at ~4.5 ms a frame, so what
-holds it is elsewhere in that step (R801).
+not its frame rate: the whole compose stayed at ~4.5 ms a frame. ~2 ms of
+that was ~1,500 tiles marked one by one, two divisions each on a CPU with no
+divide instruction; marked a word at a time (`Tiles::add_rect`,
+`Renderer::invalidate_tiles`) it is ~2.6 ms, ~1.5 of it the objects placed.
 
 Two things undid the rows drawn ahead:
 

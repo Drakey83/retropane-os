@@ -3445,7 +3445,7 @@ mod image {
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
         let (burst_bg_px, burst_rows, burst_reused) = (0u64, 0u32, 0u32);
         let burst_list = [0u32; 2];
-        let burst_spent = [0u32; 6];
+        let burst_spent = [0u32; 7];
         let frames = 0u32;
         // Pictures the renderers drew nothing for (R181): all so far, the
         // CPU renderer's count when last read, the last one said and how

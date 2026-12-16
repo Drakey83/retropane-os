@@ -93,14 +93,20 @@ impl Tiles {
         k < MAX_TILES && self.bits[k / 32] & (1 << (k % 32)) != 0
     }
 
-    /// Adds every tile of `r` in a grid `cols` wide.
+    /// Adds every tile of `r` in a grid `cols` wide, a row's a word at a
+    /// time (a list's whole window is ~1,500 tiles a frame, marked one by
+    /// one in the compose's ~4.5 ms on the X51v, today-0102).
     pub fn add_rect(&mut self, r: TileRect, cols: u32) {
         if r.is_empty() {
             return;
         }
         for y in u32::from(r.y0)..u32::from(r.y1) {
-            for x in u32::from(r.x0)..u32::from(r.x1) {
-                self.add((y * cols + x) as usize);
+            let end = ((y * cols + u32::from(r.x1)) as usize).min(MAX_TILES);
+            let mut k = (y * cols + u32::from(r.x0)) as usize;
+            while k < end {
+                let (at, n) = (k % 32, (end - k).min(32 - k % 32));
+                self.bits[k / 32] |= (u32::MAX >> (32 - n)) << at;
+                k += n;
             }
         }
     }
@@ -471,6 +477,41 @@ mod tests {
             (seen < 5).then_some(())
         });
         assert_eq!((r, seen), (None, 5));
+    }
+
+    /// A rectangle added a word at a time is the one added tile by tile, at
+    /// every edge of a word, past the grid's last tile too.
+    #[test]
+    fn a_rectangle_s_tiles_are_those_added_one_by_one() {
+        for cols in [1u32, 31, 32, 33, 60, 64] {
+            for (x0, x1) in [
+                (0, 1),
+                (0, cols),
+                (cols / 2, cols),
+                (cols - 1, cols),
+                (3, 3),
+            ] {
+                for (y0, y1) in [(0, 1), (2, 7), (30, 80)] {
+                    let r = TileRect {
+                        x0: x0 as u8,
+                        y0,
+                        x1: x1 as u8,
+                        y1,
+                    };
+                    let (mut a, mut b) = (Tiles::new(), Tiles::new());
+                    a.add_rect(r, cols);
+                    for y in u32::from(y0)..u32::from(y1) {
+                        for x in x0..x1 {
+                            b.add((y * cols + x) as usize);
+                        }
+                    }
+                    assert!(
+                        (0..MAX_TILES).all(|k| a.has(k) == b.has(k)),
+                        "{r:?} of {cols}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

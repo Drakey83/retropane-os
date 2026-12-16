@@ -219,7 +219,7 @@ pub(super) struct Loop<'a> {
     /// began ([`rp_graphics::compose::Stats`]; R813).
     pub(super) burst_list: [u32; 2],
     /// The rows' time by then ([`rp_graphics::compose::Stats::spent`]).
-    pub(super) burst_spent: [u32; 6],
+    pub(super) burst_spent: [u32; 7],
     pub(super) frames: u32,
     pub(super) pics_missed: u32,
     pub(super) commits_busy: u32,
