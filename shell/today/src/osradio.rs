@@ -41,6 +41,9 @@ impl Rad {
 
 /// The link's address and lease (Wi-Fi up), or none (Wi-Fi down).
 pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
+    if STATIONS.is_some() {
+        CHECK.with(|c| c.linked = lease.is_some());
+    }
     R.with(|r| r.link(mac, lease));
 }
 
@@ -109,4 +112,98 @@ pub fn read(out: &mut [u8]) -> usize {
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);
     R.with(|r| r.step(now, draw));
+    if STATIONS.is_some() {
+        check(now);
+    }
+}
+
+/// The device's stream check, unattended (`RP_TODAY_STATION_TEST`, test
+/// images only): these stations, by spaces, 30 s each once Wi-Fi has an
+/// address, their sound read and dropped (silent), and each one's times,
+/// bytes and end written to the log. The saved network is joined as any
+/// day (Wi-Fi turned on by the check).
+const STATIONS: Option<&str> = option_env!("RP_TODAY_STATION_TEST");
+
+/// A check's station: its place in [`STATIONS`], when it was asked for,
+/// when its first sound came, the bytes so far.
+struct Check {
+    at: usize,
+    asked: u64,
+    first: Option<u64>,
+    bytes: u32,
+    linked: bool,
+    /// Wi-Fi asked for.
+    powered: bool,
+}
+
+/// Whether the check wants Wi-Fi turned on now (once, 8 s after start).
+pub fn check_wants_wifi(now_ms: u64) -> bool {
+    STATIONS.is_some()
+        && now_ms > 8_000
+        && CHECK.with(|c| !core::mem::replace(&mut c.powered, true))
+}
+
+static CHECK: rt::Global<Check> = rt::Global::new(Check {
+    at: 0,
+    asked: 0,
+    first: None,
+    bytes: 0,
+    linked: false,
+    powered: false,
+});
+
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn check(now: u64) {
+    use core::fmt::Write as _;
+    const EACH_MS: u64 = 30_000;
+    let mut buf = [0u8; 512];
+    CHECK.with(|c| {
+        let Some(url) = STATIONS.and_then(|s| s.split(' ').nth(c.at)) else {
+            return;
+        };
+        if !c.linked {
+            return;
+        }
+        if c.asked == 0 {
+            c.asked = now.max(1);
+            let got = open(url.as_bytes());
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check {}: {url} asked at {now} ms: {got:?}",
+                c.at
+            );
+            return;
+        }
+        // (a pass's worth: four times a 320 kbit/s stream's rate)
+        for _ in 0..8 {
+            let n = read(&mut buf);
+            if n == 0 {
+                break;
+            }
+            c.bytes = c.bytes.saturating_add(n as u32);
+            c.first.get_or_insert(now);
+        }
+        let state = self::now();
+        let failed = matches!(state, Now::Failed(_));
+        if failed || now.wrapping_sub(c.asked) > EACH_MS {
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check {}: {} B, first sound after {:?} ms, in {} ms, ended {state:?}",
+                c.at,
+                c.bytes,
+                c.first.map(|t| t - c.asked),
+                now - c.asked
+            );
+            close();
+            *c = Check {
+                at: c.at + 1,
+                asked: 0,
+                first: None,
+                bytes: 0,
+                linked: true,
+                powered: true,
+            };
+        }
+    });
 }

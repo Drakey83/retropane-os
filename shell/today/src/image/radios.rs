@@ -1197,6 +1197,9 @@ pub(super) fn wifi_pass(
             }
         }
     }
+    if crate::osradio::check_wants_wifi(now_ms) {
+        crate::oswifi::queue(Ask::WifiPower(true));
+    }
     let mut told = false;
     if let Some(c) = cpld {
         while let Some(a) = crate::oswifi::take() {
