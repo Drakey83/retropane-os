@@ -223,8 +223,6 @@ pub(super) fn window_pass(
     ahead_refused: &mut Option<rp_app::aurora::Backdrop>,
     ahead: &mut Option<rp_app::aurora::Painter>,
     held: &mut bool,
-    ahead_us: u32,
-    ahead_passes: u32,
 ) {
     if let (Some(pc), Some(h)) = (pc, ls.window_pic)
         && commit.is_none()
@@ -275,7 +273,7 @@ pub(super) fn window_pass(
                 }
                 let _ = writeln!(
                     RunLog,
-                    "backdrop: {}, tint {:08X}, painted {} in {ahead_us} us over {ahead_passes} passes{}",
+                    "backdrop: {}, tint {:08X}, painted {} in {} us over {} passes{}",
                     rp_app::aurora::Style::NAMES[b.style as usize],
                     b.tint,
                     if late {
@@ -283,6 +281,8 @@ pub(super) fn window_pass(
                     } else {
                         "ahead of its window"
                     },
+                    ls.ahead_us,
+                    ls.ahead_passes,
                     if ls.ahead_ok {
                         ""
                     } else {
@@ -442,6 +442,8 @@ pub(super) fn frame_pass(
     {
         let ahead_built = core::mem::take(&mut ls.frame_prepared);
         let t0 = rt::ticks();
+        // (a slow frame's line says which part held it)
+        let mut built = t0;
         let draw = commit.is_none_or(|(_, _, d)| d);
         // A sky step alone leaves the app composed ahead as it was.
         let sky_only = shell.only_sky_changed();
@@ -457,6 +459,7 @@ pub(super) fn frame_pass(
                 rp_today::keep_chart(shell, pics, &mut ls.chart_key);
                 ls.z_shell.run(|| shell.frame(frame));
             }
+            built = rt::ticks();
             // The window's backdrop, painted before the frame that
             // reads it: straight into the renderer's picture, with
             // the engine idle. What was painted ahead of this open
@@ -593,6 +596,7 @@ pub(super) fn frame_pass(
         if REPLAY_REALTIME && commit.is_none() {
             trace_push(ls, 9);
         }
+        let ready = rt::ticks();
         let drew = ls.z_compositor.run(|| match (*commit, pc) {
             (Some((layer, aside, _)), Some(pc)) => {
                 let r = gfx.frame_commit(pc, frame, layer, aside, &mut ls.gclock);
@@ -645,6 +649,7 @@ pub(super) fn frame_pass(
                 r
             }
         });
+        let served = rt::ticks();
         // The 3D-composed lists (R414): a line when a list stops
         // going by the 3D core or its reason changes, at its first
         // composed frame, and every 256 frames of either kind
@@ -998,8 +1003,8 @@ pub(super) fn frame_pass(
         let moving = shell.animating() || burst_cpu.summary().0 > 1;
         if us > SLOW_FRAME_US
             && ls.frames > 0
-            && (!REPLAY || LOOK_CHECK)
-            && (!moving || LOOK_CHECK)
+            && (REPLAY_REALTIME && us > 33_000
+                || (!REPLAY || LOOK_CHECK) && (!moving || LOOK_CHECK))
             && {
                 let uploads = s.atlases + s.glyphs + s.images;
                 let alike = moving
@@ -1018,10 +1023,14 @@ pub(super) fn frame_pass(
         {
             let _ = writeln!(
                 RunLog,
-                "slow frame {} at {} ms{}: {us} us (queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} commands drawn; {} glyph atlases begun ({} evicted), {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; {} waits for the engine mid-frame, {} copied forward, {} from the cache, {} commands hidden under a panel)",
+                "slow frame {} at {} ms{}: {us} us (its list built in {} us, its backdrop and fade {} us, the service {} us, the lines after {} us; queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} commands drawn; {} glyph atlases begun ({} evicted), {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; {} waits for the engine mid-frame, {} copied forward, {} from the cache, {} commands hidden under a panel)",
                 ls.frames + 1,
                 now_ms,
                 if moving { " (moving)" } else { "" },
+                built.wrapping_sub(t0) / 13 * 4,
+                ready.wrapping_sub(built) / 13 * 4,
+                served.wrapping_sub(ready) / 13 * 4,
+                t1.wrapping_sub(served) / 13 * 4,
                 s.queue_us,
                 s.wait_us,
                 s.background,
