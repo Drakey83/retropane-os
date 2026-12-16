@@ -270,7 +270,8 @@ pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
     (MUSIC_DISC / 8, MUSIC_MIRROR, 2),
     (MUSIC_SLEEVE, MUSIC_MIRROR, 1),
     // The transport's pill of black glass, painted as the mock-up paints
-    // it (R755), one 32-bit picture (62 KB).
+    // it (R755; as wide as the card since R805: shuffle and repeat are on
+    // it), one 32-bit picture (95 KB).
     (MUSIC_BAR.0, MUSIC_BAR.1, 1),
     // The Music app's album covers (R756): a screenful of Albums, three
     // across and three down, and a spare, at 16 bits two pixels a word
@@ -280,7 +281,7 @@ pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
 ];
 
 /// The black-glass Music page's transport bar, in pixels.
-pub const MUSIC_BAR: (u16, u16) = (336, 46);
+pub const MUSIC_BAR: (u16, u16) = (424, 56);
 
 /// The black-glass Music page's reflection under the sleeve's foot, tall.
 pub const MUSIC_MIRROR: u16 = 40;
@@ -1201,6 +1202,19 @@ pub fn foot_tabs(f: &mut Frame, cx: &Ctx, words: &[&[u8]], chosen: usize, c: Arg
                 color: c,
             });
         }
+    }
+}
+
+/// [`foot_tabs`] with the chosen one a lit glass key, no line under it
+/// (Music's, R805: the owner's pick N1).
+pub fn foot_keys(f: &mut Frame, cx: &Ctx, words: &[&[u8]], chosen: usize) {
+    for (i, word) in words.iter().enumerate() {
+        let r = foot_tab(words.len(), i);
+        if i == chosen {
+            let k = Rect::new(r.x + 2, r.y, r.w - 4, r.h - 2);
+            key(f, cx, k, KeyState::On);
+        }
+        centred(f, r, r.y + 24, cx.fonts.ui, TEXT, word);
     }
 }
 

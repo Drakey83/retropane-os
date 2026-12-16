@@ -91,6 +91,9 @@ pub struct Menu {
     actions: u8,
     /// A pen went down on the key or the sheet (its lift is the menu's).
     down: bool,
+    /// The screen shows no three-dot key: its right softkey opens the menu
+    /// (Music's Now Playing, where the tonearm stands in the key's place).
+    keyless: bool,
 }
 
 impl Menu {
@@ -102,7 +105,13 @@ impl Menu {
             chosen: 0,
             actions: 0,
             down: false,
+            keyless: false,
         }
+    }
+
+    /// Whether the three-dot key is on this screen (at every draw).
+    pub fn keyed(&mut self, yes: bool) {
+        self.keyless = !yes;
     }
 
     /// Whether the sheet is up.
@@ -154,6 +163,9 @@ impl Menu {
     /// while pressed or open (R468, the owner's pick A 2026-12-03: the
     /// gel key always drawn looked laid on the apps).
     pub fn key(&self, f: &mut Frame, cx: &Ctx) {
+        if self.keyless {
+            return;
+        }
         if self.open || self.down {
             kit::key(f, cx, MORE, KeyState::On);
         }
@@ -245,6 +257,9 @@ impl Menu {
     /// Back closes it, the D-pad walks the rows and its centre picks).
     pub fn event(&mut self, e: Event) -> Answer {
         if !self.open {
+            if self.keyless {
+                return Answer::Not;
+            }
             return match e {
                 Event::PenDown { x, y } if MORE.contains_point(x, y) => {
                     self.down = true;

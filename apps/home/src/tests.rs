@@ -533,11 +533,17 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     tap_on(&mut p, Hit::Music(Target::Player(2)));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"next");
     p.net_answer(true, b"P 0 0 0\n", &cx);
-    // The player gone: nothing plays; the first song shown cued for Play.
+    // The player gone: nothing plays; the first song shown cued for Play,
+    // and why the one asked for didn't (R805: here too, not only the app).
     tap_on(&mut p, Hit::File(0));
     p.card_ask().unwrap();
     p.net_answer(false, b"", &cx);
-    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Ready: tap Play".to_vec()));
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        t.iter().any(|l| l.starts_with(b"Couldn't play: the card")),
+        "{t:?}"
+    );
+    assert!(t.contains(&b"Play".to_vec()), "{t:?}");
 }
 
 /// The Music page with its list read and song `n` playing.

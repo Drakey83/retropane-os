@@ -174,7 +174,7 @@ impl Program for MusicApp {
         }
         let tall = v.app_draw(f, cx);
         self.s.tall = tall;
-        self.s.list.fit(tall, VIEW.h);
+        self.s.list.fit(tall, self.s.view.h);
         self.s.focus_ring(f);
     }
 

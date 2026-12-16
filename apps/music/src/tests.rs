@@ -23,6 +23,16 @@ static FONT: Font = Font {
     glows: false,
 };
 
+/// The small font, its own as on the device (a list's rows are told by it).
+static LABEL: Font = Font {
+    line: 16,
+    ascent: 12,
+    first: 32,
+    glyphs: &[],
+    glow: None,
+    glows: false,
+};
+
 static CORNER: Image = Image {
     w: 0,
     h: 0,
@@ -44,7 +54,7 @@ static ART: PanelArt = PanelArt {
 
 static FONTS: Fonts = Fonts {
     ui: &FONT,
-    label: &FONT,
+    label: &LABEL,
     big: &FONT,
     num: &FONT,
     title: &FONT,
@@ -277,6 +287,18 @@ fn library(n: u8) -> Vec<u8> {
     b
 }
 
+/// The menu opened as the page shows it: Now Playing's right softkey
+/// (R805), the band's three dots elsewhere.
+fn open_menu(p: &mut MusicApp) {
+    draw(p);
+    if p.softkeys().1 == "Menu" {
+        key(p, Key::SoftRight);
+    } else {
+        tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    }
+    assert!(p.lib.m.menu.is_open());
+}
+
 /// The Music app playing song 0, its library read.
 fn music_app(cx: &Ctx) -> Box<MusicApp> {
     let mut p = music_program(cx, 0);
@@ -288,7 +310,13 @@ fn music_app(cx: &Ctx) -> Box<MusicApp> {
 fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
+    // Now Playing's right softkey is the menu (R805)
+    assert_eq!(p.softkeys(), ("Back", "Menu"));
     key(&mut p, Key::SoftRight);
+    assert!(p.lib.m.menu.is_open());
+    key(&mut p, Key::SoftLeft);
+    assert!(!p.lib.m.menu.is_open());
+    tap_on(&mut p, Spot::Music(Target::Tab(1)));
     assert_eq!(p.tab(), Some(Tab::Songs));
     // the right softkey round the library's tabs
     assert_eq!(p.softkeys(), ("Now Playing", "Albums"));
@@ -324,7 +352,7 @@ fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
 fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    key(&mut p, Key::SoftRight);
+    tap_on(&mut p, Spot::Music(Target::Tab(1)));
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"40 songs".to_vec()), "{t:?}");
     // songs in letter groups by title: "A song 0" and "A song 26" first
@@ -350,7 +378,7 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
 fn the_letters_jump_to_their_group_by_pen_and_d_pad() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    key(&mut p, Key::SoftRight);
+    tap_on(&mut p, Spot::Music(Target::Tab(1)));
     let r = p.lib.m.rail.find(Target::Letter(b'M')).expect("the rail");
     tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
     let y = p.view().letter_y(b'M').unwrap();
@@ -427,7 +455,7 @@ fn up_next_shows_the_os_s_queue_and_the_modes_its_keys() {
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"D song 3".to_vec()), "{t:?}");
     assert!(!t.contains(&b"A song 0".to_vec()), "played already");
-    assert!(t.contains(&b"SHUFFLE ON".to_vec()) && t.contains(&b"REPEAT ONE".to_vec()));
+    assert!(t.contains(&b"REPEAT 1".to_vec()), "{t:?}");
     tap_on(&mut p, Spot::Music(Target::Repeat));
     assert_eq!(p.card_ask().unwrap().arg.get(), b"repeat off");
     p.net_answer(true, b"P 2 3 10 00000000 1 0 70\nQ 1 000203\n", &cx);
@@ -638,7 +666,7 @@ fn the_music_program_is_a_full_screen_app_with_the_menu() {
     assert!(texts(&f).contains(&b"UP NEXT".to_vec()));
     // the menu's key, as in every app; its sheet with the actions,
     // Settings and About
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let t = texts(&draw(&mut p));
     for w in [
         &b"Stop"[..],
@@ -690,7 +718,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     let pick = |p: &mut MusicApp, row: u8| {
-        tap(p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+        open_menu(p);
         let r = rp_app::menu::Menu::row(6, row);
         tap(p, r.x + 20, r.y + 20);
     };
@@ -720,36 +748,6 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let t = texts(&draw_in(&mut p, &full));
     // song 0 is 60 s, 3 s played
     assert!(t.contains(&b"-0:57".to_vec()), "the time left: {t:?}");
-}
-
-/// R764 (the owner, kit os-0028: "there is no volume slider for bt sound or
-/// sound at all"): Now Playing shows the player's volume and a tap on the
-/// slider sets it, told to the player; the D-pad steps it.
-#[test]
-fn now_playing_s_volume_slider_shows_and_sets_the_volume() {
-    let cx = ctx(0);
-    let mut p = music_program(&cx, 0);
-    p.lib.asking = Some(Ask::Player(Want::State));
-    p.net_answer(true, b"P 0 3 10\nQ 0 0001\nV 22\n", &cx);
-    let t = texts(&draw(&mut p));
-    assert!(t.contains(&b"VOLUME".to_vec()), "{t:?}");
-    assert!(t.contains(&b"22%".to_vec()), "{t:?}");
-    let r = p
-        .spot(Spot::Music(Target::Volume))
-        .expect("the slider is a target");
-    // the slider's far right: full volume
-    tap(&mut p, r.x + r.w - 2, r.y + r.h / 2);
-    let a = p.card_ask().unwrap();
-    assert_eq!(
-        (a.what, a.arg.get()),
-        (&b"CARDPLAY"[..], &b"volume 100"[..])
-    );
-    p.net_answer(true, b"P 0 3 10\nV 100\n", &cx);
-    // the D-pad on the slider steps it down
-    p.s.fsel = Some(Spot::Music(Target::Volume));
-    key(&mut p, Key::Left);
-    let a = p.card_ask().unwrap();
-    assert_eq!(a.arg.get(), b"volume 96");
 }
 
 /// R764: the volume is kept across a restart: set once, a fresh Music
@@ -846,7 +844,7 @@ fn a_held_song_s_menu_queues_it_up() {
     let a = q.card_ask().unwrap();
     assert_eq!(a.what, b"CARDQUEUE");
     // the app's menu: Clear the queue
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let row = rp_app::menu::Menu::row(5, 3);
     tap(&mut p, row.x + 20, row.y + 20);
     let a = p.card_ask().unwrap();
@@ -923,7 +921,7 @@ fn a_refused_song_shows_why() {
 fn the_sleep_timer_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
@@ -1035,7 +1033,7 @@ fn a_song_s_rating_is_set_and_kept() {
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 1);
     // the menu's Song details for the song playing
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 2);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
@@ -1155,7 +1153,7 @@ fn playlists_listed_opened_saved_and_deleted() {
     p.lib.m.queue[..2].copy_from_slice(&[2, 0]);
     p.lib.m.qlen = 2;
     p.lib.m.detail = None;
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 4);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Name));
@@ -1194,7 +1192,7 @@ fn playlists_listed_opened_saved_and_deleted() {
     p.lib.m.detail = Some(music_app::Detail::Playlist(0));
     p.lib.m.pls_for = Some(0);
     let _ = r;
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Delete this playlist".to_vec()), "{t:?}");
     let r = rp_app::menu::Menu::row(5, 4);
@@ -1316,7 +1314,7 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
     let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 0);
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
@@ -1324,9 +1322,13 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
     // by the D-pad: the list follows the focus down to each, and Enter
     // steps it; the last row brought on screen
     for (k, steps) in [(5usize, 1), (6, 2), (7, 4)] {
-        while p.lib.m.mfocus != Some(k) {
+        for _ in 0..20 {
+            if p.lib.m.mfocus == Some(k) {
+                break;
+            }
             key(&mut p, Key::Down);
         }
+        assert_eq!(p.lib.m.mfocus, Some(k));
         draw_in(&mut p, &cx);
         let r = p.lib.m.mrows[k];
         assert!(
@@ -1367,13 +1369,17 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
 fn volume_leveling_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 6);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
-    while p.lib.m.mfocus != Some(8) {
+    for _ in 0..20 {
+        if p.lib.m.mfocus == Some(8) {
+            break;
+        }
         key(&mut p, Key::Down);
     }
+    assert_eq!(p.lib.m.mfocus, Some(8));
     draw(&mut p);
     for word in [&b"sound 1"[..], b"sound 2", b"sound 0"] {
         key(&mut p, Key::Enter);
@@ -1411,7 +1417,7 @@ fn open_url_plays_a_station_and_keeps_it() {
     let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 0);
-    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    open_menu(&mut p);
     let r = rp_app::menu::Menu::row(6, 5);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
@@ -1491,4 +1497,104 @@ fn a_playing_song_s_state_is_asked_once_a_second_not_every_tick() {
         answer(&mut p, ms, &mut states);
     }
     assert!((2..=4).contains(&states), "{states} state asks in 3 s");
+}
+
+/// R805 (the owner, kit os-0038: "in "Now playing" the buttons are halfway
+/// off the screen"; his rule: everything fits its page): the page is whole
+/// on the screen, at rest, with nothing to scroll to, whatever plays.
+#[test]
+fn now_playing_is_whole_on_its_page() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 2 3 10 00000000 1 2 70\nQ 0 02000305070901\n", &cx);
+    for failed in [false, true] {
+        p.lib.m.failed = failed.then(|| rp_app::Text::of(b"not a song this player knows"));
+        let f = draw_in(&mut p, &cx);
+        assert!(!f.overflowed());
+        let view = super::shared::NOW_VIEW;
+        assert!(p.s.tall <= view.h, "{} of {}", p.s.tall, view.h);
+        for r in p.s.spots.rects() {
+            let s = p.s.screen(r).expect("on the screen");
+            assert!(
+                s.h == r.h && s.y >= view.y && s.bottom() <= view.bottom(),
+                "{r:?}"
+            );
+        }
+        for (t, b) in f.cmds().filter_map(|c| match c {
+            Cmd::Text { text, .. } => Some((f.text_of(*text).to_vec(), c.bounds(&f))),
+            _ => None,
+        }) {
+            assert!(b.right() <= 480 && b.bottom() <= 640, "{t:?} {b:?}");
+        }
+    }
+    // the two next whole, and the way to the rest
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.iter().any(|s| s.starts_with(b"6 SONGS, ")), "{t:?}");
+    for k in [0u8, 3] {
+        assert!(p.spot(Spot::Music(Target::Queue(k))).is_some(), "{k}");
+    }
+    assert!(p.spot(Spot::Music(Target::Queue(5))).is_none());
+    tap_on(&mut p, Spot::Music(Target::UpNext));
+    assert_eq!(p.lib.m.detail, Some(super::music_app::Detail::Queue));
+    draw_in(&mut p, &cx);
+    assert!(
+        p.spot(Spot::Music(Target::Queue(5))).is_some(),
+        "all of them"
+    );
+    tap_on(&mut p, Spot::Music(Target::Queue(5)));
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"5");
+    key(&mut p, Key::SoftLeft);
+    assert_eq!((p.tab(), p.lib.m.detail), (Some(Tab::Now), None));
+}
+
+/// The owner's rule (everything fits its page): wherever Songs comes to
+/// rest, the last song shown has its artist with it (the cut fell between
+/// the two, R805's previews).
+#[test]
+fn a_song_is_never_shown_without_its_artist() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    tap_on(&mut p, Spot::Music(Target::Tab(1)));
+    for step in 0..60 {
+        let f = draw(&mut p);
+        let (win, _) = f.moving().expect("the list's window");
+        let words: Vec<(u16, u16, u16, Vec<u8>)> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Text {
+                    x, baseline, text, ..
+                } => Some((
+                    *x,
+                    *baseline,
+                    c.bounds(&f).bottom(),
+                    f.text_of(*text).to_vec(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for (x, b, _, t) in words
+            .iter()
+            .filter(|w| w.3.windows(5).any(|s| s == b"song "))
+        {
+            if *b > win.y + 20 && *b < win.bottom() {
+                let artist = words
+                    .iter()
+                    .find(|w| w.0 == *x && w.1 > *b && w.1 <= b + 24)
+                    .expect("drawn");
+                assert!(
+                    artist.1 <= win.bottom(),
+                    "step {step}: {:?} cut from its artist at {}",
+                    core::str::from_utf8(t),
+                    win.bottom()
+                );
+            }
+        }
+        p.s.list.show(
+            i32::from(p.s.list.offset() as u16) + i32::from(VIEW.h) + 7,
+            0,
+            i32::from(VIEW.h),
+        );
+    }
 }

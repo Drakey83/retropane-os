@@ -348,8 +348,21 @@ pub const ARM_NONE: u8 = u8::MAX;
 /// [`ART`]'s mark of a colored picture.
 pub const ORB: u32 = 0;
 
-/// The black-glass deck's card, tall (`a2_stage`'s).
-pub const DECK: u16 = 380;
+/// The black-glass deck's card, tall (R805, the owner's pick N1 of
+/// 2026-12-15: the stage, the song's words, the seek bar and the whole
+/// transport, shuffle and repeat with it).
+pub const DECK: u16 = 376;
+
+/// The sleeve's corner on the deck's card.
+pub const STAGE: (u16, u16) = (20, 14);
+
+/// The transport's bar, this far down the deck's card.
+pub const DOCK_Y: u16 = DECK - 10 - kit::MUSIC_BAR.1;
+
+/// Now Playing's window: no band over it (the title bar says Music, the
+/// deck the song), so the deck, what plays next and the foot tabs are all
+/// whole on one page.
+pub const NOW_VIEW: Rect = Rect::new(0, kit::BAND_TOP + 8, W, kit::FOOT.y - kit::BAND_TOP - 8);
 
 /// The made sleeve's color while the song shows no cover (the mock-up's
 /// album color).
@@ -364,7 +377,7 @@ pub const fn side_half() -> u16 {
 /// top): the pen's x on it is the song's part.
 pub fn seek_groove() -> Rect {
     let card = Rect::new(MARGIN, 0, WIDE, DECK);
-    Rect::new(card.x + 68, card.y + 305, card.w - 136, 4)
+    Rect::new(card.x + 68, card.y + 286, card.w - 136, 4)
 }
 
 /// `secs` as m:ss into `out`: its length.

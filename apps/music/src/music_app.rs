@@ -57,7 +57,7 @@ pub enum Tab {
 
 /// The tabs in order, and their words.
 pub const TABS: [Tab; 5] = [Tab::Now, Tab::Songs, Tab::Albums, Tab::Artists, Tab::Genres];
-const TAB_WORDS: [&[u8]; 5] = [b"Now Playing", b"Songs", b"Albums", b"Artists", b"Genres"];
+const TAB_WORDS: [&[u8]; 5] = [b"Playing", b"Songs", b"Albums", b"Artists", b"Genres"];
 
 /// A list opened from Albums or Artists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +69,8 @@ pub enum Detail {
     Playlist(u8),
     /// Open URL: a station's address typed, and the history (R763).
     Radio,
+    /// Everything that plays next (R805: Now Playing shows the first two).
+    Queue,
 }
 
 /// The card's playlists the app lists at most.
@@ -106,6 +108,8 @@ pub enum Target {
     Repeat,
     /// Up Next's song `n` (a song number).
     Queue(u8),
+    /// Up Next's heading: the whole queue (R805).
+    UpNext,
     /// A list's song `n` (a song number): the list plays from it.
     Song(u8),
     /// Album `n` (the library's number).
@@ -702,6 +706,7 @@ impl<H: Host> View<'_, H> {
                     ],
                 )
             }
+            (Some(Detail::Queue), _) => self.ahead(&mut b, false),
             (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
             }
@@ -801,12 +806,18 @@ impl<H: Host> View<'_, H> {
             r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
             color: 0x5800_0000,
         });
-        self.app_band(f, cx);
+        // Now Playing has the whole page (R805): no band, its own window
+        let now = tab == Tab::Now && self.m.detail.is_none();
+        self.s.view = if now { super::NOW_VIEW } else { VIEW };
+        let view = self.s.view;
+        if !now {
+            self.app_band(f, cx);
+        }
         self.sleeves_begin();
         self.s.spots.clear();
         self.m.rail.clear();
-        let outer = self.s.list.window(f, VIEW);
-        let top = i32::from(VIEW.y) - self.s.list.offset();
+        let outer = self.s.list.window(f, view);
+        let top = i32::from(view.y) - self.s.list.offset();
         let tall = match (self.m.detail, tab) {
             (Some(d), _) => self.detail_page(f, cx, d),
             (None, Tab::Now) => self.now_page(f, cx, top),
@@ -815,8 +826,8 @@ impl<H: Host> View<'_, H> {
             (None, Tab::Artists) => self.artists_page(f, cx, top),
             (None, Tab::Genres) => self.genres_page(f, cx, top),
         };
-        self.s.list.fit(tall, VIEW.h);
-        self.s.list.close(f, cx, VIEW, outer);
+        self.s.list.fit(tall, view.h);
+        self.s.list.close(f, cx, view, outer);
         // the letters only over the whole list (a search's matches are few)
         if tab == Tab::Songs && self.m.detail.is_none() && self.m.query_n == 0 {
             self.letter_rail(f, cx);
@@ -829,7 +840,7 @@ impl<H: Host> View<'_, H> {
         });
         self.s.dots.clear();
         let on = TABS.iter().position(|&x| x == tab).unwrap_or(0);
-        kit::foot_tabs(f, cx, &TAB_WORDS, on, kit::tint::NOTES);
+        kit::foot_keys(f, cx, &TAB_WORDS, on);
         for k in 0..TABS.len() {
             self.s
                 .dots
@@ -849,6 +860,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Genre(g)) => self.m.lib.genres[usize::from(g)].name.get(),
             Some(Detail::Playlist(k)) => playlist_title(self.m.pls[usize::from(k)].get()),
             Some(Detail::Radio) => b"Open URL",
+            Some(Detail::Queue) => b"Up Next",
             None => b"Music",
         };
         let mut t = [0u8; 40];
@@ -857,8 +869,9 @@ impl<H: Host> View<'_, H> {
         kit::large_title(f, cx, kit::BAND_TOP, &t[..tn], sum.get(), kit::tint::NOTES);
     }
 
-    /// Now Playing: the deck whole (the record, the needle, the meters,
-    /// the seek bar, the orbs), shuffle and repeat, and what plays next.
+    /// Now Playing (R805, the owner's pick N1): the deck whole (the record,
+    /// the needle, the meters, the seek bar, the transport with shuffle and
+    /// repeat on it), and the next two songs; nothing runs off the page.
     fn now_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // R763: a station in the deck's place while one is up
         if let (None, Some(s)) = (self.m.playing, self.m.station) {
@@ -869,79 +882,187 @@ impl<H: Host> View<'_, H> {
         // the black-glass deck, or the plain card on an old card
         let y = if self.deck_failed() {
             self.plain_card(f, cx, top, playing, said, false);
-            138
+            self.mode_keys(f, cx, 138, (MARGIN, (WIDE - 8) / 2, 44));
+            190
         } else {
             self.deck(f, cx, top, playing, said);
-            super::DECK + 10
+            super::DECK + 6
         };
-        let kw = (WIDE - 8) / 2;
+        self.next_card(f, cx, top, y)
+    }
+
+    /// Shuffle and repeat at `y`, each `w` by `h`, the first at `x` and the
+    /// second the same from the card's other side; lit while on.
+    fn mode_keys(&mut self, f: &mut Frame, cx: &Ctx, y: u16, (x, w, h): (u16, u16, u16)) {
         let (shuffle, repeat) = self.m.modes;
-        let sw: &[u8] = if shuffle {
-            b"SHUFFLE ON"
-        } else {
-            b"SHUFFLE OFF"
-        };
-        let rw: &[u8] = match repeat {
-            1 => b"REPEAT ALL",
-            2 => b"REPEAT ONE",
-            _ => b"REPEAT OFF",
-        };
+        let word: &[u8] = if repeat == 2 { b"REPEAT 1" } else { b"REPEAT" };
         self.mode_key(
             f,
             cx,
-            Rect::new(MARGIN, y, kw, 44),
-            sw,
+            Rect::new(x, y, w, h),
+            b"SHUFFLE",
             H::of(Target::Shuffle),
             shuffle,
         );
         self.mode_key(
             f,
             cx,
-            Rect::new(MARGIN + kw + 8, y, kw, 44),
-            rw,
+            Rect::new(W - x - w, y, w, h),
+            word,
             H::of(Target::Repeat),
             repeat != 0,
         );
-        let mut y = self.volume_row(f, cx, top, y + 52);
-        // why the last song would not play (Windows Media Player's Error
-        // details: there a dialog box, here a line where it is seen)
-        if let Some(why) = &self.m.failed {
-            let mut line = [0u8; 72];
-            let k = super::join(&mut line, &[b"Couldn't play: ", why.get()]);
-            crate::shared::fitted(
-                f,
-                top,
-                MARGIN + 4,
-                y + 16,
-                cx.fonts.label,
-                kit::painted(cx, super::FOCUS),
-                &line[..k],
-                WIDE - 8,
-            );
-            y += 28;
-        }
-        crate::shared::text(f, top, MARGIN + 4, y + 16, cx.fonts.label, DIM, b"UP NEXT");
+    }
+
+    /// The place in the queue of the next song, and how many are left.
+    fn left(&self) -> (usize, usize) {
         let after = usize::from(self.m.qat) + 1;
-        let left = usize::from(self.m.qlen).saturating_sub(after);
+        (after, usize::from(self.m.qlen).saturating_sub(after))
+    }
+
+    /// What is ahead in the queue, "9 songs, 42 min", in capitals for a
+    /// label: its length in `out`. The time only when every song's is known.
+    fn ahead(&self, out: &mut [u8; 48], label: bool) -> usize {
+        let (after, left) = self.left();
+        let mut secs = 0;
+        let mut known = left > 0;
+        for &q in &self.m.queue[after.min(FILES)..(after + left).min(FILES)] {
+            let s = self.m.lib.songs.get(usize::from(q));
+            let s = s.filter(|_| q < self.m.lib.n).map_or(0, |s| s.secs);
+            known &= s > 0;
+            secs += u32::from(s);
+        }
+        let (mut a, mut b, mut c) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+        let mins = secs.div_ceil(60) as usize;
+        let hours: &[&[u8]] = &[b", ", num(mins / 60, &mut a), b" hr"];
+        let rest: &[&[u8]] = &[
+            if mins < 60 { b", " } else { b" " },
+            num(mins % 60, &mut b),
+            b" min",
+        ];
+        let mut n = join(
+            out,
+            &[
+                num(left, &mut c),
+                plural(left.min(255) as u8, b" song", b" songs"),
+            ],
+        );
+        if known && mins >= 60 {
+            n += join(&mut out[n..], hours);
+        }
+        if known && (mins < 60 || !mins.is_multiple_of(60)) {
+            n += join(&mut out[n..], rest);
+        }
+        if label {
+            out[..n].make_ascii_uppercase();
+        }
+        n
+    }
+
+    /// What plays next on its own card from `y`: two songs whole, and the
+    /// heading the way to all of them.
+    fn next_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+        const ROW2: u16 = 44;
+        let g = Rect::new(MARGIN, y, WIDE, 26 + 2 * ROW2);
+        self.s.panel(f, cx, g);
+        let (after, left) = self.left();
+        let head = Rect::new(g.x, g.y, g.w, 24);
+        if left > 0 {
+            let h = H::of(Target::UpNext);
+            self.s.spot_at(head, h);
+            if self.s.state(h) != KeyState::Rest
+                && let Some(r) = self.s.screen(head)
+            {
+                kit::key(f, cx, r, self.s.state(h));
+            }
+        }
+        crate::shared::text(f, top, g.x + 14, y + 18, cx.fonts.label, DIM, b"UP NEXT");
         if left == 0 {
+            let playing = self.m.playing.is_some();
             crate::shared::text(
                 f,
                 top,
-                MARGIN + 4,
-                y + 48,
+                g.x + 14,
+                y + 60,
                 cx.fonts.ui,
                 DIM,
-                if playing.is_some() && repeat != 1 {
+                if playing && self.m.modes.1 != 1 {
                     b"Nothing after this song"
-                } else if playing.is_some() {
+                } else if playing {
                     b"The queue plays again from its start"
                 } else {
                     b"Choose a song in Songs, Albums or Artists"
                 },
             );
-            return y + 72;
+            return g.bottom();
         }
-        let g = Rect::new(MARGIN, y + 24, WIDE, left as u16 * ROW + 8);
+        let mut b = [0u8; 48];
+        let mut n = self.ahead(&mut b, true);
+        n += join(&mut b[n..], &[b"  >"]);
+        if let Ok(ty) = u16::try_from(top + i32::from(y + 18)) {
+            kit::right(f, g.right() - 14, ty, cx.fonts.label, DIM, &b[..n]);
+        }
+        for k in 0..left.min(2) {
+            let s = self.m.queue[after + k];
+            let row = Rect::new(g.x, g.y + 24 + k as u16 * ROW2, g.w, ROW2);
+            let h = H::of(Target::Queue(s));
+            self.s.spot_at(row, h);
+            let Some(r) = self.s.screen(row) else {
+                continue;
+            };
+            if self.s.state(h) != KeyState::Rest {
+                kit::key(f, cx, r, self.s.state(h));
+            }
+            if r.h != row.h {
+                continue;
+            }
+            let song = (s < self.m.lib.n).then(|| &self.m.lib.songs[usize::from(s)]);
+            let mut time = [0u8; 12];
+            let tn = song
+                .filter(|x| x.secs > 0)
+                .map_or(0, |x| clock_of(u32::from(x.secs), &mut time));
+            let title = match song {
+                Some(x) if !x.title.get().is_empty() => x.title.get(),
+                _ => self.files[0].name(usize::from(s)),
+            };
+            let artist = song.map_or(&b""[..], |x| {
+                self.m.lib.artists[usize::from(x.artist)].name.get()
+            });
+            // (one line in the row's middle when the artist isn't known)
+            let ty = if artist.is_empty() { 28 } else { 20 };
+            let wide = r.w - 92;
+            kit::fitted(f, r.x + 14, r.y + ty, cx.fonts.ui, TEXT, title, wide);
+            kit::fitted(f, r.x + 14, r.y + 37, cx.fonts.label, DIM, artist, wide);
+            kit::right(
+                f,
+                r.right() - 14,
+                r.y + 27,
+                cx.fonts.label,
+                DIM,
+                &time[..tn],
+            );
+        }
+        g.bottom()
+    }
+
+    /// Everything that plays next (R805), each held for its menu: play it
+    /// next, take it out, move it.
+    fn queue_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        let top = i32::from(VIEW.y) - self.s.list.offset();
+        let (after, left) = self.left();
+        if left == 0 {
+            crate::shared::text(
+                f,
+                top,
+                MARGIN + 4,
+                30,
+                cx.fonts.ui,
+                DIM,
+                b"Nothing after this song",
+            );
+            return 48;
+        }
+        let g = Rect::new(MARGIN, 0, WIDE, left as u16 * ROW + 8);
         self.s.panel(f, cx, g);
         for k in 0..left {
             let s = self.m.queue[after + k];
@@ -1037,7 +1158,7 @@ impl<H: Host> View<'_, H> {
         let off = self.s.list.offset();
         let y = i32::from(r.y);
         y + i32::from(r.h) > off - 2 * i32::from(ROW)
-            && y < off + i32::from(VIEW.h) + 2 * i32::from(ROW)
+            && y < off + i32::from(self.s.view.h) + 2 * i32::from(ROW)
     }
 
     /// The mini player over the library's lists: the turning label (the
@@ -1618,6 +1739,7 @@ impl<H: Host> View<'_, H> {
             Detail::Genre(g) => self.m.lib.genre_songs(g, &mut songs),
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
             Detail::Radio => return self.radio_page(f, cx),
+            Detail::Queue => return self.queue_page(f, cx),
         };
         let y = if let Detail::Album(a) = d {
             let side = kit::MUSIC_ALBUM;
@@ -1686,7 +1808,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-            Some(Detail::Radio) => 0,
+            Some(Detail::Radio | Detail::Queue) => 0,
             None if self.m.query_n > 0 => self.searched(&mut songs),
             None => {
                 let n = usize::from(self.m.lib.n);
@@ -1764,6 +1886,12 @@ impl<H: Host> View<'_, H> {
                 self.queue_from(s);
                 Reply::Redraw
             }
+            Target::UpNext => {
+                self.m.detail = Some(Detail::Queue);
+                self.s.list.top();
+                self.s.fsel = None;
+                Reply::Redraw
+            }
             Target::Queue(s) => {
                 self.m.want = Some(Want::Song(s));
                 Reply::Redraw
@@ -1825,7 +1953,7 @@ impl<H: Host> View<'_, H> {
                     Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-                    Some(Detail::Radio) | None => 0,
+                    Some(Detail::Radio | Detail::Queue) | None => 0,
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
@@ -2212,8 +2340,12 @@ impl<H: Host> View<'_, H> {
         }
         self.m.app = self.m.app().or(Some(Tab::Now));
         self.s.tall = self.app_draw(f, cx);
-        self.s.list.fit(self.s.tall, VIEW.h);
-        self.s.dots.add(menu::MORE, H::MENU);
+        self.s.list.fit(self.s.tall, self.s.view.h);
+        let keyed = self.s.view == VIEW;
+        self.m.menu.keyed(keyed);
+        if keyed {
+            self.s.dots.add(menu::MORE, H::MENU);
+        }
         self.s.focus_ring(f);
         if let Some(s) = self.m.confirm_del {
             // the delete asked: the song's title, Cancel and Delete
@@ -3458,7 +3590,12 @@ impl<H: Host> View<'_, H> {
         if self.m.app().is_none() {
             let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
             self.s.spot_at(
-                Rect::new(card.x + 24, card.y + 16, size + disc / 2 + 8, size),
+                Rect::new(
+                    card.x + super::STAGE.0,
+                    card.y + super::STAGE.1,
+                    size + disc / 2 + 8,
+                    size,
+                ),
                 H::of(Target::Full),
             );
         }
@@ -3476,7 +3613,7 @@ impl<H: Host> View<'_, H> {
             }
         };
         let (size, disc) = (kit::MUSIC_SLEEVE, kit::MUSIC_DISC);
-        let (x, y) = (card.x + 24, card.y + 16);
+        let (x, y) = (card.x + super::STAGE.0, card.y + super::STAGE.1);
         // The record, then the sleeve over what of it is still inside.
         let inside = x + size - disc - 6;
         let shown = x + size - disc / 2 + 4;
@@ -3592,7 +3729,7 @@ impl<H: Host> View<'_, H> {
             f,
             top,
             card.x + 16,
-            card.y + 266,
+            card.y + 246,
             cx.fonts.title,
             TEXT,
             name,
@@ -3607,16 +3744,16 @@ impl<H: Host> View<'_, H> {
             Some(n) => &n[..n.len().min(12)],
             None => b"SPEAKER",
         };
-        if let Ok(ty) = u16::try_from(top + 262) {
+        if let Ok(ty) = u16::try_from(top + 266) {
             kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, route);
         }
         self.s.spot_at(
-            Rect::new(card.right() - 128, card.y + 240, 128, 36),
+            Rect::new(card.right() - 128, card.y + 250, 120, 22),
             H::ready(1),
         );
         let mut d = [0u8; 4];
         let mut of = [0u8; 16];
-        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 288)) {
+        if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 242)) {
             let mut e = [0u8; 4];
             // the song's place in the OS's queue (R756: the app's order,
             // shuffled or not), else in the card's list
@@ -3654,18 +3791,19 @@ impl<H: Host> View<'_, H> {
             None if files_n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             None => join(&mut line, &[b"No songs on the card"]),
         };
+        let (n, ink) = self.why(cx, &mut line, n);
         crate::shared::fitted(
             f,
             top,
             card.x + 16,
-            card.y + 288,
+            card.y + 268,
             cx.fonts.ui,
-            DIM,
+            ink,
             &line[..n],
-            wide - 72,
+            wide - 112,
         );
         // The time: played, the groove with its glowing part, the bead.
-        let seek = card.y + 298;
+        let seek = card.y + 280;
         if let Some(p) = playing {
             let mut t = [0u8; 12];
             // played, or what is left (the Music app's Settings, R763)
@@ -3686,10 +3824,15 @@ impl<H: Host> View<'_, H> {
                 clock_of(p.secs, &mut t)
             };
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            if let (true, Ok(ty)) = (total > 0, u16::try_from(top + i32::from(seek + 14))) {
+                let mut t = [0u8; 12];
+                let k = clock_of(total, &mut t);
+                kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &t[..k]);
+            }
             let groove = seek_groove();
             // a tap, a drag or the D-pad moves the needle (R756)
             self.s.spot_at(
-                Rect::new(groove.x - 12, groove.y - 14, groove.w + 24, 32),
+                Rect::new(groove.x - 12, groove.y - 12, groove.w + 24, 32),
                 H::of(Target::Seek),
             );
             let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
@@ -3711,7 +3854,7 @@ impl<H: Host> View<'_, H> {
             }
         }
         // The bar of black glass and its orbs: Back, Play or Pause, Next.
-        let bar = Rect::new(card.x + 56, card.y + 326, BAR_W, BAR_H);
+        let bar = Rect::new(card.x + 12, card.y + super::DOCK_Y, BAR_W, BAR_H);
         match (self.m.art[BAR], sy(bar.y)) {
             (Thumb::Made(pic), Some(by)) => f.push(Cmd::Pic {
                 x: bar.x,
@@ -3734,6 +3877,7 @@ impl<H: Host> View<'_, H> {
                 }
             }
         }
+        self.mode_keys(f, cx, bar.y + 10, (bar.x + 14, 92, 36));
         let mid = card.x + card.w / 2;
         let cy = bar.y + bar.h / 2;
         let go = if playing.is_some_and(|p| !p.held) {
@@ -3759,6 +3903,18 @@ impl<H: Host> View<'_, H> {
             }
         }
     }
+    /// Why the last song would not play, in the place of the `n` letters of
+    /// `line` (Windows Media Player's Error details: there a dialog box,
+    /// here a line where it is seen): its length and its ink.
+    fn why(&self, cx: &Ctx, line: &mut [u8], n: usize) -> (usize, Argb) {
+        match &self.m.failed {
+            Some(why) => (
+                join(line, &[b"Couldn't play: ", why.get()]),
+                kit::painted(cx, super::FOCUS),
+            ),
+            None => (n, DIM),
+        }
+    }
     /// Whether a fixed piece of the deck can't be read (an old card): the
     /// plain card then, for good. While the pieces are on their way the
     /// deck's own glass shows empty, so the page never shows the plain card
@@ -3781,7 +3937,7 @@ impl<H: Host> View<'_, H> {
         }
         const PITCH: u16 = 14;
         const TALL: u16 = 90;
-        let (mx, floor) = (card.right() - 16 - 112, card.y + 106 + TALL);
+        let (mx, floor) = (card.right() - 16 - 112, card.y + 102 + TALL);
         for k in 0..8 {
             let (b, p) = (u32::from(self.m.bars[k]), u32::from(self.m.peaks[k]));
             let h = (b * u32::from(TALL) / 240).max(3) as u16;
@@ -3911,7 +4067,11 @@ impl<H: Host> View<'_, H> {
             (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             (_, None) => join(&mut line, &[b"No songs on the card"]),
         };
-        crate::shared::fitted(f, top, left, 66, cx.fonts.ui, DIM, &line[..n], wide);
+        let (n, ink) = match video {
+            true => (n, DIM),
+            false => self.why(cx, &mut line, n),
+        };
+        crate::shared::fitted(f, top, left, 66, cx.fonts.ui, ink, &line[..n], wide);
         let kw = (wide - 16) / 3;
         let go = if playing.is_some_and(|p| !p.held) {
             &b"Pause"[..]
@@ -3996,10 +4156,15 @@ impl Music {
             (Some(Detail::Artist(_)), _) => "Artists",
             (Some(Detail::Genre(_)), _) => "Genres",
             (Some(Detail::Playlist(_)), _) => "Songs",
-            (Some(Detail::Radio), _) => "Now Playing",
+            (Some(Detail::Radio | Detail::Queue), _) => "Now Playing",
             (None, Some(Tab::Now)) => "Back",
             _ => "Now Playing",
         };
+        // (Now Playing's is the menu, as Windows Mobile's right softkey:
+        // the foot tabs are a tap or an arrow away, R805)
+        if self.detail.is_none() && self.app() == Some(Tab::Now) {
+            return (left, "Menu");
+        }
         let right = match (self.detail, self.app_next_tab()) {
             (Some(_), _) | (None, Tab::Now) => "Now Playing",
             (None, Tab::Songs) => "Songs",

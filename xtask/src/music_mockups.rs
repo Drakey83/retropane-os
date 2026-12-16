@@ -2297,7 +2297,7 @@ pub(crate) const ARM_PLACES: &[u8; ARM_STEPS] = b"0123456789ACDEFG";
 /// needle's tip.
 pub(crate) fn deck_arm_at(part: f32) -> (Rect, (f32, f32), (f32, f32)) {
     let (size, disc) = (rp_app::kit::MUSIC_SLEEVE, rp_app::kit::MUSIC_DISC);
-    let (x, y) = (24u16, 16u16);
+    let (x, y) = (20u16, 14u16);
     let shown = x + size - disc / 2 + 4;
     let centre = (f32::from(shown + disc / 2), f32::from(y + size / 2));
     let pivot = (f32::from(WIDE) - 44.0, 44.0);

@@ -68,3 +68,6 @@ scrolling page of every program has it and a new one can't leave it out:
 
 Where it beats the originals: Windows Mobile's bar and Android's fade say
 only that there is more; this says what, cuts nothing, and is a target.
+
+- **A small line right under a title is its row's** (a song and its artist):
+  the cut never falls between them.

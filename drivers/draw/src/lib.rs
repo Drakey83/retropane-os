@@ -1728,6 +1728,9 @@ impl Frame {
         loop {
             let was = end;
             let mut head: Option<u16> = None;
+            // the words just before: their left edge, their baseline, their
+            // ink's top
+            let mut over: Option<(u16, u16, u16)> = None;
             for c in rows.iter().flatten() {
                 let whole = c.bounds(self);
                 let mut b = whole;
@@ -1739,6 +1742,29 @@ impl Frame {
                 }
                 if b.y > win.y && b.y + 2 < end && b.bottom() > end + 2 && b.h <= ROW_MAX {
                     end = b.y;
+                }
+                // a small line right under another's start is the same row
+                // (a song and its artist, with no glass of their own to
+                // say so): never one without the other
+                if let Cmd::Text {
+                    x, baseline, font, ..
+                } = *c
+                {
+                    let small = core::ptr::eq(font, label);
+                    if let Some((ox, ob, oy)) = over
+                        && small
+                        && ox == x
+                        && baseline > ob
+                        && baseline - ob <= 24
+                        && oy > win.y
+                        && oy < end
+                        && b.bottom() > end
+                    {
+                        end = oy;
+                    }
+                    if !small {
+                        over = Some((x, baseline, b.y));
+                    }
                 }
                 // a tall card goes on past the cut, between its rows, but
                 // never as a bare strip of its top

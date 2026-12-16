@@ -201,6 +201,14 @@ impl<H: Host> View<'_, H> {
                 self.app_back();
                 Reply::Redraw
             }
+            // Now Playing's: the menu (R805)
+            Key::SoftRight
+                if self.m.alone()
+                    && self.m.detail.is_none()
+                    && self.m.app() == Some(super::Tab::Now) =>
+            {
+                self.act(H::MENU)
+            }
             Key::SoftRight => {
                 let t = self.m.app_next_tab();
                 self.app_tab(t);
