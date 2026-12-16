@@ -434,6 +434,11 @@ pub(super) fn act_pass(
                     // copied into the page layer's scratch (idle in
                     // a game), so the way back shows it at once.
                     while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+                    // the game's runner takes the chip at Windows
+                    // Mobile's clock, as its ladder and soaks did (R808)
+                    if CLOCK_TOP {
+                        clock_wm(gfx, "for the game");
+                    }
                     let chip = gfx.lend(cpu.scratch().get_mut(..rp_graphics::SHOWN_WORDS));
                     // The shell's suspend: the 2700G's queue run
                     // dry (its uploads are DMA from the shell's

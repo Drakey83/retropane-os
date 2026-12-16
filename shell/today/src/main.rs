@@ -577,6 +577,24 @@ mod image {
     /// measured Calendar's list renders 17.1 ms here against 18-23.5.
     /// `RP_TODAY_CLOCK_WM=1` keeps Windows Mobile's (a comparison image).
     const CLOCK_TOP: bool = option_env!("RP_TODAY_CLOCK_WM").is_none();
+    /// Windows Mobile's 2700G clock put back before a game takes the chip
+    /// (os-0038, R808: the owner saw the whole screen garbled leaving
+    /// Half-Life, the first kit to hand the runner the chip at the OS's
+    /// 149.50 / 2; the runner's ladder and soaks start from Windows
+    /// Mobile's and it puts that back as it ends), the service told, the
+    /// run log said. [`clock_top`] steps up again after the game.
+    #[inline(never)]
+    fn clock_wm(gfx: &mut Graphics<'static, rp_hal_pxa27x::Mmio, Vram>, when: &str) {
+        use rp_drv_mbx_display::clock;
+        let regs = &mut gfx.two_d().parts().0.regs;
+        let a = clock::put_back(regs, rt::delay_us, set_cs3);
+        let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
+        gfx.clock_changed();
+        let _ = writeln!(
+            RunLog,
+            "clock: Windows Mobile's 2700G clock put back {when}: {a:?}; underrun flag {under}"
+        );
+    }
     /// The 2700G to [`CLOCK_TOP`]'s rung (put back to Windows Mobile's if
     /// the step fails), the service told, the run log said.
     #[inline(never)]

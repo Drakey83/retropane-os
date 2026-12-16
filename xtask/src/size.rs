@@ -1377,7 +1377,12 @@ pub const BUDGETS: &[Budget] = &[
         // kit (the owner's vote 2026-12-15, ADR-0035: its step at start
         // and after a game) and K9's render costs by tile kind (a
         // measurement, to go with the others); 2,328,012 B on the replay.
-        max_load: 2274 * 1024,
+        // 2274 -> 2276 KiB (the same evening): os-0038's fixes (the
+        // speaker's stall watchdog, the headset called at power-up,
+        // Windows Mobile's clock put back before a game, R808) and their
+        // log lines (pairings refused, the controller's actions, the
+        // radio's buffers); 2,328,648 B.
+        max_load: 2276 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
