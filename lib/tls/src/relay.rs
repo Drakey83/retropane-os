@@ -266,6 +266,7 @@ impl<S: Share> End<S> {
 /// asked for or it is dropped; returns at once when none is. `seeded` takes
 /// the connection's seed before its first key; `wait` rests until
 /// [`Share::wake`].
+#[inline(never)]
 pub fn serve(
     share: &impl Share,
     config: &Arc<ClientConfig>,
@@ -294,8 +295,9 @@ pub fn serve(
         Ok(c) => c,
         Err(f) => return fail(f),
     };
-    let mut part = [0u8; 600];
-    let mut plain = [0u8; 1_024];
+    // (on the heap: the frame is the worker's deepest, under rustls)
+    let mut hold = alloc::vec![0u8; 600 + 1_024];
+    let (part, plain) = hold.split_at_mut(600);
     loop {
         let mut moved = 0;
         // to the wire
@@ -312,13 +314,7 @@ pub fn serve(
         moved += n;
         // the request, once there's room for it whole
         if up && c.to_send().is_empty() {
-            let n = share.with(|r| {
-                if r.turn == turn {
-                    r.ask.take(&mut part)
-                } else {
-                    0
-                }
-            });
+            let n = share.with(|r| if r.turn == turn { r.ask.take(part) } else { 0 });
             if n > 0 {
                 match c.write(&part[..n]) {
                     Ok(true) => moved += n,

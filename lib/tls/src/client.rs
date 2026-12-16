@@ -6,17 +6,19 @@
 //! Ours runs rustls's unbuffered side over three fixed arrays: what is held
 //! is bounded whatever a server sends, and nothing grows with a stream.
 
+use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub use rustls::ClientConfig;
+use rustls::RootCertStore;
 use rustls::client::UnbufferedClientConnection;
 use rustls::crypto::SecureRandom;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
-use rustls::{ClientConfig, RootCertStore};
 
 /// The largest record on the wire (RFC 8446 5.2: 2^14 + 256, its head).
 pub const RECORD: usize = 16_384 + 256 + 5;
@@ -32,13 +34,15 @@ pub const ROOTS: [&[u8]; 2] = [
 ];
 
 /// Why a connection ended.
+// (numbered from 1: no fault is then 0, and the relay that holds one is zeroed
+// RAM, not 15 KB of the image)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fault {
     /// The server couldn't prove its name (its certificate, its signer or
     /// its dates; the dates need the clock right).
-    Untrusted,
+    Untrusted = 1,
     /// Anything else: a bad record, no suite in common, no room.
-    Broken,
+    Broken = 2,
 }
 
 /// The settings every connection shares, trusting `roots`; `None` if none
@@ -90,7 +94,8 @@ impl Default for Bufs {
 
 /// One connection.
 pub struct Client<'b> {
-    conn: UnbufferedClientConnection,
+    /// (on the heap: about 1 KB, carried through the worker's frames else)
+    conn: Box<UnbufferedClientConnection>,
     b: &'b mut Bufs,
     /// Bytes received and held.
     rx_n: usize,
@@ -109,9 +114,12 @@ impl<'b> Client<'b> {
     ///
     /// # Errors
     /// `host` can't be a server's name, or no room.
+    #[inline(never)]
     pub fn new(config: Arc<ClientConfig>, host: &str, b: &'b mut Bufs) -> Result<Self, Fault> {
         let name = ServerName::try_from(host.to_string()).map_err(|_| Fault::Broken)?;
-        let conn = UnbufferedClientConnection::new(config, name).map_err(|_| Fault::Broken)?;
+        let conn = UnbufferedClientConnection::new(config, name)
+            .map(Box::new)
+            .map_err(|_| Fault::Broken)?;
         let mut c = Self {
             conn,
             b,

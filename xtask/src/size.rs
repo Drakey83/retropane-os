@@ -1398,7 +1398,13 @@ pub const BUDGETS: &[Budget] = &[
         // 2309 KiB, one planned step the same evening (Claude's call): the
         // owner's three picks (the more-below cue, Classic's pages, Now
         // Playing N1) and the headset thread's counts.
-        max_load: 2309 * 1024,
+        // 2650 KiB on 2026-12-16, a planned subsystem (K12b, R642; Claude's
+        // call under the owner's delegation 2026-11-30): TLS 1.3 for https
+        // stations and LegacySync's stream, out of networking's 2 MiB in
+        // ALLOTMENTS; 2,704,890 B measured. It was 2,996,426 at opt-level 3:
+        // the handshake and certificates are built for size, the ciphers
+        // for speed.
+        max_load: 2650 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1571,7 +1577,10 @@ pub const BUDGETS: &[Budget] = &[
         // measured.
         // +1 KiB on 2026-12-15 (R804): the second link's channels and frame;
         // 678,656 B.
-        max_zero: 663 * 1024,
+        // 663 -> 716 KiB on 2026-12-16 (R642, the same step): the relay
+        // between the station and the TLS worker (15 KB) and the stream's
+        // body (32 KB); 731,360 B measured.
+        max_zero: 716 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

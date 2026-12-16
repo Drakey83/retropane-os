@@ -194,6 +194,13 @@ fn rest() {
     }
 }
 
+/// The client's settings and buffers, made once; out of [`worker`], so their
+/// making's frame is gone before a connection runs.
+#[inline(never)]
+fn make() -> Option<(Arc<rp_tls::client::ClientConfig>, Bufs)> {
+    config(&Sys, Arc::new(Sys), &ROOTS).map(|c| (c, Bufs::new()))
+}
+
 extern "C" fn worker(_: usize) -> ! {
     // Nothing is made until the first station asks (most runs never do).
     let mut made = None;
@@ -204,7 +211,7 @@ extern "C" fn worker(_: usize) -> ! {
         }
         let t0 = rt::ticks();
         if made.is_none() {
-            made = config(&Sys, Arc::new(Sys), &ROOTS).map(|c| (c, Bufs::new()));
+            made = make();
         }
         let Some((c, b)) = made.as_mut() else {
             crash(format_args!("TLS's roots don't read"))

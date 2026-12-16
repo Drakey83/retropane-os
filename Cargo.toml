@@ -205,6 +205,18 @@ opt-level = "s"
 # Opus (R758): for size as the other codecs are.
 [profile.release.package.rp-opus]
 opt-level = "s"
+# TLS (R642): the handshake, the certificates and the records' bookkeeping
+# run once a connection or once a 16 KB record; the ciphers, which run over
+# every byte of a song, are rp-crypto's and keep opt-level 3. At 3 the whole
+# was 632 KB of the OS's resident code (2026-12-16).
+[profile.release.package.rustls]
+opt-level = "z"
+[profile.release.package.rustls-webpki]
+opt-level = "z"
+[profile.release.package.rustls-pki-types]
+opt-level = "z"
+[profile.release.package.rp-tls]
+opt-level = "z"
 # The shell describes frames (layout, text, a few hundred commands a frame);
 # the renderers draw them at opt-level 3. Built for size: rp-shell's scene
 # was 33 KB at 3 (2026-10-30, the Weather app), the lean rule.

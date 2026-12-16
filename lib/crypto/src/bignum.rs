@@ -90,6 +90,7 @@ pub struct Modulus<const N: usize> {
 impl<const N: usize> Modulus<N> {
     /// `None` for an even modulus or one below 3.
     #[must_use]
+    #[inline(never)]
     pub fn new(m: Limbs<N>) -> Option<Self> {
         if m[0] & 1 == 0 {
             return None;
@@ -164,6 +165,13 @@ impl<const N: usize> Modulus<N> {
     #[must_use]
     pub fn mul(&self, a: &Limbs<N>, b: &Limbs<N>) -> Limbs<N> {
         let mut t = [0u32; N];
+        self.mul_to(a, b, &mut t);
+        t
+    }
+
+    /// [`Self::mul`] into `t`, whatever it held.
+    fn mul_to(&self, a: &Limbs<N>, b: &Limbs<N>, t: &mut Limbs<N>) {
+        t.fill(0);
         let mut t_hi = 0u64;
         for &ai in a {
             let mut c = 0u64;
@@ -185,10 +193,38 @@ impl<const N: usize> Modulus<N> {
             t[N - 1] = v as u32;
             t_hi = top2 + (v >> 32);
         }
-        if t_hi != 0 || ge(&t, &self.m) {
-            sub_in(&mut t, &self.m);
+        if t_hi != 0 || ge(t, &self.m) {
+            sub_in(t, &self.m);
         }
-        t
+    }
+
+    /// `s^e mod m` in `s`, plain in and out, `s` below m: for a public `e`
+    /// (big-endian, its first byte not 0), whose bits decide the time.
+    ///
+    /// Three numbers held and reused where the plain chain of `to_mont`,
+    /// `pow` and `from_mont` made a new one each step (a 4,096-bit key's
+    /// check kept 5.7 KB in one frame), and the top bit's two products
+    /// skipped.
+    #[inline(never)]
+    pub fn pow_public(&self, s: &mut Limbs<N>, e: &[u8]) {
+        let bits = e.len() * 8 - e.first().map_or(0, |b| b.leading_zeros() as usize);
+        debug_assert!(bits > 0 && e[0] != 0);
+        let (mut a, mut x, mut y) = ([0u32; N], [0u32; N], [0u32; N]);
+        self.mul_to(s, &self.r2, &mut a);
+        x.copy_from_slice(&a);
+        let (mut r, mut t) = (&mut x, &mut y);
+        for i in (0..bits.saturating_sub(1)).rev() {
+            self.mul_to(r, r, t);
+            core::mem::swap(&mut r, &mut t);
+            if e[e.len() - 1 - i / 8] >> (i % 8) & 1 == 1 {
+                self.mul_to(r, &a, t);
+                core::mem::swap(&mut r, &mut t);
+            }
+        }
+        // out of Montgomery form: times a plain 1
+        a.fill(0);
+        a[0] = 1;
+        self.mul_to(r, &a, s);
     }
 
     /// Into Montgomery form (`a R mod m`), `a` below m.
@@ -243,6 +279,33 @@ impl<const N: usize> Modulus<N> {
 #[cfg(test)]
 mod tests {
     use super::{Modulus, from_be, to_be};
+
+    /// The public power is the plain chain's, at every shape of exponent.
+    #[test]
+    fn the_public_power_is_the_plain_chain_s() {
+        let mut x = 0x9E37_79B9u32;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for _ in 0..8 {
+            let mut n: [u32; 8] = core::array::from_fn(|_| next());
+            n[0] |= 1;
+            n[7] |= 1 << 31;
+            let m = Modulus::new(n).unwrap();
+            let mut s: [u32; 8] = core::array::from_fn(|_| next());
+            s[7] >>= 1;
+            let e4: &[u8] = &[1, 0, 1];
+            for e in [&[1u8][..], &[3], &[17], e4, &[0xFF, 0xFF, 0xFF, 0xFF]] {
+                let want = m.from_mont(&m.pow(&m.to_mont(&s), e));
+                let mut got = s;
+                m.pow_public(&mut got, e);
+                assert_eq!(got, want, "e {e:?}");
+            }
+        }
+    }
 
     #[test]
     fn montgomery_products_and_powers_match_plain_arithmetic() {
