@@ -348,6 +348,36 @@ fn backdrop_mocks() -> Vec<Mock> {
                 }),
             });
         }
+        for (name, what, full, held) in [
+            (
+                "music-spotify-next",
+                "K12: what Spotify plays next, under the record",
+                false,
+                None,
+            ),
+            (
+                "music-spotify-upnext",
+                "K12: all of what Spotify plays next",
+                true,
+                None,
+            ),
+            (
+                "music-spotify-held",
+                "K12: a song of Spotify's held: play, queue, like, a playlist",
+                true,
+                Some(1),
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_spotify_next(LIB, PLAYER, songs, full, held);
+                    open(s, p);
+                }),
+            });
+        }
         all.push(Mock {
             name: "music-upnext-held",
             what: "R770: an Up Next row held: Move up and Move down in its menu (no drag grips)",

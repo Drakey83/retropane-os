@@ -4191,6 +4191,29 @@ impl super::MusicApp {
             self.lib.m.detail = Some(Detail::Cloud);
         }
     }
+    /// A song of Spotify's playing with `lines` after it: on Now Playing, or
+    /// `full`, all of it, and its row `held` with its menu open (previews,
+    /// K12).
+    pub fn show_spotify_next(
+        &mut self,
+        library: &[u8],
+        player: &[u8],
+        lines: &[u8],
+        full: bool,
+        held: Option<u8>,
+    ) {
+        self.show_music_app(Tab::Now, library, player);
+        self.lib.m.hub_song = Text::of(b"spotify:track:0");
+        self.cloud.queue(self.lib.m.hub_song.get());
+        self.show_spotify(crate::cloud::List::Queue, b"", lines);
+        self.lib.m.detail = full.then_some(Detail::Cloud);
+        if let Some(k) = held {
+            self.lib.m.alone = true;
+            self.cloud.hold(usize::from(k));
+            self.lib.m.mtarget = Some(Target::Cloud(k));
+            self.lib.m.menu.open();
+        }
+    }
     /// Spotify searched for `words`, `kind` chosen, `lines` found (previews,
     /// K12).
     pub fn show_spotify_search(&mut self, words: &[u8], kind: u8, typing: bool, lines: &[u8]) {
