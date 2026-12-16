@@ -3170,7 +3170,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
         "--release",
         "--target",
         crate::TARGET_SPEC,
-        "-Zbuild-std=core,compiler_builtins",
+        "-Zbuild-std=core,alloc,compiler_builtins",
         "-Zjson-target-spec",
         "-q",
         "-p",

@@ -427,12 +427,15 @@ enum Phase {
 /// asked for the bytes on the wire; it may take its time (no room while it
 /// works).
 pub trait Tunnel {
-    /// A new connection to `host`, any before dropped: whether it can be.
-    fn start(&mut self, host: &str) -> bool;
+    /// Whether there is one at all.
+    fn able(&self) -> bool;
+    /// A new connection to `host`, any before dropped, its keys drawn from
+    /// `seed` (fresh for each): whether it can be.
+    fn start(&mut self, host: &str, seed: [u8; 32]) -> bool;
     /// The connection dropped.
     fn stop(&mut self);
     /// The bytes to send next.
-    fn to_send(&self) -> &[u8];
+    fn to_send(&mut self) -> &[u8];
     /// `n` of them sent.
     fn sent(&mut self, n: usize);
     /// Room for bytes received.
@@ -467,11 +470,14 @@ pub enum Broken {
 pub struct Plain;
 
 impl Tunnel for Plain {
-    fn start(&mut self, _: &str) -> bool {
+    fn able(&self) -> bool {
+        false
+    }
+    fn start(&mut self, _: &str, _: [u8; 32]) -> bool {
         false
     }
     fn stop(&mut self) {}
-    fn to_send(&self) -> &[u8] {
+    fn to_send(&mut self) -> &[u8] {
         &[]
     }
     fn sent(&mut self, _: usize) {}
@@ -496,6 +502,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     tls: T,
     /// This connection goes through `tls`.
     secure: bool,
+    /// The next tunnel's seed.
+    seed: [u8; 32],
     /// The request is still to be sent (it waits for the server's proof).
     unasked: bool,
     /// Why the tunnel ended, once it has.
@@ -543,6 +551,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             net: Stack::new([0; 6]),
             tls,
             secure: false,
+            seed: [0; 32],
             unasked: false,
             broken: None,
             phase: Phase::Idle,
@@ -606,13 +615,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     pub fn open(&mut self, url: &[u8]) -> Result<(), Why> {
         let s = core::str::from_utf8(url).map_err(|_| Why::BadUrl)?;
         let u = Url::parse(s).map_err(|_| Why::BadUrl)?;
-        if u.secure {
-            // whether there is TLS at all is said at once
-            let can = self.tls.start(u.host);
-            self.tls.stop();
-            if !can {
-                return Err(Why::Secure);
-            }
+        if u.secure && !self.tls.able() {
+            return Err(Why::Secure);
         }
         self.drop_sock();
         let s = s.trim().as_bytes();
@@ -776,6 +780,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 }
                 let Some(d) = draw else { return };
                 let b = d();
+                self.seed = d();
                 let w = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
                 // ports from the dynamic range (RFC 6335), random
                 let (dport, tport) = (49_152 | w(0) & 0x3FFF, 49_152 | w(2) & 0x3FFF);
@@ -857,7 +862,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         });
         self.secure = secure;
         let host = core::str::from_utf8(&host[..hl]).unwrap_or("");
-        if secure && !self.tls.start(host) {
+        let seed = core::mem::take(&mut self.seed);
+        if secure && !self.tls.start(host, seed) {
             return self.fail(Why::Secure);
         }
         self.ask(sock);
@@ -1182,8 +1188,12 @@ mod tests {
     }
 
     impl Tunnel for Toy {
-        fn start(&mut self, host: &str) -> bool {
+        fn able(&self) -> bool {
+            true
+        }
+        fn start(&mut self, host: &str, seed: [u8; 32]) -> bool {
             assert_eq!(host, "hub.example.org");
+            assert_ne!(seed, [0; 32], "a fresh seed");
             *self = Self {
                 out: HELLO.to_vec(),
                 room: std::vec![0; 300],
@@ -1195,7 +1205,7 @@ mod tests {
         fn stop(&mut self) {
             (self.out, self.held, self.proved) = (Vec::new(), Vec::new(), false);
         }
-        fn to_send(&self) -> &[u8] {
+        fn to_send(&mut self) -> &[u8] {
             &self.out
         }
         fn sent(&mut self, n: usize) {

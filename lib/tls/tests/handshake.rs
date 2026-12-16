@@ -409,3 +409,114 @@ fn the_roots_are_lets_encrypts_own() {
         "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470"
     );
 }
+
+/// The relay shared by two host threads.
+#[derive(Clone)]
+struct Shared(Arc<(Mutex<rp_tls::relay::Relay>, std::sync::Condvar, Mutex<bool>)>);
+
+impl rp_tls::relay::Share for Shared {
+    fn with<R>(&self, f: impl FnOnce(&mut rp_tls::relay::Relay) -> R) -> R {
+        f(&mut self.0.0.lock().unwrap())
+    }
+    fn wake(&self) {
+        *self.0.2.lock().unwrap() = true;
+        self.0.1.notify_one();
+    }
+}
+
+impl Shared {
+    fn rest(&self) {
+        let g = self.0.2.lock().unwrap();
+        let (mut g, _) = self
+            .0
+            .1
+            .wait_timeout_while(g, Duration::from_millis(50), |w| !*w)
+            .unwrap();
+        *g = false;
+    }
+}
+
+/// The music loop's side and the worker's on two threads, one connection
+/// after another: pages whole, a wrong signer said, a drop mid-handshake
+/// and the next connection none the worse.
+#[test]
+fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
+    use rp_tls::client::{Bufs, Fault, config};
+    use rp_tls::relay::{End, Relay, serve};
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    let (_s, good) = server(&dir, "ec");
+    let (_t, rsa) = server(&dir, "rsa");
+    let share = Shared(Arc::new((
+        Mutex::new(Relay::new()),
+        std::sync::Condvar::new(),
+        Mutex::new(false),
+    )));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = {
+        let (share, done) = (share.clone(), done.clone());
+        std::thread::spawn(move || {
+            let c = config(random(), Arc::new(Clock(now())), &[&ca]).unwrap();
+            let mut b = Box::new(Bufs::new());
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let fresh = |s: [u8; 32]| assert_eq!(s, [9; 32]);
+                serve(&share, &c, &mut b, fresh, || share.rest());
+                share.rest();
+            }
+        })
+    };
+    let mut e = End::new(share);
+    let mut page = |host: &str, port: u16, stop_at: usize| -> Result<Vec<u8>, Fault> {
+        assert!(e.start(host, [9; 32]));
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(2)))
+            .unwrap();
+        let (mut asked, mut out, mut part) = (false, Vec::new(), [0u8; 700]);
+        let (mut shut, mut got) = (0, 0);
+        let t0 = std::time::Instant::now();
+        loop {
+            assert!(
+                t0.elapsed().as_secs() < 20,
+                "{host}: asked {asked}, {} out, {got} in, shut {shut}",
+                out.len()
+            );
+            let n = e.to_send().len();
+            if n > 0 {
+                sock.write_all(e.to_send()).unwrap();
+                e.sent(n);
+            }
+            if !asked {
+                asked = e.write(b"GET / HTTP/1.0\r\n\r\n")?;
+            }
+            let n = e.read(&mut part)?;
+            out.extend_from_slice(&part[..n]);
+            let room = e.room();
+            if !room.is_empty() {
+                match sock.read(room) {
+                    Ok(0) => shut += 1,
+                    Ok(n) => {
+                        got += n;
+                        e.received(n)?;
+                    }
+                    Err(_) => {}
+                }
+            }
+            if got > stop_at || (out.trim_ascii_end().ends_with(b"</HTML>")) || shut > 5_000 {
+                e.stop();
+                return Ok(out);
+            }
+        }
+    };
+    let whole =
+        |p: &[u8]| p.starts_with(b"HTTP/1.0 200 ok") && p.trim_ascii_end().ends_with(b"</HTML>");
+    for _ in 0..3 {
+        assert!(whole(&page("localhost", good, usize::MAX).unwrap()));
+        assert!(whole(&page("localhost", rsa, usize::MAX).unwrap()));
+        assert_eq!(page("example.org", good, usize::MAX), Err(Fault::Untrusted));
+        assert_eq!(page("localhost", good, 10).unwrap(), b"");
+        assert_eq!(page("not a name!", good, usize::MAX), Err(Fault::Broken));
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    worker.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

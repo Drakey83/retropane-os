@@ -10,6 +10,8 @@ mod oswifi;
 
 #[cfg(target_os = "none")]
 mod osradio;
+#[cfg(target_os = "none")]
+mod ostls;
 
 #[cfg(target_os = "none")]
 mod btshare;
@@ -2148,6 +2150,9 @@ mod image {
         // frozen with the shell while a game runs (the thread parked).
         let (sound_stack, rest) = rest.split_at_mut(SOUND_STACK_WORDS);
         let (storage_stack, rest) = rest.split_at_mut(STORAGE_STACK_WORDS);
+        // K12b: TLS's worker, its stack and its heap (136 KB)
+        let (tls_stack, rest) = rest.split_at_mut(crate::ostls::STACK_WORDS);
+        let (tls_heap, rest) = rest.split_at_mut(crate::ostls::HEAP);
         let (pen_stack, rest) = rest.split_at_mut(pen::STACK_WORDS);
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
@@ -2680,6 +2685,7 @@ mod image {
         // the PC's, never the build's.
         if let (Some(m), Some(off)) = (card_min, utc_offset) {
             shell.set_clock_utc((m - i64::from(off)) * 60);
+            crate::ostls::utc((m - i64::from(off)) * 60);
         }
         match card_min {
             Some(m) => {
@@ -3223,6 +3229,10 @@ mod image {
                 ),
                 Err(e) => writeln!(RunLog, "sound: no thread ({e}): the loop refills alone"),
             };
+            // K12b: TLS's worker, less urgent still
+            if let Err(e) = crate::ostls::start(tls_stack, tls_heap) {
+                let _ = writeln!(RunLog, "tls: no worker ({e}): https stations refused");
+            }
             // R779 M2: storage's worker, in the loop's sleeps
             let _ = match crate::storage::start(storage_stack, storage_job) {
                 Ok(()) => writeln!(
@@ -3938,6 +3948,7 @@ mod image {
                     ls.minute_shown = -1;
                     shell.set_utc_offset(off);
                     shell.set_clock_utc(utc - (now_ms / 1000) as i64);
+                    crate::ostls::utc(utc - (now_ms / 1000) as i64);
                     if off_by.abs() >= 60_000 {
                         let _ = writeln!(
                             RunLog,

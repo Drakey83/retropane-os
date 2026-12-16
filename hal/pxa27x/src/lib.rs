@@ -37,6 +37,8 @@ pub mod global;
 pub mod handback;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod handoff;
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod heap;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod iwmmxt;
 pub mod mmu;

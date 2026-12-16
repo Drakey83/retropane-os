@@ -1660,6 +1660,7 @@ dependencies = [
  "rp-player",
  "rp-ring",
  "rp-shell",
+ "rp-tls",
  "rp-touch-cal",
  "rp-vorbis",
  "rp-vram-map",

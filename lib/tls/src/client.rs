@@ -8,6 +8,8 @@
 
 use alloc::string::ToString;
 use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use rustls::client::UnbufferedClientConnection;
 use rustls::crypto::SecureRandom;
@@ -61,21 +63,21 @@ pub fn config(
     Some(Arc::new(c))
 }
 
-/// A connection's arrays.
+/// A connection's arrays, made once (on the heap: no stack holds them).
 pub struct Bufs {
-    rx: [u8; RECORD],
-    plain: [u8; RECORD],
-    tx: [u8; OUT],
+    rx: Vec<u8>,
+    plain: Vec<u8>,
+    tx: Vec<u8>,
 }
 
 impl Bufs {
     /// Empty ones.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            rx: [0; RECORD],
-            plain: [0; RECORD],
-            tx: [0; OUT],
+            rx: vec![0; RECORD],
+            plain: vec![0; RECORD],
+            tx: vec![0; OUT],
         }
     }
 }

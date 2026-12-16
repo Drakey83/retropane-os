@@ -10,23 +10,25 @@ use rp_hal_pxa27x::rt;
 pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
+use crate::ostls::Line;
+
 /// One connection's 16 KiB received: a second of a 128 kbit/s station
 /// (the Wi-Fi's pass may come late by a loop's longest pass and the
 /// stream plays on).
 /// The station, made in its slot on first use (R773: as a plain
 /// `static` its four non-zero bytes, `None`s the compiler encodes as 2,
 /// kept all 22 KB of it in the image; a slot is zeroed RAM).
-static SLOT: rt::Slot<Station<16384>> = rt::Slot::new();
+static SLOT: rt::Slot<Station<16384, Line>> = rt::Slot::new();
 static R: Rad = Rad(rt::Global::new(None));
 
 /// The station's one owner: made on first use, then lent under the lock.
-struct Rad(rt::Global<Option<&'static mut Station<16384>>>);
+struct Rad(rt::Global<Option<&'static mut Station<16384, Line>>>);
 
 impl Rad {
-    fn with<T>(&self, f: impl FnOnce(&mut Station<16384>) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut Station<16384, Line>) -> T) -> T {
         self.0.with(|r| {
             if r.is_none() {
-                *r = SLOT.put_in(|s| s.write(Station::new()));
+                *r = SLOT.put_in(|s| s.write(Station::with(Line::new())));
             }
             match r.as_deref_mut() {
                 Some(st) => f(st),
@@ -105,5 +107,6 @@ pub fn read(out: &mut [u8]) -> usize {
 /// The station moved on (the Wi-Fi's pass, each time round).
 #[inline(never)]
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
+    crate::ostls::tick(now);
     R.with(|r| r.step(now, draw));
 }

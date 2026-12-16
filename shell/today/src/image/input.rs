@@ -524,6 +524,9 @@ pub(super) fn act_pass(
                     if !crate::storage::park() {
                         let _ = writeln!(RunLog, "storage: its worker didn't park before the game");
                     }
+                    if !crate::ostls::park() {
+                        let _ = writeln!(RunLog, "tls: its worker didn't park before the game");
+                    }
                     // R795: the card log's last sector programmed before the
                     // game's own card driver reaches the card
                     if let Some((c, _)) = card.as_mut() {
@@ -556,6 +559,7 @@ pub(super) fn act_pass(
                     }
                     sound::resume();
                     crate::storage::resume();
+                    crate::ostls::resume();
                     pen::resume();
                     // (M4a) samples from before the game are stale
                     while pen::next().is_some() {}
