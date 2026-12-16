@@ -1,7 +1,10 @@
 //! Classic's "now playing" line (R708; the owner, 2026-12-11: "build a
 //! music player app/widget for classic and make it look cool with
-//! animations"): one glass line under the weather widget while a song
-//! plays, gone when none does. The turning record, the song's title and
+//! animations"): one glass line under the weather widget, there whether or
+//! not a song is in the player, put on or taken off in Edit Today (R810:
+//! shown only with a song, it was "gone" on the owner's second visit, after
+//! a game had stopped the music, with no way to put it back). The turning
+//! record, the song's title and
 //! artist, the decoder's eight meters and the black-glass Music page's
 //! own orb keys (Back, Play or Pause, Next); a tap on the line opens the
 //! Music page.
@@ -12,8 +15,8 @@
 //! Ours reads the one player the Music page reads (`CARDPLAY`, so the two
 //! never disagree), moves only while the song does (nothing drawn at rest:
 //! Classic's no-CPU-at-rest rule), turns its 64-pixel record on the CPU
-//! from the page's own sine table, and asks for its orb pictures only once
-//! a song plays, so a desktop with no music holds no music pictures.
+//! from the page's own sine table, and holds only the Play key's picture
+//! while nothing plays, none at all when it is taken off.
 
 use rp_app::kit::{self, DIM, KeyState, TEXT};
 use rp_app::turn;
@@ -97,6 +100,10 @@ enum Ask {
 
 /// The line's state.
 pub struct Now {
+    /// On the desktop (Edit Today's "Music player").
+    on: bool,
+    /// The player has answered since the line came up.
+    known: bool,
     play: Option<Play>,
     /// The song whose words were read, and the words.
     song: Option<u8>,
@@ -124,6 +131,8 @@ impl Now {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            on: true,
+            known: false,
             play: None,
             song: None,
             title: Text::EMPTY,
@@ -138,10 +147,26 @@ impl Now {
         }
     }
 
-    /// Whether the line is shown (a song playing or held).
+    /// Whether the line is on the desktop.
     #[must_use]
     pub const fn shown(&self) -> bool {
-        self.play.is_some()
+        self.on
+    }
+
+    /// The line put on the desktop or taken off (its pictures given back
+    /// at the next draw, [`Self::tidy`]).
+    pub fn set_on(&mut self, on: bool) {
+        (self.on, self.due) = (on, true);
+        if !on {
+            (self.play, self.known, self.want) = (None, false, None);
+        }
+    }
+
+    /// Off: the pictures it held given back.
+    pub fn tidy(&mut self, cx: &Ctx) {
+        if !self.on && (self.label.is_some() || self.orbs.iter().any(Option::is_some)) {
+            self.forget(cx);
+        }
     }
 
     /// The player asked again on the next chance (the desktop drawn again,
@@ -179,7 +204,13 @@ impl Now {
 
     /// Key `k` (0 Back, 1 Play or Pause, 2 Next) pressed.
     pub fn press(&mut self, k: u8) {
-        let Some(p) = self.play else { return };
+        let Some(p) = self.play else {
+            // nothing in the player: Play starts the card's first song
+            if k == 1 {
+                self.want = Some(Want::Song(0));
+            }
+            return;
+        };
         self.want = match k {
             0 if p.n > 0 => Some(Want::Song(p.n - 1)),
             1 => Some(Want::Pause),
@@ -190,7 +221,7 @@ impl Now {
 
     /// The line's next question for the card, if any.
     pub fn ask(&mut self) -> Option<NetAsk> {
-        if self.asking.is_some() {
+        if self.asking.is_some() || !self.on {
             return None;
         }
         let mut d = [0u8; 4];
@@ -203,7 +234,8 @@ impl Now {
         } else if let Some(p) = self.play.filter(|p| self.song != Some(p.n)) {
             (Ask::Song(p.n), b"CARDSONG", Text::of(num(p.n, &mut d)))
         } else if let Some(k) = (0..ORBS.len() as u8).find(|&k| {
-            self.play.is_some()
+            // nothing playing shows Play alone
+            (self.play.is_some() || (self.known && k == 2))
                 && self.orbs[usize::from(k)].is_none()
                 && self.orbs_missing & 1 << k == 0
         }) {
@@ -232,9 +264,14 @@ impl Now {
         let was = self.play;
         match ask {
             Ask::State | Ask::Word => {
-                self.play = if ok { play_of(body) } else { None };
-                if self.play.is_none() {
+                let known = core::mem::replace(&mut self.known, true);
+                self.play = if ok && self.on { play_of(body) } else { None };
+                // (once, as the song goes: the Play key's picture is kept)
+                if self.play.is_none() && was.is_some() {
                     self.forget(cx);
+                }
+                if !known {
+                    return (true, self.moving());
                 }
             }
             Ask::Song(n) => {
@@ -291,7 +328,13 @@ impl Now {
     /// line itself.
     pub fn draw(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, y: i32) -> [(Rect, u8); 4] {
         let mut hits = [(Rect::new(0, 0, 0, 0), 3u8); 4];
-        let Some(p) = self.play else { return hits };
+        let idle = self.play.is_none();
+        let p = self.play.unwrap_or(Play {
+            n: 0,
+            held: true,
+            secs: 0,
+            meters: [0; 8],
+        });
         let Some(line) = kit::panel_at(f, cx, r.x, y, r.w, r.h) else {
             return hits;
         };
@@ -324,7 +367,13 @@ impl Now {
         }
         // the song's words
         let tx = r.x + 80;
-        let title: &[u8] = if self.title.is_empty() {
+        let title: &[u8] = if idle {
+            if self.known {
+                b"Nothing playing"
+            } else {
+                b"Music"
+            }
+        } else if self.title.is_empty() {
             b"Playing"
         } else {
             self.title.get()
@@ -343,12 +392,12 @@ impl Now {
                 time(p.secs, &mut clock),
             ],
         );
-        if let Some(ty) = at(56) {
+        if let Some(ty) = at(56).filter(|_| !idle) {
             kit::text(f, tx, ty, cx.fonts.label, DIM, &line2[..n]);
         }
         // the meters, small beside the name
         let mx = tx + 132;
-        for (k, &b) in self.bars.iter().enumerate() {
+        for (k, &b) in self.bars.iter().enumerate().filter(|_| !idle) {
             let h = (u32::from(b) * 22 / 240).max(2) as u16;
             let t = u32::from(h) * 255 / 22;
             let color = 0xFF00_0000 | (13 + 140 * t / 255) << 16 | (60 + 160 * t / 255) << 8 | 0xF0;
@@ -367,6 +416,9 @@ impl Now {
             (1, play, 64, right - 40 - 8 - 64),
             (2, 1, 40, right - 40),
         ] {
+            if idle && k != 1 {
+                continue;
+            }
             let Some(oy) = at((LINE_H - side) / 2) else {
                 continue;
             };

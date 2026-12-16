@@ -291,6 +291,8 @@ enum MenuRow {
     AlignGrid,
     IconSize,
     WidgetSize,
+    /// The music player's line on or off (R810).
+    MusicLine,
     Wallpaper,
     DeskProps,
     By(Arrange),
@@ -404,7 +406,7 @@ pub struct Classic {
     asking: Option<u8>,
     /// Packs the card hasn't got (asked once).
     missing: u8,
-    /// The "now playing" line (R708), shown while a song plays.
+    /// The music player's line (R708), on or off in Edit Today (R810).
     now: music::Now,
 }
 
@@ -558,7 +560,14 @@ impl Classic {
     }
 
     fn cell_wh(&self) -> (u16, u16) {
-        if self.small { (W / 5, 72) } else { (W / 4, 94) }
+        if self.small {
+            return (W / 5, 72);
+        }
+        // Rows of 94, or as little as 80 where that keeps every icon on the
+        // page (the owner's rule, 2026-12-15: nothing off the bottom).
+        let rows = u16::from(self.n).div_ceil(4).max(1);
+        let fit = (VIEW.h - self.icons_top() - 8) / rows;
+        (W / 4, if fit >= 80 { fit.min(94) } else { 94 })
     }
 
     /// The widget's rectangle in content rows (from the home's top).
@@ -571,7 +580,7 @@ impl Classic {
     }
 
     /// The "now playing" line's rectangle in content rows, under the
-    /// weather widget, while a song plays.
+    /// weather widget, while it is on the desktop.
     fn now_rect(&self) -> Option<Rect> {
         let top = self.widget_rect().map_or(10, |r| r.y + r.h + 8);
         self.now
@@ -1126,6 +1135,7 @@ impl Classic {
                 M::AlignGrid,
                 M::IconSize,
                 M::WidgetSize,
+                M::MusicLine,
                 M::Wallpaper,
                 M::DeskProps,
             ],
@@ -1161,6 +1171,7 @@ impl Classic {
             M::AlignGrid => (b"Align to grid", false, Some(true)),
             M::IconSize => (b"Icon size", true, None),
             M::WidgetSize => (b"Weather widget", true, None),
+            M::MusicLine => (b"Music player", false, Some(self.now.shown())),
             M::Wallpaper => (b"Change wallpaper...", false, None),
             M::DeskProps => (b"Properties", false, None),
             M::By(a) => (
@@ -1386,6 +1397,15 @@ impl Classic {
                 self.row = u8::from(self.small);
                 Reply::Redraw
             }
+            M::MusicLine => {
+                let on = !self.now.shown();
+                close(self);
+                self.now.set_on(on);
+                self.changed = true;
+                self.list.top();
+                self.fsel = None;
+                Reply::Redraw
+            }
             M::WidgetSize => {
                 self.menu = Menu::Desk(Some(Sub::Widget));
                 self.row = self.widget as u8;
@@ -1583,9 +1603,11 @@ impl Classic {
         }
     }
 
-    /// The home's targets on its own layout, unscrolled (the D-pad's).
-    fn home_nav(&self) -> ([(Rect, HomeHit); N_ITEMS + 1], usize) {
-        let mut out = [(Rect::new(0, 0, 0, 0), HomeHit::Wall); N_ITEMS + 1];
+    /// The home's targets on its own layout, unscrolled (the D-pad's): the
+    /// weather, the music line and every icon (one slot short until R810: a
+    /// desktop with all its icons and a song playing panicked at an arrow).
+    fn home_nav(&self) -> ([(Rect, HomeHit); N_ITEMS + 2], usize) {
+        let mut out = [(Rect::new(0, 0, 0, 0), HomeHit::Wall); N_ITEMS + 2];
         let mut n = 0;
         let at = |r: Rect| Rect::new(r.x, r.y + VIEW.y, r.w, r.h);
         if let Some(w) = self.widget_rect() {
@@ -1888,6 +1910,7 @@ impl Home for Classic {
         // the player asked again whenever the desktop is drawn (a song
         // started from the Music page shows up on the way back)
         self.now.refresh();
+        self.now.tidy(cx);
         if let Some(r) = self.now_rect() {
             for (h, k) in self.now.draw(f, cx, r, top + i32::from(r.y)) {
                 if h.w > 0 {
@@ -2364,7 +2387,9 @@ impl Home for Classic {
         b[1] = u8::from(self.small)
             | (self.widget as u8) << 1
             | (self.arrange as u8) << 3
-            | u8::from(self.auto) << 5;
+            | u8::from(self.auto) << 5
+            // (the off bit: a desktop saved before R810 has the line)
+            | u8::from(!self.now.shown()) << 6;
         b[2] = self.n;
         let mut k = 3;
         for &id in self.desk() {
@@ -2426,6 +2451,7 @@ impl Home for Classic {
             _ => Arrange::Placed,
         };
         self.auto = flags & 1 << 5 != 0;
+        self.now.set_on(flags & 1 << 6 == 0);
         self.order = [0; N_ITEMS];
         self.order[..n].copy_from_slice(ids);
         self.n = n as u8;

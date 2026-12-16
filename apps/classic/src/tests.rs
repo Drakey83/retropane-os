@@ -165,7 +165,8 @@ fn every_icon_opens_by_a_tap_and_by_the_d_pad() {
     let mut reached = Vec::new();
     {
         use Key::{Down as D, Left as L, Right as R};
-        for k in [D, D, R, R, R, D, L, L, L, D, R, R, R] {
+        // (the weather, the music line, then the icons' rows)
+        for k in [D, D, D, R, R, R, D, L, L, L, D, R, R, R] {
             key(&mut d, k);
             if let Some(h) = d.fsel
                 && !reached.contains(&h)
@@ -319,6 +320,7 @@ fn move_by_the_keys_walks_an_icon_through_the_grid() {
     // Edit Today with an icon focused: its menu; Move.
     key(&mut d, Key::Down);
     key(&mut d, Key::Down);
+    key(&mut d, Key::Down);
     let on = d.fsel;
     assert_eq!(on, Some(HomeHit::Icon(0)));
     key(&mut d, Key::SoftRight);
@@ -344,7 +346,12 @@ fn move_by_the_keys_walks_an_icon_through_the_grid() {
 fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
     let mut d = desk();
     draw(&mut d);
-    // A hold on the wallpaper (below the icons).
+    // The twelve icons end on the page, under the weather and the music
+    // line (the owner's rule: nothing off the bottom).
+    assert!(d.content_h() <= VIEW.h, "{} px", d.content_h());
+    // A hold on the wallpaper (below two rows of icons).
+    d.n = 8;
+    draw(&mut d);
     hold(&mut d, 240, 580);
     d.event(Event::PenUp { x: 240, y: 580 }, &ctx(600));
     assert_eq!(d.menu, Menu::Desk(None));
@@ -357,6 +364,7 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
         MenuRow::AlignGrid,
         MenuRow::IconSize,
         MenuRow::WidgetSize,
+        MenuRow::MusicLine,
         MenuRow::Wallpaper,
         MenuRow::DeskProps,
     ] {
@@ -416,7 +424,7 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
     key(&mut d, Key::Enter);
     assert_eq!(d.widget, Widget::Off);
     key(&mut d, Key::SoftRight);
-    for _ in 0..8 {
+    for _ in 0..9 {
         key(&mut d, Key::Down);
     }
     key(&mut d, Key::Enter);
@@ -674,12 +682,14 @@ fn the_icons_are_asked_for_by_size_and_cut_into_pictures() {
             b"DKI32" => file(32),
             b"DKI24" => file(24),
             b"DKIWX" => vec![0xFF; 64 * 64 * 4],
+            // the music line's Play key, with no song (R810)
+            b"MUSOP" => vec![0xFF; 64 * 64 * 4],
             s => panic!("{s:?}"),
         };
         d.card_answer(true, &body, &cx);
         assert!(asked.len() < 8, "never asks forever");
     }
-    assert_eq!(asked, [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX"]);
+    assert_eq!(asked, [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX", b"MUSOP"]);
     // Every desktop icon at 48, the strip at 32, the Start rows at 24.
     for &id in d.desk() {
         assert!(d.pics[0][usize::from(ITEMS[usize::from(id)].icon)].is_some());
@@ -861,20 +871,21 @@ fn programs_are_headed_by_folder_and_walked_in_that_order() {
     assert_eq!(seen, order);
 }
 
-/// R708: Classic's "now playing" line. Shown only while a song plays,
-/// under the weather widget with the icons moved down; its record turns
-/// and its meters move on ticks; its keys are the player's words and the
-/// line itself opens the Music page; it goes with its song, its pictures
-/// given back.
+/// R708, R810: Classic's music player line, under the weather widget with
+/// the icons below it; its record turns and its meters move on ticks; its
+/// keys are the player's words and the line itself opens the Music page.
+/// os-0038 (the owner: "one time i went to classic mode and there was a
+/// music widget, the second time i went there it was gone"; a game had
+/// stopped the song between): it stays with no song, at the same place,
+/// and goes only when Edit Today takes it off.
 #[test]
-fn the_now_playing_line_comes_and_goes_with_its_song() {
+fn the_music_line_stays_when_its_song_ends_and_edit_today_puts_it_on_and_off() {
     let words = Pics::words(&rp_app::kit::PIC_CLASSES);
     let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
     let pics: &'static Pics<'static> =
         Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
     let cx = ctx_with(0, Some(pics));
     let mut d = desk();
-    // everything but the player answered: no song, no line
     let answer = |d: &mut Classic, play: &[u8]| {
         let mut asked = Vec::new();
         while let Some(a) = d.card_ask() {
@@ -902,15 +913,35 @@ fn the_now_playing_line_comes_and_goes_with_its_song() {
         asked
     };
     answer(&mut d, b"S\n");
-    assert!(d.now_rect().is_none());
+    // no song: the line all the same, with Play alone
+    let r0 = d.now_rect().expect("the line with no song");
     let icons = d.icons_top();
-    // a song plays: the line, its words and its orbs read, the icons down
+    assert!(icons >= r0.y + r0.h);
+    let said = |d: &mut Classic| {
+        let mut f = Box::new(Frame::new());
+        d.draw(&mut f, &cx);
+        f.cmds()
+            .filter_map(|c| match c {
+                Cmd::Text { text, .. } => Some(f.text_of(*text).to_vec()),
+                _ => None,
+            })
+            .collect::<Vec<Vec<u8>>>()
+    };
+    let idle = said(&mut d);
+    assert!(idle.iter().any(|w| w == b"Nothing playing"), "{idle:?}");
+    assert_eq!(d.event(Event::Tick, &cx), Reply::Nothing, "still at rest");
+    answer(&mut d, b"S\n");
+    assert_eq!(d.tap(HomeHit::Now(1)), Reply::Redraw);
+    let a = d.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"0"[..]));
+    d.card_answer(false, b"", &cx);
+    // a song plays: its words and its orbs read, nothing moved
     d.now.refresh();
     let asked = answer(&mut d, b"P 4 102 230 f0804c21\n");
     assert!(asked.iter().any(|(w, a)| w == b"CARDSONG" && a == b"4"));
-    assert!(asked.iter().any(|(w, a)| w == b"CARDPACK" && a == b"MUSOP"));
+    assert!(asked.iter().any(|(w, a)| w == b"CARDPACK" && a == b"MUSOH"));
     let r = d.now_rect().expect("the line");
-    assert!(d.icons_top() > icons && d.icons_top() >= r.y + r.h);
+    assert_eq!((r, d.icons_top()), (r0, icons));
     // drawn: the turning record, the song's words, eight meters
     let mut f = Box::new(Frame::new());
     d.draw(&mut f, &cx);
@@ -934,11 +965,33 @@ fn the_now_playing_line_comes_and_goes_with_its_song() {
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
     d.card_answer(true, b"H 4 102 230 00000000\n", &cx);
     assert_eq!(d.tap(HomeHit::Now(3)), Reply::Open(Place::Ring(2)));
-    // the song ends: the line goes, the icons back up, the orbs freed
+    // a game stops the song: the line stays where it was
     d.now.refresh();
     answer(&mut d, b"S\n");
-    assert!(d.now_rect().is_none());
-    assert_eq!(d.icons_top(), icons);
+    assert_eq!((d.now_rect(), d.icons_top()), (Some(r0), icons));
+    assert!(said(&mut d).iter().any(|w| w == b"Nothing playing"));
+    // and is there in the desktop made again from what was saved (a switch
+    // to the other look and back, a restart)
+    let kept = |d: &Classic| {
+        let mut b = [0u8; 64];
+        let n = d.keep(&mut b);
+        b[..n].to_vec()
+    };
+    let mut again = desk();
+    again.restore(&kept(&d));
+    assert_eq!(again.now_rect(), Some(r0));
+    // Edit Today takes it off: no line, no questions, saved so
+    d.menu = Menu::Desk(None);
+    assert!(d.menu_rows().contains(&MenuRow::MusicLine));
+    d.act(MenuRow::MusicLine);
+    assert!(d.now_rect().is_none() && d.icons_top() < icons && d.kept_changed());
+    said(&mut d);
+    assert!(answer(&mut d, b"P 4 1 1 00000000\n").iter().all(|(w, _)| w != b"CARDPLAY"));
+    again.restore(&kept(&d));
+    assert!(again.now_rect().is_none());
+    // and puts it back
+    d.act(MenuRow::MusicLine);
+    assert_eq!(d.now_rect(), Some(r0));
 }
 
 /// R779 M3b: a press on the desktop says where its lift opens, exactly:
@@ -947,8 +1000,8 @@ fn the_now_playing_line_comes_and_goes_with_its_song() {
 #[test]
 fn a_press_says_exactly_which_app_its_lift_opens() {
     let mut said = 0;
-    for y in (0..320u16).step_by(6) {
-        for x in (0..240u16).step_by(6) {
+    for y in (0..640u16).step_by(12) {
+        for x in (0..480u16).step_by(12) {
             let mut d = Classic::new(System::DEFAULT);
             draw(&mut d);
             d.event(Event::PenDown { x, y }, &ctx(0));
