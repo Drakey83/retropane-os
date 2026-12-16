@@ -1447,3 +1447,33 @@ fn open_url_plays_a_station_and_keeps_it() {
     p.net_answer(true, b"P 1 3 10\nQ 0 01\n", &cx);
     assert!(p.lib.m.station.is_none());
 }
+
+/// os-0038 (the owner: the Music app "very slow and unresponsive"): every
+/// tick while a song played asked the OS for the player's state again, at
+/// the frame rate while anything moved, 5,821 round trips in a 38-minute
+/// run. Once a second now, as Windows Mobile's player moves its progress.
+#[test]
+fn a_playing_song_s_state_is_asked_once_a_second_not_every_tick() {
+    let mut p = music_app(&ctx(0));
+    let mut states = 0;
+    let mut answer = |p: &mut MusicApp, ms: u32, states: &mut u32| {
+        while let Some(a) = p.card_ask() {
+            if a.what == "CARDPLAY".as_bytes() && a.arg.get() == b"state" {
+                *states += 1;
+                p.net_answer(true, b"P 0 15 250\n", &ctx(ms));
+            } else {
+                p.net_answer(false, b"", &ctx(ms));
+            }
+        }
+    };
+    answer(&mut p, 0, &mut states);
+    assert!(p.lib.m.playing.is_some(), "a song playing");
+    states = 0;
+    // three seconds of ticks at 60 frames a second
+    for k in 1..=187u32 {
+        let ms = k * 16;
+        p.event(Event::Tick, &ctx(ms));
+        answer(&mut p, ms, &mut states);
+    }
+    assert!((2..=4).contains(&states), "{states} state asks in 3 s");
+}

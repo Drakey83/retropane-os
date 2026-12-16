@@ -3190,6 +3190,8 @@ pub struct Music {
     pub want: Option<Want>,
     pub playing: Option<Playing>,
     pub asked_player: bool,
+    /// When a tick last let the player's state be asked again (ms).
+    pub state_at: u32,
     /// The playing song's words, its cover decoded, the online search
     /// for one, and a found cover's bytes waiting for the card (R749).
     pub song: Song,
@@ -3342,6 +3344,7 @@ impl Music {
             want: None,
             playing: None,
             asked_player: false,
+            state_at: 0,
             song: Song::none(None),
             cover: Thumb::No,
             art: [Thumb::No; ART.len()],

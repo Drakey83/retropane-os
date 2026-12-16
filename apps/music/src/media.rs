@@ -36,7 +36,23 @@ pub struct Media {
     pub wanted: fn(u8) -> bool,
 }
 
+/// How often a tick asks the playing song's state again (ms): its place
+/// and its end. os-0038: every tick asked it, at the frame rate while
+/// anything moved, 5,821 round trips through the OS in a 38-minute run
+/// (each a line on the card), where Windows Mobile's player moves its
+/// progress once a second. A key or a tap still asks at once.
+pub const STATE_EVERY_MS: u32 = 1_000;
+
 impl Media {
+    /// A tick at `ms` while a song plays: its state asked again once
+    /// [`STATE_EVERY_MS`] has passed since the last.
+    pub fn ticked(&mut self, ms: u32) {
+        if self.m.playing.is_some() && ms.wrapping_sub(self.m.state_at) >= STATE_EVERY_MS {
+            self.m.state_at = ms;
+            self.m.asked_player = false;
+        }
+    }
+
     /// Made in its place (the Music state is large: never on the stack).
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Media {

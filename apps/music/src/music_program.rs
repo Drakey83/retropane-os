@@ -194,9 +194,10 @@ impl Program for MusicApp {
         match e {
             Event::Key(k) => self.view().app_key(k),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
-                if matches!(e, Event::Tick) && self.lib.m.playing.is_some() {
-                    // a song may have ended since: asked again
-                    self.lib.m.asked_player = false;
+                if matches!(e, Event::Tick) {
+                    // a song may have ended since: asked again, once a
+                    // second
+                    self.lib.ticked(cx.ms);
                 }
                 let r = {
                     let MusicApp {
