@@ -5,6 +5,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_player::speaker;
 
 /// The headset's stream rate: the A2DP SBC this source offers is
 /// 44.1 kHz only (`rp_bt::avdtp`'s `OUR_SBC`).
@@ -208,8 +209,8 @@ fn tick_before(
         _ if !sheet || hs => None,
         None => Some((now, false)),
         Some((at, false)) if now.wrapping_sub(at) >= 100 => {
-            let _ = a.wake();
-            Some((at, true))
+            // (a step a pass, until it is up or refused)
+            Some((at, !matches!(a.up_step(), Ok(None))))
         }
         // kept awake while the sheet is down
         Some((at, true)) => {
@@ -372,15 +373,25 @@ pub(super) fn song_of<'m>(
     if info.as_ref().is_none_or(|(have, _)| *have != k) {
         rp_hal_x51v::cardsink::settle_sd();
         let t0 = rt::ticks();
-        let song = rp_today::cardfiles::song(&mut *card, at, n)?;
+        // the song playing is found already: the player's own file
+        let playing =
+            sound::with(|p| p.music.as_ref()?.song).filter(|s| s.1 == k && s.0.size != u64::MAX);
+        let file = match playing {
+            Some((f, _)) => f,
+            None => rp_today::cardfiles::open(&mut *card, at, b"mus", n)?,
+        };
+        let mut song = rp_today::cardfiles::song_words(&mut *card, at, file);
+        let t1 = rt::ticks();
+        rp_today::cardfiles::find_cover(&mut *card, at, &mut song)?;
         let _ = writeln!(
             RunLog,
-            "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us",
+            "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us, its cover in {}",
             song.tags.title.get().len(),
             song.tags.artist.get().len(),
             song.tags.album.get().len(),
             song.cover().map_or(0, |c| c.0),
-            rt::ticks().wrapping_sub(t0) / 13 * 4
+            t1.wrapping_sub(t0) / 13 * 4,
+            rt::ticks().wrapping_sub(t1) / 13 * 4
         );
         *info = Some((k, song));
     }
@@ -1462,8 +1473,8 @@ pub(super) fn sound_test(
 
 /// R779 M1b-2: the sound thread's look at the speaker: the parts the
 /// engine has left refilled from the song cache when the loop has
-/// fallen behind (three parts or fewer of sound ahead), never the card;
-/// the ticks until its next look (half a part while a song plays).
+/// fallen behind ([`speaker::LOW`] parts of sound ahead), never the card;
+/// the ticks until its next look.
 pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
     const IDLE: u32 = 200 * TICKS_MS;
     let ring_len = p.ring.len();
@@ -1471,6 +1482,8 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
     // in 64 bits: 4,096 frames x 3,250,000 wrapped 32 (the first build
     // woke every 2 ms, not every 46)
     let part_ticks = ((part_len / 4) as u64 * 3_250_000 / 44_100) as u32;
+    // looked at every two parts (46 ms): four are left when it steps in
+    let look = part_ticks * 2;
     let (Some(m), Some(dma)) = (p.music.as_mut(), p.dma.as_mut()) else {
         sound::count(3);
         return IDLE;
@@ -1484,31 +1497,38 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
     // R779 M4b: from what the Wi-Fi's pass already received)
     if m.song.is_none() || m.paused || m.spk_end > 0 || m.player.ended() {
         sound::count(5);
-        return part_ticks / 2;
+        return look;
     }
     let Some(pos) = rp_hal_api::DmaRing::position(dma) else {
-        return part_ticks / 2;
+        return look;
     };
     let cur = (pos / part_len).min(SPK_PARTS - 1);
     // parts the engine has left and the loop hasn't refilled
     let stale = (cur + SPK_PARTS - next) % SPK_PARTS;
     m.spk_stalest = m.spk_stalest.max(stale as u8);
-    if SPK_PARTS - stale > 3 {
-        return part_ticks / 2;
+    if speaker::ahead(next, cur) > speaker::LOW {
+        return look;
     }
-    let speaker = m.spk_speaker;
-    while next != cur {
+    let loud = m.spk_speaker;
+    while next != cur && speaker::ahead(next, cur) < speaker::SAFE {
         let part = &mut p.ring[next * part_len..(next + 1) * part_len];
-        if !rescue_fill(m, part, speaker) {
+        if !rescue_fill(m, part, loud) {
             break;
         }
         rp_hal_api::DmaRing::filled(dma, part);
         m.spk_rescued += 1;
-        m.spk_fed = rt::ticks();
         next = (next + 1) % SPK_PARTS;
+        m.spk_fed = fed_at(next, cur, part_ticks);
     }
     m.spk = Some(next);
-    part_ticks / 2
+    look
+}
+
+/// When a full ring would have been filled to be as full as this one is
+/// (ticks): what the lap's count measures from ([`Music::spk_fed`]).
+fn fed_at(next: usize, cur: usize, part_ticks: u32) -> u32 {
+    let short = (SPK_PARTS - speaker::ahead(next, cur)) as u32;
+    rt::ticks().wrapping_sub(short * part_ticks)
 }
 
 /// K1 (the owner's first priority, R765 "the bt music keeps cutting in
@@ -1744,10 +1764,12 @@ pub(super) fn music_speaker_in(
         if m.spk.take().is_some() {
             dma.stop();
         }
+        m.spk_pre = 0;
         return;
     }
     let n = m.song.as_ref().map_or(0, |s| s.1);
     let part_len = ring.len() / SPK_PARTS;
+    let part_ticks = ((part_len / 4) as u64 * 3_250_000 / 44_100) as u32;
     // the volume (R764) in the codec: 1 dB steps at zero crossings, no
     // CPU a sample
     if m.spk.is_some() && a.level() != out_level(m.volume) {
@@ -1756,21 +1778,42 @@ pub(super) fn music_speaker_in(
     match m.spk {
         None => {
             let _ = a.set_level(out_level(m.volume));
-            if a.up().is_err() {
-                m.stop("stopped: the speaker didn't come up");
+            // (R801) a step a pass: the loop draws the record out of its
+            // sleeve meanwhile
+            let up = match a.up_step() {
+                Ok(up) => up.is_some(),
+                Err(_) => {
+                    m.stop("stopped: the speaker didn't come up");
+                    return;
+                }
+            };
+            // the first parts meanwhile, one a pass, once the jack says
+            // what they are made for
+            let Some(to) = a.heading() else { return };
+            let speaker = to == rp_audio::Output::Speaker;
+            m.spk_speaker = speaker;
+            let pre = usize::from(m.spk_pre);
+            if pre < speaker::PRE {
+                let part = &mut ring[pre * part_len..(pre + 1) * part_len];
+                music_fill(m, part, card, card_tried, speaker);
+                dma.filled(part);
+                m.spk_pre += 1;
+            }
+            if !up || usize::from(m.spk_pre) < speaker::PRE {
                 return;
             }
-            let speaker = a.output() == Some(rp_audio::Output::Speaker);
-            m.spk_speaker = speaker;
-            music_fill(m, ring, card, card_tried, speaker);
-            dma.filled(ring);
+            // (silence past them, should nobody come)
+            let rest = &mut ring[speaker::PRE * part_len..];
+            rest.fill(0);
+            dma.filled(rest);
             if !dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
                 m.stop("stopped: the speaker's ring was refused");
                 return;
             }
-            m.spk = Some(0);
+            m.spk = Some(speaker::PRE);
+            m.spk_pre = 0;
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
-            m.spk_fed = m.spk_seen;
+            m.spk_fed = fed_at(speaker::PRE, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
             let _ = writeln!(RunLog, "music: song {n} to the speaker");
@@ -1799,7 +1842,7 @@ pub(super) fn music_speaker_in(
             // the next pass brings the codec and its link up afresh.
             let ring_us = ((ring.len() / 4) as u64 * 1_000_000 / 44_100) as u32;
             // in ticks (3.25 MHz) throughout: their difference wraps clean
-            if m.speaker_stalled(pos, t, ring_us / SPK_PARTS as u32 / 4 * 13) {
+            if m.speaker_stalled(pos, t, ring_us / 8 / 4 * 13) {
                 dma.stop();
                 let _ = a.down();
                 m.spk = None;
@@ -1829,10 +1872,12 @@ pub(super) fn music_speaker_in(
                     t / 3250
                 );
             }
-            // every part the engine has left, refilled in order
+            // the parts the engine has left, refilled in order, a few a pass
             let cur = (pos / part_len).min(SPK_PARTS - 1);
             let mut next = next;
-            while next != cur {
+            let mut share = speaker::share(speaker::ahead(next, cur));
+            while next != cur && share > 0 {
+                share -= 1;
                 let part = &mut ring[next * part_len..(next + 1) * part_len];
                 if m.spk_end > 0 {
                     part.fill(0);
@@ -1847,7 +1892,7 @@ pub(super) fn music_speaker_in(
                 }
             }
             m.spk = Some(next);
-            m.spk_fed = rt::ticks();
+            m.spk_fed = fed_at(next, cur, part_ticks);
         }
     }
     // every song comes out at 44.1 kHz, its own rate converted (R758)

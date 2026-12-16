@@ -177,6 +177,16 @@ pub struct Powered {
 enum Codec<I> {
     Down(I),
     Up(Wm8750<I>),
+    /// On its way up ([`Audio::up_step`]), nothing to do until `due`
+    /// (`now_ms`): its VMID charging, or (`settling`) its amplifier coming
+    /// on (the route it comes on for, and whether the jack had moved while
+    /// audio was down).
+    Coming {
+        codec: Wm8750<I>,
+        due: u32,
+        settling: Option<(Output, bool)>,
+        from_sleep: bool,
+    },
     /// Only between the two, inside a call.
     Moving,
 }
@@ -225,7 +235,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// Whether the codec sleeps with I2S still running (ADR-0032 R5).
     #[must_use]
     pub fn is_asleep(&self) -> bool {
-        !self.is_up() && self.link_on
+        matches!(self.codec, Codec::Down(_)) && self.link_on
     }
 
     /// Whether audio is up.
@@ -240,6 +250,20 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         match &self.codec {
             Codec::Up(c) => Some(c.output()),
             _ => None,
+        }
+    }
+
+    /// Where sound will go: [`Self::output`], and on the way up as soon as
+    /// the jack has been read (the amplifier still coming on), so a song's
+    /// first sound is made for it meanwhile.
+    #[must_use]
+    pub fn heading(&self) -> Option<Output> {
+        match &self.codec {
+            Codec::Coming {
+                settling: Some((to, _)),
+                ..
+            } => Some(*to),
+            _ => self.output(),
         }
     }
 
@@ -279,53 +303,145 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// guard and no restart. See the crate's notes for the order; any
     /// failure puts everything back down. Also the early wake: call it on a
     /// touch or a key press, so a click that follows plays at once.
+    ///
+    /// It waits out each step ([`Self::up_step`], for a caller with a screen
+    /// to keep moving).
     pub fn up(&mut self) -> Result<Powered, AudioError> {
-        self.last_active = self.board.now_ms();
-        if let Codec::Up(c) = &self.codec {
-            return Ok(Powered {
-                waited_ms: 0,
-                output: c.output(),
-                jack_was_dirty: false,
-                address: c.address(),
-                from_sleep: false,
-            });
+        let waited_ms = match self.codec {
+            Codec::Down(_) if !self.link_on => self.wait_out_guard(),
+            _ => 0,
+        };
+        loop {
+            if let Some(p) = self.up_step()? {
+                return Ok(Powered { waited_ms, ..p });
+            }
+            if let Codec::Coming { due, .. } = self.codec {
+                let left = due.wrapping_sub(self.board.now_ms());
+                if left < 1 << 31 {
+                    self.board.delay_us(left * 1_000);
+                }
+            }
         }
+    }
+
+    /// One step of [`Self::up`], never a wait past 2 ms: `None` while the
+    /// restart guard, the codec's VMID or the amplifier still takes its time
+    /// (call again in a pass or two; ~150 ms in all). R801: a song's start
+    /// held the whole loop for them, and the record slid out of its sleeve at
+    /// 23 fps with one step of 240 ms.
+    pub fn up_step(&mut self) -> Result<Option<Powered>, AudioError> {
+        let now = self.board.now_ms();
+        self.last_active = now;
+        match core::mem::replace(&mut self.codec, Codec::Moving) {
+            Codec::Up(c) => {
+                let p = Powered {
+                    waited_ms: 0,
+                    output: c.output(),
+                    jack_was_dirty: false,
+                    address: c.address(),
+                    from_sleep: false,
+                };
+                self.codec = Codec::Up(c);
+                Ok(Some(p))
+            }
+            Codec::Down(bus) => {
+                if !self.link_on && self.guard_left() > 0 {
+                    self.codec = Codec::Down(bus);
+                    return Ok(None);
+                }
+                self.power_on(bus).map(|()| None)
+            }
+            Codec::Coming {
+                codec,
+                due,
+                settling,
+                from_sleep,
+            } => {
+                if now.wrapping_sub(due) >= 1 << 31 {
+                    self.codec = Codec::Coming {
+                        codec,
+                        due,
+                        settling,
+                        from_sleep,
+                    };
+                    return Ok(None);
+                }
+                match settling {
+                    None => self.read_jack(codec, from_sleep),
+                    Some(to) => self.route_up(codec, to, from_sleep).map(Some),
+                }
+            }
+            Codec::Moving => unreachable!("between two states only inside a call"),
+        }
+    }
+
+    /// The first step: the supply, the pins, I2S, the codec's set-up, its
+    /// VMID left charging.
+    fn power_on(&mut self, bus: I) -> Result<(), AudioError> {
         let from_sleep = self.link_on;
-        let waited_ms = if from_sleep { 0 } else { self.wait_out_guard() };
         self.board.codec_power(true);
         self.board.delay_us(POWER_SETTLE_US);
         self.board.pins_up();
         if !from_sleep {
             if !self.link.start() {
+                self.codec = Codec::Down(bus);
                 self.back_down();
                 return Err(AudioError::LinkRefused);
             }
             self.link_on = true;
             self.board.delay_us(CLOCK_SETTLE_US);
         }
-        let Codec::Down(bus) = core::mem::replace(&mut self.codec, Codec::Moving) else {
-            unreachable!("audio was down")
-        };
         // Muted until the route is known: nothing reaches the wrong output.
-        let board = &mut self.board;
-        let mut codec = match Wm8750::init_at(bus, 0, CODEC_RATE, &mut |us| board.delay_us(us)) {
-            Ok(c) => c,
-            Err((e, bus)) => {
-                self.codec = Codec::Down(bus);
-                self.back_down();
-                return Err(AudioError::Codec(e));
+        match Wm8750::start_at(bus, 0, CODEC_RATE) {
+            Ok(codec) => {
+                self.codec = Codec::Coming {
+                    codec,
+                    due: self.due_in(JACK_SETTLE_US),
+                    settling: None,
+                    from_sleep,
+                };
+                Ok(())
             }
+            Err((e, bus)) => Err(self.codec_failed(e, bus)),
+        }
+    }
+
+    /// VMID charged: the jack read, the amplifier on for the speaker.
+    fn read_jack(
+        &mut self,
+        codec: Wm8750<I>,
+        from_sleep: bool,
+    ) -> Result<Option<Powered>, AudioError> {
+        let codec = match codec.charged() {
+            Ok(c) => c,
+            Err((e, bus)) => return Err(self.codec_failed(e, bus)),
         };
-        // The jack is valid now (the set-up waited for VMID); the latch's
-        // edges until here are this read.
+        // The jack is valid now; the latch's edges until here are this read.
         let plugged = self.board.jack_in();
         let _ = self.board.take_jack_edge();
-        let jack_was_dirty = core::mem::take(&mut self.jack_dirty);
         self.jack_pending = None;
-        let output = output(plugged);
-        if output == Output::Speaker {
-            self.amp_on();
+        let to = (output(plugged), core::mem::take(&mut self.jack_dirty));
+        if to.0 == Output::Headphones {
+            return self.route_up(codec, to, from_sleep).map(Some);
         }
+        self.board.speaker_amp(true);
+        self.amp = true;
+        self.codec = Codec::Coming {
+            codec,
+            due: self.due_in(AMP_SETTLE_US),
+            settling: Some(to),
+            from_sleep,
+        };
+        Ok(None)
+    }
+
+    /// The last step: the route and the level, and audio is up.
+    fn route_up(
+        &mut self,
+        mut codec: Wm8750<I>,
+        (output, jack_was_dirty): (Output, bool),
+        from_sleep: bool,
+    ) -> Result<Powered, AudioError> {
         let set = codec
             .route(output)
             .and_then(|()| codec.set_level(self.level));
@@ -336,13 +452,31 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             return Err(AudioError::Codec(e));
         }
         self.last_active = self.board.now_ms();
+        // moved since it was read (the amplifier coming on): looked at again
+        // as any edge while up
+        if core::mem::take(&mut self.jack_dirty) {
+            self.jack_pending = Some(self.last_active);
+        }
         Ok(Powered {
-            waited_ms,
+            waited_ms: 0,
             output,
             jack_was_dirty,
             address,
             from_sleep,
         })
+    }
+
+    /// The codec refused a write on its way up: everything back down.
+    fn codec_failed(&mut self, e: I2cError, bus: I) -> AudioError {
+        self.codec = Codec::Down(bus);
+        self.back_down();
+        AudioError::Codec(e)
+    }
+
+    /// `now_ms` once `us` has passed for certain (the clock's own
+    /// millisecond, perhaps nearly over, on top).
+    fn due_in(&mut self, us: u32) -> u32 {
+        self.board.now_ms().wrapping_add(us.div_ceil(1_000) + 1)
     }
 
     /// The early wake (ADR-0032 R5): the same as [`Self::up`], named for
@@ -392,7 +526,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// pins held low, the supply off. Every step runs; the first codec
     /// write that failed is reported.
     pub fn down(&mut self) -> Result<(), I2cError> {
-        if !self.is_up() {
+        if matches!(self.codec, Codec::Down(_)) {
             if self.link_on {
                 // Asleep: the codec is already off; I2S goes off now.
                 self.link.stop();
@@ -401,7 +535,10 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             }
             return Ok(());
         }
-        let Codec::Up(codec) = core::mem::replace(&mut self.codec, Codec::Moving) else {
+        // (Up, or on its way there: the same way down from either.)
+        let (Codec::Up(codec) | Codec::Coming { codec, .. }) =
+            core::mem::replace(&mut self.codec, Codec::Moving)
+        else {
             unreachable!("audio was up")
         };
         self.amp_off();
@@ -422,7 +559,10 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     pub fn poll_jack(&mut self) -> Option<Output> {
         let edge = self.board.take_jack_edge();
         if !self.is_up() {
-            self.jack_dirty |= edge;
+            // (its supply just on, the jack not read yet: the line rising
+            // with the supply is ours, and the read takes it)
+            let ours = matches!(self.codec, Codec::Coming { settling: None, .. });
+            self.jack_dirty |= edge && !ours;
             return None;
         }
         let now = self.board.now_ms();
@@ -511,14 +651,17 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
 
     /// Waits until the restart guard has passed; how long it waited (ms).
     fn wait_out_guard(&mut self) -> u32 {
-        let Some(at) = self.stopped_at else { return 0 };
-        let since = self.board.now_ms().wrapping_sub(at);
-        if since >= RESTART_GUARD_MS {
-            return 0;
+        let left = self.guard_left();
+        if left > 0 {
+            self.board.delay_us(left * 1_000);
         }
-        let left = RESTART_GUARD_MS - since;
-        self.board.delay_us(left * 1_000);
         left
+    }
+
+    /// What is left of the restart guard (ms).
+    fn guard_left(&mut self) -> u32 {
+        let Some(at) = self.stopped_at else { return 0 };
+        RESTART_GUARD_MS.saturating_sub(self.board.now_ms().wrapping_sub(at))
     }
 }
 

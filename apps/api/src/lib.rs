@@ -577,6 +577,15 @@ pub trait Program {
     fn over_wallpaper(&self) -> bool {
         false
     }
+    /// Whether what moves now moves by the clock ([`Ctx::ms`]: a list
+    /// carried on by a flick, Music's record): the shell then steps it as
+    /// often as the screen can show it (16 ms), not every 30 ms (R801: every
+    /// flick and the hero ran at 33 fps at best, the loop idle a third of
+    /// each frame). A motion counted in ticks says `false`, or it would run
+    /// twice as fast.
+    fn quick(&self) -> bool {
+        false
+    }
     /// Whether the program shows the radios' steps itself (the Wireless
     /// app: "looking" and pairing on its own rows), so the OS's toast
     /// doesn't say them twice over its list (R757: kit os-0026's toast

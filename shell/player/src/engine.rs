@@ -106,6 +106,9 @@ pub struct Music<O: Os> {
     /// speaker plays (None: it doesn't), and the halves still to play
     /// out once the song has ended (0: not ending).
     pub spk: Option<usize>,
+    /// The ring's parts decoded ahead of the first note
+    /// ([`crate::speaker::PRE`] of them).
+    pub spk_pre: u8,
     /// The halves still to play out once the song has ended.
     pub spk_end: u8,
     /// R778: the sound kept on the speaker with a headset connected
@@ -226,6 +229,7 @@ impl<O: Os> Music<O> {
             hs_rescued: 0,
             idle_reads: 0,
             spk_fed: 0,
+            spk_pre: 0,
             spk_pos: usize::MAX,
             spk_moved: 0,
             spk_speaker: false,
@@ -269,6 +273,7 @@ impl<O: Os> Music<O> {
             song.size, g
         );
         self.song = Some((song, n));
+        self.spk_pre = 0;
         (self.paused, self.pace, self.fill) = (false, None, 0);
         (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
         (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);

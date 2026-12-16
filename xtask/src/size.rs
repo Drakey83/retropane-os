@@ -2387,7 +2387,9 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 48 -> 54 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 48.4 KiB measured, +~10%.
-        max_load: 54 * 1024,
+        // 54 -> 56 KiB on 2026-12-16 (test image, R801): the codec brought
+        // up in steps; 55,284 B measured, 12 B under the old line.
+        max_load: 56 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2405,7 +2407,9 @@ pub const BUDGETS: &[Budget] = &[
         // 100 -> 101 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 102,568 B measured.
-        max_load: 101 * 1024,
+        // 101 -> 104 KiB on 2026-12-16 (test image, R801): the codec brought
+        // up in steps; 105,536 B measured.
+        max_load: 104 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

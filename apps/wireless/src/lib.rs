@@ -3210,6 +3210,10 @@ impl Program for Wireless {
         Reply::Redraw
     }
 
+    fn quick(&self) -> bool {
+        self.list.moving()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if let Event::Key(k) = e {
             return self.key(k);

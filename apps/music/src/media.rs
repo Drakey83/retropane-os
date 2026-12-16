@@ -310,7 +310,7 @@ impl Media {
                 let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
                     return fail(self);
                 };
-                let dec = &self.dec;
+                let dec = self.dec.pixels();
                 pics.write(acc, |sums| {
                     pics.write(out, |words| {
                         let side = usize::from(acc.w);
@@ -1030,6 +1030,12 @@ impl Media {
     /// come): only where the deck is shown.
     pub fn deck_wants(&self) -> bool {
         self.here == MUSIC && self.m.deck_ready() && self.deck_unsettled()
+    }
+
+    /// Whether what moves here moves by the clock (a flicked list, the
+    /// deck): stepped as often as the screen shows ([`rp_app::Program::quick`]).
+    pub fn quick(&self) -> bool {
+        self.m.mscroll.moving() || self.deck_wants()
     }
 
     /// The deck's motion brought to `ms`: the record eased out of its

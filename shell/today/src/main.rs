@@ -554,8 +554,8 @@ mod image {
     /// The sleep timer's fade (ms), R763: today's players fade, Windows
     /// Mobile had no sleep timer.
     const SLEEP_FADE_MS: u32 = 20_000;
-    /// The speaker ring's parts (16 KB, 93 ms each).
-    const SPK_PARTS: usize = 8;
+    /// The speaker ring's parts (4 KB, 23 ms each: the DMA's descriptors').
+    const SPK_PARTS: usize = rp_player::speaker::PARTS;
     /// R779 M1b-2: the sound thread's stack (words): 32 KB, the decoder's
     /// path well inside it (the whole image's deepest is 37 KB of 64, the
     /// song path with the loop's frames under it).
@@ -5233,10 +5233,11 @@ mod image {
                     .as_ref()
                     .is_some_and(|m| m.song.is_some() && !m.paused)
             });
-            // (R813) the meters' levels, 30 a second, for the app to draw
+            // (R813) the meters' levels, for the app to draw: fresh for
+            // each of its frames (R801)
             if !music_on {
                 shell.set_levels(None);
-            } else if (now_ms as u32).wrapping_sub(ls.levels_at) >= 33 {
+            } else if (now_ms as u32).wrapping_sub(ls.levels_at) >= 16 {
                 ls.levels_at = now_ms as u32;
                 let m = sound::with(|p| p.music.as_ref().map(|m| m.player.meters()));
                 shell.set_levels(

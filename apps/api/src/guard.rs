@@ -135,6 +135,11 @@ impl Program for Guarded {
         self.look(&mut |p| out = p.shows_radios());
         out
     }
+    fn quick(&self) -> bool {
+        let mut out = false;
+        self.look(&mut |p| out = p.quick());
+        out
+    }
     fn log(&mut self, buf: &mut [u8]) -> usize {
         let mut out = 0;
         self.run(&mut |p| out = p.log(buf));

@@ -2918,7 +2918,7 @@ impl Home for Classic {
     }
 
     fn quick(&self) -> bool {
-        self.turn.is_some()
+        self.turn.is_some() || self.slide.is_some() || self.list.moving() || self.slist.moving()
     }
 
     fn weather(&mut self, w: &WeatherNow) -> Reply {

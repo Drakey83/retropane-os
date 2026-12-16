@@ -144,6 +144,7 @@ fn ycc(r: i32, g: i32, b: i32) -> (u8, u8, u8) {
 pub fn planes(d: &Decoder, acc: &[u32], wall: &mut [u8]) {
     let (luma, chroma) = wall.split_at_mut(W * H);
     let (u, v) = chroma.split_at_mut(W * H / 4);
+    let d = d.pixels();
     for cy in 0..H / 2 {
         for cx in 0..W / 2 {
             let mut sum = [0i32; 3];
