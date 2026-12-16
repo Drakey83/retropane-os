@@ -208,8 +208,17 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
 - `rp_app_music::library::Page` keeps a page's bytes as they came and reads
   each row where it lies (14 KB and 200 bytes, against fifty records of the
   longest names).
-- Still to build: the address and key handed to the X51v at the dock, and
-  Music's pages of it (they follow the owner's pick of R813).
+- **The address and key, at the dock (2026-12-15 night; host-tested):** a
+  cast app finds its receiver by asking the whole network and pairs with a
+  code; a radio's address is typed. Ours is given once to LegacySync
+  (`legacysync spotify --address https://<this PC's Tailscale name>`),
+  kept with its key in `x51v-link.txt`, and handed over the dock's own
+  cable when Music asks the relay `HUB`. The relay hands over only an
+  address of that one shape, and its log never says it. The key opens
+  LegacySync's sound and library alone: Spotify's sign-in and Tailscale's
+  keys stay on the PC.
+- Still to build: Music asking for it and keeping it, and Music's pages of
+  the library (they follow the owner's pick of R813).
 
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it

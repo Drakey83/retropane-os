@@ -2188,6 +2188,32 @@ mod tests {
         assert!(src.contains(&["[RpRain]::", "Encode($tiles, $ox, $oy)"].concat()));
     }
 
+    /// LegacySync's address goes to the X51v as LegacySync wrote it or not
+    /// at all, and the relay's log never says it (its key opens the sound).
+    #[test]
+    fn the_relay_hands_over_legacysync_s_address_and_never_logs_it() {
+        let p = std::path::Path::new("x");
+        let s = relay_script(p, false, p, p, p);
+        let at = s.find("'HUB' {").expect("the route");
+        let route = &s[at..at + s[at..].find("'ICAL' {").expect("the next one")];
+        assert!(
+            route.contains(rp_legacysync::stream::serve::FOR_X51V),
+            "{route}"
+        );
+        assert!(
+            route.contains(r"'^https?://[A-Za-z0-9.:-]{1,100}/link\?k=[0-9a-f]{32}$'"),
+            "{route}"
+        );
+        let said: Vec<&str> = route
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.contains("$u") && !l.starts_with("$u = "))
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].starts_with("if ($u -cnotmatch "), "{said:?}");
+        assert!(said[1].starts_with("Answer "), "{said:?}");
+    }
+
     /// The relay checks the device's kept radar map by its CRC-32 and
     /// answers nothing when its own is the same (R184 step 3); the old
     /// tile branch (OpenStreetMap's tiles, whose policy forbids a shipped
@@ -3389,6 +3415,17 @@ while ($true) {{
                 }}
                 "ICALS: $([regex]::Matches($out, "`n").Count) calendars"
                 Answer ([Text.Encoding]::UTF8.GetBytes($out))
+            }}
+            'HUB' {{
+                # LegacySync's address for the X51v (docs/design/spotify.md),
+                # with the key this PC made for it: over the dock's cable
+                # only, never said in this log, and nothing but an address
+                # of that one shape.
+                $f = Join-Path $env:LOCALAPPDATA 'LegacySync\x51v-link.txt'
+                $u = if (Test-Path $f) {{ "$(Get-Content -Raw $f)".Trim() }} else {{ '' }}
+                if ($u -cnotmatch '^https?://[A-Za-z0-9.:-]{{1,100}}/link\?k=[0-9a-f]{{32}}$') {{ Refuse 404 'no LegacySync address on this PC'; continue }}
+                'HUB: LegacySync''s address handed over'
+                Answer ([Text.Encoding]::ASCII.GetBytes($u))
             }}
             'ICAL' {{
                 # Calendar n's events (calendar-rule0.md: an iCal link, read

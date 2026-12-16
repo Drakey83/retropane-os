@@ -22,7 +22,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync spotify [--port <n>] [--kbps <96|128|160|192>] [--program <file.exe>]\n  legacysync spotify-login <your Spotify app's client id>\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync spotify [--address <https://your PC's Tailscale name>] [--port <n>] [--kbps <96|128|160|192>] [--program <file.exe>]\n  legacysync spotify-login <your Spotify app's client id>\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -96,10 +96,12 @@ fn spotify(args: &[String]) -> Result<(), String> {
     use rp_legacysync::spotify::{auth::Account, player, service::Service};
     use rp_legacysync::stream::{loopback::Loopback, process, serve};
     let (mut port, mut kbps, mut program) = (8443u16, 160u32, "Soloist.exe".to_string());
+    let mut address = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a}: a value"));
         match a.as_str() {
+            "--address" => address = Some(val()?.clone()),
             "--port" => port = val()?.parse().map_err(|_| "--port: a number")?,
             "--kbps" => kbps = val()?.parse().map_err(|_| "--kbps: 96, 128, 160 or 192")?,
             "--program" => program = val()?.clone(),
@@ -119,6 +121,20 @@ fn spotify(args: &[String]) -> Result<(), String> {
     let listener =
         std::net::TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?;
     println!("legacysync: serving {program}'s sound at {kbps} kbit/s");
+    // Given once, kept: the dock's relay hands it to the X51v, so nobody
+    // types 32 letters of key with a stylus.
+    let kept = dir.join(serve::FOR_X51V);
+    if let Some(a) = address {
+        std::fs::write(&kept, serve::for_x51v(&a, &key)?)
+            .map_err(|e| format!("{}: {e}", kept.display()))?;
+    }
+    println!(
+        "legacysync: {}",
+        match kept.exists() {
+            true => "the X51v takes this PC's address at the dock",
+            false => "no address for the X51v yet: give it with --address",
+        }
+    );
     println!(
         "legacysync: on the X51v, Music > Open URL: http://<this PC's address>:{port}{}?k={key}",
         serve::PATH

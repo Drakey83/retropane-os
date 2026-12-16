@@ -21,6 +21,32 @@ impl Source for Tone {
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 
 #[test]
+fn the_x51v_s_address_is_a_name_and_the_key_and_nothing_else() {
+    let k = "00112233445566778899aabbccddeeff";
+    assert_eq!(
+        for_x51v(" https://pc.tail1234.ts.net/ ", k).unwrap(),
+        format!("https://pc.tail1234.ts.net/link?k={k}")
+    );
+    assert_eq!(
+        for_x51v("http://192.168.1.20:8443", k).unwrap(),
+        format!("http://192.168.1.20:8443/link?k={k}")
+    );
+    for bad in [
+        "",
+        "https://",
+        "pc.ts.net",
+        "ftp://pc",
+        "https://pc/other",
+        "https://me@pc",
+        "https://pc\n2",
+        "https://pc ts.net",
+    ] {
+        assert!(for_x51v(bad, k).is_err(), "{bad:?}");
+    }
+    assert!(for_x51v(&format!("https://{}", "a".repeat(101)), k).is_err());
+}
+
+#[test]
 fn only_a_get_of_the_path_with_the_key_is_allowed() {
     let ok = format!("GET /spotify?k={KEY} HTTP/1.0\r\nHost: pc\r\n\r\n");
     assert_eq!(allowed(ok.as_bytes(), KEY), Ok(true));

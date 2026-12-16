@@ -95,6 +95,29 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// The file beside LegacySync's others the dock's relay reads the X51v's
+/// address from (`HUB`, xtask's usb.rs).
+pub const FOR_X51V: &str = "x51v-link.txt";
+
+/// The address the X51v opens its one connection at: `base` (`https://`,
+/// Tailscale's name for this PC, or `http://` on the home network) with the
+/// connection's path and `key`. Checked as the relay checks it.
+///
+/// # Errors
+/// `base` isn't a scheme, a name and perhaps a port.
+pub fn for_x51v(base: &str, key: &str) -> Result<String, String> {
+    let base = base.trim().trim_end_matches('/');
+    let name = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or("");
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-.:".contains(&b);
+    if name.is_empty() || name.len() > 100 || !name.bytes().all(plain) {
+        return Err(format!("{base}: not an address (https://<name>)"));
+    }
+    Ok(format!("{base}{}?k={key}", link::PATH))
+}
+
 /// A fresh key: 128 bits from the OS's generator, as 32 hex digits.
 ///
 /// # Errors
