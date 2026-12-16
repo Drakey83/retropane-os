@@ -18,7 +18,6 @@ mod div_arm;
 pub mod float;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 mod float_arm;
-pub mod heap;
 pub mod trig;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 mod unaligned_arm;

@@ -878,6 +878,7 @@ dependencies = [
  "rp-hal-mock",
  "rp-hal-simd",
  "rp-hal-user",
+ "rp-heap",
 ]
 
 [[package]]
@@ -924,6 +925,10 @@ dependencies = [
  "rp-hal-x51v",
  "rp-image",
 ]
+
+[[package]]
+name = "rp-heap"
+version = "0.0.0"
 
 [[package]]
 name = "rp-hello"

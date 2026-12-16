@@ -10,6 +10,9 @@
 //! piece whatever is written there, and takes first fit's few dozen steps
 //! at the hundred blocks a handshake holds.
 
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
 /// The heap: `w` is headers (length in words, doubled, plus 1 if used) and
 /// the blocks behind them.
 pub struct Heap<'a> {

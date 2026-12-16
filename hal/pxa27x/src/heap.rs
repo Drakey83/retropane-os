@@ -1,10 +1,10 @@
-//! The image's `alloc`, for an image that has one: [`rp_hal_mem::heap`]
+//! The image's `alloc`, for an image that has one: [`rp_heap`]
 //! over a piece of RAM given once, a call's few dozen steps with interrupts
 //! masked. With no piece given every request is refused.
 
 use core::alloc::{GlobalAlloc, Layout};
 
-use rp_hal_mem::heap::Heap;
+use rp_heap::Heap;
 
 use crate::global::Global;
 
