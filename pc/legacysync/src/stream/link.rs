@@ -35,6 +35,11 @@ impl Hub for crate::spotify::service::Service {
     }
 }
 
+/// How long an X51v that had the sound may be gone before the player is told
+/// to pause: a lost network comes back within it, a flat battery doesn't,
+/// and the player would go on to nobody.
+const AWAY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 60_000 });
+
 /// Asks worked on at once that go to the network.
 const ASKS: usize = 4;
 /// Pieces of other things sent between two reads of the sound: 2 KB each
@@ -115,6 +120,8 @@ pub fn run<S: Source>(
         Out::default(),
     );
     let busy = AtomicUsize::new(0);
+    // the turn it had the sound with, if it had it to the end
+    let mut had = None;
     std::thread::scope(|all| {
         all.spawn(|| {
             asks(all, up, rest, hub, (&on, &sound, &busy), &out);
@@ -173,10 +180,17 @@ pub fn run<S: Source>(
             Ok(())
         };
         let _ = down();
+        had = playing.map(|(_, _, mine)| mine);
         on.store(false, Ordering::SeqCst);
         // (the reader's wait ends at once)
         let _ = conn.shutdown(std::net::Shutdown::Both);
     });
+    if let Some(mine) = had {
+        std::thread::sleep(AWAY);
+        if turn.load(Ordering::SeqCst) == mine {
+            let _ = hub.answer(&Do::Pause);
+        }
+    }
     Ok(())
 }
 

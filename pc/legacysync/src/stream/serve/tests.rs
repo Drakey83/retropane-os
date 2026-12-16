@@ -211,6 +211,30 @@ fn the_newest_connection_has_the_sound() {
     assert!(new.next(Kind::Sound).is_some());
 }
 
+/// Gone for good while it had the sound: the player is paused; back in
+/// time, or gone with the sound off, it isn't.
+#[test]
+fn the_player_pauses_when_the_x51v_stays_gone() {
+    let (l, port) = listener();
+    static HUB: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &HUB, || Ok(Tone(0))));
+    let paused = || HUB.0.load(Ordering::SeqCst);
+    drop(Far::open(port, "1 page l=songs\n"));
+    let mut a = Far::open(port, "1 sound 1\n");
+    assert!(a.next(Kind::Sound).is_some());
+    drop(a);
+    let mut b = Far::open(port, "1 sound 1\n");
+    assert!(b.next(Kind::Sound).is_some());
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(paused(), 0, "it came back");
+    drop(b);
+    let t = std::time::Instant::now();
+    while paused() == 0 && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(paused(), 1);
+}
+
 #[test]
 fn the_link_needs_the_key() {
     let (l, port) = listener();

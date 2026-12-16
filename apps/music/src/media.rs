@@ -27,6 +27,16 @@ pub struct Media {
     /// how it stands (asking, kept: `Idle`, or `NotKept`).
     pub picked: Option<(u8, u8, Find)>,
     pub m: music_app::Music,
+    /// The playing song's cover from LegacySync (K12): its address, asked
+    /// for, to be looked for now, its bytes being read; when it was asked
+    /// for and last looked for; another answer on its way over the same
+    /// connection.
+    pub cover_at: Text<160>,
+    pub cover_told: bool,
+    pub cover_look: bool,
+    pub cover_in: bool,
+    pub cover_ms: Option<(u32, u32)>,
+    pub hub_busy: bool,
     /// The page shown (the host's, set before each question or answer).
     pub here: u8,
     /// Which of the card's icons the host draws (only those are cut).
@@ -47,10 +57,105 @@ impl Media {
     /// A tick at `ms` while a song plays: its state asked again once
     /// [`STATE_EVERY_MS`] has passed since the last.
     pub fn ticked(&mut self, ms: u32) {
-        if self.m.playing.is_some() && ms.wrapping_sub(self.m.state_at) >= STATE_EVERY_MS {
+        if (self.m.playing.is_some() || self.connecting())
+            && ms.wrapping_sub(self.m.state_at) >= STATE_EVERY_MS
+        {
             self.m.state_at = ms;
             self.m.asked_player = false;
         }
+        if self.cover_waits() && !self.cover_in {
+            let (asked, looked) = *self.cover_ms.get_or_insert((ms, ms));
+            if ms.wrapping_sub(asked) >= crate::cloud::WAIT_MS {
+                (self.m.cover, self.cover_told) = (Thumb::Failed, false);
+            } else if ms.wrapping_sub(looked) >= crate::cloud::POLL_MS {
+                (self.cover_ms, self.cover_look) = (Some((asked, ms)), true);
+            }
+        }
+    }
+
+    /// A station asked for and not heard yet: its state is asked as a
+    /// playing song's is (it was asked once, and its card said Connecting
+    /// until a key or a tap).
+    fn connecting(&self) -> bool {
+        self.m.station.is_some_and(|s| s.phase == b'c')
+    }
+
+    /// Whether the playing song's cover is on its way from LegacySync.
+    #[must_use]
+    pub fn cover_waits(&self) -> bool {
+        self.cover_told && self.m.cover == Thumb::No
+    }
+
+    /// Whether a step of the clock has something to look for.
+    #[must_use]
+    pub fn waits(&self) -> bool {
+        self.here == MUSIC && (self.connecting() || self.cover_waits())
+    }
+
+    /// The player's answer about LegacySync's song (its `L` line, K12): on
+    /// the deck as a song of the card's is, its cover asked for when it is
+    /// another.
+    fn hub_plays(&mut self, body: &[u8], cx: &Ctx) {
+        let line = body
+            .split(|&c| c == b'\n')
+            .find_map(|l| l.strip_prefix(b"L "));
+        let s = line
+            .and_then(|l| rp_hublink::State::read(core::str::from_utf8(l).ok()?))
+            .filter(|s| !s.uri.is_empty());
+        let (Some(s), Some(p)) = (s, playing_of(body).filter(|p| p.n == RADIO_SONG)) else {
+            self.m.hub_song = Text::EMPTY;
+            return;
+        };
+        self.m.playing = Some(Playing {
+            held: p.held || !s.playing,
+            secs: s.at / 1000,
+            part: (u64::from(s.at.min(s.long)) * 1000 / u64::from(s.long.max(1))) as u16,
+            ..p
+        });
+        self.m.station = None;
+        self.m.modes = (s.shuffle, s.repeat);
+        // (what comes next is the PC's player's to know)
+        (self.m.qlen, self.m.qat) = (0, 0);
+        if self.m.hub_song.get() == s.uri.as_bytes() && self.m.song.n == Some(RADIO_SONG) {
+            return;
+        }
+        self.m.hub_song = Text::of(s.uri.as_bytes());
+        // (an address cut short would be another's: none then)
+        let cover = s.cover.as_bytes();
+        let whole = !cover.is_empty() && cover.len() <= 160;
+        self.cover_at = Text::of(if whole { cover } else { b"" });
+        self.m.song = Song {
+            n: Some(RADIO_SONG),
+            title: Text::of(s.name.as_bytes()),
+            artist: Text::of(s.by.as_bytes()),
+            album: Text::of(s.album.as_bytes()),
+            kind: if whole { b'J' } else { b'-' },
+        };
+        if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+            pics.free(old);
+        }
+        self.m.cover = Thumb::No;
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+    }
+
+    /// The next step of that cover, if it is its turn: no other picture half
+    /// read (one reader), no other answer on the connection.
+    fn cover_next(&self) -> Option<Ask> {
+        use crate::cloud::Hub;
+        if self.m.cover != Thumb::No || self.m.song.kind != b'J' {
+            return None;
+        }
+        if self.cover_in {
+            return Some(Ask::Hub(Hub::CoverTaken));
+        }
+        if self.started || self.hub_busy {
+            return None;
+        }
+        if !self.cover_told {
+            return Some(Ask::Hub(Hub::Cover));
+        }
+        self.cover_look.then_some(Ask::Hub(Hub::CoverTaken))
     }
 
     /// Made in its place (the Music state is large: never on the stack).
@@ -67,6 +172,12 @@ impl Media {
             asking: None,
             fetched: None,
             picked: None,
+            cover_at: Text::EMPTY,
+            cover_told: false,
+            cover_look: false,
+            cover_in: false,
+            cover_ms: None,
+            hub_busy: false,
             m: @with music_app::Music::make,
             here: 0,
             wanted: music_icons,
@@ -159,7 +270,11 @@ impl Media {
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
             }
-            if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
+            if p.n == RADIO_SONG {
+                if let Some(a) = self.cover_next() {
+                    return Some(a);
+                }
+            } else if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
                 return Some(Ask::Cover(p.n));
             }
         }
@@ -349,6 +464,8 @@ impl Media {
             | Ask::ArmIn(..)
             | Ask::SweepSong(_)
             | Ask::FindAll
+            | Ask::Hub(_)
+            | Ask::Dock
             | Ask::KeepAll(_)
             | Ask::Pick(..) => {}
             Ask::Player(_) => {
@@ -423,7 +540,11 @@ impl Media {
                 }
             }
             // The network's, never the card's ([`Program::net_ask`]).
-            Ask::FindAll => return None,
+            Ask::FindAll | Ask::Dock => return None,
+            Ask::Hub(_) => NetAsk {
+                what: b"CARDHUB",
+                arg: Text::of(num(self.hub_words(a, &mut [0; 200]), &mut a4)),
+            },
             Ask::Pick(pic, n) => {
                 let mut b4 = [0u8; 4];
                 let k = join(
@@ -600,7 +721,31 @@ impl Media {
             Ask::List(k) => self.files[usize::from(k)].got = Got::Failed,
             Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
             // no card or no player: nothing plays
-            Ask::Player(_) | Ask::Radio => {
+            Ask::Dock => {}
+            Ask::Hub(crate::cloud::Hub::Cover) => {
+                // refused: the connection isn't there any more
+                if ok && body.first() == Some(&b'1') {
+                    (self.cover_told, self.cover_look, self.cover_ms) = (true, false, None);
+                } else {
+                    self.m.cover = Thumb::Failed;
+                }
+            }
+            Ask::Hub(crate::cloud::Hub::CoverTaken) => {
+                self.cover_look = false;
+                match body.split_first() {
+                    Some((b'-', _)) if ok => {}
+                    Some((b'+', b)) if ok => {
+                        self.thumb_piece(COVER, true, b, cx);
+                        self.cover_in = self.started;
+                    }
+                    _ => {
+                        self.thumb_piece(COVER, false, b"", cx);
+                        self.cover_in = false;
+                    }
+                }
+            }
+            Ask::Hub(q) if q != crate::cloud::Hub::Sound => {}
+            Ask::Player(_) | Ask::Radio | Ask::Hub(_) => {
                 let w = match a {
                     Ask::Player(w) => w,
                     _ => Want::State,
@@ -641,6 +786,7 @@ impl Media {
                     }
                     let (n, at) = queue_of(body, &mut self.m.queue);
                     (self.m.qlen, self.m.qat) = (n, at);
+                    self.hub_plays(body, cx);
                     // the volume's own line (R764), unless the pen holds
                     // the slider
                     if let Some(v) = volume_of(body).filter(|_| !self.m.voluming) {
@@ -819,6 +965,16 @@ impl Media {
         }
     }
 
+    /// The cover's questions of LegacySync, in its words: how many.
+    fn hub_words(&self, a: Ask, out: &mut [u8; 200]) -> usize {
+        use crate::cloud::Hub;
+        match a {
+            Ask::Hub(Hub::Cover) => join(out, &[b"ask cover ", self.cover_at.get()]),
+            Ask::Hub(Hub::CoverTaken) => join(out, &[b"take ", digits(self.reading, &mut [0; 20])]),
+            _ => 0,
+        }
+    }
+
     pub fn net_ask(&mut self) -> Option<NetAsk> {
         if self.asking.is_some() || self.here != MUSIC {
             return None;
@@ -846,6 +1002,14 @@ impl Media {
             Some(Ask::Player(Want::Queue(_))) => {
                 let all = self.m.qsend[..usize::from(self.m.qn)].as_flattened();
                 let from = all.get(at..).unwrap_or(&[]);
+                let k = from.len().min(out.len());
+                out[..k].copy_from_slice(&from[..k]);
+                k
+            }
+            Some(a @ Ask::Hub(_)) => {
+                let mut b = [0; 200];
+                let n = self.hub_words(a, &mut b);
+                let from = b[..n].get(at..).unwrap_or(&[]);
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);
                 k

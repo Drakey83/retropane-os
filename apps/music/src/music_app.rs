@@ -92,6 +92,8 @@ pub enum Detail {
     Radio,
     /// Everything that plays next (R805: Now Playing shows the first two).
     Queue,
+    /// One of Spotify's lists (K12, [`crate::cloud`]).
+    Cloud,
 }
 
 /// The card's playlists the app lists at most.
@@ -159,6 +161,13 @@ pub enum Target {
     Station(u8),
     /// The station card's keys: 0 pause or play, 1 stop.
     Radio(u8),
+    /// Spotify's (K12): one of its lists, a row of the page shown, the page
+    /// after or before it, the card's search on Spotify, a failed page again.
+    CloudList(u8),
+    Cloud(u8),
+    CloudTurn(bool),
+    CloudFind,
+    CloudAgain,
 }
 
 impl LibSong {
@@ -686,6 +695,11 @@ impl<H: Host> View<'_, H> {
             self.find_end();
             return;
         }
+        if self.cloud_back() {
+            self.s.list.top();
+            self.s.fsel = None;
+            return;
+        }
         if self.m.detail.take().is_some() {
             self.s.list.top();
         } else if self.m.app().is_some_and(|t| t != Tab::Now) {
@@ -757,6 +771,7 @@ impl<H: Host> View<'_, H> {
                 )
             }
             (Some(Detail::Queue), _) => self.ahead(&mut b, false),
+            (Some(Detail::Cloud), _) => self.cloud.as_ref().map_or(0, |c| c.line(&mut b)),
             (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
             }
@@ -894,6 +909,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Playlist(k)) => playlist_title(self.m.pls[usize::from(k)].get()),
             Some(Detail::Radio) => b"Open URL",
             Some(Detail::Queue) => b"Up Next",
+            Some(Detail::Cloud) => self.cloud.as_ref().map_or(b"Spotify", |c| c.title()),
             None => b"Music",
         };
         let mut t = [0u8; 40];
@@ -1420,6 +1436,7 @@ impl<H: Host> View<'_, H> {
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
             Detail::Radio => return self.radio_page(f, cx),
             Detail::Queue => return self.queue_page(f, cx),
+            Detail::Cloud => return self.cloud_page(f, cx, LX, LW),
         };
         let y = if let Detail::Album(a) = d {
             let side = kit::MUSIC_ALBUM;
@@ -1488,7 +1505,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-            Some(Detail::Radio | Detail::Queue) => 0,
+            Some(Detail::Radio | Detail::Queue | Detail::Cloud) => 0,
             None if self.m.query_n > 0 => self.searched(&mut songs),
             None if self.flowing() => {
                 let al = self.facing().unwrap_or(0);
@@ -1555,6 +1572,9 @@ impl<H: Host> View<'_, H> {
             return Some(Reply::Redraw);
         }
         let t = h.music()?;
+        if let Some(r) = self.cloud_act(t) {
+            return Some(r);
+        }
         Some(match t {
             Target::Tab(k) => {
                 if let Some(&t) = TABS.get(usize::from(k)) {
@@ -1639,7 +1659,7 @@ impl<H: Host> View<'_, H> {
                     Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-                    Some(Detail::Radio | Detail::Queue) | None => 0,
+                    Some(Detail::Radio | Detail::Queue | Detail::Cloud) | None => 0,
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
@@ -3182,6 +3202,8 @@ pub struct Music {
     /// and whether it has been asked since the Music page came up.
     pub want: Option<Want>,
     pub playing: Option<Playing>,
+    /// Spotify's address of what plays, while that is LegacySync's (K12).
+    pub hub_song: Text<80>,
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
@@ -3348,6 +3370,7 @@ impl Music {
         rp_hal_mem::in_place!(m, Music {
             want: None,
             playing: None,
+            hub_song: Text::EMPTY,
             asked_player: false,
             state_at: 0,
             moved_at: None,
@@ -3965,6 +3988,8 @@ pub struct View<'a, H: Host> {
     pub files: &'a mut [crate::Files; 3],
     pub air: crate::Air,
     pub icons: &'a [Option<Pic>; crate::ICONS],
+    /// Spotify's library (the Music app's own program; the ring has none).
+    pub cloud: Option<&'a mut crate::cloud::Cloud>,
 }
 
 /// The Music app's state read alone (R787c).
@@ -4049,6 +4074,7 @@ impl Music {
             (Some(Detail::Genre(_)), _) => "Genres",
             (Some(Detail::Playlist(_)), _) => "Lists",
             (Some(Detail::Radio | Detail::Queue), _) => "Now Playing",
+            (Some(Detail::Cloud), _) => "Back",
             (None, Some(Tab::Now)) => "Back",
             _ => "Now Playing",
         };
@@ -4090,6 +4116,17 @@ impl super::MusicApp {
     /// lines: `k|name`) (previews, R770).
     pub fn show_music_playlists(&mut self, library: &[u8], player: &[u8], names: &[u8]) {
         self.view().show_music_playlists(library, player, names)
+    }
+    /// Spotify's `list` with LegacySync's `lines` read (previews, K12);
+    /// `name`: the album or playlist opened.
+    pub fn show_spotify(&mut self, list: crate::cloud::List, name: &[u8], lines: &[u8]) {
+        self.cloud.dock(true, b"https://pc.example.ts.net/link?k=0");
+        self.cloud.show(list);
+        self.cloud.name = Text::of(name);
+        if self.cloud.page.take(lines) {
+            self.cloud.load = crate::cloud::Load::Ready;
+            self.lib.m.detail = Some(Detail::Cloud);
+        }
     }
     /// Now Playing with Up Next's row `k` held: its menu open (previews,
     /// R770: Move up and Move down).

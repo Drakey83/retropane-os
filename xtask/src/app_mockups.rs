@@ -303,6 +303,51 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // K12: Spotify from the PC, in the card's own pages
+        let albums = b"T\t86\t0\nA\tspotify:album:1\tHarbor Lights\tNorthwind\t\t11\t\nA\tspotify:album:2\tOpen Roads (Deluxe Edition)\tJuniper Lane\t\t18\t\nA\tspotify:album:3\tSummer Static\tThe Tidelines\t\t9\t\nA\tspotify:album:4\tAfter Hours at the Marina\tNorthwind, Juniper Lane\t\t14\t\nA\tspotify:album:5\tCoastline\tNorthwind\t\t10\t\nA\tspotify:album:6\tPaper Planes\tThe Tidelines\t\t12\t\nA\tspotify:album:7\tLanterns\tJuniper Lane\t\t8\t\n";
+        let songs = b"T\t5\t0\nS\tspotify:track:1\tBlue Hour\tNorthwind\tHarbor Lights\t214000\t\nS\tspotify:track:2\tCoastline\tNorthwind\tHarbor Lights\t188000\t\nS\tspotify:track:3\tFirst Light\tNorthwind\tHarbor Lights\t176000\t\nS\tspotify:track:4\tHarbor Lights (feat. Juniper Lane)\tNorthwind, Juniper Lane\tHarbor Lights\t243000\t\nS\tspotify:track:5\tStill Water\tNorthwind\tHarbor Lights\t301000\t\n";
+        for (name, what, which) in [
+            (
+                "music-spotify-lists",
+                "K12: Spotify's lists over the card's playlists in Lists",
+                0,
+            ),
+            (
+                "music-spotify-albums",
+                "K12: Spotify's albums, a page of fifty",
+                1,
+            ),
+            ("music-spotify-album", "K12: an album of Spotify's", 2),
+            (
+                "music-spotify-search",
+                "K12: a search of the card, the same words on Spotify",
+                3,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    use rp_app_music::cloud::List;
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_playlists(
+                        LIB,
+                        PLAYER,
+                        b"0|Road trip.m3u8\n1|Morning run.m3u\n2|Rainy day.m3u8\n",
+                    );
+                    match which {
+                        1 => p.show_spotify(List::Albums, b"", albums),
+                        2 => p.show_spotify(List::Album, b"Harbor Lights", songs),
+                        _ => p.show_spotify(List::Songs, b"", b""),
+                    }
+                    if which == 3 {
+                        p.show_music_app(rp_app_music::Tab::Songs, LIB, PLAYER);
+                        p.show_find(b"light");
+                    }
+                    open(s, p);
+                }),
+            });
+        }
         all.push(Mock {
             name: "music-upnext-held",
             what: "R770: an Up Next row held: Move up and Move down in its menu (no drag grips)",

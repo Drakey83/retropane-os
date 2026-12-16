@@ -91,6 +91,17 @@ impl Default for Page {
 }
 
 impl Page {
+    /// No page yet, made in place.
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Page {
+            text: @each 0,
+            at: @each (0, 0),
+            n: 0,
+            total: 0,
+            from: 0,
+        })
+    }
+
     /// No page yet.
     #[must_use]
     pub const fn new() -> Self {

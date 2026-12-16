@@ -395,8 +395,9 @@ impl<H: Host> View<'_, H> {
     /// Lists: the card's playlists (Windows Media Player's My Playlists).
     pub fn lists_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let n = usize::from(self.m.npls);
+        let y = self.cloud_lists(f, cx, LX, LW);
         if n == 0 {
-            let g = Rect::new(LX, 0, LW, 92);
+            let g = Rect::new(LX, y, LW, 92);
             self.s.panel(f, cx, g);
             let (head, rest): (&[u8], &[u8]) = match self.m.pls_got {
                 Got::Yes => (
@@ -406,11 +407,11 @@ impl<H: Host> View<'_, H> {
                 Got::Failed => (b"The card's playlists can't be read", b""),
                 _ => (b"Reading the card", b""),
             };
-            crate::shared::text(f, top, g.x + 16, 40, cx.fonts.ui, TEXT, head);
-            crate::shared::text(f, top, g.x + 16, 68, cx.fonts.label, DIM, rest);
+            crate::shared::text(f, top, g.x + 16, y + 40, cx.fonts.ui, TEXT, head);
+            crate::shared::text(f, top, g.x + 16, y + 68, cx.fonts.label, DIM, rest);
             return g.bottom();
         }
-        let g = Rect::new(LX, 0, LW, n as u16 * kit::ROW + 8);
+        let g = Rect::new(LX, y, LW, n as u16 * kit::ROW + 8);
         self.s.panel(f, cx, g);
         for k in 0..n {
             let row = Rect::new(g.x, g.y + 4 + k as u16 * kit::ROW, g.w, kit::ROW);
@@ -535,7 +536,7 @@ impl<H: Host> View<'_, H> {
             let row = Rect::new(g.x, g.y + 4 + i as u16 * kit::ROW, g.w, kit::ROW);
             self.song_row(f, cx, row, s, H::of(Target::Song(s)), false);
         }
-        g.bottom() + 8
+        self.cloud_find(f, cx, g) + 8
     }
 
     /// Album `al`'s artist.

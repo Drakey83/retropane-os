@@ -306,7 +306,7 @@ cases!(radio::Ask {
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 26] = [
+pub const QUESTIONS: [&[u8]; 28] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -333,6 +333,8 @@ pub const QUESTIONS: [&[u8]; 26] = [
     b"CARDPLSDROP",
     b"CARDDEL",
     b"CARDLIST",
+    b"CARDHUB",
+    b"HUB",
 ];
 
 impl Wire for NetAsk {

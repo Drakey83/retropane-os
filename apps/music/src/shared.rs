@@ -245,6 +245,10 @@ pub enum Ask {
     /// R763's internet radio: the typed station played (`CARDRADIO
     /// length`, its URL the body).
     Radio,
+    /// LegacySync's connection asked (`CARDHUB`, K12), and the dock for its
+    /// address (`HUB`).
+    Hub(crate::cloud::Hub),
+    Dock,
 }
 
 /// "Find all missing covers" (R749, the owner: "put some effort into the

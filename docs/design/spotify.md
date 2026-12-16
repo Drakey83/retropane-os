@@ -217,8 +217,26 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
   address of that one shape, and its log never says it. The key opens
   LegacySync's sound and library alone: Spotify's sign-in and Tailscale's
   keys stay on the PC.
-- Still to build: Music asking for it and keeping it, and Music's pages of
-  the library (they follow the owner's pick of R813).
+- **Music's pages (2026-12-16; host-tested against a stand-in PC, not yet
+  run on the X51v or against Spotify):** Lists shows Liked Songs, Albums,
+  Playlists and Recently Played over the card's playlists once the dock has
+  given the address; a search of the card offers the same words on Spotify.
+  `apps/music/src/cloud.rs` asks (one page of fifty rows held, one question
+  at a time, an answer looked for every 100 ms and given up after 30 s),
+  `cloud_view.rs` draws, in the card's own rows. Until then no app's
+  `CARDHUB` or `HUB` could be answered: neither was in the OS's list of
+  questions (`wire.rs`).
+- **One player:** the OS's player has Spotify's song as it has a station's,
+  so next, back, seek, pause, shuffle and repeat from the deck, Today's card,
+  the lock and a headset all reach Soloist (`Source::key`), and its song,
+  place and cover stand on the deck as a card song's do. The place moves on
+  between the PC's lines by the X51v's clock; it leads the sound by what the
+  player and the link hold (a second or two, to be measured).
+- **Nobody listening:** Stop, or a card song begun, tells the PC to pause
+  before the connection closes; an X51v gone for a minute while it had the
+  sound does the same at the PC's end; a connection with nothing asked of it
+  for two minutes closes, so Wi-Fi isn't held up by an app left behind.
+- Still to build: Spotify's queue in Up Next; adding to it and to a playlist.
 
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it

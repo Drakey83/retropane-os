@@ -115,6 +115,16 @@ pub fn now() -> Now {
 /// their lengths.
 pub fn names(name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize) {
     R.with(|r| {
+        // LegacySync's song, where a station says its name and its song: the
+        // artists and the title (the card, the lock and the notices show
+        // these), cut where a letter begins
+        if let Some(s) = r.song() {
+            let cut = |s: &str, max: usize| s.floor_char_boundary(max);
+            let (a, b) = (cut(s.by, name.len()), cut(s.name, title.len()));
+            name[..a].copy_from_slice(&s.by.as_bytes()[..a]);
+            title[..b].copy_from_slice(&s.name.as_bytes()[..b]);
+            return (a, b);
+        }
         let (n, t) = r.station.names();
         name[..n.len()].copy_from_slice(n);
         title[..t.len()].copy_from_slice(t);
@@ -142,17 +152,37 @@ pub fn hub_ask(words: &str) -> bool {
     R.with(|r| r.ask(words))
 }
 
-/// The answer waited for, once it is in: its bytes (or why not) into
-/// `out`. `None`: none waited for, or not in yet.
-pub fn hub_answer(out: &mut [u8]) -> Option<Result<usize, usize>> {
+/// The answer waited for, once it is in: its length (four bytes) and its
+/// bytes from `from` as far as `out` has room, or why not. `None`: none
+/// waited for, or not in yet.
+pub fn hub_answer(from: usize, out: &mut [u8]) -> Option<Result<usize, usize>> {
     R.with(|r| {
-        let a = r.answer()?;
-        let (Ok(n) | Err(n)) = a;
-        if n > out.len() {
-            return Some(Err(0));
+        let (a, n, head) = match r.answer()? {
+            Ok(n) => (Ok(()), n, 4),
+            Err(n) => (Err(()), n, 0),
+        };
+        let from = if head == 0 { 0 } else { from.min(n) };
+        let k = (n - from).min(out.len().saturating_sub(head));
+        if head > 0 {
+            // (an answer is at most BODY's 32 KB)
+            out.get_mut(..4)?.copy_from_slice(&(n as u32).to_le_bytes());
         }
-        BODY.with(|b| out[..n].copy_from_slice(&b[..n]));
-        Some(a)
+        BODY.with(|b| out[head..head + k].copy_from_slice(&b[from..from + k]));
+        Some(a.map(|()| head + k).map_err(|()| k))
+    })
+}
+
+/// A player key while LegacySync plays ([`Source::key`]).
+pub fn key(k: rp_player::hub::Key) -> bool {
+    R.with(|r| r.key(k))
+}
+
+/// What LegacySync plays into `out`: how much, and whether it has paused.
+pub fn song(out: &mut [u8]) -> (usize, bool) {
+    R.with(|r| {
+        r.song().map_or((0, false), |s| {
+            (s.line(out).unwrap_or(0), s.there && !s.playing)
+        })
     })
 }
 

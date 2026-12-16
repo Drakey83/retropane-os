@@ -1528,9 +1528,10 @@ mod tests {
         assert_eq!(h.state(), Some("1\t1"));
         assert_eq!(h.state(), None);
         assert_eq!(h.answer(), Some(Ok(1500)));
-        assert!(body[..1500] == page[..] && !h.waiting() && h.answer().is_none());
+        // (it stays until the next ask: a cover is taken in parts)
+        assert!(body[..1500] == page[..] && !h.waiting() && h.answer().is_some());
         // a refusal, and an answer longer than the room for it
-        assert!(h.ask(&Do::Cover("https://i.scdn.co/a")));
+        assert!(h.ask(&Do::Cover("https://i.scdn.co/a")) && h.answer().is_none());
         net.reply.extend(piece(Kind::No, 6, true, b"no cover"));
         go(&mut net, st, &mut h, &mut heard, &mut body);
         assert_eq!(h.answer(), Some(Err(8)));
@@ -1651,7 +1652,7 @@ mod tests {
         s.close();
         go(&mut net, &mut s, &mut body);
         assert!(
-            said(&net).ends_with("4 sound 0\n5 sound 1\n6 sound 0\n"),
+            said(&net).ends_with("5 sound 0\n4 pause\n7 sound 1\n6 resume\n9 sound 0\n8 pause\n"),
             "{}",
             said(&net)
         );
@@ -1661,6 +1662,14 @@ mod tests {
         );
         s.app_close();
         assert_eq!(s.station.now(), Now::Idle);
+        // left open with nothing asked, it closes by itself; asked, it stays
+        s.app_open(url).unwrap();
+        s.step(t + 100_000, None, &mut body);
+        assert!(s.ask("page l=songs"));
+        s.step(t + 219_000, None, &mut body);
+        assert!(s.station.active());
+        s.step(t + 220_000, None, &mut body);
+        assert!(!s.station.active() && !s.ask("page l=songs"));
         // a station plays: the library waits for its end
         s.open(b"http://radio.example.org/live").unwrap();
         assert_eq!(s.app_open(url), Err(Why::BadUrl));
@@ -1668,6 +1677,71 @@ mod tests {
         assert!(s.station.active());
         s.close();
         assert!(!s.station.active());
+    }
+
+    /// The player's keys while LegacySync plays go to the PC's player, its
+    /// song's place moves on between the PC's lines, and the player done with
+    /// it, the PC is told to pause before the connection closes.
+    #[test]
+    fn the_players_keys_reach_the_pcs_player_and_a_stop_pauses_it() {
+        use crate::hub::{Key, Source};
+        use rp_hublink::{Kind, head};
+        let mut net = Net::new(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut s = Source::with(Station::<8192>::new());
+        s.station.link(MAC, Some(lease()));
+        let mut t = 0;
+        let mut go = |net: &mut Net, s: &mut Source<8192, Plain>| {
+            for _ in 0..60 {
+                t += 10;
+                net.round(&mut s.station, t);
+                s.step(t, None, &mut [0; 100]);
+                s.read(&mut [0; 700], &mut [0; 100]);
+            }
+        };
+        assert!(!s.key(Key::Next), "nothing plays");
+        s.open(b"http://hub.example.org/link?k=secret").unwrap();
+        go(&mut net, &mut s);
+        assert!(
+            s.song().is_none() && !s.key(Key::Seek(500)),
+            "no length yet"
+        );
+        let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
+        let mut play = |net: &mut Net, on: u8, at: u32| {
+            let l =
+                std::format!("1\t{on}\t{at}\t200000\t0\t0\tspotify:track:1\tSong\tBand\tAlbum\t");
+            net.reply.extend(head(Kind::State, 0, true, l.len()));
+            net.reply.extend(l.as_bytes());
+        };
+        play(&mut net, 1, 10_000);
+        go(&mut net, &mut s);
+        let a = s.song().unwrap().at;
+        go(&mut net, &mut s);
+        let b = s.song().unwrap().at;
+        assert!(a >= 10_000 && b == a + 600, "{a} {b}");
+        assert!(s.key(Key::Next) && s.key(Key::Back) && s.key(Key::Seek(500)));
+        assert!(s.key(Key::Shuffle(true)) && s.key(Key::Repeat(2)));
+        go(&mut net, &mut s);
+        assert!(
+            said(&net).ends_with("next\n3 prev\n4 seek 100000\n5 shuffle 1\n6 repeat 2\n"),
+            "{}",
+            said(&net)
+        );
+        // paused there: its place stands still, and never runs past the end
+        play(&mut net, 0, 50_000);
+        go(&mut net, &mut s);
+        let q = s.song().unwrap();
+        assert!(!q.playing && q.at == 50_000 && q.by == "Band");
+        play(&mut net, 1, 199_900);
+        go(&mut net, &mut s);
+        assert_eq!(s.song().unwrap().at, 200_000);
+        s.close();
+        assert!(
+            s.song().is_none() && s.station.active(),
+            "a word to say first"
+        );
+        go(&mut net, &mut s);
+        assert!(said(&net).ends_with("7 pause\n"), "{}", said(&net));
+        assert!(!s.station.active() && !s.key(Key::Next));
     }
 
     /// A station looked up, connected, asked, and heard: its sound whole
