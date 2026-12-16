@@ -919,6 +919,206 @@ impl Program for SwitchPage {
     }
 }
 
+/// R811 (the owner, kit os-0038: "multiple pages to the left and right of
+/// the main page, to house icons"): how the desktop's pages show
+/// themselves (docs/design/classic-pages.md).
+#[derive(Clone, Copy, PartialEq)]
+enum Pager {
+    /// Dots in the softkey bar's middle: no row of the page taken.
+    Dots,
+    /// The neighbors' glass edges showing at the sides.
+    Peek,
+    /// Glass arrows in the softkey bar's middle, the page's number between.
+    Arrows,
+}
+
+/// The icons of the sample's side pages (left, right).
+const SIDE: [&[(&str, &[u8])]; 2] = [
+    &[
+        ("Pictures & Videos", b"Pictures"),
+        ("Record", b"Record"),
+        ("Reader", b"Reader"),
+        ("Clock & Alarms", b"Alarms"),
+        ("Help", b"Help"),
+        ("Search", b"Search"),
+    ],
+    &[
+        ("Games", b"Half-Life"),
+        ("Games", b"Doom"),
+        ("Games", b"Quake"),
+        ("Folder", b"Work"),
+        ("Web page", b"News"),
+    ],
+];
+
+/// Page `page` (-1, 0, 1) drawn `dx` across: the main one with the weather
+/// and the music line, a side one with icons alone from its top.
+fn r811_page(f: &mut Frame, cx: &Ctx, page: i32, dx: i32, on: Option<usize>) {
+    // (a cell partly off the screen is left out: the real one is a
+    // picture slid by the 2D engine, cut at the edge)
+    let at = |r: Rect| {
+        let x = i32::from(r.x) + dx;
+        (x >= 0 && x + i32::from(r.w) <= i32::from(W)).then(|| Rect::new(x as u16, r.y, r.w, r.h))
+    };
+    if page == 0 {
+        if let Some(r) = at(Rect::new(12, 46, 456, 200)) {
+            widget_large(f, cx, r);
+        }
+        if let Some(r) = at(Rect::new(12, 254, 456, 76)) {
+            kit::panel(f, cx, r);
+            icon(f, "Media", 48, r.x + 10, r.y + 14);
+            kit::text(f, r.x + 70, r.y + 45, cx.fonts.ui, TEXT, b"Nothing playing");
+        }
+        for (k, (name, label, badge)) in DESK.iter().enumerate() {
+            let c = Rect::new(k as u16 % 4 * CELL_W, 342 + k as u16 / 4 * 80, CELL_W, 80);
+            if let Some(c) = at(c) {
+                desk_icon(f, cx, c, name, label, on == Some(k), *badge);
+            }
+        }
+    } else {
+        for (k, (name, label)) in SIDE[usize::from(page > 0)].iter().enumerate() {
+            let c = cell(k as u16 % 4, k as u16 / 4, 54, 4);
+            if let Some(c) = at(c) {
+                desk_icon(f, cx, c, name, label, on == Some(k), 0);
+            }
+        }
+    }
+}
+
+/// The pager's marks on page `page` of three.
+fn r811_marks(f: &mut Frame, cx: &Ctx, how: Pager, page: i32) {
+    match how {
+        Pager::Dots => {
+            for k in -1..=1 {
+                let big = if k == page { 12 } else { 8 };
+                let x = (i32::from(W) / 2 + k * 20) as u16 - big / 2;
+                let r = Rect::new(x, 620 - big / 2, big, big);
+                let c = keep(if k == page { WHITE } else { 0xFF8A_94A4 });
+                f.push(Cmd::Tint {
+                    r: Rect::new(r.x + 2, r.y, r.w - 4, r.h),
+                    color: c,
+                });
+                f.push(Cmd::Tint {
+                    r: Rect::new(r.x, r.y + 2, r.w, r.h - 4),
+                    color: c,
+                });
+            }
+        }
+        Pager::Peek => {
+            for (side, x) in [(-1, 0), (1, W - 10)] {
+                if (-1..=1).contains(&(page + side)) {
+                    f.push(Cmd::Tint {
+                        r: Rect::new(x, 46, 10, 544),
+                        color: keep(0x70FF_FFFF),
+                    });
+                    f.push(Cmd::Tint {
+                        r: Rect::new(if side < 0 { 9 } else { W - 10 }, 46, 1, 544),
+                        color: keep(WHITE),
+                    });
+                }
+            }
+        }
+        Pager::Arrows => {
+            let mut n = *b"1 OF 3";
+            n[0] = (i32::from(b'2') + page) as u8;
+            // (the bar's divider gives way to the number)
+            f.push(Cmd::Tint {
+                r: Rect::new(W / 2 - 24, 604, 48, 32),
+                color: keep(0xFF14_1920),
+            });
+            kit::centred(
+                f,
+                Rect::new(W / 2 - 24, 604, 48, 32),
+                625,
+                cx.fonts.label,
+                WHITE,
+                &n,
+            );
+            for (side, x) in [(-1i32, W / 2 - 60), (1, W / 2 + 28)] {
+                if (-1..=1).contains(&(page + side)) {
+                    let r = Rect::new(x, 604, 32, 32);
+                    kit::key(f, cx, r, KeyState::Rest);
+                    for k in 0..8u16 {
+                        let x = if side < 0 { r.x + 11 + k } else { r.x + 19 - k };
+                        for y in [r.y + 15 - k, r.y + 15 + k] {
+                            f.push(Cmd::Tint {
+                                r: Rect::new(x, y, 3, 2),
+                                color: TEXT,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn r811(f: &mut Frame, cx: &Ctx, how: Pager, page: i32, on: Option<usize>) {
+    r811_page(f, cx, page, 0, on);
+    bars(f, cx, Bars::Black, false);
+    r811_marks(f, cx, how, page);
+}
+
+/// R811's mock-ups, each in both looks.
+fn r811_mocks() -> Vec<Mock> {
+    type Draw = fn(&mut Frame, &Ctx);
+    let all: [(&str, &str, Draw); 7] = [
+        (
+            "a-main",
+            "A, the main page: dots between the softkeys",
+            |f, cx| {
+                r811(f, cx, Pager::Dots, 0, None);
+            },
+        ),
+        (
+            "a-right",
+            "A, the page to its right, the D-pad on its first icon",
+            |f, cx| r811(f, cx, Pager::Dots, 1, Some(0)),
+        ),
+        ("a-swipe", "A, half way through a swipe", |f, cx| {
+            r811_page(f, cx, 0, -240, None);
+            r811_page(f, cx, 1, 240, None);
+            bars(f, cx, Bars::Black, false);
+            r811_marks(f, cx, Pager::Dots, 0);
+        }),
+        (
+            "b-main",
+            "B, the main page: its neighbors' edges at the sides",
+            |f, cx| r811(f, cx, Pager::Peek, 0, None),
+        ),
+        ("b-right", "B, the page to its right", |f, cx| {
+            r811(f, cx, Pager::Peek, 1, Some(0));
+        }),
+        (
+            "c-main",
+            "C, the main page: glass arrows between the softkeys",
+            |f, cx| {
+                r811(f, cx, Pager::Arrows, 0, None);
+            },
+        ),
+        ("c-right", "C, the page to its right", |f, cx| {
+            r811(f, cx, Pager::Arrows, 1, Some(0));
+        }),
+    ];
+    let mut out = Vec::new();
+    for (key, what, draw) in all {
+        for dark in [false, true] {
+            let tail = if dark { "-dark" } else { "" };
+            out.push(Mock {
+                name: Box::leak(format!("r811-{key}{tail}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    if dark {
+                        s.set_appearance(rp_weather::settings::Appearance::Dark);
+                    }
+                    s.preview_home(Some(draw));
+                }),
+            });
+        }
+    }
+    out
+}
+
 /// Every R180 concept screen.
 pub fn mocks() -> Vec<Mock> {
     let home = |name: &'static str, what: &'static str, draw: fn(&mut Frame, &Ctx)| Mock {
@@ -936,7 +1136,8 @@ pub fn mocks() -> Vec<Mock> {
             s.preview_home(Some(draw));
         }),
     };
-    vec![
+    let mut all = r811_mocks();
+    all.extend([
         dark(
             "classic-desk-b1-blue-dark",
             "B1 in the dark look",
@@ -1015,5 +1216,6 @@ pub fn mocks() -> Vec<Mock> {
                 s.open_program(Box::leak(Box::new(SwitchPage)));
             }),
         },
-    ]
+    ]);
+    all
 }

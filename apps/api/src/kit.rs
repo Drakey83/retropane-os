@@ -126,7 +126,11 @@ pub fn draw_cue(f: &mut Frame, cx: &Ctx, v: Rect, (from, to, tall): (u16, u16, u
     match cue() {
         1 => {
             if below {
-                chevron(f, W / 2, v.bottom() + 8, true);
+                // on its own glass: bare, the light look's dark chevron
+                // was lost on a dark wallpaper
+                let r = Rect::new((W - 64) / 2, v.bottom() + 2, 64, 24);
+                key(f, cx, r, KeyState::Rest);
+                chevron(f, W / 2, r.y + 9, true);
             }
             if above {
                 chevron(f, W / 2, v.y - 7, false);
@@ -149,14 +153,15 @@ pub fn draw_cue(f: &mut Frame, cx: &Ctx, v: Rect, (from, to, tall): (u16, u16, u
         }
         3 if above || below => {
             let rail = Rect::new(W - 10, v.y + 4, 4, v.h - 8);
+            // a dark bed, so the place shows on any wallpaper
             f.push(Cmd::Tint {
-                r: rail,
-                color: alpha(TEXT, 0x40),
+                r: Rect::new(rail.x - 1, rail.y - 1, 6, rail.h + 2),
+                color: 0x90_00_00_00,
             });
             let at = |c: u16| (u32::from(c) * u32::from(rail.h) / u32::from(tall.max(1))) as u16;
             f.push(Cmd::Tint {
                 r: Rect::new(rail.x, rail.y + at(from), 4, at(to.min(tall) - from).max(24)),
-                color: TEXT,
+                color: 0xFF_FF_FF_FF,
             });
         }
         _ => {}

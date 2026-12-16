@@ -1446,7 +1446,11 @@ fn r809_mocks() -> Vec<Mock> {
         (0u8, "now", "as kit os-0038 shows it"),
         (1, "a", "A: whole rows, a chevron where more is"),
         (2, "b", "B: whole rows, the next section named on a key"),
-        (3, "c", "C: whole rows, a thin rail at the edge with the place"),
+        (
+            3,
+            "c",
+            "C: whole rows, a thin rail at the edge with the place",
+        ),
     ];
     let pages = [(1u8, "apps"), (2, "music"), (5, "agenda"), (6, "system")];
     for ((page, key), (cue, tag, what)) in pages
@@ -1459,17 +1463,38 @@ fn r809_mocks() -> Vec<Mock> {
             prepare: Box::new(move |s| {
                 rp_app::kit::set_plain(true);
                 rp_app::kit::set_cue(cue);
-                open(
-                    s,
-                    rp_app_home::Pages::opened(
-                        rp_app::system::System::DEFAULT,
-                        rp_app::INTENT_PAGE + page,
-                    ),
-                )
+                let mut p = rp_app_home::Pages::opened(
+                    rp_app::system::System::DEFAULT,
+                    rp_app::INTENT_PAGE + page,
+                );
+                sample_card(&mut p);
+                open(s, p)
             }),
         });
     }
     all
+}
+
+/// What the card and the player say in R809's mock-ups: a few songs, one
+/// playing at 60% (drawn and asked in turn, as the shell does it).
+fn sample_card(p: &mut impl rp_app::Program) {
+    let cx = mock_ctx();
+    for _ in 0..80 {
+        p.draw(&mut Box::new(rp_draw::Frame::new()), &cx);
+        let Some(a) = p.card_ask() else { break };
+        let said: &[u8] = match a.what {
+            b"CARDFILES" if a.arg.get() == b"mus" => {
+                b"0|Song one.mp3\n1|Song two.mp3\n2|Song three.mp3\n3|Song four.mp3\n4|Song five.mp3\n5|Song six.mp3\n"
+            }
+            b"CARDPLAY" => b"P 1 42 200 13579bdf 0 0 153\n",
+            b"CARDLIB" if a.arg.get() == b"0" => {
+                b"0|Song one|Artist A|Album A|1|200\n1|Song two|Artist A|Album A|2|200\n2|Song three|Artist B|Album B|1|185\n3|Song four|Artist B|Album B|2|230\n4|Song five|Artist C|Album C|1|210\n5|Song six|Artist C|Album C|2|240\n"
+            }
+            b"CARDSONG" => b"Song two\nArtist A\nAlbum A\n0 - -\n",
+            _ => b"",
+        };
+        p.net_answer(!said.is_empty(), said, &cx);
+    }
 }
 
 /// R663 (community feedback the owner adopted 2026-12-09): each screen

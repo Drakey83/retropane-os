@@ -1795,8 +1795,243 @@ fn f3_songs(f: &mut Frame, cx: &Ctx) {
 type Look = (&'static str, &'static str, fn(&mut Frame, &Ctx));
 
 /// Every music player look, light and dark.
+/// R805 (the owner, kit os-0038: "in 'Now playing' the buttons are halfway
+/// off the screen, the whole thing needs a redesign to look and function
+/// better"): the full-screen Now Playing three ways, each in the picked
+/// black glass with everything whole on one page: no band repeating the
+/// title bar's "Music" (76 px), shuffle and repeat in the transport itself.
+///
+/// The stage in `card`: the sleeve `size` square, its record, the needle
+/// and the meters.
+fn r805_stage(f: &mut Frame, card: Rect, size: u16, meters_w: u16) {
+    let disc = size - 8;
+    let (x, y) = (card.x + 20, card.y + 14);
+    let shown = x + size - disc / 2 + 4;
+    f.push(Cmd::Image {
+        x: shown,
+        y: y + (size - disc) / 2,
+        img: vinyl(disc, 24),
+    });
+    f.push(Cmd::Image {
+        x: x - 2,
+        y: y - 2,
+        img: sleeve(size, false),
+    });
+    let mw = shown + disc - x;
+    f.push(Cmd::Image {
+        x,
+        y: y + size + 1,
+        img: stage_mirror(
+            mw,
+            30,
+            size,
+            disc,
+            f32::from(shown + disc / 2 - x),
+            24,
+            false,
+        ),
+    });
+    let centre = (
+        f32::from(shown + disc / 2 - card.x),
+        f32::from(y + size / 2 - card.y),
+    );
+    let pivot = (
+        f32::from(card.w) - 40.0,
+        if size > 200 { 66.0 } else { 40.0 },
+    );
+    let k = f32::from(size) / 176.0;
+    let tip = needle(
+        pivot,
+        centre,
+        (f32::from(card.w) - 40.0 - centre.0) * 0.82,
+        70.0 * k,
+    );
+    let area = Rect::new(card.w - 204, 6, 204, 170);
+    f.push(Cmd::Image {
+        x: card.x + area.x,
+        y: card.y + area.y,
+        img: tonearm(
+            area,
+            pivot,
+            tip,
+            0.62,
+            if size > 200 { "r805big" } else { "r805" },
+        ),
+    });
+    if meters_w > 0 {
+        f.push(Cmd::Image {
+            x: card.right() - 16 - meters_w,
+            y: y + size - 76,
+            img: glass_meters(meters_w, 106, 8, 0, 0),
+        });
+    }
+}
+
+/// The song's two lines and the seek bar from `y`.
+fn r805_song(f: &mut Frame, cx: &Ctx, card: Rect, y: u16) {
+    f.text(card.x + 16, y + 24, cx.fonts.title, TEXT, TITLE);
+    kit::right(
+        f,
+        card.right() - 16,
+        y + 20,
+        cx.fonts.label,
+        DIM,
+        b"3 OF 12",
+    );
+    kit::text(
+        f,
+        card.x + 16,
+        y + 46,
+        cx.fonts.ui,
+        DIM,
+        b"New Order, Power, Corruption & Lies",
+    );
+    kit::text(f, card.x + 16, y + 72, cx.fonts.label, DIM, b"1:42");
+    kit::right(f, card.right() - 16, y + 72, cx.fonts.label, DIM, b"7:29");
+    f.push(Cmd::Image {
+        x: card.x + 68,
+        y: y + 58,
+        img: glass_seek(card.w - 136, PART),
+    });
+}
+
+/// The transport whole: shuffle, back, play, next, repeat on one bar.
+fn r805_dock(f: &mut Frame, cx: &Ctx, card: Rect, y: u16) {
+    let bar = Rect::new(card.x + 12, y, card.w - 24, 56);
+    f.push(Cmd::Image {
+        x: bar.x,
+        y: bar.y,
+        img: glass_bar(bar.w, bar.h, 0),
+    });
+    for (x, word, on) in [
+        (bar.x + 14, &b"SHUFFLE"[..], false),
+        (bar.right() - 14 - 92, b"REPEAT", true),
+    ] {
+        let r = Rect::new(x, bar.y + 10, 92, 36);
+        let st = if on { KeyState::On } else { KeyState::Rest };
+        kit::key(f, cx, r, st);
+        kit::centred(f, r, r.y + 23, cx.fonts.label, TEXT, word);
+    }
+    orbs(f, W / 2, bar.y + bar.h / 2, 62, 44);
+}
+
+/// The page behind: the window darkened, the app's five tabs at its foot.
+fn r805_page(f: &mut Frame, cx: &Ctx) {
+    f.push(Cmd::Tint {
+        r: Rect::new(0, 36, W, 564),
+        color: keep(0x5800_0000),
+    });
+    let names: [&[u8]; 5] = [b"Playing", b"Songs", b"Albums", b"Artists", b"Genres"];
+    let w = WIDE / 5;
+    for (k, name) in names.iter().enumerate() {
+        let r = Rect::new(MARGIN + k as u16 * w, 554, w, 42);
+        if k == 0 {
+            kit::key(
+                f,
+                cx,
+                Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4),
+                KeyState::On,
+            );
+        }
+        kit::centred(f, r, r.y + 27, cx.fonts.ui, TEXT, name);
+    }
+}
+
+/// What plays next, `n` whole rows from `y`.
+fn r805_next(f: &mut Frame, cx: &Ctx, y: u16, n: usize) {
+    // (its heading on the glass with its rows, read over any picture)
+    let g = Rect::new(MARGIN, y, WIDE, n as u16 * 44 + 26);
+    kit::panel(f, cx, g);
+    kit::text(f, g.x + 14, y + 18, cx.fonts.label, DIM, b"UP NEXT");
+    kit::right(
+        f,
+        g.right() - 14,
+        y + 18,
+        cx.fonts.label,
+        DIM,
+        b"9 SONGS, 42 MIN",
+    );
+    for (k, (title, artist, time)) in NEXT.iter().take(n).enumerate() {
+        let r = Rect::new(g.x, g.y + 22 + k as u16 * 44, g.w, 44);
+        kit::text(f, r.x + 14, r.y + 20, cx.fonts.ui, TEXT, title);
+        kit::text(f, r.x + 14, r.y + 37, cx.fonts.label, DIM, artist);
+        kit::right(f, r.right() - 14, r.y + 27, cx.fonts.label, DIM, time);
+    }
+}
+
+/// N1: the stage, the whole transport, the next two songs.
+fn r805_n1(f: &mut Frame, cx: &Ctx) {
+    r805_page(f, cx);
+    let card = Rect::new(MARGIN, 44, WIDE, 376);
+    kit::panel(f, cx, card);
+    r805_stage(f, card, 176, 112);
+    r805_song(f, cx, card, card.y + 222);
+    r805_dock(f, cx, card, card.bottom() - 66);
+    r805_next(f, cx, card.bottom() + 6, 2);
+}
+
+/// N2: the cover as big as the page allows, the volume under it.
+fn r805_n2(f: &mut Frame, cx: &Ctx) {
+    r805_page(f, cx);
+    let card = Rect::new(MARGIN, 44, WIDE, 502);
+    kit::panel(f, cx, card);
+    r805_stage(f, card, 256, 0);
+    r805_song(f, cx, card, card.y + 302);
+    r805_dock(f, cx, card, card.y + 386);
+    let y = card.bottom() - 34;
+    kit::text(f, card.x + 16, y + 12, cx.fonts.label, DIM, b"VOLUME");
+    kit::slider(f, cx, Rect::new(card.x + 92, y + 6, card.w - 156, 4), 60);
+    kit::right(f, card.right() - 16, y + 12, cx.fonts.label, DIM, b"60%");
+}
+
+/// N3: a small stage, the queue the page's main part.
+fn r805_n3(f: &mut Frame, cx: &Ctx) {
+    r805_page(f, cx);
+    let card = Rect::new(MARGIN, 44, WIDE, 250);
+    kit::panel(f, cx, card);
+    let (x, y) = (card.x + 14, card.y + 12);
+    f.push(Cmd::Image {
+        x: x + 44,
+        y: y + 3,
+        img: vinyl(90, 24),
+    });
+    f.push(Cmd::Image {
+        x: x - 2,
+        y: y - 2,
+        img: sleeve(96, false),
+    });
+    let tx = x + 148;
+    f.text(tx, y + 28, cx.fonts.title, TEXT, TITLE);
+    kit::text(f, tx, y + 54, cx.fonts.ui, DIM, ARTIST);
+    kit::text(f, tx, y + 78, cx.fonts.ui, DIM, ALBUM);
+    kit::text(f, card.x + 16, y + 132, cx.fonts.label, DIM, b"1:42");
+    kit::right(f, card.right() - 16, y + 132, cx.fonts.label, DIM, b"7:29");
+    f.push(Cmd::Image {
+        x: card.x + 68,
+        y: y + 118,
+        img: glass_seek(card.w - 136, PART),
+    });
+    r805_dock(f, cx, card, card.bottom() - 70);
+    r805_next(f, cx, card.bottom() + 4, 5);
+}
+
 pub fn mocks() -> Vec<Mock> {
-    let looks: [Look; 14] = [
+    let looks: [Look; 17] = [
+        (
+            "r805-n1-stage",
+            "Now Playing N1: the record stage, every key on one bar, the next two songs",
+            r805_n1,
+        ),
+        (
+            "r805-n2-cover",
+            "Now Playing N2: the biggest cover the page holds, every key on one bar, the volume",
+            r805_n2,
+        ),
+        (
+            "r805-n3-queue",
+            "Now Playing N3: a small player over the next five songs",
+            r805_n3,
+        ),
         (
             "music-f1-now",
             "Music F1 (R756), the full-screen app's Now Playing: the black-glass stage whole, what plays next under it, shuffle and repeat",

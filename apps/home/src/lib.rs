@@ -447,7 +447,9 @@ impl Pages {
         let to = if from + view.h >= self.s.tall {
             from + view.h
         } else {
-            kit::whole_rows(from, from + view.h, &mut |each| spots.rects().for_each(each))
+            kit::whole_rows(from, from + view.h, &mut |each| {
+                spots.rects().for_each(each)
+            })
         };
         let shown = Rect::new(VIEW.x, VIEW.y, VIEW.w, to - from);
         let outer = f.clip_now();
@@ -863,14 +865,19 @@ impl Pages {
     /// A: the favourites, then every program, four across.
     fn applications(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let cw = WIDE / 4;
-        // R809's mock-up: rows of 84, so the 16 programs fit with nothing
-        // to scroll (three rows of 100 ran 52 px off the page)
-        let fits = kit::cue() > 0;
-        let (pitch, pad) = if fits { (84, 4) } else { (100, 8) };
-        let (fav, all) = if fits { (92, 124) } else { (108, 144) };
+        // R809: rows of 84, so the 16 programs fit with nothing to scroll
+        // (three rows of 100 ran 52 px off the page; the owner: everything
+        // fits its page)
+        let (pitch, pad) = (84, 4);
+        let (fav, all) = (92, 124);
         let tile = |k: usize, y0: u16| {
             let (col, row) = ((k % 4) as u16, (k / 4) as u16);
-            Rect::new(MARGIN + col * cw + 4, y0 + row * pitch + pad, cw - 8, pitch - 8)
+            Rect::new(
+                MARGIN + col * cw + 4,
+                y0 + row * pitch + pad,
+                cw - 8,
+                pitch - 8,
+            )
         };
         let draw = |this: &mut Self, f: &mut Frame, k: usize, r: Rect| {
             let (icon, name, _) = PROGRAMS[k];
@@ -887,14 +894,14 @@ impl Pages {
                 icon,
                 name,
                 r.x + (r.w - ICON) / 2,
-                top + i32::from(r.y) + if fits { 4 } else { 6 },
+                top + i32::from(r.y) + 4,
             );
             let w = cx.fonts.label.width(name).min(r.w);
             text(
                 f,
                 top,
                 r.x + (r.w - w) / 2,
-                r.y + if fits { 69 } else { 80 },
+                r.y + 69,
                 cx.fonts.label,
                 TEXT,
                 name,
@@ -908,12 +915,15 @@ impl Pages {
         Self::section(f, cx, top, all, b"ALL PROGRAMS");
         let rest = PROGRAMS.len() - FAVOURITES;
         let rows = rest.div_ceil(4) as u16;
-        self.s
-            .panel(f, cx, Rect::new(MARGIN, all + 24, WIDE, rows * pitch + 2 * pad));
+        self.s.panel(
+            f,
+            cx,
+            Rect::new(MARGIN, all + 24, WIDE, rows * pitch + 2 * pad),
+        );
         for k in 0..rest {
             draw(self, f, FAVOURITES + k, tile(k, all + 24));
         }
-        all + 24 + rows * pitch + if fits { 8 } else { 24 }
+        all + 24 + rows * pitch + 8
     }
 
     fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {

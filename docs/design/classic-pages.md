@@ -45,6 +45,7 @@ the desktop.
 
 ## For the owner's pick (mock-ups to come, both looks)
 
-How the pages show themselves: **A** dots above the softkeys; **B** the
+How the pages show themselves: **A** dots in the softkey bar's middle (the
+full main page leaves 18 px under its icons: no room for a row of them); **B** the
 neighbor's edge peeking in; **C** small glass arrows at the screen's sides,
 which the stylus can tap.

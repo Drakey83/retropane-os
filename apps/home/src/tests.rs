@@ -402,21 +402,34 @@ fn every_program_opens_where_it_says() {
     }
 }
 
+/// R809 (the owner, 2026-12-15: "everything should fit on the page"): the
+/// programs ran 52 px off the bottom.
 #[test]
-fn a_page_taller_than_its_window_scrolls_and_the_d_pad_brings_its_last_in() {
-    let mut p = on(APPLICATIONS);
-    assert!(p.s.tall > VIEW.h, "Applications is taller than its window");
-    let last = Hit::Program(PROGRAMS.len() as u8 - 1);
-    assert!(
-        p.spot(last).is_none_or(|r| r.h < 92),
-        "the last row starts cut by the window"
-    );
-    for _ in 0..8 {
+fn every_program_fits_the_applications_page_whole() {
+    let p = on(APPLICATIONS);
+    assert!(p.s.tall <= VIEW.h, "{} of {}", p.s.tall, VIEW.h);
+    for k in 0..PROGRAMS.len() as u8 {
+        let r = p.spot(Hit::Program(k)).expect("on the page");
+        assert!(r.h >= 70 && r.w >= 48, "{k} is cut: {r:?}");
+        assert!(
+            r.y >= VIEW.y && r.bottom() <= VIEW.bottom(),
+            "{k} runs off: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_page_taller_than_its_window_scrolls_by_d_pad_and_pen() {
+    let page = (0..PAGES.len() as u8)
+        .find(|&k| on(k).s.tall > VIEW.h)
+        .expect("a page that scrolls");
+    let mut p = on(page);
+    for _ in 0..12 {
         key(&mut p, Key::Down);
     }
     assert!(p.s.list.offset() > 0);
     // The pen drags the page 1:1.
-    let mut p = on(APPLICATIONS);
+    let mut p = on(page);
     p.event(Event::PenDown { x: 240, y: 500 }, &ctx(0));
     p.event(Event::PenMove { x: 240, y: 440 }, &ctx(30));
     p.event(Event::PenMove { x: 240, y: 400 }, &ctx(60));
