@@ -214,9 +214,15 @@ pub fn check_mbxclk_writes(path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The files a program may name glass art in: the kit's panel and the
-/// `Ctx` look that carries the setting's art (R509).
-const GLASS_HOMES: [&str; 2] = ["apps/api/src/kit.rs", "apps/api/src/lib.rs"];
+/// The files a program may name glass art in: the kit's panel, the `Ctx`
+/// look that carries the setting's art (R509), and the sheet an app's
+/// drawing goes to the shell on (O5), which takes the look's art alone: its
+/// own test `what_isn_t_the_shell_s_is_refused` holds it to that.
+const GLASS_HOMES: [&str; 3] = [
+    "apps/api/src/kit.rs",
+    "apps/api/src/lib.rs",
+    "apps/api/src/sheet.rs",
+];
 
 /// A program (an app, a desktop, every one written later) drawing glass
 /// that isn't the setting's: a `Cmd::Panel` or a `PanelArt` of its own
@@ -647,6 +653,9 @@ mod frame;
             1
         );
         assert!(check_program_glass("apps/api/src/kit.rs", own).is_empty());
+        assert!(check_program_glass("apps/api/src/sheet.rs", own).is_empty());
+        // the sheet's alone: an app's file of the same name is still held
+        assert_eq!(check_program_glass("apps/notes/src/sheet.rs", own).len(), 1);
         assert!(check_program_glass("apps/notes/src/lib.rs", "kit::panel(f, cx, r);").is_empty());
         assert!(check_program_glass("apps/notes/src/lib.rs", "// a Cmd::Panel").is_empty());
         assert!(check_program_glass("shell/core/src/panel.rs", own).is_empty());

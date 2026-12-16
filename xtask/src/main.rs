@@ -1907,10 +1907,18 @@ fn lint() -> Result {
             violations.extend(policy::check_unsafe_policy(&c.name, c.place, &src));
         }
     }
-    // Every tracked text file: no merge-conflict markers.
+    // Every text file that is or could be committed: no merge-conflict
+    // markers. New files too (not only tracked ones): `apps/api/src/sheet.rs`
+    // passed here while it was new and failed once committed (51c450e4).
     let mut inherited = Vec::new();
     let tracked = Command::new("git")
-        .args(["ls-files", "-z"])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
         .current_dir(workspace_root())
         .output()
         .map_err(|e| format!("git ls-files: {e}"))?;
