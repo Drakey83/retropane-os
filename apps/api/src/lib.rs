@@ -44,7 +44,7 @@ pub mod turn;
 pub mod wire;
 
 pub use rp_draw::pics::{Pic, Pics};
-pub use rp_draw::{Argb, Cmd, Font, Frame, Image, LayerOp, PanelArt, Rect};
+pub use rp_draw::{Argb, Cmd, FADE_H, Font, Frame, Image, LayerOp, PanelArt, Rect};
 
 /// The screen.
 pub const W: u16 = 480;

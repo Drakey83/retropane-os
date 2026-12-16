@@ -3328,15 +3328,78 @@ mod wireless_glass {
 
 #[cfg(test)]
 mod every_list_glass {
+    use rp_draw::{Cmd, Frame, NO_CLIP};
+
+    /// The list edges of `f` a row is cut on with no fade over them (the
+    /// owner, 2026-12-16: "i want this hard line to fade out in any
+    /// situation that it is present"): what is drawn past the window by
+    /// more than a few rows of air, and, at rest, the card cut where the
+    /// window ends on its last whole row. And a list on a panel of its own,
+    /// whose edges would fade to the page behind that panel.
+    fn hard_edges(f: &Frame) -> std::vec::Vec<std::string::String> {
+        let mut bad = std::vec::Vec::new();
+        let Some((win, _)) = f.moving() else {
+            return bad;
+        };
+        let fade = |top: bool| {
+            f.cmds().any(|c| match *c {
+                Cmd::Fade { r, up, .. } => {
+                    let outer = if up {
+                        r.y == win.y
+                    } else {
+                        r.bottom() == win.bottom() || r.y == win.bottom()
+                    };
+                    up == top && outer
+                }
+                _ => false,
+            })
+        };
+        let mut at = 0;
+        let mut clip = NO_CLIP;
+        for c in f.cmds() {
+            match *c {
+                Cmd::Moving { .. } if at == 0 => at = 1,
+                Cmd::Clip { .. } | Cmd::Moving { .. } if at == 1 => break,
+                Cmd::Clip { r } => clip = r,
+                Cmd::Panel { r, .. } if at == 0 && r.intersect(&clip).intersect(&win) == win => {
+                    bad.push(std::format!("a list {win:?} on a panel {r:?}"));
+                }
+                // glass, its first rows only its rim
+                Cmd::Panel { r, cut, .. } if at == 1 => {
+                    let top = i32::from(r.y) - i32::from(cut);
+                    let shown = !r.intersect(&win).is_empty();
+                    if shown && top + 8 < i32::from(win.y) && !fade(true) {
+                        bad.push(std::format!("top edge {win:?} cuts {r:?}"));
+                    }
+                    if shown && r.bottom() > win.bottom() + 8 && !fade(false) {
+                        bad.push(std::format!("bottom edge {win:?} cuts {r:?}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        bad
+    }
+
+    /// The hard edges found in every screen as [`hard_edges`] names them,
+    /// the first of each.
+    fn note(seen: &mut std::vec::Vec<std::string::String>, name: &str, when: &str, f: &Frame) {
+        if let Some(b) = hard_edges(f).first()
+            && !seen.iter().any(|s| s.starts_with(name))
+        {
+            seen.push(std::format!("{name} {when}: {b}"));
+        }
+    }
+
     /// R702's class (kit os-0018: app lists scrolled at 8-20 fps by the 2D
     /// path; Wireless's for its gels on glass): every preview screen with
     /// a moving list keeps its glass in the 3D compose's pieces while the
     /// pen drags it.
     #[test]
     fn every_app_list_composes_while_the_pen_drags_it() {
-        use rp_draw::Frame;
         use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
         let mut bad = std::vec::Vec::new();
+        let mut hard = std::vec::Vec::new();
         let mut seen = 0;
         // (decoded once: for each screen, the two checks took 32 minutes)
         let icons = crate::emu::today_icons();
@@ -3347,6 +3410,10 @@ mod every_list_glass {
                 s.tick(1_000 + k * 20);
                 s.frame(&mut Frame::new());
             }
+            s.redraw_all();
+            let mut still = Box::new(Frame::new());
+            s.frame(&mut still);
+            note(&mut hard, m.name, "at rest", &still);
             s.input(rp_shell::Input::PenDown { x: 240, y: 520 });
             let mut failed = 0;
             let mut frames = 0;
@@ -3370,6 +3437,7 @@ mod every_list_glass {
                     continue;
                 }
                 frames += 1;
+                note(&mut hard, m.name, "dragged", &f);
                 let mut out = [Piece::default(); LITS];
                 if lit_pieces(&f, area, &mut out).is_err() {
                     if failed == 0 {
@@ -3390,6 +3458,12 @@ mod every_list_glass {
             }
         }
         assert!(seen > 20, "only {seen} screens had a moving list");
+        assert!(
+            hard.is_empty(),
+            "{} screens with a hard edge:\n{}",
+            hard.len(),
+            hard.join("\n")
+        );
         assert!(
             bad.is_empty(),
             "{} screens by the 2D path:\n{}",

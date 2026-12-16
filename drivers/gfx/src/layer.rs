@@ -369,6 +369,40 @@ impl<'a> Layer<'a> {
         }
     }
 
+    /// Every pixel of `r` (clipped) taken `share(y)` of 255 of the way to
+    /// `page(x, y)` ([`rp_draw::Cmd::Fade`]). A page that isn't opaque (no
+    /// floor: the wallpaper is another plane) leaves the pixel as much
+    /// clearer.
+    #[inline(never)]
+    pub fn fade(
+        &mut self,
+        r: Rect,
+        share: impl Fn(u32) -> u32,
+        mut page: impl FnMut(u32, u32) -> Argb,
+    ) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y..r.bottom() {
+            let a = share(y);
+            let row = self.span(r.x, y, r.w);
+            for (x, p) in (r.x..).zip(row.iter_mut()) {
+                let to = page(x, y);
+                if to >> 24 == 255 {
+                    *p = over((to & 0x00FF_FFFF) | a << 24, *p);
+                    continue;
+                }
+                // Each channel by its alpha, mixed, then straight again.
+                let (pa, ta) = ((*p >> 24) * (255 - a), (to >> 24) * a);
+                let sum = pa + ta;
+                let mut out = ((sum + 127) / 255) << 24;
+                for s in [0, 8, 16] {
+                    let c = ((*p >> s) & 0xFF) * pa + ((to >> s) & 0xFF) * ta;
+                    out |= ((c + sum / 2) / sum.max(1)) << s;
+                }
+                *p = out;
+            }
+        }
+    }
+
     /// Row `y`, columns `x..x + w` (already clipped by the caller).
     fn span(&mut self, x: u32, y: u32, w: u32) -> &mut [Argb] {
         let at = (y - self.oy) as usize * self.stride + x as usize;

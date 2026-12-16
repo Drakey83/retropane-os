@@ -38,6 +38,8 @@ pub mod op {
     /// [`PANEL`] holds, then its columns off the screen. Its own tag, so
     /// every recording made before it still plays.
     pub const PANEL_LEFT: u8 = 13;
+    /// A list's edge faded into the page (2026-12-16).
+    pub const FADE: u8 = 14;
 }
 
 /// [`LayerOp`]s' bytes.
@@ -94,6 +96,12 @@ pub fn put(f: &Frame, hide: &core::ops::Range<usize>, ids: &Ids<'_>, o: &mut dyn
                 rect(o, r);
                 o.u32(left);
                 o.u32(right);
+            }
+            Cmd::Fade { r, dim, up } => {
+                o.u8(op::FADE);
+                rect(o, r);
+                o.u32(dim);
+                o.u8(u8::from(up));
             }
             Cmd::Tint { r, color } => {
                 o.u8(op::TINT);

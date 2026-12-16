@@ -1418,6 +1418,12 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                 mix(size(r));
                 mix(color);
             }
+            Cmd::Fade { r, dim, up } => {
+                mix(15 | u32::from(up) << 8);
+                mix(rect(r));
+                mix(size(r));
+                mix(dim);
+            }
             Cmd::HGradient { r, left, right } => {
                 mix(3);
                 mix(rect(r));

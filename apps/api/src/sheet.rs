@@ -190,6 +190,7 @@ cases!(Cmd {
     9 Clip { r },
     10 Moving { r, offset },
     11 Panel { r, art, cut, left },
+    12 Fade { r, dim, up },
 } Cmd::Image { .. } | Cmd::Text { .. } => |s: &mut Sheet| s.push(&[NONE]));
 
 impl Sheet {
@@ -388,7 +389,7 @@ mod tests {
     const PIC: Pic = Pic::of_record([7, 0, 1, 2, 30, 0, 40, 0]);
 
     /// One of each command an app draws.
-    fn each() -> [Cmd; 16] {
+    fn each() -> [Cmd; 17] {
         let (color, pic, x, y) = (0x8012_3456, PIC, 5, 6);
         let show = LayerOp::Show {
             card: R,
@@ -405,6 +406,11 @@ mod tests {
             },
             Cmd::Tint { r: R, color },
             Cmd::Outline { r: R, color },
+            Cmd::Fade {
+                r: R,
+                dim: 0x5800_0000,
+                up: true,
+            },
             Cmd::Pic { x, y, pic },
             Cmd::Cover { x, y, pic, color },
             Cmd::Pic16 { x, y, pic },

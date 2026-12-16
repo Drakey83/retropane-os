@@ -560,6 +560,28 @@ impl<'a> CpuRenderer<'a> {
             Cmd::Tint { r, color } => {
                 self.layer.fill_over(rect(r).intersect(&clip), color);
             }
+            Cmd::Fade { r, dim, up } => {
+                let r = rect(r);
+                let share = |y: u32| {
+                    let k = if up { r.bottom() - 1 - y } else { y - r.y };
+                    rp_draw::fade_alpha(k as u16)
+                };
+                let stride = self.layer.bounds().w as usize;
+                let pic = self.floor_px.filter(|_| self.floor_is_pic);
+                let floor = self.floor;
+                self.layer.fade(r.intersect(&clip), share, |x, y| {
+                    let under = match floor {
+                        Some((fr, d, a, b)) if x >= fr.x && x < fr.right() => pic
+                            .and_then(|px| px.get(y as usize * stride + x as usize))
+                            .map_or_else(
+                                || Gradient::new(a, b, x - fr.x, u32::from(d.w)).step(),
+                                from565,
+                            ),
+                        _ => CLEAR,
+                    };
+                    layer::over(dim, under)
+                });
+            }
             Cmd::Outline { r, color } => {
                 let r = rect(r);
                 if r.is_empty() {

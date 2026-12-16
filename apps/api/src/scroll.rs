@@ -243,6 +243,12 @@ pub struct List {
     /// At rest with more below (R809): the screen row its window ends on,
     /// and the key under it naming what comes next.
     more: Option<(u16, crate::Rect)>,
+    /// The window's lower rows under what stands over the page (the
+    /// keyboard): the content scrolls that much further, so its last rows
+    /// come up past it.
+    under_kb: u16,
+    /// The content's length ([`List::fit`]'s).
+    content: u16,
 }
 
 /// The rows the more-below key takes under a list at rest (R809).
@@ -284,6 +290,8 @@ impl List {
             down: None,
             dragging: false,
             more: None,
+            under_kb: 0,
+            content: 0,
         }
     }
 
@@ -304,7 +312,9 @@ impl List {
         // the window as [`Self::window`] shows it (whole tiles), so the
         // list's end still scrolls fully into it
         let h = whole_tiles(crate::Rect::new(0, 0, 1, view_h)).h;
-        self.scroll.set_max(content.saturating_sub(h));
+        self.content = content;
+        self.scroll
+            .set_max(content.saturating_sub(h.saturating_sub(self.under_kb)));
     }
 
     /// Back to the top, still.
@@ -401,9 +411,14 @@ impl List {
     /// Closes the list's window ([`Self::window`]; `outer`: what it gave),
     /// its content's length told by [`Self::fit`] first. At rest with more below (R809, the
     /// owner's pick B) the window ends on the last whole row and a glass
-    /// key under it names what comes next; a tap on it moves on. While the
-    /// list moves nothing is drawn but its rows, so a drag costs what it
-    /// did.
+    /// key under it names what comes next; a tap on it moves on.
+    ///
+    /// No edge is a hard line (the owner, 2026-12-16: "it looks broken"):
+    /// where rows go on past the window they fade into the page, at its top
+    /// and its bottom, by as many rows as have gone past, so nothing pops
+    /// in as a drag starts; at rest the last row's card runs on under the
+    /// key and fades there, no words cut. Moving, the 3D core lays the
+    /// backdrop it already holds over the edge: no row drawn for it.
     #[inline(never)]
     pub fn close(
         &mut self,
@@ -413,15 +428,62 @@ impl List {
         outer: crate::Rect,
     ) {
         self.more = None;
-        let win = whole_tiles(view);
+        let whole = whole_tiles(view);
+        let shown = whole.intersect(&outer);
+        let win = shown;
+        // Under the keyboard (the page is cut at its top): those rows are
+        // still to come, from this very frame on.
+        let hid = if shown.is_empty() {
+            0
+        } else {
+            whole.bottom() - shown.bottom()
+        };
+        if hid != self.under_kb {
+            self.under_kb = hid;
+            self.fit(self.content, whole.h);
+        }
         let left = self.scroll.max() - self.offset();
+        let dim = f.dim_behind(shown);
+        let gone = |px: i32| px.clamp(0, i32::from(crate::FADE_H.min(shown.h / 4))) as u16;
+        let (over, under) = (gone(self.offset()), gone(left));
+        let top = crate::Cmd::Fade {
+            r: crate::Rect::new(shown.x, shown.y, shown.w, over),
+            dim,
+            up: true,
+        };
         if self.dragging || self.moving() || left <= END_PX || win.h < 4 * CUE_H {
             f.push(crate::Cmd::Clip { r: outer });
+            if over > 0 {
+                f.push(top);
+            }
+            if under > 0 {
+                f.push(crate::Cmd::Fade {
+                    r: crate::Rect::new(shown.x, shown.bottom() - under, shown.w, under),
+                    dim,
+                    up: false,
+                });
+            }
             return;
         }
         let (end, next) = f.list_rest(win.bottom() - CUE_H, cx.fonts.label);
+        // The glass cut there, drawn on past it and faded.
+        let mut glass = [None; 4];
+        let n = f.glass_at(end, &mut glass);
         f.trim_list(end);
         f.push(crate::Cmd::Clip { r: outer });
+        if over > 0 {
+            f.push(top);
+        }
+        if n > 0 && end < shown.bottom() {
+            let h = crate::FADE_H.min(shown.bottom() - end);
+            let r = crate::Rect::new(shown.x, end, shown.w, h);
+            f.push(crate::Cmd::Clip { r });
+            for c in glass.into_iter().flatten() {
+                f.push(c);
+            }
+            f.push(crate::Cmd::Fade { r, dim, up: false });
+            f.push(crate::Cmd::Clip { r: outer });
+        }
         let mut b = [0u8; 24];
         let n = next.map_or(0, |t| {
             let t = f.text_of(t);
@@ -456,8 +518,9 @@ impl List {
     /// the caller moves its focus ring with them (R475: every screen by
     /// the D-pad and the stylus alike).
     pub fn reveal(&mut self, r: crate::Rect, view: crate::Rect) -> i32 {
-        // the window as shown (K9: whole tiles)
-        let view = whole_tiles(view);
+        // the window as shown (K9: whole tiles; the keyboard's rows not)
+        let mut view = whole_tiles(view);
+        view.h = view.h.saturating_sub(self.under_kb);
         let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
         let (y0, y1) = (i32::from(r.y), i32::from(r.y) + i32::from(r.h));
         let bottom = self.foot(bottom, self.scroll.max() - self.offset());
@@ -480,6 +543,7 @@ impl List {
     /// tall (the D-pad's row), moving only as far as needed.
     pub fn show(&mut self, top: i32, h: i32, view_h: i32) {
         let off = self.offset();
+        let view_h = view_h - i32::from(self.under_kb);
         if top < off {
             self.scroll.set(top);
         } else if top + h > self.foot(off + view_h, self.scroll.max() - off) {
