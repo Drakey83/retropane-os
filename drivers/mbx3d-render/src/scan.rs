@@ -87,6 +87,11 @@ pub struct Schedule {
     /// Half-words (the service lives on an app's stack): a bound over
     /// 65,535 us is kept as that, lower, so still a lower bound.
     lo: [u16; KEEP],
+    /// For a steady scene ([`Self::band_steady`]): each frame's time as
+    /// best known, its fast and slow side. A late look (the loop held by
+    /// other work) brackets the time widely; the last frame's sides, kept
+    /// inside the bracket, say more than the bracket's ends do.
+    near: [(u16, u16); KEEP],
     n: usize,
     next: usize,
 }
@@ -98,6 +103,7 @@ impl Schedule {
         Self {
             us: [0; KEEP],
             lo: [0; KEEP],
+            near: [(0, 0); KEEP],
             n: 0,
             next: 0,
         }
@@ -114,11 +120,33 @@ impl Schedule {
     /// so an over-long reading can't start a frame earlier than its real
     /// speed allows. A `lo` of 0 (no look saw it running) is `hi`.
     pub fn record_bounds(&mut self, lo: u32, hi: u32) {
+        self.near[self.next] = self.nearest(lo, hi);
         self.us[self.next] = hi;
         let lo = if lo == 0 { hi } else { lo.min(hi) };
         self.lo[self.next] = u16::try_from(lo).unwrap_or(u16::MAX);
         self.next = (self.next + 1) % KEEP;
         self.n = (self.n + 1).min(KEEP);
+    }
+
+    /// The sides kept for a time seen between `lo` and `hi`. A close look
+    /// (the bracket an eighth of the time at most) is the reading itself; a
+    /// wide one keeps the last frame's sides, moved into the bracket only as
+    /// far as it proves them wrong. Rule 0: a driver's history takes each
+    /// reading as the truth, so one held loop (os-0038: a 14 ms render
+    /// read as 697 ms, the radio's switch-on) puts every frame for the next
+    /// eight on the slow path.
+    fn nearest(&self, lo: u32, hi: u32) -> (u16, u16) {
+        let cut = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+        let read = (if lo == 0 { hi } else { lo.min(hi) }, hi);
+        if self.n == 0 || (lo != 0 && hi.saturating_sub(lo) <= hi / 8) {
+            return (cut(read.0), cut(read.1));
+        }
+        let (a, b) = self.near[(self.next + KEEP - 1) % KEEP];
+        let lo = lo.min(hi);
+        (
+            cut(u32::from(a).clamp(lo, hi)),
+            cut(u32::from(b).clamp(lo, hi)),
+        )
     }
 
     /// Forgets the history (a scene change the times don't foretell).
@@ -159,16 +187,16 @@ impl Schedule {
     /// after one that outran it.
     #[must_use]
     pub fn band_steady(&self) -> Option<(u32, u32)> {
-        let (fast, slow) = self.band()?;
         if self.n < 4 {
-            return Some((fast, slow));
+            return self.band();
         }
-        let hi = *self.us[..self.n].iter().max()?;
-        let last = self.us[(self.next + KEEP - 1) % KEEP];
+        let near = &self.near[..self.n];
+        let lo = u32::from(near.iter().map(|v| v.0).min()?);
+        let hi = u32::from(near.iter().map(|v| v.1).max()?);
+        let last = u32::from(self.near[(self.next + KEEP - 1) % KEEP].1);
         Some((
-            fast,
-            last.saturating_add(last / 4)
-                .max(hi.saturating_add(hi / 10)),
+            lo / 5 * 4 + lo % 5 * 4 / 5,
+            (last + last / 4).max(hi + hi / 10),
         ))
     }
 
@@ -375,6 +403,26 @@ mod tests {
             s.record(t);
         }
         s
+    }
+
+    #[test]
+    fn a_late_look_leaves_a_steady_scenes_band_as_it_was() {
+        let mut s = Schedule::new();
+        for _ in 0..4 {
+            s.record_bounds(13_500, 14_000);
+        }
+        let was = s.band_steady();
+        // the loop away from early in the render till long after its end;
+        // not looked at once; then a look that ended just after
+        s.record_bounds(2_000, 697_258);
+        s.record_bounds(0, 47_000);
+        s.record_bounds(5_000, 20_000);
+        assert_eq!(s.band_steady(), was);
+        // what a wide look does prove still counts: slower than that
+        s.record_bounds(18_000, 60_000);
+        assert_eq!(s.band_steady().unwrap().1, 22_500);
+        // and the spike rule's band takes every reading as it did
+        assert!(s.band().unwrap().1 > 697_258);
     }
 
     #[test]
