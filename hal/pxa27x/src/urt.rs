@@ -676,3 +676,13 @@ pub fn write_allocate_sections(from: u32, to: u32) -> u32 {
 pub fn log(line: &[u8]) {
     sys::log(line);
 }
+
+/// What a program adds to a run limit's crash report (`rt`'s, whose
+/// watchdog is the kernel's: a game in user mode adds none).
+pub type LimitNote = fn(&mut dyn core::fmt::Write) -> core::fmt::Result;
+
+/// `rt`'s note: none here.
+#[must_use]
+pub const fn limit_note() -> Option<LimitNote> {
+    None
+}
