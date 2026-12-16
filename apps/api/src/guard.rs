@@ -54,6 +54,28 @@ pub fn unguarded(c: &mut Call<'_, '_, '_, '_>) -> bool {
     walled(c)
 }
 
+/// A design mock-up's page, called with no wall between: its pictures are
+/// files of the PC's, which no app on the device may draw from its own
+/// memory. Never an app's, whose tests go through [`unguarded`].
+#[cfg(not(target_os = "none"))]
+pub fn mocked(c: &mut Call<'_, '_, '_, '_>) -> bool {
+    crate::call::answer(c);
+    true
+}
+
+/// `p`'s drawing put on `f` as the device puts it there, through the wall:
+/// what an app's own tests draw its screens with, so each of them is a test
+/// of the wall.
+#[cfg(not(target_os = "none"))]
+pub fn draw_through(p: &mut (dyn Program + 'static), f: &mut Frame, cx: &Ctx<'_, '_>) {
+    let _ = walled(&mut Call {
+        p: Side::App(p),
+        op: &mut Op::Draw(f, cx),
+        out: &mut Answer::new(),
+        back: None,
+    });
+}
+
 #[cfg(not(target_os = "none"))]
 fn walled(c: &mut Call<'_, '_, '_, '_>) -> bool {
     extern crate std;
@@ -70,6 +92,10 @@ fn walled(c: &mut Call<'_, '_, '_, '_>) -> bool {
     ROOM.with_borrow_mut(|room| {
         let ok = c.through(room, own, &mut |c, _, _| {
             answer(c);
+            if let Op::Draw(f, _) | Op::StartDraw(f, _) | Op::Bars(f, ..) = &*c.op {
+                // (past its first, the clip it was given)
+                f.audit_lend(1);
+            }
             true
         });
         assert!(ok, "the wall can't take what the app left: {:?}", room.left);

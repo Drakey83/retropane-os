@@ -2175,6 +2175,58 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.submit(&cmd::blend(BLEND_DELL_TEXT));
     }
 
+    /// A list's edge faded into the page ([`Cmd::Fade`]) in `t`: the page
+    /// there copied aside and darkened to its share of each row, what is
+    /// drawn darkened to the rest, the two added. Four blits with one small
+    /// ramp picture and no pixel of the CPU's (it would read the page back
+    /// from the 2700G's memory, 4 ms an edge).
+    #[inline(never)]
+    fn fade(&mut self, dst: usize, (r, dim, up): (Rect, Argb, bool), t: Rect) {
+        if t.is_empty() || r.h > rp_draw::FADE_H {
+            return;
+        }
+        // Black, its alpha `fade_alpha` of the row: downward, then upward
+        // (which is also what is left of the other: the two add to 255).
+        // Keys ending in 3: no picture's.
+        let rows = usize::from(rp_draw::FADE_H);
+        let bytes = rows * STRIDE;
+        let mut ramp = [0; 2];
+        for (way, at) in ramp.iter_mut().enumerate() {
+            let key = way << 2 | 3;
+            let Some(a) = self.cached(key).or_else(|| {
+                let a = self.reserve(key, bytes)?;
+                for k in 0..rows {
+                    let row = if way == 0 { k } else { rows - 1 - k };
+                    let line = [rp_draw::fade_alpha(row as u16) << 24; 48];
+                    for x in (0..STRIDE).step_by(4 * line.len()) {
+                        self.mem.store(a + k * STRIDE + x, &line);
+                    }
+                }
+                self.mem.sync();
+                Some(a)
+            }) else {
+                return;
+            };
+            *at = a;
+        }
+        let Some(aside) = self.cached(11).or_else(|| self.reserve(11, bytes)) else {
+            return;
+        };
+        // (the page copied aside where a whole screen's row `r.y` would be)
+        let page = aside.wrapping_sub(usize::from(r.y) * STRIDE);
+        self.under(page, t, false);
+        self.over(page, t, dim);
+        // The rows of the ramp: from its clear end, at the inner edge.
+        let first = if up { rp_draw::FADE_H - r.h } else { 0 };
+        let sy = first + (t.y - r.y);
+        let (drawn, kept) = if up { (1, 0) } else { (0, 1) };
+        self.blend_from(page, t, (ramp[kept], STRIDE), t.x, sy);
+        self.blend_from(dst, t, (ramp[drawn], STRIDE), t.x, sy);
+        self.submit(&cmd::blend(0));
+        self.blend_from(dst, t, (aside, STRIDE), t.x, t.y - r.y);
+        self.submit(&cmd::blend(BLEND_DELL_TEXT));
+    }
+
     /// Waits for everything queued (to reuse rows or cache space).
     fn wait(&mut self) -> bool {
         if self.dropping {
@@ -2323,7 +2375,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// Today's 315 KB never stayed); if this frame's own pictures fill it,
     /// the engine is let finish and the cache starts again.
     fn upload(&mut self, key: usize, px: &[Argb]) -> Option<usize> {
-        let bytes = (px.len() * 4).next_multiple_of(16);
+        let at = self.reserve(key, px.len() * 4)?;
+        self.mem.store(at, px);
+        self.mem.sync();
+        Some(at)
+    }
+
+    /// Room for a picture of `bytes` in the image cache, kept under `key`.
+    fn reserve(&mut self, key: usize, bytes: usize) -> Option<usize> {
+        let bytes = bytes.next_multiple_of(16);
         if bytes > self.l.images.1 {
             return None;
         }
@@ -2349,8 +2409,6 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let at = self.l.images.0 + off;
         self.last.images += 1;
         self.last.image_bytes += bytes as u32;
-        self.mem.store(at, px);
-        self.mem.sync();
         let slot = self.images.iter().position(Option::is_none)?;
         self.images[slot] = Some((key, off, bytes, now));
         Some(at)
@@ -2630,6 +2688,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 Cmd::Tint { r, color } => {
                     let [a, b] = rect(r);
                     [11, a, b, color, 0]
+                }
+                Cmd::Fade { r, dim, up } => {
+                    let [a, b] = rect(r);
+                    [12, a, b, dim, u32::from(up)]
                 }
                 Cmd::Image { x, y, img } => [
                     4,
@@ -2917,6 +2979,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.row(dst, t, key, !opaque);
             }
             Cmd::Tint { r, color } => self.over(dst, r.intersect(&clip), color),
+            Cmd::Fade { r, dim, up } => self.fade(dst, (r, dim, up), r.intersect(&clip)),
             Cmd::Outline { r, color } => {
                 if r.is_empty() {
                     return;

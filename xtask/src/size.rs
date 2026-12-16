@@ -1759,6 +1759,9 @@ pub const BUDGETS: &[Budget] = &[
         // 229 -> 231 KiB, RAM 59 -> 61 KiB, on 2026-12-16 (test image, R817; Claude's call, the owner's
         // delegation 2026-11-30): the region array written by the tiles that
         // changed alone, each tile's list kept (2,400 B of RAM); 235,656 B measured.
+        // 231 KiB on 2026-12-16 (test image, R822): a list's cut edge faded
+        // (`Cmd::Fade`) on the CPU's, the 2D engine's and the 3D core's
+        // paths; 235,872 B measured.
         max_load: 231 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.

@@ -228,15 +228,28 @@ pub fn run(root: &Path) -> Result<(), String> {
     if let Ok(only) = std::env::var("RP_PREVIEW_ONLY") {
         let out = root.join("target").join("ui-preview");
         std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        // `RP_PREVIEW_SCROLL=<px>`: its list dragged up that far first, let go
+        // and still; with `RP_PREVIEW_HELD` set, the pen still down.
+        let scroll = std::env::var("RP_PREVIEW_SCROLL")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(0);
+        let held = std::env::var_os("RP_PREVIEW_HELD").is_some();
         let mut n = 0;
         for m in crate::app_mockups::mocks()
             .into_iter()
             .filter(|m| m.name.contains(&only))
         {
-            let all =
-                crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &*m.prepare);
+            let all = crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &|s| {
+                (m.prepare)(s);
+                scrolled(s, scroll, held);
+            });
             let rgb = all.first().ok_or("ui-preview: a mock-up missing")?;
-            let file = format!("{}.png", m.name);
+            let file = match (scroll, held) {
+                (0, _) => format!("{}.png", m.name),
+                (_, true) => format!("{}-held.png", m.name),
+                _ => format!("{}-scrolled.png", m.name),
+            };
             std::fs::write(out.join(&file), png_rgb(480, 640, rgb))
                 .map_err(|e| format!("{file}: {e}"))?;
             n += 1;
@@ -641,6 +654,36 @@ fn adler32(data: &[u8]) -> u32 {
         b = (b + a) % 65_521;
     }
     b << 16 | a
+}
+
+/// The list on screen dragged `px` up, the pen then still (no fling) and,
+/// unless `held`, lifted.
+fn scrolled(s: &mut rp_shell::Shell, px: u16, held: bool) {
+    if px == 0 {
+        return;
+    }
+    let frames = |s: &mut rp_shell::Shell, from: u32, n: u32| {
+        for k in 0..n {
+            s.tick(from + k * 20);
+            s.frame(&mut rp_draw::Frame::new());
+        }
+    };
+    frames(s, 1_000, 30);
+    s.input(rp_shell::Input::PenDown { x: 240, y: 470 });
+    for k in 1..=10 {
+        s.tick(2_000 + u32::from(k) * 20);
+        let y = 470 - px.min(400) * k / 10;
+        s.input(rp_shell::Input::PenMove { x: 240, y });
+        s.frame(&mut rp_draw::Frame::new());
+    }
+    frames(s, 2_300, 10);
+    if !held {
+        s.input(rp_shell::Input::PenUp {
+            x: 240,
+            y: 470 - px.min(400),
+        });
+        frames(s, 2_600, 30);
+    }
 }
 
 #[cfg(test)]

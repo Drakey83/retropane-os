@@ -68,6 +68,65 @@ fn ctx() -> Ctx<'static, 'static> {
     }
 }
 
+/// The keyboard up over a page: what it covers scrolls up past it, the
+/// edge there fades and has its key, from the first such frame; gone,
+/// the page is as before. And the edges' fades: as many rows as have
+/// gone past, none at either end of the list.
+#[test]
+fn a_list_s_edges_fade_by_what_is_past_them_and_know_the_keyboard() {
+    use rp_app::scroll::List;
+    use rp_app::{Cmd, Event, Frame, Rect};
+    let view = Rect::new(0, 100, 480, 320);
+    let cx = ctx();
+    let fades = |l: &mut List, kb: Option<u16>| {
+        let mut f = std::boxed::Box::new(Frame::new());
+        l.fit(400, view.h);
+        f.clip(kb.map(|y| Rect::new(0, 0, 480, y)));
+        let outer = l.window(&mut f, view);
+        for k in 0..8 {
+            let y = 100 + 50 * k - l.offset();
+            if y > 0 {
+                f.push(Cmd::Fill {
+                    r: Rect::new(16, y as u16, 448, 46),
+                    color: 0xFF40_5060,
+                });
+            }
+        }
+        l.close(&mut f, &cx, view, outer);
+        let (mut top, mut foot) = (0, 0);
+        for c in f.cmds() {
+            if let Cmd::Fade { r, up, .. } = *c {
+                *if up { &mut top } else { &mut foot } = r.h;
+                assert!(up && r.y == view.y || !up && r.bottom() == kb.unwrap_or(420));
+            }
+        }
+        (top, foot, l.under(kb.unwrap_or(420) - 1))
+    };
+    let mut l = List::new();
+    // a finger on it, dragging
+    l.event(Event::PenDown { x: 99, y: 300 }, view, 0);
+    l.event(Event::PenMove { x: 99, y: 320 }, view, 50);
+    l.scroll.set(0);
+    assert_eq!(fades(&mut l, None), (0, 32, false));
+    l.scroll.set(5);
+    assert_eq!(fades(&mut l, None), (5, 32, false));
+    l.scroll.set(70);
+    assert_eq!(fades(&mut l, None), (32, 10, false));
+    l.scroll.set(80);
+    assert_eq!(fades(&mut l, None), (32, 0, false));
+    // the keyboard's top at 360: 60 rows more to come, at once
+    assert_eq!(fades(&mut l, Some(360)), (32, 32, false));
+    assert_eq!(l.scroll.max(), 140);
+    l.event(Event::PenUp { x: 99, y: 320 }, view, 900);
+    l.scroll.set(80);
+    assert!(fades(&mut l, Some(360)).2, "its key over the keyboard");
+    l.scroll.set(140);
+    assert_eq!(fades(&mut l, Some(360)), (32, 0, false));
+    // gone: the list's own end again
+    fades(&mut l, None);
+    assert_eq!((l.offset(), l.scroll.max()), (80, 80));
+}
+
 /// A calculator whose tape holds 1 + 0 = 1 up to n + 0 = n.
 fn with_tape(n: usize) -> Calculator {
     let mut c = Calculator::new(Mode::Basic, 19_723);
@@ -219,7 +278,7 @@ fn the_tape_draws_its_scroll_mark_only_when_it_scrolls() {
     let cx = ctx();
     let fills = |c: &mut Calculator| {
         let mut f = Box::new(Frame::new());
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         f.cmds()
             .filter(|k| matches!(k, rp_app::Cmd::Fill { r, .. } if r.x == MARGIN + 132 && r.w == 4))
             .count()
@@ -373,7 +432,7 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
     let mut c = Calculator::new(Mode::Basic, 19_723);
     c.push(b"5x5");
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     let lines: std::vec::Vec<(u16, bool)> = f
         .cmds()
         .filter_map(|c| match *c {
@@ -401,7 +460,7 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
 fn drawn(c: &mut Calculator) -> std::vec::Vec<std::string::String> {
     use rp_app::Cmd;
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *c, &mut f, &ctx());
     let d = c.display_rect();
     f.cmds()
         .filter_map(|k| match *k {
@@ -501,7 +560,7 @@ fn settings_your_apps_opens_the_calculator_on_its_settings_page() {
     c.show_settings();
     assert_eq!(c.page, Some(menu::Pick::Settings));
     let mut f = Box::new(rp_app::Frame::new());
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     c.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(c.page, None);
 }

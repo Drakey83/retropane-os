@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 
+use rp_capture::cards;
 use rp_mbx3d_render::model::{Gpu, Mem, Shared, SimClock};
 use rp_mbx3d_render::{
     Draw, Paint, Picture, PixelFormat, Poll, Renderer, Target, Texture, UV_ONE, format,
@@ -87,6 +88,17 @@ struct Made {
     plain: [Texture; rp_ring::PAGES],
 }
 
+/// The faces the replay holds: the ring's cards and the open apps'.
+const FACES: usize = rp_ring::PAGES + cards::APPS;
+
+/// Where face `k` of a recording is among them.
+fn place(k: usize) -> Option<usize> {
+    match k.checked_sub(usize::from(cards::FACE_AT)) {
+        Some(n) => (n < cards::APPS).then_some(rp_ring::PAGES + n),
+        None => (k < rp_ring::PAGES).then_some(k),
+    }
+}
+
 /// A texture's texel at (x, y), RGB565 or ARGB4444.
 type Texel = fn(u32, u32) -> u16;
 
@@ -98,8 +110,9 @@ pub struct Ring3d {
     pool: Pool,
     made: Option<Made>,
     /// Each card's face picture, and whether it holds a face now.
-    faces: [Texture; rp_ring::PAGES],
-    has: [bool; rp_ring::PAGES],
+    /// The ring's first, then the task switcher's, an app each (R479).
+    faces: [Texture; FACES],
+    has: [bool; FACES],
     band: Texture,
     /// The open scene: its renderer, area and picture.
     scene: Option<(Renderer, [u16; 4], Picture)>,
@@ -133,7 +146,7 @@ impl Ring3d {
             pool,
             made: None,
             faces,
-            has: [false; rp_ring::PAGES],
+            has: [false; FACES],
             band,
             scene: None,
             rgb: None,
@@ -183,24 +196,23 @@ impl Ring3d {
         m
     }
 
-    /// Every face dropped ([`event::FACES_DROPPED`]).
+    /// Every face of the ring's dropped ([`event::FACES_DROPPED`]).
     pub fn drop_faces(&mut self) {
-        self.has = [false; rp_ring::PAGES];
+        self.has[..rp_ring::PAGES].fill(false);
     }
 
     /// Card `k`'s face freed ([`event::FACE_GONE`]).
     pub fn gone(&mut self, k: usize) {
-        if let Some(h) = self.has.get_mut(k) {
-            *h = false;
+        if let Some(k) = place(k) {
+            self.has[k] = false;
         }
     }
 
     /// Card `k`'s face put in from its pixels (`None`: the recording
     /// never brought them whole: the plain card).
     pub fn held(&mut self, k: usize, px: Option<&Held>) {
-        let Some(t) = self.faces.get(k).copied() else {
-            return;
-        };
+        let Some(k) = place(k) else { return };
+        let t = self.faces[k];
         match px.filter(|p| p.whole()) {
             Some(p) => {
                 let at = t.at as usize;
@@ -217,9 +229,8 @@ impl Ring3d {
     /// picture, each halved by the 3D core's write-out into its half of
     /// the face.
     pub fn take(&mut self, k: usize, from: &Shared, screen: usize) {
-        let Some(face) = self.faces.get(k).copied() else {
-            return;
-        };
+        let Some(k) = place(k) else { return };
+        let face = self.faces[k];
         let stride = (self.band.side() * 2) as usize;
         for half in 0..2u32 {
             // The rows read out first: the screen is in the replay's
@@ -416,6 +427,71 @@ impl Ring3d {
             .flatten()
             .and_then(|d| lift(d, m.halo.with_linear(true)));
         let _ = r.set(mem, rp_ring::LOOK_SLOTS, halo.as_ref());
+        self.scene_shown(r, area, pic);
+    }
+
+    /// The task switcher's cards as set ([`event::CARDS`]'s bytes, R479):
+    /// the image's quads (`shell/today`'s `cards_step`), each with the
+    /// app's picture, its plain card without one, or the focus glow.
+    pub fn cards(&mut self, d: &[u8]) {
+        let Some((&light, quads)) = d.split_first() else {
+            return;
+        };
+        let light = light == 1;
+        let m = self.made(light);
+        let Some((mut r, area, pic)) = self.scene.take() else {
+            return;
+        };
+        let _ = r.set_background(Some(rp_ring::Look::of(light).stage));
+        let mut quads = quads
+            .as_chunks::<{ cards::QUAD }>()
+            .0
+            .iter()
+            .map(cards::Quad::read);
+        for slot in 0..=rp_ring::LOOK_SLOTS {
+            let q = quads.next().map(|q| {
+                let app = usize::from(q.app.unwrap_or(0));
+                let (tex, (u, v)) = match q.app {
+                    None => (m.halo, (UV_ONE, UV_ONE)),
+                    // The window's part of its picture: 240 of 256 across,
+                    // 282 of 512 down.
+                    Some(_) if app < cards::APPS && self.has[rp_ring::PAGES + app] => (
+                        self.faces[rp_ring::PAGES + app],
+                        (UV_ONE / 256 * 240, UV_ONE / 512 * 282),
+                    ),
+                    Some(_) => (m.plain[app % rp_ring::PAGES], (UV_ONE, UV_ONE)),
+                };
+                let [l, t, r, b] = q.at.map(i32::from);
+                let at = |x, y| rp_mbx3d_render::Point { x, y };
+                let grey = u32::from(q.lit) * 0x01_0101;
+                let d = Draw {
+                    corners: [at(l, t), at(r, t), at(r, b), at(l, b)],
+                    ..Draw::rect(
+                        0,
+                        0,
+                        1,
+                        1,
+                        Paint::Projected {
+                            tex: tex.with_linear(true),
+                            uv: [(0, 0), (u, 0), (u, v), (0, v)],
+                            tints: [u32::from(q.alpha) << 24 | grey; 4],
+                            rhw: [1.0f32.to_bits(); 4],
+                        },
+                    )
+                };
+                if q.app.is_none() || q.alpha != u8::MAX {
+                    d.over()
+                } else {
+                    d
+                }
+            });
+            let _ = r.set(&mut self.mem, slot, q.as_ref());
+        }
+        self.scene_shown(r, area, pic);
+    }
+
+    /// The scene as set rendered, and its picture read ([`Self::rgb`]).
+    fn scene_shown(&mut self, mut r: Renderer, area: [u16; 4], pic: Picture) {
         let target = Target {
             picture: pic,
             x: 0,
@@ -456,6 +532,7 @@ impl Ring3d {
 
 #[cfg(test)]
 mod tests {
+    use rp_capture::cards::Quad;
     use rp_capture::player::{Item, Player};
     use rp_capture::{Recorder, Sink, Space, event};
 
@@ -537,6 +614,68 @@ mod tests {
         d.push(0x40);
         assert_eq!(face_part(&d), None);
         assert_eq!(face_part(&d[..5]), None);
+    }
+
+    /// R479: the switcher's cards drawn from a recording: each app's own
+    /// picture where its quad was set, the hindmost under the next; an app
+    /// whose picture went its plain card; a look's dropped ring faces
+    /// leave them be; and what no image wrote draws nothing.
+    #[test]
+    fn the_switcher_s_cards_are_drawn_where_they_were_set() {
+        let mut r = Ring3d::new(&rp_mbx3d_render::model::memory());
+        let face = |c: u16| Held {
+            bytes: c.to_le_bytes().repeat(FACE_BYTES / 2),
+            got: FACE_BYTES,
+        };
+        let (red, blue) = (0xF800u16, 0x001F);
+        r.held(usize::from(cards::FACE_AT) + 3, Some(&face(red)));
+        r.held(usize::from(cards::FACE_AT) + 15, Some(&face(blue)));
+        r.held(usize::from(cards::FACE_AT) + 16, Some(&face(blue)));
+        r.held(rp_ring::PAGES, Some(&face(blue)));
+        r.drop_faces();
+        r.area(Some([0, 36, 480, 560]));
+        let quad = |app, x: i16, y: i16| Quad {
+            app,
+            alpha: 255,
+            lit: 255,
+            at: [16 * x, 16 * y, 16 * (x + 200), 16 * (y + 300)],
+        };
+        let frame = |q: &[Quad]| {
+            let mut d = vec![0];
+            q.iter().for_each(|q| d.extend(q.bytes()));
+            d
+        };
+        let two = frame(&[quad(Some(3), 40, 40), quad(Some(15), 140, 100)]);
+        r.cards(&two);
+        let at = |r: &Ring3d, x: usize, y: usize| {
+            let i = (y * 480 + x) * 3;
+            <[u8; 3]>::try_from(&r.rgb().unwrap()[i..i + 3]).unwrap()
+        };
+        let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) < 12);
+        assert!(near(at(&r, 60, 60), [255, 0, 0]));
+        assert!(near(at(&r, 180, 200), [0, 0, 255]), "the next over it");
+        assert!(near(at(&r, 330, 390), [0, 0, 255]));
+        let stage = at(&r, 400, 20);
+        assert!(!near(stage, [255, 0, 0]) && !near(stage, [0, 0, 255]));
+        // half lit, half solid over the stage
+        let q = Quad {
+            alpha: 255,
+            lit: 128,
+            ..quad(Some(3), 40, 40)
+        };
+        r.cards(&frame(&[q]));
+        assert!(near(at(&r, 60, 60), [128, 0, 0]), "{:?}", at(&r, 60, 60));
+        assert_eq!(at(&r, 330, 390), stage, "the other card gone");
+        // its app closed: the plain card, as the image's
+        r.gone(usize::from(cards::FACE_AT) + 3);
+        r.cards(&frame(&[quad(Some(3), 40, 40)]));
+        let c = super::super::rgb_565(rp_ring::PAGE_COLOURS[3]);
+        assert!(near(at(&r, 60, 60), c), "{:?} {c:?}", at(&r, 60, 60));
+        // cut short, or an app there is none of: no panic
+        r.cards(&two[..9]);
+        assert_eq!(at(&r, 60, 60), stage);
+        r.cards(&frame(&[quad(Some(200), 40, 40), quad(None, 0, 0)]));
+        r.cards(&[]);
     }
 
     /// R576: the ring drawn on the 3D core's model from its 15 bytes: the

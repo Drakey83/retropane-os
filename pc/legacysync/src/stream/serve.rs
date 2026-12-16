@@ -45,7 +45,8 @@ pub const PATH: &str = "/spotify";
 
 /// Connections at once: the X51v's, and room for ones it lost that this
 /// PC hasn't noticed yet; more are dropped unread.
-const AT_ONCE: usize = 8;
+/// (One on the home network is two: its sealed end and its own.)
+const AT_ONCE: usize = 16;
 
 /// The longest request head read (a station's GET is a few hundred bytes).
 const HEAD_MAX: usize = 4096;
@@ -95,13 +96,17 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// The address of a PC with no Tailscale: the X51v finds it on the home
+/// network by its key, and never asks for the name.
+pub const HOME: &str = "http://legacysync";
+
 /// The file beside LegacySync's others the dock's relay reads the X51v's
 /// address from (`HUB`, xtask's usb.rs).
 pub const FOR_X51V: &str = "x51v-link.txt";
 
 /// The address the X51v opens its one connection at: `base` (`https://`,
-/// Tailscale's name for this PC, or `http://` on the home network) with the
-/// connection's path and `key`. Checked as the relay checks it.
+/// Tailscale's name for this PC; or [`HOME`], the home network alone) with
+/// the connection's path and `key`. Checked as the relay checks it.
 ///
 /// # Errors
 /// `base` isn't a scheme, a name and perhaps a port.
@@ -153,10 +158,20 @@ pub fn serve_one<S: Source>(
             return Err("the listener left before its request".into());
         }
         head.extend_from_slice(&buf[..n]);
+        if super::near::is_hello(&head) {
+            return super::near::run(conn, &head, key);
+        }
         if head.len() > HEAD_MAX {
             let _ = conn.write_all(b"HTTP/1.0 431 Request Header Fields Too Large\r\n\r\n");
             return Err("a request head past 4 KiB".into());
         }
+    }
+    // In the clear from this PC alone (Tailscale's end of its tunnel, and
+    // the home network's above): never over a network, where the key would be
+    // read on its way.
+    if !conn.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        let _ = conn.write_all(b"HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        return Err("a request in the clear over the network".into());
     }
     if let Ok(true) = asked(&head, key, link::PATH) {
         let at = head.windows(4).position(|w| w == b"\r\n\r\n");

@@ -48,7 +48,7 @@
 //! the device before that check.
 
 use rp_draw::changes::{content_keys, over_key};
-use rp_draw::{Cmd, Frame, NO_CLIP, Rect};
+use rp_draw::{Cmd, FADE_H, Frame, NO_CLIP, Rect};
 use rp_gfx::layer::{Layer, PlaneFormat};
 use rp_gfx::render::CpuRenderer;
 use rp_hal_api::RegisterBus;
@@ -98,9 +98,13 @@ const STILL_ROWS: u32 = 64;
 /// were the bands' second halves, R536).
 const BACK: usize = 0;
 const LIT: usize = 1;
-/// Lit pieces a frame may hold (three a panel: fifteen panels in the
+/// Lit pieces a frame may hold (three a panel: fourteen panels in the
 /// area, in the wide layout; more goes by the 2D path, [`Why::Glass`]).
-pub const LITS: usize = 45;
+pub const LITS: usize = 43;
+/// The list's top and bottom edges faded into the page ([`Cmd::Fade`]):
+/// the backdrop's own texture over the rows, its alpha on the quad's
+/// corners. No pixel is drawn or stored for them, moving or still.
+const FADES: usize = OVER - 2;
 /// The overlay (R420): what lies over the list in its area (Contacts'
 /// letter strip), one quad over its box of tiles, drawn last. Every kind
 /// allows it; the selection lists it only in the tiles it touches.
@@ -135,7 +139,7 @@ struct Layout {
 
 impl Layout {
     const NARROW: Self = Self {
-        lits: 30,
+        lits: 28,
         band_px: 16,
     };
     const WIDE: Self = Self {
@@ -169,17 +173,18 @@ impl Layout {
     }
     const fn allow(self) -> [u64; KINDS] {
         let lit = ((1u64 << self.lits) - 1) << LIT;
+        let last = 1 << OVER | 3 << FADES;
         [
-            1 << BACK | lit | 1 << self.rows() | 1 << OVER,
-            1 << BACK | lit | ((1 << self.bands()) - 1) << self.band() | 1 << OVER,
-            1 << self.solid() | 1 << OVER,
-            1 << BACK | lit | 1 << OVER,
+            1 << BACK | lit | 1 << self.rows() | last,
+            1 << BACK | lit | ((1 << self.bands()) - 1) << self.band() | last,
+            1 << self.solid() | last,
+            1 << BACK | lit | last,
         ]
     }
 }
-// Both layouts end at the overlay's slot, the last.
-const _: () = assert!(Layout::NARROW.band() + Layout::NARROW.bands() == OVER);
-const _: () = assert!(Layout::WIDE.band() + Layout::WIDE.bands() == OVER);
+// Both layouts end at the fades' slots, the overlay's after them the last.
+const _: () = assert!(Layout::NARROW.band() + Layout::NARROW.bands() == FADES);
+const _: () = assert!(Layout::WIDE.band() + Layout::WIDE.bands() == FADES);
 /// The ring, the backdrop, its lit copy and the overlay (1 MiB, 512 KiB,
 /// 512 KiB and 1 MiB of the 2700G's pool; the lit copy only while a list
 /// has Aero glass, the overlay only while it has one).
@@ -335,6 +340,8 @@ impl Stats {
 pub(crate) struct State {
     pub(crate) client: Option<ClientId>,
     ring: Option<Handle>,
+    /// The list's edges as last faded ([`Frame::fades`]).
+    fades: [Option<(Rect, u32)>; 2],
     /// The backdrop's block, and the floor picture (place, generation)
     /// and area it was copied from.
     back: Option<(Handle, (usize, u32), Rect)>,
@@ -395,6 +402,7 @@ impl State {
         check_row: 0,
         layout: Layout::NARROW,
         placed: None,
+        fades: [None; 2],
         inflight: None,
         staged: None,
         wake: None,
@@ -1026,6 +1034,37 @@ fn moved(mut d: Draw, x: i32, y: i32) -> Draw {
     d
 }
 
+/// The fade over `r` of the list in `area` ([`Cmd::Fade`], `up` its top
+/// edge's), the part of it in there: the backdrop `back`, darkened as the
+/// page's black glass `dim` does, its alpha by the row
+/// ([`rp_draw::fade_alpha`] at the rows' middles).
+fn fade(area: Rect, back: Texture, r: Rect, dim: u32, up: bool) -> Draw {
+    let t = UV_ONE / RING as i32;
+    let c = r.intersect(&area);
+    let (x0, y0) = (i32::from(c.x - area.x), i32::from(c.y - area.y));
+    let (x1, y1) = (x0 + i32::from(c.w), y0 + i32::from(c.h));
+    let (v0, v1) = (back_v(area) + y0 * t, back_v(area) + y1 * t);
+    let lit = (255 - (dim >> 24)) * 0x0001_0101;
+    let at = |y: u16| {
+        let k = if up { r.bottom() - y } else { y - r.y };
+        lit | (u32::from(k.min(FADE_H)) * 255 / u32::from(FADE_H)) << 24
+    };
+    let (top, foot) = (at(c.y), at(c.bottom()));
+    Draw::rect(
+        x0,
+        y0,
+        i32::from(c.w),
+        i32::from(c.h),
+        Paint::Projected {
+            tex: back,
+            uv: [(x0 * t, v0), (x1 * t, v0), (x1 * t, v1), (x0 * t, v1)],
+            tints: [top, top, foot, foot],
+            rhw: [1f32.to_bits(); 4],
+        },
+    )
+    .over()
+}
+
 /// The backdrop texture's V at `area`'s top: the screen's row `y` is at
 /// its row `y mod 512`, wrapped as the ring's are.
 fn back_v(area: Rect) -> i32 {
@@ -1201,6 +1240,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         let pieces = &pieces[..n];
         let front = self.two_d.front();
+        let fades = frame.fades(area);
         let pics = self.two_d.pics();
         let rows_n = area.h / 16;
         let t = self.three_d.as_deref_mut().ok_or("no 3D")?;
@@ -1257,6 +1297,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         };
                         let mut want = over_px(w[j * MAX_W + x], px565(mem, under, x, y));
                         let (rx, ry) = ((8 * tx + i) as u16, (y - usize::from(area.y)) as u16);
+                        // Its edges faded into the page, under the overlay.
+                        for (k, &(r, dim)) in fades
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(k, f)| f.as_ref().map(|f| (k, f)))
+                        {
+                            if r.contains_point(x as u16, y as u16) {
+                                let y = y as u16;
+                                let row = if k == 0 { r.bottom() - 1 - y } else { y - r.y };
+                                let page = over_px(dim, px565(mem, floor, x, usize::from(y)));
+                                want = over_px(page | rp_draw::fade_alpha(row) << 24, want);
+                            }
+                        }
                         if let Some((tex, b)) = over
                             && b.contains_point(rx, ry)
                         {
@@ -2337,7 +2390,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // are the same in all else; the rest but the overlay stand still.
         let moves = rows..band + (8 * cols).div_ceil(bp) as usize;
         let now = (area, ring, back, layout);
+        let fades = frame.fades(area);
         let same = t.compose.placed.take() == Some(now)
+            && t.compose.fades == fades
             && s.r.slide(mem, moves, (v0, v0 + i32::from(h) * texel));
         for slot in if same { OVER..=OVER } else { 0..=OVER } {
             let c = slot.wrapping_sub(band) as u32;
@@ -2345,6 +2400,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 BACK => Some(layer(w, h, back, wide, back_v(area))),
                 _ if slot == rows => Some(layer(w, h, ring, wide, v0).over()),
                 _ if slot == solid => Some(layer(w, h, ring, wide, v0)),
+                _ if (FADES..OVER).contains(&slot) => {
+                    fades[slot - FADES].map(|(r, dim)| fade(area, back, r, dim, slot == FADES))
+                }
                 // The overlay over its box, texel for pixel (R420).
                 OVER => over.tex.map(|(tex, b)| {
                     let (x0, y0) = (i32::from(b.x), i32::from(b.y));
@@ -2398,6 +2456,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 .take(usize::from(b.h / 16))
             {
                 *row &= !cols_mask;
+            }
+        }
+        // A fade that came, went or grew: its tiles again.
+        let was = core::mem::replace(&mut st.fades, fades);
+        for (a, b) in was.iter().zip(&fades).filter(|(a, b)| a != b) {
+            for (r, _) in [a, b].into_iter().flatten() {
+                let r = r.intersect(&area);
+                let (x, y) = (i32::from(r.x) - ax, i32::from(r.y) - ay);
+                s.r.invalidate(x, y, i32::from(r.w), i32::from(r.h));
             }
         }
         if let Some(r) = over.redo {

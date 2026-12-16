@@ -211,6 +211,30 @@ fn the_newest_connection_has_the_sound() {
     assert!(new.next(Kind::Sound).is_some());
 }
 
+/// Gone for good while it had the sound: the player is paused; back in
+/// time, or gone with the sound off, it isn't.
+#[test]
+fn the_player_pauses_when_the_x51v_stays_gone() {
+    let (l, port) = listener();
+    static HUB: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &HUB, || Ok(Tone(0))));
+    let paused = || HUB.0.load(Ordering::SeqCst);
+    drop(Far::open(port, "1 page l=songs\n"));
+    let mut a = Far::open(port, "1 sound 1\n");
+    assert!(a.next(Kind::Sound).is_some());
+    drop(a);
+    let mut b = Far::open(port, "1 sound 1\n");
+    assert!(b.next(Kind::Sound).is_some());
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(paused(), 0, "it came back");
+    drop(b);
+    let t = std::time::Instant::now();
+    while paused() == 0 && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(paused(), 1);
+}
+
 #[test]
 fn the_link_needs_the_key() {
     let (l, port) = listener();
@@ -290,4 +314,70 @@ fn a_wrong_key_is_refused_before_any_sound_is_captured() {
         !OPENED.load(Ordering::SeqCst),
         "the capture started for a refused listener"
     );
+}
+
+/// The home network's way: the call answered with proof, the same server
+/// behind the sealed connection, and a stranger or a connection played again
+/// gets nothing.
+#[test]
+fn the_x51v_on_the_home_network_is_answered_and_served_sealed() {
+    use crate::stream::near as own;
+    use rp_hublink::near;
+    let (sock, me) = (
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+    );
+    let at = sock.local_addr().unwrap();
+    std::thread::spawn(move || own::answer_calls(&sock, KEY, 4321));
+    me.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    me.send_to(b"who is there?", at).unwrap();
+    me.send_to(&near::call(&[5; 16]), at).unwrap();
+    let mut b = [0u8; 64];
+    let n = me.recv(&mut b).unwrap();
+    assert_eq!(
+        near::answered(KEY.as_bytes(), &[5; 16], &b[..n]),
+        Some(4321)
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = serve(&listener, KEY, (48_000, 2, 128), &NONE, || {
+            Err::<Tone, _>("no sound here".into())
+        });
+    });
+    let open = |key: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.write_all(&near::hello(&[6; 16])).unwrap();
+        let mut pc = [0u8; 16];
+        c.read_exact(&mut pc).unwrap();
+        (near::ways(key.as_bytes(), &[6; 16], &pc), c)
+    };
+    let sealed = |up: &mut near::Way, what: &[u8]| {
+        let mut f = [&[0, 0][..], what, &[0; 16]].concat();
+        assert_eq!(up.seal(&mut f, what.len()), f.len());
+        f
+    };
+    let ask = format!("GET /link?k={KEY} HTTP/1.0\r\n\r\n1 page l=songs\n");
+    let ((mut up, mut down), mut c) = open(KEY);
+    let first = sealed(&mut up, ask.as_bytes());
+    c.write_all(&first).unwrap();
+    let mut said = Vec::new();
+    while !said.windows(7).any(|w| w == b"l=songs") {
+        let mut f = [0u8; near::FRAME + near::OVER];
+        c.read_exact(&mut f[..2]).unwrap();
+        let n = near::length([f[0], f[1]]).unwrap();
+        c.read_exact(&mut f[2..2 + n]).unwrap();
+        assert!(down.open(&mut f[..2 + n]));
+        said.extend_from_slice(&f[2..n - 14]);
+    }
+    assert!(said.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    // another key, and the same bytes again
+    for bytes in [None, Some(first)] {
+        let ((mut up, _), mut c) = open("another");
+        let f = bytes.unwrap_or_else(|| sealed(&mut up, ask.as_bytes()));
+        c.write_all(&f).unwrap();
+        assert!(!matches!(c.read(&mut [0; 10]), Ok(1..)));
+    }
 }

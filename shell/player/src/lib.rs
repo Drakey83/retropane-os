@@ -28,6 +28,7 @@ pub mod cardread;
 pub mod engine;
 pub mod hub;
 pub mod music;
+pub mod near;
 pub mod queue;
 pub mod songcache;
 pub mod speaker;

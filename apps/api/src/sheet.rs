@@ -176,8 +176,10 @@ cases!(LayerOp {
 /// A run of text's number: its bytes follow ([`Sheet::note`]).
 const TEXT: u8 = 0;
 
-// (an image of its own no app has: one would be refused, and the host's
-// tests of every screen say so)
+// (an image of an app's own is refused: its pixels would be read with the
+// OS's rights where the app says. A picture goes in the store. Every app's
+// own tests draw through here, `guard::draw_through`: Music's looking glass
+// was one, and closed it on the X51v at its tabs, 2026-12-16)
 cases!(Cmd {
     1 Fill { r, color },
     2 HGradient { r, left, right },
@@ -190,6 +192,7 @@ cases!(Cmd {
     9 Clip { r },
     10 Moving { r, offset },
     11 Panel { r, art, cut, left },
+    12 Fade { r, dim, up },
 } Cmd::Image { .. } | Cmd::Text { .. } => |s: &mut Sheet| s.push(&[NONE]));
 
 impl Sheet {
@@ -398,7 +401,7 @@ mod tests {
     const PIC: Pic = Pic::of_record([7, 0, 1, 2, 30, 0, 40, 0]);
 
     /// One of each command an app draws.
-    fn each() -> [Cmd; 16] {
+    fn each() -> [Cmd; 17] {
         let (color, pic, x, y) = (0x8012_3456, PIC, 5, 6);
         let show = LayerOp::Show {
             card: R,
@@ -415,6 +418,11 @@ mod tests {
             },
             Cmd::Tint { r: R, color },
             Cmd::Outline { r: R, color },
+            Cmd::Fade {
+                r: R,
+                dim: 0x5800_0000,
+                up: true,
+            },
             Cmd::Pic { x, y, pic },
             Cmd::Cover { x, y, pic, color },
             Cmd::Pic16 { x, y, pic },

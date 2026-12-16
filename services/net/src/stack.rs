@@ -24,6 +24,13 @@ pub const ARP_RETRY_MS: u64 = 1_000;
 pub const DNS_RETRY_MS: u64 = 1_000;
 /// Tries per name server before the next (or giving up).
 pub const DNS_TRIES: u8 = 3;
+/// A call to the whole network sent again after this (ms), and how often.
+pub const CALL_RETRY_MS: u64 = 150;
+/// Times a call goes out (broadcasts aren't acknowledged past the access
+/// point).
+pub const CALL_TRIES: u8 = 3;
+/// The longest call, and the longest answer kept.
+pub const CALL_MAX: usize = 48;
 /// The longest echo answered (the data of a 1500-byte packet).
 const ECHO_MAX: usize = 1500;
 
@@ -66,6 +73,18 @@ struct Query {
     at: Option<u64>,
 }
 
+/// A call to the whole network under way, and an answer to it.
+struct Call {
+    msg: [u8; CALL_MAX],
+    len: usize,
+    /// Our port, and the port called.
+    port: u16,
+    to: u16,
+    tries: u8,
+    at: Option<u64>,
+    heard: Option<(Ip, [u8; CALL_MAX], usize)>,
+}
+
 /// One interface's sockets: `N` TCP connections, each with `TX` bytes to
 /// send and `RX` received.
 pub struct Stack<const N: usize, const TX: usize, const RX: usize> {
@@ -77,6 +96,7 @@ pub struct Stack<const N: usize, const TX: usize, const RX: usize> {
     socks: [Option<Tcp<TX, RX>>; N],
     query: Option<Query>,
     resolved: Option<Result<Ip, Error>>,
+    call: Option<Call>,
     /// An echo answer waiting: to whom and its length; the packet in
     /// `echo_buf` (built there, never on the stack: the X51v's run
     /// measured it, 2026-12-09).
@@ -102,6 +122,7 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
             socks: [const { None }; N],
             query: None,
             resolved: None,
+            call: None,
             echo: None,
             echo_buf: [0; ECHO_MAX],
             // 0, a valid first ID (RFC 6864), keeps the whole stack zero
@@ -133,6 +154,7 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
                 *s = None;
             }
             self.query = None;
+            self.call = None;
             self.echo = None;
         }
         self.lease = lease;
@@ -186,6 +208,35 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         });
         self.resolved = None;
         Ok(())
+    }
+
+    /// Calls `msg` (at most [`CALL_MAX`]) to `to` on every machine of the
+    /// network, from our `port` (random); one call at a time, until
+    /// [`Stack::hush`]. Whoever answers is heard by [`Stack::heard`], and it
+    /// is the caller's to check who that is.
+    pub fn call(&mut self, msg: &[u8], port: u16, to: u16) {
+        let len = msg.len().min(CALL_MAX);
+        let mut m = [0; CALL_MAX];
+        m[..len].copy_from_slice(&msg[..len]);
+        self.call = Some(Call {
+            msg: m,
+            len,
+            port,
+            to,
+            tries: 0,
+            at: None,
+            heard: None,
+        });
+    }
+
+    /// An answer to the call, once: from whom, its bytes and how many.
+    pub fn heard(&mut self) -> Option<(Ip, [u8; CALL_MAX], usize)> {
+        self.call.as_mut()?.heard.take()
+    }
+
+    /// The call over: later answers are nobody's.
+    pub fn hush(&mut self) {
+        self.call = None;
     }
 
     /// The lookup's answer, once (`None`: none yet).
@@ -243,6 +294,16 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
                     self.stats.dropped += 1;
                     return;
                 };
+                if let Some(c) = self.call.as_mut()
+                    && (sport, dport) == (c.to, c.port)
+                    && !broadcast
+                    && msg.len() <= CALL_MAX
+                {
+                    let mut m = [0; CALL_MAX];
+                    m[..msg.len()].copy_from_slice(msg);
+                    c.heard = Some((p.src, m, msg.len()));
+                    return;
+                }
                 let Some(q) = self.query.as_ref() else {
                     self.stats.dropped += 1;
                     return;
@@ -326,6 +387,18 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         if let Some(r) = self.dns_poll(&l, now, out) {
             return Some(r);
         }
+        if let Some(c) = self.call.as_mut()
+            && c.tries < CALL_TRIES
+            && c.at
+                .is_none_or(|at| now.saturating_sub(at) >= CALL_RETRY_MS)
+        {
+            (c.tries, c.at) = (c.tries + 1, Some(now));
+            self.id = self.id.wrapping_add(1);
+            let ends = ((l.addr, c.port), ([255; 4], c.to));
+            if let Some(n) = ip::udp(out, ends.0, ends.1, self.id, &c.msg[..c.len]) {
+                return Some(([0xFF; 6], ethertype::IPV4, n));
+            }
+        }
         // the connections whose hop is known
         for k in 0..N {
             let Some(s) = self.socks[k].as_ref() else {
@@ -388,6 +461,11 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         let mut at = |v: u64| t = Some(t.map_or(v, |x| x.min(v)));
         if let Some(q) = &self.query {
             at(q.at.map_or(0, |a| a + DNS_RETRY_MS));
+        }
+        if let Some(c) = &self.call
+            && c.tries < CALL_TRIES
+        {
+            at(c.at.map_or(0, |a| a + CALL_RETRY_MS));
         }
         if let Some((_, a)) = self.asked {
             at(a + ARP_RETRY_MS);

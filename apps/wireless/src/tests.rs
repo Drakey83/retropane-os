@@ -72,7 +72,7 @@ fn ctx() -> Ctx<'static, 'static> {
 
 fn draw(w: &mut Wireless) {
     let mut f = Box::new(Frame::new());
-    w.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *w, &mut f, &ctx());
 }
 
 /// Whether a draw says `words` as one text, the list scrolled to its foot
@@ -82,7 +82,7 @@ fn shows(w: &mut Wireless, words: &[u8]) -> bool {
     w.start_at(30_000);
     draw(w);
     let mut f = Box::new(Frame::new());
-    w.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *w, &mut f, &ctx());
     f.cmds()
         .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
 }
@@ -1828,7 +1828,7 @@ fn an_address_set_by_hand_needs_an_address_and_mask_and_not_the_subnets_ends() {
 fn a_switch_pressed_says_the_radio_is_turning_on_until_it_is() {
     let says = |w: &mut Wireless, words: &[u8]| {
         let mut f = Box::new(Frame::new());
-        w.draw(&mut f, &ctx());
+        rp_app::guard::draw_through(&mut *w, &mut f, &ctx());
         f.cmds()
             .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
     };
@@ -1855,7 +1855,7 @@ fn a_switch_pressed_says_the_radio_is_turning_on_until_it_is() {
 fn find_says_it_is_looking_and_then_what_it_found() {
     let says = |w: &mut Wireless, words: &[u8]| {
         let mut f = Box::new(Frame::new());
-        w.draw(&mut f, &ctx());
+        rp_app::guard::draw_through(&mut *w, &mut f, &ctx());
         f.cmds()
             .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text).starts_with(words)))
     };
@@ -1965,7 +1965,7 @@ fn no_bluetooth_words_run_under_a_key_or_past_their_card_at_any_scroll() {
         for scroll in (0..700).step_by(10) {
             w.list.scroll.set(scroll);
             let mut f = Box::new(Frame::new());
-            w.draw(&mut f, &ctx());
+            rp_app::guard::draw_through(&mut w, &mut f, &ctx());
             if let Some((ink, key, t)) = kit::covered_text(&f) {
                 panic!(
                     "state {state}, scroll {scroll}: {:?} at {ink:?} under a key at {key:?}",
@@ -1986,7 +1986,7 @@ fn no_bluetooth_words_run_under_a_key_or_past_their_card_at_any_scroll() {
             for scroll in (0..700).step_by(40) {
                 w.list.scroll.set(scroll);
                 let mut f = Box::new(Frame::new());
-                w.draw(&mut f, &ctx());
+                rp_app::guard::draw_through(&mut w, &mut f, &ctx());
                 for c in f.cmds() {
                     if let Cmd::Text { text, .. } = *c {
                         seen.push(f.text_of(text).to_vec());

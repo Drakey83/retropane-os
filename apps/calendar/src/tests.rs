@@ -81,7 +81,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
 
 fn draw(c: &mut Calendar, cx: &Ctx) {
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, cx);
+    rp_app::guard::draw_through(&mut *c, &mut f, cx);
 }
 
 /// A motion's frames drawn to its landing (the shell's ticks), then the
@@ -1505,7 +1505,7 @@ fn zooms_run_their_frames_and_land_on_the_view() {
     let op = |c: &mut Calendar| {
         let mut f = Box::new(Frame::new());
         f.clip(Some(rp_app::CONTENT));
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         assert!(!f.overflowed(), "a zoom frame fits the frame");
         assert_eq!(f.clip_now(), rp_app::CONTENT, "the window's clip kept");
         assert!(
@@ -1652,7 +1652,7 @@ fn a_sliding_strip_draws_nothing_off_screen_and_nothing_wrong() {
         let window = Rect::new(0, 36, W, 564);
         let mut f = Box::new(Frame::new());
         f.clip(Some(window));
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut c, &mut f, &cx);
         assert_eq!(f.clip_now(), window, "{dx}: the window's clip put back");
         let mut clipped = false;
         for m in f.cmds() {
@@ -1761,7 +1761,7 @@ fn the_24_hour_clock_reaches_every_time_calendar_writes() {
     };
     let texts = |c: &mut Calendar| {
         let mut f = Box::new(Frame::new());
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         f.cmds()
             .filter_map(|c| match *c {
                 rp_app::Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
@@ -1805,7 +1805,7 @@ fn the_week_chip_and_hour_labels_follow_the_region_and_clock() {
     let pim = store();
     let texts = |c: &mut Calendar, cx: &Ctx| {
         let mut f = Box::new(Frame::new());
-        c.draw(&mut f, cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, cx);
         f.cmds()
             .filter_map(|x| match *x {
                 rp_app::Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
@@ -2277,7 +2277,7 @@ fn month_and_week_unfold_into_one_another() {
     let frame = |c: &mut Calendar| {
         let mut f = Box::new(Frame::new());
         f.clip(Some(rp_app::CONTENT));
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         assert!(!f.overflowed(), "an unfolding frame fits the frame");
         assert_eq!(f.clip_now(), rp_app::CONTENT, "the window's clip kept");
         assert!(
@@ -2446,7 +2446,7 @@ fn the_agenda_s_rows_keep_their_keys_as_the_list_moves() {
     c.show(View::Agenda);
     let keys = |c: &mut Calendar| {
         let mut f = Box::new(Frame::new());
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         let mut out = vec![0u32; 2 * 900];
         let (_, off) = rp_draw::changes::content_keys(&f, 0, &mut out).expect("a moving list");
         (out, off)

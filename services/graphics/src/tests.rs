@@ -3863,6 +3863,108 @@ mod moving {
         (f, panels)
     }
 
+    /// The owner, 2026-12-16 ("i want this hard line to fade out in any
+    /// situation that it is present"): a list's cut edges faded into the
+    /// page, growing from nothing as it scrolls, are the same picture by
+    /// the 3D core, the 2D engine and the CPU; the page itself at the outer
+    /// row, the list untouched at the inner; and a fade that goes leaves
+    /// nothing behind it. Over the page's black glass too.
+    #[test]
+    fn a_list_s_faded_edges_are_one_picture_by_every_path() {
+        let back = backdrop();
+        for dim in [0u32, 0x5800_0000] {
+            let faded = |offset: i32, over: u16, under: u16| {
+                let mut f = glass_list(offset, 58, 66).0;
+                if dim != 0 {
+                    f = Frame::new();
+                    f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+                    f.set_floor_picture(true);
+                    f.damage(Rect::new(0, 0, 480, 640));
+                    f.push(Cmd::Fill {
+                        r: Rect::new(0, 60, 480, 580),
+                        color: dim,
+                    });
+                    for c in glass_list(offset, 58, 66).0.cmds() {
+                        if !matches!(c, Cmd::Text { .. }) {
+                            f.push(*c);
+                        }
+                    }
+                }
+                assert_eq!(f.dim_behind(WIN), dim);
+                for (h, up) in [(over, true), (under, false)] {
+                    if h > 0 {
+                        let y = if up { WIN.y } else { WIN.bottom() - h };
+                        let r = Rect::new(WIN.x, y, WIN.w, h);
+                        f.push(Cmd::Fade { r, dim, up });
+                    }
+                }
+                f
+            };
+            let mut r = rig_glass(&back, true);
+            let mut two = rig_glass(&back, true);
+            for (n, (offset, over, under)) in [
+                (0, 0, 32),
+                (5, 5, 32),
+                (90, 32, 32),
+                (91, 32, 7),
+                (92, 32, 0),
+                (0, 0, 32),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut f = faded(offset, over, under);
+                assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+                let st = r.g.compose_stats().unwrap();
+                assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "{n}: {st:?}");
+                two.frame(&faded(offset, over, under));
+                let cpu = reference(&faded(offset, over, under), &back);
+                let (mut worst, mut edge) = ([0u32; 2], [0u32; 2]);
+                for y in usize::from(WIN.y)..usize::from(WIN.bottom()) {
+                    let d_top = (y - usize::from(WIN.y)) as u16;
+                    let d_foot = (usize::from(WIN.bottom()) - 1 - y) as u16;
+                    if d_top >= over && d_foot >= under {
+                        continue;
+                    }
+                    for x in 30..450usize {
+                        let a = r.on_screen(x as u32, y as u32);
+                        let b = two.on_screen(x as u32, y as u32);
+                        for (k, (p, q)) in [(a, b), (b, cpu[y * 480 + x])].into_iter().enumerate() {
+                            for s in [0, 8, 16] {
+                                let d = ((p >> s) & 0xFF).abs_diff((q >> s) & 0xFF);
+                                worst[k] = worst[k].max(d);
+                            }
+                        }
+                        // the outermost whole row: the page's own pixel
+                        if (over == 32 && d_top == 0) || (under == 32 && d_foot == 0) {
+                            let page = m2::widen(back[y * 480 + x]);
+                            let keep = 255 - (dim >> 24);
+                            for (k, p) in [a, b].into_iter().enumerate() {
+                                for s in [0, 8, 16] {
+                                    let want = ((page >> s) & 0xFF) * keep / 255;
+                                    edge[k] = edge[k].max(((p >> s) & 0xFF).abs_diff(want));
+                                }
+                            }
+                        }
+                    }
+                }
+                std::println!("dim {dim:08x} frame {n}: 3D-2D, 2D-CPU {worst:?}; edge {edge:?}");
+                assert!(
+                    worst.iter().all(|&w| w <= 20),
+                    "dim {dim:08x} frame {n}: {worst:?}"
+                );
+                assert!(
+                    edge.iter().all(|&w| w <= 14),
+                    "dim {dim:08x} frame {n}: {edge:?}"
+                );
+                for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                    let c = r.g.check_compose(&f).expect("checked");
+                    assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
+                }
+            }
+        }
+    }
+
     /// Settings' Wallpaper page (run os-0012: 72 of its frames drawn by the
     /// CPU, `Floor`): a list of Aero panels with no floor, the wallpaper
     /// itself behind it and its frost under the glass, composed by the 3D

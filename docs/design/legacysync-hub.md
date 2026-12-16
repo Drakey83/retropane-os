@@ -120,7 +120,7 @@ without the X51v's key.
 | Step | What | Waits on |
 |---|---|---|
 | H1 | The hub's link as one session with channels (today's `RPNET` lines become one channel of it), over USB first | ADR-0028 L5's partnership (the device's random number source, its line in ADR-0028) |
-| H2 | The same session over Wi-Fi at home (LegacySync found on the LAN by name, the X51v's yes once) | H1 |
+| H2 | The same session over Wi-Fi at home: built for Spotify's link 2026-12-16 (LegacySync found by a call only the dock's key can answer, sealed both ways; spotify.md "The home network"), the rest of the hub to follow on it | H1 |
 | H3 | Spotify through the hub: Soloist started by LegacySync, its sound captured per process and streamed (AAC, SBC fallback) through the Tailscale tunnel to the X51v's receive path, browsing through the Web API | H1, R786 step 3 (the receive path) |
 | H4 | Away from home: Tailscale Funnel to LegacySync's port, TLS on the X51v | R642 (TLS), H2 |
 | H5 | The browser's helper, Assist then Bridge | the browser's Tier 1 (Phase 8's NetSurf port) |

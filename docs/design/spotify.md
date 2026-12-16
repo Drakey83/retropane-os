@@ -2,8 +2,9 @@
 
 The owner, 2026-12-14: Spotify on the X51v from his Premium account.
 What is built: Spotify's official Soloist player runs on his PC, started
-and managed by LegacySync; LegacySync streams Soloist's sound through the
-Tailscale tunnel to the X51v, at home and away, where it plays in the core
+and managed by LegacySync; LegacySync streams Soloist's sound to the X51v,
+straight over the home network when both are on it and through Tailscale
+away (the owner, 2026-12-16), where it plays in the core
 Music app with Spotify's library (playlists, albums, liked songs, search)
 in Music's pages through the Web API (the hub's step H3 in
 [legacysync-hub.md](legacysync-hub.md)). Out of scope by the owner's
@@ -71,9 +72,12 @@ end.
   once in the PC's browser; never on the X51v, never in the repo): the
   library's playlists, albums, liked songs, recently played and search,
   each item with its URI for Soloist to play.
-- **The tunnel:** the stream and the control go through Tailscale, at home
-  and away alike (the owner: "Its only going to steam though a tailscale
-  tunnel, not through bt"): Tailscale's Funnel to LegacySync's one port
+- **At home, no tunnel** (the owner, 2026-12-16: "have local play, not
+  needing the tailscale, if your computer and the pda are on the same local
+  network"; "The home network" below).
+- **Away, the tunnel:** the stream and the control go through Tailscale
+  (2026-12-14, then for home too: "Its only going to steam though a
+  tailscale tunnel, not through bt"): Tailscale's Funnel to LegacySync's one port
   (legacysync-hub.md's way A), TLS on the X51v (R642), LegacySync's own
   partnership-keyed session inside it.
 - **On the X51v:** Spotify is a source in the core Music app (the owner,
@@ -128,7 +132,7 @@ end.
 
 ## Device tests (each with its measurement)
 
-1. Ten minutes on the owner's home Wi-Fi through Tailscale at 5% volume:
+1. Ten minutes on the owner's home Wi-Fi, straight to the PC, at 5% volume:
    underruns, lost packets, the depth's range, the clocks' drift in ppm,
    AAC decode CPU %.
 2. The same on a phone hotspot: the bit rates chosen, underruns.
@@ -151,10 +155,9 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   listener's plain HTTP stream of ADTS frames, keyed with a 128-bit key
   the PC made. `legacysync spotify` runs it and prints the address. On
   the X51v, Music's Open URL plays it as a station, the address kept in
-  its history, so it is typed once. The route is the Tailscale tunnel
-  (the owner's rule); until K12b the station path refuses `https://`, so
-  the PC's LAN address is only the development check of the stream
-  itself, not the way it is listened to.
+  its history, so it is typed once. Since 2026-12-16 it answers requests in
+  the clear from the PC itself only; the X51v comes by the home network's
+  sealed link or Tailscale's (below).
 - **K12b, next:** TLS in the station path (rustls, R642's yes), so the
   Tailscale Funnel address (HTTPS) plays away from home.
 - **K12c, the PC's half built (host-tested against stand-ins, not yet
@@ -197,6 +200,36 @@ both ends; the PC's end `stream::link`, `GET /link?k=<key>`):
   (`--tls-terminated-tcp`): an HTTP proxy would hold back the asks, which
   come up after the request.
 
+## The home network
+
+`lib/hublink/src/near.rs`, the same code at both ends (2026-12-16;
+host-tested, not yet run on the X51v).
+
+1. **Found.** The X51v calls out to the network (a 48-byte UDP broadcast to
+   port 8443, three times in half a second) with a fresh number. LegacySync
+   answers with its port and an HMAC of both under the key the dock handed
+   over. No address is kept, so the router may give the PC another any day.
+   A cast app finds its receiver by multicast DNS, which tells everyone on
+   the network what it is; ours is silent to anyone else.
+2. **Proven and sealed.** The X51v connects and says a fresh number, the PC
+   says its own, and both work out a key for each direction from the dock's
+   key and the two (HMAC-SHA256). Every frame after is ChaCha20-Poly1305.
+   TLS's curve sums take the X51v about a second; this is four HMACs. The
+   dock's key never crosses the network, a recorded connection played again
+   opens nothing, and a machine passing the bytes along reads nothing.
+3. **Away.** No answer in half a second, or one that breaks off as it opens,
+   and the X51v goes by the address it has: Tailscale's, over TLS. It looks
+   at home first each time it connects, and again when Wi-Fi joins another
+   network.
+
+With no Tailscale at all, `legacysync spotify` alone is enough: the dock
+hands over `http://legacysync/link?k=<key>`, a name never looked up, for the
+home network only. An address with a key is never asked for in the clear,
+and LegacySync refuses a request in the clear that didn't come from the PC
+itself (Tailscale's end of its tunnel). Windows Firewall asks once whether
+LegacySync may be reached on private networks. A network that keeps its
+machines apart (a guest network) has no home way; Tailscale's still works.
+
 On the X51v (2026-12-15 night; host-tested, not yet run on it):
 
 - `rp_player::hub::Source` is the one slot for what plays from the network:
@@ -211,18 +244,46 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
 - **The address and key, at the dock (2026-12-15 night; host-tested):** a
   cast app finds its receiver by asking the whole network and pairs with a
   code; a radio's address is typed. Ours is given once to LegacySync
-  (`legacysync spotify --address https://<this PC's Tailscale name>`),
+  (`legacysync spotify --address https://<this PC's Tailscale name>`; none
+  for the home network alone),
   kept with its key in `x51v-link.txt`, and handed over the dock's own
   cable when Music asks the relay `HUB`. The relay hands over only an
   address of that one shape, and its log never says it. The key opens
   LegacySync's sound and library alone: Spotify's sign-in and Tailscale's
   keys stay on the PC.
-- Still to build: Music asking for it and keeping it, and Music's pages of
-  the library (they follow the owner's pick of R813).
-
-Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
-`legacysync spotify`; on the X51v, Music > Open URL, type the address it
-printed, Play.
+- **Music's pages (2026-12-16; host-tested against a stand-in PC, not yet
+  run on the X51v or against Spotify):** Lists shows Liked Songs, Albums,
+  Playlists and Recently Played over the card's playlists once the dock has
+  given the address; a search of the card offers the same words on Spotify.
+  **Search Spotify** is Lists' first row (the owner, 2026-12-16: "search for
+  play list and navigate spotify from the music app"): a field on the screen's
+  keys and four kinds, Songs, Albums, Playlists and Artists. It asks by
+  itself once the typing rests for 0.7 s (a phone asks at every letter, and
+  each would be a round trip and a page here); a playlist search shows the
+  owner's own first, matched on the PC, because Spotify's search leaves
+  private ones out; an artist opens to their albums. Back goes through up to
+  three lists, each where it was left.
+- **Covers on the rows** (the same day): 44 px, from Spotify's 64 px picture
+  (2 KB), for the rows on the screen alone, one at a time, after every list
+  and key has had the connection, and dropped the moment one wants it. A
+  streaming app asks for a whole list's at once. An album's songs show none:
+  they all have its one cover.
+  `apps/music/src/cloud.rs` asks (one page of fifty rows held, one question
+  at a time, an answer looked for every 100 ms and given up after 30 s),
+  `cloud_view.rs` draws, in the card's own rows. Until then no app's
+  `CARDHUB` or `HUB` could be answered: neither was in the OS's list of
+  questions (`wire.rs`).
+- **One player:** the OS's player has Spotify's song as it has a station's,
+  so next, back, seek, pause, shuffle and repeat from the deck, Today's card,
+  the lock and a headset all reach Soloist (`Source::key`), and its song,
+  place and cover stand on the deck as a card song's do. The place moves on
+  between the PC's lines by the X51v's clock; it leads the sound by what the
+  player and the link hold (a second or two, to be measured).
+- **Nobody listening:** Stop, or a card song begun, tells the PC to pause
+  before the connection closes; an X51v gone for a minute while it had the
+  sound does the same at the PC's end; a connection with nothing asked of it
+  for two minutes closes, so Wi-Fi isn't held up by an app left behind.
+- Still to build: Spotify's queue in Up Next; adding to it and to a playlist.
 
 ## Sources
 

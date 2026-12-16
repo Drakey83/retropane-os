@@ -1302,6 +1302,7 @@ pub fn mocks() -> Vec<Mock> {
             what: "S0: the switch, Settings > Themes & desktop: Modern or Classic, and Classic's motion",
             prepare: Box::new(|s| {
                 s.give_pics(crate::emu::preview_pics());
+                s.set_guard(rp_app::guard::mocked);
                 s.open_program(Box::leak(Box::new(SwitchPage)));
             }),
         },

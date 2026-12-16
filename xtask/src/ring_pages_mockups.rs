@@ -74,9 +74,27 @@ fn local_pictures() -> Vec<std::path::PathBuf> {
     v
 }
 
+/// The player's answer while LegacySync plays one of Spotify's (K12).
+const PC_PLAYER: &[u8] = b"P 255 61 285 dbc9a865 0 0 214\nQ 0 \nR p Northwind\tBlue Hour\nL 1\t1\t61000\t214000\t0\t1\tspotify:track:1\tBlue Hour\tNorthwind\tHarbor Lights\thttps://i.scdn.co/image/3\n";
+
+/// A search of playlists, as LegacySync answers it.
+const SPOTIFY_FOUND: &[u8] = b"T\t214\t0\t10\n\
+P\tspotify:playlist:1\tRoad Trip 2025\tMe\t\t64\thttps://i.scdn.co/image/1\n\
+P\tspotify:playlist:2\tOn the road again\tMe\t\t31\thttps://i.scdn.co/image/2\n\
+p\tspotify:playlist:3\tOpen Road\tNorthwind Radio\t\t0\thttps://i.scdn.co/image/3\n\
+p\tspotify:playlist:4\tCoast Road Classics\tThe Tidelines\t\t0\thttps://i.scdn.co/image/4\n\
+p\tspotify:playlist:5\tRoad House Blues\tJuniper Lane\t\t0\thttps://i.scdn.co/image/5\n\
+p\tspotify:playlist:6\tCountry Roads\tNorthwind Radio\t\t0\thttps://i.scdn.co/image/6\n";
+
 /// The card's questions answered as the image answers them, until the
 /// program asks no more.
 fn answer_card(s: &mut rp_shell::Shell) {
+    answer_as(s, PLAYER, 20_000);
+}
+
+/// [`answer_card`] with the player saying `player`, the motion after it
+/// from `ms` on.
+fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
     let pics = local_pictures();
     // the desktop's icons and the black-glass Music page's baked pieces
     let icons = crate::deskicons::card_files(&crate::workspace_root())
@@ -85,6 +103,9 @@ fn answer_card(s: &mut rp_shell::Shell) {
             v.extend(crate::music_mockups::card_files());
             v
         });
+    // (kept between calls: a cover asked for in one is taken in a later)
+    static COVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3);
+    use std::sync::atomic::Ordering::Relaxed;
     for _ in 0..900 {
         let mut f = rp_draw::Frame::new();
         s.frame(&mut f);
@@ -92,7 +113,7 @@ fn answer_card(s: &mut rp_shell::Shell) {
             // Then a second of the motion a page started (the Music deck's
             // record out of its sleeve), as the shell's ticks give it.
             for k in 0..34u32 {
-                let _ = s.tick(20_000 + k * 30);
+                let _ = s.tick(ms + k * 30);
                 let mut f = rp_draw::Frame::new();
                 s.frame(&mut f);
             }
@@ -141,7 +162,30 @@ fn answer_card(s: &mut rp_shell::Shell) {
             }
             // The player with the list's third song out and playing, 1:42
             // in (the mock-up's still), and what that song says of itself.
-            b"CARDPLAY" => s.card_answer(true, PLAYER),
+            b"CARDPLAY" => s.card_answer(true, player),
+            // LegacySync's connection: the song's cover, whole at once
+            b"CARDHUB" => {
+                let mut b = [0u8; 300];
+                let n = s.program_body(0, &mut b);
+                if b[..n].starts_with(b"take ") {
+                    let from = String::from_utf8_lossy(&b[5..n]).parse().unwrap_or(0usize);
+                    let cover = COVER.load(Relaxed);
+                    let file = format!("local/preview-covers/{cover}.jpg");
+                    let file = crate::workspace_root().join(file);
+                    let bytes = std::fs::read(file).unwrap_or_default();
+                    let mut body = vec![b'+'];
+                    body.extend((bytes.len() as u32).to_le_bytes());
+                    let end = (from + 32 * 1024).min(bytes.len());
+                    body.extend_from_slice(&bytes[from.min(end)..end]);
+                    s.card_answer(true, &body);
+                } else {
+                    // (an address's last digit is its picture)
+                    if let Some(d) = b[..n].last().filter(|d| d.is_ascii_digit()) {
+                        COVER.store(usize::from(d - b'0') % 8, Relaxed);
+                    }
+                    s.card_answer(true, b"1");
+                }
+            }
             // the whole library on its first page (24 songs past one page
             // of eight in the OS: the mock-up's card answers it at once)
             b"CARDLIB" => s.card_answer(true, if words == b"0" { LIBRARY } else { b"" }),
@@ -373,6 +417,41 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),
     ] {
+        // K12: one of Spotify's, as the OS's player and LegacySync say it
+        all.push(Mock {
+            name: Box::leak(format!("music-spotify-now{suffix}").into_boxed_str()),
+            what: "K12, Music app: Now Playing, a song of Spotify's from the PC",
+            prepare: Box::new(move |s| {
+                s.set_appearance(look);
+                crate::emu::empty_organiser(s);
+                s.give_pics(crate::emu::preview_pics());
+                let p = Box::leak(Box::new(rp_app_music::MusicApp::new(System::DEFAULT)));
+                p.show_music_app(Tab::Now, LIBRARY, PC_PLAYER);
+                s.open_program(p);
+                for k in 0..5 {
+                    answer_as(s, PC_PLAYER, 20_000 + k * 1100);
+                }
+            }),
+        });
+        // K12: Spotify searched for playlists, their covers on the rows
+        for (key, typing) in [("search", false), ("typing", true)] {
+            all.push(Mock {
+                name: Box::leak(format!("music-spotify-find-{key}{suffix}").into_boxed_str()),
+                what: "K12, Music app: Spotify searched by kind, the owner's own playlists first",
+                prepare: Box::new(move |s| {
+                    s.set_appearance(look);
+                    crate::emu::empty_organiser(s);
+                    s.give_pics(crate::emu::preview_pics());
+                    let p = Box::leak(Box::new(rp_app_music::MusicApp::new(System::DEFAULT)));
+                    p.show_music_app(Tab::Lists, LIBRARY, PC_PLAYER);
+                    p.show_spotify_search(b"road", 2, typing, SPOTIFY_FOUND);
+                    s.open_program(p);
+                    for k in 0..12 {
+                        answer_as(s, PC_PLAYER, 20_000 + k * 1100);
+                    }
+                }),
+            });
+        }
         for (key, tab, what) in shots {
             all.push(Mock {
                 name: Box::leak(format!("r756-music-app-{key}{suffix}").into_boxed_str()),

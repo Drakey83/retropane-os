@@ -11,6 +11,7 @@ publish.workspace = true
 rp-app = { path = "../api" }
 rp-pim = { path = "../../shell/pim" }
 rp-hal-mem = { path = "../../hal/mem" }
+rp-hublink = { path = "../../lib/hublink" }
 
 # The program's runtime (entry, panic) only in the device build.
 [target.'cfg(target_os = "none")'.dependencies]

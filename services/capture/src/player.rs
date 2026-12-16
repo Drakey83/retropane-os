@@ -363,6 +363,11 @@ impl<'a> Player<'a> {
                     left: r.u32()?,
                     right: r.u32()?,
                 },
+                op::FADE => Cmd::Fade {
+                    r: rect(&mut r)?,
+                    dim: r.u32()?,
+                    up: r.u8()? != 0,
+                },
                 op::TINT => Cmd::Tint {
                     r: rect(&mut r)?,
                     color: r.u32()?,

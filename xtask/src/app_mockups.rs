@@ -303,6 +303,51 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // K12: Spotify from the PC, in the card's own pages
+        let albums = b"T\t86\t0\nA\tspotify:album:1\tHarbor Lights\tNorthwind\t\t11\t\nA\tspotify:album:2\tOpen Roads (Deluxe Edition)\tJuniper Lane\t\t18\t\nA\tspotify:album:3\tSummer Static\tThe Tidelines\t\t9\t\nA\tspotify:album:4\tAfter Hours at the Marina\tNorthwind, Juniper Lane\t\t14\t\nA\tspotify:album:5\tCoastline\tNorthwind\t\t10\t\nA\tspotify:album:6\tPaper Planes\tThe Tidelines\t\t12\t\nA\tspotify:album:7\tLanterns\tJuniper Lane\t\t8\t\n";
+        let songs = b"T\t5\t0\nS\tspotify:track:1\tBlue Hour\tNorthwind\tHarbor Lights\t214000\t\nS\tspotify:track:2\tCoastline\tNorthwind\tHarbor Lights\t188000\t\nS\tspotify:track:3\tFirst Light\tNorthwind\tHarbor Lights\t176000\t\nS\tspotify:track:4\tHarbor Lights (feat. Juniper Lane)\tNorthwind, Juniper Lane\tHarbor Lights\t243000\t\nS\tspotify:track:5\tStill Water\tNorthwind\tHarbor Lights\t301000\t\n";
+        for (name, what, which) in [
+            (
+                "music-spotify-lists",
+                "K12: Spotify's lists over the card's playlists in Lists",
+                0,
+            ),
+            (
+                "music-spotify-albums",
+                "K12: Spotify's albums, a page of fifty",
+                1,
+            ),
+            ("music-spotify-album", "K12: an album of Spotify's", 2),
+            (
+                "music-spotify-search",
+                "K12: a search of the card, the same words on Spotify",
+                3,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    use rp_app_music::cloud::List;
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_playlists(
+                        LIB,
+                        PLAYER,
+                        b"0|Road trip.m3u8\n1|Morning run.m3u\n2|Rainy day.m3u8\n",
+                    );
+                    match which {
+                        1 => p.show_spotify(List::Albums, b"", albums),
+                        2 => p.show_spotify(List::Album, b"Harbor Lights", songs),
+                        _ => p.show_spotify(List::Songs, b"", b""),
+                    }
+                    if which == 3 {
+                        p.show_music_app(rp_app_music::Tab::Songs, LIB, PLAYER);
+                        p.show_find(b"light");
+                    }
+                    open(s, p);
+                }),
+            });
+        }
         all.push(Mock {
             name: "music-upnext-held",
             what: "R770: an Up Next row held: Move up and Move down in its menu (no drag grips)",
@@ -657,7 +702,12 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
-pub(crate) fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
+pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c: P) {
+    // A page drawn here for a sheet is no app: no wall before it. Every
+    // shipped app's screens go through the wall.
+    if core::any::type_name::<P>().starts_with("xtask::") {
+        shell.set_guard(rp_app::guard::mocked);
+    }
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
     // The radios as on the owner's X51v: an app opening hears them from the
@@ -3283,15 +3333,78 @@ mod wireless_glass {
 
 #[cfg(test)]
 mod every_list_glass {
+    use rp_draw::{Cmd, Frame, NO_CLIP};
+
+    /// The list edges of `f` a row is cut on with no fade over them (the
+    /// owner, 2026-12-16: "i want this hard line to fade out in any
+    /// situation that it is present"): what is drawn past the window by
+    /// more than a few rows of air, and, at rest, the card cut where the
+    /// window ends on its last whole row. And a list on a panel of its own,
+    /// whose edges would fade to the page behind that panel.
+    fn hard_edges(f: &Frame) -> std::vec::Vec<std::string::String> {
+        let mut bad = std::vec::Vec::new();
+        let Some((win, _)) = f.moving() else {
+            return bad;
+        };
+        let fade = |top: bool| {
+            f.cmds().any(|c| match *c {
+                Cmd::Fade { r, up, .. } => {
+                    let outer = if up {
+                        r.y == win.y
+                    } else {
+                        r.bottom() == win.bottom() || r.y == win.bottom()
+                    };
+                    up == top && outer
+                }
+                _ => false,
+            })
+        };
+        let mut at = 0;
+        let mut clip = NO_CLIP;
+        for c in f.cmds() {
+            match *c {
+                Cmd::Moving { .. } if at == 0 => at = 1,
+                Cmd::Clip { .. } | Cmd::Moving { .. } if at == 1 => break,
+                Cmd::Clip { r } => clip = r,
+                Cmd::Panel { r, .. } if at == 0 && r.intersect(&clip).intersect(&win) == win => {
+                    bad.push(std::format!("a list {win:?} on a panel {r:?}"));
+                }
+                // glass, its first rows only its rim
+                Cmd::Panel { r, cut, .. } if at == 1 => {
+                    let top = i32::from(r.y) - i32::from(cut);
+                    let shown = !r.intersect(&win).is_empty();
+                    if shown && top + 8 < i32::from(win.y) && !fade(true) {
+                        bad.push(std::format!("top edge {win:?} cuts {r:?}"));
+                    }
+                    if shown && r.bottom() > win.bottom() + 8 && !fade(false) {
+                        bad.push(std::format!("bottom edge {win:?} cuts {r:?}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        bad
+    }
+
+    /// The hard edges found in every screen as [`hard_edges`] names them,
+    /// the first of each.
+    fn note(seen: &mut std::vec::Vec<std::string::String>, name: &str, when: &str, f: &Frame) {
+        if let Some(b) = hard_edges(f).first()
+            && !seen.iter().any(|s| s.starts_with(name))
+        {
+            seen.push(std::format!("{name} {when}: {b}"));
+        }
+    }
+
     /// R702's class (kit os-0018: app lists scrolled at 8-20 fps by the 2D
     /// path; Wireless's for its gels on glass): every preview screen with
     /// a moving list keeps its glass in the 3D compose's pieces while the
     /// pen drags it.
     #[test]
     fn every_app_list_composes_while_the_pen_drags_it() {
-        use rp_draw::Frame;
         use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
         let mut bad = std::vec::Vec::new();
+        let mut hard = std::vec::Vec::new();
         let mut seen = 0;
         // (decoded once: for each screen, the two checks took 32 minutes)
         let icons = crate::emu::today_icons();
@@ -3302,6 +3415,10 @@ mod every_list_glass {
                 s.tick(1_000 + k * 20);
                 s.frame(&mut Frame::new());
             }
+            s.redraw_all();
+            let mut still = Box::new(Frame::new());
+            s.frame(&mut still);
+            note(&mut hard, m.name, "at rest", &still);
             s.input(rp_shell::Input::PenDown { x: 240, y: 520 });
             let mut failed = 0;
             let mut frames = 0;
@@ -3325,6 +3442,7 @@ mod every_list_glass {
                     continue;
                 }
                 frames += 1;
+                note(&mut hard, m.name, "dragged", &f);
                 let mut out = [Piece::default(); LITS];
                 if lit_pieces(&f, area, &mut out).is_err() {
                     if failed == 0 {
@@ -3345,6 +3463,12 @@ mod every_list_glass {
             }
         }
         assert!(seen > 20, "only {seen} screens had a moving list");
+        assert!(
+            hard.is_empty(),
+            "{} screens with a hard edge:\n{}",
+            hard.len(),
+            hard.join("\n")
+        );
         assert!(
             bad.is_empty(),
             "{} screens by the 2D path:\n{}",
@@ -3375,6 +3499,8 @@ mod title_lines {
         // (decoded once: for each screen, the two checks took 32 minutes)
         let icons = crate::emu::today_icons();
         for m in super::mocks() {
+            // (shown only when the test fails: which screen it was at)
+            println!("{}", m.name);
             let mut s = Box::new(rp_shell::Shell::new(rp_today::shell_fonts(), icons, true));
             (m.prepare)(&mut s);
             rp_app::kit::set_plain(true);

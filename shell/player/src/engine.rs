@@ -4,6 +4,7 @@
 //! The image keeps the device's part: the speaker's ring and its thread,
 //! the headset's stream, storage's worker.
 
+use crate::hub::Key;
 use crate::stream::{Now, TITLE_MAX, Why};
 use core::fmt::Write;
 use rp_hal_api::BlockDevice;
@@ -36,6 +37,16 @@ pub trait Os: Write {
     fn radio_names(&self, name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize);
     /// The station's next bytes into `out`: how many.
     fn radio_read(&mut self, out: &mut [u8]) -> usize;
+    /// A key for LegacySync's player while that is what plays; `false`: a
+    /// station, which has no next song.
+    fn radio_key(&mut self, _: Key) -> bool {
+        false
+    }
+    /// What LegacySync plays (`rp_hublink::State`'s line) into `out`: how
+    /// much (0: a station, or nothing said yet), and whether it has paused.
+    fn radio_song(&self, _out: &mut [u8]) -> (usize, bool) {
+        (0, false)
+    }
 }
 
 /// R763: the song number a station plays as (the card's list holds 255
@@ -491,7 +502,21 @@ impl<O: Os> Music<O> {
         if self.sleep_at.is_some() {
             let _ = writeln!(w, "Z {}", self.sleep_left.div_ceil(60_000));
         }
-        w.len()
+        let n = w.len();
+        // K12: what LegacySync plays, `L ` and its line: written where the
+        // answer lies (it is up to 1 KB: no copy of it on the stack)
+        if self.radio
+            && let Some(rest) = out.get_mut(n..)
+            && let Some((head, line)) = rest.split_at_mut_checked(2)
+        {
+            let (k, _) = self.os.radio_song(line);
+            if k > 0 && k < line.len() {
+                head.copy_from_slice(b"L ");
+                line[k] = b'\n';
+                return n + k + 3;
+            }
+        }
+        n
     }
 }
 
@@ -537,6 +562,19 @@ pub fn ask<O: Os>(
         }
         // R756's queue keys: the next song, the one before (this one's
         // start after its first three seconds), the needle moved.
+        (_, b"next") if m.radio && m.os.radio_key(Key::Next) => {}
+        (_, b"back") if m.radio && m.os.radio_key(Key::Back) => {}
+        (_, b"seek") if m.radio => {
+            let _ = m.os.radio_key(Key::Seek(arg_n.unwrap_or(0)));
+        }
+        (_, b"shuffle") if m.radio && m.os.radio_key(Key::Shuffle(arg == b"on")) => {}
+        (_, b"repeat")
+            if m.radio
+                && m.os.radio_key(Key::Repeat(match arg {
+                    b"all" => 1,
+                    b"one" => 2,
+                    _ => 0,
+                })) => {}
         (_, b"next") => {
             m.stop("skipped");
             if let Some(n) = m.queue.next(false) {
@@ -555,7 +593,7 @@ pub fn ask<O: Os>(
                 }
             }
         }
-        (_, b"seek") if m.song.is_some() && !m.radio => {
+        (_, b"seek") if m.song.is_some() => {
             if m.player.seek(arg_n.unwrap_or(0).min(999)) {
                 // the stream's count begins again from here
                 m.pace = None;
@@ -567,6 +605,10 @@ pub fn ask<O: Os>(
             b"one" => crate::queue::Repeat::One,
             _ => crate::queue::Repeat::Off,
         }),
+        // (paused on the PC or a phone: Play here goes on, not holds)
+        (_, b"pause") if m.radio && !m.paused && m.os.radio_song(&mut []).1 => {
+            m.os.radio_hold(false);
+        }
         (_, b"pause") if m.song.is_some() => {
             m.paused = !m.paused;
             m.pace = None;

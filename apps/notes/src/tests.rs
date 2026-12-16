@@ -87,7 +87,7 @@ pub(super) fn ctx(
 
 pub(super) fn draw(n: &mut Notes, cx: &Ctx) {
     let mut f = Box::new(Frame::new());
-    n.draw(&mut f, cx);
+    rp_app::guard::draw_through(&mut *n, &mut f, cx);
 }
 
 fn note_text(pim: &core::cell::RefCell<Option<Store<'static>>>) -> (std::vec::Vec<u8>, usize) {

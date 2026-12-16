@@ -359,6 +359,9 @@ const LOOKUP_MS: u64 = 10_000;
 const HEAD_MS: u64 = 10_000;
 const LINK_MS: u64 = 20_000;
 const QUIET_MS: u64 = 15_000;
+/// How long LegacySync's answer on the home network is waited for (its call
+/// goes out three times in it).
+const FIND_MS: u64 = 500;
 /// Times a dropped station is asked again.
 const RETRIES: u8 = 3;
 /// Station names kept.
@@ -406,6 +409,13 @@ enum Phase {
     /// `since`: when the wait for an address began (`None`: not yet).
     Want {
         since: Option<u64>,
+    },
+    /// LegacySync called on the home network (its connection's port and
+    /// first sequence, once it answers).
+    Find {
+        since: u64,
+        port: u16,
+        iss: u32,
     },
     Lookup {
         since: u64,
@@ -500,8 +510,16 @@ impl Tunnel for Plain {
 pub struct Station<const RX: usize, T: Tunnel = Plain> {
     net: Stack<1, 512, RX>,
     tls: T,
-    /// This connection goes through `tls`.
+    /// LegacySync's on the home network ([`crate::near`]).
+    near: crate::near::Near,
+    /// This connection goes through a tunnel: `near`'s, or `tls`.
     secure: bool,
+    near_by: bool,
+    /// The call's fresh number.
+    called: [u8; rp_hublink::near::NONCE],
+    /// LegacySync isn't on this network, or was and broke off as it opened:
+    /// by its address this time.
+    far: bool,
     /// The next tunnel's seed.
     seed: [u8; 32],
     /// The request is still to be sent (it waits for the server's proof).
@@ -545,6 +563,17 @@ impl<const RX: usize> Station<RX> {
     }
 }
 
+/// The tunnel this connection goes through: the home network's or TLS.
+macro_rules! tunnel {
+    ($s:expr) => {
+        if $s.near_by {
+            &mut $s.near as &mut dyn Tunnel
+        } else {
+            &mut $s.tls as &mut dyn Tunnel
+        }
+    };
+}
+
 impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// No station, no address; `https://` through `tls`.
     #[must_use]
@@ -552,7 +581,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         Self {
             net: Stack::new([0; 6]),
             tls,
+            near: crate::near::Near::new(),
             secure: false,
+            near_by: false,
+            called: [0; rp_hublink::near::NONCE],
+            far: false,
             seed: [0; 32],
             unasked: false,
             broken: None,
@@ -587,10 +620,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return false;
         };
         if self.secure {
-            if !self.tls.to_send().is_empty() {
+            if !tunnel!(self).to_send().is_empty() {
                 self.carry(sock);
             }
-            let sent = match self.tls.write(b) {
+            let sent = match tunnel!(self).write(b) {
                 Ok(sent) => sent,
                 Err(w) => {
                     self.broken.get_or_insert(w);
@@ -620,10 +653,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.net.set_lease(lease);
         self.up = lease.is_some();
         if lease.is_none()
-            && let Phase::Lookup { .. } | Phase::Head { .. } | Phase::Body { .. } = self.phase
+            && let Phase::Find { .. }
+            | Phase::Lookup { .. }
+            | Phase::Head { .. }
+            | Phase::Body { .. } = self.phase
         {
             self.drop_sock();
             self.phase = Phase::Want { since: None };
+            // (the next network may be home)
+            self.far = false;
         }
     }
 
@@ -665,7 +703,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.url[..s.len()].copy_from_slice(s);
         (self.url_n, self.redirects, self.retries, self.name_n) = (s.len(), 0, 0, 0);
         self.icy = Icy::new(0);
-        self.held = false;
+        (self.held, self.far) = (false, false);
         self.phase = Phase::Want { since: None };
         Ok(())
     }
@@ -681,7 +719,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     pub fn now(&self) -> Now {
         match self.phase {
             Phase::Idle => Now::Idle,
-            Phase::Want { .. } | Phase::Lookup { .. } | Phase::Head { .. } => Now::Connecting,
+            Phase::Want { .. } | Phase::Find { .. } | Phase::Lookup { .. } | Phase::Head { .. } => {
+                Now::Connecting
+            }
             Phase::Body { .. } => Now::Playing,
             Phase::Failed(w) => Now::Failed(w),
         }
@@ -731,7 +771,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return self.net.tcp(sock).map_or(0, |t| t.read(out));
         }
         for _ in 0..4 {
-            match self.tls.read(out) {
+            match tunnel!(self).read(out) {
                 Ok(0) => {}
                 Ok(n) => return n,
                 Err(w) => {
@@ -752,17 +792,18 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let Some(t) = self.net.tcp(sock) else {
             return false;
         };
-        while !self.tls.to_send().is_empty() {
-            let n = t.write(self.tls.to_send());
+        let by = tunnel!(self);
+        while !by.to_send().is_empty() {
+            let n = t.write(by.to_send());
             if n == 0 {
                 break;
             }
-            self.tls.sent(n);
+            by.sent(n);
         }
-        let room = self.tls.room();
+        let room = by.room();
         let n = if room.is_empty() { 0 } else { t.read(room) };
         if n > 0
-            && let Err(w) = self.tls.received(n)
+            && let Err(w) = by.received(n)
         {
             self.broken.get_or_insert(w);
             return false;
@@ -772,8 +813,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
 
     fn drop_sock(&mut self) {
         if core::mem::take(&mut self.secure) {
-            self.tls.stop();
+            tunnel!(self).stop();
         }
+        self.near_by = false;
+        self.net.hush();
         (self.unasked, self.broken) = (false, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
             if let Some(t) = self.net.tcp(sock) {
@@ -788,6 +831,16 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         Url::parse(core::str::from_utf8(&self.url[..self.url_n]).ok()?).ok()
     }
 
+    /// The key of the URL's LegacySync, which may be on this very network.
+    /// Such a URL is never asked for in the clear: an `http://` one is the
+    /// home network's alone.
+    fn home_key(&self) -> Option<[u8; 32]> {
+        let url = &self.url[..self.url_n];
+        let at = url.windows(8).position(|w| w == b"/link?k=")?;
+        let key = <[u8; 32]>::try_from(&url[at + 8..]).ok()?;
+        (crate::hub::is_hub(url) && key.iter().all(u8::is_ascii_hexdigit)).then_some(key)
+    }
+
     fn fail(&mut self, why: Why) {
         self.drop_sock();
         self.phase = Phase::Failed(why);
@@ -795,6 +848,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
 
     /// The stream asked again, if retries are left (else `why`).
     fn again(&mut self, why: Why, now: u64) {
+        // (found here but not got through to: the long way, if it has one)
+        self.far = self.near_by
+            && matches!(self.phase, Phase::Head { .. })
+            && self.url().is_some_and(|u| u.secure);
         self.drop_sock();
         if self.retries < RETRIES {
             self.retries += 1;
@@ -832,10 +889,27 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 let Some(u) = self.url() else {
                     return self.fail(Why::BadUrl);
                 };
-                let (ip, port) = (u.ipv4(), u.port);
+                let (ip, port, secure) = (u.ipv4(), u.port, u.secure);
                 let mut host = [0u8; URL_MAX];
                 let hl = u.host.len();
                 host[..hl].copy_from_slice(u.host.as_bytes());
+                if let Some(key) = self.home_key() {
+                    if !self.far {
+                        self.near.under(key);
+                        self.called.copy_from_slice(&d()[..16]);
+                        let call = rp_hublink::near::call(&self.called);
+                        self.net.call(&call, dport, rp_hublink::near::PORT);
+                        self.phase = Phase::Find {
+                            since: now,
+                            port: tport,
+                            iss,
+                        };
+                        return;
+                    }
+                    if !secure {
+                        return self.fail(Why::NoAnswer);
+                    }
+                }
                 match ip {
                     Some(ip) => self.connect(ip, port, tport, iss, now),
                     None => {
@@ -852,6 +926,20 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                             Err(_) => self.fail(Why::Lookup),
                         }
                     }
+                }
+            }
+            Phase::Find { since, port, iss } => {
+                if let Some((ip, m, n)) = self.net.heard()
+                    && let Some(key) = self.home_key()
+                    && let Some(to) = rp_hublink::near::answered(&key, &self.called, &m[..n])
+                {
+                    self.net.hush();
+                    self.near_by = true;
+                    self.connect(ip, to, port, iss, now);
+                } else if now.saturating_sub(since) > FIND_MS {
+                    self.net.hush();
+                    self.far = true;
+                    self.phase = Phase::Want { since: Some(now) };
                 }
             }
             Phase::Lookup { since, port, iss } => match self.net.resolved() {
@@ -872,7 +960,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 };
                 self.phase = Phase::Body { sock, heard };
                 if self.secure {
-                    if !self.tls.to_send().is_empty() {
+                    if !tunnel!(self).to_send().is_empty() {
                         self.carry(sock);
                     }
                     if self.broken == Some(Broken::Untrusted) {
@@ -902,10 +990,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             host[..u.host.len()].copy_from_slice(u.host.as_bytes());
             (u.secure, u.host.len())
         });
+        let secure = secure || self.near_by;
         self.secure = secure;
         let host = core::str::from_utf8(&host[..hl]).unwrap_or("");
         let seed = core::mem::take(&mut self.seed);
-        if secure && !self.tls.start(host, seed) {
+        if secure && !tunnel!(self).start(host, seed) {
             return self.fail(Why::Secure);
         }
         self.ask(sock);
@@ -917,7 +1006,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let n = self.url().map_or(0, |u| u.request(&mut req));
         let sent = match self.secure {
             _ if n == 0 => false,
-            true => match self.tls.write(&req[..n]) {
+            true => match tunnel!(self).write(&req[..n]) {
                 Ok(false) => return,
                 Ok(true) => true,
                 Err(w) => {
@@ -1172,6 +1261,11 @@ mod tests {
     /// The network: the router (also the name server) and the station
     /// behind it, answering what the device sends.
     struct Net {
+        /// LegacySync on this network, by its key; its reply may go as it
+        /// is; the calls heard.
+        home: Option<String>,
+        open: bool,
+        called: usize,
         /// The station's answers to the request, the head and body.
         reply: Vec<u8>,
         /// What the device asked for, its request.
@@ -1332,6 +1426,97 @@ mod tests {
         assert_eq!(run(PROOF, away, 300).1.now(), Now::Failed(Why::Secure));
     }
 
+    /// The owner, 2026-12-16: "have local play, not needing the tailscale, if
+    /// your computer and the pda are on the same local network". LegacySync
+    /// called, proven and spoken to on this network, the key and the words
+    /// never in the clear; one without the key not believed; nobody there:
+    /// the URL's own address, if it has one that is secure, and an
+    /// `http://` one never asked in the clear.
+    #[test]
+    fn legacysync_on_the_home_network_is_found_proven_and_spoken_to_sealed() {
+        use rp_hublink::near;
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        let away = std::format!("https://hub.example.org:80/link?k={K}");
+        for url in [&home, &away] {
+            let mut net = Net::new(b"");
+            net.home = Some(K.into());
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.link(MAC, Some(lease()));
+            st.open(url.as_bytes()).unwrap();
+            let mut t = 0;
+            let mut go = |net: &mut Net, st: &mut Station<8192, Toy>| {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 700]);
+                for _ in 0..60 {
+                    t += 10;
+                    net.round(st, t);
+                    let n = st.read(&mut buf);
+                    got.extend_from_slice(&buf[..n]);
+                }
+                got
+            };
+            go(&mut net, &mut st);
+            assert_eq!(net.asked.len(), near::HELLO, "{url}: waits for the PC's");
+            let pc = [9; near::NONCE];
+            let x = net.asked[6..].try_into().unwrap();
+            let (mut up, mut down) = near::ways(K.as_bytes(), &x, &pc);
+            net.reply.extend(pc);
+            net.open = true;
+            go(&mut net, &mut st);
+            let mut asked = net.asked[near::HELLO..].to_vec();
+            assert!(!asked.windows(8).any(|w| w == &K.as_bytes()[..8]));
+            assert!(up.open(&mut asked));
+            assert!(asked[2..].starts_with(std::format!("GET /link?k={K} HTTP").as_bytes()));
+            let sound: Vec<u8> = (0..9000u32).map(|i| (i * 7 % 251) as u8).collect();
+            let all = [&b"HTTP/1.1 200 OK\r\n\r\n"[..], &sound].concat();
+            for c in all.chunks(near::FRAME) {
+                let mut f = [&[0u8, 0][..], c, &[0; 16]].concat();
+                assert_eq!(down.seal(&mut f, c.len()), f.len());
+                net.reply.extend(f);
+            }
+            let mut got = go(&mut net, &mut st);
+            got.extend(go(&mut net, &mut st));
+            assert!(got == sound, "{} of {}", got.len(), sound.len());
+            assert_eq!(st.now(), Now::Playing);
+            let before = net.asked.len();
+            assert!(st.tell(b"1 page l=songs&from=0\n"));
+            go(&mut net, &mut st);
+            let mut line = net.asked[before..].to_vec();
+            assert!(up.open(&mut line) && line[2..].starts_with(b"1 page l=songs&from=0\n"));
+            // a frame changed on the way: asked for again from the start
+            let links = st.connections();
+            net.reply.extend([5, 0]);
+            net.reply.extend([0; 21]);
+            net.home = None;
+            go(&mut net, &mut st);
+            assert!(
+                st.now() != Now::Playing && st.connections() == links,
+                "{url}"
+            );
+        }
+        // a PC with another key, and none at all
+        for who in [Some("another"), None] {
+            for url in [&home, &away] {
+                let mut net = Net::new(b"");
+                net.home = who.map(Into::into);
+                net.tunnel = true;
+                let mut st = Station::<8192, Toy>::with(Toy::default());
+                st.link(MAC, Some(lease()));
+                st.open(url.as_bytes()).unwrap();
+                for t in 0..80 {
+                    net.round(&mut st, t * 10);
+                }
+                assert_eq!(net.called, 3);
+                if url == &home {
+                    assert_eq!(st.now(), Now::Failed(Why::NoAnswer));
+                    assert!(net.asked.is_empty() && !net.acked_syn);
+                } else {
+                    assert_eq!(net.asked, HELLO, "the long way");
+                }
+            }
+        }
+    }
+
     impl Net {
         fn new(reply: &[u8]) -> Self {
             Self {
@@ -1344,12 +1529,18 @@ mod tests {
                 sent: 0,
                 acked_syn: false,
                 tunnel: false,
+                home: None,
+                open: false,
+                called: 0,
             }
         }
 
         /// How much of the reply may go: all once the request is whole; in
         /// the test's tunnel, its proof after the hello first.
         fn may(&self) -> usize {
+            if self.open {
+                return self.reply.len();
+            }
             if !self.tunnel {
                 return if self.asked.windows(4).any(|w| w == b"\r\n\r\n") {
                     self.reply.len()
@@ -1362,7 +1553,7 @@ mod tests {
             } else if self.asked.windows(4).any(|w| w == xor(b"\r\n\r\n")) {
                 self.reply.len()
             } else {
-                PROOF.len()
+                PROOF.len().min(self.reply.len())
             }
         }
 
@@ -1394,8 +1585,23 @@ mod tests {
                     back.push((ethertype::ARP, b));
                     continue;
                 }
-                assert_eq!(to, GW_MAC);
                 let p = ip::parse(f).unwrap();
+                if p.dst == [255; 4] {
+                    use rp_hublink::near;
+                    assert_eq!(to, [0xFF; 6]);
+                    let (sport, dport, q) = ip::parse_udp(&p).unwrap();
+                    assert_eq!(dport, near::PORT);
+                    self.called += 1;
+                    if let Some(k) = &self.home {
+                        let a = near::answer(k.as_bytes(), q, 80).unwrap();
+                        let mut b = std::vec![0u8; 100];
+                        let n = ip::udp(&mut b, (FAR, dport), (ME, sport), 4, &a).unwrap();
+                        b.truncate(n);
+                        back.push((ethertype::IPV4, b));
+                    }
+                    continue;
+                }
+                assert_eq!(to, GW_MAC);
                 if p.proto == 17 {
                     let (sport, _, q) = ip::parse_udp(&p).unwrap();
                     let mut m = q.to_vec();
@@ -1528,9 +1734,10 @@ mod tests {
         assert_eq!(h.state(), Some("1\t1"));
         assert_eq!(h.state(), None);
         assert_eq!(h.answer(), Some(Ok(1500)));
-        assert!(body[..1500] == page[..] && !h.waiting() && h.answer().is_none());
+        // (it stays until the next ask: a cover is taken in parts)
+        assert!(body[..1500] == page[..] && !h.waiting() && h.answer().is_some());
         // a refusal, and an answer longer than the room for it
-        assert!(h.ask(&Do::Cover("https://i.scdn.co/a")));
+        assert!(h.ask(&Do::Cover("https://i.scdn.co/a")) && h.answer().is_none());
         net.reply.extend(piece(Kind::No, 6, true, b"no cover"));
         go(&mut net, st, &mut h, &mut heard, &mut body);
         assert_eq!(h.answer(), Some(Err(8)));
@@ -1651,7 +1858,7 @@ mod tests {
         s.close();
         go(&mut net, &mut s, &mut body);
         assert!(
-            said(&net).ends_with("4 sound 0\n5 sound 1\n6 sound 0\n"),
+            said(&net).ends_with("5 sound 0\n4 pause\n7 sound 1\n6 resume\n9 sound 0\n8 pause\n"),
             "{}",
             said(&net)
         );
@@ -1661,6 +1868,14 @@ mod tests {
         );
         s.app_close();
         assert_eq!(s.station.now(), Now::Idle);
+        // left open with nothing asked, it closes by itself; asked, it stays
+        s.app_open(url).unwrap();
+        s.step(t + 100_000, None, &mut body);
+        assert!(s.ask("page l=songs"));
+        s.step(t + 219_000, None, &mut body);
+        assert!(s.station.active());
+        s.step(t + 220_000, None, &mut body);
+        assert!(!s.station.active() && !s.ask("page l=songs"));
         // a station plays: the library waits for its end
         s.open(b"http://radio.example.org/live").unwrap();
         assert_eq!(s.app_open(url), Err(Why::BadUrl));
@@ -1668,6 +1883,71 @@ mod tests {
         assert!(s.station.active());
         s.close();
         assert!(!s.station.active());
+    }
+
+    /// The player's keys while LegacySync plays go to the PC's player, its
+    /// song's place moves on between the PC's lines, and the player done with
+    /// it, the PC is told to pause before the connection closes.
+    #[test]
+    fn the_players_keys_reach_the_pcs_player_and_a_stop_pauses_it() {
+        use crate::hub::{Key, Source};
+        use rp_hublink::{Kind, head};
+        let mut net = Net::new(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut s = Source::with(Station::<8192>::new());
+        s.station.link(MAC, Some(lease()));
+        let mut t = 0;
+        let mut go = |net: &mut Net, s: &mut Source<8192, Plain>| {
+            for _ in 0..60 {
+                t += 10;
+                net.round(&mut s.station, t);
+                s.step(t, None, &mut [0; 100]);
+                s.read(&mut [0; 700], &mut [0; 100]);
+            }
+        };
+        assert!(!s.key(Key::Next), "nothing plays");
+        s.open(b"http://hub.example.org/link?k=secret").unwrap();
+        go(&mut net, &mut s);
+        assert!(
+            s.song().is_none() && !s.key(Key::Seek(500)),
+            "no length yet"
+        );
+        let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
+        let play = |net: &mut Net, on: u8, at: u32| {
+            let l =
+                std::format!("1\t{on}\t{at}\t200000\t0\t0\tspotify:track:1\tSong\tBand\tAlbum\t");
+            net.reply.extend(head(Kind::State, 0, true, l.len()));
+            net.reply.extend(l.as_bytes());
+        };
+        play(&mut net, 1, 10_000);
+        go(&mut net, &mut s);
+        let a = s.song().unwrap().at;
+        go(&mut net, &mut s);
+        let b = s.song().unwrap().at;
+        assert!(a >= 10_000 && b == a + 600, "{a} {b}");
+        assert!(s.key(Key::Next) && s.key(Key::Back) && s.key(Key::Seek(500)));
+        assert!(s.key(Key::Shuffle(true)) && s.key(Key::Repeat(2)));
+        go(&mut net, &mut s);
+        assert!(
+            said(&net).ends_with("next\n3 prev\n4 seek 100000\n5 shuffle 1\n6 repeat 2\n"),
+            "{}",
+            said(&net)
+        );
+        // paused there: its place stands still, and never runs past the end
+        play(&mut net, 0, 50_000);
+        go(&mut net, &mut s);
+        let q = s.song().unwrap();
+        assert!(!q.playing && q.at == 50_000 && q.by == "Band");
+        play(&mut net, 1, 199_900);
+        go(&mut net, &mut s);
+        assert_eq!(s.song().unwrap().at, 200_000);
+        s.close();
+        assert!(
+            s.song().is_none() && s.station.active(),
+            "a word to say first"
+        );
+        go(&mut net, &mut s);
+        assert!(said(&net).ends_with("7 pause\n"), "{}", said(&net));
+        assert!(!s.station.active() && !s.key(Key::Next));
     }
 
     /// A station looked up, connected, asked, and heard: its sound whole

@@ -327,6 +327,21 @@ pub enum Cmd {
         /// The colour.
         color: Argb,
     },
+    /// What lies under everything (the window's floor, or the wallpaper),
+    /// `dim` over it, laid over what's there: not at all at the rectangle's
+    /// inner edge, [`fade_alpha`] more each row out from it. A list's cut
+    /// edge fades into the page with it instead of ending on a hard line
+    /// (the owner, 2026-12-16). One slope whatever the height, so a fade
+    /// grows out of nothing as the list starts to move.
+    Fade {
+        /// Where ([`FADE_H`] rows at most).
+        r: Rect,
+        /// The see-through fill the page has under the list (0: none).
+        dim: Argb,
+        /// The list's top edge: the strongest row is the first, else the
+        /// last.
+        up: bool,
+    },
     /// A one-pixel frame just inside a rectangle, drawn over what's there:
     /// panel edges, the focus ring.
     Outline {
@@ -890,6 +905,18 @@ pub fn across(x: u16, y: u16, w: u16, h: u16) -> Rect {
     )
 }
 
+/// The most rows a [`Cmd::Fade`] has: the page whole at its outer row.
+pub const FADE_H: u16 = 32;
+
+/// How much of the page a [`Cmd::Fade`] shows `k` rows out from its inner
+/// edge (0-255, at the row's middle: what the 3D core gives a quad whose
+/// far corners carry `h / FADE_H` of 255).
+#[must_use]
+pub const fn fade_alpha(k: u16) -> u32 {
+    let a = (2 * k as u32 + 1) * 255 / (2 * FADE_H as u32);
+    if a > 255 { 255 } else { a }
+}
+
 impl Cmd {
     /// The same `dx` columns along, the part of it left of the screen cut.
     fn along(self, dx: i32) -> Self {
@@ -904,6 +931,7 @@ impl Cmd {
         match &mut c {
             Self::Fill { r, .. }
             | Self::HGradient { r, .. }
+            | Self::Fade { r, .. }
             | Self::Tint { r, .. }
             | Self::Outline { r, .. } => *r = rect(*r).0,
             Self::Panel { r, left, .. } => {
@@ -934,6 +962,7 @@ impl Cmd {
         match *self {
             Cmd::Fill { r, .. }
             | Cmd::HGradient { r, .. }
+            | Cmd::Fade { r, .. }
             | Cmd::Tint { r, .. }
             | Cmd::Outline { r, .. }
             | Cmd::Panel { r, .. } => r,
@@ -1136,6 +1165,11 @@ pub const MAX_DIRTY: usize = 8;
 #[cfg(feature = "audit")]
 std::thread_local! {
     static AUDIT_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Who pushed each command of a frame carried over the apps' wall, for
+    /// the frame they are put on next ([`Frame::audit_lend`]).
+    static AUDIT_LENT: core::cell::RefCell<
+        std::collections::VecDeque<&'static core::panic::Location<'static>>,
+    > = const { core::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 /// Lets this thread's frames hold translucent fills over drawn things: for
@@ -1175,7 +1209,8 @@ impl Drop for Frame {
             // RP_FILL_AUDIT_LIST lists every one a run meets (a sweep
             // fixing the class at once) where a test stops at the first
             if std::thread::panicking() || std::env::var_os("RP_FILL_AUDIT_LIST").is_some() {
-                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}");
+                let c = self.cmds[i];
+                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}: {c:?}");
             } else {
                 panic!(
                     "FILL-AUDIT {by}: a translucent fill {r:?} over {under:?} shows the wallpaper through it: lay it over with Cmd::Tint (R755)"
@@ -1330,7 +1365,10 @@ impl Frame {
         self.changed();
         for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
             match c {
-                Cmd::Fill { color, .. } | Cmd::Tint { color, .. } | Cmd::Outline { color, .. } => {
+                Cmd::Fill { color, .. }
+                | Cmd::Tint { color, .. }
+                | Cmd::Outline { color, .. }
+                | Cmd::Fade { dim: color, .. } => {
                     *color = f(*color, false);
                 }
                 Cmd::Text { color, .. } => *color = f(*color, true),
@@ -1476,13 +1514,29 @@ impl Frame {
         None
     }
 
+    /// This frame's commands from the `from`th on are put on another one
+    /// next, in order (an app's, carried over its wall): who pushed each
+    /// goes with them, so the audit names the line that drew it and not the
+    /// wall's. Nothing without the `audit` feature.
+    pub fn audit_lend(&self, from: usize) {
+        #[cfg(not(feature = "audit"))]
+        let _ = from;
+        #[cfg(feature = "audit")]
+        AUDIT_LENT.with(|l| {
+            let mut l = l.borrow_mut();
+            l.clear();
+            l.extend(self.by.iter().take(self.n).skip(from));
+        });
+    }
+
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
     #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
+            let by = AUDIT_LENT.with(|l| l.borrow_mut().pop_front());
             self.by.truncate(self.n);
-            self.by.push(core::panic::Location::caller());
+            self.by.push(by.unwrap_or(core::panic::Location::caller()));
         }
         match self.cmds.get_mut(self.n) {
             Some(slot) => {
@@ -1664,7 +1718,8 @@ impl Frame {
     /// letter strip), drawn after it and so over it. Commands before the
     /// list aren't here (they lie under it). Nothing without a list. One
     /// walk, not generic: its two users (the key, the CPU's drawing) share
-    /// it (rp-today's image area).
+    /// it (rp-today's image area). A [`Cmd::Fade`] isn't here: what lays the
+    /// overlay over the list lays the fades ([`Self::fades`]).
     #[inline(never)]
     pub fn over_cmds(&self, area: Rect, each: &mut dyn FnMut(&Cmd, Rect)) {
         // 0 before the list, 1 in it, 2 after it.
@@ -1679,6 +1734,7 @@ impl Frame {
                     clip = r;
                 }
                 _ if at < 2 => {}
+                Cmd::Fade { .. } => {}
                 _ => {
                     let cut = clip.intersect(&area);
                     if !c.bounds(self).intersect(&cut).is_empty() {
@@ -1687,6 +1743,61 @@ impl Frame {
                 }
             }
         }
+    }
+
+    /// The fades of the moving list that reach into `area`: its top edge's,
+    /// then its bottom edge's, each whole, with its dim.
+    #[must_use]
+    pub fn fades(&self, area: Rect) -> [Option<(Rect, Argb)>; 2] {
+        let mut out = [None; 2];
+        for c in self.cmds() {
+            if let Cmd::Fade { r, dim, up } = *c
+                && !r.intersect(&area).is_empty()
+            {
+                out[usize::from(!up)] = Some((r, dim));
+            }
+        }
+        out
+    }
+
+    /// The fill drawn under the open list over its whole window `win`
+    /// (Music's black glass over the wallpaper; a menu's own color), 0
+    /// without one: what the list's edges fade to has it too.
+    #[must_use]
+    pub fn dim_behind(&self, win: Rect) -> Argb {
+        let (mut clip, mut dim) = (NO_CLIP, 0);
+        for c in self.cmds() {
+            match *c {
+                Cmd::Moving { .. } => break,
+                Cmd::Clip { r } => clip = r,
+                Cmd::Fill { r, color } if r.intersect(&clip).intersect(&win) == win => {
+                    dim = color;
+                }
+                _ => {}
+            }
+        }
+        dim
+    }
+
+    /// The glass the open list draws through row `end` (a card cut there),
+    /// up to four panels, into `out`: how many.
+    pub fn glass_at(&self, end: u16, out: &mut [Option<Cmd>; 4]) -> usize {
+        let cmds = &self.cmds[..self.n];
+        let from = cmds
+            .iter()
+            .rposition(|c| matches!(c, Some(Cmd::Moving { .. })))
+            .map_or(self.n, |k| k + 1);
+        let mut n = 0;
+        for c in cmds[from..].iter().flatten() {
+            if let Cmd::Panel { r, .. } = *c
+                && r.y < end
+                && r.bottom() > end
+                && let Some(to) = out.get_mut(n)
+            {
+                (*to, n) = (Some(*c), n + 1);
+            }
+        }
+        n
     }
 
     /// The changed rectangles.

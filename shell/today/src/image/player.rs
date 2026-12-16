@@ -339,6 +339,12 @@ impl rp_player::engine::Os for ImageOs {
     fn radio_read(&mut self, out: &mut [u8]) -> usize {
         crate::osradio::read(out)
     }
+    fn radio_key(&mut self, k: rp_player::hub::Key) -> bool {
+        crate::osradio::key(k)
+    }
+    fn radio_song(&self, out: &mut [u8]) -> (usize, bool) {
+        crate::osradio::song(out)
+    }
 }
 
 /// The music player (its own crate since R787a: rp-player's engine), in
@@ -471,8 +477,9 @@ pub(super) fn card_asked_in(
     // song with its playlist are longer than an ask's argument): "open
     // <url>" and "shut" its connection for the library and "ask <words>"
     // (`rp_hublink`'s line without its number), "1" if it went; "state",
-    // what plays if that is news; "take", "-" while the answer isn't in,
-    // "+" and its bytes, "!" and why not.
+    // what plays if that is news; "take <from>", "-" while the answer isn't
+    // in, "+", its length (four bytes) and its bytes from there, "!" and
+    // why not.
     if what == b"CARDHUB" {
         use crate::osradio as hub;
         let mut words = [0u8; rp_today::stream::URL_MAX + 8];
@@ -496,7 +503,7 @@ pub(super) fn card_asked_in(
             }
             "ask" => (b'0' + u8::from(hub::hub_ask(rest)), 0),
             "state" => (b'S', hub::hub_state(body).unwrap_or(0)),
-            "take" => match hub::hub_answer(body) {
+            "take" => match hub::hub_answer(rest.parse().unwrap_or(0), body) {
                 None => (b'-', 0),
                 Some(Ok(n)) => (b'+', n),
                 Some(Err(n)) => (b'!', n),

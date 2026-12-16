@@ -16,7 +16,6 @@ use super::media::Media;
 use super::music_app::{Host, Library, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
 use super::{SLEEVE, clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
-use rp_app::Image;
 use rp_app::kit::DIM;
 
 /// The tabs' bar, and the search key at its right end.
@@ -46,23 +45,14 @@ const FAINT: Argb = kit::keep(0xFFCC_D3DA);
 
 /// The looking glass's side.
 const SIGN: usize = 26;
-/// The search key's looking glass, worked out as the program is built: a
-/// ring and its handle, 16 samples a pixel.
-static SIGN_PX: [Argb; SIGN * SIGN] = sign();
-static LOOKING_GLASS: Image = Image {
-    w: SIGN as u16,
-    h: SIGN as u16,
-    px: &SIGN_PX,
-};
-
-const fn sign() -> [Argb; SIGN * SIGN] {
-    let mut px = [0; SIGN * SIGN];
-    let mut i = 0;
-    while i < px.len() {
+/// The search key's looking glass, a ring and its handle, 16 samples a
+/// pixel: drawn into the picture store as the tabs first show.
+fn sign(px: &mut [Argb]) {
+    for (i, p) in px.iter_mut().enumerate().take(SIGN * SIGN) {
         // eighths of a pixel
         let (x, y) = ((i % SIGN) as i32 * 8, (i / SIGN) as i32 * 8);
-        let (mut k, mut n) = (0, 0u32);
-        while k < 16 {
+        let mut n = 0u32;
+        for k in 0..16 {
             let (u, v) = (x + 1 + 2 * (k % 4), y + 1 + 2 * (k / 4));
             let (dx, dy) = (u - 87, v - 87);
             let d = dx * dx + dy * dy;
@@ -71,15 +61,12 @@ const fn sign() -> [Argb; SIGN * SIGN] {
             if ring || (s > 254 && s < 384 && t > -20 && t < 20) {
                 n += 1;
             }
-            k += 1;
         }
-        if n > 0 {
-            let a = if n == 16 { 255 } else { n * 16 };
-            px[i] = a << 24 | 0x00F0_F2F4;
-        }
-        i += 1;
+        *p = match n {
+            0 => 0,
+            n => (n * 16).min(255) << 24 | 0x00F0_F2F4,
+        };
     }
-    px
 }
 
 /// A slab of the deck's black glass on the screen.
@@ -145,11 +132,21 @@ impl<H: Host> View<'_, H> {
         if self.s.state(h) != KeyState::Rest {
             kit::key(f, cx, lit_in(FIND), self.s.state(h));
         }
-        f.push(Cmd::Image {
-            x: FIND.x + (FIND.w - SIGN as u16) / 2,
-            y: FIND.y + (FIND.h - SIGN as u16) / 2,
-            img: &LOOKING_GLASS,
-        });
+        let n = SIGN as u16;
+        if self.m.sign.is_none()
+            && let Some(pics) = cx.pics
+        {
+            self.m.sign = pics.alloc(n, n).inspect(|&p| {
+                pics.write(p, sign);
+            });
+        }
+        if let Some(pic) = self.m.sign {
+            f.push(Cmd::Pic {
+                x: FIND.x + (FIND.w - n) / 2,
+                y: (FIND.y + (FIND.h - n) / 2) as i16,
+                pic,
+            });
+        }
     }
 
     /// What is searched for, and the cross that lets it go.
@@ -242,6 +239,10 @@ impl<H: Host> View<'_, H> {
                 s.title.get(),
                 self.m.lib.artists[usize::from(s.artist)].name.get(),
             ),
+            // (Spotify's, through the PC: no song of the card's)
+            (Some(p), None, _) if p.n == super::RADIO_SONG => {
+                (self.m.song.title.get(), self.m.song.artist.get())
+            }
             (Some(p), None, _) => (self.files[0].name(usize::from(p.n)), b""),
             (None, _, Some(s)) if s.title.get().is_empty() => (s.name.get(), b""),
             (None, _, Some(s)) => (s.title.get(), s.name.get()),
@@ -395,8 +396,9 @@ impl<H: Host> View<'_, H> {
     /// Lists: the card's playlists (Windows Media Player's My Playlists).
     pub fn lists_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let n = usize::from(self.m.npls);
+        let y = self.cloud_lists(f, cx, LX, LW);
         if n == 0 {
-            let g = Rect::new(LX, 0, LW, 92);
+            let g = Rect::new(LX, y, LW, 92);
             self.s.panel(f, cx, g);
             let (head, rest): (&[u8], &[u8]) = match self.m.pls_got {
                 Got::Yes => (
@@ -406,11 +408,11 @@ impl<H: Host> View<'_, H> {
                 Got::Failed => (b"The card's playlists can't be read", b""),
                 _ => (b"Reading the card", b""),
             };
-            crate::shared::text(f, top, g.x + 16, 40, cx.fonts.ui, TEXT, head);
-            crate::shared::text(f, top, g.x + 16, 68, cx.fonts.label, DIM, rest);
+            crate::shared::text(f, top, g.x + 16, y + 40, cx.fonts.ui, TEXT, head);
+            crate::shared::text(f, top, g.x + 16, y + 68, cx.fonts.label, DIM, rest);
             return g.bottom();
         }
-        let g = Rect::new(LX, 0, LW, n as u16 * kit::ROW + 8);
+        let g = Rect::new(LX, y, LW, n as u16 * kit::ROW + 8);
         self.s.panel(f, cx, g);
         for k in 0..n {
             let row = Rect::new(g.x, g.y + 4 + k as u16 * kit::ROW, g.w, kit::ROW);
@@ -424,7 +426,7 @@ impl<H: Host> View<'_, H> {
             };
             let st = self.s.state(h);
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h == row.h {
                 let name = playlist_title(self.m.pls[k].get());
@@ -500,7 +502,7 @@ impl<H: Host> View<'_, H> {
                 st => st,
             };
             if st != KeyState::Rest {
-                kit::key(f, cx, r, st);
+                kit::row_key(f, cx, r, st);
             }
             if r.h != row.h {
                 continue;
@@ -535,7 +537,7 @@ impl<H: Host> View<'_, H> {
             let row = Rect::new(g.x, g.y + 4 + i as u16 * kit::ROW, g.w, kit::ROW);
             self.song_row(f, cx, row, s, H::of(Target::Song(s)), false);
         }
-        g.bottom() + 8
+        self.cloud_find(f, cx, g) + 8
     }
 
     /// Album `al`'s artist.

@@ -71,3 +71,31 @@ only that there is more; this says what, cuts nothing, and is a target.
 
 - **A small line right under a title is its row's** (a song and its artist):
   the cut never falls between them.
+
+## No edge is a hard line (2026-12-16)
+
+The owner, on a picture of Music's Lists: "i want this hard line to fade
+out in any situation that it is present, i know it means you can keep
+scrolling but it looks broken". The window ended on the last whole row, so
+a card that goes on was cut straight across.
+
+- **Vendor / textbook:** Android dims the window's last 12 dp by drawing
+  the whole view into an off-screen layer and masking it (its measured ramp
+  is above); iOS masks or blurs the content under its bars. Both fade the
+  words at rest too, and pay for a layer the window's size every frame.
+- **Ours:** what is under everything is already held by each renderer, so
+  an edge is faded by laying the page back over it (`Cmd::Fade`), 32 rows at
+  most, as many as have gone past the edge: nothing pops in as a drag
+  starts. At the top as at the bottom.
+  - **Moving**, the 3D core lays the backdrop texture it holds for the list
+    over the edge, its alpha on the quad's corners: no row drawn, nothing
+    stored, no off-screen layer.
+  - **The 2D engine** makes it from four blits and one small ramp: the page
+    copied aside and darkened to its share of each row, the drawn rows
+    darkened to the rest, the two added. No pixel passes through the CPU.
+  - **At rest** pick B stands: the last whole row ends the words and the key
+    names what comes next. Only the card's glass runs on past it, behind the
+    key, and fades there: no word is ever half shown.
+- **Why it wins:** Android's look without its dimmed words or its layer, on
+  a chip twenty years older, with the key he picked unchanged.
+- **One place:** `List::close`, so every list of every app has it.

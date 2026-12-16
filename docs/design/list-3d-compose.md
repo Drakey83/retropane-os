@@ -246,6 +246,16 @@ last for `Covered`.
   the list keeps the 2D path (`Covered`). Precomposing fills over the
   floor's rows was exact but cost ~3.5 KB of rp-today's full image area.
 
+### The edges' fades (2026-12-16)
+
+A list's cut edges fade into the page ([scroll-cue.md](scroll-cue.md), "No
+edge is a hard line"): two quads of the backdrop's own texture over the
+rows, under the overlay, their alpha on their corners. Their two slots came
+from the lit pieces, which go three a panel: 28 in the narrow layout and 43
+in the wide, so nine panels and fourteen where it was ten and fifteen; no
+list of any app holds fifteen (`every_app_list_composes_while_the_pen_drags_it`
+walks them all). A fade that comes, goes or grows marks its own tiles.
+
 ### The glass streaks (R536, 2026-12-05)
 
 The owner, 2026-12-05: "the glass planes should be universal ... universal

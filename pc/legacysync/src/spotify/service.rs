@@ -4,13 +4,13 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rp_hublink::{Do, Kind};
 
 use super::auth::Account;
 use super::http;
-use super::library::{self, List, Row};
+use super::library::{self, Find, List, Row};
 use super::player::{Playing, Socket, commands, now_ms, safe_uri};
 
 /// An answer for the X51v: its kind and its bytes.
@@ -27,6 +27,9 @@ pub struct Service {
     /// The pages last handed over: a song tapped in a list without a URI
     /// of its own (liked songs, a search) plays on through that list.
     pages: Mutex<Vec<Vec<Row>>>,
+    /// The owner's playlists and when they were read (a search of playlists
+    /// looks in them first).
+    own: Mutex<Option<(Instant, Vec<Row>)>>,
     /// Commands for Soloist's thread.
     to: Mutex<Vec<String>>,
     playing: Mutex<(Playing, u32)>,
@@ -34,6 +37,11 @@ pub struct Service {
 
 /// Pages remembered.
 const PAGES: usize = 8;
+
+/// The most of the owner's playlists looked in, and for how long they are
+/// kept.
+const OWN: u32 = 400;
+const OWN_FOR: Duration = Duration::from_secs(300);
 
 /// The longest cover handed over (300 px is 10-40 KB).
 const COVER: usize = 128 << 10;
@@ -60,6 +68,7 @@ impl Service {
             soloist,
             account: Mutex::new(None),
             pages: Mutex::new(Vec::new()),
+            own: Mutex::new(None),
             to: Mutex::new(Vec::new()),
             playing: Mutex::new((Playing::default(), 0)),
         }
@@ -88,14 +97,40 @@ impl Service {
     pub fn page(&self, query: &str) -> Result<String, String> {
         let (list, from) = List::asked(query).ok_or("no such list")?;
         let j = self.with(|a| a.get(&list.path(from)))?;
-        let (rows, total) = list.rows(&j);
-        let text = library::lines(&rows, total, from);
+        let (mut rows, mut total) = list.rows(&j);
+        if let (List::Search(Find::Playlists, words), 0) = (&list, from) {
+            // (the search's own are worth showing without them)
+            let mut all = library::mine(&self.own_playlists().unwrap_or_default(), words);
+            total += all.len() as u32;
+            rows.retain(|r| !all.iter().any(|m| m.uri == r.uri));
+            all.append(&mut rows);
+            rows = all;
+        }
+        let text = library::lines(&rows, total, from, list.next(&j, from));
         let mut p = lock(&self.pages);
         if p.len() == PAGES {
             p.remove(0);
         }
         p.push(rows);
         Ok(text)
+    }
+
+    /// The owner's playlists, all of them (to [`OWN`]), read again once
+    /// they are [`OWN_FOR`] old.
+    fn own_playlists(&self) -> Result<Vec<Row>, String> {
+        if let Some((at, rows)) = &*lock(&self.own)
+            && at.elapsed() < OWN_FOR
+        {
+            return Ok(rows.clone());
+        }
+        let (mut all, mut from) = (Vec::new(), Some(0));
+        while let Some(n) = from.filter(|&n| n < OWN) {
+            let j = self.with(|a| a.get(&List::Playlists.path(n)))?;
+            all.extend(List::Playlists.rows(&j).0);
+            from = List::Playlists.next(&j, n);
+        }
+        *lock(&self.own) = Some((Instant::now(), all.clone()));
+        Ok(all)
     }
 
     /// A cover's JPEG.

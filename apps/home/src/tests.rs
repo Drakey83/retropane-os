@@ -152,7 +152,7 @@ macro_rules! spots {
                 self.event(e, cx)
             }
             fn drw(&mut self, f: &mut Frame, cx: &Ctx) {
-                self.draw(f, cx);
+                rp_app::guard::draw_through(self, f, cx);
             }
         }
     };

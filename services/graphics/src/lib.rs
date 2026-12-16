@@ -136,7 +136,8 @@ pub enum Fill {
         tex: Handle,
         /// Coordinates per corner (16.16).
         uv: [(i32, i32); 4],
-        /// Colour the texels are multiplied by.
+        /// Colour the texels are multiplied by, where the picture has an
+        /// alpha (an opaque one isn't tinted: [`Fill::Projected`] is).
         tint: u32,
         /// Across: `rp_mbx3d_render::address`.
         u_mode: u32,

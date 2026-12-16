@@ -636,6 +636,7 @@ impl Pages {
             files: &mut self.lib.files,
             air: self.air,
             icons: &self.lib.icons,
+            cloud: None,
         }
     }
 
@@ -1593,7 +1594,8 @@ impl Program for Pages {
                     self.lib.ticked(cx.ms);
                 }
                 let r = self.pen(e, cx);
-                match (e, self.lib.deck_moves(cx.ms, cx.levels)) {
+                let waits = self.lib.waits();
+                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
                     (Event::Tick, true) => Reply::Animate,
                     (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
                     _ => r,

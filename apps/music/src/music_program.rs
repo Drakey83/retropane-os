@@ -4,10 +4,11 @@
 //! and Music), the app's surface and the stroke under way; the ring's
 //! seven pages are not in it at all, so neither are their code paths.
 
+use super::cloud::{Cloud, Hub, WORDS};
 use super::media::Media;
 use super::music_app::{Host, Tab, Target, View};
 use super::music_events::Stroke;
-use super::{Air, MUSIC, TINTS, VIEW};
+use super::{Air, Ask, MUSIC, TINTS, Text, VIEW, num};
 use rp_app::page::Surface;
 use rp_app::system::System;
 use rp_app::{Argb, Ctx, Event, Frame, NetAsk, Program, Reply, radio};
@@ -45,6 +46,7 @@ macro_rules! music_start {
     ($($how:tt)*) => {
         rp_hal_mem::in_place!($($how)* MusicApp {
             lib: @with Media::make,
+            cloud: @with Cloud::make,
             s: Surface::new(VIEW),
             stroke: None,
             air: Air::NONE,
@@ -56,6 +58,8 @@ macro_rules! music_start {
 /// The full-screen Music app.
 pub struct MusicApp {
     pub(crate) lib: Media,
+    /// Spotify's library, from the PC.
+    pub(crate) cloud: Cloud,
     pub(crate) s: Surface<Spot, 72>,
     stroke: Option<Stroke>,
     air: Air,
@@ -100,6 +104,7 @@ impl MusicApp {
             files: &mut self.lib.files,
             air: self.air,
             icons: &self.lib.icons,
+            cloud: Some(&mut self.cloud),
         }
     }
 
@@ -122,6 +127,7 @@ impl Program for MusicApp {
     /// Kept warm (R779 M5b): a plain opening carries on where it was;
     /// Settings' YOUR APPS opens its Settings page.
     fn reopen(&mut self, intent: u8) -> bool {
+        self.cloud.opened();
         match intent {
             0 => {
                 self.lib.m.lately_read = false;
@@ -150,6 +156,9 @@ impl Program for MusicApp {
             return Some(rp_app::Field::Name);
         }
         if m.typing_url {
+            return Some(rp_app::Field::Line);
+        }
+        if m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
             return Some(rp_app::Field::Line);
         }
         (m.searching && m.app() == Some(Tab::Songs) && m.detail.is_none())
@@ -183,6 +192,7 @@ impl Program for MusicApp {
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
         self.lib.dock_cover(cx);
+        self.cloud.store(cx);
         if !self.view().flowing() {
             self.lib.flow_end(cx);
         }
@@ -215,6 +225,19 @@ impl Program for MusicApp {
         if let Some(r) = v.search_event(e) {
             return r;
         }
+        if self.lib.m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
+            match e {
+                Event::Char(c) => self.cloud.letter(Some(c), cx.ms),
+                Event::Delete => self.cloud.letter(None, cx.ms),
+                Event::Done => self.cloud.typed(),
+                _ => {}
+            }
+            // (stepped on: the search is asked for once the typing rests)
+            if matches!(e, Event::Char(_) | Event::Delete | Event::Done) {
+                self.s.list.top();
+                return Reply::Animate;
+            }
+        }
         match e {
             Event::Key(k) => self.view().app_key(k, cx.ms),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
@@ -222,10 +245,12 @@ impl Program for MusicApp {
                     // a song may have ended since: asked again, once a
                     // second
                     self.lib.ticked(cx.ms);
+                    self.cloud.step(cx.ms);
                 }
                 let r = {
                     let MusicApp {
                         lib,
+                        cloud,
                         s,
                         stroke,
                         air,
@@ -237,10 +262,13 @@ impl Program for MusicApp {
                         files: &mut lib.files,
                         air: *air,
                         icons: &lib.icons,
+                        cloud: Some(cloud),
                     };
                     v.app_pen(e, cx, stroke)
                 };
-                match (e, self.lib.deck_moves(cx.ms, cx.levels)) {
+                // (an answer on its way is looked for at each step)
+                let waits = self.cloud.waiting() || self.lib.waits();
+                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
                     (Event::Tick, true) => Reply::Animate,
                     (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
                     _ => r,
@@ -259,19 +287,86 @@ impl Program for MusicApp {
         Reply::Redraw
     }
 
+    /// Spotify's questions after a key's and the cover's under way (the
+    /// connection keeps one answer), before the rest of the card's.
     fn card_ask(&mut self) -> Option<NetAsk> {
+        self.lib.hub_busy = self.cloud.asking();
+        // the rows' covers: the page shown's alone, and after everything
+        // else the connection is wanted for
+        let rows = self.lib.m.detail == Some(crate::music_app::Detail::Cloud)
+            && self.cloud.load == crate::cloud::Load::Ready;
+        let waits = self.cloud.next(!self.lib.m.hub_song.is_empty()).is_some();
+        if self.lib.asking.is_none() {
+            if let Some(r) = &self.lib.row
+                && (!rows || waits || r.epoch != self.cloud.epoch)
+            {
+                self.lib.row_drop();
+            }
+            if rows
+                && !waits
+                && self.lib.row_free()
+                && let Some((k, n)) = self.lib.row_want()
+            {
+                let at = self.cloud.page.row(usize::from(n)).map_or("", |r| r.cover);
+                let epoch = self.cloud.epoch;
+                self.lib.row_begin(k, n, epoch, at.as_bytes());
+            }
+        }
+        if self.lib.asking.is_none()
+            && self.lib.m.want.is_none()
+            && !self.lib.cover_waits()
+            && let Some(q) = self.cloud.next(!self.lib.m.hub_song.is_empty())
+        {
+            let n = self.cloud.words(q, &mut [0; WORDS]);
+            let what: &'static [u8] = if q == Hub::Sound {
+                b"CARDRADIO"
+            } else {
+                b"CARDHUB"
+            };
+            self.lib.asking = Some(Ask::Hub(q));
+            return Some(NetAsk {
+                what,
+                arg: Text::of(num(n, &mut [0; 4])),
+            });
+        }
         self.lib.card_ask()
     }
 
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        self.lib.net_answer(ok, body, cx)
+        match self.lib.asking {
+            Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),
+            Some(Ask::Dock) => self.cloud.dock(ok, body),
+            _ => {}
+        }
+        match self.lib.net_answer(ok, body, cx) {
+            Reply::Redraw if self.cloud.waiting() || self.lib.waits() => Reply::Animate,
+            r => r,
+        }
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {
+        // the PC's address, once an opening, when its lists are in view
+        if self.lib.asking.is_none() && self.tab() == Some(Tab::Lists) && self.cloud.ask_dock() {
+            self.lib.asking = Some(Ask::Dock);
+            return Some(NetAsk {
+                what: b"HUB",
+                arg: Text::EMPTY,
+            });
+        }
         self.lib.net_ask()
     }
 
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
+        if let Some(Ask::Hub(q)) = self.lib.asking
+            && !matches!(q, Hub::Cover | Hub::CoverTaken | Hub::Row | Hub::RowTaken)
+        {
+            let mut b = [0; WORDS];
+            let n = self.cloud.words(q, &mut b);
+            let from = b[..n].get(at..).unwrap_or(&[]);
+            let k = from.len().min(out.len());
+            out[..k].copy_from_slice(&from[..k]);
+            return k;
+        }
         self.lib.net_body(at, out, cx)
     }
 }

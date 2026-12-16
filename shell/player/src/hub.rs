@@ -6,7 +6,7 @@
 //! Nothing is held twice: a part is handed on from the bytes it came in,
 //! the sound to the player and an answer straight to its place.
 
-use rp_hublink::{Do, Kind, LINE, Parts};
+use rp_hublink::{Do, Kind, LINE, Parts, State};
 
 use crate::stream::{Now, Station, Tunnel, Why};
 
@@ -32,6 +32,22 @@ pub fn numbered<'a>(words: &str, out: &'a mut [u8]) -> Option<&'a str> {
     b[..2].copy_from_slice(b"1 ");
     b[2..].copy_from_slice(words.as_bytes());
     core::str::from_utf8(b).ok()
+}
+
+/// A player key that LegacySync's player answers, in place of the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// The next song.
+    Next,
+    /// The one before, or this one's start (the PC's player decides, as it
+    /// does for its own key).
+    Back,
+    /// To this many thousandths of the song.
+    Seek(u16),
+    /// Songs in any order, or in theirs.
+    Shuffle(bool),
+    /// 0 off, 1 the whole list, 2 the one song.
+    Repeat(u8),
 }
 
 /// The connection's state beside its [`Station`].
@@ -62,6 +78,10 @@ pub struct Hub {
     state_n: usize,
     state_in: usize,
     news: bool,
+    /// The last pass's time, and the time what plays was said at (ms): the
+    /// song's place moves on between two of the PC's lines.
+    now: u64,
+    said: u64,
 }
 
 impl Default for Hub {
@@ -91,6 +111,8 @@ impl Hub {
             state_n: 0,
             state_in: 0,
             news: false,
+            now: 0,
+            said: 0,
         }
     }
 
@@ -134,12 +156,23 @@ impl Hub {
         self.want_n > 0 && self.done.is_none()
     }
 
-    /// The answer once it is in (said once): `Ok` its bytes, `Err` the
-    /// reason's, at the front of the buffer [`Self::read`] was given.
-    pub fn answer(&mut self) -> Option<Result<usize, usize>> {
-        let d = self.done.take()?;
-        self.want_n = 0;
-        Some(d)
+    /// The answer once it is in: `Ok` its bytes, `Err` the reason's, at the
+    /// front of the buffer [`Self::read`] was given. It stays there until
+    /// the next page or cover is asked for, so a cover is taken in parts.
+    #[must_use]
+    pub const fn answer(&self) -> Option<Result<usize, usize>> {
+        self.done
+    }
+
+    /// What plays, its place as it is by now.
+    #[must_use]
+    pub fn song(&self) -> Option<State<'_>> {
+        let mut s = State::read(core::str::from_utf8(&self.state[..self.state_n]).ok()?)?;
+        if s.playing {
+            let gone = u32::try_from(self.now.saturating_sub(self.said)).unwrap_or(u32::MAX);
+            s.at = s.at.saturating_add(gone).min(s.long);
+        }
+        Some(s)
     }
 
     /// What plays (`rp_hublink::State`'s line), if it has been said since
@@ -242,6 +275,7 @@ impl Hub {
                             // (one too long is not shown cut)
                             if to <= self.state.len() {
                                 (self.state_n, self.news) = (to, true);
+                                self.said = self.now;
                             }
                             self.state_in = 0;
                         }
@@ -274,6 +308,12 @@ impl Hub {
     }
 }
 
+/// How long Music's connection stays open with nothing asked of it and
+/// nothing playing (ms): long enough to go from list to list without a
+/// second handshake, short enough that Wi-Fi isn't kept up by an app left
+/// behind (Music opens it again at its next question).
+pub const IDLE_MS: u64 = 120_000;
+
 /// What plays from the network: a [`Station`], or LegacySync over the same
 /// client (one connection at a time, so one slot of RAM). The player
 /// plays, holds and stops it as a station; Music may keep LegacySync's
@@ -287,6 +327,10 @@ pub struct Source<const RX: usize, T: Tunnel> {
     /// Music has it open; the player plays from it.
     app: bool,
     play: bool,
+    /// Nobody wants it any more: closed once the PC was told to pause.
+    leaving: bool,
+    /// When Music last asked something of it.
+    asked: u64,
 }
 
 impl<const RX: usize, T: Tunnel> Source<RX, T> {
@@ -298,12 +342,15 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
             on: false,
             app: false,
             play: false,
+            leaving: false,
+            asked: 0,
         }
     }
 
     /// `url` connected to, unless it is LegacySync's and there already
     /// (one it lost for good is asked for again).
     fn connect(&mut self, url: &[u8]) -> Result<(), Why> {
+        self.leaving = false;
         if is_hub(url) && self.on && self.station.active() {
             return Ok(());
         }
@@ -332,8 +379,12 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         Ok(())
     }
 
-    /// The player is done with it.
+    /// The player is done with it (the PC's own player pauses: it would
+    /// play on to nobody).
     pub fn close(&mut self) {
+        if self.on && self.play {
+            let _ = self.hub.ask(&Do::Pause);
+        }
         self.play = false;
         self.settle();
     }
@@ -349,6 +400,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         }
         self.connect(url)?;
         self.app = true;
+        self.asked = self.hub.now;
         self.sound(self.play);
         Ok(())
     }
@@ -362,15 +414,20 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     fn settle(&mut self) {
         if self.on && (self.app || self.play) {
             self.sound(self.play);
+        } else if self.on && self.hub.out_n > 0 && self.station.now() == Now::Playing {
+            // (what it still has to be told goes first: [`Self::step`])
+            self.sound(false);
+            self.leaving = true;
         } else if !self.play {
-            self.on = false;
+            (self.on, self.leaving) = (false, false);
             self.station.close();
         }
     }
 
-    /// The sound held (paused) or let go on.
+    /// The sound held (paused) or let go on, the PC's player with it.
     pub fn hold(&mut self, on: bool) {
         if self.on {
+            let _ = self.hub.ask(if on { &Do::Pause } else { &Do::Resume });
             self.sound(!on && self.play);
         } else {
             self.station.hold(on);
@@ -390,7 +447,14 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     /// A pass: the client moved on, and what came taken in while no sound
     /// is asked for (the player's reads do it otherwise).
     pub fn step(&mut self, now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>, body: &mut [u8]) {
+        self.hub.now = now;
+        if self.app && !self.play && now.saturating_sub(self.asked) >= IDLE_MS {
+            self.app_close();
+        }
         self.station.step(now, draw);
+        if self.leaving && (self.hub.out_n == 0 || self.station.now() != Now::Playing) {
+            self.settle();
+        }
         if self.on && !self.hub.sound.0 {
             // (sound sent before the PC heard: let go)
             let mut b = [0u8; 512];
@@ -402,6 +466,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     /// number); `false`: not connected, or it can't be said.
     pub fn ask(&mut self, words: &str) -> bool {
         let mut b = [0u8; LINE];
+        self.asked = self.hub.now;
         self.on
             && numbered(words, &mut b)
                 .and_then(Do::read)
@@ -409,8 +474,42 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     }
 
     /// [`Hub::answer`].
-    pub fn answer(&mut self) -> Option<Result<usize, usize>> {
+    #[must_use]
+    pub const fn answer(&self) -> Option<Result<usize, usize>> {
         self.hub.answer()
+    }
+
+    /// A player key while LegacySync plays; `false`: it doesn't, or the key
+    /// can't be told.
+    pub fn key(&mut self, k: Key) -> bool {
+        if !(self.on && self.play) {
+            return false;
+        }
+        let d = match k {
+            Key::Next => Do::Next,
+            Key::Back => Do::Prev,
+            Key::Seek(part) => {
+                let long = self.hub.song().map_or(0, |s| s.long);
+                if long == 0 {
+                    return false;
+                }
+                // (a song's ms by thousandths fits 64 bits, and its length 32)
+                Do::Seek((u64::from(long) * u64::from(part.min(999)) / 1000) as u32)
+            }
+            Key::Shuffle(on) => Do::Shuffle(on),
+            Key::Repeat(r) => Do::Repeat(r.min(2)),
+        };
+        self.hub.ask(&d)
+    }
+
+    /// What LegacySync plays while the player has its sound.
+    #[must_use]
+    pub fn song(&self) -> Option<State<'_>> {
+        if self.on && self.play {
+            self.hub.song()
+        } else {
+            None
+        }
     }
 
     /// [`Hub::state`].

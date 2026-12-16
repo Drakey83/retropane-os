@@ -25,6 +25,9 @@ use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Rect, Reply, Text, 
 use shared::*;
 
 #[doc(hidden)]
+pub mod cloud;
+mod cloud_view;
+#[doc(hidden)]
 pub mod flow;
 #[doc(hidden)]
 pub mod library;

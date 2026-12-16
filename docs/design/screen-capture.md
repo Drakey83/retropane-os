@@ -457,6 +457,7 @@ what the compositor does outside a frame, as events:
 | `PAGE_BAND` + a frame | draws a Weather page's band on the CPU (`build_page`) | the same CPU renderer, then 32 bits or ARGB4444 dithered, as the image |
 | `LAYER` | shows, moves or takes down the page layer | the page blended over the screen in its window by its alpha, rounded as the emulator's display model mixes planes (`intel-2700g.c`); the app's own frame held aside (an opening's last step) adds nothing: the replay drew it on screen |
 | `SCENE` | opens or closes the 3D area (the carousel) | the area's 3D drawing made again from `RING`'s frames over the faces (R576) |
+| `CARDS` | nothing (the task switcher's frame, R479) | its quads as set, over the open apps' pictures (`FACE` from 32 on), on the 3D core's model |
 | `FADE` | starts the look's 250 ms cross-fade (`Graphics::fade_begin`: the old screen on the video plane over the new look's frame) | the screen shown held over the next frame, then mixed over it once a refresh (60 a second) along the display's own curve (`rp_graphics::alpha_at`) and rounding, the new frame alone at 250 ms; a newer screen ends it at once, as on the X51v (R557, 2026-12-09) |
 | `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
 

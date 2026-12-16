@@ -218,6 +218,11 @@ fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
                 h.rect(at(r));
                 h.u32(color);
             }
+            Cmd::Fade { r, dim, up } => {
+                h.u32(15 | u32::from(up) << 8);
+                h.rect(at(r));
+                h.u32(dim);
+            }
             Cmd::Outline { r, color } => {
                 h.u32(2);
                 h.rect(at(r));

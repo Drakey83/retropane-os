@@ -155,7 +155,7 @@ macro_rules! spots {
                 self.event(e, cx)
             }
             fn drw(&mut self, f: &mut Frame, cx: &Ctx) {
-                self.draw(f, cx);
+                rp_app::guard::draw_through(self, f, cx);
             }
         }
     };
@@ -1902,4 +1902,298 @@ fn every_missing_cover_is_found_on_one_key() {
     p.net_answer(true, b"", &cx);
     let t = says(&mut p);
     assert!(t.contains(&b"all looked up: 1 found".to_vec()), "{t:?}");
+}
+
+/// LegacySync and the OS's player, as far as Music asks them.
+#[derive(Default)]
+struct Pc {
+    open: bool,
+    plays: std::string::String,
+    page: std::vec::Vec<u8>,
+    asked: std::vec::Vec<std::string::String>,
+    wait: u8,
+}
+
+impl Pc {
+    const LINK: &'static str = "https://pc.example.ts.net/link?k=0123";
+
+    fn player(&self) -> std::string::String {
+        if self.plays.is_empty() {
+            return "S 0 0\nQ 0 \nV 40\n".into();
+        }
+        std::format!(
+            "P 255 3 0 12345678 0 0 0\nQ 0 0102\nR p Band\tOne\nV 40\n\
+             L 1\t1\t30000\t120000\t1\t2\t{}\tOne\tBand\tNight Drive\thttps://i.scdn.co/image/1\n",
+            self.plays
+        )
+    }
+
+    /// The question's answer; `None`: refused.
+    fn answer(&mut self, what: &[u8], words: &str) -> Option<std::vec::Vec<u8>> {
+        let said = |t: &str| Some(t.as_bytes().to_vec());
+        if !matches!(what, b"CARDPLAY" | b"CARDHUB" | b"HUB" | b"CARDRADIO") {
+            return None;
+        }
+        self.asked.push(std::format!(
+            "{} {words}",
+            std::str::from_utf8(what).unwrap()
+        ));
+        match (what, words.split_once(' ').unwrap_or((words, ""))) {
+            (b"HUB", _) => said(Self::LINK),
+            (b"CARDRADIO", _) => said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n"),
+            (b"CARDHUB", ("open", _)) => {
+                self.open = true;
+                said("1")
+            }
+            (b"CARDHUB", ("ask", q)) => {
+                if let Some(u) = q.strip_prefix("play ") {
+                    self.plays = u.split(' ').next().unwrap().into();
+                }
+                let t = match q {
+                    "page l=albums&from=0" => {
+                        "T\t1\t0\nA\tspotify:album:aB1\tNight Drive\tBand\t\t2\t\n"
+                    }
+                    "page l=album&id=aB1&from=0" => {
+                        "T\t2\t0\nS\tspotify:track:s1\tOne\tBand\tNight Drive\t120000\t\n\
+                         S\tspotify:track:s2\tTwo\tBand\tNight Drive\t61000\t\n"
+                    }
+                    "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
+                    "page l=search&t=playlist&q=road&from=0" => {
+                        "T\t30\t0\t10\nP\tspotify:playlist:m\tRoad trip\tMe\t\t40\thttps://i.scdn.co/image/r\n\
+                         p\tspotify:playlist:x\tRoad songs\tSomeone\t\t0\t\n"
+                    }
+                    _ => "",
+                };
+                (self.page, self.wait) = (t.into(), 1);
+                if q == "cover https://i.scdn.co/image/r" {
+                    self.page = COVER_JPEG.to_vec();
+                }
+                said(if self.open { "1" } else { "0" })
+            }
+            // (not in at the first look)
+            (b"CARDHUB", ("take", _)) if self.wait > 0 => {
+                self.wait -= 1;
+                said("-")
+            }
+            (b"CARDHUB", ("take", _)) if self.page.is_empty() => said("!no cover"),
+            (b"CARDHUB", ("take", _)) => {
+                let mut v = std::vec![b'+'];
+                v.extend((self.page.len() as u32).to_le_bytes());
+                v.extend(&self.page);
+                Some(v)
+            }
+            _ => Some(self.player().into_bytes()),
+        }
+    }
+
+    /// The app run for `n` steps of 50 ms, its questions answered.
+    fn run(&mut self, p: &mut MusicApp, ms: &mut u32, n: u32) {
+        for _ in 0..n {
+            *ms += 50;
+            let cx = ctx(*ms);
+            p.event(Event::Tick, &cx);
+            for _ in 0..6 {
+                let Some(a) = p.card_ask().or_else(|| p.net_ask()) else {
+                    break;
+                };
+                let words: std::string::String = if matches!(a.what, b"CARDHUB" | b"CARDRADIO") {
+                    let mut b = [0u8; 300];
+                    let k = p.net_body(0, &mut b, &cx);
+                    assert_eq!(a.arg.get(), std::format!("{k}").as_bytes());
+                    std::str::from_utf8(&b[..k]).unwrap().into()
+                } else {
+                    std::str::from_utf8(a.arg.get()).unwrap().into()
+                };
+                let r = self.answer(a.what, &words);
+                p.net_answer(r.is_some(), r.as_deref().unwrap_or(b""), &cx);
+            }
+        }
+    }
+}
+
+/// K12: Spotify's lists stand in Lists once the dock gave the PC's address;
+/// an album is opened and a song of it played over the PC, shown on the
+/// deck's own page as a card's song is; Back goes the way he came.
+#[test]
+fn spotifys_lists_open_and_its_songs_play_on_the_deck() {
+    use crate::cloud::{List, Load};
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.view().app_tab(Tab::Lists);
+    let cx = ctx(ms);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(!t.contains(&b"Liked Songs".to_vec()), "no PC was set up");
+    pc.run(&mut p, &mut ms, 10);
+    assert_eq!(pc.asked.iter().filter(|a| a.starts_with("HUB")).count(), 1);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in [
+        "Liked Songs",
+        "Albums",
+        "Playlists",
+        "Recently Played",
+        "Spotify",
+    ] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // by the stylus: Albums, the album, its second song
+    let press = |p: &mut MusicApp, t: Target, ms: u32| {
+        draw_in(p, &ctx(ms));
+        let r = p.spot(Spot::Music(t)).unwrap_or_else(|| panic!("{t:?}"));
+        tap(p, r.x + 20, r.y + 10);
+    };
+    press(&mut p, Target::CloudList(1), ms);
+    pc.run(&mut p, &mut ms, 20);
+    assert_eq!((p.cloud.load, p.cloud.page.len()), (Load::Ready, 1));
+    press(&mut p, Target::Cloud(0), ms);
+    pc.run(&mut p, &mut ms, 20);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in ["Night Drive", "One", "Two", "1:01", "PLAY", "SHUFFLE"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    press(&mut p, Target::Cloud(1), ms);
+    pc.run(&mut p, &mut ms, 60);
+    let at = |w: &str| pc.asked.iter().position(|a| a == w);
+    let sound = at(&std::format!("CARDRADIO {}", Pc::LINK)).unwrap();
+    let play = at("CARDHUB ask play spotify:track:s2 spotify:album:aB1").unwrap();
+    assert!(sound < play, "the sound is asked for first");
+    // the song as a card's: its place, its modes, no queue of the card's
+    let m = &p.lib.m;
+    let q = m.playing.unwrap();
+    assert_eq!((q.secs, q.part, q.held), (30, 250, false));
+    assert_eq!((m.modes, m.qlen, m.station.is_none()), ((true, 2), 0, true));
+    assert_eq!(m.song.title.get(), b"One");
+    assert_eq!(m.cover, Thumb::Failed, "no cover: the made sleeve stays");
+    assert!(at("CARDHUB ask cover https://i.scdn.co/image/1").is_some());
+    // another song tapped while the PC plays: no second connection
+    press(&mut p, Target::Cloud(0), ms);
+    pc.run(&mut p, &mut ms, 20);
+    let n = pc
+        .asked
+        .iter()
+        .filter(|a| a.starts_with("CARDRADIO"))
+        .count();
+    assert_eq!((n, pc.plays.as_str()), (1, "spotify:track:s1"));
+    // Back: the album's list, then Lists
+    p.event(Event::Key(Key::SoftLeft), &ctx(ms));
+    assert_eq!(p.cloud.list, List::Albums);
+    p.event(Event::Key(Key::SoftLeft), &ctx(ms));
+    assert_eq!((p.lib.m.detail, p.tab()), (None, Some(Tab::Lists)));
+    // its name on the bar at the bottom, as a card song's
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"One".to_vec()), "{t:?}");
+    // the keys go to the one player, as ever
+    p.view().app_tab(Tab::Now);
+    draw_in(&mut p, &ctx(ms));
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(
+        t.contains(&b"Spotify on your PC picks the next song".to_vec()),
+        "{t:?}"
+    );
+    assert!(!t.iter().any(|w| w.starts_with(b"256")), "{t:?}");
+    p.lib.m.want = Some(Want::Next);
+    pc.run(&mut p, &mut ms, 1);
+    assert!(pc.asked.iter().any(|a| a == "CARDPLAY next"));
+}
+
+/// The owner, 2026-12-16: "search for play list and navigate spotify from the
+/// music app", and its covers: Search Spotify in Lists, words typed on the
+/// screen's keys, Playlists chosen, his own found with its cover on the row;
+/// a row without one is asked for nothing, and the pictures go with the page.
+#[test]
+fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
+    use crate::cloud::{List, Load};
+    let mut ms = 1000;
+    let full = |ms| ctx_full(ms, Some(pics()), None);
+    let mut p = music_program(&full(ms), 0);
+    let mut pc = Pc::default();
+    p.view().app_tab(Tab::Lists);
+    pc.run(&mut p, &mut ms, 10);
+    let press = |p: &mut MusicApp, t: Target, ms: u32| {
+        draw_in(p, &full(ms));
+        let r = p.spot(Spot::Music(t)).unwrap_or_else(|| panic!("{t:?}"));
+        tap(p, r.x + 20, r.y + 10);
+    };
+    press(&mut p, Target::CloudFind, ms);
+    assert!(p.keyboard().is_some() && p.cloud.typing);
+    for c in b"road" {
+        p.event(Event::Char(*c), &full(ms));
+    }
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    assert!(t.contains(&b"road_".to_vec()), "{t:?}");
+    for w in ["Songs", "Albums", "Playlists", "Artists"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // asked once the typing rests, the keys still up
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(p.cloud.load, Load::Ready);
+    assert!(p.keyboard().is_some());
+    p.event(Event::Done, &full(ms));
+    assert!(p.keyboard().is_none());
+    press(&mut p, Target::CloudKind(2), ms);
+    pc.run(&mut p, &mut ms, 10);
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    for w in ["Road trip", "Me", "40", "Road songs", "More of the list"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    for _ in 0..12 {
+        draw_in(&mut p, &full(ms));
+        ms += 50;
+        p.event(Event::Tick, &full(ms));
+        while let Some(a) = p.card_ask() {
+            let mut b = [0u8; 300];
+            let k = match a.what {
+                b"CARDHUB" => p.net_body(0, &mut b, &full(ms)),
+                _ => 0,
+            };
+            let w = std::string::String::from_utf8(b[..k].to_vec()).unwrap();
+            let r = pc.answer(a.what, &w);
+            p.net_answer(r.is_some(), r.as_deref().unwrap_or(b""), &full(ms));
+        }
+    }
+    let covers = pc.asked.iter().filter(|a| a.contains("ask cover"));
+    assert_eq!(covers.count(), 1, "{:?}", pc.asked);
+    let pic = p.view().sleeve_pic_for(0).expect("the first row's");
+    assert_eq!((pic.w, pic.h), (kit::MUSIC_ROW / 2, kit::MUSIC_ROW));
+    assert!(p.view().sleeve_pic_for(1).is_none() && p.lib.row.is_none());
+    // his own opens; Back, and the search is as it was left
+    press(&mut p, Target::Cloud(0), ms);
+    assert_eq!(p.cloud.list, List::Playlist);
+    p.event(Event::Key(Key::SoftLeft), &full(ms));
+    assert_eq!(
+        (p.cloud.list, p.cloud.find.get()),
+        (List::Found, &b"road"[..])
+    );
+    pc.run(&mut p, &mut ms, 10);
+    draw_in(&mut p, &full(ms));
+    assert!(
+        p.lib.m.sleeve_of.iter().all(|&n| n == u8::MAX),
+        "another page's covers are given back"
+    );
+}
+
+/// The D-pad reaches Spotify's rows, and a page that failed says why and is
+/// tried again by a tap.
+#[test]
+fn a_spotify_page_that_fails_says_so_and_is_tried_again() {
+    use crate::cloud::Load;
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.view().app_tab(Tab::Lists);
+    pc.run(&mut p, &mut ms, 10);
+    draw_in(&mut p, &ctx(ms));
+    p.event(Event::Key(Key::Down), &ctx(ms));
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::CloudFind)));
+    p.event(Event::Key(Key::Down), &ctx(ms));
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::CloudList(0))));
+    p.event(Event::Key(Key::Enter), &ctx(ms));
+    // (its answer has no such list: "no cover", the stand-in's refusal)
+    pc.run(&mut p, &mut ms, 20);
+    assert_eq!(p.cloud.load, Load::Failed);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"Tap to try again".to_vec()), "{t:?}");
+    let r = p.spot(Spot::Music(Target::CloudAgain)).unwrap();
+    tap(&mut p, r.x + 20, r.y + 10);
+    assert_eq!(p.cloud.load, Load::Due);
 }
