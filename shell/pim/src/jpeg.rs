@@ -680,16 +680,6 @@ impl Decoder {
         }
     }
 
-    fn bit(&mut self, d: &[u8], at: &mut usize, last: bool) -> i32 {
-        if self.nbits == 0 {
-            self.fill(d, at, last);
-        }
-        let b = (self.bits >> 31) as i32;
-        self.bits <<= 1;
-        self.nbits -= 1;
-        b
-    }
-
     fn get(&mut self, n: u32, d: &[u8], at: &mut usize, last: bool) -> i32 {
         if n == 0 {
             return 0;
@@ -708,13 +698,20 @@ impl Decoder {
         if !h.ok {
             return None;
         }
-        let mut code = 0i32;
-        for l in 1..=16 {
-            code = code << 1 | self.bit(d, at, last);
-            let h = &self.huff[t];
+        // (a code is 16 bits at most: all of it looked at together)
+        if self.nbits < 16 {
+            self.fill(d, at, last);
+        }
+        let h = &self.huff[t];
+        let top = self.bits >> 16;
+        for l in 1..=16usize {
+            let code = (top >> (16 - l)) as i32;
             if code <= h.maxcode[l] {
                 let k = h.valptr[l] + code - h.mincode[l];
-                return h.syms.get(k as usize).copied();
+                let sym = h.syms.get(k as usize).copied();
+                self.bits <<= l;
+                self.nbits -= l as u32;
+                return sym;
             }
         }
         None
@@ -839,73 +836,73 @@ impl Decoder {
         true
     }
 
-    /// The MCU's pixels added into the square.
+    /// The MCU's pixels added into the square. Where each column and row of
+    /// the MCU lands is worked out once, by steps: the plain way divided
+    /// about twenty times a pixel, and the PXA270 has no divide (a 176-pixel
+    /// cover held the loop 227 ms, X51v today-0110).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(speed))]
     fn put(&self, px: &[u8; 6 * 64], acc: &mut [u32]) {
         let s = self.s;
         let (mw, mh) = (u32::from(self.hmax) * s, u32::from(self.vmax) * s);
         let (mx, my) = (self.mcu % self.mcus_x, self.mcu / self.mcus_x);
-        // Where each component's blocks start in `px`.
-        let mut first = [0usize; 3];
-        let mut b = 0;
-        for (k, f) in first.iter_mut().enumerate().take(self.n) {
-            *f = b;
-            b += usize::from(self.comps[k].h) * usize::from(self.comps[k].v);
-        }
-        let sample = |k: usize, x: u32, y: u32| -> i32 {
-            let c = &self.comps[k];
-            // The component's pixel under MCU pixel (x, y).
-            let (cx, cy) = (
-                x * u32::from(c.h) / u32::from(self.hmax),
-                y * u32::from(c.v) / u32::from(self.vmax),
+        let (cw, ch) = self.cut();
+        let mut xs = [Lands::default(); MCU_MAX];
+        let mut ys = [Lands::default(); MCU_MAX];
+        let (xs, ys) = (&mut xs[..mw as usize], &mut ys[..mh as usize]);
+        lands(xs, mx * mw, self.x0, self.step, self.taken.0, cw);
+        lands(ys, my * mh, self.y0, self.step, self.taken.1, ch);
+        let mut first = 0u32;
+        for (k, c) in self.comps[..self.n].iter().enumerate() {
+            places(xs, k, (c.h, self.hmax), s, (64, 1), 0);
+            places(
+                ys,
+                k,
+                (c.v, self.vmax),
+                s,
+                (64 * u32::from(c.h), s),
+                first * 64,
             );
-            let blk = first[k] + (cy / s * u32::from(c.h) + cx / s) as usize;
-            i32::from(px[blk * 64 + ((cy % s) * s + cx % s) as usize])
+            first += u32::from(c.h) * u32::from(c.v);
+        }
+        // (the orientation is a step along each axis)
+        let w = self.out.0 as usize;
+        let place = |x: usize, y: usize| {
+            let (fx, fy) = turn(self.orient, (cw, ch), x, y);
+            fy * w + fx
         };
-        for y in 0..mh {
-            let sy = my * mh + y;
-            if sy < self.y0 || !(sy - self.y0).is_multiple_of(self.step) {
-                continue;
-            }
-            let ry = (sy - self.y0) / self.step;
-            if ry >= self.taken.1 {
-                continue;
-            }
-            for x in 0..mw {
-                let sx = mx * mw + x;
-                if sx < self.x0 || !(sx - self.x0).is_multiple_of(self.step) {
-                    continue;
-                }
-                let rx = (sx - self.x0) / self.step;
-                if rx >= self.taken.0 {
-                    continue;
-                }
-                let (r, g, b) = if self.n == 1 {
-                    let v = sample(0, x, y);
-                    (v, v, v)
-                } else if self.rgb {
-                    (sample(0, x, y), sample(1, x, y), sample(2, x, y))
+        let home = place(0, 0);
+        let dx = place(usize::from(cw > 1), 0).wrapping_sub(home);
+        let dy = place(0, usize::from(ch > 1)).wrapping_sub(home);
+        let at = |x: &Lands, y: &Lands, k: usize| {
+            i32::from(px[usize::from(x.at[k] + y.at[k]) % (6 * 64)])
+        };
+        for y in ys.iter().filter(|y| y.from < y.to) {
+            for x in xs.iter().filter(|x| x.from < x.to) {
+                // (one component: its colour differences are none)
+                let a = at(x, y, 0);
+                let (cb, cr) = if self.n == 1 {
+                    (0, 0)
                 } else {
-                    let (yy, cb, cr) = (
-                        sample(0, x, y),
-                        sample(1, x, y) - 128,
-                        sample(2, x, y) - 128,
-                    );
+                    (at(x, y, 1) - 128, at(x, y, 2) - 128)
+                };
+                let (r, g, b) = if self.rgb && self.n > 1 {
+                    (a, cb + 128, cr + 128)
+                } else {
                     (
-                        yy + ((1436 * cr) >> 10),
-                        yy - ((352 * cb + 731 * cr) >> 10),
-                        yy + ((1815 * cb) >> 10),
+                        a + ((1436 * cr) >> 10),
+                        a - ((352 * cb + 731 * cr) >> 10),
+                        a + ((1815 * cb) >> 10),
                     )
                 };
                 let v = |c: i32| c.clamp(0, 255) as u32;
-                // Each pixel taken into the part's pixels it covers.
-                let (cw, ch) = self.cut();
-                let (ox0, ox1) = span(rx, self.taken.0, cw);
-                let (oy0, oy1) = span(ry, self.taken.1, ch);
-                for oy in oy0..oy1 {
-                    for ox in ox0..ox1 {
-                        let (fx, fy) = turn(self.orient, (cw, ch), ox, oy);
-                        if let Some(w) = acc.get_mut(fy * self.out.0 as usize + fx) {
-                            *w = w.wrapping_add(v(r) << 20 | v(g) << 10 | v(b));
+                let add = v(r) << 20 | v(g) << 10 | v(b);
+                for oy in y.from..y.to {
+                    let row = home.wrapping_add(dy.wrapping_mul(oy as usize));
+                    for ox in x.from..x.to {
+                        let i = row.wrapping_add(dx.wrapping_mul(ox as usize));
+                        if let Some(w) = acc.get_mut(i) {
+                            *w = w.wrapping_add(add);
                         }
                     }
                 }
@@ -928,25 +925,30 @@ impl Decoder {
         (c(20), c(10), c(0))
     }
 
+    /// [`Self::rgb`] for a whole picture: how many source pixels each
+    /// column and row holds, worked out once.
+    #[must_use]
+    #[inline(never)]
+    pub fn pixels(&self) -> Pixels<'_> {
+        let (cw, ch) = self.cut();
+        let mut p = Pixels {
+            dec: self,
+            xs: [0; HELD],
+            ys: [0; HELD],
+        };
+        for (list, taken, side) in [(&mut p.xs, self.taken.0, cw), (&mut p.ys, self.taken.1, ch)] {
+            for (o, n) in list.iter_mut().enumerate().take(side as usize) {
+                // (0 here too for a count past a byte: asked for in full)
+                *n = u8::try_from(covering(o, taken, side)).unwrap_or(0);
+            }
+        }
+        p
+    }
+
     /// The picture's size in pixels.
     #[must_use]
     pub const fn size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-}
-
-/// The part's pixels (`side` along this axis) source pixel `r` (of
-/// `taken`) covers: one when shrinking, a run when growing (a picture
-/// smaller than the part).
-fn span(r: u32, taken: u32, side: u32) -> (usize, usize) {
-    if taken >= side {
-        let o = (r * side / taken) as usize;
-        (o, o + 1)
-    } else {
-        (
-            (r * side).div_ceil(taken) as usize,
-            ((r + 1) * side).div_ceil(taken).min(side) as usize,
-        )
     }
 }
 
@@ -994,40 +996,161 @@ const fn unturn(o: u8, (cw, ch): (u32, u32), x: usize, y: usize) -> (usize, usiz
     }
 }
 
+/// The widest and tallest MCU (four blocks a side).
+const MCU_MAX: usize = 32;
+
+/// Where one column (or row) of an MCU goes: the part's pixels it covers
+/// (none: not taken; one when shrinking, a run when growing), and its share of each component's place in the MCU's
+/// decoded blocks.
+#[derive(Clone, Copy, Default)]
+struct Lands {
+    from: u32,
+    to: u32,
+    at: [u16; 3],
+}
+
+/// What each of an MCU's columns covers, the first at `start` of the scaled
+/// picture: one division to begin, then steps.
+#[inline(never)]
+fn lands(out: &mut [Lands], start: u32, cut0: u32, step: u32, taken: u32, side: u32) {
+    let end = start + out.len() as u32;
+    let first = start.max(cut0);
+    if first >= end {
+        return;
+    }
+    // the first pixel taken from `first` on, and its number
+    let mut r = (first - cut0).div_ceil(step);
+    let mut i = (cut0 + r * step - start) as usize;
+    // r * side / taken, and what is left over
+    let (mut q, mut left) = (r * side / taken, r * side % taken);
+    while i < out.len() && r < taken {
+        let from = if taken >= side {
+            q
+        } else {
+            q + u32::from(left > 0)
+        };
+        left += side;
+        while left >= taken {
+            left -= taken;
+            q += 1;
+        }
+        let to = if taken >= side {
+            from + 1
+        } else {
+            (q + u32::from(left > 0)).min(side)
+        };
+        (out[i].from, out[i].to) = (from, to);
+        r += 1;
+        i += step as usize;
+    }
+}
+
+/// Component `k`'s share of each column's (or row's) place: `(h, most)` its
+/// sampling of the MCU's, `s` pixels a block side, `(block, pixel)` how far
+/// a block and a pixel are apart, `base` where it starts.
+#[inline(never)]
+fn places(
+    out: &mut [Lands],
+    k: usize,
+    (h, most): (u8, u8),
+    s: u32,
+    (block, pixel): (u32, u32),
+    base: u32,
+) {
+    let (mut c, mut e) = (0u32, 0u8);
+    let shift = s.trailing_zeros();
+    for l in out {
+        l.at[k] = (base + (c >> shift) * block + (c & (s - 1)) * pixel) as u16;
+        e += h;
+        while e >= most {
+            e -= most;
+            c += 1;
+        }
+    }
+}
+
+/// The widest picture [`Pixels`] holds the counts of (the screen's height).
+const HELD: usize = 640;
+
+/// A finished picture's pixels ([`Decoder::pixels`]).
+pub struct Pixels<'d> {
+    dec: &'d Decoder,
+    xs: [u8; HELD],
+    ys: [u8; HELD],
+}
+
+impl Pixels<'_> {
+    /// [`Decoder::rgb`] of pixel (x, y).
+    #[must_use]
+    #[inline]
+    pub fn rgb(&self, acc: &[u32], x: usize, y: usize) -> (u8, u8, u8) {
+        let d = self.dec;
+        let (ox, oy) = unturn(d.orient, d.cut(), x, y);
+        let held = |l: &[u8; HELD], o: usize| usize::from(l.get(o).copied().unwrap_or(0));
+        let n = held(&self.xs, ox) * held(&self.ys, oy);
+        let Some(&by) = OVER.get(n).filter(|_| n > 0) else {
+            return d.rgb(acc, x, y);
+        };
+        let w = acc.get(y * d.out.0 as usize + x).copied().unwrap_or(0);
+        let c = |sh: u32| (((w >> sh & 1023) * by) >> 20) as u8;
+        (c(20), c(10), c(0))
+    }
+}
+
+/// 2^20 / n, rounded up: ten bits times it, shifted down, is the division.
+const OVER: [u32; 10] = {
+    let mut t = [0u32; 10];
+    let mut n = 1;
+    while n < 10 {
+        t[n] = (1u32 << 20).div_ceil(n as u32);
+        n += 1;
+    }
+    t
+};
+
 /// A block's `s x s` pixels from its dequantized frequencies (the
 /// lowest `s x s` of them), level-shifted and clamped.
 fn idct(coef: &[i32; 64], s: usize, out: &mut [u8]) {
-    if s == 1 {
-        out[0] = ((coef[0] + 4) / 8 + 128).clamp(0, 255) as u8;
-        return;
+    match s {
+        1 => out[0] = ((coef[0] + 4) / 8 + 128).clamp(0, 255) as u8,
+        2 => idct_of(K2.as_flattened(), 2, coef, out),
+        4 => idct_of(K4.as_flattened(), 4, coef, out),
+        _ => idct_of(K8.as_flattened(), 8, coef, out),
     }
-    let k = |x: usize, u: usize| -> i64 {
-        i64::from(match s {
-            2 => K2[x][u],
-            4 => K4[x][u],
-            _ => K8[x][u],
-        })
-    };
-    // Rows: tmp[v][x] = sum over u of K[x][u] F[v][u].
-    let mut tmp = [0i64; 64];
-    for v in 0..s {
-        for x in 0..s {
-            let mut a = 0i64;
-            for u in 0..s {
-                a += k(x, u) * i64::from(coef[v * 8 + u]);
-            }
-            tmp[v * 8 + x] = a;
+}
+
+/// [`idct`] at `s` pixels a side, `k` its cosines a row a pixel: rows and
+/// frequencies that hold nothing (most of a cover's) cost nothing, and the
+/// first pass is in 32 bits (a frequency past 16, which only a damaged file
+/// has, is held to them: its pixels are white or black either way). One body
+/// for the three sizes (a copy each was 7 KB of the OS).
+#[inline(never)]
+fn idct_of(k: &[i32], s: usize, coef: &[i32; 64], out: &mut [u8]) {
+    let mut tmp = [[0i32; 8]; 8];
+    // the rows used, and how many
+    let (mut rows, mut n) = ([0usize; 8], 0);
+    for (v, f) in coef.chunks_exact(8).enumerate().take(s) {
+        let Some(last) = f[..s].iter().rposition(|&c| c != 0) else {
+            continue;
+        };
+        for (t, k) in tmp[n].iter_mut().zip(k.chunks_exact(s)) {
+            *t = f[..=last]
+                .iter()
+                .zip(k)
+                .map(|(&c, &k)| k * c.clamp(-32_768, 32_767))
+                .sum();
         }
+        rows[n] = v;
+        n += 1;
     }
-    for y in 0..s {
-        for x in 0..s {
-            let mut a = 0i64;
-            for v in 0..s {
-                a += k(y, v) * tmp[v * 8 + x];
+    for (line, k) in out.chunks_exact_mut(s).zip(k.chunks_exact(s)) {
+        for (x, o) in line.iter_mut().enumerate() {
+            let mut a = 1i64 << 25;
+            for (t, &v) in tmp[..n].iter().zip(&rows) {
+                a += i64::from(k[v]) * i64::from(t[x]);
             }
             // 1/4, and the two 4096s.
-            let p = (a + (1 << 25)) >> 26;
-            out[y * s + x] = (p + 128).clamp(0, 255) as u8;
+            *o = ((a >> 26) as i32 + 128).clamp(0, 255) as u8;
         }
     }
 }
@@ -1035,3 +1158,7 @@ fn idct(coef: &[i32; 64], s: usize, out: &mut [u8]) {
 #[cfg(test)]
 #[path = "jpeg_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "jpeg_plain_tests.rs"]
+mod plain_tests;

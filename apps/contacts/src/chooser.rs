@@ -505,7 +505,7 @@ impl Contacts {
         self.pick.atlas = Some(atlas);
         // The decoder's sums read out of its slot (never drawn, so still
         // open: `write` is how its words are reached) into the atlas.
-        let dec = &self.dec;
+        let dec = self.dec.pixels();
         let (ox, oy) = ((k % 4) * SIDE, (k / 4) * SIDE);
         let mut ok = false;
         pics.write(job, |acc| {

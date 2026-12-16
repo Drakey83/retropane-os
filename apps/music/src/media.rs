@@ -310,7 +310,7 @@ impl Media {
                 let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
                     return fail(self);
                 };
-                let dec = &self.dec;
+                let dec = self.dec.pixels();
                 pics.write(acc, |sums| {
                     pics.write(out, |words| {
                         let side = usize::from(acc.w);

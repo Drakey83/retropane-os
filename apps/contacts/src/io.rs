@@ -1076,6 +1076,8 @@ impl Contacts {
 
 /// A vCard's picture decoded into person `id`'s (in a picture slot, a
 /// piece of its base64 at a time): whether it was kept.
+// (its own frame: the decoder's pixel counts are 1.3 KB of it)
+#[inline(never)]
 fn picture_of(
     dec: &mut Decoder,
     buf: &mut [u8; 2048],
@@ -1125,7 +1127,7 @@ fn picture_of(
     });
     let mut kept = false;
     if done {
-        let dec = &*dec;
+        let dec = dec.pixels();
         pics.write(pic, |px| {
             let get = |x: usize, y: usize| {
                 let (r, g, b) = dec.rgb(px, x, y);

@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+// A picture's pixels built for speed in a crate built for size.
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod agenda;
 pub mod birthdays;
