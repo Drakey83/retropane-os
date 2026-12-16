@@ -419,6 +419,9 @@ impl Pages {
             sum.get(),
             TINTS[usize::from(self.page())],
         );
+        if kit::cue() > 0 {
+            return self.cued_page(f, cx);
+        }
         self.s.spots.clear();
         let outer = self.s.list.window(f, VIEW);
         let top = i32::from(VIEW.y) - self.s.list.offset();
@@ -426,6 +429,34 @@ impl Pages {
         f.push(Cmd::Clip { r: outer });
         self.s.list.fit(self.s.tall, VIEW.h);
         self.s.focus_ring(f);
+        self.draw_dots(f, cx);
+    }
+
+    /// R809's mock-ups (PC only, [`kit::cue`]): the page at rest ends on a
+    /// whole row, with the cue under it.
+    fn cued_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        let view = rp_app::scroll::whole_tiles(VIEW);
+        let from = self.s.list.offset().max(0) as u16;
+        let top = i32::from(VIEW.y) - i32::from(from);
+        // drawn once aside, for its rows and headings
+        kit::forget_sections();
+        self.s.spots.clear();
+        self.s.tall = self.draw_page(&mut Frame::new(), cx, top);
+        self.s.list.fit(self.s.tall, VIEW.h);
+        let spots = &self.s.spots;
+        let to = if from + view.h >= self.s.tall {
+            from + view.h
+        } else {
+            kit::whole_rows(from, from + view.h, &mut |each| spots.rects().for_each(each))
+        };
+        let shown = Rect::new(VIEW.x, VIEW.y, VIEW.w, to - from);
+        let outer = f.clip_now();
+        self.s.spots.clear();
+        f.push(Cmd::Clip { r: shown });
+        self.s.tall = self.draw_page(f, cx, top);
+        f.push(Cmd::Clip { r: outer });
+        self.s.focus_ring(f);
+        kit::draw_cue(f, cx, shown, (from, to, self.s.tall));
         self.draw_dots(f, cx);
     }
 
@@ -712,6 +743,7 @@ impl Pages {
 
     /// A section's name in content row `y` (on screen at `top + y`).
     fn section(f: &mut Frame, cx: &Ctx, top: i32, y: u16, s: &[u8]) {
+        kit::note_section(y, s);
         if let Ok(sy) = u16::try_from(top + i32::from(y)) {
             kit::section_on_wall(f, cx, sy, s, DIM);
         }
@@ -831,9 +863,14 @@ impl Pages {
     /// A: the favourites, then every program, four across.
     fn applications(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let cw = WIDE / 4;
+        // R809's mock-up: rows of 84, so the 16 programs fit with nothing
+        // to scroll (three rows of 100 ran 52 px off the page)
+        let fits = kit::cue() > 0;
+        let (pitch, pad) = if fits { (84, 4) } else { (100, 8) };
+        let (fav, all) = if fits { (92, 124) } else { (108, 144) };
         let tile = |k: usize, y0: u16| {
             let (col, row) = ((k % 4) as u16, (k / 4) as u16);
-            Rect::new(MARGIN + col * cw + 4, y0 + row * 100 + 8, cw - 8, 92)
+            Rect::new(MARGIN + col * cw + 4, y0 + row * pitch + pad, cw - 8, pitch - 8)
         };
         let draw = |this: &mut Self, f: &mut Frame, k: usize, r: Rect| {
             let (icon, name, _) = PROGRAMS[k];
@@ -850,33 +887,33 @@ impl Pages {
                 icon,
                 name,
                 r.x + (r.w - ICON) / 2,
-                top + i32::from(r.y) + 6,
+                top + i32::from(r.y) + if fits { 4 } else { 6 },
             );
             let w = cx.fonts.label.width(name).min(r.w);
             text(
                 f,
                 top,
                 r.x + (r.w - w) / 2,
-                r.y + 80,
+                r.y + if fits { 69 } else { 80 },
                 cx.fonts.label,
                 TEXT,
                 name,
             );
         };
         Self::section(f, cx, top, 0, b"FAVORITES");
-        self.s.panel(f, cx, Rect::new(MARGIN, 24, WIDE, 108));
+        self.s.panel(f, cx, Rect::new(MARGIN, 24, WIDE, fav));
         for k in 0..FAVOURITES {
             draw(self, f, k, tile(k, 24));
         }
-        Self::section(f, cx, top, 144, b"ALL PROGRAMS");
+        Self::section(f, cx, top, all, b"ALL PROGRAMS");
         let rest = PROGRAMS.len() - FAVOURITES;
         let rows = rest.div_ceil(4) as u16;
         self.s
-            .panel(f, cx, Rect::new(MARGIN, 168, WIDE, rows * 100 + 16));
+            .panel(f, cx, Rect::new(MARGIN, all + 24, WIDE, rows * pitch + 2 * pad));
         for k in 0..rest {
-            draw(self, f, FAVOURITES + k, tile(k, 168));
+            draw(self, f, FAVOURITES + k, tile(k, all + 24));
         }
-        168 + rows * 100 + 24
+        all + 24 + rows * pitch + if fits { 8 } else { 24 }
     }
 
     fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
