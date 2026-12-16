@@ -35,6 +35,8 @@ pub mod music_app;
 #[doc(hidden)]
 pub mod music_events;
 mod music_program;
+/// The PC's library, a page at a time (K12).
+pub mod pclib;
 #[doc(hidden)]
 pub mod shared;
 

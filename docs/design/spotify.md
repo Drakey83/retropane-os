@@ -38,6 +38,22 @@ end.
   (Development Mode since 2026-02-11: the Premium owner, up to 5 users, a
   smaller set of endpoints).
 
+- **What the Web API gives a personal app now** (Spotify's February 2026
+  changelog, read 2026-12-15): `GET /me/playlists`, `/me/tracks`,
+  `/me/albums`, `/me/player/recently-played`, `/albums/{id}/tracks`,
+  `/playlists/{id}/items` (renamed from `tracks`, its entries' `track`
+  now `item`) and `/search` (10 results a page at most, 5 by default).
+  **A playlist's songs come only for the owner's own playlists**; one made
+  by someone else or by Spotify gives its name and cover alone, so Music
+  shows it as one row that plays whole (Soloist's `play` takes its URI).
+  No several-at-once endpoints: an album's songs are asked when it is
+  opened, not ahead for all.
+- **Signing in lasts six months** (Spotify, 2026-06-18): the refresh token
+  ends six months after the sign-in whatever is refreshed since, answered
+  `400 invalid_grant`. The PC keeps the sign-in's date, says so a week
+  ahead, and at the end asks for one new sign-in in its browser. The
+  redirect is `http://127.0.0.1:<port>`, never `localhost`.
+
 ## How it works
 
 - **On the PC (LegacySync):** LegacySync starts Soloist with `--ws
@@ -141,8 +157,68 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   itself, not the way it is listened to.
 - **K12b, next:** TLS in the station path (rustls, R642's yes), so the
   Tailscale Funnel address (HTTPS) plays away from home.
-- **K12c, next:** Spotify's library through the Web API on the PC, its
-  lists handed to Music's pages.
+- **K12c, the PC's half built (host-tested against stand-ins, not yet
+  against Spotify: it needs Soloist on the PC, and the owner's own app and
+  sign-in):** `legacysync spotify-login <client id>` signs in once in the
+  PC's browser (PKCE, the token sealed to the Windows account), and
+  `legacysync spotify` serves the one connection below. **Next:** the
+  X51v's end of it, and Music's pages on it (they follow the owner's pick
+  of Music's new look, R813).
+
+## One connection
+
+A streaming app opens a connection for each job: sound, library, remote
+control, covers. On the X51v each secure one costs a handshake's curve
+sums and a session's RAM, so ours is one (`lib/hublink`, the same code at
+both ends; the PC's end `stream::link`, `GET /link?k=<key>`):
+
+- **Down:** pieces of at most 1 KB, each with 5 bytes before it (kind, the
+  ask it answers, whether it is the last, length): `A` sound (ADTS
+  frames), `L` a library page, `S` what plays, `C` a cover, `E` why not.
+  The sound goes first; at most two other pieces between two reads of it,
+  so a page or a cover never holds it back.
+- **Up:** a line an ask: `<n> sound 1`, `page l=songs&from=50`, `cover
+  <address>`, `play <uri> <album or playlist>`, `pause`, `resume`,
+  `next`, `prev`, `seek <ms>`, `shuffle 1`, `repeat 0|1|2`, `queue <uri>`.
+- **A page's lines:** `T`, the list's count, the first row; then by tabs:
+  kind (`S` song, `A` album, `P` a playlist that opens, `p` one that plays
+  whole), URI, name, artists or owner, album, ms or songs, cover.
+- **A song inside a list:** Soloist's `play` takes a URI and starts a list
+  at its first song only, so a song in its place goes through the Web
+  API's play on Soloist's device (named `LegacySync`); a liked song plays
+  on through the page it was tapped on.
+- **The newest connection has the sound,** so an X51v back from a lost
+  network never waits behind its own dead connection.
+- **Security:** the key before anything; covers fetched from Spotify's
+  picture hosts alone; a URI is letters, digits and colons or it is
+  refused; Soloist's WebSocket, which has no sign-in, is spoken to on
+  127.0.0.1 by LegacySync only.
+- **The tunnel:** Tailscale's Funnel must forward it as raw TCP
+  (`--tls-terminated-tcp`): an HTTP proxy would hold back the asks, which
+  come up after the request.
+
+On the X51v (2026-12-15 night; host-tested, not yet run on it):
+
+- `rp_player::hub::Source` is the one slot for what plays from the network:
+  a station, or this connection. Music may open it to read the library in
+  silence; playing asks for the sound over the same connection; it closes
+  once neither wants it.
+- Music asks with `CARDHUB`, its words as the body: `open <address>`,
+  `shut`, `ask <words>`, `state`, `take`.
+- `rp_app_music::pclib::Page` keeps a page's bytes as they came and reads
+  each row where it lies (14 KB and 200 bytes, against fifty records of the
+  longest names).
+- **The address and key, at the dock (2026-12-15 night; host-tested):** a
+  cast app finds its receiver by asking the whole network and pairs with a
+  code; a radio's address is typed. Ours is given once to LegacySync
+  (`legacysync spotify --address https://<this PC's Tailscale name>`),
+  kept with its key in `x51v-link.txt`, and handed over the dock's own
+  cable when Music asks the relay `HUB`. The relay hands over only an
+  address of that one shape, and its log never says it. The key opens
+  LegacySync's sound and library alone: Spotify's sign-in and Tailscale's
+  keys stay on the PC.
+- Still to build: Music asking for it and keeping it, and Music's pages of
+  the library (they follow the owner's pick of R813).
 
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it
@@ -150,6 +226,7 @@ printed, Play.
 
 ## Sources
 
+- [Web API changes, February 2026](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), [refresh tokens' six months](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
 - [Spotify Soloist overview](https://developer.spotify.com/documentation/soloist), [its GitHub README](https://github.com/spotify/soloist), [the launch post](https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist)
 - [Soloist WebSocket API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api), [Soloist command line](https://developer.spotify.com/personal/documentation/soloist/reference/command-line)
 - Ours: `pc/legacysync/src/stream/aac.rs`, `services/bt/src/sink.rs`, `lib/aac`, legacysync-hub.md

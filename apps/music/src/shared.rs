@@ -157,7 +157,7 @@ pub fn station_of(body: &[u8]) -> Option<Station> {
         b'f' => {
             let mut w = rest.split(|&c| c == b' ');
             let mut n = || core::str::from_utf8(w.next()?).ok()?.parse::<u16>().ok();
-            s.why = n().unwrap_or(4).min(6) as u8;
+            s.why = n().unwrap_or(4).min(7) as u8;
             s.status = n().unwrap_or(0);
         }
         b'c' => {}
@@ -171,11 +171,12 @@ pub fn station_of(body: &[u8]) -> Option<Station> {
 pub fn station_why(s: &Station) -> &'static [u8] {
     match s.why {
         0 => b"Wi-Fi isn't connected",
-        1 => b"Secure (https) stations can't play yet",
+        1 => b"That station can't be played securely",
         2 => b"That isn't a station's address",
         3 => b"The station's name wasn't found",
         5 => b"The station refused",
         6 => b"The station stopped and didn't come back",
+        7 => b"The station couldn't prove its name",
         _ => b"The station didn't answer",
     }
 }

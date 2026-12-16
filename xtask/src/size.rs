@@ -1414,7 +1414,13 @@ pub const BUDGETS: &[Budget] = &[
         // a whole app put away and brought back, the radio's bring-up a step
         // a pass (R805), and the paging test's own build beside them:
         // 2,426,580 B.
-        max_load: 2372 * 1024,
+        // 2372 -> 2714 KiB on 2026-12-16, a planned subsystem (K12b, R642; Claude's
+        // call under the owner's delegation 2026-11-30): TLS 1.3 for https
+        // stations and LegacySync's stream, out of networking's 2 MiB in
+        // ALLOTMENTS; 341 KB of it. It was 2,996,426 at opt-level 3:
+        // the handshake and certificates are built for size, the ciphers
+        // for speed.
+        max_load: 2714 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1587,7 +1593,10 @@ pub const BUDGETS: &[Budget] = &[
         // measured.
         // +1 KiB on 2026-12-15 (R804): the second link's channels and frame;
         // 678,656 B.
-        // 663 -> 696 KiB on 2026-12-16 (R801, one planned step, Claude's
+        // 663 -> 716 KiB on 2026-12-16 (R642, the same step): the relay
+        // between the station and the TLS worker (15 KB) and the stream's
+        // body (32 KB); 731,360 B measured.
+        // 716 -> 749 KiB on 2026-12-16 (R801, one planned step, Claude's
         // call under the owner's delegation 2026-11-30): the card's last
         // eight 4 KB pieces kept (shell/today/src/sectors.rs): a folder
         // walk's one-sector commands were most of a song's start and of
@@ -1604,7 +1613,12 @@ pub const BUDGETS: &[Budget] = &[
         // 512 -> 384 KiB the same day: the shell's frame, the picture store's
         // handles and the glass's art moved to the RAM pool, on pages an app
         // can't reach (or, the art, only read); 374,496 B measured.
-        max_zero: 384 * 1024,
+        // 384 -> 300 KiB the same day, R642 joined to O5: with TLS's code in
+        // it the image ended 85,208 B past the game's megabyte. The station,
+        // its answers' room, TLS's relay and the card's kept sectors (102 KB)
+        // moved to the RAM pool, and Bluetooth's state (20 KB) to its own
+        // scratch: 42,352 B under it; 302,932 B measured.
+        max_zero: 300 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

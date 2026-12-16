@@ -12,6 +12,13 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod client;
+pub mod relay;
+
+pub use rustls::crypto::{GetRandomFailed, SecureRandom};
+pub use rustls::pki_types::UnixTime;
+pub use rustls::time_provider::TimeProvider;
+
 use alloc::boxed::Box;
 use rp_crypto::{HmacSha256, Sha256, aead, ecdsa, rsa, x25519};
 use rustls::crypto::cipher::{
@@ -24,7 +31,7 @@ use rustls::crypto::tls13::HkdfUsingHmac;
 /// Poly1305's tag.
 const TAG: usize = 16;
 use rustls::crypto::{
-    ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, KeyProvider, SecureRandom, SharedSecret,
+    ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, KeyProvider, SharedSecret,
     SupportedKxGroup, WebPkiSupportedAlgorithms, hash, hmac,
 };
 use rustls::pki_types::{

@@ -10,55 +10,86 @@ use rp_hal_pxa27x::rt;
 pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
+use rp_player::hub::Source;
+
+use crate::ostls::Line;
+
 /// One connection's 16 KiB received: a second of a 128 kbit/s station
 /// (the Wi-Fi's pass may come late by a loop's longest pass and the
 /// stream plays on).
-/// The station, made in its slot on first use (R773: as a plain
-/// `static` its four non-zero bytes, `None`s the compiler encodes as 2,
-/// kept all 22 KB of it in the image; a slot is zeroed RAM).
-static SLOT: rt::Slot<Station<16384>> = rt::Slot::new();
+type Radio = Source<16384, Line>;
+/// The room for one answer of LegacySync's (K12): a library page (about 8
+/// KB), or a cover at the size the X51v shows.
+const BODY_WORDS: usize = 8 * 1024;
+/// The words of the RAM pool [`give`] takes: the station, the answers' room
+/// and TLS's relay (69 KB). In the pool, not the image's zeroed RAM: the
+/// image must end a megabyte before the loader, where a game is read
+/// (`xtask/src/size.rs` IMAGE_TAIL), and TLS's code took it past that.
+pub const WORDS: usize = BODY_WORDS
+    + (core::mem::size_of::<Radio>() + core::mem::size_of::<rp_tls::relay::Relay>()) / 4
+    + 8;
+/// The answers' room ([`give`]). Never locked but inside [`R`]'s lock.
+static BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);
 static R: Rad = Rad(rt::Global::new(None));
 
-/// The station's one owner: made on first use, then lent under the lock.
-struct Rad(rt::Global<Option<&'static mut Station<16384>>>);
+/// The station made in `words`, once, before the Wi-Fi's first pass.
+/// `false`: too few of them.
+pub fn give(words: &'static mut [u32]) -> bool {
+    let Some((body, rest)) = words.split_at_mut_checked(BODY_WORDS) else {
+        return false;
+    };
+    let rest = rp_hal_mem::words_as_bytes_mut(rest);
+    let Some((radio, rest)) = rp_hal_mem::uninit_in::<Radio>(rest) else {
+        return false;
+    };
+    let Some((relay, _)) = rp_hal_mem::uninit_in(rest) else {
+        return false;
+    };
+    crate::ostls::give(relay);
+    BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(body));
+    let radio = radio.write(Source::with(Station::with(Line::new())));
+    R.0.with(|r| *r = Some(radio));
+    true
+}
+
+/// The station's one owner, lent under the lock.
+struct Rad(rt::Global<Option<&'static mut Radio>>);
 
 impl Rad {
-    fn with<T>(&self, f: impl FnOnce(&mut Station<16384>) -> T) -> T {
-        self.0.with(|r| {
-            if r.is_none() {
-                *r = SLOT.put_in(|s| s.write(Station::new()));
-            }
-            match r.as_deref_mut() {
-                Some(st) => f(st),
-                // made once above; `put_in` refuses only a second making
-                None => panic!("the station's slot"),
-            }
+    fn with<T>(&self, f: impl FnOnce(&mut Radio) -> T) -> T {
+        self.0.with(|r| match r.as_deref_mut() {
+            Some(st) => f(st),
+            // given as the OS starts, or it never starts ([`give`])
+            None => panic!("the station's room"),
         })
     }
 }
 
 /// The link's address and lease (Wi-Fi up), or none (Wi-Fi down).
 pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
-    R.with(|r| r.link(mac, lease));
+    if STATIONS.is_some() {
+        CHECK.with(|c| c.linked = lease.is_some());
+    }
+    R.with(|r| r.station.link(mac, lease));
 }
 
 /// A payload from the link into the stack. Never inlined: the stack's
 /// frames are live only while it runs (rp-wifinet's measured rule).
 #[inline(never)]
 pub fn input(et: u16, p: &[u8], now: u64) {
-    R.with(|r| r.input(et, p, now));
+    R.with(|r| r.station.input(et, p, now));
 }
 
 /// The stack's next packet into `pkt`: its link address, type, length.
 #[inline(never)]
 pub fn poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
-    R.with(|r| r.poll(now, pkt))
+    R.with(|r| r.station.poll(now, pkt))
 }
 
 /// Whether a station is wanted or playing.
 #[must_use]
 pub fn active() -> bool {
-    R.with(|r| r.active())
+    R.with(|r| r.station.active())
 }
 
 /// Station `url` asked for, in place of any before.
@@ -71,23 +102,66 @@ pub fn open(url: &[u8]) -> Result<(), Why> {
 
 /// The station stopped.
 pub fn close() {
-    R.with(Station::close);
+    R.with(Source::close);
 }
 
 /// Where the station is.
 #[must_use]
 pub fn now() -> Now {
-    R.with(|r| r.now())
+    R.with(|r| r.station.now())
 }
 
 /// The station's name and its last song title into `name` and `title`:
 /// their lengths.
 pub fn names(name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize) {
     R.with(|r| {
-        let (n, t) = r.names();
+        let (n, t) = r.station.names();
         name[..n.len()].copy_from_slice(n);
         title[..t.len()].copy_from_slice(t);
         (n.len(), t.len())
+    })
+}
+
+/// LegacySync's connection opened for Music's library (K12), or let go
+/// (`None`).
+///
+/// # Errors
+/// The URL isn't its, or a station plays.
+pub fn hub_open(url: Option<&[u8]>) -> Result<(), Why> {
+    R.with(|r| match url {
+        Some(u) => r.app_open(u),
+        None => {
+            r.app_close();
+            Ok(())
+        }
+    })
+}
+
+/// LegacySync asked, in `rp_hublink`'s words; `false`: it can't be.
+pub fn hub_ask(words: &str) -> bool {
+    R.with(|r| r.ask(words))
+}
+
+/// The answer waited for, once it is in: its bytes (or why not) into
+/// `out`. `None`: none waited for, or not in yet.
+pub fn hub_answer(out: &mut [u8]) -> Option<Result<usize, usize>> {
+    R.with(|r| {
+        let a = r.answer()?;
+        let (Ok(n) | Err(n)) = a;
+        if n > out.len() {
+            return Some(Err(0));
+        }
+        BODY.with(|b| out[..n].copy_from_slice(&b[..n]));
+        Some(a)
+    })
+}
+
+/// What plays, if it was said since last asked: its line into `out`.
+pub fn hub_state(out: &mut [u8]) -> Option<usize> {
+    R.with(|r| {
+        let s = r.state()?.as_bytes();
+        out.get_mut(..s.len())?.copy_from_slice(s);
+        Some(s.len())
     })
 }
 
@@ -99,11 +173,128 @@ pub fn hold(on: bool) {
 /// The station's next sound into `out`: how much.
 #[inline(never)]
 pub fn read(out: &mut [u8]) -> usize {
-    R.with(|r| r.read(out))
+    R.with(|r| BODY.with(|b| r.read(out, b)))
 }
 
 /// The station moved on (the Wi-Fi's pass, each time round).
 #[inline(never)]
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
-    R.with(|r| r.step(now, draw));
+    crate::ostls::tick(now);
+    R.with(|r| BODY.with(|b| r.step(now, draw, b)));
+    if STATIONS.is_some() {
+        check(now);
+    }
+}
+
+/// The device's stream check, unattended (`RP_TODAY_STATION_TEST`, test
+/// images only): these stations, by spaces, 30 s each once Wi-Fi has an
+/// address, their sound read and dropped (silent), and each one's times,
+/// bytes and end written to the log. The saved network is joined as any
+/// day (Wi-Fi turned on by the check).
+const STATIONS: Option<&str> = option_env!("RP_TODAY_STATION_TEST");
+
+/// A check's station: its place in [`STATIONS`], when it was asked for,
+/// when its first sound came, the bytes so far.
+struct Check {
+    at: usize,
+    asked: u64,
+    first: Option<u64>,
+    bytes: u32,
+    linked: bool,
+    /// Wi-Fi asked for.
+    powered: bool,
+}
+
+/// Whether the check wants Wi-Fi turned on now (once, 8 s after start).
+pub fn check_wants_wifi(now_ms: u64) -> bool {
+    STATIONS.is_some()
+        && now_ms > 8_000
+        && CHECK.with(|c| !core::mem::replace(&mut c.powered, true))
+}
+
+/// Whether this is the stations' test build.
+pub const CHECKING: bool = STATIONS.is_some();
+
+/// Whether the check is done at `now_ms`: every station had its turn, or no
+/// network came in four minutes (said). The image goes back to the loader:
+/// nobody is there to press it (an unattended test ends by itself).
+pub fn check_over(now_ms: u64) -> bool {
+    use core::fmt::Write as _;
+    const NO_NETWORK_MS: u64 = 240_000;
+    let Some(all) = STATIONS else { return false };
+    CHECK.with(|c| {
+        if !c.linked && now_ms > NO_NETWORK_MS {
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check: no network by {now_ms} ms"
+            );
+            return true;
+        }
+        all.split(' ').nth(c.at).is_none()
+    })
+}
+
+static CHECK: rt::Global<Check> = rt::Global::new(Check {
+    at: 0,
+    asked: 0,
+    first: None,
+    bytes: 0,
+    linked: false,
+    powered: false,
+});
+
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn check(now: u64) {
+    use core::fmt::Write as _;
+    const EACH_MS: u64 = 30_000;
+    let mut buf = [0u8; 512];
+    CHECK.with(|c| {
+        let Some(url) = STATIONS.and_then(|s| s.split(' ').nth(c.at)) else {
+            return;
+        };
+        if !c.linked {
+            return;
+        }
+        if c.asked == 0 {
+            c.asked = now.max(1);
+            let got = open(url.as_bytes());
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check {}: {url} asked at {now} ms: {got:?}",
+                c.at
+            );
+            return;
+        }
+        // (a pass's worth: four times a 320 kbit/s stream's rate)
+        for _ in 0..8 {
+            let n = read(&mut buf);
+            if n == 0 {
+                break;
+            }
+            c.bytes = c.bytes.saturating_add(n as u32);
+            c.first.get_or_insert(now);
+        }
+        let state = self::now();
+        let failed = matches!(state, Now::Failed(_));
+        if failed || now.wrapping_sub(c.asked) > EACH_MS {
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check {}: {} B, first sound after {:?} ms, in {} ms, ended {state:?}",
+                c.at,
+                c.bytes,
+                c.first.map(|t| t - c.asked),
+                now - c.asked
+            );
+            close();
+            *c = Check {
+                at: c.at + 1,
+                asked: 0,
+                first: None,
+                bytes: 0,
+                linked: true,
+                powered: true,
+            };
+        }
+    });
 }

@@ -1,0 +1,11 @@
+[package]
+name = "rp-hublink"
+description = "LegacySync's one connection: sound, library pages, covers, state and commands, the same code on the PC and the X51v (K12)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -12,6 +12,7 @@ use core::ptr::NonNull;
 
 use rp_hal_api::{RegisterBus, RegisterBus8, RegisterBus16};
 
+pub mod atomics;
 pub mod backtrace;
 pub mod buscheck;
 pub mod clocks;
@@ -36,6 +37,8 @@ pub mod global;
 pub mod handback;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod handoff;
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod heap;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod iwmmxt;
 pub mod mmu;

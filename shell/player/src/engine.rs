@@ -57,6 +57,7 @@ pub const fn radio_code(w: Why) -> (u8, u16) {
         Why::NoAnswer => (4, 0),
         Why::Refused(s) => (5, s),
         Why::Lost => (6, 0),
+        Why::Untrusted => (7, 0),
     }
 }
 

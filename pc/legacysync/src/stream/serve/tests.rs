@@ -1,5 +1,6 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use rp_hublink::{Do, Kind, Parts};
+use std::sync::atomic::{AtomicBool, AtomicU32};
 
 /// A 440 Hz stereo tone, 48 kHz, as a capture would hand it.
 struct Tone(u64);
@@ -18,6 +19,32 @@ impl Source for Tone {
 }
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+#[test]
+fn the_x51v_s_address_is_a_name_and_the_key_and_nothing_else() {
+    let k = "00112233445566778899aabbccddeeff";
+    assert_eq!(
+        for_x51v(" https://pc.tail1234.ts.net/ ", k).unwrap(),
+        format!("https://pc.tail1234.ts.net/link?k={k}")
+    );
+    assert_eq!(
+        for_x51v("http://192.168.1.20:8443", k).unwrap(),
+        format!("http://192.168.1.20:8443/link?k={k}")
+    );
+    for bad in [
+        "",
+        "https://",
+        "pc.ts.net",
+        "ftp://pc",
+        "https://pc/other",
+        "https://me@pc",
+        "https://pc\n2",
+        "https://pc ts.net",
+    ] {
+        assert!(for_x51v(bad, k).is_err(), "{bad:?}");
+    }
+    assert!(for_x51v(&format!("https://{}", "a".repeat(101)), k).is_err());
+}
 
 #[test]
 fn only_a_get_of_the_path_with_the_key_is_allowed() {
@@ -62,6 +89,146 @@ fn a_new_key_is_32_hex_digits_and_differs_each_time() {
     assert_ne!(a, b);
 }
 
+/// A hub that says what it was asked.
+struct Echo(AtomicU32, AtomicU32);
+
+impl Hub for Echo {
+    fn answer(&self, ask: &Do<'_>) -> Option<(Kind, Vec<u8>)> {
+        match ask {
+            Do::Page(q) => Some((Kind::Page, q.repeat(400).into_bytes())),
+            Do::Cover(_) => Some((Kind::No, b"no cover".to_vec())),
+            _ => {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                self.1.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        }
+    }
+    fn state(&self) -> (String, u32) {
+        (
+            format!("state {}", self.1.load(Ordering::SeqCst)),
+            self.1.load(Ordering::SeqCst),
+        )
+    }
+}
+
+static NONE: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
+static TURN: AtomicU32 = AtomicU32::new(0);
+
+type Message = (Kind, u8, Vec<u8>);
+
+/// The far end, as the X51v reads it.
+struct Far(TcpStream, Parts, Vec<u8>, Vec<Message>);
+
+impl Far {
+    fn open(port: u16, first: &str) -> Self {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // (an ask sent with the request, before its answer)
+        c.write_all(format!("GET /link?k={KEY} HTTP/1.1\r\nHost: pc\r\n\r\n{first}").as_bytes())
+            .unwrap();
+        let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(c.read(&mut b).unwrap(), 1);
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200 OK"));
+        Self(c, Parts::new(), Vec::new(), Vec::new())
+    }
+
+    /// The next whole message of `kind`, and the sound heard before it.
+    fn next(&mut self, kind: Kind) -> Option<(Message, usize)> {
+        let mut heard = 0;
+        loop {
+            while !self.2.is_empty() {
+                let (n, p) = self.1.next(&self.2).unwrap();
+                let mut whole = None;
+                if let Some(p) = p {
+                    let i = self.3.iter().position(|m| (m.0, m.1) == (p.kind, p.ask));
+                    let i = i.unwrap_or_else(|| {
+                        self.3.push((p.kind, p.ask, vec![]));
+                        self.3.len() - 1
+                    });
+                    self.3[i].2.extend(p.data);
+                    whole = p.end.then(|| self.3.remove(i));
+                }
+                self.2.drain(..n);
+                match whole {
+                    Some(m) if m.0 == kind => return Some((m, heard)),
+                    Some(m) if m.0 == Kind::Sound => heard += m.2.len(),
+                    _ => {}
+                }
+            }
+            let mut b = [0u8; 700];
+            match self.0.read(&mut b) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.2.extend_from_slice(&b[..n]),
+            }
+        }
+    }
+}
+
+/// Everything over the one connection: a page while the sound plays, a
+/// refusal by its number, a command that moves the state, an ask not known.
+#[test]
+fn the_one_connection_carries_it_all() {
+    let (l, port) = listener();
+    static HUB: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 160), &HUB, || Ok(Tone(0))));
+    let mut f = Far::open(port, "1 sound 1\n");
+    let (s, _) = f.next(Kind::State).unwrap();
+    assert_eq!(s.2, b"state 0");
+    // the sound is whole ADTS frames
+    let (a, _) = f.next(Kind::Sound).unwrap();
+    assert_eq!(rp_aac::adts(&a.2).unwrap().2, a.2.len());
+    f.0.write_all(b"7 page l=songs&from=50\n8 cover https://x/y\n9 dance\n10 pause\n")
+        .unwrap();
+    let mut said = [f.next(Kind::No).unwrap().0, f.next(Kind::No).unwrap().0];
+    said.sort_by_key(|m| m.1);
+    assert_eq!((said[0].1, &said[0].2[..]), (8, &b"no cover"[..]));
+    assert_eq!(said[1].1, 9);
+    f.0.write_all(b"11 page l=albums\n").unwrap();
+    let (p, heard) = f.next(Kind::Page).unwrap();
+    assert_eq!(p.2.len(), if p.1 == 7 { 15 * 400 } else { 8 * 400 });
+    assert!(heard > 0, "the sound stopped for the page");
+    // off again: pages in silence
+    f.0.write_all(b"12 sound 0\n13 next\n").unwrap();
+    while f.next(Kind::State).unwrap().0.2 != b"state 2" {}
+    assert_eq!(HUB.0.load(Ordering::SeqCst), 2);
+}
+
+/// The X51v back from a lost network: its new connection takes the sound,
+/// the old one ends.
+#[test]
+fn the_newest_connection_has_the_sound() {
+    let (l, port) = listener();
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &NONE, || Ok(Tone(0))));
+    let mut old = Far::open(port, "1 sound 1\n");
+    assert!(old.next(Kind::Sound).is_some());
+    let mut new = Far::open(port, "1 sound 1\n");
+    assert!(new.next(Kind::Sound).is_some());
+    while old.next(Kind::Sound).is_some() {}
+    assert!(new.next(Kind::Sound).is_some());
+}
+
+#[test]
+fn the_link_needs_the_key() {
+    let (l, port) = listener();
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &NONE, || Ok(Tone(0))));
+    for path in [
+        "/link?k=wrong",
+        "/link",
+        "/library?k=0123456789abcdef0123456789abcdef",
+    ] {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(format!("GET {path} HTTP/1.1\r\n\r\n1 sound 1\n").as_bytes())
+            .unwrap();
+        let mut t = Vec::new();
+        let _ = c.read_to_end(&mut t);
+        assert!(t.starts_with(b"HTTP/1.0 40"), "{path}");
+    }
+}
+
 fn listener() -> (TcpListener, u16) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -73,7 +240,7 @@ fn a_keyed_listener_gets_adts_frames_of_the_sound() {
     let (l, port) = listener();
     let server = std::thread::spawn(move || {
         let (conn, _) = l.accept().unwrap();
-        serve_one(conn, KEY, (48_000, 2, 128), || Ok(Tone(0)))
+        serve_one(conn, KEY, &NONE, &TURN, (48_000, 2, 128), || Ok(Tone(0)))
     });
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
     c.write_all(format!("GET /spotify?k={KEY} HTTP/1.0\r\n\r\n").as_bytes())
@@ -107,7 +274,7 @@ fn a_wrong_key_is_refused_before_any_sound_is_captured() {
     static OPENED: AtomicBool = AtomicBool::new(false);
     let server = std::thread::spawn(move || {
         let (conn, _) = l.accept().unwrap();
-        serve_one(conn, KEY, (48_000, 2, 128), || {
+        serve_one(conn, KEY, &NONE, &TURN, (48_000, 2, 128), || {
             OPENED.store(true, Ordering::SeqCst);
             Ok(Tone(0))
         })

@@ -879,6 +879,7 @@ dependencies = [
  "rp-hal-mock",
  "rp-hal-simd",
  "rp-hal-user",
+ "rp-heap",
 ]
 
 [[package]]
@@ -927,6 +928,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-heap"
+version = "0.0.0"
+
+[[package]]
 name = "rp-hello"
 version = "0.0.0"
 dependencies = [
@@ -947,6 +952,10 @@ dependencies = [
 
 [[package]]
 name = "rp-hid"
+version = "0.0.0"
+
+[[package]]
+name = "rp-hublink"
 version = "0.0.0"
 
 [[package]]
@@ -1047,6 +1056,7 @@ dependencies = [
  "rp-cab",
  "rp-capture",
  "rp-ce-setup",
+ "rp-crypto",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-mbx-display",
@@ -1055,6 +1065,7 @@ dependencies = [
  "rp-graphics",
  "rp-hal-api",
  "rp-hal-cabi",
+ "rp-hublink",
  "rp-inflate",
  "rp-lz4",
  "rp-mbx-render",
@@ -1324,6 +1335,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
+ "rp-hublink",
  "rp-mp3",
  "rp-net",
  "rp-opus",
@@ -1661,6 +1673,7 @@ dependencies = [
  "rp-player",
  "rp-ring",
  "rp-shell",
+ "rp-tls",
  "rp-touch-cal",
  "rp-vorbis",
  "rp-vram-map",

@@ -82,8 +82,6 @@ pub(super) struct Bt {
     pub(super) queue_lost: u32,
 }
 
-pub(super) static BT: rt::Slot<Bt> = rt::Slot::new();
-
 /// The OS's own card as Bluetooth's files (`rp_bt::bonds::Keep`): the
 /// sealed bonds and TI's set-up script, through the image's card and
 /// its read scratch, never a second owner of the controller.
@@ -197,7 +195,10 @@ pub(super) fn bt_make(room: &'static mut [u8]) -> Option<&'static mut Bt> {
         ),
         None => (None, None),
     };
-    let b = bt_make_in(room, work)?;
+    // its own state from the scratch's start (20 KB), not the image's zeroed
+    // RAM: the image ends a megabyte before the loader, for a game
+    let (at, room) = rp_hal_mem::uninit_in::<Bt>(room)?;
+    let b = bt_make_in(at, room, work);
     if let Some(s) = session {
         b.svc.give_share(s);
     }
@@ -210,35 +211,34 @@ pub(super) const SHARE_ROOM: usize = 64 * 1024;
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn bt_make_in(
+    m: &'static mut core::mem::MaybeUninit<Bt>,
     room: &'static mut [u8],
     share_work: Option<&'static mut crate::btshare::Work>,
-) -> Option<&'static mut Bt> {
-    BT.put_in(|m| {
-        rp_hal_mem::in_place!(m, Bt {
-            svc: @with rp_bt_x51v::service::Service::make,
-            port: None,
-            arrow: false,
-            shown: false,
-            scratch: room,
-            key: None,
-            rng: None,
-            seeding: None,
-            told: false,
-            deferred: None,
-            rise: Rise::No,
-            rise_at: 0,
-            rising: None,
-            tx_kept: None,
-            hs: None,
-            hs_idle: None,
-            share_work: share_work,
-            file_note: None,
-            air_logged: None,
-            queued_acts: [None; 8],
-            acts_said: 0,
-            queued_evs: [None; 6],
-            queue_lost: 0,
-        })
+) -> &'static mut Bt {
+    rp_hal_mem::in_place!(m, Bt {
+        svc: @with rp_bt_x51v::service::Service::make,
+        port: None,
+        arrow: false,
+        shown: false,
+        scratch: room,
+        key: None,
+        rng: None,
+        seeding: None,
+        told: false,
+        deferred: None,
+        rise: Rise::No,
+        rise_at: 0,
+        rising: None,
+        tx_kept: None,
+        hs: None,
+        hs_idle: None,
+        share_work: share_work,
+        file_note: None,
+        air_logged: None,
+        queued_acts: [None; 8],
+        acts_said: 0,
+        queued_evs: [None; 6],
+        queue_lost: 0,
     })
 }
 
@@ -1318,6 +1318,9 @@ pub(super) fn wifi_pass(
                 crate::oswifi::queue(a);
             }
         }
+    }
+    if crate::osradio::check_wants_wifi(now_ms) {
+        crate::oswifi::queue(Ask::WifiPower(true));
     }
     let mut told = false;
     if let Some(c) = cpld {

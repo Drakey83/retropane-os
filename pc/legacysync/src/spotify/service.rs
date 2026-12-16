@@ -1,0 +1,262 @@
+//! What the X51v asks of Spotify, done on the PC: library pages, covers,
+//! and what to play, through whichever of Spotify's two doors does it (the
+//! Web API or Soloist on this PC).
+
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use rp_hublink::{Do, Kind};
+
+use super::auth::Account;
+use super::http;
+use super::library::{self, List, Row};
+use super::player::{Playing, Socket, commands, now_ms, safe_uri};
+
+/// An answer for the X51v: its kind and its bytes.
+pub type Said = Option<(Kind, Vec<u8>)>;
+
+/// Spotify for one X51v. Asks come from threads of their own (a page takes
+/// its time; a pause never waits for it).
+pub struct Service {
+    /// LegacySync's folder (the sign-in).
+    dir: PathBuf,
+    /// Soloist's folder (its port).
+    soloist: PathBuf,
+    account: Mutex<Option<Account>>,
+    /// The pages last handed over: a song tapped in a list without a URI
+    /// of its own (liked songs, a search) plays on through that list.
+    pages: Mutex<Vec<Vec<Row>>>,
+    /// Commands for Soloist's thread.
+    to: Mutex<Vec<String>>,
+    playing: Mutex<(Playing, u32)>,
+}
+
+/// Pages remembered.
+const PAGES: usize = 8;
+
+/// The longest cover handed over (300 px is 10-40 KB).
+const COVER: usize = 128 << 10;
+
+/// The hosts a cover is fetched from: Spotify's own, so the X51v's
+/// connection is never a way to anything else.
+const COVERS: [&str; 4] = [
+    "i.scdn.co",
+    "mosaic.scdn.co",
+    "image-cdn-ak.spotifycdn.com",
+    "image-cdn-fa.spotifycdn.com",
+];
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Service {
+    /// The service over LegacySync's folder and Soloist's.
+    #[must_use]
+    pub fn new(dir: PathBuf, soloist: PathBuf) -> Self {
+        Self {
+            dir,
+            soloist,
+            account: Mutex::new(None),
+            pages: Mutex::new(Vec::new()),
+            to: Mutex::new(Vec::new()),
+            playing: Mutex::new((Playing::default(), 0)),
+        }
+    }
+
+    /// `f` with the signed-in account.
+    fn with<T>(&self, f: impl FnOnce(&mut Account) -> Result<T, String>) -> Result<T, String> {
+        let mut a = lock(&self.account);
+        let mut acc = match a.take() {
+            Some(acc) => acc,
+            None => Account::open(&self.dir)?,
+        };
+        // (kept only if it worked: after a refusal the next ask reads the
+        // sign-in again, and a new one may be there)
+        let r = f(&mut acc);
+        if r.is_ok() {
+            *a = Some(acc);
+        }
+        r
+    }
+
+    /// The library page `query` names, as the X51v's lines.
+    ///
+    /// # Errors
+    /// No such list, not signed in, or Spotify refused.
+    pub fn page(&self, query: &str) -> Result<String, String> {
+        let (list, from) = List::asked(query).ok_or("no such list")?;
+        let j = self.with(|a| a.get(&list.path(from)))?;
+        let (rows, total) = list.rows(&j);
+        let text = library::lines(&rows, total, from);
+        let mut p = lock(&self.pages);
+        if p.len() == PAGES {
+            p.remove(0);
+        }
+        p.push(rows);
+        Ok(text)
+    }
+
+    /// A cover's JPEG.
+    ///
+    /// # Errors
+    /// Not a cover of Spotify's, or not to be had.
+    fn cover(url: &str) -> Result<Vec<u8>, String> {
+        let (host, path) = cover_at(url).ok_or("not a cover of Spotify's")?;
+        let (status, b) = http::ask("GET", host, path, "", "")?;
+        if status != 200 || b.len() > COVER || !b.starts_with(&[0xFF, 0xD8]) {
+            return Err("no cover".into());
+        }
+        Ok(b)
+    }
+
+    /// `ask` done: what to send back (`None`: the state says it).
+    #[must_use]
+    pub fn answer(&self, ask: &Do<'_>) -> Said {
+        let said = match *ask {
+            Do::Page(q) => self.page(q).map(|t| Some((Kind::Page, t.into_bytes()))),
+            Do::Cover(u) => Self::cover(u).map(|b| Some((Kind::Cover, b))),
+            Do::Play { uri, of } => self.play(uri, of).map(|()| None),
+            _ => {
+                lock(&self.to).extend(commands(ask));
+                Ok(None)
+            }
+        };
+        said.unwrap_or_else(|why| Some((Kind::No, why.into_bytes())))
+    }
+
+    /// `uri` played, then on through `of` (an album's or a playlist's URI),
+    /// or through the page it was on.
+    fn play(&self, uri: &str, of: &str) -> Result<(), String> {
+        if !safe_uri(uri) || !(of.is_empty() || safe_uri(of)) {
+            return Err("not a song of Spotify's".into());
+        }
+        // a whole album or playlist: Soloist's own command
+        let song = uri.starts_with("spotify:track:");
+        let alone = |why: String| {
+            let c = commands(&Do::Play { uri, of });
+            if c.is_empty() { Err(why) } else { Ok(c) }
+        };
+        let cmds = if song {
+            let body = play_body(uri, of, &lock(&self.pages));
+            // Soloist made the active device first, so the Web API's play
+            // lands on it and not on his phone
+            lock(&self.to).extend(
+                commands(&Do::Resume)
+                    .into_iter()
+                    .filter(|c| c.contains("activate")),
+            );
+            match self.with(|a| {
+                let path = match soloist_id(&a.get("/v1/me/player/devices")?) {
+                    Some(id) => format!("/v1/me/player/play?device_id={id}"),
+                    None => return Err("Soloist isn't among your Spotify devices".into()),
+                };
+                a.put(&path, &body)
+            }) {
+                Ok(()) => vec![],
+                // (the song alone is better than silence)
+                Err(why) => alone(why)?,
+            }
+        } else {
+            alone("not playable".into())?
+        };
+        lock(&self.to).extend(cmds);
+        Ok(())
+    }
+
+    /// What plays, as the X51v's line, and a count that moves as it
+    /// changes.
+    #[must_use]
+    pub fn state(&self) -> (String, u32) {
+        let p = lock(&self.playing);
+        (p.0.line(now_ms()), p.1)
+    }
+
+    fn set(&self, f: impl FnOnce(&mut Playing) -> bool) {
+        let mut p = lock(&self.playing);
+        if f(&mut p.0) {
+            p.1 = p.1.wrapping_add(1);
+        }
+    }
+
+    /// Soloist's connection kept while `on` says so: its events taken in,
+    /// the commands sent, opened again after it goes (a new port each
+    /// start).
+    pub fn run(&self, on: impl Fn() -> bool) {
+        while on() {
+            if let Ok(mut s) = Socket::soloist(&self.soloist) {
+                while on() {
+                    let cmds = std::mem::take(&mut *lock(&self.to));
+                    if cmds.iter().any(|c| s.send(c).is_err()) {
+                        break;
+                    }
+                    match s.next(Duration::from_millis(30)) {
+                        Ok(Some(m)) => {
+                            if let Some(j) = super::json::Json::parse(&m) {
+                                self.set(|p| p.take(&j));
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                }
+                self.set(|p| std::mem::take(p) != Playing::default());
+            }
+            // (nothing said to a Soloist that isn't there is kept for the
+            // next one: a pause minutes late would surprise)
+            lock(&self.to).clear();
+            for _ in 0..20 {
+                if on() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
+/// A cover's host and path, if it is Spotify's.
+#[must_use]
+pub fn cover_at(url: &str) -> Option<(&'static str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let host = COVERS.iter().find(|h| **h == host)?;
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"/-_.".contains(&b);
+    (path.bytes().all(safe) && !path.contains("..")).then_some((host, path))
+}
+
+/// The Web API's play: `uri` in its place in `of`, or with the songs after
+/// it on the newest page that holds it.
+#[must_use]
+pub fn play_body(uri: &str, of: &str, pages: &[Vec<Row>]) -> String {
+    if !of.is_empty() {
+        return format!(r#"{{"context_uri":"{of}","offset":{{"uri":"{uri}"}}}}"#);
+    }
+    let rest = pages
+        .iter()
+        .rev()
+        .find_map(|p| Some(&p[p.iter().position(|r| r.uri == uri)?..]))
+        .unwrap_or(&[]);
+    let mut uris: Vec<String> = rest
+        .iter()
+        .filter(|r| r.kind == 'S')
+        .map(|r| format!("\"{}\"", r.uri))
+        .collect();
+    if uris.is_empty() {
+        uris.push(format!("\"{uri}\""));
+    }
+    format!(r#"{{"uris":[{}]}}"#, uris.join(","))
+}
+
+/// Soloist's id among the account's devices: the one named LegacySync.
+fn soloist_id(j: &super::json::Json) -> Option<String> {
+    let id = j
+        .list("devices")
+        .iter()
+        .find(|d| d.text("name") == DEVICE)?
+        .text("id");
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
+}
+
+/// Soloist's name in Spotify (`--device-name`).
+pub const DEVICE: &str = "LegacySync";

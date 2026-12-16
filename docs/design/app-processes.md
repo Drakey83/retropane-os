@@ -184,8 +184,11 @@ verdict beside the last run's.
   "no file on the card" for Half-Life (2026-12-16, never committed or
   loaded on the X51v). The song decoders (248,840 B) moved from the image's
   zeroed RAM to the RAM pool, and the size check now refuses an image that
-  takes the megabyte. `r642-tls-station` (about 360 KB past it before this
-  move) needs about 110 KB more moved when it is merged.
+  takes the megabyte. `r642-tls-station` joined it the same day: 85,208 B
+  past with TLS's code in, so the stations' buffers and the card's kept
+  sectors (102 KB) went to the RAM pool and Bluetooth's state (20 KB) to its
+  own scratch, and the image ends 42,352 B under the line.
+
 **First half, in the emulator (2026-12-16):**
 `emu-today-wall` passes: an app writes its own memory, and its writes to the
 page after its own, the OS's code, a device and an empty address, a bad

@@ -13,11 +13,16 @@
 //! keyed: the path carries a key the PC made, so no other machine on the
 //! network or the tunnel can listen (security first: an unkeyed request
 //! is refused before any sound is captured).
+//!
+//! The same port takes Music's own connection ([`link`], K12c) under the
+//! same key: the sound, Spotify's library and the player's commands in one.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::aac::AacStream;
+use super::link::{self, Hub};
 
 /// Where the PCM comes from: Soloist's capture, or a test's tone.
 pub trait Source {
@@ -38,6 +43,10 @@ impl Source for super::loopback::Loopback {
 /// The path a listener asks for: `/spotify?k=<key>`.
 pub const PATH: &str = "/spotify";
 
+/// Connections at once: the X51v's, and room for ones it lost that this
+/// PC hasn't noticed yet; more are dropped unread.
+const AT_ONCE: usize = 8;
+
 /// The longest request head read (a station's GET is a few hundred bytes).
 const HEAD_MAX: usize = 4096;
 
@@ -49,6 +58,11 @@ const HEAD_MAX: usize = 4096;
 /// # Errors
 /// The status to refuse with.
 pub fn allowed(head: &[u8], key: &str) -> Result<bool, &'static str> {
+    asked(head, key, PATH)
+}
+
+/// [`allowed`] for any `path`.
+fn asked(head: &[u8], key: &str, path: &str) -> Result<bool, &'static str> {
     let line = head.split(|&b| b == b'\n').next().unwrap_or(&[]);
     let line = std::str::from_utf8(line).map_err(|_| "400 Bad Request")?;
     let mut parts = line.trim_end_matches('\r').split(' ');
@@ -58,8 +72,8 @@ pub fn allowed(head: &[u8], key: &str) -> Result<bool, &'static str> {
         "HEAD" => false,
         _ => return Err("405 Method Not Allowed"),
     };
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if path != PATH {
+    let (at, query) = target.split_once('?').unwrap_or((target, ""));
+    if at != path {
         return Err("404 Not Found");
     }
     let given = query
@@ -79,6 +93,29 @@ fn same(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// The file beside LegacySync's others the dock's relay reads the X51v's
+/// address from (`HUB`, xtask's usb.rs).
+pub const FOR_X51V: &str = "x51v-link.txt";
+
+/// The address the X51v opens its one connection at: `base` (`https://`,
+/// Tailscale's name for this PC, or `http://` on the home network) with the
+/// connection's path and `key`. Checked as the relay checks it.
+///
+/// # Errors
+/// `base` isn't a scheme, a name and perhaps a port.
+pub fn for_x51v(base: &str, key: &str) -> Result<String, String> {
+    let base = base.trim().trim_end_matches('/');
+    let name = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or("");
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-.:".contains(&b);
+    if name.is_empty() || name.len() > 100 || !name.bytes().all(plain) {
+        return Err(format!("{base}: not an address (https://<name>)"));
+    }
+    Ok(format!("{base}{}?k={key}", link::PATH))
 }
 
 /// A fresh key: 128 bits from the OS's generator, as 32 hex digits.
@@ -101,8 +138,10 @@ pub fn new_key() -> Result<String, String> {
 pub fn serve_one<S: Source>(
     mut conn: TcpStream,
     key: &str,
+    hub: &dyn Hub,
+    turn: &AtomicU32,
     (rate, channels, kbps): (u32, u16, u32),
-    open: impl FnOnce() -> Result<S, String>,
+    open: impl Fn() -> Result<S, String>,
 ) -> Result<(), String> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
@@ -118,6 +157,11 @@ pub fn serve_one<S: Source>(
             let _ = conn.write_all(b"HTTP/1.0 431 Request Header Fields Too Large\r\n\r\n");
             return Err("a request head past 4 KiB".into());
         }
+    }
+    if let Ok(true) = asked(&head, key, link::PATH) {
+        let at = head.windows(4).position(|w| w == b"\r\n\r\n");
+        let rest = &head[at.map_or(head.len(), |i| i + 4)..];
+        return link::run(conn, rest, hub, turn, (rate, channels, kbps), open);
     }
     let body = match allowed(&head, key) {
         Ok(b) => b,
@@ -135,9 +179,11 @@ pub fn serve_one<S: Source>(
         return Ok(());
     }
     let mut src = open()?;
+    // (the newest listener has the sound: `link::run`)
+    let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
     let mut enc = AacStream::new(rate, channels, kbps)?;
     let (mut pcm, mut frames) = (Vec::new(), Vec::new());
-    loop {
+    while turn.load(Ordering::SeqCst) == mine {
         pcm.clear();
         src.read(&mut pcm, 50)?;
         frames.clear();
@@ -148,10 +194,11 @@ pub fn serve_one<S: Source>(
             }
         }
     }
+    Ok(())
 }
 
-/// Serves listeners on `listener` one at a time (one X51v), each with a
-/// source `open` makes. Never returns unless the listener fails.
+/// Serves `listener`: the sound to one listener at a time (one X51v; the
+/// newest has it), each with a source `open` makes. Never returns unless the listener fails.
 ///
 /// # Errors
 /// The listening socket failed.
@@ -159,13 +206,25 @@ pub fn serve<S: Source>(
     listener: &TcpListener,
     key: &str,
     format: (u32, u16, u32),
-    mut open: impl FnMut() -> Result<S, String>,
+    hub: &dyn Hub,
+    open: impl Fn() -> Result<S, String> + Sync,
 ) -> Result<(), String> {
-    for conn in listener.incoming() {
-        let conn = conn.map_err(|e| e.to_string())?;
-        let _ = serve_one(conn, key, format, &mut open);
-    }
-    Ok(())
+    let (turn, busy, open) = (AtomicU32::new(0), AtomicUsize::new(0), &open);
+    let (turn, busy) = (&turn, &busy);
+    std::thread::scope(|all| {
+        for conn in listener.incoming() {
+            let conn = conn.map_err(|e| e.to_string())?;
+            if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
+                busy.fetch_sub(1, Ordering::SeqCst);
+                continue;
+            }
+            all.spawn(move || {
+                let _ = serve_one(conn, key, hub, turn, format, open);
+                busy.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

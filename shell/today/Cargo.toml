@@ -67,6 +67,8 @@ rp-fat = { path = "../../kernel/fat", features = ["std"] }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+# TLS under Music's https stations (K12b)
+rp-tls = { path = "../../lib/tls" }
 rp-image = { path = "../../boot/image" }
 rp-graphics = { path = "../../services/graphics" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }

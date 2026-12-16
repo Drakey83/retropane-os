@@ -172,16 +172,15 @@ pub fn switch(from: usize, to: usize) {
         from < MAX_THREADS && to < MAX_THREADS && from != to,
         "bad switch"
     );
-    assert!(
-        stack_intact(from),
-        "kernel stack overflowed (switching away)"
-    );
-    if !stack_intact(to) {
-        // which thread: its slot and its stack's size (R779 M2: emu-happy
-        // overflowed one as Today came up, the message alone not saying)
-        // SAFETY: a plain read of the slot's length, written by `prepare`.
-        let words = unsafe { addr_of_mut!(LENS[to]).read() };
-        panic!("kernel stack overflowed (switching to slot {to}, {words} words, from {from})");
+    for (slot, way) in [(from, "from"), (to, "to")] {
+        if !stack_intact(slot) {
+            // which thread: its slot and its stack's size (R779 M2, R642:
+            // two overflows whose message alone didn't say)
+            // SAFETY: a plain read of the slot's length, written by
+            // `prepare`.
+            let words = unsafe { addr_of_mut!(LENS[slot]).read() };
+            panic!("kernel stack overflowed (switching {way} slot {slot}, {words} words)");
+        }
     }
     let was = crate::rt::irqs_enabled_now();
     crate::rt::irq_disable();

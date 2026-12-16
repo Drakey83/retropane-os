@@ -294,3 +294,308 @@ fn a_chain_under_a_root_the_client_does_not_trust_is_refused() {
     assert!(get(client(&dir.join("rsa.pem")), port).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[derive(Debug)]
+struct Clock(u64);
+
+impl rustls::time_provider::TimeProvider for Clock {
+    fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+        Some(rustls::pki_types::UnixTime::since_unix_epoch(
+            Duration::from_secs(self.0),
+        ))
+    }
+}
+
+/// The device's connection ([`rp_tls::client`]) over a socket, its bytes
+/// moved at most `step` at a time: the page.
+fn get_unbuffered(
+    root: &[u8],
+    host: &str,
+    at: u64,
+    port: u16,
+    step: usize,
+) -> Result<Vec<u8>, rp_tls::client::Fault> {
+    use rp_tls::client::{Bufs, Client, config};
+    let c = config(random(), Arc::new(Clock(at)), &[root]).unwrap();
+    let mut b = Box::new(Bufs::new());
+    let mut t = Client::new(c, host, &mut b)?;
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (mut asked, mut out, mut part) = (false, Vec::new(), vec![0u8; 700]);
+    loop {
+        let n = t.to_send().len().min(step);
+        if n > 0 {
+            sock.write_all(&t.to_send()[..n]).unwrap();
+            t.sent(n);
+            continue;
+        }
+        if t.up() && !asked {
+            asked = t.write(b"GET / HTTP/1.0\r\n\r\n")?;
+            continue;
+        }
+        let n = t.read(&mut part)?;
+        out.extend_from_slice(&part[..n]);
+        if n > 0 {
+            continue;
+        }
+        if t.closed() {
+            return Ok(out);
+        }
+        let room = t.room();
+        let k = room.len().min(step);
+        assert!(k > 0, "a full buffer and nothing to read");
+        let got = sock.read(&mut room[..k]).unwrap_or(0);
+        if got == 0 {
+            return Ok(out);
+        }
+        t.received(got)?;
+    }
+}
+
+fn now() -> u64 {
+    (nanos() / 1_000_000_000) as u64
+}
+
+fn der(pem: &Path) -> Vec<u8> {
+    CertificateDer::from_pem_file(pem).unwrap().to_vec()
+}
+
+#[test]
+fn the_devices_connection_gets_the_same_page_whatever_the_pieces() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for kind in ["ec", "rsa"] {
+        let (_s, port) = server(&dir, kind);
+        for step in [1, 7, 536, 1460, 20_000] {
+            let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+            let page = String::from_utf8_lossy(&page);
+            assert!(page.starts_with("HTTP/1.0 200 ok"), "{kind} {step}");
+            assert!(page.trim_end().ends_with("</HTML>"), "{kind} {step}: whole");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_devices_connection_refuses_another_name_signer_or_date() {
+    use rp_tls::client::{Fault, ROOTS};
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    let (_s, port) = server(&dir, "ec");
+    let get = |root: &[u8], host, at| get_unbuffered(root, host, at, port, 1460);
+    assert!(get(&ca, "localhost", now()).is_ok());
+    assert_eq!(get(&ca, "example.org", now()), Err(Fault::Untrusted));
+    assert_eq!(get(ROOTS[0], "localhost", now()), Err(Fault::Untrusted));
+    let ten_years = 10 * 365 * 86_400;
+    assert_eq!(
+        get(&ca, "localhost", now() + ten_years),
+        Err(Fault::Untrusted)
+    );
+    assert_eq!(get(&ca, "localhost", 0), Err(Fault::Untrusted));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_roots_are_lets_encrypts_own() {
+    let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let [x1, x2] = rp_tls::client::ROOTS.map(|r| hex(rp_crypto::Sha256::digest(r)));
+    assert_eq!(
+        x1,
+        "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+    );
+    assert_eq!(
+        x2,
+        "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470"
+    );
+}
+
+/// The relay shared by two host threads.
+#[derive(Clone)]
+struct Shared(Arc<(Mutex<rp_tls::relay::Relay>, std::sync::Condvar, Mutex<bool>)>);
+
+impl rp_tls::relay::Share for Shared {
+    fn with<R>(&self, f: impl FnOnce(&mut rp_tls::relay::Relay) -> R) -> R {
+        f(&mut self.0.0.lock().unwrap())
+    }
+    fn wake(&self) {
+        *self.0.2.lock().unwrap() = true;
+        self.0.1.notify_one();
+    }
+}
+
+impl Shared {
+    fn rest(&self) {
+        let g = self.0.2.lock().unwrap();
+        let (mut g, _) = self
+            .0
+            .1
+            .wait_timeout_while(g, Duration::from_millis(50), |w| !*w)
+            .unwrap();
+        *g = false;
+    }
+}
+
+/// The music loop's side and the worker's on two threads, one connection
+/// after another: pages whole, a wrong signer said, a drop mid-handshake
+/// and the next connection none the worse.
+#[test]
+fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
+    use rp_tls::client::{Bufs, Fault, config};
+    use rp_tls::relay::{End, Relay, serve};
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    let (_s, good) = server(&dir, "ec");
+    let (_t, rsa) = server(&dir, "rsa");
+    let share = Shared(Arc::new((
+        Mutex::new(Relay::new()),
+        std::sync::Condvar::new(),
+        Mutex::new(false),
+    )));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = {
+        let (share, done) = (share.clone(), done.clone());
+        std::thread::spawn(move || {
+            let c = config(random(), Arc::new(Clock(now())), &[&ca]).unwrap();
+            let mut b = Box::new(Bufs::new());
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let fresh = |s: [u8; 32]| assert_eq!(s, [9; 32]);
+                serve(&share, &c, &mut b, fresh, || share.rest());
+                share.rest();
+            }
+        })
+    };
+    let mut e = End::new(share);
+    let mut page = |host: &str, port: u16, stop_at: usize| -> Result<Vec<u8>, Fault> {
+        assert!(e.start(host, [9; 32]));
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(2)))
+            .unwrap();
+        let (mut asked, mut out, mut part) = (false, Vec::new(), [0u8; 700]);
+        let (mut shut, mut got) = (0, 0);
+        let t0 = std::time::Instant::now();
+        loop {
+            assert!(
+                t0.elapsed().as_secs() < 20,
+                "{host}: asked {asked}, {} out, {got} in, shut {shut}",
+                out.len()
+            );
+            let n = e.to_send().len();
+            if n > 0 {
+                sock.write_all(e.to_send()).unwrap();
+                e.sent(n);
+            }
+            if !asked {
+                asked = e.write(b"GET / HTTP/1.0\r\n\r\n")?;
+            }
+            let n = e.read(&mut part)?;
+            out.extend_from_slice(&part[..n]);
+            let room = e.room();
+            if !room.is_empty() {
+                match sock.read(room) {
+                    Ok(0) => shut += 1,
+                    Ok(n) => {
+                        got += n;
+                        e.received(n)?;
+                    }
+                    Err(_) => {}
+                }
+            }
+            if got > stop_at || (out.trim_ascii_end().ends_with(b"</HTML>")) || shut > 5_000 {
+                e.stop();
+                return Ok(out);
+            }
+        }
+    };
+    let whole =
+        |p: &[u8]| p.starts_with(b"HTTP/1.0 200 ok") && p.trim_ascii_end().ends_with(b"</HTML>");
+    for _ in 0..3 {
+        assert!(whole(&page("localhost", good, usize::MAX).unwrap()));
+        assert!(whole(&page("localhost", rsa, usize::MAX).unwrap()));
+        assert_eq!(page("example.org", good, usize::MAX), Err(Fault::Untrusted));
+        assert_eq!(page("localhost", good, 10).unwrap(), b"");
+        assert_eq!(page("not a name!", good, usize::MAX), Err(Fault::Broken));
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    worker.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real stations over the internet, by the device's own client and its own
+/// two roots: three signed by Let's Encrypt (its 2026 families, EC and RSA)
+/// connect, send a stream and say so; one signed by others is refused. Run
+/// by hand: CI needs no internet.
+#[test]
+#[ignore = "needs the internet"]
+fn real_stations_by_our_own_roots() {
+    use rp_tls::client::{Bufs, Client, Fault, ROOTS, config};
+    let now = (nanos() / 1_000_000_000) as u64;
+    for (host, ask, signed) in [
+        ("radio.plaza.one", "/mp3", true),
+        ("stream.nightride.fm", "/nightride.mp3", true),
+        ("icecast.radiofrance.fr", "/fip-midfi.mp3", true),
+        ("ice1.somafm.com", "/groovesalad-128-mp3", false),
+    ] {
+        let t0 = std::time::Instant::now();
+        let mut sock = TcpStream::connect((host, 443)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let c = config(random(), Arc::new(Clock(now)), &ROOTS).unwrap();
+        let mut b = Box::new(Bufs::new());
+        let mut t = Client::new(c, host, &mut b).unwrap();
+        let (mut asked, mut out, mut part) = (false, Vec::new(), vec![0u8; 700]);
+        let end = loop {
+            let n = t.to_send().len();
+            if n > 0 {
+                sock.write_all(t.to_send()).unwrap();
+                t.sent(n);
+                continue;
+            }
+            if t.up() && !asked {
+                println!("{host}: up in {} ms", t0.elapsed().as_millis());
+                asked = t
+                    .write(
+                        format!("GET {ask} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: test\r\n\r\n")
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                continue;
+            }
+            match t.read(&mut part) {
+                Ok(0) => {}
+                Ok(n) => {
+                    out.extend_from_slice(&part[..n]);
+                    if out.len() > 40_000 {
+                        break Ok(());
+                    }
+                    continue;
+                }
+                Err(f) => break Err(f),
+            }
+            let got = if t.closed() {
+                0
+            } else {
+                sock.read(t.room()).unwrap_or(0)
+            };
+            if got == 0 {
+                break Ok(());
+            }
+            if let Err(f) = t.received(got) {
+                break Err(f);
+            }
+        };
+        let head = out.iter().position(|&c| c == b'\r').unwrap_or(0);
+        println!(
+            "{host}: {end:?}, {} B, \"{}\"",
+            out.len(),
+            String::from_utf8_lossy(&out[..head])
+        );
+        if signed {
+            assert_eq!(end, Ok(()), "{host}");
+            assert!(out.len() > 100, "{host} sent nothing");
+        } else {
+            assert_eq!(end, Err(Fault::Untrusted), "{host}");
+            assert!(out.is_empty());
+        }
+    }
+}

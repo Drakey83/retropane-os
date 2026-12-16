@@ -89,18 +89,18 @@ pub const MAX_BYTES: usize = 512;
 
 /// `sig^e mod n` into `em` (`n`'s length), at the limb count `N`.
 fn public_op<const N: usize>(n: &[u8], e: &[u8], sig: &[u8], em: &mut [u8]) -> bool {
-    let (Some(nl), Some(s)) = (from_be::<N>(n), from_be::<N>(sig)) else {
+    let Some(m) = from_be::<N>(n).and_then(Modulus::<N>::new) else {
         return false;
     };
-    let Some(m) = Modulus::<N>::new(nl) else {
+    let Some(mut s) = from_be::<N>(sig) else {
         return false;
     };
     // s < n (RFC 8017 §5.2.2)
-    if !below(&s, &nl) {
+    if !below(&s, m.m()) {
         return false;
     }
-    let r = m.from_mont(&m.pow(&m.to_mont(&s), e));
-    to_be(&r, em);
+    m.pow_public(&mut s, e);
+    to_be(&s, em);
     true
 }
 

@@ -974,6 +974,14 @@ mod exports {
     }
 }
 
+/// The whole 8-byte words within `words` (a word lost at an end not
+/// 8-aligned). Always sound, as [`words_as_bytes_mut`].
+pub fn words_as_doubles_mut(words: &mut [u32]) -> &mut [u64] {
+    // SAFETY: every bit pattern is a `u64`, and `align_to_mut` gives only
+    // the aligned part, borrowed from `words`.
+    unsafe { words.align_to_mut::<u64>() }.1
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
