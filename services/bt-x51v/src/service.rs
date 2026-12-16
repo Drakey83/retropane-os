@@ -361,6 +361,37 @@ impl Service {
         self.coex.set(air);
     }
 
+    /// The air ordered between the two radios (R815): while Wi-Fi is
+    /// `joining`, a headset being called waits, its page stopped
+    /// (`rp_bt::airtime`). Called every pass; what it did, for the log.
+    pub fn give_air(&mut self, port: &mut Uart, joining: bool, now: u32) -> rp_bt::airtime::Do {
+        use rp_bt::airtime::Do;
+        let Some(s) = self
+            .sink
+            .as_mut()
+            .filter(|s| s.link.is_none() && s.stage() == crate::sink::Stage::Connecting)
+        else {
+            return Do::Nothing;
+        };
+        let what = s.air.step(joining, now);
+        let a = s.addr;
+        match what {
+            Do::Nothing => {}
+            Do::Stop => self.host.stop_page(port, &a),
+            Do::Call => {
+                // refused while the page before it is still ending: the
+                // next pass asks again
+                if self.host.page_bonded(port, &a).is_err() {
+                    if !s.air.again(now) {
+                        s.give_up("the radio refused the page");
+                    }
+                    return Do::Nothing;
+                }
+            }
+        }
+        what
+    }
+
     /// The radio knows Wi-Fi's state now.
     #[must_use]
     pub fn wifi_told(&self) -> bool {
@@ -1223,6 +1254,8 @@ impl Service {
             return false;
         };
         match *n {
+            // stopped for Wi-Fi (R815): called again when it has joined
+            Note::Refused(a, _) if a == s.addr && s.air.waiting() => true,
             // no answer: paged again, as a pairing is (the A50 missed its
             // first page, bta2dp-0023)
             Note::Refused(a, why)

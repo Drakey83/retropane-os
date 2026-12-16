@@ -504,7 +504,10 @@ impl Shell {
     /// band) and moves the page's window, one commit.
     #[must_use]
     pub fn gliding(&self) -> bool {
-        self.planes && self.reveal_window().is_some()
+        // (with something over the page, a reminder's banner or a menu, it
+        // is drawn on screen 0 and there is no layer to wait for:
+        // today-0122, the loop waited for one for good)
+        self.planes && self.reveal_window().is_some() && self.page_layer().is_some()
     }
 
     /// What one Reveal step redraws on the planes, from window `was` to

@@ -326,52 +326,40 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
         let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
-        // The shell reads a program whole into its slot and lays it out
-        // there (R548): a file past the slot never opens (R414,
-        // 2026-11-25: Calendar past the old file buffer was only caught by
-        // emu-apps, as "no file on the card").
-        use rp_today::program::{SCRATCH, SLOT, load, load_in_place};
-        if pe.len() > SLOT {
+        // The shell reads a program whole into one buffer: a file past it
+        // never opens (R414, 2026-11-25: Calendar past the old file buffer
+        // was only caught by emu-apps, as "no file on the card").
+        use rp_today::program::{FILE, ROOM, SCRATCH, load};
+        if pe.len() > FILE {
             return Err(format!(
-                "{name}.pe is {} bytes, past the shell's {SLOT}-byte program slot (rp_today::program::SLOT)",
+                "{name}.pe is {} bytes, past the shell's {FILE}-byte file buffer (rp_today::program::FILE)",
                 pe.len()
             ));
         }
-        // Laid out in its slot it is byte for byte what the two-buffer
-        // load makes (the reference), at an address like the device's.
-        let at = 0xA912_3000;
-        let mut scratch = vec![0u8; SCRATCH];
-        let mut want = vec![0xEEu8; SLOT];
-        let mut slot = vec![0xC3u8; SLOT];
-        slot[..pe.len()].copy_from_slice(&pe);
-        let (a, b) = (
-            load(&pe, &mut want, at, &mut scratch),
-            load_in_place(&mut slot, pe.len(), at, &mut scratch),
-        );
-        // It must load at all: two refusals agree too (kit os-0030's
-        // emulator check: the Pages and Music programs, 360,448 bytes laid
-        // out with their zeroed RAM, past the 256 KiB slot, passed here
-        // and never opened on the device).
-        if let Err(why) = b {
-            return Err(format!(
-                "{name}.pe doesn't load in the shell's {SLOT}-byte program slot ({why:?}): its view and zeroed RAM are {} bytes (rp_today::program::SLOT)",
-                rp_kernel_pe::Image::parse(&pe).map_or(0, |i| i.image_size)
-            ));
-        }
-        if a != b || slot != want {
-            return Err(format!(
-                "{name}.pe: loaded in its slot ({b:?}) it differs from the two-buffer load ({a:?}) at byte {:?}",
-                slot.iter().zip(&want).position(|(x, y)| x != y)
-            ));
-        }
+        // It must load (kit os-0030's emulator check: the Pages and Music
+        // programs, laid out past their slot, passed the build and never
+        // opened on the device), at an address like the device's.
+        let mut pages = 0;
+        let placed = load(
+            &pe,
+            0x8030_0000,
+            &mut vec![0u8; SCRATCH],
+            &mut |len, _| len <= ROOM,
+            &mut |_, fill| {
+                fill(&mut [0u8; 4096]);
+                pages += 1;
+                true
+            },
+        )
+        .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
         let out = release.join(format!("{name}.pe"));
         std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
-        // (R780) the file and what it lays out to with its zeroed RAM: the
-        // slot is sized from the largest
+        // the file, and what it takes open, its zeroed RAM too
         eprintln!(
-            "    {name}.pe: {} bytes, {} laid out",
+            "    {name}.pe: {} bytes, {} laid out ({pages} pages, its own from {})",
             pe.len(),
-            rp_kernel_pe::Image::parse(&pe).map_or(0, |i| i.image_size)
+            placed.len,
+            placed.own
         );
     }
     Ok(())

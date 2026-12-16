@@ -1403,7 +1403,18 @@ pub const BUDGETS: &[Budget] = &[
         // checked message in user mode behind the MMU's rights (the owner:
         // "all the apps to structurally be separate"), and a picture decoded
         // a piece a pass (R801).
-        max_load: 2324 * 1024,
+        // 2324 -> 2352 KiB on 2026-12-16 (O5, both halves of the wall; Claude's
+        // call, the owner's delegation 2026-11-30): an app's calls made of
+        // checked bytes in a room of their own, its drawing checked, its
+        // pictures and settings asked for by system call, and the image's
+        // parts on pages of their own (about 8 KB of it); 2,395,212 B
+        // measured.
+        // 2352 -> 2372 KiB the same day (O5 P5, one planned step; Claude's
+        // call): each app's memory taken from the free pages and given back,
+        // a whole app put away and brought back, the radio's bring-up a step
+        // a pass (R805), and the paging test's own build beside them:
+        // 2,426,580 B.
+        max_load: 2372 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1590,7 +1601,10 @@ pub const BUDGETS: &[Budget] = &[
         // need): the song decoders' 248,840 B moved to the RAM pool, so the
         // image ends clear of the game's megabyte (`IMAGE_TAIL`); 517,608 B
         // expected.
-        max_zero: 512 * 1024,
+        // 512 -> 384 KiB the same day: the shell's frame, the picture store's
+        // handles and the glass's art moved to the RAM pool, on pages an app
+        // can't reach (or, the art, only read); 374,496 B measured.
+        max_zero: 384 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -2169,7 +2183,9 @@ pub const BUDGETS: &[Budget] = &[
         // 89 -> 90 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 91,292 B measured.
-        max_load: 90 * 1024,
+        // +2 KiB on 2026-12-16: the radio's bring-up a step at a time
+        // (R805), shared with the OS.
+        max_load: 92 * 1024,
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
         // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
@@ -2202,7 +2218,9 @@ pub const BUDGETS: &[Budget] = &[
         // between sounds and wakes before the next; 204,904 B measured.
         // 204 KiB on 2026-12-15 (test image, R804): two links at once;
         // 208,300 B measured.
-        max_load: 204 * 1024,
+        // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
+        // (R805), shared with the OS.
+        max_load: 207 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -2243,7 +2261,9 @@ pub const BUDGETS: &[Budget] = &[
         // 235,460 B measured.
         // 231 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 231 * 1024,
+        // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
+        // (R805), shared with the OS.
+        max_load: 234 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
@@ -2268,7 +2288,9 @@ pub const BUDGETS: &[Budget] = &[
         // 151,512 B measured.
         // 149 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 149 * 1024,
+        // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
+        // (R805), shared with the OS.
+        max_load: 152 * 1024,
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 29 * 1024,

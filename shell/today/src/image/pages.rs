@@ -1615,7 +1615,12 @@ pub(super) fn plane_pass(
                         RunLog,
                         "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
                     );
-                } else if ls.revealing && !shell.gliding() && !shell.needs_frame() {
+                } else if ls.revealing
+                    && !shell.gliding()
+                    // (no page on the layer any more: no commit will carry
+                    // the frames a Reveal holds back, so it ends now)
+                    && (!shell.needs_frame() || shell.page_layer().is_none())
+                {
                     let n = gfx.commits().done - ls.reveal_c0;
                     let ms = now_ms - ls.reveal_t0;
                     // (the pace from the glide's first commit to its last:
@@ -2142,24 +2147,16 @@ pub(super) fn plane_pass(
                             ls.card_tried = true;
                             *card = take_card();
                         }
-                        // Read into its slot and laid out there
-                        // (R523), as an app's opening (over any
-                        // read ahead into it).
+                        // Read and laid out as an app's opening is (over any
+                        // file read ahead).
                         let pi = usize::from(rp_app::system::PAGES);
-                        if ls.pack_ahead.as_ref().is_some_and(|(i, _)| *i == pi) {
-                            ls.pack_ahead = None;
-                        }
-                        // (a ring page kept warm is in that slot:
-                        // let go first, M5b)
-                        shell.drop_warm(rp_app::system::PAGES);
-                        let prog_slot = &mut *ls.prog_slots[pi];
+                        ls.pack_ahead = None;
+                        let file = &mut *ls.prog_file;
                         let read = card
                             .as_mut()
-                            .and_then(|(c, start)| read_pack(c, *start, stem, prog_slot));
-                        let at = prog_slot.as_ptr() as u32;
-                        let loaded = read.map(|len| {
-                            rp_today::program::load_in_place(prog_slot, len, at, ls.prog_scratch)
-                        });
+                            .and_then(|(c, start)| read_pack(c, *start, stem, file));
+                        let loaded =
+                            read.map(|len| rooms::place(shell, pi, &file[..len], ls.prog_scratch));
                         let mut opening = rp_app::Opening::new(shell.today_days());
                         opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
                         opening.system = shell.system();
@@ -2169,9 +2166,9 @@ pub(super) fn plane_pass(
                             Some(Ok(_)) => 0,
                         };
                         let held = match loaded {
-                            Some(Ok(entry)) => {
-                                if !walled::open(pi, entry, &mut opening) {
-                                    opening_fault(&ls.slots);
+                            Some(Ok(placed)) => {
+                                if !walled::open(pi, placed, &mut opening) {
+                                    opening_fault();
                                     opening.program = None;
                                 }
                                 if opening.layout != opening.theirs {

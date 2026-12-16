@@ -42,10 +42,14 @@ pub(super) struct Bt {
     /// ("Turning on") is drawn first (R727: kit os-0020's taps on
     /// Bluetooth waited 743-761 ms with the screen still).
     pub(super) deferred: Option<rp_app::radio::Ask>,
-    /// The radio's power raised, its reset just released (ticks): the rest
-    /// of the bring-up waits for Dell's 300 ms and for a still screen, the
-    /// loop going round meanwhile (R805: 0.67 s in one pass, os-0038).
-    pub(super) rising: Option<u32>,
+    /// The radio on its way up, a step a pass, the loop going round
+    /// meanwhile (R805: 0.67 s in one pass, os-0038; 0.66 s again for a
+    /// radio found on, 2026-12-16).
+    pub(super) rise: Rise,
+    /// When it was asked up (ticks).
+    pub(super) rise_at: u32,
+    /// The port while the radio rises: [`Self::port`] once it is set up.
+    pub(super) rising: Option<rp_bt_x51v::Uart>,
     /// A device's actions said in the run's log, this connection
     /// (os-0038: the controller connected and its 229 reports were read,
     /// the owner saw no navigation, and the log couldn't tell its keys
@@ -221,6 +225,8 @@ pub(super) fn bt_make_in(
             seeding: None,
             told: false,
             deferred: None,
+            rise: Rise::No,
+            rise_at: 0,
             rising: None,
             tx_kept: None,
             hs: None,
@@ -240,41 +246,210 @@ pub(super) fn bt_make_in(
 /// eight buffers.
 const PACKETS_A_PASS: u8 = 16;
 
-/// Whether the ask `a` can be done now: one that needs the radio raises
-/// its power first and waits out its reset, then for nothing `moving` on
-/// the screen (2 s of that at most), the loop going round meanwhile.
+/// Whether `a` can only be done with the radio up.
+const fn needs_radio(a: rp_app::radio::Ask) -> bool {
+    use rp_app::radio::Ask;
+    matches!(a, Ask::Power(true) | Ask::Search | Ask::Connect(_))
+}
+
+/// How far the radio has come on its way up.
+#[derive(Default)]
+pub(super) enum Rise {
+    /// Off, or up already.
+    #[default]
+    No,
+    /// Found on (Windows Mobile's hand-over) and held in reset since
+    /// (ticks).
+    Held(u32),
+    /// Its reset released at (ticks): Dell's 300 ms. Whether it was found
+    /// on.
+    Starting(u32, bool),
+    /// Its version being found.
+    Finding(rp_bt_x51v::Find),
+    /// TI's script being run: its length in the scratch.
+    SettingUp(rp_bt_x51v::SetUp, usize),
+    /// Up since the last ask, or it didn't come up: told to the ask that
+    /// wanted it.
+    Came(bool),
+}
+
+/// The most of one pass the radio's way up takes, ticks (3 ms): it sends a
+/// command and the answer comes 2 to 5 ms later, so a pass does what is
+/// ready and no pass waits long.
+const RISE_TICKS: u32 = 3 * TICKS_MS;
+
+/// The radio is between two commands of its set-up: the loop looks again
+/// in a millisecond, not at its next frame.
+pub(super) static BT_RISING: rt::Global<bool> = rt::Global::new(false);
+
+/// Whether the ask `a` can be done now: one that needs the radio brings it
+/// up first, a step a pass, the loop going round meanwhile.
+///
+/// Iterate (R805): Dell's driver and Linux's `hci_ti` do this in a thread of
+/// its own, which costs a stack and a lock on the port. The set-up is 49
+/// short commands and the waits between them, so here it is a state the
+/// loop looks at: the same commands, no pass held by a wait, no memory.
 #[inline(never)]
 #[optimize(size)]
 fn bt_risen(
     b: &mut Bt,
     a: rp_app::radio::Ask,
-    moving: bool,
     gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
     cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+    card: &mut Option<(Card, u32)>,
 ) -> bool {
-    use rp_app::radio::Ask;
-    if b.port.is_some() || !matches!(a, Ask::Power(true) | Ask::Search | Ask::Connect(_)) {
+    if b.port.is_some() || !needs_radio(a) {
         return true;
     }
     // (no CPLD: the ask's own refusal)
     let Some(cpld) = cpld else { return true };
-    let Some(since) = b.rising else {
-        // found on (Windows Mobile's hand-over): reset by the bring-up
-        if rp_bt_x51v::powered(cpld) {
+    let t0 = rt::ticks();
+    loop {
+        let had = core::mem::discriminant(&b.rise);
+        if let Some(up) = bt_rise(b, gpio, cpld, card) {
+            if !up {
+                bt_give_back(b, gpio, cpld);
+                let _ = writeln!(RunLog, "bluetooth: not started; powered down");
+            }
+            b.rise = Rise::Came(up);
+            BT_RISING.with(|r| *r = false);
             return true;
         }
-        rp_bt_x51v::power_up_start(&mut gpio.borrow_mut(), cpld);
-        b.rising = Some(rt::ticks());
-        let _ = writeln!(RunLog, "bluetooth: its power raised, the loop going on");
-        return false;
-    };
-    let ms = rt::ticks().wrapping_sub(since) / TICKS_MS;
-    ms >= rp_bt_x51v::RESET_MS && (!moving || ms >= 2000)
+        let talking = matches!(b.rise, Rise::Finding(_) | Rise::SettingUp(..));
+        BT_RISING.with(|r| *r = talking);
+        // each stage its own pass: opening the port, the script's read
+        if !talking
+            || had != core::mem::discriminant(&b.rise)
+            || rt::ticks().wrapping_sub(t0) >= RISE_TICKS
+        {
+            return false;
+        }
+        rt::check_in();
+    }
 }
 
-/// The radio powered up (Dell's sequence, TI's script, page scan) or
-/// down (the service stopped, Dell's sequence reversed, the BTUART
-/// given back with its clock off). `true` when it is as asked.
+/// One step of the radio's way up; `Some`: it ended, up or not.
+#[inline(never)]
+#[optimize(size)]
+fn bt_rise(
+    b: &mut Bt,
+    gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+    cpld: &mut rp_bt_x51v::BoardCpld,
+    card: &mut Option<(Card, u32)>,
+) -> Option<bool> {
+    let mut log = RunLog;
+    let past = |since: u32, ms: u32| rt::ticks().wrapping_sub(since) / TICKS_MS >= ms;
+    match &mut b.rise {
+        Rise::No | Rise::Came(_) => {
+            b.svc.reset();
+            b.rise_at = rt::ticks();
+            if rp_bt_x51v::powered(cpld) {
+                rp_bt_x51v::reset_hold(cpld);
+                b.rise = Rise::Held(rt::ticks());
+                let _ = writeln!(log, "bluetooth: found on and reset, the loop going on");
+            } else {
+                rp_bt_x51v::power_up_start(&mut gpio.borrow_mut(), cpld);
+                b.rise = Rise::Starting(rt::ticks(), false);
+                let _ = writeln!(log, "bluetooth: its power raised, the loop going on");
+            }
+        }
+        Rise::Held(since) => {
+            if past(*since, rp_bt_x51v::RESET_HOLD_MS) {
+                rp_bt_x51v::reset_release(cpld);
+                b.rise = Rise::Starting(rt::ticks(), true);
+            }
+        }
+        Rise::Starting(since, found_on) => {
+            if !past(*since, rp_bt_x51v::RESET_MS) {
+                return None;
+            }
+            let power = if *found_on {
+                rp_bt_x51v::Power::Reset
+            } else {
+                rp_bt_x51v::Power::Raised
+            };
+            let open = rp_bt_x51v::open_port(
+                &mut log,
+                5,
+                &mut gpio.borrow_mut(),
+                cpld,
+                power,
+                &mut b.rising,
+            );
+            if let Some(port) = b.rising.as_mut()
+                && b.tx_kept.is_some()
+                && port.give_tx(&mut b.tx_kept)
+            {
+                let _ = writeln!(
+                    log,
+                    "  sends by DMA again (channel 5, kept from the last start)"
+                );
+            }
+            if open.is_none() {
+                return Some(false);
+            }
+            b.rise = Rise::Finding(rp_bt_x51v::Find::new());
+        }
+        Rise::Finding(find) => {
+            let Some(port) = b.rising.as_mut() else {
+                return Some(false);
+            };
+            let path = match find.step(&mut log, port) {
+                rp_bt_x51v::Found::Waiting => return None,
+                rp_bt_x51v::Found::Nothing => return Some(false),
+                rp_bt_x51v::Found::Script(path) => path,
+            };
+            // TI's script read from this frame: under the bring-up the
+            // card's read was the OS's deepest stack path (the stack rule)
+            let _ = writeln!(log, "step 4 of 5: TI's script from the card");
+            let mut files = OsFiles(card);
+            let Some(n) = rp_bt::bonds::Keep::read(&mut files, path.as_str(), b.scratch) else {
+                let _ = writeln!(log, "  {}: not on the card", path.as_str());
+                return Some(false);
+            };
+            let Some(s) = rp_bt_x51v::SetUp::new(&mut log, path.as_str(), &b.scratch[..n], 5)
+            else {
+                return Some(false);
+            };
+            b.rise = Rise::SettingUp(s, n);
+        }
+        Rise::SettingUp(s, n) => {
+            let Some(port) = b.rising.as_mut() else {
+                return Some(false);
+            };
+            let up = s.step(&mut log, port, &b.scratch[..*n])?;
+            if !up || !b.svc.start(&mut log, port) {
+                return Some(false);
+            }
+            // (swapped in place: its framer is 1 KB, never on the stack)
+            core::mem::swap(&mut b.port, &mut b.rising);
+            return Some(true);
+        }
+    }
+    None
+}
+
+/// A radio on its way up put down again: the port given back, the power
+/// off.
+fn bt_give_back(
+    b: &mut Bt,
+    gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+    cpld: &mut rp_bt_x51v::BoardCpld,
+) {
+    if let Some(mut port) = b.rising.take() {
+        // the DMA sender kept for the next start (R731)
+        if let Some(t) = port.take_tx() {
+            b.tx_kept = Some(t);
+        }
+        rt::give_btuart(port.uart.into_inner());
+    }
+    rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
+}
+
+/// The radio, brought up by [`bt_risen`], taken into use (a bonded headset
+/// called); or down (the service stopped, Dell's sequence reversed, the
+/// BTUART given back with its clock off), `on` its way up or not. `true`
+/// when it is as asked.
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn bt_power(
@@ -282,13 +457,13 @@ pub(super) fn bt_power(
     on: bool,
     gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
     cpld: &mut rp_bt_x51v::BoardCpld,
-    card: &mut Option<(Card, u32)>,
 ) -> bool {
     let mut log = RunLog;
-    let rising = b.rising.take().is_some();
+    let rise = core::mem::take(&mut b.rise);
     if !on {
-        if rising {
-            rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
+        BT_RISING.with(|r| *r = false);
+        if !matches!(rise, Rise::No | Rise::Came(_)) {
+            bt_give_back(b, gpio, cpld);
             let _ = writeln!(RunLog, "bluetooth: powered down before it was up");
         }
         if let Some(mut port) = b.port.take() {
@@ -304,62 +479,9 @@ pub(super) fn bt_power(
         b.svc.reset();
         return true;
     }
-    if b.port.is_some() {
-        return true;
-    }
-    let t0 = rt::ticks();
-    b.svc.reset();
-    // The bring-up's two halves called from here, TI's script read
-    // between them from this frame: under the bring-up the card's
-    // read was the OS's deepest stack path (the stack rule).
-    let path = rp_bt_x51v::bring_up_port(
-        &mut log,
-        5,
-        &mut gpio.borrow_mut(),
-        cpld,
-        if rising {
-            rp_bt_x51v::Power::Raised
-        } else {
-            rp_bt_x51v::Power::Up
-        },
-        &mut b.port,
-    );
-    if let Some(port) = b.port.as_mut()
-        && b.tx_kept.is_some()
-        && port.give_tx(&mut b.tx_kept)
-    {
-        let _ = writeln!(
-            RunLog,
-            "  sends by DMA again (channel 5, kept from the last start)"
-        );
-    }
-    let up = match (path, b.port.as_mut()) {
-        (Some(path), Some(port)) => {
-            let _ = writeln!(RunLog, "step 4 of 5: TI's script from the card");
-            let mut files = OsFiles(card);
-            match rp_bt::bonds::Keep::read(&mut files, path.as_str(), b.scratch) {
-                Some(n) => {
-                    rp_bt_x51v::bring_up_script(&mut log, port, path.as_str(), &b.scratch[..n], 5)
-                        && b.svc.start(&mut log, port)
-                }
-                None => {
-                    let _ = writeln!(RunLog, "  {}: not on the card", path.as_str());
-                    false
-                }
-            }
-        }
-        _ => false,
-    };
-    if !up {
-        if let Some(mut port) = b.port.take() {
-            if let Some(t) = port.take_tx() {
-                b.tx_kept = Some(t);
-            }
-            rt::give_btuart(port.uart.into_inner());
-        }
-        rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
-        let _ = writeln!(RunLog, "bluetooth: not started; powered down");
-        return false;
+    if !matches!(rise, Rise::Came(true)) {
+        // in use already, or it didn't come up
+        return b.port.is_some();
     }
     // A bonded headset called as the radio comes up, the way Android's
     // PhonePolicy.autoConnect() calls its most recent A2DP device when
@@ -382,7 +504,7 @@ pub(super) fn bt_power(
     let _ = writeln!(
         RunLog,
         "bluetooth: up in {} ms, {} bonded, {}",
-        rt::ticks().wrapping_sub(t0) / TICKS_MS,
+        rt::ticks().wrapping_sub(b.rise_at) / TICKS_MS,
         b.svc.host.bonds.iter().count(),
         if headset.is_some() {
             "its headset called"
@@ -521,11 +643,17 @@ pub(super) fn bt_ask(
         crate::oswifi::queue(a);
         return;
     }
+    // one that needs the radio, whoever asks, waits for it to come up
+    // ([`bt_risen`], which then asks this again)
+    if b.port.is_none() && needs_radio(a) && cpld.is_some() && !matches!(b.rise, Rise::Came(_)) {
+        b.deferred = Some(a);
+        return;
+    }
     let _ = writeln!(RunLog, "bluetooth: asked {a:?}");
     match a {
         Ask::Power(on) => {
             let Some(cpld) = cpld else { return };
-            bt_power(b, on, gpio, cpld, card);
+            bt_power(b, on, gpio, cpld);
             shell.radio_note(Note::Radios {
                 wifi: crate::oswifi::is_on(),
                 bt: b.port.is_some(),
@@ -533,7 +661,7 @@ pub(super) fn bt_ask(
         }
         Ask::Search => {
             let up = match cpld {
-                Some(c) => bt_power(b, true, gpio, c, card),
+                Some(c) => bt_power(b, true, gpio, c),
                 None => false,
             };
             let Some(port) = b.port.as_mut().filter(|_| up) else {
@@ -576,7 +704,7 @@ pub(super) fn bt_ask(
         // M6: a paired headset connected for the OS's sound, or let go
         Ask::Connect(id) => {
             let up = match cpld {
-                Some(c) => bt_power(b, true, gpio, c, card),
+                Some(c) => bt_power(b, true, gpio, c),
                 None => false,
             };
             let bond = b
@@ -1127,13 +1255,7 @@ pub(super) fn bt_pass(
     bt_tell(b, shell);
     // the ask kept from the last pass, its answer on the screen now
     if let Some(a) = b.deferred
-        && bt_risen(
-            b,
-            a,
-            shell.animating() || shell.needs_frame(),
-            gpio,
-            cpld.as_deref_mut(),
-        )
+        && bt_risen(b, a, gpio, cpld.as_deref_mut(), card)
     {
         b.deferred = None;
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
@@ -1142,7 +1264,7 @@ pub(super) fn bt_pass(
         use rp_app::radio::Ask;
         // one that powers the radio up waits a pass: the frame that
         // shows it turning on goes first
-        if b.port.is_none() && matches!(a, Ask::Power(true) | Ask::Search | Ask::Connect(_)) {
+        if b.port.is_none() && needs_radio(a) {
             b.deferred = Some(a);
             out.redraw = true;
             continue;
@@ -1597,6 +1719,21 @@ pub(super) fn wifi_loop_pass(
         if let Some(b) = bt.as_deref_mut() {
             let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
             b.svc.wifi_air(air);
+            let joining = wifi.as_deref().is_some_and(crate::oswifi::Wifi::joining);
+            if let Some(port) = b.port.as_mut() {
+                let did = b.svc.give_air(port, joining, now_ms as u32);
+                if did != rp_bt::airtime::Do::Nothing {
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: the headset's call {} at {now_ms} ms",
+                        if did == rp_bt::airtime::Do::Stop {
+                            "waits while Wi-Fi joins"
+                        } else {
+                            "goes on"
+                        }
+                    );
+                }
+            }
             if b.port.is_none() {
                 b.air_logged = None;
             } else if b.svc.wifi_told() && b.air_logged != Some(air) {

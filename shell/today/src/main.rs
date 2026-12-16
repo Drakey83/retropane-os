@@ -225,9 +225,6 @@ mod image {
     static RECORDING: rt::Slot<Recording> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
-    /// Every glass setting's art records (O3b, R560: `rp_shell::glass`;
-    /// no pixels of their own: the approved art's, transformed as drawn).
-    static GLASS_ARTS: rt::Slot<rp_shell::glass::Grid> = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
     const WALL_NAME: &str = env!("RP_TODAY_WALLPAPER_NAME");
 
@@ -288,8 +285,8 @@ mod image {
         ms: u64,
         kind: &'static str,
         frames: u64,
-        /// A frame's time between frames: asleep, music, card asks (us).
-        cost: [u64; 3],
+        /// A frame's time between frames ([`cost`]'s counters, us).
+        cost: [u64; cost::N],
         moves: u64,
         /// The passes a wanted frame was held: engine, aside, backdrop, reveal.
         held: [u32; 4],
@@ -322,11 +319,14 @@ mod image {
         };
         let _ = writeln!(
             RunLog,
-            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal (the engine's: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
+            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us, apps drawing {} us, their other calls {} us, turning from app to app {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal (the engine's: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
             m.first,
             m.cost[0],
             m.cost[1],
             m.cost[2],
+            m.cost[3],
+            m.cost[4],
+            m.cost[5],
             m.moves,
             m.held[0],
             m.held[1],
@@ -1359,6 +1359,7 @@ mod image {
     mod checks;
     #[allow(clippy::wildcard_imports)]
     use checks::*;
+    mod rooms;
     mod system;
     mod wall;
     mod walled;
@@ -1383,37 +1384,33 @@ mod image {
     /// Wi-Fi's slot.
     static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
 
-    /// A fault's address said as an offset into the slot holding it (the
-    /// program's own layout: its file laid out from the slot's start).
-    struct InSlot<'a>(u32, &'a [(&'static str, u32, u32); 2]);
+    /// A fault's address said as an offset into the program it is in (its
+    /// own layout: its file laid out from its memory's start; R714: "a
+    /// DataAbort at 0xa9b6bd5c" alone can't be found in Calendar's code).
+    struct InProgram(u32);
 
     /// An app that faulted while opening: logged with where (R694, R714),
     /// one copy of the code for the three places that open one.
     #[inline(never)]
-    fn opening_fault(slots: &[(&'static str, u32, u32); 2]) {
+    fn opening_fault() {
         let (kind, pc) = rt::guarded_fault();
         let _ = writeln!(
             RunLog,
             "app fault: opening took a {} at {pc:#010x}{}; not opened",
             kind.name(),
-            InSlot(pc, slots)
+            InProgram(pc)
         );
     }
 
-    impl core::fmt::Display for InSlot<'_> {
+    impl core::fmt::Display for InProgram {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            for &(name, base, len) in self.1 {
-                let off = self.0.wrapping_sub(base);
-                if off < len {
-                    // the apps' slots (M5a): which one, and where in it
-                    let slot = rp_today::program::SLOT as u32;
-                    if len > slot {
-                        return write!(f, " ({name} {} + {:#x})", off / slot, off % slot);
-                    }
-                    return write!(f, " ({name} + {off:#x})");
-                }
+            let at = self.0 as usize;
+            if !rp_kernel_os::ROOMS_AT.contains(&at) {
+                return write!(f, " (in no app)");
             }
-            write!(f, " (no slot)")
+            let off = at - rp_kernel_os::ROOMS_AT.start;
+            let room = rp_kernel_os::ROOM;
+            write!(f, " ({} + {:#x})", rooms::name(off / room), off % room)
         }
     }
 
@@ -1878,13 +1875,13 @@ mod image {
         }
     }
 
-    /// M3b: a press on what opens a program starts its file's read into
-    /// its own slot (M5a; not when it's open, held behind Today or warm).
+    /// M3b: a press on what opens a program starts its file's read into the
+    /// file buffer (not when it's open, held behind Today or warm: nothing
+    /// to read then).
     #[inline(never)]
     fn press_ahead(
         shell: &Shell,
         pack: &mut Option<(usize, rp_today::program::PackRead)>,
-        open_slot: Option<usize>,
         now_ms: u64,
     ) {
         let Some(n) = shell.press_opens() else {
@@ -1892,17 +1889,13 @@ mod image {
         };
         let programs = rp_today::program::PROGRAMS;
         let ni = usize::from(n).min(programs.len() - 1);
-        // its own slot (M5a): free unless that program is the one open,
-        // held behind Today or kept warm (M5b: nothing to read then)
-        if shell.is_warm(n)
-            || (shell.program_open() && open_slot == Some(ni))
-            || (shell.holds_behind() && ni == usize::from(rp_app::system::PAGES))
-        {
+        if shell.holds_program(n) {
             return;
         }
         let (name, stem) = programs[ni];
         if pack.as_ref().is_none_or(|(i, _)| *i != ni) {
             *pack = Some((ni, pack_read(ni, stem)));
+            AHEAD_SEEN.with(|s| *s = [0; 4]);
             let _ = writeln!(
                 RunLog,
                 "program: {name} read ahead on the press at {now_ms} ms"
@@ -1910,33 +1903,31 @@ mod image {
         }
     }
 
-    /// M3b: the press's read and its slot lent for a sleep, if the read is
+    /// M3b: the press's read and the file buffer lent for a sleep, if it is
     /// still going.
     #[inline(never)]
     fn pack_lend(
         pack: &mut Option<(usize, rp_today::program::PackRead)>,
-        slots: &mut [&'static mut [u8]],
+        file: &mut &'static mut [u8],
     ) -> Option<crate::storage::Ahead> {
         let (i, read) = pack.take_if(|(_, r)| r.end().is_none())?;
         Some(crate::storage::Ahead {
-            buf: core::mem::take(slots.get_mut(i)?),
+            buf: core::mem::take(file),
             read,
-            slot: i,
+            program: i,
         })
     }
 
-    /// M3b: the slot and the read back from a sleep.
+    /// M3b: the file buffer and the read back from a sleep.
     #[inline(never)]
     fn pack_return(
         back: Option<crate::storage::Ahead>,
         pack: &mut Option<(usize, rp_today::program::PackRead)>,
-        slots: &mut [&'static mut [u8]],
+        file: &mut &'static mut [u8],
     ) {
-        if let Some(a) = back
-            && let Some(s) = slots.get_mut(a.slot)
-        {
-            *s = a.buf;
-            *pack = Some((a.slot, a.read));
+        if let Some(a) = back {
+            *file = a.buf;
+            *pack = Some((a.program, a.read));
         }
     }
 
@@ -2153,12 +2144,30 @@ mod image {
             crash(format_args!("no RAM from the kernel"))
         };
         let pool_words = pool.len();
-        let Some((pics_px, rest)) =
-            rp_hal_mem::take_pages(pool, rp_draw::pics::Pics::words(&PIC_CLASSES))
-        else {
+        let Some((pics_px, rest)) = rp_hal_mem::take_pages(
+            pool,
+            rp_draw::pics::Pics::words_paged(&PIC_CLASSES, rp_today::SHELL_PIC_CLASSES),
+        ) else {
             crash(format_args!("no room for the pictures"))
         };
-        let pics_at = pages_at(pics_px);
+        // What an app's call is made in, on pages of its own; the shell's
+        // own frame, picture store and what it answers an app from; the
+        // glass's art, which an app draws with and so may read.
+        let Some((calls_words, rest)) =
+            rp_hal_mem::take_pages(rest, core::mem::size_of::<walled::Calls>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("no room for the apps' calls"))
+        };
+        let calls_at = pages_at(calls_words);
+        let Some((glass_words, rest)) = rp_hal_mem::take_pages(
+            rest,
+            core::mem::size_of::<rp_shell::glass::Grid>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("no room for the glass"))
+        };
+        let glass_at = pages_at(glass_words);
+        let (desk_parts, rest) =
+            rest.split_at_mut(core::mem::size_of::<walled::Desk>().div_ceil(4) + 2);
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
@@ -2177,7 +2186,11 @@ mod image {
         // The openings' trace, in the RAM pool (not the image's RAM budget).
         let (trace_words, rest) = rest.split_at_mut(TRACE * 10);
         // The relay's answer (the dock's dev relay).
-        let (net_words, rest) = rest.split_at_mut(NET_BUF / 4);
+        // (an app reads a long one where it lies: pages of its own)
+        let Some((net_words, rest)) = rp_hal_mem::take_pages(rest, NET_BUF / 4) else {
+            crash(format_args!("no room for the relay's answers"))
+        };
+        let net_at = pages_at(net_words);
         // The 3D compose of the apps' moving lists (R414): its strip, the
         // rows ring's keys and classes, ~50 KB.
         let (compose_words, rest) = rest.split_at_mut(rp_graphics::compose::WORDS);
@@ -2257,38 +2270,17 @@ mod image {
         let organiser_at = pages_at(apps_words);
         let (org_words, rest) = rest.split_at_mut(rp_today::organiser::BUF / 4);
         let org_buf: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(org_words);
-        // The app programs (rp_today::program): a slot each (R779 M5a),
-        // the program read into it and laid out there, so one left stays
-        // as it was (warm) while others open, and a press reads ahead into
-        // its own slot whatever else is open. Nine of 320 KiB: 2.8 MiB of
-        // the pool's ~34 MiB unused (Game Mode compresses what's in them;
-        // an empty one is zeros, kept for nothing).
-        // On a page: the programs' sections keep their alignment only from
-        // a page-aligned base, and SLOT is whole pages, so every slot is on
-        // one (kit os-0031: the slots began at whatever word came next, slot
-        // 6 at ...642c, and Pages' and Music's 8-byte loads faulted on every
-        // open; the loader now refuses a slot off a page).
-        let skip = (rest.as_ptr() as usize).next_multiple_of(4096) - rest.as_ptr() as usize;
-        let (_, rest) = rest.split_at_mut(skip / 4);
-        let (slot_words, rest) =
-            rest.split_at_mut(rp_today::program::SLOT / 4 * rp_today::program::PROGRAMS.len());
-        let apps_at = (slot_words.as_ptr() as u32, (slot_words.len() * 4) as u32);
-        let mut slot_parts =
-            rp_hal_mem::words_as_bytes_mut(slot_words).chunks_exact_mut(rp_today::program::SLOT);
-        let prog_slots: [&'static mut [u8]; rp_today::program::PROGRAMS.len()] =
-            core::array::from_fn(|_| slot_parts.next().unwrap_or_default());
+        // Where a program's file is read (the press's read ahead, then its
+        // opening), to be laid out in the program's own memory, which comes
+        // from the kernel's free pages as each opens (O5 P5: nine slots of
+        // 320 KiB and the desktop's were the pool's for good before).
+        let (file_words, rest) = rest.split_at_mut(rp_today::program::FILE / 4);
+        let prog_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         // R779 M3b: the file of the program a press will open (its number
-        // and the read), read into its slot in the storage worker's time
-        // while the stylus is down (valid while nothing else has used that
-        // slot since).
+        // and the read), read into the file buffer in the storage worker's
+        // time while the stylus is down (`None` once another file is read
+        // there).
         let pack_ahead: Option<(usize, rp_today::program::PackRead)> = None;
-        // Whose slot the open program runs in (M5a; it's open while the
-        // shell says a program is).
-        let open_slot: Option<usize> = None;
-        // The desktop's program (O3-2: Classic), resident beside the open
-        // app's: an app opened over it never unloads it.
-        let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
-        let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
         // R779 M5c: where a warm program's pictures go, compressed, when
         // the open program needs their slots (put back under their own
         // handles when it opens again). One store of program pictures
@@ -2308,7 +2300,9 @@ mod image {
                 slots += rp_app::kit::PIC_CLASSES[i].2 as usize;
                 i += 1;
             }
-            assert!(rp_draw::frozen::ENTRIES >= slots * (rp_today::program::PROGRAMS.len() - 1));
+            assert!(
+                rp_draw::frozen::ENTRIES >= slots * (rp_today::program::PROGRAMS.len() - 1) + 16
+            );
         };
         const FROZEN_OBJ: usize =
             core::mem::size_of::<rp_draw::frozen::Frozen<'static>>().div_ceil(4) + 1;
@@ -2321,31 +2315,23 @@ mod image {
         ) else {
             crash(format_args!("no room for the frozen store"))
         };
-        let frozen_pages = pages_at(frozen_all);
         let (frozen_words, frozen_all) = frozen_all.split_at_mut(frozen_bytes / 4);
         let (frozen_table, frozen_all) = frozen_all.split_at_mut(rp_draw::frozen::TABLE / 2);
         let (frozen_piece, frozen_obj) =
             frozen_all.split_at_mut(rp_draw::frozen::PIECE.div_ceil(4));
-        // the store itself (its 1,472 entries, 35 KB) in the pool too, not
+        // the store itself (its 1,488 entries, 35 KB) in the pool too, not
         // in the image's zeroed RAM (as R677's file-sharing session)
-        // Where each slot starts, so a fault names its offset in the
-        // program's own file (R714: "a DataAbort at 0xa9b6bd5c" alone can't
-        // be found in Calendar's code).
-        let slots = [
-            ("app slot", apps_at.0, apps_at.1),
-            (
-                "the desktop's slot",
-                desk_slot.as_ptr() as u32,
-                desk_slot.len() as u32,
-            ),
-        ];
         let (file_words, rest) = rest.split_at_mut(rp_today::program::GAME_FILE / 4);
         let game_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
         let prog_scratch: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(scratch_words);
         // The card's answers kept (R541): 512 KiB of the pool, a page's icon
         // pack, its folders' lists and pictures, answered again at once.
-        let (cache_words, rest) = rest.split_at_mut(ASK_CACHE / 4);
+        // (an app reads one where it lies, as the relay's answers)
+        let Some((cache_words, rest)) = rp_hal_mem::take_pages(rest, ASK_CACHE / 4) else {
+            crash(format_args!("no room for the card's kept files"))
+        };
+        let cache_at = pages_at(cache_words);
         let mut ask_cache =
             rp_today::askcache::AskCache::new(rp_hal_mem::words_as_bytes_mut(cache_words));
         let sectors = SECTORS.put_in(rp_today::sectors::Sectors::make);
@@ -2550,13 +2536,21 @@ mod image {
         // to them (ADR-0021 rule 1), both renderers read them by handle
         // (ADR-0030 G3), the pixels in SDRAM where the CPU composes
         // (ADR-0022 rule 2).
-        let Some(desk) = walled::desk(|m| {
-            let _ = rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES);
+        let Some(desk) = walled::desk(desk_parts, |m| {
+            let _ = rp_draw::pics::Pics::new_paged_in(
+                m,
+                pics_px,
+                &PIC_CLASSES,
+                rp_today::SHELL_PIC_CLASSES,
+            );
         }) else {
-            crash(format_args!("started twice"))
+            crash(format_args!("no room for the frame"))
         };
-        let desk_at = walled::pages(desk);
-        let walled::Desk { calls, frame, pics } = desk;
+        let walled::Desk {
+            frame,
+            pics,
+            answers,
+        } = desk;
         let pics: &'static rp_draw::pics::Pics<'static> = pics;
         // The shell's slots and the app programs' apart (neither takes the
         // other's).
@@ -2566,11 +2560,12 @@ mod image {
         ) else {
             crash(format_args!("no room for the frozen store"))
         };
-        // K10's device proof (`RP_TODAY_PAGING_TEST`): the store 96 KiB,
-        // so the warm programs' frozen pictures spill to the card
+        // K10's device proof (`RP_TODAY_PAGING_TEST`): the store 512 KiB
+        // (96 before it held programs' own memory, O5 P5), so the warm
+        // programs' frozen pictures and memory spill to the card
         let frozen_bytes = rp_hal_mem::words_as_bytes_mut(frozen_words);
         let frozen_bytes = if PAGING_TEST {
-            let n = frozen_bytes.len().min(96 * 1024);
+            let n = frozen_bytes.len().min(512 * 1024);
             &mut frozen_bytes[..n]
         } else {
             frozen_bytes
@@ -2588,7 +2583,7 @@ mod image {
             let held = pics.hold_programs(3);
             let _ = writeln!(
                 RunLog,
-                "paging test: {held} of the programs' picture slots held, the frozen store 96 KiB (K10)"
+                "paging test: {held} of the programs' picture slots held, the frozen store 512 KiB, memory for a few programs (K10, O5 P5)"
             );
         }
         gfx.two_d().set_pics(pics);
@@ -2660,15 +2655,19 @@ mod image {
         // Every call into an app's code guarded (R694): a fault in an app
         // closes the app, not the OS. In user mode, behind the wall (O5);
         // without it (said in the log) as before it.
-        let lent = [shell.lent_at(), desk_at, pics_at, frozen_pages];
-        if let Err(e) = walled::start(calls, &prog_slots, desk_slot, &lent, organiser_at) {
+        let own = walled::Memory {
+            calls: calls_at,
+            glass: glass_at,
+            records: organiser_at,
+            long: [net_at, cache_at],
+        };
+        if let Err(e) = walled::start(calls_words, answers, own) {
             crash(format_args!("the apps' wall: {e}"))
         }
         shell.set_guard(walled::call);
         let t0 = rt::ticks();
-        let glass = GLASS_ARTS
-            .put_in(rp_shell::glass::Grid::new_in)
-            .map(rp_shell::glass::make);
+        let glass = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(glass_words))
+            .map(|(m, _)| rp_shell::glass::make(rp_shell::glass::Grid::new_in(m)));
         shell.give_glass(glass);
         let _ = writeln!(
             RunLog,
@@ -3316,6 +3315,7 @@ mod image {
             music,
             dma: audio_dma,
             ring: rp_hal_mem::words_as_bytes_mut(ring_words),
+            bell: None,
         });
         if SOUND_THREAD {
             let _ = match sound::start(sound_stack) {
@@ -3371,7 +3371,7 @@ mod image {
             Err(e) => writeln!(RunLog, "pen: no thread ({e}): the loop samples for itself"),
         };
         if WALL_TEST {
-            wall::test(prog_slots[0]);
+            wall::test();
         }
         let (Some(keys_irq), Some(mut pen_irq)) = (
             rt::take_irq(irq::KEYPAD),
@@ -3519,7 +3519,7 @@ mod image {
         // still shows.
         let want_ticks: Option<u32> = None;
         let burst_idle = 0u32;
-        let burst_cost = [0u32; 3];
+        let burst_cost = [0u32; cost::N];
         // What drove the movement's frames (interaction.md's motion
         // targets differ by it: 60 fps under the finger, 30 the floor):
         // `BURST_FINGER`, `BURST_OPENING`, `BURST_ANIM` bits.
@@ -3667,11 +3667,8 @@ mod image {
             map_file,
             map_scratch,
             org_buf,
-            prog_slots,
+            prog_file,
             pack_ahead,
-            open_slot,
-            desk_slot,
-            slots,
             game_file,
             prog_scratch,
             recording,
@@ -3838,6 +3835,7 @@ mod image {
             want_ticks,
             burst_idle,
             burst_cost,
+            burst_pen: false,
             burst_kind,
             burst_down,
             burst_moves,
@@ -3902,7 +3900,7 @@ mod image {
                     RunLog,
                     "app fault: {title} took a {} at {pc:#010x}{}; closed, the OS goes on",
                     kind.name(),
-                    InSlot(pc, &ls.slots)
+                    InProgram(pc)
                 );
                 pending.get_or_insert(rt::ticks());
             }
@@ -4518,14 +4516,18 @@ mod image {
                 );
             }
             // A reminder has come up: its chime, once (two rising notes
-            // that ring like a small bell, 0.68 s; the loop waits for it,
-            // the watchdog fed). Windows Mobile plays a wave file through
+            // that ring like a small bell, 0.68 s; the loop goes on, R819). Windows Mobile plays a wave file through
             // its mixer; ours makes the notes as they go out, in the
             // speaker's loudest band, no file and no mixer
             // (rp_audio::chime).
             // A headset streaming takes the chime (M6b): the speaker stays
             // quiet, as a phone's does with headphones in.
             let sound_now = shell.take_chime();
+            let sound_now = if SOUND_TEST {
+                sound_now.or_else(test_chime)
+            } else {
+                sound_now
+            };
             let sound_now = sound::bt(|bt| match (sound_now, bt) {
                 (Some(sound), Some(b)) if hs_up(b) => {
                     let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
@@ -4541,7 +4543,7 @@ mod image {
                 }
                 (s, _) => s,
             });
-            chime_pass(
+            let ringing = chime_pass(
                 &sound_now,
                 &mut audio,
                 &mut *ls.recording,
@@ -5415,11 +5417,15 @@ mod image {
             // Never past the next check-in: sleeping through the loader's
             // run limit returns us to it (or worse, the watchdog resets).
             let wait_ms = wait_ms.min(rt::check_in_every_ms()).max(1);
-            if SOUND_TEST
-                && ls
-                    .pack_ahead
-                    .as_ref()
-                    .is_some_and(|(_, r)| r.end().is_none())
+            // (R805) the radio's set-up is between two commands: its next
+            // answer is a few milliseconds away
+            let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };
+            // (a chime's codec coming up, then its notes: a look every few)
+            let wait_ms = if ringing { wait_ms.min(20) } else { wait_ms };
+            if ls
+                .pack_ahead
+                .as_ref()
+                .is_some_and(|(_, r)| r.end().is_none())
             {
                 // (the wait, and in its upper bits why: pen pending, a
                 // frame shown, a fade, the engine, a commit, the network,
@@ -5452,7 +5458,7 @@ mod image {
             // R779 M3b: a press on what opens a program starts its file's
             // read in the sleeps until the release (the slot free: no
             // program open or held behind Today)
-            press_ahead(&shell, &mut ls.pack_ahead, ls.open_slot, now_ms);
+            press_ahead(&shell, &mut ls.pack_ahead, now_ms);
             // While a touch is in progress the pen is sampled at its proven
             // rate (PEN_DOWN_SLEEP_MS after the last sample: the filter's
             // thresholds were proven at it, docs/hw/touch.md), however often
@@ -5487,12 +5493,12 @@ mod image {
                     }
                     // (R779 M2: the card lent to storage's worker meanwhile,
                     // M3b: with the slot while a press's program is read)
-                    let ahead = pack_lend(&mut ls.pack_ahead, &mut ls.prog_slots);
+                    let ahead = pack_lend(&mut ls.pack_ahead, &mut ls.prog_file);
                     let back;
                     pen::loop_asleep(true);
                     (card, back) = sleep_lent(card, ahead, rt::ticks().wrapping_add(ticks.max(1)));
                     pen::loop_asleep(false);
-                    pack_return(back, &mut ls.pack_ahead, &mut ls.prog_slots);
+                    pack_return(back, &mut ls.pack_ahead, &mut ls.prog_file);
                     rt::check_in();
                 }
                 continue;
@@ -5529,12 +5535,12 @@ mod image {
             // between the two and the loop slept until a key press: the
             // owner's run, 2026-10-31, 24 s frozen).
             // (R779 M2: the card lent to storage's worker meanwhile)
-            let ahead = pack_lend(&mut ls.pack_ahead, &mut ls.prog_slots);
+            let ahead = pack_lend(&mut ls.pack_ahead, &mut ls.prog_file);
             let back;
             pen::loop_asleep(true);
             (card, back) = sleep_lent(card, ahead, rt::ticks().wrapping_add(wait_ticks));
             pen::loop_asleep(false);
-            pack_return(back, &mut ls.pack_ahead, &mut ls.prog_slots);
+            pack_return(back, &mut ls.pack_ahead, &mut ls.prog_file);
         }
     }
 }

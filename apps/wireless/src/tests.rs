@@ -49,7 +49,7 @@ static LOOK: Look = Look {
     on: &ART,
 };
 
-fn ctx() -> Ctx<'static> {
+fn ctx() -> Ctx<'static, 'static> {
     Ctx {
         fonts: &FONTS,
         look: &LOOK,

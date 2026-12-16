@@ -16,11 +16,8 @@ pub(super) struct Loop<'a> {
     pub(super) map_file: &'a mut [u8],
     pub(super) map_scratch: &'a mut [u8],
     pub(super) org_buf: &'a mut [u8],
-    pub(super) prog_slots: [&'a mut [u8]; 9],
+    pub(super) prog_file: &'a mut [u8],
     pub(super) pack_ahead: Option<(usize, rp_today::program::PackRead)>,
-    pub(super) open_slot: Option<usize>,
-    pub(super) desk_slot: &'a mut [u8],
-    pub(super) slots: [(&'a str, u32, u32); 2],
     pub(super) game_file: &'a mut [u8],
     pub(super) prog_scratch: &'a mut [u8],
     pub(super) recording: &'a mut Recording,
@@ -210,7 +207,11 @@ pub(super) struct Loop<'a> {
     pub(super) burst_ticks: u32,
     pub(super) want_ticks: Option<u32>,
     pub(super) burst_idle: u32,
-    pub(super) burst_cost: [u32; 3],
+    /// The pen was down as the movement's last frame was drawn: the wait for
+    /// its lift is the stylus's (an icon pressed 250 ms read as an opening's
+    /// worst frame, 265 ms, card log 0131).
+    pub(super) burst_pen: bool,
+    pub(super) burst_cost: [u32; super::cost::N],
     pub(super) burst_kind: u8,
     pub(super) burst_down: u32,
     pub(super) burst_moves: u32,

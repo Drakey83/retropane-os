@@ -1705,8 +1705,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "audio: the I2S restart guard skipped (a switch-on within 645 ms is dropped)",
         file: "services/audio/src/lib.rs",
-        from: "        if since >= RESTART_GUARD_MS {",
-        to: "        if since < u32::MAX {",
+        from: "        RESTART_GUARD_MS.saturating_sub(self.board.now_ms().wrapping_sub(at))",
+        to: "        RESTART_GUARD_MS.saturating_sub(self.board.now_ms().wrapping_sub(at)) * 0",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -1716,8 +1716,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "audio: a jack edge while down forgotten (the next power-up wouldn't know)",
         file: "services/audio/src/lib.rs",
-        from: "            self.jack_dirty |= edge;",
-        to: "            let _ = edge;",
+        from: "            self.jack_dirty |= edge && !ours;",
+        to: "            let _ = edge && !ours;",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -1888,12 +1888,36 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "apps: what an app says of itself kept past a call that changed it (O5)",
+        file: "apps/api/src/guard.rs",
+        from: "        self.face.set(out.face().filter(|_| ok));",
+        to: "        if self.face.get().is_none() {
+            self.face.set(out.face().filter(|_| ok));
+        }",
+        check: Check::Host(&[
+            "-p",
+            "rp-app",
+            "standing_answers_come_back_with_every_call_and_cost_none",
+        ]),
+    },
+    Mutant {
+        name: "apps: one with nothing to say never asked again, whatever happens to it (O5)",
+        file: "apps/api/src/guard.rs",
+        from: "        self.quiet.set([0; 2]);",
+        to: "",
+        check: Check::Host(&[
+            "-p",
+            "rp-app",
+            "an_app_with_nothing_to_say_is_left_alone_until_something_happens",
+        ]),
+    },
+    Mutant {
         name: "audio: a touch's wake doesn't restart the quiet time",
         file: "services/audio/src/lib.rs",
-        from: "    pub fn up(&mut self) -> Result<Powered, AudioError> {
-        self.last_active = self.board.now_ms();
+        from: "        let now = self.board.now_ms();
+        self.last_active = now;
 ",
-        to: "    pub fn up(&mut self) -> Result<Powered, AudioError> {
+        to: "        let now = self.board.now_ms();
 ",
         check: Check::Host(&[
             "-p",

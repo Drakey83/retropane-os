@@ -120,10 +120,23 @@ pub fn verdict(log: &str) -> (String, usize) {
             if full { " (the log is full)" } else { "" }
         );
     }
+    // A replay moves things all through (a drag's line is written met or
+    // not): strokes played and no movement is a screen that stood still
+    // (today-0122: frozen at 12 s, graded PASS).
+    let strokes = log
+        .lines()
+        .filter(|l| l.starts_with("replay: a stroke of "))
+        .count();
+    let still = strokes > 0 && all.is_empty();
     let _ = writeln!(
         out,
         "  {}",
-        if fails == 0 {
+        if still {
+            fails = strokes;
+            format!(
+                "FAIL: {strokes} strokes replayed and no movement logged: the screen stood still"
+            )
+        } else if fails == 0 {
             "PASS: no logged movement under its target".to_owned()
         } else {
             format!("FAIL: {fails} movements under their target; the run does not pass on motion")
@@ -160,6 +173,16 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_replay_with_no_movement_fails() {
+        let end = "movement: 0 more at 30 fps or better\n";
+        let stroke = "replay: a stroke of 80 samples from raw (1, 2) in 409 ms, ended at 9 ms\n";
+        assert_eq!(verdict(&format!("{stroke}{end}")).1, 1);
+        assert!(verdict(&format!("{stroke}{end}")).0.contains("stood still"));
+        assert_eq!(verdict(&format!("{stroke}{OK}\n{end}")).1, 0);
+        assert_eq!(verdict(end).1, 0, "no replay: nothing to say");
     }
 
     #[test]

@@ -290,6 +290,19 @@ impl Wifi {
         }
     }
 
+    /// Looking for a network it knows, or joining one: the air is wanted
+    /// (R815).
+    pub fn joining(&self) -> bool {
+        self.radio.is_some()
+            && match self.phase {
+                Phase::Join { .. } => true,
+                Phase::Scan { .. } => self.saved.iter().any(|&s| s != 0),
+                // heard, waiting for the generator
+                Phase::Rest { .. } => self.best.is_some(),
+                Phase::Off | Phase::Up => false,
+            }
+    }
+
     /// Bluetooth's radio powered or not (R673): the chip's combo mode
     /// follows, set once per change.
     #[optimize(size)]

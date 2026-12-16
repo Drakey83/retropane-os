@@ -59,7 +59,13 @@ SECTIONS
         KEEP(*(.fini_array))
         __fini_array_end = .;
     } > SDRAM
-    .data   : ALIGN(4) { *(.data .data.*) } > SDRAM
+    /* Where the OS's apps may read (its code and constants) ends: on a
+     * page of its own in the image that runs them (`__own_pages`,
+     * shell/today/build.rs; docs/design/app-processes.md). */
+    .data   : ALIGN(DEFINED(__own_pages) ? 4096 : 4) {
+        __data_start = .;
+        *(.data .data.*)
+    } > SDRAM
 
     /* Zeroed RAM and stacks: after the loaded bytes. Never loaded, so the
      * raw image ends at .data. */

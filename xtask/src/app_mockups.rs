@@ -1289,7 +1289,7 @@ fn calendar_synced(s: &mut rp_shell::Shell, view: View) {
 
 /// A context for driving a program before the shell hosts it (no store,
 /// no pictures: only for events that don't need them).
-pub(crate) fn mock_ctx() -> rp_app::Ctx<'static> {
+pub(crate) fn mock_ctx() -> rp_app::Ctx<'static, 'static> {
     let fonts: &'static rp_app::Fonts = Box::leak(Box::new(rp_app::Fonts {
         ui: &rp_today::fonts::UI,
         label: &rp_today::fonts::LABEL,
@@ -3293,12 +3293,10 @@ mod every_list_glass {
         use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
         let mut bad = std::vec::Vec::new();
         let mut seen = 0;
+        // (decoded once: for each screen, the two checks took 32 minutes)
+        let icons = crate::emu::today_icons();
         for m in super::mocks() {
-            let mut s = Box::new(rp_shell::Shell::new(
-                rp_today::shell_fonts(),
-                crate::emu::today_icons(),
-                true,
-            ));
+            let mut s = Box::new(rp_shell::Shell::new(rp_today::shell_fonts(), icons, true));
             (m.prepare)(&mut s);
             for k in 0..30 {
                 s.tick(1_000 + k * 20);
@@ -3374,12 +3372,10 @@ mod title_lines {
         use rp_draw::{Cmd, Frame};
         let mut seen = std::collections::BTreeMap::new();
         rp_app::kit::set_plain(true);
+        // (decoded once: for each screen, the two checks took 32 minutes)
+        let icons = crate::emu::today_icons();
         for m in super::mocks() {
-            let mut s = Box::new(rp_shell::Shell::new(
-                rp_today::shell_fonts(),
-                crate::emu::today_icons(),
-                true,
-            ));
+            let mut s = Box::new(rp_shell::Shell::new(rp_today::shell_fonts(), icons, true));
             (m.prepare)(&mut s);
             rp_app::kit::set_plain(true);
             for k in 0..30 {

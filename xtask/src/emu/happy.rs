@@ -88,7 +88,7 @@ fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
 /// Settings as the image hosts it, on the PC: tapped where it drew.
 struct Model {
     app: Box<Settings>,
-    cx: rp_app::Ctx<'static>,
+    cx: rp_app::Ctx<'static, 'static>,
 }
 
 impl Model {
@@ -231,7 +231,7 @@ fn card(root: &Path, sd: &Path, more: &[(&str, Vec<u8>)]) -> Result<&'static str
 /// [`Model`] is Settings): where each target is drawn.
 pub(super) struct Radio {
     app: Box<rp_app_wireless::Wireless>,
-    cx: rp_app::Ctx<'static>,
+    cx: rp_app::Ctx<'static, 'static>,
 }
 
 impl Radio {

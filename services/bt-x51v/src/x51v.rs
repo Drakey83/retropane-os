@@ -4,7 +4,7 @@
 
 use core::fmt::Write;
 
-use rp_drv_brf6150::{Error, Framer, Port, Script, hci, run, script_numbers};
+use rp_drv_brf6150::{Error, Framer, Port, Script, Went, hci, script_numbers};
 use rp_drv_cpld::Cpld;
 use rp_drv_pxa_gpio::Gpio;
 use rp_drv_pxa_mmc::PxaMmc;
@@ -431,28 +431,44 @@ pub fn ask_with<'b>(
     params: &[u8],
     buf: &'b mut [u8],
 ) -> Result<&'b [u8], Error> {
-    let mut c = [0u8; 260];
-    let n = rp_drv_brf6150::command(opcode, params, &mut c).ok_or(Error::Port)?;
-    port.send(&c[..n])?;
+    send_command(port, opcode, params)?;
     for _ in 0..8 {
         let n = port.packet(buf, ANSWER_MS)?;
-        // 04 0E len credit opcode(2) status ...
-        if n >= 7
-            && buf[0] == rp_drv_brf6150::h4::EVENT
-            && buf[1] == hci::EV_COMMAND_COMPLETE
-            && u16::from_le_bytes([buf[4], buf[5]]) == opcode
-        {
-            if buf[6] != 0 {
-                return Err(Error::Answer {
-                    opcode,
-                    event: buf[1],
-                    status: buf[6],
-                });
-            }
-            return Ok(&buf[7..n]);
+        if answer_to(&buf[..n], opcode).is_some() {
+            return answer_to(&buf[..n], opcode).unwrap_or(Err(Error::Port));
         }
     }
     Err(Error::Port)
+}
+
+/// The command `opcode` sent.
+fn send_command(port: &mut Uart, opcode: u16, params: &[u8]) -> Result<(), Error> {
+    let mut c = [0u8; 260];
+    let n = rp_drv_brf6150::command(opcode, params, &mut c).ok_or(Error::Port)?;
+    port.send(&c[..n])
+}
+
+/// What packet `p` says to the command `opcode`: its Command Complete's
+/// parameters after the status, or the status refusing it; `None` when it
+/// is something else.
+fn answer_to(p: &[u8], opcode: u16) -> Option<Result<&[u8], Error>> {
+    // 04 0E len credit opcode(2) status ...
+    if p.len() < 7
+        || p[0] != rp_drv_brf6150::h4::EVENT
+        || p[1] != hci::EV_COMMAND_COMPLETE
+        || u16::from_le_bytes([p[4], p[5]]) != opcode
+    {
+        return None;
+    }
+    Some(if p[6] == 0 {
+        Ok(&p[7..])
+    } else {
+        Err(Error::Answer {
+            opcode,
+            event: p[1],
+            status: p[6],
+        })
+    })
 }
 
 /// [`ask_with`] with no parameters.
@@ -512,6 +528,9 @@ pub enum Power {
     Up,
     /// Raised already by [`power_up_start`], its [`RESET_MS`] gone by.
     Raised,
+    /// Found on and reset already by [`reset_hold`] and [`reset_release`],
+    /// its [`RESET_MS`] gone by.
+    Reset,
 }
 
 /// Dell's power-up (`BTuartDMA.dll`, bluetooth.md "The radio's power-up
@@ -554,6 +573,22 @@ fn say_powered(out: &mut dyn Write) {
 
 /// Dell's wait after the radio's reset is released.
 pub const RESET_MS: u32 = 300;
+
+/// How long a radio found on is held in reset.
+pub const RESET_HOLD_MS: u32 = 10;
+
+/// A radio found on put into reset by its own line, its power left on:
+/// held [`RESET_HOLD_MS`], then [`reset_release`] and [`RESET_MS`], the
+/// caller waiting its own way (R805: 310 ms of the OS's loop at each start
+/// from Windows Mobile).
+pub fn reset_hold(cpld: &mut BoardCpld) {
+    cpld.clear(RESET_REG, RESET_BIT);
+}
+
+/// [`reset_hold`]'s end: the radio starting.
+pub fn reset_release(cpld: &mut BoardCpld) {
+    cpld.set(RESET_REG, RESET_BIT);
+}
 
 /// [`power_up_start`] with the wait after it.
 pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
@@ -631,19 +666,18 @@ pub fn powered(cpld: &BoardCpld) -> bool {
         .all(|&(reg, bit)| cpld.shadow(reg) & bit != 0)
 }
 
-/// Steps 1 to 3 of the bring-up into `slot`: the power (`power`), the
-/// BTUART, the radio reset and its version read; the path of TI's script
-/// for that version, or `None` once the reason is on `out` (`slot` may
-/// hold the port even then: drop it).
+/// The bring-up up to the radio's first command: the power (`power`), the
+/// BTUART into `slot`, the radio reset unless it just was; `None` once the
+/// reason is on `out` (`slot` may hold the port even then: drop it).
 #[inline(never)]
-pub fn bring_up_port(
+pub fn open_port(
     out: &mut dyn Write,
     steps: u32,
     gpio: &mut Gpio<Mmio>,
     cpld: &mut BoardCpld,
     power: Power,
     slot: &mut Option<Uart>,
-) -> Option<Path> {
+) -> Option<()> {
     // 1. Power.
     let _ = writeln!(out, "step 1 of {steps}: power");
     let on = powered(cpld);
@@ -664,7 +698,7 @@ pub fn bring_up_port(
     }
     // powered up just now: the power-up's own reset release and its 300 ms
     // are the radio's fresh start, so step 3 doesn't reset it again
-    let fresh = !on || power == Power::Raised;
+    let fresh = !on || matches!(power, Power::Raised | Power::Reset);
     if on && power == Power::Raised {
         say_powered(out);
         light(gpio, true);
@@ -751,38 +785,130 @@ pub fn bring_up_port(
     if fresh {
         let _ = writeln!(
             out,
-            "  the radio just reset by the power-up: not reset again"
+            "  the radio just reset ({}): not reset again",
+            if power == Power::Reset {
+                "found on, the loop going on meanwhile"
+            } else {
+                "by the power-up"
+            }
         );
     } else {
-        cpld.clear(RESET_REG, RESET_BIT);
-        rt::delay_us(10_000);
-        cpld.set(RESET_REG, RESET_BIT);
-        rt::delay_us(300_000);
+        reset_hold(cpld);
+        rt::delay_us(RESET_HOLD_MS * 1000);
+        reset_release(cpld);
+        rt::delay_us(RESET_MS * 1000);
         let _ = writeln!(
             out,
             "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
         );
     }
-    let mut buf = [0u8; 260];
-    let t0 = rt::ticks();
-    // The radio at the reset's 115,200 baud, or as Windows Mobile left it
-    // (921,600, awake or in HCILL's sleep); HCI Reset is harmless at each;
-    // the first answer wins, each try logged.
-    let mut answered = None;
-    for (baud, asleep, flow) in TRIES {
-        let _ = port.serial(baud, true);
-        port.link = if asleep {
-            rp_drv_brf6150::ll::Link::asleep()
-        } else {
-            rp_drv_brf6150::ll::Link::new()
+    Some(())
+}
+
+/// Steps 1 to 3 of the bring-up into `slot`: the power (`power`), the
+/// BTUART, the radio reset and its version read; the path of TI's script
+/// for that version, or `None` once the reason is on `out` (`slot` may
+/// hold the port even then: drop it). [`open_port`] and [`Find`] with
+/// their waits sat out.
+#[inline(never)]
+pub fn bring_up_port(
+    out: &mut dyn Write,
+    steps: u32,
+    gpio: &mut Gpio<Mmio>,
+    cpld: &mut BoardCpld,
+    power: Power,
+    slot: &mut Option<Uart>,
+) -> Option<Path> {
+    open_port(out, steps, gpio, cpld, power, slot)?;
+    let port = slot.as_mut()?;
+    let mut find = Find::new();
+    loop {
+        match find.step(out, port) {
+            Found::Waiting => rt::check_in(),
+            Found::Script(path) => return Some(path),
+            Found::Nothing => return None,
+        }
+    }
+}
+
+/// What a [`Find`]'s step came to.
+pub enum Found {
+    /// The radio's answer is waited for: call again.
+    Waiting,
+    /// Its version is known: the path of TI's script for it.
+    Script(Path),
+    /// No answer, or no version; the reason is on `out`.
+    Nothing,
+}
+
+/// The radio's version being found, a step at a time (R805): HCI Reset at
+/// the reset's 115,200 baud, or as Windows Mobile left it (921,600, awake
+/// or in HCILL's sleep; harmless at each), the first answer wins, each try
+/// logged; then the version asked. The caller waits its own way: the OS
+/// goes on drawing (97 ms of its loop on the X51v, 2026-12-16).
+pub struct Find {
+    /// The try under way ([`TRIES`]); past the last: the version.
+    at: usize,
+    /// When its command went out; `None`: not yet.
+    asked: Option<u32>,
+    t0: u32,
+}
+
+impl Default for Find {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Find {
+    /// Not started.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            at: 0,
+            asked: None,
+            t0: rt::ticks(),
+        }
+    }
+
+    /// The next command sent, or its answer looked for; never waits.
+    #[inline(never)]
+    pub fn step(&mut self, out: &mut dyn Write, port: &mut Uart) -> Found {
+        let mut buf = [0u8; 260];
+        let Some(asked) = self.asked else {
+            if let Some(&(baud, asleep, flow)) = TRIES.get(self.at) {
+                let _ = port.serial(baud, true);
+                port.link = if asleep {
+                    rp_drv_brf6150::ll::Link::asleep()
+                } else {
+                    rp_drv_brf6150::ll::Link::new()
+                };
+                port.uart.flow(flow);
+                port.framer = Framer::default();
+                while port.uart.read_byte().is_some() {}
+            }
+            // (a send refused is an answer that never comes)
+            let _ = send_command(port, self.opcode(), &[]);
+            self.asked = Some(rt::ticks());
+            return Found::Waiting;
         };
-        port.uart.flow(flow);
-        port.framer = Framer::default();
-        while port.uart.read_byte().is_some() {}
+        let r = match port.framed(&mut buf, 0) {
+            Ok(Some(n)) => answer_to(&buf[..n], self.opcode()),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        };
+        let r = match r {
+            Some(r) => r,
+            None if us_since(asked) < u64::from(ANSWER_MS) * 1000 => return Found::Waiting,
+            None => Err(Error::Port),
+        };
+        self.asked = None;
+        let Some(&(baud, asleep, flow)) = TRIES.get(self.at) else {
+            return self.version(out, r);
+        };
         let how = if asleep { "woken first" } else { "as found" };
         let fl = if flow { "flow" } else { "no flow" };
         let msr = port.uart.modem_status();
-        let r = ask(port, hci::RESET, &mut buf);
         let lsr = port.uart.line_status();
         let _ = writeln!(
             out,
@@ -801,38 +927,53 @@ pub fn bring_up_port(
             port.slept,
         );
         if r.is_ok() {
-            answered = Some(baud);
-            break;
+            self.at = TRIES.len();
+        } else {
+            self.at += 1;
+            if self.at == TRIES.len() {
+                let _ = writeln!(out, "  no answer to HCI Reset at any speed");
+                return Found::Nothing;
+            }
+        }
+        Found::Waiting
+    }
+
+    fn opcode(&self) -> u16 {
+        if self.at < TRIES.len() {
+            hci::RESET
+        } else {
+            hci::READ_LOCAL_VERSION
         }
     }
-    if answered.is_none() {
-        let _ = writeln!(out, "  no answer to HCI Reset at any speed");
-        return None;
+
+    /// The version's answer: which script is TI's for it.
+    fn version(&self, out: &mut dyn Write, r: Result<&[u8], Error>) -> Found {
+        let v = match r {
+            Ok(v) if v.len() >= 8 => [v[0], v[3], v[4], v[5], v[6], v[7]],
+            other => {
+                let _ = writeln!(out, "  no version: {other:?}");
+                return Found::Nothing;
+            }
+        };
+        let maker = u16::from_le_bytes([v[2], v[3]]);
+        let sub = u16::from_le_bytes([v[4], v[5]]);
+        let (chip, major, minor) = script_numbers(sub);
+        let _ = writeln!(
+            out,
+            "  HCI {}, LMP {}, maker {maker}, subversion 0x{sub:04X}: TIInit_{chip}_{major}_{minor}.bts, in {} us",
+            v[0],
+            v[1],
+            us_since(self.t0)
+        );
+        let mut path = Path::new();
+        let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
+        Found::Script(path)
     }
-    let v = match ask(port, hci::READ_LOCAL_VERSION, &mut buf) {
-        Ok(v) if v.len() >= 8 => [v[0], v[3], v[4], v[5], v[6], v[7]],
-        other => {
-            let _ = writeln!(out, "  no version: {other:?}");
-            return None;
-        }
-    };
-    let maker = u16::from_le_bytes([v[2], v[3]]);
-    let sub = u16::from_le_bytes([v[4], v[5]]);
-    let (chip, major, minor) = script_numbers(sub);
-    let _ = writeln!(
-        out,
-        "  HCI {}, LMP {}, maker {maker}, subversion 0x{sub:04X}: TIInit_{chip}_{major}_{minor}.bts, in {} us",
-        v[0],
-        v[1],
-        us_since(t0)
-    );
-    let mut path = Path::new();
-    let _ = write!(path, "{SCRIPT_DIR}TIInit_{chip}_{major}_{minor}.bts");
-    Some(path)
 }
 
 /// Steps 4 and 5 of the bring-up: TI's script `file` (read from `path`)
 /// checked whole, then run on `port`. `false` once the reason is on `out`.
+/// [`SetUp`] with its waits sat out.
 #[inline(never)]
 pub fn bring_up_script(
     out: &mut dyn Write,
@@ -841,36 +982,76 @@ pub fn bring_up_script(
     file: &[u8],
     steps: u32,
 ) -> bool {
-    let script = match Script::parse(file) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(out, "  {}: refused whole ({e:?}), nothing sent", path);
-            return false;
-        }
+    let Some(mut s) = SetUp::new(out, path, file, steps) else {
+        return false;
     };
-    let _ = writeln!(
-        out,
-        "  {}: {} bytes, {} actions, checked whole",
-        path,
-        file.len(),
-        script.actions().count()
-    );
-
-    // 5. The script run.
-    let _ = writeln!(out, "step 5 of {steps}: the script run");
-    let t0 = rt::ticks();
-    match run(&script, port) {
-        Ok(n) => {
-            let _ = writeln!(
-                out,
-                "  set up: {n} commands answered as the script waits, in {} us",
-                us_since(t0)
-            );
-            true
+    loop {
+        if let Some(up) = s.step(out, port, file) {
+            return up;
         }
-        Err(e) => {
-            stopped(out, port, e, t0);
-            false
+        rt::check_in();
+    }
+}
+
+/// TI's script being run, a step at a time (R805).
+pub struct SetUp {
+    run: rp_drv_brf6150::Run,
+    t0: u32,
+}
+
+impl SetUp {
+    /// The script `file` (read from `path`) checked whole: nothing sent
+    /// yet. `None` once the reason is on `out`.
+    #[inline(never)]
+    pub fn new(out: &mut dyn Write, path: &str, file: &[u8], steps: u32) -> Option<Self> {
+        let script = match Script::parse(file) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = writeln!(out, "  {path}: refused whole ({e:?}), nothing sent");
+                return None;
+            }
+        };
+        let _ = writeln!(
+            out,
+            "  {path}: {} bytes, {} actions, checked whole",
+            file.len(),
+            script.actions().count()
+        );
+        let _ = writeln!(out, "step 5 of {steps}: the script run");
+        Some(Self {
+            run: rp_drv_brf6150::Run::default(),
+            t0: rt::ticks(),
+        })
+    }
+
+    /// What can be done of the script `file` (the one [`Self::new`]
+    /// checked) without waiting; `Some`: it ended, whether the radio is set
+    /// up (the reason on `out` when not).
+    #[inline(never)]
+    pub fn step(&mut self, out: &mut dyn Write, port: &mut Uart, file: &[u8]) -> Option<bool> {
+        let r = Script::parse(file).and_then(|script| {
+            let now = (us_since(self.t0) / 1000) as u32;
+            loop {
+                match self.run.step(&script, port, Some(now))? {
+                    Went::On => {}
+                    w => return Ok(w),
+                }
+            }
+        });
+        match r {
+            Ok(Went::Done(n)) => {
+                let _ = writeln!(
+                    out,
+                    "  set up: {n} commands answered as the script waits, in {} us",
+                    us_since(self.t0)
+                );
+                Some(true)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                stopped(out, port, e, self.t0);
+                Some(false)
+            }
         }
     }
 }

@@ -32,7 +32,17 @@ pub(super) fn organiser_pass(
         && let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
         && let Some(s) = shell.pim()
     {
-        if !s.loaded() {
+        if s.doubtful() {
+            // an app that could change them failed (O5): the card's word
+            // over what it left
+            rp_hal_x51v::cardsink::settle_sd();
+            let _ = rp_today::organiser::begin(&mut *c, files, s);
+            *org_load = (0, 0);
+            let _ = writeln!(RunLog, "organiser: an app failed with it open; read again");
+            if s.loaded() {
+                shell.pim_loaded();
+            }
+        } else if !s.loaded() {
             rp_hal_x51v::cardsink::settle_sd();
             let t0 = rt::ticks();
             org_load.0 += rp_today::organiser::load(&mut *c, files, s, org_buf);
@@ -137,7 +147,7 @@ pub(super) fn leave_pass(
                     None => ls.spare_cpld.as_mut(),
                 };
                 if let Some(c) = c {
-                    bt_power(b, false, gpio, c, card);
+                    bt_power(b, false, gpio, c);
                 }
                 let _ = writeln!(
                     RunLog,
@@ -282,6 +292,7 @@ pub(super) fn leave_pass(
             ] {
                 let _ = writeln!(RunLog, "PROFILE {name}: {}", z.tally.split());
             }
+            super::walled::say_spent();
         }
         // The organiser's changes still waiting reach the card
         // before the image leaves.
@@ -653,16 +664,22 @@ fn system_desk(
         let t0 = rt::ticks();
         let read = card
             .as_mut()
-            .and_then(|(c, start)| read_pack(c, *start, stem, ls.desk_slot));
-        let at = ls.desk_slot.as_ptr() as u32;
-        let loaded = read
-            .map(|len| rp_today::program::load_in_place(ls.desk_slot, len, at, ls.prog_scratch));
+            .and_then(|(c, start)| read_pack(c, *start, stem, ls.prog_file));
+        ls.pack_ahead = None;
+        let loaded = read.map(|len| {
+            rooms::place(
+                shell,
+                walled::DESKTOP,
+                &ls.prog_file[..len],
+                ls.prog_scratch,
+            )
+        });
         match loaded {
-            Some(Ok(entry)) => {
+            Some(Ok(placed)) => {
                 let mut opening = rp_app::Opening::new(shell.today_days());
                 opening.system = shell.system();
-                if !walled::open(walled::DESKTOP, entry, &mut opening) {
-                    opening_fault(&ls.slots);
+                if !walled::open(walled::DESKTOP, placed, &mut opening) {
+                    opening_fault();
                     opening.desktop = None;
                 }
                 match opening.desktop.take() {

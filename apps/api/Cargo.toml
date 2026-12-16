@@ -18,5 +18,9 @@ rp-pim = { path = "../../shell/pim" }
 # The file list made in place (`in_place!`, the stack rule).
 rp-hal-mem = { path = "../../hal/mem" }
 
+# An app's requests to the OS (O5 P3).
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user" }
+
 [lints]
 workspace = true

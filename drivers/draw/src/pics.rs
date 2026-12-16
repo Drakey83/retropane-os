@@ -64,6 +64,60 @@ impl Pic {
     pub const fn key(&self) -> u32 {
         (self.slot as u32) << 16 | self.era as u32
     }
+
+    /// It as bytes ([`Self::of_record`] reads them back).
+    #[must_use]
+    pub const fn record(&self) -> [u8; 7] {
+        let ([a, b], [c, d], [e, f]) = (
+            self.era.to_le_bytes(),
+            self.w.to_le_bytes(),
+            self.h.to_le_bytes(),
+        );
+        [self.slot, a, b, c, d, e, f]
+    }
+
+    /// The picture [`Self::record`] wrote; any bytes are a handle, at
+    /// worst of no picture (checked on use).
+    #[must_use]
+    pub const fn of_record([slot, a, b, c, d, e, f]: [u8; 7]) -> Self {
+        Self {
+            slot,
+            era: u16::from_le_bytes([a, b]),
+            w: u16::from_le_bytes([c, d]),
+            h: u16::from_le_bytes([e, f]),
+        }
+    }
+
+    /// The `w` x `h` picture of `key` ([`Self::key`]), as
+    /// [`Self::of_record`].
+    #[must_use]
+    pub const fn of_key(key: u32, w: u16, h: u16) -> Self {
+        Self {
+            slot: (key >> 16) as u8,
+            era: key as u16,
+            w,
+            h,
+        }
+    }
+}
+
+/// The store asked from another side (O5 P3,
+/// docs/design/app-processes.md): an app behind its own rights holds a
+/// [`Pics`] of no slots whose requests these make, each a system call the
+/// shell answers for the app's own pictures alone.
+#[derive(Clone, Copy)]
+#[allow(clippy::type_complexity)] // each is one call, used here alone
+pub struct Afar {
+    /// [`Pics::alloc`], or [`Pics::alloc_exact`] (the last word).
+    pub alloc: fn(u16, u16, bool) -> Option<Pic>,
+    /// [`Pics::free`].
+    pub free: fn(Pic),
+    /// [`Pics::renew`].
+    pub renew: fn(Pic) -> Option<Pic>,
+    /// [`Pics::write`]: the picture's own pixels, for the closure's length.
+    pub write: fn(Pic, &mut dyn FnMut(&mut [Argb])) -> bool,
+    /// [`Pics::read`].
+    pub read: fn(Pic, &mut dyn FnMut(&[Argb])) -> bool,
 }
 
 /// One slot: its pixels, the largest picture it takes, its generation and
@@ -101,7 +155,12 @@ pub struct Pics<'a> {
     frozen: Cell<Option<&'a crate::frozen::Frozen<'a>>>,
     /// The owner being thawed (0: none): its card copies keep their RAM.
     thawing: Cell<u8>,
+    /// Where requests go when the store is another side's ([`Afar`]).
+    afar: Cell<Option<Afar>>,
 }
+
+/// Words in a page of the MMU's.
+const PAGE_WORDS: usize = 1024;
 
 impl<'a> Pics<'a> {
     /// Carves `block` into `classes` (the largest picture a slot of the
@@ -117,8 +176,9 @@ impl<'a> Pics<'a> {
             lost: Cell::new(0),
             frozen: Cell::new(None),
             thawing: Cell::new(0),
+            afar: Cell::new(None),
         };
-        p.carve(block, classes);
+        p.carve(block, classes, usize::MAX);
         p
     }
 
@@ -131,21 +191,50 @@ impl<'a> Pics<'a> {
         block: &'a mut [Argb],
         classes: &[(u16, u16, u8)],
     ) -> &'s mut Self {
-        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None), thawing: Cell::new(0) });
-        p.carve(block, classes);
+        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None), thawing: Cell::new(0), afar: Cell::new(None) });
+        p.carve(block, classes, usize::MAX);
         p
     }
 
-    fn carve(&mut self, block: &'a mut [Argb], classes: &[(u16, u16, u8)]) {
+    /// As [`Self::new_in`], the slots of the classes from the
+    /// `paged`th on each on pages of their own (`block` starting on one),
+    /// so the MMU can open one picture and nothing beside it; `block` of
+    /// [`Self::words_paged`].
+    pub fn new_paged_in<'s>(
+        slot: &'s mut core::mem::MaybeUninit<Self>,
+        block: &'a mut [Argb],
+        classes: &[(u16, u16, u8)],
+        paged: usize,
+    ) -> &'s mut Self {
+        let p = Self::new_in(slot, &mut [], &[]);
+        p.carve(block, classes, paged);
+        p
+    }
+
+    fn carve(&mut self, block: &'a mut [Argb], classes: &[(u16, u16, u8)], paged: usize) {
         let mut rest = block;
         let mut n = 0;
-        for &(w, h, count) in classes {
+        for (k, &(w, h, count)) in classes.iter().enumerate() {
             let words = usize::from(w) * usize::from(h);
+            let take = if k < paged {
+                words
+            } else {
+                words.next_multiple_of(PAGE_WORDS)
+            };
+            if k == paged {
+                // (the shell's classes end inside a page)
+                let used = Self::words(&classes[..k]);
+                let skip = used.next_multiple_of(PAGE_WORDS) - used;
+                rest = core::mem::take(&mut rest)
+                    .get_mut(skip..)
+                    .unwrap_or(&mut []);
+            }
             for _ in 0..count {
-                if n == SLOTS || rest.len() < words {
+                if n == SLOTS || rest.len() < take {
                     break;
                 }
-                let (mine, more) = core::mem::take(&mut rest).split_at_mut(words);
+                let (mine, more) = core::mem::take(&mut rest).split_at_mut(take);
+                let mine = &mut mine[..words];
                 rest = more;
                 self.slots[n] = Some(Slot {
                     px: RefCell::new(mine),
@@ -175,6 +264,66 @@ impl<'a> Pics<'a> {
         n
     }
 
+    /// Words a store of `classes` needs, those from the `paged`th on each
+    /// picture on its own pages ([`Self::new_paged_in`]).
+    #[must_use]
+    pub const fn words_paged(classes: &[(u16, u16, u8)], paged: usize) -> usize {
+        let mut i = 0;
+        let mut n = 0;
+        while i < classes.len() {
+            let (w, h, count) = classes[i];
+            let words = w as usize * h as usize;
+            if i == paged {
+                n = usize::next_multiple_of(n, PAGE_WORDS);
+            }
+            n += count as usize
+                * if i < paged {
+                    words
+                } else {
+                    words.next_multiple_of(PAGE_WORDS)
+                };
+            i += 1;
+        }
+        n
+    }
+
+    /// Makes every request `to`'s from now on: this store holds nothing
+    /// itself.
+    pub fn ask(&self, to: Afar) {
+        self.afar.set(Some(to));
+    }
+
+    /// Where `pic`'s pixels lie, for the side that asked for it to be
+    /// opened to ([`Afar::write`], else [`Afar::read`]): the picture must be
+    /// the current owner's ([`Self::set_owner`]), and, to be written, never
+    /// yet read. Reading seals it, as [`Self::read`] does.
+    pub fn place(&self, pic: Pic, write: bool) -> Option<core::ops::Range<usize>> {
+        let s = self.mine(pic)?;
+        let n = usize::from(pic.w) * usize::from(pic.h);
+        if write && s.sealed.get() {
+            return None;
+        }
+        let at = {
+            let px = s.px.try_borrow().ok()?;
+            let r = px.get(..n)?.as_ptr_range();
+            r.start.addr()..r.end.addr()
+        };
+        if !write {
+            s.sealed.set(true);
+        }
+        Some(at)
+    }
+
+    /// `pic` is the current owner's own.
+    #[must_use]
+    pub fn is_mine(&self, pic: Pic) -> bool {
+        self.mine(pic).is_some()
+    }
+
+    fn mine(&self, pic: Pic) -> Option<&Slot<'a>> {
+        self.live(pic).filter(|s| s.owner.get() == self.owner.get())
+    }
+
     /// Slots made.
     #[must_use]
     pub fn slots(&self) -> usize {
@@ -202,6 +351,9 @@ impl<'a> Pics<'a> {
     }
 
     fn alloc_in(&self, w: u16, h: u16, exact: bool) -> Option<Pic> {
+        if let Some(a) = self.afar.get() {
+            return (a.alloc)(w, h, exact);
+        }
         let me = self.owner.get();
         let fits = |k: usize, s: &Slot<'_>| {
             // Each side of the wall takes only its own slots.
@@ -267,6 +419,14 @@ impl<'a> Pics<'a> {
     /// been read (a renderer may keep a copy by the handle: a changed
     /// picture is a new one, `free` then `alloc`).
     pub fn write(&self, pic: Pic, f: impl FnOnce(&mut [Argb])) -> bool {
+        if let Some(a) = self.afar.get() {
+            let mut f = Some(f);
+            return (a.write)(pic, &mut |px| {
+                if let Some(f) = f.take() {
+                    f(px);
+                }
+            });
+        }
         let Some(s) = self.live(pic) else {
             return false;
         };
@@ -289,6 +449,11 @@ impl<'a> Pics<'a> {
     /// Reads `pic`'s pixels (`w * h`, rows `w` apart) with `f`; `None` for
     /// a stale handle or while they are being written.
     pub fn read<R>(&self, pic: Pic, f: impl FnOnce(&[Argb]) -> R) -> Option<R> {
+        if let Some(a) = self.afar.get() {
+            let (mut f, mut r) = (Some(f), None);
+            let ok = (a.read)(pic, &mut |px| r = f.take().map(|f| f(px)));
+            return r.filter(|_| ok);
+        }
         let s = self.live(pic)?;
         let px = s.px.try_borrow().ok()?;
         s.sealed.set(true);
@@ -299,6 +464,9 @@ impl<'a> Pics<'a> {
     /// Gives `pic`'s slot back: the handle (and every copy of it) is stale
     /// from now on. A stale handle does nothing.
     pub fn free(&self, pic: Pic) {
+        if let Some(a) = self.afar.get() {
+            return (a.free)(pic);
+        }
         if let Some(s) = self.live(pic) {
             s.used.set(false);
             retire(s);
@@ -378,6 +546,9 @@ impl<'a> Pics<'a> {
     /// before each change, in place, nothing copied. The old handle is
     /// stale; `None` for a stale handle.
     pub fn renew(&self, pic: Pic) -> Option<Pic> {
+        if let Some(a) = self.afar.get() {
+            return (a.renew)(pic);
+        }
         let s = self.live(pic)?;
         let era = s.top.get().wrapping_add(1);
         s.top.set(era);
@@ -597,6 +768,57 @@ mod tests {
             Box::leak(vec![0; Pics::words(&CLASSES)].into_boxed_slice()),
             &CLASSES,
         )
+    }
+
+    /// O5: each program's picture starts on a page of its own and shares it
+    /// with none, the shell's before them packed as ever; a program finds
+    /// its own pictures' pixels and no one else's.
+    #[test]
+    fn a_program_s_pictures_lie_on_their_own_pages() {
+        const CLASSES: [(u16, u16, u8); 3] = [(5, 5, 3), (24, 24, 4), (64, 64, 2)];
+        let words = Pics::words_paged(&CLASSES, 1);
+        assert_eq!(words, 1024 + 4 * 1024 + 2 * 4096);
+        // a block on a page
+        let block = Box::leak(vec![0u32; words + 1024].into_boxed_slice());
+        let skip = block.as_ptr().addr().next_multiple_of(4096) - block.as_ptr().addr();
+        let block = &mut block[skip / 4..][..words];
+        let end = block.as_ptr_range().end.addr();
+        let s = Pics::new_paged_in(Box::leak(Box::new_uninit()), block, &CLASSES, 1);
+        assert_eq!(s.slots(), 9);
+        s.wall(&CLASSES[..1]);
+        let shells = s.alloc(5, 5).expect("the shell's");
+        s.set_owner(3);
+        let all: Vec<Pic> = (0..6)
+            .map(|k| s.alloc(if k < 4 { 24 } else { 64 }, 24).expect("a slot"))
+            .collect();
+        let mut pages: Vec<usize> = Vec::new();
+        for p in &all {
+            let r = s.place(*p, true).expect("its own, to write");
+            assert_eq!(r.start % 4096, 0);
+            assert!(r.end <= end);
+            pages.extend((r.start / 4096)..r.end.div_ceil(4096));
+        }
+        let n = pages.len();
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(pages.len(), n, "no page is two pictures'");
+        assert!(s.place(shells, false).is_none(), "the shell's");
+        // read once, never written again
+        assert!(s.place(all[0], false).is_some());
+        assert!(s.place(all[0], true).is_none());
+        s.set_owner(4);
+        assert!(!s.is_mine(all[1]) && s.place(all[1], false).is_none());
+    }
+
+    #[test]
+    fn a_handle_s_bytes_read_back() {
+        let s = store();
+        let p = s.alloc(4, 4).expect("one");
+        assert!(Pic::of_record(p.record()) == p);
+        assert!(Pic::of_key(p.key(), 4, 4) == p);
+        for b in 0..=u8::MAX {
+            let _ = s.is_live(Pic::of_record([b; 7]));
+        }
     }
 
     /// R779 M5: a full store takes a warm program's picture for the one
@@ -1087,6 +1309,70 @@ mod tests {
         let (j, ..) = z.of(16 + 4).next().unwrap();
         assert!(z.take(j, &mut back));
         assert_eq!(back, noise);
+    }
+
+    /// O5 P5: a program's own memory kept beside its pictures: exact, from
+    /// RAM and from the card alone, replaced by a newer copy, and let go
+    /// with its pictures.
+    #[test]
+    fn a_programs_memory_goes_to_the_card_and_comes_back_exact() {
+        let z = frozen(200_000);
+        let mut card = Swap::new(1024);
+        z.set_card(1024);
+        // 25 pages: half of it code-like noise, half zeroed
+        let mem: Vec<u8> = (0..100 * 1024u32)
+            .map(|i| {
+                if i < 50_000 {
+                    (i.wrapping_mul(i ^ 0x5bd1).wrapping_mul(0x9E37_79B9) >> 24) as u8
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let mut bounce = vec![0u8; crate::frozen::BLOCK];
+        let keep = |z: &crate::frozen::Frozen, m: &[u8], bounce: &mut [u8]| {
+            z.put_memory(19, m.len(), bounce, &mut |at, out| {
+                out.copy_from_slice(&m[at..at + out.len()]);
+            })
+        };
+        let back = |z: &crate::frozen::Frozen, bounce: &mut [u8]| {
+            let mut got = vec![0xEE; mem.len()];
+            let n = z.take_memory(19, bounce, &mut |at, p| {
+                got[at..at + p.len()].copy_from_slice(p)
+            });
+            (n, got)
+        };
+        assert!(keep(z, &mem, &mut bounce));
+        assert_eq!((z.memory(19), z.memory(20)), (mem.len(), 0));
+        let held = z.bytes();
+        assert!(held < mem.len() * 6 / 10, "{held} bytes");
+        // a newer copy takes the old one's place
+        assert!(keep(z, &mem, &mut bounce));
+        assert_eq!((z.len(), z.bytes()), (1, held));
+        assert_eq!(back(z, &mut bounce), (Some(mem.len()), mem.clone()));
+        assert!(z.is_empty() && z.memory(19) == 0);
+        assert_eq!(back(z, &mut bounce).0, None);
+        // to the card, its RAM given up, and back
+        assert!(keep(z, &mem, &mut bounce));
+        while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+        assert!(z.release_one(0));
+        assert_eq!((z.bytes(), z.memory(19)), (0, mem.len()));
+        assert!(z.bring_back(19, &mut card));
+        assert_eq!(back(z, &mut bounce), (Some(mem.len()), mem.clone()));
+        // only on the card and not read back: none, and let go
+        assert!(keep(z, &mem, &mut bounce));
+        while z.copy_step(&mut card, crate::frozen::STEP).is_some() {}
+        assert!(z.release_one(0));
+        assert_eq!(back(z, &mut bounce).0, None);
+        assert!(z.is_empty());
+        // gone with its program's pictures
+        assert!(keep(z, &mem, &mut bounce));
+        z.drop_owner(19);
+        assert_eq!(z.memory(19), 0);
+        // no room: nothing kept
+        let small = frozen(20_000);
+        assert!(!keep(small, &mem, &mut bounce));
+        assert!(small.is_empty());
     }
 
     /// The frozen store itself: exact for pictures that shrink and for

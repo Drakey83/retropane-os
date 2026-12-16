@@ -1642,11 +1642,26 @@ fn cargo(args: &[&str]) -> Result {
     cargo_with(&mut Command::new(""), args)
 }
 
+/// `c`, and all it starts, below the owner's own programs (2026-12-14, the
+/// Half-Life bot held his PC; the full tests ran at normal priority until
+/// 2026-12-16): set where the builds and tests are started, so no one has
+/// to remember it.
+fn low_priority(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+        c.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    c
+}
+
 /// [`cargo`] with `cmd`'s environment (a [`frame_pointer_build`]'s flags):
 /// only its environment is used.
 fn cargo_with(cmd: &mut Command, args: &[&str]) -> Result {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut run = Command::new(cargo);
+    low_priority(&mut run);
     for (k, v) in cmd.get_envs() {
         match v {
             Some(v) => run.env(k, v),
@@ -1816,7 +1831,7 @@ struct Crate {
 
 fn workspace_crates() -> Result<Vec<Crate>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let out = Command::new(cargo)
+    let out = low_priority(&mut Command::new(cargo))
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(workspace_root())
         .output()
@@ -2067,7 +2082,7 @@ fn c_hello() -> Result {
 /// at a file name.
 fn arithmetic() -> Result<Vec<PathBuf>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let out = Command::new(cargo)
+    let out = low_priority(&mut Command::new(cargo))
         .args([
             "build",
             "--release",

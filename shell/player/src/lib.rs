@@ -22,6 +22,7 @@
 // rp-fat's (R208, ADR-0005 rule 8).
 #![feature(optimize_attribute)]
 
+pub mod bell;
 pub mod cardfiles;
 pub mod cardread;
 pub mod engine;

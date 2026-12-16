@@ -287,7 +287,7 @@ impl Shell {
         &'a self,
         fonts: &'a rp_app::Fonts,
         look: &'a rp_app::Look,
-    ) -> rp_app::Ctx<'a> {
+    ) -> rp_app::Ctx<'a, 'static> {
         rp_app::Ctx {
             fonts,
             look,

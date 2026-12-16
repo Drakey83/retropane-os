@@ -37,6 +37,7 @@ pub mod menu;
 pub mod page;
 pub mod radio;
 pub mod scroll;
+pub mod sheet;
 pub mod system;
 pub mod timepad;
 pub mod turn;
@@ -99,7 +100,7 @@ pub struct Now {
 
 /// What the app is given each call.
 #[derive(Clone, Copy)]
-pub struct Ctx<'a> {
+pub struct Ctx<'a, 's> {
     /// The fonts.
     pub fonts: &'a Fonts,
     /// The look.
@@ -129,7 +130,7 @@ pub struct Ctx<'a> {
     pub clip: &'a core::cell::RefCell<Text<64>>,
     /// The organiser's one store (docs/design/pim-store.md), when it is
     /// given and loaded: read while drawing, changed while answering.
-    pub pim: Option<&'a core::cell::RefCell<Option<rp_pim::store::Store<'static>>>>,
+    pub pim: Option<&'a core::cell::RefCell<Option<rp_pim::store::Store<'s>>>>,
     /// The shell's milliseconds (wrapping): when an event came, for what
     /// moves by time (a list flung by the stylus, R414).
     pub ms: u32,
@@ -151,6 +152,16 @@ pub struct DayWeather {
     pub low: i16,
     /// The weather's icon at row size, if the store holds it.
     pub icon: Option<Pic>,
+}
+
+impl DayWeather {
+    /// No day's.
+    pub const NONE: Self = Self {
+        day: 0,
+        high: 0,
+        low: 0,
+        icon: None,
+    };
 }
 
 /// The keys an app sees (Home and Start stay the shell's).
@@ -304,6 +315,12 @@ impl Shapes {
         self.paint.set(paint);
     }
 
+    /// The paint now ([`Self::set_paint`]).
+    #[must_use]
+    pub fn paint(&self) -> fn(Argb) -> Argb {
+        self.paint.get()
+    }
+
     /// The disc of colour `c` (in the look's paint), painted the first
     /// time it is asked for.
     pub fn disc(&self, pics: &Pics<'static>, c: Argb) -> Option<Pic> {
@@ -416,6 +433,8 @@ pub struct Opening {
     /// The desktop, when the program is one ([`desktop::Home`]: Classic):
     /// the shell keeps it in the desktop's slot as home.
     pub desktop: Option<&'static mut dyn desktop::Home>,
+    /// The program's own corner pictures, in its own memory ([`Self::fits`]).
+    pub shapes: Option<&'static Shapes>,
 }
 
 impl Opening {
@@ -444,13 +463,20 @@ impl Opening {
             program: None,
             system: system::System::DEFAULT,
             desktop: None,
+            shapes: None,
         }
     }
 
     /// Whether the shell's shapes are this program's; when not, the
-    /// program's own are written for the shell to log.
+    /// program's own are written for the shell to log. Its own corner
+    /// pictures are handed over with them.
     pub fn fits(&mut self) -> bool {
         self.theirs = Self::layout();
+        #[cfg(target_os = "none")]
+        {
+            static OWN: rp_hal_user::app::AppOnce<Shapes> = rp_hal_user::app::AppOnce::new();
+            self.shapes = Some(OWN.get(Shapes::new));
+        }
         self.layout == self.theirs
     }
 }

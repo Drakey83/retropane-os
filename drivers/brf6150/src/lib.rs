@@ -297,34 +297,40 @@ impl<'a> Script<'a> {
 
     /// The script's steps in order (comments left out).
     pub fn actions(&self) -> impl Iterator<Item = Action<'a>> + 'a {
-        let body = self.body;
+        let script = Script { body: self.body };
         let mut o = 0;
         core::iter::from_fn(move || {
-            while o < body.len() {
-                let kind = u16_at(body, o);
-                let len = usize::from(u16_at(body, o + 2));
-                let d = &body[o + 4..o + 4 + len];
-                o += 4 + len;
-                match kind {
-                    action::SEND => return Some(Action::Send(d)),
-                    action::WAIT => {
-                        return Some(Action::Wait {
-                            ms: u32_at(d, 0),
-                            event: &d[8..],
-                        });
-                    }
-                    action::SERIAL => {
-                        return Some(Action::Serial {
-                            baud: u32_at(d, 0),
-                            flow: u32_at(d, 4) != 0,
-                        });
-                    }
-                    action::DELAY => return Some(Action::Delay(u32_at(d, 0))),
-                    _ => {}
-                }
-            }
-            None
+            let (a, next) = script.from(o)?;
+            o = next;
+            Some(a)
         })
+    }
+
+    /// The action at `o` or the first after it that does something, and
+    /// where the next starts.
+    fn from(&self, mut o: usize) -> Option<(Action<'a>, usize)> {
+        let body = self.body;
+        while o < body.len() {
+            let kind = u16_at(body, o);
+            let len = usize::from(u16_at(body, o + 2));
+            let d = &body[o + 4..o + 4 + len];
+            o += 4 + len;
+            let a = match kind {
+                action::SEND => Action::Send(d),
+                action::WAIT => Action::Wait {
+                    ms: u32_at(d, 0),
+                    event: &d[8..],
+                },
+                action::SERIAL => Action::Serial {
+                    baud: u32_at(d, 0),
+                    flow: u32_at(d, 4) != 0,
+                },
+                action::DELAY => Action::Delay(u32_at(d, 0)),
+                _ => continue,
+            };
+            return Some((a, o));
+        }
+        None
     }
 }
 
@@ -368,89 +374,182 @@ pub fn run_except(
     port: &mut dyn Port,
     skip: Option<u16>,
 ) -> Result<u32, Error> {
-    let mut sent = 0;
-    let mut last = 0u16;
-    let mut last_cmd: &[u8] = &[];
-    let mut skipping = false;
-    let mut buf = [0u8; 260];
-    for a in script.actions() {
-        match a {
+    let mut r = Run {
+        skip,
+        ..Run::default()
+    };
+    loop {
+        if let Went::Done(n) = r.step(script, port, None)? {
+            return Ok(n);
+        }
+    }
+}
+
+/// How far a [`Run`] got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Went {
+    /// An action done: the next can start.
+    On,
+    /// The radio's answer or a pause is waited for: call again.
+    Waiting,
+    /// The whole script, so many commands.
+    Done(u32),
+}
+
+/// The script under way, a step at a time (R805: TI's, like Linux's and
+/// Dell's, is run in one go, 242 ms on the X51v with the caller held; the
+/// radio's own work is in those waits, so the OS draws through them).
+/// [`run`] is this with its waits sat out.
+#[derive(Default)]
+pub struct Run {
+    /// The action to do next, or the one whose wait is on.
+    at: usize,
+    /// When the wait began, once it has (ms).
+    since: Option<u32>,
+    /// Packets passed over while waiting for this answer.
+    tries: u8,
+    /// The waiting command was sent a second time.
+    resent: bool,
+    /// Settling after a speed change: 0 not, 1 the pause, then the
+    /// packets passed over.
+    settling: u8,
+    /// The last command's place in the script.
+    last: usize,
+    sent: u32,
+    skip: Option<u16>,
+    skipping: bool,
+}
+
+impl Run {
+    /// Whether the wait, begun at its first call, has lasted `ms`.
+    fn over(&mut self, now: Option<u32>, ms: u32) -> bool {
+        let Some(now) = now else { return true };
+        now.wrapping_sub(*self.since.get_or_insert(now)) >= ms
+    }
+
+    /// The wait done, what waits next starting its own.
+    fn next(&mut self, at: usize) -> Went {
+        (self.at, self.since, self.tries, self.resent) = (at, None, 0, false);
+        Went::On
+    }
+
+    /// The last command sent, again.
+    fn last_command<'a>(&self, script: &Script<'a>) -> &'a [u8] {
+        match script.from(self.last) {
+            Some((Action::Send(c), _)) if self.sent > 0 => c,
+            _ => &[],
+        }
+    }
+
+    /// One action done, or the wait it is at looked at. `now` in ms: with
+    /// it nothing is waited for; without, each wait is sat out in `port`.
+    pub fn step(
+        &mut self,
+        script: &Script<'_>,
+        port: &mut dyn Port,
+        now: Option<u32>,
+    ) -> Result<Went, Error> {
+        let mut buf = [0u8; 260];
+        let sit = |ms| if now.is_none() { ms } else { 0 };
+        if self.settling > 0 {
+            return Ok(self.settle(port, now, &mut buf));
+        }
+        let Some((action, next)) = script.from(self.at) else {
+            return Ok(Went::Done(self.sent));
+        };
+        match action {
             Action::Send(c) => {
-                last = u16_at(c, 1);
-                skipping = Some(last) == skip;
-                if skipping {
-                    continue;
+                self.skipping = Some(u16_at(c, 1)) == self.skip;
+                if !self.skipping {
+                    port.send(c)?;
+                    self.last = self.at;
+                    self.sent += 1;
                 }
-                port.send(c)?;
-                last_cmd = c;
-                sent += 1;
             }
-            Action::Wait { .. } if skipping => skipping = false,
+            Action::Wait { .. } if self.skipping => self.skipping = false,
             Action::Wait { ms, event } => {
-                let mut tries = 0;
-                let mut resent = false;
-                loop {
-                    tries += 1;
-                    let n = match port.packet(&mut buf, ms) {
-                        Ok(n) => n,
-                        Err(_) => {
-                            return Err(Error::Answer {
-                                opcode: last,
-                                event: 0,
-                                status: 0,
-                            });
-                        }
-                    };
-                    let got = &buf[..n];
-                    if same_answer(got, event) {
-                        break;
+                let cmd = self.last_command(script);
+                let opcode = if cmd.len() >= 3 { u16_at(cmd, 1) } else { 0 };
+                let over = self.over(now, ms);
+                let Ok(n) = port.packet(&mut buf, sit(ms)) else {
+                    if !over {
+                        return Ok(Went::Waiting);
                     }
+                    return Err(Error::Answer {
+                        opcode,
+                        event: 0,
+                        status: 0,
+                    });
+                };
+                let got = &buf[..n];
+                self.tries += 1;
+                if !same_answer(got, event) {
                     // the radio's Hardware Error while a command waits:
                     // that command was lost (the X51v 2026-12-09, the first
                     // after the speed change): sent once more
-                    if got.get(1) == Some(&hci::EV_HARDWARE_ERROR) && !resent {
-                        resent = true;
-                        port.send(last_cmd)?;
-                        continue;
+                    if got.get(1) == Some(&hci::EV_HARDWARE_ERROR) && !self.resent {
+                        self.resent = true;
+                        self.since = None;
+                        port.send(cmd)?;
+                        return Ok(Went::On);
                     }
                     // the answer to this command, but not the one wanted
-                    if answers(got, last) || tries > 16 {
+                    if answers(got, opcode) || self.tries > 16 {
                         return Err(Error::Answer {
-                            opcode: last,
+                            opcode,
                             event: got.get(1).copied().unwrap_or(0),
                             status: status_of(got),
                         });
                     }
+                    // each packet let pass starts the wait again
+                    self.since = None;
+                    return Ok(Went::On);
                 }
             }
             Action::Serial { baud, flow } => {
                 port.serial(baud, flow)?;
-                settle(port);
+                self.settling = 1;
             }
-            Action::Delay(ms) => port.delay(ms),
+            Action::Delay(ms) => {
+                if !self.over(now, ms) {
+                    return Ok(Went::Waiting);
+                }
+                port.delay(sit(ms));
+            }
         }
+        Ok(self.next(next))
     }
-    Ok(sent)
-}
 
-/// After a speed change: the line left to settle ([`SETTLE_MS`] with
-/// nothing heard, at most [`SETTLE_MAX`] tries), what the radio said
-/// meanwhile (a Hardware Error, the X51v 2026-12-09) passed over, so the
-/// next command meets a radio at the new speed.
-fn settle(port: &mut dyn Port) {
-    port.delay(SETTLE_MS);
-    let mut buf = [0u8; 260];
-    for _ in 0..SETTLE_MAX {
-        if port.packet(&mut buf, SETTLE_MS).is_err() {
-            return;
+    /// After a speed change: the line left to settle ([`SETTLE_MS`] with
+    /// nothing heard, at most [`SETTLE_MAX`] tries), what the radio said
+    /// meanwhile (a Hardware Error, the X51v 2026-12-09) passed over, so the
+    /// next command meets a radio at the new speed.
+    fn settle(&mut self, port: &mut dyn Port, now: Option<u32>, buf: &mut [u8]) -> Went {
+        let over = self.over(now, SETTLE_MS);
+        let sit = if now.is_none() { SETTLE_MS } else { 0 };
+        let heard = if self.settling == 1 {
+            if over {
+                port.delay(sit);
+            }
+            over
+        } else {
+            port.packet(buf, sit).is_ok()
+        };
+        if heard && self.settling <= SETTLE_MAX {
+            self.settling += 1;
+        } else if heard || over {
+            self.settling = 0;
+        } else {
+            return Went::Waiting;
         }
+        self.next(self.at)
     }
 }
 
 /// The quiet a speed change waits for, ms.
 pub const SETTLE_MS: u32 = 50;
 /// The most packets passed over while settling.
-const SETTLE_MAX: usize = 4;
+const SETTLE_MAX: u8 = 4;
 
 /// Whether `got` is the answer `want`: every byte the same but the
 /// command credit (Command Complete's and Command Status's count of

@@ -82,6 +82,8 @@ pub struct Sink {
     pub quirks: u32,
     /// Pages sent.
     pub pages: u32,
+    /// The air this call gives Wi-Fi while it joins (R815).
+    pub air: rp_bt::airtime::Airtime,
     /// When the session's step began (ms).
     pub since: u32,
     /// The headset's learned level and clean run (its bond's, M6c): the
@@ -134,6 +136,7 @@ impl Sink {
             stream: None,
             quirks: 0,
             pages: 1,
+            air: rp_bt::airtime::Airtime::new(),
             since: now,
             kept: (0, 0),
             level_at: 0,

@@ -60,7 +60,7 @@ fn store() -> &'static core::cell::RefCell<Option<Store<'static>>> {
     Box::leak(Box::new(core::cell::RefCell::new(Some(s))))
 }
 
-fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static> {
+fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static, 'static> {
     Ctx {
         fonts: &FONTS,
         look: &LOOK,
@@ -964,7 +964,7 @@ fn the_chooser_takes_the_map_slot_and_gives_it_back() {
 
 // ---- Import, export, doubles and card pictures (io.rs) ----------------
 
-fn with_pics(cx: &mut Ctx<'static>) {
+fn with_pics(cx: &mut Ctx<'static, 'static>) {
     let classes = rp_app::kit::PIC_CLASSES;
     let pics: &'static rp_draw::pics::Pics<'static> =
         Box::leak(Box::new(rp_draw::pics::Pics::new(

@@ -1659,10 +1659,8 @@ impl Shell {
     }
 }
 
-/// What the shell lends the program it calls, to change as well as read
-/// (O5 P3): on pages of its own, so the program may write these and nothing
-/// else of the shell's.
-#[repr(align(4096))]
+/// What a program is lent during a call: copied to it and taken back checked
+/// (O5 P3, `rp_app::call`), never these themselves.
 struct Lent {
     /// The clipboard programs share.
     clip: core::cell::RefCell<rp_app::Text<64>>,
@@ -1682,16 +1680,6 @@ impl Lent {
                 store: core::cell::RefCell::new(None),
             }
         )
-    }
-}
-
-impl Shell {
-    /// Where what programs may change lies ([`Lent`]): whole pages, for the
-    /// image to open to them.
-    #[must_use]
-    pub fn lent_at(&self) -> core::ops::Range<usize> {
-        let at = core::ptr::from_ref(&self.lent).addr();
-        at..at + core::mem::size_of::<Lent>()
     }
 }
 

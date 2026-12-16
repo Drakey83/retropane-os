@@ -142,6 +142,11 @@ pub const SYS_DMA_CTL: u32 = 19;
 /// word sets it in the record handed back to the OS after the game;
 /// [`HANDED_WORDS`] answers its length in words (0: none).
 pub const SYS_HANDED: u32 = 20;
+/// An app's request for something of its own (O5 P3,
+/// docs/design/app-processes.md): `r0` which ([`app`]'s numbers), `r1`-`r3`
+/// its words. The shell answers it, for the calling app alone; a game's is
+/// refused.
+pub const SYS_APP: u32 = 21;
 /// [`SYS_HANDED`]: a word read.
 pub const HANDED_READ: u32 = 0;
 /// [`SYS_HANDED`]: a word written back.

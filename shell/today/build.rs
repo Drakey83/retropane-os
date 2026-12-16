@@ -198,6 +198,8 @@ fn main() {
         // lends (the image ends ~0x2A_5000 into the area, the tail starts at
         // 0x30_0000).
         println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=65536");
+        // Its apps may read its code and constants, to the page (boot/link.x).
+        println!("cargo:rustc-link-arg-bins=--defsym=__own_pages=1");
     }
 }
 

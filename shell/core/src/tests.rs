@@ -6402,6 +6402,44 @@ fn appointment(s: &mut Shell, day: i32, h: u32, m: u32, leads: &[u32], repeat: O
     s.pim().unwrap().put(Kind::Appointment, None, &f).unwrap()
 }
 
+/// Weather opened with something over it: the page is not on its layer, so
+/// the opening must not be the layer's glide, which the image's loop waits
+/// on (today-0122 on the X51v, 2026-12-16: a reminder's banner up, Weather
+/// tapped, and no frame drawn again).
+#[test]
+fn weather_opened_under_a_banner_never_waits_for_its_layer() {
+    let (mut s, day) = reminders_shell();
+    s.use_planes(true);
+    appointment(&mut s, day, 15, 0, &[60], None);
+    s.set_time(clock(14, 0));
+    assert!(s.reminder_shown());
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    assert_eq!(s.screen(), Screen::Weather);
+    for ms in (0..1_000).step_by(16) {
+        s.tick(ms);
+        assert!(
+            !s.gliding() || s.page_layer().is_some(),
+            "{ms} ms: a glide with no page on the layer"
+        );
+        drawn(&mut s);
+    }
+    // the banner answered: the page goes onto its layer, in place
+    tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
+    assert_eq!(s.page_layer().unwrap().win, weather_app::PAGE);
+    // and one that comes up while the window glides
+    let (mut s, day) = reminders_shell();
+    s.use_planes(true);
+    appointment(&mut s, day, 15, 0, &[60], None);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    s.tick(16);
+    assert!(s.gliding());
+    s.set_time(clock(14, 0));
+    assert!(s.reminder_shown());
+    assert!(!s.gliding(), "the glide is over with its layer");
+}
+
 /// Several alerts on one appointment (a day, an hour and 15 minutes
 /// before): each sounds at its time, the later one takes the earlier's
 /// place on the banner (one card per appointment), and an answered one

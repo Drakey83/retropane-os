@@ -1774,6 +1774,9 @@ pub struct Links {
     pub out: Vec<Link>,
     pub landmarks: HashMap<String, V3>,
     pub starts: Vec<V3>,
+    /// Where a scene takes him from: a teleport the map turns on itself
+    /// (it has a `master`), its box and where he lands.
+    pub scenes: Vec<((V3, V3), V3)>,
 }
 
 pub fn links(l: &Level) -> Links {
@@ -1803,6 +1806,15 @@ pub fn links(l: &Level) -> Links {
                 }
             }
             "info_player_start" => out.starts.push(e.origin()),
+            "trigger_teleport" if e.get("master").is_some() => {
+                let to = e.get("target").and_then(|t| {
+                    let mut all = l.bsp.ents.iter();
+                    all.find(|x| x.get("targetname") == Some(t))
+                });
+                if let Some(to) = to {
+                    out.scenes.push((l.ent_box(i), to.origin()));
+                }
+            }
             _ => {}
         }
     }
@@ -1933,10 +1945,25 @@ fn back_hops(back: &HashMap<String, String>, m: &str, cur: &str) -> usize {
 
 /// Where the player enters `map` coming from `from`: his place in
 /// `from`'s level-change trigger, carried across by the landmark both
-/// maps share (as the engine carries it).
+/// maps share (as the engine carries it); where a scene holds him there
+/// and then takes him elsewhere (c2a3e: dragged off, dropped in the trash
+/// compactor), the place it leaves him: his play starts there (R816: every
+/// assist aimed back at the scene, 5,000 units away).
 pub fn entry(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> Option<(V3, V3)> {
+    let b = arrival(graph, map, from)?;
+    let meets = |s: &(V3, V3)| (0..3).all(|k| s.0[k] <= b.1[k] && b.0[k] <= s.1[k]);
+    let scene = graph.get(map)?.scenes.iter().find(|s| meets(&s.0));
+    Some(scene.map_or(b, |s| around(s.1)))
+}
+
+/// A standing player's box about his origin.
+fn around(p: V3) -> (V3, V3) {
+    (sub(p, [16.0, 16.0, 40.0]), add(p, [16.0, 16.0, 36.0]))
+}
+
+/// [`entry`], whatever happens to him there.
+fn arrival(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> Option<(V3, V3)> {
     let here = graph.get(map)?;
-    let around = |p: V3| (sub(p, [16.0, 16.0, 40.0]), add(p, [16.0, 16.0, 36.0]));
     let Some(from) = from else {
         return here.starts.first().copied().map(around);
     };
@@ -3037,6 +3064,25 @@ mod tests {
         let off = i32::from_le_bytes(v[4 + 9 * 8..4 + 9 * 8 + 4].try_into().unwrap()) as usize;
         v[off + 4..off + 6].copy_from_slice(&999i16.to_le_bytes());
         assert!(Bsp::parse(&v).is_err());
+    }
+
+    #[test]
+    fn a_scene_that_carries_him_off_is_where_his_play_starts() {
+        let far = [-2616.0, 376.0, 696.0];
+        let mut here = Links {
+            starts: vec![[0.0, 0.0, 40.0]],
+            ..Links::default()
+        };
+        let graph = |l: &Links| BTreeMap::from([("m".to_string(), l.clone())]);
+        let stood = entry(&graph(&here), "m", None).unwrap();
+        assert!(stood.0[0] <= 0.0 && 0.0 <= stood.1[0]);
+        // a scene's teleport elsewhere in the map: not his start
+        here.scenes = vec![(([500.0; 3], [600.0; 3]), far)];
+        assert_eq!(entry(&graph(&here), "m", None).unwrap(), stood);
+        // one under his feet
+        here.scenes = vec![(([-64.0, -64.0, 0.0], [64.0, 64.0, 16.0]), far)];
+        let b = entry(&graph(&here), "m", None).unwrap();
+        assert!((0..3).all(|k| b.0[k] < far[k] && far[k] < b.1[k]), "{b:?}");
     }
 
     #[test]

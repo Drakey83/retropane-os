@@ -1897,7 +1897,28 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
             keep.display()
         )));
     }
-    Ok(match today_sound_recording(&wav) {
+    let (x, rate) = wav_left(&wav, name)?;
+    let parts = sounds(&x, rate);
+    let heard = match parts[..] {
+        [song, alone, over] => {
+            let chime = chime_heard(alone, over, rate, &log)
+                .map_err(|e| format!("{name}: {e} ({})", keep.display()))?;
+            eprintln!("    {name}: {chime}");
+            today_sound_recording(song, rate)
+        }
+        _ => {
+            let ms: Vec<_> = parts
+                .iter()
+                .map(|p| p.len() as u64 * 1000 / u64::from(rate))
+                .collect();
+            return Err(format!(
+                "{name}: {} sounds recorded ({ms:?} ms), not the song, the chime and the song under it ({})",
+                parts.len(),
+                keep.display()
+            ));
+        }
+    };
+    Ok(match heard {
         Ok(found) if thread && rescued == 0 => {
             Err(format!("clean ({found}) but the thread refilled nothing"))
         }
@@ -1913,11 +1934,86 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     })
 }
 
+/// The test's recording in its three sounds: the song, the chime alone, the
+/// song with the chime over it. The emulator records nothing while nothing
+/// plays, so they stand end to end: the chime begins where its first note
+/// (2,093 Hz) does, and ends where the song's low start comes back.
+fn sounds(x: &[i16], rate: u32) -> Vec<&[i16]> {
+    let w = rate as usize / 50;
+    let all: Vec<&[i16]> = x.chunks_exact(w).collect();
+    let bell = all.iter().position(|c| holds(c, rate, 2_093.0) > 400.0);
+    let song = bell.and_then(|a| {
+        (a + 25..all.len()).find(|&k| rms(all[k]) > 1.0 && fine_pitch(all[k], rate) < 600.0)
+    });
+    match (bell, song) {
+        (Some(a), Some(b)) => vec![&x[..a * w], &x[a * w..b * w], &x[b * w..]],
+        _ => vec![x],
+    }
+}
+
+/// How strongly `x` holds `hz` (Goertzel, per sample).
+fn holds(x: &[i16], rate: u32, hz: f64) -> f64 {
+    let c = 2.0 * (std::f64::consts::TAU * hz / f64::from(rate)).cos();
+    let (mut a, mut b) = (0.0, 0.0);
+    for &v in x {
+        (a, b) = (f64::from(v) + c * a - b, a);
+    }
+    (a * a + b * b - c * a * b).max(0.0).sqrt() / x.len() as f64
+}
+
+/// R819: the chime (Morning bells, 1,080 ms, its first note 2,093 Hz) heard
+/// whole on the quiet speaker, and over the song, which plays on.
+fn chime_heard(alone: &[i16], over: &[i16], rate: u32, log: &str) -> Result<String, String> {
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("sound: tone 1 "))
+        .collect();
+    let played = |l: &&str| l.contains(" played from ");
+    if lines.len() != 2
+        || !lines.iter().all(played)
+        || lines[0].contains("over the song")
+        || !lines[1].contains("over the song")
+    {
+        return Err(format!("the chime's lines: {lines:?}"));
+    }
+    let ms = alone.len() as u64 * 1000 / u64::from(rate);
+    if !(900..=1_200).contains(&ms) {
+        return Err(format!("the chime alone lasted {ms} ms of 1,080"));
+    }
+    let w = rate as usize / 50;
+    let first = fine_pitch(&alone[2 * w..4 * w], rate);
+    if (first - 2_093.0).abs() > 25.0 {
+        return Err(format!("the chime began at {first:.0} Hz, not 2,093"));
+    }
+    let level: Vec<f64> = over
+        .chunks_exact(w)
+        .map(|c| holds(c, rate, 2_093.0))
+        .collect();
+    let before = level[..50].iter().copied().fold(0.0, f64::max);
+    let bell = level.iter().copied().fold(0.0, f64::max);
+    let loud: Vec<f64> = over.chunks_exact(w).map(rms).collect();
+    let mean = loud.iter().sum::<f64>() / loud.len() as f64;
+    let gaps = loud.iter().filter(|&&r| r < mean * 0.1).count();
+    if bell < before * 5.0 {
+        return Err(format!(
+            "no chime over the song ({bell:.0} against {before:.0} before it)"
+        ));
+    }
+    if gaps > 2 {
+        return Err(format!(
+            "the song broke under the chime ({gaps} quiet windows)"
+        ));
+    }
+    Ok(format!(
+        "the chime whole alone ({ms} ms) and over the song ({})",
+        lines[1]
+    ))
+}
+
 /// The chirp's recording: from its first sound to its last, 20 ms windows
 /// whose pitch must never fall more than 20 Hz below the highest yet (two
 /// windows in a row), with no quiet stretch over 40 ms.
-fn today_sound_recording(wav: &Path) -> Result<String, String> {
-    let (x, rate) = wav_left(wav, "today sound")?;
+fn today_sound_recording(x: &[i16], rate: u32) -> Result<String, String> {
     let w = rate as usize / 50;
     let levels: Vec<f64> = x.chunks_exact(w).map(rms).collect();
     let mut loud: Vec<f64> = levels.iter().copied().filter(|&r| r > 1.0).collect();

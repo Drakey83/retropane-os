@@ -146,7 +146,7 @@ pub(super) fn act_pass(
             pending.get_or_insert(since);
         }
         Action::OpenProgram(n) => {
-            // The slot and the file buffer are this program's now.
+            // The file buffer is this program's now.
             if shell.drop_behind() {
                 let _ = writeln!(
                     RunLog,
@@ -187,40 +187,38 @@ pub(super) fn act_pass(
             // only on the card read back first.
             if shell.is_warm(n) {
                 frozen_bring_back(card, ls.cf, shell, n);
+                // its own memory too, if it was put away (O5 P5); lost, it
+                // opens fresh
+                if !rooms::bring(shell, ni, ls.prog_scratch) {
+                    shell.drop_warm(n);
+                }
             }
             if resume_warm(shell, n, name) {
-                ls.open_slot = Some(ni);
                 *serve_now = true;
                 pending.get_or_insert(since);
                 return true;
             }
-            let prog_slot = &mut *ls.prog_slots[ni];
+            let file = &mut *ls.prog_file;
             let t0 = rt::ticks();
             // what the press read ahead (M3b), the rest now
             let mut pr = match ls.pack_ahead.take() {
                 Some((i, r)) if i == ni => r,
-                other => {
-                    ls.pack_ahead = other;
-                    pack_read(ni, stem)
-                }
+                _ => pack_read(ni, stem),
             };
             let ahead = pr.read();
             let read = card.as_mut().and_then(|(c, start)| {
                 rp_hal_x51v::cardsink::settle_sd();
-                pack_len(pr.finish(c, *start, prog_slot), stem, prog_slot.len())
+                pack_len(pr.finish(c, *start, file), stem, file.len())
             });
             let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-            let at = prog_slot.as_ptr() as u32;
-            // Laid out where it was read (R548: no second buffer).
-            let loaded = read
-                .map(|len| rp_today::program::load_in_place(prog_slot, len, at, ls.prog_scratch));
+            let loaded = read.map(|len| rooms::place(shell, ni, &file[..len], ls.prog_scratch));
             let mut opening = rp_app::Opening::new(shell.today_days());
             opening.intent = shell.take_intent();
             opening.system = shell.system();
             match loaded {
-                Some(Ok(entry)) => {
-                    if !walled::open(ni, entry, &mut opening) {
-                        opening_fault(&ls.slots);
+                Some(Ok(placed)) => {
+                    if !walled::open(ni, placed, &mut opening) {
+                        opening_fault();
                         opening.program = None;
                     }
                     match opening.program.take() {
@@ -232,8 +230,21 @@ pub(super) fn act_pass(
                                 rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us,
                                 place_said(ni)
                             );
+                            let t1 = rt::ticks();
                             shell.open_program_n(n, p);
-                            ls.open_slot = Some(ni);
+                            let opened = rt::ticks().wrapping_sub(t1) / 13 * 4;
+                            let a = AHEAD_SEEN.with(|s| *s);
+                            let w = WAIT_SEEN.with(|w| *w);
+                            let _ = writeln!(
+                                RunLog,
+                                "program: {name} started in {opened} us; the press's read: {} sleeps saw it, {} found the card log programming, {} too short (the most left {} us), the last wait {} ms (why {:#b})",
+                                a[0],
+                                a[1],
+                                a[2],
+                                a[3],
+                                w & 0xFFFF,
+                                w >> 16
+                            );
                             *serve_now = true;
                         }
                         None => {
@@ -248,7 +259,11 @@ pub(super) fn act_pass(
                 }
                 Some(Err(why)) => {
                     let _ = writeln!(RunLog, "program: {name} not loaded: {why:?}");
-                    shell.tell("This app's file is damaged");
+                    shell.tell(if why == rp_today::program::Refused::NoMemory {
+                        "Not enough memory for this app"
+                    } else {
+                        "This app's file is damaged"
+                    });
                 }
                 None => {
                     let _ = writeln!(RunLog, "program: {name}: no file on the card");
@@ -419,15 +434,15 @@ pub(super) fn act_pass(
                     // pages (Game Mode frees those): kit os-0031 kept them
                     // whole and Half-Life ran out loading a map.
                     let dropped = shell.drop_all_warm();
-                    for (i, slot) in ls.prog_slots.iter_mut().enumerate() {
-                        if dropped & (1 << i) != 0 && ls.open_slot != Some(i) {
-                            slot.fill(0);
-                        }
-                    }
+                    let away = rooms::before_game(shell, ls.prog_scratch);
+                    ls.pack_ahead = None;
+                    ls.prog_file.fill(0);
+                    ls.prog_scratch.fill(0);
                     let _ = writeln!(
                         RunLog,
-                        "game: the warm programs let go for it ({} of them, bits {dropped:#b}), their slots and the pictures' free room zeroed",
-                        dropped.count_ones()
+                        "game: the warm programs let go for it ({} of them, bits {dropped:#b}), the open one and the desktop put away (bits {away:#b}), the pictures' free room zeroed, {} pages free",
+                        dropped.count_ones(),
+                        rp_kernel_os::free_frames().0
                     );
                     // The 2700G lent (os-build.md O4c-7): the
                     // display's registers kept, the screen shown
@@ -504,6 +519,7 @@ pub(super) fn act_pass(
                     let mut handed = [0u8; rp_bt::handover::LEN];
                     // the game has the headset's stream: the song ends
                     sound::with(|p| {
+                        ring_drop(p);
                         if let Some(m) = p.music.as_mut() {
                             m.stop("stopped for the game");
                             if m.tick_on.take().is_some()
@@ -554,6 +570,7 @@ pub(super) fn act_pass(
                             }
                         });
                     }
+                    rooms::after_game(shell, away, ls.prog_scratch);
                     sound::resume();
                     crate::storage::resume();
                     pen::resume();

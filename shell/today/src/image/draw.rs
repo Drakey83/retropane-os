@@ -932,7 +932,8 @@ pub(super) fn frame_pass(
             b if sky_only => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                 let asked = ls.want_ticks.unwrap_or(t0);
-                match rp_today::logpace::period_us(pen_down, ls.burst_ticks, asked, t0) {
+                let finger = pen_down || ls.burst_pen;
+                match rp_today::logpace::period_us(finger, ls.burst_ticks, asked, t0) {
                     Some(us) => {
                         ls.burst_period.add(us);
                         if REPLAY_REALTIME && us > 50_000 {
@@ -973,6 +974,7 @@ pub(super) fn frame_pass(
         ls.mark_worst = (0, 0);
         if !sky_only {
             ls.burst_ticks = t0;
+            ls.burst_pen = pen_down;
             burst_cpu.add(us);
             // (a list still going after a flick is the finger's too: counted
             // apart, Music's drags had read as repaints, today-0099)
@@ -1210,7 +1212,7 @@ pub(super) fn burst_log(
                 ms: (last - first) as u64,
                 kind,
                 frames: u64::from(n),
-                cost: [per(0), per(1), per(2)],
+                cost: core::array::from_fn(per),
                 moves: u64::from(ls.burst_moves),
                 held: ls.burst_held,
                 jobs: ls.burst_jobs,

@@ -60,6 +60,7 @@
 
 pub mod a2dp;
 pub mod acl;
+pub mod airtime;
 pub mod allow;
 pub mod avdtp;
 pub mod avrcp;

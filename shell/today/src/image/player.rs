@@ -851,7 +851,7 @@ pub(super) fn storage_job(
 /// `PROGRAMS`' order: `None` not looked yet, `Some(None)` looked and not
 /// one run. Found once a session, at the start (the shell keeps the card it started
 /// with; packs move only when the card is staged, the OS off).
-static AHEAD_SEEN: rt::Global<[u32; 4]> = rt::Global::new([0; 4]);
+pub(super) static AHEAD_SEEN: rt::Global<[u32; 4]> = rt::Global::new([0; 4]);
 /// (M4's sound test) the loop's wait at the last pass a read waited
 pub(super) static WAIT_SEEN: rt::Global<u32> = rt::Global::new(0);
 /// (M4's sound test) the passes a read waited, by the engine's job (0
@@ -1048,6 +1048,8 @@ pub(super) mod sound {
         pub dma: Option<rp_hal_pxa27x::dma::Dma>,
         /// The speaker's ring (the reminder's chime's too).
         pub ring: &'static mut [u8],
+        /// The reminder's chime sounding on the speaker (R819).
+        pub bell: Option<super::Ringing>,
     }
 
     /// The thread's priority: more urgent than the shell's loop (90;
@@ -1277,6 +1279,19 @@ pub(super) fn hs_test_ask(
 /// Whether the sound test's program load started (M4).
 static LOAD_SEEN: rt::Global<bool> = rt::Global::new(false);
 
+/// The sound test's chime, asked for ([`test_chime`]).
+static TEST_CHIME: rt::Global<bool> = rt::Global::new(false);
+
+/// The sound test's own reminder, if one is due (R819).
+pub(super) fn test_chime() -> Option<rp_shell::apps::Sound> {
+    TEST_CHIME
+        .with(core::mem::take)
+        .then_some(rp_shell::apps::Sound {
+            tone: 1,
+            level: 100,
+        })
+}
+
 /// R779 M1b-2's emulator check (`SOUND_TEST`): song 0 started at 2 s,
 /// the loop held 2,000 ms at 4 s into it (the CPU busy, interrupts on:
 /// only the sound thread can refill meanwhile), stopped at 10 s (its
@@ -1426,8 +1441,39 @@ pub(super) fn sound_test(
                 st[12],
                 st[13]
             );
-            *step = (3, t);
-            *back = true;
+            if SOUND_TEST_HS {
+                *step = (3, t);
+                *back = true;
+            } else {
+                *step = (4, now);
+            }
+        }
+        // R819: the reminder's chime (its longest tone) on the quiet
+        // speaker, then over the song
+        (4, t) if now.wrapping_sub(t) >= 1_000 => {
+            TEST_CHIME.with(|c| *c = true);
+            *step = (5, now);
+        }
+        (5, t) if now.wrapping_sub(t) >= 2_500 => {
+            let ok = sound::with(|p| {
+                let (Some(m), Some((c, start))) = (p.music.as_mut(), card.as_mut()) else {
+                    return false;
+                };
+                m.start(c, *start, 0).is_ok()
+            });
+            *step = if ok { (6, now) } else { (3, now) };
+        }
+        (6, t) if now.wrapping_sub(t) >= 1_500 => {
+            TEST_CHIME.with(|c| *c = true);
+            *step = (7, now);
+        }
+        (7, t) if now.wrapping_sub(t) >= 3_000 => {
+            sound::with(|p| {
+                if let Some(m) = p.music.as_mut() {
+                    m.stop("stopped after the chime's test");
+                }
+            });
+            *step = (3, now);
         }
         (3, t) if now.wrapping_sub(t) >= 1_000 => *back = true,
         _ => {}
@@ -1447,6 +1493,10 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
     let part_ticks = ((part_len / 4) as u64 * 3_250_000 / 44_100) as u32;
     // looked at every two parts (46 ms): four are left when it steps in
     let look = part_ticks * 2;
+    // (a chime, R819: the thread keeps it ahead too while the loop is away)
+    if ring_look(p).is_some() && p.music.as_ref().is_none_or(|m| m.spk.is_none()) {
+        return look;
+    }
     let (Some(m), Some(dma)) = (p.music.as_mut(), p.dma.as_mut()) else {
         sound::count(3);
         return IDLE;
@@ -1667,11 +1717,18 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
 /// by each movement's line as a median-free total over its frames.
 pub(super) mod cost {
     use rp_hal_pxa27x::rt;
-    /// Ticks asleep, in the music player, in card asks.
-    static TICKS: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
+    /// How many are counted.
+    pub const N: usize = 6;
+    /// Ticks asleep, in the music player, in card asks; apps drawing, their
+    /// other calls, and one app put out of reach for another (O5; part of
+    /// the two before).
+    static TICKS: rt::Global<[u32; N]> = rt::Global::new([0; N]);
     pub const SLEPT: usize = 0;
     pub const MUSIC: usize = 1;
     pub const CARD: usize = 2;
+    pub const DRAWS: usize = 3;
+    pub const CALLS: usize = 4;
+    pub const TURNS: usize = 5;
     /// `f`'s ticks added to counter `k`.
     #[inline(always)]
     pub fn timed<R>(k: usize, f: impl FnOnce() -> R) -> R {
@@ -1681,9 +1738,9 @@ pub(super) mod cost {
         TICKS.with(|c| c[k] = c[k].wrapping_add(d));
         r
     }
-    /// The three counters now.
+    /// The counters now.
     #[inline(never)]
-    pub fn now() -> [u32; 3] {
+    pub fn now() -> [u32; N] {
         TICKS.with(|c| *c)
     }
     /// Asleep until `until` (ticks), counted.
@@ -2062,7 +2119,18 @@ pub(super) fn music_loop_pass(
                 music,
                 dma: audio_dma,
                 ring,
+                bell,
             } = p;
+            // (a chime with the ring to itself: a second at most, and a
+            // song or a tick waits for its end)
+            let ringing = bell.as_ref().is_some_and(|r| r.bell.alone());
+            if ringing && music.as_ref().is_some_and(|m| m.audio_lost) {
+                // (a game had the codec: nothing of it is left to hear)
+                if let Some(dma) = audio_dma.as_mut() {
+                    rp_hal_api::DmaRing::stop(dma);
+                }
+                *bell = None;
+            }
             if let Some(m) = music.as_mut() {
                 // R763's sleep timer: the music faded down over its last
                 // 20 s (the volume's taper is in dB, so a straight ramp of
@@ -2137,6 +2205,7 @@ pub(super) fn music_loop_pass(
                             hs_tick(b, out_level(level.into()), now_ms as u32);
                         }
                     }
+                    (_, Some(_)) if ringing => {}
                     (_, Some((a, dma))) => {
                         music_speaker(m, a, dma, ring, card, card_tried);
                         if m.tick_on.is_none() && m.take_tick() {
@@ -2153,9 +2222,121 @@ pub(super) fn music_loop_pass(
     });
 }
 
+/// A reminder's chime on its way to the speaker (R819, [`rp_player::bell`]).
+pub(super) struct Ringing {
+    pub(super) bell: rp_player::bell::Bell,
+    tone: u8,
+    level: u8,
+    /// Asked for, first heard (ms).
+    asked: u32,
+    heard: Option<u32>,
+}
+
+/// Given up this long after it was asked for, never heard (ms): the speaker
+/// held by what never lets it go.
+const RING_WAIT_MS: u32 = 3_000;
+
+/// A look at the chime sounding: kept ahead of the engine, over silence or
+/// the song. `None`: none is sounding; `Some(false)`: it has sounded.
+fn ring_look(p: &mut sound::Parts) -> Option<bool> {
+    let (r, dma) = p.bell.as_mut().zip(p.dma.as_mut())?;
+    let song = p.music.as_ref().and_then(|m| m.spk);
+    if song.is_none() && !r.bell.alone() {
+        return None;
+    }
+    let part = p.ring.len() / SPK_PARTS;
+    let cur = (rp_hal_api::DmaRing::position(dma)? / part).min(SPK_PARTS - 1);
+    Some(r.bell.look(p.ring, cur, song, |b| {
+        rp_hal_api::DmaRing::filled(dma, b);
+    }))
+}
+
+/// One pass of the chime: the codec brought up a step a pass, its first
+/// notes made meanwhile, the engine started; then each look. `false` once it
+/// is over, or failed: let go.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32) -> bool {
+    let wants = p.music.as_ref().is_some_and(|m| m.sounding());
+    let song = p.music.as_ref().is_some_and(|m| m.spk.is_some());
+    let (Some(r), Some(dma)) = (p.bell.as_mut(), p.dma.as_mut()) else {
+        return false;
+    };
+    let why = if song || r.bell.alone() {
+        let _ = r.heard.get_or_insert(now);
+        if r.bell.alone() {
+            let _ = a.wake();
+        }
+        if ring_look(p) != Some(false) {
+            return true;
+        }
+        None
+    } else {
+        // (the song it was mixed into stopped: the rest on its own ring)
+        if r.bell.over() {
+            r.bell.let_go();
+        }
+        if now.wrapping_sub(r.asked) > RING_WAIT_MS && r.heard.is_none() {
+            Some("the speaker never came free")
+        } else if wants {
+            // (a song about to start: over it, once it has)
+            return true;
+        } else {
+            let up = a.up_step();
+            let ready = r.bell.ready(p.ring);
+            match up {
+                Err(_) => Some("the speaker didn't come up"),
+                Ok(Some(_)) if ready => {
+                    if rp_hal_api::DmaRing::start(dma, rp_drv_pxa_i2s::TX_PORT, p.ring) {
+                        r.bell.started();
+                        let _ = r.heard.get_or_insert(now);
+                        return true;
+                    }
+                    Some("the speaker's ring was refused")
+                }
+                _ => return true,
+            }
+        }
+    };
+    let Some(r) = p.bell.take() else { return false };
+    let alone = r.bell.alone();
+    if alone && let Some(dma) = p.dma.as_mut() {
+        rp_hal_api::DmaRing::stop(dma);
+    }
+    let _ = writeln!(
+        RunLog,
+        "sound: tone {} at {}% {} {} ms after it was asked for, {} ms long, ended at {now} ms{}",
+        r.tone,
+        r.level,
+        if why.is_none() {
+            "played from"
+        } else {
+            "FAILED"
+        },
+        r.heard.unwrap_or(now).wrapping_sub(r.asked),
+        now.wrapping_sub(r.heard.unwrap_or(now)),
+        match why {
+            Some(w) => w,
+            None if alone => "",
+            None => " (over the song)",
+        }
+    );
+    false
+}
+
+/// The chime dropped: the audio goes to a game, or a game took it down.
+pub(super) fn ring_drop(p: &mut sound::Parts) {
+    if let Some(r) = p.bell.take()
+        && r.bell.alone()
+        && let Some(dma) = p.dma.as_mut()
+    {
+        rp_hal_api::DmaRing::stop(dma);
+    }
+}
+
 /// A reminder's chime on the speaker (or the headset's stream, M6b), and
 /// the codec put to sleep once quiet its idle time (never while a song
-/// plays on the speaker, R755).
+/// plays on the speaker, R755). Whether a chime is on its way or sounding.
 #[inline(never)]
 // cold: once an occasion, a log or a check (built for size: R787a's
 // call boundaries kept the image in its budget)
@@ -2166,71 +2347,61 @@ pub(super) fn chime_pass(
     recording: &mut Recording,
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
-) {
-    if let Some(sound) = *sound_now
-        && let Some(a) = audio.as_mut()
-    {
+) -> bool {
+    let Some(a) = audio.as_mut() else {
+        return false;
+    };
+    let now = now_ms as u32;
+    if let Some(sound) = *sound_now {
+        // The alert's own tone at its level (an alarm rises from a fifth to
+        // full over 30 s, R411), under the image's level.
+        let level =
+            (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100)) / 100).max(1) as u16;
+        // R620: the recording's sound, rebuilt by LegacySync (3 bytes;
+        // through the recorder's one shared path, no copy of its own)
+        let [lo, hi] = level.to_le_bytes();
+        rec_event(
+            &mut *recording,
+            card,
+            now_ms,
+            rp_capture::event::SOUND,
+            &[sound.tone.min(5), lo, hi],
+        );
         sound::with(|p| {
-            let Some(dma) = p.dma.as_mut() else {
+            if p.dma.is_none() {
                 return;
-            };
-            let ring = &mut *p.ring;
-            // a volume's tick still sounding makes way (R806)
-            if let Some(m) = p.music.as_mut()
-                && let Some((_, was)) = m.tick_on.take()
-            {
-                rp_hal_api::DmaRing::stop(dma);
+            }
+            // what still sounds makes way: the last chime, a volume's tick
+            // (R806)
+            ring_drop(p);
+            if let Some((_, was)) = p.music.as_mut().and_then(|m| m.tick_on.take()) {
+                if let Some(dma) = p.dma.as_mut() {
+                    rp_hal_api::DmaRing::stop(dma);
+                }
                 let _ = a.set_level(was);
             }
-            let rate = rp_audio::LINK_RATE.hz();
-            let t0 = rt::ticks();
-            // The alert's own tone at its level (an alarm rises from a
-            // fifth to full over 30 s, R411), under the image's level.
-            let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100)) / 100)
-                .max(1) as u16;
             let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
-            // R620: the recording's sound, rebuilt by LegacySync (3
-            // bytes; through the recorder's one shared path, no copy
-            // of its own)
-            let [lo, hi] = level.to_le_bytes();
-            let what = [sound.tone.min(5), lo, hi];
-            rec_event(
-                &mut *recording,
-                card,
-                now_ms,
-                rp_capture::event::SOUND,
-                &what,
-            );
-            let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
-            let frames = chime.frames();
-            let played = a
-                .play(
-                    dma,
-                    ring,
-                    &mut chime,
-                    frames,
-                    &mut rt::ticks,
-                    3_250_000 / 5,
-                    &mut rt::check_in,
-                )
-                .is_ok();
-            let _ = writeln!(
-                RunLog,
-                "sound: tone {} at {}% {} at {now_ms} ms, {} us in all",
-                sound.tone,
-                sound.level,
-                if played { "played" } else { "FAILED" },
-                rt::ticks().wrapping_sub(t0) / 13 * 4
-            );
+            p.bell = Some(Ringing {
+                bell: rp_player::bell::Bell::new(tone, rp_audio::LINK_RATE.hz(), level),
+                tone: sound.tone,
+                level: sound.level,
+                asked: now,
+                heard: None,
+            });
         });
     }
+    let ringing = sound::with(|p| p.bell.is_some() && ring_pass(p, a, now));
     // (The codec sleeps once it has been quiet its idle time.)
     // (Not while a song plays on the speaker, R755.)
-    if let Some(a) = audio.as_mut()
+    // (Nor in the sound test: the emulator starts its recording over when
+    // the codec powers up again, R819.)
+    if !ringing
+        && !super::SOUND_TEST
         && !sound::with(|p| p.music.as_ref().is_some_and(|m| m.spk.is_some()))
     {
         a.idle();
     }
+    ringing
 }
 
 /// The room for a picture's piece: after its first (the headers' whole reach)

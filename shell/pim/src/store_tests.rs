@@ -507,3 +507,110 @@ fn a_change_packs_when_the_arena_is_full_and_refuses_what_cannot_fit() {
         "a refused change changes nothing"
     );
 }
+
+/// O5: an app changes the records through a store lent it, the shell takes
+/// five numbers back, and the card gets the same as if it had changed them
+/// itself.
+#[test]
+fn a_lent_store_s_changes_are_taken_and_written() {
+    let mut mem = memory(4 * SECTOR);
+    let mut s = fresh(&mut mem, 64);
+    let mut card = Card::new(64);
+    let kept = s
+        .put(Kind::Task, None, &[(tag::TITLE, b"kept")])
+        .expect("kept");
+    card.flush(&mut s);
+    let before = s.changes();
+    // many changes, packing on the way
+    for k in 0..200u32 {
+        let mut l = s.lend();
+        let id = l
+            .put(Kind::Task, None, &[(tag::TITLE, &k.to_le_bytes())])
+            .expect("room");
+        if k > 2 {
+            l.remove(id - 2).expect("the one before last");
+        }
+        let m = l.marks();
+        assert!(s.adopt(m), "{m:?}");
+        card.flush(&mut s);
+    }
+    assert!(s.changes() > before);
+    assert_eq!(s.get(kept).expect("still").text(tag::TITLE), b"kept");
+    let mut again = memory(4 * SECTOR);
+    let mut t = Store::sized(&mut again, 64);
+    card.load(&mut t);
+    assert_eq!(t.all(Kind::Task).count(), s.all(Kind::Task).count());
+    assert_eq!(t.get(kept).expect("on the card").text(tag::TITLE), b"kept");
+}
+
+/// Numbers no change could leave are refused, and any bytes at all in the
+/// records read without a panic.
+#[test]
+fn a_lent_store_that_went_wrong_is_refused_or_harmless() {
+    let mut mem = memory(4 * SECTOR);
+    let mut s = fresh(&mut mem, 64);
+    for k in 0..8u32 {
+        s.put(Kind::Task, None, &[(tag::TITLE, &k.to_le_bytes())])
+            .expect("room");
+    }
+    let good = s.marks();
+    let changed = |f: fn(&mut Marks)| {
+        let mut m = good;
+        m[3] += 1;
+        f(&mut m);
+        m
+    };
+    for bad in [
+        changed(|m| m[0] = u32::MAX),
+        changed(|m| m[0] = 4 * SECTOR as u32 + 1),
+        changed(|m| m[0] -= 1),
+        changed(|m| m[1] = INDEX_MAX as u32 + 1),
+        changed(|m| m[2] = 0),
+    ] {
+        assert!(!s.adopt(bad), "{bad:?}");
+        assert_eq!(s.marks(), good);
+    }
+    let mut seed = 7u32;
+    for _ in 0..2_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let (at, n) = (seed as usize >> 8, s.buf.len());
+        s.buf[at % n] = seed as u8;
+        let _ = s
+            .all(Kind::Task)
+            .map(|r| r.text(tag::TITLE).len())
+            .sum::<usize>();
+        for id in 0..12 {
+            let _ = s.get(id);
+        }
+        let _ = s.put(Kind::Task, Some(seed % 9), &[(tag::TITLE, b"again")]);
+        let mut out = [0u8; SECTOR];
+        if s.next_write(&mut out).is_some() {
+            s.written(true);
+        }
+    }
+}
+
+/// An app failing half way through a change costs that change alone: the
+/// records are read from the card again, and nothing of it is written.
+#[test]
+fn a_failed_app_s_half_change_never_reaches_the_card() {
+    let mut mem = memory(4 * SECTOR);
+    let mut s = fresh(&mut mem, 64);
+    let mut card = Card::new(64);
+    let id = s
+        .put(Kind::Task, None, &[(tag::TITLE, b"mine")])
+        .expect("room");
+    card.flush(&mut s);
+    s.put(Kind::Task, None, &[(tag::TITLE, b"not yet written")])
+        .expect("room");
+    // (the app wrote over everything, then died)
+    s.buf.fill(0xEE);
+    s.doubt();
+    let before = card.writes;
+    card.flush(&mut s);
+    assert_eq!(card.writes, before, "nothing written in doubt");
+    card.load(&mut s);
+    assert!(!s.doubtful());
+    assert_eq!(titles(&s, Kind::Task), ["mine"]);
+    assert_eq!(s.get(id).expect("there").text(tag::TITLE), b"mine");
+}

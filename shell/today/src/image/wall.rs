@@ -1,7 +1,7 @@
 //! The apps' wall tried on the running OS (O5 P2, `RP_TODAY_WALL_TEST=1`,
 //! docs/design/app-processes.md): code in user mode does what an app may,
-//! then what it may not (write to the shell, past its own memory's end, to
-//! a device; a bad instruction; a game's system calls), and each must end
+//! then what it may not (write or read the shell's, past its own memory's
+//! end, a device; a bad instruction; a game's system calls), and each must end
 //! its call with the OS running on. What a call costs is timed.
 
 #[allow(clippy::wildcard_imports)]
@@ -13,8 +13,8 @@ const CALLS: u32 = 1000;
 /// The tries, one line each in the run log and a verdict line.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub(super) fn test(slot: &mut [u8]) {
-    let verdict = match tries(slot) {
+pub(super) fn test() {
+    let verdict = match tries() {
         Ok(()) => "PASS",
         Err(e) => {
             let _ = writeln!(RunLog, "APPWALL what failed: {e}");
@@ -24,29 +24,47 @@ pub(super) fn test(slot: &mut [u8]) {
     let _ = writeln!(RunLog, "APPWALL {verdict}");
 }
 
-/// `slot` is an app's, none loaded yet: its first page the test app's own
-/// memory, the second its stack, the third one it was not given.
+/// In a room of its own: the first page the test app's own memory, the
+/// second its stack, the third one it was not given.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn tries(slot: &mut [u8]) -> Result<(), &'static str> {
-    use rp_kernel_os::{app_may_write, app_touched, apps_wall, call_app};
-    let [store, undefined, syscall] = rp_hal_pxa27x::user::probes();
-    let pages = slot.get_mut(..3 * 4096).ok_or("the slot is short")?;
-    pages.fill(0);
-    let at = pages.as_ptr() as usize;
+fn tries() -> Result<(), &'static str> {
+    use rp_kernel_os::{Right, app_may, app_touched, apps_wall};
+    use rp_kernel_os::{free_frames, room_at, room_close, room_open, room_page, room_settle};
+    let [store, undefined, syscall, load] = rp_hal_pxa27x::user::probes();
+    let call_app = |entry, sp, args| rp_kernel_os::call_app(entry, sp, args, &mut |_, _| u32::MAX);
+    let image = rp_kernel_os::code_and_constants();
+    let room = rp_kernel_os::ROOMS - 1;
+    let free = free_frames().0;
+    room_open(room, 3 * 4096)?;
+    let at = room_at(room);
     let (own, sp, shells) = (at as u32, (at + 8192) as u32, (at + 8192) as u32);
     let t = rt::ticks();
     apps_wall()?;
-    app_may_write(at..at + 8192, true)?;
+    app_may(at..at + 8192, Some(Right::Write))?;
     let up = rt::ticks().wrapping_sub(t);
-    let word =
-        |p: &[u8], page: usize| rp_hal_mem::load32_volatile(p, page * 4096).unwrap_or(0xDEAD);
+    let word = |page: usize| {
+        let mut w = 0xDEAD;
+        room_settle(room);
+        room_page(room, page, |p| {
+            w = rp_hal_mem::load32_volatile(p, 0).unwrap_or(w);
+        });
+        w
+    };
     let device = rp_hal_pxa27x::devmap::va(0x40E0_0018) as u32;
     let ok = call_app(store, sp, [own, 0x600D_F00D, 0, 0]);
-    let _ = writeln!(RunLog, "APPWALL own memory: {ok}, {:#010x}", word(pages, 0));
-    if !ok || word(pages, 0) != 0x600D_F00D {
+    let _ = writeln!(RunLog, "APPWALL own memory: {ok}, {:#010x}", word(0));
+    if !ok || word(0) != 0x600D_F00D {
         return Err("its own memory");
     }
+    // the OS's constants may be read: its fonts are there
+    let ok = call_app(load, sp, [own, store, 0, 0]);
+    let _ = writeln!(RunLog, "APPWALL the OS's code read: {ok}");
+    if !ok || word(0) == 0x600D_F00D {
+        return Err("the OS's constants");
+    }
+    let here = [0u32; 2];
+    let stack = core::ptr::from_ref(&here).addr() as u32;
     for (what, entry, args, touched) in [
         (
             "the page after its own",
@@ -56,6 +74,19 @@ fn tries(slot: &mut [u8]) -> Result<(), &'static str> {
         ),
         ("the OS's code", store, [store, 0xBAD, 0, 0], store),
         ("a device (the GPIO)", store, [device, 0xBAD, 0, 0], device),
+        (
+            "reading the page after its own",
+            load,
+            [own, shells, 0, 0],
+            shells,
+        ),
+        (
+            "reading the OS's own data",
+            load,
+            [own, image.end as u32, 0, 0],
+            image.end as u32,
+        ),
+        ("reading the shell's stack", load, [own, stack, 0, 0], stack),
         (
             "an address with nothing there",
             store,
@@ -77,12 +108,12 @@ fn tries(slot: &mut [u8]) -> Result<(), &'static str> {
             return Err(what);
         }
     }
-    if word(pages, 2) != 0 {
+    if word(2) != 0 {
         return Err("the shell's memory changed");
     }
     // the card's DMA, a game's call: refused, the app running on
     let ok = call_app(syscall, sp, [own, 10, 0, 0]);
-    if !ok || word(pages, 0) != u32::MAX {
+    if !ok || word(0) != u32::MAX {
         return Err("a game's system call");
     }
     let t = rt::ticks();
@@ -92,12 +123,16 @@ fn tries(slot: &mut [u8]) -> Result<(), &'static str> {
         }
     }
     let took = rt::ticks().wrapping_sub(t);
-    if word(pages, 0) != CALLS - 1 {
+    if word(0) != CALLS - 1 {
         return Err("the last timed call's word");
     }
-    app_may_write(at..at + 8192, false)?;
+    app_may(at..at + 8192, None)?;
     if call_app(store, sp, [own, 7, 0, 0]) {
         return Err("a write after its memory was taken back");
+    }
+    room_close(room);
+    if app_may(at..at + 4096, Some(Right::Read)).is_ok() || free_frames().0 != free {
+        return Err("its memory given back");
     }
     // ticks of 3.25 MHz: 4/13 us each
     let _ = writeln!(

@@ -294,11 +294,18 @@ mod win {
             handler: unsafe extern "system" fn(*mut Pointers) -> i32,
         ) -> *mut c_void;
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn RtlCaptureStackBackTrace(
+            skip: u32,
+            n: u32,
+            frames: *mut *mut c_void,
+            hash: *mut u32,
+        ) -> u16;
         fn GetCurrentThreadId() -> u32;
         fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
         fn SuspendThread(thread: *mut c_void) -> u32;
         fn ResumeThread(thread: *mut c_void) -> u32;
         fn GetThreadContext(thread: *mut c_void, context: *mut Context) -> i32;
+        fn SetThreadContext(thread: *mut c_void, context: *const Context) -> i32;
         fn CloseHandle(h: *mut c_void) -> i32;
     }
 
@@ -309,7 +316,7 @@ mod win {
 
     /// The game's DLL and offset `at` is in, if any.
     fn where_in(at: usize) -> Option<String> {
-        for dll in ["engine.dll", "client.dll", "rp-2700g.dll"] {
+        for dll in ["engine.dll", "client.dll", "rp-2700g.dll", "server.dll"] {
             let w: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
             // SAFETY: a NUL-ended name; a module loaded or none.
             let base = unsafe { GetModuleHandleW(w.as_ptr()) } as usize;
@@ -329,6 +336,7 @@ mod win {
         if h.is_null() {
             return;
         }
+        watch(h);
         let mut last = (u32::MAX, std::time::Instant::now());
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -374,6 +382,57 @@ mod win {
         // SAFETY: opened above.
         unsafe { CloseHandle(h) };
     }
+    /// R737 (debug): `LEGACYSYNC_WATCH=<hex offset in engine.dll>`: a
+    /// hardware write watch (DR0, 4 bytes) on that word of the engine's
+    /// thread; every write that leaves it outside 0..=512 is said with the
+    /// writer (rip after the write) and the game's addresses on the stack.
+    static WATCH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static WATCH_SAID: AtomicU32 = AtomicU32::new(0);
+
+    fn watch(h: *mut c_void) {
+        let Some(off) = std::env::var("LEGACYSYNC_WATCH")
+            .ok()
+            .and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+        else {
+            return;
+        };
+        let w: Vec<u16> = "engine.dll".encode_utf16().chain(Some(0)).collect();
+        let mut base = 0;
+        for _ in 0..600 {
+            // SAFETY: a NUL-ended name; a module loaded or none.
+            base = unsafe { GetModuleHandleW(w.as_ptr()) } as usize;
+            if base != 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if base == 0 {
+            eprintln!("legacysync game: watch: engine.dll never loaded");
+            return;
+        }
+        WATCH_AT.store(base + off, Ordering::Relaxed);
+        let mut c = Context([0; 0x4D0]);
+        // CONTEXT_DEBUG_REGISTERS
+        c.0[0x30..0x34].copy_from_slice(&0x0010_0010u32.to_le_bytes());
+        // SAFETY: suspended while its debug registers are set.
+        let ok = unsafe {
+            SuspendThread(h);
+            let mut ok = GetThreadContext(h, &raw mut c);
+            if ok != 0 {
+                c.0[0x48..0x50].copy_from_slice(&(base + off).to_le_bytes());
+                // DR7: L0 on, a write (RW0 = 01), 4 bytes (LEN0 = 11)
+                c.0[0x70..0x78].copy_from_slice(&0x000D_0001usize.to_le_bytes());
+                ok = SetThreadContext(h, &raw const c);
+            }
+            ResumeThread(h);
+            ok
+        };
+        eprintln!(
+            "legacysync game: watch on engine.dll+{off:#x} ({})",
+            if ok != 0 { "set" } else { "not set" }
+        );
+    }
+
     static SHOTS: AtomicU32 = AtomicU32::new(0);
     /// Time in the feed and in the model's render, for the trace.
     static SAMPLER_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -400,6 +459,32 @@ mod win {
     unsafe extern "system" fn windows_fault_note(p: *mut Pointers) -> i32 {
         // SAFETY: Windows hands the handler a live record.
         let r = unsafe { &*(*p).record };
+        if r.code == 0x8000_0004 {
+            let at = WATCH_AT.load(Ordering::Relaxed);
+            if at == 0 {
+                return 0;
+            }
+            // SAFETY: the watched word, in the engine's loaded image.
+            let v = unsafe { std::ptr::read_volatile(at as *const i32) };
+            if !(0..=512).contains(&v) && WATCH_SAID.fetch_add(1, Ordering::Relaxed) < 3 {
+                let rip = r.address as usize;
+                // SAFETY: Windows hands the handler a live context.
+                let rsp = unsafe { *((*p).context.cast::<u8>().add(0x98).cast::<usize>()) };
+                let mut said = format!(
+                    "legacysync game: watch: {v} written at {}",
+                    where_in(rip).unwrap_or(format!("{rip:#x}"))
+                );
+                for k in 0..256 {
+                    // SAFETY: the writing thread's own stack, in this process.
+                    let w = unsafe { std::ptr::read_volatile((rsp + 8 * k) as *const usize) };
+                    if let Some(w) = where_in(w) {
+                        said.push_str(&format!(" < {w}"));
+                    }
+                }
+                eprintln!("{said}");
+            }
+            return -1;
+        }
         if r.code == 0xC000_0005 || r.code == 0xC000_001D || r.code == 0xC000_0094 {
             let at = r.address as usize;
             let mut said = format!("legacysync game: fault {:08X} at {at:#x}", r.code);
@@ -413,6 +498,28 @@ mod win {
             }
             if r.code == 0xC000_0005 {
                 said.push_str(&format!(" (reading or writing {:#x})", r.info[1]));
+            }
+            // R737: the callers, walked by Windows' own unwinder (through
+            // the exception's frame to the faulting one; a fault in memcpy
+            // says nothing without them), and the call's first three
+            // arguments (CONTEXT's Rcx, Rdx and R8 at 0x80, 0x88, 0xB8).
+            // SAFETY: Windows hands the handler a live context.
+            let reg = |at: usize| unsafe { *((*p).context.cast::<u8>().add(at).cast::<usize>()) };
+            said.push_str(&format!(
+                " (rcx {:#x} rdx {:#x} r8 {:#x})",
+                reg(0x80),
+                reg(0x88),
+                reg(0xB8)
+            ));
+            let mut frames = [std::ptr::null_mut(); 48];
+            // SAFETY: room for 48 frames; no hash asked for.
+            let n = unsafe {
+                RtlCaptureStackBackTrace(0, 48, frames.as_mut_ptr(), std::ptr::null_mut())
+            };
+            for f in &frames[..usize::from(n)] {
+                if let Some(w) = where_in(*f as usize) {
+                    said.push_str(&format!(" < {w}"));
+                }
             }
             eprintln!("{said}");
         }
@@ -519,12 +626,14 @@ mod win {
     }
 
     /// The driver's clock: each read moves the model on 10 us, so a wait on
-    /// the chip's status ends as on the device, in the model's time.
+    /// the chip's status ends as on the device, in the model's time. It
+    /// wraps as the device's 32-bit timer does (R816: the bot's whole run
+    /// ended when it overflowed, 71.6 minutes of the model's time in).
     fn model_now() -> u32 {
         chip(|c| {
             // SAFETY: the chip's own model.
             unsafe { (c.m.advance)(10_000) };
-            c.us += 10;
+            c.us = c.us.wrapping_add(10);
             c.us
         })
     }

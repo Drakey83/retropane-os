@@ -190,6 +190,104 @@ unsafe extern "C" {
     fn rp_swi_entry();
 }
 
+/// Copies user memory at `addr` into `to`, every byte read with the user's
+/// own rights (`LDRBT`: the MMU does the check, nothing here can miss it).
+/// A byte user code can't read aborts: check the range first.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn copy_in(addr: u32, to: &mut [u8]) {
+    for (i, b) in to.iter_mut().enumerate() {
+        let at = addr.wrapping_add(i as u32);
+        let v: u32;
+        // SAFETY: a load with user rights reads nothing user code can't,
+        // and writes a register.
+        unsafe {
+            core::arch::asm!("ldrbt {v}, [{a}], #0", v = out(reg) v, a = inout(reg) at => _, options(nostack, readonly));
+        }
+        *b = v as u8;
+    }
+}
+
+/// [`copy_in`] the other way (`STRBT`).
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn copy_out(from: &[u8], addr: u32) {
+    for (i, b) in from.iter().enumerate() {
+        let at = addr.wrapping_add(i as u32);
+        // SAFETY: a store with user rights writes only what user code
+        // itself may write: never the kernel's memory.
+        unsafe {
+            core::arch::asm!("strbt {v}, [{a}], #0", v = in(reg) u32::from(*b), a = inout(reg) at => _, options(nostack));
+        }
+    }
+}
+
+/// What answers user code's requests while a call into it waits
+/// ([`Answerer::during`]): the request's number and words.
+pub type Answer<'a> = dyn FnMut(u32, [u32; 3]) -> u32 + 'a;
+
+/// The one call under way's [`Answer`], reachable from the system-call
+/// handler that runs on the same stack, under it.
+pub struct Answerer {
+    /// The answer, and the stack pointer it was lent at.
+    held: core::cell::Cell<Option<(*mut Answer<'static>, usize)>>,
+}
+
+// SAFETY: the cell is used by one thread at a time: `ask` follows the
+// pointer only on the stack of the thread inside `during` (the check on the
+// stack pointer), and the other uses are that thread's own.
+unsafe impl Sync for Answerer {}
+
+impl Default for Answerer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Answerer {
+    /// Nothing under way.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            held: core::cell::Cell::new(None),
+        }
+    }
+
+    /// `f` with `answer` answering [`Self::ask`]. `f` always comes back
+    /// here (a call that faults ends inside it: [`super::rt::guarded`]).
+    #[inline(never)]
+    pub fn during<R>(&self, answer: &mut Answer<'_>, f: impl FnOnce() -> R) -> R {
+        let here = 0u32;
+        // SAFETY: only the lifetime changes: the pointer is dropped below,
+        // before `answer`'s own borrow ends.
+        let p = unsafe {
+            core::mem::transmute::<*mut Answer<'_>, *mut Answer<'static>>(core::ptr::from_mut(
+                answer,
+            ))
+        };
+        let before = self
+            .held
+            .replace(Some((p, core::ptr::from_ref(&here).addr())));
+        let r = f();
+        self.held.set(before);
+        r
+    }
+
+    /// The answer to a request; `None` when nothing answers (no call, or
+    /// asked from another stack). It doesn't nest.
+    #[inline(never)]
+    pub fn ask(&self, op: u32, words: [u32; 3]) -> Option<u32> {
+        let here = 0u32;
+        let (p, from) = self.held.take()?;
+        let deep = from.wrapping_sub(core::ptr::from_ref(&here).addr());
+        let r = (deep < 64 * 1024).then(|| {
+            // SAFETY: `during` waits on this very stack, above us, so its
+            // `&mut` is alive and, the cell emptied, followed by us alone.
+            unsafe { (*p)(op, words) }
+        });
+        self.held.set(Some((p, from)));
+        r
+    }
+}
+
 /// Sets the kernel's system-call handler and routes the SWI vector to the
 /// system-call entry (until then it reports a fault, and images that never
 /// call this don't link the entry at all). Call after `rt::init_mmu`.
@@ -467,6 +565,13 @@ rp_probe_store:
     str     r3, [r2]
     mov     r7, #2
     swi     #0
+    @ The word at r1 read, stored at r0, and back.
+    .global rp_probe_load
+rp_probe_load:
+    ldr     r1, [r1]
+    str     r1, [r0]
+    mov     r7, #2
+    swi     #0
     .global rp_probe_undefined
 rp_probe_undefined:
     .inst   0xe7f000f0
@@ -487,17 +592,19 @@ unsafe extern "C" {
     fn rp_probe_store();
     fn rp_probe_undefined();
     fn rp_probe_syscall();
+    fn rp_probe_load();
 }
 
 /// User-mode code for the app wall's self-test (O5 P2), as entries for
-/// [`call_user`]: a store of `r1` at `r0`, an undefined instruction, and
-/// system call `r1` with its answer stored at `r0`; the first and last come
-/// back by `SYS_RETURN`.
+/// [`call_user`]: a store of `r1` at `r0`, an undefined instruction, system
+/// call `r1` with its answer stored at `r0`, and the word at `r1` read and
+/// stored at `r0`; all but the second come back by `SYS_RETURN`.
 #[must_use]
-pub fn probes() -> [u32; 3] {
+pub fn probes() -> [u32; 4] {
     [
         rp_probe_store as *const () as usize as u32,
         rp_probe_undefined as *const () as usize as u32,
         rp_probe_syscall as *const () as usize as u32,
+        rp_probe_load as *const () as usize as u32,
     ]
 }

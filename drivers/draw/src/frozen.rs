@@ -47,8 +47,13 @@ use core::cell::{Cell, RefCell};
 pub const BLOCK: usize = 16 * 1024;
 /// Pictures held frozen at most: the image's worst case, every other
 /// program's pictures frozen at once (its programs' picture slots times
-/// the programs but one, held to it by a build check in the image).
-pub const ENTRIES: usize = 1472;
+/// the programs but one, held to it by a build check in the image), and
+/// sixteen programs' own memory.
+pub const ENTRIES: usize = 1488;
+
+/// The slot number of a program's own memory ([`Frozen::put_memory`]): no
+/// picture's (the store has fewer).
+const MEMORY: u8 = u8::MAX;
 
 /// One frozen picture.
 #[derive(Clone, Copy, Default)]
@@ -217,6 +222,112 @@ impl<'a> Frozen<'a> {
     /// false when it can't be held (no entry, no room even after the
     /// arena is compacted), and then nothing is kept.
     pub fn put(&self, owner: u8, slot: u8, era: u16, sealed: bool, px: &[u32]) -> bool {
+        let bytes = rp_hal_mem::words_as_bytes(px);
+        self.put_entry((owner, slot, era, sealed), bytes.len(), &mut |at| {
+            self.pack(bytes, at)
+        })
+    }
+
+    /// `owner`'s own memory kept (O5 P5), `bytes` of it (whole words), asked
+    /// for a piece at a time: `get` fills the piece starting at the offset
+    /// it is told, `bounce` (at least [`BLOCK`] bytes) holds it. What it had
+    /// kept before goes. `false`: no room, and nothing is kept.
+    ///
+    /// The same store as its pictures, so a program not looked at for a
+    /// while goes to the card whole, and comes back whole.
+    pub fn put_memory(
+        &self,
+        owner: u8,
+        bytes: usize,
+        bounce: &mut [u8],
+        get: &mut dyn FnMut(usize, &mut [u8]),
+    ) -> bool {
+        let Some(bounce) = bounce.get_mut(..BLOCK) else {
+            return false;
+        };
+        if owner == 0 || bytes == 0 || !bytes.is_multiple_of(4) {
+            return false;
+        }
+        self.drop_memory(owner);
+        self.put_entry((owner, MEMORY, 0, true), bytes, &mut |start| {
+            let mut w = start;
+            let mut at = 0;
+            while at < bytes {
+                let chunk = &mut bounce[..BLOCK.min(bytes - at)];
+                get(at, chunk);
+                w = self.pack_piece(chunk, w)?;
+                at += chunk.len();
+            }
+            Some(w - start)
+        })
+    }
+
+    /// `owner`'s kept memory handed back in order, a piece at a time
+    /// (`each` gets its offset), and let go: its length, or `None` when it
+    /// has none here or a piece didn't come back whole (and then it is let
+    /// go too). One kept only on the card is read back first
+    /// ([`Self::bring_back`]).
+    pub fn take_memory(
+        &self,
+        owner: u8,
+        bounce: &mut [u8],
+        each: &mut dyn FnMut(usize, &[u8]),
+    ) -> Option<usize> {
+        let bounce = bounce.get_mut(..BLOCK)?;
+        let c = self.memory_of(owner)?;
+        let e = c.get();
+        let bytes = e.words as usize * 4;
+        let whole = e.ram && {
+            let arena = self.arena.borrow();
+            let mut r = e.at as usize;
+            let end = r + e.len as usize;
+            let mut at = 0;
+            while at < bytes {
+                let chunk = &mut bounce[..BLOCK.min(bytes - at)];
+                let Some(next) = piece_out(&arena, r, end, chunk) else {
+                    break;
+                };
+                each(at, chunk);
+                r = next;
+                at += chunk.len();
+            }
+            at == bytes
+        };
+        c.set(Entry::EMPTY);
+        self.shrink_top();
+        whole.then_some(bytes)
+    }
+
+    /// The bytes of `owner`'s memory kept here or on the card (0: none).
+    #[must_use]
+    pub fn memory(&self, owner: u8) -> usize {
+        self.memory_of(owner)
+            .map_or(0, |c| c.get().words as usize * 4)
+    }
+
+    /// `owner`'s kept memory let go.
+    pub fn drop_memory(&self, owner: u8) {
+        if let Some(c) = self.memory_of(owner) {
+            c.set(Entry::EMPTY);
+            self.shrink_top();
+        }
+    }
+
+    fn memory_of(&self, owner: u8) -> Option<&Cell<Entry>> {
+        self.entries.iter().find(|c| {
+            let e = c.get();
+            owner != 0 && e.owner == owner && e.slot == MEMORY
+        })
+    }
+
+    /// An entry made of what `pack` writes from the offset it is given
+    /// (`bytes` long before it is compressed).
+    fn put_entry(
+        &self,
+        (owner, slot, era, sealed): (u8, u8, u16, bool),
+        bytes: usize,
+        pack: &mut dyn FnMut(usize) -> Option<usize>,
+    ) -> bool {
         if owner == 0 {
             return false;
         }
@@ -226,14 +337,13 @@ impl<'a> Frozen<'a> {
             self.refused();
             return false;
         };
-        let bytes = rp_hal_mem::words_as_bytes(px);
         // the worst case first: compact once if it might not fit
-        let worst = bytes.len().div_ceil(BLOCK) * (2 + PIECE.max(BLOCK));
+        let worst = bytes.div_ceil(BLOCK) * (2 + PIECE.max(BLOCK));
         if self.top.get() + worst > self.arena.borrow().len() {
             self.compact();
         }
         let start = self.top.get();
-        let Some(len) = self.pack(bytes, start) else {
+        let Some(len) = pack(start) else {
             self.refused();
             return false;
         };
@@ -246,7 +356,7 @@ impl<'a> Frozen<'a> {
             sealed,
             at: start as u32,
             len: len as u32,
-            words: px.len() as u32,
+            words: (bytes / 4) as u32,
             age,
             ram: true,
             on_card: false,
@@ -266,29 +376,34 @@ impl<'a> Frozen<'a> {
     /// Compresses `bytes` into the arena from `at`, piece by piece; the
     /// bytes written, or `None` when the arena's end is reached.
     fn pack(&self, bytes: &[u8], at: usize) -> Option<usize> {
+        let mut w = at;
+        for chunk in bytes.chunks(BLOCK) {
+            w = self.pack_piece(chunk, w)?;
+        }
+        Some(w - at)
+    }
+
+    /// One piece compressed into the arena at `w`: where the next goes.
+    fn pack_piece(&self, chunk: &[u8], w: usize) -> Option<usize> {
         let mut arena = self.arena.borrow_mut();
         let mut table = self.table.borrow_mut();
         let table: &mut [u16; rp_lz4::TABLE_LEN] =
             table.get_mut(..rp_lz4::TABLE_LEN)?.try_into().ok()?;
         let mut piece = self.piece.borrow_mut();
-        let mut w = at;
-        for chunk in bytes.chunks(BLOCK) {
-            let n = rp_lz4::compress_with(table, chunk, &mut piece).ok()?;
-            // stored raw when it didn't shrink (a photo's noise): length 0
-            let (len, body): (u16, &[u8]) = if n < chunk.len() {
-                (n as u16, &piece[..n])
-            } else {
-                (0, chunk)
-            };
-            let end = w + 2 + body.len();
-            if end > arena.len() {
-                return None;
-            }
-            arena[w..w + 2].copy_from_slice(&len.to_le_bytes());
-            arena[w + 2..end].copy_from_slice(body);
-            w = end;
+        let n = rp_lz4::compress_with(table, chunk, &mut piece).ok()?;
+        // stored raw when it didn't shrink (a photo's noise): length 0
+        let (len, body): (u16, &[u8]) = if n < chunk.len() {
+            (n as u16, &piece[..n])
+        } else {
+            (0, chunk)
+        };
+        let end = w + 2 + body.len();
+        if end > arena.len() {
+            return None;
         }
-        Some(w - at)
+        arena[w..w + 2].copy_from_slice(&len.to_le_bytes());
+        arena[w + 2..end].copy_from_slice(body);
+        Some(end)
     }
 
     /// The live blobs moved down and everything past them zeroed, with
@@ -362,24 +477,10 @@ impl<'a> Frozen<'a> {
         let end = r + e.len as usize;
         let out = rp_hal_mem::words_as_bytes_mut(dst);
         for chunk in out.chunks_mut(BLOCK) {
-            if r + 2 > end {
+            let Some(next) = piece_out(&arena, r, end, chunk) else {
                 return false;
-            }
-            let len = usize::from(u16::from_le_bytes([arena[r], arena[r + 1]]));
-            r += 2;
-            if len == 0 {
-                if r + chunk.len() > end {
-                    return false;
-                }
-                chunk.copy_from_slice(&arena[r..r + chunk.len()]);
-                r += chunk.len();
-            } else {
-                if r + len > end || rp_lz4::decompress(&arena[r..r + len], chunk) != Ok(chunk.len())
-                {
-                    return false;
-                }
-                r += len;
-            }
+            };
+            r = next;
         }
         drop(arena);
         c.set(Entry::EMPTY);
@@ -682,6 +783,21 @@ impl<'a> Frozen<'a> {
             self.compact();
         }
         true
+    }
+}
+
+/// The piece at `r` of a blob that ends at `end`, decompressed to fill
+/// `chunk`: where the next one starts.
+fn piece_out(arena: &[u8], r: usize, end: usize, chunk: &mut [u8]) -> Option<usize> {
+    let blob = arena.get(r..end)?;
+    let (len, rest) = blob.split_first_chunk::<2>()?;
+    let len = usize::from(u16::from_le_bytes(*len));
+    if len == 0 {
+        chunk.copy_from_slice(rest.get(..chunk.len())?);
+        Some(r + 2 + chunk.len())
+    } else {
+        let n = rp_lz4::decompress(rest.get(..len)?, chunk).ok()?;
+        (n == chunk.len()).then_some(r + 2 + len)
     }
 }
 

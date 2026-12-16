@@ -58,7 +58,7 @@ fn store() -> &'static core::cell::RefCell<Option<Store<'static>>> {
     Box::leak(Box::new(core::cell::RefCell::new(Some(s))))
 }
 
-fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static> {
+fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static, 'static> {
     Ctx {
         fonts: &FONTS,
         look: &LOOK,

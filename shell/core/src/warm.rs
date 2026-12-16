@@ -77,6 +77,15 @@ impl Shell {
         self.warm.get(usize::from(n)).is_some_and(Option::is_some)
     }
 
+    /// Whether program `n`'s memory is in use: it is open, held behind
+    /// Today or kept warm.
+    #[must_use]
+    pub fn holds_program(&self, n: u8) -> bool {
+        self.is_warm(n)
+            || (self.program_open() && self.open_n.is_none_or(|(o, _)| o == n))
+            || (self.holds_behind() && n == rp_app::system::PAGES)
+    }
+
     /// Program `n`'s warm copy let go, with its pictures (its slot is
     /// wanted for something else).
     pub fn drop_warm(&mut self, n: u8) {

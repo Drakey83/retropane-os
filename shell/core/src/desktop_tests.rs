@@ -386,7 +386,7 @@ fn classic_s_start_menu_over_the_weather_app_takes_the_page_off_its_layer() {
 /// (O5 P4): the OS stays up.
 #[test]
 fn a_faulted_desktop_leaves_modern_home() {
-    fn faults_on_events(c: &mut rp_app::call::Call<'_, '_, '_>) -> bool {
+    fn faults_on_events(c: &mut rp_app::call::Call<'_, '_, '_, '_>) -> bool {
         if matches!(c.op, rp_app::call::Op::Event(..)) {
             return false;
         }

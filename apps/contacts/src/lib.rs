@@ -1034,7 +1034,7 @@ impl Contacts {
     /// the address saved is the one picked; taken off when the address
     /// changed any other way (a stale pin is worse than none: the map page
     /// asks again); left as it is when the address didn't change.
-    fn keep_geo(&mut self, store: &mut rp_pim::store::Store<'static>, id: u32) {
+    fn keep_geo(&mut self, store: &mut rp_pim::store::Store<'_>, id: u32) {
         let now = self.address_key();
         let bytes;
         let geo: &[u8] = match self.geo_pick {

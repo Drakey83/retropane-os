@@ -665,3 +665,46 @@ fails; what each failure was and what was done is on the roadmap's K9.
 
 Each step names ADR-0010 (the threads) and ADR-0007 (the interrupts) in
 its commits; the kernel's rules aren't changed, only used by the shell.
+
+## The task switcher (R479; design 2026-12-16, being built)
+
+**Where it stands (2026-12-16):** its order, motion, stylus and D-pad rules are
+written (`shell/core/src/switcher.rs`, 11 host tests run in a scratch crate);
+the file isn't in the shell's build yet. Left: the shade's row, the shell's
+opening and closing through it, the cards' pictures and the 3D scene, Classic's
+list.
+
+**Decided already, so no new pick:** Modern shows the open apps as a stack of
+cards (ui.md, idea 5; the owner, 2026-12-10, R664: "I dont want it turned
+off, it can be turned of by switching to classic"), Classic a glass list, WM5's
+Running Programs modernized (C10, voted 2026-12-04). Mock-ups A and D of
+`xtask/src/switcher_mockups.rs` (`RP_PREVIEW_ONLY=r664`).
+
+**What others do (findings):** WM5 hid running programs in Settings > Memory,
+names only. Android and iOS keep a compressed picture of each task, decoded as
+the switcher opens. Vista's Flip 3D drew live windows, each one redrawn.
+
+**Ours:**
+- **What is listed:** the app open now and every warm one (`warm.rs`), the last
+  left first. The ring's pages aren't apps and aren't listed.
+- **A card's picture** is the screen as the app was left, halved by the 2700G
+  from the buffer already shown, as the carousel's faces are (`Ring`): no app
+  is woken, no redraw, nothing decoded. An app whose picture went (a game, low
+  memory) shows its icon and name on glass.
+- **The scene** is the ring's renderer with the open apps as its cards: its
+  springs, focus glow and finger rules are proven, and the two are never up at
+  once, so they share the scene's memory.
+- **The way in:** a row in the shade (a tap on the status bar; Up from its
+  keys by the D-pad), in both looks. No button gets a new job (I9 A). The row
+  shows only with an app open.
+- **In it:** left and right (finger or D-pad) go through the cards; a tap or
+  Enter opens the one in front where it was; a flick up, or the right softkey,
+  closes it (`drop_warm`, its memory given back); the left softkey leaves.
+  Classic: the list with Stop and Stop All, by stylus and D-pad.
+- **Why it beats them:** the picture costs one 2D halving as an app is left,
+  and opening the switcher wakes and decodes nothing, so its first frame is a
+  scene the core already draws.
+- **Proof before it counts as built:** host tests for the order, the close and
+  the D-pad's walk; both looks' previews by eye; the X51v's motion verdict for
+  a drag through the cards (60 under the finger, 30 the floor); the memory
+  given back by a close, from the log.

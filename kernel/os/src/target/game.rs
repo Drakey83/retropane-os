@@ -2333,7 +2333,7 @@ fn on_syscall(f: &mut Frame) {
 /// Page faults in the game: demand paging first (its slot's pages, its
 /// large region's megabytes left to pages); anything else ends it.
 fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
-    super::app::on_fault(f, kind, addr);
+    super::app::end_app_call(f, kind, addr);
     let prefetch = matches!(kind, rt::Fault::PrefetchAbort);
     let (fsr, _) = cpu::fault_registers();
     let resolved = access_for(arm::classify(fsr), prefetch)

@@ -10,8 +10,9 @@ Mock-ups: `xtask/src/music_mockups/redesign.rs`, drawn by the image's own
 renderer (`RP_PREVIEW_ONLY=r813`), sheets in `docs/design/mockups/music/`.
 The sheets: [A](mockups/music/r813-option-a.jpg), [B and C](mockups/music/r813-options-b-c.jpg),
 [the card](mockups/music/r813-card.jpg), each light and dark.
-**Waiting for the owner's pick: A, B or C for the app; K1, K2 or K3 for the
-card.** Nothing below is built yet unless it says so.
+**The owner's pick, 2026-12-16: B (flow) for the app, K1 (the whole hero, and
+four albums played lately) for the card.** A, C, K2 and K3 stay here as what
+was not chosen. Nothing below is built yet unless it says so.
 
 ## What is wrong with what is built
 
@@ -71,3 +72,31 @@ Where it plays and finding covers move to the menu and Settings.
 - B's turned sleeves are the carousel's perspective quads on the 2700G.
 - Frame rates are measured on the X51v before any is called done: 30 fps the
   floor, 60 the target.
+
+## Building B and K1 (the plan, 2026-12-16)
+
+Worked in the folder `rp-mb` (branch `music-b`), so the runs on the main
+folder are not disturbed; joined once the apps' wall (O5) is committed.
+
+1. **The frame.** The tabs (Albums, Songs, Artists, Genres, Lists) and the
+   search key stand at rows 40-82, the player's dock at 526-596; both are
+   outside the moving list. The list has rows 88-522. Now Playing (N1) keeps
+   its own page and its foot keys. An opened album, artist or list keeps its
+   title band and gains the dock.
+2. **Search in the tabs' place.** The search key turns the bar into the field,
+   with a key to leave it; the matches have the whole list.
+3. **Lists.** The card's playlists leave Songs for a tab of their own.
+4. **Songs beside their sleeves.** One glass group an album, its sleeve 88 a
+   side. The letters down the side go; left and right on the D-pad step to the
+   next letter's albums.
+5. **The flow.** The facing sleeve 180 a side, its songs open below; a drag, a
+   flick, a tap on a sleeve or left and right turn it. Each turned sleeve's
+   slant is worked out once for its cover and kept, so a moving frame only
+   places pictures. Rule 0: Cover Flow drew every sleeve again each frame on a
+   desktop's graphics chip.
+6. **The card, K1.** The whole hero, and four albums played lately (kept with
+   Music's settings). Where it plays and finding covers move to Settings and
+   the menu.
+7. **Proof.** Every target by pen and D-pad, everything inside its page, both
+   looks beside the mock-ups, then the X51v's frame rates: 30 fps the floor,
+   60 the target.

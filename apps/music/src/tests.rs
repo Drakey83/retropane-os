@@ -75,7 +75,7 @@ fn ctx_full(
     ms: u32,
     pics: Option<&'static Pics<'static>>,
     pim: Option<&'static Pim>,
-) -> Ctx<'static> {
+) -> Ctx<'static, 'static> {
     Ctx {
         fonts: &FONTS,
         look: &LOOK,
@@ -96,7 +96,7 @@ fn ctx_full(
     }
 }
 
-fn ctx(ms: u32) -> Ctx<'static> {
+fn ctx(ms: u32) -> Ctx<'static, 'static> {
     ctx_full(ms, None, None)
 }
 

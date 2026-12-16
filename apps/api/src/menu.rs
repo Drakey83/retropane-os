@@ -427,7 +427,9 @@ pub fn about(f: &mut Frame, cx: &Ctx, app: &[u8], tint: crate::Argb, lines: &[&[
 /// defaults). Read into `vals` (left as they are when there is no record):
 /// whether there was one.
 pub fn load(cx: &Ctx, app: &[u8], vals: &mut [u8]) -> bool {
-    let Some(cell) = cx.pim else { return false };
+    let Some(cell) = cx.pim else {
+        return asked(app, vals);
+    };
     let Ok(guard) = cell.try_borrow() else {
         return false;
     };
@@ -458,14 +460,22 @@ pub fn load_from(store: &rp_pim::store::Store, app: &[u8], vals: &mut [u8]) -> b
 /// Keeps `vals` as app `app`'s settings (a change applied as it is made):
 /// whether the store took it.
 pub fn save(cx: &Ctx, app: &[u8], vals: &[u8]) -> bool {
-    use rp_pim::store::{Kind, tag};
-    let Some(cell) = cx.pim else { return false };
+    let Some(cell) = cx.pim else {
+        return asked_to_keep(app, vals);
+    };
     let Ok(mut guard) = cell.try_borrow_mut() else {
         return false;
     };
     let Some(store) = guard.as_mut() else {
         return false;
     };
+    save_to(store, app, vals)
+}
+
+/// [`save`] to the store itself (the OS answering an app that isn't given
+/// the organizer).
+pub fn save_to(store: &mut rp_pim::store::Store, app: &[u8], vals: &[u8]) -> bool {
+    use rp_pim::store::{Kind, tag};
     let mut name = [0u8; 32];
     let n = settings_name(app, &mut name);
     let id = store
@@ -479,6 +489,28 @@ pub fn save(cx: &Ctx, app: &[u8], vals: &[u8]) -> bool {
             &[(tag::NAME, &name[..n]), (tag::TEXT, vals)],
         )
         .is_ok()
+}
+
+/// [`load`] by an app that isn't given the organizer: the OS is asked.
+fn asked(app: &[u8], vals: &mut [u8]) -> bool {
+    #[cfg(target_os = "none")]
+    return rp_hal_user::app::kept_load(app, vals);
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = (app, vals);
+        false
+    }
+}
+
+/// [`save`] by such an app.
+fn asked_to_keep(app: &[u8], vals: &[u8]) -> bool {
+    #[cfg(target_os = "none")]
+    return rp_hal_user::app::kept_save(app, vals);
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = (app, vals);
+        false
+    }
 }
 
 /// `settings:<app>` into `out`: its length.

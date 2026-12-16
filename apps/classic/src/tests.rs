@@ -51,7 +51,7 @@ static LOOK: Look = Look {
     on: &ART,
 };
 
-fn ctx_with(ms: u32, pics: Option<&'static Pics<'static>>) -> Ctx<'static> {
+fn ctx_with(ms: u32, pics: Option<&'static Pics<'static>>) -> Ctx<'static, 'static> {
     Ctx {
         fonts: &FONTS,
         look: &LOOK,
@@ -72,7 +72,7 @@ fn ctx_with(ms: u32, pics: Option<&'static Pics<'static>>) -> Ctx<'static> {
     }
 }
 
-fn ctx(ms: u32) -> Ctx<'static> {
+fn ctx(ms: u32) -> Ctx<'static, 'static> {
     ctx_with(ms, None)
 }
 

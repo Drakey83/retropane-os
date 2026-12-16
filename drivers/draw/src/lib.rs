@@ -1905,6 +1905,12 @@ impl Frame {
     pub const fn overflowed(&self) -> bool {
         self.overflowed
     }
+
+    /// Marks the frame as having dropped commands (a hosted program's own
+    /// frame had).
+    pub const fn overflow(&mut self) {
+        self.overflowed = true;
+    }
 }
 
 /// What a renderer reports for a frame (for the run log and benchmarks).

@@ -105,7 +105,8 @@ pub const fn ticks_us(ticks: u32) -> u32 {
 /// ms of CPU a frame (emu-apps, 2026-12-06). Ours measures what the rule
 /// is about, a frame that was wanted and came late: to the microsecond,
 /// and under the finger an interval in which no frame was wanted until
-/// more than a refresh after the last began is the stylus's, left out (and
+/// more than a refresh after the last began is the stylus's, left out, its
+/// lift's too (`finger`: down at either frame) (and
 /// counted in the movement's line, so a pen read too seldom still shows).
 #[must_use]
 pub const fn period_us(finger: bool, last: u32, asked: u32, now: u32) -> Option<u32> {

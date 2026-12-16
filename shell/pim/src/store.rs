@@ -343,7 +343,16 @@ pub struct Store<'a> {
     loaded: bool,
     failures: u8,
     changes: u32,
+    /// Packed since it was lent ([`Self::lend`]).
+    packed: bool,
+    /// An app failed while it could change the records ([`Self::doubt`]).
+    doubtful: bool,
 }
+
+/// What a lent store ([`Store::lend`]) says it became, as plain numbers:
+/// the arena's bytes used, the records, the next id, the changes, and
+/// whether it was packed (not 0).
+pub type Marks = [u32; 5];
 
 /// CRC-32 (IEEE), bit by bit: groups are a few kilobytes at most.
 #[must_use]
@@ -433,7 +442,73 @@ impl<'a> Store<'a> {
             loaded: false,
             failures: 0,
             changes: 0,
+            packed: false,
+            doubtful: false,
         }
+    }
+
+    /// The same records through a store of its own, for an app behind its
+    /// own rights (docs/design/app-processes.md): it reads and changes the
+    /// records where they lie, and what it did to the rest comes back as
+    /// [`Self::marks`] for [`Self::adopt`]. This store waits meanwhile.
+    pub fn lend(&mut self) -> Store<'_> {
+        Store {
+            buf: &mut *self.buf,
+            packed: false,
+            ..*self
+        }
+    }
+
+    /// What a lent store became.
+    #[must_use]
+    pub const fn marks(&self) -> Marks {
+        [
+            self.used as u32,
+            self.n as u32,
+            self.next_id,
+            self.changes,
+            self.packed as u32,
+        ]
+    }
+
+    /// Takes a lent store's [`Self::marks`]; `false`, and nothing taken,
+    /// when no change of this store could end so. (The records themselves
+    /// are read with every length checked, whatever is in them, as those
+    /// from the card are.)
+    #[must_use]
+    pub fn adopt(&mut self, [used, n, next_id, changes, packed]: Marks) -> bool {
+        let (used, n, packed) = (used as usize, n as usize, packed != 0);
+        if [used, n] == [self.used, self.n] && changes == self.changes && !packed {
+            return true;
+        }
+        if !self.loaded
+            || used > self.arena
+            || n > INDEX_MAX
+            || next_id < self.next_id
+            || (!packed && used < self.used)
+        {
+            return false;
+        }
+        if packed {
+            self.repacked();
+        }
+        (self.used, self.n) = (used, n);
+        (self.next_id, self.changes) = (next_id, changes);
+        true
+    }
+
+    /// The app it was lent to failed: what it was changing may be half
+    /// done, so nothing more is written until the records are read from the
+    /// card again ([`Self::load_start`]; without a card they stay as they
+    /// are, the only ones there are).
+    pub const fn doubt(&mut self) {
+        self.doubtful = true;
+    }
+
+    /// Whether the records are to be read from the card again.
+    #[must_use]
+    pub const fn doubtful(&self) -> bool {
+        self.doubtful
     }
 
     // ---- The index ----------------------------------------------------
@@ -568,6 +643,13 @@ impl<'a> Store<'a> {
             p += len;
         }
         self.used = to;
+        self.repacked();
+    }
+
+    /// After packing: everything is to be written again, to the other slot.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    fn repacked(&mut self) {
+        self.packed = true;
         self.flushed = 0;
         self.group = None;
         self.tail = 1;
@@ -789,6 +871,8 @@ impl<'a> Store<'a> {
     /// or both headers damaged) the store starts empty in slot 0.
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
     pub fn load_start(&mut self, picked: Option<(u8, u32)>) {
+        self.doubtful = false;
+        self.changes = self.changes.wrapping_add(1);
         self.used = 0;
         self.n = 0;
         self.flushed = 0;
@@ -924,7 +1008,7 @@ impl<'a> Store<'a> {
     /// calls [`Store::written`].
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
     pub fn next_write(&mut self, out: &mut [u8; SECTOR]) -> Option<At> {
-        if !self.loaded || self.stalled() {
+        if !self.loaded || self.stalled() || self.doubtful {
             return None;
         }
         let (slot, generation) = self.switching.unwrap_or((self.active, self.generation));

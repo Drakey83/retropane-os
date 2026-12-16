@@ -27,19 +27,19 @@
 
 use core::cell::{Cell, RefCell};
 
-use crate::call::{Answer, Call, Op, SUGGESTION, Side, answer};
+use crate::call::{Answer, Call, Face, Op, SUGGESTION, Side, answer};
 use crate::desktop::{Bars, Home, Running, WeatherNow};
 use crate::wire::Wire;
 use crate::{Ctx, Event, Field, Frame, MapAsk, NetAsk, Pic, Program, Reply, Text, radio, system};
 use rp_draw::Argb;
 
 /// Runs the call; `false` when it faulted (and was abandoned there).
-pub type Guard = fn(&mut Call<'_, '_, '_>) -> bool;
+pub type Guard = fn(&mut Call<'_, '_, '_, '_>) -> bool;
 
 /// A [`Guard`] that only runs the call (host builds and tests). On the
 /// device no app is called before the OS's own guard is set, so it refuses
 /// there, and the shell carries no second copy of the apps' answering.
-pub fn unguarded(c: &mut Call<'_, '_, '_>) -> bool {
+pub fn unguarded(c: &mut Call<'_, '_, '_, '_>) -> bool {
     if cfg!(target_os = "none") {
         return false;
     }
@@ -54,6 +54,30 @@ pub struct Guarded {
     guard: Guard,
     /// It faulted: never called again.
     dead: Cell<bool>,
+    /// What it said of itself at the last call ([`Face`]); `None` before
+    /// its first.
+    face: Cell<Option<Face>>,
+    /// The questions ([`Poll`]) it had nothing to say to, a bit each: once
+    /// since its last other call, and twice.
+    quiet: Cell<[u8; 2]>,
+}
+
+/// The questions the shell asks again and again, most of them answered
+/// with nothing. What an app has to say changes only in a call, so one that
+/// has said "nothing" twice running isn't asked again before its next other
+/// call (O5: 223,243 such calls in one replay on the X51v beside 1,663
+/// drawings, 75 us each behind the wall, card log 0128). Twice, not once:
+/// an app may step through several things it could ask, one an asking.
+#[derive(Clone, Copy)]
+enum Poll {
+    Log,
+    Sound,
+    Change,
+    Radio,
+    Net,
+    Map,
+    Card,
+    Kept,
 }
 
 impl Guarded {
@@ -63,6 +87,8 @@ impl Guarded {
             p: RefCell::new(Side::App(p)),
             guard,
             dead: Cell::new(false),
+            face: Cell::new(None),
+            quiet: Cell::new([0; 2]),
         }
     }
 
@@ -75,7 +101,7 @@ impl Guarded {
     /// `op` asked of the program, unless it has faulted; whether it ran to
     /// its end. One body for every call (the image's size, ADR-0005).
     #[inline(never)]
-    fn call(&self, mut op: Op<'_, '_>, out: &mut Answer) -> bool {
+    fn call(&self, mut op: Op<'_, '_, '_>, out: &mut Answer) -> bool {
         if self.dead.get() {
             return false;
         }
@@ -86,14 +112,43 @@ impl Guarded {
             p: p.lend(),
             op: &mut op,
             out,
+            back: None,
         });
         self.dead.set(!ok);
+        self.face.set(out.face().filter(|_| ok));
+        self.quiet.set([0; 2]);
         ok
+    }
+
+    /// `q` asked, unless it has nothing to say ([`Poll`]); `said`: whether
+    /// an answer is something.
+    fn poll<T: Wire>(&self, q: Poll, op: Op<'_, '_, '_>, none: T, said: fn(&T) -> bool) -> T {
+        let (bit, [once, twice]) = (1u8 << q as u8, self.quiet.get());
+        if twice & bit != 0 {
+            return none;
+        }
+        let v = self.ask(op, none);
+        if !said(&v) {
+            self.quiet.set([once | bit, twice | once & bit]);
+        }
+        v
+    }
+
+    /// What it says of itself now: kept from its last call, since only a
+    /// call changes it. One that has faulted says nothing.
+    fn face(&self) -> Face {
+        if self.dead.get() {
+            return Face::NONE;
+        }
+        if self.face.get().is_none() {
+            self.call(Op::Face, &mut Answer::new());
+        }
+        self.face.get().unwrap_or(Face::NONE)
     }
 
     /// The answer to `op`, or `none`: what an app that does nothing would
     /// say, when the call was abandoned by a fault or its answer isn't one.
-    fn ask<T: Wire>(&self, op: Op<'_, '_>, none: T) -> T {
+    fn ask<T: Wire>(&self, op: Op<'_, '_, '_>, none: T) -> T {
         let mut out = Answer::new();
         if !self.call(op, &mut out) {
             return none;
@@ -113,14 +168,11 @@ impl Guarded {
 // [`Guarded::suggested`] copies.)
 impl Program for Guarded {
     fn title(&self) -> &'static str {
-        let mut out = Answer::new();
-        self.call(Op::Title, &mut out);
-        out.words[0]
+        self.face().words[0]
     }
     fn softkeys(&self) -> (&'static str, &'static str) {
-        let mut out = Answer::new();
-        self.call(Op::Softkeys, &mut out);
-        out.words.into()
+        let [_, left, right] = self.face().words;
+        (left, right)
     }
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.call(Op::Draw(f, cx), &mut Answer::new());
@@ -129,35 +181,35 @@ impl Program for Guarded {
         self.ask(Op::Event(e, cx), Reply::Close)
     }
     fn accent(&self) -> Option<Argb> {
-        self.ask(Op::Accent, None)
+        self.face().accent
     }
     fn over_wallpaper(&self) -> bool {
-        self.ask(Op::OverWallpaper, false)
+        self.face().over_wallpaper
     }
     fn keyboard(&self) -> Option<Field> {
-        self.ask(Op::Keyboard, None)
+        self.face().keyboard
     }
     fn keyboard_next(&self) -> bool {
-        self.ask(Op::KeyboardNext, false)
+        self.face().keyboard_next
     }
     fn shows_radios(&self) -> bool {
-        self.ask(Op::ShowsRadios, false)
+        self.face().shows_radios
     }
     fn quick(&self) -> bool {
-        self.ask(Op::Quick, false)
+        self.face().quick
     }
     fn log(&mut self, buf: &mut [u8]) -> usize {
         let room = buf.len();
-        self.ask(Op::Log(buf), 0).min(room)
+        self.poll(Poll::Log, Op::Log(buf), 0, |n| *n > 0).min(room)
     }
     fn sound(&mut self) -> Option<u8> {
-        self.ask(Op::Sound, None)
+        self.poll(Poll::Sound, Op::Sound, None, Option::is_some)
     }
     fn caps(&self) -> Option<bool> {
         self.ask(Op::Caps, None)
     }
     fn change(&mut self) -> Option<system::Change> {
-        self.ask(Op::Change, None)
+        self.poll(Poll::Change, Op::Change, None, Option::is_some)
     }
     fn system(&mut self, s: &system::System) -> Reply {
         self.ask(Op::System(s), Reply::Close)
@@ -166,25 +218,25 @@ impl Program for Guarded {
         self.ask(Op::Reopen(intent), false)
     }
     fn radio_ask(&mut self) -> Option<radio::Ask> {
-        self.ask(Op::RadioAsk, None)
+        self.poll(Poll::Radio, Op::RadioAsk, None, Option::is_some)
     }
     fn radio(&mut self, n: radio::Note, cx: &Ctx) -> Reply {
         self.ask(Op::Radio(n, cx), Reply::Close)
     }
     fn net_ask(&mut self) -> Option<NetAsk> {
-        self.ask(Op::NetAsk, None)
+        self.poll(Poll::Net, Op::NetAsk, None, Option::is_some)
     }
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         self.ask(Op::NetAnswer(ok, body, cx), Reply::Close)
     }
     fn map_ask(&self) -> Option<MapAsk> {
-        self.ask(Op::MapAsk, None)
+        self.poll(Poll::Map, Op::MapAsk, None, Option::is_some)
     }
     fn map_answer(&mut self, ask: MapAsk, map: Option<Pic>, cx: &Ctx) -> Reply {
         self.ask(Op::MapAnswer(ask, map, cx), Reply::Close)
     }
     fn card_ask(&mut self) -> Option<NetAsk> {
-        self.ask(Op::CardAsk, None)
+        self.poll(Poll::Card, Op::CardAsk, None, Option::is_some)
     }
     fn net_body(&mut self, at: usize, buf: &mut [u8], cx: &Ctx) -> usize {
         let room = buf.len();
@@ -203,6 +255,8 @@ impl GuardedDesk {
             p: RefCell::new(Side::Desk(h)),
             guard,
             dead: Cell::new(false),
+            face: Cell::new(None),
+            quiet: Cell::new([0; 2]),
         })
     }
 
@@ -251,7 +305,7 @@ impl Home for GuardedDesk {
         self.0.keyboard()
     }
     fn sky(&self) -> bool {
-        self.0.ask(Op::Sky, false)
+        self.0.face().sky
     }
     fn quick(&self) -> bool {
         self.0.quick()
@@ -270,10 +324,10 @@ impl Home for GuardedDesk {
         self.0.call(Op::Restore(kept), &mut Answer::new());
     }
     fn kept_changed(&mut self) -> bool {
-        self.0.ask(Op::KeptChanged, false)
+        self.0.poll(Poll::Kept, Op::KeptChanged, false, |k| *k)
     }
     fn press_opens(&self) -> Option<system::Place> {
-        self.0.ask(Op::PressOpens, None)
+        self.0.face().press_opens
     }
 }
 
@@ -329,18 +383,21 @@ mod tests {
     }
 
     std::thread_local! {
-        static ROOM: RefCell<crate::call::Room> = const { RefCell::new(crate::call::Room::new()) };
         static CRASHES: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The device's way: through a room of the app's own, the call perhaps
     /// lost after the app wrote there.
-    fn through_a_room(c: &mut Call<'_, '_, '_>) -> bool {
-        ROOM.with_borrow_mut(|r| {
-            c.through(r, &mut |c| {
-                answer(c);
-                !CRASHES.get()
-            })
+    fn through_a_room(c: &mut Call<'_, '_, '_, '_>) -> bool {
+        let mut m = Box::new_uninit();
+        let r = crate::call::Room::new_in(&mut m);
+        let own = crate::call::Own {
+            shapes: None,
+            records: true,
+        };
+        c.through(r, own, &mut |c, _, _| {
+            answer(c);
+            !CRASHES.get()
         })
     }
 
@@ -373,7 +430,7 @@ mod tests {
 
     /// A guard whose call "faults" (is abandoned before it runs) once
     /// [`fault_after`]'s count is used up.
-    fn faulting(c: &mut Call<'_, '_, '_>) -> bool {
+    fn faulting(c: &mut Call<'_, '_, '_, '_>) -> bool {
         let left = LEFT.with(|c| {
             let v = c.get();
             c.set(v.saturating_sub(1));
@@ -396,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_guarded_app_answers_as_itself_until_it_faults_then_never_runs_again() {
-        fault_after(2); // a sound, its softkeys; the next faults
+        fault_after(1); // a sound, its softkeys with it; the next faults
         let mut g = Guarded::new(leak(Counting(0)), faulting);
         assert!(!g.fault());
         assert_eq!(g.sound(), Some(1));
@@ -419,6 +476,132 @@ mod tests {
         assert!(g.fault());
         fault_after(u32::MAX);
         assert_eq!(g.sound(), None);
+    }
+
+    /// An app whose standing answers follow what it is told, counting how
+    /// often it is crossed into.
+    struct Standing(bool);
+
+    std::thread_local! {
+        static CROSSED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    impl Program for Standing {
+        fn title(&self) -> &'static str {
+            if self.0 { "Typing" } else { "Resting" }
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("L", if self.0 { "Done" } else { "Edit" })
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+        fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+            Reply::Nothing
+        }
+        fn reopen(&mut self, _intent: u8) -> bool {
+            self.0 = !self.0;
+            true
+        }
+        fn accent(&self) -> Option<Argb> {
+            self.0.then_some(0xFF12_3456)
+        }
+        fn over_wallpaper(&self) -> bool {
+            self.0
+        }
+        fn quick(&self) -> bool {
+            !self.0
+        }
+        fn shows_radios(&self) -> bool {
+            self.0
+        }
+        fn keyboard(&self) -> Option<Field> {
+            self.0.then_some(Field::Phone)
+        }
+        fn keyboard_next(&self) -> bool {
+            !self.0
+        }
+    }
+
+    /// What an app says of itself is the app's own word after every call,
+    /// and costs no crossing of its own but before the first.
+    #[test]
+    fn standing_answers_come_back_with_every_call_and_cost_none() {
+        fn counted(c: &mut Call<'_, '_, '_, '_>) -> bool {
+            CROSSED.with(|n| n.set(n.get() + 1));
+            through_a_room(c)
+        }
+        let all = |g: &dyn Program| {
+            let (a, b) = g.softkeys();
+            (
+                [g.title(), a, b],
+                g.accent(),
+                [
+                    g.over_wallpaper(),
+                    g.quick(),
+                    g.shows_radios(),
+                    g.keyboard_next(),
+                ],
+                g.keyboard(),
+            )
+        };
+        let mut g = Guarded::new(Box::leak(Box::new(Standing(false))), counted);
+        for k in 0..4u32 {
+            // the app itself, asked beside it
+            let twin = Standing(k % 2 == 1);
+            for _ in 0..3 {
+                assert_eq!(all(&g), all(&twin), "after {k} calls");
+            }
+            assert_eq!(CROSSED.get(), k + 1, "its first look, then its calls alone");
+            g.reopen(0);
+        }
+    }
+
+    /// An app with nothing to say is asked twice, then not again before its
+    /// next other call; one with several things to say gives them all.
+    #[test]
+    fn an_app_with_nothing_to_say_is_left_alone_until_something_happens() {
+        /// Sounds owed, and the changes a card question makes.
+        struct Owing(u8);
+        impl Program for Owing {
+            fn title(&self) -> &'static str {
+                "Owing"
+            }
+            fn softkeys(&self) -> (&'static str, &'static str) {
+                ("", "")
+            }
+            fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+            fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+                Reply::Nothing
+            }
+            fn sound(&mut self) -> Option<u8> {
+                self.0 = self.0.checked_sub(1)?;
+                Some(self.0)
+            }
+            fn reopen(&mut self, n: u8) -> bool {
+                self.0 = n;
+                true
+            }
+        }
+        std::thread_local! {
+            static N: Cell<u32> = const { Cell::new(0) };
+        }
+        fn counted(c: &mut Call<'_, '_, '_, '_>) -> bool {
+            N.with(|n| n.set(n.get() + 1));
+            through_a_room(c)
+        }
+        let mut g = Guarded::new(Box::leak(Box::new(Owing(0))), counted);
+        for _ in 0..50 {
+            assert!(g.sound().is_none() && g.card_ask().is_none() && g.map_ask().is_none());
+            assert_eq!(g.log(&mut [0; 8]), 0);
+        }
+        assert_eq!(N.get(), 8, "four questions, twice each");
+        // something happened: each thing it owes is given, in turn
+        assert!(g.reopen(3));
+        let owed: std::vec::Vec<_> = (0..50).filter_map(|_| g.sound()).collect();
+        assert_eq!(owed, [2, 1, 0]);
+        assert_eq!(N.get(), 8 + 1 + 3 + 2);
+        // and again later
+        assert!(g.reopen(1));
+        assert_eq!((g.sound(), g.sound()), (Some(0), None));
     }
 
     #[test]

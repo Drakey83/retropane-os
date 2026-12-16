@@ -25,7 +25,7 @@ use std::vec::Vec;
 const TODAY: i32 = 20_435;
 
 /// A context in the look `light`, as the shell lends a program one.
-fn ctx(light: bool) -> Ctx<'static> {
+fn ctx(light: bool) -> Ctx<'static, 'static> {
     let fonts: &'static rp_app::Fonts = Box::leak(Box::new(rp_app::Fonts {
         ui: &rp_today::fonts::UI,
         label: &rp_today::fonts::LABEL,

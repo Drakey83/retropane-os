@@ -328,5 +328,7 @@ pub fn allocate(order: usize) -> Option<usize> {
 
 mod app;
 mod game;
+mod rooms;
 pub use app::*;
 pub use game::*;
+pub use rooms::*;

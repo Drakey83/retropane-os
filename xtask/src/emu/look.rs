@@ -135,6 +135,25 @@ pub fn today_motion_replay(root: &Path) -> Result<(), String> {
             kept.display()
         ));
     }
+    // O5 P5: with memory for a few programs, the ones left longest ago were
+    // put away whole and came back where they were
+    let of = |what: &str| {
+        log.lines()
+            .filter(|l| l.contains("room: ") && l.contains(what))
+            .count()
+    };
+    let (away, back, lost) = (
+        of(" put away in "),
+        of(" brought back in ") - of(" not brought back in "),
+        of(" not brought back in "),
+    );
+    eprintln!("    today motion: {away} programs put away, {back} brought back, {lost} lost");
+    if away == 0 || back == 0 || lost > 0 {
+        return Err(format!(
+            "today motion: programs' memory didn't go and come back (kept in {})",
+            kept.display()
+        ));
+    }
     eprintln!("    today motion OK (log {})", kept.display());
     Ok(())
 }

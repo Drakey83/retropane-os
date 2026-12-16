@@ -103,6 +103,148 @@ macro_rules! app_entry {
 /// (the second word of `_start`).
 pub const SERVE: u32 = 4;
 
+/// A value every call of an app shares, made the first time it is asked
+/// for: in the app's own `.bss`, as [`AppSlot`].
+pub struct AppOnce<T> {
+    value: UnsafeCell<Option<T>>,
+}
+
+// SAFETY: an app program runs on one thread (as `AppSlot`), so the cell is
+// never reached from two.
+unsafe impl<T> Sync for AppOnce<T> {}
+
+impl<T> AppOnce<T> {
+    /// Not made yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            value: UnsafeCell::new(None),
+        }
+    }
+
+    /// The value, made by `make` the first time.
+    pub fn get(&'static self, make: impl FnOnce() -> T) -> &'static T {
+        // SAFETY: shared references only, but for `fill`'s one write, made
+        // while the value is `None`: no reference into it exists.
+        if unsafe { (*self.value.get()).is_none() } {
+            self.fill(make);
+        }
+        // SAFETY: filled above and never changed again.
+        unsafe { (*self.value.get()).as_ref() }.unwrap_or_else(|| {
+            loop {
+                core::hint::spin_loop();
+            }
+        })
+    }
+
+    /// The value made and put in its place. A frame of its own, gone before
+    /// the caller goes on: in an app's entry it took Contacts' past the
+    /// stack rule.
+    #[inline(never)]
+    fn fill(&'static self, make: impl FnOnce() -> T) {
+        let v = make();
+        // SAFETY: as `get` (`make` could have filled it: then kept).
+        unsafe {
+            if (*self.value.get()).is_none() {
+                *self.value.get() = Some(v);
+            }
+        }
+    }
+}
+
+impl<T> Default for AppOnce<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// [`super::SYS_APP`]: a picture of its own asked for (one more: of a slot
+/// that size exactly), `r1` nothing, `r2` its width and height; its key.
+pub const PIC_ALLOC: u32 = 0;
+/// A picture given back: `r1` its key.
+pub const PIC_FREE: u32 = 2;
+/// A picture to be changed again: `r1` its key; the new one.
+pub const PIC_RENEW: u32 = 3;
+/// A picture's pixels opened to be written: `r1` its key, `r2` its size;
+/// where they lie.
+pub const PIC_WRITE: u32 = 4;
+/// The same to be read.
+pub const PIC_READ: u32 = 5;
+/// The pixels closed: `r1` the key.
+pub const PIC_SHUT: u32 = 6;
+/// Settings kept: `r1` their name's address, `r2` the values', `r3` the
+/// two's lengths; 1 when there were some, copied there.
+pub const KEPT_LOAD: u32 = 7;
+/// Settings to keep, as [`KEPT_LOAD`]; 1 when they were.
+pub const KEPT_SAVE: u32 = 8;
+
+/// A request about a picture ([`PIC_ALLOC`] and on); `u32::MAX` refused.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn picture(op: u32, key: u32, w: u16, h: u16) -> u32 {
+    super::arch::syscall(
+        super::SYS_APP,
+        op,
+        key,
+        u32::from(w) | u32::from(h) << 16,
+        0,
+    )
+}
+
+/// `f` with the pixels of picture `key`, its own and not yet shown, to
+/// write; `false`: refused, `f` not called.
+#[cfg(target_os = "none")]
+pub fn pixels(key: u32, w: u16, h: u16, f: &mut dyn FnMut(&mut [u32])) -> bool {
+    let at = picture(PIC_WRITE, key, w, h);
+    if at == u32::MAX {
+        return false;
+    }
+    // SAFETY: the shell opened `w` x `h` words there to this app alone,
+    // until the request below closes them, and refuses a picture already
+    // open; they are whole words on a page.
+    f(unsafe {
+        core::slice::from_raw_parts_mut(at as usize as *mut u32, usize::from(w) * usize::from(h))
+    });
+    let _ = picture(PIC_SHUT, key, w, h);
+    true
+}
+
+/// [`pixels`] to read.
+#[cfg(target_os = "none")]
+pub fn pixels_read(key: u32, w: u16, h: u16, f: &mut dyn FnMut(&[u32])) -> bool {
+    let at = picture(PIC_READ, key, w, h);
+    if at == u32::MAX {
+        return false;
+    }
+    // SAFETY: as `pixels`, to read.
+    f(unsafe {
+        core::slice::from_raw_parts(at as usize as *const u32, usize::from(w) * usize::from(h))
+    });
+    let _ = picture(PIC_SHUT, key, w, h);
+    true
+}
+
+/// The settings kept under `name`, into `vals`; whether there were some.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn kept_load(name: &[u8], vals: &mut [u8]) -> bool {
+    let lens = name.len() as u32 & 0xFFFF | (vals.len() as u32) << 16;
+    let (n, v) = (
+        name.as_ptr().addr() as u32,
+        vals.as_mut_ptr().expose_provenance() as u32,
+    );
+    super::arch::syscall(super::SYS_APP, KEPT_LOAD, n, v, lens) == 1
+}
+
+/// `vals` kept under `name`; whether they were.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn kept_save(name: &[u8], vals: &[u8]) -> bool {
+    let lens = name.len() as u32 & 0xFFFF | (vals.len() as u32) << 16;
+    let (n, v) = (name.as_ptr().addr() as u32, vals.as_ptr().addr() as u32);
+    super::arch::syscall(super::SYS_APP, KEPT_SAVE, n, v, lens) == 1
+}
+
 #[cfg(all(target_os = "none", feature = "app"))]
 core::arch::global_asm!(
     r#"

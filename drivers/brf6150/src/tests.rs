@@ -417,3 +417,101 @@ fn a_packet_half_read_is_partial_until_whole_and_a_sleep_byte_never_is() {
     assert_eq!(f.push(h4::ACL), Ok(None));
     assert!(f.partial());
 }
+
+/// A radio that answers 4 ms after each command, on a clock of its own,
+/// and fails the test if anyone makes it wait.
+#[derive(Default)]
+struct Slow {
+    radio: Radio,
+    now: u32,
+    due: u32,
+    /// The first command after the speed change lost to a Hardware Error.
+    lose: bool,
+}
+
+impl Port for Slow {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.due = self.now + 4;
+        if self.lose && !self.radio.baud.is_empty() {
+            self.lose = false;
+            self.radio.sent.push(bytes.to_vec());
+            self.radio
+                .out
+                .push_back(vec![h4::EVENT, hci::EV_HARDWARE_ERROR, 1, 0]);
+            return Ok(());
+        }
+        self.radio.send(bytes)
+    }
+
+    fn packet(&mut self, out: &mut [u8], ms: u32) -> Result<usize, Error> {
+        assert_eq!(ms, 0, "a stepped run never waits in the port");
+        if self.now < self.due {
+            return Err(Error::Port);
+        }
+        self.radio.packet(out, ms)
+    }
+
+    fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
+        self.radio.serial(baud, flow)
+    }
+
+    fn delay(&mut self, ms: u32) {
+        assert_eq!(ms, 0, "a stepped run never waits in the port");
+    }
+}
+
+/// The script stepped a millisecond at a time: what it came to, and when.
+fn stepped(file: &[u8], port: &mut Slow) -> (Result<u32, Error>, u32) {
+    let s = Script::parse(file).unwrap();
+    let mut r = Run::default();
+    // (from a clock about to wrap)
+    let base = u32::MAX - 20;
+    loop {
+        let now = base.wrapping_add(port.now);
+        match r.step(&s, port, Some(now)) {
+            Ok(Went::On) => {}
+            Ok(Went::Waiting) => port.now += 1,
+            Ok(Went::Done(n)) => return (Ok(n), port.now),
+            Err(e) => return (Err(e), port.now),
+        }
+        assert!(port.now < 20_000, "never ends");
+    }
+}
+
+#[test]
+fn a_stepped_script_sends_the_same_and_holds_nobody() {
+    let f = sample();
+    let mut whole = Radio::default();
+    run(&Script::parse(&f).unwrap(), &mut whole).unwrap();
+    let mut port = Slow::default();
+    let (n, took) = stepped(&f, &mut port);
+    assert_eq!(n, Ok(3));
+    assert_eq!(port.radio.sent, whole.sent);
+    assert_eq!(port.radio.baud, whole.baud);
+    // three answers of 4 ms, the settling's pause and quiet, the delay
+    assert_eq!(took, 3 * 4 + 2 * SETTLE_MS + 10);
+}
+
+#[test]
+fn a_stepped_script_sends_a_lost_command_again_and_gives_up_in_time() {
+    let f = sample();
+    let mut port = Slow {
+        lose: true,
+        ..Slow::default()
+    };
+    assert_eq!(stepped(&f, &mut port).0, Ok(3));
+    assert_eq!(port.radio.sent.len(), 4);
+    assert_eq!(port.radio.sent[1], port.radio.sent[2]);
+    let mut quiet = Slow::default();
+    quiet.radio.silent = true;
+    let (r, took) = stepped(&f, &mut quiet);
+    assert_eq!(
+        r,
+        Err(Error::Answer {
+            opcode: 0xFF36,
+            event: 0,
+            status: 0
+        })
+    );
+    assert_eq!(took, 5000, "the script's own wait, whole");
+}

@@ -25,15 +25,15 @@ use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
 /// The card and the first sector of its partition (the loop's `CARD`).
 pub type Slot = Option<(crate::image::Card, u32)>;
 
-/// A program's file read ahead on a press (M3b): the slot it's read
+/// A program's file read ahead on a press (M3b): the buffer it's read
 /// into, lent with the card for the sleep, and how far it has come.
 pub struct Ahead {
-    /// The program slot.
+    /// The file buffer.
     pub buf: &'static mut [u8],
     /// The read.
     pub read: rp_today::program::PackRead,
-    /// Which program's slot it is (the loop's to put back).
-    pub slot: usize,
+    /// Which program's file it is.
+    pub program: usize,
 }
 
 /// Storage's job: one piece of work done with the card (a bounded read)
@@ -221,7 +221,9 @@ extern "C" fn worker(_: usize) -> ! {
                 break;
             }
             let t0 = rt::ticks();
-            let left = until.wrapping_sub(rt::ticks());
+            // (never below none: the loop due already read as 22 minutes of
+            // sleep left, and a piece was sized to it, card log 0131)
+            let left = (until.wrapping_sub(t0) as i32).max(0) as u32;
             PIECE.with(|p| *p = (0, left, est));
             let more = LENT
                 .with(|l| match l.as_mut() {

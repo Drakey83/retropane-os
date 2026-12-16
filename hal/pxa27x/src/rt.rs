@@ -3062,6 +3062,19 @@ extern "C" fn guard_trampoline(context: *mut u8) {
     f();
 }
 
+/// The image's own code and constants, whole pages: from its start to where
+/// what changes starts (`__data_start`, boot/link.x).
+#[must_use]
+pub fn code_and_constants() -> core::ops::Range<usize> {
+    unsafe extern "C" {
+        static _start: u8;
+        static __data_start: u8;
+    }
+    // (their addresses only, nothing read)
+    let (from, to) = (&raw const _start, &raw const __data_start);
+    from.addr()..to.addr() / 4096 * 4096
+}
+
 /// Runs `f` so that a fault inside it (a data or prefetch abort, an
 /// undefined instruction, in SVC mode) returns `false` here instead of
 /// ending the image (R694; the owner, 2026-12-11: "make it restart instead
