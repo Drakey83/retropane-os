@@ -117,8 +117,20 @@ type EachFile<'f> = dyn FnMut(usize, &str, &[u8], u64) + 'f;
 #[optimize(size)]
 #[inline(never)]
 fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_>) {
+    each_to(vol, kind, usize::MAX, f);
+}
+
+/// [`each`], no folder opened once file `last` has been given (R801: a song
+/// was looked for through every album on the card, the ones after its own
+/// too, while its record slid out of its sleeve).
+#[optimize(size)]
+#[inline(never)]
+fn each_to<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], last: usize, f: &mut EachFile<'_>) {
     let mut n = 0;
     let mut files = |vol: &mut AnyVolume<D>, dir: &str, n: &mut usize| {
+        if *n > last {
+            return;
+        }
         walk(vol, dir, &mut |name, size, is_dir| {
             if !is_dir && *n < LIST_MAX && name.len() <= NAME_MAX && is_kind(name, kind) {
                 f(*n, dir, name, size);
@@ -137,6 +149,9 @@ fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_
         return;
     }
     files(vol, MUSIC, &mut n);
+    if n > last {
+        return;
+    }
     // the album folders' names first (the walk can't nest), then each
     let mut albums = [([0u8; NAME_MAX], 0usize); ALBUMS_MAX];
     let mut k = 0;
@@ -303,7 +318,7 @@ fn find<D: BlockDevice>(
     path: &mut [u8; PATH],
 ) -> Option<(usize, u64)> {
     let mut found = None;
-    each(vol, kind, &mut |k, dir, name, size| {
+    each_to(vol, kind, n, &mut |k, dir, name, size| {
         if k == n {
             let mut p = 0;
             if !dir.is_empty() {
@@ -2061,32 +2076,26 @@ fn kept_cover<D: BlockDevice>(
 #[optimize(size)]
 #[inline(never)]
 pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, &'static str> {
-    let mut s = song_words(&mut *card, start, n)?;
+    let file = open(&mut *card, start, b"mus", n)?;
+    let mut s = song_words(&mut *card, start, file);
     find_cover(card, start, &mut s)?;
     Ok(s)
 }
 
-/// [`song`]'s first half: the file and its words, no cover looked for yet.
-///
-/// # Errors
-/// The card not readable, or no such song.
+/// [`song`]'s first half, of a file already found (the player's own, for the
+/// song it plays): its words, no cover looked for yet.
 #[optimize(size)]
 #[inline(never)]
-pub fn song_words<D: BlockDevice>(
-    card: &mut D,
-    start: u32,
-    n: usize,
-) -> Result<Song, &'static str> {
-    let file = open(&mut *card, start, b"mus", n)?;
+pub fn song_words<D: BlockDevice>(card: &mut D, start: u32, file: Opened) -> Song {
     let tags = tags_of(file.size, &mut |at, out| {
         part(&mut *card, start, &file, at, out).unwrap_or(0)
     });
-    Ok(Song {
+    Song {
         file,
         key: cover_key(&tags, &file),
         tags,
         pic: None,
-    })
+    }
 }
 
 /// [`song`]'s second half: where its cover lies, in its own file, kept for
@@ -2729,6 +2738,48 @@ mod tests {
             space(&mut c, start, &mut s, false, &mut [0u8; 4]),
             Err("no room")
         );
+    }
+
+    /// R801: a song is looked for no further than its own folder: the albums
+    /// after it are never opened.
+    #[test]
+    fn a_song_s_search_ends_in_its_own_folder() {
+        struct Reads<'a>(&'a mut Card, u32);
+        impl BlockDevice for Reads<'_> {
+            fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.1 += 1;
+                self.0.read_blocks(lba, buf)
+            }
+            fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+                self.0.write_blocks(lba, buf)
+            }
+        }
+        let (mut card, start) = card_of(&[("NOTE.TXT", b"x")]);
+        let (mut scratch, mut piece) = (vec![0u8; SCRATCH], vec![0u8; 2048]);
+        for k in 0..12 {
+            put_as(
+                &mut card,
+                start,
+                &std::format!("Music/Album {k:02}"),
+                std::format!("SONG{k:02}.MP3").as_bytes(),
+                4,
+                &mut scratch,
+                &mut piece,
+                &mut |_, out| {
+                    out.fill(b'x');
+                    out.len()
+                },
+            )
+            .unwrap();
+        }
+        let mut cost = |n: usize| {
+            let mut c = Reads(&mut card, 0);
+            let f = open(&mut c, start, b"mus", n).unwrap();
+            assert_eq!(f.name(), std::format!("SONG{n:02}.MP3").as_bytes());
+            c.1
+        };
+        let (first, last) = (cost(0), cost(11));
+        assert!(first + 11 <= last, "{first} reads, {last} for the last");
     }
 
     fn card_of(files: &[(&str, &[u8])]) -> (Card, u32) {

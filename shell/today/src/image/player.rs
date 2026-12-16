@@ -372,7 +372,14 @@ pub(super) fn song_of<'m>(
     if info.as_ref().is_none_or(|(have, _)| *have != k) {
         rp_hal_x51v::cardsink::settle_sd();
         let t0 = rt::ticks();
-        let mut song = rp_today::cardfiles::song_words(&mut *card, at, n)?;
+        // the song playing is found already: the player's own file
+        let playing =
+            sound::with(|p| p.music.as_ref()?.song).filter(|s| s.1 == k && s.0.size != u64::MAX);
+        let file = match playing {
+            Some((f, _)) => f,
+            None => rp_today::cardfiles::open(&mut *card, at, b"mus", n)?,
+        };
+        let mut song = rp_today::cardfiles::song_words(&mut *card, at, file);
         let t1 = rt::ticks();
         rp_today::cardfiles::find_cover(&mut *card, at, &mut song)?;
         let _ = writeln!(
