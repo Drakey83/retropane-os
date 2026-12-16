@@ -132,6 +132,9 @@ fn dpad_reaches_menu(name: &str, cx: &Ctx) -> bool {
     let replay = |keys: &[Key]| {
         let p = open(name);
         state(p, cx);
+        if name == "Music" {
+            music_band(p, cx);
+        }
         for &k in keys {
             p.event(Event::Key(k), cx);
             state(p, cx);
@@ -154,7 +157,7 @@ fn dpad_reaches_menu(name: &str, cx: &Ctx) -> bool {
     }
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([Vec::new()]);
-    seen.insert(state(open(name), cx));
+    seen.insert(state(replay(&[]), cx));
     while let Some(keys) = queue.pop_front() {
         let p = replay(&keys);
         p.event(Event::Key(Key::Enter), cx);
@@ -225,6 +228,18 @@ fn tap(p: &mut dyn Program, cx: &Ctx, r: rp_draw::Rect) {
     p.event(Event::PenUp { x, y }, cx);
 }
 
+/// Music taken from a page with no band to one with it, by its menu: Open
+/// URL.
+fn music_band(p: &mut dyn Program, cx: &Ctx) {
+    frame(p, cx);
+    p.event(Event::Key(Key::SoftRight), cx);
+    let (texts, _) = frame(p, cx);
+    let row = texts.iter().find(|t| t.0 == "Open URL");
+    let (_, x, y) = row.expect("Music's menu has Open URL");
+    tap(p, cx, rp_draw::Rect::new(*x, *y - 4, 4, 4));
+    frame(p, cx);
+}
+
 /// Whether the app's menu is up: the kit's tail rows drawn, Settings above
 /// About.
 fn menu_up(texts: &[(String, u16, u16)]) -> bool {
@@ -253,13 +268,25 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
                     "{name} ({look}): no tint for the shared background (F3)"
                 ));
             }
-            // Music opens on Now Playing, which has the whole page (R805,
-            // the owner's pick N1: no band, so no title or three-dot key
-            // there): the band's rules are read on its Songs
+            // Music's Now Playing and library tabs have no band (the
+            // owner's picks N1, R805, and B, R813): there the right softkey
+            // must bring the menu up, and the band's rules are read on a
+            // page opened from it
             if name == "Music" {
-                // (drawn once: its tabs are targets only then)
-                frame(p, &cx);
-                tap(p, &cx, rp_app::kit::foot_tab(5, 1));
+                for page in ["Now Playing", "Songs"] {
+                    if page == "Songs" {
+                        tap(p, &cx, rp_app_music::library::tab_rect(1));
+                    }
+                    let (texts, _) = frame(p, &cx);
+                    p.event(Event::Key(Key::SoftRight), &cx);
+                    if menu_up(&texts) || !menu_up(&frame(p, &cx).0) {
+                        problems.push(format!(
+                            "{name} ({look}): its right softkey opens no menu on {page} (F5)"
+                        ));
+                    }
+                    p.event(Event::Key(Key::SoftLeft), &cx);
+                }
+                music_band(p, &cx);
             }
             let (texts, reach) = frame(p, &cx);
             let band = band_title(p, &cx);

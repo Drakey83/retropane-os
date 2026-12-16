@@ -53,6 +53,17 @@ impl<H: Host> View<'_, H> {
             });
         }
         if self.m.typing_url {
+            // anything else on the page touched, or an arrow: the keyboard
+            // goes, the address stays, and the page has the event (the
+            // three dots and the kept stations did nothing while it was up)
+            if matches!(
+                e,
+                Event::PenDown { .. }
+                    | Event::Key(Key::Up | Key::Down | Key::Left | Key::Right | Key::SoftRight)
+            ) {
+                self.m.typing_url = false;
+                return None;
+            }
             return Some(match e {
                 Event::Char(c) if c.is_ascii_graphic() => {
                     let mut t = [0u8; 200];

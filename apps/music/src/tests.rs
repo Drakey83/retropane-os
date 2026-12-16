@@ -314,6 +314,30 @@ fn music_app(cx: &Ctx) -> Box<MusicApp> {
 }
 
 #[test]
+fn a_touch_or_an_arrow_while_an_address_is_typed_puts_the_keyboard_away_and_acts() {
+    let cx = ctx(0);
+    let typing = || {
+        let mut p = music_app(&cx);
+        p.view().show_music_open_url(&[b"http://a.b/c"]);
+        p.lib.m.typing_url = true;
+        p.event(Event::Char(b'h'), &cx);
+        draw(&mut p);
+        p
+    };
+    let mut p = typing();
+    tap(&mut p, rp_app::menu::MORE.x + 20, rp_app::menu::MORE.y + 20);
+    assert!(p.lib.m.menu.is_open() && !p.lib.m.typing_url);
+    assert_eq!(p.lib.m.url.get(), b"h", "the address stays");
+    let mut p = typing();
+    key(&mut p, Key::Up);
+    assert!(!p.lib.m.typing_url);
+    key(&mut p, Key::Up);
+    key(&mut p, Key::Up);
+    key(&mut p, Key::Enter);
+    assert!(p.lib.m.menu.is_open(), "the D-pad to the three dots");
+}
+
+#[test]
 fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     let cx = ctx(0);
     let mut p = music_app(&cx);

@@ -219,9 +219,10 @@ impl<H: Host> View<'_, H> {
                 pic,
             }),
             _ => {
-                f.push(Cmd::Fill {
+                // (laid over the dock's glass, never a fill: R755)
+                f.push(Cmd::Tint {
                     r: small,
-                    color: if live { SLEEVE } else { 0xFF14_181E },
+                    color: kit::keep(if live { SLEEVE } else { 0xFF14_181E }),
                 });
                 f.push(Cmd::Tint {
                     r: Rect::new(small.x, small.y, small.w, small.h / 2),
