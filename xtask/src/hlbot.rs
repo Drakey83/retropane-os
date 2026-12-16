@@ -216,7 +216,8 @@ fn stall_limit() -> std::time::Duration {
     )
 }
 
-/// How long the run may go without entering a map it hasn't entered yet
+/// How long the run may go without new ground ([`ground`]: a map it hasn't
+/// entered, or a route point further than it had come on one)
 /// (`RP_HLBOT_PROGRESS_S`, default 30 minutes of real time: the slowest
 /// map so far took 13 at low priority). A bot that goes round writes all
 /// the while, so the log's growth alone never ends it: the run of
@@ -242,6 +243,34 @@ fn maps_entered(bot: &str) -> usize {
     seen.len()
 }
 
+/// How far the run has come: the different maps entered, and on each map
+/// the furthest route point the bot named. It only grows on ground the run
+/// hasn't covered, so a bot going round two maps stands still by it while
+/// one working up a long map doesn't (R799: c4a1e's tower took the run's
+/// 30 minutes at 12 s of play a minute, at its last point when it was
+/// ended for "no new map").
+fn ground(bot: &str) -> usize {
+    let mut best: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for l in bot.lines() {
+        let Some(l) = l.split("rp-bot: ").nth(1) else {
+            continue;
+        };
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let Some(map) = w.windows(2).find(|p| p[0] == "on").map(|p| p[1]) else {
+            continue;
+        };
+        let point = w
+            .windows(3)
+            .find(|p| p[0] == "point" && p[2] == "of")
+            .and_then(|p| p[1].parse().ok());
+        if let Some(n) = point {
+            let b = best.entry(map.trim_end_matches(':')).or_default();
+            *b = (*b).max(n);
+        }
+    }
+    maps_entered(bot) + best.values().sum::<usize>()
+}
+
 /// How the run ended, from the bot's lines, plainly.
 fn ending(bot: &str) -> String {
     let said = |w: &str| bot.lines().rev().find(|l| l.contains(w));
@@ -257,7 +286,7 @@ fn ending(bot: &str) -> String {
 }
 
 /// Ends the process when the engine's log (`live`) hasn't grown for
-/// `limit`, or no map new to the run has been entered for `progress`, its
+/// `limit`, or the run has covered no new ground for `progress`, its
 /// bot lines copied to `named` as it grows (a stuck engine or bot never
 /// hands the play back; one going round writes all the while).
 fn watch_live(
@@ -278,13 +307,13 @@ fn watch_live(
         }
     };
     let (mut seen, mut since) = (size(live), std::time::Instant::now());
-    let (mut maps, mut new_at) = (0, std::time::Instant::now());
+    let (mut far, mut new_at) = (0, std::time::Instant::now());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let now = size(live);
-        let m = std::fs::read_to_string(live).map_or(maps, |t| maps_entered(&t));
-        if m > maps {
-            (maps, new_at) = (m, std::time::Instant::now());
+        let m = std::fs::read_to_string(live).map_or(far, |t| ground(&t));
+        if m > far {
+            (far, new_at) = (m, std::time::Instant::now());
         } else if new_at.elapsed() >= progress {
             copy();
             let last = std::fs::read_to_string(live)
@@ -297,7 +326,7 @@ fn watch_live(
                 })
                 .unwrap_or_default();
             eprintln!(
-                "    hl-bot: no new map for {} s ({maps} different so far; the bot's last place: {last}): going round; the run ends, its lines in {}",
+                "    hl-bot: no new map or route point for {} s (the bot's last place: {last}): going round; the run ends, its lines in {}",
                 progress.as_secs(),
                 live.display()
             );
@@ -336,6 +365,18 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_map_is_progress_and_going_round_is_not() {
+        // R799: the run on c4a1e, ended at its last point for no new map
+        let a = "rp-bot: c4a1e entered from c4a1d\nrp-bot: on c4a1e 330 s in, point 197 of 206, at (1 2 3), 14 assists\n";
+        let b = format!("{a}rp-bot: assist 17 on c4a1e: put 3136 units on, at point 206 of 206 (1 2 3)\n");
+        use super::ground;
+        assert!(ground(&b) > ground(a));
+        // the same two maps again, no further on either
+        let round = "rp-bot: c4a3 entered from c5a1\nrp-bot: on c4a3 30 s in, point 9 of 80, at (1 2 3), 0 assists\nrp-bot: c5a1 entered from c4a3\nrp-bot: on c5a1 30 s in, point 2 of 2, at (1 2 3), 0 assists\n";
+        assert_eq!(ground(&round.repeat(5)), ground(round));
+    }
+
     #[test]
     fn going_round_two_maps_is_no_new_map_and_the_end_is_a_pass() {
         // the 2026-12-15 run's lines: c4a3 and c5a1 again and again
