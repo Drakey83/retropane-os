@@ -34,6 +34,8 @@ use rp_draw::Image;
 use crate::app_mockups::Mock;
 use crate::classic_mockups::{Bars, bars, icon};
 
+mod redesign;
+
 const W: u16 = 480;
 const MARGIN: u16 = 16;
 const WIDE: u16 = W - 2 * MARGIN;
@@ -2103,7 +2105,7 @@ pub fn mocks() -> Vec<Mock> {
             w2_small,
         ),
     ];
-    let mut all = Vec::new();
+    let mut all = redesign::mocks();
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),
