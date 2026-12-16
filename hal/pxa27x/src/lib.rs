@@ -12,6 +12,7 @@ use core::ptr::NonNull;
 
 use rp_hal_api::{RegisterBus, RegisterBus8, RegisterBus16};
 
+pub mod atomics;
 pub mod backtrace;
 pub mod buscheck;
 pub mod clocks;

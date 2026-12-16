@@ -294,3 +294,118 @@ fn a_chain_under_a_root_the_client_does_not_trust_is_refused() {
     assert!(get(client(&dir.join("rsa.pem")), port).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[derive(Debug)]
+struct Clock(u64);
+
+impl rustls::time_provider::TimeProvider for Clock {
+    fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+        Some(rustls::pki_types::UnixTime::since_unix_epoch(
+            Duration::from_secs(self.0),
+        ))
+    }
+}
+
+/// The device's connection ([`rp_tls::client`]) over a socket, its bytes
+/// moved at most `step` at a time: the page.
+fn get_unbuffered(
+    root: &[u8],
+    host: &str,
+    at: u64,
+    port: u16,
+    step: usize,
+) -> Result<Vec<u8>, rp_tls::client::Fault> {
+    use rp_tls::client::{Bufs, Client, config};
+    let c = config(random(), Arc::new(Clock(at)), &[root]).unwrap();
+    let mut b = Box::new(Bufs::new());
+    let mut t = Client::new(c, host, &mut b)?;
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (mut asked, mut out, mut part) = (false, Vec::new(), vec![0u8; 700]);
+    loop {
+        let n = t.to_send().len().min(step);
+        if n > 0 {
+            sock.write_all(&t.to_send()[..n]).unwrap();
+            t.sent(n);
+            continue;
+        }
+        if t.up() && !asked {
+            asked = t.write(b"GET / HTTP/1.0\r\n\r\n")?;
+            continue;
+        }
+        let n = t.read(&mut part)?;
+        out.extend_from_slice(&part[..n]);
+        if n > 0 {
+            continue;
+        }
+        if t.closed() {
+            return Ok(out);
+        }
+        let room = t.room();
+        let k = room.len().min(step);
+        assert!(k > 0, "a full buffer and nothing to read");
+        let got = sock.read(&mut room[..k]).unwrap_or(0);
+        if got == 0 {
+            return Ok(out);
+        }
+        t.received(got)?;
+    }
+}
+
+fn now() -> u64 {
+    (nanos() / 1_000_000_000) as u64
+}
+
+fn der(pem: &Path) -> Vec<u8> {
+    CertificateDer::from_pem_file(pem).unwrap().to_vec()
+}
+
+#[test]
+fn the_devices_connection_gets_the_same_page_whatever_the_pieces() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for kind in ["ec", "rsa"] {
+        let (_s, port) = server(&dir, kind);
+        for step in [1, 7, 536, 1460, 20_000] {
+            let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+            let page = String::from_utf8_lossy(&page);
+            assert!(page.starts_with("HTTP/1.0 200 ok"), "{kind} {step}");
+            assert!(page.trim_end().ends_with("</HTML>"), "{kind} {step}: whole");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_devices_connection_refuses_another_name_signer_or_date() {
+    use rp_tls::client::{Fault, ROOTS};
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    let (_s, port) = server(&dir, "ec");
+    let get = |root: &[u8], host, at| get_unbuffered(root, host, at, port, 1460);
+    assert!(get(&ca, "localhost", now()).is_ok());
+    assert_eq!(get(&ca, "example.org", now()), Err(Fault::Untrusted));
+    assert_eq!(get(ROOTS[0], "localhost", now()), Err(Fault::Untrusted));
+    let ten_years = 10 * 365 * 86_400;
+    assert_eq!(
+        get(&ca, "localhost", now() + ten_years),
+        Err(Fault::Untrusted)
+    );
+    assert_eq!(get(&ca, "localhost", 0), Err(Fault::Untrusted));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_roots_are_lets_encrypts_own() {
+    let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let [x1, x2] = rp_tls::client::ROOTS.map(|r| hex(rp_crypto::Sha256::digest(r)));
+    assert_eq!(
+        x1,
+        "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+    );
+    assert_eq!(
+        x2,
+        "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470"
+    );
+}

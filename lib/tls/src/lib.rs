@@ -12,6 +12,8 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod client;
+
 use alloc::boxed::Box;
 use rp_crypto::{HmacSha256, Sha256, aead, ecdsa, rsa, x25519};
 use rustls::crypto::cipher::{

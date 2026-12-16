@@ -1,0 +1,257 @@
+//! A TLS 1.3 client connection with no I/O of its own: bytes from the
+//! network go in, plain bytes come out, and the other way round.
+//!
+//! What others do: rustls's usual `ClientConnection` (and OpenSSL's) keeps
+//! growing buffers of its own and copies each record in, out and out again.
+//! Ours runs rustls's unbuffered side over three fixed arrays: what is held
+//! is bounded whatever a server sends, and nothing grows with a stream.
+
+use alloc::string::ToString;
+use alloc::sync::Arc;
+
+use rustls::client::UnbufferedClientConnection;
+use rustls::crypto::SecureRandom;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::time_provider::TimeProvider;
+use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
+use rustls::{ClientConfig, RootCertStore};
+
+/// The largest record on the wire (RFC 8446 5.2: 2^14 + 256, its head).
+pub const RECORD: usize = 16_384 + 256 + 5;
+/// Our own records waiting to go out (the hello, the finish, a request).
+pub const OUT: usize = 2_048;
+
+/// Let's Encrypt's two roots (<https://letsencrypt.org/certificates/>), who
+/// sign every Tailscale address: the hub is all this connects to, so no
+/// other authority can vouch for it. SHA-256 held by a test.
+pub const ROOTS: [&[u8]; 2] = [
+    include_bytes!("roots/isrg-x1.der"),
+    include_bytes!("roots/isrg-x2.der"),
+];
+
+/// Why a connection ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// The server couldn't prove its name (its certificate, its signer or
+    /// its dates; the dates need the clock right).
+    Untrusted,
+    /// Anything else: a bad record, no suite in common, no room.
+    Broken,
+}
+
+/// The settings every connection shares, trusting `roots`; `None` if none
+/// of them reads as a certificate.
+#[must_use]
+pub fn config(
+    random: &'static dyn SecureRandom,
+    clock: Arc<dyn TimeProvider>,
+    roots: &[&[u8]],
+) -> Option<Arc<ClientConfig>> {
+    let mut store = RootCertStore::empty();
+    for r in roots {
+        store.add(CertificateDer::from(*r)).ok()?;
+    }
+    let mut c = ClientConfig::builder_with_details(Arc::new(crate::provider(random)), clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .ok()?
+        .with_root_certificates(store)
+        .with_no_client_auth();
+    // one hub, asked now and then: no session kept between
+    c.resumption = rustls::client::Resumption::disabled();
+    Some(Arc::new(c))
+}
+
+/// A connection's arrays.
+pub struct Bufs {
+    rx: [u8; RECORD],
+    plain: [u8; RECORD],
+    tx: [u8; OUT],
+}
+
+impl Bufs {
+    /// Empty ones.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            rx: [0; RECORD],
+            plain: [0; RECORD],
+            tx: [0; OUT],
+        }
+    }
+}
+
+impl Default for Bufs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// One connection.
+pub struct Client<'b> {
+    conn: UnbufferedClientConnection,
+    b: &'b mut Bufs,
+    /// Bytes received and held.
+    rx_n: usize,
+    /// Decrypted, not given out yet: `[plain.0..plain.1)`.
+    plain: (usize, usize),
+    /// Bytes to send: `[tx_at..tx_n)`.
+    tx_at: usize,
+    tx_n: usize,
+    up: bool,
+    closed: bool,
+}
+
+impl<'b> Client<'b> {
+    /// A connection to `host` (a DNS name or an address), its hello ready
+    /// to send.
+    ///
+    /// # Errors
+    /// `host` can't be a server's name, or no room.
+    pub fn new(config: Arc<ClientConfig>, host: &str, b: &'b mut Bufs) -> Result<Self, Fault> {
+        let name = ServerName::try_from(host.to_string()).map_err(|_| Fault::Broken)?;
+        let conn = UnbufferedClientConnection::new(config, name).map_err(|_| Fault::Broken)?;
+        let mut c = Self {
+            conn,
+            b,
+            rx_n: 0,
+            plain: (0, 0),
+            tx_at: 0,
+            tx_n: 0,
+            up: false,
+            closed: false,
+        };
+        c.run(None)?;
+        Ok(c)
+    }
+
+    /// Whether the server has proved itself and a request may go.
+    #[must_use]
+    pub const fn up(&self) -> bool {
+        self.up
+    }
+
+    /// Whether the server said it was done (all it sent may still be read).
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Room for received bytes: fill some, then [`Self::received`].
+    pub fn room(&mut self) -> &mut [u8] {
+        &mut self.b.rx[self.rx_n..]
+    }
+
+    /// `n` bytes put into [`Self::room`].
+    ///
+    /// # Errors
+    /// [`Fault`]: the connection is over.
+    pub fn received(&mut self, n: usize) -> Result<(), Fault> {
+        self.rx_n = (self.rx_n + n).min(RECORD);
+        self.run(None)
+    }
+
+    /// What is to be sent: send some, then [`Self::sent`].
+    #[must_use]
+    pub fn to_send(&self) -> &[u8] {
+        &self.b.tx[self.tx_at..self.tx_n]
+    }
+
+    /// `n` bytes of [`Self::to_send`] sent.
+    pub fn sent(&mut self, n: usize) {
+        self.tx_at = (self.tx_at + n).min(self.tx_n);
+        if self.tx_at == self.tx_n {
+            (self.tx_at, self.tx_n) = (0, 0);
+        }
+    }
+
+    /// `data` encrypted to be sent: `false` while the connection isn't up
+    /// or there's no room (ask again later).
+    ///
+    /// # Errors
+    /// [`Fault`]: the connection is over.
+    pub fn write(&mut self, data: &[u8]) -> Result<bool, Fault> {
+        // (a record's head, kind and tag)
+        if !self.up || OUT - self.tx_n < data.len() + 22 {
+            return Ok(false);
+        }
+        let before = self.tx_n;
+        self.run(Some(data))?;
+        Ok(self.tx_n > before)
+    }
+
+    /// Plain bytes into `out`: how many (0: none yet).
+    ///
+    /// # Errors
+    /// [`Fault`]: the connection is over.
+    pub fn read(&mut self, out: &mut [u8]) -> Result<usize, Fault> {
+        if self.plain.0 == self.plain.1 {
+            self.run(None)?;
+        }
+        let n = (self.plain.1 - self.plain.0).min(out.len());
+        out[..n].copy_from_slice(&self.b.plain[self.plain.0..self.plain.0 + n]);
+        self.plain.0 += n;
+        Ok(n)
+    }
+
+    /// The records held worked through, until more bytes are wanted, a
+    /// record's plain bytes wait to be read, or (`data`) it is encrypted.
+    fn run(&mut self, mut data: Option<&[u8]>) -> Result<(), Fault> {
+        // One record decrypted at a time: the next waits until it is read.
+        if self.plain.0 < self.plain.1 {
+            return Ok(());
+        }
+        loop {
+            let UnbufferedStatus { mut discard, state } =
+                self.conn.process_tls_records(&mut self.b.rx[..self.rx_n]);
+            let mut more = true;
+            match state.map_err(|e| fault(&e))? {
+                ConnectionState::ReadTraffic(mut s) => {
+                    if let Some(r) = s.next_record() {
+                        let r = r.map_err(|e| fault(&e))?;
+                        discard += r.discard;
+                        let to = self.b.plain.get_mut(..r.payload.len());
+                        to.ok_or(Fault::Broken)?.copy_from_slice(r.payload);
+                        self.plain = (0, r.payload.len());
+                    }
+                    more = self.plain.0 == self.plain.1;
+                }
+                ConnectionState::EncodeTlsData(mut s) => {
+                    self.tx_n += s
+                        .encode(&mut self.b.tx[self.tx_n..])
+                        .map_err(|_| Fault::Broken)?;
+                }
+                // It is in `tx`, whose sender keeps the order.
+                ConnectionState::TransmitTlsData(s) => s.done(),
+                ConnectionState::BlockedHandshake => more = false,
+                ConnectionState::WriteTraffic(mut s) => {
+                    self.up = true;
+                    if let Some(d) = data.take() {
+                        self.tx_n += s
+                            .encrypt(d, &mut self.b.tx[self.tx_n..])
+                            .map_err(|_| Fault::Broken)?;
+                    }
+                    more = false;
+                }
+                ConnectionState::PeerClosed | ConnectionState::Closed => {
+                    self.closed = true;
+                    more = false;
+                }
+                _ => return Err(Fault::Broken),
+            }
+            let n = discard.min(self.rx_n);
+            self.b.rx.copy_within(n..self.rx_n, 0);
+            self.rx_n -= n;
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn fault(e: &rustls::Error) -> Fault {
+    if matches!(e, rustls::Error::InvalidCertificate(_)) {
+        Fault::Untrusted
+    } else {
+        Fault::Broken
+    }
+}
