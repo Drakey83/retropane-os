@@ -681,10 +681,14 @@ the X51v, so no frame rate is claimed.
 
 A picture is taken as anything first covers the app (the pull-down, a menu,
 Home), while the screen still shows it clean; its cost is in the run log
-("switcher: app n's picture taken in"). Left to do: an app whose picture went
-shows a plain colored card, not yet its icon and name; a card keeps the look it
-was taken in after a look switch; a screen recording shows the switcher's
-empty stage, as the recorder replays only the ring.
+("switcher: app n's picture taken in"). A card whose picture went, or was taken
+in the look or glass before, is drawn again behind Today while it is still: the
+kept app draws one frame of itself unseen (`Shell::kept_frame`: not opened, no
+event reaches it), halved as any other card, one a pass ("app n's card drawn
+behind Today in"). Left to do: that waits for Today, so a look switched inside
+an app shows old cards until Today has been up a moment, and a lost picture is
+a plain colored card till then; a screen recording shows the switcher's empty
+stage, as the recorder replays only the ring.
 
 **Decided already, so no new pick:** Modern shows the open apps as a stack of
 cards (ui.md, idea 5; the owner, 2026-12-10, R664: "I dont want it turned

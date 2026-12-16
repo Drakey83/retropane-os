@@ -348,6 +348,7 @@ impl Ring {
     pub(super) fn set_look(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>, light: bool) {
         if self.light != light && !self.open {
             self.light = light;
+            self.apps.look_changed();
             self.make(gfx);
             let _ = writeln!(
                 RunLog,
@@ -371,6 +372,7 @@ impl Ring {
         let g = [s.tints[usize::from(self.light)], s.glass, s.streaks];
         if self.glass != g {
             self.glass = g;
+            self.apps.look_changed();
             let held = (0..rp_ring::PAGES)
                 .filter(|&k| self.faces[k].is_some())
                 .fold(0u8, |m, k| m | 1 << k);
@@ -1404,6 +1406,49 @@ pub(super) fn pack_file_pass(
     }
 }
 
+/// `frame`, a program's screen nobody is shown (a ring page behind Today,
+/// a kept app's card), composed into the kept picture, its window's
+/// backdrop `key` painted first where it is another. Whether it was.
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn unseen_page(
+    ls: &mut Loop<'static>,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    pc: ClientId,
+    shell: &mut Shell,
+    frame: &mut Frame,
+    key: Option<rp_app::aurora::Backdrop>,
+) -> bool {
+    let mut ok = true;
+    if frame.floor_picture()
+        && key != ls.window_key
+        && let (Some(h), Some(b)) = (ls.window_pic, key)
+    {
+        ok = paint_backdrop(gfx, &mut ls.gclock, pc, (h, ls.window_lit.is_some()), b);
+        ls.window_key = key;
+    }
+    let composed = ok
+        && match gfx.compose_kept(pc, frame, &mut ls.gclock) {
+            Ok(mut st) => {
+                while let Step::Wait(_) = st {
+                    st = gfx.poll(&mut ls.gclock);
+                }
+                // (the kept screen now holds one the recording doesn't have)
+                if let Some(l) = ls.recording.live.as_mut() {
+                    l.kept = false;
+                }
+                true
+            }
+            Err(e) => {
+                let _ = writeln!(RunLog, "a screen behind Today not composed ({e:?})");
+                false
+            }
+        };
+    // The kept picture is this screen's now, not Today's.
+    shell.kept_reused();
+    composed
+}
+
 /// While the screen is still (or only the living sky moves): Hourly's
 /// graph painted again for a new forecast's hours, and the pictures kept
 /// made.
@@ -2095,6 +2140,7 @@ pub(super) fn plane_pass(
             }
             let today_still = shell.screen() == rp_shell::Screen::Today
                 && shell.carousel_view().is_none()
+                && shell.switcher().is_none()
                 && !shell.animating()
                 && !pen_down
                 // The living sky's own steps are not activity
@@ -2197,6 +2243,27 @@ pub(super) fn plane_pass(
                             ls.warm.failed |= 1 << k;
                         }
                         carousel_line(k, held, why, rt::ticks().wrapping_sub(t0) / 13 * 4);
+                    } else if let Some(n) = r.card_due(shell) {
+                        // Every face there: an open app's card for the
+                        // task switcher (R479).
+                        let t0 = rt::ticks();
+                        let done = shell
+                            .kept_frame(n, frame)
+                            .is_some_and(|key| unseen_page(ls, gfx, pc, shell, frame, key));
+                        frame.clear();
+                        let done = done
+                            && ls.ring3d.as_mut().is_some_and(|r| {
+                                r.card_taken(gfx, n, rp_graphics::Shot::Kept, &mut ls.gclock)
+                            });
+                        if !done && let Some(r) = ls.ring3d.as_mut() {
+                            r.card_failed(n);
+                        }
+                        let _ = writeln!(
+                            RunLog,
+                            "switcher: app {n}'s card {} behind Today in {} us",
+                            if done { "drawn" } else { "not drawn" },
+                            rt::ticks().wrapping_sub(t0) / 13 * 4
+                        );
                     }
                 }
                 Some((k, since))
@@ -2206,47 +2273,15 @@ pub(super) fn plane_pass(
                             || now_ms.saturating_sub(since) >= WARM_CAP_MS) =>
                 {
                     let t0 = rt::ticks();
-                    let mut ok = shell.behind_frame(frame);
-                    if ok
-                        && frame.floor_picture()
-                        && shell.behind_backdrop_key() != ls.window_key
-                        && let (Some(h), Some(key)) = (ls.window_pic, shell.behind_backdrop_key())
-                    {
-                        ok &= paint_backdrop(
-                            gfx,
-                            &mut ls.gclock,
-                            pc,
-                            (h, ls.window_lit.is_some()),
-                            key,
-                        );
-                        ls.window_key = shell.behind_backdrop_key();
-                    }
-                    let composed = ok
-                        && match gfx.compose_kept(pc, frame, &mut ls.gclock) {
-                            Ok(mut st) => {
-                                while let Step::Wait(_) = st {
-                                    st = gfx.poll(&mut ls.gclock);
-                                }
-                                // The kept screen now holds a card's
-                                // page the recording doesn't have.
-                                if let Some(l) = ls.recording.live.as_mut() {
-                                    l.kept = false;
-                                }
-                                true
-                            }
-                            Err(e) => {
-                                let _ = writeln!(
-                                    RunLog,
-                                    "carousel: card {k}'s page not composed ({e:?})"
-                                );
-                                false
-                            }
-                        };
-                    // The kept picture is this page's now, not Today's.
-                    shell.kept_reused();
+                    let composed = shell.behind_frame(frame) && {
+                        let key = shell.behind_backdrop_key();
+                        unseen_page(ls, gfx, pc, shell, frame, key)
+                    };
                     frame.clear();
-                    let taken =
-                        composed && r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut ls.gclock);
+                    let taken = composed
+                        && ls.ring3d.as_mut().is_some_and(|r| {
+                            r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut ls.gclock)
+                        });
                     shell.drop_behind();
                     if !taken {
                         ls.warm.failed |= 1 << k;

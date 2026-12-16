@@ -91,41 +91,93 @@ impl Shell {
     /// then put back behind.
     fn with_behind<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let p = self.behind.take()?;
+        let (p, r) = self.as_open(p, rp_app::system::PAGES, f);
+        self.behind = p;
+        Some(r)
+    }
+
+    /// `f` run with `p`, program `n`, as the open one on its own screen;
+    /// `p` back. Only with no program open.
+    fn as_open<R>(
+        &mut self,
+        p: rp_app::guard::Guarded,
+        n: u8,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (Option<rp_app::guard::Guarded>, R) {
         let saved = (self.screen, self.menu_open, self.focus, self.pressed);
         (self.screen, self.menu_open, self.focus, self.pressed) =
             (Screen::Program, false, None, None);
         // its pictures the ring page's own owner's (M5)
-        let owner = core::mem::replace(
-            &mut self.prog_owner,
-            super::warm::warm_owner(rp_app::system::PAGES),
-        );
+        let owner = core::mem::replace(&mut self.prog_owner, super::warm::warm_owner(n));
         *self.program.borrow_mut() = Some(p);
         let r = f(self);
-        self.behind = self.program.borrow_mut().take();
+        let p = self.program.borrow_mut().take();
         self.prog_owner = owner;
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
-        Some(r)
+        (p, r)
     }
 
     /// The page behind drawn whole into `f` as its screen would show it
     /// (its window, bars and glass): for the kept picture. `false` if none
     /// is held.
     pub fn behind_frame(&mut self, f: &mut Frame) -> bool {
-        self.with_behind(|s| {
-            // As `frame` draws a program's screen (its window floor, the
-            // scene, the look, the program), without `frame`'s bookkeeping
-            // (drawn screen, kept list, damage): that is Today's.
-            f.clear();
-            f.damage(Rect::new(0, 0, W, H));
-            let floor = s.floor();
-            f.set_floor(floor);
-            f.set_floor_picture(s.backdrops && floor.is_some());
-            f.set_streak_look(s.streaks());
-            s.scene(f);
-            s.look(f);
-            s.program_content(f);
-        })
-        .is_some()
+        self.with_behind(|s| s.unseen_frame(f)).is_some()
+    }
+
+    /// The open program's screen whole into `f`: as `frame` draws it (its
+    /// window floor, the scene, the look, the program), without `frame`'s
+    /// bookkeeping (drawn screen, kept list, damage): that is Today's.
+    fn unseen_frame(&mut self, f: &mut Frame) {
+        f.clear();
+        f.damage(Rect::new(0, 0, W, H));
+        let floor = self.floor();
+        f.set_floor(floor);
+        f.set_floor_picture(self.backdrops && floor.is_some());
+        f.set_streak_look(self.streaks());
+        self.scene(f);
+        self.look(f);
+        self.program_content(f);
+    }
+
+    /// The kept app `n`'s screen drawn whole into `f` as opening it again
+    /// would show it, in the look and the settings now, for its card in the
+    /// task switcher (R479), and the window backdrop it wants. It isn't
+    /// opened: it gets no input and is asked nothing. `None`: not kept, not
+    /// behind Today, or a picture of its was lost (it would open fresh).
+    ///
+    /// Rule 0: iOS wakes each app in the background after a look switch to
+    /// draw its snapshot again, Android shows the old one. An app kept here
+    /// is whole in memory, so its own drawing is all it takes.
+    pub fn kept_frame(&mut self, n: u8, f: &mut Frame) -> Option<Option<rp_app::aurora::Backdrop>> {
+        if !self.can_hold_behind() {
+            return None;
+        }
+        let k = usize::from(n);
+        let (g, day) = self.warm.get_mut(k)?.take()?;
+        if self
+            .app_pics
+            .is_some_and(|p| !p.thaw(super::warm::warm_owner(n)))
+        {
+            self.warm[k] = Some((g, day));
+            return None;
+        }
+        let (g, key) = self.as_open(g, n, |s| {
+            let now = s.system();
+            s.owning(|| {
+                if let Some(p) = s.program.borrow_mut().as_mut() {
+                    let _ = rp_app::Program::system(p, &now);
+                }
+            });
+            s.unseen_frame(f);
+            s.backdrop_key()
+        });
+        self.warm[k] = g.map(|g| (g, day));
+        // (stopped as it drew: it opens fresh next time)
+        if self.warm[k].as_ref().is_some_and(|(g, _)| g.fault()) {
+            self.drop_warm(n);
+            return None;
+        }
+        Some(key)
     }
 
     /// The window backdrop the page behind wants ([`Self::backdrop_key`]).

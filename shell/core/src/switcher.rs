@@ -1173,4 +1173,75 @@ mod tests {
         tap(&mut s, crate::START);
         assert!(s.switcher().is_none());
     }
+
+    /// Says which look it was last told, and counts what else reaches it.
+    use rp_app::{Program, system::Light};
+
+    struct Looked {
+        light: bool,
+        reached: &'static core::cell::Cell<u32>,
+    }
+
+    impl Program for Looked {
+        fn title(&self) -> &'static str {
+            "Looked"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, f: &mut rp_app::Frame, cx: &rp_app::Ctx) {
+            let w: &[u8] = if self.light { b"LIGHT" } else { b"DARK" };
+            f.text(40, 200, cx.fonts.ui, 0xFFFF_FFFF, w);
+        }
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            self.reached.set(self.reached.get() + 1);
+            rp_app::Reply::Nothing
+        }
+        fn system(&mut self, s: &rp_app::system::System) -> rp_app::Reply {
+            self.light = s.light == Light::Light;
+            rp_app::Reply::Nothing
+        }
+        fn reopen(&mut self, _: u8) -> bool {
+            self.reached.set(self.reached.get() + 1);
+            true
+        }
+    }
+
+    /// R479: a kept app's card is drawn again in the look now, the same
+    /// frame its opening would show, without opening it or waking Today.
+    #[test]
+    fn a_kept_app_draws_its_card_in_the_new_look_unseen() {
+        let mut s = crate::tests::shell(true);
+        s.use_programs(true);
+        crate::tests::drawn(&mut s);
+        let reached: &'static core::cell::Cell<u32> =
+            std::boxed::Box::leak(std::boxed::Box::new(core::cell::Cell::new(0)));
+        let light = s.light();
+        let p = std::boxed::Box::leak(std::boxed::Box::new(Looked { light, reached }));
+        s.open_program_n(3, p);
+        s.end_opening();
+        let mut f = rp_app::Frame::new();
+        assert!(s.kept_frame(3, &mut f).is_none(), "it is on the screen");
+        s.go_today();
+        let mut sys = s.system();
+        sys.light = if light { Light::Dark } else { Light::Light };
+        s.set_system(sys);
+        crate::tests::drawn(&mut s);
+        let quiet = s.needs_frame();
+        assert!(s.kept_frame(0, &mut f).is_none(), "not open");
+        assert!(s.kept_frame(3, &mut f).is_some());
+        assert_eq!((s.needs_frame(), s.screen()), (quiet, Screen::Today));
+        assert!(s.is_warm(3), "kept as it was");
+        assert_eq!(reached.get(), 0, "neither opened nor touched");
+        let words = |f: &rp_app::Frame| {
+            f.cmds()
+                .filter_map(|c| match c {
+                    rp_draw::Cmd::Text { text, .. } => Some(f.text_of(*text).to_vec()),
+                    _ => None,
+                })
+                .collect::<std::vec::Vec<_>>()
+        };
+        let want: &[u8] = if light { b"DARK" } else { b"LIGHT" };
+        assert!(words(&f).iter().any(|t| t == want), "{:?}", words(&f));
+    }
 }

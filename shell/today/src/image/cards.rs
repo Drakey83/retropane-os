@@ -23,6 +23,11 @@ pub(super) struct Cards {
     open: bool,
     /// Refused this opening: said once, not tried every pass.
     refused: bool,
+    /// Pictures in a look or a glass since changed, to be drawn again, and
+    /// those that couldn't be (a bit an app): tried again at the next
+    /// change or the app's next opening.
+    stale: u32,
+    failed: u32,
     /// The cards as last set, and whether the front one glowed.
     drawn: ([Option<Card>; WARM], bool),
     frames: u32,
@@ -35,6 +40,11 @@ impl Cards {
     /// The 2700G's memory is new (back from a game): nothing is held.
     pub(super) fn forget(&mut self) {
         *self = Self::default();
+    }
+
+    /// The look or the glass changed: every picture is of the old one.
+    pub(super) fn look_changed(&mut self) {
+        (self.stale, self.failed) = (u32::MAX, 0);
     }
 }
 
@@ -68,25 +78,51 @@ impl Ring {
         if self.open || self.apps.open || !open.apps().contains(&was) || k >= WARM {
             return;
         }
-        let t0 = rt::ticks();
         // the app's last frame lands first
         while matches!(gfx.poll(clock), Step::Wait(_)) {}
+        let _ = self.card_taken(gfx, was, rp_graphics::Shot::Shown, clock);
+    }
+
+    /// The next open app with no picture, or one in the look before.
+    pub(super) fn card_due(&self, shell: &Shell) -> Option<u8> {
+        let a = &self.apps;
+        shell.open_apps().apps().iter().copied().find(|&n| {
+            let (k, bit) = (usize::from(n), 1u32 << (n & 31));
+            k < WARM && a.failed & bit == 0 && (a.pics[k].is_none() || a.stale & bit != 0)
+        })
+    }
+
+    /// App `n`'s picture couldn't be drawn: not tried again every pass.
+    pub(super) fn card_failed(&mut self, n: u8) {
+        self.apps.failed |= 1 << (n & 31);
+    }
+
+    /// App `was`'s picture halved from the screen `from`; whether it is.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn card_taken(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        was: u8,
+        from: rp_graphics::Shot,
+        clock: &mut TickClock,
+    ) -> bool {
+        let t0 = rt::ticks();
+        let k = usize::from(was);
         let pic = self.apps.pics[k].or_else(|| {
             gfx.picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
                 .ok()
         });
         let (Some(pic), Some(band)) = (pic, self.band) else {
             let _ = writeln!(RunLog, "switcher: no room for app {was}'s picture");
-            return;
+            return false;
         };
         self.apps.pics[k] = Some(pic);
         let mut r = Ok(());
         for half in 0..2u16 {
             let top = rp_ring::TOP as u16 + half * BAND_ROWS;
             r = r
-                .and_then(|()| {
-                    gfx.copy_rows_into(self.c, band, rp_graphics::Shot::Shown, top, BAND_ROWS)
-                })
+                .and_then(|()| gfx.copy_rows_into(self.c, band, from, top, BAND_ROWS))
                 .and_then(|()| {
                     let to = half * BAND_ROWS / 2;
                     gfx.halve_into(self.c, band, pic, (480, BAND_ROWS), to, clock)
@@ -96,12 +132,17 @@ impl Ring {
         match r {
             Ok(()) => {
                 let _ = writeln!(RunLog, "switcher: app {was}'s picture taken in {us} us");
+                let bit = 1 << (was & 31);
+                self.apps.stale &= !bit;
+                self.apps.failed &= !bit;
+                true
             }
             Err(e) => {
                 let _ = writeln!(RunLog, "switcher: app {was}'s picture refused ({e:?})");
                 // half made, never shown
                 self.apps.pics[k] = None;
                 let _ = gfx.free(self.c, pic);
+                false
             }
         }
     }
