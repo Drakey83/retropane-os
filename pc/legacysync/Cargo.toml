@@ -54,6 +54,8 @@ rp-lz4 = { path = "../../lib/lz4" }
 rp-audio = { path = "../../services/audio" }
 # Spotify's sign-in (PKCE's SHA-256, K12c).
 rp-crypto = { path = "../../lib/crypto" }
+# The one connection to the X51v (K12).
+rp-hublink = { path = "../../lib/hublink" }
 
 [dev-dependencies]
 # the hub's AAC stream checked by the decoder the X51v plays it with

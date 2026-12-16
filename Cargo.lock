@@ -954,6 +954,10 @@ name = "rp-hid"
 version = "0.0.0"
 
 [[package]]
+name = "rp-hublink"
+version = "0.0.0"
+
+[[package]]
 name = "rp-image"
 version = "0.0.0"
 dependencies = [
@@ -1060,6 +1064,7 @@ dependencies = [
  "rp-graphics",
  "rp-hal-api",
  "rp-hal-cabi",
+ "rp-hublink",
  "rp-inflate",
  "rp-lz4",
  "rp-mbx-render",

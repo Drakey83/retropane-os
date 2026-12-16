@@ -5,6 +5,17 @@
 /// An answer: its status and body.
 pub type Answer = Result<(u32, String), String>;
 
+/// [`ask`], its answer as text.
+///
+/// # Errors
+/// As [`ask`]'s, and an answer not UTF-8.
+pub fn text(method: &str, host: &str, path: &str, headers: &str, body: &str) -> Answer {
+    let (status, b) = ask(method, host, path, headers, body)?;
+    String::from_utf8(b)
+        .map(|b| (status, b))
+        .map_err(|_| format!("{host}: an answer not UTF-8"))
+}
+
 /// The longest body read.
 #[cfg(windows)]
 const MAX: usize = 4 << 20;
@@ -14,9 +25,15 @@ const MAX: usize = 4 << 20;
 ///
 /// # Errors
 /// No connection, a certificate Windows doesn't trust, or a body past
-/// 4 MiB or not UTF-8.
+/// 4 MiB.
 #[cfg(windows)]
-pub fn ask(method: &str, host: &str, path: &str, headers: &str, body: &str) -> Answer {
+pub fn ask(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(u32, Vec<u8>), String> {
     use crate::capture::mp4::wide;
     use std::ffi::c_void;
     type H = *mut c_void;
@@ -157,9 +174,7 @@ pub fn ask(method: &str, host: &str, path: &str, headers: &str, body: &str) -> A
                 return Err(format!("{host}: an answer past 4 MiB"));
             }
         }
-        String::from_utf8(all)
-            .map(|b| (status, b))
-            .map_err(|_| format!("{host}: an answer not UTF-8"))
+        Ok((status, all))
     }
 }
 
@@ -168,6 +183,6 @@ pub fn ask(method: &str, host: &str, path: &str, headers: &str, body: &str) -> A
 /// # Errors
 /// Always: the hub runs on Windows.
 #[cfg(not(windows))]
-pub fn ask(_: &str, _: &str, _: &str, _: &str, _: &str) -> Answer {
+pub fn ask(_: &str, _: &str, _: &str, _: &str, _: &str) -> Result<(u32, Vec<u8>), String> {
     Err("the hub runs on Windows".into())
 }

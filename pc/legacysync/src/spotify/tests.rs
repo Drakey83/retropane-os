@@ -55,8 +55,8 @@ fn the_sign_in_is_pkces() {
         "{u}"
     );
     assert!(u.contains("state=ST") && u.contains("code_challenge=CH"));
-    // it asks to read, never to change anything
-    assert!(!u.contains("modify"));
+    // it never asks to change the library or the playlists
+    assert!(!u.contains("library-modify") && !u.contains("playlist-modify"));
 }
 
 #[test]
@@ -194,4 +194,185 @@ fn the_sign_in_is_sealed_to_the_account() {
     let n = bad.len();
     bad[n - 1] ^= 1;
     assert!(super::seal::dpapi(&bad, false).is_err());
+}
+
+mod player {
+    use super::super::json::Json;
+    use super::super::player::{Playing, Socket, commands};
+    use rp_hublink::{Do, State};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    const SONG: &str = r#"{"uri":"spotify:track:1","entity_type":"track","decorations":{"identity":{"name":"My\tSong"},"visual_identity":{"cover":[{"url":"https://i/s","size":"small"},{"url":"https://i/l","size":"large"}]},"parent":{"entity":{"decorations":{"identity":{"name":"Album"}}}},"creators":[{"entity":{"decorations":{"identity":{"name":"A"}}}},{"entity":{"decorations":{"identity":{"name":"B"}}}}],"playback":{"duration_ms":210000}}}"#;
+
+    #[test]
+    fn what_plays_is_kept_from_its_events() {
+        let mut p = Playing::default();
+        let mut take = |s: &str| {
+            let changed = p.take(&Json::parse(s).unwrap());
+            (changed, p.clone())
+        };
+        assert!(take(r#"{"type":"auth_state","logged_in":true}"#).0);
+        let (_, n) = take(&format!(
+            r#"{{"type":"playback_state","status":"playing","item":{SONG},"position":{{"position_ms":45000,"timestamp_ms":1000000,"speed":1.0}},"options":{{"shuffle":true,"repeat":"track"}}}}"#
+        ));
+        let want = State {
+            there: true,
+            playing: true,
+            at: 47_000,
+            long: 210_000,
+            shuffle: true,
+            repeat: 2,
+            uri: "spotify:track:1",
+            name: "My Song",
+            by: "A, B",
+            album: "Album",
+            cover: "https://i/l",
+        };
+        assert_eq!(State::read(&n.line(1_002_000.0)), Some(want));
+        // never past its end, nor before its anchor
+        assert_eq!(State::read(&n.line(9e12)).unwrap().at, 210_000);
+        assert_eq!(State::read(&n.line(0.0)).unwrap().at, 45_000);
+        // the same event again changes nothing; an unknown one neither
+        assert!(!take(r#"{"type":"playback_changed","status":"playing"}"#).0);
+        assert!(!take(r#"{"type":"volume_changed","volume":3}"#).0);
+        let (c, n) = take(r#"{"type":"playback_changed","status":"paused"}"#);
+        assert!(c);
+        assert_eq!(State::read(&n.line(9e12)).unwrap().at, 45_000);
+        let (_, n) = take(r#"{"type":"auth_state","logged_in":false}"#);
+        assert_eq!(n, Playing::default());
+    }
+
+    #[test]
+    fn asks_become_soloists_commands_and_nothing_else() {
+        let play = commands(&Do::Play {
+            uri: "spotify:album:x1",
+            of: "",
+        });
+        assert_eq!(
+            play[1],
+            r#"{"type":"command","command":"play","uri":"spotify:album:x1"}"#
+        );
+        for d in [
+            Do::Resume,
+            Do::Pause,
+            Do::Next,
+            Do::Prev,
+            Do::Seek(5),
+            Do::Shuffle(true),
+            Do::Repeat(0),
+            Do::Repeat(1),
+            Do::Repeat(2),
+            Do::Queue("spotify:track:a"),
+        ] {
+            let c = commands(&d);
+            assert!(!c.is_empty(), "{d:?}");
+            for c in c {
+                let j = Json::parse(&c).unwrap();
+                assert_eq!(j.text("type"), "command");
+            }
+        }
+        // a URI that would write its own JSON, a queue of an album
+        for d in [
+            Do::Play {
+                uri: "spotify:track:a\",\"x\":\"",
+                of: "",
+            },
+            Do::Play {
+                uri: "file:a",
+                of: "",
+            },
+            Do::Queue("spotify:album:a"),
+            Do::Sound(true),
+            Do::Page("l=songs"),
+        ] {
+            assert!(commands(&d).is_empty(), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn its_websocket_is_spoken() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let (mut got, mut b) = (Vec::new(), [0u8; 1024]);
+            while !got.ends_with(b"\r\n\r\n") {
+                let n = c.read(&mut b).unwrap();
+                got.extend_from_slice(&b[..n]);
+            }
+            let head = String::from_utf8(got).unwrap();
+            let key = head.split("Sec-WebSocket-Key: ").nth(1).unwrap();
+            assert_eq!(key.split("\r\n").next().unwrap().len(), 24);
+            // the answer, a whole message, one in two pieces with a ping
+            // between, and one longer than 125 bytes
+            c.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n\x81\x02hi\x01\x02ab\x89\x01p")
+                .unwrap();
+            c.write_all(b"\x80\x01c\x81\x7e\x00\xc8").unwrap();
+            c.write_all(&[b'x'; 200]).unwrap();
+            let mut f = [0u8; 7 + 6 + 3];
+            c.read_exact(&mut f[..7]).unwrap();
+            assert_eq!((f[0], f[1]), (0x8A, 0x81));
+            assert_eq!(f[6] ^ f[2], b'p');
+            c.read_exact(&mut f[..9]).unwrap();
+            assert_eq!((f[0], f[1]), (0x81, 0x83));
+            let m = [f[6] ^ f[2], f[7] ^ f[3], f[8] ^ f[4]];
+            assert_eq!(&m, b"yes");
+            c.write_all(b"\x88\x00").unwrap();
+        });
+        let mut s = Socket::open(port).unwrap();
+        let w = Duration::from_secs(5);
+        assert_eq!(s.next(w).unwrap().as_deref(), Some("hi"));
+        assert_eq!(s.next(w).unwrap().as_deref(), Some("abc"));
+        assert_eq!(s.next(w).unwrap().unwrap().len(), 200);
+        s.send("yes").unwrap();
+        assert!(s.next(w).is_err());
+        server.join().unwrap();
+        assert!(Socket::open(port).is_err());
+    }
+}
+
+mod service {
+    use super::super::json::Json;
+    use super::super::library::List;
+    use super::super::service::{cover_at, play_body};
+
+    #[test]
+    fn covers_come_from_spotify_alone() {
+        assert_eq!(
+            cover_at("https://i.scdn.co/image/ab67"),
+            Some(("i.scdn.co", "/image/ab67"))
+        );
+        for bad in [
+            "http://i.scdn.co/image/a",
+            "https://i.scdn.co.evil.org/a",
+            "https://i.scdn.co@evil.org/a",
+            "https://i.scdn.co:8080/a",
+            "https://127.0.0.1/a",
+            "https://i.scdn.co/../a",
+            "https://i.scdn.co/a?b\r\nX: y",
+            "https://i.scdn.co",
+        ] {
+            assert_eq!(cover_at(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_song_plays_on_through_its_list() {
+        let j = Json::parse(
+            r#"{"items":[{"track":{"uri":"spotify:track:1"}},{"track":{"uri":"spotify:track:2"}},{"track":{"uri":"spotify:track:3"}}]}"#,
+        )
+        .unwrap();
+        let pages = [List::Songs.rows(&j).0];
+        let b = play_body("spotify:track:2", "", &pages);
+        assert_eq!(b, r#"{"uris":["spotify:track:2","spotify:track:3"]}"#);
+        // one no page holds plays alone
+        let b = play_body("spotify:track:9", "", &pages);
+        assert_eq!(b, r#"{"uris":["spotify:track:9"]}"#);
+        let b = play_body("spotify:track:2", "spotify:playlist:p", &pages);
+        let j = Json::parse(&b).unwrap();
+        assert_eq!(j.text("context_uri"), "spotify:playlist:p");
+        assert_eq!(j.get("offset").unwrap().text("uri"), "spotify:track:2");
+    }
 }

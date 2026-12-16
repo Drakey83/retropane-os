@@ -93,10 +93,7 @@ fn spotify_login(args: &[String]) -> Result<(), String> {
 /// each listen capturing Soloist afresh (found by name when it starts).
 #[cfg(windows)]
 fn spotify(args: &[String]) -> Result<(), String> {
-    use rp_legacysync::spotify::{
-        auth::Account,
-        library::{self, List},
-    };
+    use rp_legacysync::spotify::{auth::Account, player, service::Service};
     use rp_legacysync::stream::{loopback::Loopback, process, serve};
     let (mut port, mut kbps, mut program) = (8443u16, 160u32, "Soloist.exe".to_string());
     let mut it = args.iter();
@@ -126,32 +123,8 @@ fn spotify(args: &[String]) -> Result<(), String> {
         "legacysync: on the X51v, Music > Open URL: http://<this PC's address>:{port}{}?k={key}",
         serve::PATH
     );
-    // the library's pages, if the owner has signed in (read again at each
-    // ask until he has, so signing in needs no restart)
-    let account = std::sync::Mutex::new(None);
-    let pages = |q: &str| {
-        let (list, from) = List::asked(q).ok_or("no such list")?;
-        let mut a = account
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if a.is_none() {
-            *a = Some(Account::open(&dir)?);
-        }
-        let Some(acc) = a.as_mut() else {
-            return Err("no account".into());
-        };
-        match acc.get(&list.path(from)) {
-            Ok(j) => {
-                let (rows, total) = list.rows(&j);
-                Ok(library::lines(&rows, total, from))
-            }
-            Err(e) => {
-                // (the next ask reads the sign-in again: a new one may be there)
-                *a = None;
-                Err(e)
-            }
-        }
-    };
+    let soloist = player::soloist_folder().ok_or("no LOCALAPPDATA")?;
+    let hub = Service::new(dir.clone(), soloist);
     match Account::open(&dir) {
         Ok(a) => println!(
             "legacysync: the library's sign-in lasts {} more days",
@@ -159,9 +132,12 @@ fn spotify(args: &[String]) -> Result<(), String> {
         ),
         Err(e) => println!("legacysync: the sound only, no library ({e})"),
     }
-    serve::serve(&listener, &key, (48_000, 2, kbps), &pages, || {
-        let pid = process::find(&program).ok_or(format!("{program} isn't running"))?;
-        Loopback::start(pid, 48_000, 2)
+    std::thread::scope(|all| {
+        all.spawn(|| hub.run(|| true));
+        serve::serve(&listener, &key, (48_000, 2, kbps), &hub, || {
+            let pid = process::find(&program).ok_or(format!("{program} isn't running"))?;
+            Loopback::start(pid, 48_000, 2)
+        })
     })
 }
 

@@ -6,13 +6,14 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::http::ask;
+use super::http::text as ask;
 use super::json::Json;
 use super::seal::dpapi;
 
-/// What the sign-in asks for: reading, nothing else.
-pub const SCOPES: &str =
-    "playlist-read-private playlist-read-collaborative user-library-read user-read-recently-played";
+/// What the sign-in asks for: the library read, and the player told what to
+/// play (a song from its place in a playlist: Soloist's own `play` starts a
+/// list only at its first). Nothing that changes the library.
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-read-recently-played user-read-playback-state user-modify-playback-state";
 
 /// The redirect's port, as the owner's Spotify app names it.
 pub const PORT: u16 = 43_110;
@@ -290,11 +291,25 @@ impl Account {
     /// # Errors
     /// No connection, or Spotify refused.
     pub fn get(&mut self, path: &str) -> Result<Json, String> {
+        self.call("GET", path, "")
+    }
+
+    /// `body` put to `path` of the Web API.
+    ///
+    /// # Errors
+    /// No connection, or Spotify refused.
+    pub fn put(&mut self, path: &str, body: &str) -> Result<(), String> {
+        self.call("PUT", path, body).map(|_| ())
+    }
+
+    fn call(&mut self, method: &str, path: &str, body: &str) -> Result<Json, String> {
         for fresh in [false, true] {
             let t = self.token(fresh)?;
-            let head = format!("Authorization: Bearer {t}\r\n");
-            let (status, body) = ask("GET", "api.spotify.com", path, &head, "")?;
+            let head = format!("Authorization: Bearer {t}\r\nContent-Type: application/json\r\n");
+            let (status, body) = ask(method, "api.spotify.com", path, &head, body)?;
             match status {
+                // (a command done: nothing, or not JSON, comes back)
+                200..=204 if method != "GET" => return Ok(Json::Null),
                 200 => return Json::parse(&body).ok_or_else(|| "Spotify's answer not read".into()),
                 401 if !fresh => {}
                 429 => return Err("Spotify asks for a pause: too many requests".into()),

@@ -14,16 +14,15 @@
 //! network or the tunnel can listen (security first: an unkeyed request
 //! is refused before any sound is captured).
 //!
-//! The same port answers Music's library pages ([`LIBRARY`], K12c) under
-//! the same key, each connection on a thread of its own: a list is read
-//! while the sound goes on.
+//! The same port takes Music's own connection ([`link`], K12c) under the
+//! same key: the sound, Spotify's library and the player's commands in one.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::aac::AacStream;
+use super::link::{self, Hub};
 
 /// Where the PCM comes from: Soloist's capture, or a test's tone.
 pub trait Source {
@@ -44,16 +43,9 @@ impl Source for super::loopback::Loopback {
 /// The path a listener asks for: `/spotify?k=<key>`.
 pub const PATH: &str = "/spotify";
 
-/// A library page: `/library?k=<key>&l=songs&from=50`
-/// ([`crate::spotify::library::List::asked`]).
-pub const LIBRARY: &str = "/library";
-
-/// Connections answered at once: the sound, a list, and room for a list
-/// left behind; more are dropped unread.
+/// Connections at once: the X51v's, and room for ones it lost that this
+/// PC hasn't noticed yet; more are dropped unread.
 const AT_ONCE: usize = 8;
-
-/// A library page's lines by its query.
-pub type Pages<'a> = &'a (dyn Fn(&str) -> Result<String, String> + Sync);
 
 /// The longest request head read (a station's GET is a few hundred bytes).
 const HEAD_MAX: usize = 4096;
@@ -66,11 +58,11 @@ const HEAD_MAX: usize = 4096;
 /// # Errors
 /// The status to refuse with.
 pub fn allowed(head: &[u8], key: &str) -> Result<bool, &'static str> {
-    asked(head, key, PATH).map(|(body, _)| body)
+    asked(head, key, PATH)
 }
 
-/// [`allowed`] for any `path`, with its query.
-fn asked<'h>(head: &'h [u8], key: &str, path: &str) -> Result<(bool, &'h str), &'static str> {
+/// [`allowed`] for any `path`.
+fn asked(head: &[u8], key: &str, path: &str) -> Result<bool, &'static str> {
     let line = head.split(|&b| b == b'\n').next().unwrap_or(&[]);
     let line = std::str::from_utf8(line).map_err(|_| "400 Bad Request")?;
     let mut parts = line.trim_end_matches('\r').split(' ');
@@ -91,7 +83,7 @@ fn asked<'h>(head: &'h [u8], key: &str, path: &str) -> Result<(bool, &'h str), &
     if key.is_empty() || !same(given.as_bytes(), key.as_bytes()) {
         return Err("403 Forbidden");
     }
-    Ok((body, query))
+    Ok(body)
 }
 
 /// Constant-time equality (the key never leaked by how long a refusal
@@ -123,9 +115,10 @@ pub fn new_key() -> Result<String, String> {
 pub fn serve_one<S: Source>(
     mut conn: TcpStream,
     key: &str,
-    pages: Pages<'_>,
+    hub: &dyn Hub,
+    turn: &AtomicU32,
     (rate, channels, kbps): (u32, u16, u32),
-    open: impl FnOnce() -> Result<S, String>,
+    open: impl Fn() -> Result<S, String>,
 ) -> Result<(), String> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
@@ -142,24 +135,10 @@ pub fn serve_one<S: Source>(
             return Err("a request head past 4 KiB".into());
         }
     }
-    if let Ok((body, query)) = asked(&head, key, LIBRARY) {
-        let (status, text) = match pages(query) {
-            Ok(t) => ("200 OK", t),
-            // (said on Music's page: the reason, one line)
-            Err(why) => (
-                "502 Bad Gateway",
-                format!("E\t{}\n", why.replace(['\n', '\t'], " ")),
-            ),
-        };
-        let head = format!(
-            "HTTP/1.0 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            text.len()
-        );
-        let text = if body { text.as_str() } else { "" };
-        return conn
-            .write_all(head.as_bytes())
-            .and_then(|()| conn.write_all(text.as_bytes()))
-            .map_err(|e| e.to_string());
+    if let Ok(true) = asked(&head, key, link::PATH) {
+        let at = head.windows(4).position(|w| w == b"\r\n\r\n");
+        let rest = &head[at.map_or(head.len(), |i| i + 4)..];
+        return link::run(conn, rest, hub, turn, (rate, channels, kbps), open);
     }
     let body = match allowed(&head, key) {
         Ok(b) => b,
@@ -177,9 +156,11 @@ pub fn serve_one<S: Source>(
         return Ok(());
     }
     let mut src = open()?;
+    // (the newest listener has the sound: `link::run`)
+    let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
     let mut enc = AacStream::new(rate, channels, kbps)?;
     let (mut pcm, mut frames) = (Vec::new(), Vec::new());
-    loop {
+    while turn.load(Ordering::SeqCst) == mine {
         pcm.clear();
         src.read(&mut pcm, 50)?;
         frames.clear();
@@ -190,11 +171,11 @@ pub fn serve_one<S: Source>(
             }
         }
     }
+    Ok(())
 }
 
 /// Serves `listener`: the sound to one listener at a time (one X51v; the
-/// next waits its turn), each with a source `open` makes, and library
-/// pages beside it. Never returns unless the listener fails.
+/// newest has it), each with a source `open` makes. Never returns unless the listener fails.
 ///
 /// # Errors
 /// The listening socket failed.
@@ -202,10 +183,10 @@ pub fn serve<S: Source>(
     listener: &TcpListener,
     key: &str,
     format: (u32, u16, u32),
-    pages: Pages<'_>,
+    hub: &dyn Hub,
     open: impl Fn() -> Result<S, String> + Sync,
 ) -> Result<(), String> {
-    let (turn, busy, open) = (Mutex::new(()), AtomicUsize::new(0), &open);
+    let (turn, busy, open) = (AtomicU32::new(0), AtomicUsize::new(0), &open);
     let (turn, busy) = (&turn, &busy);
     std::thread::scope(|all| {
         for conn in listener.incoming() {
@@ -215,13 +196,7 @@ pub fn serve<S: Source>(
                 continue;
             }
             all.spawn(move || {
-                // (held from the capture's start to its thread's end)
-                let mut held = None;
-                let _ = serve_one(conn, key, pages, format, || {
-                    held = Some(turn.lock().unwrap_or_else(PoisonError::into_inner));
-                    open()
-                });
-                drop(held);
+                let _ = serve_one(conn, key, hub, turn, format, open);
                 busy.fetch_sub(1, Ordering::SeqCst);
             });
         }

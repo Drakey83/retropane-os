@@ -14,7 +14,9 @@ pub mod auth;
 pub mod http;
 pub mod json;
 pub mod library;
+pub mod player;
 mod seal;
+pub mod service;
 
 #[cfg(test)]
 mod tests;

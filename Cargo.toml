@@ -42,6 +42,7 @@ members = [
     "kernel/pe",
     "lib/lz4",
     "lib/heap",
+    "lib/hublink",
     "lib/inflate",
     "kernel/sched",
     "kernel/gamemode",

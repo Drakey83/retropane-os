@@ -157,17 +157,45 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   itself, not the way it is listened to.
 - **K12b, next:** TLS in the station path (rustls, R642's yes), so the
   Tailscale Funnel address (HTTPS) plays away from home.
-- **K12c, the PC's half built (host-tested, not yet against Spotify: it
-  needs the owner's own app and sign-in):** `legacysync spotify-login
-  <client id>` signs in once in the PC's browser (PKCE, read-only scopes,
-  the token sealed to the Windows account), and `legacysync spotify`
-  answers `/library?k=<key>&l=<list>&from=<row>` beside the sound: `l` is
-  `playlists`, `songs`, `albums`, `recent`, `album&id=`, `playlist&id=` or
-  `search&q=`. The answer is text: `T`, the list's count and the first
-  row; then a row a line by tabs: its kind (`S` song, `A` album, `P` a
-  playlist that opens, `p` one that plays whole), URI, name, artists or
-  owner, album, length in ms or songs, cover. `E` and the reason when
-  Spotify says no. **Next:** Music's pages reading it.
+- **K12c, the PC's half built (host-tested against stand-ins, not yet
+  against Spotify: it needs Soloist on the PC, and the owner's own app and
+  sign-in):** `legacysync spotify-login <client id>` signs in once in the
+  PC's browser (PKCE, the token sealed to the Windows account), and
+  `legacysync spotify` serves the one connection below. **Next:** the
+  X51v's end of it, and Music's pages on it (they follow the owner's pick
+  of Music's new look, R813).
+
+## One connection
+
+A streaming app opens a connection for each job: sound, library, remote
+control, covers. On the X51v each secure one costs a handshake's curve
+sums and a session's RAM, so ours is one (`lib/hublink`, the same code at
+both ends; the PC's end `stream::link`, `GET /link?k=<key>`):
+
+- **Down:** pieces of at most 1 KB, each with 5 bytes before it (kind, the
+  ask it answers, whether it is the last, length): `A` sound (ADTS
+  frames), `L` a library page, `S` what plays, `C` a cover, `E` why not.
+  The sound goes first; at most two other pieces between two reads of it,
+  so a page or a cover never holds it back.
+- **Up:** a line an ask: `<n> sound 1`, `page l=songs&from=50`, `cover
+  <address>`, `play <uri> <album or playlist>`, `pause`, `resume`,
+  `next`, `prev`, `seek <ms>`, `shuffle 1`, `repeat 0|1|2`, `queue <uri>`.
+- **A page's lines:** `T`, the list's count, the first row; then by tabs:
+  kind (`S` song, `A` album, `P` a playlist that opens, `p` one that plays
+  whole), URI, name, artists or owner, album, ms or songs, cover.
+- **A song inside a list:** Soloist's `play` takes a URI and starts a list
+  at its first song only, so a song in its place goes through the Web
+  API's play on Soloist's device (named `LegacySync`); a liked song plays
+  on through the page it was tapped on.
+- **The newest connection has the sound,** so an X51v back from a lost
+  network never waits behind its own dead connection.
+- **Security:** the key before anything; covers fetched from Spotify's
+  picture hosts alone; a URI is letters, digits and colons or it is
+  refused; Soloist's WebSocket, which has no sign-in, is spoken to on
+  127.0.0.1 by LegacySync only.
+- **The tunnel:** Tailscale's Funnel must forward it as raw TCP
+  (`--tls-terminated-tcp`): an HTTP proxy would hold back the asks, which
+  come up after the request.
 
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it
