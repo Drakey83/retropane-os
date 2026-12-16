@@ -164,10 +164,20 @@ sized!(
 );
 
 /// A full fence: one core with no reordering store buffer visible to
-/// itself, so only the compiler's ordering matters (the call is opaque).
+/// itself, so only the compiler's ordering matters.
+///
+/// Never `compiler_fence` here: on this target LLVM makes it a call to
+/// `__sync_synchronize`, this function, which then called itself until the
+/// stack ran out (the X51v's first secure station, 2026-12-16; `xtask
+/// stacks` now refuses a runtime function that calls itself).
 #[cfg_attr(all(target_arch = "arm", target_os = "none"), unsafe(no_mangle))]
 pub extern "C" fn __sync_synchronize() {
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    // SAFETY: no instruction; memory is taken as changed (no `nomem`), which
+    // is the fence the compiler keeps.
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    unsafe {
+        core::arch::asm!("", options(nostack, preserves_flags));
+    }
 }
 
 #[cfg(test)]

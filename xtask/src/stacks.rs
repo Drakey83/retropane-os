@@ -226,6 +226,37 @@ pub fn call_graph(disassembly: &str) -> HashMap<String, Calls> {
     out
 }
 
+/// The OS's threads beside its loop: the image, the thread's function and
+/// its stack's bytes, each held to the loop's limit (the check followed only
+/// the image's entry until the first secure station on the X51v overflowed
+/// its worker's, 2026-12-16).
+const THREADS: &[(&str, &str, u32)] = &[
+    ("rp-today", "rp_today::ostls::worker", 32 * 1024),
+    ("rp-today", "rp_today::storage::worker", 16 * 1024),
+    ("rp-today", "rp_today::image::pen::thread", 4 * 1024),
+    (
+        "rp-today",
+        "rp_today::image::player::sound::thread",
+        32 * 1024,
+    ),
+];
+
+/// The functions the compiler calls by name (`__atomic_*`, `__sync_*`,
+/// `__aeabi_*`, `memcpy`...) that call themselves: written in Rust, one may
+/// compile to the very call it answers, and never end.
+fn calls_itself(graph: &HashMap<String, Calls>) -> Vec<String> {
+    let mut out: Vec<String> = graph
+        .iter()
+        .filter(|(f, c)| {
+            (f.starts_with("__") || ["memcpy", "memmove", "memset", "memcmp"].contains(&f.as_str()))
+                && c.calls.iter().chain(&c.tails).any(|x| x == *f)
+        })
+        .map(|(f, _)| f.clone())
+        .collect();
+    out.sort();
+    out
+}
+
 /// The deepest path from `root`: (bytes, the path's functions).
 pub struct Depth {
     pub bytes: u32,
@@ -418,6 +449,11 @@ pub fn check(elfs: &[PathBuf]) -> Result<(), String> {
             continue;
         };
         let graph = call_graph(&run("llvm-objdump", &["-d", "--no-show-raw-insn"], elf)?);
+        failed.extend(
+            calls_itself(&graph)
+                .into_iter()
+                .map(|f| format!("{image}: the compiler's runtime function {f} calls itself")),
+        );
         let depth = deepest(&root, &graph, &frames);
         let stack = sym("__stack_top")
             .zip(sym("__stack_bottom"))
@@ -440,6 +476,30 @@ pub fn check(elfs: &[PathBuf]) -> Result<(), String> {
             .iter()
             .map(|f| format!("{} ({} B)", name(f), frames.get(f).copied().unwrap_or(0)))
             .collect();
+        for &(_, thread, stack) in THREADS.iter().filter(|t| t.0 == image) {
+            let Some((_, root)) = raw.iter().find(|(_, n)| name(n) == thread) else {
+                failed.push(format!("{image}: no thread {thread}"));
+                continue;
+            };
+            let d = deepest(root, &graph, &frames);
+            let p = d.bytes * 100 / stack;
+            eprintln!(
+                "      {thread:<40} {stack:>6}  {:>7}  {p:>4}%  {}",
+                d.bytes, d.indirect
+            );
+            let path: Vec<String> = d
+                .path
+                .iter()
+                .map(|f| format!("{} ({} B)", name(f), frames.get(f).copied().unwrap_or(0)))
+                .collect();
+            if p >= DEPTH_LIMIT_PERCENT {
+                failed.push(format!(
+                    "{image}: {thread} goes {} B deep, {p}% of its {stack} B stack:\n      {}",
+                    d.bytes,
+                    path.join("\n      ")
+                ));
+            }
+        }
         // `RP_STACK_PATH=<image>`: that image's deepest path, passing or not.
         if std::env::var("RP_STACK_PATH").is_ok_and(|v| v == image) {
             eprintln!(
@@ -495,6 +555,26 @@ pub fn check(elfs: &[PathBuf]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fence that called itself on the X51v (2026-12-16) is refused; a
+    /// program's own recursion is not.
+    #[test]
+    fn a_runtime_function_that_calls_itself_is_named() {
+        let to = |c: &[&str]| Calls {
+            calls: c.iter().map(|s| s.to_string()).collect(),
+            tails: Default::default(),
+            indirect: 0,
+        };
+        let g = HashMap::from([
+            (
+                "__sync_synchronize".to_string(),
+                to(&["__sync_synchronize"]),
+            ),
+            ("__atomic_load_4".to_string(), to(&["irq_save"])),
+            ("walk".to_string(), to(&["walk"])),
+        ]);
+        assert_eq!(calls_itself(&g), ["__sync_synchronize"]);
+    }
 
     /// C89: the deepest chain through each of `main`'s callees, deepest
     /// first, counted from `main`'s entry (a tail call without its frame).

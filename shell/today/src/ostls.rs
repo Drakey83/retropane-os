@@ -11,7 +11,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 
-use rp_hal_pxa27x::{heap::Arena, rt};
+use rp_hal_pxa27x::{heap::Arena, rt, thread as rt_thread};
 use rp_hal_x51v::devices::RunLog;
 use rp_image::crash;
 use rp_kernel_os::ShellEvent;
@@ -22,7 +22,9 @@ use rp_tls::relay::{End, Relay, Share, serve};
 /// The heap (words): 104 KB, the most a hostile server makes a connection
 /// hold measured under it (lib/tls tests/heap.rs).
 pub const HEAP: usize = 104 * 1024 / 4;
-/// The worker's stack (words).
+/// The worker's stack (words): 15,688 B its most in a connection with
+/// radio.plaza.one on the X51v (2026-12-16, [`deepest`] in the run log); the
+/// compiler's own count sees 11 KB, rustls's calls being through pointers.
 pub const STACK_WORDS: usize = 8_192;
 /// Less urgent than the loop and than storage's worker (95).
 const PRIORITY: u8 = 96;
@@ -32,6 +34,8 @@ const _: () = assert!(rp_kernel_os::shell_background_ok(PRIORITY));
 static ARENA: Arena = Arena::new();
 
 static RELAY: rt::Global<Relay> = rt::Global::new(Relay::new());
+/// The worker's thread ([`deepest`]).
+static SLOT: rt::Global<Option<usize>> = rt::Global::new(None);
 /// The worker's wake, its resume after a park, its "parked" answer.
 static EVENTS: rt::Global<Option<(ShellEvent, ShellEvent, ShellEvent)>> = rt::Global::new(None);
 /// A park asked, and the worker parked.
@@ -153,11 +157,33 @@ pub fn start(stack: &'static mut [u32], heap: &'static mut [u32]) -> Result<(), 
         return Err("no events for it");
     };
     EVENTS.with(|e| *e = Some((w, r, p)));
-    if rp_kernel_os::shell_spawn(PRIORITY, worker, 0, stack).is_none() {
+    let Some(slot) = rp_kernel_os::shell_spawn(PRIORITY, worker, 0, stack) else {
         EVENTS.with(|e| *e = None);
         return Err("no thread for it");
-    }
+    };
+    SLOT.with(|s| *s = Some(slot));
     Ok(())
+}
+
+/// The most of its stack the worker ever used (bytes).
+fn deepest() -> usize {
+    SLOT.with(|s| *s)
+        .and_then(|s| rt_thread::stack_free_words(s, STACK_WORDS))
+        .map_or(0, |free| (STACK_WORDS - free) * 4)
+}
+
+/// `what` just done, with the most of its stack and its heap so far (R642).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn told(what: core::fmt::Arguments<'_>) {
+    let _ = core::fmt::Write::write_fmt(
+        &mut RunLog,
+        format_args!(
+            "tls: {what}; the most of its stack {} B, of its heap {} B\n",
+            deepest(),
+            ARENA.held().1
+        ),
+    );
 }
 
 /// The worker parked before a game (see [`crate::storage::park`]): a
@@ -212,6 +238,7 @@ extern "C" fn worker(_: usize) -> ! {
         let t0 = rt::ticks();
         if made.is_none() {
             made = make();
+            told(format_args!("its settings made"));
         }
         let Some((c, b)) = made.as_mut() else {
             crash(format_args!("TLS's roots don't read"))
@@ -225,23 +252,16 @@ extern "C" fn worker(_: usize) -> ! {
             || {
                 if !up && RELAY.with(|r| r.up()) {
                     up = true;
-                    let _ = core::fmt::Write::write_fmt(
-                        &mut RunLog,
-                        format_args!(
-                            "tls: the server proved its name in {} ms (the network's time with it); the heap's most {} B\n",
-                            rt::ticks().wrapping_sub(t0) / 3_250,
-                            ARENA.held().1
-                        ),
-                    );
+                    told(format_args!(
+                        "the server proved its name in {} ms (the network's time with it)",
+                        rt::ticks().wrapping_sub(t0) / 3_250
+                    ));
                 }
                 rest();
             },
         );
         if let Some(f) = RELAY.with(|r| r.over()) {
-            let _ = core::fmt::Write::write_fmt(
-                &mut RunLog,
-                format_args!("tls: over, {f:?}; the heap's most {} B\n", ARENA.held().1),
-            );
+            told(format_args!("over, {f:?}"));
         }
     }
 }
