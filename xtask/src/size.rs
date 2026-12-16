@@ -1414,7 +1414,13 @@ pub const BUDGETS: &[Budget] = &[
         // a whole app put away and brought back, the radio's bring-up a step
         // a pass (R805), and the paging test's own build beside them:
         // 2,426,580 B.
-        max_load: 2372 * 1024,
+        // 2372 -> 2392 KiB the same day (R479, one planned step; Claude's
+        // call under the same delegation): the task switcher, its cards'
+        // pictures and scene, the pull-down's row, and the press's reading
+        // ahead; 2,433,308 B measured (2,456,720 until a clamp with changing
+        // ends, which brings decimal printing in with it, was said as min
+        // and max).
+        max_load: 2392 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

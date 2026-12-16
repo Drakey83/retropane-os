@@ -29,10 +29,14 @@ pub(super) const FACE_ROWS: u16 = 288;
 /// block (the owner's run, 2026-12-05: "no room for the page" from the
 /// 21st face on); half height, so holding it costs 288 KiB, not 576.
 pub(super) const BAND_ROWS: u16 = 288;
-/// The carousel's 2700G memory: eight faces, the band, the glow and the
+/// The carousel's 2700G memory: eight faces and the task switcher's, one an
+/// app open (R479), the band, the glow and the
 /// focus glow, eight plain cards.
-pub(super) const RING_QUOTA: u32 =
-    8 * 512 * FACE_ROWS as u32 + 1024 * BAND_ROWS as u32 + 2 * 64 * 64 * 2 + 8 * 128 + 4096;
+pub(super) const RING_QUOTA: u32 = (8 + rp_shell::switcher::APPS as u32) * 512 * FACE_ROWS as u32
+    + 1024 * BAND_ROWS as u32
+    + 2 * 64 * 64 * 2
+    + 8 * 128
+    + 4096;
 /// The 3D area: whole 16-row tiles from the window's top (560 of its
 /// 564 rows; the shell draws the stage under it).
 pub(super) const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
@@ -183,6 +187,8 @@ pub(super) struct Ring {
     pub(super) started: (u32, u32, u32),
     /// [`rp_graphics::Starts::outran`] as the ring opened.
     pub(super) outran: u32,
+    /// The task switcher's pictures and scene (R479).
+    pub(super) apps: super::cards::Cards,
 }
 
 /// The carousel's changes the screen recorder records (R576): every
@@ -256,6 +262,7 @@ impl Ring {
             retired: [None; rp_ring::PAGES],
             started: (0, 0, 0),
             outran: 0,
+            apps: super::cards::Cards::default(),
         };
         r.make(gfx);
         Some(r)
@@ -401,6 +408,7 @@ impl Ring {
     /// Made again if a game had the 2700G since they were made.
     pub(super) fn check_memory(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
         if self.epoch != gfx.memory_epoch() {
+            self.apps.forget();
             self.make(gfx);
             let _ = writeln!(
                 RunLog,

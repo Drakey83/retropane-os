@@ -273,7 +273,7 @@ macro_rules! cases {
 cases!(Field {
     0 Name, 1 Address, 2 Sentence, 3 Phone, 4 Email, 5 Number, 6 Link, 7 Line, 8 Password,
 });
-cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p) });
+cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p), 5 Stop(n) });
 cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
@@ -400,6 +400,8 @@ mod tests {
             Reply::Open(Place::App(7)),
             Reply::Open(Place::NotYet(system::Name::of(b"Snake"))),
             Reply::Open(Place::Lock(2)),
+            Reply::Stop(3),
+            Reply::Stop(crate::desktop::STOP_ALL),
         ] {
             same(r);
         }

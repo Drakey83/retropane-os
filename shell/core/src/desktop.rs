@@ -427,6 +427,7 @@ impl Shell {
                 self.set_desk_start(false);
                 self.open_place(p)
             }
+            rp_app::Reply::Stop(n) => self.stop_app(n),
         }
     }
 

@@ -1346,6 +1346,7 @@ mod image {
     mod pages;
     #[allow(clippy::wildcard_imports)]
     use pages::*;
+    mod cards;
     mod weather;
     #[allow(clippy::wildcard_imports)]
     use weather::*;
@@ -4611,6 +4612,7 @@ mod image {
             // drawn, so nothing there needs the card until it closes.
             let card_free = still
                 && shell.carousel_view().is_none()
+                && shell.switcher().is_none()
                 && ls.net.as_ref().is_none_or(|n| {
                     !n.waiting
                         || (n.hn == 0
@@ -5170,7 +5172,9 @@ mod image {
                 r.set_glass(&shell.system());
                 r.set_air(shell.air_key());
                 r.watch(gfx, shell.ring_page_shown(), &mut ls.gclock);
+                r.cards_watch(gfx, shell, &mut ls.gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut ls.gclock);
+                ring_due |= r.cards_step(gfx, shell.switcher());
             }
             // The backdrop a press or the focus would open a window on,
             // painted ahead a few bands a pass (R547): only while no

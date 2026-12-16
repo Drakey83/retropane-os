@@ -519,6 +519,27 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
             said.push(format!("{label} opened ({round} round) and back"));
         }
     }
+    // R479: the task switcher over those programs, from the pull-down's row
+    // (the X51v has the recorder's row above it): through the cards and
+    // back, a flick, one closed by a flick up, the one in front opened.
+    // The model has no program open, so into the recording only.
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let bar = mid(rp_shell::shade::BAR);
+    let row = mid(rp_shell::shade::apps_key(true));
+    s.record_drag(bar, bar, 0, 2_500);
+    s.record_drag(row, row, 0, 2_000);
+    for (a, b, n, how) in [
+        ((100, 330), (400, 330), 60, "through the cards"),
+        ((400, 330), (100, 330), 60, "and back"),
+        ((140, 330), (340, 330), 12, "a flick through"),
+        ((240, 420), (240, 180), 16, "one flicked up and closed"),
+    ] {
+        s.record_drag(a, b, n, 2_000);
+        said.push(format!("The task switcher: {how}"));
+    }
+    s.record_drag((240, 330), (240, 330), 0, 2_000);
+    s.record_drag(mid(back), mid(back), 0, 3_000);
+    said.push("The task switcher's front app opened, and back".into());
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {

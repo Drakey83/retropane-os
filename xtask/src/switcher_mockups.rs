@@ -415,6 +415,83 @@ fn plugins_items(f: &mut Frame, cx: &Ctx) {
 /// A concept: its name, what it shows, how it draws.
 type Look = (&'static str, &'static str, fn(&mut Frame, &Ctx));
 
+/// An app to be open: nothing of it shows.
+struct Plain;
+impl rp_app::Program for Plain {
+    fn title(&self) -> &'static str {
+        ""
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _: &mut Frame, _: &Ctx) {}
+    fn event(&mut self, _: rp_app::Event, _: &Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn reopen(&mut self, _: u8) -> bool {
+        true
+    }
+}
+
+/// `open` apps opened in turn and left, then the pull-down.
+fn opened(s: &mut rp_shell::Shell, open: &[u8]) {
+    s.use_programs(true);
+    s.use_recorder(true);
+    for &n in open {
+        s.open_program_n(n, Box::leak(Box::new(Plain)));
+        s.settle();
+        s.input(rp_shell::Input::Key(rp_shell::Key::Home));
+        s.settle();
+    }
+    tap(s, rp_shell::shade::BAR);
+}
+
+fn tap(s: &mut rp_shell::Shell, r: Rect) {
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    s.input(rp_shell::Input::PenDown { x, y });
+    s.input(rp_shell::Input::PenUp { x, y });
+}
+
+/// The switcher as built (R479): the pull-down's row over Today, and
+/// Classic's list, from the real shell and desktop.
+fn built() -> Vec<Mock> {
+    let mut all = Vec::new();
+    for (name, dark, open) in [
+        ("r479-pulldown", false, &[0u8, 2, 3][..]),
+        ("r479-pulldown-dark", true, &[0, 2, 3]),
+    ] {
+        all.push(Mock {
+            name,
+            what: "The pull-down's OPEN APPS row, with the D-pad's focus on it",
+            prepare: Box::new(move |s| {
+                if dark {
+                    s.set_appearance(rp_weather::settings::Appearance::Dark);
+                }
+                opened(s, open);
+                for _ in 0..2 {
+                    s.input(rp_shell::Input::Key(rp_shell::Key::Down));
+                }
+            }),
+        });
+    }
+    for (name, dark, open) in [
+        ("r479-classic", false, &[0u8, 2, 3, 8][..]),
+        ("r479-classic-dark", true, &[0, 2, 3, 8]),
+        ("r479-classic-all", false, &[0, 1, 2, 3, 4, 5, 7, 8]),
+    ] {
+        all.push(Mock {
+            name,
+            what: "Classic's Running Programs, from the real desktop",
+            prepare: Box::new(move |s| {
+                crate::classic_mockups::built_desk(s, dark, "", &[]);
+                opened(s, open);
+                tap(s, rp_shell::shade::apps_key(true));
+            }),
+        });
+    }
+    all
+}
+
 /// Every R664 and R665 look, light and dark.
 pub fn mocks() -> Vec<Mock> {
     let looks: [Look; 8] = [
@@ -459,7 +536,7 @@ pub fn mocks() -> Vec<Mock> {
             plugins_items,
         ),
     ];
-    let mut all = Vec::new();
+    let mut all = built();
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),
