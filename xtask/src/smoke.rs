@@ -155,6 +155,7 @@ pub fn grade(log: &str) -> Vec<Check> {
             fresh.unwrap_or("none").to_string(),
         ));
     }
+    out.extend(os_0038(log));
     // nothing crashed: the lines rp_image's crash path writes (a fault, a
     // panic, a failed setup, the backtrace that ends every crash report),
     // not any line naming a crash (the load's size table lists rp-crash)
@@ -170,6 +171,105 @@ pub fn grade(log: &str) -> Vec<Check> {
         crash.is_none(),
         crash.unwrap_or("no panic or crash line").to_string(),
     ));
+    out
+}
+
+/// The number written right after `key` in `l`.
+fn after(l: &str, key: &str) -> Option<u64> {
+    let t = l.split(key).nth(1)?.trim_start();
+    let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    t[..end].parse().ok()
+}
+
+/// Kit os-0038's failures (the owner with the A50 and the PS4 controller,
+/// 2026-12-15), each graded only where the run did what could show it.
+fn os_0038(log: &str) -> Vec<Check> {
+    let mut out = Vec::new();
+    // the headset's echo of a volume set taken for a turn of its wheel:
+    // 499 level changes, the sound garbled and cut (R807). A hand on the
+    // wheel makes a few a second; an echo makes ten and goes on
+    let turns: Vec<u64> = log
+        .lines()
+        .filter(|l| l.contains(" from the headset's own wheel at "))
+        .filter_map(|l| after(l, "wheel at "))
+        .collect();
+    if log.contains("bluetooth: Streaming(") {
+        let most = (0..turns.len())
+            .map(|i| {
+                turns[i..]
+                    .iter()
+                    .take_while(|&&t| t < turns[i] + 5000)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        out.push(check(
+            "the headset's volume is never echoed back to it (R807)",
+            most <= 20,
+            format!(
+                "{} changes from its wheel, {most} in the worst 5 s",
+                turns.len()
+            ),
+        ));
+    }
+    // Bluetooth's share of the loop (R805: 47 ms of every pass for 24 s as
+    // it seeded, 670-697 ms at each switch-on)
+    let passes = log.lines().filter_map(|l| {
+        Some((
+            after(l, "gave Bluetooth ")?,
+            after(l, "(one pass at most ")?,
+            l,
+        ))
+    });
+    if let Some((_, worst, l)) = passes.max_by_key(|p| p.1) {
+        // (what is left of a switch-on, with nothing moving, is ~370 ms)
+        out.push(check(
+            "Bluetooth never holds the loop half a second (R805)",
+            worst < 500_000,
+            format!(
+                "{worst} us in one pass, {}",
+                l.split(':').next().unwrap_or(l)
+            ),
+        ));
+    }
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.contains("the generator: ") && l.contains(" samples of the 32 kHz"))
+    {
+        let spread = after(l, "(sampled every ").unwrap_or(0);
+        out.push(check(
+            "the random generator seeds without slowing down (R805)",
+            spread <= 4,
+            l.trim().to_string(),
+        ));
+    }
+    // a kit's pixel check has to run to mean anything (R803)
+    if let Some(l) = log
+        .lines()
+        .rfind(|l| l.starts_with("3d check: ") && l.contains(" unlike the CPU's"))
+    {
+        let (n, wrong) = (after(l, "3d check: "), after(l, "tiles read, "));
+        out.push(check(
+            "the 3D core's lists were checked and drawn right (R803)",
+            n.is_some_and(|n| n > 0) && wrong == Some(0),
+            l.to_string(),
+        ));
+    }
+    // the 2700G left by a game as the game found it (R808: the picture
+    // garbled on the way out of Half-Life, MBXCLK 5 before and 6 after)
+    let clk = |k: &str| {
+        log.lines()
+            .filter(|l| l.starts_with("clock: the 2700G to ") && l.contains(k))
+            .filter_map(|l| l.split("MBXCLK ").nth(1)?.split(';').next())
+            .next_back()
+    };
+    if let (Some(a), Some(b)) = (clk(" at start: "), clk(" after the game: ")) {
+        out.push(check(
+            "a game leaves the 2700G's clock as it found it (R808)",
+            a == b,
+            format!("MBXCLK {a} at start, {b} after the game"),
+        ));
+    }
     out
 }
 
@@ -317,5 +417,37 @@ mod tests {
             ))[3]
                 .pass
         );
+    }
+
+    #[test]
+    fn os_0038_s_failures_each_fail_their_check() {
+        let mut bad = String::from(
+            "clock: the 2700G to 149.50 / 2 at start: Some(Applied); COREPLL 00000ba1 MBXCLK 00000005; underrun flag true\nbluetooth: Streaming(00:00:00:00:00:00) at 1 ms\nslow answer at 92519 ms: 1 us; since the last answer the loop gave Bluetooth 8882808 us (one pass at most 697258) and Wi-Fi 1 us\n  the generator: 65536 samples of the 32 kHz crystal's jitter, 49 ticks resynchronised (sampled every 16 at the end), in 24509237 us\nclock: the 2700G to 149.50 / 2 after the game: Some(Applied); COREPLL 00000ba1 MBXCLK 00000006; underrun flag false\n3d check: 0 checks of the 3D-composed lists, 0 tiles read, 0 unlike the CPU's reference (R471)\n",
+        );
+        for k in 0..60 {
+            bad.push_str(&format!(
+                "music: volume 50 from the headset's own wheel at {} ms\n",
+                1000 + 90 * k
+            ));
+        }
+        bad.push_str(GOOD);
+        assert_eq!(grade(&bad).iter().filter(|c| !c.pass).count(), 5);
+        // the same run with each put right
+        let good = bad
+            .replace("697258", "2100")
+            .replace("every 16 at", "every 1 at")
+            .replace("MBXCLK 00000006", "MBXCLK 00000005")
+            .replace("3d check: 0 checks", "3d check: 31 checks")
+            .lines()
+            .filter(|l| !l.contains("own wheel at 5"))
+            .filter(|l| !l.contains("own wheel at") || l.ends_with("000 ms"))
+            .flat_map(|l| [l, "\n"])
+            .collect::<String>();
+        let failed: Vec<_> = grade(&good)
+            .into_iter()
+            .filter(|c| !c.pass)
+            .map(|c| c.name)
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
     }
 }
