@@ -27,6 +27,7 @@
 extern crate std;
 
 pub mod aurora;
+pub mod call;
 pub mod clock;
 pub mod desktop;
 pub mod files;
@@ -39,6 +40,7 @@ pub mod scroll;
 pub mod system;
 pub mod timepad;
 pub mod turn;
+pub mod wire;
 
 pub use rp_draw::pics::{Pic, Pics};
 pub use rp_draw::{Argb, Cmd, Font, Frame, LayerOp, PanelArt, Rect};

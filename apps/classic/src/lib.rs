@@ -974,6 +974,17 @@ impl Classic {
         }
     }
 
+    /// Where the icon named `label` is on the screen, unscrolled (the
+    /// emulator's tests press it there), when it is on the main page.
+    #[must_use]
+    pub fn icon_at(&self, label: &str) -> Option<Rect> {
+        let k = self.order[..usize::from(self.n)]
+            .iter()
+            .position(|&i| ITEMS[usize::from(i)].label == label.as_bytes())?;
+        let r = self.cell(k as u16);
+        Some(Rect::new(r.x, VIEW.y + r.y, r.w, r.h))
+    }
+
     /// Icon place `k`'s cell in content rows.
     fn cell(&self, k: u16) -> Rect {
         let (w, h) = self.cell_wh();

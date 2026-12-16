@@ -260,6 +260,17 @@ pub fn take_lines(rest: &mut [u32], words: usize) -> Option<(&mut [u32], &mut [u
     Some((lines.split_at_mut_checked(words)?.0, rest))
 }
 
+/// The next whole pages of `rest` holding `words`, and what follows them:
+/// nothing else shares their pages, so the MMU's rights over them touch
+/// nothing beside (O5 P3: memory an app may write). `None` when `rest` is
+/// too short.
+#[must_use]
+pub fn take_pages(rest: &mut [u32], words: usize) -> Option<(&mut [u32], &mut [u32])> {
+    let skip = (rest.as_ptr() as usize).next_multiple_of(4096) - rest.as_ptr() as usize;
+    let (_, rest) = rest.split_at_mut_checked(skip / 4)?;
+    rest.split_at_mut_checked(words.next_multiple_of(1024))
+}
+
 /// Views 16-bit pixels as bytes (little-endian on the X51v), for copying a
 /// composed RAM surface into the framebuffer with the burst `memcpy`.
 /// Always sound, for the same reasons as [`words_as_bytes_mut`].

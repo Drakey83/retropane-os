@@ -7214,7 +7214,7 @@ fn the_os_keeps_the_volume_whoever_set_it() {
     use crate::volume::VolAct;
     let kept = |s: &mut Shell| {
         let mut b = [u8::MAX];
-        rp_app::menu::load_from(&s.pim().unwrap(), b"Music volume", &mut b).then_some(b[0])
+        rp_app::menu::load_from(s.pim().unwrap(), b"Music volume", &mut b).then_some(b[0])
     };
     for test in [false, true] {
         let mut s = shell(true);

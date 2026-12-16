@@ -1580,10 +1580,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if let Some(at) = lit_at
             && !held(lit, (at, floor.1))
+            && let Err(why) = self.back_texture(c, true, (at, floor.1), area)
         {
-            if let Err(why) = self.back_texture(c, true, (at, floor.1), area) {
-                return self.warm_refused(why);
-            }
+            return self.warm_refused(why);
         }
         self.warm_ended(0)
     }

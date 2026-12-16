@@ -38,7 +38,7 @@
 //! layout as it is.
 
 use super::apps::{Hands, card_parts};
-use super::game::{CORNER_PX, HALF_LIFE, below_bar_differ, ram_log, same_screen_differ};
+use super::game::{CORNER_PX, below_bar_differ, classic_icon, ram_log, same_screen_differ};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use rp_app::Program as _;
@@ -56,10 +56,6 @@ fn opened(log: &str, name: &str) -> usize {
 const TODAY: i32 = 19_723;
 /// The wallpaper tile picked: the pack's third picture.
 const TILE: u8 = 3;
-/// Classic's desktop place of Settings (the eleventh of its default
-/// icons, `apps/classic` ITEMS: four columns of 120 x 94 under the bar
-/// and the widget).
-const CLASSIC_SETTINGS: (u16, u16) = (2 * 120 + 60, 36 + 222 + 2 * 94 + 47);
 /// Modern's Start menu rows of the six programs (`shell/core` MENU).
 const MENU_ROWS: [&str; 6] = [
     "Calendar",
@@ -1512,7 +1508,11 @@ pub fn happy(root: &Path) -> Result<(), String> {
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         let before = at_rest(&hands, "happy-classic")?;
         // 4. Half-Life and back.
-        hands.play(&mut qmp, &tap_at(HALF_LIFE))?;
+        hands.play(&mut qmp, &tap_at(classic_icon("Half-Life")?))?;
+        // (a press that started nothing is said in two minutes)
+        until(&hands, 120, "Game Mode's start", &|l| {
+            l.contains("game: Half-Life read")
+        })?;
         if game == RUNNER {
             // In the game past the run limit, still in; then Power held 3 s,
             // the owner's way out.
@@ -1556,7 +1556,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         }
         // 5. Back to Modern from Classic's Settings icon.
         let before = opened(&seen.borrow(), "Settings");
-        hands.play(&mut qmp, &tap_at(CLASSIC_SETTINGS))?;
+        hands.play(&mut qmp, &tap_at(classic_icon("Settings")?))?;
         *seen.borrow_mut() = until(&hands, 60, "Settings from Classic", &|l| {
             opened(l, "Settings") > before
         })?;

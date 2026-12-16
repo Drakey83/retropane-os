@@ -49,7 +49,9 @@ const ALBUMS: [(&[u8], &[u8], &[u8]); 9] = [
 ];
 
 /// The made songs: title, artist, time, album.
-const SONGS: [(&[u8], &[u8], &[u8], usize); 8] = [
+/// A song: title, artist, length, its cover.
+type Song = (&'static [u8], &'static [u8], &'static [u8], usize);
+const SONGS: [Song; 8] = [
     (b"All the Way Down", b"Ida Crane", b"3:48", 5),
     (b"Almost Summer", b"Mara Vale", b"4:02", 1),
     (b"Antenna", b"Station Four", b"3:21", 2),
@@ -562,7 +564,9 @@ fn b_flow(f: &mut Frame, cx: &Ctx) {
 /// its sleeve.
 fn b_songs(f: &mut Frame, cx: &Ctx) {
     page(f, cx, 1);
-    let groups: [(usize, &[(&[u8], &[u8])]); 3] = [
+    /// A group's cover, and its rows' two lines.
+    type Group = (usize, &'static [(&'static [u8], &'static [u8])]);
+    let groups: [Group; 3] = [
         (
             0,
             &[

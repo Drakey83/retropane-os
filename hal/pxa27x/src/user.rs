@@ -126,8 +126,10 @@ rp_call_user:
     mov     sp, r1
     mov     lr, #0
     msr     cpsr_c, #0x93               @ back to SVC
-    mov     lr, r0
+    bic     lr, r0, #1
+    tst     r0, #1                      @ a Thumb entry: bit 0 set
     mov     r0, #0x10                   @ user mode, IRQs and FIQ on
+    orrne   r0, r0, #0x20
     msr     spsr_cxsf, r0
     ldmia   r2, {{r0-r3}}               @ the call's arguments, nothing else
     mov     r4, #0
@@ -419,6 +421,19 @@ pub fn resume_call(thread: usize, result: u32) {
     }
 }
 
+/// Forgets thread `thread`'s migrating call: its [`call_user`] was left
+/// another way (an undefined instruction caught by `rt::guarded` round it),
+/// so its continuation is gone with the stack it was on. For calls that
+/// don't nest (an app's, O5 P2).
+///
+/// # Panics
+/// If `thread` is out of range.
+pub fn forget_call(thread: usize) {
+    assert!(thread < crate::thread::MAX_THREADS, "no such thread slot");
+    // SAFETY: as in `call_user`: the running thread's own word.
+    unsafe { (&raw mut CALLS).cast::<u32>().add(thread).write(0) }
+}
+
 /// Makes system call `number` with arguments `a0`-`a2` (user side).
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn syscall(number: u32, a0: u32, a1: u32, a2: u32) -> u32 {
@@ -436,4 +451,53 @@ pub fn syscall(number: u32, a0: u32, a1: u32, a2: u32) -> u32 {
         );
     }
     r
+}
+
+#[cfg(target_arch = "arm")]
+core::arch::global_asm!(
+    r#"
+    .section .text.rp_probe, "ax", %progbits
+    .arm
+    .balign 4
+    @ r0 the address, r1 the word: stored, through this stack, and back.
+    .global rp_probe_store
+rp_probe_store:
+    push    {{r0, r1}}
+    pop     {{r2, r3}}
+    str     r3, [r2]
+    mov     r7, #2
+    swi     #0
+    .global rp_probe_undefined
+rp_probe_undefined:
+    .inst   0xe7f000f0
+    @ System call r1 tried, its answer stored at r0, and back.
+    .global rp_probe_syscall
+rp_probe_syscall:
+    mov     r4, r0
+    mov     r7, r1
+    mov     r0, #0
+    swi     #0
+    str     r0, [r4]
+    mov     r7, #2
+    swi     #0
+    "#
+);
+
+unsafe extern "C" {
+    fn rp_probe_store();
+    fn rp_probe_undefined();
+    fn rp_probe_syscall();
+}
+
+/// User-mode code for the app wall's self-test (O5 P2), as entries for
+/// [`call_user`]: a store of `r1` at `r0`, an undefined instruction, and
+/// system call `r1` with its answer stored at `r0`; the first and last come
+/// back by `SYS_RETURN`.
+#[must_use]
+pub fn probes() -> [u32; 3] {
+    [
+        rp_probe_store as *const () as usize as u32,
+        rp_probe_undefined as *const () as usize as u32,
+        rp_probe_syscall as *const () as usize as u32,
+    ]
 }

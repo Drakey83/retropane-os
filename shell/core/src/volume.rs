@@ -272,7 +272,7 @@ impl Shell {
         }
         let mut b = [u8::MAX];
         let read = self
-            .apps
+            .lent
             .store
             .try_borrow()
             .ok()

@@ -1288,6 +1288,61 @@ pub(crate) const PRESS_ANSWER: Duration = Duration::from_secs(60);
 /// (its pen filter lands a press in ~30 ms of samples).
 pub(crate) const TAP_GUEST_MS: u32 = 150;
 
+/// O5 P2's proof (docs/design/app-processes.md): the OS built with
+/// `RP_TODAY_WALL_TEST` runs code the way an app will run and tries every
+/// way out of its own memory (`shell/today/src/image/wall.rs`); its verdict
+/// is in the run log, and the OS must still come up and return by itself.
+pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        eprintln!("    today wall: skipped (this emulator has no USB controller model)");
+        return Ok(());
+    }
+    let loader = super::raw_image(root, "rp-loader")?;
+    let image = super::variant_image(root, "rp-today", ("RP_TODAY_WALL_TEST", "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let sd = today_card(root, &crate::arm_release(root))?.ok_or("today wall: no card image")?;
+    let mut args: Vec<String> = usb_args(2).into();
+    args.extend(["-icount".into(), "shift=0,sleep=off".into()]);
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = std::cell::RefCell::new(String::new());
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(2)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&frame).map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 240)?;
+        *log.borrow_mut() = usb_read_until(&mut s, "RPL END", 240)?;
+        Ok(())
+    };
+    let ran = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(600),
+        },
+    );
+    let log = log.into_inner();
+    let keep = super::scratch(root, "today-wall.log")?;
+    let _ = std::fs::write(&keep, &log);
+    for l in log.lines().filter(|l| l.starts_with("APPWALL")) {
+        eprintln!("    {l}");
+    }
+    ran.map_err(|e| format!("today wall: {e} ({})", keep.display()))?;
+    if !log.contains("APPWALL PASS") {
+        return Err(format!("today wall: not passed ({})", keep.display()));
+    }
+    eprintln!("    today wall OK: every write outside was stopped, the OS up after");
+    Ok(())
+}
+
 /// The shell's Today screen (ADR-0021) under the loader: pixel-exact
 /// against the reference (clocks masked), still there after 40 s untouched
 /// (past the run limit: idle sleeps must check in), a stylus tap on Start opens the

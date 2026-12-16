@@ -516,6 +516,10 @@ commands:
   emu-today-sound  R779 M1b-2: the OS plays a chirp from the card with its
             loop held 2 s; the speaker's recording rises unbroken with the
             sound thread (and, built without it, shows the fault)
+  emu-today-wall  O5 P2: code run as an app runs (user mode, its own
+            memory) on the shell's thread: writes to the shell, a device, a
+            bad instruction and a game's system calls are all stopped and
+            the OS starts all the same
   emu-today-hs-sound  R779 M1b-3: the same to a Bluetooth headset the
             image pairs by itself: the stream never falls behind its lead
             with the sound thread (built without it, the hold's 2 s)
@@ -735,6 +739,7 @@ fn main() -> ExitCode {
         | "emu-audio-s2"
         | "emu-audio-e3"
         | "emu-today-sound"
+        | "emu-today-wall"
         | "emu-today-hs-sound"
         | "emu-silent-pc"
         | "emu-refresh"
@@ -1446,6 +1451,7 @@ fn run_step(step: &str) -> Result {
         "emu-dma-restart" => cross().and_then(|()| emu::boot_loader_dma_restart(&workspace_root())),
         "emu-audio-s2" => cross().and_then(|()| emu::boot_loader_audio_s2(&workspace_root())),
         "emu-audio-e3" => cross().and_then(|()| emu::boot_loader_audio_e3(&workspace_root())),
+        "emu-today-wall" => cross().and_then(|()| emu::boot_loader_today_wall(&workspace_root())),
         "emu-today-sound" => cross().and_then(|()| emu::boot_loader_today_sound(&workspace_root())),
         "emu-today-hs-sound" => {
             cross().and_then(|()| emu::boot_loader_today_hs_sound(&workspace_root()))

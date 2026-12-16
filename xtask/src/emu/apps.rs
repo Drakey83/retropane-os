@@ -762,12 +762,13 @@ pub fn apps(root: &Path) -> Result<(), String> {
         // Never for room (R559, run os-0009: Contacts' list went by the 2D
         // path for room, ~15 fps, and this check passed on one composed
         // frame): a refusal for room (`Why::Memory`, 7, or since R581 one
-        // naming its check, 10 on) fails the run.
+        // naming its check, 10 to 19) fails the run. 20 and 21 (`Why::Depth`,
+        // `Why::Cold`: an opening, rows not drawn yet) are chosen, not room.
         let room = |l: &str| {
             l.split("(last Some(")
                 .nth(1)
                 .and_then(|r| r.split(')').next()?.parse::<usize>().ok())
-                .is_some_and(|w| w == 7 || w >= 10)
+                .is_some_and(|w| w == 7 || (10..=19).contains(&w))
         };
         if let Some(l) = log.lines().find(|l| l.contains("3d list:") && room(l)) {
             return Err(format!(

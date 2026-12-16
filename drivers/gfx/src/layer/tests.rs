@@ -59,7 +59,7 @@ fn the_alphas_multiply_is_its_divide() {
         let by = u64::from(BY_ALPHA[a as usize]);
         for q in 0..=257 {
             for n in [q * den, (q * den + den) - 1] {
-                assert_eq!(n * by >> 40, n / den, "{n} / (255 * {a})");
+                assert_eq!((n * by) >> 40, n / den, "{n} / (255 * {a})");
             }
         }
     }

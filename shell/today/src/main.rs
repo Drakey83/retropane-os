@@ -190,7 +190,12 @@ mod image {
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
     static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
-    static FRAME: rt::Slot<Frame> = rt::Slot::new();
+
+    /// The pages a [`rp_hal_mem::take_pages`] carve is on.
+    fn pages_at(words: &[u32]) -> core::ops::Range<usize> {
+        let at = words.as_ptr().addr();
+        at..at + words.len() * 4
+    }
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
@@ -215,13 +220,6 @@ mod image {
     static DIAL_IMGS: rt::Slot<[rp_draw::Image; rp_shell::station::DIALS.len()]> = rt::Slot::new();
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
     static CF: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
-    /// The picture store (option C, docs/design/weather-rule0.md): the
-    /// pictures the screens show, at their sizes; the shell holds handles
-    /// to them (ADR-0021 rule 1), both renderers read them by handle
-    /// (ADR-0030 G3), the pixels in SDRAM where the CPU composes (ADR-0022
-    /// rule 2).
-    static PICS: rt::Slot<rp_draw::pics::Pics<'static>> = rt::Slot::new();
-
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     /// The screen recorder (R554).
     static RECORDING: rt::Slot<Recording> = rt::Slot::new();
@@ -522,7 +520,11 @@ mod image {
     /// tap on the volume says. 2026-12-15: the motion replay tapped into
     /// Music and played the owner's songs at his own level on the dock;
     /// his rule since 2026-11-23 is every test at 5%.
-    const UNATTENDED: bool = REPLAY || PAGING_TEST || LOOK_CHECK || SOUND_TEST;
+    const UNATTENDED: bool = REPLAY || PAGING_TEST || LOOK_CHECK || SOUND_TEST || WALL_TEST;
+    /// O5 P2's check (`cargo xtask emu-today-wall`, and the X51v's): the
+    /// apps' wall tried as the OS starts (`image/wall.rs`), then back to the
+    /// loader.
+    const WALL_TEST: bool = option_env!("RP_TODAY_WALL_TEST").is_some();
     /// The level an unattended build holds every sound under (0-100, the
     /// codec's audio taper, the music's scale): 22 is 4.8% of full
     /// amplitude, the owner's 5% (`xashkit::TEST_LEVEL`, [`CHIME_LEVEL`];
@@ -1358,6 +1360,8 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use checks::*;
     mod system;
+    mod wall;
+    mod walled;
     #[allow(clippy::wildcard_imports)]
     use system::*;
     mod relay;
@@ -2149,7 +2153,12 @@ mod image {
             crash(format_args!("no RAM from the kernel"))
         };
         let pool_words = pool.len();
-        let (pics_px, rest) = pool.split_at_mut(rp_draw::pics::Pics::words(&PIC_CLASSES));
+        let Some((pics_px, rest)) =
+            rp_hal_mem::take_pages(pool, rp_draw::pics::Pics::words(&PIC_CLASSES))
+        else {
+            crash(format_args!("no room for the pictures"))
+        };
+        let pics_at = pages_at(pics_px);
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
@@ -2240,7 +2249,12 @@ mod image {
         // The organiser (Calendar, Contacts, Tasks, Notes): its store's
         // records and the apps' tables (rp_shell::apps::MEMORY, 284 KB),
         // and the piece its load reads from the card (32 KB).
-        let (apps_words, rest) = rest.split_at_mut(rp_shell::apps::MEMORY.div_ceil(4));
+        let Some((apps_words, rest)) =
+            rp_hal_mem::take_pages(rest, rp_shell::apps::MEMORY.div_ceil(4))
+        else {
+            crash(format_args!("no room for the organiser"))
+        };
+        let organiser_at = pages_at(apps_words);
         let (org_words, rest) = rest.split_at_mut(rp_today::organiser::BUF / 4);
         let org_buf: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(org_words);
         // The app programs (rp_today::program): a slot each (R779 M5a),
@@ -2296,13 +2310,24 @@ mod image {
             }
             assert!(rp_draw::frozen::ENTRIES >= slots * (rp_today::program::PROGRAMS.len() - 1));
         };
-        let (frozen_words, rest) = rest.split_at_mut(frozen_bytes / 4);
-        let (frozen_table, rest) = rest.split_at_mut(rp_draw::frozen::TABLE / 2);
-        let (frozen_piece, rest) = rest.split_at_mut(rp_draw::frozen::PIECE.div_ceil(4));
+        const FROZEN_OBJ: usize =
+            core::mem::size_of::<rp_draw::frozen::Frozen<'static>>().div_ceil(4) + 1;
+        let Some((frozen_all, rest)) = rp_hal_mem::take_pages(
+            rest,
+            frozen_bytes / 4
+                + rp_draw::frozen::TABLE / 2
+                + rp_draw::frozen::PIECE.div_ceil(4)
+                + FROZEN_OBJ,
+        ) else {
+            crash(format_args!("no room for the frozen store"))
+        };
+        let frozen_pages = pages_at(frozen_all);
+        let (frozen_words, frozen_all) = frozen_all.split_at_mut(frozen_bytes / 4);
+        let (frozen_table, frozen_all) = frozen_all.split_at_mut(rp_draw::frozen::TABLE / 2);
+        let (frozen_piece, frozen_obj) =
+            frozen_all.split_at_mut(rp_draw::frozen::PIECE.div_ceil(4));
         // the store itself (its 1,472 entries, 35 KB) in the pool too, not
         // in the image's zeroed RAM (as R677's file-sharing session)
-        let (frozen_obj, rest) = rest
-            .split_at_mut(core::mem::size_of::<rp_draw::frozen::Frozen<'static>>().div_ceil(4) + 1);
         // Where each slot starts, so a fault names its offset in the
         // program's own file (R714: "a DataAbort at 0xa9b6bd5c" alone can't
         // be found in Calendar's code).
@@ -2328,6 +2353,17 @@ mod image {
         // The screen recorder (R554): its working room and its ring (~290
         // KB), made once; untouched while nothing is recorded.
         let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
+        // The song decoders and their sound (249 KB, FLAC's the most) in the
+        // pool, not the image's zeroed RAM: the image must end a megabyte
+        // before the loader, where a game's file is read and its swap
+        // staged (`xtask/src/size.rs` TAIL; 2026-12-16: 31 KB past it, and
+        // Half-Life said "no file on the card").
+        let Some((player_words, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<rp_today::music::Player>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("no room for the music player"))
+        };
         let Some((rec_room, rec_ring)) = rp_today::rec::carve(rec_words) else {
             crash(format_args!("the recorder's room"))
         };
@@ -2509,10 +2545,18 @@ mod image {
         let (checks, check_tiles, check_wrong, check_lines) = (0u32, 0u32, 0u32, 0u32);
         // The pictures unpacked once into the RAM pool (SDRAM outside the
         // image area, unused by this image): R129, the lean rule.
-        let Some(pics) = PICS.put_in(|m| rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES))
-        else {
+        // The picture store (option C, docs/design/weather-rule0.md): the
+        // pictures the screens show, at their sizes; the shell holds handles
+        // to them (ADR-0021 rule 1), both renderers read them by handle
+        // (ADR-0030 G3), the pixels in SDRAM where the CPU composes
+        // (ADR-0022 rule 2).
+        let Some(desk) = walled::desk(|m| {
+            let _ = rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES);
+        }) else {
             crash(format_args!("started twice"))
         };
+        let desk_at = walled::pages(desk);
+        let walled::Desk { calls, frame, pics } = desk;
         let pics: &'static rp_draw::pics::Pics<'static> = pics;
         // The shell's slots and the app programs' apart (neither takes the
         // other's).
@@ -2599,10 +2643,8 @@ mod image {
         let Some(cf) = CF.put_with(|| None) else {
             crash(format_args!("started twice"))
         };
-        let (Some(shell), Some(frame)) = (
-            SHELL.put_in(|m| Shell::new_in(m, rp_today::shell_fonts(), icons, true)),
-            FRAME.put_in(Frame::new_in),
-        ) else {
+        let Some(shell) = SHELL.put_in(|m| Shell::new_in(m, rp_today::shell_fonts(), icons, true))
+        else {
             crash(format_args!("started twice"))
         };
         shell.set_dials(dials);
@@ -2616,8 +2658,13 @@ mod image {
         }
         shell.use_recorder(true);
         // Every call into an app's code guarded (R694): a fault in an app
-        // closes the app, not the OS.
-        shell.set_guard(rt::guarded);
+        // closes the app, not the OS. In user mode, behind the wall (O5);
+        // without it (said in the log) as before it.
+        let lent = [shell.lent_at(), desk_at, pics_at, frozen_pages];
+        if let Err(e) = walled::start(calls, &prog_slots, desk_slot, &lent, organiser_at) {
+            crash(format_args!("the apps' wall: {e}"))
+        }
+        shell.set_guard(walled::call);
         let t0 = rt::ticks();
         let glass = GLASS_ARTS
             .put_in(rp_shell::glass::Grid::new_in)
@@ -3201,7 +3248,7 @@ mod image {
             }
             None => (None, None),
         };
-        // The music player (R708): its 39 KB made in its slot.
+        // The music player (R708), made in its room of the pool.
         // Its state (a song's words, cover and samples, ~1.7 KB) in a slot
         // of its own, not on main's frame (R761: os-0027's two watchdog
         // resets were the song path overflowing the stack, main's frame
@@ -3209,7 +3256,10 @@ mod image {
         let made = QUEUE
             .put_in(|m| m.write(rp_today::queue::Queue::new()))
             .and_then(|q| {
-                MUSIC.put_in(rp_today::music::Player::make).map(|p| {
+                let (at, _) = rp_hal_mem::uninit_in::<rp_today::music::Player>(
+                    rp_hal_mem::words_as_bytes_mut(player_words),
+                )?;
+                Some(rp_today::music::Player::make(at)).map(|p| {
                     Music::new(
                         ImageOs,
                         CHIME_LEVEL,
@@ -3320,6 +3370,9 @@ mod image {
             ),
             Err(e) => writeln!(RunLog, "pen: no thread ({e}): the loop samples for itself"),
         };
+        if WALL_TEST {
+            wall::test(prog_slots[0]);
+        }
         let (Some(keys_irq), Some(mut pen_irq)) = (
             rt::take_irq(irq::KEYPAD),
             rt::take_gpio_irq(TS_PENIRQ, rt::Edge::Falling),
@@ -4118,6 +4171,9 @@ mod image {
                 &mut key_redraw,
                 &mut ls.radio_us,
             );
+            if WALL_TEST && now_ms > 5000 {
+                back = true;
+            }
             if SOUND_TEST {
                 sound_test(
                     &mut ls.sound_step,

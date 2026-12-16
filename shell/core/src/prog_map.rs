@@ -298,9 +298,9 @@ impl Shell {
             us: self.region.month_first,
             clock12: self.region.clock12,
             utc_offset: self.utc_offset,
-            shapes: &self.shapes,
-            clip: &self.clip,
-            pim: Some(&self.apps.store),
+            shapes: &self.lent.shapes,
+            clip: &self.lent.clip,
+            pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
         }

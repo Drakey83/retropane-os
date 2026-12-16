@@ -77,6 +77,49 @@ images must be ones it may name.
   of apps no longer fixed by the image.
 - **P6. Drivers into their hosts** (ADR-0016 decision 5).
 
+### As built
+
+- **The call (P1):** `apps/api/src/call.rs` (`Op`, `Answer`, `serve`) and
+  `wire.rs` (an answer as at most 128 checked bytes: a number no case has,
+  a length past its end or a question not on the list is refused).
+- **The mode (P2):** `kernel/os/src/target/app.rs`. `call_app` enters user
+  mode on the shell's own thread and comes back by `SYS_RETURN`; an abort,
+  a bad instruction or a panic ends the call, not the OS. An app has no
+  other system call: a game's are refused.
+- **The rights (P3, first half):** `PageTables::protect_exact` changes the
+  rights of exactly the pages asked inside RAM mapped by the megabyte,
+  splitting only where a part's edge falls. All RAM is read-only to an app
+  but its own slot, its stack and answer room, and what the shell lends
+  every app. A slot's rights change only when another app is called, so a
+  call itself does no page table work. Around a game all of it is taken
+  down and put back after.
+- **The organizer's records:** writable only to the five apps that keep
+  some (Calendar, Contacts, Tasks, Notes, Calculator's history).
+- **Lent to every app, still to narrow:** the frame, the clipboard, the
+  rounded shapes' list, the organizer's index, the picture store and the
+  frozen store. A faulty app can spoil these (a wrong picture), not the
+  shell's state. The second half of P3 makes picture changes a request.
+- **The image leaves Game Mode its megabyte (P5's first piece):** a
+  game's file is read into the last megabyte before the loader, and its
+  swap is staged there, so the OS's image must end below 0xA8300000. The
+  wall's stack and lent pages took it 30,864 B past, and the emulator said
+  "no file on the card" for Half-Life (2026-12-16, never committed or
+  loaded on the X51v). The song decoders (248,840 B) moved from the image's
+  zeroed RAM to the RAM pool, and the size check now refuses an image that
+  takes the megabyte. `r642-tls-station` (about 360 KB past it before this
+  move) needs about 110 KB more moved when it is merged.
+- **Reading is still open:** an app can read all RAM. Closing it needs the
+  shell's constants apart from its data in the image.
+
+**Results in the emulator (2026-12-16; not yet on the X51v):**
+`emu-today-wall` passes: an app writes its own memory, and its writes to the
+page after its own, the OS's code, a device and an empty address, a bad
+instruction and a jump to a device are each stopped with the OS up after.
+`emu-apps`: the seven programs with a Start row opened behind the wall,
+pixel-exact. `emu-happy`: Wireless from Settings, Classic, and the real
+Half-Life in Game Mode and back to the same Classic screen (the wall down
+for the game and up after). The emulator's times are not the X51v's.
+
 Proof for P4 on the X51v: every app opened, used and left by the replay; a
 faulty test app and one that writes outside itself both closed with the OS
 running on; a call's cost in microseconds; memory free with all open.

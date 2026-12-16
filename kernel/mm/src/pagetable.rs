@@ -317,6 +317,7 @@ impl PageTables {
     /// Changes the permissions of every page mapped in `mva..mva + len`.
     /// Physical pages and cache policy stay as they are (a device window
     /// must never become cacheable). Returns how many entries changed.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn protect(
         &mut self,
         mem: &mut impl PhysMem,
@@ -368,6 +369,92 @@ impl PageTables {
             mmu.invalidate_tlb_all();
         }
         changed
+    }
+
+    /// Changes the permissions of exactly `mva..mva + len` (whole pages) in
+    /// memory mapped by sections, splitting the sections and large pages its
+    /// ends fall inside ([`Self::split`]), and nothing around it. Returns how
+    /// many descriptors changed (O5 P3: what an app may write, inside RAM the
+    /// kernel maps by the megabyte).
+    ///
+    /// # Errors
+    /// Not whole pages, or no memory for a table.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn protect_exact(
+        &mut self,
+        mem: &mut impl PhysMem,
+        frames: &mut impl FrameAlloc,
+        mmu: &mut impl Mmu,
+        mva: u32,
+        len: u32,
+        ap: Ap,
+    ) -> Result<u32, MapError> {
+        if !mva.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) {
+            return Err(MapError::Misaligned);
+        }
+        for edge in [mva, mva.wrapping_add(len)] {
+            if len > 0 && !edge.is_multiple_of(MIB) {
+                self.split(mem, frames, mmu, edge)?;
+            }
+        }
+        Ok(self.protect(mem, mmu, mva, len, ap))
+    }
+
+    /// Makes `mva` (page aligned) a boundary between mappings: the section
+    /// it falls inside becomes 16 large pages, the large page it falls
+    /// inside 16 small ones, each with the same memory and attributes. The
+    /// new table is whole before one word puts it in place, so the megabyte
+    /// is never unmapped: the code, stack and tables in use may lie in it.
+    ///
+    /// # Errors
+    /// No memory for a table, or the megabyte isn't mapped.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn split(
+        &mut self,
+        mem: &mut impl PhysMem,
+        frames: &mut impl FrameAlloc,
+        mmu: &mut impl Mmu,
+        mva: u32,
+    ) -> Result<(), MapError> {
+        if !mva.is_multiple_of(PAGE) {
+            return Err(MapError::Misaligned);
+        }
+        let idx = (mva >> 20) as usize;
+        let table = match arm::l1_decode(mem.l1()[idx]) {
+            L1::Section {
+                phys,
+                domain,
+                attrs,
+            } => {
+                let table = self.alloc_table(mem, frames)?;
+                for (k, run) in mem.l2(table).as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    run.fill(arm::l2_large(phys + k as u32 * LARGE, attrs));
+                }
+                mem.sync(table, 1024);
+                self.used[idx] = 256;
+                mem.l1()[idx] = arm::l1_coarse(table, domain);
+                let at = mem.l1_phys() + idx as u32 * 4;
+                mem.sync(at, 4);
+                mmu.invalidate_tlb(mva & !(MIB - 1));
+                table
+            }
+            L1::Coarse { table_phys, .. } => table_phys,
+            L1::Fault | L1::Fine => return Err(MapError::Conflict),
+        };
+        if mva.is_multiple_of(LARGE) {
+            return Ok(());
+        }
+        let first = ((mva >> 12) & 0xF0) as usize;
+        let t = mem.l2(table);
+        if let L2::Large { phys, attrs } = arm::l2_decode(t[first]) {
+            for (k, e) in t[first..first + 16].iter_mut().enumerate() {
+                *e = arm::l2_small(phys + k as u32 * PAGE, attrs);
+            }
+            mem.sync(table + first as u32 * 4, 64);
+            // (a core may hold the large page's entry under any of its pages)
+            mmu.invalidate_tlb_all();
+        }
+        Ok(())
     }
 
     /// Switches every mapping in `mva..mva + len` between the two
@@ -947,6 +1034,79 @@ mod tests {
 
     fn phys(f: usize) -> u32 {
         crate::layout::RAM_PHYS + f as u32 * 4096
+    }
+
+    /// Rights changed over any run of pages inside sections: exactly those
+    /// pages, every address still the same memory, at every step.
+    #[test]
+    fn rights_change_on_exactly_the_pages_asked() {
+        const KERNEL_READ: Attrs = Attrs {
+            ap: Ap::UserRead,
+            cache: Cache::WriteBack,
+        };
+        let base = 0xA810_0000u32;
+        let mut r = 7u32;
+        let mut next = |n: u32| {
+            r = r.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (r >> 12) % n
+        };
+        for _ in 0..40 {
+            let (mut pt, mut ram, mut fr) = setup();
+            for k in 0..3 {
+                let at = base + (k << 20);
+                pt.map_section(&mut ram, at, at, 0, KERNEL_READ).unwrap();
+            }
+            let mut want = [Ap::UserRead; 768];
+            for _ in 0..6 {
+                let from = next(768);
+                let n = 1 + next(768 - from);
+                let ap = if next(2) == 0 {
+                    Ap::UserWrite
+                } else {
+                    Ap::UserRead
+                };
+                pt.protect_exact(
+                    &mut ram,
+                    &mut fr,
+                    &mut Log::default(),
+                    base + from * PAGE,
+                    n * PAGE,
+                    ap,
+                )
+                .unwrap();
+                want[from as usize..(from + n) as usize].fill(ap);
+                for (p, w) in want.iter().enumerate() {
+                    let at = base + p as u32 * PAGE + 0x24;
+                    let (phys, attrs) = pt.translate(&mut ram, at).expect("still mapped");
+                    assert_eq!((phys, attrs.ap), (at, *w), "page {p}");
+                    assert_eq!(attrs.cache, Cache::WriteBack);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whole_megabytes_stay_sections() {
+        let (mut pt, mut ram, mut fr) = setup();
+        for k in 0..2u32 {
+            let at = 0xA810_0000 + (k << 20);
+            pt.map_section(&mut ram, at, at, 0, RO).unwrap();
+        }
+        pt.protect_exact(
+            &mut ram,
+            &mut fr,
+            &mut Log::default(),
+            0xA810_0000,
+            2 << 20,
+            Ap::UserWrite,
+        )
+        .unwrap();
+        assert!(pt.is_section(&mut ram, 0xA810_0000) && pt.is_section(&mut ram, 0xA820_0000));
+        assert_eq!(pt.table_frames(), 0);
+        assert!(
+            pt.split(&mut ram, &mut fr, &mut Log::default(), 0x4000_0000)
+                .is_err()
+        );
     }
 
     #[test]

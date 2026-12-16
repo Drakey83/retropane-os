@@ -326,5 +326,7 @@ pub fn allocate(order: usize) -> Option<usize> {
     FRAMES.with(|f| FrameAlloc::alloc(f, order))
 }
 
+mod app;
 mod game;
+pub use app::*;
 pub use game::*;

@@ -13,6 +13,7 @@
 //! Reclaim and the page cache itself build on these.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod arm;

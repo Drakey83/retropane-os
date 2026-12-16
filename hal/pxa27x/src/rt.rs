@@ -2998,11 +2998,13 @@ rp_guard_out:
     ldmfd   sp!, {{r3-r11, pc}}
     @ An undefined instruction inside (undefined mode, the faulting
     @ registers live, lr past the instruction): caught when it came from
-    @ SVC mode, else reported as before.
+    @ SVC mode, or from an app in user mode (O5 P2, `user::call_user`
+    @ inside `guarded`), else reported as before.
 rp_guard_undef:
     mrs     r0, spsr
     and     r1, r0, #0x1F
     cmp     r1, #0x13
+    cmpne   r1, #0x10
     bne     rp_undef_report
     mov     r1, #1
     sub     r2, lr, #4
@@ -3021,6 +3023,7 @@ rp_guard_abort:
     str     r1, [r3, #8]                @ the kind
     str     r2, [r3, #12]               @ and the pc
     bic     r0, r0, #0x20               @ resume in ARM state
+    orr     r0, r0, #0x13               @ and in SVC mode (from user mode)
     msr     spsr_cxsf, r0
     adr     lr, rp_guard_resume
     movs    pc, lr
@@ -3083,6 +3086,22 @@ pub fn guarded(f: &mut dyn FnMut()) -> bool {
     // returns 0 from the same call, so the Rust caller sees an ordinary
     // return either way.
     unsafe { rp_guard_call(guard_trampoline, context) != 0 }
+}
+
+/// A fault of the guarded call's that its caller caught another way (an
+/// app's abort in user mode, O5 P2), kept for [`guarded_fault`].
+pub fn note_guarded_fault(kind: Fault, pc: u32) {
+    let k = match kind {
+        Fault::Undefined => 1,
+        Fault::PrefetchAbort => 3,
+        _ => 4,
+    };
+    // SAFETY: plain writes of the record's last words, which only a guarded
+    // call's end and this thread touch.
+    unsafe {
+        core::ptr::addr_of_mut!(GUARD[2]).write_volatile(k);
+        core::ptr::addr_of_mut!(GUARD[3]).write_volatile(pc);
+    }
 }
 
 /// The last fault a guarded call caught: its kind and the faulting pc.

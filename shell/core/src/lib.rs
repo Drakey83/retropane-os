@@ -1177,10 +1177,8 @@ pub struct Shell {
     wl_card: wireless_key::Card,
     /// The device's offset from UTC, minutes (the clock file's).
     utc_offset: i32,
-    /// The clipboard programs share.
-    clip: core::cell::RefCell<rp_app::Text<64>>,
-    /// Programs' rounded shapes' corners, painted once per colour.
-    shapes: rp_app::Shapes,
+    /// What every program may change ([`Lent`]).
+    lent: Lent,
     /// The app program open, if any ([`Screen::Program`]).
     program: core::cell::RefCell<Option<rp_app::guard::Guarded>>,
     /// A ring page held behind Today for its carousel face ([`behind`]).
@@ -1199,7 +1197,7 @@ pub struct Shell {
     behind_asking: bool,
     /// The desktop when it is a program (Classic, [`desktop`]); `None`:
     /// Modern, the shell's own.
-    desk: core::cell::RefCell<Option<&'static mut dyn rp_app::desktop::Home>>,
+    desk: core::cell::RefCell<Option<rp_app::guard::GuardedDesk>>,
     /// The desktop's Start menu is open (over whatever is up).
     desk_start: bool,
     /// The system's settings changed outside a program ([`Self::system_owed`]).
@@ -1661,6 +1659,42 @@ impl Shell {
     }
 }
 
+/// What the shell lends the program it calls, to change as well as read
+/// (O5 P3): on pages of its own, so the program may write these and nothing
+/// else of the shell's.
+#[repr(align(4096))]
+struct Lent {
+    /// The clipboard programs share.
+    clip: core::cell::RefCell<rp_app::Text<64>>,
+    /// Programs' rounded shapes' corners, painted once per colour.
+    shapes: rp_app::Shapes,
+    /// The organiser's store ([`rp_app::Ctx::pim`]).
+    store: core::cell::RefCell<Option<rp_pim::store::Store<'static>>>,
+}
+
+impl Lent {
+    fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(
+            slot,
+            Lent {
+                clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
+                shapes: rp_app::Shapes::new(),
+                store: core::cell::RefCell::new(None),
+            }
+        )
+    }
+}
+
+impl Shell {
+    /// Where what programs may change lies ([`Lent`]): whole pages, for the
+    /// image to open to them.
+    #[must_use]
+    pub fn lent_at(&self) -> core::ops::Range<usize> {
+        let at = core::ptr::from_ref(&self.lent).addr();
+        at..at + core::mem::size_of::<Lent>()
+    }
+}
+
 /// Every field's start, made as a value or straight into a slot
 /// (`rp_hal_mem::in_place!`): one list for [`Shell::new`] and
 /// [`Shell::new_in`].
@@ -1677,8 +1711,7 @@ macro_rules! shell_start {
             wl_want: None,
             wl_card: wireless_key::Card::default(),
             utc_offset: 0,
-            clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
-            shapes: rp_app::Shapes::new(),
+            lent: @with Lent::new_in,
             program: core::cell::RefCell::new(None),
             behind: None,
             open_n: None,
@@ -3340,6 +3373,11 @@ impl Shell {
             self.drop_behind();
             return Some("the page behind Today");
         }
+        // (the home itself: Modern, the shell's own, takes its place)
+        if self.desk.borrow().as_ref().is_some_and(|d| d.fault()) {
+            self.desktop_failed("Classic stopped: Modern is home");
+            return Some("the desktop");
+        }
         None
     }
 
@@ -3442,7 +3480,8 @@ impl Shell {
         // the Classic desktop's icons: its own answer (its touches are its)
         if self.desk_home()
             && let Ok(d) = self.desk.try_borrow()
-            && let Some(rp_app::system::Place::App(n)) = d.as_ref().and_then(|d| d.press_opens())
+            && let Some(rp_app::system::Place::App(n)) =
+                d.as_ref().and_then(rp_app::desktop::Home::press_opens)
         {
             return (usize::from(n) < rp_app::system::APPS.len()).then_some(n);
         }
@@ -3685,7 +3724,7 @@ impl Shell {
             // kept warm (M5), or let go with its pictures
             self.leave_program();
             self.prog_held = None;
-            self.shapes.forget();
+            self.lent.shapes.forget();
             self.prog_map_closed();
         }
         // A swoop's page that never opened (its program refused) leaves
@@ -4142,7 +4181,7 @@ impl Shell {
         self.prog_owner = n
             .filter(|&n| usize::from(n) < warm::WARM)
             .map_or(PROGRAM_PICS, warm::warm_owner);
-        self.shapes.forget();
+        self.lent.shapes.forget();
         self.prog_map_closed();
         *self.program.borrow_mut() = Some(g);
         self.prog_held = None;
@@ -4479,7 +4518,8 @@ impl Shell {
         let typing = {
             let mut p = self.program.borrow_mut();
             let Some(p) = p.as_mut() else { return };
-            for (k, w) in p.suggestions().iter().enumerate() {
+            for (k, w) in p.suggested().iter().enumerate() {
+                let w = w.get();
                 let n = w.len().min(24);
                 words[k][..n].copy_from_slice(&w[..n]);
                 lens[k] = n;
@@ -4580,9 +4620,9 @@ impl Shell {
             us: self.region.month_first,
             clock12: self.region.clock12,
             utc_offset: self.utc_offset,
-            shapes: &self.shapes,
-            clip: &self.clip,
-            pim: Some(&self.apps.store),
+            shapes: &self.lent.shapes,
+            clip: &self.lent.clip,
+            pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
         };
@@ -4603,7 +4643,7 @@ impl Shell {
         // the shell's (its own pass ran before the program drew), its
         // corner pictures painted to match.
         let light = self.light();
-        self.shapes.set_paint(if light {
+        self.lent.shapes.set_paint(if light {
             LIGHT_FILLS[match style {
                 LightStyle::Grey => 0,
                 LightStyle::Frosted => 1,
@@ -4663,9 +4703,9 @@ impl Shell {
                 us: self.region.month_first,
                 clock12: self.region.clock12,
                 utc_offset: self.utc_offset,
-                shapes: &self.shapes,
-                clip: &self.clip,
-                pim: Some(&self.apps.store),
+                shapes: &self.lent.shapes,
+                clip: &self.lent.clip,
+                pim: Some(&self.lent.store),
                 ms: self.now,
                 levels: self.levels,
             };
@@ -4715,9 +4755,9 @@ impl Shell {
                 us: self.region.month_first,
                 clock12: self.region.clock12,
                 utc_offset: self.utc_offset,
-                shapes: &self.shapes,
-                clip: &self.clip,
-                pim: Some(&self.apps.store),
+                shapes: &self.lent.shapes,
+                clip: &self.lent.clip,
+                pim: Some(&self.lent.store),
                 ms: self.now,
                 levels: self.levels,
             };
@@ -4755,9 +4795,9 @@ impl Shell {
             us: self.region.month_first,
             clock12: self.region.clock12,
             utc_offset: self.utc_offset,
-            shapes: &self.shapes,
-            clip: &self.clip,
-            pim: Some(&self.apps.store),
+            shapes: &self.lent.shapes,
+            clip: &self.lent.clip,
+            pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
         };
@@ -4788,7 +4828,11 @@ impl Shell {
                 a
             }
             None => {
-                let a = self.desk.borrow_mut().as_mut()?.card_ask()?;
+                let a = self
+                    .desk
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(rp_app::desktop::Home::card_ask)?;
                 self.desk_asking = true;
                 a
             }
@@ -4842,9 +4886,9 @@ impl Shell {
                 us: self.region.month_first,
                 clock12: self.region.clock12,
                 utc_offset: self.utc_offset,
-                shapes: &self.shapes,
-                clip: &self.clip,
-                pim: Some(&self.apps.store),
+                shapes: &self.lent.shapes,
+                clip: &self.lent.clip,
+                pim: Some(&self.lent.store),
                 ms: self.now,
                 levels: self.levels,
             };
@@ -5172,7 +5216,7 @@ impl Shell {
                     keyboard::Cap::Suggest(n) => Some(rp_app::Event::Suggestion(n)),
                     // The shared clipboard typed into the field.
                     keyboard::Cap::Paste => {
-                        let clip = *self.clip.borrow();
+                        let clip = *self.lent.clip.borrow();
                         let text = clip.get();
                         if text.is_empty() {
                             self.show_notice("Clipboard empty");
@@ -6239,8 +6283,8 @@ impl Shell {
             us: self.region.month_first,
             clock12: self.region.clock12,
             utc_offset: self.utc_offset,
-            shapes: &self.shapes,
-            clip: &self.clip,
+            shapes: &self.lent.shapes,
+            clip: &self.lent.clip,
             pim: None,
             ms: self.now,
             levels: self.levels,
@@ -6874,7 +6918,7 @@ impl Shell {
         let now = self.program_now();
         let feed = {
             let mut feed = self.feed.borrow_mut();
-            let store = self.apps.store.try_borrow().ok();
+            let store = self.lent.store.try_borrow().ok();
             feed.update(
                 store.as_ref().and_then(|s| s.as_ref()),
                 now.day,

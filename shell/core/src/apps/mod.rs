@@ -140,9 +140,6 @@ const NO_DUE: Due = Due {
 
 /// The organiser's state (small: the records are in the memory given).
 pub(crate) struct Apps {
-    /// The store, lent to the open program through its context
-    /// ([`rp_app::Ctx::pim`]) while it draws and answers events.
-    pub(crate) store: core::cell::RefCell<Option<Store<'static>>>,
     /// The year, when the caller has said ([`Shell::set_year`]).
     pub(crate) year: Option<u16>,
     /// Alerts waiting (one per record: a later alert of the same record
@@ -183,7 +180,6 @@ pub(crate) struct Apps {
 impl Apps {
     pub(crate) const fn new() -> Self {
         Self {
-            store: core::cell::RefCell::new(None),
             year: None,
             due: [NO_DUE; DUE_MAX],
             n_due: 0,
@@ -263,13 +259,13 @@ impl Shell {
         if memory.len() < MEMORY {
             return;
         }
-        *self.apps.store.get_mut() = Some(Store::new(memory));
+        *self.lent.store.get_mut() = Some(Store::new(memory));
     }
 
     /// The organiser's store, for the caller to load and write
     /// (`rp_pim::store`: `load_want`, `next_write`).
     pub fn pim(&mut self) -> Option<&mut Store<'static>> {
-        self.apps.store.get_mut().as_mut()
+        self.lent.store.get_mut().as_mut()
     }
 
     /// The store finished loading (or its records changed outside the
@@ -321,7 +317,7 @@ impl Shell {
         let now = self.minute_now();
         let after = self.apps.checked.unwrap_or(now.saturating_sub(DAY_MIN));
         let mut next = after.saturating_add(PLAN_AHEAD);
-        if let Some(s) = self.apps.store.borrow().as_ref() {
+        if let Some(s) = self.lent.store.borrow().as_ref() {
             for r in s.all(Kind::Appointment).chain(s.all(Kind::Task)) {
                 if let Some(at) = remind::next(&r, after, next) {
                     next = next.min(at);
@@ -358,7 +354,7 @@ impl Shell {
             }
         }
         if self
-            .apps
+            .lent
             .store
             .borrow()
             .as_ref()
@@ -368,7 +364,7 @@ impl Shell {
         }
         // The next one due is worked out again only when the records
         // changed (P1): a minute's tick is one comparison.
-        let changes = self.apps.store.borrow().as_ref().map(Store::changes);
+        let changes = self.lent.store.borrow().as_ref().map(Store::changes);
         // The records changed: one made or moved so that its alert's time
         // is already past (an appointment ten minutes off with its alert a
         // quarter of an hour before; the owner on the X51v, 2026-11-15,
@@ -393,7 +389,7 @@ impl Shell {
         };
         let mut fresh = [NO_DUE; DUE_MAX];
         let mut n = 0;
-        if let Some(s) = self.apps.store.borrow().as_ref() {
+        if let Some(s) = self.lent.store.borrow().as_ref() {
             let gone = &self.apps.gone;
             let (before, on) = birthday_rule(s);
             for r in s.all(Kind::Contact).filter(|_| on) {
@@ -445,7 +441,7 @@ impl Shell {
     /// longer has that alert leaves the banner at once; a card for nothing
     /// is never left catching touches.
     fn reminders_prune(&mut self) {
-        let store = self.apps.store.borrow();
+        let store = self.lent.store.borrow();
         let Some(s) = store.as_ref() else { return };
         let (before, on) = birthday_rule(s);
         let still = |d: &Due| {
@@ -497,7 +493,7 @@ impl Shell {
     /// next alert follow at once, not at the next minute (one comparison
     /// when nothing changed).
     pub(crate) fn reminders_follow(&mut self) {
-        let changes = self.apps.store.borrow().as_ref().map(Store::changes);
+        let changes = self.lent.store.borrow().as_ref().map(Store::changes);
         if changes != self.apps.planned {
             self.reminders_tick();
         }
@@ -562,7 +558,7 @@ impl Shell {
         }
         let d = self.apps.due[0];
         let (alarm, tone) = {
-            let store = self.apps.store.borrow();
+            let store = self.lent.store.borrow();
             match store
                 .as_ref()
                 .and_then(|s| s.get(d.id).map(|r| ring_of(s, &r)))
@@ -705,7 +701,7 @@ impl Shell {
         };
         // Open goes to its app: Calendar, or Tasks for a task.
         let task = self
-            .apps
+            .lent
             .store
             .borrow()
             .as_ref()
@@ -744,7 +740,7 @@ impl Shell {
         ui: &'static rp_draw::Font,
         label: &'static rp_draw::Font,
     ) {
-        let store = self.apps.store.borrow();
+        let store = self.lent.store.borrow();
         let first = (self.apps.n_due > 0)
             .then(|| self.apps.due[0])
             .and_then(|d| Some((d, store.as_ref()?.get(d.id)?)));
@@ -789,7 +785,7 @@ impl Shell {
             return;
         }
         let d = self.apps.due[0];
-        let store = self.apps.store.borrow();
+        let store = self.lent.store.borrow();
         let Some(s) = store.as_ref() else { return };
         let Some(r) = s.get(d.id) else { return };
         let (ui, label) = (self.fonts.ui, self.fonts.label);

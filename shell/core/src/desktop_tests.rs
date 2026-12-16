@@ -381,3 +381,31 @@ fn classic_s_start_menu_over_the_weather_app_takes_the_page_off_its_layer() {
         "back on its layer once the menu closes"
     );
 }
+
+/// A fault anywhere in Classic puts Modern back as the home, and says so
+/// (O5 P4): the OS stays up.
+#[test]
+fn a_faulted_desktop_leaves_modern_home() {
+    fn faults_on_events(c: &mut rp_app::call::Call<'_, '_, '_>) -> bool {
+        if matches!(c.op, rp_app::call::Op::Event(..)) {
+            return false;
+        }
+        rp_app::guard::unguarded(c)
+    }
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.set_guard(faults_on_events);
+    let sys = rp_app::system::System {
+        desktop: Desktop::Classic,
+        ..s.system()
+    };
+    s.set_system(sys);
+    s.set_desktop(Some(Box::leak(Box::new(rp_app_classic::Classic::new(sys)))));
+    assert!(s.has_desk());
+    assert_eq!(s.app_fault(), None);
+    let _ = s.desk_tick();
+    assert_eq!(s.app_fault(), Some("the desktop"));
+    assert!(!s.has_desk());
+    assert_eq!(s.system().desktop, Desktop::Modern);
+    assert_eq!(s.app_fault(), None);
+}

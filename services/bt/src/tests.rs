@@ -669,7 +669,8 @@ mod links {
         // other way round
         for its_first in [true, false] {
             let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
-            (s.keep(&KB, &KEY), s.keep(&PAD, &KEY));
+            s.keep(&KB, &KEY);
+            s.keep(&PAD, &KEY);
             let mut out = [0u8; 64];
             l.connect(&KB, 1, None, &mut out).unwrap();
             let (sent, notes) = run(&mut l, &mut s, &conn_req(&KB, 1));

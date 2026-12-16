@@ -231,7 +231,9 @@ pub fn with_game_file<R>(read: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
     let _ = image_tail();
     let mut read = Some(read);
     TAIL.with(|t| {
-        let words = t.as_deref_mut()?;
+        // (an image grown over its last megabyte leaves an empty slice,
+        // never a buffer: xtask's size check refuses that image)
+        let words = t.as_deref_mut().filter(|w| !w.is_empty())?;
         let read = read.take()?;
         Some(read(rp_hal_mem::words_as_bytes_mut(words)))
     })
@@ -575,6 +577,8 @@ pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
     // parks still come first (each stops at a clean point); this makes a
     // late one harmless, by the scheduler's own group freeze.
     let held = SCHED.with(|s| s.freeze(HELPERS, rt::ticks())).held;
+    // (O5) a game must not read the shell's memory through the apps' rights
+    let wall = super::app::apps_wall_down();
     let r = if held > 0 {
         (
             Outcome::Refused("a shell thread holds a lock"),
@@ -583,6 +587,9 @@ pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
     } else {
         run_game_in(game)
     };
+    if wall && let Err(e) = super::app::apps_wall() {
+        panic!("the apps' wall after a game: {e}");
+    }
     SCHED.with(|s| s.thaw(HELPERS));
     if preempting {
         rt::set_kernel_preemption(true);
@@ -1954,6 +1961,15 @@ pub fn shell_threads_start() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The running thread, when it is the shell's loop and no game runs.
+pub(super) fn shell_running() -> Option<usize> {
+    if IN_GAME.with(|g| *g) {
+        return None;
+    }
+    let shell = RUN.with(|r| r.shell)?;
+    (SCHED.with(|s| s.running()) == Some(shell)).then(|| shell.index())
+}
+
 /// Whether [`shell_threads_start`] ran.
 #[must_use]
 pub fn shell_threads_on() -> bool {
@@ -2288,6 +2304,9 @@ fn is_game() -> bool {
 }
 
 fn on_syscall(f: &mut Frame) {
+    if super::app::on_syscall(f) {
+        return;
+    }
     RUN.with(|r| r.alive = true);
     match f.number() {
         SYS_EXIT if is_game() => end_game([f.arg(0), 0, 0, 0]),
@@ -2314,6 +2333,7 @@ fn on_syscall(f: &mut Frame) {
 /// Page faults in the game: demand paging first (its slot's pages, its
 /// large region's megabytes left to pages); anything else ends it.
 fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
+    super::app::on_fault(f, kind, addr);
     let prefetch = matches!(kind, rt::Fault::PrefetchAbort);
     let (fsr, _) = cpu::fault_registers();
     let resolved = access_for(arm::classify(fsr), prefetch)

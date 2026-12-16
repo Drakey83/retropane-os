@@ -25,7 +25,12 @@ mod program {
             .map(|d| d as &mut dyn rp_app::desktop::Home);
     }
 
-    rp_hal_user::app_entry!(rp_app::Opening, open);
+    rp_hal_user::app_entry!(
+        rp_app::Opening,
+        open,
+        rp_app::call::Call<'_, '_, '_>,
+        rp_app::call::answer
+    );
 }
 
 #[cfg(not(target_os = "none"))]

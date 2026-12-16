@@ -1918,7 +1918,6 @@ pub fn library<D: BlockDevice>(
         let lba = one_run(&mut vol, &e[..len], size);
         e[PATH + 9..].copy_from_slice(&lba.to_le_bytes());
     }
-    drop(vol);
     for k in from.min(end)..end {
         let e = &room[k * ONE..(k + 1) * ONE];
         let len = usize::from(e[PATH]);

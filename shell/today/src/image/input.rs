@@ -219,7 +219,7 @@ pub(super) fn act_pass(
             opening.system = shell.system();
             match loaded {
                 Some(Ok(entry)) => {
-                    if !rt::call_program(entry as usize, prog_slot, &mut opening) {
+                    if !walled::open(ni, entry, &mut opening) {
                         opening_fault(&ls.slots);
                         opening.program = None;
                     }

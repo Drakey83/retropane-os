@@ -1398,7 +1398,12 @@ pub const BUDGETS: &[Budget] = &[
         // 2309 KiB, one planned step the same evening (Claude's call): the
         // owner's three picks (the more-below cue, Classic's pages, Now
         // Playing N1) and the headset thread's counts.
-        max_load: 2309 * 1024,
+        // 2309 -> 2324 KiB on 2026-12-16 (O5, one planned step, Claude's call
+        // under the owner's delegation 2026-11-30): every app called as one
+        // checked message in user mode behind the MMU's rights (the owner:
+        // "all the apps to structurally be separate"), and a picture decoded
+        // a piece a pass (R801).
+        max_load: 2324 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1576,7 +1581,16 @@ pub const BUDGETS: &[Budget] = &[
         // eight 4 KB pieces kept (shell/today/src/sectors.rs): a folder
         // walk's one-sector commands were most of a song's start and of
         // every picture and list read.
-        max_zero: 696 * 1024,
+        // 696 -> 750 KiB on 2026-12-16 (O5 P3, the same step): the apps' own
+        // stack (32 KiB) and answer room, one block of pages with the frame
+        // and the picture store's handles (apart they rounded up 8 KB more),
+        // and what the shell lends an app; 766,448 B measured, 767,800 B
+        // with the wall's self-test.
+        // 750 -> 512 KiB the same day (O5, P5's first piece: memory by
+        // need): the song decoders' 248,840 B moved to the RAM pool, so the
+        // image ends clear of the game's megabyte (`IMAGE_TAIL`); 517,608 B
+        // expected.
+        max_zero: 512 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -2596,6 +2610,23 @@ pub fn check_allotments(
 /// `IMAGE_MAX`, docs/hw/memory-map.md.
 pub const IMAGE_BASE: u64 = 0xA800_8000;
 pub const IMAGE_END: u64 = 0xA840_0000;
+/// Where the OS's own image must end: the area's last megabyte is Game
+/// Mode's (the game's file is read there, its swap staged through it, then
+/// the game has it as RAM: `rp_hal_x51v::devices::take_image_tail`). On
+/// 2026-12-16 the image ended 30,864 B past this within every other budget,
+/// and Half-Life no longer started.
+pub const IMAGE_TAIL: u64 = IMAGE_END - (1 << 20);
+
+/// Why an image spanning `span` leaves Game Mode no megabyte, if so.
+fn tail_taken(image: &str, span: Option<(u64, u64)>) -> Option<String> {
+    let (_, hi) = span?;
+    (image == "rp-today" && hi > IMAGE_TAIL).then(|| {
+        format!(
+            "rp-today ends at {hi:#x}, {} B past {IMAGE_TAIL:#x}: no megabyte is left for Game Mode to read a game into, and no game would start. Move zeroed RAM into the RAM pool (as the music player's)",
+            hi - IMAGE_TAIL
+        )
+    })
+}
 
 /// Loaded and zero-initialised byte counts of an ELF32 image.
 #[derive(Debug, PartialEq, Eq)]
@@ -2814,6 +2845,9 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
                 IMAGE_END - IMAGE_BASE
             ));
         }
+        if let Some(why) = tail_taken(b.image, s.span) {
+            return Err(why);
+        }
         let floats = float_helpers(&elf)?;
         if !floats.is_empty() && FLOAT_ALLOWED.iter().all(|(i, _)| *i != b.image) {
             return Err(format!(
@@ -2880,7 +2914,7 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
             b.max_zero
         ));
     }
-    Ok(())
+    tail_taken(image, s.span).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -2900,6 +2934,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_os_must_leave_game_mode_its_megabyte() {
+        let ends = |hi| Some((IMAGE_BASE, hi));
+        assert!(tail_taken("rp-today", ends(IMAGE_TAIL)).is_none());
+        assert!(tail_taken("rp-today", ends(IMAGE_TAIL + 1)).is_some());
+        // the image that stopped Half-Life (2026-12-16)
+        assert!(tail_taken("rp-today", ends(0xA830_7890)).is_some());
+        assert!(tail_taken("rp-loader", ends(IMAGE_END)).is_none());
+    }
 
     /// A minimal ELF32 with three sections: alloc PROGBITS, alloc NOBITS,
     /// and non-alloc (debug) PROGBITS.

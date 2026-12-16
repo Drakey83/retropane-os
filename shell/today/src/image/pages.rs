@@ -2170,7 +2170,7 @@ pub(super) fn plane_pass(
                         };
                         let held = match loaded {
                             Some(Ok(entry)) => {
-                                if !rt::call_program(entry as usize, prog_slot, &mut opening) {
+                                if !walled::open(pi, entry, &mut opening) {
                                     opening_fault(&ls.slots);
                                     opening.program = None;
                                 }

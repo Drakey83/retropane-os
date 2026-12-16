@@ -1148,7 +1148,7 @@ fn idct_of(k: &[i32], s: usize, coef: &[i32; 64], out: &mut [u8]) {
     let mut tmp = [[0i32; 8]; 8];
     // the rows used, and how many
     let (mut rows, mut n) = ([0usize; 8], 0);
-    for (v, f) in coef.chunks_exact(8).enumerate().take(s) {
+    for (v, f) in coef.as_chunks::<8>().0.iter().enumerate().take(s) {
         let Some(last) = f[..s].iter().rposition(|&c| c != 0) else {
             continue;
         };

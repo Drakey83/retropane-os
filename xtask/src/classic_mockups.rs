@@ -1174,7 +1174,9 @@ fn r811_mocks() -> Vec<Mock> {
     }
     // The desktop itself, as built (the owner's pick A): a page on each
     // side, at rest, half way through a swipe, its menus.
-    let built: [(&str, &str, &[(u16, u16)]); 5] = [
+    /// A picture's name, what it shows, and its taps.
+    type Shot = (&'static str, &'static str, &'static [(u16, u16)]);
+    let built: [Shot; 5] = [
         ("main", "Today, the main page", &[]),
         (
             "swipe",

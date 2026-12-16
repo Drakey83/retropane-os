@@ -88,7 +88,7 @@ fn over_soft(src: Argb, dst: Argb) -> Argb {
     let by = BY_ALPHA[(oa & 0xFF) as usize] as u64;
     let ch = |s: u32| {
         let n = (src >> s & 0xFF) * ws + (dst >> s & 0xFF) * wd + half;
-        ((n as u64 * by >> 40) as u32).min(255)
+        (((n as u64 * by) >> 40) as u32).min(255)
     };
     oa << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }

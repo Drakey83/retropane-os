@@ -355,7 +355,6 @@ pub(super) const MUSIC_WAKE_MS: u32 = 4;
 /// be read (a piece needs 2 ms of a sleep after the pass's own work).
 pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
 
-pub(super) static MUSIC: rt::Slot<rp_today::music::Player> = rt::Slot::new();
 pub(super) static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
 
 /// Song `n` of the card's list as its page asks of it (R749): found

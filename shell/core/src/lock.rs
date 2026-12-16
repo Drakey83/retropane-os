@@ -525,7 +525,7 @@ impl crate::Shell {
         }
         let mut b = [0u8; RECORD_BYTES];
         let r = {
-            let store = self.apps.store.try_borrow().ok();
+            let store = self.lent.store.try_borrow().ok();
             store
                 .as_ref()
                 .and_then(|s| s.as_ref())
@@ -533,7 +533,7 @@ impl crate::Shell {
                 .and_then(|_| Record::of(&b))
         };
         // only once the store is up: before it, asked again
-        if self.apps.store.try_borrow().is_ok_and(|s| s.is_some()) {
+        if self.lent.store.try_borrow().is_ok_and(|s| s.is_some()) {
             self.lock_rec.set(Some(r));
         }
         r
@@ -551,7 +551,7 @@ impl crate::Shell {
     /// Settings' idle minutes before the lock comes up.
     fn lock_after_min(&self) -> u16 {
         let mut b = [rp_app::system::LOCK_AFTER_DEFAULT];
-        let store = self.apps.store.try_borrow().ok();
+        let store = self.lent.store.try_borrow().ok();
         let read = store
             .as_ref()
             .and_then(|s| s.as_ref())
@@ -736,7 +736,7 @@ impl crate::Shell {
         let cx = self.program_ctx(&fonts, &look);
         let mut b = [0u8; 4 * 41];
         let name_len = {
-            let store = self.apps.store.try_borrow().ok();
+            let store = self.lent.store.try_borrow().ok();
             let read = store
                 .as_ref()
                 .and_then(|s| s.as_ref())

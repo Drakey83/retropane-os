@@ -83,16 +83,25 @@ impl<T> Default for AppSlot<T> {
 }
 
 /// The entry the shell calls: `app_entry!(Opening, open)` makes
-/// `rp_app_entry(&mut Opening)` call `open`.
+/// `rp_app_entry(&mut Opening)` call `open`; its last two arguments are the
+/// calls' record and what answers one (`rp_app_serve`, O5 P3).
 #[macro_export]
 macro_rules! app_entry {
-    ($t:ty, $f:path) => {
+    ($t:ty, $f:path, $call:ty, $answer:path) => {
         #[unsafe(no_mangle)]
         extern "Rust" fn rp_app_entry(o: &mut $t) {
             $f(o)
         }
+        #[unsafe(no_mangle)]
+        extern "Rust" fn rp_app_serve(c: &mut $call) {
+            $answer(c)
+        }
     };
 }
+
+/// Where an app's answering entry lies after its opening one, in bytes
+/// (the second word of `_start`).
+pub const SERVE: u32 = 4;
 
 #[cfg(all(target_os = "none", feature = "app"))]
 core::arch::global_asm!(
@@ -100,10 +109,23 @@ core::arch::global_asm!(
     .section .text._start, "ax"
     .arm
     .global _start
-    @ The shell calls the entry with r0 = the opening record and returns
-    @ through lr: the branch keeps both.
+    @ Two entries, a word each: the opening (r0 = the opening record),
+    @ and 4 bytes on (`SERVE`) a call to answer (r0 = the call). Run in
+    @ user mode (O5), the way back is SYS_RETURN; run in the shell's mode
+    @ (the desktop, until P4 ends), it is lr.
 _start:
-    b       rp_app_entry
+    b       1f
+    b       2f
+1:  push    {{r4, lr}}
+    bl      rp_app_entry
+    b       3f
+2:  push    {{r4, lr}}
+    bl      rp_app_serve
+3:  mrs     r4, cpsr
+    tst     r4, #0xF
+    popne   {{r4, pc}}
+    mov     r7, #2
+    swi     #0
 "#
 );
 

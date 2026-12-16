@@ -660,7 +660,7 @@ fn a_page_slid_along_is_the_page_at_rest_moved() {
         let mut r = [0; 64];
         let mut i = 0;
         while i < 64 {
-            r[i] = 0xFF00_0000 | i as u32 * 0x0003_0201;
+            r[i] = 0xFF00_0000 | (i as u32 * 0x0003_0201);
             i += 1;
         }
         r

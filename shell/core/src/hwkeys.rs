@@ -80,7 +80,7 @@ impl Shell {
                 self.kb_event(rp_app::Event::Done)
             }
             Typed::Paste if own_field || field => {
-                let clip = *self.clip.borrow();
+                let clip = *self.lent.clip.borrow();
                 let text = clip.get();
                 if text.is_empty() {
                     self.show_notice("Clipboard empty");
@@ -265,7 +265,7 @@ mod tests {
         // Ctrl+V: nothing on the clipboard says so; then its text typed
         s.typed(Typed::Paste);
         assert!(seen().is_empty());
-        *s.clip.borrow_mut() = rp_app::Text::of(b"ok");
+        *s.lent.clip.borrow_mut() = rp_app::Text::of(b"ok");
         s.typed(Typed::Paste);
         assert_eq!(seen(), [Char(b'o'), Char(b'k')]);
         // Ctrl+C, X, Z: to the program

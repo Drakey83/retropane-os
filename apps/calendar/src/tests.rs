@@ -1893,7 +1893,7 @@ fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
         let mut g = pim.borrow_mut();
         let s = g.as_mut().unwrap();
         for d in 0..12i32 {
-            let at = (rp_pim::date::start_of(19_723 + d as i32) + 9 * 60).to_le_bytes();
+            let at = (rp_pim::date::start_of(19_723 + d) + 9 * 60).to_le_bytes();
             s.put(
                 Kind::Appointment,
                 None,

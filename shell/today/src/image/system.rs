@@ -661,7 +661,7 @@ fn system_desk(
             Some(Ok(entry)) => {
                 let mut opening = rp_app::Opening::new(shell.today_days());
                 opening.system = shell.system();
-                if !rt::call_program(entry as usize, ls.desk_slot, &mut opening) {
+                if !walled::open(walled::DESKTOP, entry, &mut opening) {
                     opening_fault(&ls.slots);
                     opening.desktop = None;
                 }

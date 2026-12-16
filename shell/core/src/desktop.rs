@@ -17,6 +17,7 @@
 //! registry keys any program could write.
 
 use rp_app::Program as _;
+use rp_app::desktop::Home as _;
 use rp_app::desktop::{Bars, WeatherNow};
 use rp_app::system::{Change, Desktop, Light, Name, Place, System};
 use rp_draw::{Frame, Rect};
@@ -129,7 +130,7 @@ impl Shell {
         if let Some(pics) = self.app_pics {
             pics.free_owned(DESKTOP_PICS);
         }
-        *self.desk.borrow_mut() = home;
+        *self.desk.borrow_mut() = home.map(|h| rp_app::guard::GuardedDesk::new(h, self.guard));
         let s = self.system;
         if let Some(d) = self.desk.borrow_mut().as_mut() {
             d.system(&s);
@@ -193,9 +194,9 @@ impl Shell {
             us: self.region.month_first,
             clock12: self.region.clock12,
             utc_offset: self.utc_offset,
-            shapes: &self.shapes,
-            clip: &self.clip,
-            pim: Some(&self.apps.store),
+            shapes: &self.lent.shapes,
+            clip: &self.lent.clip,
+            pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
         };

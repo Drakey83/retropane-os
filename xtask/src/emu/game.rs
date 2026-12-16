@@ -31,10 +31,15 @@ use super::apps::NOON;
 const CARD_BYTES: usize = 64 * 1024 * 1024;
 /// The run's name for the card log.
 const NAME: &str = "game";
-/// The probe's place on Classic's default desktop (Half-Life, the eighth
-/// icon: four columns of 120 x 94 under the 36-pixel bar and the 222-pixel
-/// widget, `shell/core/src/desktop_tests.rs`).
-pub(super) const HALF_LIFE: (u16, u16) = (3 * 120 + 60, 36 + 222 + 94 + 47);
+/// The middle of the icon named `label` on Classic's default desktop, asked
+/// of Classic itself: the numbers kept here went stale when the music line
+/// moved the icons (R810), and the press landed on Inbox.
+pub(super) fn classic_icon(label: &str) -> Result<(u16, u16), String> {
+    rp_app_classic::Classic::new(rp_app::system::System::DEFAULT)
+        .icon_at(label)
+        .map(|r| (r.x + r.w / 2, r.y + r.h / 2))
+        .ok_or_else(|| format!("game: no {label} on Classic's desktop"))
+}
 /// Games run, one after the other (os-build.md O4c-6c: the second uses
 /// the swap file the shell kept and the card as the kernel started it
 /// again).
@@ -637,7 +642,7 @@ fn check(
             before = hands.dump("game-rec-desktop")?;
             shots.borrow_mut().push(("desktop".into(), before.clone()));
         }
-        let (x, y) = HALF_LIFE;
+        let (x, y) = classic_icon("Half-Life")?;
         // Twice: the second run reads its game and writes the swap through
         // the card as the kernel started it again after the first game, and
         // the tier goes out under a new key.
