@@ -8,6 +8,14 @@ use crate::music_app::{Detail, Host, SLEEVES, Target, View};
 use kit::{DIM, MUSIC_ROW};
 use rp_app::MARGIN;
 
+/// A held song of Spotify's: its menu.
+pub const CLOUD_ACTIONS: [rp_app::menu::Action<'static>; 4] = [
+    rp_app::menu::Action::new(b"Play", b"this song now"),
+    rp_app::menu::Action::new(b"Add to queue", b"before the list goes on"),
+    rp_app::menu::Action::new(b"Add to Liked Songs", b"on Spotify"),
+    rp_app::menu::Action::new(b"Add to a playlist", b"one of yours on Spotify"),
+];
+
 impl<H: Host> View<'_, H> {
     /// Whether the PC was set up for Spotify.
     pub fn clouded(&self) -> bool {
@@ -155,12 +163,13 @@ impl<H: Host> View<'_, H> {
                 return y;
             }
         }
-        if c.load != Load::Ready || c.page.is_empty() {
+        if !c.shown() || c.page.is_empty() {
             let g = Rect::new(x, y, w, kit::ROW + 8);
             self.s.panel(f, cx, g);
             let row = Rect::new(g.x, g.y + 4, g.w, kit::ROW);
             let words: (&[u8], &[u8]) = match c.load {
                 Load::Failed => (c.why.get(), b"Tap to try again"),
+                Load::Ready if c.list == List::Queue => (b"Nothing after this song", b""),
                 Load::Ready => (b"Nothing here", b""),
                 _ if c.list == List::Found => (b"Searching Spotify", b"through your PC"),
                 _ => (b"Reading Spotify", b"through your PC"),
@@ -240,6 +249,56 @@ impl<H: Host> View<'_, H> {
         g.bottom() + 8
     }
 
+    /// Now Playing's card of what Spotify plays next: its first two songs
+    /// (the rows under the card's heading, `at` the first); `false`: not
+    /// read.
+    pub fn cloud_next(&mut self, f: &mut Frame, cx: &Ctx, at: Rect) -> bool {
+        let Some(c) = self.cloud.take() else {
+            return false;
+        };
+        let there = c.list == List::Queue && c.shown() && !c.page.is_empty();
+        if there {
+            // (the song playing heads it until it is read again)
+            let first = c.page.row(0);
+            let first = first.is_some_and(|e| e.uri.as_bytes() == self.m.hub_song.get());
+            for (k, i) in (usize::from(first)..c.page.len()).take(2).enumerate() {
+                let row = Rect::new(at.x, at.y + k as u16 * at.h, at.w, at.h);
+                let h = H::of(Target::Cloud(i as u8));
+                if let (Some(r), Some(e)) = (self.cloud_row(f, cx, row, h, false), c.page.row(i)) {
+                    let mut v = [0u8; 12];
+                    let n = row_value(&e, &mut v);
+                    let (t, by) = (e.name.as_bytes(), e.by.as_bytes());
+                    crate::music_app::next_row(f, cx, r, t, by, &v[..n]);
+                }
+            }
+        }
+        self.cloud = Some(c);
+        there
+    }
+
+    /// Row `i` held: whether it has a menu (a song's).
+    pub fn cloud_hold(&mut self, i: u8) -> bool {
+        let c = self.cloud.as_deref_mut();
+        c.is_some_and(|c| c.hold(usize::from(i)))
+    }
+
+    /// The held song's menu's action `k` ([`CLOUD_ACTIONS`]).
+    pub fn cloud_pick(&mut self, k: usize) {
+        let Some(c) = self.cloud.as_deref_mut() else {
+            return;
+        };
+        match k {
+            0 => c.play_held(),
+            1 => c.queue_held(),
+            _ => {
+                c.keep_held(k == 2);
+                self.m.detail = Some(Detail::Cloud);
+                self.s.list.top();
+                self.s.fsel = None;
+            }
+        }
+    }
+
     /// Spotify's targets acted on; `None`: not one of them.
     pub fn cloud_act(&mut self, t: Target) -> Option<Reply> {
         let here = self.m.detail == Some(Detail::Cloud);
@@ -247,6 +306,12 @@ impl<H: Host> View<'_, H> {
         let moved = match t {
             Target::CloudList(k) => {
                 c.show(LISTS[usize::from(k) % LISTS.len()].0);
+                self.m.detail = Some(Detail::Cloud);
+                true
+            }
+            // (all of what plays next: Spotify's own while it plays)
+            Target::UpNext if !self.m.hub_song.is_empty() => {
+                c.queue(self.m.hub_song.get());
                 self.m.detail = Some(Detail::Cloud);
                 true
             }

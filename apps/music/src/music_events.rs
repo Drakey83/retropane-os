@@ -330,6 +330,7 @@ impl<H: Host> View<'_, H> {
                 let _ = self.s.list.event(e, view, ms);
                 let held = match self.s.down.and_then(H::music) {
                     Some(Target::Song(_) | Target::Queue(_)) => self.m.alone(),
+                    Some(Target::Cloud(i)) => self.m.alone() && self.cloud_hold(i),
                     Some(Target::Player(0 | 2)) => self.m.playing.is_some(),
                     _ => false,
                 };
@@ -431,7 +432,7 @@ impl<H: Host> View<'_, H> {
                             return Reply::Animate;
                         }
                         // a row held long enough: its menu (R763)
-                        Some(Target::Song(_) | Target::Queue(_)) => {
+                        Some(Target::Song(_) | Target::Queue(_) | Target::Cloud(_)) => {
                             if ms.wrapping_sub(t) < HOLD_MS {
                                 return Reply::Animate;
                             }

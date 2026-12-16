@@ -12,8 +12,9 @@ use super::seal::dpapi;
 
 /// What the sign-in asks for: the library read, and the player told what to
 /// play (a song from its place in a playlist: Soloist's own `play` starts a
-/// list only at its first). Nothing that changes the library.
-pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-read-recently-played user-read-playback-state user-modify-playback-state";
+/// list only at its first), and a song kept, in the liked songs or in a
+/// playlist of the owner's. Nothing is ever taken out of either.
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-read-recently-played user-read-playback-state user-modify-playback-state user-library-modify playlist-modify-private playlist-modify-public";
 
 /// The redirect's port, as the owner's Spotify app names it.
 pub const PORT: u16 = 43_110;
@@ -300,6 +301,14 @@ impl Account {
     /// No connection, or Spotify refused.
     pub fn put(&mut self, path: &str, body: &str) -> Result<(), String> {
         self.call("PUT", path, body).map(|_| ())
+    }
+
+    /// `body` posted to `path` of the Web API.
+    ///
+    /// # Errors
+    /// No connection, or Spotify refused.
+    pub fn post(&mut self, path: &str, body: &str) -> Result<(), String> {
+        self.call("POST", path, body).map(|_| ())
     }
 
     fn call(&mut self, method: &str, path: &str, body: &str) -> Result<Json, String> {

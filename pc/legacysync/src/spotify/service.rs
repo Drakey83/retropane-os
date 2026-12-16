@@ -96,9 +96,32 @@ impl Service {
     /// No such list, not signed in, or Spotify refused.
     pub fn page(&self, query: &str) -> Result<String, String> {
         let (list, from) = List::asked(query).ok_or("no such list")?;
+        self.list(&list, from)
+    }
+
+    /// `uri` added to `to`, and the page of that list it is on: seen there,
+    /// not only said to be (a playlist grows at its end, the liked songs at
+    /// their top).
+    fn add(&self, uri: &str, to: &str) -> Result<String, String> {
+        let (how, path, body, list) = library::added(uri, to).ok_or("not a song to keep")?;
+        self.with(|a| match how {
+            "PUT" => a.put(&path, &body),
+            _ => a.post(&path, &body),
+        })?;
+        let from = if matches!(list, List::Playlist(_)) {
+            let j = self.with(|a| a.get(&list.path(0)))?;
+            library::last_page(list.rows(&j).1)
+        } else {
+            0
+        };
+        self.list(&list, from)
+    }
+
+    /// `list`'s page from row `from`, as the X51v's lines.
+    fn list(&self, list: &List, from: u32) -> Result<String, String> {
         let j = self.with(|a| a.get(&list.path(from)))?;
         let (mut rows, mut total) = list.rows(&j);
-        if let (List::Search(Find::Playlists, words), 0) = (&list, from) {
+        if let (List::Search(Find::Playlists, words), 0) = (list, from) {
             // (the search's own are worth showing without them)
             let mut all = library::mine(&self.own_playlists().unwrap_or_default(), words);
             total += all.len() as u32;
@@ -153,6 +176,9 @@ impl Service {
             Do::Page(q) => self.page(q).map(|t| Some((Kind::Page, t.into_bytes()))),
             Do::Cover(u) => Self::cover(u).map(|b| Some((Kind::Cover, b))),
             Do::Play { uri, of } => self.play(uri, of).map(|()| None),
+            Do::Add { uri, to } => self
+                .add(uri, to)
+                .map(|t| Some((Kind::Page, t.into_bytes()))),
             _ => {
                 lock(&self.to).extend(commands(ask));
                 Ok(None)

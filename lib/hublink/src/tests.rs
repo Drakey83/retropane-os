@@ -87,6 +87,10 @@ fn every_ask_reads_back_as_it_was_written() {
         Do::Shuffle(true),
         Do::Repeat(2),
         Do::Queue(u),
+        Do::Add {
+            uri: u,
+            to: "liked",
+        },
     ] {
         let mut b = [0u8; LINE];
         let n = d.line(200, &mut b).unwrap();

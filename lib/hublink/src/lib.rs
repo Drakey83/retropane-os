@@ -183,6 +183,14 @@ pub enum Do<'a> {
     Repeat(u8),
     /// Added to what plays next.
     Queue(&'a str),
+    /// A song kept: in the playlist `to`, or the liked songs (`liked`).
+    /// Answered with the page of that list it stands on.
+    Add {
+        /// The song.
+        uri: &'a str,
+        /// The playlist's URI, or `liked`.
+        to: &'a str,
+    },
 }
 
 /// The longest line [`Do::line`] writes.
@@ -233,6 +241,7 @@ impl<'a> Do<'a> {
             Self::Shuffle(on) => (" shuffle", [""; 2], Some(on.into())),
             Self::Repeat(how) => (" repeat", [""; 2], Some(how.into())),
             Self::Queue(u) => (" queue", [u, ""], None),
+            Self::Add { uri, to } => (" add", [uri, to], None),
         };
         p.text(verb)?;
         for w in words {
@@ -280,6 +289,10 @@ impl<'a> Do<'a> {
             "shuffle" => Self::Shuffle(on(word())?),
             "repeat" => Self::Repeat(word()?.parse().ok().filter(|&r: &u8| r < 3)?),
             "queue" => Self::Queue(word()?),
+            "add" => Self::Add {
+                uri: word()?,
+                to: word()?,
+            },
             _ => return None,
         };
         f.next().is_none().then_some((n, d))

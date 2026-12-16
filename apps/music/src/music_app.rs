@@ -1040,7 +1040,8 @@ impl<H: Host> View<'_, H> {
         self.s.panel(f, cx, g);
         let (after, left) = self.left();
         let head = Rect::new(g.x, g.y, g.w, 24);
-        if left > 0 {
+        let far = !self.m.hub_song.is_empty() && self.m.playing.is_some();
+        if left > 0 || far {
             let h = H::of(Target::UpNext);
             self.s.spot_at(head, h);
             if self.s.state(h) != KeyState::Rest
@@ -1050,6 +1051,13 @@ impl<H: Host> View<'_, H> {
             }
         }
         crate::shared::text(f, top, g.x + 14, y + 18, cx.fonts.label, DIM, b"UP NEXT");
+        if far && self.cloud_next(f, cx, Rect::new(g.x, g.y + 24, g.w, ROW2)) {
+            if let Ok(ty) = u16::try_from(top + i32::from(y + 18)) {
+                let all = b"ON SPOTIFY  >";
+                kit::right(f, g.right() - 14, ty, cx.fonts.label, DIM, all);
+            }
+            return g.bottom();
+        }
         if left == 0 {
             let playing = self.m.playing.is_some();
             crate::shared::text(
@@ -1103,19 +1111,7 @@ impl<H: Host> View<'_, H> {
             let artist = song.map_or(&b""[..], |x| {
                 self.m.lib.artists[usize::from(x.artist)].name.get()
             });
-            // (one line in the row's middle when the artist isn't known)
-            let ty = if artist.is_empty() { 28 } else { 20 };
-            let wide = r.w - 92;
-            kit::fitted(f, r.x + 14, r.y + ty, cx.fonts.ui, TEXT, title, wide);
-            kit::fitted(f, r.x + 14, r.y + 37, cx.fonts.label, DIM, artist, wide);
-            kit::right(
-                f,
-                r.right() - 14,
-                r.y + 27,
-                cx.fonts.label,
-                DIM,
-                &time[..tn],
-            );
+            next_row(f, cx, r, title, artist, &time[..tn]);
         }
         g.bottom()
     }
@@ -1589,11 +1585,12 @@ impl<H: Host> View<'_, H> {
         use super::Reply;
         if h == H::MENU {
             // a song row in the D-pad's focus: the menu is its (R763)
-            self.m.mtarget = self
-                .s
-                .fsel
-                .and_then(H::music)
-                .filter(|t| matches!(t, Target::Song(_) | Target::Queue(_)));
+            let at = self.s.fsel.and_then(H::music);
+            self.m.mtarget = at.filter(|t| match *t {
+                Target::Song(_) | Target::Queue(_) => true,
+                Target::Cloud(i) => self.cloud_hold(i),
+                _ => false,
+            });
             self.m.menu.open();
             return Some(Reply::Redraw);
         }
@@ -1837,6 +1834,16 @@ pub fn confirm_key(yes: bool) -> Rect {
         w,
         48,
     )
+}
+
+/// A row of Now Playing's Up Next card: a song, who it is by, its length.
+pub fn next_row(f: &mut Frame, cx: &Ctx, r: Rect, title: &[u8], artist: &[u8], time: &[u8]) {
+    // (one line in the row's middle when the artist isn't known)
+    let ty = if artist.is_empty() { 28 } else { 20 };
+    let wide = r.w - 92;
+    kit::fitted(f, r.x + 14, r.y + ty, cx.fonts.ui, TEXT, title, wide);
+    kit::fitted(f, r.x + 14, r.y + 37, cx.fonts.label, DIM, artist, wide);
+    kit::right(f, r.right() - 14, r.y + 27, cx.fonts.label, DIM, time);
 }
 
 /// A held row of Up Next's menu.
@@ -2155,6 +2162,7 @@ impl<H: Host> View<'_, H> {
         let actions: &[rp_app::menu::Action] = match self.m.mtarget {
             Some(Target::Song(_)) => &SONG_ACTIONS,
             Some(Target::Queue(_)) => &QUEUE_ACTIONS,
+            Some(Target::Cloud(_)) => &crate::cloud_view::CLOUD_ACTIONS,
             _ if matches!(self.m.detail, Some(Detail::Playlist(_))) => &PLAYLIST_ACTIONS,
             _ => &all,
         };
@@ -2341,6 +2349,9 @@ impl<H: Host> View<'_, H> {
                     return Some(Reply::Nothing);
                 }
                 Event::PenMove { .. } => return Some(Reply::Nothing),
+                // (a tick while the stylus is still down ends nothing: the
+                // lift after it closed the menu, or picked the row under it)
+                Event::Tick => {}
                 _ => self.m.held_open = false,
             }
         }
@@ -2349,9 +2360,15 @@ impl<H: Host> View<'_, H> {
             Some(Target::Queue(s)) => Some((s, true)),
             _ => None,
         };
+        let far = matches!(self.m.mtarget, Some(Target::Cloud(_)));
         let answer = self.m.menu.event(e);
         if !self.m.menu.is_open() && !matches!(answer, Answer::Picked(_)) && answer != Answer::Not {
             self.m.mtarget = None;
+        }
+        if let (true, Answer::Picked(Pick::Action(k))) = (far, answer) {
+            self.m.mtarget = None;
+            self.cloud_pick(usize::from(k));
+            return Some(Reply::Animate);
         }
         if let (Some((s, queued)), Answer::Picked(Pick::Action(k))) = (target, answer) {
             let artist = self.m.lib.songs.get(usize::from(s)).map_or(0, |x| x.artist);

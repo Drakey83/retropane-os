@@ -9,6 +9,10 @@ use super::json::Json;
 pub enum List {
     /// The playlists owned or followed.
     Playlists,
+    /// The owner's own alone: the ones a song can be added to.
+    Mine,
+    /// What plays after the song playing.
+    Queue,
     /// The liked songs.
     Songs,
     /// The saved albums.
@@ -113,6 +117,8 @@ impl List {
         };
         let l = match field("l") {
             "playlists" => Self::Playlists,
+            "mine" => Self::Mine,
+            "queue" => Self::Queue,
             "songs" => Self::Songs,
             "albums" => Self::Albums,
             "recent" => Self::Recent,
@@ -144,7 +150,9 @@ impl List {
     pub fn path(&self, from: u32) -> String {
         let page = format!("limit={PAGE}&offset={from}");
         match self {
-            Self::Playlists => format!("/v1/me/playlists?{page}"),
+            Self::Playlists | Self::Mine => format!("/v1/me/playlists?{page}"),
+            // (no pages: the 20 or so ahead are all that is given)
+            Self::Queue => "/v1/me/player/queue".into(),
             Self::Songs => format!("/v1/me/tracks?{page}"),
             Self::Albums => format!("/v1/me/albums?{page}"),
             // (no offset: the last 50 are all there are)
@@ -180,7 +188,9 @@ impl List {
     /// twice).
     #[must_use]
     pub fn next(&self, j: &Json, from: u32) -> Option<u32> {
-        let p = self.part(j).filter(|_| *self != Self::Recent)?;
+        let p = self
+            .part(j)
+            .filter(|_| !matches!(self, Self::Recent | Self::Queue))?;
         let sent = u32::try_from(p.list("items").len()).ok()?;
         // (a search goes no deeper than 1,000)
         let most = if matches!(self, Self::Search(..) | Self::Artist(_)) {
@@ -201,6 +211,11 @@ impl List {
         let items = j.list("items");
         let rows = match self {
             Self::Playlists => items.iter().filter_map(playlist).collect(),
+            Self::Mine => {
+                let own = items.iter().filter_map(playlist);
+                own.filter(|r| r.kind == 'P').collect()
+            }
+            Self::Queue => j.list("queue").iter().filter_map(song).collect::<Vec<_>>(),
             Self::Songs | Self::Recent => {
                 let mut r: Vec<Row> = items.iter().filter_map(|i| song(i.get("track")?)).collect();
                 if *self == Self::Recent {
@@ -231,11 +246,34 @@ impl List {
             Self::Artist(_) => items.iter().filter_map(album).collect(),
         };
         let total = match self {
-            Self::Recent => rows.len() as u32,
+            Self::Recent | Self::Queue => rows.len() as u32,
             _ => j.count("total"),
         };
         (rows, total)
     }
+}
+
+/// Where a song kept goes: the Web API's method, path and body for `uri`
+/// added to `to` (`liked`, or a playlist's URI), and the list it is then in.
+#[must_use]
+pub fn added(uri: &str, to: &str) -> Option<(&'static str, String, String, List)> {
+    id(uri.strip_prefix("spotify:track:")?)?;
+    if to == "liked" {
+        let path = format!("/v1/me/library?uris={}", percent(uri));
+        return Some(("PUT", path, String::new(), List::Songs));
+    }
+    let p = id(to.strip_prefix("spotify:playlist:")?)?;
+    let (path, body) = (
+        format!("/v1/playlists/{p}/items"),
+        format!(r#"{{"uris":["{uri}"]}}"#),
+    );
+    Some(("POST", path, body, List::Playlist(p)))
+}
+
+/// Where the page with a list's last row begins.
+#[must_use]
+pub const fn last_page(total: u32) -> u32 {
+    total.saturating_sub(1) / PAGE * PAGE
 }
 
 /// The names of `j`'s artists.

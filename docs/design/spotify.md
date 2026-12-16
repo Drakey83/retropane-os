@@ -182,7 +182,8 @@ both ends; the PC's end `stream::link`, `GET /link?k=<key>`):
   so a page or a cover never holds it back.
 - **Up:** a line an ask: `<n> sound 1`, `page l=songs&from=50`, `cover
   <address>`, `play <uri> <album or playlist>`, `pause`, `resume`,
-  `next`, `prev`, `seek <ms>`, `shuffle 1`, `repeat 0|1|2`, `queue <uri>`.
+  `next`, `prev`, `seek <ms>`, `shuffle 1`, `repeat 0|1|2`, `queue <uri>`,
+  `add <uri> <playlist>|liked` (answered with that list's page it is on).
 - **A page's lines:** `T`, the list's count, the first row; then by tabs:
   kind (`S` song, `A` album, `P` a playlist that opens, `p` one that plays
   whole), URI, name, artists or owner, album, ms or songs, cover.
@@ -283,7 +284,15 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
   before the connection closes; an X51v gone for a minute while it had the
   sound does the same at the PC's end; a connection with nothing asked of it
   for two minutes closes, so Wi-Fi isn't held up by an app left behind.
-- Still to build: Spotify's queue in Up Next; adding to it and to a playlist.
+- **What plays next** (built 2026-12-16, host-tested, a real account and the
+  X51v still to run): while Spotify plays, Now Playing's Up Next card shows
+  the next two songs and its heading opens all Spotify gives (about 20,
+  `GET /me/player/queue`), read once a song. A song held anywhere on
+  Spotify's pages has its menu: play, add to the queue, to Liked Songs
+  (`PUT /me/library`), to one of the owner's playlists
+  (`POST /playlists/{id}/items`). The answer to the last two is the page the
+  song now stands on, so it is seen there. The sign-in asks for these two
+  rights beside the first ones.
 
 ## Sources
 

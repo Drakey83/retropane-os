@@ -29,6 +29,8 @@ pub enum Hub {
     Sound,
     /// What was tapped, played.
     Play,
+    /// A song put in what plays next.
+    Tell,
     /// The playing song's cover asked for; its next piece.
     Cover,
     CoverTaken,
@@ -51,6 +53,10 @@ pub enum List {
     Artist,
     /// What a search found ([`Cloud::find`]).
     Found,
+    /// What plays after the song playing.
+    Queue,
+    /// The owner's own playlists, one to be chosen for [`Cloud::put`].
+    Mine,
 }
 
 /// What a search looks for: its key's word, and LegacySync's.
@@ -110,6 +116,9 @@ pub enum Load {
     Failed,
 }
 
+/// Said when a song couldn't be put in what plays next.
+const NOT_ADDED: &[u8] = b"Not added: your PC can't be reached";
+
 /// The longest question: a song and its album or playlist.
 pub const WORDS: usize = 240;
 
@@ -126,7 +135,7 @@ pub struct Cloud {
     /// artist of it, an album of theirs), what was opened, what is searched
     /// for and of which kind ([`FINDS`]).
     pub list: List,
-    back: [Behind; 3],
+    back: [Behind; 4],
     back_n: usize,
     pub of: Text<80>,
     pub name: Text<64>,
@@ -152,6 +161,19 @@ pub struct Cloud {
     /// sound already asked for.
     play: Option<(Text<80>, Text<80>)>,
     sound: bool,
+    /// The song whose menu is open (its address: the page under the menu
+    /// may be read again), one to go in what plays next, and one to be kept
+    /// in the playlist or the liked songs [`Cloud::of`] (`adding`: not asked
+    /// for yet).
+    held: Text<80>,
+    tell: Option<Text<80>>,
+    put: Option<Text<80>>,
+    adding: bool,
+    /// Said in the page's line until another is read.
+    note: Text<48>,
+    /// The song [`List::Queue`] was read for, and which list the page holds.
+    after: Text<80>,
+    holds: List,
 }
 
 impl Cloud {
@@ -183,6 +205,13 @@ impl Cloud {
             look: false,
             play: None,
             sound: false,
+            held: Text::EMPTY,
+            tell: None,
+            put: None,
+            adding: false,
+            note: Text::EMPTY,
+            after: Text::EMPTY,
+            holds: List::Songs,
         })
     }
 
@@ -197,7 +226,7 @@ impl Cloud {
             keep: false,
             asked: false,
             list: List::Songs,
-            back: [Behind::NONE; 3],
+            back: [Behind::NONE; 4],
             back_n: 0,
             of: Text::EMPTY,
             name: Text::EMPTY,
@@ -217,6 +246,13 @@ impl Cloud {
             look: false,
             play: None,
             sound: false,
+            held: Text::EMPTY,
+            tell: None,
+            put: None,
+            adding: false,
+            note: Text::EMPTY,
+            after: Text::EMPTY,
+            holds: List::Songs,
         }
     }
 
@@ -267,8 +303,83 @@ impl Cloud {
     /// `list` shown from its start.
     pub fn show(&mut self, list: List) {
         (self.back_n, self.typing, self.typed) = (0, false, None);
+        (self.put, self.adding) = (None, false);
         (self.list, self.from) = (list, 0);
         self.load();
+    }
+
+    /// What plays after `song` wanted on the screen: read once a song, and
+    /// again after one was put in it.
+    pub fn queue(&mut self, song: &[u8]) {
+        if self.list != List::Queue || self.after.get() != song {
+            self.after = Text::of(song);
+            self.show(List::Queue);
+        }
+    }
+
+    /// Whether the page has the list's rows to show: what plays next stays
+    /// in view while it is read again.
+    #[must_use]
+    pub fn shown(&self) -> bool {
+        self.load == Load::Ready
+            || (self.list == List::Queue
+                && self.holds == List::Queue
+                && matches!(self.load, Load::Due | Load::Asked))
+    }
+
+    /// Row `i`'s menu to open: whether it is a song's.
+    pub fn hold(&mut self, i: usize) -> bool {
+        let row = self.page.row(i).filter(|_| self.shown());
+        let Some(r) = row.filter(|r| r.kind == Kind::Song) else {
+            return false;
+        };
+        self.held = Text::of(r.uri.as_bytes());
+        true
+    }
+
+    /// The held song played, from its place in the list.
+    pub fn play_held(&mut self) {
+        self.play = Some((self.held, self.within()));
+    }
+
+    /// The held song put in what plays next.
+    pub fn queue_held(&mut self) {
+        (self.tell, self.again) = (Some(self.held), false);
+    }
+
+    /// The held song kept: in the liked songs, or in a playlist to choose.
+    pub fn keep_held(&mut self, liked: bool) {
+        let song = self.held;
+        self.leave();
+        (self.put, self.from) = (Some(song), 0);
+        (self.list, self.adding) = if liked {
+            self.of = Text::of(b"liked");
+            (List::Songs, true)
+        } else {
+            (List::Mine, false)
+        };
+        self.load();
+    }
+
+    /// The album or playlist shown, which its songs play on through.
+    fn within(&self) -> Text<80> {
+        match self.list {
+            List::Album | List::Playlist => self.of,
+            _ => Text::EMPTY,
+        }
+    }
+
+    /// The list shown left for another, to come back to.
+    fn leave(&mut self) {
+        (self.typing, self.typed) = (false, None);
+        let n = self.back_n.min(self.back.len() - 1);
+        self.back[n] = Behind {
+            list: self.list,
+            from: self.from,
+            of: self.of,
+            name: self.name,
+        };
+        self.back_n = n + 1;
     }
 
     /// The search opened on `words`; on none, its field ready for them.
@@ -323,6 +434,7 @@ impl Cloud {
             return;
         }
         (self.load, self.again, self.why) = (Load::Due, false, Text::EMPTY);
+        self.note = Text::EMPTY;
     }
 
     /// The same page asked for once more (a failed one tapped).
@@ -360,8 +472,12 @@ impl Cloud {
     /// behind this one.
     pub fn back(&mut self) -> bool {
         (self.typing, self.typed) = (false, None);
+        (self.put, self.adding) = (None, false);
         let Some(n) = self.back_n.checked_sub(1) else {
-            self.load = Load::Idle;
+            // (what plays next stays: Now Playing shows its first two)
+            if self.list != List::Queue {
+                self.load = Load::Idle;
+            }
             return false;
         };
         let b = self.back[n];
@@ -374,16 +490,12 @@ impl Cloud {
     /// Row `i` tapped: a song or a whole playlist played (`true`), an album
     /// or a playlist opened.
     pub fn tap(&mut self, i: usize) -> bool {
-        let Some(r) = self.page.row(i).filter(|_| self.load == Load::Ready) else {
+        let Some(r) = self.page.row(i).filter(|_| self.shown()) else {
             return false;
         };
         let list = match r.kind {
             Kind::Song => {
-                let of = match self.list {
-                    List::Album | List::Playlist => self.of,
-                    _ => Text::EMPTY,
-                };
-                self.play = Some((Text::of(r.uri.as_bytes()), of));
+                self.play = Some((Text::of(r.uri.as_bytes()), self.within()));
                 return true;
             }
             Kind::Whole => {
@@ -400,15 +512,12 @@ impl Cloud {
             Text::of(r.uri.as_bytes()),
             Text::of(&r.name.as_bytes()[..cut]),
         );
-        (self.typing, self.typed) = (false, None);
-        let n = self.back_n.min(self.back.len() - 1);
-        self.back[n] = Behind {
-            list: self.list,
-            from: self.from,
-            of: self.of,
-            name: self.name,
-        };
-        self.back_n = n + 1;
+        if self.put.is_some() && self.list == List::Mine {
+            // the playlist chosen: Back is to where the song was
+            self.adding = true;
+        } else {
+            self.leave();
+        }
         (self.list, self.of, self.name, self.from) = (list, of, name, 0);
         self.load();
         false
@@ -438,7 +547,10 @@ impl Cloud {
     /// Whether something is on its way (the app steps on, to look for it).
     #[must_use]
     pub const fn waiting(&self) -> bool {
-        matches!(self.load, Load::Due | Load::Asked) || self.play.is_some() || self.typed.is_some()
+        matches!(self.load, Load::Due | Load::Asked)
+            || self.play.is_some()
+            || self.tell.is_some()
+            || self.typed.is_some()
     }
 
     /// Whether the connection's one answer is this page's just now.
@@ -476,6 +588,10 @@ impl Cloud {
                 Hub::Sound
             });
         }
+        // (not over an answer on its way: the connection keeps one)
+        if self.tell.is_some() && self.load != Load::Asked && self.there() {
+            return Some(if self.open { Hub::Tell } else { Hub::Open });
+        }
         match self.load {
             Load::Due if !self.there() => None,
             Load::Due if self.open => Some(Hub::Page),
@@ -498,6 +614,14 @@ impl Cloud {
                 let gap: &[u8] = if of.is_empty() { b"" } else { b" " };
                 join(out, &[b"ask play ", uri.get(), gap, of.get()])
             }
+            Hub::Tell => {
+                let song = self.tell.as_ref().map_or(&b""[..], |t| t.get());
+                join(out, &[b"ask queue ", song])
+            }
+            Hub::Page if self.adding => {
+                let song = self.put.as_ref().map_or(&b""[..], |t| t.get());
+                join(out, &[b"ask add ", song, b" ", self.of.get()])
+            }
             Hub::Page => {
                 let mut q = [0u8; 3 * 64];
                 let word: &[u8] = match self.list {
@@ -509,6 +633,8 @@ impl Cloud {
                     List::Playlist => b"playlist&id=",
                     List::Artist => b"artist&q=",
                     List::Found => b"search&t=",
+                    List::Queue => b"queue",
+                    List::Mine => b"mine",
                 };
                 let n = match self.list {
                     // (its address's last part is its id)
@@ -550,10 +676,23 @@ impl Cloud {
         let yes = ok && body.first() == Some(&b'1');
         match q {
             Hub::Open if yes => self.open = true,
+            Hub::Open if self.tell.take().is_some() => self.note = Text::of(NOT_ADDED),
+            Hub::Tell if yes => {
+                self.tell = None;
+                self.note = Text::of(b"Added to the queue");
+                // (read again where it is in view)
+                self.after = Text::EMPTY;
+            }
+            Hub::Tell if !self.again => (self.open, self.again) = (false, true),
+            Hub::Tell => (self.tell, self.note) = (None, Text::of(NOT_ADDED)),
             Hub::Open => self.fail(b"Wi-Fi isn't connected, or a station is playing"),
             Hub::Page if yes => {
                 (self.since, self.looked, self.look) = (ms, ms, false);
                 self.load = Load::Asked;
+                // (asked for once: a page that fails is only read again)
+                if core::mem::take(&mut self.adding) {
+                    self.put = None;
+                }
             }
             // the connection was let go since: opened once more
             Hub::Page if !self.again => (self.open, self.again) = (false, true),
@@ -564,6 +703,9 @@ impl Cloud {
                     Some((b'-', _)) if ok => {}
                     Some((b'+', b)) if ok && self.page.take(b.get(4..).unwrap_or(&[])) => {
                         self.load = Load::Ready;
+                        self.holds = self.list;
+                        // (a song added is on its playlist's last page)
+                        self.from = self.page.from;
                         self.epoch = self.epoch.wrapping_add(1);
                     }
                     Some((b'!', why)) if ok && !why.is_empty() => self.fail(why),
@@ -583,6 +725,8 @@ impl Cloud {
         match self.list {
             List::Album | List::Playlist | List::Artist => self.name.get(),
             List::Found => b"Search Spotify",
+            List::Queue => b"Up Next",
+            List::Mine => b"Add to a playlist",
             l => LISTS.iter().find(|x| x.0 == l).map_or(b"", |x| x.1),
         }
     }
@@ -592,6 +736,7 @@ impl Cloud {
         let (mut a, mut b, mut c) = ([0u8; 20], [0u8; 20], [0u8; 20]);
         let (n, all) = (self.page.len() as u32, self.page.total);
         match self.load {
+            _ if !self.note.is_empty() => join(out, &[self.note.get()]),
             Load::Idle => 0,
             Load::Ready if n == 0 => join(out, &[b"Nothing here"]),
             // (how many a search has is only Spotify's guess: never said)
