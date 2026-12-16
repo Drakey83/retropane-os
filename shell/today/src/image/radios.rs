@@ -133,7 +133,7 @@ pub(super) fn bt_start(
 ) -> Option<&'static mut Bt> {
     use rp_bt::bonds;
     let (Some(cpld), Some(room)) = (cpld, room) else {
-        let _ = writeln!(RunLog, "bluetooth: no CPLD or scratch memory: no Bluetooth");
+        let _ = writeln!(RunLog, "bluetooth: no CPLD or memory: no Bluetooth");
         return None;
     };
     let b = bt_make(room)?;
@@ -204,6 +204,12 @@ pub(super) fn bt_make(room: &'static mut [u8]) -> Option<&'static mut Bt> {
     }
     Some(b)
 }
+
+/// Bluetooth's room of the shell's RAM, words: its own state, TI's script
+/// (32 KB at most; a controller's record in its last 8 KB once the script
+/// has run), and file transfer's.
+pub(super) const BT_WORDS: usize =
+    (core::mem::size_of::<Bt>() + 8 + 64 * 1024 + SHARE_ROOM).div_ceil(4);
 
 /// File transfer's room at the end of Bluetooth's scratch.
 pub(super) const SHARE_ROOM: usize = 64 * 1024;

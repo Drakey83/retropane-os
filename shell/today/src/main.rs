@@ -2355,6 +2355,18 @@ mod image {
             let sectors = rp_today::sectors::Sectors::make(at);
             KEPT_SECTORS.with(|k| *k = Some(sectors));
         }
+        // Bluetooth's room and Wi-Fi's (R681): the shell's own RAM, as all
+        // above. They were the bare-metal images' scratch region, which
+        // lies inside the OS's RAM, 2 MiB into the pictures: each wrote
+        // over the other (found 2026-12-16).
+        let Some((bt_words, rest)) = rp_hal_mem::take_lines(rest, BT_WORDS) else {
+            crash(format_args!("no room for Bluetooth"))
+        };
+        let Some((wifi_words, rest)) =
+            rp_hal_mem::take_lines(rest, crate::oswifi::ROOM.div_ceil(4))
+        else {
+            crash(format_args!("no room for Wi-Fi"))
+        };
         // The screen recorder (R554): its working room and its ring (~290
         // KB), made once; untouched while nothing is recorded.
         let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
@@ -3256,17 +3268,6 @@ mod image {
                 (None, None)
             }
         };
-        // The scratch shared: Wi-Fi's room at its end (R681), the rest
-        // Bluetooth's (its script and store at the start, a controller's
-        // record in its last 8 KB).
-        let (bt_room, wifi_room) = match rp_hal_x51v::devices::take_scratch() {
-            Some(s) => {
-                let at = s.len() - crate::oswifi::ROOM;
-                let (b, w) = s.split_at_mut(at);
-                (Some(b), Some(w))
-            }
-            None => (None, None),
-        };
         // The music player (R708), made in its room of the pool.
         // Its state (a song's words, cover and samples, ~1.7 KB) in a slot
         // of its own, not on main's frame (R761: os-0027's two watchdog
@@ -3303,19 +3304,20 @@ mod image {
                 Some(a) => a.board_mut().cpld.as_mut(),
                 None => spare_cpld.as_mut(),
             },
-            bt_room,
+            Some(rp_hal_mem::words_as_bytes_mut(bt_words)),
         );
         if let Some(b) = bt {
             sound::put_bt(b);
         }
         // Wi-Fi (R681): the chip left as found until the Wireless app's
         // switch; its window and room kept for then.
-        let wifi = match (wifi_room, rp_hal_x51v::devices::take_wifi()) {
-            (Some(room), Some((_attr, common, _timings))) => {
+        let wifi = match rp_hal_x51v::devices::take_wifi() {
+            Some((_attr, common, _timings)) => {
+                let room = rp_hal_mem::words_as_bytes_mut(wifi_words);
                 WIFI.put_with(|| crate::oswifi::Wifi::new(room, common))
             }
             _ => {
-                let _ = writeln!(RunLog, "wi-fi: no window or room: no Wi-Fi");
+                let _ = writeln!(RunLog, "wi-fi: no window: no Wi-Fi");
                 None
             }
         };
