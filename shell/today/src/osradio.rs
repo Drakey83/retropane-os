@@ -10,6 +10,8 @@ use rp_hal_pxa27x::rt;
 pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
+use rp_player::hub::Source;
+
 use crate::ostls::Line;
 
 /// One connection's 16 KiB received: a second of a 128 kbit/s station
@@ -18,17 +20,21 @@ use crate::ostls::Line;
 /// The station, made in its slot on first use (R773: as a plain
 /// `static` its four non-zero bytes, `None`s the compiler encodes as 2,
 /// kept all 22 KB of it in the image; a slot is zeroed RAM).
-static SLOT: rt::Slot<Station<16384, Line>> = rt::Slot::new();
+static SLOT: rt::Slot<Source<16384, Line>> = rt::Slot::new();
+/// The room for one answer of LegacySync's (K12): a library page (about 8
+/// KB), or a cover at the size the X51v shows. Never locked but inside
+/// [`R`]'s lock.
+static BODY: rt::Global<[u8; 32 * 1024]> = rt::Global::new([0; 32 * 1024]);
 static R: Rad = Rad(rt::Global::new(None));
 
 /// The station's one owner: made on first use, then lent under the lock.
-struct Rad(rt::Global<Option<&'static mut Station<16384, Line>>>);
+struct Rad(rt::Global<Option<&'static mut Source<16384, Line>>>);
 
 impl Rad {
-    fn with<T>(&self, f: impl FnOnce(&mut Station<16384, Line>) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut Source<16384, Line>) -> T) -> T {
         self.0.with(|r| {
             if r.is_none() {
-                *r = SLOT.put_in(|s| s.write(Station::with(Line::new())));
+                *r = SLOT.put_in(|s| s.write(Source::with(Station::with(Line::new()))));
             }
             match r.as_deref_mut() {
                 Some(st) => f(st),
@@ -44,26 +50,26 @@ pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
     if STATIONS.is_some() {
         CHECK.with(|c| c.linked = lease.is_some());
     }
-    R.with(|r| r.link(mac, lease));
+    R.with(|r| r.station.link(mac, lease));
 }
 
 /// A payload from the link into the stack. Never inlined: the stack's
 /// frames are live only while it runs (rp-wifinet's measured rule).
 #[inline(never)]
 pub fn input(et: u16, p: &[u8], now: u64) {
-    R.with(|r| r.input(et, p, now));
+    R.with(|r| r.station.input(et, p, now));
 }
 
 /// The stack's next packet into `pkt`: its link address, type, length.
 #[inline(never)]
 pub fn poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
-    R.with(|r| r.poll(now, pkt))
+    R.with(|r| r.station.poll(now, pkt))
 }
 
 /// Whether a station is wanted or playing.
 #[must_use]
 pub fn active() -> bool {
-    R.with(|r| r.active())
+    R.with(|r| r.station.active())
 }
 
 /// Station `url` asked for, in place of any before.
@@ -76,23 +82,66 @@ pub fn open(url: &[u8]) -> Result<(), Why> {
 
 /// The station stopped.
 pub fn close() {
-    R.with(Station::close);
+    R.with(Source::close);
 }
 
 /// Where the station is.
 #[must_use]
 pub fn now() -> Now {
-    R.with(|r| r.now())
+    R.with(|r| r.station.now())
 }
 
 /// The station's name and its last song title into `name` and `title`:
 /// their lengths.
 pub fn names(name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize) {
     R.with(|r| {
-        let (n, t) = r.names();
+        let (n, t) = r.station.names();
         name[..n.len()].copy_from_slice(n);
         title[..t.len()].copy_from_slice(t);
         (n.len(), t.len())
+    })
+}
+
+/// LegacySync's connection opened for Music's library (K12), or let go
+/// (`None`).
+///
+/// # Errors
+/// The URL isn't its, or a station plays.
+pub fn hub_open(url: Option<&[u8]>) -> Result<(), Why> {
+    R.with(|r| match url {
+        Some(u) => r.app_open(u),
+        None => {
+            r.app_close();
+            Ok(())
+        }
+    })
+}
+
+/// LegacySync asked, in `rp_hublink`'s words; `false`: it can't be.
+pub fn hub_ask(words: &str) -> bool {
+    R.with(|r| r.ask(words))
+}
+
+/// The answer waited for, once it is in: its bytes (or why not) into
+/// `out`. `None`: none waited for, or not in yet.
+pub fn hub_answer(out: &mut [u8]) -> Option<Result<usize, usize>> {
+    R.with(|r| {
+        let a = r.answer()?;
+        let (Ok(n) | Err(n)) = a;
+        if n > out.len() {
+            return Some(Err(0));
+        }
+        BODY.with(|b| out[..n].copy_from_slice(&b[..n]));
+        Some(a)
+    })
+}
+
+/// What plays, if it was said since last asked: its line into `out`.
+pub fn hub_state(out: &mut [u8]) -> Option<usize> {
+    R.with(|r| {
+        let s = r.state()?.as_bytes();
+        out.get_mut(..s.len())?.copy_from_slice(s);
+        Some(s.len())
     })
 }
 
@@ -104,14 +153,14 @@ pub fn hold(on: bool) {
 /// The station's next sound into `out`: how much.
 #[inline(never)]
 pub fn read(out: &mut [u8]) -> usize {
-    R.with(|r| r.read(out))
+    R.with(|r| BODY.with(|b| r.read(out, b)))
 }
 
 /// The station moved on (the Wi-Fi's pass, each time round).
 #[inline(never)]
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);
-    R.with(|r| r.step(now, draw));
+    R.with(|r| BODY.with(|b| r.step(now, draw, b)));
     if STATIONS.is_some() {
         check(now);
     }

@@ -24,6 +24,8 @@ use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Rect, Reply, Text, 
 #[allow(clippy::wildcard_imports)]
 use shared::*;
 
+/// The PC's library, a page at a time (K12).
+pub mod library;
 #[doc(hidden)]
 pub mod media;
 #[doc(hidden)]

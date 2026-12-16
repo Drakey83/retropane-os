@@ -1428,6 +1428,8 @@ mod tests {
                 if !t.data.is_empty() && t.seq == self.next {
                     self.asked.extend_from_slice(t.data);
                     self.next = self.next.wrapping_add(t.data.len() as u32);
+                    let at = (SISS + 1 + self.sent as u32, self.next, flag::ACK);
+                    back.push((ethertype::IPV4, seg(self.port, at, &[])));
                 }
             }
             // the request whole: the reply, a segment at a time
@@ -1556,6 +1558,19 @@ mod tests {
 
     #[test]
     fn the_hubs_one_connection_carries_it_all() {
+        use crate::hub::{is_hub, numbered};
+        assert!(is_hub(b"https://pc.example.ts.net:8443/link?k=a") && is_hub(b"http://h/link"));
+        for no in [
+            &b"http://h/links"[..],
+            b"http://link",
+            b"/link",
+            b"http://h/a/link",
+        ] {
+            assert!(!is_hub(no));
+        }
+        let mut b = [0u8; 20];
+        assert_eq!(numbered("seek 900", &mut b), Some("1 seek 900"));
+        assert_eq!(numbered("page l=songs&from=5000", &mut b), None);
         the_hub(&mut Station::<8192>::new(), false);
         the_hub(&mut Station::<8192, Toy>::with(Toy::default()), true);
     }
@@ -1578,6 +1593,81 @@ mod tests {
             }
         }
         out
+    }
+
+    /// LegacySync's connection kept for Music's library beside the player:
+    /// opened in silence its answers still come, playing from it asks for
+    /// the sound over the same connection, a pause and a stop end the sound
+    /// alone, and it closes once neither wants it. A station in its place
+    /// ends it; one that plays isn't taken from the player.
+    #[test]
+    fn the_library_is_read_in_silence_over_the_connection_that_plays() {
+        use crate::hub::Source;
+        use rp_hublink::{Kind, head};
+        let url = b"http://hub.example.org/link?k=secret";
+        let mut net = Net::new(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut s = Source::with(Station::<8192>::new());
+        s.station.link(MAC, Some(lease()));
+        let mut body = [0u8; 100];
+        let mut t = 0;
+        let mut go = |net: &mut Net, s: &mut Source<8192, Plain>, body: &mut [u8]| {
+            let mut heard = 0;
+            for _ in 0..60 {
+                t += 10;
+                net.round(&mut s.station, t);
+                s.step(t, None, body);
+                heard += s.read(&mut [0; 700], body);
+            }
+            heard
+        };
+        assert_eq!(
+            s.app_open(b"http://radio.example.org/live"),
+            Err(Why::BadUrl)
+        );
+        assert!(!s.ask("page l=songs"), "not connected");
+        s.app_open(url).unwrap();
+        assert!(s.ask("page l=songs") && !s.ask("sound 1") && !s.ask("dance"));
+        assert_eq!(go(&mut net, &mut s, &mut body), 0);
+        let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
+        assert!(
+            said(&net).ends_with("2 sound 0\n1 page l=songs\n"),
+            "{}",
+            said(&net)
+        );
+        net.reply.extend(head(Kind::Page, 1, true, 3));
+        net.reply.extend(b"T\t0");
+        go(&mut net, &mut s, &mut body);
+        assert_eq!((s.answer(), &body[..3]), (Some(Ok(3)), &b"T\t0"[..]));
+        // played from: the same connection, and its sound
+        s.open(url).unwrap();
+        net.reply.extend(head(Kind::Sound, 0, true, 500));
+        net.reply.extend([7; 500]);
+        assert_eq!(go(&mut net, &mut s, &mut body), 500);
+        assert!(said(&net).ends_with("3 sound 1\n"), "{}", said(&net));
+        s.hold(true);
+        go(&mut net, &mut s, &mut body);
+        s.hold(false);
+        go(&mut net, &mut s, &mut body);
+        s.close();
+        go(&mut net, &mut s, &mut body);
+        assert!(
+            said(&net).ends_with("4 sound 0\n5 sound 1\n6 sound 0\n"),
+            "{}",
+            said(&net)
+        );
+        assert_eq!(
+            (s.station.connections(), s.station.now()),
+            (1, Now::Playing)
+        );
+        s.app_close();
+        assert_eq!(s.station.now(), Now::Idle);
+        // a station plays: the library waits for its end
+        s.open(b"http://radio.example.org/live").unwrap();
+        assert_eq!(s.app_open(url), Err(Why::BadUrl));
+        s.app_close();
+        assert!(s.station.active());
+        s.close();
+        assert!(!s.station.active());
     }
 
     /// A station looked up, connected, asked, and heard: its sound whole

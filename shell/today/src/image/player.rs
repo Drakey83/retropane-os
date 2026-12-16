@@ -452,6 +452,45 @@ pub(super) fn card_asked_in(
             Ok(m.state(out))
         });
     }
+    // K12's LegacySync: "length", the words as the body (an address and a
+    // song with its playlist are longer than an ask's argument): "open
+    // <url>" and "shut" its connection for the library and "ask <words>"
+    // (`rp_hublink`'s line without its number), "1" if it went; "state",
+    // what plays if that is news; "take", "-" while the answer isn't in,
+    // "+" and its bytes, "!" and why not.
+    if what == b"CARDHUB" {
+        use crate::osradio as hub;
+        let mut words = [0u8; rp_today::stream::URL_MAX + 8];
+        let want = number.unwrap_or(0).min(words.len());
+        let mut got = 0;
+        while got < want {
+            let n = body(got, &mut words[got..want]);
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        let words = core::str::from_utf8(&words[..got]).map_err(|_| "not text")?;
+        let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
+        let (tag, body) = out.split_first_mut().ok_or("no room")?;
+        let (t, n) = match verb {
+            "open" | "shut" => {
+                let url = (verb == "open").then_some(rest.as_bytes());
+                let ok = (url.is_none() || crate::oswifi::is_on()) && hub::hub_open(url).is_ok();
+                (b'0' + u8::from(ok), 0)
+            }
+            "ask" => (b'0' + u8::from(hub::hub_ask(rest)), 0),
+            "state" => (b'S', hub::hub_state(body).unwrap_or(0)),
+            "take" => match hub::hub_answer(body) {
+                None => (b'-', 0),
+                Some(Ok(n)) => (b'+', n),
+                Some(Err(n)) => (b'!', n),
+            },
+            _ => return Err("not an ask"),
+        };
+        *tag = t;
+        return Ok(1 + n);
+    }
     // R783's Memory & programs: "0" from the start, "1" on; the card's
     // size and free space (cardfiles::space), then the RAM free and in
     // all (four bytes each). The RAM is said with no card in.

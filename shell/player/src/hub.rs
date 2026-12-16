@@ -8,10 +8,31 @@
 
 use rp_hublink::{Do, Kind, LINE, Parts};
 
-use crate::stream::{Now, Station, Tunnel};
+use crate::stream::{Now, Station, Tunnel, Why};
 
 /// The commands' room while the line is busy: a dozen taps.
 const OUT: usize = 512;
+
+/// Whether `url` is LegacySync's one connection (its path `/link`), not a
+/// station.
+#[must_use]
+pub fn is_hub(url: &[u8]) -> bool {
+    let Some(at) = url.windows(3).position(|w| w == b"://") else {
+        return false;
+    };
+    let rest = &url[at + 3..];
+    let path = rest.iter().position(|&c| c == b'/').map(|i| &rest[i..]);
+    path.is_some_and(|p| p == b"/link" || p.starts_with(b"/link?"))
+}
+
+/// An app's `words` as a numbered line, to be read as an ask.
+pub fn numbered<'a>(words: &str, out: &'a mut [u8]) -> Option<&'a str> {
+    let n = words.len() + 2;
+    let b = out.get_mut(..n)?;
+    b[..2].copy_from_slice(b"1 ");
+    b[2..].copy_from_slice(words.as_bytes());
+    core::str::from_utf8(b).ok()
+}
 
 /// The connection's state beside its [`Station`].
 pub struct Hub {
@@ -250,5 +271,150 @@ impl Hub {
                 _ => Ok(self.got),
             });
         }
+    }
+}
+
+/// What plays from the network: a [`Station`], or LegacySync over the same
+/// client (one connection at a time, so one slot of RAM). The player
+/// plays, holds and stops it as a station; Music may keep LegacySync's
+/// connection open beside that, to read its library in silence.
+pub struct Source<const RX: usize, T: Tunnel> {
+    /// The client.
+    pub station: Station<RX, T>,
+    hub: Hub,
+    /// The connection is LegacySync's.
+    on: bool,
+    /// Music has it open; the player plays from it.
+    app: bool,
+    play: bool,
+}
+
+impl<const RX: usize, T: Tunnel> Source<RX, T> {
+    /// Nothing asked for, over `station`.
+    pub const fn with(station: Station<RX, T>) -> Self {
+        Self {
+            station,
+            hub: Hub::new(),
+            on: false,
+            app: false,
+            play: false,
+        }
+    }
+
+    /// `url` connected to, unless it is LegacySync's and there already
+    /// (one it lost for good is asked for again).
+    fn connect(&mut self, url: &[u8]) -> Result<(), Why> {
+        if is_hub(url) && self.on && self.station.active() {
+            return Ok(());
+        }
+        self.station.open(url)?;
+        self.on = is_hub(url);
+        self.hub = Hub::new();
+        Ok(())
+    }
+
+    /// The sound wanted as it is now: LegacySync told, its quiet no reason
+    /// to ask again while nothing plays.
+    fn sound(&mut self, on: bool) {
+        self.hub.sound(on);
+        self.station.hold(!on);
+    }
+
+    /// The player plays `url`.
+    ///
+    /// # Errors
+    /// It can't be streamed.
+    pub fn open(&mut self, url: &[u8]) -> Result<(), Why> {
+        self.connect(url)?;
+        self.play = true;
+        self.app &= self.on;
+        self.sound(true);
+        Ok(())
+    }
+
+    /// The player is done with it.
+    pub fn close(&mut self) {
+        self.play = false;
+        self.settle();
+    }
+
+    /// Music opens LegacySync at `url` for its library (the sound as it
+    /// was), in place of no station that plays.
+    ///
+    /// # Errors
+    /// It can't be reached so, or a station plays.
+    pub fn app_open(&mut self, url: &[u8]) -> Result<(), Why> {
+        if !is_hub(url) || self.play && !self.on {
+            return Err(Why::BadUrl);
+        }
+        self.connect(url)?;
+        self.app = true;
+        self.sound(self.play);
+        Ok(())
+    }
+
+    /// Music is done with it.
+    pub fn app_close(&mut self) {
+        self.app = false;
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        if self.on && (self.app || self.play) {
+            self.sound(self.play);
+        } else if !self.play {
+            self.on = false;
+            self.station.close();
+        }
+    }
+
+    /// The sound held (paused) or let go on.
+    pub fn hold(&mut self, on: bool) {
+        if self.on {
+            self.sound(!on && self.play);
+        } else {
+            self.station.hold(on);
+        }
+    }
+
+    /// The next sound into `out`: how much; an answer on the way into
+    /// `body`.
+    pub fn read(&mut self, out: &mut [u8], body: &mut [u8]) -> usize {
+        if self.on {
+            self.hub.read(&mut self.station, out, body)
+        } else {
+            self.station.read(out)
+        }
+    }
+
+    /// A pass: the client moved on, and what came taken in while no sound
+    /// is asked for (the player's reads do it otherwise).
+    pub fn step(&mut self, now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>, body: &mut [u8]) {
+        self.station.step(now, draw);
+        if self.on && !self.hub.sound.0 {
+            // (sound sent before the PC heard: let go)
+            let mut b = [0u8; 512];
+            while self.hub.read(&mut self.station, &mut b, body) > 0 {}
+        }
+    }
+
+    /// LegacySync asked, in `rp_hublink`'s words (a line without its
+    /// number); `false`: not connected, or it can't be said.
+    pub fn ask(&mut self, words: &str) -> bool {
+        let mut b = [0u8; LINE];
+        self.on
+            && numbered(words, &mut b)
+                .and_then(Do::read)
+                .is_some_and(|(_, d)| !matches!(d, Do::Sound(_)) && self.hub.ask(&d))
+    }
+
+    /// [`Hub::answer`].
+    pub fn answer(&mut self) -> Option<Result<usize, usize>> {
+        self.hub.answer()
+    }
+
+    /// [`Hub::state`].
+    pub fn state(&mut self) -> Option<&str> {
+        self.hub.state()
     }
 }

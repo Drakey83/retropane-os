@@ -197,6 +197,20 @@ both ends; the PC's end `stream::link`, `GET /link?k=<key>`):
   (`--tls-terminated-tcp`): an HTTP proxy would hold back the asks, which
   come up after the request.
 
+On the X51v (2026-12-15 night; host-tested, not yet run on it):
+
+- `rp_player::hub::Source` is the one slot for what plays from the network:
+  a station, or this connection. Music may open it to read the library in
+  silence; playing asks for the sound over the same connection; it closes
+  once neither wants it.
+- Music asks with `CARDHUB`, its words as the body: `open <address>`,
+  `shut`, `ask <words>`, `state`, `take`.
+- `rp_app_music::library::Page` keeps a page's bytes as they came and reads
+  each row where it lies (14 KB and 200 bytes, against fifty records of the
+  longest names).
+- Still to build: the address and key handed to the X51v at the dock, and
+  Music's pages of it (they follow the owner's pick of R813).
+
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it
 printed, Play.
