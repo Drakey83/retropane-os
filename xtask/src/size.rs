@@ -1571,7 +1571,12 @@ pub const BUDGETS: &[Budget] = &[
         // measured.
         // +1 KiB on 2026-12-15 (R804): the second link's channels and frame;
         // 678,656 B.
-        max_zero: 663 * 1024,
+        // 663 -> 696 KiB on 2026-12-16 (R801, one planned step, Claude's
+        // call under the owner's delegation 2026-11-30): the card's last
+        // eight 4 KB pieces kept (shell/today/src/sectors.rs): a folder
+        // walk's one-sector commands were most of a song's start and of
+        // every picture and list read.
+        max_zero: 696 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
