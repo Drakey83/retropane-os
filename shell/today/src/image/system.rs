@@ -84,9 +84,6 @@ pub(super) fn leave_pass(
     phantom: u32,
     found_by_irq: u32,
     found_by_poll: u32,
-    checks: u32,
-    check_tiles: u32,
-    check_wrong: u32,
     commits_busy: u32,
     queue_worst: u32,
     wait_worst: u32,
@@ -204,7 +201,8 @@ pub(super) fn leave_pass(
         );
         let _ = writeln!(
             RunLog,
-            "3d check: {checks} checks of the 3D-composed lists, {check_tiles} tiles read, {check_wrong} unlike the CPU's reference (R471)"
+            "3d check: {} checks of the 3D-composed lists, {} tiles read, {} unlike the CPU's reference (R471)",
+            ls.checks, ls.check_tiles, ls.check_wrong
         );
         // The list frames that went by the 2D path, by reason
         // (R571).
