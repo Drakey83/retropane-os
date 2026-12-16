@@ -312,6 +312,15 @@ impl List {
         self.scroll.set(0);
     }
 
+    /// The touch is another's now (a sideways stroke that turns the page):
+    /// the list stays where it is.
+    pub fn let_go(&mut self, ms: u32) {
+        self.down = None;
+        self.dragging = false;
+        self.scroll.release(ms);
+        self.scroll.set(self.offset());
+    }
+
     /// A touch in `view` (the list's window) at `ms`: a drag moves the
     /// list 1:1 and its lift flings it; a touch that didn't move is a tap;
     /// a Tick moves a fling or a rebound on.

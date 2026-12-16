@@ -130,6 +130,7 @@ fn every(
         r: Rect::new(16, 80, 448, 120),
         art,
         cut: n,
+        left: n % 3,
     });
 }
 

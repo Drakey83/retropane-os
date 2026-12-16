@@ -3159,6 +3159,7 @@ fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
         r: key,
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     let (_, at, t) = rp_app::kit::covered_text(&f).expect("under the key");
     assert_eq!((at, &t[..2]), (key, &b"2 "[..]));
@@ -3170,6 +3171,7 @@ fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
         r: key,
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     f.text(340, 222, &FONT, 0xFFFF_FFFF, b"FIND");
     assert!(rp_app::kit::covered_text(&f).is_none());
@@ -3180,6 +3182,7 @@ fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
         r: Rect::new(60, 150, 300, 200),
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     assert!(rp_app::kit::covered_text(&f).is_none());
     // a layer's own keys over words the layer already hides (R778: the
@@ -3198,17 +3201,20 @@ fn a_word_a_key_partly_covers_fails_and_the_keys_own_word_passes() {
         r: Rect::new(8, 40, 464, 226),
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(20, 88, 54, 44),
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     assert!(rp_app::kit::covered_text(&f).is_none());
     f.push(Cmd::Panel {
         r: Rect::new(420, 280, 54, 44),
         art: &crate::panel_art::KEY,
         cut: 0,
+        left: 0,
     });
     assert!(rp_app::kit::covered_text(&f).is_some());
 }
@@ -4410,9 +4416,9 @@ fn engine_commands_per_screen() {
         for c in f.cmds() {
             cmds += 1;
             match *c {
-                rp_draw::Cmd::Panel { r, art, cut } => {
+                rp_draw::Cmd::Panel { r, art, cut, .. } => {
                     panel += 1;
-                    rp_draw::panel_cmds(r, art, cut, |p| {
+                    rp_draw::panel_cmds(r, art, cut, 0, |p| {
                         ops += 1;
                         if let rp_draw::Cmd::Fill { color, .. } = p {
                             old += if color == rp_draw::CLEAR { 0 } else { 2 };

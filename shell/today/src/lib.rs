@@ -1499,8 +1499,9 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                     mix(u32::from(b));
                 }
             }
-            Cmd::Panel { r, art, cut } => {
+            Cmd::Panel { r, art, cut, left } => {
                 mix(8 | u32::from(cut) << 8);
+                mix(u32::from(left));
                 mix(rect(r));
                 mix(size(r));
                 // Its art is fixed: the same art, the same pixels.

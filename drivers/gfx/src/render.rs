@@ -471,7 +471,7 @@ impl<'a> CpuRenderer<'a> {
                     h: u32::from(img.h),
                 };
                 self.layer
-                    .draw_over_in(&src, i32::from(x), i32::from(y), clip);
+                    .draw_over_in(&src, i32::from(x.cast_signed()), i32::from(y), clip);
             }
             Cmd::Fill { r, color } if dial.is_some() => {
                 let c = Cmd::Fill {
@@ -487,16 +487,20 @@ impl<'a> CpuRenderer<'a> {
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.
-            Cmd::Panel { r, art, cut } => {
+            Cmd::Panel { r, art, cut, left } => {
                 // Aero glass in a window shows the backdrop lit by the
                 // streaks under it, as the GPU's twin does (R509).
                 if !art.frost {
-                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
+                    rp_draw::panel_cmds(r, art, cut, left, |p| {
+                        self.panel_part(frame, &p, art.xf, clip)
+                    });
                 } else if let Some(dy) = self.streaks {
                     // On the page layer: each glass pixel made to show over
                     // the plain backdrop as it would over the lit one
                     // (`streak_argb`, exact), its clear pixels left clear.
-                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
+                    rp_draw::panel_cmds(r, art, cut, left, |p| {
+                        self.panel_part(frame, &p, art.xf, clip)
+                    });
                     self.layer
                         .streak(rect(r).intersect(&clip), dy, self.streak_look, |_, _, p| {
                             p >> 24 != 0
@@ -507,18 +511,21 @@ impl<'a> CpuRenderer<'a> {
                     // under each corner's curve before it is drawn over.
                     self.streak_floor = true;
                     let within = clip.intersect(&win);
-                    rp_draw::panel_cmds(r, art, cut, |p| {
+                    rp_draw::panel_cmds(r, art, cut, left, |p| {
                         if let Cmd::Image { x, y, img } = p {
+                            let gone = x.cast_signed().min(0).unsigned_abs();
+                            let x = u32::from(x.cast_signed().max(0).cast_unsigned());
                             let at = Rect::new(
-                                u32::from(x),
+                                x,
                                 u32::from(y),
-                                u32::from(img.w),
+                                u32::from(img.w - gone),
                                 u32::from(img.h),
                             );
                             let look = self.streak_look;
                             self.layer.light(at.intersect(&within), look, |px, py| {
                                 let i = (py - u32::from(y)) as usize * usize::from(img.w)
-                                    + (px - u32::from(x)) as usize;
+                                    + (px - x) as usize
+                                    + usize::from(gone);
                                 img.px.get(i).is_some_and(|&c| c >> 24 != 0)
                             });
                         }
@@ -526,7 +533,9 @@ impl<'a> CpuRenderer<'a> {
                     });
                     self.streak_floor = false;
                 } else {
-                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
+                    rp_draw::panel_cmds(r, art, cut, left, |p| {
+                        self.panel_part(frame, &p, art.xf, clip)
+                    });
                 }
             }
             Cmd::Fill { r, color } if self.floor.is_some() => {
@@ -573,7 +582,7 @@ impl<'a> CpuRenderer<'a> {
                     h: u32::from(img.h),
                 };
                 self.layer
-                    .draw_over_in(&src, i32::from(x), i32::from(y), clip);
+                    .draw_over_in(&src, i32::from(x.cast_signed()), i32::from(y), clip);
             }
             Cmd::Pic { x, y, pic } => {
                 let Some(pics) = self.pics else {
@@ -587,7 +596,7 @@ impl<'a> CpuRenderer<'a> {
                         w: u32::from(pic.w),
                         h: u32::from(pic.h),
                     };
-                    layer.draw_over_in(&src, i32::from(x), i32::from(y), clip);
+                    layer.draw_over_in(&src, i32::from(x.cast_signed()), i32::from(y), clip);
                 });
                 if drawn.is_none() {
                     self.missed.note(pic, pics.why_not(pic));
@@ -616,7 +625,12 @@ impl<'a> CpuRenderer<'a> {
                             w: w.min(MAX_W) as u32,
                             h: 1,
                         };
-                        layer.draw_over_in(&src, i32::from(x), i32::from(y) + k as i32, clip);
+                        layer.draw_over_in(
+                            &src,
+                            i32::from(x.cast_signed()),
+                            i32::from(y) + k as i32,
+                            clip,
+                        );
                     }
                 });
                 if drawn.is_none() {
@@ -634,7 +648,7 @@ impl<'a> CpuRenderer<'a> {
                         words,
                         (u32::from(pic.w) * 8, u32::from(pic.h)),
                         color,
-                        i32::from(x),
+                        i32::from(x.cast_signed()),
                         i32::from(y),
                         clip,
                     );
@@ -654,9 +668,23 @@ impl<'a> CpuRenderer<'a> {
                 // glyph's glow mask, its own shape (R722)
                 let words = frame.text_of(text);
                 if let Some(gc) = rp_draw::glow_ring(font, color, words) {
-                    self.glows(font, gc, i32::from(x), i32::from(baseline), words, clip);
+                    self.glows(
+                        font,
+                        gc,
+                        i32::from(x.cast_signed()),
+                        i32::from(baseline),
+                        words,
+                        clip,
+                    );
                 }
-                self.glyphs(font, color, i32::from(x), i32::from(baseline), words, clip);
+                self.glyphs(
+                    font,
+                    color,
+                    i32::from(x.cast_signed()),
+                    i32::from(baseline),
+                    words,
+                    clip,
+                );
             }
         }
     }

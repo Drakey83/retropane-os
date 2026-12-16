@@ -1059,6 +1059,62 @@ fn r811(f: &mut Frame, cx: &Ctx, how: Pager, page: i32, on: Option<usize>) {
     r811_marks(f, cx, how, page);
 }
 
+/// The real desktop with a page on each side, its icons from the card's
+/// files, `pen` drawn across it.
+fn built_desk(s: &mut rp_shell::Shell, dark: bool, key: &str, pen: &[(u16, u16)]) {
+    use rp_shell::Input;
+    if dark {
+        s.set_appearance(rp_weather::settings::Appearance::Dark);
+    }
+    let home = Box::leak(Box::new(rp_app_classic::Classic::new(
+        rp_app::system::System::DEFAULT,
+    )));
+    s.set_desktop(Some(home));
+    let mut kept = vec![1u8, 0, 12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    kept.extend([0, 3, 2, 12, 5, 9]);
+    kept.extend([0; 13]);
+    kept.extend([3 | 1 << 4, 5, 9, 7, 3, 8, 10, 6, 0, 1, 2, 4, 5, 12]);
+    s.restore_desk(&kept);
+    let files = crate::deskicons::card_files(&crate::workspace_root()).unwrap_or_default();
+    for _ in 0..40 {
+        s.frame(&mut Box::new(Frame::new()));
+        let Some((what, arg, _)) = s.card_ask() else {
+            break;
+        };
+        let body: Vec<u8> = if what == b"CARDPACK" {
+            files
+                .iter()
+                .find(|(_, stem, _)| stem.as_bytes() == arg.get())
+                .map_or_else(Vec::new, |(bytes, ..)| bytes.clone())
+        } else {
+            Vec::new()
+        };
+        s.card_answer(!body.is_empty(), &body);
+    }
+    if key == "pages" {
+        // Edit Today, down to Pages, in
+        for e in [
+            Input::PenDown { x: 380, y: 620 },
+            Input::PenUp { x: 380, y: 620 },
+        ] {
+            s.input(e);
+        }
+        for _ in 0..8 {
+            s.input(Input::Key(rp_shell::Key::Down));
+        }
+        s.input(Input::Key(rp_shell::Key::Enter));
+        return;
+    }
+    for (k, &(x, y)) in pen.iter().enumerate() {
+        let e = match k {
+            0 => Input::PenDown { x, y },
+            _ if (x, y) == (0, 0) => Input::PenUp { x: 10, y: 450 },
+            _ => Input::PenMove { x, y },
+        };
+        s.input(e);
+    }
+}
+
 /// R811's mock-ups, each in both looks.
 fn r811_mocks() -> Vec<Mock> {
     type Draw = fn(&mut Frame, &Ctx);
@@ -1113,6 +1169,37 @@ fn r811_mocks() -> Vec<Mock> {
                     }
                     s.preview_home(Some(draw));
                 }),
+            });
+        }
+    }
+    // The desktop itself, as built (the owner's pick A): a page on each
+    // side, at rest, half way through a swipe, its menus.
+    let built: [(&str, &str, &[(u16, u16)]); 5] = [
+        ("main", "Today, the main page", &[]),
+        (
+            "swipe",
+            "half way to the page on the right",
+            &[(430, 450), (200, 450)],
+        ),
+        (
+            "swipe-left",
+            "a little way to the page on the left",
+            &[(40, 450), (130, 450)],
+        ),
+        ("pages", "Edit Today > Pages", &[]),
+        (
+            "right",
+            "the page on the right",
+            &[(470, 450), (10, 450), (0, 0)],
+        ),
+    ];
+    for (key, what, pen) in built {
+        for dark in [false, true] {
+            let tail = if dark { "-dark" } else { "" };
+            out.push(Mock {
+                name: Box::leak(format!("r811-built-{key}{tail}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| built_desk(s, dark, key, pen)),
             });
         }
     }

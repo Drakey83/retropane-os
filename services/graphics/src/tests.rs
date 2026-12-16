@@ -898,7 +898,10 @@ fn the_service_stays_small() {
     // one's rectangles).
     // 1,576 with K9's render costs by tile kind (32 kept, a measurement:
     // they go when K9 closes).
-    assert!(size <= 1576, "{size} bytes");
+    // 1,640 since 2026-12-15: a steady scene's times kept through a late
+    // look (R801), two half-words for each of eight frames in each of the
+    // two schedules.
+    assert!(size <= 1640, "{size} bytes");
 }
 
 #[test]
@@ -3540,7 +3543,7 @@ mod moving {
         // Nothing composed (a 2D frame): no check.
         let mut g = list_with(0, None, true, None);
         r.frame_moving(&mut g);
-        assert!(r.g.check_compose(&g).is_none());
+        assert!(r.g.check_compose(&g).is_err());
     }
 
     /// An Aero panel's art (radius 12, its corners cut as the shell's
@@ -3604,7 +3607,12 @@ mod moving {
                 continue;
             }
             let r = Rect::new(16, y as u16, 448, h as u16);
-            f.push(Cmd::Panel { r, art, cut: 0 });
+            f.push(Cmd::Panel {
+                r,
+                art,
+                cut: 0,
+                left: 0,
+            });
             panels.push(r);
             if k % 2 == 0 {
                 f.text(40, (y + 20) as u16, &FONT, 0xFF10_1010, b"ABCAB");
@@ -3826,7 +3834,12 @@ mod moving {
             g.damage(Rect::new(0, 0, 480, 640));
             g.push(Cmd::Moving { r: WIN, offset: 0 });
             for p in glass_list(0, 108, 144).1 {
-                g.push(Cmd::Panel { r: p, art, cut: 0 });
+                g.push(Cmd::Panel {
+                    r: p,
+                    art,
+                    cut: 0,
+                    left: 0,
+                });
                 for k in 0..4u16 {
                     over(&mut g, Rect::new(p.x + 36 + k * 112, p.y + 18, 40, 40));
                 }
@@ -3877,6 +3890,7 @@ mod moving {
                         r,
                         art: plain,
                         cut: 0,
+                        left: 0,
                     })
                 },
                 true,
@@ -3888,6 +3902,7 @@ mod moving {
                         r: Rect::new(r.x - 40, r.y, r.w, r.h),
                         art: plain,
                         cut: 0,
+                        left: 0,
                     })
                 },
                 false,
@@ -3937,6 +3952,7 @@ mod moving {
             r: Rect::new(16, 300, 448, 58),
             art,
             cut: 0,
+            left: 0,
         });
         f.push(Cmd::Moving { r: WIN, offset: 0 });
         // Above the area's first row by 20, and one whole.
@@ -3944,17 +3960,20 @@ mod moving {
             r: Rect::new(16, 84, 448, 58),
             art,
             cut: 0,
+            left: 0,
         });
         f.push(Cmd::Panel {
             r: Rect::new(16, 200, 448, 58),
             art,
             cut: 0,
+            left: 0,
         });
         f.push(Cmd::Clip { r: NO_CLIP });
         f.push(Cmd::Panel {
             r: Rect::new(16, 400, 448, 58),
             art,
             cut: 0,
+            left: 0,
         });
         let mut out = [compose::Piece::default(); compose::LITS];
         // Only the list's panels: the cut one's body and bottom, the whole
@@ -3994,6 +4013,7 @@ mod moving {
             r: Rect::new(16, 200, 448, 58),
             art,
             cut: 0,
+            left: 0,
         });
         let narrow = Rect::new(24, 104, 440, 400);
         assert_eq!(

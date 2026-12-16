@@ -337,6 +337,7 @@ pub fn panel(f: &mut Frame, cx: &Ctx, r: Rect) {
         r,
         art: cx.look.panel,
         cut: 0,
+        left: 0,
     });
 }
 
@@ -346,6 +347,7 @@ pub fn pressed(f: &mut Frame, cx: &Ctx, r: Rect) {
         r,
         art: cx.look.pressed,
         cut: 0,
+        left: 0,
     });
 }
 
@@ -431,7 +433,12 @@ pub fn key(f: &mut Frame, cx: &Ctx, r: Rect, state: KeyState) {
         KeyState::Down => cx.look.key_down,
         KeyState::On => cx.look.on,
     };
-    f.push(Cmd::Panel { r, art, cut: 0 });
+    f.push(Cmd::Panel {
+        r,
+        art,
+        cut: 0,
+        left: 0,
+    });
 }
 
 /// [`key`] at `y`, which may be above the screen's top (a scrolled list,
@@ -697,7 +704,12 @@ fn art_at(f: &mut Frame, art: &'static PanelArt, x: u16, y: i32, w: u16, h: u16)
     let cut = u16::try_from(-y.min(0)).ok()?;
     let shown = h.checked_sub(cut).filter(|&n| n > 0)?;
     let r = Rect::new(x, u16::try_from(y.max(0)).ok()?, w, shown);
-    f.push(Cmd::Panel { r, art, cut });
+    f.push(Cmd::Panel {
+        r,
+        art,
+        cut,
+        left: 0,
+    });
     Some(r)
 }
 

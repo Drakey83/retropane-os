@@ -393,11 +393,16 @@ impl Pieces {
 
 /// `panel_cmds`' clears of panel `r` in `art`, inside `within` (`None`:
 /// a panel smaller than its corners, drawn without them).
-fn clears(r: Rect, art: &rp_draw::PanelArt, cut: u16, within: Rect) -> Option<[Rect; 3]> {
+fn clears(
+    r: Rect,
+    art: &rp_draw::PanelArt,
+    (cut, left): (u16, u16),
+    within: Rect,
+) -> Option<[Rect; 3]> {
     let mut out = [Rect::default(); 3];
     let mut n = 0;
     // As `rp_draw::panel_cmds` clears them (a cut panel's too, R540).
-    rp_draw::panel_cmds(r, art, cut, |c| {
+    rp_draw::panel_cmds(r, art, cut, left, |c| {
         if let Cmd::Fill {
             r: q,
             color: rp_draw::CLEAR,
@@ -448,8 +453,8 @@ fn under_panel(
     for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
         let within = own.intersect(&clip);
         let holes = match *c {
-            Cmd::Panel { r, art, cut } => {
-                let Some(clears) = clears(r, art, cut, within) else {
+            Cmd::Panel { r, art, cut, left } => {
+                let Some(clears) = clears(r, art, (cut, left), within) else {
                     continue;
                 };
                 // (The three don't overlap.)
@@ -2186,7 +2191,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             self.command_image(x, y, img, clip, dst);
             return;
         }
-        let Some((to, sx, sy)) = place(img.w, img.h, i32::from(x), i32::from(y), clip) else {
+        let Some((to, sx, sy)) =
+            place(img.w, img.h, i32::from(x.cast_signed()), i32::from(y), clip)
+        else {
             return;
         };
         let i = art
@@ -2223,7 +2230,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         clip: Rect,
         dst: usize,
     ) {
-        let Some((to, sx, sy)) = place(img.w, img.h, i32::from(x), i32::from(y), clip) else {
+        let Some((to, sx, sy)) =
+            place(img.w, img.h, i32::from(x.cast_signed()), i32::from(y), clip)
+        else {
             return;
         };
         if let Some(at) = self.image(img) {
@@ -2620,14 +2629,14 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     u32::from(pic.w) << 16 | u32::from(pic.h),
                     color,
                 ],
-                Cmd::Panel { r, art, cut } => {
+                Cmd::Panel { r, art, cut, left } => {
                     let [a, b] = rect(r);
                     [
                         8,
                         a,
                         b,
                         core::ptr::from_ref(art) as usize as u32,
-                        u32::from(cut),
+                        u32::from(left) << 16 | u32::from(cut),
                     ]
                 }
                 Cmd::Text {
@@ -2743,7 +2752,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
-        let sq = Rect::new(x, y, img.w, img.h).intersect(&clip);
+        let sq = rp_draw::across(x, y, img.w, img.h).intersect(&clip);
         if sq.is_empty() {
             return;
         }
@@ -2753,7 +2762,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(w);
             let last = row.iter().rposition(|&p| p >> 24 != 0).map_or(w, |k| k + 1);
             for (x0, n) in [(0, lead), (last, w - last)] {
-                let t = Rect::new(x + x0 as u16, y + ry as u16, n as u16, 1).intersect(&clip);
+                let t = rp_draw::across(x.wrapping_add(x0 as u16), y + ry as u16, n as u16, 1)
+                    .intersect(&clip);
                 if n > 0 && !t.is_empty() {
                     self.wallpaper(dst, t);
                 }
@@ -2795,8 +2805,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             // once under its body (the clears), then its rows and rim only
             // blended over it, not each a copy and a blend (R176); the
             // corners as images.
-            Cmd::Panel { r, art, cut } => {
-                rp_draw::panel_cmds(r, art, cut, |p| match p {
+            Cmd::Panel { r, art, cut, left } => {
+                rp_draw::panel_cmds(r, art, cut, left, |p| match p {
                     Cmd::Fill { r: f, color } => {
                         let t = f.intersect(&clip);
                         if t.is_empty() {
@@ -2893,7 +2903,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             }
             Cmd::Image { x, y, img } => self.command_image(x, y, img, clip, dst),
             Cmd::Pic { x, y, pic } => {
-                let Some((to, sx, sy)) = place(pic.w, pic.h, i32::from(x), i32::from(y), clip)
+                let Some((to, sx, sy)) =
+                    place(pic.w, pic.h, i32::from(x.cast_signed()), i32::from(y), clip)
                 else {
                     return;
                 };
@@ -2906,8 +2917,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             // copied in as RGB565 (the engine widens each channel on the
             // way into the work picture, as it does the wallpaper's).
             Cmd::Pic16 { x, y, pic } => {
-                let Some((to, sx, sy)) = place(pic.w * 2, pic.h, i32::from(x), i32::from(y), clip)
-                else {
+                let Some((to, sx, sy)) = place(
+                    pic.w * 2,
+                    pic.h,
+                    i32::from(x.cast_signed()),
+                    i32::from(y),
+                    clip,
+                ) else {
                     return;
                 };
                 match self.pic(pic) {
@@ -2935,8 +2951,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             // they are and blended through the colour (the engine's own
             // coverage source: an eighth of a 32-bit picture's bytes).
             Cmd::Cover { x, y, pic, color } => {
-                let Some((to, sx, sy)) = place(pic.w * 8, pic.h, i32::from(x), i32::from(y), clip)
-                else {
+                let Some((to, sx, sy)) = place(
+                    pic.w * 8,
+                    pic.h,
+                    i32::from(x.cast_signed()),
+                    i32::from(y),
+                    clip,
+                ) else {
                     return;
                 };
                 match self.pic(pic) {
@@ -2979,7 +3000,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                         font,
                         gc,
                         true,
-                        i32::from(x),
+                        i32::from(x.cast_signed()),
                         i32::from(baseline),
                         words,
                         clip,
@@ -2990,7 +3011,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     font,
                     color,
                     false,
-                    i32::from(x),
+                    i32::from(x.cast_signed()),
                     i32::from(baseline),
                     words,
                     clip,

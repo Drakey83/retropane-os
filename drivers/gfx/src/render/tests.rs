@@ -450,6 +450,7 @@ fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
         r: panel,
         art: &AERO,
         cut: 0,
+        left: 0,
     });
     let draw = |streaks: Option<i32>| {
         let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
@@ -500,6 +501,7 @@ fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
         r: panel,
         art: &AERO,
         cut: 0,
+        left: 0,
     });
     let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
     let mut r = renderer(&mut px, &mut plane);
@@ -549,6 +551,7 @@ fn the_contrast_dial_maps_a_panels_fills_and_corners() {
             r: R::new(4, 3, 36, 24),
             art: &PLAIN,
             cut: 0,
+            left: 0,
         });
         f.set_dial(dial);
         let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
@@ -643,6 +646,75 @@ fn columns_in_runs_match_the_whole_row() {
         );
         for cuts in [&[77u32][..], &[133, 134], &[6, 200, 261], &[128, 256]] {
             assert_eq!(draw(kind, cuts), whole, "kind {kind}, cut at {cuts:?}");
+        }
+    }
+}
+
+/// R811: a page slid along is the page at rest, its pixels moved: words,
+/// pictures and a panel's corners, rims and shading where the whole one's
+/// would be, the part left of the screen cut.
+#[test]
+fn a_page_slid_along_is_the_page_at_rest_moved() {
+    use rp_draw::{PanelArt, Rect as R};
+    static ROWS: [Argb; 64] = {
+        let mut r = [0; 64];
+        let mut i = 0;
+        while i < 64 {
+            r[i] = 0xFF00_0000 | i as u32 * 0x0003_0201;
+            i += 1;
+        }
+        r
+    };
+    static ART: PanelArt = PanelArt {
+        radius: 2,
+        rows: &ROWS,
+        top: [0xFFAA_0000, 0xFF00_AA00],
+        bottom: [0xFF00_00AA, 0xFF55_5555],
+        side: 0xFF12_3456,
+        corners: [&ICON, &ICON, &ICON, &ICON],
+        frost: false,
+        xf: rp_draw::Xf::NONE,
+    };
+    let draw = |dx: i32| {
+        let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+        let mut f = Frame::new();
+        f.push(Cmd::Panel {
+            r: R::new(6, 2, 30, 24),
+            art: &ART,
+            cut: 0,
+            left: 0,
+        });
+        f.push(Cmd::Outline {
+            r: R::new(10, 6, 20, 12),
+            color: 0xFFFF_FFFF,
+        });
+        f.push(Cmd::Image {
+            x: 20,
+            y: 12,
+            img: &ICON,
+        });
+        f.text(12, 12, &FONT, 0xFFFF_FFFF, b"...");
+        f.shift_from(0, dx);
+        f.damage(R::new(0, 0, W as u16, H as u16));
+        renderer(&mut px, &mut plane).draw(&f);
+        px
+    };
+    let rest = draw(0);
+    for dx in -47..48i32 {
+        let slid = draw(dx);
+        for y in 0..H as i32 {
+            for x in 0..W as i32 {
+                let from = x - dx;
+                // (an outline's side off the screen is drawn on its edge)
+                if !(0..W as i32).contains(&from) || x == 0 {
+                    continue;
+                }
+                assert_eq!(
+                    slid[(y * W as i32 + x) as usize],
+                    rest[(y * W as i32 + from) as usize],
+                    "{dx}: ({x}, {y})"
+                );
+            }
         }
     }
 }

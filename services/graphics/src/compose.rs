@@ -831,14 +831,18 @@ pub fn lit_pieces_why(
         match *c {
             Cmd::Moving { .. } if !inside => inside = true,
             Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
-            Cmd::Panel { r, art, cut: above }
-                if inside
-                    && art.frost
-                    && r.w >= 2 * art.radius + 2
-                    && r.h >= 2 * art.radius + 2
-                    && !r.intersect(&area).is_empty() =>
+            Cmd::Panel {
+                r,
+                art,
+                cut: above,
+                left,
+            } if inside
+                && art.frost
+                && r.w >= 2 * art.radius + 2
+                && r.h >= 2 * art.radius + 2
+                && !r.intersect(&area).is_empty() =>
             {
-                if r.x < area.x || r.right() > area.right() {
+                if left > 0 || r.x < area.x || r.right() > area.right() {
                     return Err(GlassWhy::Side(r));
                 }
                 let a = cut(art.radius);
@@ -983,33 +987,41 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// [`Self::frame_moving`], shown and nothing queued), a band of
     /// [`CHECK_TILE_ROWS`] tile rows a call (the next band the next call),
     /// against the CPU's reference: the list's rows drawn alone (as the
-    /// ring has them) over the backdrop picture. `None` when that frame
-    /// wasn't composed, or something is under way. Its tiles unlike the
+    /// ring has them) over the backdrop picture. The reason when that
+    /// frame wasn't composed, or something is under way. Its tiles unlike the
     /// reference name their kind: the first fact the device gives.
-    pub fn check_compose(&mut self, frame: &Frame) -> Option<Check> {
+    ///
+    /// # Errors
+    /// Why it can't be checked now.
+    pub fn check_compose(&mut self, frame: &Frame) -> Result<Check, &'static str> {
         if self.busy() || self.job != crate::Job::None {
-            return None;
+            return Err("busy");
         }
-        let area = self.three_d.as_deref()?.compose.last?.0;
-        let (_, _, want_area) = eligible(frame).ok()?;
+        let area = self
+            .three_d
+            .as_deref()
+            .and_then(|t| t.compose.last)
+            .ok_or("not composed")?
+            .0;
+        let (_, _, want_area) = eligible(frame).map_err(|_| "no list in it")?;
         if want_area != area {
-            return None;
+            return Err("another area");
         }
-        let (floor, lit) = self.floor_of(frame)?;
+        let (floor, lit) = self.floor_of(frame).ok_or("no floor")?;
         let floor = floor.0;
         let dim = dim_under(frame, area);
         // Under the list's Aero panels the lit backdrop, as composed
         // (R536).
         let mut pieces = [Piece::default(); LITS];
         let n = match lit {
-            Some(_) => lit_pieces(frame, area, &mut pieces).ok()?,
+            Some(_) => lit_pieces(frame, area, &mut pieces).map_err(|_| "its panels")?,
             None => 0,
         };
         let pieces = &pieces[..n];
         let front = self.two_d.front();
         let pics = self.two_d.pics();
         let rows_n = area.h / 16;
-        let t = self.three_d.as_deref_mut()?;
+        let t = self.three_d.as_deref_mut().ok_or("no 3D")?;
         let first = if t.compose.check_row >= rows_n {
             0
         } else {
@@ -1029,7 +1041,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Some((blk.tex?, b))
         });
         let (_, mem) = self.two_d.parts();
-        let w = self.rows.as_deref_mut()?;
+        let w = self.rows.as_deref_mut().ok_or("no rows")?;
         let cols = usize::from(area.w / 8);
         let ax = usize::from(area.x);
         let px565 = |mem: &M, base: usize, x: usize, y: usize| {
@@ -1048,7 +1060,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         for ty in first..last {
             let y0 = u32::from(area.y + 16 * ty);
-            draw_strip(&mut w[..STRIP], pics, frame, y0, None).ok()?;
+            draw_strip(&mut w[..STRIP], pics, frame, y0, None).map_err(|_| "its rows")?;
             lay_dim(&mut w[..STRIP], dim);
             for tx in 0..cols {
                 let mut off = 0u8;
@@ -1096,7 +1108,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
             }
         }
-        Some(out)
+        Ok(out)
     }
 
     /// [`Self::frame`], with the frame's moving list (`Cmd::Moving`)

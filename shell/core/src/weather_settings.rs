@@ -203,6 +203,7 @@ impl Shell {
                 r,
                 art: super::panel::on(self.glass, self.light()),
                 cut: 0,
+                left: 0,
             });
         } else if self.light() {
             super::panel::draw_pressed(f, r, self.glass, true);
@@ -211,6 +212,7 @@ impl Shell {
                 r,
                 art: super::panel::key(self.glass, false),
                 cut: 0,
+                left: 0,
             });
         }
     }

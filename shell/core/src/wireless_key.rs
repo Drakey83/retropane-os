@@ -328,6 +328,7 @@ impl Shell {
                 r,
                 art: if lit != pressed { look.on } else { look.key },
                 cut: 0,
+                left: 0,
             });
             if self.wl_card.focus == Some(i) {
                 f.push(Cmd::Outline { r, color: FOCUS });

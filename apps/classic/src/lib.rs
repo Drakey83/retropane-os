@@ -291,6 +291,15 @@ enum MenuRow {
     AlignGrid,
     IconSize,
     WidgetSize,
+    /// The desktop's pages (R811).
+    Pages,
+    PageLeft,
+    PageRight,
+    PageRemove,
+    /// Five already: said, and nothing to do.
+    PagesFull,
+    /// Item `n` on this page or not.
+    Add(u8),
     /// The music player's line on or off (R810).
     MusicLine,
     Wallpaper,
@@ -308,6 +317,64 @@ enum Sub {
     Arrange,
     Size,
     Widget,
+    /// Add icons to the page shown (R811).
+    Add,
+    /// Add or remove a page (R811).
+    Pages,
+}
+
+impl Sub {
+    /// The desktop menu's row that opens it.
+    const fn row(self) -> MenuRow {
+        match self {
+            Self::Arrange => MenuRow::ArrangeBy,
+            Self::Size => MenuRow::IconSize,
+            Self::Widget => MenuRow::WidgetSize,
+            Self::Add => MenuRow::NewShortcut,
+            Self::Pages => MenuRow::Pages,
+        }
+    }
+}
+
+/// The most pages (R811): the main one and four beside it.
+const PAGES: usize = 5;
+/// A drag this far turns the page when it is let go (px).
+const TURN_PX: i32 = 120;
+/// So does a flick this fast (px a second).
+const FLICK: i32 = 400;
+/// A turn's slide to rest (ms).
+const TURN_MS: u32 = 220;
+/// A carried icon this near the screen's side (px), held there this long
+/// (ms), goes to the page that way.
+const EDGE_PX: u16 = 24;
+const EDGE_MS: u32 = 600;
+
+/// One page's icons, by item id, in order (R811).
+#[derive(Clone, Copy)]
+struct Desk {
+    n: u8,
+    ids: [u8; N_ITEMS],
+}
+
+impl Desk {
+    const EMPTY: Self = Self {
+        n: 0,
+        ids: [0; N_ITEMS],
+    };
+}
+
+/// A page on its way: following the stylus, or sliding to rest.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    /// The shown page's left edge from the screen's (px); the neighbor on
+    /// the side it leaves open is drawn beside it.
+    off: i32,
+    /// Where the slide to rest started, and when (its first step's time).
+    from: i32,
+    t0: Option<u32>,
+    /// The stylus leading it: where its stroke began, and a point of it
+    /// some 40 ms back (its speed).
+    pen: Option<(u16, u16, u32)>,
 }
 
 /// What is open over the home.
@@ -367,6 +434,18 @@ pub struct Classic {
     /// The icons on the desktop, by item id, in order.
     order: [u8; N_ITEMS],
     n: u8,
+    /// Every page's icons, left to right (R811); the shown page's are
+    /// `order` and `n` above, put back here when another is shown.
+    desks: [Desk; PAGES],
+    pages: u8,
+    /// The page shown, and the main one (its widget and music line).
+    at: u8,
+    main: u8,
+    turn: Option<Turn>,
+    /// How far down the page turned away from was scrolled.
+    left_at: i32,
+    /// A carried icon held at a side (-1 left, 1 right) since `ms`.
+    edge: Option<(i32, u32)>,
     small: bool,
     widget: Widget,
     arrange: Arrange,
@@ -416,6 +495,16 @@ const VIEW: Rect = CONTENT;
 const START: Rect = Rect::new(4, 38, 300, 556);
 /// Start's rows.
 const ROW_H: u16 = 44;
+/// The Add list's rows: every program (R811).
+const ADD_ROWS: [MenuRow; N_ITEMS] = {
+    let mut a = [MenuRow::Close; N_ITEMS];
+    let mut k = 0;
+    while k < N_ITEMS {
+        a[k] = MenuRow::Add(k as u8);
+        k += 1;
+    }
+    a
+};
 /// The Programs page's list: under its back row, to the panel's foot.
 const LIST_TOP: u16 = START.y + 56 + ROW_H + 4;
 const LIST_VIEW: Rect = Rect::new(START.x, LIST_TOP, START.w, START.y + START.h - LIST_TOP - 6);
@@ -514,6 +603,13 @@ impl Classic {
             sys,
             order,
             n: DEFAULT_DESK.len() as u8,
+            desks: [Desk::EMPTY; PAGES],
+            pages: 1,
+            at: 0,
+            main: 0,
+            turn: None,
+            left_at: 0,
+            edge: None,
             small: false,
             widget: Widget::Large,
             arrange: Arrange::Placed,
@@ -546,6 +642,284 @@ impl Classic {
         }
     }
 
+    // ---- the pages (R811) ----
+
+    /// Page `p`'s icons.
+    fn page_ids(&self, p: u8) -> &[u8] {
+        if p == self.at {
+            return self.desk();
+        }
+        let d = &self.desks[usize::from(p)];
+        &d.ids[..usize::from(d.n)]
+    }
+
+    fn on_main(&self) -> bool {
+        self.at == self.main
+    }
+
+    /// The page `dir` of the one shown, if there is one.
+    fn beside(&self, dir: i32) -> Option<u8> {
+        let p = i32::from(self.at) + dir;
+        (p >= 0 && p < i32::from(self.pages)).then_some(p as u8)
+    }
+
+    /// Page `p`'s icons made the shown ones, nothing else changed.
+    fn swap(&mut self, p: u8) {
+        self.desks[usize::from(self.at)] = Desk {
+            n: self.n,
+            ids: self.order,
+        };
+        let d = self.desks[usize::from(p)];
+        (self.at, self.n, self.order) = (p, d.n, d.ids);
+    }
+
+    /// Page `p` shown, sliding in from its side.
+    fn show_page(&mut self, p: u8) {
+        if p == self.at {
+            return;
+        }
+        let w = i32::from(W);
+        let from = if p > self.at { w } else { -w };
+        self.swap(p);
+        self.left_at = self.list.offset();
+        self.list.top();
+        self.fsel = None;
+        self.slide_from(from);
+    }
+
+    /// The shown page slid to rest from `off` (there at once where motion
+    /// is off).
+    fn slide_from(&mut self, off: i32) {
+        self.turn = (off != 0 && self.sys.motion != Motion::None).then_some(Turn {
+            off,
+            from: off,
+            t0: None,
+            pen: None,
+        });
+    }
+
+    /// One step of a slide to rest; whether it goes on.
+    fn turn_step(&mut self, ms: u32) -> bool {
+        let Some(t) = self.turn.as_mut() else {
+            return false;
+        };
+        if t.pen.is_some() {
+            return false;
+        }
+        let gone = ms.wrapping_sub(*t.t0.get_or_insert(ms)).min(TURN_MS);
+        // Ease out: the cube of what is left.
+        let (left, span) = ((TURN_MS - gone) as i32, TURN_MS as i32);
+        t.off = t.from * left / span * left / span * left / span;
+        if t.off == 0 {
+            self.turn = None;
+        }
+        true
+    }
+
+    /// An empty page made at place `p`, nothing shown changed.
+    fn insert_page(&mut self, p: u8) {
+        let (n, i) = (usize::from(self.pages), usize::from(p));
+        self.desks.copy_within(i..n, i + 1);
+        self.desks[i] = Desk::EMPTY;
+        self.pages += 1;
+        self.main += u8::from(self.main >= p);
+        self.at += u8::from(self.at >= p);
+        self.changed = true;
+    }
+
+    /// Page `p` (a side page) gone; when it was shown, the one beside it
+    /// toward the main page comes in.
+    fn remove_page(&mut self, p: u8) {
+        if p == self.main || p >= self.pages {
+            return;
+        }
+        if p == self.at {
+            let to = if p < self.main { p + 1 } else { p - 1 };
+            self.show_page(to);
+        }
+        let i = usize::from(p);
+        self.desks.copy_within(i + 1..usize::from(self.pages), i);
+        self.pages -= 1;
+        self.main -= u8::from(self.main > p);
+        self.at -= u8::from(self.at > p);
+        self.changed = true;
+    }
+
+    /// Every side page left empty gone: none is left to clear up.
+    fn prune(&mut self) {
+        let mut p = self.pages;
+        while p > 0 {
+            p -= 1;
+            if p != self.main && self.page_ids(p).is_empty() {
+                self.remove_page(p);
+            }
+        }
+    }
+
+    /// Item `id` on the page shown: its place, put last if it wasn't.
+    fn put(&mut self, id: u8) -> u8 {
+        if let Some(k) = self.desk().iter().position(|&i| i == id) {
+            return k as u8;
+        }
+        let k = self.n;
+        self.order[usize::from(k)] = id;
+        self.n += 1;
+        self.changed = true;
+        k
+    }
+
+    /// The icon being moved to the page `dir` of this one, a page made for
+    /// it if none is there; `false` where there is none and can be none.
+    fn carry(&mut self, dir: i32) -> bool {
+        let Some(m) = self.moving else { return false };
+        let to = match self.beside(dir) {
+            Some(p) => p,
+            None => {
+                // (a side page's only icon would leave it to be made again)
+                let alone = !self.on_main() && self.n == 1;
+                if alone || usize::from(self.pages) == PAGES {
+                    return false;
+                }
+                let p = if dir < 0 { 0 } else { self.pages };
+                self.insert_page(p);
+                p
+            }
+        };
+        let id = self.order[usize::from(m.k)];
+        let from = self.at;
+        self.remove_icon(m.k);
+        self.show_page(to);
+        let k = self.put(id);
+        self.moving = Some(Moving { k, ..m });
+        if self.page_ids(from).is_empty() {
+            self.remove_page(from);
+        }
+        self.changed = true;
+        true
+    }
+
+    /// The D-pad over the page's edge (Launcher3's rule: the row is kept),
+    /// or `false` where there is no page that way.
+    fn key_turn(&mut self, dir: i32) -> bool {
+        let c = self.cols();
+        let row = match self.fsel {
+            Some(HomeHit::Icon(k)) => {
+                let k16 = u16::from(k);
+                let edge = if dir < 0 {
+                    k16 % c == 0
+                } else {
+                    k16 % c == c - 1 || k + 1 == self.n
+                };
+                if !edge {
+                    return false;
+                }
+                let r = self.cell(k16);
+                Some(r.y + r.h / 2)
+            }
+            _ => None,
+        };
+        let Some(to) = self.beside(dir) else {
+            return false;
+        };
+        self.show_page(to);
+        if let Some(y) = row
+            && self.n > 0
+        {
+            let rows = u16::from(self.n).div_ceil(c);
+            let (_, h) = self.cell_wh();
+            let r = (y.saturating_sub(self.icons_top()) / h).min(rows - 1);
+            let k = if dir > 0 { r * c } else { r * c + c - 1 };
+            self.fsel = Some(HomeHit::Icon(k.min(u16::from(self.n) - 1) as u8));
+        }
+        true
+    }
+
+    /// The stylus's stroke at `x` leading the page: 1:1 with one beside it,
+    /// a third as far with none.
+    fn turn_to_pen(&mut self, x: u16, ms: u32) {
+        let Some(Turn {
+            pen: Some((x0, ax, at)),
+            ..
+        }) = self.turn
+        else {
+            return;
+        };
+        let d = i32::from(x) - i32::from(x0);
+        let off = match self.beside(if d < 0 { 1 } else { -1 }) {
+            Some(_) => d,
+            None => d / 3,
+        };
+        let back = if ms.wrapping_sub(at) > 40 {
+            (x, ms)
+        } else {
+            (ax, at)
+        };
+        self.turn = Some(Turn {
+            off,
+            from: off,
+            t0: None,
+            pen: Some((x0, back.0, back.1)),
+        });
+    }
+
+    /// The stylus let go at `x`: on to the page beside it past
+    /// [`TURN_PX`] or flicked, else back.
+    fn turn_let_go(&mut self, x: u16, ms: u32) {
+        let Some(Turn {
+            off,
+            pen: Some((_, ax, at)),
+            ..
+        }) = self.turn
+        else {
+            return;
+        };
+        let dir = if off < 0 { 1 } else { -1 };
+        let v = (i32::from(x) - i32::from(ax)) * 1000 / ms.wrapping_sub(at).max(1) as i32;
+        let on = if v.abs() >= FLICK {
+            (v < 0) == (off < 0)
+        } else {
+            off.abs() >= TURN_PX
+        };
+        let mut rest = off;
+        if on && let Some(p) = self.beside(dir) {
+            self.show_page(p);
+            rest = off + dir * i32::from(W);
+        }
+        self.slide_from(rest);
+    }
+
+    /// The side pages as kept (R811), the main page being shown: all of
+    /// them, or none where anything about them can't be.
+    fn restore_pages(&mut self, kept: &[u8]) {
+        let Some((&head, mut rest)) = kept.split_first() else {
+            return;
+        };
+        let (pages, main) = (head & 15, head >> 4);
+        if pages < 2 || usize::from(pages) > PAGES || main >= pages {
+            return;
+        }
+        let mut desks = [Desk::EMPTY; PAGES];
+        for p in (0..pages).filter(|&p| p != main) {
+            let Some((&n, more)) = rest.split_first() else {
+                return;
+            };
+            let Some(ids) = more.get(..usize::from(n)).filter(|i| i.len() <= N_ITEMS) else {
+                return;
+            };
+            let d = &mut desks[usize::from(p)];
+            for &id in ids {
+                if usize::from(id) >= N_ITEMS || d.ids[..usize::from(d.n)].contains(&id) {
+                    return;
+                }
+                d.ids[usize::from(d.n)] = id;
+                d.n += 1;
+            }
+            rest = &more[ids.len()..];
+        }
+        self.desks = desks;
+        (self.pages, self.at, self.main) = (pages, main, main);
+    }
+
     /// The icons on the desktop, by item id.
     fn desk(&self) -> &[u8] {
         &self.order[..usize::from(self.n)]
@@ -572,6 +946,9 @@ impl Classic {
 
     /// The widget's rectangle in content rows (from the home's top).
     fn widget_rect(&self) -> Option<Rect> {
+        if !self.on_main() {
+            return None;
+        }
         match self.widget {
             Widget::Large => Some(Rect::new(12, 10, 456, 200)),
             Widget::Small => Some(Rect::new(12, 10, 456, 72)),
@@ -583,13 +960,14 @@ impl Classic {
     /// weather widget, while it is on the desktop.
     fn now_rect(&self) -> Option<Rect> {
         let top = self.widget_rect().map_or(10, |r| r.y + r.h + 8);
-        self.now
-            .shown()
-            .then(|| Rect::new(12, top, 456, music::LINE_H))
+        (self.now.shown() && self.on_main()).then(|| Rect::new(12, top, 456, music::LINE_H))
     }
 
     /// The icons' top in content rows.
     fn icons_top(&self) -> u16 {
+        if !self.on_main() {
+            return 18;
+        }
         match self.now_rect() {
             Some(r) => r.y + r.h + 12,
             None => self.widget_rect().map_or(10, |r| r.y + r.h + 12),
@@ -645,9 +1023,19 @@ impl Classic {
         }
     }
 
+    /// Every page's icons in order.
+    fn sort_all(&mut self) {
+        let here = self.at;
+        for p in 0..self.pages {
+            self.swap(p);
+            self.sort();
+        }
+        self.swap(here);
+    }
+
     fn set_arrange(&mut self, a: Arrange) {
         self.arrange = a;
-        self.sort();
+        self.sort_all();
         self.changed = true;
     }
 
@@ -682,6 +1070,7 @@ impl Classic {
     }
 
     fn restore_defaults(&mut self) {
+        (self.pages, self.at, self.main, self.turn) = (1, 0, 0, None);
         self.order = [0; N_ITEMS];
         self.order[..DEFAULT_DESK.len()].copy_from_slice(&DEFAULT_DESK);
         self.n = DEFAULT_DESK.len() as u8;
@@ -702,7 +1091,7 @@ impl Classic {
         self.recent.copy_within(0..at, 1);
         self.recent[0] = id;
         if self.auto && self.arrange == Arrange::Used {
-            self.sort();
+            self.sort_all();
         }
         self.changed = true;
         Reply::Open(it.to)
@@ -714,8 +1103,9 @@ impl Classic {
     fn wanted(&self, s: usize) -> u32 {
         let bit = |i: u8| 1u32 << i;
         let desk = || {
-            self.desk()
-                .iter()
+            // (every page's, so a turn never waits for the card)
+            (0..self.pages)
+                .flat_map(|p| self.page_ids(p))
                 .fold(0, |m, &id| m | bit(ITEMS[usize::from(id)].icon))
         };
         match s {
@@ -1064,7 +1454,12 @@ impl Classic {
                 Self::label(f, cx, Rect::new(c.x, 0, c.w, 0), ly, it.label, on);
             }
         }
-        // The stylus carrying an icon: drawn under the pen, a shadow below.
+    }
+
+    /// The stylus carrying an icon: drawn under the pen, a shadow below
+    /// (over the pages, which may be turning under it).
+    fn carried_draw(&self, f: &mut Frame, cx: &Ctx) {
+        let size = self.size();
         if let Some(Moving {
             k,
             pen: Some((px, py)),
@@ -1136,9 +1531,19 @@ impl Classic {
                 M::IconSize,
                 M::WidgetSize,
                 M::MusicLine,
+                M::Pages,
                 M::Wallpaper,
                 M::DeskProps,
             ],
+            Menu::Desk(Some(Sub::Add)) => &ADD_ROWS,
+            Menu::Desk(Some(Sub::Pages)) => {
+                match (usize::from(self.pages) == PAGES, self.on_main()) {
+                    (true, true) => &[M::PagesFull],
+                    (true, false) => &[M::PageRemove],
+                    (false, true) => &[M::PageLeft, M::PageRight],
+                    (false, false) => &[M::PageLeft, M::PageRight, M::PageRemove],
+                }
+            }
             Menu::Desk(Some(Sub::Arrange)) => &[
                 M::By(Arrange::Name),
                 M::By(Arrange::Type),
@@ -1164,7 +1569,17 @@ impl Classic {
             M::Move => (b"Move", false, None),
             M::Remove => (b"Remove from desktop", false, None),
             M::IconProps => (b"Properties", false, None),
-            M::NewShortcut => (b"New shortcut...", false, None),
+            M::NewShortcut => (b"Add icons", true, None),
+            M::Pages => (b"Pages", true, None),
+            M::PageLeft => (b"Add on the left", false, None),
+            M::PageRight => (b"Add on the right", false, None),
+            M::PageRemove => (b"Remove this page", false, None),
+            M::PagesFull => (b"Five at most", false, None),
+            M::Add(id) => (
+                ITEMS[usize::from(id)].label,
+                false,
+                Some(self.desk().contains(&id)),
+            ),
             M::NewFolder => (b"New folder", false, None),
             M::ArrangeBy => (b"Arrange icons by", true, None),
             M::AutoArrange => (b"Auto arrange", false, Some(self.auto)),
@@ -1284,12 +1699,7 @@ impl Classic {
                 ry += 5;
             }
             let (word, more, check) = self.row_words(m);
-            let open_sub = matches!(
-                (self.menu, m),
-                (Menu::Desk(Some(Sub::Arrange)), MenuRow::ArrangeBy)
-                    | (Menu::Desk(Some(Sub::Size)), MenuRow::IconSize)
-                    | (Menu::Desk(Some(Sub::Widget)), MenuRow::WidgetSize)
-            );
+            let open_sub = matches!(self.menu, Menu::Desk(Some(s)) if s.row() == m);
             let r = Rect::new(p.x + 8, ry, p.w - 16, rh);
             self.row_draw(
                 f,
@@ -1305,20 +1715,20 @@ impl Classic {
         if let Some(s) = sub {
             let open = main
                 .iter()
-                .position(|&m| {
-                    matches!(
-                        (self.menu, m),
-                        (Menu::Desk(Some(Sub::Arrange)), MenuRow::ArrangeBy)
-                            | (Menu::Desk(Some(Sub::Size)), MenuRow::IconSize)
-                            | (Menu::Desk(Some(Sub::Widget)), MenuRow::WidgetSize)
-                    )
-                })
+                .position(|&m| matches!(self.menu, Menu::Desk(Some(s)) if s.row() == m))
                 .unwrap_or(0) as u16;
             let at_y = p.y + 8 + open * rh + 10;
+            // (the list of every program: its rows a little closer, so it
+            // stands whole on the page)
+            let rh = if s.len() > 10 { 40 } else { rh };
+            let sw = match self.menu {
+                Menu::Desk(Some(Sub::Add | Sub::Pages)) => 216,
+                _ => 190,
+            };
             let sp = Rect::new(
-                (p.right() - 24).min(W - 196),
+                (p.right() - 24).min(W - sw - 6),
                 at_y.min(VIEW.bottom() - s.len() as u16 * rh - 20),
-                190,
+                sw,
                 s.len() as u16 * rh + 16,
             );
             kit::panel(f, cx, sp);
@@ -1380,8 +1790,52 @@ impl Classic {
                 Reply::Redraw
             }
             M::NewShortcut => {
+                self.menu = Menu::Desk(Some(Sub::Add));
+                self.row = 0;
+                Reply::Redraw
+            }
+            M::Add(id) => {
+                match self.desk().iter().position(|&i| i == id) {
+                    Some(k) => self.remove_icon(k as u8),
+                    None => {
+                        self.put(id);
+                        if self.auto {
+                            self.sort();
+                        }
+                    }
+                }
+                // the list stays open for the next
+                Reply::Redraw
+            }
+            M::Pages => {
+                self.menu = Menu::Desk(Some(Sub::Pages));
+                self.row = 0;
+                Reply::Redraw
+            }
+            M::PageLeft | M::PageRight => {
+                let p = self.at + u8::from(m == M::PageRight);
+                self.insert_page(p);
+                self.show_page(p);
+                // the new page, and what to put on it
+                self.menu = Menu::Desk(Some(Sub::Add));
+                self.row = 0;
+                Reply::Animate
+            }
+            M::PageRemove => {
                 close(self);
-                Reply::Open(not_yet(b"New shortcut"))
+                let (gone, n, ids) = (self.at, self.n, self.order);
+                // its icons the main page lacks go there
+                self.swap(self.main);
+                for &id in &ids[..usize::from(n)] {
+                    self.put(id);
+                }
+                self.swap(gone);
+                self.remove_page(gone);
+                Reply::Animate
+            }
+            M::PagesFull => {
+                close(self);
+                Reply::Redraw
             }
             M::NewFolder => {
                 close(self);
@@ -1417,7 +1871,7 @@ impl Classic {
                     self.arrange = Arrange::Name;
                 }
                 if self.auto {
-                    self.sort();
+                    self.sort_all();
                 }
                 self.changed = true;
                 Reply::Redraw
@@ -1499,6 +1953,19 @@ impl Classic {
             let c = self.cols();
             let n = u16::from(self.n);
             let at16 = u16::from(at);
+            // Over the page's edge: to the page there (R811), one made past
+            // the first place or the last.
+            let dir = match k {
+                Key::Left if at16 % c == 0 => -1,
+                Key::Right if at16 % c == c - 1 || at16 + 1 == n => 1,
+                _ => 0,
+            };
+            if dir != 0
+                && (self.beside(dir).is_some() || at == 0 || at16 + 1 == n)
+                && self.carry(dir)
+            {
+                return Reply::Animate;
+            }
             let to = match k {
                 Key::Left => at16.checked_sub(1),
                 Key::Right => (at16 + 1 < n).then_some(at16 + 1),
@@ -1544,11 +2011,8 @@ impl Classic {
                 Key::Left => {
                     if let Menu::Desk(Some(s)) = self.menu {
                         self.menu = Menu::Desk(None);
-                        self.row = match s {
-                            Sub::Arrange => 2,
-                            Sub::Size => 5,
-                            Sub::Widget => 6,
-                        };
+                        let rows = self.menu_rows();
+                        self.row = rows.iter().position(|&m| m == s.row()).unwrap_or(0) as u8;
                         Reply::Redraw
                     } else {
                         Reply::Nothing
@@ -1562,6 +2026,8 @@ impl Classic {
             };
         }
         match k {
+            Key::Left if self.key_turn(-1) => Reply::Animate,
+            Key::Right if self.key_turn(1) => Reply::Animate,
             Key::Up | Key::Down | Key::Left | Key::Right => {
                 // Walked on the home's own layout, unscrolled, so a row
                 // outside the window is reached as one inside it; the list
@@ -1626,6 +2092,79 @@ impl Classic {
         (out, n)
     }
 
+    /// The shown page: the main one's widget and music line, the icons.
+    fn page_draw(&mut self, f: &mut Frame, cx: &Ctx, top: i32) {
+        self.widget_draw(f, cx, top);
+        if let Some(r) = self.now_rect() {
+            for (h, k) in self.now.draw(f, cx, r, top + i32::from(r.y)) {
+                if h.w > 0 {
+                    self.hits.add(h.intersect(&VIEW), HomeHit::Now(k));
+                }
+            }
+        }
+        if self.moving.is_some() {
+            // The grid while an icon is carried (Align to grid).
+            let (w, h) = self.cell_wh();
+            let rows = u16::from(self.n).div_ceil(self.cols()) + 1;
+            for row in 0..=rows {
+                for col in 0..=self.cols() {
+                    let y = top + i32::from(self.icons_top() + row * h);
+                    if let Ok(y) = u16::try_from(y) {
+                        f.push(Cmd::Fill {
+                            r: Rect::new((col * w).min(W - 3), y, 3, 3),
+                            color: 0x90FF_FFFF,
+                        });
+                    }
+                }
+            }
+        }
+        self.icons_draw(f, cx, top);
+    }
+
+    /// A turn's frame: the shown page `off` px from its place and the one
+    /// on the side it leaves open, each drawn as at rest and moved whole.
+    fn turn_draw(&mut self, f: &mut Frame, cx: &Ctx, off: i32) {
+        let outer = f.clip_now();
+        f.push(Cmd::Clip {
+            r: VIEW.intersect(&outer),
+        });
+        let dir = if off < 0 { 1 } else { -1 };
+        if off != 0
+            && let Some(p) = self.beside(dir)
+        {
+            let (here, moving) = (self.at, self.moving.take());
+            self.swap(p);
+            let from = f.mark();
+            self.page_draw(f, cx, i32::from(VIEW.y) - self.left_at);
+            f.shift_from(from, off + dir * i32::from(W));
+            self.swap(here);
+            self.moving = moving;
+            self.hits.clear();
+            self.hits.add(VIEW, HomeHit::Wall);
+        }
+        let from = f.mark();
+        self.page_draw(f, cx, i32::from(VIEW.y) - self.list.offset());
+        f.shift_from(from, off);
+        f.push(Cmd::Clip { r: outer });
+    }
+
+    /// One event on the home, then the pages left empty gone once nothing
+    /// is being changed.
+    fn home_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let r = match e {
+            Event::Key(k) => self.home_key(k),
+            _ => self.home_pen(e, cx),
+        };
+        if self.pages > 1 && self.menu == Menu::None && self.moving.is_none() && self.turn.is_none()
+        {
+            self.prune();
+            if self.turn.is_some() && !matches!(r, Reply::Open(_)) {
+                return Reply::Animate;
+            }
+        }
+        r
+    }
+
     fn programs_page(&self) -> bool {
         self.page == Page::Programs && self.find.is_empty()
     }
@@ -1678,6 +2217,8 @@ impl Classic {
         match e {
             Event::PenDown { x, y } => {
                 self.fsel = None;
+                // a page still sliding to rest is there (its targets are)
+                self.turn = None;
                 let hit = self.hit_at(x, y);
                 if self.menu != Menu::None {
                     self.press = Some(Press {
@@ -1714,6 +2255,21 @@ impl Classic {
                         k,
                         pen: Some((x, y)),
                     });
+                    // Held at the screen's side: on to the page there.
+                    let dir = i32::from(x >= W - EDGE_PX) - i32::from(x < EDGE_PX);
+                    self.edge = match self.edge {
+                        _ if dir == 0 => None,
+                        Some((d, since)) if d == dir => Some((d, since)),
+                        _ => Some((dir, ms)),
+                    };
+                    return if dir == 0 {
+                        Reply::Redraw
+                    } else {
+                        Reply::Animate
+                    };
+                }
+                if self.turn.is_some_and(|t| t.pen.is_some()) {
+                    self.turn_to_pen(x, ms);
                     return Reply::Redraw;
                 }
                 let Some(p) = self.press else {
@@ -1737,6 +2293,21 @@ impl Classic {
                     }
                     return Reply::Nothing;
                 }
+                // Across, with pages to turn: the page follows (R811).
+                let (dx, dy) = (x.abs_diff(p.x), y.abs_diff(p.y));
+                if self.pages > 1 && dx > rp_app::scroll::DRAG_PX && dx > dy {
+                    self.press = None;
+                    self.list.let_go(ms);
+                    self.left_at = 0;
+                    self.turn = Some(Turn {
+                        off: 0,
+                        from: 0,
+                        t0: None,
+                        pen: Some((p.x, p.x, p.ms)),
+                    });
+                    self.turn_to_pen(x, ms);
+                    return Reply::Redraw;
+                }
                 match self.list.event(e, VIEW, ms) {
                     Answer::Moved => {
                         self.press = None;
@@ -1746,6 +2317,11 @@ impl Classic {
                 }
             }
             Event::PenUp { x, y } => {
+                self.edge = None;
+                if self.turn.is_some_and(|t| t.pen.is_some()) {
+                    self.turn_let_go(x, ms);
+                    return Reply::Animate;
+                }
                 if let Some(Moving { k, pen: Some(_) }) = self.moving {
                     let to = self.place_at(x, y);
                     self.moving = None;
@@ -1784,6 +2360,15 @@ impl Classic {
                 }
             }
             Event::Tick => {
+                if self.turn_step(ms) {
+                    return Reply::Animate;
+                }
+                if let Some((dir, since)) = self.edge {
+                    if ms.wrapping_sub(since) >= EDGE_MS {
+                        self.edge = self.carry(dir).then_some((dir, ms));
+                    }
+                    return Reply::Animate;
+                }
                 if let Some(p) = self.press
                     && !p.held
                 {
@@ -1845,7 +2430,12 @@ impl Classic {
                 Some(&id) => self.open(id),
                 None => Reply::Nothing,
             },
-            StartHit::Today => Reply::Open(Place::Home),
+            StartHit::Today => {
+                // Today is the main page (R811)
+                self.show_page(self.main);
+                self.turn = None;
+                Reply::Open(Place::Home)
+            }
             StartHit::Item(id) => self.open(id),
             StartHit::Programs => {
                 self.page = Page::Programs;
@@ -1904,41 +2494,22 @@ impl Home for Classic {
         self.tidy(cx);
         self.hits.clear();
         self.hits.add(VIEW, HomeHit::Wall);
-        let outer = self.list.window(f, VIEW);
-        let top = i32::from(VIEW.y) - self.list.offset();
-        self.widget_draw(f, cx, top);
-        // the player asked again whenever the desktop is drawn (a song
-        // started from the Music page shows up on the way back)
-        self.now.refresh();
         self.now.tidy(cx);
-        if let Some(r) = self.now_rect() {
-            for (h, k) in self.now.draw(f, cx, r, top + i32::from(r.y)) {
-                if h.w > 0 {
-                    self.hits.add(h.intersect(&VIEW), HomeHit::Now(k));
-                }
-            }
+        if let Some(t) = self.turn {
+            self.turn_draw(f, cx, t.off);
+        } else {
+            // the player asked again whenever the desktop is drawn (a song
+            // started from the Music page shows up on the way back)
+            self.now.refresh();
+            let outer = self.list.window(f, VIEW);
+            let top = i32::from(VIEW.y) - self.list.offset();
+            self.page_draw(f, cx, top);
+            self.list.fit(self.content_h(), VIEW.h);
+            self.list.close(f, cx, VIEW, outer);
         }
-        if self.moving.is_some() {
-            // The grid while an icon is carried (Align to grid).
-            let (w, h) = self.cell_wh();
-            let rows = u16::from(self.n).div_ceil(self.cols()) + 1;
-            for row in 0..=rows {
-                for col in 0..=self.cols() {
-                    let y = top + i32::from(self.icons_top() + row * h);
-                    if let Ok(y) = u16::try_from(y) {
-                        f.push(Cmd::Fill {
-                            r: Rect::new((col * w).min(W - 3), y, 3, 3),
-                            color: 0x90FF_FFFF,
-                        });
-                    }
-                }
-            }
-        }
-        self.icons_draw(f, cx, top);
-        self.list.fit(self.content_h(), VIEW.h);
-        self.list.close(f, cx, VIEW, outer);
+        self.carried_draw(f, cx);
         // The D-pad's ring (never under a menu: its rows glow instead).
-        if self.menu == Menu::None && self.moving.is_none() {
+        if self.menu == Menu::None && self.moving.is_none() && self.turn.is_none() {
             ring(f, self.fsel.and_then(|h| self.hits.find(h)));
         }
         self.menu_draw(f, cx);
@@ -1958,17 +2529,16 @@ impl Home for Classic {
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         match e {
-            Event::Key(k) => self.home_key(k),
             Event::Tick => {
                 // the line's record and meters, beside any scroll's motion
-                let moving = self.now.shown() && self.now.tick();
-                match self.home_pen(e, cx) {
+                let moving = self.now_rect().is_some() && self.now.tick();
+                match self.home_event(e, cx) {
                     Reply::Nothing | Reply::Redraw if moving => Reply::Animate,
                     r => r,
                 }
             }
-            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } => {
-                self.home_pen(e, cx)
+            Event::Key(_) | Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } => {
+                self.home_event(e, cx)
             }
             _ => Reply::Nothing,
         }
@@ -2324,10 +2894,31 @@ impl Home for Classic {
             r: Rect::new(0, b.softkeys.y, W, 1),
             color: keep(0x60FF_FFFF),
         });
+        // The pages (the owner's pick A, R811): a dot each between the
+        // softkeys, the one shown larger and white.
+        if self.pages > 1 {
+            let y = b.softkeys.y + b.softkeys.h / 2;
+            let x0 = W / 2 - 10 * u16::from(self.pages - 1);
+            for k in 0..self.pages {
+                let (d, color) = if k == self.at {
+                    (12, WHITE)
+                } else {
+                    (8, keep(0xFF8A_94A4))
+                };
+                let (x, y) = (x0 + 20 * u16::from(k) - d / 2, y - d / 2);
+                for r in [Rect::new(x + 2, y, d - 4, d), Rect::new(x, y + 2, d, d - 4)] {
+                    f.push(Cmd::Tint { r, color });
+                }
+            }
+        }
         if b.start_open {
             kit::key(f, cx, Rect::new(2, 2, 104, b.title.h - 4), KeyState::On);
         }
         true
+    }
+
+    fn quick(&self) -> bool {
+        self.turn.is_some()
     }
 
     fn weather(&mut self, w: &WeatherNow) -> Reply {
@@ -2382,7 +2973,7 @@ impl Home for Classic {
     }
 
     fn keep(&self, out: &mut [u8]) -> usize {
-        let mut b = [0u8; 64];
+        let mut b = [0u8; 40 + PAGES * (N_ITEMS + 1)];
         b[0] = 1;
         b[1] = u8::from(self.small)
             | (self.widget as u8) << 1
@@ -2390,9 +2981,11 @@ impl Home for Classic {
             | u8::from(self.auto) << 5
             // (the off bit: a desktop saved before R810 has the line)
             | u8::from(!self.now.shown()) << 6;
-        b[2] = self.n;
+        // (the main page first, as a desktop of one page was kept)
+        let main = self.page_ids(self.main);
+        b[2] = main.len() as u8;
         let mut k = 3;
-        for &id in self.desk() {
+        for &id in main {
             b[k] = id;
             k += 1;
         }
@@ -2400,6 +2993,15 @@ impl Home for Classic {
         k += 6;
         b[k..k + N_ITEMS].copy_from_slice(&self.uses);
         k += N_ITEMS;
+        // R811: how many pages, which is the main one, the others' icons.
+        b[k] = self.pages | self.main << 4;
+        k += 1;
+        for p in (0..self.pages).filter(|&p| p != self.main) {
+            let ids = self.page_ids(p);
+            b[k] = ids.len() as u8;
+            b[k + 1..k + 1 + ids.len()].copy_from_slice(ids);
+            k += 1 + ids.len();
+        }
         let n = k.min(out.len()).min(KEEP);
         out[..n].copy_from_slice(&b[..n]);
         n
@@ -2457,6 +3059,8 @@ impl Home for Classic {
         self.n = n as u8;
         self.recent.copy_from_slice(recent);
         self.uses.copy_from_slice(uses);
+        (self.pages, self.at, self.main, self.turn) = (1, 0, 0, None);
+        self.restore_pages(&rest[8 + n + N_ITEMS..]);
         self.list.top();
     }
 

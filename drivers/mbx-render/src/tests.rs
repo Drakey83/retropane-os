@@ -325,6 +325,10 @@ static PANEL: PanelArt = PanelArt {
 /// A scene with every command, glass under text and icons.
 fn scene(f: &mut Frame, shift: u16) {
     f.clear();
+    scene_in(f, shift);
+}
+
+fn scene_in(f: &mut Frame, shift: u16) {
     f.push(Cmd::Fill {
         r: Rect::new(0, 0, 480, 40),
         color: 0xFF20_3040,
@@ -360,16 +364,19 @@ fn scene(f: &mut Frame, shift: u16) {
         r: Rect::new(330, 60 + shift, 140, 200),
         art: &PANEL,
         cut: 0,
+        left: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(330, 300, 90, 30),
         art: &PANEL,
         cut: 0,
+        left: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(430, 300, 8, 8),
         art: &PANEL,
         cut: 0,
+        left: 0,
     });
     f.text(340, 100 + shift, &FONT, 0xFF10_1010, b"AB");
     // A label's pill over the tall panel and the text on it (R487): the
@@ -388,6 +395,28 @@ fn every_command_matches_the_reference() {
     assert!(r.poll());
     same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
     assert_eq!(r.stalls, 0);
+}
+
+/// R811: a page slid along, its left part off the screen: every command as
+/// the reference draws it, at each kind of cut (in a corner, through a
+/// body, all but a column, all of it).
+#[test]
+fn a_page_slid_partly_off_the_screen_matches_the_reference() {
+    for dx in [
+        -1, -12, -33, -100, -335, -400, -469, -479, -480, 1, 200, 479,
+    ] {
+        let (mut r, mem) = gpu();
+        let mut cpu = Reference::new();
+        let mut f = Frame::new();
+        f.tint(Rect::new(0, 0, 4, 4), 0x80FF_FFFF);
+        let from = f.mark();
+        scene_in(&mut f, 0);
+        f.shift_from(from, dx);
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("{dx}: {e}"));
+    }
 }
 
 /// A slow engine (the FIFO full for longer than the 100 ms a command may
@@ -891,6 +920,7 @@ fn a_panel_opened_over_the_screen_draws_nothing_under_its_body() {
             r: menu,
             art: &PANEL,
             cut: 0,
+            left: 0,
         });
         f.text(16, 70, &FONT, 0xFFFF_FFFF, b"AB");
     };
@@ -2353,6 +2383,7 @@ fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
         r: Rect::new(100, 100, 300, 200),
         art: &FROSTED_CURVE,
         cut: 0,
+        left: 0,
     });
     f.damage(Rect::new(0, 0, W, H));
     r.draw(&f);
@@ -2397,6 +2428,7 @@ fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
         r: Rect::new(100, 200, 300, 300),
         art: &FROSTED_CURVE,
         cut: 0,
+        left: 0,
     });
     f.damage(Rect::new(0, 0, W, H));
     r.draw(&f);
@@ -2461,6 +2493,7 @@ fn aero_glass_in_an_app_window_reads_the_backdrops_lit_copy() {
             r: Rect::new(100, 200, 300, 300),
             art,
             cut: 0,
+            left: 0,
         });
         f.damage(Rect::new(0, 0, W, H));
         r.draw(&f);
@@ -2499,6 +2532,7 @@ fn aero_glass_reads_the_frost_once_it_is_whole() {
             r: Rect::new(100, 100, 300, 200),
             art: &FROSTED,
             cut: 0,
+            left: 0,
         });
         f.damage(Rect::new(0, 0, W, H));
         r.draw(f);
@@ -2841,6 +2875,7 @@ fn the_contrast_dial_maps_a_panel_and_a_new_dial_drops_its_kept_corners() {
             r: Rect::new(100, 100, 200, 120),
             art: &SOLID_ART,
             cut: 0,
+            left: 0,
         });
         f.damage(Rect::new(0, 0, W, H));
         r.draw(&f);

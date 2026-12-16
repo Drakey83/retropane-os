@@ -98,7 +98,12 @@ fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {
         f.push(Cmd::Tint { r, color: flat });
         return;
     }
-    f.push(Cmd::Panel { r, art, cut: 0 });
+    f.push(Cmd::Panel {
+        r,
+        art,
+        cut: 0,
+        left: 0,
+    });
 }
 
 /// A key's glass at the settings (a button, a chip, a tile).

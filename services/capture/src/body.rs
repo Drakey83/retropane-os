@@ -34,6 +34,10 @@ pub mod op {
     pub const CLIP: u8 = 10;
     pub const MOVING: u8 = 11;
     pub const PANEL: u8 = 12;
+    /// A panel cut on its left too (a page slid partly away, R811): what
+    /// [`PANEL`] holds, then its columns off the screen. Its own tag, so
+    /// every recording made before it still plays.
+    pub const PANEL_LEFT: u8 = 13;
 }
 
 /// [`LayerOp`]s' bytes.
@@ -179,11 +183,14 @@ pub fn put(f: &Frame, hide: &core::ops::Range<usize>, ids: &Ids<'_>, o: &mut dyn
                 rect(o, r);
                 o.svar(offset);
             }
-            Cmd::Panel { r, art, cut } => {
-                o.u8(op::PANEL);
+            Cmd::Panel { r, art, cut, left } => {
+                o.u8(if left > 0 { op::PANEL_LEFT } else { op::PANEL });
                 rect(o, r);
                 o.var(u32::from(ids.art(art)));
                 o.var(u32::from(cut));
+                if left > 0 {
+                    o.var(u32::from(left));
+                }
             }
         }
     }

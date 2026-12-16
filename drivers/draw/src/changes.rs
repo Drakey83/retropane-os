@@ -284,8 +284,9 @@ fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
                 h.u32(t.len() as u32);
                 h.bytes(t);
             }
-            Cmd::Panel { r, art, cut } => {
+            Cmd::Panel { r, art, cut, left } => {
                 h.u32(7 | u32::from(cut) << 8);
+                h.u32(u32::from(left));
                 h.rect(at(r));
                 h.addr(art);
             }

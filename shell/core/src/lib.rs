@@ -1216,6 +1216,8 @@ pub struct Shell {
     notice_not_yet: bool,
     /// The card's answer in flight is the desktop's, not the app's.
     desk_asking: bool,
+    /// The stroke under way began on the desktop.
+    desk_pen: bool,
     /// The desktop's arrangement changed: to keep on the card.
     desk_dirty: bool,
     /// The glass at the darkness set (O3b, [`glass::Glass`]).
@@ -1690,6 +1692,7 @@ macro_rules! shell_start {
             desk_bars_drawn: core::cell::Cell::new(false),
             notice_not_yet: false,
             desk_asking: false,
+            desk_pen: false,
             desk_dirty: false,
             glass: glass::Glass::APPROVED,
             glass_sets: None,

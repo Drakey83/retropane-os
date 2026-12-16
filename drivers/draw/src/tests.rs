@@ -404,7 +404,7 @@ static CUT_ART: PanelArt = PanelArt {
 /// them (the last fill over a pixel wins), from `y0` for `h` rows.
 fn painted(r: Rect, cut: u16, y0: u16, h: u16) -> std::vec::Vec<std::vec::Vec<Argb>> {
     let mut px = std::vec![std::vec![1u32; usize::from(r.w)]; usize::from(h)];
-    panel_cmds(r, &CUT_ART, cut, |c| {
+    panel_cmds(r, &CUT_ART, cut, 0, |c| {
         if let Cmd::Fill { r: f, color } = c {
             for y in f.y..f.y + f.h {
                 for x in f.x..f.x + f.w {
@@ -442,7 +442,7 @@ fn a_panel_cut_by_the_screen_s_top_shows_the_whole_panel_s_rows() {
     // The corners: all four whole, the bottom two cut.
     let corners = |r: Rect, cut: u16| {
         let mut n = 0;
-        panel_cmds(r, &CUT_ART, cut, |c| {
+        panel_cmds(r, &CUT_ART, cut, 0, |c| {
             n += usize::from(matches!(c, Cmd::Image { .. }))
         });
         n
@@ -450,7 +450,7 @@ fn a_panel_cut_by_the_screen_s_top_shows_the_whole_panel_s_rows() {
     assert_eq!(corners(whole, 0), 4);
     assert_eq!(corners(cut, 120), 2);
     // Nothing above the screen's row 0 asked for, none past its bottom.
-    panel_cmds(cut, &CUT_ART, 120, |c| {
+    panel_cmds(cut, &CUT_ART, 120, 0, |c| {
         if let Cmd::Fill { r, .. } = c {
             assert!(r.y + r.h <= 180, "{r:?}");
         }

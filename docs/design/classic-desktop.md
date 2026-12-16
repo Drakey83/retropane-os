@@ -134,7 +134,7 @@ restart.
   **A** the others make room (Android), **B** the two swap, **C** the
   drop is refused (back where it was).
 - **D4, the desktop's own menu** (tap and hold on the wallpaper, or
-  Edit Today): New shortcut..., New folder, Arrange icons by (Name, Type,
+  Edit Today): Add icons (a tick list, in New shortcut's place), New folder, Arrange icons by (Name, Type,
   Most used), Auto arrange, Align to grid, Icon size, Weather widget
   (C5), Change wallpaper..., Properties. "Most used" is counted on the
   device only, never sent anywhere.

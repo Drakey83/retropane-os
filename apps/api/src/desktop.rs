@@ -133,6 +133,11 @@ pub trait Home {
     fn sky(&self) -> bool {
         false
     }
+    /// Whether it is sliding a page (the shell then steps it a frame at 60
+    /// a second, not at 30).
+    fn quick(&self) -> bool {
+        false
+    }
     /// The home's area: between the bars.
     fn area(&self) -> Rect {
         crate::CONTENT

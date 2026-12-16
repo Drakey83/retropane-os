@@ -425,10 +425,11 @@ impl<'a> Player<'a> {
                     r: rect(&mut r)?,
                     offset: r.svar()?,
                 },
-                op::PANEL => Cmd::Panel {
+                tag @ (op::PANEL | op::PANEL_LEFT) => Cmd::Panel {
                     r: rect(&mut r)?,
                     art: self.arts.get(r.var()? as usize).copied().flatten()?,
                     cut: r.var16()?,
+                    left: if tag == op::PANEL_LEFT { r.var16()? } else { 0 },
                 },
                 _ => return None,
             };

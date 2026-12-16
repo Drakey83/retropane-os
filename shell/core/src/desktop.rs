@@ -409,7 +409,8 @@ impl Shell {
             rp_app::Reply::Nothing => Action::Nothing,
             rp_app::Reply::Redraw | rp_app::Reply::Animate => {
                 if r == rp_app::Reply::Animate {
-                    self.prog_anim = Some(self.now.wrapping_add(30));
+                    let quick = self.desk.borrow().as_ref().is_some_and(|d| d.quick());
+                    self.prog_anim = Some(self.now.wrapping_add(if quick { 16 } else { 30 }));
                 }
                 self.dirty(Rect::new(0, 0, crate::W, H));
                 Action::Redraw
@@ -472,12 +473,16 @@ impl Shell {
         }
         match e {
             Input::PenDown { x, y } if AREA.contains_point(x, y) => {
+                self.desk_pen = true;
                 Some(self.desk_event(rp_app::Event::PenDown { x, y }, false))
             }
-            Input::PenMove { x, y } if AREA.contains_point(x, y) => {
+            // (a stroke it began is its own until it lifts, over a bar too:
+            // a page half turned, a list half dragged, was left there)
+            Input::PenMove { x, y } if self.desk_pen || AREA.contains_point(x, y) => {
                 Some(self.desk_event(rp_app::Event::PenMove { x, y }, false))
             }
-            Input::PenUp { x, y } if AREA.contains_point(x, y) => {
+            Input::PenUp { x, y } if self.desk_pen || AREA.contains_point(x, y) => {
+                self.desk_pen = false;
                 Some(self.desk_event(rp_app::Event::PenUp { x, y }, false))
             }
             // The D-pad: the bars' targets (Start, the softkeys) are the

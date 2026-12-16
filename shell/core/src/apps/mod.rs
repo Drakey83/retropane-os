@@ -919,6 +919,7 @@ impl Shell {
                 r: *rr,
                 art,
                 cut: 0,
+                left: 0,
             });
             if k == 3 && down {
                 f.push(Cmd::Outline {
@@ -1052,6 +1053,7 @@ impl Shell {
                 r: *rr,
                 art,
                 cut: 0,
+                left: 0,
             });
             if k == 0 && down {
                 f.push(Cmd::Outline {

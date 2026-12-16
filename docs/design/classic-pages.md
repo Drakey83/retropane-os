@@ -1,7 +1,8 @@
 # Classic's side pages (R811)
 
 Part of [classic-desktop.md](classic-desktop.md). Research done 2026-12-15;
-the look waits for the owner's pick from mock-ups; nothing built yet.
+the owner picked **A** (dots in the softkey bar) the same day; built and held
+by tests, not yet seen on the X51v.
 
 The owner, 2026-12-15 (kit os-0038): "classi mode should be able to create
 multiple pages to the left and right of the main page, to house icons",
@@ -43,9 +44,29 @@ the desktop.
   a full page sends the next icon to a new one. Nothing scrolls.
 - **At rest Classic still costs no CPU:** one still picture.
 
-## For the owner's pick (mock-ups to come, both looks)
+## As built (pick A, 2026-12-15)
 
-How the pages show themselves: **A** dots in the softkey bar's middle (the
-full main page leaves 18 px under its icons: no room for a row of them); **B** the
-neighbor's edge peeking in; **C** small glass arrows at the screen's sides,
-which the stylus can tap.
+- **Up to five pages**, the main one among them with its weather and music
+  line; the others hold icons only, up to every icon there is, all on one
+  screen. Dots show only when there is more than one page.
+- **Swipe:** the page follows the stylus 1:1; let go past 120 px or at over
+  400 px/s it goes on, else it falls back, in 220 ms easing out. Past the last
+  page it gives a third as far. A stroke begun on the desktop stays the
+  desktop's until it lifts, also over a bar.
+- **D-pad:** Left and Right walk the icons and over the edge, keeping the row.
+- **Made** by Edit Today > Pages (left, right), or by holding a moved icon at
+  a side for 600 ms; the new page asks at once what to put on it (Add icons, a
+  tick list that fits the page). One page is made per carry, not a row of them.
+- **Removed** by Edit Today > Pages (its icons go back to the main page), or by
+  itself when empty.
+- **Kept** with the arrangement; an older build's record still reads, and a
+  damaged pages part brings back the main page alone.
+- **The turn is one frame's commands moved aside** (`Frame::shift_from`), glass
+  cut at the screen's left as it already was at the top (`Cmd::Panel`'s
+  `left`): no second picture of the page is kept, which would cost 600 KB.
+- Recordings hold a page part-way with their own tag; older ones still play.
+
+## The three looks shown
+
+How the pages show themselves: **A (picked)** dots in the softkey bar's middle;
+**B** the neighbor's edge peeking in; **C** small glass arrows at the sides.

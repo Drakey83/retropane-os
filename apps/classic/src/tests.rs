@@ -365,6 +365,7 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
         MenuRow::IconSize,
         MenuRow::WidgetSize,
         MenuRow::MusicLine,
+        MenuRow::Pages,
         MenuRow::Wallpaper,
         MenuRow::DeskProps,
     ] {
@@ -424,7 +425,7 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
     key(&mut d, Key::Enter);
     assert_eq!(d.widget, Widget::Off);
     key(&mut d, Key::SoftRight);
-    for _ in 0..9 {
+    for _ in 0..10 {
         key(&mut d, Key::Down);
     }
     key(&mut d, Key::Enter);
@@ -626,7 +627,7 @@ fn the_arrangement_is_kept_and_damage_is_refused() {
     d.open(9);
     let mut b = [0u8; KEEP];
     let n = d.keep(&mut b);
-    assert!(n < 64);
+    assert!(n < KEEP);
     let mut e = desk();
     e.restore(&b[..n]);
     assert_eq!(e.desk(), d.desk());
@@ -636,7 +637,7 @@ fn the_arrangement_is_kept_and_damage_is_refused() {
     );
     // Damaged or another version: the default stays.
     for bad in [
-        &b[..n - 1],
+        &b[..n - 2],
         &[2u8, 0, 0][..],
         &[1u8, 0, 2, 3, 3][..],
         &[1u8, 0, 1, 99][..],
@@ -1028,4 +1029,246 @@ fn a_press_says_exactly_which_app_its_lift_opens() {
         }
     }
     assert!(said > 0, "some icon opens an app");
+}
+
+/// Every step of a turn taken, as the shell's clock takes them.
+fn settle(d: &mut Classic) {
+    for k in 1..60 {
+        d.event(Event::Tick, &ctx(5_000 + k * 16));
+        draw(d);
+    }
+    assert!(d.turn.is_none(), "at rest");
+}
+
+/// Edit Today > Pages > Add on the `right` (or left), then the ticks of the
+/// Add list for `ids`, as the keys do it.
+fn add_page(d: &mut Classic, right: bool, ids: &[u8]) {
+    d.fsel = None;
+    d.menu = Menu::Desk(Some(Sub::Pages));
+    d.row = u8::from(right);
+    key(d, Key::Enter);
+    assert_eq!(d.menu, Menu::Desk(Some(Sub::Add)), "what to put on it");
+    settle(d);
+    for &id in ids {
+        let r = d.hits.find(HomeHit::Row(MenuRow::Add(id))).expect("listed");
+        assert!(r.y >= VIEW.y && r.bottom() <= VIEW.bottom(), "on the page");
+        let (x, y) = mid(r);
+        tap(d, x, y);
+    }
+    key(d, Key::SoftRight);
+    assert_eq!(d.menu, Menu::None);
+}
+
+/// A stroke from `x0` to `x1` in steps of 10 ms, let go.
+fn stroke(d: &mut Classic, x0: u16, x1: u16, steps: u16) -> i32 {
+    let y = 500;
+    d.event(Event::PenDown { x: x0, y }, &ctx(1000));
+    for k in 1..=steps {
+        let x = i32::from(x0) + (i32::from(x1) - i32::from(x0)) * i32::from(k) / i32::from(steps);
+        d.event(
+            Event::PenMove { x: x as u16, y },
+            &ctx(1000 + u32::from(k) * 10),
+        );
+        draw(d);
+    }
+    let off = d.turn.map_or(0, |t| t.off);
+    d.event(
+        Event::PenUp { x: x1, y },
+        &ctx(1000 + u32::from(steps) * 10),
+    );
+    off
+}
+
+/// R811 (the owner, kit os-0038: "multiple pages to the left and right of
+/// the main page, to house icons"): made by the menu on either side, the
+/// main one keeping its icons, its weather and its music line.
+#[test]
+fn pages_are_made_on_either_side_and_filled() {
+    let mut d = desk();
+    draw(&mut d);
+    add_page(&mut d, true, &[0, 3]);
+    assert_eq!((d.pages, d.at, d.main), (2, 1, 0));
+    assert_eq!(d.desk(), &[0, 3]);
+    assert!(d.widget_rect().is_none() && d.now_rect().is_none());
+    d.show_page(0);
+    settle(&mut d);
+    add_page(&mut d, false, &[5]);
+    assert_eq!((d.pages, d.at, d.main), (3, 0, 1));
+    assert_eq!(d.page_ids(1), &DEFAULT_DESK);
+    assert_eq!(d.page_ids(2), &[0, 3]);
+    d.show_page(1);
+    settle(&mut d);
+    assert!(d.widget_rect().is_some());
+    // Nothing put on one: it goes as the menu closes.
+    add_page(&mut d, true, &[]);
+    settle(&mut d);
+    assert_eq!((d.pages, d.at, d.main), (3, 1, 1));
+    assert_eq!(d.page_ids(2), &[0, 3]);
+    // Five at most: the menu then offers none.
+    d.insert_page(0);
+    d.insert_page(0);
+    d.menu = Menu::Desk(Some(Sub::Pages));
+    assert_eq!(d.menu_rows(), &[MenuRow::PagesFull]);
+}
+
+/// "that you should be able to navigat to through the dpad or swipe to".
+#[test]
+fn a_swipe_and_the_d_pad_both_turn_the_pages() {
+    let mut d = desk();
+    draw(&mut d);
+    add_page(&mut d, true, &[0, 1, 2, 3, 4, 5]);
+    d.show_page(0);
+    settle(&mut d);
+    // 1:1 with the stylus, on past 120 px, back short of it.
+    assert_eq!(stroke(&mut d, 400, 220, 60), -180);
+    settle(&mut d);
+    assert_eq!(d.at, 1);
+    assert_eq!(stroke(&mut d, 100, 180, 60), 80);
+    settle(&mut d);
+    assert_eq!(d.at, 1, "a short slow one falls back");
+    // A quick short one is a flick; past the last page it only gives.
+    assert!(stroke(&mut d, 100, 160, 4) > 0);
+    settle(&mut d);
+    assert_eq!(d.at, 0);
+    assert_eq!(stroke(&mut d, 100, 400, 20), 100, "a third as far");
+    settle(&mut d);
+    assert_eq!(d.at, 0);
+    // The D-pad: over the edge the row is kept, inside the page it walks.
+    draw(&mut d);
+    d.fsel = Some(HomeHit::Icon(7));
+    key(&mut d, Key::Right);
+    settle(&mut d);
+    assert_eq!(d.at, 1);
+    let Some(HomeHit::Icon(k)) = d.fsel else {
+        panic!("an icon focused")
+    };
+    assert_eq!(k % 4, 0, "the first column");
+    key(&mut d, Key::Right);
+    assert_eq!((d.at, d.fsel), (1, Some(HomeHit::Icon(k + 1))));
+    key(&mut d, Key::Left);
+    key(&mut d, Key::Left);
+    settle(&mut d);
+    assert_eq!(d.at, 0);
+    let Some(HomeHit::Icon(k)) = d.fsel else {
+        panic!("an icon focused")
+    };
+    assert_eq!(k % 4, 3, "the last column");
+    // With nothing focused too, and no page that way changes nothing.
+    d.fsel = None;
+    key(&mut d, Key::Right);
+    settle(&mut d);
+    assert_eq!(d.at, 1);
+    // One page: a stroke across is nothing, as before.
+    let mut d = desk();
+    draw(&mut d);
+    assert_eq!(stroke(&mut d, 400, 200, 20), 0);
+    assert!(d.turn.is_none());
+}
+
+/// An icon goes to another page in the hand (held at the screen's side) or
+/// by Move's arrows, a page made for it past the last; emptied, it goes.
+#[test]
+fn an_icon_is_carried_to_another_page() {
+    let mut d = desk();
+    let (x, y) = icon_at(&mut d, 3);
+    let id = d.desk()[3];
+    hold(&mut d, x, y);
+    d.event(Event::PenMove { x: x - 40, y }, &ctx(700));
+    assert!(d.moving.is_some());
+    d.event(Event::PenMove { x: 470, y }, &ctx(800));
+    d.event(Event::Tick, &ctx(1300));
+    assert_eq!(d.pages, 1, "not yet");
+    d.event(Event::Tick, &ctx(1500));
+    assert_eq!((d.pages, d.at, d.main), (2, 1, 0), "a page made");
+    for k in 0..200 {
+        d.event(Event::Tick, &ctx(1600 + k * 16));
+    }
+    assert_eq!(d.pages, 2, "held on: no page after page");
+    d.event(Event::PenMove { x: 240, y: 200 }, &ctx(6000));
+    d.event(Event::PenUp { x: 240, y: 200 }, &ctx(6010));
+    assert_eq!(d.desk(), &[id]);
+    assert!(!d.page_ids(0).contains(&id));
+    // Back by the arrows: the page left empty goes.
+    settle(&mut d);
+    d.moving = Some(Moving { k: 0, pen: None });
+    key(&mut d, Key::Left);
+    assert_eq!((d.pages, d.at, d.main), (1, 0, 0));
+    assert!(d.moving.is_some());
+    key(&mut d, Key::Enter);
+    settle(&mut d);
+    assert_eq!(d.desk().len(), DEFAULT_DESK.len());
+    // A page removed gives its icons back to the main one.
+    add_page(&mut d, true, &[12, 0]);
+    d.menu = Menu::Desk(Some(Sub::Pages));
+    d.row = 2;
+    key(&mut d, Key::Enter);
+    settle(&mut d);
+    assert_eq!((d.pages, d.at), (1, 0));
+    assert_eq!(d.desk().len(), DEFAULT_DESK.len() + 1);
+}
+
+/// The pages are kept with the arrangement, whichever is shown; damaged,
+/// the main one alone comes back.
+#[test]
+fn the_pages_are_kept() {
+    let mut d = desk();
+    draw(&mut d);
+    add_page(&mut d, true, &[0, 3]);
+    d.show_page(0);
+    settle(&mut d);
+    add_page(&mut d, false, &[7, 12]);
+    let mut b = [0u8; KEEP];
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!((e.pages, e.at, e.main), (3, 1, 1), "Today first");
+    for p in 0..3 {
+        assert_eq!(e.page_ids(p), d.page_ids(p));
+    }
+    for cut in 1..5 {
+        let mut e = desk();
+        e.restore(&b[..n - cut]);
+        assert_eq!((e.pages, e.at, e.main), (1, 0, 0));
+        assert_eq!(e.desk(), &DEFAULT_DESK);
+    }
+    // All five, full: within what is kept.
+    let mut d = desk();
+    for _ in 0..4 {
+        d.insert_page(1);
+        d.desks[1] = Desk {
+            n: N_ITEMS as u8,
+            ids: core::array::from_fn(|i| i as u8),
+        };
+    }
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!(e.pages, 5);
+    assert_eq!(e.page_ids(4).len(), N_ITEMS);
+}
+
+/// A turn's frame holds both pages within the frame's own limits, nothing
+/// of either left of the screen.
+#[test]
+fn a_turn_draws_both_pages_in_one_frame() {
+    let mut d = desk();
+    draw(&mut d);
+    add_page(&mut d, true, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    d.show_page(0);
+    settle(&mut d);
+    for off in [-1, -100, -240, -479] {
+        d.turn = Some(Turn {
+            off,
+            from: off,
+            t0: None,
+            pen: None,
+        });
+        let f = draw(&mut d);
+        assert!(!f.overflowed(), "{off}");
+        let n = f
+            .cmds()
+            .filter(|c| matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"Contacts"))
+            .count();
+        assert_eq!(n, 2, "on both pages");
+    }
 }

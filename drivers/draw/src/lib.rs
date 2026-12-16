@@ -451,6 +451,9 @@ pub enum Cmd {
         /// its shading, rims and glass where they would be, only `r` drawn.
         /// 0 for a whole panel.
         cut: u16,
+        /// Columns of the panel left of `r`, off the screen's side (a page
+        /// slid partly away, R811), as `cut` is for its top.
+        left: u16,
     },
 }
 
@@ -694,12 +697,17 @@ pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
             return on;
         }
         let p = match *k {
-            Cmd::Panel { r: p, art, .. } => Rect::new(
-                p.x + art.radius,
-                p.y,
-                p.w.saturating_sub(2 * art.radius),
-                p.h,
-            ),
+            Cmd::Panel {
+                r: p, art, left, ..
+            } => {
+                let in_left = art.radius.saturating_sub(left);
+                Rect::new(
+                    p.x + in_left,
+                    p.y,
+                    p.w.saturating_sub(in_left + art.radius),
+                    p.h,
+                )
+            }
             Cmd::Fill { r: p, color } if fills && color != CLEAR => p,
             _ => continue,
         }
@@ -719,9 +727,14 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
         if core::ptr::eq(k, c) {
             return on;
         }
-        if let Cmd::Panel { r: p, art, cut } = *k
+        if let Cmd::Panel {
+            r: p,
+            art,
+            cut,
+            left,
+        } = *k
             && art.frost
-            && p.w >= 2 * art.radius + 2
+            && p.w + left >= 2 * art.radius + 2
             && p.h + cut >= 2 * art.radius + 2
         {
             let a = i32::from(art.radius);
@@ -736,7 +749,7 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
             // highlight inset 6 px in a card's first or last row is on the
             // glass; the rule had wanted the whole radius on one side).
             let (l, rt) = (
-                i32::from(r.x) - i32::from(p.x),
+                i32::from(r.x) - i32::from(p.x) + i32::from(left),
                 i32::from(p.right()) - i32::from(r.right()),
             );
             let (t, b) = (
@@ -760,8 +773,11 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
 /// after them as blends over it: the 2D engine copies the wallpaper once
 /// for the panel, not under every row (R176: a row's fill was a copy and a
 /// blend, ~120 engine operations a panel). The pixels are the same.
-pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) {
+pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, left: u16, mut emit: impl FnMut(Cmd)) {
     let k = art.radius;
+    // The whole panel's columns, as if the screen went on `left` of it
+    // (`side` brings each piece back onto it).
+    let r = Rect::new(r.x, r.y, r.w.saturating_add(left), r.h);
     // The whole panel's height; its rows `cut..` are `r`'s.
     let vh = r.h.saturating_add(cut);
     if r.w < 2 * k + 2 || vh < 2 * k + 2 {
@@ -771,9 +787,11 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) 
     // `r` (nothing if all of it does).
     let mut put = |x: u16, vy: u16, w: u16, h: u16, color: Argb| {
         let (from, to) = (vy.max(cut), vy + h);
-        if to > from {
+        let x0 = x.max(r.x + left);
+        let w = (x + w).saturating_sub(x0);
+        if to > from && w > 0 {
             emit(Cmd::Fill {
-                r: Rect::new(x, r.y + (from - cut), w, to - from),
+                r: Rect::new(x0 - left, r.y + (from - cut), w, to - from),
                 color: art.xf.apply(color),
             });
         }
@@ -843,11 +861,12 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) 
     .iter()
     .enumerate()
     {
-        if i < 2 && cut > 0 {
+        if i < 2 && cut > 0 || x + k <= r.x + left {
             continue;
         }
         emit(Cmd::Image {
-            x,
+            // (partly left of the screen: signed, as a slid picture's)
+            x: x.wrapping_sub(left),
             y,
             img: art.corners[i],
         });
@@ -857,7 +876,57 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) 
 /// A clip that clips nothing (`Cmd::Clip`'s end).
 pub const NO_CLIP: Rect = Rect::new(0, 0, u16::MAX, u16::MAX);
 
+/// A picture `w` by `h` at `x`, which may be left of the screen (a page
+/// slid partly away, R811: its columns there are cut; signed, as a
+/// picture's top is): the part on it.
+#[must_use]
+pub fn across(x: u16, y: u16, w: u16, h: u16) -> Rect {
+    let cut = x.cast_signed().min(0).unsigned_abs();
+    Rect::new(
+        x.cast_signed().max(0).cast_unsigned(),
+        y,
+        w.saturating_sub(cut),
+        h,
+    )
+}
+
 impl Cmd {
+    /// The same `dx` columns along, the part of it left of the screen cut.
+    fn along(self, dx: i32) -> Self {
+        // A rectangle's part on the screen, and how much of it isn't.
+        let rect = |r: Rect| {
+            let x = i32::from(r.x) + dx;
+            let cut = (-x).clamp(0, i32::from(r.w)) as u16;
+            (Rect::new(x.max(0) as u16, r.y, r.w - cut, r.h), cut)
+        };
+        let at = |x: u16| x.wrapping_add(dx as u16);
+        let mut c = self;
+        match &mut c {
+            Self::Fill { r, .. }
+            | Self::HGradient { r, .. }
+            | Self::Tint { r, .. }
+            | Self::Outline { r, .. } => *r = rect(*r).0,
+            Self::Panel { r, left, .. } => {
+                let (to, cut) = rect(*r);
+                (*r, *left) = (to, *left + cut);
+                if to.w == 0 {
+                    // all of it off the screen
+                    return Self::Tint {
+                        r: Rect::new(0, 0, 0, 0),
+                        color: 0,
+                    };
+                }
+            }
+            Self::Image { x, .. }
+            | Self::Pic { x, .. }
+            | Self::Cover { x, .. }
+            | Self::Pic16 { x, .. }
+            | Self::Text { x, .. } => *x = at(*x),
+            Self::Clip { .. } | Self::Moving { .. } | Self::Layers { .. } => {}
+        }
+        c
+    }
+
     /// The pixels the command may touch: a renderer skips it for a dirty
     /// rectangle it doesn't meet. Text is bounded by its font's line.
     #[must_use]
@@ -885,10 +954,10 @@ impl Cmd {
                     }
                 }
             },
-            Cmd::Image { x, y, img } => Rect::new(x, y, img.w, img.h),
+            Cmd::Image { x, y, img } => across(x, y, img.w, img.h),
             Cmd::Pic { x, y, pic } => {
                 let cut = y.min(0).unsigned_abs();
-                Rect::new(
+                across(
                     x,
                     y.max(0).cast_unsigned(),
                     pic.w,
@@ -897,7 +966,7 @@ impl Cmd {
             }
             Cmd::Cover { x, y, pic, .. } => {
                 let cut = y.min(0).unsigned_abs();
-                Rect::new(
+                across(
                     x,
                     y.max(0).cast_unsigned(),
                     pic.w.saturating_mul(8),
@@ -906,7 +975,7 @@ impl Cmd {
             }
             Cmd::Pic16 { x, y, pic } => {
                 let cut = y.min(0).unsigned_abs();
-                Rect::new(
+                across(
                     x,
                     y.max(0).cast_unsigned(),
                     pic.w.saturating_mul(2),
@@ -926,7 +995,7 @@ impl Cmd {
                 ..
             } => {
                 let t = frame.text_of(text);
-                let (x, b) = (i32::from(x), i32::from(baseline));
+                let (x, b) = (i32::from(x.cast_signed()), i32::from(baseline));
                 let (mut x0, mut x1) = (x, x + i32::from(font.width(t)));
                 let (mut y0, mut y1) = (
                     b - i32::from(font.ascent),
@@ -1727,6 +1796,24 @@ impl Frame {
             .rfind(|c| matches!(c, Some(Cmd::Moving { .. })))
         {
             r.h = r.h.min(end.saturating_sub(r.y));
+        }
+    }
+
+    /// Where the next command goes: [`Self::shift_from`]'s start.
+    #[must_use]
+    pub fn mark(&self) -> usize {
+        self.n
+    }
+
+    /// Every command since [`Self::mark`] moved `dx` columns along (R811: a
+    /// page drawn as at rest, then slid): what lies left of the screen is
+    /// cut there, a panel's corners, rims and glass where the whole one's
+    /// would be.
+    pub fn shift_from(&mut self, from: usize, dx: i32) {
+        if dx != 0 {
+            for c in self.cmds[from..self.n].iter_mut().flatten() {
+                *c = c.along(dx);
+            }
         }
     }
 

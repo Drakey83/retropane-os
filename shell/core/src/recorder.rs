@@ -281,6 +281,7 @@ impl Shell {
             r: k,
             art: look.key,
             cut: 0,
+            left: 0,
         });
         let on = self.rec_on();
         if on {
@@ -335,6 +336,7 @@ impl Shell {
             r: pill,
             art: self.program_look().key,
             cut: 0,
+            left: 0,
         });
         dot(f, pill.x + 12, 18, 6, RED);
         f.text(pill.x + 22, 25, ui, TEXT, time);
@@ -384,6 +386,7 @@ impl Shell {
                 r,
                 art: if i == 1 { look.on } else { look.key },
                 cut: 0,
+                left: 0,
             });
             // The D-pad's focus, once it has moved on the banner.
             if usize::from(self.rec.banner_focus) == i {
