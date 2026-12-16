@@ -5230,8 +5230,6 @@ mod image {
                 &mut ahead_refused,
                 &mut *ahead,
                 &mut held,
-                ahead_us,
-                ahead_passes,
             );
             // The screen recorder (R554): the carousel's changes and faces
             // (R576; its notes dropped while none runs), the layer and the
@@ -5367,7 +5365,29 @@ mod image {
                     m.map(|m| m.iter().rev().fold(0, |v, &b| v << 4 | u32::from(b & 15))),
                 );
             }
-            let wait_ms: u32 = if pen::pending() > 0 {
+            // M3b: the stylus held still on what opens a program: nothing
+            // on the screen waits for its next sample (the pen's thread
+            // takes them meanwhile, M4a), so the loop waits long enough for
+            // a piece of the program's file. With a sample always waiting it
+            // woke each millisecond and the read, which needs 2 ms, never
+            // ran (today-0132: 25-29 waits a press, all too short, 0 bytes
+            // read ahead in every opening).
+            let reading = pen::on()
+                && ls
+                    .pack_ahead
+                    .as_ref()
+                    .is_some_and(|(_, r)| r.end().is_none())
+                && shell.press_opens().is_some()
+                && !shell.stroke_moved()
+                && !shell.needs_frame()
+                && !shell.animating()
+                && showing.is_none()
+                && !fading
+                && !gfx.busy()
+                && !gfx.commit_pending();
+            let wait_ms: u32 = if reading {
+                PRESS_READ_WAKE_MS
+            } else if pen::pending() > 0 {
                 // (M4a) samples the thread took while the loop was busy:
                 // the next at once
                 1
@@ -5501,6 +5521,7 @@ mod image {
             // loop: woken for its next sample, otherwise by its frames)
             if REPLAY_REALTIME
                 && (filter.down() || replay_touching)
+                && !reading
                 && let Some(last) = ls.replay_last
             {
                 let due = last

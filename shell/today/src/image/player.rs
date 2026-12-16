@@ -355,6 +355,11 @@ pub(super) const MUSIC_WAKE_MS: u32 = 4;
 /// be read (a piece needs 2 ms of a sleep after the pass's own work).
 pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
 
+/// M3b: the loop's wait while the stylus is held on what opens a program
+/// whose file is being read: a few pieces of it, and short enough that a
+/// stroke starting to move is seen within half a refresh.
+pub(super) const PRESS_READ_WAKE_MS: u32 = 8;
+
 pub(super) static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
 
 /// Song `n` of the card's list as its page asks of it (R749): found

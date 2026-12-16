@@ -1018,6 +1018,22 @@ fn back_lacks(held: Option<Rect>, area: Rect) -> ([(u16, u16); 2], Rect) {
     }
 }
 
+/// The part of `area` a backdrop texture holding `held` (of the same floor)
+/// is brought to next while nothing moves: [`BACK_SLICE`] rows more than it
+/// has from `area`'s top. One holding none of `area`'s top starts there.
+fn back_slice(held: Option<Rect>, area: Rect) -> Rect {
+    let top = area.y & !1;
+    let has = held
+        .filter(|a| (a.x, a.w) == (area.x, area.w) && a.y <= top && a.bottom() >= top)
+        .map_or(0, |a| a.bottom() - top);
+    let h = (has + BACK_SLICE).min(area.bottom() - top);
+    Rect::new(area.x, top, area.w, h)
+}
+
+/// Rows of the backdrop copied a pass while nothing moves: ~4 ms on the
+/// X51v (124 us a row read out of the 2700G), as the rows' own share is.
+const BACK_SLICE: u16 = 32;
+
 /// Copies rows `y0..y1` (both even) of the floor picture's columns `area`
 /// has (RGB565 at `at`, the screen's layout) into the backdrop texture `t`
 /// (side 512), twiddled, row `y` at its row `y mod 512`: two rows at a
@@ -1572,17 +1588,24 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             .three_d
             .as_deref()
             .map_or((None, None), |t| (t.compose.back, t.compose.lit));
+        // (a slice of it: whole, each held the loop ~40 ms on the X51v just
+        // as a list's window had landed, today-0132)
         if !held(back, floor) {
-            return match self.back_texture(c, false, floor, area) {
+            let part = back_slice(back.filter(|b| b.1 == floor).map(|b| b.2), area);
+            return match self.back_texture(c, false, floor, part) {
                 Ok(_) => true,
                 Err(why) => self.warm_refused(why),
             };
         }
         if let Some(at) = lit_at
             && !held(lit, (at, floor.1))
-            && let Err(why) = self.back_texture(c, true, (at, floor.1), area)
         {
-            return self.warm_refused(why);
+            let floor = (at, floor.1);
+            let part = back_slice(lit.filter(|b| b.1 == floor).map(|b| b.2), area);
+            return match self.back_texture(c, true, floor, part) {
+                Ok(_) => true,
+                Err(why) => self.warm_refused(why),
+            };
         }
         self.warm_ended(0)
     }
@@ -2330,5 +2353,44 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         st.last = Some((area, bare));
         st.stats.frames += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod slices {
+    use super::*;
+
+    /// No pass copies more than [`BACK_SLICE`] rows of the backdrop, and
+    /// the passes end with all of it there: whole, each copy held the loop
+    /// ~40 ms just as a list's window had landed (today-0132).
+    #[test]
+    fn a_backdrop_is_brought_whole_a_slice_a_pass() {
+        for area in [
+            Rect::new(0, 88, 480, 496),
+            Rect::new(0, 87, 480, 33),
+            Rect::new(8, 120, 464, 2),
+        ] {
+            let mut held = None;
+            let mut passes = 0;
+            while !held.is_some_and(|h| back_lacks(Some(h), area).0.iter().all(|(a, b)| a >= b)) {
+                let part = back_slice(held, area);
+                let (lacks, now) = back_lacks(held, part);
+                let rows: u16 = lacks.iter().map(|(a, b)| b.saturating_sub(*a)).sum();
+                assert!(0 < rows && rows <= BACK_SLICE + 1, "{area:?}: {rows} rows");
+                held = Some(now);
+                passes += 1;
+                assert!(passes <= area.h / BACK_SLICE + 2, "{area:?} never ends");
+            }
+        }
+    }
+
+    /// One holding other columns, or rows further down, starts at the top.
+    #[test]
+    fn a_backdrop_of_another_area_starts_again() {
+        let area = Rect::new(0, 88, 480, 496);
+        let first = Rect::new(0, 88, 480, BACK_SLICE);
+        assert_eq!(back_slice(Some(Rect::new(8, 88, 464, 64)), area), first);
+        assert_eq!(back_slice(Some(Rect::new(0, 300, 480, 64)), area), first);
+        assert_eq!(back_slice(Some(first), area).h, 2 * BACK_SLICE);
     }
 }
