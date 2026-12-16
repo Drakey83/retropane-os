@@ -192,6 +192,28 @@ pub fn check_wants_wifi(now_ms: u64) -> bool {
         && CHECK.with(|c| !core::mem::replace(&mut c.powered, true))
 }
 
+/// Whether this is the stations' test build.
+pub const CHECKING: bool = STATIONS.is_some();
+
+/// Whether the check is done at `now_ms`: every station had its turn, or no
+/// network came in four minutes (said). The image goes back to the loader:
+/// nobody is there to press it (an unattended test ends by itself).
+pub fn check_over(now_ms: u64) -> bool {
+    use core::fmt::Write as _;
+    const NO_NETWORK_MS: u64 = 240_000;
+    let Some(all) = STATIONS else { return false };
+    CHECK.with(|c| {
+        if !c.linked && now_ms > NO_NETWORK_MS {
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "station check: no network by {now_ms} ms"
+            );
+            return true;
+        }
+        all.split(' ').nth(c.at).is_none()
+    })
+}
+
 static CHECK: rt::Global<Check> = rt::Global::new(Check {
     at: 0,
     asked: 0,

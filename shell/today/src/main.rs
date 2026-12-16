@@ -522,7 +522,8 @@ mod image {
     /// tap on the volume says. 2026-12-15: the motion replay tapped into
     /// Music and played the owner's songs at his own level on the dock;
     /// his rule since 2026-11-23 is every test at 5%.
-    const UNATTENDED: bool = REPLAY || PAGING_TEST || LOOK_CHECK || SOUND_TEST;
+    const UNATTENDED: bool =
+        REPLAY || PAGING_TEST || LOOK_CHECK || SOUND_TEST || crate::osradio::CHECKING;
     /// The level an unattended build holds every sound under (0-100, the
     /// codec's audio taper, the music's scale): 22 is 4.8% of full
     /// amplitude, the owner's 5% (`xashkit::TEST_LEVEL`, [`CHIME_LEVEL`];
@@ -4407,6 +4408,9 @@ mod image {
                 continue;
             }
 
+            if crate::osradio::CHECKING && crate::osradio::check_over(now_ms) {
+                back = true;
+            }
             replay_end(
                 &mut replay,
                 &mut showing,
