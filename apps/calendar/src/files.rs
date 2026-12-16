@@ -638,7 +638,7 @@ impl Calendar {
             self.io.zone_k[self.io.n_zones] = k as u16;
             self.io.n_zones += 1;
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.io.zone_scroll.close(f, cx, view, outer);
         self.io.zone_total = k + 1;
         self.io
             .zone_scroll

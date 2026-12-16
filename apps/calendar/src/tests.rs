@@ -2431,7 +2431,11 @@ fn the_agenda_s_rows_keep_their_keys_as_the_list_moves() {
             s.put(
                 Kind::Appointment,
                 None,
-                &[(tag::TITLE, b"Dentist"), (tag::START, &at), (tag::PLACE, b"Main St")],
+                &[
+                    (tag::TITLE, b"Dentist"),
+                    (tag::START, &at),
+                    (tag::PLACE, b"Main St"),
+                ],
             )
             .unwrap();
         }
@@ -2457,8 +2461,15 @@ fn the_agenda_s_rows_keep_their_keys_as_the_list_moves() {
     assert!(off_b > off_a, "the list moved ({off_a} -> {off_b})");
     // rows shown in both frames (content rows off_b .. off_a + h)
     let (lo, hi) = (off_b as usize, (off_a + i32::from(v.h)) as usize);
-    let changed: std::vec::Vec<usize> =
-        (lo..hi).filter(|&r| a[2 * r..2 * r + 2] != b[2 * r..2 * r + 2]).collect();
-    std::println!("moved {} px; {} of {} rows shown in both changed their key: {:?}", off_b - off_a, changed.len(), hi - lo, &changed[..changed.len().min(12)]);
+    let changed: std::vec::Vec<usize> = (lo..hi)
+        .filter(|&r| a[2 * r..2 * r + 2] != b[2 * r..2 * r + 2])
+        .collect();
+    std::println!(
+        "moved {} px; {} of {} rows shown in both changed their key: {:?}",
+        off_b - off_a,
+        changed.len(),
+        hi - lo,
+        &changed[..changed.len().min(12)]
+    );
     assert!(changed.is_empty());
 }

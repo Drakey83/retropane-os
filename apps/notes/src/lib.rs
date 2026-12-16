@@ -2112,10 +2112,10 @@ impl Notes {
             }
             self.card_hit(r.intersect(&view), place);
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
         let content = col_y[0].max(col_y[1]) + 8;
         self.home_scroll
             .fit(content.clamp(0, 60_000) as u16, view.h);
+        self.home_scroll.close(f, cx, view, outer);
         self.next = next as u8;
         if no == 0 {
             kit::centred(
@@ -2521,7 +2521,7 @@ impl Notes {
                     r.w - 24,
                 );
             }
-            f.push(rp_app::Cmd::Clip { r: outer });
+            self.files_scroll.close(f, cx, FILES_VIEW, outer);
         }
     }
 

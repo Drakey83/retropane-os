@@ -689,7 +689,10 @@ fn the_icons_are_asked_for_by_size_and_cut_into_pictures() {
         d.card_answer(true, &body, &cx);
         assert!(asked.len() < 8, "never asks forever");
     }
-    assert_eq!(asked, [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX", b"MUSOP"]);
+    assert_eq!(
+        asked,
+        [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX", b"MUSOP"]
+    );
     // Every desktop icon at 48, the strip at 32, the Start rows at 24.
     for &id in d.desk() {
         assert!(d.pics[0][usize::from(ITEMS[usize::from(id)].icon)].is_some());
@@ -986,7 +989,11 @@ fn the_music_line_stays_when_its_song_ends_and_edit_today_puts_it_on_and_off() {
     d.act(MenuRow::MusicLine);
     assert!(d.now_rect().is_none() && d.icons_top() < icons && d.kept_changed());
     said(&mut d);
-    assert!(answer(&mut d, b"P 4 1 1 00000000\n").iter().all(|(w, _)| w != b"CARDPLAY"));
+    assert!(
+        answer(&mut d, b"P 4 1 1 00000000\n")
+            .iter()
+            .all(|(w, _)| w != b"CARDPLAY")
+    );
     again.restore(&kept(&d));
     assert!(again.now_rect().is_none());
     // and puts it back

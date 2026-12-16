@@ -1635,6 +1635,101 @@ impl Frame {
         found
     }
 
+    /// The list still open (its [`Cmd::Moving`] the last clip pushed):
+    /// the row its window should end on so nothing is cut through, at
+    /// `limit` or above it (R809), and the words that come next. A row is
+    /// whatever was drawn: its glass covers its words, so the answer needs
+    /// nothing from the page. A heading (`label`'s words with a hairline
+    /// after them) never ends a window alone. A card taller than a row is
+    /// cut between its own rows, so a tall one wastes no page.
+    pub fn list_rest(&self, limit: u16, label: &Font) -> (u16, Option<TextRef>) {
+        /// The tallest thing kept whole: a program's row, a tile.
+        const ROW_MAX: u16 = 132;
+        let Some(open) = self.cmds[..self.n]
+            .iter()
+            .rposition(|c| matches!(c, Some(Cmd::Moving { .. })))
+        else {
+            return (limit, None);
+        };
+        let Some(Cmd::Moving { r: win, .. }) = self.cmds[open] else {
+            return (limit, None);
+        };
+        let rows = &self.cmds[open + 1..self.n];
+        let mut end = limit;
+        loop {
+            let was = end;
+            let mut head: Option<u16> = None;
+            for c in rows.iter().flatten() {
+                let whole = c.bounds(self);
+                let mut b = whole;
+                // words by their ink: the line box and its margin reach
+                // into the rows beside them, and a cut would climb row by
+                // row to the top
+                if matches!(c, Cmd::Text { .. }) && b.h > 20 {
+                    b = Rect::new(b.x, b.y + 7, b.w, b.h - 14);
+                }
+                if b.y > win.y && b.y + 2 < end && b.bottom() > end + 2 && b.h <= ROW_MAX {
+                    end = b.y;
+                }
+                // a tall card goes on past the cut, between its rows, but
+                // never as a bare strip of its top
+                if matches!(c, Cmd::Panel { .. })
+                    && b.y > win.y
+                    && b.y < end
+                    && b.y + 56 > end
+                    && b.bottom() > end + 2
+                {
+                    end = b.y;
+                }
+                match *c {
+                    Cmd::Text { font, .. } if core::ptr::eq(font, label) => head = Some(whole.y),
+                    Cmd::Tint { r, .. } if r.h == 1 && r.w > 60 => {
+                        if let Some(y) = head.take()
+                            && y > win.y
+                            && y < end
+                            && r.y >= y
+                            && r.y < y + 24
+                            && y + 48 > end
+                        {
+                            end = y;
+                        }
+                    }
+                    _ => head = None,
+                }
+            }
+            if end == was {
+                break;
+            }
+        }
+        if end < win.y + win.h / 3 {
+            end = limit;
+        }
+        let next = rows.iter().flatten().find_map(|c| match *c {
+            Cmd::Text { text, .. }
+                if c.bounds(self).y + 4 >= end
+                    && self
+                        .text_of(text)
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && self.text_of(text).len() > 2 =>
+            {
+                Some(text)
+            }
+            _ => None,
+        });
+        (end, next)
+    }
+
+    /// The open list's window ended at row `end` ([`Self::list_rest`]).
+    pub fn trim_list(&mut self, end: u16) {
+        if let Some(Some(Cmd::Moving { r, .. })) = self.cmds[..self.n]
+            .iter_mut()
+            .rfind(|c| matches!(c, Some(Cmd::Moving { .. })))
+        {
+            r.h = r.h.min(end.saturating_sub(r.y));
+        }
+    }
+
     /// The frame's moving list (its first [`Cmd::Moving`], R414): its
     /// window and offset, or `None`.
     #[must_use]

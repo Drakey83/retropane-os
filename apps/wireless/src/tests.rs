@@ -88,7 +88,8 @@ fn shows(w: &mut Wireless, words: &[u8]) -> bool {
 
 fn tap_hit(w: &mut Wireless, h: Hit) -> Reply {
     draw(w);
-    if w.hits.find(h).is_none() {
+    let seen = w.hits.find(h);
+    if seen.is_none_or(|r| w.list.under(r.y + r.h / 2)) {
         let r = w.nav.find(h).expect("on the page");
         w.list.scroll.set(i32::from(r.y) - 40);
         draw(w);
@@ -2129,13 +2130,26 @@ fn a_paired_device_s_row_takes_its_bond_s_number_and_is_forgotten_by_it() {
             .filter_map(|i| w.dev(i))
             .filter(|d| d.paired)
             .collect();
-        assert_eq!(paired.len(), 1, "one paired row (found first: {found_first})");
-        assert_eq!(paired[0].id, 0x80, "the bond's number (found first: {found_first})");
+        assert_eq!(
+            paired.len(),
+            1,
+            "one paired row (found first: {found_first})"
+        );
+        assert_eq!(
+            paired[0].id, 0x80,
+            "the bond's number (found first: {found_first})"
+        );
         // the other "Audio" device is still only found
-        assert!((0..DEVS as u8).filter_map(|i| w.dev(i)).any(|d| !d.paired && d.id == 0));
+        assert!(
+            (0..DEVS as u8)
+                .filter_map(|i| w.dev(i))
+                .any(|d| !d.paired && d.id == 0)
+        );
         // FORGET (asked twice) asks for the bond
         let _ = asks(&mut w);
-        let at = (0..DEVS as u8).find(|&i| w.dev(i).is_some_and(|d| d.paired)).unwrap();
+        let at = (0..DEVS as u8)
+            .find(|&i| w.dev(i).is_some_and(|d| d.paired))
+            .unwrap();
         // its row opened (FORGET is on it)
         tap_hit(&mut w, Hit::Dev(at));
         let _ = asks(&mut w);

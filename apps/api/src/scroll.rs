@@ -110,6 +110,17 @@ impl Scroll {
         self.vel = 0;
     }
 
+    /// Moves on by `px` as a fling does, coming to rest there (the
+    /// more-below key).
+    pub fn glide(&mut self, px: i32, now: u32) {
+        // under 512 the friction takes exactly 1 a ms (its rounding), so a
+        // speed v runs v * v / 2: 400 px in 450 ms
+        let v = (2 * PX * px.clamp(0, 500)).cast_unsigned().isqrt();
+        self.vel = v.cast_signed().max(STOP) + 1;
+        self.pen = None;
+        self.last_ms = now;
+    }
+
     /// The pen takes hold at `y`: a fling stops where it is (as on a
     /// phone, a touch catches a moving list).
     pub fn press(&mut self, y: u16, now: u32) {
@@ -229,7 +240,15 @@ pub struct List {
     pub scroll: Scroll,
     down: Option<(u16, u16)>,
     dragging: bool,
+    /// At rest with more below (R809): the screen row its window ends on,
+    /// and the key under it naming what comes next.
+    more: Option<(u16, crate::Rect)>,
 }
+
+/// The rows the more-below key takes under a list at rest (R809).
+pub const CUE_H: u16 = 34;
+/// Less than this left to scroll is the end: no key for a few rows of air.
+const END_PX: i32 = 8;
 
 /// A list's share of an event.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -264,6 +283,7 @@ impl List {
             scroll: Scroll::new(0),
             down: None,
             dragging: false,
+            more: None,
         }
     }
 
@@ -319,6 +339,22 @@ impl List {
                 }
                 Answer::Nothing
             }
+            // under the last whole row: the key moves on, the rest is air
+            Event::PenUp { x, y }
+                if !self.dragging
+                    && self.down.is_some()
+                    && let Some((end, key)) = self.more
+                    && y >= end =>
+            {
+                self.down = None;
+                self.scroll.release(ms);
+                let (x0, x1) = (key.x.saturating_sub(12), key.right() + 12);
+                if x < x0 || x >= x1 {
+                    return Answer::Nothing;
+                }
+                self.scroll.glide(i32::from(end.saturating_sub(view.y)), ms);
+                Answer::Moved
+            }
             Event::PenUp { x, y } if self.down.is_some() => {
                 self.down = None;
                 if self.dragging {
@@ -353,6 +389,57 @@ impl List {
         outer
     }
 
+    /// Closes the list's window ([`Self::window`]; `outer`: what it gave),
+    /// its content's length told by [`Self::fit`] first. At rest with more below (R809, the
+    /// owner's pick B) the window ends on the last whole row and a glass
+    /// key under it names what comes next; a tap on it moves on. While the
+    /// list moves nothing is drawn but its rows, so a drag costs what it
+    /// did.
+    #[inline(never)]
+    pub fn close(
+        &mut self,
+        f: &mut crate::Frame,
+        cx: &crate::Ctx,
+        view: crate::Rect,
+        outer: crate::Rect,
+    ) {
+        self.more = None;
+        let win = whole_tiles(view);
+        let left = self.scroll.max() - self.offset();
+        if self.dragging || self.moving() || left <= END_PX || win.h < 4 * CUE_H {
+            f.push(crate::Cmd::Clip { r: outer });
+            return;
+        }
+        let (end, next) = f.list_rest(win.bottom() - CUE_H, cx.fonts.label);
+        f.trim_list(end);
+        f.push(crate::Cmd::Clip { r: outer });
+        let mut b = [0u8; 24];
+        let n = next.map_or(0, |t| {
+            let t = f.text_of(t);
+            let n = t.len().min(b.len());
+            b[..n].copy_from_slice(&t[..n]);
+            n
+        });
+        let words = if n == 0 { b"MORE" } else { &b[..n] };
+        self.more = Some((end, crate::kit::more_key(f, cx, win, end, words)));
+    }
+
+    /// Whether the screen's row `y` is under the list's last whole row (the
+    /// more-below key's, or air): nothing of the page is shown there.
+    #[must_use]
+    pub fn under(&self, y: u16) -> bool {
+        self.more.is_some_and(|(end, _)| y >= end)
+    }
+
+    /// The window's foot while more lies below: the key's rows are its.
+    fn foot(&self, bottom: i32, max_left: i32) -> i32 {
+        if max_left > END_PX {
+            bottom - i32::from(CUE_H)
+        } else {
+            bottom
+        }
+    }
+
     /// The D-pad's focus on row `r` (on screen, drawn at the list's
     /// offset, perhaps outside the window `view`): the list scrolled just
     /// far enough that the row is inside the window (its top when it is
@@ -364,6 +451,7 @@ impl List {
         let view = whole_tiles(view);
         let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
         let (y0, y1) = (i32::from(r.y), i32::from(r.y) + i32::from(r.h));
+        let bottom = self.foot(bottom, self.scroll.max() - self.offset());
         let d = if y0 < top {
             y0 - top
         } else if y1 > bottom {
@@ -385,8 +473,11 @@ impl List {
         let off = self.offset();
         if top < off {
             self.scroll.set(top);
-        } else if top + h > off + view_h {
-            self.scroll.set(top + h - view_h);
+        } else if top + h > self.foot(off + view_h, self.scroll.max() - off) {
+            // (something as tall as the window keeps its top: a letter
+            // jumped to starts the window)
+            let to = top + h - self.foot(view_h, self.scroll.max() - off);
+            self.scroll.set(to.min(top));
         }
     }
 }
@@ -396,7 +487,6 @@ impl Default for List {
         Self::new()
     }
 }
-
 
 /// K9: a list's window cut to end on a whole 16-row tile, so the 3D
 /// compose (whole tiles only) holds all of it. Calendar's 322-row agenda
@@ -424,17 +514,18 @@ mod list_tests {
         l.fit(1000, 300);
         // (the window shown is 288 rows, whole tiles: K9)
         // A row under the window: scrolled up by its overhang.
-        assert_eq!(l.reveal(crate::Rect::new(16, 380, 448, 52), view), 44);
-        assert_eq!(l.offset(), 44);
+        // and the more-below key's rows (R809).
+        assert_eq!(l.reveal(crate::Rect::new(16, 380, 448, 52), view), 78);
+        assert_eq!(l.offset(), 78);
         // Inside: nothing moves.
         assert_eq!(l.reveal(crate::Rect::new(16, 200, 448, 52), view), 0);
         // Above it: down by as much.
         assert_eq!(l.reveal(crate::Rect::new(16, 80, 448, 52), view), -20);
-        assert_eq!(l.offset(), 24);
+        assert_eq!(l.offset(), 58);
         // Past the end: as far as the content goes.
         assert_eq!(
             l.reveal(crate::Rect::new(16, 1500, 448, 52), view),
-            712 - 24
+            712 - 58
         );
     }
 
@@ -497,7 +588,7 @@ mod list_tests {
         let mut l = List::new();
         l.fit(2000, 400);
         l.show(900, 54, 400);
-        assert_eq!(l.offset(), 554);
+        assert_eq!(l.offset(), 554 + 34);
         l.show(100, 54, 400);
         assert_eq!(l.offset(), 100);
     }

@@ -1982,9 +1982,9 @@ impl Tasks {
             y += 50;
             at = i32::from(y);
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
         let content = (at + self.rows_scroll.offset() - i32::from(view_top) + 8).clamp(0, 60_000);
         self.rows_scroll.fit(content as u16, view.h);
+        self.rows_scroll.close(f, cx, view, outer);
         self.next = next as u8;
         // The foot: how many are done (a tap shows or folds them away),
         // and where this page sits.

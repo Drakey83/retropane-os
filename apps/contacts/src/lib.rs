@@ -1803,7 +1803,6 @@ impl Contacts {
                 b"No one matches",
             );
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
         if let Some(down) = self.focus_edge.take() {
             let rows = self.rows_at[..self.n_rows].iter().map(|r| r.0);
             let edge = if down {
@@ -1820,6 +1819,8 @@ impl Contacts {
         let content =
             (y + self.rows_scroll.offset() - top + 8).clamp(0, i32::from(u16::MAX)) as u16;
         self.rows_scroll.fit(content, view.h);
+        self.rows_scroll
+            .close(f, cx, Rect::new(0, view.y, W, view.h), outer);
         self.next_row = n as u8;
         // The letter strip; the letter under the pen large beside it.
         let strip = STRIP;
@@ -2125,7 +2126,7 @@ impl Contacts {
                 );
             }
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.card_scroll.close(f, cx, view, outer);
     }
 
     /// A card's lines' window (under its four keys, to the softkeys).
@@ -2374,7 +2375,7 @@ impl Contacts {
                 break;
             }
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.form_scroll.close(f, cx, view, outer);
     }
 }
 

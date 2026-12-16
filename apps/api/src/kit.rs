@@ -36,149 +36,31 @@ pub fn set_plain(on: bool) {
     let _ = on;
 }
 
-// R809's mock-ups: which more-below cue the pages draw (0: none, as they
-// ship), and the section headings the page drawn now holds. PC only until
-// the owner picks one.
-#[cfg(feature = "pc")]
-std::thread_local! {
-    static CUE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
-    static SECTIONS: core::cell::RefCell<std::vec::Vec<(u16, std::vec::Vec<u8>)>> =
-        const { core::cell::RefCell::new(std::vec::Vec::new()) };
-}
-
-/// R809's mock-up cue for this thread: 1 chevrons, 2 the next section's
-/// name on a key, 3 a position rail; 0 the pages as they ship.
-pub fn set_cue(n: u8) {
-    #[cfg(feature = "pc")]
-    CUE.with(|c| c.set(n));
-    #[cfg(not(feature = "pc"))]
-    let _ = n;
-}
-
-/// The cue set ([`set_cue`]); always 0 on the device.
-#[must_use]
-pub fn cue() -> u8 {
-    #[cfg(feature = "pc")]
-    return CUE.with(core::cell::Cell::get);
-    #[cfg(not(feature = "pc"))]
-    0
-}
-
-/// A section's heading drawn at content row `y` (the mock-ups' cuts).
-pub fn note_section(y: u16, name: &[u8]) {
-    #[cfg(feature = "pc")]
-    if cue() > 0 {
-        SECTIONS.with(|s| s.borrow_mut().push((y, name.to_vec())));
+/// R809's more-below key (the owner's pick B): what comes next, `words`,
+/// and an arrow, on glass under a list's last whole row `end`.
+#[inline(never)]
+pub fn more_key(f: &mut Frame, cx: &Ctx, win: Rect, end: u16, words: &[u8]) -> Rect {
+    let font = cx.fonts.label;
+    let mut n = words.len();
+    while n > 1 && font.width(&words[..n]) > 260 {
+        n -= 1;
     }
-    #[cfg(not(feature = "pc"))]
-    let _ = (y, name);
-}
-
-/// R809's mock-up: the rows `from..to` of the content (its window), cut
-/// back so nothing is cut through: no target of `spots`, no heading without
-/// its first row.
-#[cfg(feature = "pc")]
-pub fn whole_rows(from: u16, to: u16, spots: &mut dyn FnMut(&mut dyn FnMut(Rect))) -> u16 {
-    let mut end = to;
-    loop {
-        let was = end;
-        spots(&mut |r| {
-            if r.y > from && r.y < end && r.y + r.h > end {
-                end = r.y;
-            }
-        });
-        SECTIONS.with(|s| {
-            for (y, _) in s.borrow().iter() {
-                if *y > from && *y < end && y + 24 + ROW > end {
-                    end = y.saturating_sub(4);
-                }
-            }
-        });
-        if end == was {
-            break;
-        }
-    }
-    if end < from + (to - from) / 2 { to } else { end }
-}
-
-/// The headings noted, forgotten (a page about to be drawn).
-#[cfg(feature = "pc")]
-pub fn forget_sections() {
-    SECTIONS.with(|s| s.borrow_mut().clear());
-}
-
-/// R809's mock-up: the cue under a page showing content rows `from..to` in
-/// window `v`, with `above`/`below` more to scroll to of `tall` in all.
-#[cfg(feature = "pc")]
-pub fn draw_cue(f: &mut Frame, cx: &Ctx, v: Rect, (from, to, tall): (u16, u16, u16)) {
-    let (above, below) = (from > 0, to < tall);
-    let chevron = |f: &mut Frame, x: u16, y: u16, down: bool| {
-        for k in 0..9u16 {
-            let dy = if down { k / 2 } else { 4 - k / 2 };
-            for x in [x - 9 + k, x + 8 - k] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x, y + dy, 2, 3),
-                    color: TEXT,
-                });
-            }
-        }
-    };
-    match cue() {
-        1 => {
-            if below {
-                // on its own glass: bare, the light look's dark chevron
-                // was lost on a dark wallpaper
-                let r = Rect::new((W - 64) / 2, v.bottom() + 2, 64, 24);
-                key(f, cx, r, KeyState::Rest);
-                chevron(f, W / 2, r.y + 9, true);
-            }
-            if above {
-                chevron(f, W / 2, v.y - 7, false);
-            }
-        }
-        2 => {
-            let next = SECTIONS.with(|s| {
-                s.borrow()
-                    .iter()
-                    .find(|(y, _)| *y + 8 >= to)
-                    .map_or_else(|| b"MORE".to_vec(), |(_, n)| n.clone())
-            });
-            let w = cx.fonts.label.width(&next) + 56;
-            let r = Rect::new((W - w) / 2, v.bottom() + 1, w, 30);
-            if below {
-                key(f, cx, r, KeyState::Rest);
-                text(f, r.x + 14, r.y + 20, cx.fonts.label, TEXT, &next);
-                chevron(f, r.x + r.w - 20, r.y + 12, true);
-            }
-        }
-        3 if above || below => {
-            let rail = Rect::new(W - 10, v.y + 4, 4, v.h - 8);
-            // a dark bed, so the place shows on any wallpaper
+    let words = words[..n].trim_ascii_end();
+    let w = font.width(words) + 56;
+    let r = Rect::new(win.x + win.w.saturating_sub(w) / 2, end + 2, w, 30);
+    key(f, cx, r, KeyState::Rest);
+    text(f, r.x + 14, r.y + 20, font, TEXT, words);
+    let (x, y) = (r.right() - 20, r.y + 12);
+    for k in 0..9u16 {
+        for x in [x - 9 + k, x + 8 - k] {
             f.push(Cmd::Tint {
-                r: Rect::new(rail.x - 1, rail.y - 1, 6, rail.h + 2),
-                color: 0x90_00_00_00,
-            });
-            let at = |c: u16| (u32::from(c) * u32::from(rail.h) / u32::from(tall.max(1))) as u16;
-            f.push(Cmd::Tint {
-                r: Rect::new(rail.x, rail.y + at(from), 4, at(to.min(tall) - from).max(24)),
-                color: 0xFF_FF_FF_FF,
+                r: Rect::new(x, y + k / 2, 2, 3),
+                color: TEXT,
             });
         }
-        _ => {}
     }
+    r
 }
-
-/// The mock-ups' page pieces on the device: none.
-#[cfg(not(feature = "pc"))]
-pub fn whole_rows(_: u16, to: u16, _: &mut dyn FnMut(&mut dyn FnMut(Rect))) -> u16 {
-    to
-}
-/// None on the device.
-#[cfg(not(feature = "pc"))]
-pub fn forget_sections() {}
-/// None on the device.
-#[cfg(not(feature = "pc"))]
-pub fn draw_cue(_: &mut Frame, _: &Ctx, _: Rect, _: (u16, u16, u16)) {}
 
 /// Whether R663's plain look is on: no title bar, no app-tinted cards.
 #[must_use]
@@ -597,33 +479,6 @@ pub fn page_rows(n: usize, rows: usize, page: usize) -> core::ops::Range<usize> 
 #[must_use]
 pub fn pages(n: usize, rows: usize) -> usize {
     n.div_ceil(rows.max(1)).max(1)
-}
-
-/// A list's MORE key, the row after its page: "MORE", and which page of
-/// how many shows (from the last page it turns back to the first).
-pub fn more_key(f: &mut Frame, cx: &Ctx, r: Rect, page: usize, pages: usize) {
-    key(f, cx, r, KeyState::Rest);
-    let mut t = [0u8; 24];
-    let mut k = 0;
-    for &b in b"MORE   " {
-        t[k] = b;
-        k += 1;
-    }
-    for v in [page + 1, pages] {
-        if v >= 10 {
-            t[k] = b'0' + (v / 10 % 10) as u8;
-            k += 1;
-        }
-        t[k] = b'0' + (v % 10) as u8;
-        k += 1;
-        if v == page + 1 {
-            for &b in b" OF " {
-                t[k] = b;
-                k += 1;
-            }
-        }
-    }
-    centred(f, r, r.y + r.h / 2 + 6, cx.fonts.label, TEXT, &t[..k]);
 }
 
 /// A row's colour bar: 4 px on its left edge.

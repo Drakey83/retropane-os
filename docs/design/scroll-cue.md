@@ -47,3 +47,24 @@ glass's own language at the page's bottom edge, its strength following
 the content left (Android's measured ramp, so it is gone exactly at the
 end), with a thin position bar while moving (Fluent's indicator). The
 mock-ups show the cue's variants for the owner's pick, both looks.
+
+## The owner's pick and what was built (2026-12-15)
+
+He picked **B**: whole rows, and what comes next named on a small glass key
+under them. Built once, in `List::close` (apps/api/src/scroll.rs), so every
+scrolling page of every program has it and a new one can't leave it out:
+
+- **At rest with more below**, the window ends on the last whole row and the
+  key under it carries the next section's words and an arrow. A tap on it
+  moves on by what was shown. At the page's end the key goes.
+- **No page says where its rows are.** The end is found from the commands the
+  page has just drawn (`Frame::list_rest`): a row's glass covers its words,
+  so nothing is cut that was drawn as one piece. A card taller than 132 rows
+  is cut between its own rows; a heading never ends a window alone.
+- **Moving costs what it did:** nothing but the rows is drawn in a drag.
+- **The D-pad** stops its row above the key (`foot`), never under it.
+- Held by a test that rests Settings at every seventh row of its length and
+  by each program's walk of its targets.
+
+Where it beats the originals: Windows Mobile's bar and Android's fade say
+only that there is more; this says what, cuts nothing, and is a target.

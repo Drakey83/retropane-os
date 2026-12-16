@@ -617,7 +617,7 @@ pub fn settings_page_in(
         };
         c += i32::from(ROW_STEP);
     }
-    f.push(Cmd::Clip { r: outer });
+    sl.close(f, cx, view, outer);
 }
 
 /// The scrolling Settings list's window, under a title ending at `y0`.

@@ -87,7 +87,8 @@ fn draw(s: &mut Settings) {
 
 fn tap_hit(s: &mut Settings, h: Hit) -> Reply {
     draw(s);
-    if s.hits.find(h).is_none() {
+    let seen = s.hits.find(h);
+    if seen.is_none_or(|r| s.list.under(r.y + r.h / 2)) {
         // Scrolled to it first, as a user drags the list.
         let r = s.nav.find(h).expect("on the page");
         s.list.scroll.set(i32::from(r.y) - 40);
@@ -629,6 +630,11 @@ fn every_target_on_app_background_is_reached_by_the_d_pad_and_the_stylus() {
             "{h:?} out of the D-pad's reach"
         );
         assert!(s.hits.find(h).is_some(), "{h:?} focused off screen");
+        let r = s.hits.find(h).unwrap();
+        assert!(
+            !s.list.under(r.y + r.h / 2),
+            "{h:?} focused under the more-below key"
+        );
     }
     // The stylus: each one tapped where it is drawn (scrolled to if the
     // page is taller than its window).
@@ -1399,4 +1405,67 @@ fn memory_and_programs_shows_the_ram_and_the_card_s_space() {
         size_words(123_456_789, b" free", &mut [0u8; 16]),
         b"123 MB free"
     );
+}
+
+/// R809 (the owner: "everything should fit on the page", his pick B): at
+/// rest, wherever a page is scrolled to, no words or keys are cut by the
+/// list's end while more lies below; the key under it names what comes
+/// next, and a tap on it moves on until the page's end, where it goes.
+#[test]
+fn a_page_at_rest_ends_on_whole_rows_and_its_key_moves_on() {
+    let mut s = app();
+    let cx = ctx();
+    let mut f = Box::new(Frame::new());
+    let end_of = |s: &Settings| (0..640u16).find(|&y| s.list.under(y));
+    s.draw(&mut f, &cx);
+    let far = s.list.scroll.max();
+    assert!(far > 400, "a long page");
+    for off in (0..=far).step_by(7) {
+        s.list.scroll.set(off);
+        f.clear();
+        s.draw(&mut f, &cx);
+        let Some(end) = end_of(&s) else {
+            assert!(far - off <= 8, "more below at {off} of {far}, unsaid");
+            continue;
+        };
+        let mut in_list = false;
+        for c in f.cmds() {
+            match c {
+                Cmd::Moving { r, .. } => {
+                    in_list = true;
+                    assert_eq!(r.y + r.h, end, "the window ends with the rows");
+                }
+                Cmd::Clip { .. } => in_list = false,
+                Cmd::Text { text, .. } if in_list => {
+                    let b = c.bounds(&f);
+                    assert!(
+                        b.y + 9 >= end || b.y + b.h <= end + 9,
+                        "{:?} cut at {end}, scrolled {off}",
+                        core::str::from_utf8(f.text_of(*text))
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    s.list.scroll.set(0);
+    let mut taps = 0;
+    loop {
+        f.clear();
+        s.draw(&mut f, &cx);
+        let Some(end) = end_of(&s) else { break };
+        let (x, y) = (240, end + 16);
+        let was = s.list.offset();
+        s.event(Event::PenDown { x, y }, &cx);
+        s.event(Event::PenUp { x, y }, &cx);
+        for k in 1..200 {
+            let mut t = ctx();
+            t.ms = cx.ms + k * 16;
+            s.event(Event::Tick, &t);
+        }
+        assert!(s.list.offset() > was, "the key moved it on from {was}");
+        taps += 1;
+        assert!(taps < 20, "it ends");
+    }
+    assert!(far - s.list.offset() <= 8, "at the page's end");
 }

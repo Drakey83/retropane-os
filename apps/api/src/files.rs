@@ -345,9 +345,9 @@ impl Files {
             self.rows_at[self.n_at] = (r.intersect(&view), k as u8);
             self.n_at += 1;
         }
-        f.push(crate::Cmd::Clip { r: outer });
         let content = (self.n_rows as u16).saturating_mul(ROW);
         self.scroll.fit(content, view.h);
+        self.scroll.close(f, cx, view, outer);
         y += content.min(view.h);
         if self.n_rows == 0 && !self.pc_pending() {
             for (k, l) in empty.iter().enumerate() {

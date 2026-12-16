@@ -3146,8 +3146,8 @@ impl Program for Wireless {
                 y = self.hero_part(f, cx, y, r);
             }
         }
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
         self.nav.follow(&mut self.focus, held);
 
         self.ring(f);

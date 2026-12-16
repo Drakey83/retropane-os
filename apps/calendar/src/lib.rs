@@ -1957,7 +1957,7 @@ impl Calendar {
         if ny >= 0 && self.cal_scroll.shows(view, ny, 84) {
             Self::link_note(f, cx, Rect::new(MARGIN, ny as u16, WIDE, 84));
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.cal_scroll.close(f, cx, view, outer);
         drop(guard);
         self.files_rows(f, cx);
         let status = if self.status == b"\x01" {
@@ -3239,10 +3239,10 @@ impl Calendar {
             }
             day += 1;
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
         let content = at + self.agenda_scroll.offset() - i32::from(top) + 8;
         self.agenda_scroll
             .fit(content.clamp(0, 60_000) as u16, view.h);
+        self.agenda_scroll.close(f, cx, view, outer);
     }
 
     #[inline(never)]
@@ -3490,7 +3490,8 @@ impl Calendar {
             }
             self.month_row(f, cx, a, y);
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.month_scroll.fit((n * 42) as u16, view.h);
+        self.month_scroll.close(f, cx, view, outer);
     }
 
     /// The chosen day's month: its date, its first day, the cells before
@@ -4908,7 +4909,7 @@ impl Calendar {
             self.find_k[self.n_find] = k as u16;
             self.n_find += 1;
         }
-        f.push(rp_app::Cmd::Clip { r: outer });
+        self.find_scroll.close(f, cx, view, outer);
         let mut b = Buf::<24>::new();
         if q.is_empty() {
             b.s(b"Type to search");

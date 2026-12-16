@@ -848,8 +848,8 @@ impl Settings {
             y += h + 10;
         }
         let content = (y - top) as u16;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit(content, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// DESKTOP: the Modern and Classic heroes (the owner liked them,
@@ -1208,8 +1208,8 @@ impl Settings {
         let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
         self.target(Hit::Dim, row, y + 4);
         y += i32::from(g.h) + 16;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     fn own_name(&self, n: u16) -> Option<&[u8]> {
@@ -1276,8 +1276,8 @@ impl Settings {
             }
             y += i32::from(h) + 8;
         }
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Style tile `n`'s rectangle in content rows from the grid's top.
@@ -1452,8 +1452,8 @@ impl Settings {
             );
         }
         y += 30;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Sounds & notifications (R781): the volume and mute as the title
@@ -1561,8 +1561,8 @@ impl Settings {
         }
         self.target(Hit::MusicSound, row, y + 4);
         y += i32::from(kit::ROW) + 8 + 10;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Brightness & power (R783): the light (the same brightness as the
@@ -1647,8 +1647,8 @@ impl Settings {
             kit::row_words(f, cx, r0, 0, b"Charge", said, pct, DIM);
         }
         y += i32::from(kit::ROW) + 8 + 10;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Buttons & input (R783): the program each of the three program
@@ -1702,8 +1702,8 @@ impl Settings {
             );
         }
         y += 3 * i32::from(kit::ROW) + 8 + 10;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Owner (R783; Windows Mobile 5's Owner Information): who the device
@@ -1812,8 +1812,8 @@ impl Settings {
             self.target(*hit, row, y + 4 + k as i32 * i32::from(kit::ROW));
         }
         y += i32::from(shown) * i32::from(kit::ROW) + 8 + 10;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// Memory & programs (R783; Windows Mobile 5's Memory applet, its
@@ -1884,8 +1884,8 @@ impl Settings {
             kit::meter_row(f, cx, r0, b"SD card", note, value, used, all);
         }
         y += i32::from(kit::ROW) + 8 + 10;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// The lock's idle time's index ([`rp_app::system::LOCK_AFTER_MIN`]),
@@ -2012,8 +2012,8 @@ impl Settings {
             y += h + 10;
         }
         let content = (y - top) as u16;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit(content, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     fn background(&mut self, f: &mut Frame, cx: &Ctx) {
@@ -2177,8 +2177,8 @@ impl Settings {
             y += i32::from(panel.h) + 12;
         }
         y += 4;
-        f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
     }
 
     /// The hue under the pen at `x`, asked for.

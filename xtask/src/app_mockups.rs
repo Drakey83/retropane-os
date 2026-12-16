@@ -1341,7 +1341,6 @@ pub fn mocks() -> Vec<Mock> {
                     // R663's switch back to the signed-off look; its own
                     // "after" mock-ups set it again.
                     rp_app::kit::set_plain(false);
-                    rp_app::kit::set_cue(0);
                     // (The look first too: what a program is lent while it
                     // is prepared, a map's colours, follows it.)
                     s.set_appearance(look);
@@ -1438,31 +1437,16 @@ fn base() -> Vec<Mock> {
 }
 
 /// R809 (the owner, kit os-0038: "application card has things running off
-/// the bottom of the page"): the ring's pages as they are, for the cue's
-/// mock-ups beside them.
+/// the bottom of the page"): the ring's pages with the cue he picked.
 fn r809_mocks() -> Vec<Mock> {
     let mut all = Vec::new();
-    let cues = [
-        (0u8, "now", "as kit os-0038 shows it"),
-        (1, "a", "A: whole rows, a chevron where more is"),
-        (2, "b", "B: whole rows, the next section named on a key"),
-        (
-            3,
-            "c",
-            "C: whole rows, a thin rail at the edge with the place",
-        ),
-    ];
     let pages = [(1u8, "apps"), (2, "music"), (5, "agenda"), (6, "system")];
-    for ((page, key), (cue, tag, what)) in pages
-        .into_iter()
-        .flat_map(|p| cues.into_iter().map(move |c| (p, c)))
-    {
+    for (page, key) in pages {
         all.push(Mock {
-            name: Box::leak(format!("r809-{key}-{tag}").into_boxed_str()),
-            what,
+            name: Box::leak(format!("r809-{key}").into_boxed_str()),
+            what: "the more-below cue as built (the owner's pick B)",
             prepare: Box::new(move |s| {
                 rp_app::kit::set_plain(true);
-                rp_app::kit::set_cue(cue);
                 let mut p = rp_app_home::Pages::opened(
                     rp_app::system::System::DEFAULT,
                     rp_app::INTENT_PAGE + page,

@@ -419,46 +419,13 @@ impl Pages {
             sum.get(),
             TINTS[usize::from(self.page())],
         );
-        if kit::cue() > 0 {
-            return self.cued_page(f, cx);
-        }
         self.s.spots.clear();
         let outer = self.s.list.window(f, VIEW);
         let top = i32::from(VIEW.y) - self.s.list.offset();
         self.s.tall = self.draw_page(f, cx, top);
-        f.push(Cmd::Clip { r: outer });
         self.s.list.fit(self.s.tall, VIEW.h);
+        self.s.list.close(f, cx, VIEW, outer);
         self.s.focus_ring(f);
-        self.draw_dots(f, cx);
-    }
-
-    /// R809's mock-ups (PC only, [`kit::cue`]): the page at rest ends on a
-    /// whole row, with the cue under it.
-    fn cued_page(&mut self, f: &mut Frame, cx: &Ctx) {
-        let view = rp_app::scroll::whole_tiles(VIEW);
-        let from = self.s.list.offset().max(0) as u16;
-        let top = i32::from(VIEW.y) - i32::from(from);
-        // drawn once aside, for its rows and headings
-        kit::forget_sections();
-        self.s.spots.clear();
-        self.s.tall = self.draw_page(&mut Frame::new(), cx, top);
-        self.s.list.fit(self.s.tall, VIEW.h);
-        let spots = &self.s.spots;
-        let to = if from + view.h >= self.s.tall {
-            from + view.h
-        } else {
-            kit::whole_rows(from, from + view.h, &mut |each| {
-                spots.rects().for_each(each)
-            })
-        };
-        let shown = Rect::new(VIEW.x, VIEW.y, VIEW.w, to - from);
-        let outer = f.clip_now();
-        self.s.spots.clear();
-        f.push(Cmd::Clip { r: shown });
-        self.s.tall = self.draw_page(f, cx, top);
-        f.push(Cmd::Clip { r: outer });
-        self.s.focus_ring(f);
-        kit::draw_cue(f, cx, shown, (from, to, self.s.tall));
         self.draw_dots(f, cx);
     }
 
@@ -745,7 +712,6 @@ impl Pages {
 
     /// A section's name in content row `y` (on screen at `top + y`).
     fn section(f: &mut Frame, cx: &Ctx, top: i32, y: u16, s: &[u8]) {
-        kit::note_section(y, s);
         if let Ok(sy) = u16::try_from(top + i32::from(y)) {
             kit::section_on_wall(f, cx, sy, s, DIM);
         }

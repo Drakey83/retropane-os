@@ -132,6 +132,8 @@ fn tap<P: Spots + ?Sized>(p: &mut P, x: u16, y: u16) -> Reply {
 trait Spots {
     type H: Copy + core::fmt::Debug;
     fn spot_of(&self, h: Self::H) -> Option<Rect>;
+    /// Under the list's last whole row: not shown (R809).
+    fn under(&self, y: u16) -> bool;
     fn ev(&mut self, e: Event, cx: &Ctx) -> Reply;
     fn drw(&mut self, f: &mut Frame, cx: &Ctx);
 }
@@ -142,6 +144,9 @@ macro_rules! spots {
             type H = $h;
             fn spot_of(&self, h: $h) -> Option<Rect> {
                 self.spot(h)
+            }
+            fn under(&self, y: u16) -> bool {
+                self.s.list.under(y)
             }
             fn ev(&mut self, e: Event, cx: &Ctx) -> Reply {
                 self.event(e, cx)
@@ -160,6 +165,9 @@ impl<T: Spots + ?Sized> Spots for Box<T> {
     fn spot_of(&self, h: T::H) -> Option<Rect> {
         (**self).spot_of(h)
     }
+    fn under(&self, y: u16) -> bool {
+        (**self).under(y)
+    }
     fn ev(&mut self, e: Event, cx: &Ctx) -> Reply {
         (**self).ev(e, cx)
     }
@@ -172,8 +180,15 @@ fn tap_on<P: Spots + ?Sized>(p: &mut P, h: P::H) -> Reply {
     // Below the screen: the list dragged up, as a user does.
     for _ in 0..6 {
         draw(p);
-        if p.spot_of(h).is_some() {
+        if p.spot_of(h).is_some_and(|r| !p.under(r.y + r.h / 2)) {
             break;
+        }
+        if p.spot_of(h).is_some() {
+            // just under the cue: a small slow drag
+            p.ev(Event::PenDown { x: 240, y: 400 }, &ctx(0));
+            p.ev(Event::PenMove { x: 240, y: 320 }, &ctx(300));
+            p.ev(Event::PenUp { x: 240, y: 320 }, &ctx(600));
+            continue;
         }
         p.ev(Event::PenDown { x: 240, y: 500 }, &ctx(0));
         p.ev(Event::PenMove { x: 240, y: 400 }, &ctx(30));

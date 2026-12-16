@@ -815,7 +815,8 @@ impl<H: Host> View<'_, H> {
             (None, Tab::Artists) => self.artists_page(f, cx, top),
             (None, Tab::Genres) => self.genres_page(f, cx, top),
         };
-        f.push(Cmd::Clip { r: outer });
+        self.s.list.fit(tall, VIEW.h);
+        self.s.list.close(f, cx, VIEW, outer);
         // the letters only over the whole list (a search's matches are few)
         if tab == Tab::Songs && self.m.detail.is_none() && self.m.query_n == 0 {
             self.letter_rail(f, cx);
@@ -2586,6 +2587,11 @@ impl<H: Host> View<'_, H> {
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick
                 if on_settings =>
             {
+                // the stylus takes over from the D-pad: its row, kept in view
+                // at each draw, had pulled the page back under a drag
+                if matches!(e, Event::PenDown { .. }) {
+                    self.m.mfocus = None;
+                }
                 match rp_app::menu::settings_scroll(&mut self.m.mscroll, e, cx.ms) {
                     Some(Some(p)) => Some(p),
                     Some(None) if self.m.mscroll.moving() => return Reply::Animate,

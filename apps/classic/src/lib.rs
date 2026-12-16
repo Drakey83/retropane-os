@@ -1935,8 +1935,8 @@ impl Home for Classic {
             }
         }
         self.icons_draw(f, cx, top);
-        f.push(Cmd::Clip { r: outer });
         self.list.fit(self.content_h(), VIEW.h);
+        self.list.close(f, cx, VIEW, outer);
         // The D-pad's ring (never under a menu: its rows glow instead).
         if self.menu == Menu::None && self.moving.is_none() {
             ring(f, self.fsel.and_then(|h| self.hits.find(h)));
@@ -2143,8 +2143,8 @@ impl Home for Classic {
                     }
                 }
             }
-            f.push(Cmd::Clip { r: outer });
             self.slist.fit(height, view.h);
+            self.slist.close(f, cx, view, outer);
         }
         ring(f, self.sfsel.and_then(|h| self.shits.find(h)));
         if off > 0 {
