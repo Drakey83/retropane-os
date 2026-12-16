@@ -2231,6 +2231,10 @@ impl Program for Tasks {
         }
     }
 
+    fn quick(&self) -> bool {
+        self.rows_scroll.moving() && self.ticking.is_none()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         // A repeat waiting for its typed phrase (the sheet's Typed...) is
         // dropped once the keyboard is put away without it: the next line

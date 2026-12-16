@@ -103,7 +103,7 @@ pub struct Io {
     n_zones: usize,
     zone_k: [u16; ZONE_ROWS],
     zone_total: usize,
-    zone_scroll: rp_app::scroll::List,
+    pub(crate) zone_scroll: rp_app::scroll::List,
     /// The device's zone (chosen, else guessed) as the views use it.
     pub device: Option<Zone>,
     pub guessed: bool,

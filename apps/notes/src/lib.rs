@@ -3516,6 +3516,10 @@ impl Program for Notes {
         }
     }
 
+    fn quick(&self) -> bool {
+        self.home_scroll.moving() || self.files_scroll.moving()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if self.page.is_some() {
             return self.settings_event(e, cx);

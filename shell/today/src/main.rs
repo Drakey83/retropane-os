@@ -5222,10 +5222,11 @@ mod image {
                     .as_ref()
                     .is_some_and(|m| m.song.is_some() && !m.paused)
             });
-            // (R813) the meters' levels, 30 a second, for the app to draw
+            // (R813) the meters' levels, for the app to draw: fresh for
+            // each of its frames (R801)
             if !music_on {
                 shell.set_levels(None);
-            } else if (now_ms as u32).wrapping_sub(ls.levels_at) >= 33 {
+            } else if (now_ms as u32).wrapping_sub(ls.levels_at) >= 16 {
                 ls.levels_at = now_ms as u32;
                 let m = sound::with(|p| p.music.as_ref().map(|m| m.player.meters()));
                 shell.set_levels(

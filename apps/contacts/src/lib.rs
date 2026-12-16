@@ -2555,6 +2555,10 @@ impl Program for Contacts {
         }
     }
 
+    fn quick(&self) -> bool {
+        self.rows_scroll.moving() || self.card_scroll.moving() || self.form_scroll.moving()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         // The stylus takes over from the D-pad (the centre key's tap is
         // a lift only).

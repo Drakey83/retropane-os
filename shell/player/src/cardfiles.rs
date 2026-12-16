@@ -2061,11 +2061,49 @@ fn kept_cover<D: BlockDevice>(
 #[optimize(size)]
 #[inline(never)]
 pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, &'static str> {
+    let mut s = song_words(&mut *card, start, n)?;
+    find_cover(card, start, &mut s)?;
+    Ok(s)
+}
+
+/// [`song`]'s first half: the file and its words, no cover looked for yet.
+///
+/// # Errors
+/// The card not readable, or no such song.
+#[optimize(size)]
+#[inline(never)]
+pub fn song_words<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    n: usize,
+) -> Result<Song, &'static str> {
     let file = open(&mut *card, start, b"mus", n)?;
     let tags = tags_of(file.size, &mut |at, out| {
         part(&mut *card, start, &file, at, out).unwrap_or(0)
     });
-    let key = cover_key(&tags, &file);
+    Ok(Song {
+        file,
+        key: cover_key(&tags, &file),
+        tags,
+        pic: None,
+    })
+}
+
+/// [`song`]'s second half: where its cover lies, in its own file, kept for
+/// its album or beside it.
+///
+/// # Errors
+/// The card not readable.
+#[optimize(size)]
+#[inline(never)]
+pub fn find_cover<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    song: &mut Song,
+) -> Result<(), &'static str> {
+    let Song {
+        file, tags, key, ..
+    } = *song;
     let mut pic = tags.cover.map(|c| Pic {
         file,
         at: c.at,
@@ -2128,12 +2166,8 @@ pub fn song<D: BlockDevice>(card: &mut D, start: u32, n: usize) -> Result<Song, 
     if pic.is_none() {
         pic = folder_pic(&mut *card, start, &file)?;
     }
-    Ok(Song {
-        file,
-        tags,
-        key,
-        pic,
-    })
+    song.pic = pic;
+    Ok(())
 }
 
 /// The picture beside an album folder's songs (R749: [`FOLDER_PICS`], in

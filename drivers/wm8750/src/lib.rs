@@ -138,11 +138,21 @@ impl<I: I2cBus> Wm8750<I> {
 
     /// As [`Self::init`], at `rate` (the I2S side must run at the same rate).
     pub fn init_at(
-        mut i2c: I,
+        i2c: I,
         level: u32,
         rate: SampleRate,
         wait_us: &mut dyn FnMut(u32),
     ) -> Result<Self, (I2cError, I)> {
+        let codec = Self::start_at(i2c, level, rate)?;
+        // VMID charged on the fast divider, then the playback one.
+        wait_us(VMID_CHARGE_US);
+        codec.charged()
+    }
+
+    /// [`Self::init_at`]'s first half, for a caller with other work to do
+    /// while VMID charges: set up, the fast divider charging. Complete only
+    /// after [`Self::charged`], [`VMID_CHARGE_US`] later.
+    pub fn start_at(mut i2c: I, level: u32, rate: SampleRate) -> Result<Self, (I2cError, I)> {
         // Found by its first set-up write, the reset (as Windows Mobile
         // starts; the X51v's controller can't do address-only transfers:
         // docs/hw/audio.md).
@@ -187,11 +197,15 @@ impl<I: I2cBus> Wm8750<I> {
         if let Err(e) = codec.set_level(level) {
             return Err((e, codec.i2c));
         }
-        // VMID charged on the fast divider, then the playback one.
-        wait_us(VMID_CHARGE_US);
-        match codec.set(reg::PWR1, PWR1_PLAYBACK) {
-            Ok(()) => Ok(codec),
-            Err(e) => Err((e, codec.i2c)),
+        Ok(codec)
+    }
+
+    /// VMID has charged ([`Self::start_at`], [`VMID_CHARGE_US`] ago): onto
+    /// the playback divider.
+    pub fn charged(mut self) -> Result<Self, (I2cError, I)> {
+        match self.set(reg::PWR1, PWR1_PLAYBACK) {
+            Ok(()) => Ok(self),
+            Err(e) => Err((e, self.i2c)),
         }
     }
 

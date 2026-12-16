@@ -3301,6 +3301,10 @@ impl Program for Settings {
         self.next_thumb();
     }
 
+    fn quick(&self) -> bool {
+        self.list.moving()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         let r = self.answer(e, cx);
         // A style tile still to make: another frame (one tile a frame).

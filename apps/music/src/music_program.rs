@@ -177,6 +177,10 @@ impl Program for MusicApp {
         self.s.focus_ring(f);
     }
 
+    fn quick(&self) -> bool {
+        self.lib.quick()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
         let mut v = self.view();

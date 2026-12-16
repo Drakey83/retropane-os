@@ -5259,6 +5259,50 @@ impl rp_app::Program for Mover {
     }
 }
 
+/// A program in motion without end: by the clock (`quick`), or by its ticks.
+struct Roller {
+    quick: bool,
+    ticks: &'static core::sync::atomic::AtomicU32,
+}
+
+impl rp_app::Program for Roller {
+    fn title(&self) -> &'static str {
+        "Roller"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn quick(&self) -> bool {
+        self.quick
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.ticks
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        rp_app::Reply::Animate
+    }
+}
+
+/// R801: what moves by the clock is stepped every 16 ms (a flick and the
+/// hero ran at 33 fps at best); what counts its ticks keeps its 30.
+#[test]
+fn motion_by_the_clock_steps_a_frame_of_the_screen() {
+    for (quick, steps) in [(true, 55..=63), (false, 30..=34)] {
+        let ticks = Box::leak(Box::new(core::sync::atomic::AtomicU32::new(0)));
+        let mut s = shell(true);
+        s.open_program(Box::leak(Box::new(Roller { quick, ticks })));
+        drawn(&mut s);
+        let _ = s.tick(10_000);
+        let _ = s.input(Input::Key(Key::Enter));
+        ticks.store(0, core::sync::atomic::Ordering::Relaxed);
+        for t in 1..=1_000u32 {
+            let _ = s.tick(10_000 + t);
+        }
+        let n = ticks.load(core::sync::atomic::Ordering::Relaxed);
+        assert!(steps.contains(&n), "quick {quick}: {n} steps in a second");
+    }
+}
+
 /// Motion a card answer starts gets its steps, as an event's does (the
 /// Music deck's record stayed in its sleeve: the answer's Animate was
 /// taken for a plain redraw, 2026-12-12).
@@ -7206,7 +7250,7 @@ fn the_os_keeps_the_volume_whoever_set_it() {
     s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
     s.pim().unwrap().load_start(None);
     {
-        let mut p = s.pim().unwrap();
+        let p = s.pim().unwrap();
         use rp_pim::store::{Kind, tag};
         let mut name = [0u8; 32];
         let n = rp_app::menu::settings_name(b"Music volume", &mut name);

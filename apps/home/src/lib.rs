@@ -1619,6 +1619,10 @@ impl Program for Pages {
         self.ring_page(f, cx);
     }
 
+    fn quick(&self) -> bool {
+        self.lib.quick()
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.view().keep_stations(cx);
         self.ms = cx.ms;

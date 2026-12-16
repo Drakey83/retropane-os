@@ -208,8 +208,8 @@ fn tick_before(
         _ if !sheet || hs => None,
         None => Some((now, false)),
         Some((at, false)) if now.wrapping_sub(at) >= 100 => {
-            let _ = a.wake();
-            Some((at, true))
+            // (a step a pass, until it is up or refused)
+            Some((at, !matches!(a.up_step(), Ok(None))))
         }
         // kept awake while the sheet is down
         Some((at, true)) => {
@@ -372,15 +372,18 @@ pub(super) fn song_of<'m>(
     if info.as_ref().is_none_or(|(have, _)| *have != k) {
         rp_hal_x51v::cardsink::settle_sd();
         let t0 = rt::ticks();
-        let song = rp_today::cardfiles::song(&mut *card, at, n)?;
+        let mut song = rp_today::cardfiles::song_words(&mut *card, at, n)?;
+        let t1 = rt::ticks();
+        rp_today::cardfiles::find_cover(&mut *card, at, &mut song)?;
         let _ = writeln!(
             RunLog,
-            "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us",
+            "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us, its cover in {}",
             song.tags.title.get().len(),
             song.tags.artist.get().len(),
             song.tags.album.get().len(),
             song.cover().map_or(0, |c| c.0),
-            rt::ticks().wrapping_sub(t0) / 13 * 4
+            t1.wrapping_sub(t0) / 13 * 4,
+            rt::ticks().wrapping_sub(t1) / 13 * 4
         );
         *info = Some((k, song));
     }
@@ -1717,9 +1720,15 @@ pub(super) fn music_speaker_in(
     match m.spk {
         None => {
             let _ = a.set_level(out_level(m.volume));
-            if a.up().is_err() {
-                m.stop("stopped: the speaker didn't come up");
-                return;
+            // (R801) a step a pass: the loop draws the record out of its
+            // sleeve meanwhile
+            match a.up_step() {
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(_) => {
+                    m.stop("stopped: the speaker didn't come up");
+                    return;
+                }
             }
             let speaker = a.output() == Some(rp_audio::Output::Speaker);
             m.spk_speaker = speaker;

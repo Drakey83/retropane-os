@@ -4125,6 +4125,13 @@ impl Program for Calendar {
         }
     }
 
+    fn quick(&self) -> bool {
+        self.motion.is_none()
+            && (self.agenda_scroll.moving()
+                || self.cal_scroll.moving()
+                || self.io.zone_scroll.moving())
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if TABS.contains(&self.view) && self.motion.is_none() && self.pad.is_none() {
             match self.menu.event(e) {

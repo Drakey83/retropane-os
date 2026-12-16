@@ -4625,6 +4625,14 @@ impl Shell {
         }
     }
 
+    /// How long until the open program's motion steps again (ms): a frame of
+    /// the screen where it moves by the clock ([`rp_app::Program::quick`]),
+    /// else 30, the tick its counts are in.
+    fn program_step(&self) -> u32 {
+        let quick = self.program.borrow().as_ref().is_some_and(|p| p.quick());
+        if quick { 16 } else { 30 }
+    }
+
     /// The answer to the open program's network question.
     pub(crate) fn program_net(&mut self, ok: bool, body: &[u8]) {
         let reply = self.program_net_reply(ok, body);
@@ -4632,7 +4640,7 @@ impl Shell {
             // Motion an answer started (the Music deck's record out of its
             // sleeve as a song begins): its next step a frame later, as
             // for an event's (`program_event`).
-            self.prog_anim = Some(self.now.wrapping_add(30));
+            self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
         }
         if reply != rp_app::Reply::Nothing {
             self.dirty(Rect::new(0, 0, W, H));
@@ -4894,8 +4902,8 @@ impl Shell {
                 Action::Redraw
             }
             rp_app::Reply::Animate => {
-                // The next step about a frame later (the 33 ms rule).
-                self.prog_anim = Some(self.now.wrapping_add(30));
+                // The next step about a frame later.
+                self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
                 self.restate();
                 Action::Redraw
             }

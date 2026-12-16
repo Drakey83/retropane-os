@@ -1032,6 +1032,12 @@ impl Media {
         self.here == MUSIC && self.m.deck_ready() && self.deck_unsettled()
     }
 
+    /// Whether what moves here moves by the clock (a flicked list, the
+    /// deck): stepped as often as the screen shows ([`rp_app::Program::quick`]).
+    pub fn quick(&self) -> bool {
+        self.m.mscroll.moving() || self.deck_wants()
+    }
+
     /// The deck's motion brought to `ms`: the record eased out of its
     /// sleeve as a song plays and back in when none does; whether it still
     /// moves (sliding, or turning while a song plays). By the clock, a step

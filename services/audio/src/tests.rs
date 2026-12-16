@@ -541,3 +541,86 @@ fn our_own_sleep_is_not_a_jack_change() {
     assert!(p.jack_was_dirty);
     assert_eq!(p.output, Output::Speaker);
 }
+
+/// R801: brought up a step at a time, audio comes up as [`Audio::up`] brings
+/// it, the caller never held past 2 ms.
+#[test]
+fn stepped_up_is_the_same_and_holds_nobody() {
+    for plugged in [false, true] {
+        let (w, v) = (world(plugged), world(plugged));
+        let (mut a, mut b) = (audio(&w), audio(&v));
+        let whole = a.up().unwrap();
+        let mut steps = 0;
+        let stepped = loop {
+            let t = v.borrow().us;
+            let r = b.up_step().unwrap();
+            assert!(v.borrow().us - t <= 2_000, "held");
+            if let Some(p) = r {
+                break p;
+            }
+            assert!(!b.is_up() && !b.is_asleep());
+            assert!(!b.idle(), "never put to sleep on its way up");
+            v.borrow_mut().us += 4_000;
+            steps += 1;
+        };
+        assert_eq!(whole, stepped);
+        assert_eq!(w.borrow().ev, v.borrow().ev);
+        assert!(steps > 10);
+    }
+}
+
+/// The restart guard is waited out between steps too.
+#[test]
+fn a_step_inside_the_guard_switches_nothing_on() {
+    let w = world(false);
+    let mut a = audio(&w);
+    a.up().unwrap();
+    a.down().unwrap();
+    let n = w.borrow().ev.len();
+    assert_eq!(a.up_step(), Ok(None));
+    assert_eq!(w.borrow().ev.len(), n);
+    w.borrow_mut().us += u64::from(RESTART_GUARD_MS) * 1_000;
+    assert_eq!(a.up_step(), Ok(None));
+    assert!(w.borrow().link_on);
+    assert!(a.up().is_ok(), "finished by the call that waits");
+}
+
+/// Taken down half way up, at either wait, nothing is left on.
+#[test]
+fn down_half_way_up_leaves_nothing_on() {
+    for wait in [0, 80_000] {
+        let w = world(false);
+        let mut a = audio(&w);
+        assert_eq!(a.up_step(), Ok(None));
+        if wait > 0 {
+            w.borrow_mut().us += wait;
+            assert_eq!(a.up_step(), Ok(None));
+            assert!(w.borrow().ev.contains(&Ev::Amp(true)));
+        }
+        a.down().unwrap();
+        let x = w.borrow();
+        assert!(!x.powered && !x.link_on);
+        let amp = x.ev.iter().rev().find(|e| matches!(e, Ev::Amp(_)));
+        assert_ne!(amp, Some(&Ev::Amp(true)));
+    }
+}
+
+/// Headphones put in while the speaker's amplifier comes on: audio follows
+/// them once it is up.
+#[test]
+fn a_jack_edge_on_the_way_up_is_followed() {
+    let w = world(false);
+    let mut a = audio(&w);
+    assert_eq!(a.up_step(), Ok(None));
+    w.borrow_mut().us += 80_000;
+    assert_eq!(a.up_step(), Ok(None));
+    {
+        let mut x = w.borrow_mut();
+        (x.plugged, x.edge) = (true, true);
+    }
+    assert_eq!(a.poll_jack(), None);
+    let p = a.up().unwrap();
+    assert_eq!((p.output, p.jack_was_dirty), (Output::Speaker, false));
+    w.borrow_mut().us += u64::from(JACK_DEBOUNCE_MS) * 1_000;
+    assert_eq!(a.poll_jack(), Some(Output::Headphones));
+}
