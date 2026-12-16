@@ -19,12 +19,21 @@
 //! it) wakes the thread; only while the loop is busy does it look at the
 //! pen line every 5 ms (one register read).
 //!
+//! A reading costs the loop little (R813, 2026-12-15): the panel takes
+//! 0.5-0.8 ms a channel to settle, and Dell's driver, Windows Mobile's and
+//! ours clocked conversions through it with the processor waiting, 2 ms of
+//! every 5 while a finger dragged a list. Here the thread turns a channel
+//! on, lets the loop draw until it has settled, and averages it: 28
+//! conversions in place of 105, the settling and the average the same
+//! ([`rp_drv_tsc2046::Spread`], which checks each reading and goes back to
+//! the whole way if the panel ever disagrees).
+//!
 //! The touch controller is shared with the battery gauge (its auxiliary
 //! inputs) under one lock, and its two pins are the thread's own
 //! ([`rp_drv_pxa_gpio::OwnPin`]: single register accesses, never racing
 //! the loop's GPIO owner).
 
-use rp_drv_tsc2046::{RawTouch, Trace};
+use rp_drv_tsc2046::{RawTouch, Settle, Spread, Step, Trace};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_image::crash;
 use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
@@ -80,6 +89,16 @@ static STATE: rt::Global<(bool, bool, bool, bool)> = rt::Global::new((false, fal
 /// full), the most held at once.
 static STATS: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
 
+/// A reading under way (the chip's pen line is off until it ends), and how
+/// many times another user had the controller.
+static SHARED: rt::Global<(bool, u32)> = rt::Global::new((false, 0));
+
+/// A replay's sample asked for: a reading's work with the pen up.
+static WORK: rt::Global<bool> = rt::Global::new(false);
+
+/// The thread's readings so far, for the run log.
+static SPREAD: rt::Global<Spread> = rt::Global::new(Spread::NEW);
+
 /// `f` with the controller (waiting for the thread's sample in progress).
 pub(super) fn with<R>(f: impl FnOnce(&mut Touch) -> R) -> R {
     match TOUCH.with(f) {
@@ -91,25 +110,56 @@ pub(super) fn with<R>(f: impl FnOnce(&mut Touch) -> R) -> R {
 /// Whether the pen line reads down (one register read under the lock).
 #[inline(never)]
 pub(super) fn line_down() -> bool {
-    with(Touch::pen_down)
+    // (a reading begins only with the pen down, and ends within 3 ms)
+    with(|t| SHARED.with(|s| s.0) || t.pen_down())
 }
 
 /// A sample now (the loop's own, without a thread).
 #[inline(never)]
 pub(super) fn sample() -> Option<(RawTouch, Trace)> {
-    with(Touch::sample_traced)
+    other(Touch::sample_traced)
+}
+
+/// `f` with the controller, a reading under way begun again after it.
+fn other<R>(f: impl FnOnce(&mut Touch) -> R) -> R {
+    with(|t| {
+        SHARED.with(|s| s.1 = s.1.wrapping_add(1));
+        f(t)
+    })
+}
+
+/// A replay's sample: a reading's work, by the thread as a real one's is,
+/// or here without a thread.
+#[inline(never)]
+pub(super) fn work() {
+    match EVENTS.with(|e| *e) {
+        Some((wake, _)) => {
+            WORK.with(|w| *w = true);
+            wake.set();
+        }
+        None => {
+            let _ = convert();
+        }
+    }
+}
+
+/// The thread's readings: spread, not settled, the spread way off, and
+/// how far the first ones were from a whole reading on X and Y.
+#[must_use]
+pub(super) fn spread_counts() -> (u32, u32, bool, u32, (u16, u16)) {
+    SPREAD.with(|s| (s.made, s.unsettled, s.off, s.checked, s.apart))
 }
 
 /// A conversion whatever the pen (the replay's real work).
 #[inline(never)]
-pub(super) fn convert() -> (RawTouch, Trace) {
-    with(Touch::convert_traced)
+fn convert() -> (RawTouch, Trace) {
+    other(Touch::convert_traced)
 }
 
 /// The controller's command `cmd` (the battery gauge's inputs).
 #[inline(never)]
 pub(super) fn raw(cmd: u8) -> u16 {
-    with(|t| t.raw(cmd))
+    other(|t| t.raw(cmd))
 }
 
 /// The controller `t` put in, then the thread started on `stack` (one
@@ -224,6 +274,54 @@ fn push(s: Sample) {
     });
 }
 
+/// One reading from `at`, the loop running while each channel settles;
+/// `None`: given up for a park.
+fn reading(s: &mut Spread, wake: ShellEvent, at: u32) -> Option<Option<(RawTouch, Trace)>> {
+    let mut seen = None;
+    let mut again = 0;
+    let got = loop {
+        let us = u64::from(rt::ticks().wrapping_sub(at)) * 4 / 13;
+        let parking = STATE.with(|s| s.2);
+        let step = with(|t| {
+            let others = SHARED.with(|u| u.1);
+            if parking || seen.is_some_and(|n| n != others) {
+                t.spread_end(s);
+                again += 1;
+            }
+            seen = Some(others);
+            let step = if parking {
+                None
+            } else if again > 2 {
+                Some(Step::Read(t.sample()))
+            } else {
+                Some(t.spread(s, us))
+            };
+            SHARED.with(|u| u.0 = s.under_way());
+            step
+        });
+        match step? {
+            Step::Read(r) => break r,
+            Step::Wait => {
+                let due = rt::ticks().wrapping_add((s.settles_us() * 13 / 4) as u32 + 1);
+                let _ = wake.wait(Some(due));
+            }
+        }
+    };
+    let at = |value| Settle {
+        value,
+        ..Settle::default()
+    };
+    Some(got.map(|r| {
+        (
+            r,
+            Trace {
+                x: at(r.x),
+                y: at(r.y),
+            },
+        )
+    }))
+}
+
 extern "C" fn thread(_: usize) -> ! {
     let Some((wake, resume)) = EVENTS.with(|e| *e) else {
         crash(format_args!("the pen's thread without its events"))
@@ -234,6 +332,9 @@ extern "C" fn thread(_: usize) -> ! {
     // (rp_today::pentrack: one empty sample was queued and the filter,
     // taking it for a dropout, never lifted: emu-happy-m9)
     let mut track = rp_today::pentrack::Track::new();
+    let mut spread = Spread::NEW;
+    let mut mimic = Spread::NEW;
+    mimic.mimic = true;
     loop {
         if STATE.with(|s| s.2) {
             STATE.with(|s| s.3 = true);
@@ -242,8 +343,15 @@ extern "C" fn thread(_: usize) -> ! {
             continue;
         }
         let at = rt::ticks();
+        if WORK.with(core::mem::take) {
+            let _ = reading(&mut mimic, wake, at);
+            continue;
+        }
         if track.touching() || line_down() {
-            let s = sample();
+            let Some(s) = reading(&mut spread, wake, at) else {
+                continue;
+            };
+            SPREAD.with(|n| *n = spread);
             // a press, every move, and the empty samples that end it
             if track.step(s.is_some()).queue {
                 push((s, at));

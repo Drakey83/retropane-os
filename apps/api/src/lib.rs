@@ -131,6 +131,11 @@ pub struct Ctx<'a> {
     /// The shell's milliseconds (wrapping): when an event came, for what
     /// moves by time (a list flung by the stylus, R414).
     pub ms: u32,
+    /// The song's eight level meters now, four bits each from the lowest
+    /// (the lowest note's in the lowest bits), while one plays (R813: asked
+    /// of the player each time, they cost a question a frame; asked once a
+    /// second, they moved once a second).
+    pub levels: Option<u32>,
 }
 
 /// One day of the forecast, in the units the user chose.

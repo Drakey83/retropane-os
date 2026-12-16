@@ -58,6 +58,7 @@ fn ctx(light: bool) -> Ctx<'static> {
         clip: Box::leak(Box::new(core::cell::RefCell::new(rp_app::Text::EMPTY))),
         pim: None,
         ms: 0,
+        levels: None,
     }
 }
 
@@ -251,6 +252,14 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
                 problems.push(format!(
                     "{name} ({look}): no tint for the shared background (F3)"
                 ));
+            }
+            // Music opens on Now Playing, which has the whole page (R805,
+            // the owner's pick N1: no band, so no title or three-dot key
+            // there): the band's rules are read on its Songs
+            if name == "Music" {
+                // (drawn once: its tabs are targets only then)
+                frame(p, &cx);
+                tap(p, &cx, rp_app::kit::foot_tab(5, 1));
             }
             let (texts, reach) = frame(p, &cx);
             let band = band_title(p, &cx);

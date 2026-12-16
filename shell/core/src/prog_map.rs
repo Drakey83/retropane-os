@@ -302,6 +302,7 @@ impl Shell {
             clip: &self.clip,
             pim: Some(&self.apps.store),
             ms: self.now,
+            levels: self.levels,
         }
     }
 

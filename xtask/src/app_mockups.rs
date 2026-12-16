@@ -657,7 +657,7 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
-fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
+pub(crate) fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
     // The radios as on the owner's X51v: an app opening hears them from the
@@ -1321,6 +1321,7 @@ pub(crate) fn mock_ctx() -> rp_app::Ctx<'static> {
         clip: Box::leak(Box::new(core::cell::RefCell::new(rp_app::Text::EMPTY))),
         pim: None,
         ms: 0,
+        levels: None,
     }
 }
 
@@ -3307,6 +3308,7 @@ mod every_list_glass {
             let mut failed = 0;
             let mut frames = 0;
             let mut first = std::string::String::new();
+            let (mut from, mut moved) = (None, false);
             for k in 1..=30u16 {
                 s.tick(2_000 + u32::from(k) * 16);
                 s.input(rp_shell::Input::PenMove {
@@ -3315,8 +3317,15 @@ mod every_list_glass {
                 });
                 let mut f = Box::new(Frame::new());
                 s.frame(&mut f);
-                let Some((win, _)) = f.moving() else { continue };
+                let Some((win, at)) = f.moving() else {
+                    continue;
+                };
                 let Some(area) = area_of(win) else { continue };
+                // (the press's own frame, before the list moves, is no drag's)
+                moved |= *from.get_or_insert(at) != at;
+                if !moved {
+                    continue;
+                }
                 frames += 1;
                 let mut out = [Piece::default(); LITS];
                 if lit_pieces(&f, area, &mut out).is_err() {
@@ -3327,10 +3336,10 @@ mod every_list_glass {
                 }
             }
             s.input(rp_shell::Input::PenUp { x: 240, y: 280 });
-            if frames > 0 {
+            if frames > 0 && moved {
                 seen += 1;
             }
-            if failed > 0 {
+            if failed > 0 && moved {
                 bad.push(std::format!(
                     "{}: {failed} of {frames} drag frames: {first}",
                     m.name
@@ -3855,4 +3864,215 @@ fn bt_rows(opened: bool) -> rp_app_wireless::Wireless {
         w.open_dev(0);
     }
     w
+}
+
+#[cfg(test)]
+mod row_cost {
+    use rp_app_music::music_app::Tab;
+    use rp_draw::Frame;
+
+    type Prepare = Box<dyn Fn(&mut rp_shell::Shell)>;
+
+    /// The lists a person drags: Music's five with a full library, and the
+    /// mock-ups' longest.
+    fn lists() -> Vec<(String, Prepare)> {
+        use std::fmt::Write as _;
+        let mut lib = String::new();
+        for i in 0..120 {
+            let _ = writeln!(
+                lib,
+                "{i}|Song title number {i}|Artist {}|Album {}|{}|214",
+                i % 30,
+                i % 40,
+                i % 12 + 1
+            );
+        }
+        let mut all: Vec<(String, Prepare)> = Vec::new();
+        for (name, tab) in [
+            ("songs", Tab::Songs),
+            ("albums", Tab::Albums),
+            ("artists", Tab::Artists),
+            ("genres", Tab::Genres),
+        ] {
+            let lib = lib.clone();
+            all.push((
+                name.into(),
+                Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_app(
+                        tab,
+                        lib.as_bytes(),
+                        b"P 0 61 214 1 1 1 220\nQ 0 0001020304050607\n",
+                    );
+                    super::open(s, p);
+                }),
+            ));
+        }
+        for m in super::mocks() {
+            let long = [
+                "settings", "contacts", "calendar", "tasks", "notes", "files",
+            ];
+            if m.name == "music-playlists-group"
+                || !m.name.ends_with("-dark") && long.iter().any(|l| m.name.starts_with(l))
+            {
+                all.push((m.name.into(), m.prepare));
+            }
+        }
+        all
+    }
+
+    /// A list dragged up 470 rows, 12 a frame: its last frame, and the
+    /// content rows the compose drew that it held already with other keys.
+    fn dragged(prepare: &Prepare) -> (Box<Frame>, u32, u32) {
+        let mut s = Box::new(rp_shell::Shell::new(
+            rp_today::shell_fonts(),
+            crate::emu::today_icons(),
+            true,
+        ));
+        prepare(&mut s);
+        for k in 0..30 {
+            s.tick(1_000 + k * 20);
+            s.frame(&mut Frame::new());
+        }
+        s.input(rp_shell::Input::PenDown { x: 240, y: 560 });
+        let mut held = std::collections::HashMap::<i32, (u16, u64)>::new();
+        let (mut new, mut again) = (0, 0);
+        let mut f = Box::new(Frame::new());
+        for k in 1..=40u16 {
+            s.tick(2_000 + u32::from(k) * 16);
+            s.input(rp_shell::Input::PenMove {
+                x: 240,
+                y: 560 - k * 12,
+            });
+            f = Box::new(Frame::new());
+            s.frame(&mut f);
+            let Some((win, off)) = f.moving() else {
+                continue;
+            };
+            let mut w = std::vec![0u32; 2 * usize::from(win.h)];
+            let _ = rp_draw::changes::content_keys(&f, off, &mut w);
+            for (i, q) in w.chunks(2).enumerate() {
+                let key = u64::from(q[1]) << 32 | u64::from(q[0]);
+                // (the frame the press or the drag's start changed the rows
+                // in is not the drag's)
+                match held.insert(off + i as i32, (k, key)) {
+                    Some((_, old)) if old == key => {}
+                    Some(_) if k > 4 => again += 1,
+                    None if k > 4 => new += 1,
+                    _ => {}
+                }
+            }
+        }
+        (f, new, again)
+    }
+
+    /// R813: a drag draws the rows that come in and no row twice (the 3D
+    /// compose keeps the rest). Music's Songs drew its whole window again
+    /// every frame, 16-22 fps on the X51v, once its long panel's top had
+    /// gone past the screen's.
+    #[test]
+    fn a_drag_draws_no_row_twice() {
+        let (mut seen, mut bad) = (0, Vec::new());
+        for (name, prepare) in lists() {
+            let (_, new, again) = dragged(&prepare);
+            seen += u32::from(new > 100);
+            // (one is the last row of a heading's box, under its letters:
+            // the page leaves the heading out a row before the box ends)
+            if again > 1 {
+                bad.push(format!("{name}: {new} rows new, {again} drawn again"));
+            }
+        }
+        assert!(seen >= 5, "only {seen} lists moved");
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// How many of a still list's rows the press and a drag's first moves
+    /// change, list by list.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_press_changes() {
+        for (name, prepare) in lists() {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            prepare(&mut s);
+            for k in 0..30 {
+                s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            let mut held = std::collections::HashMap::<i32, u64>::new();
+            let mut said = String::new();
+            for k in 0..=8u16 {
+                s.tick(2_000 + u32::from(k) * 16);
+                match k {
+                    0 => {}
+                    1 => {
+                        s.input(rp_shell::Input::PenDown { x: 240, y: 520 });
+                    }
+                    _ => {
+                        s.input(rp_shell::Input::PenMove {
+                            x: 240,
+                            y: 520 - (k - 1) * 10,
+                        });
+                    }
+                }
+                let mut f = Box::new(Frame::new());
+                s.frame(&mut f);
+                let Some((win, off)) = f.moving() else {
+                    said += " -";
+                    continue;
+                };
+                let mut w = std::vec![0u32; 2 * usize::from(win.h)];
+                let _ = rp_draw::changes::content_keys(&f, off, &mut w);
+                let mut cold = 0;
+                for (i, q) in w.chunks(2).enumerate() {
+                    let key = u64::from(q[1]) << 32 | u64::from(q[0]);
+                    cold += u32::from(held.insert(off + i as i32, key) != Some(key));
+                }
+                said += &format!(" {cold}/{}@{off}", win.h);
+            }
+            eprintln!("{name}:{said}");
+        }
+    }
+
+    /// What 16 new rows cost the CPU renderer on this PC, list by list.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_strip_costs() {
+        use rp_gfx::{
+            Rect,
+            layer::{Layer, PlaneFormat},
+            render::CpuRenderer,
+        };
+        for (name, prepare) in lists() {
+            let (f, new, again) = dragged(&prepare);
+            let Some((win, _)) = f.moving() else {
+                continue;
+            };
+            let mut buf = std::vec![0u32; 512 * 16];
+            let mut total = 0;
+            let n = u32::from(win.h) / 16;
+            for i in 0..n {
+                let y0 = u32::from(win.y) + i * 16;
+                total += (0..40)
+                    .map(|_| {
+                        let l = Layer::new(&mut buf, 512, 16, 512).unwrap().at_row(y0);
+                        let mut none: [u8; 0] = [];
+                        let mut cpu = CpuRenderer::new(l, &mut none, 0, PlaneFormat::Argb8888);
+                        let t = std::time::Instant::now();
+                        cpu.draw_moving(&f, Rect::new(0, y0, 512, 16));
+                        t.elapsed().as_nanos()
+                    })
+                    .min()
+                    .unwrap_or(0);
+            }
+            std::println!(
+                "{name}: {new} rows new, {again} again; {} cmds; a strip {} ns",
+                f.cmds().count(),
+                total / u128::from(n.max(1))
+            );
+        }
+    }
 }

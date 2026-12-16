@@ -630,3 +630,35 @@ fn an_exact_allocation_takes_only_a_slot_of_its_size() {
     // a plain allocation still takes the next size up
     assert!(pics.alloc(12, 12).is_some());
 }
+
+/// R813: one long panel behind a list keeps its rows' keys as its top
+/// scrolls past the screen's, so no row is drawn again (Music's Songs drew
+/// its whole window every frame); a panel really taller, lower or of other
+/// art still changes them.
+#[test]
+fn a_long_panel_past_the_top_keeps_its_rows() {
+    let win = Rect::new(0, 100, 480, 200);
+    let keys = |offset: i32, top: i32, h: u16| {
+        let mut f = Frame::new();
+        f.push(Cmd::Moving { r: win, offset });
+        let y = 100 + top - offset;
+        let cut = (-y).max(0) as u16;
+        f.push(Cmd::Panel {
+            r: Rect::new(16, y.max(0) as u16, 400, h - cut),
+            art: &CUT_ART,
+            cut,
+            left: 0,
+        });
+        let mut w = [0u32; 400];
+        changes::content_keys(&f, offset, &mut w).expect("a list");
+        w
+    };
+    // content rows 40..200 of the window at 160, then 20, 40, 300 further
+    let a = keys(160, 10, 4_000);
+    for by in [20usize, 40, 150] {
+        let b = keys(160 + by as i32, 10, 4_000);
+        assert_eq!(a[2 * by..], b[..400 - 2 * by], "{by} rows on");
+    }
+    assert_ne!(keys(400, 10, 4_000), keys(400, 10, 4_001));
+    assert_ne!(keys(400, 10, 4_000), keys(400, 11, 4_000));
+}

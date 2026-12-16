@@ -126,8 +126,19 @@ impl Script {
             let _ = writeln!(self.text, "R {} {rx} {ry} {Z1}", self.at_ms);
             self.at_ms += SAMPLE_MS;
         }
+        self.ends_on(a, n + 5, "Program");
         let _ = writeln!(self.text, "R {} - - - - U", self.at_ms);
         self.taps += 1;
+    }
+
+    /// The screen a stroke the X51v's log names must end on (R800), beside
+    /// the recording: the model and the device on different screens is a
+    /// failed run, not a slow program.
+    fn ends_on(&mut self, a: (u16, u16), samples: u32, screen: &str) {
+        if samples >= STROKE_SAID {
+            let (rx, ry) = raw_for(&self.cal, a.0, a.1);
+            let _ = writeln!(self.text, "{STROKE} {samples} ({rx}, {ry}) {screen}");
+        }
     }
 
     /// A drag from `a` to `b` in `n` moving samples after `wait_ms`, the pen
@@ -152,7 +163,7 @@ impl Script {
             let _ = writeln!(self.text, "R {} {rx} {ry} {Z1}", self.at_ms);
             self.at_ms += SAMPLE_MS;
         }
-        let _ = writeln!(self.text, "R {} - - - - U", self.at_ms);
+        let lift = self.at_ms;
         self.taps += 1;
         let mut f = rp_draw::Frame::new();
         self.shell.frame(&mut f);
@@ -164,6 +175,11 @@ impl Script {
             self.shell.frame(&mut f);
             moved |= !f.dirty().is_empty();
         }
+        // (the screen as the pen lifts, before the shell acts on it: the
+        // device's line is written there)
+        let on = format!("{:?}", self.shell.screen());
+        self.ends_on(a, path.len() as u32, &on);
+        let _ = writeln!(self.text, "R {lift} - - - - U");
         self.shell.input(Input::PenUp { x: b.0, y: b.1 });
         self.shell.settle();
         moved
@@ -393,6 +409,27 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         s.record_drag(a, b, n, 1_500);
         said.push(format!("Music {how} (the device's program)"));
     }
+    // R813 (the owner, 2026-12-15: "I do like the hero and the animation
+    // though, as long as we can get it to not be choppy"): a song started
+    // on Now Playing and its record watched for ten seconds, then the Songs
+    // list dragged with the music on, then the song paused
+    let playing = rp_app::kit::foot_tab(rp_app_music::music_app::TABS.len(), 0);
+    let playing = (playing.x + playing.w / 2, playing.y + playing.h / 2);
+    let key = rp_app_music::music_app::play_key();
+    let key = (key.x + key.w / 2, key.y + key.h / 2);
+    s.record_drag(playing, playing, 0, 1_500);
+    s.record_drag(key, key, 0, 2_500);
+    s.record_drag((sx, sy), (sx, sy), 0, 10_000);
+    for (a, b, how) in [
+        ((240, 520), (240, 220), "up"),
+        ((240, 220), (240, 520), "down"),
+    ] {
+        s.record_drag(a, b, 60, 1_500);
+        said.push(format!("Music {how} with a song playing"));
+    }
+    s.record_drag(playing, playing, 0, 1_500);
+    s.record_drag(key, key, 0, 2_500);
+    said.push("Music's record watched for ten seconds, its song paused after".into());
     let back = s.shell.rect_of(Target::Back);
     s.record_drag(
         (back.x + back.w / 2, back.y + back.h / 2),
@@ -476,6 +513,13 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
+
+/// The fewest samples of a stroke the X51v's log names
+/// (`ls.replay_stroke.0 >= 40`).
+const STROKE_SAID: u32 = 40;
+/// The comment before such a stroke's lift: its samples, its first raw
+/// point and the screen it ends on.
+pub const STROKE: &str = "# stroke";
 
 /// Where the motion replay's recording is written.
 pub const MOTION_RECORDING: &str = "target/motion-taps.txt";

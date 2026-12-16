@@ -183,6 +183,11 @@ pub(super) fn leave_pass(
         );
         let _ = writeln!(
             RunLog,
+            "the pen's readings (R813): {:?} (spread, not settled, the spread way off, compared, the furthest apart on X and Y)",
+            pen::spread_counts()
+        );
+        let _ = writeln!(
+            RunLog,
             "worst draw: {draw_us_worst} us at {} ms on {:?} page {}{}",
             ls.draw_worst_at.0,
             ls.draw_worst_at.1,

@@ -66,6 +66,7 @@ fn ctx() -> Ctx<'static> {
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim: None,
         ms: 0,
+        levels: None,
     }
 }
 

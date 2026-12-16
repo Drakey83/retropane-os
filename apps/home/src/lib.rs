@@ -1615,7 +1615,6 @@ impl Program for Pages {
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
-        self.view().keep_volume(cx);
         self.view().keep_resume(cx);
         self.ring_page(f, cx);
     }
@@ -1632,7 +1631,7 @@ impl Program for Pages {
                     self.lib.ticked(cx.ms);
                 }
                 let r = self.pen(e, cx);
-                match (e, self.lib.deck_moves()) {
+                match (e, self.lib.deck_moves(cx.ms, cx.levels)) {
                     (Event::Tick, true) => Reply::Animate,
                     (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
                     _ => r,

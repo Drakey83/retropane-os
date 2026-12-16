@@ -273,6 +273,50 @@ fn os_0038(log: &str) -> Vec<Check> {
     out
 }
 
+/// R800: every long stroke of the motion replay ended on the screen the
+/// recording says, in the recording's order (os-0037-paging-27 and -28
+/// opened Contacts where the model had the carousel, and every step after
+/// was measured on another screen, unsaid). `None`: the log names no
+/// stroke, so it isn't a motion replay's.
+fn strokes(log: &str, taps: &str) -> Option<Check> {
+    let name = "the replay's strokes ended on the recording's screens (R800)";
+    // "... of 80 samples from raw (1238, 2007) in 438 ms, ended at 19198 ms on Weather (opening false)"
+    let seen: Vec<String> = log
+        .lines()
+        .filter_map(|l| {
+            let t = l.strip_prefix("replay: a stroke of ")?;
+            let (n, t) = t.split_once(" samples from raw ")?;
+            let (at, t) = t.split_once(" in ")?;
+            let on = t.split_once(" ms on ")?.1.split_once(" (opening ")?.0;
+            Some(format!("{n} {at} {on}"))
+        })
+        .collect();
+    let want: Vec<&str> = taps
+        .lines()
+        .filter_map(|l| l.strip_prefix(crate::lookcheck::STROKE))
+        .map(str::trim)
+        .collect();
+    if seen.is_empty() || want.is_empty() {
+        return None;
+    }
+    let wrong = (0..seen.len().max(want.len()))
+        .find(|&i| seen.get(i).map(String::as_str) != want.get(i).copied());
+    Some(match wrong {
+        None => check(name, true, format!("{} strokes", seen.len())),
+        Some(i) => check(
+            name,
+            false,
+            format!(
+                "stroke {} of {}: the recording has {:?}, the X51v {:?}",
+                i + 1,
+                want.len(),
+                want.get(i).unwrap_or(&"none"),
+                seen.get(i).map_or("none", String::as_str)
+            ),
+        ),
+    })
+}
+
 /// `cargo xtask smoke-grade <log>`: the checks printed, an error if any
 /// failed.
 ///
@@ -280,7 +324,11 @@ fn os_0038(log: &str) -> Vec<Check> {
 /// The log couldn't be read, or a check failed.
 pub fn run(path: &str) -> Result<(), String> {
     let log = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let checks = grade(&log);
+    let mut checks = grade(&log);
+    // (the recording the last motion run was built from)
+    if let Ok(taps) = std::fs::read_to_string(crate::lookcheck::MOTION_RECORDING) {
+        checks.extend(strokes(&log, &taps));
+    }
     for c in &checks {
         eprintln!(
             "    {} {}: {}",
@@ -302,7 +350,29 @@ pub fn run(path: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::grade;
+    use super::{grade, strokes};
+
+    #[test]
+    fn a_stroke_on_another_screen_fails_the_replay() {
+        let taps = "R 1 2 3 4\n# stroke 80 (1238, 2007) Weather\nR 5 - - - - U\n# stroke 125 (2650, 2001) Program\n";
+        let line = |n: u32, at: &str, on: &str| {
+            format!(
+                "replay: a stroke of {n} samples from raw {at} in 438 ms, ended at 19198 ms on {on} (opening false)\n"
+            )
+        };
+        let a = line(80, "(1238, 2007)", "Weather");
+        let b = line(125, "(2650, 2001)", "Program");
+        let pass = |log: &str| strokes(log, taps).map(|c| c.pass);
+        assert_eq!(pass(&format!("{a}{b}")), Some(true));
+        // another screen, a stroke missing, one too many, another order
+        let today = line(125, "(2650, 2001)", "Today");
+        assert_eq!(pass(&format!("{a}{today}")), Some(false));
+        assert_eq!(pass(&a), Some(false));
+        assert_eq!(pass(&format!("{a}{b}{b}")), Some(false));
+        assert_eq!(pass(&format!("{b}{a}")), Some(false));
+        // not a motion replay's log: nothing to check
+        assert_eq!(pass(GOOD), None);
+    }
 
     const GOOD: &str = "music: song 0 opened\nmusic: song 0 stopped by the sound test: 9 s played from 44100 Hz, 3424 blocks sent, 0 ms behind at most\nsound test: done at 12017 ms; the thread: 9 passes, 0 waits timed out, 3 set, early returns: 0 no player or DMA, 0 no speaker ring, 0 the song's state\n[card log closed: the run returned; 906 sector writes before this line, 0 refused, slowest 138236 us, 0 bytes dropped]\n";
 

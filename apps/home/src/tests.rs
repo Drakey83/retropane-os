@@ -82,6 +82,7 @@ fn ctx_full(
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim,
         ms,
+        levels: None,
     }
 }
 
@@ -1271,7 +1272,15 @@ fn the_tonearm_follows_the_song_and_never_leaves_the_deck() {
 /// when the song is held; the glass floor mirrors the record.
 #[test]
 fn the_deck_moves_with_the_sound() {
-    let cx = ctx_full(0, Some(pics()), None);
+    let store = pics();
+    let cx = ctx_full(0, Some(store), None);
+    let mut ms = 0;
+    let mut tick = |p: &mut Pages, gone: u32, levels: Option<u32>| {
+        ms += gone;
+        let mut cx = ctx_full(ms, Some(store), None);
+        cx.levels = levels;
+        p.event(Event::Tick, &cx);
+    };
     let mut p = music_playing(&cx, 0);
     p.card_ask();
     p.net_answer(true, b"\n\n\n0 - -\n", &cx);
@@ -1283,18 +1292,18 @@ fn the_deck_moves_with_the_sound() {
     // an older player's answer has none: silent bars, not an error
     assert_eq!(super::playing_of(b"P 0 30 100\n").unwrap().meters, [0; 8]);
     // a tick: bars up at once, the needle on its way down
-    p.event(Event::Tick, &cx);
+    tick(&mut p, 16, None);
     assert_eq!(p.lib.m.bars[0], 15 * 16);
     let peak = p.lib.m.peaks[0];
     for _ in 0..40 {
-        p.event(Event::Tick, &cx);
+        tick(&mut p, 16, None);
     }
     assert_eq!(p.lib.m.out, 100, "the record out");
     assert_eq!(p.lib.m.land, 100, "the needle down on it");
     // quiet now: the bar falls in steps, its cap slower behind it
     p.lib.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"P 0 31 101 00000000\n", &cx);
-    p.event(Event::Tick, &cx);
+    tick(&mut p, 16, None);
     assert!(
         p.lib.m.bars[0] < 15 * 16 && p.lib.m.bars[0] > 0,
         "falls, not drops"
@@ -1316,11 +1325,32 @@ fn the_deck_moves_with_the_sound() {
     p.lib.asking = Some(Ask::Player(Want::State));
     p.net_answer(true, b"H 0 31 101 00000000\n", &cx);
     for _ in 0..90 {
-        p.event(Event::Tick, &cx);
+        tick(&mut p, 16, None);
     }
     assert_eq!(p.lib.m.land, 0, "the needle lifted");
     assert_eq!(p.lib.m.bars, [0; 8]);
     assert_eq!(p.lib.m.peaks, [0; 8]);
+    // R813: by the clock. A frame 160 ms late moves the motion as far as
+    // ten on time, and a frame sooner than a step moves it nothing
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 31 101 00000000\n", &cx);
+    // (from rest it starts with one step, however long it rested)
+    tick(&mut p, 200, None);
+    assert!((1..=16).contains(&p.lib.m.land), "{}", p.lib.m.land);
+    let from = (p.lib.m.land, p.lib.m.bars);
+    tick(&mut p, 5, None);
+    assert_eq!((p.lib.m.land, p.lib.m.bars), from);
+    for _ in 0..10 {
+        tick(&mut p, 16, None);
+    }
+    let on_time = p.lib.m.land;
+    (p.lib.m.land, p.lib.m.bars) = from;
+    tick(&mut p, 160, None);
+    assert_eq!(p.lib.m.land, on_time);
+    assert!(on_time > 0);
+    // the levels the shell tells of move the meters with no question asked
+    tick(&mut p, 16, Some(0x1000_000f));
+    assert_eq!((p.lib.m.bars[0], p.lib.m.bars[7]), (15 * 16, 16));
 }
 
 /// R755 (the owner, kit os-0025: "the old version of the music player

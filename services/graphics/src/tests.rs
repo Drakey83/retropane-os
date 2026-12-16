@@ -2964,7 +2964,9 @@ mod moving {
             if y + 30 <= 102 || y >= 505 {
                 continue;
             }
-            let tint = if Some(k) == odd { 0x30 } else { 0 };
+            // (below 0: three rows from there, a picture's height)
+            let on = odd.is_some_and(|o| k == o || o < 0 && (-o..3 - o).contains(&k));
+            let tint = if on { 0x30 } else { 0 };
             match k % 4 {
                 0 => {
                     for j in 0..30 {
@@ -3204,6 +3206,142 @@ mod moving {
         drag_ahead(false);
     }
 
+    /// A frame's keys are made once while it stands, and again whenever its
+    /// commands change (cleared and built again at the same length, its
+    /// colours mapped), so a kept set never hides a changed row.
+    #[test]
+    fn a_frame_s_stamp_changes_with_its_commands() {
+        let mut f = Frame::new();
+        let fill = |color| Cmd::Fill {
+            r: Rect::new(0, 0, 8, 8),
+            color,
+        };
+        f.push(fill(BLUE));
+        assert_eq!(f.stamp(), None, "never cleared: never kept");
+        f.clear();
+        f.push(fill(BLUE));
+        let a = f.stamp();
+        assert!(a.is_some() && a == f.stamp());
+        f.push(fill(BLUE));
+        let b = f.stamp();
+        assert_ne!(a, b, "a push");
+        f.clear();
+        f.push(fill(WHITE));
+        f.push(fill(BLUE));
+        let c = f.stamp();
+        assert_ne!(b, c, "built again, as long");
+        f.map_colors(|c, _| !c);
+        assert_ne!(c, f.stamp(), "its colours mapped");
+
+        // Through the compose: a row recoloured where the list stands, in
+        // the same frame cleared, is drawn again.
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list(0, None);
+        f.clear();
+        let fill_in = |f: &mut Frame, color| {
+            f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+            f.set_floor_picture(true);
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: WIN, offset: 0 });
+            f.push(Cmd::Fill {
+                r: Rect::new(16, 200, 448, 32),
+                color,
+            });
+            f.push(Cmd::Clip {
+                r: rp_draw::NO_CLIP,
+            });
+        };
+        let mut rows = std::vec::Vec::new();
+        for color in [0xFF20_6040, 0xFF20_6040, 0xFFC0_2040] {
+            f.clear();
+            fill_in(&mut f, color);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown);
+            rows.push(r.g.compose_stats().unwrap().rows);
+        }
+        assert_eq!((rows[1] - rows[0], rows[2] - rows[1]), (0, 32));
+    }
+
+    /// R813: a page's list new to the ring goes by 2D while its rows are
+    /// drawn a few a call ([`Graphics::rows_warm`]), then the first frame of
+    /// a drag is composed with only the rows it scrolled in to draw, and
+    /// shows the very pixels of one composed cold (the 2D path's own frame may
+    /// round a blend by a step, as it always has beside the 3D core's). A list changed whole (a
+    /// tab, a jump) waits the same way.
+    #[test]
+    fn a_still_list_s_rows_are_drawn_before_a_finger_comes() {
+        let back = backdrop();
+        let (mut warm, mut cold) = (rig_moving(&back), rig_moving(&back));
+        let stats = |r: &Rig| r.g.compose_stats().unwrap();
+        let same = |a: &mut Rig, b: &mut Rig, what: &str| {
+            for y in 0..640 {
+                for x in 0..480 {
+                    assert_eq!(a.on_screen(x, y), b.on_screen(x, y), "{what} ({x}, {y})");
+                }
+            }
+        };
+        let warmed = |r: &mut Rig, f: &Frame| {
+            let rows = stats(r).rows;
+            let (mut calls, mut most) = (0, 0);
+            loop {
+                let at = stats(r).rows;
+                let more = r.g.rows_warm(f);
+                most = most.max(stats(r).rows - at);
+                calls += 1;
+                assert!(calls < 200, "never done");
+                if !more {
+                    break;
+                }
+            }
+            assert!(
+                most <= compose::STRIP_ROWS as u32 / 2,
+                "{most} rows in one call"
+            );
+            stats(r).rows - rows
+        };
+        // the page before any list: the program's passes have begun
+        assert!(!warm.g.rows_warm(&Frame::new()));
+        for (from, odd) in [(0, None), (900, Some(30))] {
+            let mut f = list(from, odd);
+            let frames = stats(&warm).frames;
+            assert_eq!(warm.frame_moving(&mut f), Step::Shown);
+            assert_eq!(stats(&warm).frames, frames, "composed cold");
+            assert_eq!(stats(&warm).why, Some(compose::Why::Cold));
+            assert_eq!(cold.frame_moving(&mut list(from, odd)), Step::Shown);
+            assert_eq!(warmed(&mut warm, &f), 400, "the area's rows");
+            assert_eq!(warmed(&mut warm, &f), 0, "once");
+            let (rows, frames) = (stats(&warm).rows, stats(&warm).frames);
+            assert_eq!(warm.frame_moving(&mut list(from + 12, odd)), Step::Shown);
+            assert_eq!(cold.frame_moving(&mut list(from + 12, odd)), Step::Shown);
+            assert_eq!(stats(&warm).frames, frames + 1, "{:?}", stats(&warm).why);
+            assert_eq!(stats(&warm).rows - rows, 12, "only what scrolled in");
+            same(&mut warm, &mut cold, "dragged");
+            // a row pressed where the list stands is the 3D core's still;
+            // a picture as tall as three rows moving in it is the 2D's
+            let frames = stats(&warm).frames;
+            let pressed = odd.map_or(Some(from / 34 + 3), |_| None);
+            assert_eq!(
+                warm.frame_moving(&mut list(from + 12, pressed)),
+                Step::Shown
+            );
+            assert_eq!(stats(&warm).frames, frames + 1, "{:?}", stats(&warm).why);
+            assert_eq!(
+                cold.frame_moving(&mut list(from + 12, pressed)),
+                Step::Shown
+            );
+            let picture = Some(-(from / 34 + 4));
+            assert_eq!(
+                warm.frame_moving(&mut list(from + 12, picture)),
+                Step::Shown
+            );
+            assert_eq!(stats(&warm).frames, frames + 1, "the CPU drew it");
+            assert_eq!(
+                cold.frame_moving(&mut list(from + 12, picture)),
+                Step::Shown
+            );
+        }
+    }
+
     /// The same with every render chasing the scan on the shown screen, as
     /// the X51v's drags run: the rows wait in the program's RAM and the
     /// 2700G's memory isn't written while the core reads it.
@@ -3439,6 +3577,69 @@ mod moving {
             bad.is_empty(),
             "frames unlike the 2D path's (n, offset, held, pixels): {bad:?}; {st:?}"
         );
+    }
+
+    /// R813: a list's window that grows as a drag starts (its large title
+    /// folding) copies only its new rows of the backdrop, and draws what
+    /// the 2D path does, wherever its top lies; back to its old size, none.
+    #[test]
+    fn a_window_that_grows_copies_only_its_new_backdrop_rows() {
+        let list = |win: Rect, offset: i32| {
+            let mut f = Frame::new();
+            f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+            f.set_floor_picture(true);
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: win, offset });
+            for k in 0..40 {
+                let y = i32::from(win.y) + 34 * k - offset;
+                let r = Rect::new(16, y.max(0) as u16, 448, 20);
+                if y >= i32::from(win.y) && r.bottom() <= win.bottom() {
+                    f.push(Cmd::Fill {
+                        r,
+                        color: 0x6000_40A0,
+                    });
+                }
+            }
+            f.push(Cmd::Clip {
+                r: rp_draw::NO_CLIP,
+            });
+            f
+        };
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        // (window, offset, rows copied for it)
+        let (small, tall) = (Rect::new(0, 184, 480, 368), Rect::new(0, 144, 480, 416));
+        for (k, (win, offset, rows)) in [
+            (small, 0, 368),
+            (tall, 10, 48),
+            (small, 24, 0),
+            (tall, 3, 0),
+            // past the texture's 512 rows: the new rows over the old
+            (Rect::new(0, 32, 480, 320), 0, 112),
+            (tall, 0, 208),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = r.g.compose_stats().unwrap().backs;
+            let mut f = list(win, offset);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {k}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(st.frames, k as u32 + 1, "{:?}", st.why);
+            assert_eq!(st.backs - before, rows, "frame {k}");
+            two.frame(&list(win, offset));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = win.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {k} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
     }
 
     /// K9: Music's black glass (A2) dims the wallpaper with one

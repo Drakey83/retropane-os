@@ -43,6 +43,9 @@ pub struct Media {
 /// progress once a second. A key or a tap still asks at once.
 pub const STATE_EVERY_MS: u32 = 1_000;
 
+/// The deck's motion's own pace: a step a refresh at 60 fps.
+pub const STEP_MS: u32 = 16;
+
 impl Media {
     /// A tick at `ms` while a song plays: its state asked again once
     /// [`STATE_EVERY_MS`] has passed since the last.
@@ -652,14 +655,6 @@ impl Media {
                     // the slider
                     if let Some(v) = volume_of(body).filter(|_| !self.m.voluming) {
                         self.m.volume = Some(v);
-                        // the kept volume told once (the player starts at
-                        // its default after a restart)
-                        if let Some(k) = self.m.vol_kept.take()
-                            && k != v
-                        {
-                            self.m.set_volume(k);
-                            self.m.vol_dirty = false;
-                        }
                     }
                 }
                 if self.m.after_queue == Some(w) {
@@ -1037,13 +1032,48 @@ impl Media {
         self.here == MUSIC && self.m.deck_ready() && self.deck_unsettled()
     }
 
-    /// The deck's motion stepped (a tick's worth): the record eased out of
-    /// its sleeve as a song plays and back in when none does; whether it
-    /// still moves (sliding, or turning while a song plays).
-    pub fn deck_moves(&mut self) -> bool {
+    /// The deck's motion brought to `ms`: the record eased out of its
+    /// sleeve as a song plays and back in when none does; whether it still
+    /// moves (sliding, or turning while a song plays). By the clock, a step
+    /// each [`STEP_MS`] gone, never a step a frame (R813: a frame that came
+    /// late slowed the slide, the needle and the meters as well as being
+    /// late, so a busy moment showed twice).
+    ///
+    /// `levels`: the song's meters as they are now (`Ctx::levels`), in place
+    /// of those its last state came with.
+    pub fn deck_moves(&mut self, ms: u32, levels: Option<u32>) -> bool {
+        if let (Some(v), Some(p)) = (levels, self.m.playing.as_mut()) {
+            p.meters = core::array::from_fn(|k| (v >> (4 * k) & 15) as u8);
+        }
         if !self.deck_wants() {
+            self.m.moved_at = None;
             return false;
         }
+        // (at rest until now, or away a while: from here, a step; the
+        // rest's own time is no part of the motion)
+        let steps = match self.m.moved_at {
+            Some(at) if ms.wrapping_sub(at) <= 250 => {
+                let n = ms.wrapping_sub(at) / STEP_MS;
+                self.m.moved_at = Some(at.wrapping_add(n * STEP_MS));
+                n
+            }
+            _ => {
+                self.m.moved_at = Some(ms);
+                1
+            }
+        };
+        for _ in 0..steps {
+            self.deck_step();
+        }
+        let more = self.deck_unsettled();
+        if !more {
+            self.m.moved_at = None;
+        }
+        more
+    }
+
+    /// One [`STEP_MS`] of the deck's motion.
+    fn deck_step(&mut self) {
         let want = if self.m.playing.is_some() { 100 } else { 0 };
         // a sixth of the way left each step, at least two: eased in and out
         let ease = |at: &mut u8, want: u8| {
@@ -1059,7 +1089,6 @@ impl Media {
         let down = self.m.out == 100 && self.m.playing.is_some_and(|p| !p.held);
         ease(&mut self.m.land, if down { 100 } else { 0 });
         self.step_meters();
-        self.deck_unsettled()
     }
 
     /// The meters a tick on: a bar rises at once to the decoder's level

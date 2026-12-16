@@ -77,6 +77,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
         clip: Box::leak(Box::new(core::cell::RefCell::new(rp_app::Text::EMPTY))),
         pim: Some(pim),
         ms: 0,
+        levels: None,
     }
 }
 

@@ -216,6 +216,10 @@ pub struct Spread {
     pub checked: u32,
     /// See `checked`.
     pub apart: (u16, u16),
+    /// A reading's work with no pen down (a replay of recorded samples
+    /// pays what a real one costs): the same conversions at the same
+    /// times, the values and the checks not used.
+    pub mimic: bool,
 }
 
 /// What a turn of a [`Spread`] reading gave.
@@ -228,11 +232,31 @@ pub enum Step {
 }
 
 impl Spread {
+    /// No reading yet.
+    pub const NEW: Self = Self {
+        stage: 0,
+        since_us: 0,
+        x: 0,
+        y: 0,
+        off: false,
+        made: 0,
+        unsettled: 0,
+        checked: 0,
+        apart: (0, 0),
+        mimic: false,
+    };
+
     /// Whether a reading is under way (the chip's pen line is off until
     /// it ends).
     #[must_use]
     pub const fn under_way(&self) -> bool {
         self.stage != 0
+    }
+
+    /// How long the channel now on settles: when the next turn is due.
+    #[must_use]
+    pub const fn settles_us(&self) -> u64 {
+        settle_us(self.stage)
     }
 }
 
@@ -345,7 +369,7 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
         }
         let ch = s.stage;
         if ch == 0 {
-            if !self.pen_down() {
+            if !s.mimic && !self.pen_down() {
                 return Step::Read(None);
             }
             return self.drive(s, channel::X, now_us);
@@ -360,7 +384,7 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
             + u32::from(first);
         let n = u32::from(AVERAGE);
         let v = ((sum + n / 2) / n) as u16;
-        if v.abs_diff(first) > UNSETTLED_RAW {
+        if !s.mimic && v.abs_diff(first) > UNSETTLED_RAW {
             // not settled: this reading the whole way (it powers down)
             s.stage = 0;
             s.unsettled += 1;
@@ -388,7 +412,7 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
                 };
                 s.stage = 0;
                 s.made += 1;
-                if t.z1 != 0 && s.checked < SPREAD_CHECKS {
+                if !s.mimic && t.z1 != 0 && s.checked < SPREAD_CHECKS {
                     let (whole, _) = self.convert_traced();
                     if whole.z1 != 0 {
                         s.checked += 1;
@@ -705,6 +729,32 @@ mod tests {
         assert_eq!(commands[x], "tx 91");
         assert_eq!(commands[x + y], "tx b1");
         assert_eq!(commands[x + y + z1], "tx c0");
+    }
+
+    /// A replay's reading with the pen up costs a real one's conversions.
+    #[test]
+    fn a_mimicked_reading_does_a_real_ones_work() {
+        let vals = [0, 1111, 0, 600, 2000, 3333, 0, 0];
+        let mut cost = [0, 0];
+        for (i, up) in [false, true].into_iter().enumerate() {
+            let c = chip(vals);
+            let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(up));
+            let mut s = Spread {
+                mimic: up,
+                // (the first readings' comparisons are not its work)
+                checked: SPREAD_CHECKS,
+                ..Spread::default()
+            };
+            let mut now = 0;
+            while ts.spread(&mut s, now) == Step::Wait {
+                assert!(s.under_way());
+                now += s.settles_us();
+            }
+            assert!(!s.under_way() && s.made == 1);
+            cost[i] = c.borrow().log.len();
+        }
+        assert_eq!(cost[0], cost[1]);
+        assert_eq!(cost[0], 28 * 3);
     }
 
     /// A spread reading to its end, a turn every `step_us`; the turns it

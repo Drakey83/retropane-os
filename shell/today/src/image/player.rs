@@ -2048,6 +2048,10 @@ pub(super) fn music_loop_pass(
                                 "music: volume {l} (the title bar) at {now_ms} ms"
                             );
                         }
+                        rp_shell::volume::VolAct::Kept(l) => {
+                            m.restore_volume(u32::from(l));
+                            let _ = writeln!(RunLog, "music: volume {l} (as kept) at {now_ms} ms");
+                        }
                         rp_shell::volume::VolAct::Speaker(keep) => {
                             m.keep_speaker = keep;
                             // off the headset mid-song: its stream rested,

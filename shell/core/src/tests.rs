@@ -7162,6 +7162,69 @@ fn a_volume_drag_redraws_only_the_level_s_band() {
     assert!(area > 0, "a drag step redrew nothing");
 }
 
+/// R807: the OS keeps the level, whoever set it: once it has stayed put a
+/// second, one write a drag; asked of the image again at the next start; a
+/// test's build neither reads nor writes it.
+#[test]
+fn the_os_keeps_the_volume_whoever_set_it() {
+    use crate::volume::VolAct;
+    let kept = |s: &mut Shell| {
+        let mut b = [u8::MAX];
+        rp_app::menu::load_from(&s.pim().unwrap(), b"Music volume", &mut b).then_some(b[0])
+    };
+    for test in [false, true] {
+        let mut s = shell(true);
+        s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+        if test {
+            s.volume_is_a_test_s();
+        }
+        // the player's own start, before the store is in: never kept
+        s.set_volume_state(22, false, false);
+        s.tick(5_000);
+        s.pim().unwrap().load_start(None);
+        s.pim_loaded();
+        assert_eq!(s.take_volume(), None, "nothing kept yet");
+        s.tick(9_000);
+        assert_eq!(kept(&mut s), None);
+        // a drag: kept once, a second after its end
+        for (k, v) in [30, 50, 64].into_iter().enumerate() {
+            s.tick(10_000 + k as u32 * 500);
+            s.set_volume_state(v, false, false);
+        }
+        s.tick(11_900);
+        assert_eq!(kept(&mut s), None, "still under the pen");
+        s.tick(12_000);
+        assert_eq!(kept(&mut s), (!test).then_some(64));
+        // muted, the level to go back to stays
+        s.volume_preview_mute();
+        s.set_volume_state(0, false, false);
+        s.tick(15_000);
+        assert_eq!(kept(&mut s), (!test).then_some(64));
+    }
+    // the next start: what was kept, asked of the image once
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.pim().unwrap().load_start(None);
+    {
+        let mut p = s.pim().unwrap();
+        use rp_pim::store::{Kind, tag};
+        let mut name = [0u8; 32];
+        let n = rp_app::menu::settings_name(b"Music volume", &mut name);
+        p.put(
+            Kind::Data,
+            None,
+            &[(tag::NAME, &name[..n]), (tag::TEXT, &[43])],
+        )
+        .unwrap();
+    }
+    s.set_volume_state(22, false, false);
+    s.pim_loaded();
+    assert_eq!(s.take_volume(), Some(VolAct::Kept(43)));
+    s.set_volume_state(43, false, false);
+    s.pim_loaded();
+    assert_eq!(s.take_volume(), None, "once");
+}
+
 #[test]
 fn the_title_bar_speaker_drops_the_volume_sheet_and_sets_the_level() {
     use crate::volume::{CARD, VolAct};

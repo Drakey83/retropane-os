@@ -710,9 +710,19 @@ impl<'a> CpuRenderer<'a> {
             let gy = baseline - i32::from(g.top) - pad;
             pen += i32::from(g.advance);
             let gw = usize::from(g.w) + 2 * pad as usize;
+            // only the rows that show: a list's strips draw a letter's
+            // glow in two or three pieces
+            let gh = i32::from(g.h) + 2 * pad;
+            let (top, end) = (clip.y as i32 - gy, clip.bottom() as i32 - gy);
+            let (top, end) = (top.clamp(0, gh) as usize, end.clamp(0, gh) as usize);
+            if top >= end || gx >= clip.right() as i32 || gx + gw as i32 <= clip.x as i32 {
+                continue;
+            }
             let mut row = [0u8; rp_draw::GLOW_ROW_MAX];
-            let mut y = 0;
-            while g.glow_row(y, &mut row) {
+            for y in top..end {
+                if !g.glow_row(y, &mut row) {
+                    break;
+                }
                 let mask = Mask {
                     cover: &row[..gw],
                     w: gw as u32,
@@ -720,7 +730,6 @@ impl<'a> CpuRenderer<'a> {
                 };
                 self.layer
                     .draw_mask_in(&mask, color, gx, gy + y as i32, clip);
-                y += 1;
             }
         }
     }

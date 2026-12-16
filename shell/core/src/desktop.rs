@@ -197,6 +197,7 @@ impl Shell {
             clip: &self.clip,
             pim: Some(&self.apps.store),
             ms: self.now,
+            levels: self.levels,
         };
         if let Some(pics) = self.app_pics {
             pics.set_owner(DESKTOP_PICS);
