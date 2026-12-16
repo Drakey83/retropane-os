@@ -544,6 +544,7 @@ const TILE: usize = 128;
 
 /// A random number for texture cell (`x`, `y`), -128 to 127: a hash, so a
 /// row can be made again later (a column's thread leaving the sum).
+#[inline]
 fn noise(x: i32, y: i32, salt: u32) -> i32 {
     let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ salt;
     v ^= v >> 15;
@@ -623,7 +624,10 @@ impl Grain {
     /// Row `y`'s texture: how each pixel's light is scaled (`mul`, of 256)
     /// and lifted (`add`, eighths of a level).
     // Kept out of line: its rows are its own frame, not the painter's.
+    // Built for speed, as [`band`] is: the crate's `z` (least bytes) made a
+    // pixel of a backdrop 250 clocks (today-0136).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(speed))]
     /// `mul` and `add` hold [`Self::width`] columns and a whole [`TILE`]
     /// at least (Frost makes its tile whole; R761: a thumbnail's are its
     /// own width, not the screen's, so [`thumb`]'s frame stays under the
@@ -655,14 +659,26 @@ impl Grain {
             }
             Style::Metal => {
                 // Strokes across: each pixel the sum of the 41 round it.
+                // Each number made once and kept the stroke's length (it
+                // comes into the sum and leaves it 41 pixels later).
+                const N: usize = STROKE as usize;
                 let k = if light { 30 } else { 61 };
                 let at = |x: i32| noise(x, yi, 7);
-                let mut sum: i32 = (-STROKE / 2..=STROKE / 2).map(at).sum();
-                for x in 0..self.width {
-                    mul[x] = 0;
-                    add[x] = i8of((sum * k) >> 10);
-                    let x = x as i32;
-                    sum += at(x + STROKE / 2 + 1) - at(x - STROKE / 2);
+                let mut kept = [0i8; N];
+                let mut sum = 0;
+                for (o, x) in kept.iter_mut().zip(-STROKE / 2..) {
+                    *o = at(x) as i8;
+                    sum += i32::from(*o);
+                }
+                mul[..self.width].fill(0);
+                let (mut next, mut old) = (STROKE / 2 + 1, 0);
+                for a in &mut add[..self.width] {
+                    *a = i8of((sum * k) >> 10);
+                    let new = at(next);
+                    sum += new - i32::from(kept[old]);
+                    kept[old] = new as i8;
+                    next += 1;
+                    old = if old + 1 == N { 0 } else { old + 1 };
                 }
             }
             Style::Frost => {
@@ -1008,6 +1024,7 @@ impl Painter {
 // Out of line: its rows are its own frame (no frame of 4 KB, `cargo xtask
 // stacks`).
 #[inline(never)]
+#[cfg_attr(target_os = "none", optimize(speed))]
 fn band(
     above: &[[i32; 3]; GW],
     below: &[[i32; 3]; GW],
@@ -1017,6 +1034,8 @@ fn band(
 ) {
     let mut row = [0u16; W];
     let textured = grain.style.textured();
+    // (Metal's strokes only lift the light)
+    let scaled = textured && grain.style != Style::Metal;
     let mut mul = [0i8; W];
     let mut add = [0i8; W];
     for cy in 0..CELL {
@@ -1041,34 +1060,52 @@ fn band(
         // kept (8 levels lost for red and blue, 4 for green). A
         // material's texture goes on each pixel before the dither: its
         // light scaled and lifted.
-        let dither = &DITHER[y & 3];
-        for gx in 0..GW - 1 {
-            let (a, b) = (here[gx], here[gx + 1]);
-            let step = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let mut v = [a[0] * CELL as i32, a[1] * CELL as i32, a[2] * CELL as i32];
-            for (cx, px) in row[gx * CELL..(gx + 1) * CELL].iter_mut().enumerate() {
-                let d = i32::from(dither[cx & 3]);
-                let q = |v: i32, lost: i32| ((v + (d << (lost + 6))) >> 10).clamp(0, 255) >> lost;
-                let c = if textured {
-                    let (m, l) = (
-                        i32::from(mul[gx * CELL + cx]),
-                        i32::from(add[gx * CELL + cx]) << 7,
-                    );
-                    [
-                        v[0] + (v[0] >> 8) * m + l,
-                        v[1] + (v[1] >> 8) * m + l,
-                        v[2] + (v[2] >> 8) * m + l,
-                    ]
-                } else {
-                    v
-                };
-                *px = ((q(c[0], 3) << 11) | (q(c[1], 2) << 5) | q(c[2], 3)) as u16;
-                v[0] += step[0];
-                v[1] += step[1];
-                v[2] += step[2];
+        let d = DITHER[y & 3].map(|d| i32::from(d) << 8);
+        let cells = row.as_chunks_mut::<CELL>().0.iter_mut();
+        let grains = mul.as_chunks::<CELL>().0.iter().zip(add.as_chunks().0);
+        for ((px, ends), g) in cells.zip(here.windows(2)).zip(grains) {
+            if scaled {
+                cell::<true, true>(px, &ends[0], &ends[1], g, &d);
+            } else if textured {
+                cell::<false, true>(px, &ends[0], &ends[1], g, &d);
+            } else {
+                cell::<false, false>(px, &ends[0], &ends[1], g, &d);
             }
         }
         emit(y, &row);
+    }
+}
+
+/// One cell's eight pixels of a row between its two nodes `a` and `b`,
+/// scaled (`M`) and lifted (`L`) by its grain, dithered (`d`: the row's
+/// thresholds, x 256).
+#[inline(always)]
+fn cell<const M: bool, const L: bool>(
+    px: &mut [u16; CELL],
+    a: &[i32; 3],
+    b: &[i32; 3],
+    (mul, add): (&[i8; CELL], &[i8; CELL]),
+    d: &[i32; 4],
+) {
+    let (dr, dg, db) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let n = CELL as i32;
+    let (mut r, mut g, mut bl) = (a[0] * n, a[1] * n, a[2] * n);
+    let level = |v: i32| (v >> 10).clamp(0, 255) as u32;
+    for (cx, px) in px.iter_mut().enumerate() {
+        // (green loses two bits where red and blue lose three)
+        let t = d[cx & 3];
+        let l = if L { i32::from(add[cx]) << 7 } else { 0 };
+        let m = i32::from(mul[cx]);
+        let lit = |v: i32| if M { v + (v >> 8) * m + l } else { v + l };
+        let (cr, cg, cb) = (
+            level(lit(r) + 2 * t),
+            level(lit(g) + t),
+            level(lit(bl) + 2 * t),
+        );
+        *px = ((cr >> 3) << 11 | (cg >> 2) << 5 | cb >> 3) as u16;
+        r += dr;
+        g += dg;
+        bl += db;
     }
 }
 
@@ -1078,6 +1115,132 @@ mod tests {
     use super::*;
     use std::vec;
     use std::vec::Vec;
+
+    /// [`band`] as it was until 2026-12-16, a pixel at a time, the sum
+    /// plainly: what the quick one is held to.
+    fn band_plain(
+        above: &[[i32; 3]; GW],
+        below: &[[i32; 3]; GW],
+        gy: usize,
+        grain: &mut Grain,
+        emit: &mut dyn FnMut(usize, &[u16; W]),
+    ) {
+        let mut row = [0u16; W];
+        let textured = grain.style.textured();
+        let mut mul = [0i8; W];
+        let mut add = [0i8; W];
+        for cy in 0..CELL {
+            let y = gy * CELL + cy;
+            if textured {
+                grain.row(y, &mut mul, &mut add);
+            }
+            // Down the cell first: this row's own nodes (x CELL, exact),
+            // GW blends a row instead of one a pixel.
+            let mut here = [[0i32; 3]; GW];
+            for (h, (a, b)) in here.iter_mut().zip(above.iter().zip(below)) {
+                for k in 0..3 {
+                    h[k] = a[k] * (CELL - cy) as i32 + b[k] * cy as i32;
+                }
+            }
+            // Across each cell the colour moves by a constant step: one
+            // add a channel a pixel, no multiply and no divide (the X51v
+            // paints this when a window opens: 307,200 pixels, and the
+            // first version's nine blends a pixel took a frame's budget).
+            // Values are x16 (the nodes) x CELL (down) x CELL (across):
+            // shifted by 10, the dither's threshold added below the bits
+            // kept (8 levels lost for red and blue, 4 for green). A
+            // material's texture goes on each pixel before the dither: its
+            // light scaled and lifted.
+            let dither = &DITHER[y & 3];
+            for gx in 0..GW - 1 {
+                let (a, b) = (here[gx], here[gx + 1]);
+                let step = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let mut v = [a[0] * CELL as i32, a[1] * CELL as i32, a[2] * CELL as i32];
+                for (cx, px) in row[gx * CELL..(gx + 1) * CELL].iter_mut().enumerate() {
+                    let d = i32::from(dither[cx & 3]);
+                    let q =
+                        |v: i32, lost: i32| ((v + (d << (lost + 6))) >> 10).clamp(0, 255) >> lost;
+                    let c = if textured {
+                        let (m, l) = (
+                            i32::from(mul[gx * CELL + cx]),
+                            i32::from(add[gx * CELL + cx]) << 7,
+                        );
+                        [
+                            v[0] + (v[0] >> 8) * m + l,
+                            v[1] + (v[1] >> 8) * m + l,
+                            v[2] + (v[2] >> 8) * m + l,
+                        ]
+                    } else {
+                        v
+                    };
+                    *px = ((q(c[0], 3) << 11) | (q(c[1], 2) << 5) | q(c[2], 3)) as u16;
+                    v[0] += step[0];
+                    v[1] += step[1];
+                    v[2] += step[2];
+                }
+            }
+            emit(y, &row);
+        }
+    }
+
+    #[test]
+    fn the_quick_rows_are_the_plain_ones() {
+        for style in Style::ALL {
+            for light in [false, true] {
+                for (tint, lightness) in [
+                    (crate::kit::tint::NOTES, 50),
+                    (crate::kit::tint::WEATHER, 0),
+                    (0xFFFF_FFFF, 100),
+                ] {
+                    let b = Backdrop {
+                        tint,
+                        light,
+                        style,
+                        lightness,
+                        streaks: 50,
+                    };
+                    let (mut quick, mut plain) = (Painter::new(b), Painter::new(b));
+                    for gy in 0..BANDS {
+                        let mut rows = Vec::new();
+                        quick.bands(1, &mut |_, r| rows.push(*r));
+                        let mut below = [[0i32; 3]; GW];
+                        for (gx, n) in below.iter_mut().enumerate() {
+                            *n = node(gx, gy + 1, b);
+                        }
+                        let mut want = Vec::new();
+                        band_plain(&plain.above, &below, gy, &mut plain.grain, &mut |_, r| {
+                            want.push(*r);
+                        });
+                        plain.above = below;
+                        assert!(rows == want, "{style:?}, light {light}, band {gy}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Metal's strokes as the plain sum of the 41 numbers round each pixel.
+    #[test]
+    fn metals_strokes_are_the_plain_sums() {
+        for (light, k) in [(false, 61), (true, 30)] {
+            let mut g = Grain::new(Backdrop {
+                tint: 0xFF80_8080,
+                light,
+                style: Style::Metal,
+                lightness: 50,
+                streaks: 50,
+            });
+            let (mut mul, mut add) = ([1i8; W], [0i8; W]);
+            for y in [0, 1, 77, 639] {
+                g.row(y, &mut mul, &mut add);
+                assert_eq!(mul, [0; W]);
+                for (x, &a) in add.iter().enumerate() {
+                    let sum: i32 = (-20..=20).map(|d| noise(x as i32 + d, y as i32, 7)).sum();
+                    assert_eq!(i32::from(a), ((sum * k) >> 10).clamp(-127, 127), "{x} {y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn painted_in_slices_it_is_the_same_picture_row_for_row() {
