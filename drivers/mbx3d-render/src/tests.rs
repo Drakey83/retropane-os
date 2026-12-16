@@ -118,6 +118,8 @@ fn first_frame_draws_everything_then_nothing_until_a_change() {
 #[test]
 fn a_frame_after_the_first_costs_the_start_one_status_read_and_its_clear() {
     let mut g = rig(480, 640);
+    // (the model's core runs at the prediction's clock: its pace, learned)
+    g.r.pace = 256;
     g.r.set_background(Some(GREY)).unwrap();
     g.set(0, Some(square(100, 100, 200, Paint::Flat(BLUE))));
     g.frame();
@@ -2638,6 +2640,44 @@ fn the_poll_learns_the_cores_real_pace() {
     assert!(
         s.done_us >= real && s.done_us <= real + real / 16,
         "slowed: seen done at {} us, the render {real} us",
+        s.done_us
+    );
+}
+
+/// A scene opened again ([`Renderer::reset`]) keeps the pace: its first
+/// render is seen done on time, not at the prediction's (each list drag on
+/// the X51v lost up to 19 ms a frame to it, today-0103). A new renderer
+/// starts near the X51v's pace.
+#[test]
+fn a_scene_opened_again_keeps_the_learned_pace() {
+    let mut g = rig(480, 640);
+    g.r.set_background(Some(GREY)).unwrap();
+    g.gpu.time_q8 = 96;
+    let on_time = |s: FrameStats, what: &str| {
+        let real = s.predicted_us * 96 / 256;
+        assert!(
+            s.done_us >= real && s.done_us <= real + real / 8,
+            "{what}: seen done at {} us, the render {real} us",
+            s.done_us
+        );
+    };
+    g.set(0, Some(square(0, 0, 480, Paint::Flat(BLUE))));
+    on_time(g.frame(), "a new renderer's first");
+    g.gpu.time_q8 = 48;
+    for _ in 0..8 {
+        g.r.invalidate_all();
+        g.frame();
+    }
+    let (params, table) = (g.r.params, g.r.pm_table);
+    assert!(g.r.release_in_place(&mut g.pool));
+    assert!(g.r.reset(&mut g.pool, (480, 640), params, table));
+    g.r.set_background(Some(GREY)).unwrap();
+    g.set(0, Some(square(0, 0, 480, Paint::Flat(BLUE))));
+    let s = g.frame();
+    let real = s.predicted_us * 48 / 256;
+    assert!(
+        s.done_us >= real && s.done_us <= real + real / 8,
+        "opened again: seen done at {} us, the render {real} us",
         s.done_us
     );
 }
