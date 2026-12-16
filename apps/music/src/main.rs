@@ -31,6 +31,10 @@ mod program {
                 if intent == rp_app::INTENT_SETTINGS {
                     a.show_settings();
                 }
+                // the card's LIBRARY (R813)
+                if intent == rp_app::INTENT_LIBRARY {
+                    a.show_library();
+                }
                 a
             })
             .map(|p| p as &mut dyn rp_app::Program);

@@ -219,10 +219,6 @@ pub enum Ask {
     /// An album's cover into the Music app's slot `k` (R756: `CARDCOVER`
     /// of the album's first song).
     Sleeve(u8, u8),
-    /// The album's cover asked of the network (`COVER`: the user's key).
-    Find,
-    /// The cover found kept on the card for song `n`'s album (`CARDKEEP`).
-    Keep(u8),
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
     /// The tonearm's layer `k` (0 black, 1 light) at place `p`, into the
@@ -266,8 +262,57 @@ pub struct Sweep {
     pub found: u8,
     /// Where the song being looked at stands.
     pub find: Find,
+    /// The one song it is for (Song details), or every song's.
+    pub one: Option<u8>,
+    /// How the last song looked at ended (`Idle`: it has its cover).
+    pub last: Find,
     /// Its words, once read.
     pub words: Song,
+}
+
+impl Sweep {
+    /// Song `n`'s cover alone.
+    pub fn of_one(n: u8) -> Self {
+        Self {
+            one: Some(n),
+            at: n,
+            ..Self::over(n.saturating_add(1))
+        }
+    }
+
+    /// How every song's search stands, in words.
+    pub fn says<'a>(&self, w: &'a mut [u8; 40]) -> &'a [u8] {
+        let (mut a, mut b, mut c) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+        let found = num(usize::from(self.found), &mut c);
+        let n = if self.find == Find::NoLink {
+            join(w, &[b"no connection: dock the X51v"])
+        } else if self.still() {
+            join(w, &[b"all looked up: ", found, b" found"])
+        } else {
+            let at = num(usize::from(self.at) + 1, &mut a);
+            let of = num(usize::from(self.of), &mut b);
+            join(w, &[b"song ", at, b" of ", of, b": ", found, b" found"])
+        };
+        &w[..n]
+    }
+
+    /// Every song of the `of` gone through.
+    pub fn over(of: u8) -> Self {
+        Self {
+            one: None,
+            at: 0,
+            of,
+            found: 0,
+            find: Find::Idle,
+            last: Find::Idle,
+            words: Song::none(None),
+        }
+    }
+
+    /// Whether it is over, or waits for a connection.
+    pub fn still(&self) -> bool {
+        self.at >= self.of || self.find == Find::NoLink
+    }
 }
 
 /// The black-glass Music page's baked pieces (R708; xtask's
@@ -277,7 +322,7 @@ pub struct Sweep {
 /// a colored picture, `Cmd::Pic`). The record's, the sleeve's and the
 /// tonearm's black then light 4-bit coverage layers (`Cmd::Cover`), then
 /// the orb keys.
-pub const ART: [(&[u8; 5], u16, u16, u32); 13] = [
+pub const ART: [(&[u8; 5], u16, u16, u32); 16] = [
     (b"MUSRB", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFF00_0000),
     (b"MUSRW", kit::MUSIC_DISC / 8, kit::MUSIC_DISC, 0xFFF2_FFFF),
     (
@@ -325,10 +370,19 @@ pub const ART: [(&[u8; 5], u16, u16, u32); 13] = [
     // (R755: four flat fills stood in for it, and the page didn't look
     // like the mock-up)
     (b"MUSBR", BAR_W, BAR_H, ORB),
+    // the dock's Play, Pause and record (R813)
+    (b"MUSQP", 52, 52, ORB),
+    (b"MUSQH", 52, 52, ORB),
+    (b"MUSQV", 52, 52, ORB),
 ];
 
 /// [`ART`]'s transport bar, and its size.
 pub const BAR: usize = 12;
+
+/// [`ART`]'s dock Play (Pause after it), the dock's record, the Next orb.
+pub const DOCK_GO: usize = 13;
+pub const DOCK_DISC: usize = 15;
+pub const NEXT_ORB: usize = 9;
 
 pub const BAR_W: u16 = kit::MUSIC_BAR.0;
 

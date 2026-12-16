@@ -590,6 +590,14 @@ impl Shell {
                 self.intent = rp_app::INTENT_SOUNDS;
                 Action::OpenProgram(5)
             }
+            Place::MusicLibrary if self.programs => {
+                self.intent = rp_app::INTENT_LIBRARY;
+                Action::OpenProgram(rp_app::system::MUSIC)
+            }
+            Place::MusicLibrary => {
+                self.tell_not_yet(b"Music");
+                Action::Redraw
+            }
             Place::Wallpaper | Place::Sounds => {
                 self.tell_not_yet(b"Settings");
                 Action::Redraw

@@ -385,7 +385,7 @@ mod tests {
         Sheet::new_in(Box::leak(Box::new_uninit()))
     }
     const R: Rect = Rect::new(3, 40, 100, 20);
-    const PIC: Pic = Pic::of_record([7, 1, 2, 30, 0, 40, 0]);
+    const PIC: Pic = Pic::of_record([7, 0, 1, 2, 30, 0, 40, 0]);
 
     /// One of each command an app draws.
     fn each() -> [Cmd; 16] {

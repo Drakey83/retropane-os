@@ -51,6 +51,8 @@ pub enum Place {
     /// its side, Today's way on every page (R701: the owner, kit os-0018,
     /// "doesnt bring you to carousel view, it just goes to the next page").
     Ring(u8),
+    /// The Music app on its library (the Music card's LIBRARY, R813).
+    MusicLibrary,
     /// Settings on its Sounds & notifications page (the title bar's volume
     /// sheet's SETTINGS, R781).
     Sounds,

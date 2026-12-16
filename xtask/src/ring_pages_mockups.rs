@@ -85,7 +85,7 @@ fn answer_card(s: &mut rp_shell::Shell) {
             v.extend(crate::music_mockups::card_files());
             v
         });
-    for _ in 0..400 {
+    for _ in 0..900 {
         let mut f = rp_draw::Frame::new();
         s.frame(&mut f);
         let Some((what, arg, _)) = s.card_ask() else {
@@ -146,7 +146,24 @@ fn answer_card(s: &mut rp_shell::Shell) {
             // of eight in the OS: the mock-up's card answers it at once)
             b"CARDLIB" => s.card_answer(true, if words == b"0" { LIBRARY } else { b"" }),
             b"CARDSONG" => {
-                s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n0 - -\n")
+                s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n9 J S\n")
+            }
+            // covers painted for the previews (local/preview-covers, none
+            // of them anyone's), one a song: "n offset", as the card's
+            b"CARDCOVER" => {
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let mut w = text.split(' ').map(|v| v.parse::<usize>().unwrap_or(0));
+                let (n, off) = (w.next().unwrap_or(0), w.next().unwrap_or(0));
+                let file = format!("local/preview-covers/{}.jpg", n % 8);
+                match std::fs::read(crate::workspace_root().join(file)) {
+                    Ok(bytes) => {
+                        let mut body = (bytes.len() as u32).to_le_bytes().to_vec();
+                        let end = (off + 32 * 1024).min(bytes.len());
+                        body.extend_from_slice(&bytes[off.min(end)..end]);
+                        s.card_answer(true, &body);
+                    }
+                    Err(_) => s.card_answer(false, b"no cover"),
+                }
             }
             _ => s.card_answer(false, b"not a card question"),
         }
@@ -314,7 +331,7 @@ pub fn mocks() -> Vec<Mock> {
 /// both looks.
 fn music_app_mocks(all: &mut Vec<Mock>) {
     use rp_app_home::Tab;
-    let shots: [(&str, Option<Tab>, &str); 5] = [
+    let shots: [(&str, Option<Tab>, &str); 8] = [
         (
             "now",
             Some(Tab::Now),
@@ -323,7 +340,18 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
         (
             "songs",
             Some(Tab::Songs),
-            "R756, Music app: Songs by title in letter groups, the letters down the side, the mini player",
+            "R813, Music app: each album's songs beside its sleeve, the tabs, the dock",
+        ),
+        (
+            "find",
+            Some(Tab::Songs),
+            "R813, Music app: a search in the tabs' place",
+        ),
+        ("genres", Some(Tab::Genres), "R813, Music app: Genres"),
+        (
+            "lists",
+            Some(Tab::Lists),
+            "R813, Music app: Lists, the card's playlists",
         ),
         (
             "albums",
@@ -355,6 +383,17 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
                     s.give_pics(crate::emu::preview_pics());
                     let p = Box::leak(Box::new(rp_app_music::MusicApp::new(System::DEFAULT)));
                     match tab {
+                        Some(Tab::Lists) => {
+                            p.show_music_playlists(
+                                LIBRARY,
+                                PLAYER,
+                                b"0|Road trip.m3u8\n1|Mix.m3u\n",
+                            );
+                        }
+                        Some(t) if key == "find" => {
+                            p.show_music_app(t, LIBRARY, PLAYER);
+                            p.show_find(b"the");
+                        }
                         Some(t) => p.show_music_app(t, LIBRARY, PLAYER),
                         None => p.show_music_album(LIBRARY, PLAYER, b"Violator"),
                     }

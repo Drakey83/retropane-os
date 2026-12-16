@@ -37,8 +37,12 @@ use crate::Argb;
 /// the previews 264 for their 258). 235 the same day: its glass floor's
 /// reflection, the record's two layers and the cover's (three, the
 /// previews 267). 246 on 2026-12-13: the transport's pill (R755) and the
-/// Music app's ten album covers (R756; the previews 278).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 246 } else { 278 };
+/// Music app's ten album covers (R756; the previews 278). 276 on
+/// 2026-12-16: Albums' row, the Music card's four and the dock's (R813;
+/// the previews 308). A handle names its slot in 16 bits since: in 8, the
+/// slots past 256 gave handles of no picture, in silence (the previews had
+/// had them since 258).
+pub const SLOTS: usize = if cfg!(target_os = "none") { 276 } else { 308 };
 
 /// The owners of programs kept warm (R779 M5: 16 + the program's number,
 /// clear of the shell's 0, a program's default 1 and the desktop's 2):
@@ -49,7 +53,7 @@ pub const WARM_OWNERS: core::ops::Range<u8> = 16..32;
 /// was made, and its size. Plain data: copied freely, checked on use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Pic {
-    slot: u8,
+    slot: u16,
     era: u16,
     /// Width.
     pub w: u16,
@@ -67,21 +71,22 @@ impl Pic {
 
     /// It as bytes ([`Self::of_record`] reads them back).
     #[must_use]
-    pub const fn record(&self) -> [u8; 7] {
-        let ([a, b], [c, d], [e, f]) = (
+    pub const fn record(&self) -> [u8; 8] {
+        let ([s, t], [a, b], [c, d], [e, f]) = (
+            self.slot.to_le_bytes(),
             self.era.to_le_bytes(),
             self.w.to_le_bytes(),
             self.h.to_le_bytes(),
         );
-        [self.slot, a, b, c, d, e, f]
+        [s, t, a, b, c, d, e, f]
     }
 
     /// The picture [`Self::record`] wrote; any bytes are a handle, at
     /// worst of no picture (checked on use).
     #[must_use]
-    pub const fn of_record([slot, a, b, c, d, e, f]: [u8; 7]) -> Self {
+    pub const fn of_record([s, t, a, b, c, d, e, f]: [u8; 8]) -> Self {
         Self {
-            slot,
+            slot: u16::from_le_bytes([s, t]),
             era: u16::from_le_bytes([a, b]),
             w: u16::from_le_bytes([c, d]),
             h: u16::from_le_bytes([e, f]),
@@ -93,7 +98,7 @@ impl Pic {
     #[must_use]
     pub const fn of_key(key: u32, w: u16, h: u16) -> Self {
         Self {
-            slot: (key >> 16) as u8,
+            slot: (key >> 16) as u16,
             era: key as u16,
             w,
             h,
@@ -401,7 +406,7 @@ impl<'a> Pics<'a> {
         s.era.set(era);
         s.px.try_borrow_mut().ok()?.fill(0);
         Some(Pic {
-            slot: k as u8,
+            slot: k as u16,
             era,
             w,
             h,
@@ -617,7 +622,7 @@ impl<'a> Pics<'a> {
                 // program frozen longest ago gives way (its pictures
                 // dropped, it opens fresh), the most recent kept
                 loop {
-                    if z.put(owner, k as u8, s.era.get(), s.sealed.get(), &px) {
+                    if z.put(owner, k as u16, s.era.get(), s.sealed.get(), &px) {
                         return true;
                     }
                     if z.release_one(self.thawing.get()) {
@@ -817,7 +822,7 @@ mod tests {
         assert!(Pic::of_record(p.record()) == p);
         assert!(Pic::of_key(p.key(), 4, 4) == p);
         for b in 0..=u8::MAX {
-            let _ = s.is_live(Pic::of_record([b; 7]));
+            let _ = s.is_live(Pic::of_record([b; 8]));
         }
     }
 

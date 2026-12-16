@@ -397,7 +397,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     // Music opens on Now Playing, where nothing scrolls (os-0036's replay:
     // its drags made no frames, so the verdict never saw the list): its
     // Songs tab first, the list the owner dragged
-    let songs = rp_app::kit::foot_tab(rp_app_music::music_app::TABS.len(), 1);
+    let songs = rp_app::kit::foot_tab(5, 2);
     let (sx, sy) = (songs.x + songs.w / 2, songs.y + songs.h / 2);
     s.record_drag((sx, sy), (sx, sy), 0, 2_500);
     said.push("Music's Songs tab (the device's program)".into());
@@ -413,8 +413,9 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     // though, as long as we can get it to not be choppy"): a song started
     // on Now Playing and its record watched for ten seconds, then the Songs
     // list dragged with the music on, then the song paused
-    let playing = rp_app::kit::foot_tab(rp_app_music::music_app::TABS.len(), 0);
-    let playing = (playing.x + playing.w / 2, playing.y + playing.h / 2);
+    // (the dock under every list opens Now Playing, R813)
+    let dock = rp_app_music::library::DOCK;
+    let playing = (dock.x + 160, dock.y + dock.h / 2);
     let key = rp_app_music::music_app::play_key();
     let key = (key.x + key.w / 2, key.y + key.h / 2);
     s.record_drag(playing, playing, 0, 1_500);
@@ -426,6 +427,20 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     ] {
         s.record_drag(a, b, 60, 1_500);
         said.push(format!("Music {how} with a song playing"));
+    }
+    // Albums' row of sleeves (R813): dragged slowly, flicked each way, its
+    // turning after the finger watched, with the song playing
+    let albums = rp_app_music::library::tab_rect(0);
+    let albums = (albums.x + albums.w / 2, albums.y + albums.h / 2);
+    s.record_drag(albums, albums, 0, 3_000);
+    for (a, b, n, how) in [
+        ((400, 200), (80, 200), 60, "left, slowly"),
+        ((400, 200), (200, 200), 12, "left, a flick"),
+        ((80, 200), (280, 200), 12, "right, a flick"),
+        ((240, 480), (240, 380), 40, "its songs up"),
+    ] {
+        s.record_drag(a, b, n, 2_000);
+        said.push(format!("Music's albums {how}"));
     }
     s.record_drag(playing, playing, 0, 1_500);
     s.record_drag(key, key, 0, 2_500);

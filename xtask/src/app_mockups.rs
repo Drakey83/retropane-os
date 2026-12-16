@@ -3889,6 +3889,7 @@ mod row_cost {
             ("albums", Tab::Albums),
             ("artists", Tab::Artists),
             ("genres", Tab::Genres),
+            ("lists", Tab::Lists),
         ] {
             let lib = lib.clone();
             all.push((

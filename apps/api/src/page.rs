@@ -27,7 +27,7 @@ pub struct Surface<H: Copy + PartialEq, const N: usize> {
     /// the list at rest).
     pub spots: Hits<H, N>,
     /// The fixed targets over the page (screen rows).
-    pub dots: Hits<H, 8>,
+    pub dots: Hits<H, 12>,
     /// The D-pad's focus.
     pub fsel: Option<H>,
     /// The target under the pen.
@@ -116,6 +116,18 @@ impl<H: Copy + PartialEq, const N: usize> Surface<H, N> {
         if let Some(r) = self.fsel.and_then(|h| self.spots.find(h)) {
             f.set(r);
         }
+        self.step_with(f, k)
+    }
+
+    /// [`Self::step_focus`] as from content rect `r` (the focus coming back
+    /// into the page from what stands round it).
+    pub fn step_from(&mut self, k: crate::Key, r: Rect) -> bool {
+        let mut f = Focus::default();
+        f.set(r);
+        self.step_with(f, k)
+    }
+
+    fn step_with(&mut self, mut f: Focus, k: crate::Key) -> bool {
         if f.step(k, self.spots.rects()) {
             let r = f.rect().unwrap_or(self.view);
             self.fsel = self.spots.at(r.x + r.w / 2, r.y + r.h / 2);

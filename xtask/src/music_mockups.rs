@@ -2377,6 +2377,30 @@ pub fn card_files() -> Vec<crate::usb::CardFile> {
             "MUSBR",
             "Music: the transport's black glass",
         ),
+        // the dock's (R813): its record's label plain, whatever plays
+        named(
+            argb_square(orb(52, ORB_BLUE, Sign::Play), 52),
+            "MUSQP",
+            "Music: the dock's Play",
+        ),
+        named(
+            argb_square(orb(52, ORB_BLUE, Sign::Pause), 52),
+            "MUSQH",
+            "Music: the dock's Pause",
+        ),
+        named(
+            argb_square(vinyl(52, 24), 52)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| {
+                    let g = (u32::from(p[0]) + u32::from(p[1]) * 2 + u32::from(p[2])) / 4;
+                    [g as u8, g as u8, g as u8, p[3]]
+                })
+                .collect(),
+            "MUSQV",
+            "Music: the dock's record",
+        ),
     ];
     for (k, c) in ARM_PLACES.iter().enumerate() {
         let (b, w) = arm(k);

@@ -25,7 +25,7 @@ use crate::{Cmd, Ctx, Event, Frame, Key, MARGIN, Rect, WIDE};
 pub const MORE: Rect = Rect::new(MARGIN + WIDE - 52, kit::BAND_TOP + 10, 52, 40);
 
 /// A screen's actions at most (Settings and About come after them).
-pub const ACTIONS: usize = 6;
+pub const ACTIONS: usize = 7;
 
 /// The Settings page's rows' height and step.
 const ROW_H: u16 = 50;

@@ -22,9 +22,9 @@
 /// opening of Music after a start or a game has its pictures at once: kit
 /// os-0038 read them one a pass, the page drawn again for each, 13 in
 /// 1.3 s at 11.7 fps (R805).
-pub const AHEAD: [&[u8]; 13] = [
+pub const AHEAD: [&[u8]; 16] = [
     b"MUSRB", b"MUSRW", b"MUSSB", b"MUSSW", b"MUS0B", b"MUS0W", b"MUSOP", b"MUSOH", b"MUSOB",
-    b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR",
+    b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR", b"MUSQP", b"MUSQH", b"MUSQV",
 ];
 
 /// Questions kept at once.

@@ -19,15 +19,10 @@ pub struct Stroke {
 pub const SWIPE: u16 = 80;
 
 impl<H: Host> View<'_, H> {
-    /// The target under the pen: the band's, the letters' rail, then the
+    /// The target under the pen: the frame's, then the
     /// page's content.
     pub fn hit(&self, x: u16, y: u16) -> Option<H> {
-        if let Some(h) = self
-            .s
-            .dots
-            .at(x, y)
-            .or_else(|| self.m.rail.at(x, y).map(H::of))
-        {
+        if let Some(h) = self.s.dots.at(x, y) {
             return Some(h);
         }
         let (x, cy) = self.s.content(x, y)?;
@@ -186,7 +181,7 @@ impl<H: Host> View<'_, H> {
     /// the D-pad through its targets, its left and right the needle (the
     /// seek bar focused) or a letter (Songs), else past the last target
     /// the tab beside.
-    pub fn app_key(&mut self, k: Key) -> Reply {
+    pub fn app_key(&mut self, k: Key, ms: u32) -> Reply {
         match k {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
@@ -201,21 +196,21 @@ impl<H: Host> View<'_, H> {
                 self.app_back();
                 Reply::Redraw
             }
-            // Now Playing's: the menu (R805)
-            Key::SoftRight
-                if self.m.alone()
-                    && self.m.detail.is_none()
-                    && self.m.app() == Some(super::Tab::Now) =>
-            {
-                self.act(H::MENU)
+            // the menu everywhere (R805, R813)
+            Key::SoftRight => self.act(H::MENU),
+            Key::Enter => {
+                let facing = self.facing().filter(|_| self.flowing());
+                let h = facing.map(|al| H::of(Target::Album(al)));
+                self.s.fsel.or(h).map_or(Reply::Nothing, |h| self.act(h))
             }
-            Key::SoftRight => {
-                let t = self.m.app_next_tab();
-                self.app_tab(t);
-                Reply::Redraw
+            k if let Some(moved) = self.frame_key(k) => {
+                if moved {
+                    Reply::Redraw
+                } else {
+                    Reply::Nothing
+                }
             }
-            Key::Enter => self.s.fsel.map_or(Reply::Nothing, |h| self.act(h)),
-            Key::Left | Key::Right if self.app_side_key(k == Key::Right) => Reply::Redraw,
+            Key::Left | Key::Right if self.app_side_key(k == Key::Right, ms) => Reply::Redraw,
             // On the three-dot key (in the band, not the page's content):
             // nothing above it; any other arrow back to the page's top
             Key::Up if self.s.fsel == Some(H::MENU) => Reply::Nothing,
@@ -235,10 +230,9 @@ impl<H: Host> View<'_, H> {
                     // Past the top: the three-dot key (full-screen-apps.md
                     // F8; R775's conformance check found it out of the
                     // D-pad's reach: it is a band target, not the page's)
-                    Key::Up if self.m.alone() && self.s.dots.find(H::MENU).is_some() => {
-                        self.s.fsel = Some(H::MENU);
-                        Reply::Redraw
-                    }
+                    Key::Up if self.focus_head() => Reply::Redraw,
+                    // past the end: the dock, or the foot tabs (R813)
+                    Key::Down if self.focus_foot() => Reply::Redraw,
                     Key::Left if self.app_turn(-1) => Reply::Redraw,
                     Key::Right if self.app_turn(1) => Reply::Redraw,
                     _ => Reply::Nothing,
@@ -248,13 +242,59 @@ impl<H: Host> View<'_, H> {
         }
     }
 
+    /// The pen on Albums' stage (R813): the row follows a drag, a flick
+    /// carries it, a tap brings a sleeve or opens the one facing; its own
+    /// motion a step a tick. `None`: not the stage's.
+    fn flow_pen(&mut self, e: Event, ms: u32) -> Option<Reply> {
+        let n = self.m.lib.na;
+        let was = self.facing();
+        let r = match e {
+            Event::PenDown { x, y } if super::flow::STAGE.contains_point(x, y) => {
+                self.m.flow.down(x, ms);
+                self.s.fsel = None;
+                Some(Reply::Redraw)
+            }
+            Event::PenMove { x, .. } if self.m.flow.holds() => {
+                Some(if self.m.flow.drag(x, n, ms) {
+                    Reply::Animate
+                } else {
+                    Reply::Nothing
+                })
+            }
+            Event::PenUp { x, y } if self.m.flow.holds() => Some(if self.m.flow.up(n, ms) {
+                match self.stage_tap(x, y, ms) {
+                    Some(al) => self.act(H::of(Target::Album(al))),
+                    None => Reply::Animate,
+                }
+            } else {
+                Reply::Animate
+            }),
+            Event::Tick if self.m.flow.step(ms) => {
+                let _ = self.s.list.event(e, self.s.view, ms);
+                Some(Reply::Animate)
+            }
+            _ => None,
+        };
+        // another album faces: its songs from their first
+        if r.is_some() && self.facing() != was && self.m.detail.is_none() {
+            self.s.list.top();
+            self.s.fsel = None;
+        }
+        r
+    }
+
     /// The pen in the app (R756, R763, R764): the needle and the volume
-    /// follow it, the letters' rail jumps, a row held opens its menu, Back
+    /// follow it, a row held opens its menu, Back
     /// or Next held scrubs, a swipe turns the tab, a tap acts where it went
     /// down and came up.
     pub fn app_pen(&mut self, e: Event, cx: &Ctx, stroke: &mut Option<Stroke>) -> Reply {
         let ms = cx.ms;
         let view = self.s.view;
+        if self.flowing()
+            && let Some(r) = self.flow_pen(e, ms)
+        {
+            return r;
+        }
         match e {
             Event::PenDown { x, y } => {
                 *stroke = Some(Stroke {
@@ -273,10 +313,6 @@ impl<H: Host> View<'_, H> {
                         self.m.voluming = true;
                         self.set_volume(volume_at(x));
                         return Reply::Redraw;
-                    }
-                    Some(Target::Letter(_)) => {
-                        let h = self.s.down.take();
-                        return h.map_or(Reply::Nothing, |h| self.act(h));
                     }
                     _ => {}
                 }
@@ -301,9 +337,6 @@ impl<H: Host> View<'_, H> {
                 if self.m.voluming {
                     self.set_volume(volume_at(x));
                     return Reply::Redraw;
-                }
-                if let Some(t @ Target::Letter(_)) = self.m.rail.at(x, y) {
-                    return self.act(H::of(t));
                 }
                 if let Some(s) = stroke.as_mut()
                     && !s.across

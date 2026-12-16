@@ -300,6 +300,12 @@ fn open_menu(p: &mut MusicApp) {
     assert!(p.lib.m.menu.is_open());
 }
 
+/// Tab `t`'s key.
+fn key_of(t: Tab) -> Spot {
+    let k = music_app::TABS.iter().position(|&x| x == t).unwrap();
+    Spot::Music(Target::Tab(k as u8))
+}
+
 /// The Music app playing song 0, its library read.
 fn music_app(cx: &Ctx) -> Box<MusicApp> {
     let mut p = music_program(cx, 0);
@@ -317,25 +323,27 @@ fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     assert!(p.lib.m.menu.is_open());
     key(&mut p, Key::SoftLeft);
     assert!(!p.lib.m.menu.is_open());
-    tap_on(&mut p, Spot::Music(Target::Tab(1)));
+    tap_on(&mut p, key_of(Tab::Songs));
     assert_eq!(p.tab(), Some(Tab::Songs));
-    // the right softkey round the library's tabs
-    assert_eq!(p.softkeys(), ("Now Playing", "Albums"));
-    key(&mut p, Key::SoftRight);
-    assert_eq!(p.tab(), Some(Tab::Albums));
-    key(&mut p, Key::SoftRight);
-    assert_eq!(p.tab(), Some(Tab::Artists));
-    key(&mut p, Key::SoftRight);
-    assert_eq!(p.tab(), Some(Tab::Genres));
-    key(&mut p, Key::SoftRight);
-    assert_eq!(p.tab(), Some(Tab::Songs));
+    // the menu's softkey everywhere, the tabs along the top
+    assert_eq!(p.softkeys(), ("Now Playing", "Menu"));
     swipe(&mut p, 400, 100);
-    assert_eq!(p.tab(), Some(Tab::Albums));
+    assert_eq!(p.tab(), Some(Tab::Artists));
     swipe(&mut p, 100, 400);
     assert_eq!(p.tab(), Some(Tab::Songs));
-    let r = p.spot(Spot::Music(Target::Tab(3))).expect("the foot tab");
-    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
-    assert_eq!(p.tab(), Some(Tab::Artists));
+    for t in [Tab::Artists, Tab::Genres, Tab::Lists, Tab::Albums] {
+        let r = p.spot(key_of(t)).expect("the tab");
+        assert!(r.bottom() <= 88, "above the list: {r:?}");
+        tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(p.tab(), Some(t));
+    }
+    // the dock: what plays, a tap on it Now Playing
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"A song 0".to_vec()), "{t:?}");
+    let r = p.spot(key_of(Tab::Now)).expect("the dock");
+    tap(&mut p, r.x + 150, r.y + 30);
+    assert_eq!(p.tab(), Some(Tab::Now));
+    tap_on(&mut p, key_of(Tab::Artists));
     // Back from a library tab: Now Playing, never out of the app
     key(&mut p, Key::SoftLeft);
     assert_eq!(p.tab(), Some(Tab::Now));
@@ -346,18 +354,69 @@ fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
         }
         key(&mut p, Key::Right);
     }
-    assert_eq!(p.tab(), Some(Tab::Songs));
+    assert_eq!(p.tab(), Some(Tab::Albums));
+}
+
+/// R813: the dock's Play and Next on every library page and an opened
+/// album, where the pen and the D-pad find them, the list never under it.
+#[test]
+fn the_dock_plays_from_every_list() {
+    let cx = ctx(0);
+    for t in &music_app::TABS[1..] {
+        for open in [false, true] {
+            let mut p = music_app(&cx);
+            while p.card_ask().is_some() {
+                p.net_answer(false, b"", &cx);
+            }
+            p.lib.m.lib.got = Got::Yes;
+            p.view().app_tab(*t);
+            if open {
+                p.lib.m.detail = Some(music_app::Detail::Album(0));
+            }
+            draw(&mut p);
+            let d = super::library::DOCK;
+            assert!(p.s.view.bottom() <= d.y, "{t:?}");
+            let h = Spot::Music(Target::Player(2));
+            let r = p.spot(h).expect("next");
+            assert!(d.contains_point(r.x, r.y) && r.bottom() <= d.bottom());
+            tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+            assert_eq!(p.lib.m.want, Some(Want::Next), "{t:?}");
+            p.lib.m.want = None;
+            // the D-pad: down past the list's end, then along the dock
+            for _ in 0..200 {
+                if p.s.fsel == Some(Spot::Music(Target::Player(1))) {
+                    break;
+                }
+                key(&mut p, Key::Down);
+                draw(&mut p);
+            }
+            assert_eq!(p.s.fsel, Some(Spot::Music(Target::Player(1))), "{t:?}");
+            key(&mut p, Key::Right);
+            assert_eq!(p.s.fsel, Some(h));
+            key(&mut p, Key::Enter);
+            assert_eq!(p.lib.m.want, Some(Want::Next), "{t:?}");
+            // and up, into the list's end
+            key(&mut p, Key::Up);
+            assert_ne!(p.s.fsel, Some(h));
+        }
+    }
 }
 
 #[test]
 fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    tap_on(&mut p, Spot::Music(Target::Tab(1)));
-    let t = texts(&draw(&mut p));
-    assert!(t.contains(&b"40 songs".to_vec()), "{t:?}");
-    // songs in letter groups by title: "A song 0" and "A song 26" first
-    let s = p.lib.m.lib.by_title[1];
+    tap_on(&mut p, key_of(Tab::Songs));
+    draw(&mut p);
+    // the first album's songs by track, beside its sleeve
+    let mut all = [0u8; super::FILES];
+    assert_eq!(p.view().songs_order(&mut all), 40);
+    let mut each = all[..40].to_vec();
+    each.sort_unstable();
+    assert_eq!(each, (0..40).collect::<Vec<u8>>(), "every song once");
+    let al = p.lib.m.lib.songs[usize::from(all[0])].album;
+    assert_eq!(al, p.lib.m.lib.album_order[0]);
+    let s = all[1];
     tap_on(&mut p, Spot::Music(Target::Song(s)));
     let a = p.card_ask().unwrap();
     assert_eq!(a.what, b"CARDQUEUE");
@@ -366,7 +425,7 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     let n = p.net_body(0, &mut body, &cx);
     assert_eq!(n, 80);
     let order: Vec<u8> = body[..n].chunks(2).map(|c| c[0]).collect();
-    assert_eq!(order, p.lib.m.lib.by_title[..40].to_vec());
+    assert_eq!(order, all[..40].to_vec());
     // each song's artist beside it, for the shuffle's spread
     assert!(
         body[..n]
@@ -376,30 +435,24 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
 }
 
 #[test]
-fn the_letters_jump_to_their_group_by_pen_and_d_pad() {
+fn the_d_pad_steps_songs_a_letter_at_a_time() {
     let cx = ctx(0);
-    let mut p = music_app(&cx);
-    tap_on(&mut p, Spot::Music(Target::Tab(1)));
-    let r = p.lib.m.rail.find(Target::Letter(b'M')).expect("the rail");
-    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
-    let y = p.view().letter_y(b'M').unwrap();
-    assert_eq!(
-        p.s.list.offset(),
-        i32::from(y).min(p.s.list.offset().max(0))
+    let mut p = music_program(&cx, 0);
+    p.lib.m.lib.take(
+        b"0|a|A|Amber|1|60|\n1|b|A|Apple|1|60|\n2|c|A|Moss|1|60|\n3|d|A|Night|1|60|\n4|e|A|Nest|1|60|\n5|f|A|Open|1|60|\n6|g|A|Pine|1|60|\n7|h|A|Quay|1|60|\n",
     );
-    assert!(p.s.list.offset() > 0);
-    // the D-pad's right: the next letter's group
-    let before = p.s.list.offset();
-    key(&mut p, Key::Right);
-    assert!(
-        p.s.list.offset() > before,
-        "{} after {before}",
-        p.s.list.offset()
-    );
+    p.view().app_tab(Tab::Songs);
+    draw(&mut p);
+    let mut at = vec![p.s.list.offset()];
+    for _ in 0..3 {
+        key(&mut p, Key::Right);
+        draw(&mut p);
+        at.push(p.s.list.offset());
+    }
+    // two albums under A, then M, N, O
+    assert_eq!(at, [0, 290, 435, 725]);
     key(&mut p, Key::Left);
-    assert_eq!(p.s.list.offset(), before);
-    // no title under '#': nowhere to jump
-    assert_eq!(p.view().letter_y(b'#'), None);
+    assert_eq!(p.s.list.offset(), 435);
 }
 
 #[test]
@@ -471,10 +524,10 @@ fn up_next_shows_the_os_s_queue_and_the_modes_its_keys() {
 fn an_album_plays_by_track_and_its_shuffle_turns_shuffle_on() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    let r = p.spot(Spot::Music(Target::Tab(2))).unwrap();
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
     tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
-    let t = texts(&draw(&mut p));
-    assert!(t.contains(&b"4 albums".to_vec()), "{t:?}");
+    draw(&mut p);
+    assert_eq!(p.lib.m.lib.na, 4);
     let al = p.lib.m.lib.album_order[0];
     tap_on(&mut p, Spot::Music(Target::Album(al)));
     assert_eq!(p.softkeys().0, "Albums");
@@ -502,31 +555,34 @@ fn an_album_plays_by_track_and_its_shuffle_turns_shuffle_on() {
 #[test]
 fn every_app_target_is_reached_by_the_d_pad() {
     let cx = ctx(0);
-    for tab in 0..4u8 {
+    for tab in 0..6u8 {
         let mut base = music_app(&cx);
-        let r = base.spot(Spot::Music(Target::Tab(tab))).unwrap();
-        tap(&mut base, r.x + r.w / 2, r.y + r.h / 2);
+        base.view().app_tab(music_app::TABS[usize::from(tab)]);
+        draw(&mut base);
         let all: Vec<Spot> = base
             .s
             .spots
             .rects()
             .filter(|r| base.s.screen(*r).is_some_and(|s| s.h == r.h))
             .filter_map(|r| base.s.spots.at(r.x + r.w / 2, r.y + r.h / 2))
+            .chain(
+                base.s
+                    .dots
+                    .rects()
+                    .filter_map(|r| base.s.dots.at(r.x + r.w / 2, r.y + r.h / 2)),
+            )
             .collect();
         let mut seen = vec![];
-        let mut todo = vec![None::<Spot>];
-        while let Some(from) = todo.pop() {
+        let mut todo = vec![(None::<Spot>, 0)];
+        while let Some((from, off)) = todo.pop() {
             for k in [Key::Down, Key::Up, Key::Left, Key::Right] {
                 let mut q = music_app(&cx);
-                let r = q.spot(Spot::Music(Target::Tab(tab))).unwrap();
-                tap(&mut q, r.x + r.w / 2, r.y + r.h / 2);
+                q.view().app_tab(music_app::TABS[usize::from(tab)]);
+                draw(&mut q);
+                // where the walk left the list
+                let h = i32::from(q.s.view.h);
+                q.s.list.show(off, h, h);
                 q.s.fsel = from;
-                if let Some(h) = from
-                    && let Some(r) = q.s.spots.find(h)
-                {
-                    q.s.list
-                        .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
-                }
                 draw(&mut q);
                 key(&mut q, k);
                 if q.tab() != base.tab() {
@@ -536,7 +592,7 @@ fn every_app_target_is_reached_by_the_d_pad() {
                     && !seen.contains(&h)
                 {
                     seen.push(h);
-                    todo.push(Some(h));
+                    todo.push((Some(h), q.s.list.offset()));
                 }
             }
         }
@@ -557,7 +613,7 @@ fn albums_read_their_covers_from_their_first_songs() {
     while p.card_ask().is_some() {
         p.net_answer(false, b"", &cx);
     }
-    let r = p.spot(Spot::Music(Target::Tab(2))).unwrap();
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
     tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
     draw_in(&mut p, &cx);
     // the first album on the screen: its cover from its track 1
@@ -578,13 +634,95 @@ fn albums_read_their_covers_from_their_first_songs() {
         _ => panic!("{a:?}"),
     });
     feed_answer(&mut p.lib, &cx, COVER_JPEG);
-    let f = draw_in(&mut p, &cx);
+    draw_in(&mut p, &cx);
     let pic = p.view().sleeve_pic_for(al2.unwrap()).expect("kept");
     assert_eq!((pic.w, pic.h), (kit::MUSIC_ALBUM / 2, kit::MUSIC_ALBUM));
-    assert!(
-        f.cmds()
-            .any(|c| matches!(c, Cmd::Pic16 { pic: q, .. } if *q == pic))
-    );
+    assert!(p.lib.m.flow.shows(pic), "a sleeve worked out from it");
+}
+
+/// Albums opens on the playing song's album, the player's answer before the
+/// page or after it; turned by hand first, it stays where it was put.
+#[test]
+fn albums_open_on_the_playing_album() {
+    let cx = ctx_full(0, Some(pics()), None);
+    for (late, turned) in [(false, false), (true, false), (true, true)] {
+        let mut p = music_app(&ctx(0));
+        let order = p.lib.m.lib.album_order;
+        let far = order[usize::from(p.lib.m.lib.na) - 1];
+        let n = (0..p.lib.m.lib.n)
+            .find(|&n| p.lib.m.lib.songs[usize::from(n)].album == far)
+            .unwrap();
+        let mut now = p.lib.m.playing.take().expect("a song plays");
+        now.n = n;
+        p.view().app_tab(Tab::Albums);
+        if late {
+            draw_in(&mut p, &cx);
+            assert_eq!(p.view().facing(), Some(order[0]));
+        }
+        if turned {
+            key(&mut p, Key::Right);
+        }
+        p.lib.m.playing = Some(now);
+        draw_in(&mut p, &cx);
+        let faces = p.view().facing();
+        assert_eq!(faces == Some(far), !turned, "{late} {turned} {faces:?}");
+    }
+}
+
+/// R813: Albums' row turned by the pen and the D-pad, the facing album's
+/// songs under it, a tap on the facing sleeve its page.
+#[test]
+fn albums_turn_by_pen_and_d_pad() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&ctx(0));
+    p.view().app_tab(Tab::Albums);
+    draw_in(&mut p, &cx);
+    let order = p.lib.m.lib.album_order;
+    let mut ms = 1_000;
+    let mut settle = |p: &mut MusicApp| {
+        for _ in 0..200 {
+            ms += 16;
+            let c = ctx_full(ms, Some(pics()), None);
+            p.event(Event::Tick, &c);
+            draw_in(p, &c);
+            if !p.lib.m.flow.moving() {
+                return;
+            }
+        }
+        panic!("never at rest");
+    };
+    assert_eq!(p.view().facing(), Some(order[0]));
+    key(&mut p, Key::Right);
+    settle(&mut p);
+    assert_eq!(p.view().facing(), Some(order[1]));
+    // a tap on a sleeve to the right brings it
+    tap(&mut p, 400, 180);
+    settle(&mut p);
+    assert_eq!(p.view().facing(), Some(order[3]));
+    // a drag right: back toward the first
+    swipe_at(&mut p, 100, 300, 180);
+    settle(&mut p);
+    let al = p.view().facing().unwrap();
+    assert_ne!(al, order[3]);
+    let mut songs = [0u8; super::FILES];
+    let n = p.lib.m.lib.album_songs(al, &mut songs);
+    let t = texts(&draw_in(&mut p, &cx));
+    let first = p.lib.m.lib.songs[usize::from(songs[0])].title;
+    assert!(t.contains(&first.get().to_vec()), "{t:?}");
+    tap_on(&mut p, Spot::Music(Target::Song(songs[1])));
+    assert_eq!(usize::from(p.lib.m.qn), n, "the album plays on");
+    assert_eq!(p.lib.m.qsend[0][0], songs[0]);
+    // the D-pad: up from the songs to the sleeve, Enter its page
+    draw_in(&mut p, &cx);
+    for _ in 0..n + 2 {
+        key(&mut p, Key::Up);
+        if p.s.fsel == Some(Spot::Music(Target::Album(al))) {
+            break;
+        }
+    }
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::Album(al))));
+    key(&mut p, Key::Enter);
+    assert_eq!(p.lib.m.detail, Some(music_app::Detail::Album(al)));
 }
 
 /// The pieces of `file` answered for the cover ask in flight, from the
@@ -720,7 +858,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     let mut p = music_program(&cx, 0);
     let pick = |p: &mut MusicApp, row: u8| {
         open_menu(p);
-        let r = rp_app::menu::Menu::row(6, row);
+        let r = rp_app::menu::Menu::row(7, row);
         tap(p, r.x + 20, r.y + 20);
     };
     pick(&mut p, 0);
@@ -728,7 +866,7 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"stop"[..]));
     p.net_answer(true, b"P 0 3 10\n", &cx);
     // Settings: the row after the four actions
-    pick(&mut p, 6);
+    pick(&mut p, 7);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"Time shown".to_vec()), "{t:?}");
     assert_eq!(p.softkeys(), ("Back", ""));
@@ -914,7 +1052,7 @@ fn the_sleep_timer_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 6);
+    let r = rp_app::menu::Menu::row(7, 7);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
     let rows = p.lib.m.mrows;
@@ -1026,7 +1164,7 @@ fn a_song_s_rating_is_set_and_kept() {
     let mut p = music_program(&cx, 1);
     // the menu's Song details for the song playing
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 2);
+    let r = rp_app::menu::Menu::row(7, 2);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Not rated".to_vec()), "{t:?}");
@@ -1069,10 +1207,8 @@ fn songs_search_finds_by_any_word() {
         "{t:?}"
     );
     assert!(!t.contains(&b"Blue Monday".to_vec()), "{t:?}");
-    assert!(
-        !t.contains(&b"Z".to_vec()),
-        "no letter rail over the matches: {t:?}"
-    );
+    assert!(t.contains(&b"depe_".to_vec()), "{t:?}");
+    assert!(p.spot(key_of(Tab::Albums)).is_none(), "in the tabs' place");
     p.event(Event::Done, &cx);
     assert!(p.keyboard().is_none());
     let r = p.spot(Spot::Music(Target::Song(2))).unwrap();
@@ -1091,9 +1227,18 @@ fn songs_search_finds_by_any_word() {
     }
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"No songs match".to_vec()), "{t:?}");
+    // the cross lets it go: the tabs back
+    tap_on(&mut p, Spot::Music(Target::FindEnd));
+    draw(&mut p);
+    assert!(p.keyboard().is_none() && p.spot(key_of(Tab::Albums)).is_some());
+    // and Back, from another search, before it leaves the library
+    tap_on(&mut p, Spot::Music(Target::Search));
+    p.event(Event::Char(b'h'), &cx);
+    key(&mut p, Key::SoftLeft);
+    assert_eq!((p.tab(), p.lib.m.query_n), (Some(Tab::Songs), 0));
 }
 
-/// R763: playlists: the card's listed at Songs' top once the library is;
+/// R763: playlists: the card's listed in Lists once the library is;
 /// one opened reads its songs and plays them; the queue kept as one by a
 /// typed name; a playlist's menu deletes it.
 #[test]
@@ -1104,7 +1249,7 @@ fn playlists_listed_opened_saved_and_deleted() {
         .m
         .lib
         .take(b"0|One|A|X|1|60|\n1|Two|B|X|2|61|\n2|Three|A|Y|1|62|\n");
-    p.view().app_tab(Tab::Songs);
+    p.view().app_tab(Tab::Lists);
     // the helper's generic answer stood for the list: asked afresh
     p.lib.m.pls_got = Got::No;
     // the card's list asked once the library is whole
@@ -1146,7 +1291,7 @@ fn playlists_listed_opened_saved_and_deleted() {
     p.lib.m.qlen = 2;
     p.lib.m.detail = None;
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 4);
+    let r = rp_app::menu::Menu::row(7, 4);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Name));
     assert_eq!(p.softkeys(), ("Cancel", ""));
@@ -1223,7 +1368,7 @@ fn up_next_rows_move_up_and_down() {
         p.event(Event::PenUp { x, y }, &ctx(1600));
         let t = texts(&draw(&mut p));
         assert!(t.contains(&b"Move up".to_vec()), "{t:?}");
-        let row = rp_app::menu::Menu::row(6, k);
+        let row = rp_app::menu::Menu::row(7, k);
         tap(&mut p, row.x + 20, row.y + 20);
         let a = p.card_ask().unwrap();
         assert_eq!(a.arg.get(), word);
@@ -1307,7 +1452,7 @@ fn the_music_buttons_are_kept_where_the_os_reads_them() {
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 0);
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 6);
+    let r = rp_app::menu::Menu::row(7, 7);
     tap(&mut p, r.x + 20, r.y + 20);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Calendar button".to_vec()), "{t:?}");
@@ -1362,7 +1507,7 @@ fn volume_leveling_is_the_player_s() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 6);
+    let r = rp_app::menu::Menu::row(7, 7);
     tap(&mut p, r.x + 20, r.y + 20);
     draw(&mut p);
     for _ in 0..20 {
@@ -1410,7 +1555,7 @@ fn open_url_plays_a_station_and_keeps_it() {
     let cx = ctx_full(0, None, Some(pim));
     let mut p = music_program(&cx, 0);
     open_menu(&mut p);
-    let r = rp_app::menu::Menu::row(6, 5);
+    let r = rp_app::menu::Menu::row(7, 5);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     let t = texts(&draw_in(&mut p, &cx));
@@ -1548,7 +1693,10 @@ fn now_playing_is_whole_on_its_page() {
 fn a_song_is_never_shown_without_its_artist() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    tap_on(&mut p, Spot::Music(Target::Tab(1)));
+    // (a search's matches: Songs itself names the artist once an album)
+    tap_on(&mut p, key_of(Tab::Songs));
+    p.lib.m.query[..4].copy_from_slice(b"song");
+    p.lib.m.query_n = 4;
     for step in 0..60 {
         let f = draw(&mut p);
         let (win, _) = f.moving().expect("the list's window");
@@ -1584,9 +1732,150 @@ fn a_song_is_never_shown_without_its_artist() {
             }
         }
         p.s.list.show(
-            i32::from(p.s.list.offset() as u16) + i32::from(VIEW.h) + 7,
+            i32::from(p.s.list.offset() as u16) + i32::from(p.s.view.h) + 7,
             0,
-            i32::from(VIEW.h),
+            i32::from(p.s.view.h),
         );
     }
+}
+
+/// The app on the menu's Song details, its library of two read, song 0
+/// playing with no cover in it or on the card, the deck's art gone by.
+fn details(cx: &Ctx) -> Box<MusicApp> {
+    let mut p = music_program(cx, 0);
+    p.lib.m.lib.got = Got::No;
+    p.lib
+        .m
+        .lib
+        .add(0, b"0|One|A|Album A|1|60\n1|Two|B|Album B|1|60\n");
+    p.lib.m.art = [Thumb::Failed; super::ART.len()];
+    p.lib.m.song = super::Song::of(0, b"One\nA\nAlbum A\n0 - -\n");
+    p.lib.m.mpage = Some(rp_app::menu::Pick::Action(2));
+    (p.lib.m.pls_got, p.lib.asking) = (Got::Yes, None);
+    p
+}
+
+/// What the next ask to the card is, the covers' own only.
+fn card(p: &mut MusicApp) -> Option<(Vec<u8>, Vec<u8>)> {
+    p.card_ask()
+        .map(|a| (a.what.to_vec(), a.arg.get().to_vec()))
+}
+
+/// R749, R813: a song with no cover says so on its details; found online on
+/// the user's own key only, kept on the card, then read from it.
+#[test]
+fn a_missing_cover_is_found_online_on_the_users_key_and_kept() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = details(&cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Album cover".to_vec()) && t.contains(&b"Find online".to_vec()));
+    assert!(p.net_ask().is_none(), "nothing goes out unasked");
+    // the D-pad to its row, Enter
+    key(&mut p, Key::Up);
+    draw_in(&mut p, &cx);
+    key(&mut p, Key::Enter);
+    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Looking it up".to_vec()));
+    assert_eq!(card(&mut p), Some((b"CARDSONG".to_vec(), b"0".to_vec())));
+    p.net_answer(true, b"One\nA\nAlbum A\n0 - -\n", &cx);
+    let a = p.net_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"COVER"[..], &b"10"[..]));
+    let mut body = [0u8; 64];
+    let n = p.net_body(0, &mut body, &cx);
+    assert_eq!(&body[..n], b"A\nAlbum A\n");
+    p.lib.m.bare[0] = 1;
+    p.net_answer(true, COVER_JPEG, &cx);
+    let keep = format!("{} 0", COVER_JPEG.len()).into_bytes();
+    assert_eq!(card(&mut p), Some((b"CARDKEEP".to_vec(), keep)));
+    let mut kept = Vec::new();
+    let mut piece = [0u8; 777];
+    loop {
+        let n = p.net_body(kept.len(), &mut piece, &cx);
+        if n == 0 {
+            break;
+        }
+        kept.extend_from_slice(&piece[..n]);
+    }
+    assert!(kept == COVER_JPEG);
+    p.net_answer(true, b"", &cx);
+    assert!(p.lib.fetched.is_none(), "the waiting picture let go");
+    assert_eq!(p.lib.m.bare[0], 0, "its sleeve asked for again");
+    assert_eq!(card(&mut p), Some((b"CARDSONG".to_vec(), b"0".to_vec())));
+    let says = format!("One\nA\nAlbum A\n{} J K\n", COVER_JPEG.len());
+    p.net_answer(true, says.as_bytes(), &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"In the song or on the card".to_vec()), "{t:?}");
+    assert!(p.lib.m.cover_row.is_none(), "nothing left to find");
+}
+
+/// R749: every way the search can end is said on the row, and what the
+/// network sends is never taken on trust.
+#[test]
+fn a_cover_search_that_fails_says_why() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = details(&cx);
+    draw_in(&mut p, &cx);
+    let ask = |p: &mut MusicApp, ok: bool, body: &[u8]| {
+        let (r, _) = p.lib.m.cover_row.expect("a key to press");
+        tap(p, r.x + 40, r.y + 20);
+        assert_eq!(card(p).unwrap().0, b"CARDSONG");
+        p.net_answer(true, b"One\nA\nAlbum A\n0 - -\n", &cx);
+        assert!(p.net_ask().is_some());
+        p.net_answer(ok, body, &cx);
+        texts(&draw_in(p, &cx))
+    };
+    let t = ask(&mut p, false, rp_app::NO_LINK);
+    assert!(t.contains(&b"No connection: dock the X51v".to_vec()));
+    // a web page, a "picture" too big for its slot, nothing at all
+    let mut huge = vec![0xFF, 0xD8, 0xFF];
+    huge.resize(200_000, 0);
+    for (ok, body) in [
+        (false, &b""[..]),
+        (true, b"<html>503</html>"),
+        (true, &huge),
+    ] {
+        let t = ask(&mut p, ok, body);
+        assert!(t.contains(&b"None found online".to_vec()), "{t:?}");
+    }
+    ask(&mut p, true, COVER_JPEG);
+    assert_eq!(card(&mut p).unwrap().0, b"CARDKEEP");
+    p.net_answer(false, b"the card is full", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Found, the card did not keep it".to_vec()));
+    assert!(p.lib.fetched.is_none(), "the waiting picture is let go");
+    // a song that names no album has nothing to look up
+    p.lib.m.song = super::Song::of(0, b"One\nA\n\n0 - -\n");
+    p.lib.m.sweep = None;
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"The song names no album".to_vec()));
+    assert!(p.lib.m.cover_row.is_none(), "no key to press");
+}
+
+/// R749: every song's missing cover looked up on one key of the menu, a
+/// song at a time; one with its own, or naming no album, passed by; the
+/// menu says how it stands.
+#[test]
+fn every_missing_cover_is_found_on_one_key() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = details(&cx);
+    p.lib.m.mpage = None;
+    let says = |p: &mut MusicApp| {
+        p.lib.m.menu = rp_app::menu::Menu::new();
+        open_menu(p);
+        let t = texts(&draw_in(p, &cx));
+        key(p, Key::SoftLeft);
+        t
+    };
+    assert!(says(&mut p).contains(&b"looked up online".to_vec()));
+    p.lib.m.sweep = Some(super::Sweep::over(p.lib.m.lib.n));
+    assert_eq!(card(&mut p), Some((b"CARDSONG".to_vec(), b"0".to_vec())));
+    p.net_answer(true, b"One\nA\nAlbum A\n64 J S\n", &cx);
+    assert_eq!(card(&mut p), Some((b"CARDSONG".to_vec(), b"1".to_vec())));
+    p.net_answer(true, b"Two\nB\nAlbum B\n0 - -\n", &cx);
+    assert!(says(&mut p).contains(&b"song 2 of 2: 0 found".to_vec()));
+    assert_eq!(p.net_ask().unwrap().what, b"COVER");
+    p.net_answer(true, COVER_JPEG, &cx);
+    assert_eq!(card(&mut p).unwrap().0, b"CARDKEEP");
+    p.net_answer(true, b"", &cx);
+    let t = says(&mut p);
+    assert!(t.contains(&b"all looked up: 1 found".to_vec()), "{t:?}");
 }

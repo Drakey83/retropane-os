@@ -56,12 +56,21 @@ use rp_app_music::{media, music_app};
 
 /// The Music app's tabs in order (previews, the PC's compose tests).
 #[must_use]
-pub fn music_app_tabs() -> [Tab; 5] {
+pub fn music_app_tabs() -> [Tab; 6] {
     music_app::TABS
 }
 
 /// The page dots' strip (the kit's foot).
 const DOTS: Rect = kit::FOOT;
+
+/// Music's page (K1, R813): from under the title bar to the dots, the deck
+/// and the four albums whole.
+/// (Whole tiles, as a list's window is cut to: 520 rows lost the albums'
+/// bottom edge.)
+const CARD_VIEW: Rect = Rect::new(0, 40, W, 512);
+const CARD_GAP: u16 = 6;
+const _: () =
+    assert!(CARD_VIEW.h.is_multiple_of(32) && DECK + CARD_GAP + music_app::LATELY_H <= CARD_VIEW.h);
 
 /// Where a program's tile goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,10 +121,6 @@ pub enum Hit {
     AddGame,
     /// Applications: program `n` of [`PROGRAMS`].
     Program(u8),
-    /// Music: the album cover's row (find it online).
-    FindCover,
-    /// Music: every song's missing cover looked up (R749).
-    FindAll,
     /// Pictures: the chosen picture made the playing song's album cover.
     MakeCover,
     /// Music, Videos: file `n` of the page's list.
@@ -330,32 +335,8 @@ impl Pages {
             Hit::Music(music_app::Target::Player(_)) | Hit::File(_) if self.page() == MUSIC => {
                 self.play(h)
             }
-            // Asked only here, on the user's own key: the artist's and
-            // album's names leave the device (security.md).
-            Hit::FindCover => {
-                if !matches!(self.lib.find, Find::Asking | Find::Keeping)
-                    && !self.lib.m.song.album.get().is_empty()
-                {
-                    self.lib.find = Find::Asking;
-                }
-                Reply::Redraw
-            }
-            Hit::FindAll => {
-                let of = self.lib.files[0].n;
-                if of > 0
-                    && self
-                        .lib
-                        .sweep
-                        .is_none_or(|s| s.at >= s.of || s.find == Find::NoLink)
-                {
-                    self.lib.sweep = Some(Sweep {
-                        at: 0,
-                        of,
-                        found: 0,
-                        find: Find::Idle,
-                        words: Song::none(None),
-                    });
-                }
+            Hit::Music(music_app::Target::Album(al)) if self.page() == MUSIC => {
+                self.view().play_album(al);
                 Reply::Redraw
             }
             Hit::Music(music_app::Target::Player(_)) | Hit::File(_) => {
@@ -411,20 +392,28 @@ impl Pages {
     fn ring_page(&mut self, f: &mut Frame, cx: &Ctx) {
         let mut sum = Text::<48>::EMPTY;
         self.summary(cx, &mut sum);
-        kit::large_title(
-            f,
-            cx,
-            kit::BAND_TOP,
-            PAGES[usize::from(self.page())].as_bytes(),
-            sum.get(),
-            TINTS[usize::from(self.page())],
-        );
+        // (Music's is the deck and the albums whole, the title bar naming
+        // it: K1, R813)
+        self.s.view = if self.page() == MUSIC {
+            CARD_VIEW
+        } else {
+            kit::large_title(
+                f,
+                cx,
+                kit::BAND_TOP,
+                PAGES[usize::from(self.page())].as_bytes(),
+                sum.get(),
+                TINTS[usize::from(self.page())],
+            );
+            VIEW
+        };
+        let view = self.s.view;
         self.s.spots.clear();
-        let outer = self.s.list.window(f, VIEW);
-        let top = i32::from(VIEW.y) - self.s.list.offset();
+        let outer = self.s.list.window(f, view);
+        let top = i32::from(view.y) - self.s.list.offset();
         self.s.tall = self.draw_page(f, cx, top);
-        self.s.list.fit(self.s.tall, VIEW.h);
-        self.s.list.close(f, cx, VIEW, outer);
+        self.s.list.fit(self.s.tall, view.h);
+        self.s.list.close(f, cx, view, outer);
         self.s.focus_ring(f);
         self.draw_dots(f, cx);
     }
@@ -451,7 +440,7 @@ impl Pages {
                     Some(
                         Hit::Music(music_app::Target::Seek) | Hit::Music(music_app::Target::Volume)
                     )
-                ) && self.view().app_side_key(k == Key::Right) =>
+                ) && self.view().app_side_key(k == Key::Right, 0) =>
             {
                 Reply::Redraw
             }
@@ -497,7 +486,7 @@ impl Pages {
                     // sets it as the pen lifts)
                     _ => {}
                 }
-                let _ = self.s.list.event(e, VIEW, ms);
+                let _ = self.s.list.event(e, self.s.view, ms);
                 let scrub = self.lib.m.playing.is_some()
                     && matches!(
                         self.s.down,
@@ -540,7 +529,7 @@ impl Pages {
                 if self.stroke.is_some_and(|s| s.across) {
                     return Reply::Nothing;
                 }
-                match self.s.list.event(e, VIEW, ms) {
+                match self.s.list.event(e, self.s.view, ms) {
                     Answer::Moved => {
                         self.s.down = None;
                         Reply::Animate
@@ -570,7 +559,7 @@ impl Pages {
                     return Reply::Redraw;
                 }
                 let s = self.stroke.take();
-                let a = self.s.list.event(e, VIEW, ms);
+                let a = self.s.list.event(e, self.s.view, ms);
                 let down = self.s.down.take();
                 // a tap on the slider (a page's: it waited for the pen)
                 if down == Some(Hit::Music(music_app::Target::Volume)) && a != Answer::Moved {
@@ -622,7 +611,7 @@ impl Pages {
                     return Reply::Animate;
                 }
                 self.lib.m.held_at = None;
-                match self.s.list.event(e, VIEW, ms) {
+                match self.s.list.event(e, self.s.view, ms) {
                     Answer::Moved => Reply::Animate,
                     _ => Reply::Nothing,
                 }
@@ -941,42 +930,12 @@ impl Pages {
             }
             below = to.bottom();
         }
-        // The album's cover, when the song and the card have none (R749):
-        // found online on this row's key, and kept on the card.
-        if let Some(s) = said.filter(|s| s.kind != b'J') {
-            let g = Rect::new(MARGIN, below + 8, WIDE, kit::ROW + 8);
-            self.s.panel(f, cx, g);
-            let row = Rect::new(MARGIN, g.y + 4, WIDE, kit::ROW);
-            let h = Hit::FindCover;
-            let (why, key): (&[u8], &[u8]) = match self.lib.find {
-                _ if s.album.get().is_empty() => (b"The song names no album to look up", b""),
-                Find::Idle if s.kind == b'P' => {
-                    (b"The song's is a PNG: not shown yet", b"FIND ONLINE")
-                }
-                Find::Idle => (b"None in the song or on the card", b"FIND ONLINE"),
-                Find::Asking => (b"Looking it up", b""),
-                Find::Keeping => (b"Found: keeping it on the card", b""),
-                Find::NotFound => (b"None found online for this album", b"TRY AGAIN"),
-                Find::NoLink => (b"No connection: dock the X51v", b"TRY AGAIN"),
-                Find::NotKept => (b"Found, but the card did not keep it", b"TRY AGAIN"),
-            };
-            if !key.is_empty() {
-                self.s.spot_at(row, h);
-            }
-            if let Some(sr) = self.s.screen(row).filter(|sr| sr.h == row.h) {
-                if self.s.fsel == Some(h) && !key.is_empty() {
-                    kit::key(f, cx, sr, KeyState::On);
-                }
-                kit::row_words(f, cx, sr, 12, b"Album cover", why, key, DIM);
-            }
-            below = g.bottom();
+        if !video {
+            return self.view().lately_card(f, cx, below + CARD_GAP);
         }
         let k = usize::from(self.page() - MUSIC);
         // Its count and state, not the list (R761: as `deck`'s).
         let (got, files_n) = (self.lib.files[k].got, self.lib.files[k].n);
-        if k == 0 && got == Got::Yes && files_n > 0 {
-            below = self.sweep_row(f, cx, below);
-        }
         let mut d = [0u8; 4];
         let mut head = [0u8; 24];
         let n = join(
@@ -1030,13 +989,9 @@ impl Pages {
                 let r = Rect::new(MARGIN, y0, WIDE, 76);
                 self.s.panel(f, cx, r);
                 let (a, b): (&[u8], &[u8]) = match got {
-                    Got::Yes if video => (
+                    Got::Yes => (
                         b"No videos on the card",
                         b"Put them in its root or RetroPane folder",
-                    ),
-                    Got::Yes => (
-                        b"No music on the card",
-                        b"Put songs in its root or RetroPane folder",
                     ),
                     Got::Failed => (b"The card can't be read", b"Is a card in?"),
                     _ => (b"Reading the card...", b""),
@@ -1584,6 +1539,7 @@ impl Program for Pages {
             }
             _ => return false,
         }
+        self.lib.m.lately_read = false;
         true
     }
 
@@ -1615,7 +1571,9 @@ impl Program for Pages {
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
-        self.view().keep_resume(cx);
+        let mut v = self.view();
+        v.keep_resume(cx);
+        v.keep_lately(cx);
         self.ring_page(f, cx);
     }
 
@@ -1686,59 +1644,6 @@ impl Program for Pages {
 
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
         self.lib.net_body(at, out, cx)
-    }
-}
-
-impl Pages {
-    /// The "Find all missing covers" row below `below`: its key, or how
-    /// the sweep stands. Where the next row starts.
-    fn sweep_row(&mut self, f: &mut Frame, cx: &Ctx, below: u16) -> u16 {
-        let g = Rect::new(MARGIN, below + 8, WIDE, kit::ROW + 8);
-        self.s.panel(f, cx, g);
-        let row = Rect::new(MARGIN, g.y + 4, WIDE, kit::ROW);
-        let mut w = [0u8; 48];
-        let (mut d1, mut d2, mut d3) = ([0u8; 4], [0u8; 4], [0u8; 4]);
-        let (why, key): (&[u8], &[u8]) = match self.lib.sweep {
-            None => (b"Look up every song's missing one", b"FIND ALL"),
-            Some(s) if s.find == Find::NoLink => (b"No connection: dock the X51v", b"TRY AGAIN"),
-            Some(s) if s.at >= s.of => {
-                let n = join(
-                    &mut w,
-                    &[
-                        b"All looked up: ",
-                        num(usize::from(s.found), &mut d1),
-                        b" found",
-                    ],
-                );
-                (&w[..n], b"AGAIN")
-            }
-            Some(s) => {
-                let n = join(
-                    &mut w,
-                    &[
-                        b"Song ",
-                        num(usize::from(s.at) + 1, &mut d1),
-                        b" of ",
-                        num(usize::from(s.of), &mut d2),
-                        b": ",
-                        num(usize::from(s.found), &mut d3),
-                        b" found",
-                    ],
-                );
-                (&w[..n], b"")
-            }
-        };
-        let h = Hit::FindAll;
-        if !key.is_empty() {
-            self.s.spot_at(row, h);
-        }
-        if let Some(sr) = self.s.screen(row).filter(|sr| sr.h == row.h) {
-            if self.s.fsel == Some(h) && !key.is_empty() {
-                kit::key(f, cx, sr, KeyState::On);
-            }
-            kit::row_words(f, cx, sr, 12, b"Album covers", why, key, DIM);
-        }
-        g.bottom()
     }
 }
 

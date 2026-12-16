@@ -49,18 +49,18 @@ pub const BLOCK: usize = 16 * 1024;
 /// program's pictures frozen at once (its programs' picture slots times
 /// the programs but one, held to it by a build check in the image), and
 /// sixteen programs' own memory.
-pub const ENTRIES: usize = 1488;
+pub const ENTRIES: usize = 1728;
 
 /// The slot number of a program's own memory ([`Frozen::put_memory`]): no
 /// picture's (the store has fewer).
-const MEMORY: u8 = u8::MAX;
+const MEMORY: u16 = u16::MAX;
 
 /// One frozen picture.
 #[derive(Clone, Copy, Default)]
 pub struct Entry {
     /// Its owner (0: an empty entry; the shell never freezes).
     owner: u8,
-    slot: u8,
+    slot: u16,
     era: u16,
     sealed: bool,
     /// Where its blob starts in the arena, and its bytes.
@@ -221,7 +221,7 @@ impl<'a> Frozen<'a> {
     /// Freezes `px` (a picture of `owner`'s in `slot` at generation `era`):
     /// false when it can't be held (no entry, no room even after the
     /// arena is compacted), and then nothing is kept.
-    pub fn put(&self, owner: u8, slot: u8, era: u16, sealed: bool, px: &[u32]) -> bool {
+    pub fn put(&self, owner: u8, slot: u16, era: u16, sealed: bool, px: &[u32]) -> bool {
         let bytes = rp_hal_mem::words_as_bytes(px);
         self.put_entry((owner, slot, era, sealed), bytes.len(), &mut |at| {
             self.pack(bytes, at)
@@ -324,7 +324,7 @@ impl<'a> Frozen<'a> {
     /// (`bytes` long before it is compressed).
     fn put_entry(
         &self,
-        (owner, slot, era, sealed): (u8, u8, u16, bool),
+        (owner, slot, era, sealed): (u8, u16, u16, bool),
         bytes: usize,
         pack: &mut dyn FnMut(usize) -> Option<usize>,
     ) -> bool {
@@ -448,7 +448,7 @@ impl<'a> Frozen<'a> {
     }
 
     /// `owner`'s frozen pictures: (entry, slot, generation, sealed, words).
-    pub fn of(&self, owner: u8) -> impl Iterator<Item = (usize, u8, u16, bool, usize)> + '_ {
+    pub fn of(&self, owner: u8) -> impl Iterator<Item = (usize, u16, u16, bool, usize)> + '_ {
         self.entries.iter().enumerate().filter_map(move |(i, c)| {
             let e = c.get();
             (owner != 0 && e.owner == owner).then_some((

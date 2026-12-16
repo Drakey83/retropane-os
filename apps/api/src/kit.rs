@@ -226,7 +226,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 26] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -284,6 +284,18 @@ pub const PIC_CLASSES: [(u16, u16, u8); 20] = [
     // (`Cmd::Pic16`): 320 KB of the pool while Home is up, a screenful
     // 288 KB, under the 2700G's 384 KiB picture cache.
     (MUSIC_ALBUM / 2, MUSIC_ALBUM, 10),
+    // Songs' covers beside their songs, the dock's small cover, and its
+    // Play, Pause and record (R813: 155, 6 and 32 KB).
+    (MUSIC_BESIDE / 2, MUSIC_BESIDE, 10),
+    (MUSIC_DOCK / 2, MUSIC_DOCK, 1),
+    (52, 52, 3),
+    // Albums' row of sleeves (R813), each with its reflection: those turned
+    // away and the ones facing or turning (264 and 303 KB, the facing one
+    // and the six shown 275 KB at once, under the 2700G's 384 KiB cache).
+    (37, 220, 8),
+    (88, 220, 4),
+    // The Music card's four albums (R813), 77 KB.
+    (49, 98, 4),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.
@@ -301,6 +313,12 @@ pub const MUSIC_DISC: u16 = 168;
 pub const MUSIC_SLEEVE: u16 = 176;
 /// An album's cover in the Music app's Albums (R756), square.
 pub const MUSIC_ALBUM: u16 = 128;
+/// An album's cover beside its songs in the Music app's Songs (R813).
+pub const MUSIC_BESIDE: u16 = 88;
+/// An album on the Music card (R813).
+pub const MUSIC_CARD: u16 = 98;
+/// The playing song's cover in the Music app's dock (R813).
+pub const MUSIC_DOCK: u16 = 56;
 
 /// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
 /// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.

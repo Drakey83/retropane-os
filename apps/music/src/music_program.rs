@@ -103,6 +103,14 @@ impl MusicApp {
         }
     }
 
+    /// Straight to the library: its albums (the card's LIBRARY, R813).
+    pub fn show_library(&mut self) {
+        self.lib.m.mpage = None;
+        // (Settings' Opens on has its say at a plain opening only)
+        self.lib.m.library_first = true;
+        self.view().app_tab(Tab::Albums);
+    }
+
     /// The tab shown.
     #[must_use]
     pub fn tab(&self) -> Option<Tab> {
@@ -115,7 +123,15 @@ impl Program for MusicApp {
     /// Settings' YOUR APPS opens its Settings page.
     fn reopen(&mut self, intent: u8) -> bool {
         match intent {
-            0 => true,
+            0 => {
+                self.lib.m.lately_read = false;
+                true
+            }
+            rp_app::INTENT_LIBRARY => {
+                self.lib.m.lately_read = false;
+                self.show_library();
+                true
+            }
             rp_app::INTENT_SETTINGS => {
                 self.show_settings();
                 true
@@ -166,8 +182,13 @@ impl Program for MusicApp {
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
+        self.lib.dock_cover(cx);
+        if !self.view().flowing() {
+            self.lib.flow_end(cx);
+        }
         let mut v = self.view();
         v.keep_resume(cx);
+        v.keep_lately(cx);
         if v.music_alone_draw(f, cx) {
             return;
         }
@@ -195,7 +216,7 @@ impl Program for MusicApp {
             return r;
         }
         match e {
-            Event::Key(k) => self.view().app_key(k),
+            Event::Key(k) => self.view().app_key(k, cx.ms),
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
                 if matches!(e, Event::Tick) {
                     // a song may have ended since: asked again, once a

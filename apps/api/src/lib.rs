@@ -44,7 +44,7 @@ pub mod turn;
 pub mod wire;
 
 pub use rp_draw::pics::{Pic, Pics};
-pub use rp_draw::{Argb, Cmd, Font, Frame, LayerOp, PanelArt, Rect};
+pub use rp_draw::{Argb, Cmd, Font, Frame, Image, LayerOp, PanelArt, Rect};
 
 /// The screen.
 pub const W: u16 = 480;
@@ -537,6 +537,9 @@ pub const INTENT_BLUETOOTH: u8 = 4;
 /// ([`system::Place::Sounds`]: the title bar's volume sheet's SETTINGS,
 /// R781).
 pub const INTENT_SOUNDS: u8 = 5;
+/// [`Opening::intent`]: Music opened on its library
+/// ([`system::Place::MusicLibrary`]: the Music card's LIBRARY, R813).
+pub const INTENT_LIBRARY: u8 = 6;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

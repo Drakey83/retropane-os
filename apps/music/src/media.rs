@@ -22,10 +22,7 @@ pub struct Media {
     pub reading: u64,
     pub started: bool,
     pub asking: Option<Ask>,
-    pub find: Find,
     pub fetched: Option<(Pic, u32)>,
-    /// "Find all missing covers", while it runs or once it is done.
-    pub sweep: Option<Sweep>,
     /// A picture chosen as the album's cover: the picture, the song, and
     /// how it stands (asking, kept: `Idle`, or `NotKept`).
     pub picked: Option<(u8, u8, Find)>,
@@ -68,9 +65,7 @@ impl Media {
             reading: 0,
             started: false,
             asking: None,
-            find: Find::Idle,
             fetched: None,
-            sweep: None,
             picked: None,
             m: @with music_app::Music::make,
             here: 0,
@@ -155,7 +150,7 @@ impl Media {
         // deck is whole the first time Music shows; on Music itself after
         // the song's own asks below
         if self.here != MUSIC
-            && let Some(k) = self.m.art.iter().position(|a| *a == Thumb::No)
+            && let Some(k) = self.m.art_wanted()
         {
             return Some(Ask::Art(k as u8));
         }
@@ -163,9 +158,6 @@ impl Media {
             // the song's own words, a found cover to the card, its cover
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
-            }
-            if self.find == Find::Keeping && self.fetched.is_some() {
-                return Some(Ask::Keep(p.n));
             }
             if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
                 return Some(Ask::Cover(p.n));
@@ -177,7 +169,7 @@ impl Media {
         // the page's own baked art, once: after the player's and the song's
         // asks, so a key pressed is answered first
         if self.here == MUSIC
-            && let Some(k) = self.m.art.iter().position(|a| *a == Thumb::No)
+            && let Some(k) = self.m.art_wanted()
         {
             return Some(Ask::Art(k as u8));
         }
@@ -221,16 +213,15 @@ impl Media {
                 return Some(Ask::PlsOpen(k));
             }
         }
-        // the Music app's album covers, the ones on the screen
+        // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
-            && self.m.app().is_some()
             && let Some(a) = self.m.sleeve_ask()
         {
             return Some(a);
         }
         // "Find all missing covers": after the playing song's own asks
         if self.here == MUSIC
-            && let Some(s) = self.sweep
+            && let Some(s) = self.m.sweep
             && s.at < s.of
         {
             if s.find == Find::Keeping && self.fetched.is_some() {
@@ -275,7 +266,7 @@ impl Media {
             // picture at the Pictures page's.
             let side = match n {
                 COVER => kit::MUSIC_SLEEVE,
-                music_app::SLEEVE0.. => kit::MUSIC_ALBUM,
+                music_app::SLEEVE0.. => self.m.sleeve_side(),
                 _ => THUMB,
             };
             self.dec = rp_pim::jpeg::Decoder::sized(side, side);
@@ -354,8 +345,6 @@ impl Media {
             Ask::Thumb(_)
             | Ask::Song(_)
             | Ask::Cover(_)
-            | Ask::Keep(_)
-            | Ask::Find
             | Ask::Art(_)
             | Ask::ArmIn(..)
             | Ask::SweepSong(_)
@@ -422,7 +411,7 @@ impl Media {
                     arg: Text::of(&words[..k]),
                 }
             }
-            Ask::Keep(n) | Ask::KeepAll(n) => {
+            Ask::KeepAll(n) => {
                 let len = self.fetched.map_or(0, |(_, len)| u64::from(len));
                 let k = join(
                     &mut words,
@@ -434,7 +423,7 @@ impl Media {
                 }
             }
             // The network's, never the card's ([`Program::net_ask`]).
-            Ask::Find | Ask::FindAll => return None,
+            Ask::FindAll => return None,
             Ask::Pick(pic, n) => {
                 let mut b4 = [0u8; 4];
                 let k = join(
@@ -731,7 +720,6 @@ impl Media {
                     pics.free(old);
                 }
                 self.m.cover = Thumb::No;
-                self.find = Find::Idle;
                 (self.reading, self.started) = (0, false);
             }
             Ask::Cover(_) => self.thumb_piece(COVER, ok, body, cx),
@@ -780,7 +768,6 @@ impl Media {
                     self.follow_arm(cx);
                 }
             }
-            Ask::Find => self.find = self.found(ok, body, cx),
             Ask::SweepSong(n) => self.swept(n, ok, body),
             Ask::Pick(pic, n) => {
                 self.picked = Some((pic, n, if ok { Find::Idle } else { Find::NotKept }));
@@ -791,11 +778,12 @@ impl Media {
             }
             Ask::FindAll => {
                 let got = self.found(ok, body, cx);
-                if let Some(s) = self.sweep.as_mut() {
+                if let Some(s) = self.m.sweep.as_mut() {
                     match got {
                         Find::Keeping | Find::NoLink => s.find = got,
                         // none for this album: on to the next song
                         _ => {
+                            s.last = got;
                             s.at += 1;
                             s.find = Find::Idle;
                         }
@@ -806,26 +794,20 @@ impl Media {
                 if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
                     pics.free(pic);
                 }
-                if let Some(s) = self.sweep.as_mut() {
+                if let Some(s) = self.m.sweep.as_mut() {
                     s.found += u8::from(ok);
+                    s.last = if ok { Find::Idle } else { Find::NotKept };
+                    // its album's sleeve asked of the card again
+                    let song = self.m.lib.songs.get(usize::from(s.at));
+                    if let Some(al) = song.filter(|_| ok).map(|x| x.album) {
+                        self.m.bare[usize::from(al / 32)] &= !(1 << (al % 32));
+                    }
                     s.at += 1;
                     s.find = Find::Idle;
                 }
                 // the playing song's album may be the one just kept
                 if ok && self.m.song.kind == b'-' {
                     self.m.song.n = None;
-                }
-            }
-            Ask::Keep(_) => {
-                if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
-                    pics.free(pic);
-                }
-                if ok {
-                    // Asked of the card again: the kept cover is its own now.
-                    self.find = Find::Idle;
-                    self.m.song.n = None;
-                } else {
-                    self.find = Find::NotKept;
                 }
             }
         }
@@ -841,18 +823,13 @@ impl Media {
         if self.asking.is_some() || self.here != MUSIC {
             return None;
         }
-        // the playing song's own search first; a sweep's only while the
-        // one waiting slot is free
-        let words = if self.find == Find::Asking {
-            self.asking = Some(Ask::Find);
-            self.m.song
-        } else {
-            let s = self.sweep.filter(|s| {
-                s.find == Find::Asking && self.fetched.is_none() && self.find != Find::Keeping
-            })?;
-            self.asking = Some(Ask::FindAll);
-            s.words
-        };
+        // only while the one waiting slot is free
+        let s = self
+            .m
+            .sweep
+            .filter(|s| s.find == Find::Asking && self.fetched.is_none())?;
+        self.asking = Some(Ask::FindAll);
+        let words = s.words;
         // "COVER <length>": the artist and album follow as the body, a
         // line each, so names of any script and length go whole.
         let mut d = [0u8; 4];
@@ -888,10 +865,9 @@ impl Media {
                 out[..k].copy_from_slice(&from[..k]);
                 k
             }
-            Some(a @ (Ask::Find | Ask::FindAll)) => {
-                let w = match (a, self.sweep) {
-                    (Ask::FindAll, Some(s)) => s.words,
-                    _ => self.m.song,
+            Some(Ask::FindAll) => {
+                let Some(w) = self.m.sweep.map(|s| s.words) else {
+                    return 0;
                 };
                 let mut names = [0u8; 200];
                 let n = join(&mut names, &[w.artist.get(), b"\n", w.album.get(), b"\n"]);
@@ -900,7 +876,7 @@ impl Media {
                 out[..k].copy_from_slice(&from[..k]);
                 k
             }
-            Some(Ask::Keep(_) | Ask::KeepAll(_)) => {
+            Some(Ask::KeepAll(_)) => {
                 let (Some((pic, len)), Some(pics)) = (self.fetched, cx.pics) else {
                     return 0;
                 };
@@ -945,7 +921,7 @@ impl Media {
     /// A sweep's song read: looked up if it has no cover and names an
     /// album, else passed.
     pub fn swept(&mut self, n: u8, ok: bool, body: &[u8]) {
-        let Some(s) = self.sweep.as_mut() else {
+        let Some(s) = self.m.sweep.as_mut() else {
             return;
         };
         let w = if ok {
@@ -957,6 +933,11 @@ impl Media {
             s.words = w;
             s.find = Find::Asking;
         } else {
+            s.last = if w.kind == b'J' {
+                Find::Idle
+            } else {
+                Find::NotFound
+            };
             s.at += 1;
         }
     }

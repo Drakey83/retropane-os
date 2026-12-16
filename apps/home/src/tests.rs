@@ -10,7 +10,6 @@ use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
 use rp_draw::{Font, Image};
 use std::boxed::Box;
 use std::format;
-use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
@@ -476,8 +475,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDFILES"[..], &b"mus"[..]));
     p.net_answer(true, b"0|Blue Monday.mp3\n1|Violator.mp3\n", &cx);
-    let f = draw_in(&mut p, &cx);
-    assert!(texts(&f).contains(&b"Blue Monday.mp3".to_vec()));
+    draw_in(&mut p, &cx);
     // The OS's player is asked how it is (R708): nothing plays yet.
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"state"[..]));
@@ -501,7 +499,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     // A song tapped is the player's word; its answer names the song and
     // turns Play into Pause. The song is then asked what it says of
     // itself (R749): nothing here, so the file's name stands.
-    assert!(matches!(tap_on(&mut p, Hit::File(1)), Reply::Redraw));
+    p.lib.m.want = Some(Want::Song(1));
     let a = p.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"1"[..]));
     p.net_answer(true, b"P 1 0 0\n", &cx);
@@ -511,15 +509,15 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
         p.net_answer(true, b"\n\n\n0 - -\n", &cx);
     };
     says_nothing(&mut p, b"1");
-    assert!(p.card_ask().is_none(), "no cover to read");
+    // (then the card's other album's cover, K1: none here)
+    while let Some(a) = p.card_ask() {
+        assert_eq!(a.what, b"CARDCOVER");
+        p.net_answer(false, b"", &cx);
+    }
     let f = draw_in(&mut p, &cx);
     let t = texts(&f);
     assert!(t.contains(&b"Playing".to_vec()) && t.contains(&b"Pause".to_vec()));
-    assert_eq!(
-        t.iter().filter(|w| *w == b"Violator.mp3").count(),
-        2,
-        "the card and the list"
-    );
+    assert!(t.contains(&b"Violator.mp3".to_vec()));
     // Pause; Back and Next are the OS's queue's words (R756): the queue
     // knows the order (the app's list, shuffled or not, repeat as set) and
     // the OS restarts a song past its first three seconds (rp_today::queue).
@@ -536,7 +534,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     p.net_answer(true, b"P 0 0 0\n", &cx);
     // The player gone: nothing plays; the first song shown cued for Play,
     // and why the one asked for didn't (R805: here too, not only the app).
-    tap_on(&mut p, Hit::File(0));
+    p.lib.m.want = Some(Want::Song(0));
     p.card_ask().unwrap();
     p.net_answer(false, b"", &cx);
     let t = texts(&draw_in(&mut p, &cx));
@@ -708,167 +706,49 @@ fn the_playing_song_shows_its_words_and_its_cover() {
     );
 }
 
-/// R749: no cover in the song or on the card: found online on the user's
-/// own key only, kept on the card, then shown from the card.
+/// K1 (R813): the deck and four albums whole on one page: those played
+/// lately but the one playing, then the library's; a tap plays one, LIBRARY
+/// opens the app on its albums; kept for the next opening.
 #[test]
-fn a_missing_cover_is_found_online_on_the_users_key_and_kept() {
-    let cx = ctx_full(0, Some(pics()), None);
+fn the_music_card_is_the_deck_and_four_albums_whole() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = rp_pim::store::Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, Some(pics()), Some(pim));
     let mut p = music_playing(&cx, 0);
-    p.card_ask();
-    p.net_answer(
-        true,
-        "Hyperballad\nBj\u{f6}rk\nPost\n0 - -\n".as_bytes(),
-        &cx,
-    );
+    let lib: std::string::String = (0..12)
+        .map(|k| format!("{k}|Song {k}|Who|Album {}|1|60\n", k / 2))
+        .collect();
+    p.lib.m.lib.add(0, lib.as_bytes());
     let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"Album cover".to_vec()) && t.contains(&b"FIND ONLINE".to_vec()));
-    // Nothing goes out unasked.
-    assert!(p.net_ask().is_none() && p.card_ask().is_none());
-    assert!(matches!(tap_on(&mut p, Hit::FindCover), Reply::Redraw));
-    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Looking it up".to_vec()));
-    // The question: its length on the line, the names as its body, whole.
-    let a = p.net_ask().unwrap();
-    let names = "Bj\u{f6}rk\nPost\n".as_bytes();
-    assert_eq!(a.what, b"COVER");
-    assert_eq!(a.arg.get(), names.len().to_string().as_bytes());
-    let mut body = Vec::new();
-    let mut piece = [0u8; 5];
-    loop {
-        let n = p.net_body(body.len(), &mut piece, &cx);
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&piece[..n]);
+    assert!(t.contains(&b"YOUR ALBUMS".to_vec()), "{t:?}");
+    assert!(p.s.tall <= p.s.view.h, "whole: {} {}", p.s.tall, p.s.view.h);
+    for song in [2, 4, 6, 8, 10] {
+        p.lib.m.playing.as_mut().unwrap().n = song;
+        draw_in(&mut p, &cx);
     }
-    assert_eq!(body, names);
-    assert!(
-        p.net_ask().is_none() && p.card_ask().is_none(),
-        "one question at a time"
-    );
-    // The picture comes: kept on the card under the song's number, its
-    // bytes given back exactly.
-    p.net_answer(true, COVER_JPEG, &cx);
-    let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDKEEP");
-    assert_eq!(a.arg.get(), format!("{} 0", COVER_JPEG.len()).as_bytes());
-    let mut kept = Vec::new();
-    let mut piece = [0u8; 777];
-    loop {
-        let n = p.net_body(kept.len(), &mut piece, &cx);
-        if n == 0 {
-            break;
-        }
-        kept.extend_from_slice(&piece[..n]);
-    }
-    assert!(kept == COVER_JPEG);
-    p.net_answer(true, b"", &cx);
-    // The card is asked about the song again: it has the kept cover now.
-    let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDSONG");
-    let says = format!("Hyperballad\nBj\u{f6}rk\nPost\n{} J K\n", COVER_JPEG.len());
-    p.net_answer(true, says.as_bytes(), &cx);
-    feed(&mut p, &cx, b"CARDCOVER", COVER_JPEG, 4096);
-    assert!(matches!(p.lib.m.cover, Thumb::Made(_)));
-    assert!(!texts(&draw_in(&mut p, &cx)).contains(&b"Album cover".to_vec()));
-}
-
-/// R749: "Find all missing covers" goes through every song on the user's
-/// key only: a song with a cover, or naming no album, is passed by; one
-/// without is looked up and the find kept; the row says how it stands.
-#[test]
-fn every_missing_cover_is_found_on_one_key() {
-    let cx = ctx_full(0, Some(pics()), None);
-    let mut p = music_playing(&cx, 0);
-    // the playing song covered, so only the sweep asks anything
-    p.card_ask();
-    p.net_answer(true, b"One\nA\nAlbum A\n64 J S\n", &cx);
-    p.lib.m.cover = Thumb::Failed;
-    p.lib.m.art = [Thumb::Failed; super::ART.len()];
     let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"Album covers".to_vec()) && t.contains(&b"FIND ALL".to_vec()));
-    assert!(
-        p.card_ask().is_none() && p.net_ask().is_none(),
-        "nothing unasked"
-    );
-    assert!(matches!(tap_on(&mut p, Hit::FindAll), Reply::Redraw));
-    // song 0 has its cover: passed by
-    let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"0"[..]));
-    p.net_answer(true, b"One\nA\nAlbum A\n64 J S\n", &cx);
-    // song 1 has none: looked up by its own names
-    let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDSONG"[..], &b"1"[..]));
-    p.net_answer(true, b"Two\nB\nAlbum B\n0 - -\n", &cx);
-    assert!(texts(&draw_in(&mut p, &cx)).contains(&b"Song 2 of 2: 0 found".to_vec()));
-    let a = p.net_ask().unwrap();
-    assert_eq!(a.what, b"COVER");
-    let mut body = [0u8; 64];
-    let n = p.net_body(0, &mut body, &cx);
-    assert_eq!(&body[..n], b"B\nAlbum B\n");
-    p.net_answer(true, COVER_JPEG, &cx);
-    let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDKEEP");
-    assert_eq!(a.arg.get(), format!("{} 1", COVER_JPEG.len()).as_bytes());
-    p.net_answer(true, b"", &cx);
-    assert!(p.lib.fetched.is_none(), "the waiting picture let go");
-    let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"All looked up: 1 found".to_vec()) && t.contains(&b"AGAIN".to_vec()));
-    assert!(p.card_ask().is_none() && p.net_ask().is_none(), "done");
-    // no connection: said, and it can be tried again
-    tap_on(&mut p, Hit::FindAll);
-    p.card_ask();
-    p.net_answer(true, b"One\nA\nAlbum A\n0 - -\n", &cx);
-    p.net_ask().unwrap();
-    p.net_answer(false, rp_app::NO_LINK, &cx);
-    let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"No connection: dock the X51v".to_vec()));
-    assert!(p.card_ask().is_none() && p.net_ask().is_none(), "stopped");
-}
-
-/// R749: every way the search can end is said on the row, and what the
-/// network sends is never taken on trust.
-#[test]
-fn a_cover_search_that_fails_says_why() {
-    let cx = ctx_full(0, Some(pics()), None);
-    let mut p = music_playing(&cx, 0);
-    p.card_ask();
-    p.net_answer(true, b"Song\nArtist\nAlbum\n0 - -\n", &cx);
-    let ask = |p: &mut Pages, ok: bool, body: &[u8]| {
-        tap_on(p, Hit::FindCover);
-        assert!(p.net_ask().is_some());
-        p.net_answer(ok, body, &cx);
-        texts(&draw_in(p, &cx))
-    };
-    let t = ask(&mut p, false, rp_app::NO_LINK);
-    assert!(
-        t.contains(&b"No connection: dock the X51v".to_vec()) && t.contains(&b"TRY AGAIN".to_vec())
-    );
-    let t = ask(&mut p, false, b"");
-    assert!(t.contains(&b"None found online for this album".to_vec()));
-    // a web page, and a "picture" bigger than the slot it waits in
-    let t = ask(&mut p, true, b"<html>503</html>");
-    assert!(t.contains(&b"None found online for this album".to_vec()));
-    let mut huge = vec![0xFF, 0xD8, 0xFF];
-    huge.resize(200_000, 0);
-    let t = ask(&mut p, true, &huge);
-    assert!(t.contains(&b"None found online for this album".to_vec()));
-    assert!(p.card_ask().is_none(), "nothing is kept");
-    // found, but the card refuses it
-    ask(&mut p, true, COVER_JPEG);
-    assert_eq!(p.card_ask().unwrap().what, b"CARDKEEP");
-    p.net_answer(false, b"the card is full", &cx);
-    let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"Found, but the card did not keep it".to_vec()));
-    assert!(p.lib.fetched.is_none(), "the waiting picture is let go");
-    // A song that names no album has nothing to look up: no key.
-    let mut p = music_playing(&cx, 1);
-    p.card_ask();
-    p.net_answer(true, b"Song\nArtist\n\n0 - -\n", &cx);
-    let t = texts(&draw_in(&mut p, &cx));
-    assert!(t.contains(&b"The song names no album to look up".to_vec()));
-    assert!(!t.contains(&b"FIND ONLINE".to_vec()));
-    assert!(p.spot(Hit::FindCover).is_none(), "no key to press");
-    assert!(p.net_ask().is_none());
+    assert!(t.contains(&b"PLAYED LATELY".to_vec()), "{t:?}");
+    let name = |p: &Pages, al: u8| p.lib.m.lib.albums[usize::from(al)].name.get().to_vec();
+    let (albums, n, _) = p.view().card_albums();
+    let names: Vec<_> = albums[..n].iter().map(|&al| name(&p, al)).collect();
+    assert_eq!(names, [b"Album 4", b"Album 3", b"Album 2", b"Album 1"]);
+    // the covers asked for one at a time, the first shown first
+    tap_on(&mut p, Hit::Music(Target::Album(albums[1])));
+    let m = &p.lib.m;
+    assert_eq!((m.qn, m.qsend[0][0], m.detail), (2, 6, None));
+    assert!(matches!(
+        tap_on(&mut p, Hit::Music(Target::Library)),
+        Reply::Open(Place::MusicLibrary)
+    ));
+    // opened again: the same albums, from the store
+    let mut q = music_playing(&cx, 10);
+    q.lib.m.lib.add(0, lib.as_bytes());
+    assert!(q.reopen(0));
+    draw_in(&mut q, &cx);
+    assert_eq!(q.lib.m.lately, p.lib.m.lately);
+    assert_eq!(q.view().card_albums().0, albums);
 }
 
 #[test]
@@ -1180,7 +1060,7 @@ fn the_music_page_reads_its_baked_art_once() {
     let a = p.card_ask().unwrap();
     assert_eq!(a.what, b"CARDSONG", "the song before the art");
     p.net_answer(true, b"\n\n\n0 - -\n", &cx);
-    for (k, (stem, w, h, _)) in super::ART.iter().enumerate() {
+    for (k, (stem, w, h, _)) in super::ART[..super::DOCK_GO].iter().enumerate() {
         let a = p.card_ask().unwrap();
         assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], &stem[..]));
         let words = usize::from(*w) * usize::from(*h);

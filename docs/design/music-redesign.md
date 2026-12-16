@@ -12,7 +12,8 @@ The sheets: [A](mockups/music/r813-option-a.jpg), [B and C](mockups/music/r813-o
 [the card](mockups/music/r813-card.jpg), each light and dark.
 **The owner's pick, 2026-12-16: B (flow) for the app, K1 (the whole hero, and
 four albums played lately) for the card.** A, C, K2 and K3 stay here as what
-was not chosen. Nothing below is built yet unless it says so.
+was not chosen. How it is built
+and what has been proven is at the end.
 
 ## What is wrong with what is built
 
@@ -100,3 +101,17 @@ folder are not disturbed; joined once the apps' wall (O5) is committed.
 7. **Proof.** Every target by pen and D-pad, everything inside its page, both
    looks beside the mock-ups, then the X51v's frame rates: 30 fps the floor,
    60 the target.
+
+### Where it stands (2026-12-16)
+
+Steps 1 to 6 are built and pass their tests on the PC (Music 44, Home 31).
+None has run on the X51v yet, so no frame rate is claimed.
+
+| Step | In the code | Differs from the plan |
+|---|---|---|
+| 1-4 | `apps/music/src/library.rs` | a group cut off at the foot is hidden whole, by the more-below rule (B) |
+| 5 | `apps/music/src/flow.rs` | Albums opens on the playing song's album; sleeves standing still are kept as finished pictures, and only those turning are worked out each frame |
+| 6 | `apps/home/src/lib.rs`, `lately_card` | the albums are kept under a name of their own in the settings store, so the card and the app read the same four |
+| 7 | `xtask/src/lookcheck.rs` | the motion run drags and flicks the sleeves with a song playing |
+
+Finding covers is in Music's menu (all of them) and a song's details (one).
