@@ -1430,7 +1430,11 @@ pub const BUDGETS: &[Budget] = &[
         // ahead; 2,433,308 B measured before TLS (2,456,720 until a clamp with changing
         // ends, which brings decimal printing in with it, was said as min
         // and max).
-        max_load: 2734 * 1024,
+        // 2755 KiB on 2026-12-16 (Claude's call, the owner's delegation
+        // 2026-11-30): the switcher's line and the Music, Spotify and Wi-Fi
+        // line in one image, each within the old budget alone, and R823's
+        // backgrounds built for speed; 2,820,742 B measured.
+        max_load: 2755 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1630,7 +1634,9 @@ pub const BUDGETS: &[Budget] = &[
         // scratch: 42,352 B under it; 302,932 B measured.
         // 300 -> 273 KiB the same day: the wallpaper's rows (27 KB) to the RAM
         // pool: with the joined code the X51v's image ended 5,288 B past it.
-        max_zero: 273 * 1024,
+        // 273 -> 240 KiB the same day: the 2D engine's and the 3D core's
+        // state (34 KB) to the RAM pool.
+        max_zero: 240 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1762,7 +1768,9 @@ pub const BUDGETS: &[Budget] = &[
         // 231 KiB on 2026-12-16 (test image, R822): a list's cut edge faded
         // (`Cmd::Fade`) on the CPU's, the 2D engine's and the 3D core's
         // paths; 235,872 B measured.
-        max_load: 231 * 1024,
+        // 233 KiB the same day (test image): R817's and R822's together;
+        // 237,668 B measured.
+        max_load: 233 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list

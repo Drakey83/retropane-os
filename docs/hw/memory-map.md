@@ -44,7 +44,13 @@ the PXA27x developer's manual memory map.
   KiB: each image's code, data, zeroed RAM and stacks; R208, built
   2026-12-01, below); **`0xA8400000`–`0xA8500000`
   the resident loader** (ADR-0012); `0xA8500000` the run log (64 KiB); `0xA8510000` the trace ring (4 KiB, item 54); `0xA8511000` the card log's state and sector buffer (4 KiB), `0xA8512000` the board record (4 KiB: what the loader found at its first start and puts back after every image, quality audit C39) and `0xA8520000` what a run logs past the run log, for its card log (192 KiB; `rp_hal_x51v::cardsink`, docs/hw/sd.md); the top MiB (`0xFFF00000`) maps this MiB (`mmu::HIGH_PHYS`), whose fixed pages are `0xA85F0000` the vector page, `0xA85F1000` the KData page and `0xA85F2000` the top MiB's second-level table (1 KiB), once an image splits that MiB into pages (ADR-0010 rule 8), and `0xA85F8000` the cache-clean area (32 KiB);
-  `0xA8800000` scratch (4 MiB, up to `0xA8C00000`);
+  `0xA8800000` scratch (4 MiB, up to `0xA8C00000`; a bare-metal image's only);
+  **in the OS `0xA8600000` to the top (58 MiB) is the kernel's instead**
+  (`rp_hal_x51v::devices::take_os_ram`, 2026-12-04): the shell's pool from
+  its start, the picture store first (8.6 MB), the scratch region's addresses
+  inside it. This list didn't say so, and from 2026-12-10 to 2026-12-16 the
+  OS's Bluetooth and Wi-Fi took the scratch while the pictures were in it
+  (R820); the two hand-outs refuse each other now;
   `0xA9000000` the kernel's RAM pool (48 MiB); **the port runner's pool from
   `0xA8C00000` instead** (52 MiB to the top: the RAM pool and the 4 MiB
   below it that sat unused; `rp_hal_x51v::devices::take_port_pool`, the

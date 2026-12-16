@@ -183,11 +183,7 @@ mod image {
     // The image's long-lived objects, in `.bss` (counted by the build's
     // budget) instead of `main`'s frame: as locals they made it 22 KiB deep
     // and an older build overflowed its stack (2026-10-17).
-    static TWO_D: rt::Slot<Mbx2dRenderer<Mmio, Vram>> = rt::Slot::new();
     static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
-    /// The service's 3D state (~6 KiB): lent for the apps' moving lists,
-    /// composed by the 3D core (R414, `docs/design/list-3d-compose.md`).
-    static THREE_D: rt::Slot<ThreeD> = rt::Slot::new();
     static SHELL: rt::Slot<Shell> = rt::Slot::new();
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
@@ -2110,22 +2106,6 @@ mod image {
             );
         }
 
-        // ADR-0023: the 2D engine draws; no CPU layer in SDRAM.
-        let Some(two_d) = TWO_D.put_in(|m| {
-            Mbx2dRenderer::new_in(
-                m,
-                d.into_inner(),
-                {
-                    let stage = upload_stage(vram);
-                    Vram::new(VramCpu(vram), stage)
-                },
-                Layout::X51V,
-                rt::ticks,
-                TICKS_MS,
-            )
-        }) else {
-            crash(format_args!("started twice"))
-        };
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
         let booted = match booted {
@@ -2143,6 +2123,33 @@ mod image {
             rp_draw::pics::Pics::words_paged(&PIC_CLASSES, rp_today::SHELL_PIC_CLASSES),
         ) else {
             crash(format_args!("no room for the pictures"))
+        };
+        // ADR-0023: the 2D engine draws; no CPU layer in SDRAM.
+        // Its state (22 KB) in the RAM pool, as the 3D core's (12 KB): the
+        // image must end a megabyte before the loader (`xtask/src/size.rs`
+        // TAIL), and was 5 KB from it on 2026-12-16.
+        let Some((two_d_words, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<Mbx2dRenderer<Mmio, Vram>>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("no room for the 2D engine's state"))
+        };
+        let two_d =
+            rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(two_d_words)).map(|(m, _)| {
+                Mbx2dRenderer::new_in(
+                    m,
+                    d.into_inner(),
+                    {
+                        let stage = upload_stage(vram);
+                        Vram::new(VramCpu(vram), stage)
+                    },
+                    Layout::X51V,
+                    rt::ticks,
+                    TICKS_MS,
+                )
+            });
+        let Some(two_d) = two_d else {
+            crash(format_args!("no room for the 2D engine's state"))
         };
         // What an app's call is made in, on pages of its own; the shell's
         // own frame, picture store and what it answers an app from; the
@@ -2355,6 +2362,13 @@ mod image {
             let sectors = rp_today::sectors::Sectors::make(at);
             KEPT_SECTORS.with(|k| *k = Some(sectors));
         }
+        // The service's 3D state: lent for the apps' moving lists, composed
+        // by the 3D core (R414, `docs/design/list-3d-compose.md`).
+        let Some((three_d_words, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<ThreeD>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("no room for the 3D core's state"))
+        };
         // Bluetooth's room and Wi-Fi's (R681): the shell's own RAM, as all
         // above. They were the bare-metal images' scratch region, which
         // lies inside the OS's RAM, 2 MiB into the pictures: each wrote
@@ -2522,8 +2536,9 @@ mod image {
         // 3D state is lent for the apps' moving lists (R414: the 3D core
         // composes a list's window from its rows ring and the backdrop).
         let three_d = if LIST_3D {
-            let Some(t) = THREE_D.put_in(ThreeD::new_in) else {
-                crash(format_args!("started twice"))
+            let room = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(three_d_words));
+            let Some(t) = room.map(|(m, _)| ThreeD::new_in(m)) else {
+                crash(format_args!("no room for the 3D core's state"))
             };
             Some(t)
         } else {
