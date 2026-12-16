@@ -50,6 +50,7 @@ pub mod recorder;
 pub mod shade;
 mod standby;
 mod standby_sky;
+pub mod switcher;
 // R778: the title bar's speaker and its volume sheet.
 pub mod volume;
 /// The standby face's sky glyph's side (px): the picture store gives it a
@@ -1414,6 +1415,10 @@ pub struct Shell {
     /// The carousel's softkey a stroke went down on (Home for Today, Enter
     /// for Open): pressed when the stroke lifts on it.
     carousel_soft: Option<Key>,
+    /// The apps as last used, for the task switcher (R479).
+    recent: switcher::Recent,
+    /// The task switcher, while it is up over the home.
+    switch: Option<switcher::Up>,
     /// Where a stroke on the orb went down (its row): a drag up from it
     /// lifts the ring.
     orb_down: Option<u16>,
@@ -1601,6 +1606,8 @@ pub struct Shell {
     shade_down: Option<shade::Part>,
     /// The D-pad's focus on the shade's All settings key.
     shade_settings_focus: bool,
+    /// The D-pad's focus is on the shade's open apps (R479).
+    shade_apps_focus: bool,
     /// The screen recorder's controls (R554).
     rec: recorder::Rec,
     /// The volume and its title-bar speaker (R778).
@@ -1807,6 +1814,8 @@ macro_rules! shell_start {
             carousel: None,
             carousel_staged: false,
             carousel_soft: None,
+            recent: switcher::Recent::new(),
+            switch: None,
             orb_down: None,
             open_in_place: false,
             anim: None,
@@ -1898,6 +1907,7 @@ macro_rules! shell_start {
             shade: false,
             shade_down: None,
             shade_settings_focus: false,
+            shade_apps_focus: false,
             rec: recorder::Rec::off(),
             volume: volume::Volume::new(),
             good_until: None,
@@ -2029,6 +2039,7 @@ impl Shell {
         self.programs
             && !self.has_desk()
             && self.carousel.is_none()
+            && self.switch.is_none()
             && (self.screen == Screen::Today || self.ring_page_shown().is_some())
     }
 
@@ -2123,6 +2134,7 @@ impl Shell {
     pub fn animating(&self) -> bool {
         self.anim.is_some()
             || self.carousel.is_some_and(|c| c.moving())
+            || self.switch.as_ref().is_some_and(switcher::Up::moving)
             || self.scroll.moving()
             || (self.screen == Screen::Alert && self.alert_scroll.moving())
             || self.opening_app()
@@ -2626,7 +2638,8 @@ impl Shell {
             };
         }
         match self.screen {
-            Screen::Today => "",
+            // the switcher's: the app whose card is in front
+            Screen::Today => self.switcher_title(),
             Screen::Weather => "Weather",
             Screen::WeatherSettings => "Weather settings",
             Screen::WeatherPlaces => "Places",
@@ -3139,6 +3152,9 @@ impl Shell {
         if let Some(c) = self.carousel.as_mut() {
             let o = c.tick(now_ms);
             return self.carousel_out(o);
+        }
+        if let Some(a) = self.switcher_tick(now_ms) {
+            return a;
         }
         self.net_tick();
         // An alarm rings again, louder, until answered (R411).
@@ -3842,6 +3858,7 @@ impl Shell {
             // swoops back as Home does, Open into the card in the glow as
             // Enter does; Today's would be dead under it.
             Screen::Today if self.carousel_staged => ("Today", "Open"),
+            Screen::Today if self.switch.is_some() => ("Back", "Close"),
             Screen::Today => ("Calendar", "Edit"),
             // T4: Refresh, and Menu (the settings list); the header's
             // control goes back.
@@ -4166,6 +4183,9 @@ impl Shell {
         // pictures asked under its own owner, given back when it's let go.
         self.leave_program();
         self.open_n = n.map(|n| (n, self.today_days()));
+        if let Some(n) = n {
+            self.recent.used(n);
+        }
         self.prog_owner = n
             .filter(|&n| usize::from(n) < warm::WARM)
             .map_or(PROGRAM_PICS, warm::warm_owner);
@@ -4944,6 +4964,8 @@ impl Shell {
                 Action::Redraw
             }
             rp_app::Reply::Open(p) => self.open_place(p),
+            // a desktop's alone: no app stops another
+            rp_app::Reply::Stop(_) => Action::Nothing,
         }
     }
 
@@ -5419,6 +5441,11 @@ impl Shell {
                 None => self.close_carousel(),
             }
         }
+        // The task switcher over the home (R479): as the carousel, every
+        // touch and the D-pad are its.
+        if let Some(a) = self.switcher_input(e) {
+            return a;
+        }
         // The volume sheet (R778) before the shade: down, every touch is
         // its; up, a tap on the bar's speaker opens it (the bar's other
         // taps the shade's).
@@ -5837,7 +5864,7 @@ impl Shell {
         // The carousel over Today: its stage under the 3D area (the area is
         // whole 16-row tiles, 560 of the window's 564 rows: the last four
         // are 2D's, in the stage's colour; the scene draws the rest).
-        if self.carousel.is_some() && self.screen == Screen::Today {
+        if (self.carousel.is_some() || self.switch.is_some()) && self.screen == Screen::Today {
             f.push(Cmd::Fill {
                 r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
                 // The stage in the look's own colour (R511: both looks).

@@ -383,7 +383,7 @@ pub fn glow(x: u32, y: u32) -> u16 {
 /// The focus glow's texture: 64 x 64 (size code 3), ARGB4444.
 pub const HALO_CODE: u8 = 3;
 /// The focus glow's quad: this many times the card's size, in its plane.
-const HALO_SCALE: f32 = 1.2;
+pub const HALO_SCALE: f32 = 1.2;
 
 /// The focus glow's texel `(x, y)`, ARGB4444: clear over the card (the
 /// middle `1 / HALO_SCALE` of the quad), our selection blue fading out

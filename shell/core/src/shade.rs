@@ -47,6 +47,16 @@ const ROW_Y: u16 = SHEET.y + 124;
 /// The grip at the sheet's foot (taller to tap than it looks).
 pub const GRIP: Rect = Rect::new((W - 120) / 2, SHEET.y + SHEET.h - 28, 120, 28);
 
+/// The open apps' row: its height, and its key under the look's switch (and
+/// the recorder's row, where that shows).
+pub const APPS_H: u16 = 72;
+/// See [`APPS_H`].
+#[must_use]
+pub const fn apps_key(rec: bool) -> Rect {
+    let under = if rec { super::recorder::ROW_H } else { 0 };
+    Rect::new(20, SHEET.y + 224 + under, W - 40, 52)
+}
+
 /// The All settings key, right of the time (the time keeps the left half).
 pub const SETTINGS_KEY: Rect = Rect::new(W - 20 - 160, SHEET.y + 40, 160, 48);
 
@@ -59,6 +69,8 @@ pub(crate) enum Part {
     Rec,
     /// All settings.
     Settings,
+    /// The open apps: the task switcher (R479).
+    Apps,
     /// The grip, the bar, or outside the sheet: closes.
     Close,
     /// The sheet elsewhere: nothing.
@@ -71,13 +83,18 @@ pub const fn segment(i: u8) -> Rect {
     Rect::new(20 + i as u16 * SEG_W, ROW_Y, SEG_W, 52)
 }
 
+/// How much taller the sheet is for the rows shown.
+const fn extra(rec: bool, apps: bool) -> u16 {
+    (if rec { super::recorder::ROW_H } else { 0 }) + (if apps { APPS_H } else { 0 })
+}
+
 /// The sheet's foot moved down by `extra` (the recorder's row).
 const fn lowered(r: Rect, extra: u16) -> Rect {
     Rect::new(r.x, r.y + extra, r.w, r.h)
 }
 
-fn part_at(x: u16, y: u16, rec: bool, settings: bool) -> Part {
-    let extra = if rec { super::recorder::ROW_H } else { 0 };
+fn part_at(x: u16, y: u16, rec: bool, settings: bool, apps: bool) -> Part {
+    let extra = extra(rec, apps);
     let sheet = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra);
     if settings && SETTINGS_KEY.contains_point(x, y) {
         Part::Settings
@@ -87,6 +104,8 @@ fn part_at(x: u16, y: u16, rec: bool, settings: bool) -> Part {
         Part::Look(1)
     } else if rec && super::recorder::KEY.contains_point(x, y) {
         Part::Rec
+    } else if apps && apps_key(rec).contains_point(x, y) {
+        Part::Apps
     } else if sheet.contains_point(x, y) && !lowered(GRIP, extra).contains_point(x, y) {
         Part::Sheet
     } else {
@@ -107,6 +126,7 @@ impl Shell {
             self.shade_down = None;
             self.shade_settings_focus = false;
             self.rec_key_focus(false);
+            self.shade_apps_focus = false;
             if open {
                 self.set_menu(false);
                 self.place_menu = false;
@@ -140,6 +160,22 @@ impl Shell {
     fn shade_settings(&mut self) -> Action {
         self.set_shade(false);
         Action::OpenProgram(SETTINGS_APP)
+    }
+
+    /// Whether the open apps' row shows: an app is open.
+    fn apps_row(&self) -> bool {
+        self.programs && !self.open_apps().apps().is_empty()
+    }
+
+    /// The D-pad's focus on the open apps' key.
+    fn set_apps_focus(&mut self, on: bool) {
+        if on != self.shade_apps_focus {
+            self.shade_apps_focus = on;
+            self.dirty(apps_key(self.rec_shown()));
+            for i in 0..2 {
+                self.dirty(segment(i));
+            }
+        }
     }
 
     /// The D-pad's focus on the All settings key.
@@ -176,7 +212,9 @@ impl Shell {
         let keyed = self.programs;
         let on_key = self.rec_key_focused();
         let on_settings = self.shade_settings_focus;
-        let at = |x, y| part_at(x, y, rec, keyed);
+        let apps = self.apps_row();
+        let on_apps = self.shade_apps_focus;
+        let at = |x, y| part_at(x, y, rec, keyed, apps);
         match e {
             Input::PenDown { x, y } => self.shade_down = Some(at(x, y)),
             Input::PenUp { x, y } => match self.shade_down.take() {
@@ -184,6 +222,9 @@ impl Shell {
                     self.shade_look(i == 1);
                 }
                 Some(Part::Rec) if at(x, y) == Part::Rec => return Some(self.rec_key()),
+                Some(Part::Apps) if at(x, y) == Part::Apps => {
+                    return Some(self.open_switcher());
+                }
                 Some(Part::Settings) if at(x, y) == Part::Settings => {
                     return Some(self.shade_settings());
                 }
@@ -195,8 +236,20 @@ impl Shell {
             Input::Key(Key::Enter) if on_settings => return Some(self.shade_settings()),
             Input::Key(Key::Down) if on_settings => self.shade_settings_focus(false),
             Input::Key(Key::Left | Key::Right) if on_settings => {}
-            Input::Key(Key::Up) if keyed && !on_key && !on_settings => {
+            Input::Key(Key::Up) if keyed && !on_key && !on_settings && !on_apps => {
                 self.shade_settings_focus(true);
+            }
+            // The open apps (R479), the last row: Down to it, Up back to
+            // the row above, Enter opens the switcher.
+            Input::Key(Key::Enter) if on_apps => return Some(self.open_switcher()),
+            Input::Key(Key::Up) if on_apps => {
+                self.set_apps_focus(false);
+                self.rec_key_focus(true);
+            }
+            Input::Key(Key::Left | Key::Right | Key::Down) if on_apps => {}
+            Input::Key(Key::Down) if apps && (on_key || !rec) => {
+                self.rec_key_focus(false);
+                self.set_apps_focus(true);
             }
             // The record key (R554): Down from the switch, Up back to it.
             Input::Key(Key::Down) => self.rec_key_focus(true),
@@ -226,11 +279,8 @@ impl Shell {
         let light = self.light();
         // The screen recorder's row in the previews (R554, recorder.rs).
         let rec = self.rec_shown();
-        let s = if rec {
-            Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + super::recorder::ROW_H)
-        } else {
-            SHEET
-        };
+        let apps = self.apps_row();
+        let s = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra(rec, apps));
         // The banner's colour under the glass (it reads over any screen),
         // tinted over the screen rather than filled: a translucent fill
         // would set the wallpaper behind it (R755's fill audit).
@@ -290,8 +340,30 @@ impl Shell {
         if rec {
             self.rec_row(f);
         }
+        if apps {
+            let k = apps_key(rec);
+            self.segment(f, k, false);
+            if self.shade_apps_focus {
+                f.push(Cmd::Outline { r: k, color: FOCUS });
+            }
+            f.text(k.x + 18, k.y + 32, label, TEXT, b"OPEN APPS");
+            let open = self.open_apps();
+            let n = open.apps().len();
+            // the last used named, and how many more
+            let last = open.apps().first().and_then(|&a| {
+                rp_app::system::APPS
+                    .get(usize::from(a))
+                    .map(|s| s.as_bytes())
+            });
+            let mut note = Line::new().push(last.unwrap_or(b""));
+            if n > 1 {
+                note = note.push(b" + ").push(&[b'0' + (n as u8 - 1) % 10]);
+            }
+            let w = label.width(note.as_bytes());
+            f.text(k.x + k.w - 18 - w, k.y + 32, label, DIM, note.as_bytes());
+        }
         // The reminders waiting.
-        let y = s.y + 232 + if rec { super::recorder::ROW_H } else { 0 };
+        let y = s.y + 232 + extra(rec, apps);
         f.push(Cmd::Tint {
             r: Rect::new(s.x + 20, y, s.w - 40, 1),
             color: DIM,

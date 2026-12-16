@@ -32,7 +32,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use rp_app::desktop::{Bars, Home, KEEP, WeatherNow};
+use rp_app::desktop::{Bars, Home, KEEP, Running, WeatherNow};
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, keep};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{Motion, Name, Place, System};
@@ -487,6 +487,8 @@ pub struct Classic {
     missing: u8,
     /// The music player's line (R708), on or off in Edit Today (R810).
     now: music::Now,
+    /// Running Programs, while it is up (C10).
+    running: running::List,
 }
 
 /// The home's window (between the bars).
@@ -639,6 +641,7 @@ impl Classic {
             asking: None,
             missing: 0,
             now: music::Now::new(),
+            running: running::List::NONE,
         }
     }
 
@@ -2498,7 +2501,11 @@ impl Home for Classic {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
-        ("Calendar", "Edit Today")
+        if self.running.up() {
+            ("Back", "Stop")
+        } else {
+            ("Calendar", "Edit Today")
+        }
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
@@ -2536,9 +2543,14 @@ impl Home for Classic {
                 b"ARROWS MOVE IT: CENTRE PUTS IT DOWN",
             );
         }
+        self.running_draw(f, cx);
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        // Running Programs is over the home: every touch and key is its
+        if self.running.up() && !matches!(e, Event::Tick) {
+            return self.running.event(e);
+        }
         match e {
             Event::Tick => {
                 // the line's record and meters, beside any scroll's motion
@@ -2932,6 +2944,12 @@ impl Home for Classic {
         self.turn.is_some() || self.slide.is_some() || self.list.moving() || self.slist.moving()
     }
 
+    fn running(&mut self, list: &[Running]) {
+        // (any menu or carried icon put away first)
+        (self.menu, self.moving, self.press) = (Menu::None, None, None);
+        self.running.set(list);
+    }
+
     fn weather(&mut self, w: &WeatherNow) -> Reply {
         self.wx = *w;
         Reply::Redraw
@@ -3089,6 +3107,7 @@ fn lerp(a: Argb, b: Argb, k: u32) -> Argb {
 }
 
 pub mod music;
+mod running;
 
 #[cfg(test)]
 mod tests;

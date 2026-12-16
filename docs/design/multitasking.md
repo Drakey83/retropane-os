@@ -668,11 +668,23 @@ its commits; the kernel's rules aren't changed, only used by the shell.
 
 ## The task switcher (R479; design 2026-12-16, being built)
 
-**Where it stands (2026-12-16):** its order, motion, stylus and D-pad rules are
-written (`shell/core/src/switcher.rs`, 11 host tests run in a scratch crate);
-the file isn't in the shell's build yet. Left: the shade's row, the shell's
-opening and closing through it, the cards' pictures and the 3D scene, Classic's
-list.
+**Where it stands (2026-12-16):** in the build, in both looks; not yet run on
+the X51v, so no frame rate is claimed.
+
+| Part | In the code |
+|---|---|
+| The way in: OPEN APPS in the pull-down, only with an app open | `shell/core/src/shade.rs`, `apps_key` |
+| Order, motion, stylus, D-pad, opening and closing | `shell/core/src/switcher.rs` |
+| The cards' pictures and their 3D scene | `shell/today/src/image/cards.rs` |
+| Classic's Running Programs (C10) | `apps/classic/src/running.rs`, told by `Home::running`, answering `Reply::Stop` (a desktop's alone: from an app it does nothing) |
+| Its movements in the unattended replay | `xtask/src/lookcheck.rs`, the end of `motion_recording` |
+
+A picture is taken as anything first covers the app (the pull-down, a menu,
+Home), while the screen still shows it clean; its cost is in the run log
+("switcher: app n's picture taken in"). Left to do: an app whose picture went
+shows a plain colored card, not yet its icon and name; a card keeps the look it
+was taken in after a look switch; a screen recording shows the switcher's
+empty stage, as the recorder replays only the ring.
 
 **Decided already, so no new pick:** Modern shows the open apps as a stack of
 cards (ui.md, idea 5; the owner, 2026-12-10, R664: "I dont want it turned

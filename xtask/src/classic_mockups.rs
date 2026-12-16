@@ -1061,7 +1061,7 @@ fn r811(f: &mut Frame, cx: &Ctx, how: Pager, page: i32, on: Option<usize>) {
 
 /// The real desktop with a page on each side, its icons from the card's
 /// files, `pen` drawn across it.
-fn built_desk(s: &mut rp_shell::Shell, dark: bool, key: &str, pen: &[(u16, u16)]) {
+pub(crate) fn built_desk(s: &mut rp_shell::Shell, dark: bool, key: &str, pen: &[(u16, u16)]) {
     use rp_shell::Input;
     if dark {
         s.set_appearance(rp_weather::settings::Appearance::Dark);

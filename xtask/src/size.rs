@@ -1420,7 +1420,13 @@ pub const BUDGETS: &[Budget] = &[
         // ALLOTMENTS; 341 KB of it. It was 2,996,426 at opt-level 3:
         // the handshake and certificates are built for size, the ciphers
         // for speed.
-        max_load: 2714 * 1024,
+        // 2714 -> 2734 KiB the same day (R479, one planned step; Claude's
+        // call under the same delegation): the task switcher, its cards'
+        // pictures and scene, the pull-down's row, and the press's reading
+        // ahead; 2,433,308 B measured before TLS (2,456,720 until a clamp with changing
+        // ends, which brings decimal printing in with it, was said as min
+        // and max).
+        max_load: 2734 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

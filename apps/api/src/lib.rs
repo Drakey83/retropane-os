@@ -278,6 +278,10 @@ pub enum Reply {
     /// Send the user to another place (another app, the home, a game in
     /// Game Mode): checked and answered by the shell ([`system::Place`]).
     Open(system::Place),
+    /// Let an open app go ([`system::APPS`]' number, or
+    /// [`desktop::STOP_ALL`]): a desktop's Running Programs alone; from an
+    /// app it does nothing.
+    Stop(u8),
 }
 
 /// The corner pictures of rounded shapes (`kit::round_rect`): a 24 px

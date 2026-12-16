@@ -68,7 +68,14 @@ impl WeatherNow {
 pub struct Running {
     /// Its title.
     pub name: Name,
+    /// Its number ([`crate::system::APPS`]).
+    pub app: u8,
+    /// What it is on, under its name (empty: nothing to say).
+    pub on: Name,
 }
+
+/// [`Reply::Stop`]: every app open.
+pub const STOP_ALL: u8 = u8::MAX;
 
 /// What the bars show this frame, for a desktop drawing its own bars'
 /// glass under the shell's words.
@@ -121,7 +128,9 @@ pub trait Home {
         let _ = w;
         Reply::Nothing
     }
-    /// The programs running, for the task switcher (C10); `n` of them.
+    /// The programs running, the last used first, as the user asks for them
+    /// (C10) and again after a [`Reply::Stop`]: shown over the home until
+    /// left. None: put away.
     fn running(&mut self, list: &[Running]) {
         let _ = list;
     }

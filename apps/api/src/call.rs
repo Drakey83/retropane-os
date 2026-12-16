@@ -512,6 +512,8 @@ impl Call<'_, '_, '_, '_> {
                     weather: WeatherNow::NONE,
                     running: [Running {
                         name: system::Name::of(b""),
+                        app: 0,
+                        on: system::Name::of(b""),
                     }; RUN],
                 });
                 match &*self.op {
