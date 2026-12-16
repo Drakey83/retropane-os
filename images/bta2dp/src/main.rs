@@ -492,7 +492,7 @@ mod image {
         // 9. Its sink, from SDP.
         let _ = writeln!(out, "step 9 of {STEPS}: its A2DP sink");
         s.stage = Stage::Describing;
-        match s.host.open(port, psm::SDP) {
+        match s.host.open_first(port, psm::SDP) {
             Ok(c) => s.sdp = Some(c),
             Err(e) => {
                 let _ = writeln!(out, "  SDP's channel: {e:?}");
@@ -515,7 +515,7 @@ mod image {
             "step 10 of {STEPS}: the stream agreed (AVDTP on PSM {:#06x})",
             s.avdtp
         );
-        match s.host.open(port, s.avdtp) {
+        match s.host.open_first(port, s.avdtp) {
             Ok(c) => s.sig = Some(c),
             Err(e) => {
                 let _ = writeln!(out, "  AVDTP's channel: {e:?}");
@@ -997,7 +997,7 @@ mod image {
                 );
                 s.sbc = Some(c);
             }
-            Av::MediaChannel => match s.host.open(port, s.avdtp) {
+            Av::MediaChannel => match s.host.open_first(port, s.avdtp) {
                 Ok(c) => s.media = Some(c),
                 Err(e) => {
                     let _ = writeln!(out, "  the media channel: {e:?}");

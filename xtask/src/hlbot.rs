@@ -369,7 +369,9 @@ mod tests {
     fn a_long_map_is_progress_and_going_round_is_not() {
         // R799: the run on c4a1e, ended at its last point for no new map
         let a = "rp-bot: c4a1e entered from c4a1d\nrp-bot: on c4a1e 330 s in, point 197 of 206, at (1 2 3), 14 assists\n";
-        let b = format!("{a}rp-bot: assist 17 on c4a1e: put 3136 units on, at point 206 of 206 (1 2 3)\n");
+        let b = format!(
+            "{a}rp-bot: assist 17 on c4a1e: put 3136 units on, at point 206 of 206 (1 2 3)\n"
+        );
         use super::ground;
         assert!(ground(&b) > ground(a));
         // the same two maps again, no further on either

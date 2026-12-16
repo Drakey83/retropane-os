@@ -465,6 +465,9 @@ commands:
   emu-today-btpad  the OS's controller list: a bonded controller reconnects,
                 its map found by its Device ID, and its listed Start and A
                 drive the Start menu (rp-today, R670)
+  emu-today-two-links  a bonded headset calls in while the OS calls it and
+                stays connected; a controller beside it drives the Start
+                menu (rp-today, R804)
   emu-today-wifi  the OS's own Wi-Fi: Settings' Wi-Fi row, Wireless's switch
                 powers the chip, the OS scans and joins the test network by
                 WPA2 and gets its address; off again (R681; ~5 min)
@@ -717,6 +720,7 @@ fn main() -> ExitCode {
         | "emu-btpower"
         | "emu-today-bt"
         | "emu-today-btpad"
+        | "emu-today-two-links"
         | "emu-today-btpair"
         | "emu-today-btsound"
         | "emu-today-wifi"
@@ -1426,6 +1430,9 @@ fn run_step(step: &str) -> Result {
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
+        "emu-today-two-links" => {
+            cross().and_then(|()| emu::boot_loader_today_two_links(&workspace_root()))
+        }
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
         "emu-today-btsound" => cross().and_then(|()| emu::btsound(&workspace_root())),
         "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),
@@ -1520,6 +1527,10 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_btpower", emu::boot_loader_btpower),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
+                (
+                    "boot_loader_today_two_links",
+                    emu::boot_loader_today_two_links,
+                ),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),
@@ -2623,6 +2634,13 @@ pub(crate) fn cross_one(image: &str) -> Result {
 }
 
 fn cross() -> Result {
+    // A test repeated on images already built (copied aside, named by
+    // CARGO_TARGET_DIR), so a race can be hunted over many runs while the
+    // code is worked on: never for a result that stands for the tree.
+    if std::env::var_os("RP_EMU_BUILT").is_some() {
+        println!("    the images as already built (RP_EMU_BUILT): nothing compiled or checked");
+        return Ok(());
+    }
     let crates = workspace_crates()?;
     build_images(&crates, None)?;
     // Bare-metal images: OS crates that are binaries only.

@@ -33,6 +33,10 @@ pub const SHOWN: usize = 8;
 pub enum What {
     /// A button (its name, as the shell's `Key` prints).
     Key(&'static str),
+    /// A Bluetooth device's key or button, as the shell took it (os-0038:
+    /// the controller's presses left no line here, so the log couldn't say
+    /// whether the one that closed an app was its or the X51v's).
+    Bluetooth(&'static str),
     /// A button the shell has no use for (its virtual key code): logged,
     /// so a press of one reads as that, not as a frozen screen.
     Unused(u8),
@@ -45,7 +49,10 @@ pub enum What {
 impl What {
     /// Whether it asks for an answer (a press, a lift; not a landing).
     const fn is_press(self) -> bool {
-        matches!(self, Self::Key(_) | Self::Unused(_) | Self::Up(..))
+        matches!(
+            self,
+            Self::Key(_) | Self::Bluetooth(_) | Self::Unused(_) | Self::Up(..)
+        )
     }
 }
 
@@ -167,6 +174,7 @@ pub fn write_entry(w: &mut dyn Write, e: &Entry) -> core::fmt::Result {
     write!(w, "{} ", e.ms)?;
     match e.what {
         What::Key(k) => write!(w, "key {k}")?,
+        What::Bluetooth(k) => write!(w, "bluetooth {k}")?,
         What::Unused(vk) => write!(w, "button {vk:#04x} (not used)")?,
         What::Down(x, y) => write!(w, "pen down {x},{y}")?,
         What::Up(x, y) => write!(w, "pen up {x},{y}")?,
@@ -190,6 +198,16 @@ mod tests {
         t.push(1000, What::Key("Action"), "Program");
         t.answered(1040);
         assert_eq!(t.ignored(5000, false), None);
+    }
+
+    #[test]
+    fn a_bluetooth_press_is_told_from_the_x51v_s_own() {
+        let mut t = Trail::new();
+        t.push(1000, What::Bluetooth("Back"), "Program");
+        let e = t.ignored(1600, false).expect("unanswered");
+        let mut s = String::new();
+        write_entry(&mut s, &e).unwrap();
+        assert_eq!(s, "1000 bluetooth Back on Program, no answer");
     }
 
     #[test]

@@ -211,6 +211,8 @@ const INQUIRY_CANCEL: u16 = 0x0402;
 #[derive(Clone, Copy)]
 struct Paging {
     addr: Addr,
+    /// Its link, once connected.
+    link: Option<u16>,
     kind: Kind,
     since: u32,
     /// The page's scan mode and clock, and the PIN: a page that met
@@ -225,6 +227,8 @@ struct Paging {
 /// The device on the link.
 struct Dev {
     addr: Addr,
+    /// Its link.
+    link: u16,
     kind: Kind,
     layout: Layout,
     keys: Keys,
@@ -576,7 +580,12 @@ impl Service {
         if self.sink_for(addr) {
             return true;
         }
-        if self.dev.is_some() || self.sink.is_some() || self.host.handle().is_some() {
+        // (beside a controller or a keyboard, the radio paging one at a time)
+        if self.sink.is_some()
+            || self.paging.is_some()
+            || self.host.full()
+            || self.host.handle_of(addr).is_some()
+        {
             return false;
         }
         if self.host.page_bonded(port, addr).is_err() {
@@ -591,6 +600,26 @@ impl Service {
         self.sink = Some(s);
         self.told_streaming = false;
         true
+    }
+
+    /// A page to a headset under way stopped (the radio pages one device at
+    /// a time, and what the user asks now comes first).
+    fn stop_calling(&mut self, port: &mut Uart, why: &'static str) {
+        if let Some(s) = self.sink.as_mut()
+            && s.link.is_none()
+            && s.stage() == crate::sink::Stage::Connecting
+        {
+            let a = s.addr;
+            s.give_up(why);
+            self.host.stop_page(port, &a);
+        }
+    }
+
+    /// As [`Service::stop_calling`], for `addr` alone.
+    fn stop_calling_one(&mut self, port: &mut Uart, addr: &Addr) {
+        if self.sink.as_ref().is_some_and(|s| s.addr == *addr) {
+            self.stop_calling(port, "let go");
+        }
     }
 
     /// Whether `addr`'s headset session is under way or open (paging,
@@ -672,8 +701,28 @@ impl Service {
     pub fn disconnect_sink(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart) {
         if let Some(s) = self.sink.as_mut() {
             s.close(&mut self.host, port);
-            self.host.disconnect(out, port);
+            if let Some(h) = s.link.take() {
+                self.host.end_link(port, h);
+                let _ = writeln!(out, "  the headset's link closed");
+            }
         }
+    }
+
+    /// `addr` let go, whatever it is: a headset's session closed first,
+    /// any other device's link just ended (os-0038: Disconnect and Forget
+    /// let go of headsets only, so a controller stayed). `false`: it has no
+    /// link and no session.
+    pub fn let_go(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart, addr: &Addr) -> bool {
+        self.stop_calling_one(port, addr);
+        if self.sink.as_ref().is_some_and(|s| s.addr == *addr) {
+            self.disconnect_sink(out, port);
+            return true;
+        }
+        let Some(h) = self.host.handle_of(addr) else {
+            return false;
+        };
+        self.host.end_link(port, h);
+        true
     }
 
     /// The headset's stream paused (nothing to play for a while).
@@ -691,6 +740,7 @@ impl Service {
     /// never makes it discoverable. `false` if the radio refused at once.
     #[inline(never)]
     pub fn search(&mut self, port: &mut Uart) -> bool {
+        self.stop_calling(port, "a search asked");
         self.inq = Inquiry::new();
         self.seen = [None; SEEN];
         self.searching = true;
@@ -708,11 +758,14 @@ impl Service {
                 let _ = port.send(&self.cmd[..n]);
             }
         }
-        if self.paging.take().is_some() {
+        if let Some(paged) = self.paging.take() {
             self.host.end_pairing();
-            if self.dev.is_none() {
-                self.host.disconnect(out, port);
+            if let Some(h) = paged.link {
+                self.host.end_link(port, h);
+            } else {
+                self.host.stop_page(port, &paged.addr);
             }
+            let _ = writeln!(out, "  the pairing stopped");
         }
     }
 
@@ -721,7 +774,13 @@ impl Service {
     #[inline(never)]
     /// Why not, when not (os-0038: pair taps went unanswered, 4 to 6 in a
     /// row, and the log said nothing of why).
-    pub fn pair(&mut self, port: &mut Uart, id: u8, pin: &[u8], now: u32) -> Result<(), &'static str> {
+    pub fn pair(
+        &mut self,
+        port: &mut Uart,
+        id: u8,
+        pin: &[u8],
+        now: u32,
+    ) -> Result<(), &'static str> {
         let Some(s) = self.seen(id).copied() else {
             return Err("no such device in the search");
         };
@@ -739,6 +798,7 @@ impl Service {
                 let _ = port.send(&self.cmd[..n]);
             }
         }
+        self.stop_calling(port, "a pairing asked");
         let f = s.found;
         if self
             .host
@@ -752,6 +812,7 @@ impl Service {
         kept[..len].copy_from_slice(&pin[..len]);
         self.paging = Some(Paging {
             addr: f.addr,
+            link: None,
             kind,
             since: now,
             scan_mode: f.scan_mode,
@@ -902,7 +963,13 @@ impl Service {
                     Fail::TimedOut
                 }));
             }
-            Note::Gone(_, why) => {
+            Note::Connected(h, a) if a == p.addr => {
+                if let Some(q) = self.paging.as_mut() {
+                    q.link = Some(h);
+                }
+            }
+            // (another device's link going is no end of this pairing)
+            Note::Gone(h, why) if p.link == Some(h) => {
                 self.paging = None;
                 self.host.end_pairing();
                 note(Event::PairFailed(if why == reason::AUTH_FAILED {
@@ -939,7 +1006,8 @@ impl Service {
     }
 
     /// One packet from the radio, if any, at `now` (ms): the OS's actions
-    /// to `act`, what happened to `note`. Also repeats a held stick.
+    /// to `act`, what happened to `note`. Also repeats a held stick. Whether
+    /// there was one: another may wait behind it.
     #[inline(never)]
     pub fn poll(
         &mut self,
@@ -949,8 +1017,12 @@ impl Service {
         now: u32,
         act: &mut dyn FnMut(Action),
         note: &mut dyn FnMut(Event),
-    ) {
+    ) -> bool {
         self.repeat(now, act);
+        // (every pass: a headset gone quiet sends no packet)
+        if let Some(s) = self.sink.as_mut() {
+            s.tick(&mut self.host, port, now);
+        }
         if let Some(p) = self.paging
             && now.wrapping_sub(p.since) > PAIR_MS
         {
@@ -973,7 +1045,7 @@ impl Service {
                 let d = self.inq.on_tick(now, &mut self.cmd);
                 self.act_inquiry(port, d, note);
             }
-            return;
+            return false;
         };
         let completed = match self.host.last_event().and_then(rp_bt::event::parse) {
             Some(rp_bt::event::Event::Complete(_, op, r)) => {
@@ -1015,14 +1087,14 @@ impl Service {
             match n {
                 // a headset (paged by the OS, connecting to us, or paired
                 // just now): its session, not HID's device
-                Note::Secure(_, a)
+                Note::Secure(h, a)
                     if self
                         .host
                         .bonds
                         .get(&a)
                         .is_some_and(|b| b.kind == Kind::Audio) =>
                 {
-                    self.headset_secure(port, a, now);
+                    self.headset_secure(port, a, h, now);
                     note(Event::Connected(a, Kind::Audio));
                 }
                 // a phone or PC: its file session (R677), not HID's device
@@ -1045,12 +1117,18 @@ impl Service {
                         note(Event::Gone(a));
                     }
                 }
-                Note::Secure(_, a) => {
-                    let kind = self.on_secure(a, just_paired == Some(a));
+                Note::Secure(h, a) => {
+                    // one keyboard or controller at a time: the new one
+                    if let Some(old) = self.dev.as_ref().filter(|d| d.link != h) {
+                        let (old, was) = (old.link, old.addr);
+                        self.host.end_link(port, old);
+                        note(Event::Gone(was));
+                    }
+                    let kind = self.on_secure(a, h, just_paired == Some(a));
                     note(Event::Connected(a, kind));
                 }
-                Note::Gone(..) => {
-                    if let Some(d) = self.dev.take() {
+                Note::Gone(h, _) => {
+                    if let Some(d) = self.dev.take_if(|d| d.link == h) {
                         note(Event::Gone(d.addr));
                     }
                 }
@@ -1070,7 +1148,8 @@ impl Service {
             } else {
                 psm::HID_CONTROL
             };
-            let _ = self.host.open(port, first);
+            let on = d.link;
+            let _ = self.host.open(port, on, first);
         }
         for c in got.channels.into_iter().flatten() {
             if FILES
@@ -1080,12 +1159,14 @@ impl Service {
             {
                 continue;
             }
-            if let Some(s) = self.sink.as_mut()
-                && s.on_channel(&mut self.host, port, c)
-            {
+            // each link's channels to its own session
+            if let Some(s) = self.sink.as_mut().filter(|s| s.link == got.link) {
+                let _ = s.on_channel(&mut self.host, port, c);
                 continue;
             }
-            self.on_channel(port, c);
+            if self.dev.as_ref().is_some_and(|d| got.link == Some(d.link)) {
+                self.on_channel(port, c);
+            }
         }
         if FILES
             && let Some((cid, len)) = got.data
@@ -1093,16 +1174,16 @@ impl Service {
             && self.share.as_deref().is_some_and(|s| s.owns(cid))
         {
             self.share_data(port, cid, len, now, files, note);
-            return;
+            return true;
         }
         if let Some((cid, len)) = got.data
             && let Some(s) = self.sink.as_mut()
             && s.on_data(&mut self.host, port, cid, &self.frame[..len], room, now)
         {
-            self.sink_report(note);
-            return;
+            self.sink_report(port, note);
+            return true;
         }
-        self.sink_report(note);
+        self.sink_report(port, note);
         if let Some((cid, len)) = got.data {
             if self.dev.as_ref().is_some_and(|d| d.sdp == Some(cid)) {
                 self.sdp_piece(port, room, len, note);
@@ -1110,20 +1191,26 @@ impl Service {
                 self.on_data(cid, len, now, act, note);
             }
         }
+        true
     }
 
     /// A headset's link secure: its session (a new one for a new
     /// headset), told. Its own frame: the session is built here, not in
     /// [`poll`](Self::poll)'s (the stack rule, CI 2026-12-11).
     #[inline(never)]
-    fn headset_secure(&mut self, port: &mut Uart, a: Addr, now: u32) {
+    fn headset_secure(&mut self, port: &mut Uart, a: Addr, h: u16, now: u32) {
         if self.sink.as_ref().is_none_or(|s| s.addr != a) {
+            // one headset at a time: the one before it let go
+            if let Some(old) = self.sink.as_ref().and_then(|s| s.link) {
+                self.host.end_link(port, old);
+            }
             let mut s = crate::sink::Sink::new(a, now ^ 0x5249_5450, now);
             s.kept = self.host.bonds.get(&a).map_or((0, 0), |d| d.level);
             self.sink = Some(s);
             self.told_streaming = false;
         }
         if let Some(s) = self.sink.as_mut() {
+            s.link = Some(h);
             s.on_secure(&mut self.host, port, now);
         }
     }
@@ -1152,11 +1239,15 @@ impl Service {
                 s.give_up("it didn't answer (off, or out of range)");
                 true
             }
-            Note::Gone(..) => {
-                self.learn_level(None);
-                self.sink = None;
-                self.told_streaming = false;
+            Note::Connected(h, a) if a == s.addr => {
+                s.link = Some(h);
                 false
+            }
+            // its own link: the session over, and told (the app's row kept
+            // "connected" before, os-0038)
+            Note::Gone(h, _) if s.link == Some(h) => {
+                s.give_up("its link went");
+                true
             }
             _ => false,
         }
@@ -1167,7 +1258,7 @@ impl Service {
     /// (R725: kit os-0020's headset connected at 198.7 s, its stream open
     /// and paused, and the Wireless row said "not connected" for the 19 s
     /// until a sound played, so he tapped CONNECT again and again).
-    fn sink_report(&mut self, note: &mut dyn FnMut(Event)) {
+    fn sink_report(&mut self, port: &mut Uart, note: &mut dyn FnMut(Event)) {
         let Some(s) = self.sink.as_ref() else { return };
         match s.stage() {
             crate::sink::Stage::Streaming | crate::sink::Stage::Paused if !self.told_streaming => {
@@ -1176,6 +1267,13 @@ impl Service {
             }
             crate::sink::Stage::Over => {
                 note(Event::SinkOver(s.addr, s.why()));
+                // its link, if still up, ended too: a link with no session
+                // kept the headset from ever being called again (R804)
+                if let Some(h) = s.link
+                    && self.host.handle_of(&s.addr) == Some(h)
+                {
+                    self.host.end_link(port, h);
+                }
                 self.learn_level(None);
                 self.sink = None;
                 self.told_streaming = false;
@@ -1271,20 +1369,23 @@ impl Service {
         if let Some(c) = cid {
             self.host.close(port, c);
         }
-        let _ = self.host.open(port, psm::HID_CONTROL);
+        if let Some(h) = self.dev.as_ref().map(|d| d.link) {
+            let _ = self.host.open(port, h, psm::HID_CONTROL);
+        }
     }
 
     /// A bonded device's link secure: it becomes the device on the link,
     /// its kind given back. Its own frame: a device with its layout is
     /// 2 KB, kept out of the poll's (the stack rule).
     #[inline(never)]
-    fn on_secure(&mut self, a: Addr, opens: bool) -> Kind {
+    fn on_secure(&mut self, a: Addr, link: u16, opens: bool) -> Kind {
         let kind = self.host.bonds.get(&a).map_or(Kind::Keyboard, |b| b.kind);
         // one layout in this frame: the record made with the boot
         // keyboard's, then the bond's descriptor parsed into it in place
         // (two copies, 2.3 KB each, broke the stack rule)
         self.dev = Some(Dev {
             addr: a,
+            link,
             kind,
             layout: Layout::boot_keyboard(),
             keys: Keys::new(),
@@ -1342,7 +1443,7 @@ impl Service {
                 d.control = Some(cid);
                 if d.opens {
                     d.opens = false;
-                    let _ = self.host.open(port, psm::HID_INTERRUPT);
+                    let _ = self.host.open(port, d.link, psm::HID_INTERRUPT);
                 }
                 // a keyboard or mouse with no descriptor kept speaks the
                 // boot protocol, which every one must
@@ -1360,7 +1461,7 @@ impl Service {
             }
             // no SDP: the boot protocol's layout stands, HID opened
             l2cap::Note::Refused { psm, .. } if psm == psm::SDP => {
-                let _ = self.host.open(port, psm::HID_CONTROL);
+                let _ = self.host.open(port, d.link, psm::HID_CONTROL);
             }
             l2cap::Note::Closed { cid } => {
                 if d.sdp == Some(cid) {

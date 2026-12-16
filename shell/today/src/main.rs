@@ -3604,6 +3604,7 @@ mod image {
             checks,
             check_tiles,
             check_wrong,
+            check_held: 0,
             check_lines,
             keeper,
             def_load,
@@ -3620,6 +3621,7 @@ mod image {
             pack_shown,
             cf,
             card_tried,
+            ahead_at: 0,
             sound_step,
             radio_light,
             org,
@@ -4028,6 +4030,7 @@ mod image {
                 &mut key_act,
                 &mut key_redraw,
                 &mut *gfx,
+                &mut *ls.trail,
             );
             battery_pass(
                 &mut audio,
@@ -4944,6 +4947,26 @@ mod image {
             // opening's capture of the screen before (emu-happy, 2026-12-04:
             // the one "wrong" check, the Start menu's own rectangle and
             // glass, while every frame shown was right; R489).
+            // (each thing that puts it off, said once: R803)
+            if LIST_3D
+                && shell.screen() == rp_shell::Screen::Program
+                && gfx
+                    .compose_stats()
+                    .is_some_and(|st| st.frames != ls.check_seen)
+            {
+                let now = u8::from(shell.opening_app())
+                    | u8::from(gfx.busy()) << 1
+                    | u8::from(gfx.commit_pending()) << 2
+                    | u8::from(ls.frame_prepared) << 3;
+                if now & !ls.check_held != 0 {
+                    ls.check_held |= now;
+                    let _ = writeln!(
+                        RunLog,
+                        "3d check: put off so far by {:04b} (1 an app opening, 2 the engine, 4 a commit, 8 the next frame built)",
+                        ls.check_held
+                    );
+                }
+            }
             if LIST_3D
                 && shell.screen() == rp_shell::Screen::Program
                 && !shell.opening_app()
@@ -4958,9 +4981,21 @@ mod image {
                 ls.check_seen = st.frames;
                 // every frame a replay leaves on the screen (K9: a drag's
                 // last frame, its rows drawn ahead, checked each time)
-                if (REPLAY || st.frames % 3 == 0)
-                    && let Some(c) = gfx.check_compose(frame)
+                let c = if REPLAY || st.frames % 3 == 0 {
+                    gfx.check_compose(frame)
+                } else {
+                    Err("")
+                };
+                // why none ran on the X51v (R803: "0 checks" in every run
+                // since os-0037's 22nd), a reason's first few times
+                if let Err(why) = c
+                    && !why.is_empty()
+                    && ls.check_lines < 12
                 {
+                    ls.check_lines += 1;
+                    let _ = writeln!(RunLog, "3d check: frame {} not checked: {why}", st.frames);
+                }
+                if let Ok(c) = c {
                     ls.checks += 1;
                     ls.check_tiles += u32::from(c.tiles);
                     ls.check_wrong += u32::from(c.wrong);

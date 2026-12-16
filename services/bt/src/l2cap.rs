@@ -134,6 +134,8 @@ struct Chan {
 /// One link's channels (`C` at most).
 pub struct Link<const C: usize> {
     transport: Transport,
+    /// Its first channel's number.
+    base: u16,
     chans: [Option<Chan>; C],
     id: u8,
 }
@@ -176,8 +178,16 @@ impl<const C: usize> Link<C> {
     /// No channels yet, on `transport`.
     #[must_use]
     pub const fn new(transport: Transport) -> Self {
+        Self::numbered(transport, FIRST_CID)
+    }
+
+    /// As [`Link::new`], its channels numbered from `base`: two links'
+    /// numbers kept apart, so a channel says which link it is on.
+    #[must_use]
+    pub const fn numbered(transport: Transport, base: u16) -> Self {
         Self {
             transport,
+            base,
             chans: [None; C],
             id: 0,
         }
@@ -187,7 +197,7 @@ impl<const C: usize> Link<C> {
     pub fn open(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.chans.iter().enumerate().filter_map(|(i, c)| {
             c.filter(|c| c.state == State::Open)
-                .map(|c| (FIRST_CID + i as u16, c.psm))
+                .map(|c| (self.base + i as u16, c.psm))
         })
     }
 
@@ -203,22 +213,23 @@ impl<const C: usize> Link<C> {
         self.id
     }
 
-    fn slot(cid: u16) -> Option<usize> {
-        Some(usize::from(cid.checked_sub(FIRST_CID)?))
+    fn slot(&self, cid: u16) -> Option<usize> {
+        Some(usize::from(cid.checked_sub(self.base)?))
     }
 
     fn chan(&self, cid: u16) -> Option<&Chan> {
-        self.chans.get(Self::slot(cid)?)?.as_ref()
+        self.chans.get(self.slot(cid)?)?.as_ref()
     }
 
     fn chan_mut(&mut self, cid: u16) -> Option<&mut Chan> {
-        self.chans.get_mut(Self::slot(cid)?)?.as_mut()
+        let i = self.slot(cid)?;
+        self.chans.get_mut(i)?.as_mut()
     }
 
     fn free(&mut self, c: Chan) -> Option<u16> {
         let i = self.chans.iter().position(Option::is_none)?;
         self.chans[i] = Some(c);
-        Some(FIRST_CID + i as u16)
+        Some(self.base + i as u16)
     }
 
     /// Asks the remote for a channel to `psm` (refused here if the
@@ -242,7 +253,7 @@ impl<const C: usize> Link<C> {
         let id = self.next_id();
         let mut o = Out { buf: out, n: 0 };
         if let Err(e) = o.cmd(code::CONN_REQ, id, &[&le(psm), &le(cid)]) {
-            self.chans[usize::from(cid - FIRST_CID)] = None;
+            self.chans[usize::from(cid - self.base)] = None;
             return Err(e);
         }
         Ok((cid, o.n))
@@ -386,7 +397,7 @@ impl<const C: usize> Link<C> {
                     result::PENDING => Ok(()),
                     _ => {
                         let psm = c.psm;
-                        self.chans[usize::from(scid - FIRST_CID)] = None;
+                        self.chans[usize::from(scid - self.base)] = None;
                         note(Note::Refused { psm, result: res });
                         Ok(())
                     }
@@ -467,7 +478,7 @@ impl<const C: usize> Link<C> {
                 if self.chan(dcid).is_none_or(|c| c.remote != scid) {
                     return o.cmd(code::REJECT, id, &[&le(2), &le(dcid), &le(scid)]);
                 }
-                self.chans[usize::from(dcid - FIRST_CID)] = None;
+                self.chans[usize::from(dcid - self.base)] = None;
                 note(Note::Closed { cid: dcid });
                 o.cmd(code::DISC_RSP, id, &[&le(dcid), &le(scid)])
             }
@@ -475,7 +486,7 @@ impl<const C: usize> Link<C> {
                 if let Some(scid) = u16_at(d, 2)
                     && self.chan(scid).is_some_and(|c| c.state == State::Closing)
                 {
-                    self.chans[usize::from(scid - FIRST_CID)] = None;
+                    self.chans[usize::from(scid - self.base)] = None;
                     note(Note::Closed { cid: scid });
                 }
                 Ok(())

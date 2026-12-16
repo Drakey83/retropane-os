@@ -274,6 +274,120 @@ pub enum Note {
 /// The channel modes, best first: joint stereo, stereo, dual, mono.
 pub const MODES: [u8; 4] = [1, 2, 4, 8];
 
+/// What an AVDTP channel that opened is ([`Lead::opened`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Opened {
+    /// The signalling channel, this side's: begin.
+    Begin,
+    /// The signalling channel, the headset's: let it lead.
+    Follow,
+    /// This side's, late: the headset's is in use, close this one.
+    Close,
+    /// After the signalling channel: the media channel, the headset's.
+    Media,
+}
+
+/// What [`Lead::tick`] asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Due {
+    /// Nothing yet.
+    Nothing,
+    /// The headset opened the channel and said nothing: begin.
+    Begin,
+    /// It refused this side's channel and opened none: ask once more.
+    Ask,
+}
+
+/// Who leads the stream's set-up: one signalling channel a link (AVDTP 1.3
+/// 5.4.6), the first to open, whoever asked for it. os-0038: the owner's
+/// A50 called in by itself and opened its own; this side ignored that, asked
+/// for a second, was refused and gave the headset up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Lead {
+    asked: Option<u16>,
+    open: bool,
+    theirs: bool,
+    refused: bool,
+    wait: bool,
+    since: Option<u32>,
+}
+
+/// How long a headset that opened the channel (or refused this side's) may
+/// take to lead, ms.
+pub const LEAD_MS: u32 = 1_500;
+
+impl Lead {
+    /// Nobody yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            asked: None,
+            open: false,
+            theirs: false,
+            refused: false,
+            wait: false,
+            since: None,
+        }
+    }
+
+    /// This side asked for the signalling channel, its `cid`.
+    pub fn asked(&mut self, cid: u16) {
+        self.asked = Some(cid);
+    }
+
+    /// Whether the headset's channel is the one in use.
+    #[must_use]
+    pub const fn theirs(&self) -> bool {
+        self.theirs
+    }
+
+    /// An AVDTP channel opened (not this side's media channel).
+    pub fn opened(&mut self, cid: u16) -> Opened {
+        let ours = self.asked == Some(cid);
+        if ours {
+            self.asked = None;
+        }
+        match (ours, self.open) {
+            (true, true) => Opened::Close,
+            (false, true) => Opened::Media,
+            (ours, false) => {
+                (self.open, self.theirs, self.wait) = (true, !ours, !ours);
+                self.since = None;
+                if ours { Opened::Begin } else { Opened::Follow }
+            }
+        }
+    }
+
+    /// The headset refused this side's signalling channel: `true` when that
+    /// ends it (the second time, with none of its own open).
+    pub fn refused(&mut self) -> bool {
+        self.asked = None;
+        if self.open {
+            return false;
+        }
+        (self.wait, self.since) = (true, None);
+        core::mem::replace(&mut self.refused, true)
+    }
+
+    /// A command came from the headset: it leads.
+    pub fn heard(&mut self) {
+        self.wait = false;
+    }
+
+    /// The time now.
+    pub fn tick(&mut self, now: u32) -> Due {
+        if !self.wait {
+            return Due::Nothing;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.wrapping_sub(since) < LEAD_MS {
+            return Due::Nothing;
+        }
+        self.wait = false;
+        if self.open { Due::Begin } else { Due::Ask }
+    }
+}
+
 /// One headset's signalling channel.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -433,6 +547,12 @@ impl Source {
     /// Begins (this side connected): DISCOVER.
     pub fn begin(&mut self, send: &mut dyn FnMut(&[u8])) {
         self.command(sig::DISCOVER, &[], send);
+    }
+
+    /// Whether the stream is open and waits for its media channel.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.state == State::Open
     }
 
     /// Starts streaming (once open).

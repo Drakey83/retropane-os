@@ -74,6 +74,7 @@ pub mod inquiry;
 pub mod l2cap;
 pub mod obex;
 pub mod rfcomm;
+pub mod room;
 pub mod sco;
 pub mod sdp;
 pub mod share;

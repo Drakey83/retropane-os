@@ -15,7 +15,7 @@
 
 use rp_bt::a2dp::Stream;
 use rp_bt::allow::psm;
-use rp_bt::avdtp::{Note as Av, Sbc, Source};
+use rp_bt::avdtp::{Due, Lead, Note as Av, Opened, Sbc, Source};
 use rp_bt::avrcp::{Note as Rc, Remote};
 use rp_bt::{Addr, l2cap, sdp};
 
@@ -45,10 +45,15 @@ pub enum Stage {
 /// without filling the radio's buffers with music that may yet be late.
 const AHEAD: u16 = 6;
 
+/// No link's handle (HCI's are 12 bits): an open on it is refused.
+const NO_LINK: u16 = 0xFFFF;
+
 /// One headset's session.
 pub struct Sink {
     /// The headset.
     pub addr: Addr,
+    /// Its link, once connected.
+    pub link: Option<u16>,
     stage: Stage,
     /// Why it ended, for the OS's log.
     why: &'static str,
@@ -69,6 +74,8 @@ pub struct Sink {
     tid: u16,
     ssrc: u32,
     source: Source,
+    /// Who leads the set-up, this side or the headset.
+    lead: Lead,
     remote: Remote,
     stream: Option<Stream>,
     /// The headset's known quirks (`rp_bt_x51v::quirk`).
@@ -107,6 +114,7 @@ impl Sink {
     pub const fn new(addr: Addr, ssrc: u32, now: u32) -> Self {
         Self {
             addr,
+            link: None,
             stage: Stage::Connecting,
             why: "",
             sdp: None,
@@ -121,6 +129,7 @@ impl Sink {
             tid: 0,
             ssrc,
             source: Source::new(),
+            lead: Lead::new(),
             remote: Remote::new(),
             stream: None,
             quirks: 0,
@@ -298,7 +307,12 @@ impl Sink {
         if self.stage != Stage::Connecting {
             return;
         }
-        match host.open(port, psm::SDP) {
+        let Some(h) = self.link else {
+            self.end("its link went");
+            return;
+        };
+        host.set_sound(h);
+        match host.open(port, h, psm::SDP) {
             Ok(c) => {
                 self.sdp = Some(c);
                 self.stage = Stage::Describing;
@@ -330,29 +344,25 @@ impl Sink {
                     self.remote.playing(self.stage == Stage::Streaming);
                     let r = &mut self.remote;
                     r.begin(&mut |b| host.send_on(port, cid, b));
-                } else if Some(cid) == self.sig {
-                    self.source.begin(&mut |b| host.send_on(port, cid, b));
                 } else if Some(cid) == self.media {
-                    self.mtu = mtu;
-                    // built where it is kept, then set there: a builder's
-                    // chain moved it three times through this frame (the
-                    // stack rule, CI 2026-12-11)
-                    self.stream = self
-                        .sbc
-                        .as_ref()
-                        .and_then(|sbc| Stream::new(sbc, mtu, self.ssrc));
-                    let scms = self.source.scms_t();
-                    if let Some(st) = self.stream.as_mut() {
-                        st.set_piece(host.acl_max);
-                        if scms {
-                            st.set_scms_t();
+                    self.media_open(host, port, mtu);
+                } else if p == psm::AVDTP {
+                    match self.lead.opened(cid) {
+                        Opened::Begin => {
+                            self.source.begin(&mut |b| host.send_on(port, cid, b));
                         }
-                    }
-                    self.hold_level();
-                    if self.stream.is_none() {
-                        self.end("the agreed settings can't be encoded");
-                    } else if let Some(c) = self.sig {
-                        self.source.start(&mut |b| host.send_on(port, c, b));
+                        // the headset called in and leads (os-0038's A50)
+                        Opened::Follow => {
+                            self.sig = Some(cid);
+                            self.avdtp = p;
+                            self.stage = Stage::Agreeing;
+                        }
+                        Opened::Close => host.close(port, cid),
+                        Opened::Media if self.media.is_none() && self.source.is_open() => {
+                            self.media = Some(cid);
+                            self.media_open(host, port, mtu);
+                        }
+                        Opened::Media => return false,
                     }
                 } else {
                     return false;
@@ -375,8 +385,19 @@ impl Sink {
                 false
             }
             l2cap::Note::Refused { psm: p, .. } => {
-                if p == psm::SDP || p == self.avdtp {
-                    self.end("a channel refused");
+                if p == psm::SDP {
+                    // (not once the headset leads: its record isn't needed)
+                    if !self.lead.theirs() {
+                        self.end("its records' channel refused");
+                    }
+                    return true;
+                }
+                if p == self.avdtp {
+                    if self.source.is_open() {
+                        self.end("the media channel refused");
+                    } else if self.lead.refused() {
+                        self.end("a channel refused, twice");
+                    }
                     return true;
                 }
                 false
@@ -413,8 +434,16 @@ impl Sink {
         }
         if Some(cid) == self.sig {
             let c = cid;
+            // a command (message type 0): the headset's own move
+            let its = frame.first().is_some_and(|b| b & 3 == 0);
+            if its {
+                self.lead.heard();
+            }
             let note = self.source.input(frame, &mut |b| host.send_on(port, c, b));
-            self.on_avdtp(host, port, note, now);
+            // it opened the stream: its media channel comes from it too
+            if !(its && note == Av::MediaChannel) {
+                self.on_avdtp(host, port, note, now);
+            }
             return true;
         }
         if Some(cid) == self.avctp {
@@ -443,7 +472,7 @@ impl Sink {
     fn on_avdtp(&mut self, host: &mut Host, port: &mut Uart, note: Av, now: u32) {
         match note {
             Av::Configured(c) => self.sbc = Some(c),
-            Av::MediaChannel => match host.open(port, self.avdtp) {
+            Av::MediaChannel => match host.open(port, self.link.unwrap_or(NO_LINK), self.avdtp) {
                 Ok(c) => self.media = Some(c),
                 Err(_) => self.end("the media channel refused"),
             },
@@ -482,6 +511,13 @@ impl Sink {
         room: &mut [u8],
         now: u32,
     ) {
+        // the headset leads already: its record isn't needed
+        if self.lead.theirs() {
+            if let Some(c) = self.sdp.take() {
+                host.close(port, c);
+            }
+            return;
+        }
         let mut cont = [0u8; 17];
         let cn = match sdp::response(frame, self.tid) {
             Ok((piece, c)) if piece.len() <= room.len() - self.have && c.len() <= cont.len() => {
@@ -506,9 +542,10 @@ impl Sink {
         match found {
             Some(p) if p == psm::AVDTP => {
                 self.avdtp = p;
-                match host.open(port, p) {
+                match host.open(port, self.link.unwrap_or(NO_LINK), p) {
                     Ok(c) => {
                         self.sig = Some(c);
+                        self.lead.asked(c);
                         self.stage = Stage::Agreeing;
                         self.since = now;
                     }
@@ -520,6 +557,50 @@ impl Sink {
         }
     }
 
+    /// The media channel open: the stream built for its `mtu`, then started.
+    fn media_open(&mut self, host: &mut Host, port: &mut Uart, mtu: u16) {
+        self.mtu = mtu;
+        // built where it is kept, then set there: a builder's
+        // chain moved it three times through this frame (the
+        // stack rule, CI 2026-12-11)
+        self.stream = self
+            .sbc
+            .as_ref()
+            .and_then(|sbc| Stream::new(sbc, mtu, self.ssrc));
+        let scms = self.source.scms_t();
+        if let Some(st) = self.stream.as_mut() {
+            st.set_piece(host.acl_max);
+            if scms {
+                st.set_scms_t();
+            }
+        }
+        self.hold_level();
+        if self.stream.is_none() {
+            self.end("the agreed settings can't be encoded");
+        } else if let Some(c) = self.sig {
+            self.source.start(&mut |b| host.send_on(port, c, b));
+        }
+    }
+
+    /// The set-up's clock, each pass: a headset that opened the channel and
+    /// said nothing begun for, one that refused this side's asked once more.
+    pub fn tick(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
+        if self.stage != Stage::Agreeing {
+            return;
+        }
+        match (self.lead.tick(now), self.sig) {
+            (Due::Begin, Some(c)) => self.source.begin(&mut |b| host.send_on(port, c, b)),
+            (Due::Ask, _) => match host.open(port, self.link.unwrap_or(NO_LINK), self.avdtp) {
+                Ok(c) => {
+                    self.sig = Some(c);
+                    self.lead.asked(c);
+                }
+                Err(_) => self.end("AVDTP's channel refused"),
+            },
+            _ => {}
+        }
+    }
+
     /// Whether a chunk can be encoded and sent now: streaming, and the
     /// radio has room for a packet within [`AHEAD`] pieces.
     #[must_use]
@@ -527,7 +608,7 @@ impl Sink {
         self.stage == Stage::Streaming
             && self.stream.is_some()
             && host.awake()
-            && host.credits >= host.reserve.saturating_add(AHEAD / 2)
+            && host.room.free() >= host.reserve.saturating_add(AHEAD / 2)
     }
 
     /// `pcm` (interleaved stereo at the agreed rate) encoded and its full
@@ -599,15 +680,15 @@ impl Sink {
             return None;
         }
         let (st, sbc, media, sig) = (self.stream.as_ref()?, self.sbc?, self.media?, self.sig?);
-        let (remote, _) = host.l2cap.remote(media)?;
+        let (handle, remote) = host.remote(media)?;
         let (seq, stamp) = st.rtp();
         Some(rp_bt::handover::Handed {
-            handle: host.handle?,
+            handle,
             media: (remote, media),
             sig,
             mtu: self.mtu,
             acl_max: u16::try_from(host.acl_max).ok()?,
-            credits: host.credits,
+            credits: host.room.free(),
             reserve: host.reserve,
             sbc,
             bitpool: st.bitpool(),
@@ -627,16 +708,14 @@ impl Sink {
     /// stream closed, so the headset and this session agree again; the
     /// next sound pages it).
     pub fn hand_back(&mut self, host: &mut Host, port: &mut Uart, back: &rp_bt::handover::Handed) {
-        host.credits = back.credits;
+        host.room.back_from_game(back.credits, back.handle);
         if let Some(st) = self.stream.as_mut() {
             st.set_rtp((back.seq, back.stamp));
         }
         match back.stop {
             None => {}
             Some(rp_bt::handover::Stop::Gone) => {
-                if host.handle == Some(back.handle) {
-                    host.handle = None;
-                }
+                host.dropped(back.handle);
                 self.end("its link went during a game");
             }
             Some(rp_bt::handover::Stop::Asked | rp_bt::handover::Stop::Line) => {

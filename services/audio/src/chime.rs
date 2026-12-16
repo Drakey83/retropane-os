@@ -90,6 +90,12 @@ pub const TONES: [[Note; 4]; 6] = [
     [n(2093, 0, 120), n(2093, 220, 120), n(2093, 440, 160), REST],
 ];
 
+/// The volume's tick (R806): one short pip at the speaker's loudest pitch,
+/// heard at the level just set. Windows Mobile plays a wave file for it.
+pub const TICK: [Note; 4] = [n(2093, 0, TICK_MS), REST, REST, REST];
+/// How long [`TICK`] lasts, ms.
+pub const TICK_MS: u32 = 40;
+
 /// The rise, ms.
 const ATTACK_MS: u32 = 4;
 /// The fade at a note's end, ms.
@@ -240,6 +246,17 @@ mod tests {
             assert!(v.last().unwrap().abs() < 300, "tone {k}");
             assert!(v.iter().any(|x| x.abs() > 8_000), "tone {k} heard");
         }
+    }
+
+    #[test]
+    fn the_volume_s_tick_is_short_and_clean() {
+        let v: std::vec::Vec<i32> = Chime::new(&TICK, 44_100, 12_000)
+            .map(|f| i32::from(f as u16 as i16))
+            .collect();
+        assert_eq!(v.len(), 44_100 * TICK_MS as usize / 1000);
+        assert_eq!(v[0], 0);
+        assert!(v.last().unwrap().abs() < 300);
+        assert!(v.iter().any(|x| x.abs() > 8_000), "heard");
     }
 
     #[test]

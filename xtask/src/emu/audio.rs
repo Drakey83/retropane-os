@@ -1653,6 +1653,28 @@ fn chirp_flac(secs: u32) -> Vec<u8> {
 /// One run: `Ok(summary)` when the recording rises unbroken and (with the
 /// thread) the thread refilled; `Err(what)` for the fault found. The outer
 /// `Err` is a run that didn't happen (no log, no recording).
+/// The sets of the headset's volume in the radio's log: at least one, and
+/// no more than a few. A headset rounds a set to its own level and reports
+/// that; taken as a turn of its wheel, each answer drew another set
+/// (os-0038: 499 in 20 s, the radio flooded and the music garbled).
+fn volume_sets(log: &str) -> Result<usize, String> {
+    match log.matches("the headset's volume set to").count() {
+        0 => Err("the headset's volume was never set".into()),
+        n @ 1..=3 => Ok(n),
+        n => Err(format!(
+            "the headset's volume was set {n} times: its own answers echoed back"
+        )),
+    }
+}
+
+#[test]
+fn a_volume_echo_is_caught() {
+    let one = "x51v-brf6150: the headset's volume set to 64, taken as 56 (1 sets)\n";
+    assert_eq!(volume_sets(one), Ok(1));
+    assert!(volume_sets("").is_err());
+    assert!(volume_sets(&one.repeat(9)).is_err());
+}
+
 fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String, String>, String> {
     let name = match (hs, thread) {
         (false, true) => "today sound",
@@ -1686,7 +1708,7 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
             &super::loader::ti_script(),
             name,
         )?;
-        super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, name)?;
+        // (no quirks: the headset has absolute volume, as the A50; R812)
     }
     let tag = format!(
         "today-{}sound{}",
@@ -1699,6 +1721,8 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         Emulator::Wsl => to_wsl_path(&wav),
         Emulator::Native(_) => wav.display().to_string(),
     };
+    let radio = scratch(root, &format!("{tag}-radio.log"))?;
+    let _ = std::fs::remove_file(&radio);
     let port = monitor_port();
     let mut args: Vec<String> = usb_args(2).into();
     args.extend([
@@ -1718,7 +1742,21 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     if hs {
         // the radio off at the hand-over, as btsound's
         args.extend(super::wm_cpld_table_args_radios(false, false));
-        args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+        args.extend(
+            [
+                "-chardev",
+                "x51v-brf6150,id=bthsvol",
+                "-serial",
+                "chardev:bthsvol",
+            ]
+            .map(String::from),
+        );
+        // the radio's own log: how often its volume was set
+        let path = match emulator(root)? {
+            Emulator::Wsl => to_wsl_path(&radio),
+            Emulator::Native(_) => radio.display().to_string(),
+        };
+        args.extend(["-d".into(), "unimp".into(), "-D".into(), path]);
     }
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let log = std::cell::RefCell::new(String::new());
@@ -1753,6 +1791,10 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     let log = log.into_inner();
     let keep = scratch(root, &format!("{tag}.log"))?;
     let _ = std::fs::write(&keep, &log);
+    if hs {
+        volume_sets(&std::fs::read_to_string(&radio).unwrap_or_default())
+            .map_err(|e| format!("{name}: {e} ({})", radio.display()))?;
+    }
     for want in [
         "sound test: song 0 started at",
         "sound test: the loop held 2000 ms",

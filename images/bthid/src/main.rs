@@ -348,7 +348,7 @@ mod image {
 
     /// Asks the device for the channel to `psm`.
     fn open(out: &mut dyn Write, port: &mut Uart, s: &mut State, psm: u16) -> bool {
-        match s.host.open(port, psm) {
+        match s.host.open_first(port, psm) {
             Ok(cid) => {
                 match psm {
                     psm::HID_CONTROL => s.control = Some(cid),

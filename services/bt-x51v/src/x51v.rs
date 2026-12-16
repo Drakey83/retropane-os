@@ -147,6 +147,8 @@ pub struct Uart {
     pub stuck: u32,
     /// See [`Self::stuck`].
     pub held_ms: u32,
+    /// The line's speed.
+    baud: u32,
 }
 
 impl Uart {
@@ -172,6 +174,7 @@ impl Uart {
     /// flow control, awake, nothing half framed.
     pub fn serial_reset(&mut self) {
         self.flush_tx();
+        self.baud = BAUD;
         self.uart.init(BAUD);
         self.uart.fifo(true);
         self.uart.flow(true);
@@ -320,6 +323,17 @@ impl Uart {
         }
     }
 
+    /// How long the transfer on the wire still takes (us, by the line's
+    /// speed: ten bits a byte); 0 with nothing on it. Whatever is queued
+    /// behind it starts at the first look after that.
+    #[must_use]
+    pub fn wire_left_us(&self) -> u32 {
+        let bytes = self.tx.as_ref().map_or(0, Tx::on_wire) as u32;
+        let gone = now_us().wrapping_sub(self.watch.1);
+        (bytes * 10_000 / (self.baud / 1000).max(1))
+            .saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX))
+    }
+
     /// The packet in the framer copied out and noted.
     fn hand_on(&mut self, n: usize, out: &mut [u8]) -> usize {
         let p = self.framer.packet();
@@ -394,6 +408,7 @@ impl Port for Uart {
     fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
         // the bytes sent at the old speed first
         self.flush_tx();
+        self.baud = baud;
         self.uart.init(baud);
         self.uart.fifo(true);
         self.uart.flow(flow);
@@ -495,6 +510,8 @@ pub enum Power {
     /// Powered up by Dell's sequence if found off (the OS, and the
     /// watched power-up test): [`power_up`].
     Up,
+    /// Raised already by [`power_up_start`], its [`RESET_MS`] gone by.
+    Raised,
 }
 
 /// Dell's power-up (`BTuartDMA.dll`, bluetooth.md "The radio's power-up
@@ -502,7 +519,12 @@ pub enum Power {
 /// 32 kHz slow clock out on GPIO10, the UART's pins, the reset released,
 /// each with Dell's wait.
 #[inline(never)]
-pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+///
+/// All but the last wait: the reset just released, the radio starting. The
+/// caller gives it [`RESET_MS`] its own way (the OS goes on drawing: the
+/// wait held its whole loop, 300 ms of each switch-on's 0.67 s, kit
+/// os-0038), then brings it up with [`Power::Raised`].
+pub fn power_up_start(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
     rt::enable_clock(rt::CKEN_BTUART);
     gpio.make_input(42);
     gpio.make_input(44);
@@ -519,22 +541,35 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
     }
     rt::delay_us(300);
     cpld.set(RESET_REG, RESET_BIT);
-    // Dell's 300 ms kept whole, the radio's CTS (GPIO 44, low = ready to
-    // take bytes) read each millisecond meanwhile: when it first shows
-    // ready is what a shorter wait would be measured against (quality
-    // audit C113), without changing the wait itself
-    let mut ready = None;
-    for ms in 0..300u32 {
-        if ready.is_none() && gpio.levels()[1] & 1 << (44 - 32) == 0 {
-            ready = Some(ms);
-        }
-        rt::delay_us(1_000);
-    }
+}
+
+/// The power-up's line in the log, whoever waited out its reset.
+fn say_powered(out: &mut dyn Write) {
     let _ = writeln!(
         out,
         "  powered up by Dell's sequence: CPLD 0x16 bit 3, 0x10 bit 2, the 32 kHz clock out (OSCC 0x{:08X}), 0x18 bit 0",
         rt::oscc()
     );
+}
+
+/// Dell's wait after the radio's reset is released.
+pub const RESET_MS: u32 = 300;
+
+/// [`power_up_start`] with the wait after it.
+pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+    power_up_start(gpio, cpld);
+    // Dell's 300 ms kept whole, the radio's CTS (GPIO 44, low = ready to
+    // take bytes) read each millisecond meanwhile: when it first shows
+    // ready is what a shorter wait would be measured against (quality
+    // audit C113), without changing the wait itself
+    let mut ready = None;
+    for ms in 0..RESET_MS {
+        if ready.is_none() && gpio.levels()[1] & 1 << (44 - 32) == 0 {
+            ready = Some(ms);
+        }
+        rt::delay_us(1_000);
+    }
+    say_powered(out);
     match ready {
         Some(ms) => {
             let _ = writeln!(
@@ -629,7 +664,11 @@ pub fn bring_up_port(
     }
     // powered up just now: the power-up's own reset release and its 300 ms
     // are the radio's fresh start, so step 3 doesn't reset it again
-    let fresh = !on;
+    let fresh = !on || power == Power::Raised;
+    if on && power == Power::Raised {
+        say_powered(out);
+        light(gpio, true);
+    }
 
     // 2. The port.
     let _ = writeln!(out, "step 2 of {steps}: the BTUART");
@@ -682,6 +721,7 @@ pub fn bring_up_port(
         gap_us: 0,
         stuck: 0,
         held_ms: 0,
+        baud: BAUD,
     });
     let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);

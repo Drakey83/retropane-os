@@ -2426,6 +2426,14 @@ impl Pace {
     /// was away: a game, a long card write) starts its count again from
     /// now: what it missed is not sent in a burst the headset would drop.
     pub fn owed(&mut self, now: u32) -> u32 {
+        // A step back of up to 5 s is a pass that took its time before a
+        // hold while the sound thread sent on: nothing is owed yet. It had
+        // restarted the count in the past, so the next pass read the whole
+        // hold as a stall (the headset check, 2026-12-15: 2,006 ms).
+        let early = self.start.wrapping_sub(now);
+        if early > 0 && early <= 5_000 {
+            return 0;
+        }
         let ms = u64::from(now.wrapping_sub(self.start));
         let due = ms * u64::from(self.rate) / 1000 + u64::from(self.lead);
         let owed = due.saturating_sub(self.sent);
@@ -2494,7 +2502,15 @@ mod tests {
         assert_eq!(q.take_stall_ms(), 1_904);
         // a clock that went backwards is no stall
         let mut r = Pace::new(44_100, 4_410, 5_000);
-        assert_eq!(r.owed(4_000), 4_410);
+        assert_eq!(r.owed(4_000), 0, "a late pass's old time: nothing yet");
+        let n = r.owed(5_000);
+        r.sent(n);
+        assert_eq!(r.behind_ms(5_050), 0, "the count as it was");
+        assert_eq!(
+            r.owed(5_000u32.wrapping_sub(60_000)),
+            4_410,
+            "a new clock: from now"
+        );
         assert_eq!(r.take_stall_ms(), 0);
     }
 

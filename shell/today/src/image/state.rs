@@ -74,6 +74,8 @@ pub(super) struct Loop<'a> {
     pub(super) checks: u32,
     pub(super) check_tiles: u32,
     pub(super) check_wrong: u32,
+    /// What has put the 3D check off so far (R803), a bit each.
+    pub(super) check_held: u8,
     pub(super) check_lines: u32,
     pub(super) keeper: rp_today::Keeper,
     pub(super) def_load: Option<FileLoad>,
@@ -90,6 +92,8 @@ pub(super) struct Loop<'a> {
     pub(super) pack_shown: u8,
     pub(super) cf: &'a mut Option<(crate::image::Card, u32)>,
     pub(super) card_tried: bool,
+    /// When a pack was last read ahead (`askcache::AHEAD`), in ms.
+    pub(super) ahead_at: u64,
     pub(super) sound_step: (u8, u32),
     pub(super) radio_light: u8,
     pub(super) org: Option<rp_today::organiser::Files>,

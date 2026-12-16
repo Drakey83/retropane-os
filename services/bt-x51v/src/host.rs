@@ -20,6 +20,7 @@ use rp_bt::allow::Transport;
 use rp_bt::conn::{self, Links, Note, Pairing};
 use rp_bt::inquiry::{Do, Inquiry};
 use rp_bt::l2cap::{self, Link};
+use rp_bt::room::Room;
 use rp_drv_brf6150::{Error, Port, h4, hci};
 use rp_hal_pxa27x::rt;
 
@@ -33,12 +34,12 @@ pub const FRAME: usize = 1024;
 pub const PIN_NOTICE: &str = "Pair somewhere private. Anyone who recorded this pairing can read everything this device ever sends over it: your typing, your passwords and your voice calls.";
 /// HCI_Read_Buffer_Size.
 const READ_BUFFER_SIZE: u16 = 0x1005;
-/// HCI's Number Of Completed Packets event (the radio's buffers freed).
-const EV_COMPLETED: u8 = 0x13;
 use rp_bt::conn::link::{
     EXIT_SNIFF, FLUSH_SLOTS, POLICY_DOZE, POLICY_ROLE_SWITCH, SNIFF, SNIFF_PARAMS,
     WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY, mode_change,
 };
+/// HCI_Create_Connection_Cancel: a page under way stopped.
+const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// HCI_Disconnect's reason: the user ended the connection.
 const USER_ENDED: u8 = 0x13;
 
@@ -152,22 +153,49 @@ pub struct Polled {
     /// A whole frame on a channel other than signalling: its CID and
     /// length (the bytes are in the caller's frame buffer).
     pub data: Option<(u16, usize)>,
+    /// The link an ACL packet came on.
+    pub link: Option<u16>,
     /// The radio's buffers this packet freed.
     pub completed: u16,
     /// A voice (SCO) packet came: [`Host::voice`] reads it (P-S5).
     pub voice: bool,
 }
 
-/// The host's state for one link.
+/// Links at once (`rp_bt::conn::Links`' room).
+const LINES: usize = 2;
+
+/// One link: its handle and device, its channels (numbered apart from the
+/// other's, so a channel's number says its link) and its frames' pieces.
+struct Line {
+    handle: Option<u16>,
+    addr: Addr,
+    l2cap: Link<4>,
+    frames: Reassembly<FRAME>,
+}
+
+/// Each line's first channel number.
+const BASES: [u16; LINES] = [l2cap::FIRST_CID, l2cap::FIRST_CID + 0x20];
+
+impl Line {
+    const fn new(base: u16) -> Self {
+        Self {
+            handle: None,
+            addr: [0; 6],
+            l2cap: Link::numbered(Transport::BuiltIn, base),
+            frames: Reassembly::new(),
+        }
+    }
+}
+
+/// The host's state for its links.
 pub struct Host {
     /// The links (pairing, authentication, encryption).
     pub links: Links<2>,
     /// The bonds (ADR-0033 R6's store: loaded from the card and saved by
     /// the caller, [`rp_bt::bonds::load`] and [`rp_bt::bonds::save`]).
     pub bonds: rp_bt::bonds::Store,
-    /// L2CAP's channels on the link.
-    pub l2cap: Link<4>,
-    frames: Reassembly<FRAME>,
+    /// The links: a headset and a controller (or keyboard) at once.
+    lines: [Line; LINES],
     /// The last packet from the radio.
     pub pkt: [u8; PACKET],
     out: [u8; 300],
@@ -180,12 +208,13 @@ pub struct Host {
     /// was silently never sent (no music packet ever reached the A50,
     /// bta2dp-0006 to -0015; long echoes unanswered, bthid-0003 to -0007).
     acl: [u8; 5 + ACL_MAX],
-    /// The link's handle, once connected.
-    pub handle: Option<u16>,
+    /// The headset's link: the one that dozes, wakes and is kept awake
+    /// for sound.
+    sound: Option<u16>,
     /// The radio's ACL payload size.
     pub acl_max: usize,
-    /// The radio's free ACL buffers.
-    pub credits: u16,
+    /// The radio's ACL buffers: how many are free, whose the others are.
+    pub room: Room,
     /// Free buffers a send leaves the radio (0: it may fill all of them).
     /// A stream that keeps every buffer full can drive the radio into a
     /// slower rhythm (bta2dp-0032, -0034: at 223 kbps the A50's link fell
@@ -246,9 +275,6 @@ pub struct Host {
     /// (bta2dp-0024). See [`Host::busy_us`].
     busy_us: u64,
     busy_from: u32,
-    flight: [u16; FLIGHT],
-    flight_at: usize,
-    flight_len: usize,
 }
 
 /// HCI Read and Write Class of Device.
@@ -261,10 +287,6 @@ pub const CLASS_OF_DEVICE: u32 = 1 << 21 | 1 << 19 | 1 << 8 | 5 << 2;
 /// The largest ACL piece this host sends: a radio offering more is used
 /// at this size (the BRF6150 offers 339).
 pub const ACL_MAX: usize = 1021;
-
-/// Pieces whose sizes are kept until the radio reports them sent (more
-/// than any radio's buffers).
-const FLIGHT: usize = 16;
 
 /// Room for packets that came during a send's wait.
 const HELD: usize = 2048;
@@ -283,15 +305,14 @@ impl Host {
         rp_hal_mem::in_place!(slot, Host {
             links: Links::new(),
             bonds: rp_bt::bonds::Store::new(),
-            l2cap: Link::new(Transport::BuiltIn),
-            frames: Reassembly::new(),
+            lines: [Line::new(BASES[0]), Line::new(BASES[1])],
             pkt: @each 0,
             out: @each 0,
             last: 0,
             acl: @each 0,
-            handle: None,
+            sound: None,
             acl_max: 0,
-            credits: 0,
+            room: Room::new(),
             reserve: 0,
             echo_back: 0,
             echo_bytes: 0,
@@ -314,23 +335,22 @@ impl Host {
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
-            flight: [0; FLIGHT],
-            flight_at: 0,
-            flight_len: 0,
         })
     }
 
     /// Back to nothing connected, the bonds and buffers kept.
     pub fn reset(&mut self) {
         self.links = Links::new();
-        self.l2cap = Link::new(Transport::BuiltIn);
-        self.frames.clear();
+        for i in 0..LINES {
+            self.clear(i);
+        }
         self.last = 0;
-        self.handle = None;
+        self.sound = None;
+        self.mode = (0, 0);
         self.dozing = None;
         self.waking = None;
         self.acl_max = 0;
-        self.credits = 0;
+        self.room = Room::new();
         self.echo_back = 0;
         self.echo_bytes = 0;
         self.echo_refused = 0;
@@ -348,15 +368,14 @@ impl Host {
         Self {
             links: Links::new(),
             bonds: rp_bt::bonds::Store::new(),
-            l2cap: Link::new(Transport::BuiltIn),
-            frames: Reassembly::new(),
+            lines: [Line::new(BASES[0]), Line::new(BASES[1])],
             pkt: [0; PACKET],
             out: [0; 300],
             last: 0,
             acl: [0; 5 + ACL_MAX],
-            handle: None,
+            sound: None,
             acl_max: 0,
-            credits: 0,
+            room: Room::new(),
             reserve: 0,
             echo_back: 0,
             echo_bytes: 0,
@@ -379,9 +398,6 @@ impl Host {
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
-            flight: [0; FLIGHT],
-            flight_at: 0,
-            flight_len: 0,
         }
     }
 
@@ -403,11 +419,12 @@ impl Host {
         match ask(port, READ_BUFFER_SIZE, &mut self.pkt) {
             Ok(b) if b.len() >= 7 => {
                 self.acl_max = usize::from(u16::from_le_bytes([b[0], b[1]])).min(ACL_MAX);
-                self.credits = u16::from_le_bytes([b[3], b[4]]);
+                self.room.set(u16::from_le_bytes([b[3], b[4]]));
                 let _ = writeln!(
                     out,
                     "  ACL: {} buffers of {} bytes",
-                    self.credits, self.acl_max
+                    self.room.free(),
+                    self.acl_max
                 );
             }
             other => {
@@ -415,7 +432,7 @@ impl Host {
                 return false;
             }
         }
-        if self.acl_max < 48 || self.credits == 0 {
+        if self.acl_max < 48 || self.room.free() == 0 {
             let _ = writeln!(out, "  too small to carry L2CAP's signalling");
             return false;
         }
@@ -748,21 +765,18 @@ impl Host {
     /// would have to wait. The OS's loop never waits on the radio (M6):
     /// the caller keeps the samples and tries again next pass.
     pub fn try_send_on(&mut self, port: &mut Uart, ours: u16, payload: &[u8]) -> bool {
-        let Some((remote, _)) = self.l2cap.remote(ours) else {
-            return false;
-        };
-        let Some(handle) = self.handle else {
+        let Some((handle, remote)) = self.remote(ours) else {
             return false;
         };
         // pieces: L2CAP's 4-byte header and the payload, cut to the radio's size
         let max = self.acl_max.max(1);
         let pieces = (payload.len() + 4).div_ceil(max) as u16;
-        if self.credits < self.reserve.saturating_add(pieces)
+        if self.room.free() < self.reserve.saturating_add(pieces)
             || acl::piece(handle, remote, payload, self.acl_max, 0, &mut self.acl).is_none()
         {
             return false;
         }
-        self.send(port, remote, payload);
+        self.send(port, handle, remote, payload);
         true
     }
 
@@ -827,7 +841,7 @@ impl Host {
     /// (R745; WM's headset stack does the same between sounds). Taken
     /// back by [`Host::wake`] before the next sound.
     pub fn doze(&mut self, port: &mut Uart) {
-        let Some(h) = self.handle else { return };
+        let Some(h) = self.sound else { return };
         if self.dozing.is_some() {
             return;
         }
@@ -849,7 +863,7 @@ impl Host {
     /// A sound to play: the link kept awake again (sniff refused, left if
     /// it sniffs). Samples wait in the caller until [`Host::awake`].
     pub fn wake(&mut self, port: &mut Uart) {
-        let Some(h) = self.handle else { return };
+        let Some(h) = self.sound else { return };
         if self.dozing.take().is_none() {
             return;
         }
@@ -871,43 +885,120 @@ impl Host {
             && (self.mode.0 != 2 || self.waking.is_none_or(|t| us_since(t) > 600_000))
     }
 
-    /// The link's ACL handle, once connected.
+    /// The link read for its signal: the headset's, else the first.
     #[must_use]
     pub fn handle(&self) -> Option<u16> {
-        self.handle
+        self.sound
+            .or_else(|| self.lines.iter().find_map(|l| l.handle))
     }
 
-    /// Asks the device for a channel to `psm`: this host's CID.
-    pub fn open(&mut self, port: &mut Uart, psm: u16) -> Result<u16, l2cap::Error> {
-        let (cid, n) = self.l2cap.connect(psm, &mut self.out)?;
+    /// Whether every line is taken.
+    #[must_use]
+    pub fn full(&self) -> bool {
+        self.lines.iter().all(|l| l.handle.is_some())
+    }
+
+    /// `addr`'s link, if it is connected.
+    #[must_use]
+    pub fn handle_of(&self, addr: &Addr) -> Option<u16> {
+        self.lines
+            .iter()
+            .find(|l| l.handle.is_some() && l.addr == *addr)
+            .and_then(|l| l.handle)
+    }
+
+    /// Link `h` carries the sound: it dozes between sounds and is kept
+    /// awake for them.
+    pub fn set_sound(&mut self, h: u16) {
+        if self.sound != Some(h) {
+            (self.sound, self.mode) = (Some(h), (0, 0));
+            (self.dozing, self.waking) = (None, None);
+        }
+    }
+
+    /// The line this host's channel `cid` is on.
+    fn line_of(cid: u16) -> usize {
+        usize::from(cid >= BASES[1])
+    }
+
+    /// The device's end of this host's channel `ours`: its link and number.
+    #[must_use]
+    pub fn remote(&self, ours: u16) -> Option<(u16, u16)> {
+        let l = &self.lines[Self::line_of(ours)];
+        Some((l.handle?, l.l2cap.remote(ours)?.0))
+    }
+
+    /// Line `i` empty: its channels and half-read frame forgotten (until
+    /// 2026-12-15 a link that dropped left its channels open for good, and
+    /// the next connection found the table full).
+    fn clear(&mut self, i: usize) {
+        let l = &mut self.lines[i];
+        l.handle = None;
+        l.l2cap = Link::numbered(Transport::BuiltIn, BASES[i]);
+        l.frames.clear();
+    }
+
+    /// Link `h` ended: its line empty, its waiting pieces' buffers (never
+    /// reported by the radio) taken back.
+    pub fn dropped(&mut self, h: u16) {
+        let was = self.room.idle();
+        let _ = self.room.gone(h);
+        if !was && self.room.idle() {
+            self.busy_us += us_since(self.busy_from);
+        }
+        if let Some(i) = self.lines.iter().position(|l| l.handle == Some(h)) {
+            self.clear(i);
+        }
+        if self.sound == Some(h) {
+            (self.sound, self.mode) = (None, (0, 0));
+            (self.dozing, self.waking) = (None, None);
+        }
+    }
+
+    /// Asks the device on link `h` for a channel to `psm`: this host's CID.
+    pub fn open(&mut self, port: &mut Uart, h: u16, psm: u16) -> Result<u16, l2cap::Error> {
+        let l = self
+            .lines
+            .iter_mut()
+            .find(|l| l.handle == Some(h))
+            .ok_or(l2cap::Error::NoChannel)?;
+        let (cid, n) = l.l2cap.connect(psm, &mut self.out)?;
         let sig = self.out;
-        self.send(port, l2cap::SIGNALLING, &sig[..n]);
+        self.send(port, h, l2cap::SIGNALLING, &sig[..n]);
         Ok(cid)
+    }
+
+    /// As [`Host::open`] on the one link of a test image.
+    pub fn open_first(&mut self, port: &mut Uart, psm: u16) -> Result<u16, l2cap::Error> {
+        let h = self.handle().ok_or(l2cap::Error::NoChannel)?;
+        self.open(port, h, psm)
     }
 
     /// Closes this host's channel `cid`.
     pub fn close(&mut self, port: &mut Uart, cid: u16) {
-        if let Ok(n) = self.l2cap.disconnect(cid, &mut self.out) {
+        let l = &mut self.lines[Self::line_of(cid)];
+        if let Some(h) = l.handle
+            && let Ok(n) = l.l2cap.disconnect(cid, &mut self.out)
+        {
             let sig = self.out;
-            self.send(port, l2cap::SIGNALLING, &sig[..n]);
+            self.send(port, h, l2cap::SIGNALLING, &sig[..n]);
         }
     }
 
     /// Sends `payload` on the device's channel `cid` of this host's
     /// channel `ours` (nothing if it isn't open).
     pub fn send_on(&mut self, port: &mut Uart, ours: u16, payload: &[u8]) {
-        if let Some((remote, _)) = self.l2cap.remote(ours) {
-            self.send(port, remote, payload);
+        if let Some((h, remote)) = self.remote(ours) {
+            self.send(port, h, remote, payload);
         }
     }
 
-    /// Sends one L2CAP frame on the link (to the device's `cid`), in as
+    /// Sends one L2CAP frame on link `handle` (to the device's `cid`), in as
     /// many ACL packets as the radio's size needs, each waiting up to a
     /// second for a free buffer. Packets read while waiting count their
     /// freed buffers and echo answers; anything else in them is lost, so
     /// callers keep their sends inside the radio's buffers.
-    pub fn send(&mut self, port: &mut Uart, cid: u16, payload: &[u8]) {
-        let Some(handle) = self.handle else { return };
+    pub fn send(&mut self, port: &mut Uart, handle: u16, cid: u16, payload: &[u8]) {
         let mut k = 0;
         // a frame that can't be cut (too long for L2CAP's length, or a
         // piece past this host's room) is counted, never dropped quietly
@@ -917,15 +1008,9 @@ impl Host {
         }
         while let Some(n) = acl::piece(handle, cid, payload, self.acl_max, k, &mut self.acl) {
             let t0 = rt::ticks();
-            while self.credits <= self.reserve && us_since(t0) < 1_000_000 {
+            while self.room.free() <= self.reserve && us_since(t0) < 1_000_000 {
                 if let Ok(Some(m)) = port.framed(&mut self.pkt, 10) {
-                    let freed = completed(&self.pkt[..m]);
-                    if freed > 0 {
-                        self.landed(freed);
-                        self.reports = self.reports.saturating_add(1);
-                        self.freed = self.freed.saturating_add(u32::from(freed));
-                        self.credits = self.credits.saturating_add(freed);
-                    } else {
+                    if self.landed(m) == 0 {
                         // anything else is kept for `poll`, in order
                         self.hold(m);
                     }
@@ -934,11 +1019,10 @@ impl Host {
             let waited = us_since(t0);
             self.wait_us += waited;
             self.wait_max_us = self.wait_max_us.max(waited as u32);
-            self.credits = self.credits.saturating_sub(1);
             let t1 = rt::ticks();
             let _ = port.send(&self.acl[..n]);
             self.line_us += us_since(t1);
-            self.flew(n.saturating_sub(5));
+            self.flew(handle, n.saturating_sub(5));
             k += 1;
         }
     }
@@ -961,13 +1045,7 @@ impl Host {
         match self.pkt[0] {
             h4::EVENT => {
                 self.last = n;
-                got.completed = completed(&self.pkt[..n]);
-                if got.completed > 0 {
-                    self.landed(got.completed);
-                    self.reports = self.reports.saturating_add(1);
-                    self.freed = self.freed.saturating_add(u32::from(got.completed));
-                }
-                self.credits = self.credits.saturating_add(got.completed);
+                got.completed = self.landed(n);
                 let mut k = 0;
                 let pkt = self.pkt;
                 let notes = &mut got.notes;
@@ -985,23 +1063,33 @@ impl Host {
                 }
                 for note in got.notes.iter().flatten() {
                     match *note {
-                        Note::Connected(h, _) => {
-                            self.handle = Some(h);
-                            self.stay_active(port, h);
+                        Note::Connected(h, a) => {
+                            let free = self.lines.iter().position(|l| l.handle.is_none());
+                            if let Some(i) = free {
+                                self.clear(i);
+                                (self.lines[i].handle, self.lines[i].addr) = (Some(h), a);
+                                self.stay_active(port, h);
+                            } else {
+                                // a third link: no room, let go
+                                self.end_link(port, h);
+                            }
                         }
-                        Note::Gone(h, _) if Some(h) == self.handle => self.handle = None,
+                        Note::Gone(h, _) => self.dropped(h),
                         _ => {}
                     }
                 }
                 // the link's mode (R743): sniff on our link is left at once
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {
+                    let sound = self.sound == Some(h);
                     self.modes = self.modes.saturating_add(1);
-                    self.mode = (mode, interval);
-                    if mode != 2 {
-                        self.waking = None;
+                    if sound {
+                        self.mode = (mode, interval);
+                        if mode != 2 {
+                            self.waking = None;
+                        }
                     }
                     // sniff we asked for while silent is kept (R745)
-                    if mode == 2 && Some(h) == self.handle && self.dozing.is_none() {
+                    if mode == 2 && !(sound && self.dozing.is_some()) {
                         self.unsniffed = self.unsniffed.saturating_add(1);
                         self.command(port, EXIT_SNIFF, &h.to_le_bytes());
                     }
@@ -1016,10 +1104,11 @@ impl Host {
                 let Ok(a) = acl::read(&pkt[..n]) else {
                     return Some(got);
                 };
-                if Some(a.handle) != self.handle {
+                let Some(line) = self.lines.iter_mut().find(|l| l.handle == Some(a.handle)) else {
                     return Some(got);
-                }
-                let Ok(Some((cid, payload))) = self.frames.push(&a) else {
+                };
+                got.link = Some(a.handle);
+                let Ok(Some((cid, payload))) = line.frames.push(&a) else {
                     return Some(got);
                 };
                 let len = payload.len().min(FRAME);
@@ -1040,7 +1129,7 @@ impl Host {
                 );
                 let mut k = 0;
                 let chans = &mut got.channels;
-                let m = self
+                let m = line
                     .l2cap
                     .signal(&frame[..len], &mut self.out, &mut |note| {
                         if let Some(s) = chans.get_mut(k) {
@@ -1051,7 +1140,7 @@ impl Host {
                     .unwrap_or(0);
                 if m > 0 {
                     let sig = self.out;
-                    self.send(port, l2cap::SIGNALLING, &sig[..m]);
+                    self.send(port, a.handle, l2cap::SIGNALLING, &sig[..m]);
                 }
             }
             _ => {}
@@ -1059,44 +1148,42 @@ impl Host {
         Some(got)
     }
 
-    /// A piece of `bytes` handed to the radio.
-    fn flew(&mut self, bytes: usize) {
-        if self.flight_len == FLIGHT {
-            // more in flight than any radio holds: the oldest counted sent
-            self.landed(1);
-        }
-        if self.flight_len == 0 {
+    /// A piece of `bytes` handed to the radio on `handle`.
+    fn flew(&mut self, handle: u16, bytes: usize) {
+        if self.room.idle() {
             self.busy_from = rt::ticks();
         }
-        let at = (self.flight_at + self.flight_len) % FLIGHT;
-        self.flight[at] = bytes.min(usize::from(u16::MAX)) as u16;
-        self.flight_len += 1;
+        self.room.sent(handle, bytes);
     }
 
     /// The time the radio has had pieces to send, to now (µs).
     #[must_use]
     pub fn busy_us(&self) -> u64 {
         self.busy_us
-            + if self.flight_len > 0 {
+            + if !self.room.idle() {
                 us_since(self.busy_from)
             } else {
                 0
             }
     }
 
-    /// The radio reported `n` pieces sent: their bytes delivered.
-    fn landed(&mut self, n: u16) {
-        for _ in 0..n {
-            if self.flight_len == 0 {
-                return;
-            }
-            self.delivered += u64::from(self.flight[self.flight_at]);
-            self.flight_at = (self.flight_at + 1) % FLIGHT;
-            self.flight_len -= 1;
-            if self.flight_len == 0 {
+    /// The first `m` bytes of `pkt`, if they report pieces sent: their
+    /// buffers free and their bytes delivered; how many pieces.
+    fn landed(&mut self, m: usize) -> u16 {
+        let was = self.room.idle();
+        let mut n = 0u16;
+        for (handle, count) in rp_bt::room::completed(&self.pkt[..m]) {
+            self.delivered += self.room.done(handle, count);
+            n = n.saturating_add(count);
+        }
+        if n > 0 {
+            self.reports = self.reports.saturating_add(1);
+            self.freed = self.freed.saturating_add(u32::from(n));
+            if !was && self.room.idle() {
                 self.busy_us += us_since(self.busy_from);
             }
         }
+        n
     }
 
     /// The first `m` bytes of `pkt` kept for `poll`, or counted lost.
@@ -1132,17 +1219,27 @@ impl Host {
         Some(n)
     }
 
-    /// Ends the link (HCI Disconnect, the user's reason).
+    /// Ends link `h` (HCI Disconnect, the user's reason); its
+    /// [`Note::Gone`] follows.
+    pub fn end_link(&mut self, port: &mut Uart, h: u16) {
+        let [lo, hi] = h.to_le_bytes();
+        self.command(port, conn::op::DISCONNECT, &[lo, hi, USER_ENDED]);
+    }
+
+    /// Ends every link.
     pub fn disconnect(&mut self, out: &mut dyn Write, port: &mut Uart) {
-        if let Some(handle) = self.handle.take() {
-            let [lo, hi] = handle.to_le_bytes();
-            if let Some(n) =
-                rp_drv_brf6150::command(conn::op::DISCONNECT, &[lo, hi, USER_ENDED], &mut self.out)
-            {
-                let _ = port.send(&self.out[..n]);
+        for i in 0..LINES {
+            if let Some(h) = self.lines[i].handle {
+                self.end_link(port, h);
+                self.dropped(h);
+                let _ = writeln!(out, "  the link closed");
             }
-            let _ = writeln!(out, "  the link closed");
         }
+    }
+
+    /// The page to `addr` under way stopped (its [`Note::Refused`] follows).
+    pub fn stop_page(&mut self, port: &mut Uart, addr: &Addr) {
+        self.command(port, CREATE_CONNECTION_CANCEL, addr);
     }
 
     /// An echo request of `n` bytes (at most [`FRAME`] less its header)
@@ -1155,22 +1252,10 @@ impl Host {
         for (i, x) in buf[4..4 + n].iter_mut().enumerate() {
             *x = i as u8;
         }
-        self.send(port, l2cap::SIGNALLING, &buf[..4 + n]);
-    }
-}
-
-/// The buffers a Number Of Completed Packets event freed (0 for any other
-/// packet).
-fn completed(p: &[u8]) -> u16 {
-    let mut n = 0u16;
-    if let [h4::EVENT, EV_COMPLETED, _, count, rest @ ..] = p {
-        for i in 0..usize::from(*count) {
-            if let Some(c) = rest.get(4 * i + 2..4 * i + 4) {
-                n = n.saturating_add(u16::from_le_bytes([c[0], c[1]]));
-            }
+        if let Some(h) = self.handle() {
+            self.send(port, h, l2cap::SIGNALLING, &buf[..4 + n]);
         }
     }
-    n
 }
 
 /// Echo answers and refusals in a signalling frame, counted.
@@ -1237,7 +1322,7 @@ pub fn stream(
     let (back0, bytes0) = (h.echo_back, h.echo_bytes);
     let mut sent = 0u32;
     let t0 = rt::ticks();
-    while us_since(t0) / 1000 < ms && h.handle.is_some() {
+    while us_since(t0) / 1000 < ms && h.handle().is_some() {
         if sent - (h.echo_back - back0) < in_flight {
             let i = next(&mut id);
             h.echo(port, i, size, req);

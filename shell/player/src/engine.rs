@@ -149,6 +149,19 @@ pub struct Music<O: Os> {
     /// The music's volume (R764), 0-100 on the codec's taper: the
     /// speaker's codec level, a headset's sample gain the same loudness.
     pub volume: u32,
+    /// A volume's tick owed ([`Music::turn`], R806).
+    tick: bool,
+    /// The level last ticked at (or set while music played).
+    ticked: u32,
+    /// The speaker's tick sounding now: when it started (ms) and the
+    /// codec's level before it (given back after).
+    pub tick_on: Option<(u32, u32)>,
+    /// The title bar's volume sheet: when it was first seen down (ms), and
+    /// whether the codec has been woken for its ticks.
+    pub sheet: Option<(u32, bool)>,
+    /// A game had the audio: the OS's codec and link are not as it left
+    /// them (taken down, so the next sound brings them up).
+    pub audio_lost: bool,
     /// The headset keeps the volume itself (AVRCP absolute volume).
     pub absolute: bool,
     /// R763's sleep timer: when the music stops (ms), its last
@@ -170,6 +183,9 @@ pub struct Music<O: Os> {
     /// Why the last station stopped, for the app.
     pub radio_why: Option<Why>,
 }
+
+/// The volume's travel between ticks (the sheet's - and + step).
+pub const TICK_STEP: u32 = 5;
 
 impl<O: Os> Music<O> {
     /// A player over its decoder, queue and cache, at `volume`.
@@ -214,6 +230,11 @@ impl<O: Os> Music<O> {
             spk_speaker: false,
             queue,
             volume,
+            tick: false,
+            ticked: volume,
+            tick_on: None,
+            sheet: None,
+            audio_lost: false,
             absolute: false,
             sleep_at: None,
             sleep_volume: None,
@@ -287,6 +308,35 @@ impl<O: Os> Music<O> {
             return false;
         }
         now.wrapping_sub(self.spk_moved) > 2 * part
+    }
+
+    /// Whether a song is sounding.
+    #[must_use]
+    pub fn sounding(&self) -> bool {
+        self.song.is_some() && !self.paused
+    }
+
+    /// The volume turned to `v` by hand (any slider; a sleep timer's fade
+    /// keeps it for the end). A tick is owed at each [`TICK_STEP`] of
+    /// travel, so the level is heard as it is set (R806); none at 0, and
+    /// none while a song sounds: the song is the level heard.
+    pub fn turn(&mut self, v: u32) {
+        let v = v.min(100);
+        let held = match self.sleep_volume.as_mut() {
+            Some(s) => core::mem::replace(s, v),
+            None => core::mem::replace(&mut self.volume, v),
+        };
+        if self.sounding() {
+            (self.tick, self.ticked) = (false, v);
+        } else if v.abs_diff(self.ticked) >= TICK_STEP || v.abs_diff(held) >= TICK_STEP {
+            (self.tick, self.ticked) = (v > 0, v);
+        }
+    }
+
+    /// Whether a tick is owed, taken (dropped if a song has started): one
+    /// at most waits, so a fast drag never queues a tail of them.
+    pub fn take_tick(&mut self) -> bool {
+        core::mem::take(&mut self.tick) && !self.sounding()
     }
 
     /// The song over or stopped: what its play was, in the run's log.
@@ -576,16 +626,13 @@ pub fn ask<O: Os>(
             }
             let _ = writeln!(m.os, "music: the sleep timer {mins} min at {now} ms");
         }
-        (_, b"volume") if m.sleep_volume.is_some() => {
-            m.sleep_volume = Some(u32::from(arg_n.unwrap_or(22)).min(100));
-        }
         (_, b"volume") => {
             if let Some(v) = core::str::from_utf8(arg)
                 .ok()
                 .and_then(|a| a.parse::<u32>().ok())
             {
-                m.volume = v.min(100);
-                let _ = writeln!(m.os, "music: volume {} at {now} ms", m.volume);
+                m.turn(v);
+                let _ = writeln!(m.os, "music: volume {} at {now} ms", v.min(100));
             }
         }
         (_, b"stop") => {

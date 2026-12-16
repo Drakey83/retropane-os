@@ -42,6 +42,10 @@ pub(super) struct Bt {
     /// ("Turning on") is drawn first (R727: kit os-0020's taps on
     /// Bluetooth waited 743-761 ms with the screen still).
     pub(super) deferred: Option<rp_app::radio::Ask>,
+    /// The radio's power raised, its reset just released (ticks): the rest
+    /// of the bring-up waits for Dell's 300 ms and for a still screen, the
+    /// loop going round meanwhile (R805: 0.67 s in one pass, os-0038).
+    pub(super) rising: Option<u32>,
     /// A device's actions said in the run's log, this connection
     /// (os-0038: the controller connected and its 229 reports were read,
     /// the owner saw no navigation, and the log couldn't tell its keys
@@ -155,7 +159,9 @@ pub(super) fn bt_start(
         let _ = writeln!(RunLog, "bluetooth: no bonds: the radio left off");
         return Some(b);
     }
-    bt_power(b, true, gpio, cpld, card);
+    // raised from the loop, Today already on the screen
+    let _ = (gpio, cpld);
+    b.deferred = Some(rp_app::radio::Ask::Power(true));
     Some(b)
 }
 
@@ -215,6 +221,7 @@ pub(super) fn bt_make_in(
             seeding: None,
             told: false,
             deferred: None,
+            rising: None,
             tx_kept: None,
             hs: None,
             hs_idle: None,
@@ -227,6 +234,42 @@ pub(super) fn bt_make_in(
             queue_lost: 0,
         })
     })
+}
+
+/// The radio's packets read in one pass of the loop, at most: twice its
+/// eight buffers.
+const PACKETS_A_PASS: u8 = 16;
+
+/// Whether the ask `a` can be done now: one that needs the radio raises
+/// its power first and waits out its reset, then for nothing `moving` on
+/// the screen (2 s of that at most), the loop going round meanwhile.
+#[inline(never)]
+#[optimize(size)]
+fn bt_risen(
+    b: &mut Bt,
+    a: rp_app::radio::Ask,
+    moving: bool,
+    gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>,
+    cpld: Option<&mut rp_bt_x51v::BoardCpld>,
+) -> bool {
+    use rp_app::radio::Ask;
+    if b.port.is_some() || !matches!(a, Ask::Power(true) | Ask::Search | Ask::Connect(_)) {
+        return true;
+    }
+    // (no CPLD: the ask's own refusal)
+    let Some(cpld) = cpld else { return true };
+    let Some(since) = b.rising else {
+        // found on (Windows Mobile's hand-over): reset by the bring-up
+        if rp_bt_x51v::powered(cpld) {
+            return true;
+        }
+        rp_bt_x51v::power_up_start(&mut gpio.borrow_mut(), cpld);
+        b.rising = Some(rt::ticks());
+        let _ = writeln!(RunLog, "bluetooth: its power raised, the loop going on");
+        return false;
+    };
+    let ms = rt::ticks().wrapping_sub(since) / TICKS_MS;
+    ms >= rp_bt_x51v::RESET_MS && (!moving || ms >= 2000)
 }
 
 /// The radio powered up (Dell's sequence, TI's script, page scan) or
@@ -242,7 +285,12 @@ pub(super) fn bt_power(
     card: &mut Option<(Card, u32)>,
 ) -> bool {
     let mut log = RunLog;
+    let rising = b.rising.take().is_some();
     if !on {
+        if rising {
+            rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
+            let _ = writeln!(RunLog, "bluetooth: powered down before it was up");
+        }
         if let Some(mut port) = b.port.take() {
             b.svc.stop(&mut log, &mut port);
             // the DMA sender kept for the next start (R731)
@@ -269,7 +317,11 @@ pub(super) fn bt_power(
         5,
         &mut gpio.borrow_mut(),
         cpld,
-        rp_bt_x51v::Power::Up,
+        if rising {
+            rp_bt_x51v::Power::Raised
+        } else {
+            rp_bt_x51v::Power::Up
+        },
         &mut b.port,
     );
     if let Some(port) = b.port.as_mut()
@@ -594,7 +646,7 @@ pub(super) fn bt_ask(
                     b.svc.host.unsniffed,
                     port.tx.as_ref().map_or(0, |t| t.sent),
                     port.gap_us,
-                    b.svc.host.credits
+                    b.svc.host.room.free()
                 );
             }
             hs_chime(b, 0, CHIME_AMPLITUDE, now);
@@ -602,10 +654,18 @@ pub(super) fn bt_ask(
         Ask::TestSound => {
             let _ = writeln!(RunLog, "bluetooth: no headset streaming: no test sound");
         }
-        Ask::Disconnect(_) => {
+        Ask::Disconnect(id) => {
             let mut log = RunLog;
+            let addr = b
+                .svc
+                .host
+                .bonds
+                .at(usize::from(id.wrapping_sub(0x80)))
+                .map(|d| d.addr)
+                .filter(|_| id >= 0x80);
             if let Some(port) = b.port.as_mut() {
-                b.svc.disconnect_sink(&mut log, port);
+                let went = addr.is_some_and(|a| b.svc.let_go(&mut log, port, &a));
+                let _ = writeln!(RunLog, "bluetooth: disconnect {id:#04x}: let go {went}");
             }
         }
         // a paired device forgotten (the owner, 2026-12-11: "there is no
@@ -624,14 +684,11 @@ pub(super) fn bt_ask(
                 let _ = writeln!(RunLog, "bluetooth: forget {id:#04x}: no such bond");
                 return;
             };
-            let linked = b.svc.connected().map(|c| c.0) == Some(addr)
-                || b.svc.sink().is_some_and(|s| s.addr == addr);
-            if linked {
-                let mut log = RunLog;
-                if let Some(port) = b.port.as_mut() {
-                    b.svc.disconnect_sink(&mut log, port);
-                }
-            }
+            let mut log = RunLog;
+            let linked = match b.port.as_mut() {
+                Some(port) => b.svc.let_go(&mut log, port, &addr),
+                None => false,
+            };
             let gone = b.svc.host.bonds.remove(&addr);
             let kept = gone && bt_save(b, card);
             let _ = writeln!(
@@ -773,19 +830,18 @@ pub(super) fn bt_quirks(card: &mut Option<(Card, u32)>, addr: &rp_bt::Addr, name
     q
 }
 
-/// The device connected now: the service's own link, else a headset
-/// whose sound stream is open (streaming or paused). Every note that
-/// says connected or not takes it from here (R728).
+/// Whether `a` is connected now: the keyboard or controller on its link,
+/// or a headset whose sound stream is open (streaming or paused); both at
+/// once (R804). Every note that says connected or not takes it from here
+/// (R728).
 #[inline(never)]
-pub(super) fn bt_linked(b: &Bt) -> Option<rp_bt::Addr> {
-    b.svc.connected().map(|c| c.0).or(b
-        .svc
-        .sink()
-        .filter(|s| {
-            s.stage() == rp_bt_x51v::sink::Stage::Streaming
-                || s.stage() == rp_bt_x51v::sink::Stage::Paused
+pub(super) fn bt_linked(b: &Bt, a: &rp_bt::Addr) -> bool {
+    b.svc.connected().is_some_and(|c| c.0 == *a)
+        || b.svc.sink().is_some_and(|s| {
+            s.addr == *a
+                && (s.stage() == rp_bt_x51v::sink::Stage::Streaming
+                    || s.stage() == rp_bt_x51v::sink::Stage::Paused)
         })
-        .map(|s| s.addr))
 }
 
 /// Every bond told to the open program again, each connected or not
@@ -793,7 +849,6 @@ pub(super) fn bt_linked(b: &Bt) -> Option<rp_bt::Addr> {
 #[inline(never)]
 pub(super) fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
     use rp_app::radio::Note;
-    let connected = bt_linked(b);
     // numbered by their slots: a number stays its device's (R754)
     for (i, bond) in b.svc.host.bonds.slots() {
         let mut name = [0u8; 32];
@@ -805,7 +860,7 @@ pub(super) fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
             len: n as u8,
             kind: radio_kind(Some(bond.kind)),
             paired: true,
-            connected: connected == Some(bond.addr),
+            connected: bt_linked(b, &bond.addr),
         });
     }
 }
@@ -867,6 +922,7 @@ pub(super) fn bt_events(
             Event::Connected(a, rp_bt::bonds::Kind::Controller) => {
                 b.acts_said = 0;
                 bt_map(b, card, a);
+                bt_bonds_note(b, shell);
             }
             // a headset (M6): its quirks for the session; its stream's
             // start and end told to the program
@@ -875,8 +931,10 @@ pub(super) fn bt_events(
                 let q = bt_quirks(card, &a, name.as_ref().map_or(&[][..], |d| d.name()));
                 b.svc.set_sink_quirks(&a, q);
             }
-            Event::Streaming(_) | Event::SinkOver(..) => bt_bonds_note(b, shell),
-            Event::Connected(..) | Event::Gone(_) | Event::Refused(..) | Event::BadReport => {}
+            Event::Streaming(_) | Event::SinkOver(..) | Event::Connected(..) | Event::Gone(_) => {
+                bt_bonds_note(b, shell);
+            }
+            Event::Refused(..) | Event::BadReport => {}
             // file transfer (R677): an offer asked in Wireless (opened
             // for it), its end told; the rest logged above
             Event::Offered(a, len) if rp_bt_x51v::service::FILES => {
@@ -912,6 +970,27 @@ pub(super) struct BtPass {
     pub(super) act: Option<Action>,
     /// The shell's screen to draw.
     pub(super) redraw: bool,
+    /// The keys and buttons taken, for the input trail.
+    pub(super) pressed: [Option<&'static str>; 4],
+}
+
+/// A press's name in the input trail (a mouse's motion has none).
+fn press_name(a: rp_hid::keymap::Action) -> Option<&'static str> {
+    use rp_hid::keymap::Action as K;
+    Some(match a {
+        K::Up => "Up",
+        K::Down => "Down",
+        K::Left => "Left",
+        K::Right => "Right",
+        K::Enter => "Enter",
+        K::Back => "Back",
+        K::Start => "Start",
+        K::SwitchApps => "next program",
+        // never which (a password may be typed)
+        K::Char(_) => "a character",
+        K::Pointer { .. } => return None,
+        _ => "another key",
+    })
 }
 
 /// One pass of Bluetooth in the OS's loop: at most one packet from
@@ -944,10 +1023,18 @@ pub(super) fn bt_pass(
     let acts_said = &mut b.acts_said;
     let mut on_act = |a: rp_hid::keymap::Action| {
         out.input = true;
+        if let Some(p) = press_name(a)
+            && let Some(s) = out.pressed.iter_mut().find(|s| s.is_none())
+        {
+            *s = Some(p);
+        }
         let answer = bt_action(shell, a);
         if *acts_said < 40 && !matches!(a, rp_hid::keymap::Action::Pointer { .. }) {
             *acts_said += 1;
-            let _ = writeln!(RunLog, "bluetooth: its {a:?}: the shell's answer {answer:?}");
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: its {a:?}: the shell's answer {answer:?}"
+            );
         }
         match answer {
             Action::BackToLoader => out.back = true,
@@ -986,19 +1073,29 @@ pub(super) fn bt_pass(
             }
             None => &mut none,
         };
-        b.svc.poll(
-            port,
-            &mut b.scratch[at..],
-            files,
-            ms,
-            &mut on_act,
-            &mut |e| {
-                if let Some(s) = evs.get_mut(k) {
-                    *s = Some(e);
-                    k += 1;
-                }
-            },
-        );
+        // Everything the radio has said since the last pass, not one packet
+        // of it (K1): a sent piece's buffer comes back in an answer, so one
+        // answer a pass held a headset's music to the screen's pace, 60
+        // buffers a second at best and 20 in a slow drag, where it needs
+        // 77 to 118. Bounded, with room kept for what they tell.
+        for _ in 0..PACKETS_A_PASS {
+            let more = b.svc.poll(
+                port,
+                &mut b.scratch[at..],
+                files,
+                ms,
+                &mut on_act,
+                &mut |e| {
+                    if let Some(s) = evs.get_mut(k) {
+                        *s = Some(e);
+                        k += 1;
+                    }
+                },
+            );
+            if !more || k >= 3 {
+                break;
+            }
+        }
     }
     if SOUND_TEST_HS && let Some(a) = hs_test_ask(b, &evs, ms) {
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
@@ -1006,14 +1103,14 @@ pub(super) fn bt_pass(
     if bt_events(b, &evs, shell, card, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
-    // ~3 ms of the generator's seeding a pass (96 of the 32 kHz
-    // crystal's samples), so the screen keeps moving (C113); a quarter
+    // ~3 ms of the generator's seeding a pass (96 ticks of the 32 kHz
+    // crystal), so the screen keeps moving (C113); a quarter
     // of that while a frame is due (kit os-0025's log: 6 ms a pass,
     // its samples two ticks apart, through every frame of a drag in
     // the Wireless app for 4 s), the rest taken in the idle passes
-    let samples = if shell.needs_frame() { 24 } else { 96 };
+    let ticks = if shell.needs_frame() { 24 } else { 96 };
     if let Some(s) = b.seeding.as_mut()
-        && s.run(samples, &mut RunLog)
+        && s.run(ticks, &mut RunLog)
         && let Some(s) = b.seeding.take()
     {
         b.rng = s.finish(&mut RunLog);
@@ -1029,7 +1126,16 @@ pub(super) fn bt_pass(
     }
     bt_tell(b, shell);
     // the ask kept from the last pass, its answer on the screen now
-    if let Some(a) = b.deferred.take() {
+    if let Some(a) = b.deferred
+        && bt_risen(
+            b,
+            a,
+            shell.animating() || shell.needs_frame(),
+            gpio,
+            cpld.as_deref_mut(),
+        )
+    {
+        b.deferred = None;
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
     }
     while let Some(a) = shell.take_radio_ask() {
@@ -1040,6 +1146,10 @@ pub(super) fn bt_pass(
             b.deferred = Some(a);
             out.redraw = true;
             continue;
+        }
+        // (switched off again before it was up)
+        if matches!(a, Ask::Power(false)) {
+            b.deferred = None;
         }
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
     }
@@ -1196,25 +1306,7 @@ pub(super) fn bt_tell(b: &mut Bt, shell: &mut Shell) {
     if let rp_app::radio::WifiNow::Joined { name, len, addr } = shell.radios().wifi {
         shell.radio_note(Note::WifiJoined { name, len, addr });
     }
-    // the one answer to "which device is connected" (R728: this copy
-    // knew only the service's own link, so a headset playing through
-    // its sound stream was told "not connected" whenever a program
-    // opened or Game Mode handed back, and Games said the speaker)
-    let connected = bt_linked(b);
-    // numbered by their slots: a number stays its device's (R754)
-    for (i, bond) in b.svc.host.bonds.slots() {
-        let mut name = [0u8; 32];
-        let n = bond.name().len().min(32);
-        name[..n].copy_from_slice(&bond.name()[..n]);
-        shell.radio_note(Note::Found {
-            id: 0x80 + i as u8,
-            name,
-            len: n as u8,
-            kind: radio_kind(Some(bond.kind)),
-            paired: true,
-            connected: connected == Some(bond.addr),
-        });
-    }
+    bt_bonds_note(b, shell);
 }
 
 /// Both radios as Today's Wireless card shows them (R665): Wi-Fi's
@@ -1299,8 +1391,15 @@ pub(super) fn radios_pass(
 pub(super) fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_app::radio::Now {
     use rp_app::radio::{BtNow, Now, WifiNow};
     let bt = match b {
-        Some(b) if b.port.is_some() => match b.svc.connected() {
-            Some((addr, _)) => {
+        // (the headset's name before a controller's: it has the sound)
+        Some(b) if b.port.is_some() => match b
+            .svc
+            .sink()
+            .map(|s| s.addr)
+            .filter(|a| bt_linked(b, a))
+            .or(b.svc.connected().map(|c| c.0))
+        {
+            Some(addr) => {
                 let mut name = [0u8; 32];
                 let n = b
                     .svc
@@ -1422,6 +1521,7 @@ pub(super) fn bt_input_pass(
     key_act: &mut Action,
     key_redraw: &mut bool,
     gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    trail: &mut rp_today::trail::Trail,
 ) {
     // A bonded Bluetooth keyboard, mouse or controller (ADR-0033,
     // R667): at most one packet a pass, its actions as a button's;
@@ -1436,12 +1536,17 @@ pub(super) fn bt_input_pass(
                 None => spare_cpld.as_mut(),
             };
             let t0 = rt::ticks();
+            let screen = shell.screen().name();
             let got = bt_pass(b, shell, gpio, c, card, now_ms as u32);
             let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
             radio_us.0 = radio_us.0.saturating_add(us);
             radio_us.2 = radio_us.2.max(us);
             if got.input {
                 *input_ms = now_ms;
+            }
+            for k in got.pressed.into_iter().flatten() {
+                let what = rp_today::trail::What::Bluetooth(k);
+                trail.push(now_ms as u32, what, screen);
             }
             *back |= got.back;
             if let Some(a) = got.act {

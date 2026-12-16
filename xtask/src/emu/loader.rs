@@ -1072,7 +1072,28 @@ const BOND_ADDR: [u8; 6] = [0x01, 0x4B, 0x42, 0x50, 0x52, 0x02];
 /// comes back with the radio powered down. Keys reaching the shell from a
 /// bonded keyboard, end to end, with no pairing and no prompt.
 pub fn boot_loader_today_bt(root: &Path) -> Result<(), String> {
-    today_bt(root, false)
+    today_bt(root, Bonded::Keyboard)
+}
+
+/// Who is bonded with the OS in [`today_bt`]'s runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Bonded {
+    Keyboard,
+    Pad,
+    /// The controller and a headset at once.
+    Both,
+}
+
+/// A headset and a controller at once (R804, R812; the owner, kit os-0038:
+/// "can i not connect to bt headset and a controller", "A50 didnt auto
+/// recconnect"), the fork's radio with two links (chardev id `bthspad`).
+/// Once page scan is on the bonded headset calls in while the OS is calling
+/// it (the OS's own page then fails, "connection already exists"), opens
+/// its own AVDTP channel and refuses the OS's, as the A50 did; the OS must
+/// follow it to an open stream. The controller calls 5 s later and drives
+/// the Start menu to Back to loader, the headset connected all the while.
+pub fn boot_loader_today_two_links(root: &Path) -> Result<(), String> {
+    today_bt(root, Bonded::Both)
 }
 
 /// The OS's controller list (R670) under the loader: as
@@ -1084,12 +1105,13 @@ pub fn boot_loader_today_bt(root: &Path) -> Result<(), String> {
 /// presses button 1: in the PS4's order those are Back and nothing, so the
 /// OS reaches "Back to loader" only through the list's map.
 pub fn boot_loader_today_btpad(root: &Path) -> Result<(), String> {
-    today_bt(root, true)
+    today_bt(root, Bonded::Pad)
 }
 
 /// [`boot_loader_today_bt`]'s run with the bonded keyboard, or (`pad`) the
 /// bonded controller.
-fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
+fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
+    let (pad, both) = (who != Bonded::Keyboard, who == Bonded::Both);
     if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
             "today-bt: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
@@ -1104,8 +1126,12 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    let sd = today_bt_card(root, &release, pad)?;
-    let id = if pad { "btpadbond" } else { "btbond" };
+    let sd = today_bt_card(root, &release, who)?;
+    let id = match who {
+        Bonded::Keyboard => "btbond",
+        Bonded::Pad => "btpadbond",
+        Bonded::Both => "bthspad",
+    };
     let mut args = super::wm_cpld_table_args_radios(false, false);
     args.extend([
         "-chardev".to_string(),
@@ -1113,6 +1139,14 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
         "-serial".to_string(),
         format!("chardev:{id}"),
     ]);
+    // the radio's own log: what its devices did
+    let radio = scratch(root, &format!("{id}-radio.log"))?;
+    let _ = std::fs::remove_file(&radio);
+    let path = match super::emulator(root)? {
+        super::Emulator::Wsl => super::to_wsl_path(&radio),
+        super::Emulator::Native(_) => radio.display().to_string(),
+    };
+    args.extend(["-d".into(), "unimp".into(), "-D".into(), path]);
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = boot(
         root,
@@ -1136,7 +1170,11 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
     for want in [
         "  powered up by Dell's sequence",
         "  set up: ",
-        "  connectable to 1 bonded devices, not discoverable",
+        if both {
+            "  connectable to 2 bonded devices, not discoverable"
+        } else {
+            "  connectable to 1 bonded devices, not discoverable"
+        },
         "bluetooth: up in ",
         "bluetooth: Connected(",
         if pad {
@@ -1156,6 +1194,17 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
             return Err(format!("today-bt: no {want:?} in the run log:{log}"));
         }
     }
+    if both {
+        two_links(log).map_err(|e| format!("today two links: {e}:{log}"))?;
+        // the case itself: both calling at once, or the run proves nothing
+        let heard = std::fs::read_to_string(&radio).unwrap_or_default();
+        if !heard.contains("calls the host, which is calling it") {
+            return Err(format!(
+                "today two links: the two calls never crossed ({})",
+                radio.display()
+            ));
+        }
+    }
     let reports = log
         .split("bluetooth: ")
         .filter_map(|l| l.split_once(" reports read")?.0.trim().parse::<u32>().ok())
@@ -1168,7 +1217,11 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
             "today-bt: {reports} reports read, 51 expected (52 sent, Enter's release after the OS left):{log}"
         ));
     }
-    if pad {
+    if both {
+        eprintln!(
+            "    today two links OK: the bonded headset called in while the OS called it, led its own channel to an open stream and stayed; the controller joined beside it and drove the Start menu to Back to loader ({reports} reports)"
+        );
+    } else if pad {
         eprintln!(
             "    today btpad OK: the OS opened its sealed version 3 bond, the bonded controller reconnected, its map found in the controller list on the card by its Device ID, and its list buttons (Start, A; Back and nothing in the PS4's order) drove the Start menu to Back to loader ({reports} reports); powered down"
         );
@@ -1178,6 +1231,47 @@ fn today_bt(root: &Path, pad: bool) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The run log's order of a headset and a controller at once: the stream
+/// open, then the controller connected, then nothing ended before the radio
+/// went down.
+fn two_links(log: &str) -> Result<(), String> {
+    let at = |what: &str| log.find(what).ok_or(format!("no {what:?}"));
+    let stream = at("bluetooth: Streaming(")?;
+    let pad = log
+        .match_indices("bluetooth: Connected(")
+        .find(|(i, _)| {
+            log[*i..]
+                .lines()
+                .next()
+                .is_some_and(|l| l.contains("Controller"))
+        })
+        .ok_or("the controller never connected")?
+        .0;
+    let down = at("reports read; powered down")?;
+    if pad < stream {
+        return Err("the controller came before the headset's stream".into());
+    }
+    for end in ["bluetooth: SinkOver(", "bluetooth: Gone("] {
+        if let Some(i) = log.find(end)
+            && i < down
+        {
+            let line = log[i..].lines().next().unwrap_or("");
+            return Err(format!("a link ended: {line}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_links_wants_both_at_once() {
+    let ok = "bluetooth: Connected(a, Audio) at 1\nbluetooth: Streaming(a) at 2\nbluetooth: Connected(b, Controller) at 6\nbluetooth: 51 reports read; powered down";
+    assert_eq!(two_links(ok), Ok(()));
+    let gone = ok.replace("bluetooth: 51", "bluetooth: Gone(a) at 7\nbluetooth: 51");
+    assert!(two_links(&gone).is_err());
+    assert!(two_links(&ok.replace("Streaming", "SinkOver")).is_err());
+    assert!(two_links(&ok.replace("Controller", "Keyboard")).is_err());
 }
 
 /// The model's controller's report descriptor (fork `brf_pad_desc`): report
@@ -1191,7 +1285,8 @@ const PAD_DESC: [u8; 46] = [
 /// The OS's card (`today_card`) with TI's script and one sealed bond
 /// under a made device key: the model's keyboard, or (`pad`) its
 /// controller with its descriptor and IDs and the controller list.
-fn today_bt_card(root: &Path, release: &Path, pad: bool) -> Result<PathBuf, String> {
+fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, String> {
+    let pad = who != Bonded::Keyboard;
     let base = super::today::today_card(root, release)?.ok_or("today-bt: no OS card")?;
     let bytes = std::fs::read(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let mut vol =
@@ -1216,6 +1311,15 @@ fn today_bt_card(root: &Path, release: &Path, pad: bool) -> Result<PathBuf, Stri
         bond.ids = Some((0x5250, 0x4B01));
     }
     store.add(bond);
+    if who == Bonded::Both {
+        // the model's headset (no quirks on this card: it has absolute
+        // volume, as the A50)
+        store.add(rp_bt::bonds::Bond::new(
+            [0x02, 0x48, 0x53, 0x50, 0x52, 0x02],
+            BOND_KEY,
+            rp_bt::bonds::Kind::Audio,
+        ));
+    }
     let mut sealed = [0u8; rp_bt::bonds::FILE];
     store.seal(&key, &[7; rp_bt::bonds::NONCE], &mut sealed);
     let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);

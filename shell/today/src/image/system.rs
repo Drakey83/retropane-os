@@ -319,6 +319,44 @@ pub(super) fn leave_pass(
     }
 }
 
+/// How far apart the packs read ahead are (each is ~20 ms of the card).
+const AHEAD_PACE_MS: u64 = 400;
+
+/// One picture pack of [`rp_today::askcache::AHEAD`] read and kept, the
+/// card free and nothing asked.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn read_ahead(
+    ls: &mut Loop<'static>,
+    ask_cache: &mut rp_today::askcache::AskCache<'_>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) {
+    if card.is_none() {
+        return;
+    }
+    let Some(name) = ask_cache.ahead() else {
+        return;
+    };
+    let answer = card_asked(
+        card,
+        ls.song_info,
+        (b"CARDPACK", name, 0),
+        now_ms as u32,
+        ls.net_buf,
+        ls.map_scratch,
+        &mut |_, _| 0,
+    );
+    if let Ok(n) = answer {
+        ask_cache.put(b"CARDPACK", name, &ls.net_buf[..n]);
+    }
+    let _ = writeln!(
+        RunLog,
+        "card files: CARDPACK {} read ahead",
+        core::str::from_utf8(name).unwrap_or("?")
+    );
+}
+
 /// The open program's card questions (rp_today::cardfiles: an import's
 /// list of files, a file, an export written), answered here with no dock,
 /// in the RAM pool while no network answer is coming into it.
@@ -353,6 +391,10 @@ pub(super) fn card_asks_pass(
             }
         }
         let Some((what, arg, len)) = asked else {
+            if card_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
+                ls.ahead_at = now_ms;
+                read_ahead(ls, ask_cache, card, now_ms);
+            }
             break;
         };
         if rp_today::askcache::AskCache::keeps(what)

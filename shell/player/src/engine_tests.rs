@@ -276,3 +276,40 @@ fn a_speaker_engine_standing_still_is_a_stall() {
     assert!(!m.speaker_stalled(20, 200, part));
     assert!(!m.speaker_stalled(20, 300, part));
 }
+
+/// R806 (the owner, os-0038: "adjusing the volume slider doesnt give you
+/// an audible beep or chime"): a tick at each step of the slider's travel,
+/// from any slider; none at 0 or while the song itself is heard.
+#[test]
+fn the_volume_ticks_at_each_step_but_not_over_a_song() {
+    let mut c = card(1, 5000);
+    let mut m = player(Pc::default());
+    // a drag a point at a time, 22 to 62: eight steps
+    let mut ticks = 0;
+    for v in 23..=62 {
+        say(&mut m, &mut c, &format!("volume {v}"), 0);
+        ticks += u32::from(m.take_tick());
+    }
+    assert_eq!((m.volume, ticks), (62, 8));
+    // a step too small is silent, a key's step is not
+    m.turn(60);
+    assert!(!m.take_tick());
+    m.turn(65);
+    assert!(m.take_tick() && !m.take_tick(), "once");
+    // the same level again, and silence, are no tick
+    m.turn(65);
+    assert!(!m.take_tick());
+    m.turn(0);
+    assert!(!m.take_tick());
+    m.turn(40);
+    assert!(m.take_tick(), "unmuted");
+    // a song sounding is the level heard; paused, the tick is back
+    m.turn(50);
+    say(&mut m, &mut c, "0", 0);
+    assert!(!m.take_tick(), "one owed is dropped as a song starts");
+    m.turn(70);
+    assert!(!m.take_tick());
+    m.paused = true;
+    m.turn(75);
+    assert!(m.take_tick());
+}

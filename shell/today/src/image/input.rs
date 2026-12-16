@@ -506,6 +506,11 @@ pub(super) fn act_pass(
                     sound::with(|p| {
                         if let Some(m) = p.music.as_mut() {
                             m.stop("stopped for the game");
+                            if m.tick_on.take().is_some()
+                                && let Some(dma) = p.dma.as_mut()
+                            {
+                                rp_hal_api::DmaRing::stop(dma);
+                            }
                         }
                     });
                     // (R779 M1b-2) the sound thread parked: the
@@ -557,6 +562,15 @@ pub(super) fn act_pass(
                     log_game(name, &outcome, &costs);
                     swap_judged(&mut ls.swap_place, &costs);
                     rec_after_game(&mut *ls.recording, now_ms);
+                    // The runner powered the codec and its link off as it
+                    // ended: the OS's audio taken down on the next pass, so
+                    // every sound after a game (a song, a reminder, the
+                    // volume's tick) brings it up afresh (os-0038).
+                    sound::with(|p| {
+                        if let Some(m) = p.music.as_mut() {
+                            m.audio_lost = true;
+                        }
+                    });
                     if AUTO_GAME_S > 0 {
                         ls.auto_back_ms = Some(now_ms + 15_000);
                     }

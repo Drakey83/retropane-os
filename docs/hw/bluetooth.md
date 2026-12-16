@@ -765,6 +765,29 @@ Since (same day, rp-v0.51.0 and rp-v0.52.0):
 Not yet: a mouse (the boot protocol's mouse layout exists; no image step
 pairs one).
 
+**Two devices at once, and a headset that answers back** (2026-12-15, from
+the log of kit os-0038: an Astro A50, a PS4 controller):
+
+- **Each device has its own channels** (R804). The stack kept one set of
+  L2CAP channels, so a controller paired while the headset played got no
+  answer on its control channel and left after 3.5 s. There are two lines
+  now, told apart by their channel numbers, and the radio's buffers are
+  counted for each link, so a headset's backlog never holds a button.
+- **Two calls that cross are one link.** A bonded device called as it calls
+  back gives one refusal and one connection; it keeps one place in the list.
+- **The OS calls the headset it knows** at switch-on instead of only waiting
+  for it.
+- **A headset's echo of a volume is no turn of its wheel** (R807). The A50
+  rounds a level to its own steps and reports the rounded one; taken as its
+  wheel and sent on, it answered again: 499 level changes in one run, up to
+  138 in 5 s, the sound garbled. The level its answer names
+  is the one it is known to hold now, and a report is a turn only when it is
+  neither that nor our own set.
+- The fork models both: chardev id `bthspad` (a bonded controller and a
+  bonded headset, each calling in) for `emu-today-two-links`, and `bthsvol`
+  (absolute volume with its own steps) for `emu-today-hs-sound`, which
+  fails on the code before the fix ("volume was set 6 times").
+
 ### Sound from the OS, games included (M6, M7; design 2026-12-11)
 
 The test images play from one blocking program: find, pair, then a loop

@@ -266,7 +266,7 @@ mod image {
         // 9. Its hands-free (or headset) service.
         let _ = writeln!(out, "step 9 of {STEPS}: its hands-free service");
         s.stage = Stage::Describing;
-        match s.host.open(port, psm::SDP) {
+        match s.host.open_first(port, psm::SDP) {
             Ok(c) => s.sdp = Some(c),
             Err(e) => {
                 let _ = writeln!(out, "  SDP's channel: {e:?}");
@@ -291,7 +291,7 @@ mod image {
                 "service level"
             }
         );
-        match s.host.open(port, psm::RFCOMM) {
+        match s.host.open_first(port, psm::RFCOMM) {
             Ok(c) => s.rf = Some(c),
             Err(e) => {
                 let _ = writeln!(out, "  RFCOMM's channel: {e:?}");

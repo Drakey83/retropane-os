@@ -18,6 +18,15 @@
 //! user first swipes to them. A write to the card forgets everything.
 //! Host-tested; no allocation.
 
+/// The picture packs read ahead while the OS stands still, so the first
+/// opening of Music after a start or a game has its pictures at once: kit
+/// os-0038 read them one a pass, the page drawn again for each, 13 in
+/// 1.3 s at 11.7 fps (R805).
+pub const AHEAD: [&[u8]; 13] = [
+    b"MUSRB", b"MUSRW", b"MUSSB", b"MUSSW", b"MUS0B", b"MUS0W", b"MUSOP", b"MUSOH", b"MUSOB",
+    b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR",
+];
+
 /// Questions kept at once.
 const ENTRIES: usize = 48;
 /// A question's bytes kept to compare (`what`, a space, the words).
@@ -44,6 +53,8 @@ pub struct AskCache<'a> {
     entries: [Entry; ENTRIES],
     /// Entries in use, oldest first.
     n: usize,
+    /// [`AHEAD`]'s packs tried, a bit each.
+    tried: u16,
     /// Where the next answer goes in `buf`.
     next: usize,
 }
@@ -70,7 +81,22 @@ impl<'a> AskCache<'a> {
             entries: [NONE; ENTRIES],
             n: 0,
             next: 0,
+            tried: 0,
         }
+    }
+
+    /// The next pack of [`AHEAD`] to read: each tried once (one the card
+    /// lacks isn't asked for again), none that is kept.
+    pub fn ahead(&mut self) -> Option<&'static [u8]> {
+        for (k, name) in AHEAD.iter().enumerate() {
+            if self.tried & 1 << k == 0 {
+                self.tried |= 1 << k;
+                if self.get(b"CARDPACK", name).is_none() {
+                    return Some(name);
+                }
+            }
+        }
+        None
     }
 
     /// Whether `what` is a question whose answer can be kept: a reading of
@@ -125,7 +151,7 @@ impl<'a> AskCache<'a> {
 
     /// Forgets every answer (the card was written).
     pub fn clear(&mut self) {
-        (self.n, self.next) = (0, 0);
+        (self.n, self.next, self.tried) = (0, 0, 0);
     }
 
     /// Answers kept.
@@ -162,6 +188,23 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec;
+
+    #[test]
+    fn each_pack_is_read_ahead_once_and_never_one_kept() {
+        let mut buf = vec![0u8; 4096];
+        let mut c = AskCache::new(&mut buf);
+        c.put(b"CARDPACK", AHEAD[1], b"kept already");
+        let mut seen = std::vec::Vec::new();
+        while let Some(n) = c.ahead() {
+            seen.push(n);
+            assert!(seen.len() <= AHEAD.len());
+        }
+        assert_eq!(seen.len(), AHEAD.len() - 1);
+        assert!(!seen.contains(&AHEAD[1]));
+        // the card written: read again
+        c.clear();
+        assert_eq!(c.ahead(), Some(AHEAD[0]));
+    }
 
     #[test]
     fn an_answer_comes_back_for_its_question_only() {

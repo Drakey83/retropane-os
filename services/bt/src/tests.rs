@@ -350,6 +350,34 @@ mod channels {
         assert_eq!(l.open().count(), 0);
     }
 
+    /// A headset and a controller at once: each link numbers its channels
+    /// from its own first, so a number says its link, and neither takes the
+    /// other's for its own.
+    #[test]
+    fn two_links_channels_are_told_apart_by_their_numbers() {
+        let mut pad: Link<4> = Link::numbered(Transport::BuiltIn, FIRST_CID + 0x20);
+        let ours = FIRST_CID + 0x20;
+        let req = cmd(code::CONN_REQ, 7, &le(&[psm::HID_CONTROL, 0x0050]));
+        let (out, _) = signal(&mut pad, &req);
+        assert_eq!(
+            out[..12],
+            cmd(code::CONN_RSP, 7, &le(&[ours, 0x0050, 0, 0]))[..]
+        );
+        let theirs = [&le(&[ours, 0])[..], &[1, 2], &le(&[185])].concat();
+        let _ = signal(&mut pad, &cmd(code::CONF_REQ, 8, &theirs));
+        let yes = cmd(code::CONF_RSP, out[13], &le(&[ours, 0, 0]));
+        let _ = signal(&mut pad, &yes);
+        assert_eq!(pad.remote(ours), Some((0x50, 185)));
+        assert_eq!(pad.open().collect::<Vec<_>>(), [(ours, psm::HID_CONTROL)]);
+        // the headset's first number is none of its
+        assert_eq!(pad.remote(FIRST_CID), None);
+        let (out, notes) = signal(&mut pad, &cmd(code::DISC_REQ, 9, &le(&[FIRST_CID, 0x50])));
+        assert_eq!(out[0], code::REJECT);
+        assert!(notes.is_empty());
+        let (_, notes) = signal(&mut pad, &cmd(code::DISC_REQ, 9, &le(&[ours, 0x50])));
+        assert_eq!(notes, [Note::Closed { cid: ours }]);
+    }
+
     #[test]
     fn a_protocol_off_the_list_is_refused_before_anything_opens() {
         let mut l: Link<4> = Link::new(Transport::BuiltIn);
@@ -629,6 +657,51 @@ mod links {
         assert_eq!(sent, cmd(op::AUTHENTICATE, &[0x0C, 0]));
         // and with its place taken, a fifth page is refused, not queued
         assert!(l.connect(&KB, 1, None, &mut out).is_err());
+    }
+
+    /// A headset switched on calls in while this host is calling it (the
+    /// A50, os-0038): one link, whichever call wins, whatever the order the
+    /// two answers come in, and the other place left for a controller.
+    #[test]
+    fn a_headset_that_calls_while_it_is_called_is_one_link() {
+        const PAD: Addr = [7, 7, 7, 7, 7, 7];
+        // its call answered first, this host's page failing after; then the
+        // other way round
+        for its_first in [true, false] {
+            let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+            (s.keep(&KB, &KEY), s.keep(&PAD, &KEY));
+            let mut out = [0u8; 64];
+            l.connect(&KB, 1, None, &mut out).unwrap();
+            let (sent, notes) = run(&mut l, &mut s, &conn_req(&KB, 1));
+            assert_eq!(sent[1..3], op::ACCEPT.to_le_bytes());
+            assert_eq!(notes, []);
+            if !its_first {
+                let (_, notes) = run(&mut l, &mut s, &complete(0x04, 0, &KB));
+                assert_eq!(notes, [], "its own call is still coming");
+            }
+            let (_, notes) = run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+            assert_eq!(notes, [Note::Connected(0x0C, KB)]);
+            if its_first {
+                // "connection already exists": no end of the live link
+                let (_, notes) = run(&mut l, &mut s, &complete(0x0B, 0, &KB));
+                assert_eq!(notes, []);
+            }
+            // a controller beside it
+            let (sent, _) = run(&mut l, &mut s, &conn_req(&PAD, 1));
+            assert_eq!(sent[1..3], op::ACCEPT.to_le_bytes(), "a place for it");
+            let (_, notes) = run(&mut l, &mut s, &complete(0, 0x0D, &PAD));
+            assert_eq!(notes, [Note::Connected(0x0D, PAD)]);
+            // and the headset's end is still told
+            let gone = event(ev::DISCONN_COMPLETE, &[0, 0x0C, 0, 0x08]);
+            assert_eq!(run(&mut l, &mut s, &gone).1, [Note::Gone(0x0C, 0x08)]);
+            // both calls failed: told once, its place free
+            l.connect(&KB, 1, None, &mut out).unwrap();
+            let _ = run(&mut l, &mut s, &conn_req(&KB, 1));
+            assert_eq!(run(&mut l, &mut s, &complete(0x04, 0, &KB)).1, []);
+            let (_, notes) = run(&mut l, &mut s, &complete(0x08, 0, &KB));
+            assert_eq!(notes, [Note::Refused(KB, 0x08)]);
+            l.connect(&KB, 1, None, &mut out).expect("its place free");
+        }
     }
 
     /// A plain SCO voice link to a connected headset completes with
@@ -3529,7 +3602,10 @@ fn a_dive_under_the_floor_comes_back_once_the_lag_is_repaid() {
         }
     }
     let b = st.bitpool();
-    assert!(b >= FLOOR_BITPOOL, "held at {b}, under the floor, 0 ms behind");
+    assert!(
+        b >= FLOOR_BITPOOL,
+        "held at {b}, under the floor, 0 ms behind"
+    );
 }
 
 /// A clear radio (never full, all taken) never steps the music down.
@@ -3556,4 +3632,78 @@ fn a_clear_link_never_steps_the_music_down() {
         }
     }
     assert!(st.bitpool() >= 24, "stepped down to {}", st.bitpool());
+}
+
+/// os-0038: the owner's A50 called in by itself, opened its own signalling
+/// channel and refused this side's, and the OS gave it up ("a channel
+/// refused"; "A50 didnt auto recconnect"). The first channel open leads.
+#[test]
+fn a_headset_that_calls_in_leads_and_one_refusal_is_not_the_end() {
+    use crate::avdtp::{Due, LEAD_MS, Lead, Opened, Source};
+    // the A50's order: this side asks, its own opens, ours is refused
+    let mut l = Lead::new();
+    l.asked(0x41);
+    assert_eq!(l.opened(0x42), Opened::Follow);
+    assert!(!l.refused(), "its own channel is in use: not the end");
+    // it leads: its commands answered, its stream open, its media channel
+    let mut s = Source::new();
+    let mut said = Vec::new();
+    let mut say = |s: &mut Source, p: &[u8]| {
+        l.heard();
+        let mut got = Vec::new();
+        let n = s.input(p, &mut |b| got.extend_from_slice(b));
+        said.push(got[0] & 3);
+        n
+    };
+    assert_eq!(say(&mut s, &[0x00, 1]), crate::avdtp::Note::Nothing);
+    let config = [0x10, 3, 1 << 2, 5 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53];
+    assert!(matches!(
+        say(&mut s, &config),
+        crate::avdtp::Note::Configured(_)
+    ));
+    assert_eq!(
+        say(&mut s, &[0x20, 6, 1 << 2]),
+        crate::avdtp::Note::MediaChannel
+    );
+    assert!(s.is_open());
+    assert_eq!(said, [2, 2, 2], "every command accepted");
+    assert_eq!(l.tick(0), Due::Nothing);
+    assert_eq!(
+        l.tick(60_000),
+        Due::Nothing,
+        "it leads: never begun over it"
+    );
+    assert_eq!(l.opened(0x43), Opened::Media);
+
+    // one that opens the channel and says nothing: this side begins
+    let mut l = Lead::new();
+    assert_eq!(l.opened(0x42), Opened::Follow);
+    assert_eq!(l.tick(100), Due::Nothing);
+    assert_eq!(l.tick(100 + LEAD_MS), Due::Begin);
+    assert_eq!(l.tick(200 + LEAD_MS), Due::Nothing, "once");
+
+    // refused first, its own a moment later: followed
+    let mut l = Lead::new();
+    l.asked(0x41);
+    assert!(!l.refused());
+    assert_eq!(l.tick(5), Due::Nothing);
+    assert_eq!(l.opened(0x42), Opened::Follow);
+
+    // refused and none of its own: asked once more, then it is the end
+    let mut l = Lead::new();
+    l.asked(0x41);
+    assert!(!l.refused());
+    l.tick(5);
+    assert_eq!(l.tick(5 + LEAD_MS), Due::Ask);
+    l.asked(0x44);
+    assert!(l.refused());
+
+    // the plain way, and this side's opening late
+    let mut l = Lead::new();
+    l.asked(0x41);
+    assert_eq!(l.opened(0x41), Opened::Begin);
+    let mut l = Lead::new();
+    l.asked(0x41);
+    l.opened(0x42);
+    assert_eq!(l.opened(0x41), Opened::Close);
 }

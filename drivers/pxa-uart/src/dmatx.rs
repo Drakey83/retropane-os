@@ -67,6 +67,8 @@ pub struct DmaTx<D: DmaEngine> {
     room: [&'static mut Room; 2],
     /// A buffer is on the wire (the one that isn't `at`).
     flying: bool,
+    /// The bytes of the transfer last started.
+    wire: u16,
     /// The buffer filling, its bytes and its packets.
     at: u8,
     fill: u16,
@@ -87,6 +89,7 @@ impl<D: DmaEngine> DmaTx<D> {
             port,
             room,
             flying: false,
+            wire: 0,
             at: 0,
             fill: 0,
             count: 0,
@@ -113,6 +116,12 @@ impl<D: DmaEngine> DmaTx<D> {
     #[must_use]
     pub const fn idle(&self) -> bool {
         !self.flying && self.fill == 0
+    }
+
+    /// The bytes of the transfer on the wire, whole (0: none).
+    #[must_use]
+    pub const fn on_wire(&self) -> usize {
+        if self.flying { self.wire as usize } else { 0 }
     }
 
     /// Packets of the longest size [`Self::send`] takes now without
@@ -144,6 +153,7 @@ impl<D: DmaEngine> DmaTx<D> {
             let n = usize::from(self.fill);
             if self.dma.arm_to_device(self.port, &self.room[i].0[..n]) {
                 self.flying = true;
+                self.wire = self.fill;
                 self.starts += 1;
                 self.sent += u32::from(self.count);
             } else {
@@ -377,12 +387,14 @@ mod tests {
         for k in 0..5u8 {
             assert!(t.send(&[k; 344], &mut us));
         }
-        assert_eq!((t.started(), t.queued()), (1, 5));
+        assert_eq!((t.started(), t.queued(), t.on_wire()), (1, 5, 344));
         // the first ends by the second look; that look starts the five
         assert!(t.poll());
         assert!(t.poll());
         assert_eq!((t.started(), t.queued(), t.sent), (2, 0, 6));
+        assert_eq!(t.on_wire(), 5 * 344);
         assert!(t.flush(&mut us));
+        assert_eq!(t.on_wire(), 0);
         drop(t);
         assert_eq!(e.out.len(), 2);
         assert_eq!(e.out[1].len(), 5 * 344);

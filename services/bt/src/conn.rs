@@ -65,6 +65,8 @@ pub mod ev {
 pub mod reason {
     /// Authentication failure.
     pub const AUTH_FAILED: u8 = 0x05;
+    /// Connection timeout (the device went without a word).
+    pub const TIMED_OUT: u8 = 0x08;
     /// Rejected: limited resources (no free link, or a voice link before
     /// HFP is built).
     pub const NO_ROOM: u8 = 0x0D;
@@ -126,8 +128,26 @@ enum State {
 #[derive(Clone, Copy, Debug)]
 struct Link {
     addr: Addr,
+    /// 0 until connected.
     handle: u16,
     state: State,
+    /// Calls between the two still unanswered: this host's page, and the
+    /// device's own if it called at the same time (each gets its answer).
+    calls: u8,
+    /// One of them is this host's page (never two at once).
+    paged: bool,
+}
+
+impl Link {
+    const fn calling(addr: Addr) -> Self {
+        Self {
+            addr,
+            handle: 0,
+            state: State::Connecting,
+            calls: 1,
+            paged: false,
+        }
+    }
 }
 
 /// The owner pairing a device: its address if chosen (or the first that
@@ -224,6 +244,20 @@ impl<const N: usize> Links<N> {
             .position(|l| l.is_some_and(|l| l.addr == *a))
     }
 
+    /// `a`'s own place, else a free one: a device never has two.
+    fn place(&self, a: &Addr) -> Option<usize> {
+        self.by_addr(a)
+            .or_else(|| self.links.iter().position(Option::is_none))
+    }
+
+    /// One more call with `a` under way, in place `i`.
+    fn called(&mut self, i: usize, a: &Addr) {
+        match self.links[i].as_mut() {
+            Some(l) => l.calls = l.calls.saturating_add(1),
+            None => self.links[i] = Some(Link::calling(*a)),
+        }
+    }
+
     fn pairing_with(&mut self, a: &Addr) -> Option<Pairing> {
         let p = self.pairing.as_mut()?;
         match p.addr {
@@ -244,11 +278,10 @@ impl<const N: usize> Links<N> {
         clock: Option<u16>,
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        let i = self
-            .links
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Full)?;
+        let i = self.place(addr).ok_or(Error::Full)?;
+        if self.links[i].is_some_and(|l| l.handle != 0 || l.paged) {
+            return Err(Error::Full); // connected, or being paged, already
+        }
         let mut o = Out { buf: out, n: 0 };
         let clk = clock.map_or(0, |c| (c & 0x7FFF) | 0x8000);
         o.cmd(
@@ -261,11 +294,10 @@ impl<const N: usize> Links<N> {
                 &[1],
             ],
         )?;
-        self.links[i] = Some(Link {
-            addr: *addr,
-            handle: 0,
-            state: State::Connecting,
-        });
+        self.called(i, addr);
+        if let Some(l) = self.links[i].as_mut() {
+            l.paged = true;
+        }
         Ok(o.n)
     }
 
@@ -307,18 +339,14 @@ impl<const N: usize> Links<N> {
                     }
                     return Ok(o.n);
                 }
-                let free = self.links.iter().position(Option::is_none);
+                let free = self.place(&a);
                 let wanted = bonds.key(&a).is_some() || self.pairing_with(&a).is_some();
                 match (kind, wanted, free) {
                     (1, true, Some(i)) => {
                         // Master (role 0): this radio schedules its links,
                         // a keyboard and a headset at once.
                         o.cmd(op::ACCEPT, &[&a, &[0]])?;
-                        self.links[i] = Some(Link {
-                            addr: a,
-                            handle: 0,
-                            state: State::Connecting,
-                        });
+                        self.called(i, &a);
                     }
                     (1, true, None) | (_, true, _) => {
                         o.cmd(op::REJECT, &[&a, &[reason::NO_ROOM]])?;
@@ -347,17 +375,30 @@ impl<const N: usize> Links<N> {
                 let Some(i) = self.by_addr(&a) else {
                     return Ok(0);
                 };
+                let Some(l) = self.links[i].as_mut() else {
+                    return Ok(0);
+                };
+                l.calls = l.calls.saturating_sub(1);
+                l.paged = false;
                 if status != 0 {
-                    self.links[i] = None;
-                    note(Note::Refused(a, status));
+                    // one of two calls crossing: the link it made, or may
+                    // yet make, stands (a headset switched on calls in
+                    // while this host calls it; until 2026-12-15 the live
+                    // link was forgotten here, or its second place kept
+                    // for good)
+                    if l.handle == 0 && l.calls == 0 {
+                        self.links[i] = None;
+                        note(Note::Refused(a, status));
+                    }
                     return Ok(0);
                 }
                 let h = h & 0x0FFF;
-                self.links[i] = Some(Link {
-                    addr: a,
-                    handle: h,
-                    state: State::Authenticating,
-                });
+                // back before its old link was seen to end: that one's over
+                if l.handle != 0 && l.handle != h {
+                    note(Note::Gone(l.handle, reason::TIMED_OUT));
+                }
+                l.handle = h;
+                l.state = State::Authenticating;
                 note(Note::Connected(h, a));
                 o.cmd(op::AUTHENTICATE, &[&h.to_le_bytes()])?;
             }
