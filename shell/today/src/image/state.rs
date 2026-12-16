@@ -76,6 +76,12 @@ pub(super) struct Loop<'a> {
     pub(super) jobs_seen_n: u32,
     /// K9: the last checkpoint's time in the loop's pass (us).
     pub(super) mark_t: u32,
+    /// The longest stretch of a pass since the last frame handed in (us,
+    /// its checkpoint: [`trace_mark`]'s), and the movement's late frames
+    /// (over 50 ms): when (ms), how late (us) and that stretch.
+    pub(super) mark_worst: (u32, u8),
+    pub(super) late: [(u32, u32, u32, u8); 5],
+    pub(super) late_n: u8,
     pub(super) jobs_seen_last: u8,
     /// K9: the service's copy-wait and idle sums at the last line.
     pub(super) check_seen: u32,

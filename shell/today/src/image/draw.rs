@@ -933,7 +933,17 @@ pub(super) fn frame_pass(
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                 let asked = ls.want_ticks.unwrap_or(t0);
                 match rp_today::logpace::period_us(pen_down, ls.burst_ticks, asked, t0) {
-                    Some(us) => ls.burst_period.add(us),
+                    Some(us) => {
+                        ls.burst_period.add(us);
+                        if REPLAY_REALTIME && us > 50_000 {
+                            let k = usize::from(ls.late_n);
+                            if let Some(l) = ls.late.get_mut(k) {
+                                let (spent, part) = ls.mark_worst;
+                                *l = (now_ms as u32, us, spent, part);
+                                ls.late_n += 1;
+                            }
+                        }
+                    }
                     None => ls.burst_idle += 1,
                 }
                 Some((first, now_ms))
@@ -941,6 +951,7 @@ pub(super) fn frame_pass(
             _ => {
                 ls.burst_kind = 0;
                 ls.burst_down = 0;
+                ls.late_n = 0;
                 // (the moves and holds since the last movement
                 // ended are this one's start)
                 ls.burst_moves = u32::from(pen_down);
@@ -959,6 +970,7 @@ pub(super) fn frame_pass(
             }
         };
         ls.want_ticks = None;
+        ls.mark_worst = (0, 0);
         if !sky_only {
             ls.burst_ticks = t0;
             burst_cpu.add(us);
@@ -1119,7 +1131,11 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
         return;
     }
     let now = rt::ticks() / 13 * 4;
-    if id != 0 && now.wrapping_sub(ls.mark_t) > 3_000 {
+    let spent = now.wrapping_sub(ls.mark_t);
+    if id != 0 && spent > ls.mark_worst.0 {
+        ls.mark_worst = (spent, id);
+    }
+    if id != 0 && spent > 3_000 {
         let i = ls.jobs_seen_n as usize % ls.jobs_seen.len();
         ls.jobs_seen[i] = (ls.mark_t, 10 + id);
         ls.jobs_seen_n = ls.jobs_seen_n.wrapping_add(1);
@@ -1173,6 +1189,16 @@ pub(super) fn burst_log(
                 ls.burst_down,
                 ls.burst_moves,
             );
+        }
+        if REPLAY_REALTIME && ls.late_n > 0 {
+            let _ = write!(
+                RunLog,
+                "movement at {first} ms: its late frames (at ms: us; the longest part of a pass before it, us):"
+            );
+            for (at, us, spent, part) in &ls.late[..usize::from(ls.late_n)] {
+                let _ = write!(RunLog, " {at}: {us}; part {part} {spent}");
+            }
+            let _ = writeln!(RunLog);
         }
         if n > 1 && (slow || named || long_repaint) {
             let c = cost::now();
