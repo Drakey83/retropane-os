@@ -232,3 +232,49 @@ fn every_block_is_the_plain_sum_s() {
         }
     }
 }
+
+/// A picture taken a few bytes a feed is the one decoded whole, and no feed
+/// takes much more than its share.
+#[test]
+fn a_paced_picture_is_the_same_picture() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/jpeg_fixtures");
+    let mut paced = 0;
+    for f in std::fs::read_dir(dir).expect("the fixtures") {
+        let path = f.expect("a file").path();
+        if path.extension().is_none_or(|e| e != "jpg") {
+            continue;
+        }
+        let file = std::fs::read(&path).expect("a picture");
+        let run = |pace: usize| {
+            let mut d = Decoder::sized(176, 176);
+            d.pace = pace;
+            let mut acc = std::vec![0u32; d.words()];
+            let (mut at, mut feeds) = (0, 0u32);
+            loop {
+                feeds += 1;
+                match d.feed(&file[at..], true, &mut acc) {
+                    Ok(Progress::Done) => return Some((acc, feeds)),
+                    Ok(Progress::More(n)) => {
+                        assert!(n >= pace, "{path:?}: a feed stopped short");
+                        if at > 0 {
+                            assert!(n < pace + 2048, "{path:?}: a feed of {n} bytes");
+                        }
+                        at += n;
+                    }
+                    Err(_) => return None,
+                }
+            }
+        };
+        let whole = run(usize::MAX);
+        for pace in [1, 97, 1000, PACE] {
+            let part = run(pace);
+            assert_eq!(
+                whole.as_ref().map(|w| &w.0),
+                part.as_ref().map(|p| &p.0),
+                "{path:?} at {pace} bytes a feed"
+            );
+            paced += u32::from(part.is_some_and(|p| p.1 > 1));
+        }
+    }
+    assert!(paced > 0, "no fixture was long enough to be paced");
+}

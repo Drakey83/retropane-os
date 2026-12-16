@@ -1032,6 +1032,7 @@ impl Contacts {
         };
         pics.write(pic, |px| px.fill(0));
         self.dec = Decoder::new();
+        self.dec.pace();
         self.io.job = Some(PicJob { n, pic });
         self.io.want_card = Some(Want::Pic(n, 0));
         true

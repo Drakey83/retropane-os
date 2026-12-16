@@ -581,6 +581,7 @@ pub(super) fn card_asked_in(
                 .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
                 .unwrap_or(0);
             rp_hal_x51v::cardsink::settle_sd();
+            let out = picture_part(kind == b"pic" && offset > 0, out);
             rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
         }
         // The Music app's queue (R756): "start length" and, as the body
@@ -684,7 +685,9 @@ pub(super) fn song_ask(
         b"CARDCOVER" => {
             rp_hal_x51v::cardsink::settle_sd();
             let s = song_of(info, card, at, k)?;
-            rp_today::cardfiles::cover_piece(&mut *card, at, s, second.unwrap_or(0), out)
+            let offset = second.unwrap_or(0);
+            let out = picture_part(offset > 0, out);
+            rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
         }
         _ => {
             let n = second.ok_or("no such song")? as usize;
@@ -2229,4 +2232,17 @@ pub(super) fn chime_pass(
     {
         a.idle();
     }
+}
+
+/// The room for a picture's piece: after its first (the headers' whole reach)
+/// only what the app decodes of it at a go, so nothing is read off the card to
+/// be read again.
+fn picture_part(later: bool, out: &mut [u8]) -> &mut [u8] {
+    const ROOM: usize = 4 + rp_pim::jpeg::PACE + 1024;
+    let n = if later {
+        out.len().min(ROOM)
+    } else {
+        out.len()
+    };
+    &mut out[..n]
 }

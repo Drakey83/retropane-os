@@ -34,6 +34,10 @@ pub const SIDE: usize = 96;
 /// The caller's words for the square ([`Decoder::feed`]).
 pub const WORDS: usize = SIDE * SIDE;
 
+/// The bytes a paced [`Decoder`] takes a feed: 20-30 ms of the X51v's CPU
+/// (3.5-5 us a byte measured, today-0115), a frame or two.
+pub const PACE: usize = 6 * 1024;
+
 /// Why a file can't be read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -192,6 +196,8 @@ pub struct Decoder {
     orient: u8,
     /// The picture made, upright: its width and height.
     out: (u32, u32),
+    /// The bytes one [`Decoder::feed`] decodes at most ([`Decoder::pace`]).
+    pace: usize,
 }
 
 impl Default for Decoder {
@@ -330,7 +336,15 @@ impl Decoder {
             taken: (1, 1),
             orient: 1,
             out: (SIDE as u32, SIDE as u32),
+            pace: usize::MAX,
         }
+    }
+
+    /// Each [`Decoder::feed`] from here on stops after about [`PACE`] bytes
+    /// and says so ([`Progress::More`]): a caller that also draws the screen
+    /// is never held for a whole picture (2.3 s of one on the X51v, R801).
+    pub const fn pace(&mut self) {
+        self.pace = PACE;
     }
 
     /// Ready for a file whose middle is made `w` x `h`, upright (the
@@ -733,6 +747,11 @@ impl Decoder {
         // One MCU's blocks, each `s x s` pixels: at most six blocks.
         let mut px = [0u8; 6 * 64];
         while self.mcu < self.mcus {
+            // Its share of the pass done: carried on from here next time (the
+            // file's last bytes never left for a piece of their own).
+            if at >= self.pace && !(last && d.len() - at.min(d.len()) < 1024) {
+                return Ok(Progress::More(at));
+            }
             // An MCU that runs out of bytes is decoded again from here.
             let saved = (at, self.bits, self.nbits, self.comps, self.todo);
             if self.restart != 0 && self.todo == 0 {

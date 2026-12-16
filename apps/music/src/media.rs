@@ -279,6 +279,7 @@ impl Media {
                 _ => THUMB,
             };
             self.dec = rp_pim::jpeg::Decoder::sized(side, side);
+            self.dec.pace();
             if let Some(a) = self.acc.filter(|a| a.w != side) {
                 pics.free(a);
                 self.acc = None;
