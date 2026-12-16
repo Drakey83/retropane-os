@@ -164,7 +164,15 @@ enum Line<'a> {
 impl Line<'_> {
     fn write(self, w: &mut dyn Write) -> core::fmt::Result {
         match self {
-            Self::Fault(kind, addr, detail) => crate::fault_line(w, kind.name(), addr, detail),
+            Self::Fault(kind, addr, detail) => {
+                crate::fault_line(w, kind.name(), addr, detail)?;
+                if kind == rt::Fault::RunLimit {
+                    if let Some(note) = rt::limit_note() {
+                        note(w)?;
+                    }
+                }
+                Ok(())
+            }
             Self::Message(msg) => w.write_fmt(msg),
             Self::Failed(what) => {
                 w.write_str("SETUP-FAIL ")?;

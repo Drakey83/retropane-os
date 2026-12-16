@@ -517,10 +517,8 @@ mod image {
         // Tickless: the timer fires only at the next deadline (the new
         // thread's quantum end if another could take over, or a sleeper). If
         // it has already passed, fire almost at once.
-        if let Some(at) = deadline
-            && !rt::set_alarm(at)
-        {
-            let _ = rt::set_alarm(rt::ticks().wrapping_add(64));
+        if let Some(at) = deadline {
+            rt::set_alarm(at);
         }
         // The idle thread is always ready, so there's always a next.
         let Some(next) = next else {

@@ -536,6 +536,24 @@ impl<B: RegisterBus> OsTimer<B> {
         ahead(at, now)
     }
 
+    /// Arms match 1 at `at`, or as soon after it as the counter lets: an
+    /// interrupt always comes. [`alarm`](Self::alarm) leaves a missed
+    /// deadline to its caller, and every caller's second try could be
+    /// missed the same way, with the alarm it had written over gone.
+    pub fn alarm_surely(&mut self, at: u32) {
+        self.0.write32(ost_reg::OSSR, 1 << 1);
+        // enabled first: a match met while disabled sets no status
+        let oier = self.0.read32(ost_reg::OIER) | (1 << 1);
+        self.0.write32(ost_reg::OIER, oier);
+        // 20 us after a missed deadline, then 40, 80...
+        self.arm1(at, 64);
+    }
+
+    /// Whether match 1 has matched, its interrupt not yet taken.
+    pub fn alarm_met(&mut self) -> bool {
+        self.0.read32(ost_reg::OSSR) & 1 << 1 != 0
+    }
+
     /// Disables the match-1 interrupt.
     pub fn stop(&mut self) {
         let oier = self.0.read32(ost_reg::OIER) & !(1 << 1);
@@ -640,6 +658,25 @@ mod tests {
         t.quiesce();
         assert_eq!(t.0.value(ost_reg::OIER), 1 << 1, "only channel 2 off");
         assert_eq!(t.0.writes().last(), Some(&(ost_reg::OSSR, 1 << 2)));
+    }
+
+    #[test]
+    fn an_alarm_asked_for_surely_is_always_ahead_of_the_counter() {
+        let mut t = OsTimer(MockBus::new());
+        t.0.preset(ost_reg::OSCR0, 1000);
+        t.alarm_surely(5000);
+        assert_eq!(t.0.value(ost_reg::OSMR1), 5000);
+        assert_ne!(t.0.value(ost_reg::OIER) & 1 << 1, 0);
+        // passed already, or reached this tick: soon, never after the wrap
+        for at in [900, 1000] {
+            let mut t = OsTimer(MockBus::new());
+            t.0.preset(ost_reg::OSCR0, 1000);
+            // (the chip clears the status written; the mock keeps it)
+            t.0.script_reads(ost_reg::OSSR, &[0, 0, 0]);
+            t.alarm_surely(at);
+            let m = t.0.value(ost_reg::OSMR1);
+            assert!((1001..1200).contains(&m), "{at}: {m}");
+        }
     }
 
     #[test]

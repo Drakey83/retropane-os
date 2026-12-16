@@ -67,7 +67,9 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 38 -> 40 KiB on 2026-12-08 (test image): R615, the
         // card log's tail ring for what its ring can't take (every image
         // logs through it); 39,008 B measured, +~5%.
-        max_load: 40 * 1024,
+        // 41 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 41 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::NeverReturns,
     },
@@ -299,7 +301,9 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 34 -> 39 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 34.7 KiB measured, +~10%.
-        max_load: 39 * 1024,
+        // 40 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 40 * 1024,
         // Ratcheted 27 -> 31 KiB on 2026-10-15 (test image rule): 255
         // threads' tables; 27.3 KiB measured, +~10%.
         max_zero: 31 * 1024,
@@ -1382,7 +1386,16 @@ pub const BUDGETS: &[Budget] = &[
         // Windows Mobile's clock put back before a game, R808) and their
         // log lines (pairings refused, the controller's actions, the
         // radio's buffers); 2,328,648 B.
-        max_load: 2276 * 1024,
+        // 2276 -> 2282 KiB (the same evening): a headset and a controller at
+        // once, each link with its own channels (R804), the volume's tick
+        // (R806), any device let go and shown connected; 2,335,640 B.
+        // 2293 KiB on 2026-12-15 (Claude's call): the sure alarm and its
+        // crash line, Music's pictures read ahead, the radio raised across
+        // passes, the 3D check's reasons, Bluetooth presses in the trail.
+        // 2309 KiB, one planned step the same evening (Claude's call): the
+        // owner's three picks (the more-below cue, Classic's pages, Now
+        // Playing N1) and the headset thread's counts.
+        max_load: 2309 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1553,7 +1566,9 @@ pub const BUDGETS: &[Budget] = &[
         // delegation): the pen thread's queue (64 samples with their
         // settle traces, 320 ms of a busy loop) and its state; 676,236 B
         // measured.
-        max_zero: 662 * 1024,
+        // +1 KiB on 2026-12-15 (R804): the second link's channels and frame;
+        // 678,656 B.
+        max_zero: 663 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1676,7 +1691,10 @@ pub const BUDGETS: &[Budget] = &[
         // owner's delegation 2026-11-30): the graphics service plans a
         // composed list's frame from its own tiles (K9, Calendar's drag);
         // 231,444 B measured, 20 B over.
-        max_load: 227 * 1024,
+        // 229 KiB on 2026-12-15 (test image, R811): glass cut at the screen's
+        // left as at its top (`Cmd::Panel`'s `left`) on the CPU's and the 2D
+        // engine's paths; 233,440 B measured.
+        max_load: 229 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         max_zero: 59 * 1024,
@@ -2013,7 +2031,9 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,840 B measured.
-        max_load: 36 * 1024,
+        // 37 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2158,7 +2178,9 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-bthid",
         // 201 KiB on 2026-12-12 (test image, R745): the headset link dozes
         // between sounds and wakes before the next; 204,904 B measured.
-        max_load: 201 * 1024,
+        // 204 KiB on 2026-12-15 (test image, R804): two links at once;
+        // 208,300 B measured.
+        max_load: 204 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -2195,7 +2217,11 @@ pub const BUDGETS: &[Budget] = &[
     // driver does; 231,512 B measured.
     Budget {
         image: "rp-bta2dp",
-        max_load: 227 * 1024,
+        // 230 KiB on 2026-12-15 (test image, R804): two links at once;
+        // 235,460 B measured.
+        // 231 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 231 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
@@ -2216,7 +2242,11 @@ pub const BUDGETS: &[Budget] = &[
         // (R694, 20 B); 147,476 B measured.
         // 146 KiB on 2026-12-12 (test image, R745): the link's doze and
         // wake; 148,488 B measured.
-        max_load: 146 * 1024,
+        // 148 KiB on 2026-12-15 (test image, R804): two links at once;
+        // 151,512 B measured.
+        // 149 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 149 * 1024,
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 29 * 1024,
@@ -2266,7 +2296,9 @@ pub const BUDGETS: &[Budget] = &[
         // 45 -> 46 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 46,764 B measured.
-        max_load: 46 * 1024,
+        // 47 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 47 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2287,7 +2319,9 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-wifistart",
         // 331 KiB on 2026-12-10: Wi-Fi's control path built for size (the
         // OS's Wi-Fi, R681) inlines differently here; 338,400 B measured.
-        max_load: 331 * 1024,
+        // 332 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 332 * 1024,
         // R652: the radio phase's lines held in memory (32 KiB, HELD_BYTES)
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
@@ -2300,7 +2334,9 @@ pub const BUDGETS: &[Budget] = &[
         // 29 -> 30 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 30,700 B measured.
-        max_load: 30 * 1024,
+        // 31 KiB on 2026-12-15 (Claude's call): the alarm that is always
+        // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
+        max_load: 31 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

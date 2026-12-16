@@ -1229,6 +1229,62 @@ extern "C" fn rp_fiq() -> ! {
     )
 }
 
+/// What a program adds to a run limit's crash report.
+pub type LimitNote = fn(&mut dyn core::fmt::Write) -> core::fmt::Result;
+
+static LIMIT_NOTE: Global<Option<LimitNote>> = Global::new(None);
+
+/// Sets the program's own line in a run limit's crash report (the OS's:
+/// [`alarm_note`]; a test image carries none, for its size).
+pub fn set_limit_note(f: LimitNote) {
+    LIMIT_NOTE.with(|x| *x = Some(f));
+}
+
+/// The line [`set_limit_note`] set, if any.
+#[must_use]
+pub fn limit_note() -> Option<LimitNote> {
+    LIMIT_NOTE.with(|x| *x)
+}
+
+/// [`alarm_state`] as a line of the crash report.
+///
+/// # Errors
+/// The writer's.
+pub fn alarm_note(w: &mut dyn core::fmt::Write) -> core::fmt::Result {
+    w.write_str("\nalarm: now, match, loop, threads, status, enable, mask:")?;
+    for x in alarm_state() {
+        write!(w, " {x:08x}")?;
+    }
+    Ok(())
+}
+
+/// The wake-up alarm as it stands, for a run limit's crash report (the
+/// loop's wait never ended in `emu-today-bt`, 2026-12-15, and nothing said
+/// which half of it was lost): the counter, match 1, the loop's deadline
+/// and the threads' (0: none), the timer's status and enable bits, and the
+/// interrupt controller's mask.
+#[must_use]
+pub fn alarm_state() -> [u32; 7] {
+    use crate::soc::ost_reg::{OIER, OSCR0, OSMR1, OSSR};
+    let mut t = ost_block();
+    // SAFETY: plain words, read in the crash path with IRQs masked.
+    let (sleep, sched) = unsafe {
+        (
+            core::ptr::addr_of!(SLEEP_AT).read(),
+            core::ptr::addr_of!(SCHED_AT).read(),
+        )
+    };
+    [
+        t.read32(OSCR0),
+        t.read32(OSMR1),
+        sleep.unwrap_or(0),
+        sched.unwrap_or(0),
+        t.read32(OSSR),
+        t.read32(OIER),
+        intc().0.read32(crate::soc::intc_reg::ICMR),
+    ]
+}
+
 /// Whether a soft run limit is armed.
 #[must_use]
 pub fn run_limit_armed() -> bool {
@@ -2446,8 +2502,9 @@ fn rp_irq(frame: *const u32) {
                     (Some(a), b) => Some(sooner(a, b, now)),
                     (None, b) => b,
                 };
-                if !next.is_some_and(|t| ostimer().alarm(t)) {
-                    ostimer().stop();
+                match next {
+                    Some(t) => ostimer().alarm_surely(t),
+                    None => ostimer().stop(),
                 }
             } else {
                 ostimer().rearm(core::ptr::addr_of!(TICK_PERIOD).read());
@@ -3218,6 +3275,19 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
             // (R779 M2: a less urgent thread runs; any interrupt wakes it).
             let nap = IDLE_HOOK.with(|h| *h);
             if !nap.is_some_and(|n| n(at)) {
+                // The alarm written again for the CPU to wait on, unless
+                // it has just matched: since it was armed above, a nap's
+                // threads, the scheduler and other sleepers have had the
+                // timer, and any of them can have left it for a later
+                // deadline or none.
+                if !ostimer().alarm_met() {
+                    // SAFETY: IRQs masked: the only other writers mask them.
+                    let sched = unsafe {
+                        core::ptr::addr_of_mut!(SLEEP_AT).write(Some(at));
+                        core::ptr::addr_of!(SCHED_AT).read()
+                    };
+                    ostimer().alarm_surely(sooner(at, sched, ticks()));
+                }
                 idle();
             }
             irq_enable();
@@ -3246,12 +3316,12 @@ pub fn start_tick(hz: u32) {
     irq_enable();
 }
 
-/// Arms a one-shot alarm at OS-timer value `at` (tickless scheduling). IRQs
-/// must be enabled for it to wake anything (threads start with them on). When
-/// it fires, [`tick_count`] advances, so [`wait_tick`] and
-/// [`wait_any_signal`] return. Replaces the periodic tick. Returns false if
-/// `at` has already passed; the caller should act now instead of sleeping.
-pub fn set_alarm(at: u32) -> bool {
+/// Arms a one-shot alarm at OS-timer value `at` (tickless scheduling), or at
+/// once if it has passed: an interrupt always comes. IRQs must be enabled
+/// for it to wake anything (threads start with them on). When it fires,
+/// [`tick_count`] advances, so [`wait_tick`] and [`wait_any_signal`]
+/// return. Replaces the periodic tick.
+pub fn set_alarm(at: u32) {
     ensure_intc();
     // SAFETY: written with IRQs masked (below) before the interrupt it
     // affects is enabled; read only by the IRQ handler.
@@ -3262,13 +3332,11 @@ pub fn set_alarm(at: u32) -> bool {
         core::ptr::addr_of_mut!(SCHED_AT).write(Some(at));
         core::ptr::addr_of!(SLEEP_AT).read()
     };
-    let now = ticks();
-    let armed = (at.wrapping_sub(now) as i32) > 0 && ostimer().alarm(sooner(at, sleep, now));
+    ostimer().alarm_surely(sooner(at, sleep, ticks()));
     intc().enable(crate::soc::irq::OST1);
     // Leaves the CPU's IRQ state as it was: this is also called from the
     // preempt hook, which must return with IRQs masked.
     irq_restore(was);
-    armed
 }
 
 /// Stops the periodic tick (so an idle system sleeps until a real event).

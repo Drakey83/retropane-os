@@ -158,6 +158,22 @@ does had to be rewritten into messages.
    32 bits and the thread woke every 2 ms instead of every 46. Worked in
    64 bits; the same product in the game timer capped.
 
+**A fourth, found by the Bluetooth keyboard check (2026-12-15): a lost
+alarm hung the loop.** `emu-today-bt` ended at the 30 s run limit in about
+3 runs of 7. The crash readout added for it (`rt::alarm_note`) showed match
+1 still at the scheduler's deadline, already past, its interrupt enabled
+and no status recorded. The alarm wrote the match before it enabled the
+interrupt, and a match met while its interrupt is off sets no status: the
+deadline went by unrecorded, and the loop's own, 0.9 ms later, was never
+armed over it. The old code reported a missed deadline to its caller, whose
+second try could be missed the same way. Now `OsTimer::alarm_surely` clears
+the old status, enables first, then writes the match and moves it on (20
+us, 40, 80) until it is ahead of the counter, so an interrupt always
+comes; the wait loop writes its deadline again right before it idles,
+unless the match was met already. The emulator met it often because its
+timer can fire a tick early; on the X51v the window is a few bus cycles,
+which a device that runs for days would still find.
+
 **Proven by `cargo xtask emu-today-sound`** (in the emulator suite): the
 OS plays a 20 s FLAC chirp (400 Hz rising 40 Hz a second, made and
 round-trip tested against our own decoder in xtask) from the card and its

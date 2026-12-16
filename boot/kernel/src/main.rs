@@ -2109,10 +2109,8 @@ mod image {
     /// it was running in (a server's, if it is inside a call).
     fn reschedule() {
         let (next, deadline) = SCHED.with(|s| (s.schedule(rt::ticks()), s.next_deadline()));
-        if let Some(at) = deadline
-            && !rt::set_alarm(at)
-        {
-            let _ = rt::set_alarm(rt::ticks().wrapping_add(64));
+        if let Some(at) = deadline {
+            rt::set_alarm(at);
         }
         let Some(next) = next else {
             return;
