@@ -167,7 +167,6 @@ impl Program for MusicApp {
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
         let mut v = self.view();
-        v.keep_volume(cx);
         v.keep_resume(cx);
         if v.music_alone_draw(f, cx) {
             return;
@@ -216,7 +215,7 @@ impl Program for MusicApp {
                     };
                     v.app_pen(e, cx, stroke)
                 };
-                match (e, self.lib.deck_moves()) {
+                match (e, self.lib.deck_moves(cx.ms, cx.levels)) {
                     (Event::Tick, true) => Reply::Animate,
                     (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
                     _ => r,

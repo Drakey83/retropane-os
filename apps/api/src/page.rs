@@ -128,8 +128,11 @@ impl<H: Copy + PartialEq, const N: usize> Surface<H, N> {
 
     /// A panel at content rect `r`, cut at the screen's top.
     pub fn panel(&self, f: &mut Frame, cx: &Ctx, r: Rect) {
-        if let Some(s) = self.screen(r) {
-            kit::panel(f, cx, s);
+        if self.screen(r).is_some() {
+            // (its cut told to the renderer: the same panel however much of
+            // it is past the screen's top, so a drag draws no row again)
+            let y = i32::from(self.view.y) + i32::from(r.y) - self.list.offset();
+            let _ = kit::panel_at(f, cx, r.x, y, r.w, r.h);
         }
     }
 

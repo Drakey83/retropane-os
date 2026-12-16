@@ -1216,6 +1216,9 @@ pub struct Frame {
     floor_picture: bool,
     /// The glass streaks' strength, the look's ([`Self::set_streak_look`]).
     streak_look: frost::Streaks,
+    /// Counts up as its commands change other than by a push
+    /// ([`Self::stamp`]); 0 until it is first cleared.
+    epoch: u32,
     /// The contrast dial's setting for the glass panels' art
     /// ([`Self::set_dial`]).
     dial: Option<DialKey>,
@@ -1243,6 +1246,7 @@ impl Frame {
             floor: None,
             floor_picture: false,
             streak_look: frost::Streaks::DARK,
+            epoch: 0,
             dial: None,
         }
     }
@@ -1264,8 +1268,21 @@ impl Frame {
             floor: None,
             floor_picture: false,
             streak_look: frost::Streaks::DARK,
+            epoch: 0,
             dial: None,
         })
+    }
+
+    /// What the commands are, for work kept from one reading of them to the
+    /// next: while two stamps of a frame are equal, so are its commands.
+    /// `None` for a frame never cleared (a test's, made and read once).
+    #[must_use]
+    pub fn stamp(&self) -> Option<(usize, u32, usize)> {
+        (self.epoch != 0).then_some((core::ptr::from_ref(self).addr(), self.epoch, self.n))
+    }
+
+    const fn changed(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     /// Every colour the frame's commands draw with passed through `f`
@@ -1295,6 +1312,7 @@ impl Frame {
     /// glyphs, a word's own shadow). No command added: the list's room and
     /// every word's bounds stay as they were.
     pub fn glow_words(&mut self, start: usize, skip: impl Fn(&Font, Argb) -> bool) {
+        self.changed();
         for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
             if let Cmd::Text { font, color, .. } = c
                 && let Some(twin) = font.glow
@@ -1309,6 +1327,7 @@ impl Frame {
     /// [`Self::map_colors`] for the commands from `start` on (one part of
     /// a frame: a hosted program's, drawn after the rest's pass).
     pub fn map_colors_from(&mut self, start: usize, f: impl Fn(Argb, bool) -> Argb) {
+        self.changed();
         for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
             match c {
                 Cmd::Fill { color, .. } | Cmd::Tint { color, .. } | Cmd::Outline { color, .. } => {
@@ -1334,6 +1353,7 @@ impl Frame {
 
     /// Empties it for the next frame.
     pub fn clear(&mut self) {
+        self.changed();
         self.n = 0;
         self.tn = 0;
         self.dn = 0;

@@ -66,6 +66,7 @@ fn ctx() -> Ctx<'static> {
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim: None,
         ms: 0,
+        levels: None,
     }
 }
 
@@ -1054,6 +1055,32 @@ fn a_paired_device_is_forgotten_through_the_os() {
         w.hits.find(Hit::DevLink(ps4)).is_none(),
         "a controller connects by itself"
     );
+    // connected, it can be let go of and stays paired (R804, os-0038)
+    let on = |c| match note(0x81, b"PS4", radio::Kind::Controller) {
+        radio::Note::Found {
+            id,
+            name,
+            len,
+            kind,
+            paired,
+            ..
+        } => radio::Note::Found {
+            id,
+            name,
+            len,
+            kind,
+            paired,
+            connected: c,
+        },
+        n => n,
+    };
+    w.radio_note(on(true));
+    let reach = walk(&mut w);
+    assert!(reach.contains(&Hit::DevLink(ps4)) && !reach.contains(&Hit::DevTest(ps4)));
+    let _ = asks(&mut w);
+    tap_hit(&mut w, Hit::DevLink(ps4));
+    assert_eq!(asks(&mut w), [radio::Ask::Disconnect(0x81)]);
+    w.radio_note(on(false));
     let _ = asks(&mut w);
     // asked once more first (R757), KEEP backs out
     tap_hit(&mut w, Hit::DevForget(ps4));
@@ -1061,6 +1088,8 @@ fn a_paired_device_is_forgotten_through_the_os() {
     assert!(shows(&mut w, b"Sure? You'd pair it again to use it"));
     tap_hit(&mut w, Hit::DevKeep(ps4));
     assert!(!shows(&mut w, b"Sure? You'd pair it again to use it"));
+    // (the look the page began as it opened is over)
+    w.radio_note(radio::Note::SearchDone);
     tap_hit(&mut w, Hit::DevForget(ps4));
     tap_hit(&mut w, Hit::DevForget(ps4));
     assert_eq!(asks(&mut w), [radio::Ask::Forget(0x81)]);
@@ -1068,6 +1097,11 @@ fn a_paired_device_is_forgotten_through_the_os() {
     assert!(
         at(&w, b"PS4").is_none() && at(&w, b"A50").is_none(),
         "the paired rows dropped"
+    );
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::Search],
+        "looked for at once, to pair it afresh (R804)"
     );
     w.radio_note(note(0x80, b"A50", radio::Kind::Headset));
     assert!(at(&w, b"A50").is_some() && at(&w, b"PS4").is_none());

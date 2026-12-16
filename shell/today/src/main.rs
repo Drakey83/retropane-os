@@ -305,6 +305,9 @@ mod image {
         bg_px: u64,
         rows: u64,
         reused: u64,
+        /// A moving list's rows the CPU drew, and the frames the 3D core
+        /// composed them in.
+        list: [u32; 2],
         idle: u64,
     }
 
@@ -342,7 +345,7 @@ mod image {
         );
         let _ = writeln!(
             RunLog,
-            "movement at {} ms ({}): {} frames in {} ms, period median {} us (~{}.{} fps), worst {} us; CPU median {} us, worst {} us; queue to flip median {} us, worst {} us; background rebuilt {} px, rows written {}, reused {}; {} waits for the stylus left out",
+            "movement at {} ms ({}): {} frames in {} ms, period median {} us (~{}.{} fps), worst {} us; CPU median {} us, worst {} us; queue to flip median {} us, worst {} us; background rebuilt {} px, rows written {}, reused {}; list rows drawn {} in {} composed; {} waits for the stylus left out",
             m.first,
             m.kind,
             m.frames,
@@ -358,6 +361,8 @@ mod image {
             m.bg_px,
             m.rows,
             m.reused,
+            m.list[0],
+            m.list[1],
             m.idle
         );
     }
@@ -2440,6 +2445,9 @@ mod image {
         if LIST_3D && !gfx.lend_rows(compose_words) {
             crash(format_args!("the 3D compose's RAM"))
         }
+        if REPLAY_REALTIME {
+            gfx.set_row_ticks(rt::ticks);
+        }
         if CLOCK_TOP {
             rp_image::on_crash(clock_put_back);
             clock_top(gfx, "at start");
@@ -2566,6 +2574,9 @@ mod image {
         // The organiser's entries open the app programs on the card.
         shell.give_pics(pics);
         shell.use_programs(true);
+        if UNATTENDED {
+            shell.volume_is_a_test_s();
+        }
         shell.use_recorder(true);
         // Every call into an app's code guarded (R694): a fault in an app
         // closes the app, not the OS.
@@ -3443,6 +3454,8 @@ mod image {
         // radar map (Some(ink)).
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
         let (burst_bg_px, burst_rows, burst_reused) = (0u64, 0u32, 0u32);
+        let burst_list = [0u32; 2];
+        let burst_spent = [0u32; 7];
         let frames = 0u32;
         // Pictures the renderers drew nothing for (R181): all so far, the
         // CPU renderer's count when last read, the last one said and how
@@ -3601,6 +3614,10 @@ mod image {
             compose_cpu: (0, 0, 0),
             frame_prepared: false,
             rows_ahead: 0,
+            rows_cold: false,
+            list_at: (None, 0),
+            list_moved: false,
+            levels_at: 0,
             copy_seen: (0, 0, 0, 0, 0),
             replay_stroke: (0, 0, (0, 0)),
             want_seen: false,
@@ -3742,6 +3759,8 @@ mod image {
             burst_bg_px,
             burst_rows,
             burst_reused,
+            burst_list,
+            burst_spent,
             frames,
             pics_missed,
             commits_busy,
@@ -4144,7 +4163,7 @@ mod image {
                 match step {
                     Some(st) => {
                         // The real sample's work, its values not used.
-                        let _ = ls.z_touch.run(|| pen::convert());
+                        let _ = ls.z_touch.run(pen::work);
                         if replay_touching && let Some(last) = ls.replay_last {
                             ls.period.add(read_at.wrapping_sub(last) / 13 * 4);
                         }
@@ -4942,6 +4961,10 @@ mod image {
                 ls.meant = (0, 0, 0, 0, 0);
             }
 
+            // (8: the pages' pictures and planes; 5: the replay's own
+            // check, the carousel)
+            trace_mark(&mut ls, 8);
+
             // Draw what changed, timing it. One job at a time: with a frame
             // still in flight (its flip waiting for the blanking, R115) the
             // new one waits a pass, the pen sampled meanwhile, rather than
@@ -5166,7 +5189,6 @@ mod image {
                 pen_down,
                 &mut *card,
                 &mut pages,
-                pages_lent,
                 &mut *burst_cpu,
                 &mut cpu,
                 pics_missed,
@@ -5183,7 +5205,7 @@ mod image {
             }
 
             trace_mark(&mut ls, 7);
-            burst_log(&mut ls, now_ms, &mut showing, &mut *burst_cpu);
+            burst_log(&mut ls, &*gfx, now_ms, &mut showing, &mut *burst_cpu);
 
             // The look's fade: its next alpha, in the blanking (woken each
             // millisecond meanwhile, its last 2.2 ms waited on the CPU).
@@ -5211,6 +5233,16 @@ mod image {
                     .as_ref()
                     .is_some_and(|m| m.song.is_some() && !m.paused)
             });
+            // (R813) the meters' levels, 30 a second, for the app to draw
+            if !music_on {
+                shell.set_levels(None);
+            } else if (now_ms as u32).wrapping_sub(ls.levels_at) >= 33 {
+                ls.levels_at = now_ms as u32;
+                let m = sound::with(|p| p.music.as_ref().map(|m| m.player.meters()));
+                shell.set_levels(
+                    m.map(|m| m.iter().rev().fold(0, |v, &b| v << 4 | u32::from(b & 15))),
+                );
+            }
             let wait_ms: u32 = if pen::pending() > 0 {
                 // (M4a) samples the thread took while the loop was busy:
                 // the next at once
@@ -5231,6 +5263,10 @@ mod image {
             } else if shell.animating() {
                 // A fling, a rebound or an entrance: the next frame as soon
                 // as the last is on the screen.
+                1
+            } else if ls.rows_cold && (ls.list_moved || now_ms.wrapping_sub(ls.list_at.1) > 120) {
+                // (R813) a still list's rows on their way into the 2700G,
+                // a few a pass: ready before a finger comes
                 1
             } else if music_on {
                 // M4 (os-0037-sound-2 on the X51v: a program's file asked

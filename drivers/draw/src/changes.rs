@@ -290,9 +290,25 @@ fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
                 h.bytes(t);
             }
             Cmd::Panel { r, art, cut, left } => {
-                h.u32(7 | u32::from(cut) << 8);
+                // The whole panel's place and height, not the part of it
+                // below the screen's top: it draws the same rows however
+                // much of it has gone past (where it shows is the key's
+                // bounds, or the row's own number). With the cut in the
+                // hash a long list's one panel was new every frame, and
+                // with it every row: Music's Songs drew its whole window
+                // again each frame once 260 rows down (R813).
+                h.u32(7);
                 h.u32(u32::from(left));
-                h.rect(at(r));
+                // (an overlay's key has no bounds in it: the cut told)
+                if clip.is_some() {
+                    h.u32(u32::from(cut));
+                }
+                let whole = Rect {
+                    y: r.y.wrapping_sub(cut),
+                    h: r.h.saturating_add(cut),
+                    ..r
+                };
+                h.rect(at(whole));
                 h.addr(art);
             }
             // Folded into the commands after it by `cmds_clipped`.

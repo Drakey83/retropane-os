@@ -68,6 +68,7 @@ fn ctx_with(ms: u32, pics: Option<&'static Pics<'static>>) -> Ctx<'static> {
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim: None,
         ms,
+        levels: None,
     }
 }
 

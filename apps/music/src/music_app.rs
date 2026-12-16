@@ -1250,7 +1250,14 @@ impl<H: Host> View<'_, H> {
         // the search (R763: today's players find a song by typing; Windows
         // Mobile had only its lists): its field, then the songs whose title,
         // artist, album or genre holds what is typed
-        let field = Rect::new(MARGIN, y0, WIDE, 44);
+        // clear of the letters down the side, gone while a search is on
+        // (R813: its right end ran under them)
+        let w = if self.m.query_n == 0 {
+            WIDE - RAIL_W - 4
+        } else {
+            WIDE
+        };
+        let field = Rect::new(MARGIN, y0, w, 44);
         let qcopy = self.m.query;
         let q = &qcopy[..self.m.query_n];
         let mut shown = [0u8; 64];
@@ -1467,10 +1474,11 @@ impl<H: Host> View<'_, H> {
         let r = Rect::new(W - MARGIN - RAIL_W, VIEW.y, RAIL_W, VIEW.h);
         kit::panel(f, cx, r);
         let step = (r.h - 8) / letters.len() as u16;
+        let filed = self.letters_filed();
         for (k, &c) in letters.iter().enumerate() {
             let cell = Rect::new(r.x, r.y + 4 + k as u16 * step, r.w, step);
             self.m.rail.add(cell, Target::Letter(c));
-            let has = self.letter_has(c);
+            let has = filed >> rail_bit(c) & 1 != 0;
             kit::centred(
                 f,
                 cell,
@@ -1482,10 +1490,19 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    fn letter_has(&self, c: u8) -> bool {
-        self.m.lib.by_title[..usize::from(self.m.lib.n)]
-            .iter()
-            .any(|&s| Library::letter(self.m.lib.songs[usize::from(s)].title.get()) == c)
+    /// The letters some song is filed under, a bit each ([`rail_bit`]), in
+    /// one pass of the list in its order:
+    /// asking every song about every letter was 27 passes of the library
+    /// on each of a drag's frames (R813).
+    fn letters_filed(&self) -> u32 {
+        let mut m = 0;
+        for &s in &self.m.lib.by_title[..usize::from(self.m.lib.n)] {
+            m |= 1
+                << rail_bit(Library::letter(
+                    self.m.lib.songs[usize::from(s)].title.get(),
+                ));
+        }
+        m
     }
 
     /// Albums: every album a sleeve on the wall, three across: its
@@ -2042,7 +2059,10 @@ impl<H: Host> View<'_, H> {
             // the letter of the row in view's top, then the one beside it
             let off = self.s.list.offset().max(0) as u16;
             let letters = b"#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            let have: [bool; 27] = core::array::from_fn(|k| self.letter_has(letters[k]));
+            let have: [bool; 27] = {
+                let filed = self.letters_filed();
+                core::array::from_fn(|k| filed >> rail_bit(letters[k]) & 1 != 0)
+            };
             let here = letters
                 .iter()
                 .enumerate()
@@ -2065,6 +2085,11 @@ impl<H: Host> View<'_, H> {
         }
         false
     }
+}
+
+/// A letter's place among the rail's bits: '#' 0, A to Z 1 to 26.
+const fn rail_bit(c: u8) -> u32 {
+    if c == b'#' { 0 } else { (c & 31) as u32 }
 }
 
 fn plural(n: u8, one: &'static [u8], many: &'static [u8]) -> &'static [u8] {
@@ -2971,6 +2996,27 @@ const GENRES: [&[u8]; 148] = [
     b"Synthpop",
 ];
 
+/// The transport's orb `k` (0 back, 1 play or pause, 2 next) on the deck
+/// at `card`.
+fn orb_at(card: Rect, k: u8) -> Rect {
+    let mid = card.x + card.w / 2;
+    let cy = card.y + super::DOCK_Y + BAR_H / 2;
+    let (x, side) = match k {
+        0 => (mid - 31 - 18 - 40, 40),
+        1 => (mid - 32, 64),
+        _ => (mid + 31 + 18, 40),
+    };
+    Rect::new(x, cy - side / 2, side, side)
+}
+
+/// Where Now Playing's Play key is on the screen, the page at its top (the
+/// PC's motion replay taps it).
+#[must_use]
+pub fn play_key() -> Rect {
+    let r = orb_at(Rect::new(MARGIN, 0, WIDE, DECK), 1);
+    Rect::new(r.x, r.y + super::NOW_VIEW.y, r.w, r.h)
+}
+
 /// Now Playing's volume slider's groove (R764), its row at the page's top.
 fn volume_groove(row: Rect) -> Rect {
     Rect::new(row.x + 112, row.y + row.h / 2 - 2, row.w - 112 - 64, 4)
@@ -2984,8 +3030,8 @@ pub fn volume_at(x: u16) -> u8 {
 }
 
 impl<H: Host> View<'_, H> {
-    /// The music's volume set (R764): shown at once, told to the player,
-    /// kept in the store at the next frame.
+    /// The music's volume set (R764): shown at once and told to the player.
+    /// The OS keeps it (R807).
     pub fn set_volume(&mut self, v: u8) {
         self.m.set_volume(v);
     }
@@ -3040,24 +3086,6 @@ impl<H: Host> View<'_, H> {
             .filter(|_| n < self.m.lib.n)?;
         (s.secs == len && len > 0 && secs + 5 < u32::from(len))
             .then(|| (n, (secs * 1000 / u32::from(len)) as u16))
-    }
-
-    /// The volume read from the store once, and kept when it changed (the
-    /// apps' settings file, `rp_app::menu`: "Music volume").
-    pub fn keep_volume(&mut self, cx: &Ctx) {
-        if !self.m.vol_read {
-            self.m.vol_read = true;
-            let mut v = [u8::MAX];
-            if rp_app::menu::load(cx, b"Music volume", &mut v) && v[0] <= 100 {
-                self.m.vol_kept = Some(v[0]);
-            }
-        }
-        if self.m.vol_dirty
-            && !self.m.voluming
-            && let Some(v) = self.m.volume
-        {
-            self.m.vol_dirty = !rp_app::menu::save(cx, b"Music volume", &[v]);
-        }
     }
 
     /// Now Playing's volume (R764: the owner, kit os-0028, "there is no
@@ -3330,6 +3358,9 @@ pub struct Music {
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
+    /// The deck's motion has been brought to this ms ([`crate::media`]);
+    /// `None` at rest.
+    pub moved_at: Option<u32>,
     /// The playing song's words, its cover decoded, the online search
     /// for one, and a found cover's bytes waiting for the card (R749).
     pub song: Song,
@@ -3397,13 +3428,6 @@ pub struct Music {
     /// dragging its slider.
     pub volume: Option<u8>,
     pub voluming: bool,
-    /// The volume kept in the store (R764: across restarts): read at the
-    /// first frame, told to the player once if it differs from the
-    /// player's (a restart's default); a change waits for the next frame to
-    /// be kept.
-    pub vol_kept: Option<u8>,
-    pub vol_read: bool,
-    pub vol_dirty: bool,
     /// R763: a song row held (tap-and-hold, Windows Mobile's way to a
     /// row's menu): when the pen went down; and the row the menu acts on.
     pub held_at: Option<u32>,
@@ -3483,6 +3507,7 @@ impl Music {
             playing: None,
             asked_player: false,
             state_at: 0,
+            moved_at: None,
             song: Song::none(None),
             cover: Thumb::No,
             art: [Thumb::No; ART.len()],
@@ -3517,9 +3542,6 @@ impl Music {
             seeking: false,
             volume: None,
             voluming: false,
-            vol_kept: None,
-            vol_read: false,
-            vol_dirty: false,
             held_at: None,
             mtarget: None,
             held_open: false,
@@ -3878,19 +3900,13 @@ impl<H: Host> View<'_, H> {
             }
         }
         self.mode_keys(f, cx, bar.y + 10, (bar.x + 14, 92, 36));
-        let mid = card.x + card.w / 2;
-        let cy = bar.y + bar.h / 2;
         let go = if playing.is_some_and(|p| !p.held) {
             7
         } else {
             6
         };
-        for (k, orb, side, ox) in [
-            (0u8, 8usize, 40u16, mid - 31 - 18 - 40),
-            (1, go, 64, mid - 32),
-            (2, 9, 40, mid + 31 + 18),
-        ] {
-            let r = Rect::new(ox, cy - side / 2, side, side);
+        for (k, orb) in [(0u8, 8usize), (1, go), (2, 9)] {
+            let r = orb_at(card, k);
             let h = H::of(Target::Player(k));
             self.s.spot_at(r, h);
             if self.s.state(h) != KeyState::Rest
@@ -4117,15 +4133,13 @@ impl Music {
         }
     }
 
-    /// The music's volume set (R764): shown at once, told to the player,
-    /// kept in the store at the next frame.
+    /// The music's volume set (R764): shown at once and told to the player.
+    /// The OS keeps it (R807).
     pub fn set_volume(&mut self, v: u8) {
         let v = v.min(100);
         if self.volume != Some(v) {
             self.volume = Some(v);
             self.want = Some(Want::Volume(v));
-            self.vol_dirty = true;
-            self.vol_kept = None;
         }
     }
 

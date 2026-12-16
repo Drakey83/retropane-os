@@ -92,6 +92,7 @@ fn ctx_full(
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim,
         ms,
+        levels: None,
     }
 }
 
@@ -750,43 +751,34 @@ fn the_music_program_s_menu_stops_and_its_settings_act() {
     assert!(t.contains(&b"-0:57".to_vec()), "the time left: {t:?}");
 }
 
-/// R764: the volume is kept across a restart: set once, a fresh Music
-/// program (the player back at its default) tells the player the kept one.
+/// R807 (the owner, kit os-0038: "changing screens and navigating around
+/// the os seemed to randomly change the volume slider"): Music kept a level
+/// of its own and set it as it opened, over the one the title bar had set.
+/// Opening it changes nothing, whatever an older one left in the store.
 #[test]
-fn the_volume_is_kept_across_a_restart() {
+fn opening_music_never_changes_the_volume() {
     use rp_pim::store::Store;
     let mem = vec![0u8; rp_pim::store::MEMORY].leak();
     let mut s = Store::new(mem);
     s.load_start(None);
     let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
     let cx = ctx_full(0, None, Some(pim));
-    let mut p = music_program(&cx, 0);
-    p.view().set_volume(64);
-    let _ = p.card_ask();
-    p.net_answer(true, b"P 0 3 10\nV 64\n", &cx);
-    draw_in(&mut p, &cx);
-    // the restart: a new program, the player at its default 22
+    assert!(rp_app::menu::save(&cx, b"Music volume", &[43]));
     let mut q = Box::new(MusicApp::new(System::DEFAULT));
     q.lib.m.art = [Thumb::Failed; super::ART.len()];
     draw_in(&mut q, &cx);
-    let mut told = false;
     for _ in 0..10 {
         let Some(a) = q.card_ask() else { break };
-        if a.arg.get() == b"volume 64" {
-            told = true;
-            q.net_answer(true, b"P 0 3 10\nV 64\n", &cx);
-            continue;
-        }
+        assert!(!a.arg.get().starts_with(b"volume"), "{:?}", a.arg.get());
         match a.what {
-            b"CARDPLAY" => q.net_answer(true, b"P 0 3 10\nV 22\n", &cx),
+            b"CARDPLAY" => q.net_answer(true, b"P 0 3 10\nV 5\n", &cx),
             b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n", &cx),
             b"CARDLIB" => q.net_answer(true, &library(4), &cx),
             _ => q.net_answer(false, b"", &cx),
         };
         draw_in(&mut q, &cx);
     }
-    assert!(told, "the kept volume was told to the player");
-    assert_eq!(q.lib.m.volume, Some(64));
+    assert_eq!(q.lib.m.volume, Some(5), "the level as it is");
 }
 
 /// R763: a song row held half a second opens its menu: Play next and Add

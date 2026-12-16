@@ -865,6 +865,11 @@ const fn bucket(mask: u64) -> usize {
 /// The learned pace's range, x 256: a render a sixteenth to four times
 /// [`predict_us`]'s time (the hang deadline stays on the prediction).
 const PACE_MIN: u32 = 16;
+/// The pace a renderer starts with: the X51v's own (a list's first render of
+/// a drag waited 33.2 ms for [`predict_us`]'s time at Windows Mobile's clock
+/// where it took 14.3, today-0103). Too early a first look costs a few
+/// status reads, too late a whole frame.
+const PACE_START: u32 = 96;
 const PACE_MAX: u32 = 1024;
 /// The shortest step between status reads, us.
 const PACE_STEP_MIN: u32 = 8;
@@ -1729,7 +1734,7 @@ impl Renderer {
             staged: None,
             mem_words: 0,
             resets: 0,
-            pace: 256,
+            pace: PACE_START,
             clock_policy: ClockPolicy::KeepAll,
             irq: false,
             irq_stale: false,
@@ -1800,7 +1805,11 @@ impl Renderer {
         (self.regions_full, self.spill, self.spills) = (None, None, 0);
         self.arena = ARENA_AT;
         (self.pending, self.staged) = (None, None);
-        (self.mem_words, self.resets, self.pace) = (0, 0, 256);
+        (self.mem_words, self.resets) = (0, 0);
+        // (the pace learned is the core's, not the scene's: kept. Forgotten
+        // here, each drag's first renders were seen done at 33, 26, 23, 20,
+        // 18, 16 ms, the render 14 all along, and the scan's plan learned
+        // those times too: today-0103)
         self.clock_policy = ClockPolicy::KeepAll;
         (self.irq, self.irq_stale) = (false, false);
         self.tile_order = TileOrder::Rows;
@@ -2132,6 +2141,12 @@ impl Renderer {
     pub fn invalidate(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let r = TileRect::of_pixels(x, y, x + w, y + h, self.cols, self.rows);
         self.dirty.add_rect(r, self.cols);
+    }
+
+    /// Marks `tiles` (numbered in this target's own grid) to be rendered
+    /// again.
+    pub fn invalidate_tiles(&mut self, tiles: &Tiles) {
+        self.dirty.add_all(tiles);
     }
 
     /// Tile selection (R414, `docs/design/list-3d-compose.md`): with

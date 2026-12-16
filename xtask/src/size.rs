@@ -106,7 +106,10 @@ pub const BUDGETS: &[Budget] = &[
         // 106 -> 107 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 109,268 B measured.
-        max_load: 107 * 1024,
+        // 107 -> 109 KiB on 2026-12-15 (test image, R813): the 1 KiB table
+        // that blends a list's see-through pixels without a divide
+        // (rp_gfx::layer), and fill_over's runs; 110,988 B measured.
+        max_load: 109 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -2761,7 +2764,27 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
             "    {}: {} B loaded (budget {}), {} B zeroed RAM (budget {})",
             b.image, s.load, b.max_load, s.zero, b.max_zero
         );
-        if s.load > b.max_load || s.zero > b.max_zero {
+        // the sound test's own build keeps the records `check_variant`
+        // allows it in the emulator (1 KiB); never the OS's own budget
+        let record = if b.image == "rp-today" && std::env::var_os("RP_TODAY_SOUND_TEST").is_some() {
+            1024
+        } else {
+            0
+        };
+        // and its own steps (2026-12-16, Claude's call under the owner's
+        // delegation 2026-11-30: 2,365,628 B where the OS itself is
+        // 2,359,100, the OS's budget unchanged)
+        let steps = if record != 0 { 8 * 1024 } else { 0 };
+        // a replay's own build carries the recorded strokes it plays
+        // (19,760 B for the motion replay of 2026-12-15) and its checks'
+        // timers; the OS without them is held to its own budget, which the
+        // strokes had been eating
+        let strokes = if b.image == "rp-today" && std::env::var_os("RP_TODAY_REPLAY").is_some() {
+            32 * 1024
+        } else {
+            0
+        };
+        if s.load > b.max_load + strokes + steps || s.zero > b.max_zero + record {
             over.push(b.image);
         }
         // An image loaded where the loader puts every image must end, zeroed

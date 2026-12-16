@@ -233,7 +233,7 @@ fn card(root: &Path, sd: &Path, more: &[(&str, Vec<u8>)]) -> Result<&'static str
 
 /// The Wireless app as the OS shows it, played beside the emulator (as
 /// [`Model`] is Settings): where each target is drawn.
-struct Radio {
+pub(super) struct Radio {
     app: Box<rp_app_wireless::Wireless>,
     cx: rp_app::Ctx<'static>,
 }
@@ -272,7 +272,19 @@ impl Radio {
     }
 
     /// `h`'s tap, played on the model too.
-    fn tap(&mut self, h: rp_app_wireless::Hit) -> Result<[Input; 2], String> {
+    fn tap(&mut self, h: rp_app_wireless::Hit) -> Result<Vec<Input>, String> {
+        // Below the fold or under the more-below key: the D-pad down until
+        // it shows, as a user would, the same keys to the emulator.
+        let mut ins = Vec::new();
+        for _ in 0..40 {
+            if self.app.spot(h).is_some_and(|r| r.h >= 24) {
+                break;
+            }
+            self.app
+                .event(rp_app::Event::Key(rp_app::Key::Down), &self.cx);
+            self.draw();
+            ins.push(Input::Key(Key::Down));
+        }
         let r = self
             .app
             .spot(h)
@@ -281,7 +293,8 @@ impl Radio {
         self.app.event(rp_app::Event::PenDown { x, y }, &self.cx);
         self.app.event(rp_app::Event::PenUp { x, y }, &self.cx);
         self.draw();
-        Ok(tap(r))
+        ins.extend(tap(r));
+        Ok(ins)
     }
 }
 
@@ -307,8 +320,11 @@ fn found_in(log: &str) -> Vec<(u8, rp_app::radio::Kind, String)> {
             _ => K::Other,
         };
         let name = name.trim_matches('"').to_string();
-        out.retain(|d| d.0 != id);
-        out.push((id, kind, name));
+        // (a name come later keeps its row's place, as the app does)
+        match out.iter_mut().find(|d| d.0 == id) {
+            Some(d) => (d.1, d.2) = (kind, name),
+            None => out.push((id, kind, name)),
+        }
     }
     out
 }
@@ -579,7 +595,7 @@ pub(super) fn pair_and_chime(
     qmp: &mut crate::screen::Qmp,
     seen: &std::cell::RefCell<String>,
     settings: rp_draw::Rect,
-) -> Result<(), String> {
+) -> Result<Radio, String> {
     hands.play(qmp, &tap(rp_shell::START))?;
     hands.play(qmp, &tap(settings))?;
     let line = "program: Settings read in";
@@ -682,12 +698,104 @@ pub(super) fn pair_and_chime(
     let i = (0..rp_app_wireless::DEVS as u8)
         .find(|&i| w.app.dev(i).is_some_and(|d| d.connected))
         .ok_or("btsound: the model has no connected headset")?;
+    // its row opened: TEST is one of the keys under it
+    hands.play(qmp, &w.tap(rp_app_wireless::Hit::Dev(i))?)?;
+    at_rest(hands, "btsound-opened")?;
     hands.play(qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
     *seen.borrow_mut() = until(hands, 60, "the test chime", &|l| {
         l.contains("bluetooth: the chime sent to the headset")
             || l.contains("bluetooth: no headset streaming")
     })?;
     at_rest(hands, "btsound-tested")?;
+    Ok(w)
+}
+
+/// R804, the owner's evening with os-0038 ("its still VERY hard to unpair",
+/// "Now i cant even find A50 to reconnect"): the headset just paired and
+/// played to, DISCONNECTed, CONNECTed, forgotten while connected, found by
+/// the app's own look right after, and paired again to its stream.
+fn forget_and_pair_again(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    seen: &std::cell::RefCell<String>,
+    mut w: Radio,
+) -> Result<(), String> {
+    use rp_app_wireless::Hit as W;
+    let count = |l: &str, what: &str| l.matches(what).count();
+    let row = (0..rp_app_wireless::DEVS as u8)
+        .find(|&i| w.app.dev(i).is_some_and(|d| d.connected))
+        .ok_or("btsound: the model lost its headset")?;
+    let d = *w.app.dev(row).ok_or("btsound: no row")?;
+    let note = |id, paired, connected| rp_app::radio::Note::Found {
+        id,
+        name: d.name,
+        len: d.len,
+        kind: rp_app::radio::Kind::Headset,
+        paired,
+        connected,
+    };
+    // let go, and called again
+    let streams = count(&seen.borrow(), "bluetooth: Streaming(");
+    hands.play(qmp, &w.tap(W::DevLink(row))?)?;
+    *seen.borrow_mut() = until(hands, 60, "the headset let go", &|l| {
+        l.contains("bluetooth: disconnect 0x80: let go true") && l.contains("bluetooth: SinkOver(")
+    })?;
+    w.note(note(0x80, true, false));
+    at_rest(hands, "btsound-let-go")?;
+    hands.play(qmp, &w.tap(W::DevLink(row))?)?;
+    *seen.borrow_mut() = until(hands, 120, "the headset called again", &|l| {
+        count(l, "bluetooth: Streaming(") > streams
+    })?;
+    w.note(note(0x80, true, true));
+    at_rest(hands, "btsound-again")?;
+    // forgotten while connected: FORGET twice, its row still open
+    for h in [W::DevForget(row), W::DevForget(row)] {
+        hands.play(qmp, &w.tap(h)?)?;
+        at_rest(hands, "btsound-forget")?;
+    }
+    let looks = count(&seen.borrow(), "bluetooth: asked Search");
+    *seen.borrow_mut() = until(hands, 60, "the bond forgotten", &|l| {
+        l.contains("bluetooth: a bond forgotten (let go first), the store sealed on the card again")
+    })?;
+    w.note(rp_app::radio::Note::Forgot);
+    // the app's own look right after finds it
+    *seen.borrow_mut() = until(hands, 120, "the headset found again", &|l| {
+        count(l, "bluetooth: asked Search") > looks
+            && l.rfind("bluetooth: SearchDone") > l.rfind("bluetooth: a bond forgotten")
+    })?;
+    let log = seen.borrow().clone();
+    let after = &log[log.rfind("bluetooth: a bond forgotten").unwrap_or(0)..];
+    for (id, kind, name) in found_in(after) {
+        let mut n = [0u8; 32];
+        let len = name.len().min(32);
+        n[..len].copy_from_slice(&name.as_bytes()[..len]);
+        w.note(rp_app::radio::Note::Found {
+            id,
+            name: n,
+            len: len as u8,
+            kind,
+            paired: false,
+            connected: false,
+        });
+    }
+    w.note(rp_app::radio::Note::SearchDone);
+    let row = (0..rp_app_wireless::DEVS as u8)
+        .find(|&i| {
+            w.app.dev(i).is_some_and(|d| {
+                d.kind == rp_app_wireless::Kind::Headset && !d.paired && !d.name().is_empty()
+            })
+        })
+        .ok_or_else(|| format!("btsound: forgotten, never found again by name:\n{after}"))?;
+    at_rest(hands, "btsound-found-again")?;
+    let streams = count(&log, "bluetooth: Streaming(");
+    hands.play(qmp, &w.tap(W::Dev(row))?)?;
+    *seen.borrow_mut() = until(hands, 180, "the stream after pairing again", &|l| {
+        count(l, "bluetooth: Streaming(") > streams || count(l, "bluetooth: PairFailed") > 0
+    })?;
+    if count(&seen.borrow(), "bluetooth: Streaming(") <= streams {
+        return Err("btsound: paired again, no stream".into());
+    }
+    at_rest(hands, "btsound-paired-again")?;
     Ok(())
 }
 
@@ -725,7 +833,8 @@ pub fn btsound(root: &Path) -> Result<(), String> {
     let run = || -> Result<(), String> {
         at_rest(&hands, "btsound-today")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
-        pair_and_chime(&hands, &mut qmp, &seen, today_settings())?;
+        let w = pair_and_chime(&hands, &mut qmp, &seen, today_settings())?;
+        forget_and_pair_again(&hands, &mut qmp, &seen, w)?;
         Ok(())
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);

@@ -144,6 +144,8 @@ pub enum Kind {
     Keyboard,
     /// A mouse (HID).
     Mouse,
+    /// A game controller (HID).
+    Controller,
     /// Headphones or a headset (A2DP, HFP/HSP, AVRCP).
     Headset,
     /// Something this X51v has no profile for.
@@ -202,6 +204,16 @@ pub const NO_ID: u8 = 0xFF;
 /// The key on a device's own rows under it (CONNECT, DISCONNECT, TEST,
 /// FORGET): one width, room for DISCONNECT's word.
 const SUB_KEY: u16 = 132;
+
+/// The room a paired row's arrow takes.
+const ARROW: u16 = 28;
+
+/// Whether the paired `d` has a CONNECT or DISCONNECT: a headset either, a
+/// connected keyboard, mouse or controller only the second (R804: kit
+/// os-0038's controller could not be let go of).
+fn linkable(d: &Dev) -> bool {
+    d.id != NO_ID && (d.kind == Kind::Headset || d.connected)
+}
 
 /// One of a device's own rows under it: its words indented as the others,
 /// its key at the right (the owner's photo: these rows each looked
@@ -647,6 +659,8 @@ pub struct Wireless {
     dev_open: Option<u8>,
     /// The open device whose FORGET was tapped: asked once more (R757).
     forget_ask: Option<u8>,
+    /// The device the OS was asked to forget.
+    forgetting: Option<u8>,
     /// The last pairing that failed on its row, and why (R757).
     failed: Option<(u8, pair::Why)>,
     /// The privacy word shown under a pairing once already.
@@ -790,6 +804,7 @@ fn kind_word(k: Kind) -> &'static [u8] {
     match k {
         Kind::Keyboard => b"Keyboard",
         Kind::Mouse => b"Mouse",
+        Kind::Controller => b"Controller",
         Kind::Headset => b"Audio",
         Kind::Other => b"Device",
     }
@@ -895,6 +910,7 @@ impl Wireless {
             open: None,
             dev_open: None,
             forget_ask: None,
+            forgetting: None,
             failed: None,
             notice_shown: false,
             list: List::new(),
@@ -982,7 +998,11 @@ impl Wireless {
     /// it, as Settings' `spot`).
     #[must_use]
     pub fn spot(&self, h: Hit) -> Option<Rect> {
-        self.hits.find(h)
+        // (a row under the more-below key isn't shown: a tap there moves
+        // the list on)
+        self.hits
+            .find(h)
+            .filter(|r| self.nav.find(h).is_none() || !self.list.under(r.y + r.h / 2))
     }
 
     /// The device kept at place `i`, if any (the emulator's walk finds the
@@ -2252,7 +2272,7 @@ impl Wireless {
                     continue;
                 };
                 let ry = y + 4 + i32::from(row) * i32::from(kit::ROW);
-                let link = d.kind == Kind::Headset && d.id != NO_ID;
+                let link = linkable(&d);
                 let open = self.open_rows(i) > 0;
                 // the row's key is the stylus's shortcut while it is
                 // closed; open, its own rows carry every key (the D-pad
@@ -2275,7 +2295,11 @@ impl Wireless {
                     };
                     let comma: &[u8] = if bat.is_empty() { b"" } else { b", " };
                     let n = join(&mut s, &[kind_word(d.kind), b": ", state, comma, bat]);
-                    let wide = if key { r.w - SUB_KEY - 16 } else { r.w };
+                    // the arrow: there are keys under this row, FORGET
+                    // among them (R804, os-0038: "its still VERY hard to
+                    // unpair": nothing on the row had said so)
+                    let wide = r.w - ARROW - if key { SUB_KEY + 16 } else { 8 };
+                    kit::arrow(f, r.x + wide + ARROW / 2, r.y + 23, !open, DIM);
                     kit::row_words(
                         f,
                         cx,
@@ -2311,15 +2335,19 @@ impl Wireless {
                 if link {
                     let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
                     if let Some(r) = card.and_then(|c| c.row(row)) {
-                        let (note, word): (&[u8], &[u8]) = if d.connected {
-                            (b"Disconnect: sound back to the X51v", b"DISCONNECT")
+                        let (note, word): (&[u8], &[u8]) = if d.kind != Kind::Headset {
+                            (b"Disconnect: it stays paired", b"DISCONNECT")
+                        } else if d.connected {
+                            (b"Sound back to the X51v", b"DISCONNECT")
                         } else {
-                            (b"Connect: the OS's sound plays here", b"CONNECT")
+                            (b"The OS's sound plays here", b"CONNECT")
                         };
                         sub_key(f, cx, r, note, word);
                     }
                     self.target(Hit::DevLink(i), full, ky);
                     row += 1;
+                }
+                if link && d.kind == Kind::Headset {
                     let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
                     if let Some(r) = card.and_then(|c| c.row(row)) {
                         let note: &[u8] = if d.connected {
@@ -2448,7 +2476,7 @@ impl Wireless {
             let (title, note, key): (&[u8], &[u8], &[u8]) = if self.searching {
                 (
                     b"Looking for devices",
-                    b"Set yours to pair: it shows up here",
+                    b"Turn on pairing on your device",
                     b"STOP",
                 )
             } else {
@@ -2509,7 +2537,8 @@ impl Wireless {
     fn open_rows(&self, i: u8) -> u16 {
         match self.devs[usize::from(i)] {
             Some(d) if d.paired && self.dev_open == Some(i) => {
-                1 + 2 * u16::from(d.kind == Kind::Headset && d.id != NO_ID)
+                1 + u16::from(linkable(&d))
+                    + u16::from(linkable(&d) && d.kind == Kind::Headset)
                     + u16::from(self.forget_ask == Some(i))
             }
             _ => 0,
@@ -2772,13 +2801,13 @@ impl Wireless {
                 }
                 None => {}
             },
-            // a paired headset: connected for the OS's sound, or let go
-            // (keyboards and controllers connect by themselves)
+            // a paired headset: connected for the OS's sound, or let go; a
+            // keyboard or controller only let go (it calls in by itself)
             Hit::DevLink(i) => match self.devs[usize::from(i)] {
                 // one on its way: a second tap waits for it (R725: kit
                 // os-0020's repeated taps each failed and said "paired")
                 Some(d) if self.connecting == Some(d.id) && !d.connected => {}
-                Some(d) if d.paired && d.kind == Kind::Headset && d.id != NO_ID => {
+                Some(d) if d.paired && linkable(&d) => {
                     if d.connected {
                         self.ask(radio::Ask::Disconnect(d.id));
                     } else {
@@ -2795,6 +2824,7 @@ impl Wireless {
                 self.forget_ask = None;
                 if let Some(d) = self.devs[usize::from(i)].filter(|d| d.paired && d.id != NO_ID) {
                     self.dev_open = None;
+                    self.forgetting = Some(d.id);
                     self.ask(radio::Ask::Forget(d.id));
                 }
             }
@@ -3356,7 +3386,7 @@ impl Wireless {
             // a headset or mouse found in pairing mode pairs at once: its
             // PINs are the common fixed ones, nothing for the owner to do
             // (R725; the notice stays on screen as it tries them)
-            if matches!(d.kind, Kind::Headset | Kind::Mouse) {
+            if matches!(d.kind, Kind::Headset | Kind::Mouse | Kind::Controller) {
                 self.pair_key(PairKey::Continue);
             }
             // nothing to pair it for: said on its row at once
@@ -3527,6 +3557,12 @@ impl Wireless {
         self.ask(radio::Ask::Search);
     }
 
+    /// Paired device `i`'s keys open under its row (previews).
+    #[cfg(not(target_os = "none"))]
+    pub fn open_dev(&mut self, i: u8) {
+        self.dev_open = Some(i);
+    }
+
     /// A question for the radios, queued for the shell.
     fn ask(&mut self, a: radio::Ask) {
         if let Some(s) = self.asks.iter_mut().find(|s| s.is_none()) {
@@ -3579,7 +3615,8 @@ impl Wireless {
             } => {
                 let kind = match kind {
                     radio::Kind::Keyboard => Kind::Keyboard,
-                    radio::Kind::Mouse | radio::Kind::Controller => Kind::Mouse,
+                    radio::Kind::Mouse => Kind::Mouse,
+                    radio::Kind::Controller => Kind::Controller,
                     radio::Kind::Headset => Kind::Headset,
                     radio::Kind::Other => Kind::Other,
                 };
@@ -3635,12 +3672,25 @@ impl Wireless {
             // a device forgotten: the paired rows go; the ones left come
             // again, numbered afresh
             radio::Note::Forgot => {
+                // forgotten to be paired afresh, mostly: looked for at once,
+                // so its PAIR is there (R804), unless something else is
+                // connected (a search takes the radio off its sound)
+                let gone = self.forgetting.take();
+                let busy = self
+                    .devs
+                    .iter()
+                    .flatten()
+                    .any(|d| d.connected && Some(d.id) != gone);
+                self.connecting = None;
                 for s in &mut self.devs {
                     if s.is_some_and(|d| d.paired && d.id != NO_ID) {
                         *s = None;
                     }
                 }
                 self.dev_open = None;
+                if gone.is_some() && self.bt && !busy && !self.searching {
+                    self.search();
+                }
             }
             radio::Note::Random(b) => self.random(b),
             radio::Note::Paired => self.pair_result(PairResult::Paired),

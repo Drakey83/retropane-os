@@ -277,6 +277,7 @@ impl Shell {
     pub fn pim_loaded(&mut self) {
         self.apps.planned = None;
         self.reminders_tick();
+        self.volume_loaded();
     }
 
     /// The year (the shell's [`super::Time`] has none). Without it the year

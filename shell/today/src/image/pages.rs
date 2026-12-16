@@ -1841,7 +1841,12 @@ pub(super) fn plane_pass(
         // ahead for 911 ms of CPU as TEST was pressed, the chime
         // cut up). Each waits for the chime's end, a second at most.
         let hs_due = sound::bt(|bt| bt.is_some_and(|b| b.hs.is_some()));
+        // (A list on the screen has its rows drawn first, R813: its frame
+        // is in `frame`, which every job here writes over. Home's pages
+        // ahead before one drag and Today before the next had left Music's
+        // rows never drawn, its drags at 26-28 fps, today-0099.)
         if ls.pages_check
+            && !ls.rows_cold
             && !hs_due
             && commit.is_none()
             && now_ms.saturating_sub(ls.input_ms) >= HANDS_OFF_MS
@@ -2026,6 +2031,7 @@ pub(super) fn plane_pass(
         }
         let ahead_key = (now_ms / 60_000, shell.light());
         if ls.ahead_for != Some(ahead_key)
+            && !ls.rows_cold
             && !sound::bt(|bt| bt.is_some_and(|b| b.hs.is_some()))
             && now_ms.saturating_sub(ls.away_quiet_since) >= 1000
             && commit.is_none()

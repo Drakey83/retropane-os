@@ -294,6 +294,51 @@ pub(super) fn window_pass(
     }
 }
 
+/// A list refused for room ([`rp_graphics::compose::Why::room`]) has
+/// Today's pages lend their pictures (R559): `true` if any did, so the list
+/// is worth asking for again.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn list_room(
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    pc: Option<rp_graphics::ClientId>,
+    pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
+    ls: &mut Loop<'static>,
+    now_ms: u64,
+) -> bool {
+    if let Some(st) = gfx.compose_stats()
+        // Any refusal for room (R581: since 8eb8be23 named each room
+        // check, none is `Why::Memory`, and this never ran)
+        && st.why.is_some_and(rp_graphics::compose::Why::room)
+        && st.skipped != ls.list_room_seen
+        && ls.list_rounds < 2
+        && let Some(pc) = pc
+    {
+        ls.list_room_seen = st.skipped;
+        let (free, largest) = gfx.pool_room();
+        while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+        let round: &[usize] = if ls.list_rounds == 0 { &[1] } else { &[0, 2] };
+        ls.list_rounds += 1;
+        for &i in round {
+            if let Some((h, k)) = pages[i].take() {
+                if gfx.free_picture(pc, h).is_ok() {
+                    ls.pages_lent |= 1 << i;
+                } else {
+                    pages[i] = Some((h, k));
+                }
+            }
+        }
+        ls.pages_check |= ls.pages_lent != 0;
+        let _ = writeln!(
+            RunLog,
+            "list: refused for room at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {:#05b} (Hourly 0b010)",
+            ls.pages_lent
+        );
+        return ls.pages_lent != 0;
+    }
+    false
+}
+
 /// The frame: drawn when the shell or the carousel wants one and the
 /// engine is free, timed, its commit and flip handed to the graphics
 /// service.
@@ -314,7 +359,6 @@ pub(super) fn frame_pass(
     pen_down: bool,
     card: &mut Option<(crate::image::Card, u32)>,
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
-    pages_lent: u8,
     burst_cpu: &mut Latency,
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
     pics_missed: u32,
@@ -361,6 +405,24 @@ pub(super) fn frame_pass(
         if !(frame.floor_picture() && shell.backdrop_key() != ls.window_key) {
             ls.rows_ahead += gfx.rows_ahead(frame, &mut ls.gclock);
         }
+    }
+    // R813: the list on the screen, still, has its rows drawn into the ring a
+    // few a pass, so a drag's first frame finds them there (a page that
+    // opened drew them all in one frame, 280-378 ms with the loop held).
+    // (A still list with a picture moving in it, the Music card's record,
+    // is left alone while it moves: those rows change again at once.)
+    if ls.rows_cold
+        && (ls.list_moved || now_ms.wrapping_sub(ls.list_at.1) > 120)
+        && !ls.frame_prepared
+        && commit.is_none()
+        && !ls.revealing
+        && !held
+        && !ring_due
+        && (gfx.busy() || !shell.needs_frame())
+        && !(frame.floor_picture() && shell.backdrop_key() != ls.window_key)
+    {
+        ls.rows_cold = gfx.rows_warm(frame)
+            || shell.screen() == rp_shell::Screen::Program && list_room(gfx, pc, pages, ls, now_ms);
     }
     if ls.frame_prepared
         && !gfx.busy()
@@ -570,6 +632,10 @@ pub(super) fn frame_pass(
                 // into the ring, the 2D frame, the render's start)
                 let t = rt::ticks();
                 let r = gfx.frame_moving(frame, &mut ls.gclock);
+                let at = frame.moving();
+                ls.list_moved = at != ls.list_at.0;
+                ls.list_at = (at, now_ms);
+                ls.rows_cold = at.is_some();
                 let us = rt::ticks().wrapping_sub(t) / 13 * 4;
                 ls.compose_cpu = (
                     ls.compose_cpu.0 + 1,
@@ -682,34 +748,8 @@ pub(super) fn frame_pass(
             rp_shell::Screen::Today | rp_shell::Screen::Weather
         ) {
             ls.list_rounds = 0;
-        } else if shell.screen() == rp_shell::Screen::Program
-            && let Some(st) = gfx.compose_stats()
-            // Any refusal for room (R581: since 8eb8be23 named each
-            // room check, none is `Why::Memory`, and this never ran)
-            && st.why.is_some_and(rp_graphics::compose::Why::room)
-            && st.skipped != ls.list_room_seen
-            && ls.list_rounds < 2
-            && let Some(pc) = pc
-        {
-            ls.list_room_seen = st.skipped;
-            let (free, largest) = gfx.pool_room();
-            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
-            let round: &[usize] = if ls.list_rounds == 0 { &[1] } else { &[0, 2] };
-            ls.list_rounds += 1;
-            for &i in round {
-                if let Some((h, k)) = pages[i].take() {
-                    if gfx.free_picture(pc, h).is_ok() {
-                        ls.pages_lent |= 1 << i;
-                    } else {
-                        pages[i] = Some((h, k));
-                    }
-                }
-            }
-            ls.pages_check |= ls.pages_lent != 0;
-            let _ = writeln!(
-                RunLog,
-                "list: refused for room at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
-            );
+        } else if shell.screen() == rp_shell::Screen::Program {
+            list_room(gfx, pc, pages, ls, now_ms);
         }
         // A frame refused draws nothing, yet the shell keeps its list
         // as drawn (the base the next frame's changes, a return to
@@ -912,6 +952,9 @@ pub(super) fn frame_pass(
                 ls.burst_idle = 0;
                 ls.burst_cost = cost::now();
                 (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
+                // (after this first frame's own rows)
+                ls.burst_spent = gfx.compose_stats().map_or([0; 7], |t| t.spent);
+                ls.burst_list = gfx.compose_stats().map_or([0; 2], |t| [t.rows, t.frames]);
                 Some((now_ms, now_ms))
             }
         };
@@ -919,7 +962,9 @@ pub(super) fn frame_pass(
         if !sky_only {
             ls.burst_ticks = t0;
             burst_cpu.add(us);
-            ls.burst_down += u32::from(pen_down);
+            // (a list still going after a flick is the finger's too: counted
+            // apart, Music's drags had read as repaints, today-0099)
+            ls.burst_down += u32::from(pen_down || ls.list_moved);
             ls.burst_kind |= if pen_down { BURST_FINGER } else { 0 }
                 | if shell.opening_app() || shell.closing_app() {
                     BURST_OPENING
@@ -1084,6 +1129,7 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
 
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
+    gfx: &rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
     now_ms: u64,
     showing: &mut Option<u32>,
     burst_cpu: &mut Latency,
@@ -1149,15 +1195,34 @@ pub(super) fn burst_log(
                 bg_px: ls.burst_bg_px as u64,
                 rows: ls.burst_rows as u64,
                 reused: ls.burst_reused as u64,
+                list: gfx.compose_stats().map_or([0; 2], |t| {
+                    [
+                        t.rows.wrapping_sub(ls.burst_list[0]),
+                        t.frames.wrapping_sub(ls.burst_list[1]),
+                    ]
+                }),
                 idle: ls.burst_idle as u64,
             });
+            // R813: where the list rows' CPU time went
+            if REPLAY_REALTIME && let Some(t) = gfx.compose_stats() {
+                let mut us = t.spent;
+                for (u, b) in us.iter_mut().zip(ls.burst_spent) {
+                    *u = u.wrapping_sub(b) / 13 * 4;
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}",
+                    us[0], us[1], us[2], us[3], us[4], t.backs, us[5], us[6], t.cold, t.warm_end
+                );
+            }
             if (kind == "finger" || long_repaint) && REPLAY_REALTIME {
                 // K9: the drag's frames step by step (job@ms since the
                 // first kept: 0 idle, 1 2D, 2 flip, 3 armed, 4 3D, 5 aside,
-                // 6 copy, 7 commit, 8 compose, 9 a frame handed in; 11-17
+                // 6 copy, 7 commit, 8 compose, 9 a frame handed in; 11-18
                 // a stretch over 3 ms of the pass, from the entry's time,
                 // ending at checkpoint 1 the poll, 2 radar, 3 the pages,
-                // 4 the planes, 5 the window, 6 the frame, 7 the log)
+                // 4 the planes, 5 the window, 6 the frame, 7 the log,
+                // 8 the pages' pictures, between 4 and 5)
                 trace_print(ls);
             }
         }

@@ -56,13 +56,47 @@ const fn mix_opaque(src: Argb, dst: Argb, a: u32) -> Argb {
     0xFF00_0000 | rb | g << 8
 }
 
+/// 2^40 / (255 * alpha), rounded up, by alpha (0 and 1 never asked for):
+/// [`over_soft`]'s divide as a multiply, exact for every sum its channels
+/// can reach (tested at every quotient's edges).
+static BY_ALPHA: [u32; 256] = {
+    let mut t = [0; 256];
+    let mut a = 2;
+    while a < 256 {
+        t[a] = (1u64 << 40).div_ceil(255 * a as u64) as u32;
+        a += 1;
+    }
+    t
+};
+
+/// [`over_reference`] for a soft `src` over a soft `dst` (neither alpha 0
+/// or 255), to the bit, without its four divides.
+///
+/// Nearly every pixel of a list on glass is one (the panel's tint over its
+/// glass, a word's edge over both), and the X51v's processor has no divide
+/// instruction: each was a library call, and a list's row cost ~190 cycles
+/// a pixel there where a PC spends 8 (R813, 2026-12-15). Textbook ways are
+/// to divide, or to keep the layer premultiplied and round twice; this
+/// keeps the layer as the 2700G takes it and the same pixels.
+#[inline(never)]
+fn over_soft(src: Argb, dst: Argb) -> Argb {
+    let (sa, da) = (src >> 24, dst >> 24);
+    let wd = da * (255 - sa);
+    let oa = sa + div255(wd);
+    let ws = sa * 255;
+    let half = oa * 255 / 2;
+    let by = BY_ALPHA[(oa & 0xFF) as usize] as u64;
+    let ch = |s: u32| {
+        let n = (src >> s & 0xFF) * ws + (dst >> s & 0xFF) * wd + half;
+        ((n as u64 * by >> 40) as u32).min(255)
+    };
+    oa << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
 /// `src` over `dst`, both straight alpha: the reference the short paths
-/// in [`over`] are tested against, and the path soft edges on glass take.
+/// in [`over`] are tested against.
 /// Alpha is `sa + da * (1 - sa)`; each colour channel is the alpha-weighted
 /// mean of the two, rounded.
-// Out of line: the slow path, and every short path in `over` would
-// otherwise carry a copy (measured: kilobytes in the bench image).
-#[inline(never)]
 #[must_use]
 pub fn over_reference(src: Argb, dst: Argb) -> Argb {
     let (sa, da) = (src >> 24, dst >> 24);
@@ -95,7 +129,7 @@ pub fn over(src: Argb, dst: Argb) -> Argb {
         (0, _) => dst,
         (_, 0) => src,
         (a, 255) => mix_opaque(src, dst, a),
-        _ => over_reference(src, dst),
+        _ => over_soft(src, dst),
     }
 }
 
@@ -378,9 +412,15 @@ impl<'a> Layer<'a> {
     #[inline(never)]
     pub fn fill_over(&mut self, r: Rect, c: Argb) {
         let r = r.intersect(&self.bounds());
+        // (a panel's row is long runs of one color: each run worked out once)
+        let (mut was, mut is) = (CLEAR, over(c, CLEAR));
         for y in r.y..r.bottom() {
             for p in self.span(r.x, y, r.w) {
-                *p = over(c, *p);
+                if *p != was {
+                    was = *p;
+                    is = over(c, was);
+                }
+                *p = is;
             }
         }
     }

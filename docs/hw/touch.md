@@ -321,3 +321,16 @@ on the X51v.**
 - **So, beyond the touch controller's `TEMP0` we already read:** the
   battery's thermistor (new, through AUX) and `TEMP1` (unused). No
   temperature register was found for the 2700G or the PXA270.
+
+**A reading's cost to the loop (2026-12-15, R813).** While the pen is down
+the thread takes a reading each 5 ms. The whole reading clocks 105
+conversions with the processor waiting on the SPI port, about 2 ms of
+every 5: a list under the finger drew in what was left. The spread
+reading (`rp_drv_tsc2046::Spread`, built for Half-Life's kit 441b) turns a
+channel's drivers on, lets the loop run while the panel settles, and
+averages: 28 conversions in place of 105, the settling time and the
+average the same. **Not proven on the X51v:** whether the panel stays
+driven while nothing is clocked is only shown by a real pen; the driver
+compares its first readings with whole ones and goes back to the whole
+way if they differ, and the run log's line "the pen's readings (R813)"
+says which it did.

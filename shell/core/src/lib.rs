@@ -1352,6 +1352,8 @@ pub struct Shell {
     lock_checked: u32,
     lock_changing: bool,
     now: u32,
+    /// The playing song's level meters (`rp_app::Ctx::levels`).
+    levels: Option<u32>,
     damage: [Rect; MAX_DAMAGE],
     damaged: usize,
     /// Every mark counted (K9): a mark merged into the list may leave its
@@ -1749,6 +1751,7 @@ macro_rules! shell_start {
             battery_warned: false,
             battery_hot: false,
             now: 0,
+            levels: None,
             damage: [Rect::default(); MAX_DAMAGE],
             damaged: 0,
             marks: 0,
@@ -3086,6 +3089,7 @@ impl Shell {
 
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        self.volume_keep();
         if self.lock_due(now_ms) {
             self.lock_up(lock::Mode::Unlock);
         }
@@ -4354,6 +4358,12 @@ impl Shell {
         self.programs = yes;
     }
 
+    /// The playing song's level meters as they are now (`None`: none
+    /// plays), for the app that draws them.
+    pub fn set_levels(&mut self, levels: Option<u32>) {
+        self.levels = levels;
+    }
+
     /// The device's offset from UTC (minutes): online calendars' UTC
     /// times are moved by it.
     pub fn set_utc_offset(&mut self, minutes: i32) {
@@ -4574,6 +4584,7 @@ impl Shell {
             clip: &self.clip,
             pim: Some(&self.apps.store),
             ms: self.now,
+            levels: self.levels,
         };
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
@@ -4648,6 +4659,7 @@ impl Shell {
                 clip: &self.clip,
                 pim: Some(&self.apps.store),
                 ms: self.now,
+                levels: self.levels,
             };
             let mut p = self.program.borrow_mut();
             match p.as_mut() {
@@ -4699,6 +4711,7 @@ impl Shell {
                 clip: &self.clip,
                 pim: Some(&self.apps.store),
                 ms: self.now,
+                levels: self.levels,
             };
             let mut p = self.program.borrow_mut();
             match p.as_mut() {
@@ -4738,6 +4751,7 @@ impl Shell {
             clip: &self.clip,
             pim: Some(&self.apps.store),
             ms: self.now,
+            levels: self.levels,
         };
         let mut p = self.program.borrow_mut();
         p.as_mut().map_or(0, |p| p.net_body(at, out, &cx))
@@ -4824,6 +4838,7 @@ impl Shell {
                 clip: &self.clip,
                 pim: Some(&self.apps.store),
                 ms: self.now,
+                levels: self.levels,
             };
             let mut p = self.program.borrow_mut();
             match p.as_mut() {
@@ -6220,6 +6235,7 @@ impl Shell {
             clip: &self.clip,
             pim: None,
             ms: self.now,
+            levels: self.levels,
         };
         draw(f, &cx);
     }

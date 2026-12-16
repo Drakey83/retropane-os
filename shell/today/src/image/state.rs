@@ -54,6 +54,15 @@ pub(super) struct Loop<'a> {
     pub(super) frame_prepared: bool,
     /// K9: rows drawn ahead since the last "3d list" line.
     pub(super) rows_ahead: u32,
+    /// R813: the last frame's list may have rows the 2700G doesn't hold
+    /// yet: drawn in the passes nothing else wants.
+    pub(super) rows_cold: bool,
+    /// R813: the last frame's list (its window and offset), when it was
+    /// handed in, and whether it had moved since the frame before.
+    pub(super) list_at: (Option<(rp_draw::Rect, i32)>, u64),
+    pub(super) list_moved: bool,
+    /// R813: when the song's levels were last told to the shell.
+    pub(super) levels_at: u32,
     /// K9: aside frames and copy waits at the last "3d list" line.
     pub(super) copy_seen: (u32, u32, u32, u32, u32),
     /// K9: the replay's touch in progress (samples, start ms, first raw).
@@ -206,6 +215,11 @@ pub(super) struct Loop<'a> {
     pub(super) burst_bg_px: u64,
     pub(super) burst_rows: u32,
     pub(super) burst_reused: u32,
+    /// The 3D compose's list rows drawn and its frames as the movement
+    /// began ([`rp_graphics::compose::Stats`]; R813).
+    pub(super) burst_list: [u32; 2],
+    /// The rows' time by then ([`rp_graphics::compose::Stats::spent`]).
+    pub(super) burst_spent: [u32; 7],
     pub(super) frames: u32,
     pub(super) pics_missed: u32,
     pub(super) commits_busy: u32,

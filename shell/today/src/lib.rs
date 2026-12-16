@@ -1344,7 +1344,7 @@ pub fn probe_widen<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 }
 
 /// Latencies kept for the median (the rest only count towards the worst).
-pub const KEPT: usize = 256;
+pub const KEPT: usize = 248;
 
 /// Touch-to-flush times in microseconds.
 pub struct Latency {

@@ -421,3 +421,70 @@ made again once Today is back and still. The log names the pool's free
 bytes and largest block at each refusal; emu-apps fails on any refusal for
 room; `a_list_refused_for_room_composes_once_a_client_gives_some_back`
 holds the service's half.
+
+## The rows drawn while the page is still (R813, 2026-12-15)
+
+The X51v's log (today-0098) timed what a list page cost at its first
+composed frame: every row of its window drawn by the CPU in one go, 320 to
+432 rows, 280 to 378 ms with the loop held. It came at the page's opening,
+at each tab and at each jump by letter, so a finger that came soon after
+found nothing moving.
+
+- **The usual way:** a toolkit paints a scrolling layer the first time it
+  moves, or a tile at a time as it comes into view, and the hitch is at the
+  touch.
+- **Ours:** the ring keeps its rows by what they show, not by when they
+  were drawn. So the loop draws a still page's rows into it 8 at a time in
+  the passes nothing else wants (`Graphics::rows_warm`), then its
+  backdrop's copies. Any frame that comes first goes by the 2D path, when
+  more than half of the window's rows are new to the ring (`Why::Cold`).
+- **Why it wins:** the first frame under a finger has only the rows it
+  scrolled in to draw, and nothing is drawn twice. Held by
+  `a_still_list_s_rows_are_drawn_before_a_finger_comes`: the pixels are
+  those of a frame composed cold.
+- **A picture moving in a still list** (the Music card's record and its
+  meters) is the 2D path's: the 3D path would have the CPU draw that
+  picture's every row, every frame. A frame whose list stands where it stood
+  and has more than 64 new rows (a row pressed is 44) goes by the 2D path,
+  and its rows are drawn ahead only once the picture has been still for 120
+  ms.
+
+**Measured (unattended motion replays, X51v, 5% volume):**
+
+| Run | Slowest finger movement | Music's Songs drags | Calendar's drags |
+|---|---|---|---|
+| today-0098 (before) | 10.5 fps | filed as repaints | 46-50 fps |
+| today-0099 (rows drawn while still) | 25.7 fps | 27.7, 25.7, 33.1 fps | 38-47 fps |
+| today-0100 (the still list before any page drawn ahead) | 30.1 fps | 30.1, 34.2, 32.5 fps | 40-47 fps |
+| today-0101 (the backdrop held by the screen's rows) | 31.2 fps | 35.6, 31.2, 32.2 fps | 38-44 fps; first frame 9 ms of CPU, was 84 |
+| today-0102 (a frame's keys made once, `Frame::stamp`) | 30.5 fps | 35.8, 30.5, 32.1 fps | 38-48 fps |
+| today-0103 (tiles marked a row at a time) | 30.4 fps | 31.6, 30.4, 34.6 fps | 39-49 fps; the compose 2.6 ms a frame, was 4.5 |
+| today-0105 (the render's end looked for at the learned pace) | 30.1 fps | 32.3, 30.1, 33.6 fps | 43-50 fps |
+
+The keys made once took 97 ms of a Calendar drag's CPU down to 10, but
+not its frame rate: the whole compose stayed at ~4.5 ms a frame. ~2 ms of
+that was ~1,500 tiles marked one by one, two divisions each on a CPU with no
+divide instruction; marked a word at a time (`Tiles::add_rect`,
+`Renderer::invalidate_tiles`) it is ~2.6 ms, ~1.5 of it the objects placed.
+
+**The render's end seen late** (today-0103): each drag opens the scene again,
+which forgot the core's learned pace, so the first look at each render came
+at Windows Mobile's clock: 33, 26, 23, 20, 18, 16 ms for renders of 14. The
+pace is the core's, not the scene's: kept (`Renderer::reset`), and a new
+renderer starts at the X51v's (`PACE_START`). Today-0105: 15 to 20 ms from the
+first frame.
+
+Two things undid the rows drawn ahead:
+
+- **One frame, three jobs** (today-0099). Home's pages and Today itself are
+  drawn ahead in the same `Frame` the still list is kept in, so the list was
+  gone before its rows were in. A still list's rows now come first; those two
+  wait for them.
+- **The backdrop copied whole when the window grew** (today-0100). A drag
+  folds the page's large title, so its window grows as it starts (Music's
+  376 rows to 416), and the backdrop's texture, held by the window's own rows,
+  was read again out of the 2700G: about 60 ms at its 12 MB/s, inside the
+  first frame of every drag (84 ms of CPU in Calendar). It is held by the
+  screen's rows now, wrapped at 512 as the ring is, so only the new rows are
+  read (`back_lacks`, `store_back`). Held by
+  `a_window_that_grows_copies_only_its_new_backdrop_rows`.

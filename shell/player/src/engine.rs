@@ -334,6 +334,13 @@ impl<O: Os> Music<O> {
         }
     }
 
+    /// The volume as it was kept, at start (R807): no tick, as nobody
+    /// turned it.
+    pub fn restore_volume(&mut self, v: u32) {
+        let v = v.min(100);
+        (self.volume, self.ticked, self.tick) = (v, v, false);
+    }
+
     /// Whether a tick is owed, taken (dropped if a song has started): one
     /// at most waits, so a fast drag never queues a tail of them.
     pub fn take_tick(&mut self) -> bool {

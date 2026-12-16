@@ -25,6 +25,7 @@
 //! ([`Shell::take_volume`]), as the chimes go.
 
 use core::cell::Cell;
+use core::num::NonZeroU32;
 
 use rp_draw::{Cmd, Frame, Rect};
 
@@ -35,6 +36,9 @@ use super::{Action, DIM, FOCUS, Input, Key, ON_TEXT, Shell, TEXT, W};
 pub enum VolAct {
     /// The level, 0-100 (0 while muted).
     Level(u8),
+    /// The level kept from before the OS was last left, at start: set with
+    /// no tick, nobody having turned it.
+    Kept(u8),
     /// The sound kept on the speaker (`true`) even with a headset
     /// connected, or back to the headset (`false`).
     Speaker(bool),
@@ -89,6 +93,12 @@ pub struct Volume {
     key: Cell<Rect>,
     /// What the image is to do next.
     want: Option<VolAct>,
+    /// The level the store holds, once it was read (R807).
+    kept: Option<u8>,
+    /// The level moved since, last at this ms: kept once it stays put.
+    moved: Option<NonZeroU32>,
+    /// This build leaves the owner's kept level alone (a test's).
+    test: bool,
 }
 
 impl Default for Volume {
@@ -114,9 +124,19 @@ impl Volume {
             keyed: false,
             key: Cell::new(Rect::new(0, 0, 0, 0)),
             want: None,
+            kept: None,
+            moved: None,
+            test: false,
         }
     }
 }
+
+/// The store's record of the level: the one the Music app kept before the
+/// OS did (R807), so an update loses nothing.
+const KEPT_NAME: &[u8] = b"Music volume";
+/// How long the level stays put before it is kept (ms): a drag is one
+/// write, not one a frame.
+const KEEP_AFTER_MS: u32 = 1_000;
 
 /// The speaker's width in the bar, and its key's.
 pub const ICON_W: u16 = 26;
@@ -227,6 +247,9 @@ impl Shell {
         // the level alone changed: its band, not the whole sheet
         let level_only = (muted, headset, on_headset) == (v.muted, v.headset, v.on_headset);
         (v.level, v.muted, v.headset, v.on_headset) = (shown, muted, headset, on_headset);
+        if told {
+            v.moved = NonZeroU32::new(self.now.max(1));
+        }
         let open = v.open;
         let key = v.key.get();
         self.dirty(key);
@@ -237,6 +260,62 @@ impl Shell {
         if told {
             self.tell_program_system();
         }
+    }
+
+    /// The level kept is read, the store being loaded, and asked of the
+    /// image (R807: the OS keeps it, no app does. Each copy of the Music
+    /// app had kept its own and set it again as it opened, over whatever
+    /// the title bar or the headset had set since).
+    pub(crate) fn volume_loaded(&mut self) {
+        if self.volume.test || self.volume.kept.is_some() {
+            return;
+        }
+        let mut b = [u8::MAX];
+        let read = self
+            .apps
+            .store
+            .try_borrow()
+            .ok()
+            .as_ref()
+            .and_then(|s| s.as_ref())
+            .is_some_and(|s| rp_app::menu::load_from(s, KEPT_NAME, &mut b));
+        let v = &mut self.volume;
+        v.moved = None;
+        if read && b[0] <= 100 {
+            v.kept = Some(b[0]);
+            v.want.get_or_insert(VolAct::Kept(b[0]));
+        } else {
+            v.kept = Some(v.level);
+        }
+    }
+
+    /// The level put in the store once it has stayed put (each tick).
+    pub(crate) fn volume_keep(&mut self) {
+        let v = &self.volume;
+        let (Some(kept), Some(at)) = (v.kept, v.moved) else {
+            return;
+        };
+        if self.now.wrapping_sub(at.get()) < KEEP_AFTER_MS {
+            return;
+        }
+        let level = v.level;
+        let done = kept == level || {
+            let (fonts, look) = (self.program_fonts(), self.program_look());
+            let cx = self.program_ctx(&fonts, &look);
+            rp_app::menu::save(&cx, KEPT_NAME, &[level])
+        };
+        // (a store busy now is asked again in a second)
+        let v = &mut self.volume;
+        (v.kept, v.moved) = if done {
+            (Some(level), None)
+        } else {
+            (Some(kept), NonZeroU32::new(self.now.max(1)))
+        };
+    }
+
+    /// A test's build: the level kept is neither used nor changed.
+    pub fn volume_is_a_test_s(&mut self) {
+        self.volume.test = true;
     }
 
     /// What the sheet asked of the image, taken.

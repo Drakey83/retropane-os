@@ -50,6 +50,21 @@ fn over_takes_its_short_paths_with_exactly_the_reference_result() {
     }
 }
 
+/// The multiply is the divide at every quotient's two edges, for every
+/// alpha a soft pair can give; between two edges both stand still.
+#[test]
+fn the_alphas_multiply_is_its_divide() {
+    for a in 2..=255u64 {
+        let den = 255 * a;
+        let by = u64::from(BY_ALPHA[a as usize]);
+        for q in 0..=257 {
+            for n in [q * den, (q * den + den) - 1] {
+                assert_eq!(n * by >> 40, n / den, "{n} / (255 * {a})");
+            }
+        }
+    }
+}
+
 #[test]
 fn over_obeys_the_rules_of_glass() {
     let glass = 0x80_FF_FF_FF;
