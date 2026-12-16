@@ -200,7 +200,7 @@ pub struct Seeding {
     line: rt::IrqLine,
     pool: Pool,
     missed: u32,
-    step: u32,
+    pace: crate::pace::Pace,
     failed: bool,
     busy: u32,
 }
@@ -235,7 +235,7 @@ impl Seeding {
             line,
             pool: Pool::new(drbg::SOURCE_A_MILLIBITS),
             missed: 0,
-            step: 1,
+            pace: crate::pace::Pace::new(),
             failed: false,
             busy: 0,
         })
@@ -247,12 +247,14 @@ impl Seeding {
         self.failed || self.pool.samples() >= NOISE_SAMPLES
     }
 
-    /// Up to `samples` more samples (32 a millisecond); true once
-    /// [`done`](Self::done). The slice syncs to a fresh tick first (the
+    /// More samples for `ticks` of the crystal at most (32 a millisecond);
+    /// true once [`done`](Self::done). Bounded by time, not by samples:
+    /// those can be 16 ticks apart, and a pass of 96 took 47 ms for 3 (kit
+    /// os-0038). The slice syncs to a fresh tick first (the
     /// time between slices is never a sample) and hands the run limit back
     /// as it found it.
     #[inline(never)]
-    pub fn run(&mut self, samples: u32, out: &mut dyn Write) -> bool {
+    pub fn run(&mut self, ticks: u32, out: &mut dyn Write) -> bool {
         if self.done() {
             return true;
         }
@@ -275,24 +277,21 @@ impl Seeding {
             );
         }
         let mut prev = rt::last_irq_cycles();
-        let end = self
-            .pool
-            .samples()
-            .saturating_add(samples)
-            .min(NOISE_SAMPLES);
+        let from = at;
         // misses in a row: the ticks have stopped only when many come with
         // no sample between (a total over the whole seed failed a seed
         // whenever the core was busy for a while: emu-bthid 2026-12-10,
         // 100 misses by sample 47,902 under the PC's load)
         let mut in_row = 0u32;
-        // ticks between samples: 1, doubled (to 16) at each miss, so a core
+        // ticks between samples: 1, doubled (to 16) at each miss and halved
+        // again once none is missed (`Pace`), so a core
         // that can't take every tick (a busy bus; the emulator, whose time
         // is the PC's) still samples; a sample across k ticks holds at
         // least one tick's jitter, so the credit a sample stays as measured
         // (R669)
-        while ok && self.pool.samples() < end {
+        while ok && self.pool.samples() < NOISE_SAMPLES && at.wrapping_sub(from) < ticks {
             rt::irq_disable();
-            at = at.wrapping_add(self.step);
+            at = at.wrapping_add(self.pace.step());
             let ahead = ost.arm_match_ahead(NOISE_CH, at);
             line.done();
             rt::irq_enable();
@@ -305,12 +304,13 @@ impl Seeding {
                 // resynchronised, not counted
                 self.missed += 1;
                 in_row += 1;
-                self.step = (self.step * 2).min(16);
+                self.pace.missed();
                 ok = in_row < MISSES_IN_ROW && noise_sync(ost, line, &mut at);
                 prev = rt::last_irq_cycles();
                 continue;
             }
             in_row = 0;
+            self.pace.took();
             let c = rt::last_irq_cycles();
             self.pool.add(c.wrapping_sub(prev) as u16);
             prev = c;
@@ -343,7 +343,7 @@ impl Seeding {
         self.pool.mix(&n.to_le_bytes());
         self.pool.mix(&rt::ticks().to_le_bytes());
         let (samples, credited) = (self.pool.samples(), self.pool.credited());
-        let (missed, step) = (self.missed, self.step);
+        let (missed, step) = (self.missed, self.pace.step());
         let us = u64::from(self.busy) * 1_000_000 / u64::from(rt::TICK_HZ);
         if self.failed {
             let _ = writeln!(
