@@ -620,7 +620,11 @@ impl Settings {
     /// follow the layout as it is, never numbers copied from it.
     #[must_use]
     pub fn spot(&self, h: Hit) -> Option<Rect> {
-        self.hits.find(h)
+        // (a row under the more-below key isn't shown: a tap there moves
+        // the list on)
+        self.hits
+            .find(h)
+            .filter(|r| self.nav.find(h).is_none() || !self.list.under(r.y + r.h / 2))
     }
 
     fn go(&mut self, p: Page) {

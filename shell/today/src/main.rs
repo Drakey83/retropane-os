@@ -3599,7 +3599,6 @@ mod image {
             jobs_seen_n: 0,
             mark_t: 0,
             jobs_seen_last: 0,
-            compose_gaps: (0, 0, 0, 0),
             check_seen,
             checks,
             check_tiles,
@@ -4443,9 +4442,9 @@ mod image {
                 phantom,
                 found_by_irq,
                 found_by_poll,
-                checks,
-                check_tiles,
-                check_wrong,
+                ls.checks,
+                ls.check_tiles,
+                ls.check_wrong,
                 commits_busy,
                 queue_worst,
                 wait_worst,
@@ -4949,6 +4948,7 @@ mod image {
             // glass, while every frame shown was right; R489).
             // (each thing that puts it off, said once: R803)
             if LIST_3D
+                && REPLAY
                 && shell.screen() == rp_shell::Screen::Program
                 && gfx
                     .compose_stats()
@@ -4967,7 +4967,14 @@ mod image {
                     );
                 }
             }
+            // Test builds only, and in a replay in real time (the motion
+            // runs) only once nothing moves: each check held the loop 84 ms
+            // on the X51v (today-0095: the hitch as each list drag stopped,
+            // in his kits too, every third frame), behind a count that
+            // always said 0 (the line read a copy never counted up).
             if LIST_3D
+                && REPLAY
+                && (!REPLAY_REALTIME || ls.burst.is_none() && !pen_down && !shell.needs_frame())
                 && shell.screen() == rp_shell::Screen::Program
                 && !shell.opening_app()
                 && let Some(st) = gfx.compose_stats()
@@ -4981,15 +4988,9 @@ mod image {
                 ls.check_seen = st.frames;
                 // every frame a replay leaves on the screen (K9: a drag's
                 // last frame, its rows drawn ahead, checked each time)
-                let c = if REPLAY || st.frames % 3 == 0 {
-                    gfx.check_compose(frame)
-                } else {
-                    Err("")
-                };
-                // why none ran on the X51v (R803: "0 checks" in every run
-                // since os-0037's 22nd), a reason's first few times
+                let c = gfx.check_compose(frame);
+                // why one didn't run (R803), a reason's first few times
                 if let Err(why) = c
-                    && !why.is_empty()
                     && ls.check_lines < 12
                 {
                     ls.check_lines += 1;

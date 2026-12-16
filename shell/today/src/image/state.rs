@@ -69,7 +69,6 @@ pub(super) struct Loop<'a> {
     pub(super) mark_t: u32,
     pub(super) jobs_seen_last: u8,
     /// K9: the service's copy-wait and idle sums at the last line.
-    pub(super) compose_gaps: (u32, u32, u32, u32),
     pub(super) check_seen: u32,
     pub(super) checks: u32,
     pub(super) check_tiles: u32,

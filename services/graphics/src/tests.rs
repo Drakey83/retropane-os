@@ -3201,15 +3201,44 @@ mod moving {
     /// frame's own compose draws only what was left.
     #[test]
     fn a_drag_s_rows_drawn_ahead_while_the_last_frame_renders_are_the_frames_composed_in_turn() {
+        drag_ahead(false);
+    }
+
+    /// The same with every render chasing the scan on the shown screen, as
+    /// the X51v's drags run: the rows wait in the program's RAM and the
+    /// 2700G's memory isn't written while the core reads it.
+    #[test]
+    fn a_drag_s_rows_drawn_beside_a_render_chasing_the_scan_wait_for_its_end() {
+        drag_ahead(true);
+    }
+
+    fn drag_ahead(chase: bool) {
         let back = backdrop();
         let mut ahead = rig_moving(&back);
         let mut turn = rig_moving(&back);
+        let quick = |r: &mut Rig| {
+            for _ in 0..if chase { 8 } else { 0 } {
+                r.g.sched.record(6_000);
+            }
+        };
+        // the list alone changing (2D's part would send a frame aside)
+        let list = |o: i32, odd| {
+            let mut f = list(o, odd);
+            if chase && o != 0 {
+                f.cut_damage(Rect::new(0, 0, 480, 104));
+                f.cut_damage(Rect::new(0, 504, 480, 136));
+            }
+            f
+        };
         // a drag: each frame scrolls in new rows, as a finger moves it
         let offsets = [0, 18, 37, 55, 74, 90, 71, 52, 30, 9];
         assert_eq!(ahead.frame_moving(&mut list(offsets[0], None)), Step::Shown);
         assert_eq!(turn.frame_moving(&mut list(offsets[0], None)), Step::Shown);
         let (mut early, mut own_rows, mut turn_rows) = (0u32, 0u32, 0u32);
+        let mut beside = 0;
         for (n, &o) in offsets.iter().enumerate().skip(1) {
+            quick(&mut ahead);
+            quick(&mut turn);
             let rows0 = ahead.g.compose_stats().unwrap().rows;
             let mut f = list(o, None);
             let mut step = ahead.g.frame_moving(&mut f, &mut ahead.clock).unwrap();
@@ -3217,7 +3246,17 @@ mod moving {
             let next = offsets.get(n + 1).map(|&o2| list(o2, None));
             for _ in 0..10_000 {
                 if let Some(nf) = next.as_ref() {
-                    early += ahead.g.rows_ahead(nf, &mut ahead.clock);
+                    let chasing = ahead.g.job_kind() == 4;
+                    let before = chasing.then(|| ahead.mem.borrow().clone());
+                    let drawn = ahead.g.rows_ahead(nf, &mut ahead.clock);
+                    early += drawn;
+                    if let Some(m) = before {
+                        beside += drawn;
+                        assert!(
+                            *ahead.mem.borrow() == m,
+                            "frame {n}: the core's memory written"
+                        );
+                    }
                 }
                 match step {
                     Step::Wait(t) => {
@@ -3252,6 +3291,7 @@ mod moving {
             st.screen1
         );
         assert!(early > 0, "no row drawn ahead");
+        assert_eq!(chase, beside > 0, "{beside} beside a chasing render");
         assert!(own_rows < turn_rows, "{own_rows} vs {turn_rows}");
         // every row drawn once: ahead or at its frame, never both
         assert_eq!(early + own_rows, turn_rows);

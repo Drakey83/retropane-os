@@ -74,11 +74,18 @@ const STRIP: usize = MAX_W * STRIP_ROWS;
 const KEYS: usize = STRIP;
 const NOW: usize = KEYS + 2 * RING_ROWS;
 const CLASSES: usize = NOW + 2 * RING_ROWS;
-/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~54 KB,
+/// Rows drawn while a render samples the ring, kept in the program's RAM
+/// until it ends ([`Graphics::rows_ahead`]): their keys, class bits and
+/// pixels. Two strips: what a fast drag scrolls in a frame.
+const STAGE_ROWS: usize = 2 * STRIP_ROWS;
+const STAGE_KEYS: usize = CLASSES + 8 * RING_ROWS;
+const STAGE_CLASSES: usize = STAGE_KEYS + 2 * STAGE_ROWS;
+const STAGE_PX: usize = STAGE_CLASSES + 8 * STAGE_ROWS;
+/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~116 KB,
 /// SDRAM the program lends (its RAM pool), not its zeroed RAM. Four
 /// masks a row (R592: the fourth, a 32-pixel band's one colour, for the
 /// wide layout).
-pub const WORDS: usize = CLASSES + 8 * RING_ROWS;
+pub const WORDS: usize = STAGE_PX + MAX_W * STAGE_ROWS;
 
 /// The scene's slots, in drawing order: the backdrop, the lit backdrop's
 /// pieces under the list's Aero panels ([`LIT`] on, R536), the ring
@@ -312,6 +319,9 @@ pub(crate) struct State {
     /// content co-ordinate, its height): the render in flight samples
     /// these, so [`Graphics::rows_ahead`] draws none of them until it ends.
     inflight: Option<(i32, u16)>,
+    /// The rows waiting in the program's RAM for the ring ([`STAGE_ROWS`]):
+    /// the first's content co-ordinate, how many.
+    staged: Option<(i32, u16)>,
     /// When the service next wants polling (the last `Step::Wait`): rows
     /// drawn ahead stop short of it, so the render's end is seen and the
     /// copy starts on time.
@@ -333,6 +343,7 @@ impl State {
         check_row: 0,
         layout: Layout::NARROW,
         inflight: None,
+        staged: None,
         wake: None,
         strip_us: 0,
         stats: Stats {
@@ -596,6 +607,13 @@ struct Over {
     tex: Option<(Texture, Rect)>,
     /// Tiles to render again for it (the area's co-ordinates).
     redo: Option<Rect>,
+}
+
+/// The key of content row `row` among the rows kept in RAM for the ring.
+fn staged_key(w: &[u32], staged: Option<(i32, u16)>, row: i32) -> Option<u64> {
+    let (first, n) = staged?;
+    let j = usize::try_from(row - first).ok()?;
+    (j < usize::from(n)).then(|| key_at(&w[STAGE_KEYS..], j))
 }
 
 /// A row's 8-pixel columns: all opaque, all clear, and one colour with
@@ -1151,23 +1169,24 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// os-0037-paging-27's trace: ~19 ms of rows drawn after each frame was
     /// handed in, before its render could start; 16 ms of render and
     /// 12.6 ms of copy after it, the CPU idle through both: ~49 ms a frame).
-    /// A row the render in flight samples is left until it has ended; each
-    /// strip (16 rows) is drawn only if it ends before the service next
-    /// wants polling, so the render's end is seen and the copy starts as
-    /// before. The rows' keys mark them drawn: the frame's own compose
-    /// draws only what is left. Only for the compose's scene open over the
-    /// same area. Rows drawn.
+    /// A row the render in flight samples, and every row while a render
+    /// chases the scan on the shown screen, is drawn into the program's own
+    /// RAM and kept there ([`STAGE_ROWS`]): the 2700G's memory, which the
+    /// render is reading, isn't touched (os-0037-paging-41: rows stored in
+    /// it meanwhile slowed one render from 19.5 ms to 41, and the frames
+    /// after it went aside). They go into the ring once it has ended, a
+    /// copy alone. Each strip (16 rows) is drawn only if it ends before the
+    /// service next wants polling, so the render's end is seen and the copy
+    /// starts as before. The rows' keys mark them drawn: the frame's own
+    /// compose draws only what is left. Only for the compose's scene open
+    /// over the same area. Rows drawn.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn rows_ahead<C: r3d::Clock>(&mut self, frame: &Frame, clock: &mut C) -> u32 {
-        let done = match self.job {
-            crate::Job::Copy { .. } => true,
-            crate::Job::Aside { .. } => false,
-            // K9: never beside a render chasing the scan on the shown
-            // screen: the CPU's drawing shares SDRAM with the render, and
-            // one outrun render (os-0037-paging-41: 41 ms against a 19.5
-            // ms mean) sends the frames after it aside, a refresh more each
-            crate::Job::ThreeD => return 0,
+        let (done, chasing) = match self.job {
+            crate::Job::Copy { .. } => (true, false),
+            crate::Job::Aside { .. } => (false, false),
+            crate::Job::ThreeD => (false, true),
             _ => return 0,
         };
         let Ok((win, offset, area)) = eligible(frame) else {
@@ -1180,7 +1199,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let (Some(c), Some(_), Some(wake)) = (st.client, st.ring, st.wake) else {
             return 0;
         };
-        let (inflight, strip_us) = (st.inflight, st.strip_us);
+        let (inflight, strip_us, mut staged) = (st.inflight, st.strip_us, st.staged);
         if !self
             .open()
             .is_some_and(|s| s.owner == c.0 && Rect::new(s.x, s.y, s.w, s.h) == area)
@@ -1191,11 +1210,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return 0;
         };
         let c0 = i32::from(area.y) - i32::from(win.y) + offset;
-        // a ring row the render in flight samples (none once it is done)
-        let sampled = move |row: i32| {
-            !done
-                && inflight
-                    .is_some_and(|(f0, n)| (row - f0).rem_euclid(r3d::RING as i32) < i32::from(n))
+        // a row kept out of the ring for now: the render in flight samples
+        // its place (none once it is done), or chases the scan
+        let aside = move |row: i32| {
+            chasing
+                || !done
+                    && inflight.is_some_and(|(f0, n)| {
+                        (row - f0).rem_euclid(r3d::RING as i32) < i32::from(n)
+                    })
         };
         let pics = self.two_d.pics();
         let (_, mem) = self.two_d.parts();
@@ -1209,12 +1231,26 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let dim = dim_under(frame, area);
         let salt = u64::from(dim).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
-        let wanted = |w: &[u32], i: usize| {
-            key_at(&w[KEYS..], ring_row(i)) != fresh(w, i) && !sampled(c0 + i as i32)
+        let wanted = |w: &[u32], i: usize, staged: Option<(i32, u16)>| {
+            let k = fresh(w, i);
+            key_at(&w[KEYS..], ring_row(i)) != k && staged_key(w, staged, c0 + i as i32) != Some(k)
         };
         let (mut drawn, mut i, mut last_us) = (0u32, 0usize, strip_us);
         while i < n {
-            if !wanted(w, i) {
+            if !wanted(w, i, staged) {
+                i += 1;
+                continue;
+            }
+            // kept in RAM: after the rows kept already, while they fit
+            let keep = aside(c0 + i as i32);
+            let at = match staged {
+                _ if !keep => 0,
+                None => 0,
+                Some((f, k)) if f + i32::from(k) == c0 + i as i32 => usize::from(k),
+                Some(_) => STAGE_ROWS,
+            };
+            let room = if keep { STAGE_ROWS - at } else { STRIP_ROWS };
+            if room == 0 {
                 i += 1;
                 continue;
             }
@@ -1224,7 +1260,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 break;
             }
             let start = i;
-            while i < n && i - start < STRIP_ROWS && wanted(w, i) {
+            while i < n
+                && i - start < room.min(STRIP_ROWS)
+                && aside(c0 + i as i32) == keep
+                && wanted(w, i, staged)
+            {
                 i += 1;
             }
             let rows = i - start;
@@ -1233,6 +1273,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 break;
             }
             lay_dim(&mut w[..MAX_W * rows], dim);
+            if keep {
+                for j in 0..rows {
+                    let m = classes(&w[j * MAX_W + ax..j * MAX_W + ax + usize::from(area.w)]);
+                    let k = fresh(w, start + j);
+                    for (s, v) in m.into_iter().enumerate() {
+                        put64(w, STAGE_CLASSES + 8 * (at + j) + 2 * s, v);
+                    }
+                    put64(w, STAGE_KEYS + 2 * (at + j), k);
+                }
+                w.copy_within(..MAX_W * rows, STAGE_PX + MAX_W * at);
+                let first = staged.map_or(c0 + start as i32, |(f, _)| f);
+                staged = Some((first, (at + rows) as u16));
+                last_us = last_us.max(clock.now_us().wrapping_sub(now));
+                drawn += rows as u32;
+                continue;
+            }
             for j in 0..rows {
                 let m = classes(&w[j * MAX_W + ax..j * MAX_W + ax + usize::from(area.w)]);
                 let t = ring_row(start + j);
@@ -1257,6 +1313,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if let Some(t) = self.three_d.as_deref_mut() {
             t.compose.stats.rows += drawn;
             t.compose.strip_us = last_us;
+            t.compose.staged = staged;
         }
         drawn
     }
@@ -1274,6 +1331,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             st.back = st.back.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.lit = st.lit.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.over = st.over.map(|(h, _)| (h, None));
+            st.staged = None;
         }
         if let Some(words) = self.rows.as_deref_mut() {
             words[KEYS..NOW].fill(0);
@@ -1652,6 +1710,48 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let dim = dim_under(frame, area);
         let salt = u64::from(dim).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
+        // The rows drawn while the last render ran, still as this frame has
+        // them: into the ring, a copy alone (the rest is dropped).
+        let staged = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.compose.staged.take());
+        let kept = |w: &[u32], i: usize| staged_key(w, staged, c0 + i as i32) == Some(fresh(w, i));
+        if let Some((first, _)) = staged {
+            let mut i = 0;
+            while i < n {
+                if !kept(w, i) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < n && kept(w, i) {
+                    i += 1;
+                }
+                let at = (c0 + start as i32 - first) as usize;
+                let px = STAGE_PX + MAX_W * at + ax;
+                if !r3d::ring_store(
+                    mem,
+                    &ring,
+                    c0 + start as i32,
+                    &w[px..],
+                    (u32::from(area.w), MAX_W, (i - start) as u32),
+                ) {
+                    return Err(Why::RoomRingRows);
+                }
+                for j in 0..i - start {
+                    let t = ring_row(start + j);
+                    w.copy_within(
+                        STAGE_CLASSES + 8 * (at + j)..STAGE_CLASSES + 8 * (at + j + 1),
+                        CLASSES + 8 * t,
+                    );
+                    w.copy_within(
+                        STAGE_KEYS + 2 * (at + j)..STAGE_KEYS + 2 * (at + j + 1),
+                        KEYS + 2 * t,
+                    );
+                }
+            }
+        }
         let mut drawn = 0;
         let mut i = 0;
         while i < n {

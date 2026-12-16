@@ -1207,6 +1207,17 @@ pub(super) fn hs_test_ask(
     let (stage, id, pin) = HS_TEST.with(|t| *t);
     let (next, ask) = match stage {
         0 if ms >= 1_500 => ((1, 0, 0), Some(Ask::Power(true))),
+        // a headset bonded already (the X51v's card): the OS calls it by
+        // itself; nothing nearby is ever searched for or paired
+        1 if b.port.is_some()
+            && b.svc
+                .host
+                .bonds
+                .iter()
+                .any(|d| d.kind == rp_bt::bonds::Kind::Audio) =>
+        {
+            ((3, 0, 0), None)
+        }
         1 if b.port.is_some() => ((2, 0, 0), Some(Ask::Search)),
         2 => {
             let mut found = id;
@@ -1232,10 +1243,11 @@ pub(super) fn hs_test_ask(
             }
         }
         3 if hs_up(b) => ((4, id, pin), None),
-        3 if evs
-            .iter()
-            .flatten()
-            .any(|e| matches!(e, Event::PairFailed(_))) =>
+        3 if id > 0
+            && evs
+                .iter()
+                .flatten()
+                .any(|e| matches!(e, Event::PairFailed(_))) =>
         {
             let i = (pin + 1) % FIXED.len() as u8;
             ((3, id, i), Some(pair(id - 1, i)))
