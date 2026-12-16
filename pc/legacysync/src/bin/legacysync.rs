@@ -94,7 +94,7 @@ fn spotify_login(args: &[String]) -> Result<(), String> {
 #[cfg(windows)]
 fn spotify(args: &[String]) -> Result<(), String> {
     use rp_legacysync::spotify::{auth::Account, player, service::Service};
-    use rp_legacysync::stream::{loopback::Loopback, process, serve};
+    use rp_legacysync::stream::{loopback::Loopback, near, process, serve};
     let (mut port, mut kbps, mut program) = (8443u16, 160u32, "Soloist.exe".to_string());
     let mut address = None;
     let mut it = args.iter();
@@ -124,21 +124,30 @@ fn spotify(args: &[String]) -> Result<(), String> {
     // Given once, kept: the dock's relay hands it to the X51v, so nobody
     // types 32 letters of key with a stylus.
     let kept = dir.join(serve::FOR_X51V);
-    if let Some(a) = address {
+    let away = address.is_some()
+        || std::fs::read_to_string(&kept).is_ok_and(|s| s.starts_with("https://"));
+    // (with no Tailscale it is the home network's alone)
+    let home = (!away).then(|| serve::HOME.to_string());
+    if let Some(a) = address.or(home) {
         std::fs::write(&kept, serve::for_x51v(&a, &key)?)
             .map_err(|e| format!("{}: {e}", kept.display()))?;
     }
     println!(
         "legacysync: {}",
-        match kept.exists() {
-            true => "the X51v takes this PC's address at the dock",
-            false => "no address for the X51v yet: give it with --address",
+        match away {
+            true => "the X51v finds this PC at home, and through Tailscale away",
+            false => "the X51v finds this PC at home (away too with --address)",
         }
     );
-    println!(
-        "legacysync: on the X51v, Music > Open URL: http://<this PC's address>:{port}{}?k={key}",
-        serve::PATH
-    );
+    // The X51v calls, this PC answers (one other program in the way leaves
+    // Tailscale's way alone).
+    match std::net::UdpSocket::bind(("0.0.0.0", rp_hublink::near::PORT)) {
+        Ok(s) => {
+            let key = key.clone();
+            std::thread::spawn(move || near::answer_calls(&s, &key, port));
+        }
+        Err(e) => println!("legacysync: the X51v can't find this PC at home: {e}"),
+    }
     let soloist = player::soloist_folder().ok_or("no LOCALAPPDATA")?;
     let hub = Service::new(dir.clone(), soloist);
     match Account::open(&dir) {

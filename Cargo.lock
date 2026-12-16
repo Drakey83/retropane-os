@@ -958,6 +958,9 @@ version = "0.0.0"
 [[package]]
 name = "rp-hublink"
 version = "0.0.0"
+dependencies = [
+ "rp-crypto",
+]
 
 [[package]]
 name = "rp-image"

@@ -10,8 +10,10 @@
 //! page or a cover never holds a frame of it back, and the X51v takes the
 //! pieces where they lie, copying nothing and holding no whole message.
 
-#![no_std]
 #![forbid(unsafe_code)]
+#![no_std]
+
+pub mod near;
 
 /// What a piece carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
