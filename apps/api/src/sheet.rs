@@ -176,8 +176,10 @@ cases!(LayerOp {
 /// A run of text's number: its bytes follow ([`Sheet::note`]).
 const TEXT: u8 = 0;
 
-// (an image of its own no app has: one would be refused, and the host's
-// tests of every screen say so)
+// (an image of an app's own is refused: its pixels would be read with the
+// OS's rights where the app says. A picture goes in the store. Every app's
+// own tests draw through here, `guard::draw_through`: Music's looking glass
+// was one, and closed it on the X51v at its tabs, 2026-12-16)
 cases!(Cmd {
     1 Fill { r, color },
     2 HGradient { r, left, right },

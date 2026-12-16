@@ -16,7 +16,6 @@ use super::media::Media;
 use super::music_app::{Host, Library, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
 use super::{SLEEVE, clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
-use rp_app::Image;
 use rp_app::kit::DIM;
 
 /// The tabs' bar, and the search key at its right end.
@@ -46,23 +45,14 @@ const FAINT: Argb = kit::keep(0xFFCC_D3DA);
 
 /// The looking glass's side.
 const SIGN: usize = 26;
-/// The search key's looking glass, worked out as the program is built: a
-/// ring and its handle, 16 samples a pixel.
-static SIGN_PX: [Argb; SIGN * SIGN] = sign();
-static LOOKING_GLASS: Image = Image {
-    w: SIGN as u16,
-    h: SIGN as u16,
-    px: &SIGN_PX,
-};
-
-const fn sign() -> [Argb; SIGN * SIGN] {
-    let mut px = [0; SIGN * SIGN];
-    let mut i = 0;
-    while i < px.len() {
+/// The search key's looking glass, a ring and its handle, 16 samples a
+/// pixel: drawn into the picture store as the tabs first show.
+fn sign(px: &mut [Argb]) {
+    for (i, p) in px.iter_mut().enumerate().take(SIGN * SIGN) {
         // eighths of a pixel
         let (x, y) = ((i % SIGN) as i32 * 8, (i / SIGN) as i32 * 8);
-        let (mut k, mut n) = (0, 0u32);
-        while k < 16 {
+        let mut n = 0u32;
+        for k in 0..16 {
             let (u, v) = (x + 1 + 2 * (k % 4), y + 1 + 2 * (k / 4));
             let (dx, dy) = (u - 87, v - 87);
             let d = dx * dx + dy * dy;
@@ -71,15 +61,12 @@ const fn sign() -> [Argb; SIGN * SIGN] {
             if ring || (s > 254 && s < 384 && t > -20 && t < 20) {
                 n += 1;
             }
-            k += 1;
         }
-        if n > 0 {
-            let a = if n == 16 { 255 } else { n * 16 };
-            px[i] = a << 24 | 0x00F0_F2F4;
-        }
-        i += 1;
+        *p = match n {
+            0 => 0,
+            n => (n * 16).min(255) << 24 | 0x00F0_F2F4,
+        };
     }
-    px
 }
 
 /// A slab of the deck's black glass on the screen.
@@ -145,11 +132,21 @@ impl<H: Host> View<'_, H> {
         if self.s.state(h) != KeyState::Rest {
             kit::key(f, cx, lit_in(FIND), self.s.state(h));
         }
-        f.push(Cmd::Image {
-            x: FIND.x + (FIND.w - SIGN as u16) / 2,
-            y: FIND.y + (FIND.h - SIGN as u16) / 2,
-            img: &LOOKING_GLASS,
-        });
+        let n = SIGN as u16;
+        if self.m.sign.is_none()
+            && let Some(pics) = cx.pics
+        {
+            self.m.sign = pics.alloc(n, n).inspect(|&p| {
+                pics.write(p, sign);
+            });
+        }
+        if let Some(pic) = self.m.sign {
+            f.push(Cmd::Pic {
+                x: FIND.x + (FIND.w - n) / 2,
+                y: (FIND.y + (FIND.h - n) / 2) as i16,
+                pic,
+            });
+        }
     }
 
     /// What is searched for, and the cross that lets it go.

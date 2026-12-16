@@ -3248,6 +3248,8 @@ pub struct Music {
     pub flow: super::flow::Flow,
     /// The dock's small cover, and the cover it was made from (R813).
     pub dock_pic: Option<(Pic, Pic)>,
+    /// The search key's looking glass.
+    pub sign: Option<Pic>,
     /// The meters as drawn (sixteenths of a step: they fall smoothly) and
     /// their peak caps, which hold and then fall slower.
     pub bars: [u8; 8],
@@ -3409,6 +3411,7 @@ impl Music {
             art: [Thumb::No; ART.len()],
             label: None,
             dock_pic: None,
+            sign: None,
             sweep: None,
             lately: [0; LATELY],
             lately_of: None,

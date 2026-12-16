@@ -278,7 +278,7 @@ fn the_tape_draws_its_scroll_mark_only_when_it_scrolls() {
     let cx = ctx();
     let fills = |c: &mut Calculator| {
         let mut f = Box::new(Frame::new());
-        c.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *c, &mut f, &cx);
         f.cmds()
             .filter(|k| matches!(k, rp_app::Cmd::Fill { r, .. } if r.x == MARGIN + 132 && r.w == 4))
             .count()
@@ -432,7 +432,7 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
     let mut c = Calculator::new(Mode::Basic, 19_723);
     c.push(b"5x5");
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     let lines: std::vec::Vec<(u16, bool)> = f
         .cmds()
         .filter_map(|c| match *c {
@@ -460,7 +460,7 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
 fn drawn(c: &mut Calculator) -> std::vec::Vec<std::string::String> {
     use rp_app::Cmd;
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *c, &mut f, &ctx());
     let d = c.display_rect();
     f.cmds()
         .filter_map(|k| match *k {
@@ -560,7 +560,7 @@ fn settings_your_apps_opens_the_calculator_on_its_settings_page() {
     c.show_settings();
     assert_eq!(c.page, Some(menu::Pick::Settings));
     let mut f = Box::new(rp_app::Frame::new());
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     c.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(c.page, None);
 }

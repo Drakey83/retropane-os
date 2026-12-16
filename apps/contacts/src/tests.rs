@@ -83,7 +83,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
 
 fn draw(c: &mut Contacts, cx: &Ctx) {
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, cx);
+    rp_app::guard::draw_through(&mut *c, &mut f, cx);
 }
 
 fn people(pim: &core::cell::RefCell<Option<Store<'static>>>) {
@@ -833,7 +833,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
         pages(pim)
     );
     let mut f = Box::new(Frame::new());
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     assert!(c.has_photo[0]);
     assert!(
         c.pick.atlas.is_none() && c.pick.head.is_none(),
@@ -856,7 +856,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     .unwrap();
     // The list shows it too, at its own size.
     c.view = View::List;
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     assert!(
         c.faces
             .iter()
@@ -866,7 +866,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     // replaces it (no pages left behind).
     let before = pages(pim);
     c.view = View::Card(0);
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     let choose = |c: &mut Contacts| {
         c.open_photo(0);
         c.card_ask().unwrap();
@@ -885,7 +885,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     assert_eq!(c.view, View::Card(0));
     assert_eq!(pages(pim), before);
     // REMOVE takes it; the initials are back.
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     c.open_photo(0);
     draw(&mut c, &cx);
     let remove = c.pick.keys[..c.pick.n_keys]
@@ -896,7 +896,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     tap_rect(&mut c, &cx, remove);
     assert_eq!(c.view, View::Card(0));
     assert_eq!(pages(pim), 0);
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     assert!(!c.has_photo[0]);
     // A person deleted takes their picture along.
     choose(&mut c);
@@ -905,7 +905,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     // The right soft key keeps it too.
     c.event(Event::Key(Key::SoftRight), &cx);
     assert!(pages(pim) > 0);
-    c.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
     c.open_edit(0, &cx);
     assert!(c.delete(&cx));
     assert_eq!(pages(pim), 0);

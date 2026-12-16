@@ -83,7 +83,7 @@ fn app() -> Box<Settings> {
 
 fn draw(s: &mut Settings) {
     let mut f = Box::new(Frame::new());
-    s.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *s, &mut f, &ctx());
 }
 
 fn tap_hit(s: &mut Settings, h: Hit) -> Reply {
@@ -665,7 +665,7 @@ fn the_style_tiles_are_made_one_a_frame_in_the_color_chosen() {
     // A frame, then a tick answered "another" until every tile is in.
     loop {
         let mut f = Box::new(Frame::new());
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
         frames += 1;
         if s.event(Event::Tick, &cx) != Reply::Animate {
             break;
@@ -682,7 +682,7 @@ fn the_style_tiles_are_made_one_a_frame_in_the_color_chosen() {
     assert_eq!(s.system(&sys), Reply::Animate);
     for _ in 0..10 {
         let mut f = Box::new(Frame::new());
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
     }
     assert!(s.styles.iter().all(Option::is_some));
     assert_ne!(s.styles, first);
@@ -706,7 +706,7 @@ fn a_dragged_slider_remakes_the_chosen_tile_at_once_and_asks_at_the_lift() {
     };
     let frame = |s: &mut Settings| {
         let mut f = Box::new(Frame::new());
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
     };
     let mut s = app();
     s.go(Page::Background);
@@ -758,14 +758,14 @@ fn every_row_in_the_window_is_drawn_at_every_scroll() {
     let mut s = app();
     let cx = ctx();
     let mut f = Box::new(Frame::new());
-    s.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut *s, &mut f, &cx);
     let max = s.list.scroll.max();
     assert!(max > 0, "the home page scrolls");
     let mut cut_seen = false;
     for off in (0..=max).step_by(3) {
         s.list.scroll.set(off);
         let mut f = Box::new(Frame::new());
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
         let texts: Vec<Vec<u8>> = f
             .cmds()
             .filter_map(|c| match *c {
@@ -929,13 +929,13 @@ fn every_card_showing_in_the_window_is_drawn_at_every_scroll() {
     for page in [Page::Home, Page::Wallpaper, Page::Background] {
         let mut s = Box::new(Settings::at(19_723, sys(), page));
         let mut f = Box::new(Frame::new());
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
         let max = s.list.scroll.max();
         assert!(max > 0 || page == Page::Background, "{page:?} scrolls");
         for off in (0..=max).step_by(2) {
             s.list.scroll.set(off);
             let mut f = Box::new(Frame::new());
-            s.draw(&mut f, &cx);
+            rp_app::guard::draw_through(&mut *s, &mut f, &cx);
             let panels: Vec<Rect> = f
                 .cmds()
                 .filter_map(|c| match *c {
@@ -1221,7 +1221,7 @@ fn brightness_and_power_sets_the_light_and_the_clock_face_s_times() {
 /// The words a page draws now.
 fn shown_words(s: &mut Settings) -> Vec<Vec<u8>> {
     let mut f = Box::new(Frame::new());
-    s.draw(&mut f, &ctx());
+    rp_app::guard::draw_through(&mut *s, &mut f, &ctx());
     f.cmds()
         .filter_map(|c| match *c {
             Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
@@ -1418,13 +1418,13 @@ fn a_page_at_rest_ends_on_whole_rows_and_its_key_moves_on() {
     let cx = ctx();
     let mut f = Box::new(Frame::new());
     let end_of = |s: &Settings| (0..640u16).find(|&y| s.list.under(y));
-    s.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut *s, &mut f, &cx);
     let far = s.list.scroll.max();
     assert!(far > 400, "a long page");
     for off in (0..=far).step_by(7) {
         s.list.scroll.set(off);
         f.clear();
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
         let Some(end) = end_of(&s) else {
             assert!(far - off <= 8, "more below at {off} of {far}, unsaid");
             continue;
@@ -1453,7 +1453,7 @@ fn a_page_at_rest_ends_on_whole_rows_and_its_key_moves_on() {
     let mut taps = 0;
     loop {
         f.clear();
-        s.draw(&mut f, &cx);
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
         let Some(end) = end_of(&s) else { break };
         let (x, y) = (240, end + 16);
         let was = s.list.offset();

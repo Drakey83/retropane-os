@@ -81,7 +81,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
 
 fn draw(t: &mut Tasks, cx: &Ctx) {
     let mut f = Box::new(Frame::new());
-    t.draw(&mut f, cx);
+    rp_app::guard::draw_through(&mut *t, &mut f, cx);
 }
 
 /// A task as the tests read it back: title, done, due, flag, repeat.
@@ -898,7 +898,7 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     t.event(Event::PenUp { x: 5, y: 630 }, &cx);
     t.view = View::Lists;
     let mut f = Box::new(Frame::new());
-    t.draw(&mut f, &cx);
+    rp_app::guard::draw_through(&mut t, &mut f, &cx);
     let key = t.list_keys[..t.n_keys]
         .iter()
         .find(|k| k.1 == 0 && k.2 == 1)
