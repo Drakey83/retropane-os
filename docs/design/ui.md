@@ -421,6 +421,18 @@ mostly a still picture (the living sky behind it, if chosen, is the one
 moving part); the screen waking from the power button fades in to it.
 Its frames are listed in [workload-brief.md](workload-brief.md).
 
+## Everything fits its page (owner, 2026-12-15)
+
+The owner's rule, after kit os-0038 (the Applications card and Music's Now
+Playing ran off the bottom): "all apps and cards should have things solidly
+fitting on the page this should be a rule, not falling off the bottom of the
+page". Every app screen and every card lays out so each element sits wholly
+inside its page: no control, label or tile cut by the page's edge, at both
+looks and every text size. A page whose content is longer than the page
+scrolls, ends on whole rows at rest, and shows that more is below (the cue
+chosen by the owner from R809's mock-ups). A layout check in `lookcheck`
+fails the build on any element crossing its page's edge.
+
 ## Constraints every concept respects
 
 480 x 640 at 3.7 inches; resistive single-touch stylus plus D-pad and the WM

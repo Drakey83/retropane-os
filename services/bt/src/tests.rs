@@ -2032,6 +2032,50 @@ mod remote_control {
         }
     }
 
+    /// os-0038 (the owner's A50, 2026-12-15): the headset rounds a set to
+    /// its own steps and reports it back; neither its answer to our set,
+    /// nor a report of the level it holds, nor our own set echoed is a
+    /// turn of its wheel (taken as one, the OS sent its level again, 499
+    /// times in 20 s, and the radio flooded). A real turn still is.
+    #[test]
+    fn a_headset_s_echo_of_our_volume_is_no_turn_of_its_wheel() {
+        let mut r = Remote::new();
+        r.begin(&mut |_: &[u8]| {});
+        assert_eq!(
+            send_to(&mut r, &resp(1, 0xC, 0x10, &[3, 2, 0x01, 0x0D])).0,
+            Note::AbsoluteVolume
+        );
+        // the interim at registration: the level it holds, a first report
+        assert_eq!(
+            send_to(&mut r, &resp(2, 0xF, 0x31, &[0x0D, 0x40])).0,
+            Note::Volume(0x40)
+        );
+        // the OS sets 64 (its 50); the headset takes 56, its nearest step
+        r.set_volume(64, &mut |_: &[u8]| {});
+        assert_eq!(send_to(&mut r, &resp(3, 0x9, 0x50, &[56])).0, Note::Nothing);
+        // its change notice of that same 56, and the interim after the
+        // registration again: no turn either
+        assert_eq!(
+            send_to(&mut r, &resp(2, 0xD, 0x31, &[0x0D, 56])).0,
+            Note::Nothing
+        );
+        assert_eq!(
+            send_to(&mut r, &resp(4, 0xF, 0x31, &[0x0D, 56])).0,
+            Note::Nothing
+        );
+        // a change notice of our own 64 (a headset that notifies our set)
+        r.set_volume(64, &mut |_: &[u8]| {});
+        assert_eq!(
+            send_to(&mut r, &resp(4, 0xD, 0x31, &[0x0D, 64])).0,
+            Note::Nothing
+        );
+        // the owner turns its wheel: a turn
+        assert_eq!(
+            send_to(&mut r, &resp(6, 0xD, 0x31, &[0x0D, 90])).0,
+            Note::Volume(90)
+        );
+    }
+
     #[test]
     fn absolute_volume_is_used_where_the_headset_has_it() {
         let mut r = Remote::new();
@@ -3455,6 +3499,37 @@ fn a_congested_link_steps_the_music_down_as_the_game_does() {
     let b = st.bitpool();
     assert!(b < 24, "still at {b}: the music held its level");
     assert!(b >= FLOOR_BITPOOL, "under the floor: {b}");
+}
+
+/// os-0038 (the owner's A50): a stall a whole second deep took the music
+/// under the floor to 2, as it may; once the lag was repaid it stayed at
+/// 2, garbled, for the rest of the song, 0 ms behind, because the floor
+/// had been worked out from the level in use. Back at the floor at once.
+#[test]
+fn a_dive_under_the_floor_comes_back_once_the_lag_is_repaid() {
+    use crate::a2dp::{FLOOR_BITPOOL, Stream, Window};
+    let joint = crate::avdtp::Sbc {
+        freq_mode: 0x21,
+        blocks_bands: 0x15,
+        min: 2,
+        max: 53,
+    };
+    let mut st = Stream::new(&joint, 895, 7).unwrap();
+    st.hold_bitpool(2);
+    let mut w = Window::new();
+    let mut ms = 1_000;
+    // the radio still busy, the stream caught up (0 ms behind)
+    for _ in 0..40u32 {
+        ms += 50;
+        w.sent(100);
+        let (now, range) = (st.bitpool(), st.range());
+        let s2 = st.clone();
+        if let Some(b) = w.pass(ms, true, 0, now, range, &|b| s2.bps_of(b)) {
+            st.set_bitpool(b);
+        }
+    }
+    let b = st.bitpool();
+    assert!(b >= FLOOR_BITPOOL, "held at {b}, under the floor, 0 ms behind");
 }
 
 /// A clear radio (never full, all taken) never steps the music down.

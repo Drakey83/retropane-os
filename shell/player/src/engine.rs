@@ -134,6 +134,13 @@ pub struct Music<O: Os> {
     pub idle_reads: u32,
     /// When the ring was last refilled, by the loop or the thread.
     pub spk_fed: u32,
+    /// The speaker engine's place in the ring at the last look, and when
+    /// (ticks) it last moved: an engine standing still is a stall
+    /// (os-0038: the codec powered off by a game's runner, every song
+    /// after it 0 s played).
+    pub spk_pos: usize,
+    /// When `spk_pos` last changed (the caller's clock).
+    pub spk_moved: u32,
     /// Whether the ring goes to the speaker (its tuning applies).
     pub spk_speaker: bool,
     /// What plays next (R756: the Music app's order, shuffle, repeat),
@@ -202,6 +209,8 @@ impl<O: Os> Music<O> {
             hs_rescued: 0,
             idle_reads: 0,
             spk_fed: 0,
+            spk_pos: usize::MAX,
+            spk_moved: 0,
             spk_speaker: false,
             queue,
             volume,
@@ -264,6 +273,20 @@ impl<O: Os> Music<O> {
             (self.fill, self.pace) = (fill, pace);
         }
         ok
+    }
+
+    /// The speaker engine at `pos` in its ring at `now` (any clock, its
+    /// difference wrapping): whether it has stood still past two parts'
+    /// time (`part` each, the same clock), a stall
+    /// (os-0038: a game's runner powered the codec and its link off; the
+    /// OS held them up and every song after the game played 0 s). A ring
+    /// just started has no place yet: its first look only notes one.
+    pub fn speaker_stalled(&mut self, pos: usize, now: u32, part: u32) -> bool {
+        if pos != self.spk_pos {
+            (self.spk_pos, self.spk_moved) = (pos, now);
+            return false;
+        }
+        now.wrapping_sub(self.spk_moved) > 2 * part
     }
 
     /// The song over or stopped: what its play was, in the run's log.

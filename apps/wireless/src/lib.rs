@@ -660,6 +660,8 @@ pub struct Wireless {
     focus: Focus,
     /// The device being paired (its place) and the pairing's flow.
     pairing: Option<(u8, pair::Flow)>,
+    /// The row just paired, awaiting its bond's number from the OS.
+    numbered: Option<u8>,
     /// Random bytes for a keyboard's next PIN.
     fresh: Option<[u8; 32]>,
     /// The owner's own PIN sent (PAIR pressed).
@@ -902,6 +904,7 @@ impl Wireless {
             nav: Hits::new(),
             focus: Focus::default(),
             pairing: None,
+            numbered: None,
             offer: None,
             offer_look: OfferLook::Card,
             fresh: None,
@@ -1123,6 +1126,13 @@ impl Wireless {
             d.paired |= dev.paired;
             d.connected = dev.connected;
             d.battery = dev.battery.or(d.battery);
+            // its name as it comes (a search reads names a second or two
+            // after it finds the devices: os-0038 showed every device as
+            // "Unnamed device" with "A50", "Pixoo-Max" and the rest named
+            // in the OS's notes, the row never taking them)
+            if named {
+                (d.name, d.len) = (dev.name, dev.len);
+            }
             self.signal_kept();
             return;
         }
@@ -3383,6 +3393,8 @@ impl Wireless {
                     && let Some(d) = self.devs[usize::from(*i)].as_mut()
                 {
                     d.paired = true;
+                    // its bond's number comes with the OS's next note
+                    self.numbered = Some(*i);
                     // a headset: the pairing page closes and its row
                     // connects it, in place (R725)
                     if d.kind == Kind::Headset {
@@ -3571,6 +3583,30 @@ impl Wireless {
                     radio::Kind::Headset => Kind::Headset,
                     radio::Kind::Other => Kind::Other,
                 };
+                // A device just paired, now under its bond's number: the
+                // row the pairing was for takes it (os-0038: the row kept
+                // the search's number, so FORGET asked "forget 1", no such
+                // bond, three times, and the bond's note, unnamed, matched
+                // no row and came as a second one: "2 things pair at the
+                // same time")
+                if paired && id != NO_ID {
+                    let row = self.numbered.or(self.pairing.as_ref().map(|p| p.0));
+                    if let Some(r) = row
+                        && let Some(s) = self.devs.get_mut(usize::from(r)).and_then(Option::as_mut)
+                        && s.id != id
+                        && s.kind == kind
+                    {
+                        let old = s.id;
+                        (s.id, s.paired) = (id, true);
+                        self.numbered = None;
+                        if self.connecting == Some(old) {
+                            self.connecting = Some(id);
+                        }
+                        if self.test_owed == Some(old) {
+                            self.test_owed = Some(id);
+                        }
+                    }
+                }
                 let shown = &name[..usize::from(len).min(32)];
                 let mut d = Dev::new(shown, kind, paired, connected, None);
                 d.id = id;

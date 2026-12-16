@@ -1539,6 +1539,7 @@ pub(super) fn music_speaker_in(
             m.spk = Some(0);
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
             m.spk_fed = m.spk_seen;
+            (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
             let _ = writeln!(RunLog, "music: song {n} to the speaker");
         }
@@ -1558,6 +1559,25 @@ pub(super) fn music_speaker_in(
             // (R779 M1b-2: the loop's own gap alone counted laps the
             // thread had prevented)
             let t = rt::ticks();
+            // The engine standing still past two parts' time: stalled
+            // where it reads a place at all (os-0038: a game's runner
+            // powered the codec and its link off, the OS still held them
+            // up, and every song after the game played 0 s, the ring filled
+            // once and never read). Audio taken down and the ring let go:
+            // the next pass brings the codec and its link up afresh.
+            let ring_us = ((ring.len() / 4) as u64 * 1_000_000 / 44_100) as u32;
+            // in ticks (3.25 MHz) throughout: their difference wraps clean
+            if m.speaker_stalled(pos, t, ring_us / SPK_PARTS as u32 / 4 * 13) {
+                dma.stop();
+                let _ = a.down();
+                m.spk = None;
+                let _ = writeln!(
+                    RunLog,
+                    "music: song {n}: the speaker's engine stood still {} ms at {pos}: audio brought down, up again next pass",
+                    t.wrapping_sub(m.spk_moved) / 3250
+                );
+                return;
+            }
             let gap = t.wrapping_sub(m.spk_seen) / 13 * 4;
             m.spk_seen = t;
             m.spk_gap = m.spk_gap.max(gap);
@@ -1565,7 +1585,6 @@ pub(super) fn music_speaker_in(
             // in 64 bits: 32,768 frames x 1,000,000 wrapped 32 (the ring
             // read as 61 ms, not 743: every look over 54 ms apart was
             // counted a lap, on the device too until 2026-12-14)
-            let ring_us = ((ring.len() / 4) as u64 * 1_000_000 / 44_100) as u32;
             let part_us = ring_us / SPK_PARTS as u32;
             if unfed + part_us >= ring_us {
                 m.spk_lapped += 1;
@@ -1746,7 +1765,7 @@ pub(super) fn music_pass_in(
         m.logged = now;
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {}",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {}; the radio's buffers {} free ({} kept back), {} freed so far",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -1757,7 +1776,12 @@ pub(super) fn music_pass_in(
             m.behind_max,
             b.svc.host.unsent.wrapping_sub(m.unsent0),
             lead * 1000 / HS_RATE,
-            b.svc.level_at()
+            b.svc.level_at(),
+            // os-0038: the radio full 2,300 times in 10 s at bitpool 2,
+            // after the volume flood: whether buffers were lost
+            b.svc.host.credits,
+            b.svc.host.reserve,
+            b.svc.host.freed
         );
     }
     if m.player.ended() && m.fill == 0 {

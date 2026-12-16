@@ -375,6 +375,7 @@ pub struct Starts {
     /// tiles it drew by kind (content, banded, opaque, bare), the last 32
     /// (ring at `costs_n`), for a least-squares fit offline.
     pub costs: [(u32, [u16; 4]); 32],
+    /// How many renders `costs` has seen (its next place, mod 32).
     pub costs_n: u32,
     costs_seen: [u32; 4],
     /// The window (scan lines) the last aside frame's copy waited for.

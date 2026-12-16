@@ -248,3 +248,31 @@ fn the_loop_reads_the_song_ahead_itself_only_without_storage_s_worker() {
         assert_eq!(m.reads > before, !worker, "worker {worker}");
     }
 }
+
+/// os-0038 (the owner's kit, 2026-12-15): after Half-Life every song to the
+/// speaker played 0 s: the game's runner had powered the codec and its link
+/// off, the ring filled once and the engine never read it again. An engine
+/// standing still past two parts' time is a stall; one that moves, or a
+/// ring just started, is not; the clock wrapping is no stall either.
+#[test]
+fn a_speaker_engine_standing_still_is_a_stall() {
+    let mut m = player(Pc::default());
+    let part = 185_000; // a part of the ring (us)
+    // a ring just started: its first look notes the place
+    assert!(!m.speaker_stalled(0, 1_000, part));
+    // the engine reads on: never a stall, however long the song
+    for k in 1..100u32 {
+        assert!(!m.speaker_stalled(k as usize * 64, 1_000 + k * 50_000, part));
+    }
+    let at = 1_000 + 99 * 50_000;
+    // standing still: not yet at one part, still not at two
+    assert!(!m.speaker_stalled(99 * 64, at + part, part));
+    assert!(!m.speaker_stalled(99 * 64, at + 2 * part, part));
+    // past two parts: a stall
+    assert!(m.speaker_stalled(99 * 64, at + 2 * part + 1, part));
+    // the clock wrapping while the engine reads on is no stall
+    let mut m = player(Pc::default());
+    assert!(!m.speaker_stalled(10, u32::MAX - 100, part));
+    assert!(!m.speaker_stalled(20, 200, part));
+    assert!(!m.speaker_stalled(20, 300, part));
+}

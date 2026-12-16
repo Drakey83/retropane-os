@@ -110,6 +110,12 @@ pub struct Remote {
     watching: Option<u8>,
     /// Absolute volume refused ([`Remote::refuse_absolute`]).
     never_absolute: bool,
+    /// The volume the headset was last known to hold (0-127): its answer
+    /// to our set, an interim or a change. A report of this same value is
+    /// no turn of its wheel.
+    known: Option<u8>,
+    /// The volume we last set (0-127): a report of it is our set echoed.
+    pending: Option<u8>,
 }
 
 impl Default for Remote {
@@ -152,6 +158,8 @@ impl Remote {
             absolute: false,
             watching: None,
             never_absolute: false,
+            known: None,
+            pending: None,
         }
     }
 
@@ -184,6 +192,7 @@ impl Remote {
     /// Sets the headset's volume (0-127), where it has absolute volume.
     pub fn set_volume(&mut self, v: u8, send: &mut dyn FnMut(&[u8])) {
         if self.absolute {
+            self.pending = Some(v.min(0x7F));
             let l = self.next_label();
             let mut o = [0u8; 32];
             let n = vendor(pdu::SET_ABSOLUTE_VOLUME, &[v.min(0x7F)], &mut o);
@@ -360,21 +369,43 @@ impl Remote {
             (pdu::REGISTER_NOTIFICATION, ctype::INTERIM, [event::VOLUME_CHANGED, v])
                 if self.watching == Some(label) =>
             {
-                Note::Volume(v & 0x7F)
+                self.reported(v & 0x7F)
             }
             (pdu::REGISTER_NOTIFICATION, ctype::CHANGED, [event::VOLUME_CHANGED, v])
                 if self.watching == Some(label) =>
             {
                 // A notification fires once: registered again.
                 self.watch(send);
-                Note::Volume(v & 0x7F)
+                self.reported(v & 0x7F)
             }
             (pdu::REGISTER_NOTIFICATION, ctype::REJECTED | ctype::NOT_IMPLEMENTED, _) => {
                 self.watching = None;
                 Note::Nothing
             }
-            (pdu::SET_ABSOLUTE_VOLUME, ctype::ACCEPTED, [v]) => Note::Volume(v & 0x7F),
+            // Our set answered with the level the headset took (its own
+            // steps may round it, the A50's do): held as known, never a
+            // turn of its wheel. os-0038: taking it as one sent the OS's
+            // level back, rounded again, 499 times in 20 s (50, 44, 50 ...),
+            // the radio flooded and the music garbled.
+            (pdu::SET_ABSOLUTE_VOLUME, ctype::ACCEPTED, [v]) => {
+                self.known = Some(v & 0x7F);
+                Note::Nothing
+            }
             _ => Note::Nothing,
+        }
+    }
+
+    /// A volume the headset reports (an interim or a change): a turn of its
+    /// wheel only when it is neither the level it was known to hold nor
+    /// our own set echoed back.
+    fn reported(&mut self, v: u8) -> Note {
+        let echo = self.known == Some(v) || self.pending == Some(v);
+        self.known = Some(v);
+        if echo {
+            Note::Nothing
+        } else {
+            self.pending = None;
+            Note::Volume(v)
         }
     }
 }

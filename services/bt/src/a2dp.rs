@@ -257,8 +257,11 @@ impl Rate {
             ms,
             bps_of,
         );
-        // never under the floor for a lag the link can still repay
-        let floor = FLOOR_BITPOOL.clamp(min, max).min(now.max(min));
+        // never under the floor for a lag the link can still repay; the
+        // floor itself, not the level in use (os-0038: a stall's dive to 2
+        // made `now` the floor, and the music stayed at 2, garbled, for a
+        // whole song 0 ms behind)
+        let floor = FLOOR_BITPOOL.clamp(min, max);
         if b < floor && behind_ms < DANGER_MS {
             return floor;
         }

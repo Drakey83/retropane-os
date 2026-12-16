@@ -2091,3 +2091,80 @@ fn a_found_device_s_pair_is_on_the_first_screen() {
         "on screen without a scroll"
     );
 }
+
+/// os-0038 (the owner's A50 and a Pixoo-Max, both "Audio", both unnamed):
+/// a pairing's row kept the search's number, so FORGET asked "forget 1"
+/// (no such bond) three times, and the bond's note, unnamed, came as a
+/// second row ("2 things pair at the same time"). The row takes the
+/// bond's number: one row, forgotten by its bond, in either order of the
+/// OS's notes.
+#[test]
+fn a_paired_device_s_row_takes_its_bond_s_number_and_is_forgotten_by_it() {
+    for found_first in [false, true] {
+        let mut w = Wireless::new(Layout::Tabs, false, true);
+        w.show_tab(Radio::Bluetooth);
+        w.radio_note(found(0, b"", radio::Kind::Headset));
+        w.radio_note(found(1, b"", radio::Kind::Headset));
+        let _ = asks(&mut w);
+        let row = (0..DEVS as u8)
+            .find(|&i| w.dev(i).is_some_and(|d| d.id == 1))
+            .unwrap();
+        tap_hit(&mut w, Hit::Dev(row));
+        let bond = radio::Note::Found {
+            id: 0x80,
+            name: [0; 32],
+            len: 0,
+            kind: radio::Kind::Headset,
+            paired: true,
+            connected: true,
+        };
+        if found_first {
+            w.radio_note(bond);
+            w.pair_result(PairResult::Paired);
+        } else {
+            w.pair_result(PairResult::Paired);
+            w.radio_note(bond);
+        }
+        let paired: Vec<_> = (0..DEVS as u8)
+            .filter_map(|i| w.dev(i))
+            .filter(|d| d.paired)
+            .collect();
+        assert_eq!(paired.len(), 1, "one paired row (found first: {found_first})");
+        assert_eq!(paired[0].id, 0x80, "the bond's number (found first: {found_first})");
+        // the other "Audio" device is still only found
+        assert!((0..DEVS as u8).filter_map(|i| w.dev(i)).any(|d| !d.paired && d.id == 0));
+        // FORGET (asked twice) asks for the bond
+        let _ = asks(&mut w);
+        let at = (0..DEVS as u8).find(|&i| w.dev(i).is_some_and(|d| d.paired)).unwrap();
+        // its row opened (FORGET is on it)
+        tap_hit(&mut w, Hit::Dev(at));
+        let _ = asks(&mut w);
+        tap_hit(&mut w, Hit::DevForget(at));
+        tap_hit(&mut w, Hit::DevForget(at));
+        assert!(
+            asks(&mut w).contains(&radio::Ask::Forget(0x80)),
+            "forgotten by its bond (found first: {found_first})"
+        );
+    }
+}
+
+/// os-0038: a search finds devices first and reads their names after; the
+/// owner saw "Unnamed device" on every row while the OS's notes named the
+/// A50 and the rest. A row takes its device's name when it comes.
+#[test]
+fn a_found_device_s_row_takes_its_name_when_it_comes() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    w.radio_note(found(1, b"", radio::Kind::Headset));
+    w.radio_note(found(0, b"", radio::Kind::Headset));
+    w.radio_note(found(1, b"A50", radio::Kind::Headset));
+    w.radio_note(found(0, b"Pixoo-Max", radio::Kind::Headset));
+    let names: Vec<Vec<u8>> = (0..DEVS as u8)
+        .filter_map(|i| w.dev(i))
+        .map(|d| d.name().to_vec())
+        .collect();
+    assert_eq!(names.len(), 2, "one row each: {names:?}");
+    assert!(names.contains(&b"A50".to_vec()), "{names:?}");
+    assert!(names.contains(&b"Pixoo-Max".to_vec()), "{names:?}");
+    assert!(shows(&mut w, b"A50"));
+}

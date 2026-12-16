@@ -42,6 +42,11 @@ pub(super) struct Bt {
     /// ("Turning on") is drawn first (R727: kit os-0020's taps on
     /// Bluetooth waited 743-761 ms with the screen still).
     pub(super) deferred: Option<rp_app::radio::Ask>,
+    /// A device's actions said in the run's log, this connection
+    /// (os-0038: the controller connected and its 229 reports were read,
+    /// the owner saw no navigation, and the log couldn't tell its keys
+    /// from the X51v's own): the first 40 with what the shell answered.
+    pub(super) acts_said: u16,
     /// The radio's DMA sender kept while it is powered down (taken
     /// once a start: R731).
     pub(super) tx_kept: Option<rp_bt_x51v::Tx>,
@@ -217,6 +222,7 @@ pub(super) fn bt_make_in(
             file_note: None,
             air_logged: None,
             queued_acts: [None; 8],
+            acts_said: 0,
             queued_evs: [None; 6],
             queue_lost: 0,
         })
@@ -303,11 +309,34 @@ pub(super) fn bt_power(
         let _ = writeln!(RunLog, "bluetooth: not started; powered down");
         return false;
     }
+    // A bonded headset called as the radio comes up, the way Android's
+    // PhonePolicy.autoConnect() calls its most recent A2DP device when
+    // Bluetooth turns on (os-0038: ours only waited to be called, and the
+    // owner's A50, which waits to be called itself, never came back).
+    // Its slot's bond: one that has played here first (a learned level).
+    let headset = b
+        .svc
+        .host
+        .bonds
+        .slots()
+        .filter(|(_, d)| d.kind == rp_bt::bonds::Kind::Audio)
+        .max_by_key(|(i, d)| (d.level.0 > 0, core::cmp::Reverse(*i)))
+        .map(|(i, _)| i);
+    if let Some(i) = headset
+        && b.deferred.is_none()
+    {
+        b.deferred = Some(rp_app::radio::Ask::Connect(0x80 + i as u8));
+    }
     let _ = writeln!(
         RunLog,
-        "bluetooth: up in {} ms, {} bonded, waiting for a bonded device",
+        "bluetooth: up in {} ms, {} bonded, {}",
         rt::ticks().wrapping_sub(t0) / TICKS_MS,
-        b.svc.host.bonds.iter().count()
+        b.svc.host.bonds.iter().count(),
+        if headset.is_some() {
+            "its headset called"
+        } else {
+            "waiting for a bonded device"
+        }
     );
     true
 }
@@ -470,11 +499,12 @@ pub(super) fn bt_ask(
         }
         Ask::Pair { id, pin, len } => {
             let pin = &pin[..usize::from(len).min(pin.len())];
-            let ok = match b.port.as_mut() {
+            let r = match b.port.as_mut() {
                 Some(port) => b.svc.pair(port, id, pin, now),
-                None => false,
+                None => Err("the radio is off"),
             };
-            if !ok {
+            if let Err(why) = r {
+                let _ = writeln!(RunLog, "bluetooth: pair {id} refused: {why}");
                 shell.radio_note(Note::TimedOut);
             }
         }
@@ -834,7 +864,10 @@ pub(super) fn bt_events(
                 bt_save(b, card);
                 bt_map(b, card, a);
             }
-            Event::Connected(a, rp_bt::bonds::Kind::Controller) => bt_map(b, card, a),
+            Event::Connected(a, rp_bt::bonds::Kind::Controller) => {
+                b.acts_said = 0;
+                bt_map(b, card, a);
+            }
             // a headset (M6): its quirks for the session; its stream's
             // start and end told to the program
             Event::Connected(a, rp_bt::bonds::Kind::Audio) => {
@@ -908,9 +941,15 @@ pub(super) fn bt_pass(
             k += 1;
         }
     }
+    let acts_said = &mut b.acts_said;
     let mut on_act = |a: rp_hid::keymap::Action| {
         out.input = true;
-        match bt_action(shell, a) {
+        let answer = bt_action(shell, a);
+        if *acts_said < 40 && !matches!(a, rp_hid::keymap::Action::Pointer { .. }) {
+            *acts_said += 1;
+            let _ = writeln!(RunLog, "bluetooth: its {a:?}: the shell's answer {answer:?}");
+        }
+        match answer {
             Action::BackToLoader => out.back = true,
             a @ (Action::OpenProgram(_)
             | Action::Changed(_)

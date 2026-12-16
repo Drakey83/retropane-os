@@ -719,15 +719,19 @@ impl Service {
     /// Pairs with device `id` of the search using `pin`, without waiting:
     /// [`Event::Paired`] or [`Event::PairFailed`] from [`Service::poll`].
     #[inline(never)]
-    pub fn pair(&mut self, port: &mut Uart, id: u8, pin: &[u8], now: u32) -> bool {
+    /// Why not, when not (os-0038: pair taps went unanswered, 4 to 6 in a
+    /// row, and the log said nothing of why).
+    pub fn pair(&mut self, port: &mut Uart, id: u8, pin: &[u8], now: u32) -> Result<(), &'static str> {
         let Some(s) = self.seen(id).copied() else {
-            return false;
+            return Err("no such device in the search");
         };
-        let Some(kind) = s.kind else { return false };
+        let Some(kind) = s.kind else {
+            return Err("its class names no kind the OS pairs");
+        };
         // a phone or PC: files only where ADR-0033 lets them (not this
         // built-in radio's PIN pairing, P3)
         if kind == Kind::Peer && !FILES {
-            return false;
+            return Err("a phone or PC (no files over this radio yet)");
         }
         if self.searching {
             self.searching = false;
@@ -741,7 +745,7 @@ impl Service {
             .page_to_pair(port, &f.addr, f.scan_mode, f.clock, pin)
             .is_err()
         {
-            return false;
+            return Err("the radio refused the page");
         }
         let mut kept = [0u8; 16];
         let len = pin.len().min(kept.len());
@@ -756,7 +760,7 @@ impl Service {
             len: len as u8,
             pages: 1,
         });
-        true
+        Ok(())
     }
 
     /// Device `id` of the search.
