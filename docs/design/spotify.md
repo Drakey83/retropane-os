@@ -38,6 +38,22 @@ end.
   (Development Mode since 2026-02-11: the Premium owner, up to 5 users, a
   smaller set of endpoints).
 
+- **What the Web API gives a personal app now** (Spotify's February 2026
+  changelog, read 2026-12-15): `GET /me/playlists`, `/me/tracks`,
+  `/me/albums`, `/me/player/recently-played`, `/albums/{id}/tracks`,
+  `/playlists/{id}/items` (renamed from `tracks`, its entries' `track`
+  now `item`) and `/search` (10 results a page at most, 5 by default).
+  **A playlist's songs come only for the owner's own playlists**; one made
+  by someone else or by Spotify gives its name and cover alone, so Music
+  shows it as one row that plays whole (Soloist's `play` takes its URI).
+  No several-at-once endpoints: an album's songs are asked when it is
+  opened, not ahead for all.
+- **Signing in lasts six months** (Spotify, 2026-06-18): the refresh token
+  ends six months after the sign-in whatever is refreshed since, answered
+  `400 invalid_grant`. The PC keeps the sign-in's date, says so a week
+  ahead, and at the end asks for one new sign-in in its browser. The
+  redirect is `http://127.0.0.1:<port>`, never `localhost`.
+
 ## How it works
 
 - **On the PC (LegacySync):** LegacySync starts Soloist with `--ws
@@ -150,6 +166,7 @@ printed, Play.
 
 ## Sources
 
+- [Web API changes, February 2026](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), [refresh tokens' six months](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
 - [Spotify Soloist overview](https://developer.spotify.com/documentation/soloist), [its GitHub README](https://github.com/spotify/soloist), [the launch post](https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist)
 - [Soloist WebSocket API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api), [Soloist command line](https://developer.spotify.com/personal/documentation/soloist/reference/command-line)
 - Ours: `pc/legacysync/src/stream/aac.rs`, `services/bt/src/sink.rs`, `lib/aac`, legacysync-hub.md
