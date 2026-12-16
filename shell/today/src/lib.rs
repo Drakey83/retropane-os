@@ -1046,6 +1046,27 @@ impl WallScratch {
         }
     }
 
+    /// The words [`Self::place`] takes: in the image's RAM pool, not its
+    /// zeroed RAM (27 KB; the image must end a megabyte before the loader,
+    /// where a game is read).
+    pub const PLACE_WORDS: usize = core::mem::size_of::<Self>() / 4 + 2;
+
+    /// [`Self::new`] made in `words`, a part at a time (never whole on the
+    /// stack); `None` when they are too few.
+    pub fn place(words: &mut [u32]) -> Option<&mut Self> {
+        let (at, _) = rp_hal_mem::uninit_in::<Self>(rp_hal_mem::words_as_bytes_mut(words))?;
+        Some(rp_hal_mem::in_place!(at, WallScratch {
+            row: @each 0,
+            err: @each [[0; 3]; W + 2],
+            small: @each 0,
+            acc: @each [0; 3],
+            hue: rp_app::system::NO_HUE,
+            look: rp_draw::frost::Streaks::DARK,
+            clock: no_clock,
+            picture: (rp_draw::look::DEFAULT_STEP, false),
+        }))
+    }
+
     /// The picture the next load uses; whether it differs from the last.
     pub fn set_picture(&mut self, step: u8, original: bool) -> bool {
         let changed = self.picture != (step, original);

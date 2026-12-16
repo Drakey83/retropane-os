@@ -27,7 +27,7 @@
 
 use core::cell::{Cell, RefCell};
 
-use crate::call::{Answer, Call, Face, Op, SUGGESTION, Side, answer};
+use crate::call::{Answer, Call, Face, Op, SUGGESTION, Side};
 use crate::desktop::{Bars, Home, Running, WeatherNow};
 use crate::wire::Wire;
 use crate::{Ctx, Event, Field, Frame, MapAsk, NetAsk, Pic, Program, Reply, Text, radio, system};
@@ -36,15 +36,45 @@ use rp_draw::Argb;
 /// Runs the call; `false` when it faulted (and was abandoned there).
 pub type Guard = fn(&mut Call<'_, '_, '_, '_>) -> bool;
 
-/// A [`Guard`] that only runs the call (host builds and tests). On the
-/// device no app is called before the OS's own guard is set, so it refuses
-/// there, and the shell carries no second copy of the apps' answering.
+/// The [`Guard`] before the OS sets its own. On the device no app is called
+/// before that, so it refuses there, and the shell carries no second copy
+/// of the apps' answering. On the PC it makes the call as the device's does,
+/// through the wall with a room between ([`Call::through`]), and an app's
+/// leaving something the wall can't take is a panic that names it: so every
+/// host test of a screen is a test of the wall too. (Until 2026-12-16 the
+/// PC's only ran the call: the X51v's Music was closed at its Songs tab with
+/// every host test of that tab green.)
 pub fn unguarded(c: &mut Call<'_, '_, '_, '_>) -> bool {
-    if cfg!(target_os = "none") {
-        return false;
+    #[cfg(target_os = "none")]
+    {
+        let _ = c;
+        false
     }
-    answer(c);
-    true
+    #[cfg(not(target_os = "none"))]
+    walled(c)
+}
+
+#[cfg(not(target_os = "none"))]
+fn walled(c: &mut Call<'_, '_, '_, '_>) -> bool {
+    extern crate std;
+    use crate::call::{Own, Room, answer};
+    use std::boxed::Box;
+    std::thread_local! {
+        static ROOM: RefCell<&'static mut Room> =
+            RefCell::new(Room::new_in(Box::leak(Box::new_uninit())));
+    }
+    let own = Own {
+        shapes: None,
+        records: true,
+    };
+    ROOM.with_borrow_mut(|room| {
+        let ok = c.through(room, own, &mut |c, _, _| {
+            answer(c);
+            true
+        });
+        assert!(ok, "the wall can't take what the app left: {:?}", room.left);
+        ok
+    })
 }
 
 /// An app's program, every call into it one guarded message
@@ -335,6 +365,7 @@ impl Home for GuardedDesk {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::call::answer;
     use std::boxed::Box;
 
     /// An app that counts its sounds.

@@ -165,6 +165,10 @@ pub fn grade(log: &str) -> Vec<Check> {
             .iter()
             .any(|p| l.starts_with(p))
             || l.contains("panicked")
+            // an app closed by the OS (Music at its Songs tab, 2026-12-16:
+            // four runs graded "nothing crashed" over it)
+            || l.starts_with("app fault:")
+            || l.starts_with("app wall:")
     });
     out.push(check(
         "nothing crashed",

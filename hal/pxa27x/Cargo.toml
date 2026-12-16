@@ -14,7 +14,7 @@ rp-hal-api = { path = "../api" }
 # product lives in rp-hal-simd (re-exported as iwmmxt::dot).
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-mem = { path = "../mem" }
-rp-heap = { path = "../../lib/heap" }
+rp-heap = { path = "../heap" }
 rp-hal-simd = { path = "../simd" }
 # The `user` build's system calls and grant table (os-build.md O4c).
 rp-hal-user = { path = "../user", optional = true }

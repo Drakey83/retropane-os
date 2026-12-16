@@ -109,7 +109,10 @@ pub const BUDGETS: &[Budget] = &[
         // 107 -> 109 KiB on 2026-12-15 (test image, R813): the 1 KiB table
         // that blends a list's see-through pixels without a divide
         // (rp_gfx::layer), and fill_over's runs; 110,988 B measured.
-        max_load: 109 * 1024,
+        // 109 -> 110 KiB on 2026-12-16 (test image, R817; Claude's call, the owner's
+        // delegation 2026-11-30): the region array written by the tiles that
+        // changed alone, each tile's list kept (2,400 B of RAM); 112,212 B measured.
+        max_load: 110 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -118,7 +121,8 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 48 -> 68 KiB on 2026-10-28 (test image): the binner's
         // scratch for R78 item 4's off-screen scene (18.8 KiB in `.bss`,
         // the stack holding a renderer already).
-        max_zero: 68 * 1024,
+        // Zeroed RAM 72 KiB on 2026-12-16 (test image, R817): its stack 32 -> 40 KiB.
+        max_zero: 72 * 1024,
         device: OnDevice::NeverReturns,
     },
     // The kernel: frame-allocator bookkeeping for 48 MiB (60 KiB), page-table
@@ -1624,7 +1628,9 @@ pub const BUDGETS: &[Budget] = &[
         // its answers' room, TLS's relay and the card's kept sectors (102 KB)
         // moved to the RAM pool, and Bluetooth's state (20 KB) to its own
         // scratch: 42,352 B under it; 302,932 B measured.
-        max_zero: 300 * 1024,
+        // 300 -> 273 KiB the same day: the wallpaper's rows (27 KB) to the RAM
+        // pool: with the joined code the X51v's image ended 5,288 B past it.
+        max_zero: 273 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1750,10 +1756,16 @@ pub const BUDGETS: &[Budget] = &[
         // 229 KiB on 2026-12-15 (test image, R811): glass cut at the screen's
         // left as at its top (`Cmd::Panel`'s `left`) on the CPU's and the 2D
         // engine's paths; 233,440 B measured.
-        max_load: 229 * 1024,
+        // 229 -> 231 KiB, RAM 59 -> 61 KiB, on 2026-12-16 (test image, R817; Claude's call, the owner's
+        // delegation 2026-11-30): the region array written by the tiles that
+        // changed alone, each tile's list kept (2,400 B of RAM); 235,656 B measured.
+        max_load: 231 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
-        max_zero: 59 * 1024,
+        // 62 KiB on 2026-12-16 (test image; the same call): where a list
+        // was last placed, so one that only slid sets four words a layer;
+        // 62,472 B, 8 over.
+        max_zero: 62 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),
@@ -1898,8 +1910,12 @@ pub const BUDGETS: &[Budget] = &[
     // measured, + ~9%.
     Budget {
         image: "rp-mbx3d-api",
-        max_load: 91 * 1024,
-        max_zero: 20 * 1024,
+        // 91 -> 92 KiB on 2026-12-16 (test image, R817; Claude's call, the owner's
+        // delegation 2026-11-30): the region array written by the tiles that
+        // changed alone, each tile's list kept (2,400 B of RAM); 93,424 B measured.
+        max_load: 92 * 1024,
+        // Zeroed RAM 24 KiB on 2026-12-16 (test image, R817): its stack 16 -> 20 KiB.
+        max_zero: 24 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (the performance gate's P4, docs/design/p4-ta-speed.md):

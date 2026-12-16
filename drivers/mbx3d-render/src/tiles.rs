@@ -111,6 +111,48 @@ impl Tiles {
         }
     }
 
+    /// Row `y`'s tiles of a grid `cols` wide (64 at most), a bit a column.
+    #[must_use]
+    pub fn row(&self, y: u32, cols: u32) -> u64 {
+        let (start, n) = ((y * cols) as usize, (cols as usize).min(64));
+        let (mut v, mut i) = (0u64, 0);
+        while i < n && start + i < MAX_TILES {
+            let k = start + i;
+            let take = (n - i).min(32 - k % 32);
+            let w = self.bits[k / 32] >> (k % 32) & (u32::MAX >> (32 - take));
+            v |= u64::from(w) << i;
+            i += take;
+        }
+        v
+    }
+
+    /// Row `y`'s tiles in `flip` (as [`Self::row`]'s bits) put in where
+    /// they were out, and out where they were in.
+    pub fn flip_row(&mut self, y: u32, cols: u32, flip: u64) {
+        let (start, n) = ((y * cols) as usize, (cols as usize).min(64));
+        let mut i = 0;
+        while i < n && start + i < MAX_TILES {
+            let k = start + i;
+            let take = (n - i).min(32 - k % 32);
+            let w = (flip >> i) as u32 & (u32::MAX >> (32 - take));
+            self.bits[k / 32] ^= w << (k % 32);
+            i += take;
+        }
+    }
+
+    /// Adds row `y`'s tiles in `bits` (as [`Self::row`]'s).
+    pub fn add_row(&mut self, y: u32, cols: u32, bits: u64) {
+        let have = self.row(y, cols);
+        self.flip_row(y, cols, bits & !have);
+    }
+
+    /// Puts tile number `k` in if it is out, out if it is in.
+    pub fn flip(&mut self, k: usize) {
+        if k < MAX_TILES {
+            self.bits[k / 32] ^= 1 << (k % 32);
+        }
+    }
+
     /// Adds the first `n` tiles.
     pub fn add_first(&mut self, n: usize) {
         let n = n.min(MAX_TILES);

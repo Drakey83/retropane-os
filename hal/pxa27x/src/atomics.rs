@@ -188,6 +188,7 @@ mod tests {
     fn each_operation_returns_the_old_value_and_leaves_the_new() {
         let mut w = 10u32;
         let p = &raw mut w;
+        // SAFETY: `w` is this test's own, aligned, and nothing else has it.
         unsafe {
             assert_eq!(__atomic_fetch_add_4(p, 5, 5), 10);
             assert_eq!(__atomic_fetch_sub_4(p, 3, 5), 15);
@@ -202,11 +203,13 @@ mod tests {
             assert_eq!(w, u32::MAX);
         }
         let mut b = 0xFFu8;
+        // SAFETY: as `w`.
         unsafe {
             assert_eq!(__atomic_fetch_add_1(&raw mut b, 1, 5), 0xFF);
         }
         assert_eq!(b, 0, "a byte wraps in its own width");
         let mut h = 0x8000u16;
+        // SAFETY: as `w`.
         unsafe {
             assert_eq!(__atomic_fetch_or_2(&raw mut h, 1, 5), 0x8000);
         }
@@ -217,10 +220,14 @@ mod tests {
     fn a_compare_and_swap_swaps_only_on_a_match_and_says_what_was_there() {
         let mut w = 4u32;
         let mut want = 4u32;
-        assert!(unsafe { __atomic_compare_exchange_4(&raw mut w, &raw mut want, 9, 5, 5) });
+        // SAFETY: both are this test's own, aligned, and nothing else has them.
+        let swapped = unsafe { __atomic_compare_exchange_4(&raw mut w, &raw mut want, 9, 5, 5) };
+        assert!(swapped);
         assert_eq!((w, want), (9, 4));
         let mut want = 4u32;
-        assert!(!unsafe { __atomic_compare_exchange_4(&raw mut w, &raw mut want, 1, 5, 5) });
+        // SAFETY: as above.
+        let swapped = unsafe { __atomic_compare_exchange_4(&raw mut w, &raw mut want, 1, 5, 5) };
+        assert!(!swapped);
         assert_eq!(
             (w, want),
             (9, 9),

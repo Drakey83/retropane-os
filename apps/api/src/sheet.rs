@@ -270,6 +270,13 @@ impl Sheet {
         self.over |= u32::from(f.overflowed());
     }
 
+    /// Where [`Self::draw_on`] stopped at what isn't a command, and its
+    /// number there.
+    #[must_use]
+    pub fn stopped(&self) -> (usize, u8) {
+        (self.at, self.b.get(self.at).copied().unwrap_or(NONE))
+    }
+
     /// The commands put on `f` (the shell's side); `false` when one isn't a
     /// command: `f` then holds those before it.
     #[cfg_attr(target_os = "none", optimize(speed))]
@@ -281,13 +288,16 @@ impl Sheet {
         let end = self.n.min(ROOM);
         self.n = end;
         while self.at < end {
+            let start = self.at;
             if self.b.get(self.at) == Some(&TEXT) {
                 self.at += 1;
                 if self.text_on(f, w).is_none() {
+                    self.at = start;
                     return false;
                 }
             } else {
                 let Some(c) = Cmd::take(self, w) else {
+                    self.at = start;
                     return false;
                 };
                 f.push(match c {

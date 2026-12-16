@@ -105,6 +105,9 @@ pub const LITS: usize = 45;
 /// letter strip), one quad over its box of tiles, drawn last. Every kind
 /// allows it; the selection lists it only in the tiles it touches.
 const OVER: usize = r3d::MAX_SLOTS - 1;
+/// A still list under an overlay of more than one part in this of its area
+/// is the 2D engine's.
+const OVER_SHARE: u32 = 4;
 /// Tile kinds and the objects each lists (drawn in slot order).
 const CONTENT: u8 = 0;
 const BANDED: u8 = 1;
@@ -282,6 +285,9 @@ impl Why {
     }
 }
 
+/// How many of a moving frame's parts are timed ([`Stats::spent`]).
+pub const SPENT: usize = 9;
+
 /// What the compose has done, for the run's log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -303,8 +309,10 @@ pub struct Stats {
     /// Where the rows' CPU time goes, in the counter's ticks (R813): the
     /// keys (what changed), the drawing, the classes, the ring's store, the
     /// backdrop's rows copied; the whole compose, those within it counted
-    /// again; and of it the objects placed and their tiles marked.
-    pub spent: [u32; 7],
+    /// again; of it the objects placed and their tiles marked; then, not
+    /// in it, the frame handed to the 2D engine and the scene's lists made
+    /// ready (R817).
+    pub spent: [u32; SPENT],
     /// The backdrop's rows copied into its textures.
     pub backs: u32,
     /// The last moving list that went by 2D for its rows ([`Why::Cold`]):
@@ -316,8 +324,8 @@ pub struct Stats {
 }
 
 impl Stats {
-    fn spend(&mut self, by: [u32; 7]) {
-        for (s, v) in self.spent.iter_mut().zip(by) {
+    fn spend(&mut self, by: &[u32]) {
+        for (s, &v) in self.spent.iter_mut().zip(by) {
             *s = s.wrapping_add(v);
         }
     }
@@ -345,6 +353,9 @@ pub(crate) struct State {
     check_row: u16,
     /// The scene's slot layout (R592), the selection set for it.
     layout: Layout,
+    /// What the scene's layers were last placed for: the same again, only
+    /// the rows they read move ([`r3d::Renderer::slide`]).
+    placed: Option<(Rect, Texture, Texture, Layout)>,
     /// The ring's rows the last composed frame reads (its first row's
     /// content co-ordinate, its height): the render in flight samples
     /// these, so [`Graphics::rows_ahead`] draws none of them until it ends.
@@ -383,6 +394,7 @@ impl State {
         kinds: [[0; 3]; TILE_ROWS],
         check_row: 0,
         layout: Layout::NARROW,
+        placed: None,
         inflight: None,
         staged: None,
         wake: None,
@@ -397,7 +409,7 @@ impl State {
             skipped: 0,
             why: None,
             by: [0; Why::COUNT],
-            spent: [0; 7],
+            spent: [0; SPENT],
             backs: 0,
             cold: [0; 4],
             warm_end: 0,
@@ -568,6 +580,30 @@ const fn kind(k: &[u64; 3], tx: usize) -> u8 {
     } else {
         CONTENT
     }
+}
+
+/// A tile row's columns of each kind ([`kind`]'s rule), a bit a column.
+fn kind_masks(k: &[u64; 3]) -> [u64; r3d::KINDS] {
+    let mut m = [0; r3d::KINDS];
+    m[usize::from(OPAQUE)] = k[0];
+    m[usize::from(BARE)] = k[1] & !k[0];
+    m[usize::from(BANDED)] = k[2] & !k[1] & !k[0];
+    m[usize::from(CONTENT)] = !(k[0] | k[1] | k[2]);
+    m
+}
+
+/// A tile row's kinds as the renderer takes them: bit 0 of each column's,
+/// then bit 1.
+fn kind_planes(k: &[u64; 3]) -> [u64; 2] {
+    let mut planes = [0; 2];
+    for (v, m) in kind_masks(k).into_iter().enumerate() {
+        for (b, p) in planes.iter_mut().enumerate() {
+            if v >> b & 1 != 0 {
+                *p |= m;
+            }
+        }
+    }
+    planes
 }
 
 /// A list's row at a screen row, for the backdrop under it.
@@ -1106,8 +1142,18 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
     }
 
-    fn row_ticks(&self) -> fn() -> u32 {
+    pub(crate) fn row_ticks(&self) -> fn() -> u32 {
         self.three_d.as_deref().map_or(|| 0, |t| t.compose.ticks)
+    }
+
+    /// Part `k` of a frame handed in took since `t0` (R817: the 2D
+    /// engine's share of it, the scene's lists made ready).
+    pub(crate) fn part_took(&mut self, k: usize, t0: u32) {
+        let now = self.row_ticks()();
+        if let Some(t) = self.three_d.as_deref_mut() {
+            let s = &mut t.compose.stats.spent[k];
+            *s = s.wrapping_add(now.wrapping_sub(t0));
+        }
     }
 
     /// What the 3D compose has done (`None`: no 3D state lent).
@@ -1268,7 +1314,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let composed = self.compose(frame);
             if let Some(t) = self.three_d.as_deref_mut() {
                 let us = ticks().wrapping_sub(t0);
-                t.compose.stats.spend([0, 0, 0, 0, 0, us, 0]);
+                t.compose.stats.spend(&[0, 0, 0, 0, 0, us, 0, 0, 0]);
             }
             match composed {
                 Ok(Some(area)) => frame.cut_damage(area),
@@ -1355,7 +1401,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         let n = usize::from(area.h);
         let ax = usize::from(area.x);
-        let mut spent = [0u32; 7];
+        let mut spent = [0u32; SPENT];
         let ring_row = |i: usize| (c0 + i as i32).rem_euclid(r3d::RING as i32) as usize;
         let dim = dim_under(frame, area);
         let salt = salt_of(dim);
@@ -1447,7 +1493,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if let Some(t) = self.three_d.as_deref_mut() {
             t.compose.stats.rows += drawn;
-            t.compose.stats.spend(spent);
+            t.compose.stats.spend(&spent);
             t.compose.strip_us = last_us;
             t.compose.staged = staged;
         }
@@ -1484,7 +1530,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if let Some(t) = self.three_d.as_deref_mut() {
             t.compose
                 .stats
-                .spend([ticks().wrapping_sub(t0), 0, 0, 0, 0, 0, 0]);
+                .spend(&[ticks().wrapping_sub(t0), 0, 0, 0, 0, 0, 0]);
         }
         Ok((cold, first.unwrap_or(0)))
     }
@@ -1509,7 +1555,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let _ = content_keys(frame, c0, &mut w[NOW..NOW + 2 * usize::from(n)]);
         t.compose.keyed = want;
         let us = ticks().wrapping_sub(t0);
-        t.compose.stats.spend([us, 0, 0, 0, 0, 0, 0]);
+        t.compose.stats.spend(&[us, 0, 0, 0, 0, 0, 0]);
         Ok(())
     }
 
@@ -1681,7 +1727,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         );
         if let Some(t) = self.three_d.as_deref_mut() {
             t.compose.stats.rows += rows as u32;
-            t.compose.stats.spend([
+            t.compose.stats.spend(&[
                 0,
                 t1.wrapping_sub(t0),
                 t2.wrapping_sub(t1),
@@ -1703,7 +1749,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     pub(crate) fn compose_lost(&mut self) {
         if let Some(t) = self.three_d.as_deref_mut() {
             let st = &mut t.compose;
-            st.last = None;
+            (st.last, st.placed) = (None, None);
             st.back = st.back.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.lit = st.lit.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.over = st.over.map(|(h, _)| (h, None));
@@ -1824,6 +1870,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             } else {
                 u32::from(area.h) / 2
             };
+            // Something large laid over a list that stands still (Start, a
+            // menu, a sheet): the 2D engine draws it as it draws any, where
+            // the overlay is the CPU's, every pixel of its box (R821, the
+            // X51v's today-0136: 143-204 ms as Start opened over an app, and
+            // again as it closed).
+            if still
+                && over_key(frame, area).is_some_and(|(_, b)| {
+                    u32::from(b.w) * u32::from(b.h) * OVER_SHARE
+                        > u32::from(area.w) * u32::from(area.h)
+                })
+            {
+                return Err(Why::Covered);
+            }
             if t.compose.warms && cold > most {
                 if !still {
                     t.compose.stats.cold = [cold as i32, i32::from(area.h), c0, first];
@@ -1856,6 +1915,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
             if let Some(t) = self.three_d.as_deref_mut() {
                 t.compose.layout = layout;
+                t.compose.placed = None;
             }
         } else if self.three_d.as_deref().map(|t| t.compose.layout) != Some(layout) {
             // Another layout in the same scene: every object moves slot,
@@ -1893,7 +1953,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.place_lit(area, lit, &pieces[..n], layout)?;
         if let Some(t) = self.three_d.as_deref_mut() {
             let us = ticks().wrapping_sub(t0);
-            t.compose.stats.spend([0, 0, 0, 0, 0, 0, us]);
+            t.compose.stats.spend(&[0, 0, 0, 0, 0, 0, us, 0, 0]);
         }
         Ok(Some(area))
     }
@@ -2005,7 +2065,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let st = &mut t.compose;
             *(if lit { &mut st.lit } else { &mut st.back }) = Some((h, floor, now));
             st.stats.backs = st.stats.backs.wrapping_add(rows);
-            st.stats.spend([0, 0, 0, 0, ticks().wrapping_sub(t0), 0, 0]);
+            st.stats
+                .spend(&[0, 0, 0, 0, ticks().wrapping_sub(t0), 0, 0]);
         }
         Ok(tex)
     }
@@ -2055,10 +2116,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     // The backdrop picture read where it lives, a pixel a
                     // time, for a fill or panel over the floor (a toast's
                     // rows, once per toast: R757).
+                    // (two to a word, read once: ~0.85 us each on the X51v)
                     let m: &M = mem;
+                    let last = core::cell::Cell::new((usize::MAX, 0));
                     let read = |i: usize| {
                         let at = floor_at? + 2 * i;
-                        let w = m.load(at & !3)?;
+                        let w = match last.get() {
+                            (a, w) if a == at & !3 => w,
+                            _ => m.load(at & !3)?,
+                        };
+                        last.set((at & !3, w));
                         Some(if at & 2 == 0 {
                             w as u16
                         } else {
@@ -2117,7 +2184,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let n = usize::from(area.h);
         let (ax, cols) = (usize::from(area.x), usize::from(area.w) / 8);
         // (this frame's keys are in `w` already: [`Self::cold_rows`])
-        let mut spent = [0u32; 7];
+        let mut spent = [0u32; SPENT];
         let ring_row = |i: usize| (c0 + i as i32).rem_euclid(RING as i32) as usize;
         // Content keys are never 0 (0: nothing held): the low bit set; a
         // dim in each (a new dim draws the rows again).
@@ -2226,13 +2293,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Why::No3d);
         };
         t.compose.stats.rows += drawn;
-        t.compose.stats.spend(spent);
+        t.compose.stats.spend(&spent);
         t.compose.kinds = kinds;
         let s = t.scene.as_mut().filter(|s| s.live).ok_or(Why::Scene)?;
         for (ty, k) in kinds.iter().enumerate().take(n / 16) {
-            for tx in 0..cols {
-                s.r.set_kind(tx as u32, ty as u32, kind(k, tx));
-            }
+            s.r.set_kind_row(ty as u32, kind_planes(k));
         }
         Ok(kinds)
     }
@@ -2267,7 +2332,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let cols = u32::from(w) / 8;
         let (rows, solid, band) = (layout.rows(), layout.solid(), layout.band());
         let bp = u32::from(layout.band_px);
-        for slot in 0..=OVER {
+        // The list only moved: the layers that follow it (the ring's two
+        // and the bands, one after the other) read it from another row and
+        // are the same in all else; the rest but the overlay stand still.
+        let moves = rows..band + (8 * cols).div_ceil(bp) as usize;
+        let now = (area, ring, back, layout);
+        let same = t.compose.placed.take() == Some(now)
+            && s.r.slide(mem, moves, (v0, v0 + i32::from(h) * texel));
+        for slot in if same { OVER..=OVER } else { 0..=OVER } {
             let c = slot.wrapping_sub(band) as u32;
             let d = match slot {
                 BACK => Some(layer(w, h, back, wide, back_v(area))),
@@ -2294,6 +2366,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             s.r.set_quiet(mem, slot, d.as_ref())
                 .map_err(|_| Why::RoomLayer)?;
         }
+        t.compose.placed = Some(now);
         let st = &mut t.compose;
         let (ax, ay) = (i32::from(area.x), i32::from(area.y));
         let mut marked = r3d::Tiles::new();
@@ -2342,12 +2415,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // a sheet left where the backdrop was; 33 of 20,400 tiles read back.
         // The skip had saved 377 tiles of ~101,000: 0.4%).
         s.r.invalidate_tiles(&marked);
-        // (counted a row at a time, no division: the X51v's CPU has none)
+        // (counted a row at a time: tile by tile it was ~1 ms a frame)
         for (ty, k) in kinds.iter().enumerate().take(usize::from(h / 16)) {
-            for tx in 0..cols as usize {
-                if marked.has(ty * cols as usize + tx) {
-                    st.stats.tiles[usize::from(kind(k, tx))] += 1;
-                }
+            let on = marked.row(ty as u32, cols);
+            for (n, m) in st.stats.tiles.iter_mut().zip(kind_masks(k)) {
+                *n += (m & on).count_ones();
             }
         }
         st.last = Some((area, bare));

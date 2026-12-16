@@ -211,8 +211,6 @@ mod image {
     /// between frames, summed up in one run-log line when it ends (the
     /// first device run's per-frame lines filled the 64 KiB log).
     static BURST: rt::Slot<[Latency; 3]> = rt::Slot::new();
-    /// The wallpaper's conversion rows (the 16-bit comparison's dither).
-    static WALL: rt::Slot<WallScratch> = rt::Slot::new();
     /// R115's windowless frames kept for the summary (704 B: out of
     /// `main`'s frame, the stack rule).
     type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
@@ -2128,12 +2126,6 @@ mod image {
         }) else {
             crash(format_args!("started twice"))
         };
-        let Some(wall) = WALL.put_with(WallScratch::new) else {
-            crash(format_args!("started twice"))
-        };
-        // The wallpaper's load split by part (backlog rank 1): the OS
-        // timer's ticks, 3.25 MHz.
-        wall.set_clock(rt::ticks);
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
         let booted = match booted {
@@ -2170,6 +2162,14 @@ mod image {
         let glass_at = pages_at(glass_words);
         let (desk_parts, rest) =
             rest.split_at_mut(core::mem::size_of::<walled::Desk>().div_ceil(4) + 2);
+        // The wallpaper's conversion rows (the 16-bit comparison's dither).
+        let (scratch_words, rest) = rest.split_at_mut(WallScratch::PLACE_WORDS);
+        let Some(wall) = WallScratch::place(scratch_words) else {
+            crash(format_args!("no room for the wallpaper's rows"))
+        };
+        // The wallpaper's load split by part (backlog rank 1): the OS
+        // timer's ticks, 3.25 MHz.
+        wall.set_clock(rt::ticks);
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
@@ -3563,8 +3563,9 @@ mod image {
         // radar map (Some(ink)).
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
         let (burst_bg_px, burst_rows, burst_reused) = (0u64, 0u32, 0u32);
+        let burst_parts = [0u32; 5];
         let burst_list = [0u32; 2];
-        let burst_spent = [0u32; 7];
+        let burst_spent = [0u32; rp_graphics::compose::SPENT];
         let frames = 0u32;
         // Pictures the renderers drew nothing for (R181): all so far, the
         // CPU renderer's count when last read, the last one said and how
@@ -3869,6 +3870,7 @@ mod image {
             burst_bg_px,
             burst_rows,
             burst_reused,
+            burst_parts,
             burst_list,
             burst_spent,
             frames,
@@ -5201,7 +5203,7 @@ mod image {
                 r.watch(gfx, shell.ring_page_shown(), &mut ls.gclock);
                 r.cards_watch(gfx, shell, &mut ls.gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut ls.gclock);
-                ring_due |= r.cards_step(gfx, shell.switcher());
+                ring_due |= r.cards_step(gfx, shell.switcher(), &mut ls.gclock);
             }
             // The backdrop a press or the focus would open a window on,
             // painted ahead a few bands a pass (R547): only while no

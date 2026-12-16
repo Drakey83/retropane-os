@@ -11,6 +11,8 @@ fn main() {
         // until a layout change put the fault handler there (2026-10-26:
         // the bench's own fault check hung). The image reports its deepest
         // stack before its fault, and the emulator check fails past 80%.
-        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=32768");
+        // 40 KiB since 2026-12-16 (R817): the suite's renderer, with its kept
+        // tile lists, went 25.8 KB deep, 78% of the 32.
+        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=40960");
     }
 }

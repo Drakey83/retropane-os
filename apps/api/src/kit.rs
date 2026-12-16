@@ -1292,6 +1292,12 @@ pub fn paint_ring(px: &mut [Argb], size: u16, thick: u16, part: u16, fill: Argb,
             // The pixel's centre from the ring's, in 1/16 px.
             let (dx, dy) = (x * 16 + 8 - s * 8, y * 16 + 8 - s * 8);
             let d2 = dx * dx + dy * dy;
+            // Off the ring by more than its blend: nothing, no root taken.
+            let hole = inner - ROOT_OFF;
+            if d2 > (outer + ROOT_OFF) * (outer + ROOT_OFF) || hole > 0 && d2 < hole * hole {
+                px[(y * s + x) as usize] = 0;
+                continue;
+            }
             // An integer square root (Newton, three steps from a good guess).
             let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
             for _ in 0..3 {
@@ -1340,51 +1346,81 @@ pub fn ring(pics: &Pics, size: u16, thick: u16, part: u16, fill: Argb, track: Ar
 
 /// A glossy disc (an avatar's, a colour well's): `fill` with the Aero
 /// light on its upper half and a darker foot, edges blended by coverage.
+///
+/// The PXA270 has no divide instruction and a root is three of them, so
+/// the distance is taken only in the rim's few pixels, the rest is told by
+/// its square, a row's color is mixed once and the glow once for its two
+/// sides: Contacts' 16 discs were most of its first frame's 100 ms
+/// (today-0134). The picture is the plain sum's, every pixel (a test).
 pub fn paint_gloss_disc(px: &mut [Argb], size: u16, fill: Argb) {
     let s = i32::from(size);
     let r = s * 8 - 4;
+    let (clear, rim) = (r + ROOT_OFF, (r - 20 - ROOT_OFF).max(0));
+    let (clear, rim) = (clear * clear, rim * rim);
+    let area = (s * s).max(1);
     for y in 0..s {
-        for x in 0..s {
-            let (dx, dy) = (x * 16 + 8 - s * 8, y * 16 + 8 - s * 8);
+        // Top to foot: lit, the colour, gently shaded; the gel's
+        // highlight a soft glow over the top that fades to nothing
+        // (R732: its cap ended in a hard line across the middle and
+        // the foot was shaded 27% to black, so on the X51v a swatch
+        // read as two colours split by a dark band; a swatch is its
+        // colour, whole: the middle third is the fill itself).
+        let v = y * 256 / s;
+        let band = if v < 96 {
+            mix(fill, 0xFFFF_FFFF, ((96 - v) * 60 / 96) as u8)
+        } else if v > 160 {
+            mix(fill, 0xFF00_0000, ((v - 160) * 36 / 96) as u8)
+        } else {
+            fill
+        };
+        let dy = y * 16 + 8 - s * 8;
+        let gy = dy + s * 4;
+        for x in 0..s - s / 2 {
+            let dx = x * 16 + 8 - s * 8;
             let d2 = dx * dx + dy * dy;
-            let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
-            for _ in 0..3 {
-                // Never 0: an odd size has a pixel at the very middle.
-                d = ((d + d2 / d) / 2).max(1);
-            }
-            let cover = (r - d).clamp(0, 16) as u32;
-            if cover == 0 {
-                px[(y * s + x) as usize] = 0;
-                continue;
-            }
-            // Top to foot: lit, the colour, gently shaded; the gel's
-            // highlight a soft glow over the top that fades to nothing
-            // (R732: its cap ended in a hard line across the middle and
-            // the foot was shaded 27% to black, so on the X51v a swatch
-            // read as two colours split by a dark band; a swatch is its
-            // colour, whole: the middle third is the fill itself).
-            let v = y * 256 / s;
-            let mut c = if v < 96 {
-                mix(fill, 0xFFFF_FFFF, ((96 - v) * 60 / 96) as u8)
-            } else if v > 160 {
-                mix(fill, 0xFF00_0000, ((v - 160) * 36 / 96) as u8)
+            let out = if d2 > clear {
+                0
             } else {
-                fill
+                let mut c = band;
+                // the glow: an ellipse over the top quarter, strongest at
+                // its centre, nothing at its edge
+                let e = dx * dx / 4 + gy * gy;
+                if e < 16 * area {
+                    c = mix(c, 0xFFFF_FFFF, ((16 - e / area) * 4) as u8);
+                }
+                let mut cover = 16;
+                if d2 >= rim {
+                    let d = near_root(dx, dy, d2);
+                    cover = (r - d).clamp(0, 16) as u32;
+                    // A thin dark rim.
+                    if r - d < 20 {
+                        c = mix(c, 0xFF00_0000, 60);
+                    }
+                }
+                if cover == 0 {
+                    0
+                } else {
+                    (c & 0x00FF_FFFF) | ((0xFF * cover / 16) << 24)
+                }
             };
-            // the glow: an ellipse over the top quarter, strongest at its
-            // centre, nothing at its edge
-            let (gx, gy) = (dx, dy + s * 4);
-            let e = (gx * gx / 4 + gy * gy) / (s * s).max(1);
-            if e < 16 {
-                c = mix(c, 0xFFFF_FFFF, ((16 - e) * 4) as u8);
-            }
-            // A thin dark rim.
-            if r - d < 20 {
-                c = mix(c, 0xFF00_0000, 60);
-            }
-            px[(y * s + x) as usize] = (c & 0x00FF_FFFF) | ((0xFF * cover / 16) << 24);
+            px[(y * s + x) as usize] = out;
+            px[(y * s + s - 1 - x) as usize] = out;
         }
     }
+}
+
+/// How far (in 1/16 px) [`near_root`] may be off, and more.
+const ROOT_OFF: i32 = 4;
+
+/// `d2`'s root, the length of (`dx`, `dy`): Newton, three steps from a good
+/// guess; never 0 (an odd size has a pixel at the very middle).
+fn near_root(dx: i32, dy: i32, d2: i32) -> i32 {
+    let (a, b) = (dx.abs(), dy.abs());
+    let mut d = (a.max(b) + a.min(b) / 2).max(1);
+    for _ in 0..3 {
+        d = ((d + d2 / d) / 2).max(1);
+    }
+    d
 }
 
 /// [`paint_gloss_disc`] into a new picture of the store.
@@ -1729,10 +1765,23 @@ fn paint_disc_as(px: &mut [Argb], size: u16, fill: Argb, ring: Option<Argb>, orb
     let inner = r - 32;
     for y in 0..s {
         for x in 0..s {
-            // Coverage from a 4 x 4 grid of samples in the pixel.
+            // Coverage from a 4 x 4 grid of samples in the pixel, counted
+            // only where an edge crosses it (each sample lies within 9 of
+            // the pixel's middle): the middle says the rest whole.
+            let (mx, my) = (x * 16 + 8 - r, y * 16 + 8 - r);
+            let m2 = mx * mx + my * my;
+            let within = |k: i32| k > 0 && m2 <= k * k;
             let mut cover = 0u32;
             let mut ring_cover = 0u32;
-            for sy in 0..4 {
+            let whole = if !within(r + 9) {
+                true
+            } else if within(inner - 9) || ring.is_none() && within(r - 9) {
+                cover = 16;
+                true
+            } else {
+                false
+            };
+            for sy in 0..if whole { 0 } else { 4 } {
                 for sx in 0..4 {
                     let dx = (x * 16 + sx * 4 + 2) - r;
                     let dy = (y * 16 + sy * 4 + 2) - r;
@@ -2128,6 +2177,79 @@ mod clip_tests {
 /// step between two pixels is a hard edge, and its centre is the fill.
 #[cfg(test)]
 mod swatch_tests {
+    /// The discs' quick ways are the plain sums, pixel for pixel: every
+    /// size a program asks for and the odd ones, with and without a ring.
+    #[test]
+    fn a_disc_s_quick_way_is_the_plain_sum_s_picture() {
+        fn root(dx: i32, dy: i32) -> i32 {
+            super::near_root(dx, dy, dx * dx + dy * dy)
+        }
+        for size in [1u16, 2, 3, 8, 10, 13, 16, 24, 31, 40, 41, 48, 64, 96] {
+            let s = i32::from(size);
+            for fill in [0xFF20_80C0u32, 0xFFF3_B455, 0xFF00_0000, 0xFFFF_FFFF] {
+                let mut got = std::vec![7u32; usize::from(size) * usize::from(size)];
+                super::paint_gloss_disc(&mut got, size, fill);
+                let r = s * 8 - 4;
+                for (i, &g) in got.iter().enumerate() {
+                    let (x, y) = (i as i32 % s, i as i32 / s);
+                    let (dx, dy) = (x * 16 + 8 - s * 8, y * 16 + 8 - s * 8);
+                    let d = root(dx, dy);
+                    let cover = (r - d).clamp(0, 16) as u32;
+                    let v = y * 256 / s;
+                    let mut c = if v < 96 {
+                        super::mix(fill, 0xFFFF_FFFF, ((96 - v) * 60 / 96) as u8)
+                    } else if v > 160 {
+                        super::mix(fill, 0xFF00_0000, ((v - 160) * 36 / 96) as u8)
+                    } else {
+                        fill
+                    };
+                    let gy = dy + s * 4;
+                    let e = (dx * dx / 4 + gy * gy) / (s * s).max(1);
+                    if e < 16 {
+                        c = super::mix(c, 0xFFFF_FFFF, ((16 - e) * 4) as u8);
+                    }
+                    if r - d < 20 {
+                        c = super::mix(c, 0xFF00_0000, 60);
+                    }
+                    let want = if cover == 0 {
+                        0
+                    } else {
+                        (c & 0x00FF_FFFF) | ((0xFF * cover / 16) << 24)
+                    };
+                    assert_eq!(g, want, "{size} ({x}, {y}) {fill:08x}");
+                }
+            }
+            // (a flat white disc's alpha is its coverage alone)
+            for ring in [None, Some(0xFF12_3456u32)] {
+                let mut got = std::vec![7u32; usize::from(size) * usize::from(size)];
+                super::paint_disc_as(&mut got, size, 0xFFFF_FFFF, ring, false);
+                let (r, inner) = (s * 8, s * 8 - 32);
+                for (i, &g) in got.iter().enumerate() {
+                    let (x, y) = (i as i32 % s, i as i32 / s);
+                    let (mut cover, mut on) = (0u32, 0u32);
+                    for k in 0..16 {
+                        let dx = x * 16 + k % 4 * 4 + 2 - r;
+                        let dy = y * 16 + k / 4 * 4 + 2 - r;
+                        let d2 = dx * dx + dy * dy;
+                        cover += u32::from(d2 <= r * r);
+                        on += u32::from(ring.is_some() && d2 <= r * r && d2 > inner * inner);
+                    }
+                    let base = if on * 2 >= cover {
+                        ring.unwrap_or(0xFFFF_FFFF)
+                    } else {
+                        0xFFFF_FFFF
+                    };
+                    let want = if cover == 0 {
+                        0
+                    } else {
+                        (base & 0x00FF_FFFF) | (0xFF * cover / 16) << 24
+                    };
+                    assert_eq!(g, want, "{size} ({x}, {y}) {ring:?}");
+                }
+            }
+        }
+    }
+
     extern crate std;
     use super::paint_gloss_disc;
 

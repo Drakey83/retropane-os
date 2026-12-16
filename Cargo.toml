@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "hal/api",
+    "hal/heap",
     "hal/mock",
     "hal/pxa27x",
     "hal/x51v",
@@ -41,7 +42,6 @@ members = [
     "kernel/mm",
     "kernel/pe",
     "lib/lz4",
-    "lib/heap",
     "lib/hublink",
     "lib/inflate",
     "kernel/sched",

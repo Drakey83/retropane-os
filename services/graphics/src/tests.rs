@@ -4399,6 +4399,61 @@ mod moving {
         }
     }
 
+    /// R821 (the X51v's today-0136: 143-204 ms as Start opened over an app):
+    /// a menu over most of a list that stands still is the 2D engine's, the
+    /// list composed again once it has gone; under a list that moves it is
+    /// the overlay as before. The screen is the 2D path's throughout.
+    #[test]
+    fn a_menu_over_a_still_list_is_the_2d_engines() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let menu = |f: &mut Frame, lit: u16| {
+            f.push(Cmd::Fill {
+                r: Rect::new(0, 200, 400, 300),
+                color: 0xE020_3048,
+            });
+            f.text(20, 240 + 30 * lit, &FONT, 0xFFF0_F0F0, b"Calendar");
+        };
+        let frames = [
+            (0, None, true),
+            (13, None, true),
+            (13, Some(0), false),
+            (13, Some(3), false),
+            (13, None, true),
+            (40, None, true),
+            (61, Some(1), true),
+        ];
+        let mut composed = 0;
+        for (n, (offset, lit, by_3d)) in frames.into_iter().enumerate() {
+            let frame = || {
+                let mut f = list_with(offset, None, false, None);
+                if let Some(k) = lit {
+                    menu(&mut f, k);
+                }
+                f
+            };
+            assert_eq!(r.frame_moving(&mut frame()), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            composed += u32::from(by_3d);
+            assert_eq!(st.frames, composed, "frame {n}: {st:?}");
+            if !by_3d {
+                assert_eq!(st.why, Some(compose::Why::Covered), "frame {n}");
+            }
+            two.frame(&frame());
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
+    }
+
     /// R559 (the owner's run os-0009: "scrolling ... very slow and
     /// choppy"; Contacts' list composed 46 frames and went by the 2D path
     /// 183 times, the last reason room): the compose gives its textures
@@ -4852,7 +4907,7 @@ fn a_page_picture_is_copied_from_the_screen_and_halved_by_the_3d_core() {
     let full = r.g.picture_texture(c, 6, 1, 564).unwrap();
     let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
     assert_eq!(r.g.used(c), 512 * 2 * 564 + 256 * 2 * 288);
-    r.g.copy_rows_into(c, full, Shot::Shown, 36, 564).unwrap();
+    r.g.keep_rows(c, full, 36, 564).unwrap();
     let (ft, ht) = (r.g.texture(c, full).unwrap(), r.g.texture(c, half).unwrap());
     let at = |pic: u32, stride: u32, x: u32, y: u32| {
         let a = (pic + y * stride + 2 * x) as usize;

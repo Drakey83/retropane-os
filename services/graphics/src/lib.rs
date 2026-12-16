@@ -1467,6 +1467,29 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
     }
 
+    /// [`Self::copy_rows_into`] from the shown screen, handed to the engine
+    /// and not waited for: the screen as it is now, kept for later
+    /// ([`Self::halve_into`] waits for it). An app's picture was copied and
+    /// halved as it was left, 27 ms of waiting in the first frame of every
+    /// opening and closing (today-0136).
+    pub fn keep_rows(&mut self, c: ClientId, h: Handle, y0: u16, rows: u16) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let src = self.two_d.front();
+        let stride = t.side() * 2;
+        let rows = rows.min((self.held(h) / stride) as u16);
+        if self
+            .two_d
+            .send_rows_out(t.at as usize, stride, src, y0, rows)
+        {
+            Ok(())
+        } else {
+            Err(Error::Busy)
+        }
+    }
+
     /// Client `c`'s texture `h` ([`Self::picture_texture`], a carousel
     /// face) read into `out` from byte `offset` on (`Words::Read`), or
     /// written from it (`Words::Write`): the face kept on the card and
@@ -1548,6 +1571,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if self.layer().is_some() || self.layer_due() {
             return Err(Error::LayerAnd3d);
+        }
+        // (`from` may be a copy only handed in: [`Self::keep_rows`])
+        if !self.two_d.finish() {
+            return Err(Error::Busy);
         }
         let params = if self.lists_on_die {
             rp_vram_map::LISTS_ON_DIE
@@ -1863,6 +1890,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Ok(())
     }
 
+    /// How often the open scene's renderer has set the 3D core up (each
+    /// stops everything for milliseconds).
+    #[must_use]
+    pub fn core_set_ups(&self) -> u32 {
+        self.three_d
+            .as_deref()
+            .and_then(|t| t.scene.as_ref())
+            .map_or(0, |s| s.r.core_resets())
+    }
+
     /// Starts a frame: the 2D `frame`, then the 3D area over it in the
     /// same picture, then the flip ([`Self::poll`] drives it). A frame with
     /// no 2D change still shows the scene's changes.
@@ -1895,7 +1932,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // land at once).
         let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
+        let t0 = self.row_ticks()();
         self.two_d.draw(frame);
+        self.part_took(7, t0);
         // A commit held by a drop (E6): this frame is its 2D part, its
         // layer flipped with it (no scene: one waits for the layer).
         let held = self.open().is_none() && self.take_held();
@@ -1960,6 +1999,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Idle;
         };
         let safe = self.two_d.screens()[0];
+        let t0 = self.row_ticks()();
         let Some(s) = self
             .three_d
             .as_deref_mut()
@@ -1978,6 +2018,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Err(_) => return Step::Idle,
         };
         self.job = Job::Armed { from, to, prepared };
+        self.part_took(8, t0);
         self.poll_job(clock)
     }
 
