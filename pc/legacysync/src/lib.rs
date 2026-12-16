@@ -23,6 +23,7 @@ pub mod game;
 pub mod ini;
 pub mod registration;
 pub mod select;
+pub mod spotify;
 pub mod stage;
 #[cfg(windows)]
 pub mod stream;

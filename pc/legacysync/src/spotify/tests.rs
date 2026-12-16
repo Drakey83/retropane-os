@@ -1,0 +1,197 @@
+use super::auth::{base64url, came_back, challenge, percent, sign_in_url, token_of};
+use super::json::Json;
+use super::library::{List, lines};
+
+#[test]
+fn json_reads_what_spotify_sends_and_refuses_the_rest() {
+    let j =
+        Json::parse(r#" {"a":[1,-2.5e1,true,null],"b":{"c":"x\n\u00e9\ud83d\ude00\/"},"n":7} "#)
+            .unwrap();
+    assert_eq!(j.list("a").len(), 4);
+    assert_eq!(j.list("a")[1], Json::Num(-25.0));
+    assert_eq!(j.get("b").unwrap().text("c"), "x\n\u{e9}\u{1F600}/");
+    assert_eq!(j.count("n"), 7);
+    assert_eq!((j.text("n"), j.count("b"), j.list("b").len()), ("", 0, 0));
+    for bad in [
+        "", "{", "[1,", "[1 2]", r#"{"a"}"#, r#""\x""#, r#""\u12"#, "nul", "1 2", "\"a", "{1:2}",
+    ] {
+        assert_eq!(Json::parse(bad), None, "{bad}");
+    }
+    // half a surrogate pair is a mark, not a fault
+    assert_eq!(Json::parse(r#""\ud83dx""#).unwrap().str(), "\u{FFFD}x");
+    // nesting is bounded
+    assert!(Json::parse(&"[".repeat(100_000)).is_none());
+    // cut anywhere, it never panics
+    let whole = r#"{"a":["\u00e9\\",{"b":-1.5}],"c":false}"#;
+    for n in 0..whole.len() {
+        assert_eq!(Json::parse(&whole[..n]), None, "{n}");
+    }
+}
+
+#[test]
+fn the_sign_in_is_pkces() {
+    // RFC 7636, appendix B
+    assert_eq!(
+        challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+    for (b, t) in [
+        ("", ""),
+        ("f", "Zg"),
+        ("fo", "Zm8"),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg"),
+    ] {
+        assert_eq!(base64url(b.as_bytes()), t);
+    }
+    assert_eq!(percent("a b&c=\u{e9}"), "a%20b%26c%3D%C3%A9");
+    let u = sign_in_url("id", "CH", "ST");
+    assert!(
+        u.starts_with("https://accounts.spotify.com/authorize?client_id=id&"),
+        "{u}"
+    );
+    assert!(
+        u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A43110%2Fcallback"),
+        "{u}"
+    );
+    assert!(u.contains("state=ST") && u.contains("code_challenge=CH"));
+    // it asks to read, never to change anything
+    assert!(!u.contains("modify"));
+}
+
+#[test]
+fn only_this_sign_ins_answer_is_taken() {
+    let back = |q: &str| came_back(&format!("GET /callback?{q} HTTP/1.1\r\n\r\n"), "ST");
+    assert_eq!(back("code=abc-1_2&state=ST"), Some(Ok("abc-1_2".into())));
+    assert!(back("code=abc&state=other").unwrap().is_err());
+    assert!(back("code=abc").unwrap().is_err());
+    assert!(back("error=access_denied&state=ST").unwrap().is_err());
+    assert!(back("code=a%22b\"&state=ST").unwrap().is_err());
+    assert_eq!(came_back("GET /favicon.ico HTTP/1.1\r\n", "ST"), None);
+    assert_eq!(
+        came_back("POST /callback?code=a&state=ST HTTP/1.1", "ST"),
+        None
+    );
+    assert!(
+        came_back("GET /callback?code=a&state= HTTP/1.1", "")
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[test]
+fn a_tokens_answer_is_read_or_said() {
+    let ok =
+        r#"{"access_token":"AAA","token_type":"Bearer","expires_in":3600,"refresh_token":"R"}"#;
+    assert_eq!(
+        token_of(200, ok).unwrap(),
+        ("AAA".into(), 3600, Some("R".into()))
+    );
+    let same = r#"{"access_token":"AAA","expires_in":3600}"#;
+    assert_eq!(token_of(200, same).unwrap().2, None);
+    let ended = token_of(400, r#"{"error":"invalid_grant"}"#).unwrap_err();
+    assert!(ended.contains("ended"), "{ended}");
+    // a token that would end a header early is refused
+    assert!(token_of(200, r#"{"access_token":"A\r\nX: y","expires_in":1}"#).is_err());
+    assert!(token_of(200, "{}").is_err());
+    assert!(token_of(503, "<html>").is_err());
+}
+
+#[test]
+fn only_lists_we_know_are_asked_for() {
+    let a = |q| List::asked(q);
+    assert_eq!(a("k=1&l=songs"), Some((List::Songs, 0)));
+    assert_eq!(a("l=albums&from=50"), Some((List::Albums, 50)));
+    assert_eq!(
+        a("l=album&id=4aawyAB9"),
+        Some((List::Album("4aawyAB9".into()), 0))
+    );
+    assert_eq!(
+        a("l=search&q=a%26b+c"),
+        Some((List::Search("a&b c".into()), 0))
+    );
+    for bad in [
+        "",
+        "l=me",
+        "l=album",
+        "l=album&id=../me",
+        "l=playlist&id=a%2Fb",
+        "l=search&q=",
+        "l=search&q=%",
+        "l=search&q=%FF",
+        "l=songs&from=-1",
+        "l=songs&from=999999999",
+    ] {
+        assert_eq!(a(bad), None, "{bad}");
+    }
+    let s = List::Search("a&limit=50".into()).path(0);
+    assert!(
+        s.ends_with("q=a%26limit%3D50") && s.contains("limit=10"),
+        "{s}"
+    );
+    assert_eq!(
+        List::Playlist("x".into()).path(50),
+        "/v1/playlists/x/items?limit=50&offset=50"
+    );
+}
+
+#[test]
+fn an_answer_becomes_the_screens_lines() {
+    let img = r#"[{"url":"https://i/640","width":640},{"url":"https://i/300","width":300},{"url":"http://i/plain","width":299}]"#;
+    let track = format!(
+        r#"{{"uri":"spotify:track:1","name":"One\tTwo","duration_ms":61000,"artists":[{{"name":"A"}},{{"name":"B"}}],"album":{{"name":"Al","images":{img}}}}}"#
+    );
+    let songs = format!(
+        r#"{{"total":120,"items":[{{"track":{track}}},{{"track":null}},{{"track":{{"uri":"spotify:local:x","name":"file"}}}}]}}"#
+    );
+    let (r, total) = List::Songs.rows(&Json::parse(&songs).unwrap());
+    assert_eq!(
+        lines(&r, total, 50),
+        "T\t120\t50\nS\tspotify:track:1\tOne Two\tA, B\tAl\t61000\thttps://i/300\n"
+    );
+    // a playlist's entries by their new name, or the old one
+    for k in ["item", "track"] {
+        let j = Json::parse(&format!(r#"{{"total":1,"items":[{{"{k}":{track}}}]}}"#)).unwrap();
+        assert_eq!(List::Playlist("x".into()).rows(&j).0.len(), 1, "{k}");
+    }
+    // heard twice, listed once
+    let j = Json::parse(&format!(
+        r#"{{"items":[{{"track":{track}}},{{"track":{track}}}]}}"#
+    ));
+    assert_eq!(List::Recent.rows(&j.unwrap()).1, 1);
+    // his own playlist opens; another's only plays
+    let j = Json::parse(
+        r#"{"total":2,"items":[{"uri":"spotify:playlist:a","name":"Mine","items":{"total":9},"owner":{"display_name":"Me"}},{"uri":"spotify:playlist:b","name":"Theirs"},null]}"#,
+    );
+    let (r, _) = List::Playlists.rows(&j.unwrap());
+    assert_eq!((r[0].kind, r[0].size, r[0].by.as_str()), ('P', 9, "Me"));
+    assert_eq!((r.len(), r[1].kind), (2, 'p'));
+    // a search's three kinds, some missing
+    let j = Json::parse(&format!(
+        r#"{{"tracks":{{"total":3,"items":[{track}]}},"albums":{{"total":40,"items":[{{"uri":"spotify:album:z","name":"Z","total_tracks":11}}]}}}}"#
+    ));
+    let (r, total) = List::Search("z".into()).rows(&j.unwrap());
+    assert_eq!((r.len(), r[1].kind, r[1].size, total), (2, 'A', 11, 40));
+    // a name too long is cut at a letter
+    let long = "\u{e9}".repeat(200);
+    let j = Json::parse(&format!(
+        r#"{{"items":[{{"uri":"spotify:track:1","name":"{long}"}}]}}"#
+    ));
+    let (r, _) = List::Album("x".into()).rows(&j.unwrap());
+    assert!(lines(&r, 1, 0).len() < 200);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_sign_in_is_sealed_to_the_account() {
+    let sealed = super::seal::dpapi(b"a test's word", true).unwrap();
+    assert!(!sealed.windows(6).any(|w| w == b"a test"));
+    assert_eq!(
+        super::seal::dpapi(&sealed, false).unwrap(),
+        b"a test's word"
+    );
+    let mut bad = sealed;
+    let n = bad.len();
+    bad[n - 1] ^= 1;
+    assert!(super::seal::dpapi(&bad, false).is_err());
+}

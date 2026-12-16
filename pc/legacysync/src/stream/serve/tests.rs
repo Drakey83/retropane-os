@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// A 440 Hz stereo tone, 48 kHz, as a capture would hand it.
 struct Tone(u64);
@@ -62,6 +62,59 @@ fn a_new_key_is_32_hex_digits_and_differs_each_time() {
     assert_ne!(a, b);
 }
 
+fn none(_: &str) -> Result<String, String> {
+    Err("no library".into())
+}
+
+/// A page is answered while the sound goes on, both by the key alone.
+#[test]
+fn a_library_page_comes_beside_the_sound() {
+    let (l, port) = listener();
+    std::thread::spawn(move || {
+        let pages = |q: &str| {
+            if q.contains("l=songs") {
+                Ok("T\t1\t0\n".to_string())
+            } else {
+                Err("no\tsuch\nlist".to_string())
+            }
+        };
+        serve(&l, KEY, (48_000, 2, 128), &pages, || Ok(Tone(0)))
+    });
+    let ask = |target: String| {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(format!("GET {target} HTTP/1.0\r\n\r\n").as_bytes())
+            .unwrap();
+        c
+    };
+    let mut sound = ask(format!("/spotify?k={KEY}"));
+    let mut buf = [0u8; 2048];
+    assert!(sound.read(&mut buf).unwrap() > 0);
+    let page = |target: String| {
+        let mut t = String::new();
+        ask(target).read_to_string(&mut t).unwrap();
+        t
+    };
+    let t = page(format!("/library?l=songs&k={KEY}"));
+    assert!(
+        t.starts_with("HTTP/1.0 200") && t.ends_with("\r\n\r\nT\t1\t0\n"),
+        "{t}"
+    );
+    let t = page(format!("/library?l=x&k={KEY}"));
+    assert!(
+        t.starts_with("HTTP/1.0 502") && t.ends_with("E\tno such list\n"),
+        "{t}"
+    );
+    let t = page("/library?l=songs&k=wrong".into());
+    assert!(t.starts_with("HTTP/1.0 40") && !t.contains("T\t1"), "{t}");
+    // the sound went on
+    let mut got = 0;
+    while got < 8_192 {
+        let n = sound.read(&mut buf).unwrap();
+        assert!(n > 0);
+        got += n;
+    }
+}
+
 fn listener() -> (TcpListener, u16) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -73,7 +126,7 @@ fn a_keyed_listener_gets_adts_frames_of_the_sound() {
     let (l, port) = listener();
     let server = std::thread::spawn(move || {
         let (conn, _) = l.accept().unwrap();
-        serve_one(conn, KEY, (48_000, 2, 128), || Ok(Tone(0)))
+        serve_one(conn, KEY, &none, (48_000, 2, 128), || Ok(Tone(0)))
     });
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
     c.write_all(format!("GET /spotify?k={KEY} HTTP/1.0\r\n\r\n").as_bytes())
@@ -107,7 +160,7 @@ fn a_wrong_key_is_refused_before_any_sound_is_captured() {
     static OPENED: AtomicBool = AtomicBool::new(false);
     let server = std::thread::spawn(move || {
         let (conn, _) = l.accept().unwrap();
-        serve_one(conn, KEY, (48_000, 2, 128), || {
+        serve_one(conn, KEY, &none, (48_000, 2, 128), || {
             OPENED.store(true, Ordering::SeqCst);
             Ok(Tone(0))
         })

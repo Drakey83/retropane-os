@@ -1051,6 +1051,7 @@ dependencies = [
  "rp-cab",
  "rp-capture",
  "rp-ce-setup",
+ "rp-crypto",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-mbx-display",

@@ -52,6 +52,8 @@ rp-drv-blit2d = { path = "../../drivers/blit2d" }
 # A played frame kept small until the video takes it (pack_frame).
 rp-lz4 = { path = "../../lib/lz4" }
 rp-audio = { path = "../../services/audio" }
+# Spotify's sign-in (PKCE's SHA-256, K12c).
+rp-crypto = { path = "../../lib/crypto" }
 
 [dev-dependencies]
 # the hub's AAC stream checked by the decoder the X51v plays it with

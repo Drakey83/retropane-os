@@ -157,8 +157,17 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   itself, not the way it is listened to.
 - **K12b, next:** TLS in the station path (rustls, R642's yes), so the
   Tailscale Funnel address (HTTPS) plays away from home.
-- **K12c, next:** Spotify's library through the Web API on the PC, its
-  lists handed to Music's pages.
+- **K12c, the PC's half built (host-tested, not yet against Spotify: it
+  needs the owner's own app and sign-in):** `legacysync spotify-login
+  <client id>` signs in once in the PC's browser (PKCE, read-only scopes,
+  the token sealed to the Windows account), and `legacysync spotify`
+  answers `/library?k=<key>&l=<list>&from=<row>` beside the sound: `l` is
+  `playlists`, `songs`, `albums`, `recent`, `album&id=`, `playlist&id=` or
+  `search&q=`. The answer is text: `T`, the list's count and the first
+  row; then a row a line by tabs: its kind (`S` song, `A` album, `P` a
+  playlist that opens, `p` one that plays whole), URI, name, artists or
+  owner, album, length in ms or songs, cover. `E` and the reason when
+  Spotify says no. **Next:** Music's pages reading it.
 
 Development check of K12a (the stream, before the tunnel): on the PC, start Soloist and play something, then run
 `legacysync spotify`; on the X51v, Music > Open URL, type the address it
