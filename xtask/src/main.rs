@@ -2017,14 +2017,6 @@ fn measure_options() -> Result<profile::Options> {
 /// builds everything else).
 const C_IMAGES: &[&str] = &["rp-port-hello", "rp-port-runner"];
 
-/// OS crates tested on the host and not yet built for the X51v, each until
-/// the target change it waits for lands. rp-tls (K12b, R642): rustls needs
-/// atomics and `alloc`, and the X51v's target declares no atomics
-/// (ARMv5 has no LDREX/STREX) and builds `core` only; its change (atomics
-/// as interrupt-masked libcalls, `alloc` over the image's heap) goes in one
-/// commit with the emulator suite run on it, and then this list empties.
-const WAITS_FOR_THE_TARGET: &[&str] = &["rp-tls"];
-
 /// Builds the first C program's image: the C library, `ports/hello/c` and
 /// the Rust image that starts it.
 fn c_hello() -> Result {
@@ -2748,7 +2740,6 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
         // program's runtime (its panic handler) mustn't reach the kernel.
         .filter(|c| !userimg::IMAGES.contains(&c.name.as_str()))
         .filter(|c| !C_IMAGES.contains(&c.name.as_str()))
-        .filter(|c| !WAITS_FOR_THE_TARGET.contains(&c.name.as_str()))
     {
         args.push("-p".into());
         args.push(c.name.clone());

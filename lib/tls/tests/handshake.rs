@@ -520,3 +520,82 @@ fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
     worker.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Real stations over the internet, by the device's own client and its own
+/// two roots: three signed by Let's Encrypt (its 2026 families, EC and RSA)
+/// connect, send a stream and say so; one signed by others is refused. Run
+/// by hand: CI needs no internet.
+#[test]
+#[ignore = "needs the internet"]
+fn real_stations_by_our_own_roots() {
+    use rp_tls::client::{Bufs, Client, Fault, ROOTS, config};
+    let now = (nanos() / 1_000_000_000) as u64;
+    for (host, ask, signed) in [
+        ("radio.plaza.one", "/mp3", true),
+        ("stream.nightride.fm", "/nightride.mp3", true),
+        ("icecast.radiofrance.fr", "/fip-midfi.mp3", true),
+        ("ice1.somafm.com", "/groovesalad-128-mp3", false),
+    ] {
+        let t0 = std::time::Instant::now();
+        let mut sock = TcpStream::connect((host, 443)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let c = config(random(), Arc::new(Clock(now)), &ROOTS).unwrap();
+        let mut b = Box::new(Bufs::new());
+        let mut t = Client::new(c, host, &mut b).unwrap();
+        let (mut asked, mut out, mut part) = (false, Vec::new(), vec![0u8; 700]);
+        let end = loop {
+            let n = t.to_send().len();
+            if n > 0 {
+                sock.write_all(t.to_send()).unwrap();
+                t.sent(n);
+                continue;
+            }
+            if t.up() && !asked {
+                println!("{host}: up in {} ms", t0.elapsed().as_millis());
+                asked = t
+                    .write(
+                        format!("GET {ask} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: test\r\n\r\n")
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                continue;
+            }
+            match t.read(&mut part) {
+                Ok(0) => {}
+                Ok(n) => {
+                    out.extend_from_slice(&part[..n]);
+                    if out.len() > 40_000 {
+                        break Ok(());
+                    }
+                    continue;
+                }
+                Err(f) => break Err(f),
+            }
+            let got = if t.closed() {
+                0
+            } else {
+                sock.read(t.room()).unwrap_or(0)
+            };
+            if got == 0 {
+                break Ok(());
+            }
+            if let Err(f) = t.received(got) {
+                break Err(f);
+            }
+        };
+        let head = out.iter().position(|&c| c == b'\r').unwrap_or(0);
+        println!(
+            "{host}: {end:?}, {} B, \"{}\"",
+            out.len(),
+            String::from_utf8_lossy(&out[..head])
+        );
+        if signed {
+            assert_eq!(end, Ok(()), "{host}");
+            assert!(out.len() > 100, "{host} sent nothing");
+        } else {
+            assert_eq!(end, Err(Fault::Untrusted), "{host}");
+            assert!(out.is_empty());
+        }
+    }
+}
