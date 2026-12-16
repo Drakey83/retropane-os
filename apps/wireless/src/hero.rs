@@ -209,6 +209,7 @@ impl Wireless {
                         let kind: &[u8] = match d.kind {
                             Kind::Keyboard => b"Keyboard",
                             Kind::Mouse => b"Mouse",
+                            Kind::Controller => b"Controller",
                             Kind::Headset => b"The OS's sound plays here",
                             Kind::Other => b"Connected",
                         };

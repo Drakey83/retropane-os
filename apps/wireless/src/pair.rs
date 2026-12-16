@@ -109,7 +109,7 @@ impl Flow {
                 self.fresh_pin(random);
                 self.stage = Stage::Typing;
             }
-            (Stage::Notice, Kind::Mouse | Kind::Headset) => self.fixed(0),
+            (Stage::Notice, Kind::Mouse | Kind::Controller | Kind::Headset) => self.fixed(0),
             _ => {}
         }
     }

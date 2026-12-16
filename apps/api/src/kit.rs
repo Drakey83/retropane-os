@@ -50,16 +50,22 @@ pub fn more_key(f: &mut Frame, cx: &Ctx, win: Rect, end: u16, words: &[u8]) -> R
     let r = Rect::new(win.x + win.w.saturating_sub(w) / 2, end + 2, w, 30);
     key(f, cx, r, KeyState::Rest);
     text(f, r.x + 14, r.y + 20, font, TEXT, words);
-    let (x, y) = (r.right() - 20, r.y + 12);
+    arrow(f, r.right() - 20, r.y + 12, true, TEXT);
+    r
+}
+
+/// The arrow that says there is more: 18 px wide about `x`, its top at
+/// `y`; down for what opens, up for what closes.
+pub fn arrow(f: &mut Frame, x: u16, y: u16, down: bool, color: Argb) {
     for k in 0..9u16 {
+        let dy = if down { k / 2 } else { 4 - k / 2 };
         for x in [x - 9 + k, x + 8 - k] {
             f.push(Cmd::Tint {
-                r: Rect::new(x, y + k / 2, 2, 3),
-                color: TEXT,
+                r: Rect::new(x, y + dy, 2, 3),
+                color,
             });
         }
     }
-    r
 }
 
 /// Whether R663's plain look is on: no title bar, no app-tinted cards.

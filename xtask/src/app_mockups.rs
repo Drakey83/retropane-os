@@ -1646,6 +1646,18 @@ fn base_apps() -> Vec<Mock> {
                 open(s, w);
             }),
         },
+        // R804: My devices as the OS tells them (the arrow, a headset's and
+        // a controller's keys), closed and with the headset's keys open.
+        Mock {
+            name: "r804-bt",
+            what: "Wireless, Bluetooth: a headset and a controller, both connected",
+            prepare: Box::new(|s| open(s, bt_rows(false))),
+        },
+        Mock {
+            name: "r804-bt-open",
+            what: "Wireless, Bluetooth: the headset's row open, its keys under it",
+            prepare: Box::new(|s| open(s, bt_rows(true))),
+        },
         // R681: the hero's three ways for the owner's pick, each on both
         // pages, in the look as it ships (no accent bars, R663).
         Mock {
@@ -3816,4 +3828,31 @@ impl rp_app::Program for LockMock {
     fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
         rp_app::Reply::Nothing
     }
+}
+
+/// R804's rows, by the OS's own notes.
+fn bt_rows(opened: bool) -> rp_app_wireless::Wireless {
+    use rp_app::radio::{Kind, Note};
+    let mut w = rp_app_wireless::Wireless::new(rp_app_wireless::Layout::Tabs, false, true);
+    w.show_tab(rp_app_wireless::Radio::Bluetooth);
+    let mut note = |id: u8, n: &[u8], kind, paired, connected| {
+        let mut name = [0; 32];
+        name[..n.len()].copy_from_slice(n);
+        w.radio_note(Note::Found {
+            id,
+            name,
+            len: n.len() as u8,
+            kind,
+            paired,
+            connected,
+        });
+    };
+    note(0x80, b"A50", Kind::Headset, true, true);
+    note(0x81, b"Wireless Controller", Kind::Controller, true, true);
+    note(0, b"Pixoo-Max", Kind::Headset, false, false);
+    w.radio_note(Note::SearchDone);
+    if opened {
+        w.open_dev(0);
+    }
+    w
 }
