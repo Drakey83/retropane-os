@@ -329,8 +329,14 @@ impl<O: Os> Music<O> {
 
     /// Whether a song is sounding.
     #[must_use]
+    /// A song heard: one open and not paused, and a station only once its
+    /// sound comes (the owner, kit os-0042: "adjusting the sound no longer
+    /// make a beep"; a Spotify stream that never answered held the tick
+    /// back for minutes, though nothing was heard).
     pub fn sounding(&self) -> bool {
-        self.song.is_some() && !self.paused
+        self.song.is_some()
+            && !self.paused
+            && (!self.radio || matches!(self.os.radio_now(), Now::Playing))
     }
 
     /// The volume turned to `v` by hand (any slider; a sleep timer's fade

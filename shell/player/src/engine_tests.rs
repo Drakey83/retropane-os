@@ -59,6 +59,9 @@ struct Pc {
     worker: bool,
     wifi: bool,
     opened: u32,
+    /// A station opens (else its name isn't found), and its sound comes.
+    radio_ok: bool,
+    radio_playing: bool,
 }
 
 impl Write for Pc {
@@ -85,12 +88,20 @@ impl Os for Pc {
     }
     fn radio_open(&mut self, _: &[u8]) -> Result<(), Why> {
         self.opened += 1;
-        Err(Why::Lookup)
+        if self.radio_ok {
+            Ok(())
+        } else {
+            Err(Why::Lookup)
+        }
     }
     fn radio_close(&mut self) {}
     fn radio_hold(&mut self, _: bool) {}
     fn radio_now(&self) -> Now {
-        Now::Connecting
+        if self.radio_playing {
+            Now::Playing
+        } else {
+            Now::Connecting
+        }
     }
     fn radio_names(&self, _: &mut [u8; 48], _: &mut [u8; TITLE_MAX]) -> (usize, usize) {
         (0, 0)
@@ -275,6 +286,26 @@ fn a_speaker_engine_standing_still_is_a_stall() {
     assert!(!m.speaker_stalled(10, u32::MAX - 100, part));
     assert!(!m.speaker_stalled(20, 200, part));
     assert!(!m.speaker_stalled(20, 300, part));
+}
+
+/// The owner, kit os-0042: "adjusting the sound no longer make a beep":
+/// a station still connecting (Spotify's stream that never answered) is
+/// nothing heard, so the volume ticks; once its sound comes, it doesn't.
+#[test]
+fn a_station_not_yet_heard_lets_the_volume_tick() {
+    let mut m = player(Pc {
+        wifi: true,
+        radio_ok: true,
+        ..Pc::default()
+    });
+    m.radio(b"http://radio.example/stream");
+    assert!(m.song.is_some() && !m.sounding());
+    m.turn(40);
+    assert!(m.take_tick(), "connecting: the tick heard");
+    m.os.radio_playing = true;
+    assert!(m.sounding());
+    m.turn(60);
+    assert!(!m.take_tick(), "its sound is the level heard");
 }
 
 /// R806 (the owner, os-0038: "adjusing the volume slider doesnt give you
