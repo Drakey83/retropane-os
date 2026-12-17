@@ -63,6 +63,23 @@ static CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// card lent (the loop had taken it back).
 static STATS: rt::Global<[u32; 7]> = rt::Global::new([0; 7]);
 
+/// R779 M2 (O12b): the worker's pieces by class (a program's file, a song,
+/// the card log): how many, their ticks in all, the longest.
+static BY_CLASS: rt::Global<[[u32; 3]; 3]> = rt::Global::new([[0; 3]; 3]);
+
+/// The pieces by class since the last said ([`BY_CLASS`]: a program's file,
+/// a song, the card log; each its count, its time in all and its longest,
+/// in us), taken (counted afresh from here).
+#[must_use]
+pub fn by_class() -> [[u32; 3]; 3] {
+    let mut c = BY_CLASS.with(core::mem::take);
+    for k in &mut c {
+        k[1] = k[1] / 13 * 4;
+        k[2] = k[2] / 13 * 4;
+    }
+    c
+}
+
 /// The piece under way (K9, proving which piece makes the loop wait): its
 /// kind (1 a program's file, 2 a song, 3 the card log; set by the job),
 /// the ticks of the loop's sleep left when it started, and the worker's
@@ -239,6 +256,15 @@ extern "C" fn worker(_: usize) -> ! {
                 .unwrap_or(false);
             let took = rt::ticks().wrapping_sub(t0);
             CLOCK.with(|c| c.1 = took.max(c.1 - c.1 / 8));
+            let kind = PIECE.with(|p| p.0);
+            if (1..=3).contains(&kind) {
+                BY_CLASS.with(|b| {
+                    let k = &mut b[usize::from(kind - 1)];
+                    k[0] = k[0].wrapping_add(1);
+                    k[1] = k[1].wrapping_add(took);
+                    k[2] = k[2].max(took);
+                });
+            }
             if !more {
                 break;
             }

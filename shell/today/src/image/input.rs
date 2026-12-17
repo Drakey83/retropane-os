@@ -246,6 +246,14 @@ pub(super) fn act_pass(
                                 w >> 16
                             );
                             super::player::log_why_say();
+                            if crate::storage::on() {
+                                let c = crate::storage::by_class();
+                                let _ = writeln!(
+                                    RunLog,
+                                    "storage: the worker's turns since the last program, by class (count, us in all, longest us): programs {:?}, songs {:?}, card log {:?}",
+                                    c[0], c[1], c[2]
+                                );
+                            }
                             *serve_now = true;
                         }
                         None => {
