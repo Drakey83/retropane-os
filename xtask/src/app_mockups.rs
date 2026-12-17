@@ -2008,6 +2008,35 @@ fn base_apps() -> Vec<Mock> {
             }),
         },
         Mock {
+            name: "r843-radios-a-own",
+            what: "Bluetooth and Wi-Fi one tap away (R843), A: the bar's Bluetooth mark opens a sheet of its own: each radio's switch, the headset's CONNECT, the network, and each one's settings",
+            prepare: Box::new(|s| {
+                open(s, crate::volume_mockups::Behind);
+                s.set_radios(sample_radios());
+                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Own));
+            }),
+        },
+        Mock {
+            name: "r843-radios-b-with-volume",
+            what: "Bluetooth and Wi-Fi one tap away (R843), B: the speaker's sheet (your pick C) with the radios under the sound: the switches, the headset's CONNECT, the network",
+            prepare: Box::new(|s| {
+                open(s, crate::volume_mockups::Behind);
+                s.set_radios(sample_radios());
+                s.set_volume_state(60, true, true);
+                s.set_volume_open(true);
+                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::WithVolume));
+            }),
+        },
+        Mock {
+            name: "r843-radios-c-strip",
+            what: "Bluetooth and Wi-Fi one tap away (R843), C: a strip of three keys under the bar (Wi-Fi and its network, Bluetooth, the headset); a long press opens that one's settings",
+            prepare: Box::new(|s| {
+                open(s, crate::volume_mockups::Behind);
+                s.set_radios(sample_radios());
+                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
+            }),
+        },
+        Mock {
             name: "r778-volume-muted",
             what: "Volume in the title bar (R778): muted, no headset: MUTED, the slider dim, the speaker crossed in the bar, PAIR A HEADSET",
             prepare: Box::new(|s| {

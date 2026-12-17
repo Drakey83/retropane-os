@@ -46,6 +46,10 @@ mod panel_art;
 pub mod pointer;
 pub mod prog_map;
 pub mod radio_notice;
+// (R843's layouts for the owner's pick: drawn on the PC only, until
+// one is picked and built into the image)
+#[cfg(not(target_os = "none"))]
+pub mod radio_sheet;
 pub mod recorder;
 pub mod shade;
 mod standby;
@@ -1653,6 +1657,9 @@ pub struct Shell {
     rec: recorder::Rec,
     /// The volume and its title-bar speaker (R778).
     volume: volume::Volume,
+    /// R843's layout shown for the owner's pick (a preview; 0 none, then
+    /// `radio_sheet::Layout` in order).
+    radio_sheet: u8,
     good_until: Option<u32>,
     /// The kept forecast's `Last-Modified` as the dock wrote it on a
     /// translated answer (Unix seconds): sent back with the next ask (P7
@@ -1956,6 +1963,7 @@ macro_rules! shell_start {
             shade_apps_focus: false,
             rec: recorder::Rec::off(),
             volume: volume::Volume::new(),
+            radio_sheet: 0,
             good_until: None,
             modified: None,
             utc_at_zero: None,
@@ -7019,6 +7027,8 @@ impl Shell {
         // The shade over the banner (R448).
         self.shade_scene(f);
         self.volume_scene(f);
+        #[cfg(not(target_os = "none"))]
+        self.radio_sheet_scene(f);
         if self.menu_open {
             let r = self.menu_rect();
             self.glass(f, r, MENU_LEFT, MENU_RIGHT);
