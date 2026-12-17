@@ -2013,3 +2013,266 @@ fn opened_for_settings_it_starts_on_its_settings_page() {
     assert_eq!(c.view, View::Settings);
     assert_eq!(c.softkeys(), ("Back", ""));
 }
+
+/// The quiet fields (contacts-rule0.md: name in parts, department and
+/// office, IM, the people): hidden while empty behind More fields, shown
+/// once they hold something, typed, and kept as the store's fields and
+/// Outlook's own lines.
+#[test]
+fn more_fields_types_the_name_parts_office_im_and_people() {
+    let pim = store();
+    let cx = ctx(pim);
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, &b"Ada"[..]),
+                (tag::KEEP, b"X-MS-SPOUSE:Will\r\nX-OTHER:1\r\n"),
+            ],
+        )
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    let (order, n) = c.fields();
+    let shown = &order[..n];
+    assert!(shown.contains(&EditField::Spouse), "it holds Will");
+    assert!(!shown.contains(&EditField::Prefix), "empty: out of the way");
+    assert!(shown.contains(&EditField::Note) && shown.contains(&EditField::Categories));
+    assert_eq!(c.val(EditField::Spouse), b"Will");
+    assert_eq!(c.press(EditField::MoreFields, &cx), Reply::Redraw);
+    let (order, n) = c.fields();
+    assert!(
+        order[..n].contains(&EditField::Prefix) && !order[..n].contains(&EditField::MoreFields)
+    );
+    c.put(EditField::Prefix, b"Lady");
+    c.put(EditField::Department, b"Analytics");
+    c.put(EditField::Office, b"Room 2, Ockham");
+    c.put(EditField::Im, b"ada@im.example");
+    c.put(EditField::Spouse, b"");
+    c.put(EditField::Children, b"Byron; Annabella");
+    c.put(EditField::Categories, b"Work, Math ,, Work");
+    assert!(c.keep(&cx));
+    let g = pim.borrow();
+    let r = g.as_ref().unwrap().all(Kind::Contact).next().unwrap();
+    assert_eq!(r.text(tag::PREFIX), b"Lady");
+    assert_eq!(r.text(tag::DEPARTMENT), b"Analytics");
+    assert_eq!(r.text(tag::CATEGORIES), b"Work\nMath", "once each, trimmed");
+    assert_eq!(
+        r.text(tag::KEEP),
+        &b"X-OTHER:1\r\nX-MS-OFFICE:Room 2\\, Ockham\r\nX-MS-IMADDRESS:ada@im.example\r\nX-MS-CHILD:Byron\\; Annabella\r\n"[..],
+        "the spouse emptied is gone, another line kept, the values escaped"
+    );
+}
+
+#[test]
+fn a_note_is_typed_and_a_long_one_from_the_pc_is_never_cut() {
+    let pim = store();
+    let cx = ctx(pim);
+    let long = [b'n'; 380];
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[(tag::FIRST, &b"Ada"[..]), (tag::NOTE, &long)],
+        )
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    c.put(EditField::Last, b"King");
+    assert!(c.keep(&cx));
+    let note = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
+        let g = pim.borrow();
+        let r = g.as_ref().unwrap().all(Kind::Contact).next().unwrap();
+        r.text(tag::NOTE).to_vec()
+    };
+    assert_eq!(note(pim).len(), 380, "untouched: whole");
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    c.view = View::Edit(EditField::Note);
+    assert_eq!(c.keyboard(), Some(Field::Sentence));
+    c.put(EditField::Note, b"");
+    for &ch in "Met at the café".as_bytes() {
+        c.event(Event::Char(ch), &cx);
+    }
+    c.event(Event::Delete, &cx);
+    assert!(c.keep(&cx));
+    assert_eq!(note(pim), b"Met at the caf", "a whole letter deleted");
+}
+
+#[test]
+fn copy_on_a_card_makes_a_new_contact_and_leaves_the_original() {
+    let pim = store();
+    let cx = ctx(pim);
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, &b"Ada"[..]),
+                (tag::COMPANY, b"Engines"),
+                (tag::UID, b"0400000082"),
+                (tag::NOTE, b"Room 4"),
+                (tag::KEEP, b"X-MS-MANAGER:Babbage\r\n"),
+            ],
+        )
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.view = View::Card(0);
+    draw(&mut c, &cx);
+    c.picked(menu::Pick::Action(1), &cx);
+    assert!(matches!(c.view, View::Edit(_)));
+    assert!(c.editing.is_none(), "a new one");
+    c.put(EditField::First, b"Augusta");
+    assert!(c.keep(&cx));
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    assert_eq!(s.all(Kind::Contact).count(), 2);
+    let copy = s
+        .all(Kind::Contact)
+        .find(|r| r.text(tag::FIRST) == b"Augusta")
+        .unwrap();
+    let orig = s
+        .all(Kind::Contact)
+        .find(|r| r.text(tag::FIRST) == b"Ada")
+        .unwrap();
+    assert_eq!(copy.text(tag::COMPANY), b"Engines");
+    assert_eq!(copy.text(tag::NOTE), b"Room 4");
+    assert_eq!(copy.text(tag::KEEP), b"X-MS-MANAGER:Babbage\r\n");
+    assert_eq!(
+        copy.text(tag::UID),
+        b"",
+        "Outlook matches by it: never twice"
+    );
+    assert_eq!(orig.text(tag::UID), b"0400000082");
+}
+
+#[test]
+fn the_card_shows_the_new_fields_and_a_category_finds_its_people() {
+    let pim = store();
+    let cx = ctx(pim);
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        s.put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, &b"Ada"[..]),
+                (tag::DEPARTMENT, b"Analytics"),
+                (tag::CATEGORIES, b"VIP\nWork"),
+                (tag::KEEP, b"X-MS-SPOUSE:Will\r\n"),
+            ],
+        )
+        .unwrap();
+        s.put(Kind::Contact, None, &[(tag::FIRST, &b"Bob"[..])])
+            .unwrap();
+    }
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    assert_eq!(search(&mut c, &cx, b"vip"), 1, "a whole category name");
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let i = c
+        .people
+        .iter()
+        .position(|p| p.is_some_and(|p| p.first.get() == b"Ada"))
+        .unwrap();
+    let p = c.people[i].unwrap();
+    c.details_of(&cx, &p);
+    let lines: std::vec::Vec<_> = c.details[..c.n_details]
+        .iter()
+        .map(|d| (d.label.get().to_vec(), d.value.get().to_vec()))
+        .collect();
+    for (l, v) in [
+        (&b"DEPT."[..], &b"Analytics"[..]),
+        (b"SPOUSE", b"Will"),
+        (b"CATEGORIES", b"VIP, Work"),
+    ] {
+        assert!(lines.contains(&(l.to_vec(), v.to_vec())), "{lines:?}");
+    }
+}
+
+#[test]
+fn the_list_sorts_by_first_name_or_company_and_shows_names_only() {
+    let pim = store();
+    let cx = ctx(pim);
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for (first, last, company) in [
+            (&b"Zed"[..], &b"Adams"[..], &b"Beta"[..]),
+            (b"Amy", b"Young", b""),
+            (b"Max", b"Moss", b"Acme"),
+            (b"Bea", b"Brown", b"beta"),
+        ] {
+            s.put(
+                Kind::Contact,
+                None,
+                &[
+                    (tag::FIRST, first),
+                    (tag::LAST, last),
+                    (tag::COMPANY, company),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let firsts = |c: &Contacts| -> std::vec::Vec<std::vec::Vec<u8>> {
+        let (idx, n) = c.sorted();
+        idx[..n]
+            .iter()
+            .map(|&i| c.people[usize::from(i)].unwrap().first.get().to_vec())
+            .collect()
+    };
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    assert_eq!(
+        firsts(&c),
+        [&b"Zed"[..], b"Bea", b"Max", b"Amy"],
+        "by last name"
+    );
+    c.prefs[SET_SORT] = 1;
+    assert_eq!(
+        firsts(&c),
+        [&b"Amy"[..], b"Bea", b"Max", b"Zed"],
+        "by first name"
+    );
+    c.prefs[SET_SORT] = 2;
+    assert_eq!(
+        firsts(&c),
+        [&b"Max"[..], b"Zed", b"Bea", b"Amy"],
+        "by company, any case, the last name within; no company last"
+    );
+    let p = |c: &Contacts, f: &[u8]| {
+        c.people
+            .iter()
+            .flatten()
+            .find(|p| p.first.get() == f)
+            .copied()
+            .unwrap()
+    };
+    assert_eq!(
+        c.group_of(&p(&c, b"Zed")),
+        c.group_of(&p(&c, b"Bea")),
+        "one company card"
+    );
+    let (g, n) = c.group_of(&p(&c, b"Amy"));
+    assert_eq!(&g[..n], b"NO COMPANY");
+    // Names only: slimmer rows, so more of them on the list.
+    draw(&mut c, &cx);
+    let tall = c.rows_at[..c.n_rows].iter().map(|r| r.0.h).max().unwrap();
+    c.prefs[SET_ROWS] = 1;
+    draw(&mut c, &cx);
+    let slim = c.rows_at[..c.n_rows].iter().map(|r| r.0.h).max().unwrap();
+    assert_eq!((tall, slim), (54, 34));
+}

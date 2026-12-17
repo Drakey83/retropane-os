@@ -28,7 +28,7 @@ pub mod map;
 pub mod photo;
 
 pub use form::EditField;
-use form::{EXTRAS, Extra, FORM, SLOTS};
+use form::{EXTRAS, Extra, FORM, ROOM, SLOTS};
 
 /// People a view holds.
 pub const MAX: usize = 48;
@@ -79,6 +79,9 @@ pub struct Person {
     pub address: [Text<40>; 2],
     /// A favourite.
     pub favourite: bool,
+    /// Its categories, one name a line (the search finds them: Windows
+    /// Mobile's category filter, typed).
+    pub categories: Text<48>,
 }
 
 impl Person {
@@ -102,6 +105,7 @@ impl Person {
             email: Text::of(r.text(tag::EMAIL)),
             address: [Text::of(a0), Text::of(a1)],
             favourite: r.num(tag::FAVOURITE) == Some(1),
+            categories: Text::of(r.text(tag::CATEGORIES)),
         }
     }
 }
@@ -165,7 +169,7 @@ pub enum View {
 }
 
 /// Contacts' settings (R412's one page, R411's ring for birthdays).
-const SETTINGS: [Setting; 4] = [
+const SETTINGS: [Setting; 6] = [
     Setting {
         section: b"IMPORT AND EXPORT",
         word: b"vCard version",
@@ -190,12 +194,30 @@ const SETTINGS: [Setting; 4] = [
         options: &menu::TONE_NAMES,
         tone: true,
     },
+    Setting {
+        section: b"LIST",
+        word: b"Sorted by",
+        options: &[b"Last name", b"First name", b"Company"],
+        tone: false,
+    },
+    Setting {
+        section: b"LIST",
+        word: b"Rows",
+        options: &[b"Name, company, number", b"Names only, more to a screen"],
+        tone: false,
+    },
 ];
 /// The settings' first values: vCard 3.0, birthdays the day before at
 /// 9:00 AM with one chime of the glass tone.
-const PREFS: [u8; SETTINGS.len()] = [0, 2, 0, 0];
-/// [`SETTINGS`]' byte for the vCard version.
+const PREFS: [u8; SETTINGS.len()] = [0, 2, 0, 0, 0, 0];
+/// [`SETTINGS`]' bytes: the vCard version; the list's order and rows
+/// (last, so a page of settings kept before they came reads the same).
 const SET_V4: usize = 0;
+const SET_SORT: usize = 4;
+const SET_ROWS: usize = 5;
+/// A list row's height, and a names-only one's.
+const ROW_H: i32 = 54;
+const ROW_SLIM: i32 = 34;
 
 /// Where the form's first row lies.
 const FORM_Y: u16 = 36 + kit::TITLE_BAND + 6;
@@ -258,6 +280,7 @@ fn matches(p: &Person, q: &[u8]) -> bool {
         || holds(p.company.get(), q).is_some()
         || holds(p.email.get(), q).is_some()
         || holds(p.address[1].get(), q).is_some()
+        || rp_pim::keep::names(p.categories.get()).any(|c| c.eq_ignore_ascii_case(q))
     {
         return true;
     }
@@ -334,8 +357,17 @@ pub struct Contacts {
     /// Typed text per editor field ([`FORM`]'s order), the person being
     /// changed (none: a new one), the favourite switch, Delete asked once,
     /// and the form's rows on screen.
-    form: [[u8; 40]; SLOTS],
+    form: [[u8; ROOM]; SLOTS],
     form_n: [usize; SLOTS],
+    /// The quiet fields shown (More fields pressed, or one holds
+    /// something).
+    all_fields: bool,
+    /// The note typed in (else the record's, which may be longer than the
+    /// form holds, is kept whole).
+    note_changed: bool,
+    /// The person a copy is being made of (Copy on a card's menu): its
+    /// note and the lines no field shows come from it.
+    copy_of: Option<u32>,
     /// The extra phones and e-mails being edited, and a day typed that
     /// isn't one (its row says so).
     extras: [Extra; EXTRAS],
@@ -492,8 +524,11 @@ macro_rules! contacts_start {
             people: @each None,
             seen: None,
             view: View::List,
-            form: [[0; 40]; SLOTS],
+            form: [[0; ROOM]; SLOTS],
             form_n: [0; SLOTS],
+            all_fields: false,
+            note_changed: false,
+            copy_of: None,
             extras: [Extra::EMPTY; EXTRAS],
             n_extras: 0,
             bad_day: None,
@@ -747,7 +782,10 @@ impl Contacts {
 
     /// A character typed into field `at` (none past its room).
     fn push_char(&mut self, at: EditField, c: u8) {
-        let mut b = [0u8; 41];
+        if at == EditField::Note {
+            self.note_changed = true;
+        }
+        let mut b = [0u8; ROOM + 1];
         let v = self.val(at);
         let n = v.len();
         b[..n].copy_from_slice(v);
@@ -757,9 +795,16 @@ impl Contacts {
 
     /// The last character of field `at` taken off.
     fn pop_char(&mut self, at: EditField) {
-        let mut b = [0u8; 40];
+        if at == EditField::Note {
+            self.note_changed = true;
+        }
+        let mut b = [0u8; ROOM];
         let v = self.val(at);
-        let n = v.len().saturating_sub(1);
+        // A whole UTF-8 letter.
+        let mut n = v.len().saturating_sub(1);
+        while n > 0 && v[n] & 0xC0 == 0x80 {
+            n -= 1;
+        }
         b[..n].copy_from_slice(&v[..n]);
         self.put(at, &b[..n]);
     }
@@ -767,19 +812,28 @@ impl Contacts {
     /// The form's rows in order: the common fields, each extra phone and
     /// e-mail under its kind with a key to add another, the address's
     /// parts, the days, the switch, and Delete for a person already kept.
-    fn fields(&self) -> ([EditField; 32], usize) {
+    fn fields(&self) -> ([EditField; 48], usize) {
         use EditField as E;
-        let mut out = [E::First; 32];
+        let mut out = [E::First; 48];
         let mut n = 0;
+        let quiet = |f: E| self.all_fields || !self.val(f).is_empty();
         let mut add = |f: E| {
-            out[n] = f;
-            n += 1;
+            if !form::QUIET.contains(&f) || quiet(f) {
+                out[n] = f;
+                n += 1;
+            }
         };
         for f in [
+            E::Prefix,
             E::First,
+            E::Middle,
             E::Last,
+            E::Suffix,
+            E::Nickname,
             E::Company,
+            E::Department,
             E::Job,
+            E::Office,
             E::Mobile,
             E::Home,
             E::Work,
@@ -805,6 +859,7 @@ impl Contacts {
             add(E::AddEmail);
         }
         for f in [
+            E::Im,
             E::Street,
             E::City,
             E::Region,
@@ -812,10 +867,19 @@ impl Contacts {
             E::Country,
             E::Birthday,
             E::Anniversary,
+            E::Spouse,
+            E::Children,
+            E::Assistant,
+            E::Manager,
             E::Website,
+            E::Categories,
+            E::Note,
             E::Favourite,
         ] {
             add(f);
+        }
+        if form::QUIET.iter().any(|&f| !quiet(f)) {
+            add(E::MoreFields);
         }
         if self.editing.is_some() {
             add(E::Delete);
@@ -929,6 +993,48 @@ impl Contacts {
         }
         let url = self.work.url;
         self.put(E::Website, url.get());
+        let w = &self.work;
+        let (pre, mid, suf, nick, dept, note) = (
+            w.prefix,
+            w.middle,
+            w.suffix,
+            w.nickname,
+            w.department,
+            w.note,
+        );
+        self.put(E::Prefix, pre.get());
+        self.put(E::Middle, mid.get());
+        self.put(E::Suffix, suf.get());
+        self.put(E::Nickname, nick.get());
+        self.put(E::Department, dept.get());
+        self.put(E::Note, note.get());
+        // The categories, one name a line, typed as "a, b".
+        let mut cats = [0u8; ROOM];
+        let mut cn = 0;
+        for (k, name) in rp_pim::keep::names(self.work.categories.get()).enumerate() {
+            for &b in if k > 0 { &b", "[..] } else { b"" }.iter().chain(name) {
+                if cn < ROOM {
+                    cats[cn] = b;
+                    cn += 1;
+                }
+            }
+        }
+        self.put(E::Categories, &cats[..cn]);
+        // Outlook's own lines for the office, IM and the people.
+        let keep = self.work.keep;
+        rp_pim::keep::each_line(keep.get(), |l| {
+            for (f, name) in form::OUTLOOK_LINES {
+                let mut v = [0u8; ROOM];
+                if let Some(n) = form::outlook_value(l, name, &mut v)
+                    && self.val(f).is_empty()
+                {
+                    self.put(f, &v[..n]);
+                }
+            }
+        });
+        self.all_fields = false;
+        self.note_changed = false;
+        self.copy_of = None;
         self.addr_was = self.address_key();
         self.geo_pick = None;
         self.editing = Some(p.id);
@@ -984,13 +1090,25 @@ impl Contacts {
         let Some(store) = guard.as_mut() else {
             return self.refuse(Said::NoStore);
         };
-        // The note isn't the form's: kept as it is.
-        if let Some(r) = self.editing.and_then(|id| store.get(id)) {
-            self.work.note.push(r.text(tag::NOTE));
-            // So are the Windows Mobile fields it doesn't show yet
-            // (wm-compat.md rule 1).
+        // The fields the form doesn't show come from the record changed
+        // (or the one copied), as they are (wm-compat.md rule 1); a copy
+        // gets no UID of its own: Outlook matches by it.
+        if let Some(r) = self.editing.or(self.copy_of).and_then(|id| store.get(id)) {
             rp_pim::vcard::unshown_into(&r, &mut self.work);
+            if !self.note_changed {
+                // A note longer than the form holds, kept whole.
+                self.work.note.push(r.text(tag::NOTE));
+            }
+            if self.editing.is_none() {
+                self.work.uid.clear();
+            }
         }
+        if self.note_changed || self.editing.or(self.copy_of).is_none() {
+            self.work.note.clear();
+            let k = E::Note.slot().unwrap_or(0);
+            self.work.note.push(&self.form[k][..self.form_n[k]]);
+        }
+        self.form_more_card();
         self.scratch.fill(&self.work, home);
         let f = self.scratch.fields(&self.work);
         let one = 1u32.to_le_bytes();
@@ -1018,8 +1136,63 @@ impl Contacts {
             self.form_n = [0; SLOTS];
             self.n_extras = 0;
             self.editing = None;
+            self.copy_of = None;
         }
         ok
+    }
+
+    /// The name's parts, the department and the categories from the form
+    /// into the card, and the office, IM and people as Outlook's own lines
+    /// in its kept ones (each old one of their names dropped first).
+    fn form_more_card(&mut self) {
+        use EditField as E;
+        let form = &self.form;
+        let form_n = &self.form_n;
+        let v = |f: E| f.slot().map_or(&[][..], |k| &form[k][..form_n[k]]);
+        let c = &mut self.work;
+        c.prefix.clear();
+        c.prefix.push(v(E::Prefix));
+        c.middle.clear();
+        c.middle.push(v(E::Middle));
+        c.suffix.clear();
+        c.suffix.push(v(E::Suffix));
+        c.nickname.clear();
+        c.nickname.push(v(E::Nickname));
+        c.department.clear();
+        c.department.push(v(E::Department));
+        c.categories.clear();
+        for name in v(E::Categories).split(|&b| b == b',') {
+            rp_pim::keep::add_name(&mut c.categories, name);
+        }
+        let old = c.keep;
+        c.keep.clear();
+        rp_pim::keep::each_line(old.get(), |l| {
+            let mut scratch = [0u8; ROOM];
+            let ours = form::OUTLOOK_LINES
+                .iter()
+                .any(|(_, name)| form::outlook_value(l, name, &mut scratch).is_some());
+            if !ours {
+                let _ = rp_pim::keep::carry(&mut c.keep, l);
+            }
+        });
+        for (f, name) in form::OUTLOOK_LINES {
+            if !v(f).is_empty() {
+                let mut line = [0u8; 2 * ROOM + 24];
+                let n = form::outlook_line(name, v(f), &mut line);
+                let _ = rp_pim::keep::carry(&mut c.keep, &line[..n]);
+            }
+        }
+    }
+
+    /// Copy on a card's menu (Windows Mobile's Copy Contact): the editor
+    /// opens as a new contact holding everything this one has; Done adds
+    /// it, the original left as it was.
+    fn open_copy(&mut self, i: u8, cx: &Ctx) {
+        self.open_edit(i, cx);
+        if let Some(id) = self.editing.take() {
+            self.copy_of = Some(id);
+            self.fav = false;
+        }
     }
 
     /// A keep the store could not take: said under the form's title and
@@ -1207,7 +1380,7 @@ impl Contacts {
     /// The form as a card, into `c` (the app's own: not on a frame).
     #[inline(never)]
     fn form_card(
-        form: &[[u8; 40]; SLOTS],
+        form: &[[u8; ROOM]; SLOTS],
         form_n: &[usize; SLOTS],
         extras: &[Extra],
         days: [Option<Day>; 2],
@@ -1476,14 +1649,7 @@ impl Contacts {
                 n += 1;
             }
         }
-        let key = |i: &u8| {
-            self.people[usize::from(*i)].map_or([0u8; 24], |p| {
-                let mut k = [0u8; 24];
-                let l = p.last.get();
-                k[..l.len()].copy_from_slice(l);
-                k
-            })
-        };
+        let key = |i: &u8| self.people[usize::from(*i)].map_or([0u8; 48], |p| self.sort_key(&p));
         // An insertion sort: 48 people at most, kept in order from one
         // painting to the next, so it is a pass over them; the library's
         // sort for this one call was 5,060 bytes of the program (R552).
@@ -1498,6 +1664,65 @@ impl Contacts {
             idx[j] = who;
         }
         (idx, n)
+    }
+
+    /// A person's place in the list by Settings' "Sorted by": the last
+    /// name, the first, or the company (and the last name within it; no
+    /// company after everyone with one).
+    fn sort_key(&self, p: &Person) -> [u8; 48] {
+        let mut k = [0u8; 48];
+        let put = |k: &mut [u8], s: &[u8]| {
+            for (o, &c) in k.iter_mut().zip(s) {
+                *o = c.to_ascii_lowercase();
+            }
+        };
+        match self.prefs[SET_SORT] {
+            1 => put(&mut k[..24], p.first.get()),
+            2 => {
+                if p.company.is_empty() {
+                    k[0] = 0xFF;
+                } else {
+                    put(&mut k[..32], p.company.get());
+                }
+                put(&mut k[32..], p.last.get());
+            }
+            _ => put(&mut k[..24], p.last.get()),
+        }
+        k
+    }
+
+    /// A person's group in the list: the sort's initial ('#' for none),
+    /// or by company the company's name (Windows Mobile's By Company,
+    /// each company one card).
+    fn group_of(&self, p: &Person) -> ([u8; 32], usize) {
+        let mut g = [0u8; 32];
+        let field = match self.prefs[SET_SORT] {
+            1 => p.first.get(),
+            2 => {
+                let c = if p.company.is_empty() {
+                    &b"NO COMPANY"[..]
+                } else {
+                    p.company.get()
+                };
+                let n = c.len().min(32);
+                for (o, b) in g.iter_mut().zip(&c[..n]) {
+                    *o = b.to_ascii_uppercase();
+                }
+                return (g, n);
+            }
+            _ => p.last.get(),
+        };
+        g[0] = field.first().copied().unwrap_or(b'#').to_ascii_uppercase();
+        (g, 1)
+    }
+
+    /// The list's row height (Settings' "Rows").
+    fn row_h(&self) -> i32 {
+        if self.prefs[SET_ROWS] == 1 {
+            ROW_SLIM
+        } else {
+            ROW_H
+        }
     }
 
     fn paint(&mut self, cx: &Ctx) {
@@ -1541,13 +1766,8 @@ impl Contacts {
             let Some(p) = self.people[usize::from(i)] else {
                 continue;
             };
-            let initial = p
-                .last
-                .get()
-                .first()
-                .copied()
-                .unwrap_or(b'#')
-                .to_ascii_uppercase();
+            let initial = self.sort_key(&p)[0].to_ascii_uppercase();
+            let initial = if initial == 0 { b'#' } else { initial };
             if (q.is_empty() || matches(&p, q))
                 && self.jump.is_none_or(|j| initial >= j)
                 && (!self.only_favourites || p.favourite)
@@ -1707,33 +1927,29 @@ impl Contacts {
             }
             y += 104;
         }
-        // Everyone, by letter: each letter's people on one glass card.
-        let initial_of = |p: &Person| {
-            p.last
-                .get()
-                .first()
-                .copied()
-                .unwrap_or(b'#')
-                .to_ascii_uppercase()
-        };
+        // Everyone, by letter (or company): each group's people on one
+        // glass card.
+        let rh = self.row_h();
+        let slim = rh == ROW_SLIM;
         let mut at = 0;
         while at < n {
             let Some(first) = self.people[usize::from(idx[at])] else {
                 at += 1;
                 continue;
             };
-            let l = initial_of(&first);
+            let (l, ln) = self.group_of(&first);
             let mut group = 1;
             while at + group < n
-                && self.people[usize::from(idx[at + group])].is_some_and(|p| initial_of(&p) == l)
+                && self.people[usize::from(idx[at + group])]
+                    .is_some_and(|p| self.group_of(&p) == (l, ln))
             {
                 group += 1;
             }
             if vis(y, 22) && y >= 0 {
-                kit::section(f, cx, y as u16, &[l], DIM);
+                kit::section(f, cx, y as u16, &l[..ln], DIM);
             }
             y += 22;
-            let h = group as i32 * 54;
+            let h = group as i32 * rh;
             if y + h > top && y < bottom {
                 // The card from the window's top at most (its rows past
                 // the top are not drawn).
@@ -1742,17 +1958,18 @@ impl Contacts {
                 kit::panel(f, cx, Rect::new(MARGIN, cy as u16, WIDE - 24, ch as u16));
             }
             for (k, &i) in idx[at..at + group].iter().enumerate() {
-                let ry = y + k as i32 * 54;
-                if !vis(ry, 54) || ry < 0 {
+                let ry = y + k as i32 * rh;
+                if !vis(ry, rh) || ry < 0 {
                     continue;
                 }
                 let Some(p) = self.people[usize::from(i)] else {
                     continue;
                 };
-                let r = Rect::new(MARGIN, ry as u16, WIDE - 24, 54);
-                if k > 0 && vis(ry - 54, 54) {
+                let r = Rect::new(MARGIN, ry as u16, WIDE - 24, rh as u16);
+                if k > 0 && vis(ry - rh, rh) {
+                    let inset = if slim { 14 } else { 62 };
                     f.push(rp_app::Cmd::Tint {
-                        r: Rect::new(r.x + 62, r.y, r.w - 76, 1),
+                        r: Rect::new(r.x + inset, r.y, r.w - inset - 14, 1),
                         color: kit::alpha(TEXT, 0x28),
                     });
                 }
@@ -1762,6 +1979,20 @@ impl Contacts {
                 }
                 let mut nm = [0u8; 64];
                 let nn = name(&p, &mut nm);
+                if slim {
+                    // Names only: the name and the first number, no
+                    // picture, a third more to a screen.
+                    kit::fitted(f, r.x + 14, r.y + 23, cx.fonts.ui, TEXT, &nm[..nn], 270);
+                    if let Some(m) = holds(&nm[..nn], q) {
+                        let x = r.x + 14 + cx.fonts.ui.width(&nm[..m]);
+                        kit::text(f, x, r.y + 23, cx.fonts.ui, kit::FOCUS, &nm[m..m + q.len()]);
+                    }
+                    if !p.phones[0].1.is_empty() {
+                        let ph = shown(p.phones[0].1.get());
+                        kit::right(f, r.right() - 14, r.y + 23, cx.fonts.label, DIM, ph.get());
+                    }
+                    continue;
+                }
                 let disc = self.disc_for(&nm[..nn]);
                 self.avatar(
                     f,
@@ -1960,6 +2191,36 @@ impl Contacts {
             }
         }
         add(self, b"WEBSITE", r.text(tag::WEBSITE), b"");
+        add(self, b"DEPT.", r.text(tag::DEPARTMENT), b"");
+        add(self, b"NICKNAME", r.text(tag::NICKNAME), b"");
+        // Outlook's own lines: the office, IM and the people.
+        for (label, name) in [
+            (&b"OFFICE"[..], &b"X-MS-OFFICE"[..]),
+            (b"IM", b"X-MS-IMADDRESS"),
+            (b"SPOUSE", b"X-MS-SPOUSE"),
+            (b"CHILDREN", b"X-MS-CHILD"),
+            (b"ASSISTANT", b"X-MS-ASSISTANT"),
+            (b"MANAGER", b"X-MS-MANAGER"),
+        ] {
+            let mut v = [0u8; form::ROOM];
+            let mut n = 0;
+            rp_pim::keep::each_line(r.text(tag::KEEP), |l| {
+                if n == 0 {
+                    n = form::outlook_value(l, name, &mut v).unwrap_or(0);
+                }
+            });
+            add(self, label, &v[..n], b"");
+        }
+        let (mut cats, mut cn) = ([0u8; 96], 0);
+        for (k, c) in rp_pim::keep::names(r.text(tag::CATEGORIES)).enumerate() {
+            for &b in if k > 0 { &b", "[..] } else { b"" }.iter().chain(c) {
+                if cn < cats.len() {
+                    cats[cn] = b;
+                    cn += 1;
+                }
+            }
+        }
+        add(self, b"CATEGORIES", &cats[..cn], b"");
         let note = r.text(tag::NOTE);
         let first = &note[..note.iter().position(|&c| c == b'\n').unwrap_or(note.len())];
         add(self, b"NOTE", first, b"");
@@ -2229,6 +2490,24 @@ impl Contacts {
                         b"Delete this contact"
                     };
                     kit::text(f, r.x + 12, r.y + 29, cx.fonts.ui, kit::LATE, word);
+                }
+                EditField::MoreFields => {
+                    kit::text(
+                        f,
+                        r.x + 12,
+                        r.y + 29,
+                        cx.fonts.ui,
+                        tint::CONTACTS,
+                        b"+  More fields",
+                    );
+                    kit::right(
+                        f,
+                        r.right() - 14,
+                        r.y + 28,
+                        cx.fonts.label,
+                        DIM,
+                        b"TITLE, OFFICE, FAMILY",
+                    );
                 }
                 EditField::AddPhone | EditField::AddEmail => {
                     // A key in the row's place: "+ Add phone".
@@ -2656,7 +2935,11 @@ impl Program for Contacts {
             // next arrow finds the row that came in.
             if self.view == View::List && matches!(k, Key::Down | Key::Up) {
                 let off = self.rows_scroll.offset();
-                let to = if k == Key::Down { off + 54 } else { off - 54 };
+                let to = if k == Key::Down {
+                    off + self.row_h()
+                } else {
+                    off - self.row_h()
+                };
                 self.rows_scroll.scroll.set(to);
                 if self.rows_scroll.offset() != off {
                     // The focus to the row that came in, wherever the
@@ -3037,8 +3320,21 @@ impl Program for Contacts {
                 | E::City
                 | E::Region
                 | E::Country
+                | E::Prefix
+                | E::Middle
+                | E::Suffix
+                | E::Nickname
+                | E::Department
+                | E::Office
+                | E::Spouse
+                | E::Children
+                | E::Assistant
+                | E::Manager
+                | E::Categories
                 | E::Label(_),
             ) => Some(Field::Name),
+            View::Edit(E::Note) => Some(Field::Sentence),
+            View::Edit(E::Im) => Some(Field::Email),
             View::Edit(E::Mobile | E::Home | E::Work) => Some(Field::Phone),
             View::Edit(E::Extra(k)) => Some(
                 if self.extras.get(usize::from(k)).is_some_and(|e| e.phone) {
@@ -3192,7 +3488,10 @@ const LIST_ACTIONS: [menu::Action; 3] = [
     menu::Action::new(b"Find doubles", b"the same number or e-mail"),
 ];
 /// A card's.
-const CARD_ACTIONS: [menu::Action; 1] = [menu::Action::new(b"Edit", b"this person's details")];
+const CARD_ACTIONS: [menu::Action; 2] = [
+    menu::Action::new(b"Edit", b"this person's details"),
+    menu::Action::new(b"Copy", b"a new contact from this one"),
+];
 
 impl Contacts {
     /// A pick in the three-dot menu.
@@ -3210,6 +3509,7 @@ impl Contacts {
                 }
             }
             (Pick::Action(0), View::Card(i)) => self.open_edit(i, cx),
+            (Pick::Action(1), View::Card(i)) => self.open_copy(i, cx),
             (Pick::Settings, _) => {
                 self.set_focus = None;
                 self.go(View::Settings);
@@ -3304,6 +3604,7 @@ impl Contacts {
                 }
             }
             EditField::Delete => self.confirm_delete = true,
+            EditField::MoreFields => self.all_fields = true,
             // A new row under its kind, typed at once.
             EditField::AddPhone | EditField::AddEmail if self.n_extras < EXTRAS => {
                 self.extras[self.n_extras] = Extra::of(at == EditField::AddPhone, b"", b"");

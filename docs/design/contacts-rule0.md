@@ -197,23 +197,23 @@ better or in another place; it may never be missing.
 | WM feature or information | WM's | Status | Code |
 |---|---|---|---|
 | The contacts listed by name, a letter's index to jump | Contacts list; ABC tabs | built | apps/contacts/src/lib.rs |
-| The list by company instead | View > By Company | pending |  |
-| Names only, more to a screen | Options > Show contact names only | pending |  |
+| The list by company instead (ours: Settings' Sorted by: last name, first name or company; by company each company is one card under its name, no company last) | View > By Company | built | apps/contacts/src/lib.rs |
+| Names only, more to a screen (ours: Settings' Rows: 34-pixel rows of the name and first number, no picture, half again as many to a screen) | Options > Show contact names only | built | apps/contacts/src/lib.rs |
 | Find a contact by typing any part | Find a contact | built | apps/contacts/src/lib.rs |
 | A contact's summary: its numbers, e-mail and address, each acted on | Summary tab | built | apps/contacts/src/lib.rs |
-| Name in parts: title, first, middle, last, suffix | Confirm Name | pending |  |
+| Name in parts: title, first, middle, last, suffix (ours: their own rows, with the nickname; out of the way under + More fields while empty, iOS's way over Windows Mobile's dialog) | Confirm Name | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
 | A picture | Picture | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs |
-| Company, department, job title and office | Company; Department; Title; Office location | pending |  |
+| Company, department, job title and office (the office kept as Outlook's own X-MS-OFFICE line, so a file read and written stays Outlook's) | Company; Department; Title; Office location | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
 | Phone numbers of every kind (work, home, mobile, car, pager, fax, assistant's and more), formatted for their country | Work tel, Home tel, Mobile tel and the rest | built | shell/pim/src/phone.rs, apps/contacts/src/lib.rs |
 | Several e-mail addresses | E-mail, E-mail2, E-mail3 | built | apps/contacts/src/lib.rs |
-| Instant messaging addresses | IM | pending |  |
+| Instant messaging addresses (X-MS-IMADDRESS, typed with the e-mail keyboard) | IM | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
 | Home, work and other addresses in parts (street, city, state, ZIP, country) | Confirm Address | pending |  |
 | A web page | Web page | built | apps/contacts/src/lib.rs |
 | Birthday and anniversary (birthdays on Calendar's days) | Birthday; Anniversary | built | shell/pim/src/birthdays.rs, apps/contacts/src/lib.rs |
-| Spouse, children, assistant and manager | Spouse; Children; Assistant; Manager | pending |  |
-| Categories given to a contact; the list shown by category | Categories; Filter | pending |  |
-| Notes written on a contact | Notes tab | pending |  |
-| A copy of a contact made | Copy Contact | pending |  |
+| Spouse, children, assistant and manager (Outlook's X-MS- lines edited in place; on the card as lines) | Spouse; Children; Assistant; Manager | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
+| Categories given to a contact; the list shown by category (ours: typed as "a, b", shown on the card; a category's name typed in the search shows its people, no filter menu to open) | Categories; Filter | built | apps/contacts/src/lib.rs |
+| Notes written on a contact (typed in sentences; a longer note from the PC is never cut by an edit) | Notes tab | built | apps/contacts/src/lib.rs |
+| A copy of a contact made (the card's menu: Copy opens a new contact with everything this one has, no UID twice, since Outlook matches by it) | Copy Contact | built | apps/contacts/src/lib.rs |
 | Delete a contact, or several | Delete Contact | built | apps/contacts/src/lib.rs |
 | Send a contact by e-mail | Send Contact | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) |  |
 | Beam a contact | Beam Contact | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |

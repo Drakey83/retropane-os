@@ -60,10 +60,119 @@ pub enum EditField {
     Extra(u8),
     /// Extra `k`'s label being typed.
     Label(u8),
+    /// The name's title before it ("Dr.").
+    Prefix,
+    /// The middle name.
+    Middle,
+    /// The suffix after it ("Jr.").
+    Suffix,
+    /// A nickname.
+    Nickname,
+    /// The department.
+    Department,
+    /// The office (Outlook's X-MS-OFFICE).
+    Office,
+    /// An instant-messaging address (X-MS-IMADDRESS).
+    Im,
+    /// The spouse or partner (X-MS-SPOUSE).
+    Spouse,
+    /// The children (X-MS-CHILD).
+    Children,
+    /// The assistant (X-MS-ASSISTANT).
+    Assistant,
+    /// The manager (X-MS-MANAGER).
+    Manager,
+    /// The categories, typed as "a, b".
+    Categories,
+    /// A note.
+    Note,
+    /// Shows the fields kept out of the way while empty.
+    MoreFields,
 }
 
 /// The typed fields' room.
-pub const SLOTS: usize = 16;
+pub const SLOTS: usize = 29;
+/// The most a typed field holds (a note's and the categories').
+pub const ROOM: usize = 128;
+/// The fields shown only when they hold something or More fields was
+/// pressed (iOS's "add field" over Windows Mobile's one long form).
+pub const QUIET: [EditField; 11] = [
+    EditField::Prefix,
+    EditField::Middle,
+    EditField::Suffix,
+    EditField::Nickname,
+    EditField::Department,
+    EditField::Office,
+    EditField::Im,
+    EditField::Spouse,
+    EditField::Children,
+    EditField::Assistant,
+    EditField::Manager,
+];
+/// The fields kept as Outlook's own vCard lines (in the record's kept
+/// lines, so a file read and written again stays Outlook's): each one's
+/// line name.
+pub const OUTLOOK_LINES: [(EditField, &[u8]); 6] = [
+    (EditField::Office, b"X-MS-OFFICE"),
+    (EditField::Im, b"X-MS-IMADDRESS"),
+    (EditField::Spouse, b"X-MS-SPOUSE"),
+    (EditField::Children, b"X-MS-CHILD"),
+    (EditField::Assistant, b"X-MS-ASSISTANT"),
+    (EditField::Manager, b"X-MS-MANAGER"),
+];
+
+/// A kept line's name (before its parameters) and value, unescaped into
+/// `out`: `None` for a line of another name.
+pub fn outlook_value(line: &[u8], name: &[u8], out: &mut [u8; ROOM]) -> Option<usize> {
+    let colon = line.iter().position(|&c| c == b':')?;
+    let head = &line[..colon];
+    let n = head.iter().position(|&c| c == b';').unwrap_or(head.len());
+    if !head[..n].eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let mut k = 0;
+    let mut esc = false;
+    for &c in &line[colon + 1..] {
+        let b = match (esc, c) {
+            (false, b'\\') => {
+                esc = true;
+                continue;
+            }
+            (true, b'n' | b'N') => b' ',
+            (_, b'\r' | b'\n') => continue,
+            (_, c) => c,
+        };
+        esc = false;
+        if k < ROOM {
+            out[k] = b;
+            k += 1;
+        }
+    }
+    Some(k)
+}
+
+/// `value` as an Outlook line `name:value` (its commas and semicolons
+/// escaped as vCard does) into `out`: the line's length.
+pub fn outlook_line(name: &[u8], value: &[u8], out: &mut [u8; 2 * ROOM + 24]) -> usize {
+    let mut k = 0;
+    let mut put = |b: u8, k: &mut usize| {
+        if *k < out.len() {
+            out[*k] = b;
+            *k += 1;
+        }
+    };
+    for &b in name {
+        put(b, &mut k);
+    }
+    put(b':', &mut k);
+    for &b in value {
+        if matches!(b, b',' | b';' | b'\\') {
+            put(b'\\', &mut k);
+        }
+        put(b, &mut k);
+    }
+    k
+}
 /// Extra phones and e-mails at most (the record's packed field holds
 /// more; the editor shows this many).
 pub const EXTRAS: usize = 7;
@@ -90,6 +199,19 @@ impl EditField {
             Self::Birthday => 13,
             Self::Anniversary => 14,
             Self::Website => 15,
+            Self::Prefix => 16,
+            Self::Middle => 17,
+            Self::Suffix => 18,
+            Self::Nickname => 19,
+            Self::Department => 20,
+            Self::Office => 21,
+            Self::Im => 22,
+            Self::Spouse => 23,
+            Self::Children => 24,
+            Self::Assistant => 25,
+            Self::Manager => 26,
+            Self::Categories => 27,
+            Self::Note => 28,
             _ => return None,
         })
     }
@@ -119,6 +241,19 @@ pub const FORM: [(&[u8], &[u8], usize); SLOTS] = [
     (b"BIRTHDAY", b"MM/DD/YYYY, the year if known", 10),
     (b"ANNIV.", b"MM/DD/YYYY, the year if known", 10),
     (b"WEBSITE", b"example.com", 40),
+    (b"TITLE", b"Dr., Ms.", 16),
+    (b"MIDDLE", b"Middle name", 24),
+    (b"SUFFIX", b"Jr., PhD", 16),
+    (b"NICKNAME", b"Nickname", 32),
+    (b"DEPT.", b"Department", 32),
+    (b"OFFICE", b"Building, room", 40),
+    (b"IM", b"Messaging address", 40),
+    (b"SPOUSE", b"Spouse or partner", 40),
+    (b"CHILDREN", b"Children", 40),
+    (b"ASSISTANT", b"Assistant", 40),
+    (b"MANAGER", b"Manager", 40),
+    (b"CATEGORIES", b"Business, Personal", ROOM),
+    (b"NOTE", b"A note", ROOM),
 ];
 
 /// The labels the keyboard's strip offers for an extra phone, and for an
