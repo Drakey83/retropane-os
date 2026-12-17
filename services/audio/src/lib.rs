@@ -48,7 +48,7 @@ pub mod role;
 pub mod tone;
 
 use rp_drv_pxa_i2s::{PxaI2s, Rate, StreamError, Streamed, stream};
-pub use rp_drv_wm8750::Output;
+pub use rp_drv_wm8750::{Mic, Output};
 use rp_drv_wm8750::{SampleRate, Wm8750};
 use rp_hal_api::{DmaRing, I2cBus, I2cError, RegisterBus};
 
@@ -109,6 +109,13 @@ pub trait Board {
     fn take_jack_edge(&mut self) -> bool;
     /// A millisecond clock (wrapping).
     fn now_ms(&mut self) -> u32;
+    /// Whether the plug in the jack carries a microphone (X51v: GPIO96
+    /// low with the codec powered: Dell's driver then records from the
+    /// headset's input; a plain headphone plug leaves it high). Read only
+    /// with headphones in.
+    fn headset_mic(&mut self) -> bool {
+        false
+    }
     /// Waits `us` microseconds (keeping any watchdog fed).
     fn delay_us(&mut self, us: u32);
 }
@@ -119,6 +126,10 @@ pub trait Link {
     fn start(&mut self) -> bool;
     /// Switches it off.
     fn stop(&mut self);
+    /// Recording on or off, the link running.
+    fn record(&mut self, on: bool) {
+        let _ = on;
+    }
     /// Whether taking it found it on and switched it off (R301: a crashed
     /// run's link, reset at take): that switch-off counts for the guard.
     fn found_on(&self) -> bool {
@@ -133,6 +144,10 @@ impl<B: RegisterBus> Link for PxaI2s<B> {
 
     fn stop(&mut self) {
         PxaI2s::stop(self);
+    }
+
+    fn record(&mut self, on: bool) {
+        PxaI2s::record(self, on);
     }
 
     fn found_on(&self) -> bool {
@@ -208,6 +223,9 @@ pub struct Audio<B, I, L> {
     link_on: bool,
     /// The last sound's end or wake (`now_ms`), for the idle sleep.
     last_active: u32,
+    /// The microphone listened to (ADR-0032 S5): the codec never sleeps
+    /// while it is.
+    listening: Option<Mic>,
 }
 
 impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
@@ -229,6 +247,48 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             amp: false,
             link_on: false,
             last_active: 0,
+            listening: None,
+        }
+    }
+
+    /// The microphone listened to (none: not recording).
+    #[must_use]
+    pub fn listening(&self) -> Option<Mic> {
+        self.listening
+    }
+
+    /// Listens (`on`) or stops (ADR-0032 S5): audio brought up if it isn't,
+    /// the headset's microphone when the plug in the jack has one, else
+    /// the X51v's own; recording on in the link. The samples come in on
+    /// the receive FIFO's left channel at the session rate, playback
+    /// carrying on. Stopping lets the codec's idle sleep come back.
+    pub fn listen(&mut self, on: bool) -> Result<Option<Mic>, AudioError> {
+        if !on {
+            if let Codec::Up(c) = &mut self.codec {
+                c.listen(None).map_err(AudioError::Codec)?;
+            }
+            self.link.record(false);
+            self.listening = None;
+            self.last_active = self.board.now_ms();
+            return Ok(None);
+        }
+        let up = self.up()?;
+        let mic = self.mic_for(up.output);
+        if let Codec::Up(c) = &mut self.codec {
+            c.listen(Some(mic)).map_err(AudioError::Codec)?;
+        }
+        self.link.record(true);
+        self.listening = Some(mic);
+        Ok(Some(mic))
+    }
+
+    /// The microphone for `output`: the headset's with headphones in and a
+    /// microphone on the plug.
+    fn mic_for(&mut self, output: Output) -> Mic {
+        if output == Output::Headphones && self.board.headset_mic() {
+            Mic::Headset
+        } else {
+            Mic::Builtin
         }
     }
 
@@ -510,7 +570,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// the codec sleeps. Returns whether it just went to sleep. Call it on
     /// a timer.
     pub fn idle(&mut self) -> bool {
-        if !self.is_up() {
+        if !self.is_up() || self.listening.is_some() {
             return false;
         }
         let quiet = self.board.now_ms().wrapping_sub(self.last_active);
@@ -544,6 +604,9 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         self.amp_off();
         let (r, bus) = codec.power_down();
         self.codec = Codec::Down(bus);
+        if self.listening.take().is_some() {
+            self.link.record(false);
+        }
         self.back_down();
         // The jack line falls with the codec's supply (it reads high only
         // while powered): that edge is ours, not a jack change. (Caught by
@@ -611,10 +674,19 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         if to == Output::Speaker {
             self.amp_on();
         }
+        // a headset plugged in or out while recording: its microphone
+        // follows
+        let mic = self.listening.map(|_| self.mic_for(to));
         let r = match &mut self.codec {
-            Codec::Up(c) => c.route(to),
+            Codec::Up(c) => c.route(to).and_then(|()| match mic {
+                Some(m) if c.mic() != Some(m) => c.listen(Some(m)),
+                _ => Ok(()),
+            }),
             _ => Ok(()),
         };
+        if mic.is_some() {
+            self.listening = mic;
+        }
         if to == Output::Headphones {
             self.amp_off();
         }

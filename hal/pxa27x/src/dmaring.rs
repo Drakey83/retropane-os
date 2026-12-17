@@ -140,6 +140,24 @@ impl Ring {
         Some(ring)
     }
 
+    /// [`Ring::start`]'s other direction: device `src` looped into the
+    /// ring (each piece's descriptor reads the device and writes the
+    /// piece); the engine's place is then its target address.
+    pub fn start_in(
+        addr: u32,
+        len: u32,
+        src: u32,
+        cmd: u32,
+        chain: &mut [[u32; 4]],
+        base: u32,
+    ) -> Option<Self> {
+        let ring = Self::start(addr, len, src, cmd, chain, base)?;
+        for (i, d) in (0..ring.pieces).zip(chain.iter_mut()) {
+            *d = [ring.link(i), src, addr + i * ring.piece, cmd | ring.piece];
+        }
+        Some(ring)
+    }
+
     /// Bytes per piece.
     #[must_use]
     pub const fn piece(&self) -> u32 {
@@ -744,5 +762,24 @@ mod tests {
             ..before
         };
         assert!(ring.first_loaded(stopped));
+    }
+
+    #[test]
+    fn an_intake_reads_the_device_into_each_piece_in_turn() {
+        let mut chain = [[0; 4]; 4];
+        let base = 0xA000_0000;
+        let r = Ring::start_in(0xA010_0000, 16_384, 0x4040_0080, 0x7, &mut chain, base).unwrap();
+        assert_eq!((r.pieces(), r.piece()), (4, 4096));
+        for (i, d) in chain.iter().enumerate() {
+            let i = i as u32;
+            // source the device, target the piece, the last linking back
+            assert_eq!(d[1], 0x4040_0080);
+            assert_eq!(d[2], 0xA010_0000 + i * 4096);
+            assert_eq!(d[3], 0x7 | 4096);
+            assert_eq!(d[0], base + 16 * ((i + 1) % 4));
+        }
+        // the engine's target address is its place
+        assert_eq!(r.offset(0xA010_0000 + 5000), Some(5000));
+        assert_eq!(r.offset(0x4040_0080), None);
     }
 }

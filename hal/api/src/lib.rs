@@ -154,6 +154,23 @@ pub trait DmaRing {
     fn end_at(&mut self, at: usize) -> RingEnd;
 }
 
+/// A device's FIFO looped into a ring in memory: [`DmaRing`]'s other
+/// direction (a microphone's samples coming in). The engine writes the
+/// ring round and round; the CPU reads behind it, a part at a time.
+pub trait DmaIntake {
+    /// Starts looping `port` into `ring` (whole cache lines, at least two
+    /// pieces). `ring` must outlive the loop: [`DmaIntake::stop_intake`]
+    /// before reusing it. False if it can't (size, alignment, busy).
+    fn start_intake(&mut self, port: Port, ring: &[u8]) -> bool;
+    /// Where in the ring the engine writes next, while started.
+    fn written_to(&mut self) -> Option<usize>;
+    /// The CPU is about to read `part` (a piece of the running ring,
+    /// written by the engine): the cache's stale copy is dropped.
+    fn taking(&mut self, part: &[u8]);
+    /// Stops the loop.
+    fn stop_intake(&mut self);
+}
+
 /// What [`DmaRing::end_at`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingEnd {

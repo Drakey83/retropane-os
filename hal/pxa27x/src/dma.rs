@@ -122,6 +122,8 @@ pub struct Dma {
     whole: bool,
     /// The running ring.
     ring: Option<Ring>,
+    /// The running intake (a device looped into memory).
+    intake: Option<Ring>,
 }
 
 fn write(addr: usize, v: u32) {
@@ -147,6 +149,7 @@ impl Dma {
             stream: None,
             whole: false,
             ring: None,
+            intake: None,
         }
     }
 
@@ -676,6 +679,72 @@ impl dmaring::Engine for RingChannel<'_> {
     fn restart(&mut self, at: u32) {
         write(ddadr(self.0.ch), at);
         write(dcsr(self.0.ch), DCSR_RUN);
+    }
+}
+
+impl rp_hal_api::DmaIntake for Dma {
+    fn start_intake(&mut self, port: Port, ring: &[u8]) -> bool {
+        let addr = ring.as_ptr() as u32;
+        let Ok(len) = u32::try_from(ring.len()) else {
+            return false;
+        };
+        if self.armed.is_some()
+            || self.ring.is_some()
+            || self.intake.is_some()
+            || dmaring::cut(len, dma_map::descriptors(self.ch) as u32).is_none()
+            || addr & (cpu::LINE - 1) != 0
+        {
+            return false;
+        }
+        // No dirty line of the ring may be written back over what the
+        // engine puts there.
+        cpu::clean_invalidate_range(addr, len);
+        self.halt();
+        let chain = self.chain();
+        let base = chain.as_ptr() as u32;
+        let cmd = DCMD_INCTRG | DCMD_FLOWSRC | DCMD_SIZE32 | width(port.width);
+        let Some(r) = Ring::start_in(phys(addr), len, port.addr, cmd, chain, base) else {
+            return false;
+        };
+        cpu::clean_range(base, 16 * r.pieces());
+        write(dcsr(self.ch), 0);
+        write(drcmr(port.request), DRCMR_MAPVLD | self.ch);
+        write(ddadr(self.ch), base);
+        write(dcsr(self.ch), DCSR_RUN);
+        self.request = port.request;
+        self.paced = true;
+        self.intake = Some(r);
+        // the first piece loaded (its target inside the ring), bounded
+        for _ in 0..FIRST_LOAD_POLLS {
+            if r.offset(read(dtadr(self.ch))).is_some() {
+                return true;
+            }
+        }
+        self.stop_intake();
+        false
+    }
+
+    fn written_to(&mut self) -> Option<usize> {
+        // DTADR: the target address the channel writes next.
+        let at = self.intake?.offset(read(dtadr(self.ch)))?;
+        Some(at as usize)
+    }
+
+    fn taking(&mut self, part: &[u8]) {
+        let (at, len) = (part.as_ptr() as u32, part.len() as u32);
+        if let Some(r) = self.intake
+            && r.offset(phys(at)).is_some()
+            && r.offset(phys(at) + len - 1).is_some()
+        {
+            cpu::clean_invalidate_range(at, len);
+        }
+    }
+
+    fn stop_intake(&mut self) {
+        if self.intake.take().is_some() {
+            self.halt();
+            write(drcmr(self.request), 0);
+        }
     }
 }
 

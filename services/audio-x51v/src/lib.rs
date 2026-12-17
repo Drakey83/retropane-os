@@ -30,6 +30,10 @@ mod x51v {
     pub const JACK: u8 = 83;
     /// The codec's I2C gate.
     pub const I2C_GATE: u8 = 82;
+    /// Low with a microphone on the plug in the jack (Dell's driver,
+    /// `wavedev.dll` A08 `FUN_02464ff8`; a plain headphone plug leaves it
+    /// high: docs/hw/audio.md). Only read: its direction is left as found.
+    pub const HEADSET_MIC: u8 = 96;
     /// The codec's supply: (CPLD register, bit).
     pub const CODEC_POWER: (usize, u16) = (0x1C, 1 << 1);
     /// The speaker amplifier: (CPLD register, bit).
@@ -146,6 +150,15 @@ mod x51v {
         }
         fn take_jack_edge(&mut self) -> bool {
             self.gpio.borrow_mut().take_edge(JACK)
+        }
+        fn headset_mic(&mut self) -> bool {
+            let level = self.gpio.borrow_mut().read(HEADSET_MIC);
+            let _ = writeln!(
+                devices::RunLog,
+                "board: headset microphone line GPIO96 {}",
+                u8::from(level)
+            );
+            !level
         }
         fn now_ms(&mut self) -> u32 {
             // (Not the tick counter divided: that falls back to 0 every

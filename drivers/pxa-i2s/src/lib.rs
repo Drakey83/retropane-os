@@ -1,5 +1,5 @@
 //! PXA27x I2S controller (PXA27x Developer's Manual, I2S chapter),
-//! playback: the PXA as clock master (bit clock and the codec's 256 fs
+//! playback and recording: the PXA as clock master (bit clock and the codec's 256 fs
 //! system clock), 16-bit stereo frames through the transmit FIFO: polled
 //! ([`PxaI2s::try_write`]), or streamed by DMA from a ring the CPU refills
 //! by halves ([`stream`]), which leaves the CPU free between refills.
@@ -16,6 +16,7 @@ mod reg {
     pub const SACR0: usize = 0x00;
     pub const SACR1: usize = 0x04;
     pub const SASR0: usize = 0x0C;
+    pub const SAICR: usize = 0x18;
     pub const SADIV: usize = 0x60;
     pub const SADR: usize = 0x80;
 }
@@ -26,10 +27,28 @@ const SACR0_BCKD: u32 = 1 << 2;
 const SACR0_RST: u32 = 1 << 3;
 /// Transmit FIFO threshold (for DMA requests): half of 16.
 const SACR0_TFTH_8: u32 = 8 << 8;
+/// Receive FIFO threshold (DMA requests once 8 frames wait), bits 15-12
+/// (Linux's `pxa2xx-i2s.c` names the field; it asks at 14).
+const SACR0_RFTH_8: u32 = 8 << 12;
+/// The link's control word: on, the PXA's bit clock, both thresholds.
+const SACR0_ON: u32 = SACR0_ENB | SACR0_BCKD | SACR0_TFTH_8 | SACR0_RFTH_8;
 /// No recording.
 const SACR1_DREC: u32 = 1 << 3;
 /// Transmit FIFO not full.
 const SASR0_TNF: u32 = 1 << 0;
+/// Receive FIFO not empty.
+const SASR0_RNE: u32 = 1 << 1;
+/// Receive FIFO overrun (a frame lost); cleared through `SAICR`.
+const SASR0_ROR: u32 = 1 << 6;
+const SAICR_ROR: u32 = 1 << 6;
+
+/// The receive FIFO as a DMA port: request line 2, word-wide (one stereo
+/// frame per access, the left channel in the low half).
+pub const RX_PORT: Port = Port {
+    request: 2,
+    addr: 0x4040_0000 + reg::SADR as u32,
+    width: Width::Word,
+};
 
 /// The transmit FIFO as a DMA port: request line 3, word-wide (one
 /// stereo frame per access).
@@ -201,9 +220,32 @@ impl<B: RegisterBus> PxaI2s<B> {
     pub fn start(&mut self, rate: Rate) -> bool {
         self.regs.write32(reg::SADIV, rate.sadiv());
         self.regs.write32(reg::SACR1, SACR1_DREC);
-        self.regs
-            .write32(reg::SACR0, SACR0_ENB | SACR0_BCKD | SACR0_TFTH_8);
+        self.regs.write32(reg::SACR0, SACR0_ON);
         self.regs.read32(reg::SACR0) & SACR0_ENB != 0
+    }
+
+    /// Recording on or off, the link running (playback carries on): the
+    /// receive FIFO fills from the codec's ADC, one stereo frame a sample
+    /// period, read by [`Self::try_read`] or by DMA from [`RX_PORT`]. No
+    /// switch of the link itself, so the 645 ms rule never applies.
+    pub fn record(&mut self, on: bool) {
+        self.regs
+            .write32(reg::SACR1, if on { 0 } else { SACR1_DREC });
+    }
+
+    /// The next received frame, if one waits.
+    pub fn try_read(&mut self) -> Option<u32> {
+        (self.regs.read32(reg::SASR0) & SASR0_RNE != 0).then(|| self.regs.read32(reg::SADR))
+    }
+
+    /// Whether the receive FIFO overran since the last look (a frame was
+    /// lost: the reader was late); clears it.
+    pub fn overran(&mut self) -> bool {
+        let o = self.regs.read32(reg::SASR0) & SASR0_ROR != 0;
+        if o {
+            self.regs.write32(reg::SAICR, SAICR_ROR);
+        }
+        o
     }
 
     /// Switches it on with a raw `SADIV` divider (bits 6:0), for measuring
@@ -212,8 +254,7 @@ impl<B: RegisterBus> PxaI2s<B> {
     pub fn start_divider(&mut self, sadiv: u32) -> bool {
         self.regs.write32(reg::SADIV, sadiv & 0x7F);
         self.regs.write32(reg::SACR1, SACR1_DREC);
-        self.regs
-            .write32(reg::SACR0, SACR0_ENB | SACR0_BCKD | SACR0_TFTH_8);
+        self.regs.write32(reg::SACR0, SACR0_ON);
         self.regs.read32(reg::SACR0) & SACR0_ENB != 0
     }
 
@@ -353,8 +394,38 @@ mod tests {
         assert!(w.contains(&(reg::SACR1, SACR1_DREC)));
         assert_eq!(
             *w.last().unwrap(),
-            (reg::SACR0, SACR0_ENB | SACR0_BCKD | SACR0_TFTH_8)
+            (
+                reg::SACR0,
+                SACR0_ENB | SACR0_BCKD | SACR0_TFTH_8 | SACR0_RFTH_8
+            )
         );
+    }
+
+    #[test]
+    fn recording_is_switched_without_the_link_and_frames_are_read_as_they_come() {
+        let mut i2s = PxaI2s::new(MockBus::new());
+        assert!(i2s.start(Rate::Khz44_1));
+        let from = i2s.regs.writes().len();
+        i2s.record(true);
+        assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SACR1, 0));
+        // nothing waiting, then a frame
+        i2s.regs.script_reads(reg::SASR0, &[0, SASR0_RNE]);
+        i2s.regs.script_reads(reg::SADR, &[0x0000_1234]);
+        assert_eq!(i2s.try_read(), None);
+        assert_eq!(i2s.try_read(), Some(0x1234));
+        // an overrun is seen once and cleared
+        i2s.regs.script_reads(reg::SASR0, &[SASR0_ROR]);
+        assert!(i2s.overran());
+        assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SAICR, SAICR_ROR));
+        i2s.record(false);
+        assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SACR1, SACR1_DREC));
+        // the link was never switched off on the way
+        assert!(
+            !i2s.regs.writes()[from..]
+                .iter()
+                .any(|&(r, _)| r == reg::SACR0)
+        );
+        assert_eq!(RX_PORT.request, 2);
     }
 
     #[test]

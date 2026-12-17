@@ -21,12 +21,19 @@ use rp_hal_api::{I2cBus, I2cError};
 pub const ADDRESSES: [u8; 2] = [0x1A, 0x1B];
 
 mod reg {
+    pub const LINVOL: u8 = 0x00;
     pub const LOUT1: u8 = 0x02;
     pub const ROUT1: u8 = 0x03;
     pub const DAC_CTRL: u8 = 0x05;
     pub const IFACE: u8 = 0x07;
     pub const SRATE: u8 = 0x08;
     pub const RESET: u8 = 0x0F;
+    pub const ALC1: u8 = 0x11;
+    pub const ALC2: u8 = 0x12;
+    pub const NGATE: u8 = 0x14;
+    pub const LADC: u8 = 0x15;
+    pub const ADCIN: u8 = 0x1F;
+    pub const LADCIN: u8 = 0x20;
     pub const PWR1: u8 = 0x19;
     pub const PWR2: u8 = 0x1A;
     pub const LMIX1: u8 = 0x22;
@@ -56,6 +63,59 @@ const PWR1_PLAYBACK: u16 = 0x0C0;
 /// audit); S1 run 2 read the jack right 75 ms after.
 // inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (75 ms VMID charge)
 pub const VMID_CHARGE_US: u32 = 75_000;
+
+/// Register 25's microphone bits: the left input amplifier (`AINL`), the
+/// left ADC (`ADCL`) and the microphone's bias (`MICB`).
+const PWR1_LISTEN: u16 = 1 << 5 | 1 << 3 | 1 << 1;
+
+/// Which microphone the left input listens to. Dell's driver
+/// (`wavedev.dll` A08, `FUN_02464ff8` and `FUN_024656d4`, read
+/// 2026-12-17): `LINPUT1` the built-in, `LINPUT2` the headset's, taken
+/// when the jack says plugged in and GPIO96 reads 0 (a plain headphone
+/// plug leaves GPIO96 at 1: docs/hw/audio.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mic {
+    /// The X51v's own, `LINPUT1`.
+    Builtin,
+    /// A headset's, on the jack's ring: `LINPUT2`.
+    Headset,
+}
+
+impl Mic {
+    /// Register 32 (`LADCIN`): `LINSEL` in bits 7-6, the microphone boost
+    /// (`LMICBOOST`, 11 = +29 dB) in bits 5-4.
+    // inherited: Dell wavedev.dll A08 FUN_024656d4 (both inputs at +29 dB;
+    // the level control then sets the gain: measured against Windows
+    // Mobile's recording on the kit, R830)
+    const fn ladcin(self) -> u16 {
+        match self {
+            Self::Builtin => 0x030,
+            Self::Headset => 0x070,
+        }
+    }
+}
+
+/// The level control (register 17, `ALC1`): on the left channel
+/// (`ALCSEL` 10), most gain +30 dB (`MAXGAIN` 111), aiming at -12 dBFS
+/// (`ALCL` 1011: -28.5 + 1.5 dB a step). Dell aims at -6 dBFS (0x17F);
+/// ours keeps 6 dB more room, so a sudden loud word reaches the limit of
+/// neither the converter nor the 4-bit coding that keeps it.
+const ALC_LISTEN: u16 = 0b10 << 7 | 0b111 << 4 | 0b1011;
+/// Register 18 (`ALC2`): gain changes at zero crossings (Dell's and the
+/// datasheet's default hold time).
+const ALC2_ZC: u16 = 1 << 7;
+/// The noise gate (register 20, `NGATE`): on (`NGAT`), holding the gain
+/// where it is (`NGG` 00) below -64.5 dBFS (`NGTH` 8): between words the
+/// level control stops turning the room's hiss up. Dell leaves the gate
+/// off (0x000), so its quiet moments rise to the full +30 dB.
+const NGATE_HOLD: u16 = 8 << 3 | 1;
+/// The left input's starting gain (register 0): 0 dB (`LINVOL` 0x17), the
+/// update latched (`LIVU`); the level control moves it from there.
+const LINVOL_0DB: u16 = 1 << 8 | 0x17;
+/// The left input muted (`LINMUTE`, `LIVU`).
+const LINVOL_MUTE: u16 = 1 << 8 | 1 << 7;
+/// The left ADC's digital volume at 0 dB (0xC3), latched (`LDVU`).
+const LADC_0DB: u16 = 1 << 8 | 0xC3;
 
 /// DAC soft mute (`DAC_CTRL` bit 3).
 const DAC_MUTE: u16 = 1 << 3;
@@ -122,6 +182,8 @@ pub struct Wm8750<I> {
     level: u32,
     output: Output,
     rate: SampleRate,
+    /// The microphone listened to (none: the inputs off).
+    mic: Option<Mic>,
 }
 
 impl<I: I2cBus> Wm8750<I> {
@@ -169,6 +231,7 @@ impl<I: I2cBus> Wm8750<I> {
             level: 0,
             output: Output::Speaker,
             rate,
+            mic: None,
         };
         let setup = [
             // VMID on its 5k divider (fast start) and VREF: the reference
@@ -203,10 +266,60 @@ impl<I: I2cBus> Wm8750<I> {
     /// VMID has charged ([`Self::start_at`], [`VMID_CHARGE_US`] ago): onto
     /// the playback divider.
     pub fn charged(mut self) -> Result<Self, (I2cError, I)> {
-        match self.set(reg::PWR1, PWR1_PLAYBACK) {
+        match self.set(reg::PWR1, self.pwr1()) {
             Ok(()) => Ok(self),
             Err(e) => Err((e, self.i2c)),
         }
+    }
+
+    /// Register 25 once VMID has charged: the playback divider and VREF,
+    /// and the microphone's bits while it listens.
+    fn pwr1(&self) -> u16 {
+        PWR1_PLAYBACK | if self.mic.is_some() { PWR1_LISTEN } else { 0 }
+    }
+
+    /// Listens to `mic` (none: stops): the input's path and boost, the
+    /// level control and the noise gate, the left input and ADC powered
+    /// with the microphone's bias; the samples come in on the I2S link's
+    /// left channel at the codec's rate. Stopping mutes the input, turns
+    /// the level control and gate off and powers the three down. Playback
+    /// carries on throughout.
+    pub fn listen(&mut self, mic: Option<Mic>) -> Result<(), I2cError> {
+        match mic {
+            Some(m) => {
+                for (r, v) in [
+                    (reg::ADCIN, 0),
+                    (reg::LADCIN, m.ladcin()),
+                    (reg::LINVOL, LINVOL_0DB),
+                    (reg::LADC, LADC_0DB),
+                    (reg::ALC2, ALC2_ZC),
+                    (reg::NGATE, NGATE_HOLD),
+                    (reg::ALC1, ALC_LISTEN),
+                ] {
+                    self.set(r, v)?;
+                }
+                self.mic = Some(m);
+                self.set(reg::PWR1, self.pwr1())
+            }
+            None => {
+                self.mic = None;
+                for (r, v) in [
+                    (reg::ALC1, 0),
+                    (reg::NGATE, 0),
+                    (reg::LINVOL, LINVOL_MUTE),
+                    (reg::PWR1, self.pwr1()),
+                ] {
+                    self.set(r, v)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The microphone listened to.
+    #[must_use]
+    pub fn mic(&self) -> Option<Mic> {
+        self.mic
     }
 
     /// The address the codec answered on.
@@ -609,5 +722,40 @@ mod tests {
         let mut codec = Wm8750::init(bus(0x1A), 30, &mut |_| {}).ok().unwrap();
         codec.set_level(250).unwrap();
         assert_eq!(codec.level(), 100);
+    }
+
+    #[test]
+    fn the_microphone_is_listened_to_and_let_go_with_playback_kept() {
+        let mut c = Wm8750::init(bus(0x1A), 50, &mut |_| {}).ok().unwrap();
+        c.bus_mut().regs.clear();
+        c.listen(Some(Mic::Builtin)).unwrap();
+        let r = &c.bus_mut().regs;
+        assert!(r.contains(&(0x20, 0x030)), "LINPUT1, +29 dB");
+        assert!(
+            r.contains(&(0x11, 0x17B)),
+            "the level control on the left, -12 dBFS"
+        );
+        assert!(
+            r.contains(&(0x14, 0x041)),
+            "the noise gate holding the gain"
+        );
+        // power last, the playback's bits kept
+        assert_eq!(*r.last().unwrap(), (0x19, 0x0C0 | 0x02A));
+        assert_eq!(c.mic(), Some(Mic::Builtin));
+        // the headset's microphone: LINPUT2
+        c.listen(Some(Mic::Headset)).unwrap();
+        assert!(c.bus_mut().regs.contains(&(0x20, 0x070)));
+        // let go: the level control off, the input muted, the bits off
+        c.bus_mut().regs.clear();
+        c.listen(None).unwrap();
+        let r = &c.bus_mut().regs;
+        assert!(r.contains(&(0x11, 0)) && r.contains(&(0x00, 0x180)));
+        assert_eq!(*r.last().unwrap(), (0x19, 0x0C0));
+        // no output register touched: playback carries on
+        assert!(
+            !r.iter()
+                .any(|&(a, _)| matches!(a, 0x02 | 0x03 | 0x28 | 0x29 | 0x1A))
+        );
+        assert_eq!(c.mic(), None);
     }
 }

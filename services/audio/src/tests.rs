@@ -40,6 +40,10 @@ struct World {
     /// When the codec's rate was set (its set-up), and the jack last read.
     set_up_at: Option<u64>,
     jack_read_at: Option<u64>,
+    /// The plug carries a microphone (GPIO96 low).
+    plug_mic: bool,
+    /// The link's recording.
+    recording: bool,
 }
 
 type W = Rc<RefCell<World>>;
@@ -83,6 +87,10 @@ impl Board for FakeBoard {
     fn delay_us(&mut self, us: u32) {
         self.0.borrow_mut().us += u64::from(us);
     }
+    fn headset_mic(&mut self) -> bool {
+        let w = self.0.borrow();
+        w.powered && w.plugged && w.plug_mic
+    }
 }
 
 impl Link for FakeLink {
@@ -104,6 +112,9 @@ impl Link for FakeLink {
     }
     fn found_on(&self) -> bool {
         self.0.borrow().found_on
+    }
+    fn record(&mut self, on: bool) {
+        self.0.borrow_mut().recording = on;
     }
 }
 
@@ -625,4 +636,37 @@ fn a_jack_edge_on_the_way_up_is_followed() {
     assert_eq!((p.output, p.jack_was_dirty), (Output::Speaker, false));
     w.borrow_mut().us += u64::from(JACK_DEBOUNCE_MS) * 1_000;
     assert_eq!(a.poll_jack(), Some(Output::Headphones));
+}
+
+#[test]
+fn the_microphone_is_heard_with_the_codec_kept_awake_and_the_headset_s_when_it_has_one() {
+    let w = world(false);
+    let mut a = audio(&w);
+    // listening brings audio up, the X51v's own microphone, recording on
+    assert_eq!(a.listen(true), Ok(Some(Mic::Builtin)));
+    assert!(w.borrow().recording && a.is_up());
+    assert!(w.borrow().ev.contains(&Ev::Reg(0x20, 0x030)));
+    // no idle sleep while it listens
+    w.borrow_mut().us += u64::from(SLEEP_AFTER_MS + 1_000) * 1_000;
+    assert!(!a.idle());
+    assert!(a.is_up());
+    // stopped: recording off, the sleep back once quiet
+    assert_eq!(a.listen(false), Ok(None));
+    assert!(!w.borrow().recording);
+    w.borrow_mut().us += u64::from(SLEEP_AFTER_MS + 1) * 1_000;
+    assert!(a.idle());
+    // a headset with a microphone in: its input, LINPUT2
+    let w = world(true);
+    w.borrow_mut().plug_mic = true;
+    let mut a = audio(&w);
+    assert_eq!(a.listen(true), Ok(Some(Mic::Headset)));
+    assert!(w.borrow().ev.contains(&Ev::Reg(0x20, 0x070)));
+    // plain headphones: the X51v's own
+    let w = world(true);
+    let mut a = audio(&w);
+    assert_eq!(a.listen(true), Ok(Some(Mic::Builtin)));
+    // taken down while listening: recording off with it
+    a.down().unwrap();
+    assert!(!w.borrow().recording);
+    assert_eq!(a.listening(), None);
 }

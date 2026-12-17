@@ -15,6 +15,7 @@
 | Audio data | PXA27x I2S, GPIO28-31 and GPIO113 (system clock) | confirmed (code) |
 | Speaker amplifier | **CPLD `0x14` bit 1** (on only for the speaker, 70 ms to settle); GPIO82 is the codec's I2C gate, not the amplifier | **confirmed** (device: Windows Mobile measured 2026-10-18, `rp-tone` run 9 played on the speaker) |
 | Headphone detect | **GPIO83, high = plugged in, valid only while the codec is powered and set up** (likely the codec's own jack-detect output) | **confirmed** (device, 2026-10-18: under Windows Mobile and `rp-tone` run 9) |
+| Microphones | The built-in on the codec's `LINPUT1`, a headset's on `LINPUT2`; Dell records from the headset's when GPIO83 says plugged in **and GPIO96 reads 0** (so GPIO96 low = a microphone on the plug; a plain headphone plug left it at 1 in our runs) | code (Dell `wavedev.dll` A08 `FUN_02464ff8`, `FUN_024656d4`, read 2026-12-17); device run pending (R830) |
 
 ## PXA27x side (M)
 
@@ -61,8 +62,37 @@ crossings, the right channel latching both).
   each change, so a device run settles it). Plugged in, the speaker pair is
   muted and sound goes to the headphones; unplugged, back to the speaker.
   The log names the output.
-- Not yet: the speaker amplifier, recording, sample rates other than
-  48 kHz on the codec side.
+- Not yet: the speaker amplifier, sample rates other than 48 kHz on the
+  codec side.
+
+## Recording (ADR-0032 S5; built 2026-12-17, device run pending)
+
+**Dell's recording set-up** (`wavedev.dll` A08, static read 2026-12-17,
+facts only; register meanings from the WM8750's field names as Linux's
+`sound/soc/codecs/wm8750.c` carries them): register 25 = `(old & 0x15) |
+0x0EA` (left input amplifier, left ADC, microphone bias on); register 23
+|= `0x085`; register 8 = `0x020` (`SR` 10000: 44.1 kHz from 11.2896 MHz,
+so Dell records at the session's rate); register 7 = `0x002`; register 32
+= `0x030` (built-in: `LINSEL` LINPUT1, +29 dB boost) or `0x070` (headset:
+LINPUT2, +29 dB); a third path writes register 33 = `0x090` (RINPUT3,
++13 dB, no bias); register 31 = 0; then the level control
+(`FUN_02466314`): register 17 = `0x17F` (left, +30 dB most, -6 dBFS
+aim), 18 = `0x080`, 19 = `0x032`, 20 = 0 (noise gate off), or the level
+control off with a fixed input gain from a table.
+
+**Ours** (`rp-drv-wm8750` `listen`, `rp-audio` `Audio::listen`): the same
+inputs and boost; the level control aiming at **-12 dBFS** (6 dB more
+room than Dell's) and the **noise gate on**, holding the gain below
+-64.5 dBFS (Dell's gate is off, so its pauses rise to +30 dB of hiss);
+register 23 left alone (only the left channel is read); **no rate change**:
+playback and recording share the session's 44.1 kHz, so recording starts
+with no I2S switch (the 645 ms rule never applies) and runs beside
+playback. The I2S side (`rp-drv-pxa-i2s`): `SACR1` `DREC` cleared,
+`SACR0` `RFTH` = 8, the receive FIFO by DMA on request line 2 into a
+16 KiB ring (`dma_map::MIC`, channel 6), position from `DTADR`
+(`rp-hal-pxa27x` `DmaIntake`). Field positions checked against Linux's
+`pxa2xx-i2s.c`: `RFTH` bits 15-12, `SASR0` `RNE` bit 1 and `ROR` bit 6,
+`SAICR` at `0x18`.
 
 ## Device run (with the owner there: it makes sound)
 
