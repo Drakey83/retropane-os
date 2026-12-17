@@ -281,15 +281,22 @@ pub fn find_runs<D: rp_hal_api::BlockDevice>(
     out
 }
 
-/// The card log's sectors to write in a sleep with `left` ticks to go,
-/// when a sector took `cost` ticks lately: as many as half the time left
-/// holds, up to 16; none without the time for one at that cost (K9,
-/// os-0035's fourth motion run: sized at a fixed 4 ms a sector, 49 writes
-/// ran past the loop's wake, 14 ms on average, 24 ms the worst).
+/// Whether a card log sector is sent in a sleep with `left` ticks to go,
+/// when one took `cost` ticks lately: with a millisecond to spare (the card
+/// programs it after, polled, never waited in). Until 2026-12-16 half the
+/// sleep had to hold it: the loop's sleeps are 7.94 ms and the first cost 4,
+/// so none ever did and 128 KB of log waited for a long sleep (today-0138).
 #[must_use]
-pub const fn log_sectors(left: u32, cost: u32) -> usize {
-    let n = (left / 2) / if cost == 0 { 1 } else { cost };
-    if n > 16 { 16 } else { n as usize }
+pub const fn log_fits(left: u32, cost: u32) -> bool {
+    left >= cost.saturating_add(3250)
+}
+
+/// A sector's write cost after a sleep too short for it: down a 32nd, so
+/// one slow write (11.6 ms, today-0138) holds the log off half a second,
+/// not for the rest of the session.
+#[must_use]
+pub const fn log_cost_waited(cost: u32) -> u32 {
+    cost - cost / 32
 }
 
 /// A sector's write cost after one measured at `per` ticks: up at once
@@ -549,13 +556,17 @@ mod tests {
     #[test]
     fn the_card_logs_pieces_follow_what_a_sector_took() {
         let ms = 3250;
-        // 50 ms left at 4 ms a sector: 6; at 21 ms (os-0035's card): 1
-        assert_eq!(log_sectors(50 * ms, 4 * ms), 6);
-        assert_eq!(log_sectors(50 * ms, 21 * ms), 1);
-        // none without the time for one; never past 16
-        assert_eq!(log_sectors(20 * ms, 21 * ms), 0);
-        assert_eq!(log_sectors(u32::MAX, 1), 16);
-        assert_eq!(log_sectors(10, 0), 5);
+        // the loop's own sleeps (7.94 ms) hold one at the first cost
+        assert!(log_fits(25_805, 4 * ms));
+        assert!(!log_fits(20 * ms, 21 * ms));
+        assert!(!log_fits(0, 0) && !log_fits(u32::MAX - 1, u32::MAX));
+        // a slow one holds the log off half a second of such sleeps at most
+        let mut cost = log_cost(4 * ms, 11_594 * 13 / 4);
+        let mut waits = 0;
+        while !log_fits(25_805, cost) {
+            (cost, waits) = (log_cost_waited(cost), waits + 1);
+        }
+        assert!((2..=30).contains(&waits), "{waits}");
         // up at once, down an eighth of the way
         assert_eq!(log_cost(4 * ms, 21 * ms), 21 * ms);
         assert_eq!(log_cost(21 * ms, 5 * ms), 21 * ms - 2 * ms);

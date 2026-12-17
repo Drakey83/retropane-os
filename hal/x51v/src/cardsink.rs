@@ -432,6 +432,13 @@ pub fn behind() -> bool {
     current().is_some_and(|s| (s.synced as usize) < len())
 }
 
+/// Whether a quarter of the ring waits for a card: the log can't stand
+/// aside for another reader any longer (it dropped 47 KB, today-0138).
+#[must_use]
+pub fn pressed() -> bool {
+    current().is_some_and(|s| len().saturating_sub(s.synced as usize) > MORE_SIZE / 4)
+}
+
 /// The sync of a program that owns the cards itself (the OS: its storage
 /// worker in the loop's sleeps, R563): `units` (bit per unit) are its own
 /// and written through `io`, at most `sectors` a call so the worker's

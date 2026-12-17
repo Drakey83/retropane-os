@@ -370,7 +370,8 @@ impl Ring {
         let mut told = CardNotes::default();
         told.frame[0] = u8::from(self.light);
         told.n = 1;
-        for c in cards.iter().flatten() {
+        for (i, c) in cards.iter().enumerate() {
+            let Some(c) = c else { continue };
             // the glow under the card it is round
             if c.focus
                 && glow
@@ -389,8 +390,20 @@ impl Ring {
                 None => (self.plain[n % rp_ring::PAGES], (1.0, 1.0)),
             };
             if let Some(h) = pic {
-                let q = quad(c, 1.0, h, part, c.tint());
+                let mut q = quad(c, 1.0, h, part, c.tint());
                 told.tell(Some(c.app), &q, c.tint());
+                // a fading card only where it shows
+                if q.blend.is_some() {
+                    let k = c.shows(cards[i + 1..].iter().flatten().copied());
+                    if k < 1.0 {
+                        let (x, y, w, h_px) = c.rect;
+                        let cut = Card {
+                            rect: (x, y, w, h_px * k),
+                            ..*c
+                        };
+                        q = quad(&cut, 1.0, h, (part.0, part.1 * k), c.tint());
+                    }
+                }
                 let _ = gfx.set(self.c, slot, Some(&q));
                 slot += 1;
             }

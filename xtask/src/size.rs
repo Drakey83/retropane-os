@@ -1434,7 +1434,9 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-30): the switcher's line and the Music, Spotify and Wi-Fi
         // line in one image, each within the old budget alone, and R823's
         // backgrounds built for speed; 2,820,742 B measured.
-        max_load: 2755 * 1024,
+        // 2759 KiB the same day: a fading card cut to the strip that shows,
+        // the card log held off a cover's reads; 2,821,262 B measured.
+        max_load: 2759 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

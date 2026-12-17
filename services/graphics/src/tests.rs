@@ -1216,6 +1216,42 @@ fn the_steady_band_gives_a_render_near_a_refresh_long_a_window() {
     assert_eq!(s.band_steady(), Some((11_600, 22_000)));
 }
 
+/// today-0138: a start whose window had narrowed to a few lines, its caller
+/// waking a pass late each time, was missed ten refreshes running (168 ms):
+/// met in the refresh it was planned for.
+#[test]
+fn a_narrow_start_is_met_by_a_caller_waking_late() {
+    let mut r = rig();
+    let (c, tex) = scene(&mut r);
+    copies_timed(&mut r);
+    let f = moved(&mut r, c, tex, 4, WHITE);
+    assert_eq!(r.frame(&f), Step::Shown);
+    for k in 0..8 {
+        let q = Quad::rect(6 + 2 * k, 16, 32, 32, Fill::texture(tex));
+        r.g.set(c, 0, Some(&q)).unwrap();
+        // asked for ten lines after its window's end
+        let (from, to) = (300, 303);
+        r.clock.set(at_line(&r, u64::from(to) + 10));
+        let t0 = r.clock.0.get();
+        let mut step = r.g.arm(Start::Screen0 { from, to }, &mut r.clock);
+        // (each wake 1.5 ms after the one asked for)
+        while let Job::Armed { .. } = r.g.job {
+            let Step::Wait(t) = step else { panic!() };
+            assert!(r.clock.0.get() - t0 < 200_000, "frame {k}: never met");
+            r.clock.set(t + 1_500);
+            step = r.g.poll(&mut r.clock);
+        }
+        let took = r.clock.0.get() - t0;
+        assert!(took < 18_000, "frame {k}: {took} us");
+        let line = r.g.starts().last_line.unwrap();
+        assert!((from..=to).contains(&line), "frame {k}: {line}");
+        while let Step::Wait(t) = step {
+            r.clock.set(t);
+            step = r.g.poll(&mut r.clock);
+        }
+    }
+}
+
 #[test]
 fn frames_the_scan_can_lead_start_behind_it_and_never_tear() {
     let mut r = rig();

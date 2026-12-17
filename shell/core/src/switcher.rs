@@ -134,6 +134,25 @@ impl Card {
         [(l, t), (r, t), (r, b), (l, b)]
     }
 
+    /// How much of its height shows, from its top, 0 to 1, with the cards
+    /// `over` it. The hindmost fades as the stack goes by, and the 3D core
+    /// draws a see-through picture in full under whatever hides it (only
+    /// solid ones are dropped, docs/hw/2700g.md): 15 of the 31 ms a frame
+    /// of the drag took on the X51v (today-0137), for a strip 28 rows high.
+    #[must_use]
+    pub fn shows(&self, over: impl Iterator<Item = Self>) -> f32 {
+        let (x, y, w, h) = self.rect;
+        let mut end = y + h;
+        for c in over {
+            let (cx, cy, cw, ch) = c.rect;
+            if c.tint() >> 24 == 0xFF && cx <= x && cx + cw >= x + w && cy + ch >= end {
+                // (a row more: the card over it may start inside one)
+                end = end.min(cy + 1.0);
+            }
+        }
+        within((end - y) / h, 1.0)
+    }
+
     /// Its tint, `0xAARRGGBB`: its light and how solid it is.
     #[must_use]
     pub fn tint(&self) -> u32 {
@@ -1061,6 +1080,38 @@ mod tests {
         s.go_today();
         s.end_opening();
         assert_eq!(s.app_shown(), None);
+    }
+
+    /// The fading card is cut to the strip that shows; a card beside it,
+    /// one see-through itself or one that leaves its foot bare cuts nothing.
+    #[test]
+    fn a_fading_card_is_drawn_only_where_it_shows() {
+        let at = |rect, alpha| Card {
+            app: 0,
+            rect,
+            alpha,
+            focus: false,
+            lit: 1.0,
+        };
+        let back = at((100.0, 100.0, 200.0, 200.0), 0.5);
+        let over = |r, a| back.shows([at(r, a)].into_iter());
+        assert_eq!(back.shows([].into_iter()), 1.0);
+        assert_eq!(over((90.0, 149.0, 220.0, 260.0), 1.0), 0.25);
+        assert_eq!(over((90.0, 149.0, 220.0, 260.0), 0.9), 1.0, "see-through");
+        assert_eq!(over((120.0, 149.0, 220.0, 260.0), 1.0), 1.0, "gone aside");
+        assert_eq!(over((90.0, 149.0, 220.0, 100.0), 1.0), 1.0, "its foot bare");
+        assert_eq!(over((90.0, 50.0, 220.0, 300.0), 1.0), 0.0, "all hidden");
+        // in the stack itself, half a card gone through
+        let mut s = Switcher::open(recent(&[6, 5, 4, 3, 2, 1, 0]), false, 0).unwrap();
+        for t in 1..200 {
+            s.tick(t * 16);
+        }
+        s.spin = Spring::at(0.5);
+        let cards: Vec<Card> = s.cards().collect();
+        let (hind, rest) = cards.split_first().unwrap();
+        assert!(hind.alpha < 1.0);
+        let k = hind.shows(rest.iter().copied());
+        assert!(k > 0.0 && k < 0.15, "{k}");
     }
 
     #[test]

@@ -951,6 +951,14 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     if !rp_hal_x51v::cardsink::behind() {
         return false;
     }
+    // An app is reading a cover: a sector sent in each sleep kept the card
+    // programming into the next piece's read (5 ms a piece without, 20 to
+    // 35 with, today-0137), and each piece said made the next sector.
+    if COVER_AT.with(|t| t.is_some_and(|t| rt::ticks().wrapping_sub(t) < 60 * 3250))
+        && !rp_hal_x51v::cardsink::pressed()
+    {
+        return false;
+    }
     let Some((c, _)) = slot.as_mut() else {
         return false;
     };
@@ -969,9 +977,8 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
         Card::Sd(_) => rp_hal_x51v::cardlog::SD,
         Card::Cf(_) => rp_hal_x51v::cardlog::CF,
     };
-    // sized by what a sector took lately (`log_sectors`: half the time
-    // left; none without the time for one; os-0035: at a fixed 4 ms, 49
-    // writes ran 14 ms past the loop's wake on average)
+    // only where what a sector took lately fits (`log_fits`; os-0035: at a
+    // fixed 4 ms, 49 writes ran 14 ms past the loop's wake on average)
     // R795 (M2): the card still programming the last sector: the sleep
     // given back, never waited in (os-0035's fifth motion run: every one
     // of the loop's storage waits was this wait); one sector a piece, each
@@ -979,17 +986,20 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     if !c.log_ready() {
         return false;
     }
-    let sectors = rp_today::program::log_sectors(left, LOG_COST.with(|c| *c)).min(1);
-    if sectors == 0 {
+    if !rp_today::program::log_fits(left, LOG_COST.with(|c| *c)) {
+        LOG_COST.with(|c| *c = rp_today::program::log_cost_waited(*c));
         return false;
     }
     rp_hal_x51v::cardsink::settle_sd();
     let t0 = rt::ticks();
-    rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, sectors);
-    let per = rt::ticks().wrapping_sub(t0) / sectors as u32;
+    rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, 1);
+    let per = rt::ticks().wrapping_sub(t0);
     LOG_COST.with(|c| *c = rp_today::program::log_cost(*c, per));
     rp_hal_x51v::cardsink::behind()
 }
+
+/// When an app's cover was last read from (ticks), for the card log.
+pub(super) static COVER_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
 /// What one card log sector's write took lately (ticks): 4 ms to start
 /// (`log_cost`: up at once, down slowly).

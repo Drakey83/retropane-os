@@ -920,7 +920,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// time, at most about that long); else a wait until then. A caller
     /// waking a millisecond or two late still meets a narrow window
     /// (emu-today, 2026-10-30: copies waiting on a wake for a few lines'
-    /// window missed refresh after refresh).
+    /// window missed refresh after refresh). The 3D core's start and an
+    /// aside frame's copy too since today-0138: a start whose window had
+    /// narrowed was missed ten refreshes running, 168 ms. A `to` past the
+    /// refresh's last line is in the next one.
     fn reach_line<C: Clock>(&mut self, from: u32, to: u32, clock: &mut C) -> Option<Step> {
         let total = scan::X51V_60HZ.total;
         let ns = self.scan().unwrap_or(scan::X51V_60HZ).line_ns;
@@ -928,7 +931,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let t0 = clock.now_us();
         loop {
             let line = self.scan_line();
-            if (from..=to).contains(&line) {
+            if (from..=to).contains(&line) || (to >= total && line <= to - total) {
                 return None;
             }
             let until = (from % total + total - line % total) % total;
@@ -2374,16 +2377,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 self.after_2d(dirty, clock)
             }
             Job::Armed { from, to, prepared } => {
-                let total = scan::X51V_60HZ.total;
-                let line = self.scan_line();
-                let inside = if to < total {
-                    (from..=to).contains(&line)
-                } else {
-                    line >= from || line <= to - total
-                };
-                if !inside {
-                    return Step::Wait(self.when_line(from, clock));
+                if let Some(wait) = self.reach_line(from, to, clock) {
+                    return wait;
                 }
+                let line = self.scan_line();
                 let safe = self.two_d.screens()[0];
                 let Some(s) = self
                     .three_d
@@ -2453,12 +2450,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 self.poll_job(clock)
             }
             Job::Copy { held, from, to } => {
-                let line = self.scan_line();
-                if !(from..=to).contains(&line) {
+                if let Some(wait) = self.reach_line(from, to, clock) {
                     self.starts.copy_waits += 1;
                     self.starts.copy_window = (from as u16, to as u16);
-                    return Step::Wait(self.when_line(from, clock));
+                    return wait;
                 }
+                let line = self.scan_line();
                 let Some(area) = self.open().map(|s| Rect::new(s.x, s.y, s.w, s.h)) else {
                     self.job = Job::None;
                     return Step::Shown;
