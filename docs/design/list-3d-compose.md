@@ -4,6 +4,44 @@ Status: **build steps 1-4 done; on in rp-today by default (`RP_TODAY_LIST_2D` tu
 Ruled by the starting session for the owner: build it in full, pixel-exact
 against today's 2D look; the video plane is not an option (a look change).
 
+## A list slid by the display while it moves (R524, 2026-12-16)
+
+Status: **measured on the PC only; not built, not run on the X51v.** The owner
+wants to try it there and choose ("I'd like to at least see the 90fps look on
+device to choose for myself"); the 3D compose stays the look until he does.
+The line above ("the video plane is not an option") was ruled with no
+measurement; this is the measurement.
+
+- **Why:** Music's song list renders in 17-19 ms, over a refresh by itself
+  (today-0146: 36 fps), so no saving around the render reaches 60. A page
+  moved by the display costs no render: Today's pages moved at 90 fps in the
+  same run.
+- **Rule 0.** Windows Mobile's `ScrollWindowEx` moves composed pixels and
+  drags the backdrop with them; a modern compositor blends every layer again
+  each frame, which is what the 3D core can't do here in a refresh. Ours: the
+  rows once in an ARGB4444 picture that the display itself lays over the
+  backdrop, and only the thin parts of the backdrop that changed repainted.
+- **The streaks.** They stay with the screen and show only under glass. Over
+  the lit backdrop alone they showed in every gap: up to 173 of 255 off. So
+  each frame the 2D engine puts the plain backdrop behind what is not glass,
+  and the lit one back where glass has come, in the commit that moves the
+  layer (both in one blanking, or the gaps would trail the rows).
+- **Measured** (`RP_PLANE_DIFF=1 cargo xtask motion-cost`, gap rows and side
+  margins repainted): Tasks, Notes and Calendar's agenda: a 4 x 4 block's mean
+  median 1 of 255, 95% within 2; a single pixel median 6-10, 95% within 15
+  (the 16-level picture's dither, as on Today's pages); the gaps' median and
+  95% 0. 20-32 rows of 440-448 px repainted a frame there. Music's list isn't
+  in this tool yet.
+- **Still wrong in the picture:** a heading with no glass behind it (the
+  agenda's TOMORROW) has streaks beside it, and the cards' corners show lit
+  squares. Both go when what is repainted is taken from the frame's glass
+  panels (everything outside them, and each one's corner squares) and not from
+  empty rows.
+- **To be shown on the X51v:** the commit's time with its repainting
+  (estimated ~2 ms from the engine's copy rate, not timed), the new rows drawn
+  into the picture at a fling's speed, the hand-over both ways with no visible
+  step, and the switch between both looks.
+
 ## The problem
 
 Every app's list (`rp_app::scroll::List`) is translucent glass rows over the
