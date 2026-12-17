@@ -53,6 +53,52 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHGetKnownFolderPath(id: *const Guid, flags: u32, who: Ptr, out: *mut *mut u16) -> i32;
+    fn SHFileOperationW(op: *mut FileOp) -> i32;
+}
+
+/// `SHFILEOPSTRUCTW` (64-bit: natural alignment).
+#[repr(C)]
+struct FileOp {
+    owner: Ptr,
+    func: u32,
+    from: *const u16,
+    to: *const u16,
+    flags: u16,
+    aborted: i32,
+    mappings: Ptr,
+    title: *const u16,
+}
+
+/// `files` moved to the Recycle Bin, quietly (no Windows box: the page
+/// asked already).
+pub(super) fn recycle(files: &[PathBuf]) -> Result<(), String> {
+    // FO_DELETE; FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO |
+    // FOF_NOERRORUI
+    const DELETE: u32 = 3;
+    const QUIET_UNDO: u16 = 0x0004 | 0x0010 | 0x0040 | 0x0400;
+    // each path ended by 0, the list by another
+    let mut from: Vec<u16> = Vec::new();
+    for f in files {
+        from.extend(f.display().to_string().encode_utf16());
+        from.push(0);
+    }
+    from.push(0);
+    let mut op = FileOp {
+        owner: null_mut(),
+        func: DELETE,
+        from: from.as_ptr(),
+        to: std::ptr::null(),
+        flags: QUIET_UNDO,
+        aborted: 0,
+        mappings: null_mut(),
+        title: std::ptr::null(),
+    };
+    // SAFETY: `op` filled as the call wants it, `from` alive across it.
+    let r = unsafe { SHFileOperationW(&raw mut op) };
+    if r != 0 || op.aborted != 0 {
+        return Err(format!("Some videos couldn't go to the Recycle Bin ({r:#x})"));
+    }
+    Ok(())
 }
 #[link(name = "ole32")]
 unsafe extern "system" {

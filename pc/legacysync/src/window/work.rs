@@ -40,6 +40,9 @@ pub(super) enum Job {
     Soloist,
     /// Every recording here made a video again (R842).
     Render,
+    /// These videos moved to the Recycle Bin (by name, as the page has
+    /// them).
+    DropVideos(Vec<String>),
 }
 
 /// What the window reads.
@@ -360,6 +363,7 @@ impl Hand {
             }
             Job::Soloist => self.start_soloist(),
             Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path)),
+            Job::DropVideos(names) => self.drop_videos(&names),
         };
         self.share.wrong(&done.err().unwrap_or_default());
         self.share.lock().backs.doing = None;
@@ -725,6 +729,21 @@ impl Hand {
         r.map(|_| ())
     }
 
+    /// The videos named moved to the Recycle Bin (from where the owner can
+    /// put them back): only names the page was shown ([`Self::videos`]),
+    /// so nothing outside the videos' folder is touched.
+    fn drop_videos(&self, names: &[String]) -> Result<(), String> {
+        let shown = self.share.lock().videos.clone();
+        let files = shown_files(&self.places.videos, &shown, names);
+        let r = if files.is_empty() {
+            Ok(())
+        } else {
+            super::shell::recycle(&files)
+        };
+        self.videos();
+        r
+    }
+
     /// The videos there are, the newest first.
     fn videos(&self) {
         let mut v: Vec<Video> = Vec::new();
@@ -819,6 +838,16 @@ fn hidden(m: &std::fs::Metadata) -> bool {
     m.file_attributes() & (2 | 4) != 0
 }
 
+/// The files of `names` that are videos the page was shown, in `dir`: a
+/// name it wasn't shown (another folder's, `..`) is left alone.
+fn shown_files(dir: &Path, shown: &[Video], names: &[String]) -> Vec<PathBuf> {
+    names
+        .iter()
+        .filter(|n| shown.iter().any(|v| &v.file == *n))
+        .map(|n| dir.join(n))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +860,24 @@ mod tests {
         for n in ["../x", "a/../../x", "a//b", "C:/x", r"a\..\..\x", "/x"] {
             assert!(inside(c, n).is_err(), "{n}");
         }
+    }
+
+    /// Only videos the page shows are deleted: a name it wasn't shown, or
+    /// one reaching out of the folder, is left alone.
+    #[test]
+    fn only_shown_videos_are_deleted() {
+        let v = |f: &str| Video {
+            file: f.into(),
+            at: 0,
+            size: 0,
+        };
+        let shown = [v("a.mp4"), v("b.mp4")];
+        let dir = Path::new("videos");
+        let names = ["b.mp4", "..\\x.mp4", "c.mp4", "a.mp4"].map(String::from);
+        assert_eq!(
+            shown_files(dir, &shown, &names),
+            [dir.join("b.mp4"), dir.join("a.mp4")]
+        );
+        assert!(shown_files(dir, &shown, &[]).is_empty());
     }
 }
