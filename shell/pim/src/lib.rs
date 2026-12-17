@@ -9,6 +9,7 @@
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod agenda;
+pub mod alarm;
 pub mod birthdays;
 pub mod calc;
 pub mod contact;

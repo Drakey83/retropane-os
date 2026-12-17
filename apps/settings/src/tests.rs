@@ -1517,3 +1517,163 @@ fn buttons_and_input_chooses_what_start_lists() {
         Some(rp_app::system::START_HIDEABLE)
     );
 }
+
+/// A context holding a store of its own (the alarms', the zone's).
+fn ctx_with_store() -> Ctx<'static, 'static> {
+    let mut store = rp_pim::store::Store::new(std::vec![0u8; rp_pim::store::MEMORY].leak());
+    store.load_start(None);
+    let cell: &'static core::cell::RefCell<Option<rp_pim::store::Store<'static>>> =
+        Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    Ctx {
+        pim: Some(cell),
+        ..ctx()
+    }
+}
+
+fn draw_in(s: &mut Settings, cx: &Ctx) {
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut *s, &mut f, cx);
+}
+
+fn tap_in(s: &mut Settings, h: Hit, cx: &Ctx) -> Reply {
+    draw_in(s, cx);
+    let seen = s.hits.find(h);
+    if seen.is_none_or(|r| s.list.under(r.y + r.h / 2)) {
+        let r = s.nav.find(h).expect("on the page");
+        s.list.scroll.set(i32::from(r.y) - 40);
+        draw_in(s, cx);
+    }
+    let r = s.hits.find(h).expect("drawn");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    s.event(Event::PenDown { x, y }, cx);
+    s.event(Event::PenUp { x, y }, cx)
+}
+
+fn clock_page(cx: &Ctx) -> Box<Settings> {
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Clock & alarms")
+        .unwrap() as u8;
+    tap_in(&mut s, Hit::Applet(at), cx);
+    assert_eq!(s.page, Page::Clock);
+    s
+}
+
+fn alarms(cx: &Ctx) -> Vec<rp_pim::alarm::Alarm> {
+    let mut out = [rp_pim::alarm::Alarm::NEW; rp_pim::alarm::MAX];
+    let g = cx.pim.unwrap().borrow();
+    let n = rp_pim::alarm::list(g.as_ref().unwrap(), &mut out);
+    out[..n].to_vec()
+}
+
+/// Windows Mobile's Clock & Alarms: the time set by hand goes to the
+/// image as one act (the minute it is now, local), stepped from the
+/// clock's own; nothing asked until SET.
+#[test]
+fn the_clock_is_set_by_hand_from_its_own_time() {
+    let cx = ctx_with_store();
+    let mut s = clock_page(&cx);
+    // 12:00 on January 1, 2024 (the test clock): 1 PM, 12:59, the 2nd.
+    tap_in(&mut s, Hit::ClockStep(0, true), &cx);
+    tap_in(&mut s, Hit::ClockStep(1, false), &cx);
+    tap_in(&mut s, Hit::ClockStep(2, true), &cx);
+    assert!(changes(&mut s).is_empty(), "nothing until SET");
+    tap_in(&mut s, Hit::ClockSet, &cx);
+    let want = (19_724 * 1440 + 13 * 60 + 59) as u32;
+    assert_eq!(changes(&mut s), [Change::ClockSet(want)]);
+    // The hour goes round.
+    for _ in 0..13 {
+        tap_in(&mut s, Hit::ClockStep(0, false), &cx);
+    }
+    assert_eq!(s.clock_hand, Some((19_723, 23 * 60)));
+}
+
+/// The zone is Calendar's and Today's one record: stepped from the PC's
+/// guess through the common zones and back, by a tap and the D-pad.
+#[test]
+fn the_time_zone_steps_through_the_common_ones_and_back_to_the_pc_s() {
+    let cx = ctx_with_store();
+    let mut s = clock_page(&cx);
+    let chosen = |cx: &Ctx| {
+        let g = cx.pim.unwrap().borrow();
+        rp_pim::zone::chosen(g.as_ref().unwrap())
+    };
+    assert_eq!(chosen(&cx), None);
+    tap_in(&mut s, Hit::ClockZone, &cx);
+    assert_eq!(chosen(&cx), rp_pim::zone::common().next());
+    assert!(shown_words_in(&mut s, &cx).iter().any(|w| w == b"New York"));
+    draw_in(&mut s, &cx);
+    s.focus.set(s.nav.find(Hit::ClockZone).unwrap());
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(chosen(&cx), None, "back to the PC's guess");
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(chosen(&cx), rp_pim::zone::common().last());
+}
+
+fn shown_words_in(s: &mut Settings, cx: &Ctx) -> Vec<Vec<u8>> {
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut *s, &mut f, cx);
+    f.cmds()
+        .filter_map(|c| match *c {
+            Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alarms: a new one, its time, days and switch set by taps, kept at
+/// once in the store as the shell's reminder scan reads them, and taken
+/// away; at most six, then New alarm is gone.
+#[test]
+fn alarms_are_made_set_kept_and_taken_away() {
+    let cx = ctx_with_store();
+    let mut s = clock_page(&cx);
+    tap_in(&mut s, Hit::AlarmNew, &cx);
+    assert_eq!(alarms(&cx).len(), 1);
+    assert_eq!(s.alarm_open, Some(0), "its settings open");
+    // 7:00 on weekdays: an hour down, six 5-minute steps up (6:30),
+    // Saturday added; then off.
+    tap_in(&mut s, Hit::AlarmStep(0, false), &cx);
+    for _ in 0..6 {
+        tap_in(&mut s, Hit::AlarmStep(1, true), &cx);
+    }
+    tap_in(&mut s, Hit::AlarmDay(5), &cx);
+    let a = alarms(&cx)[0];
+    assert_eq!((a.minute, a.days, a.on), (6 * 60 + 30, 0b011_1111, true));
+    tap_in(&mut s, Hit::AlarmOn, &cx);
+    assert!(!alarms(&cx)[0].on);
+    let words = shown_words_in(&mut s, &cx);
+    assert!(words.iter().any(|w| w == b"Mon Tue Wed Thu Fri Sat"));
+    assert!(words.iter().any(|w| w == b"OFF"));
+    // Closed by its row; every target reached by the D-pad.
+    tap_in(&mut s, Hit::Alarm(0), &cx);
+    assert_eq!(s.alarm_open, None);
+    for _ in 1..rp_pim::alarm::MAX {
+        tap_in(&mut s, Hit::AlarmNew, &cx);
+    }
+    assert_eq!(alarms(&cx).len(), rp_pim::alarm::MAX);
+    draw_in(&mut s, &cx);
+    assert!(s.nav.find(Hit::AlarmNew).is_none(), "six at most");
+    // Six alarms, one open, at every scroll: inside one frame's room.
+    for at in (0..1400).step_by(100) {
+        s.list.scroll.set(at);
+        let mut f = Box::new(Frame::new());
+        rp_app::guard::draw_through(&mut *s, &mut f, &cx);
+        let n = f.cmds().count();
+        let text: usize = f
+            .cmds()
+            .filter_map(|c| match *c {
+                Cmd::Text { text, .. } => Some(f.text_of(text).len()),
+                _ => None,
+            })
+            .sum();
+        assert!(
+            n < rp_draw::MAX_CMDS && text < rp_draw::MAX_TEXT,
+            "{at}: {n} commands, {text} bytes"
+        );
+    }
+    tap_in(&mut s, Hit::AlarmDelete, &cx);
+    assert_eq!(alarms(&cx).len(), rp_pim::alarm::MAX - 1);
+    assert_eq!(s.alarm_open, None);
+}

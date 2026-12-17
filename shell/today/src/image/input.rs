@@ -363,6 +363,13 @@ pub(super) fn act_pass(
                 | Change::SlideLists(_)
                 // What Start lists: the shell's menu reads it; only kept.
                 | Change::StartHidden(_) => {}
+                // The clock set by hand (Settings > Clock & alarms): as
+                // the PC's time over the dock is taken (the frame loop
+                // anchors it to the real-time clock and the card).
+                Change::ClockSet(m) => {
+                    let off = shell.utc_offset();
+                    ls.pc_time = Some(((i64::from(m) - i64::from(off)) * 60, off));
+                }
                 // The sound's level and mute (R781): the shell
                 // asked them as the title bar does (taken below
                 // with its asks); the image keeps its own level.

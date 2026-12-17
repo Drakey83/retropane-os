@@ -219,6 +219,7 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-user",
  "rp-lz4",
+ "rp-pim",
 ]
 
 [[package]]

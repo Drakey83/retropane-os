@@ -79,6 +79,9 @@ pub enum Page {
     /// Memory & programs (R783; Windows Mobile 5's Memory): the RAM in
     /// use and the card's space.
     Memory,
+    /// Clock & alarms (Windows Mobile 5's Clock & Alarms): the time, set
+    /// by hand when no PC sets it, the time zone, and the alarms.
+    Clock,
 }
 
 /// What the OS owes, on its About page: the icons' artist (his
@@ -107,7 +110,7 @@ struct Applet {
 const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 19] = [
+const APPLETS: [Applet; 20] = [
     Applet {
         name: b"Wallpaper",
         note: b"Your picture under the glass",
@@ -155,6 +158,13 @@ const APPLETS: [Applet; 19] = [
         note: b"The light, the battery",
         group: 1,
         page: Some(Page::Power),
+        opens: None,
+    },
+    Applet {
+        name: b"Clock & alarms",
+        note: b"The time, the zone, alarms",
+        group: 1,
+        page: Some(Page::Clock),
         opens: None,
     },
     Applet {
@@ -280,10 +290,31 @@ pub fn unpack_tile(body: &[u8], scratch: &mut [u8], words: &mut [u32]) -> bool {
 type LockRow<'a> = (Hit, &'a [u8], &'a [u8], &'a [u8]);
 
 /// The Wi-Fi row's applet (it opens Wireless; the emulator's happy path
-/// taps it).
-pub const WIFI_APPLET: u8 = 10;
+/// taps it), found in [`APPLETS`] by its name when built, so an applet
+/// added above it can't move the emulator's tap.
+pub const WIFI_APPLET: u8 = applet_named(b"Wi-Fi & connections");
 /// The Bluetooth row's applet (Wireless on its Bluetooth page).
-pub const BLUETOOTH_APPLET: u8 = 11;
+pub const BLUETOOTH_APPLET: u8 = applet_named(b"Bluetooth");
+
+/// The applet called `name`'s place in [`APPLETS`] (a build error when
+/// none is).
+const fn applet_named(name: &[u8]) -> u8 {
+    let mut i = 0;
+    while i < APPLETS.len() {
+        let a = APPLETS[i].name;
+        if a.len() == name.len() {
+            let mut k = 0;
+            while k < a.len() && a[k] == name[k] {
+                k += 1;
+            }
+            if k == a.len() {
+                return i as u8;
+            }
+        }
+        i += 1;
+    }
+    panic!("no applet by that name")
+}
 
 /// The wallpapers' names: the built-in one, then the card pack's ten in
 /// its order (ui.md "Wallpaper provenance": #4, 5, 7, 18, 23, 29, 37, 39,
@@ -399,6 +430,25 @@ pub enum Hit {
     Button(u8),
     /// Buttons & input: Start menu entry `n` shown or left out.
     StartEntry(u8),
+    /// Clock & alarms: the hand-set time's hour (0), minute (1) or day
+    /// (2) stepped up (`true`) or down.
+    ClockStep(u8, bool),
+    /// Clock & alarms: the hand-set time made the clock's.
+    ClockSet,
+    /// Clock & alarms: the time zone stepped to the next.
+    ClockZone,
+    /// Clock & alarms: alarm `n`'s row (opens or closes its settings).
+    Alarm(u8),
+    /// Clock & alarms: the open alarm turned on or off.
+    AlarmOn,
+    /// Clock & alarms: the open alarm's hour (0) or minute (1) stepped.
+    AlarmStep(u8, bool),
+    /// Clock & alarms: the open alarm's weekday `n` (0 Monday) switched.
+    AlarmDay(u8),
+    /// Clock & alarms: the open alarm taken away.
+    AlarmDelete,
+    /// Clock & alarms: a new alarm.
+    AlarmNew,
     /// Owner: field `n` ([`OWNER_FIELDS`]) typed into.
     OwnerField(u8),
     /// Owner & lock: the PIN set or changed (the shell's pad, R784).
@@ -480,6 +530,11 @@ pub struct Settings {
     lock_after: Option<u8>,
     /// The owner's field being typed into.
     owner_at: Option<u8>,
+    /// Clock & alarms: the time being set by hand (day, minute), from
+    /// the clock's at the first step.
+    clock_hand: Option<(i32, u16)>,
+    /// Clock & alarms: the alarm whose settings are open.
+    alarm_open: Option<u8>,
     /// The image's answer to `CARDSPACE` (R783): the card's size and
     /// free bytes, whether that count is whole, the RAM free and in all.
     space: Option<(u64, u64, bool, u32, u32)>,
@@ -554,6 +609,8 @@ macro_rules! settings_start {
             owner_read: false,
             lock_after: None,
             owner_at: None,
+            clock_hand: None,
+            alarm_open: None,
             space: None,
             typing: false,
             was_backdrop: $sys.backdrop,
@@ -1776,6 +1833,283 @@ impl Settings {
         self.list.close(f, cx, view, outer);
     }
 
+    /// Clock & alarms (Windows Mobile 5's Clock & Alarms). Windows Mobile
+    /// kept a home and a visiting zone, a time typed into a spin box, and
+    /// three alarms in the registry; ours: the PC sets the clock on the
+    /// dock (the time set here holds across a restart, anchored as the
+    /// PC's is), the zone is the one Calendar and Today use (one record,
+    /// stepped through the common ones here, any in Calendar), and the
+    /// alarms are appointments in a hidden calendar of their own
+    /// ([`rp_pim::alarm`]), so they ring, rise, snooze and ring through
+    /// mute as any alarm does, six of them, every row in reach of the
+    /// D-pad and the stylus.
+    fn clock_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Clock & alarms",
+            kit::tagline(b"The time, the zone, the alarms"),
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let rh = i32::from(kit::ROW);
+        let mut y = top + 4;
+        let head = |f: &mut Frame, s: &Self, y: &mut i32, words: &[u8]| {
+            if let Ok(sy) = u16::try_from(*y)
+                && s.list.shows(view, *y, 22)
+            {
+                kit::section(f, cx, sy, words, DIM);
+            }
+            *y += 24;
+        };
+        // The clock as it is.
+        head(f, self, &mut y, b"CLOCK");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let t = rp_app::clock::time(cx.now.minute, cx.clock12);
+            let mut d = [0u8; 24];
+            let n = date_words(cx.now.day, cx.us, &mut d);
+            kit::row_words(f, cx, r0, 0, t.get(), &d[..n], b"", DIM);
+            kit::right(
+                f,
+                r0.right() - 12,
+                r0.y + 32,
+                cx.fonts.label,
+                DIM,
+                b"Your PC sets it on the dock",
+            );
+        }
+        y += rh + 8 + 10;
+        // Set by hand: the hour, the minute and the day, then SET.
+        head(f, self, &mut y, b"SET BY HAND");
+        let (hd, hm) = self.clock_hand.unwrap_or((cx.now.day, cx.now.minute));
+        let mut dw = [0u8; 24];
+        let dn = date_words(hd, cx.us, &mut dw);
+        let hour = rp_app::clock::hour(hm / 60, cx.clock12);
+        let mut mw = [0u8; 2];
+        mw[0] = b'0' + (hm % 60 / 10) as u8;
+        mw[1] = b'0' + (hm % 10) as u8;
+        let rows: [(&[u8], &[u8]); 3] =
+            [(b"Hour", hour.get()), (b"Minute", &mw), (b"Day", &dw[..dn])];
+        if let Some(c) = self.card_at(f, cx, y, 4) {
+            for (k, (name, value)) in rows.iter().enumerate() {
+                if let Some(r) = c.row(k as u16) {
+                    stepper_row(f, cx, r, name, value);
+                }
+            }
+            if let Some(r) = c.row(3) {
+                let t = rp_app::clock::time(hm, cx.clock12);
+                kit::row_words(f, cx, r, 0, b"Set the clock", t.get(), b"", DIM);
+                kit::gel(f, cx, set_key(r), b"SET", self.clock_hand.is_some());
+            }
+        }
+        for k in 0..3u8 {
+            let ry = y + 4 + i32::from(k) * rh;
+            let (minus, plus) = stepper_keys(row);
+            self.target(Hit::ClockStep(k, false), minus, ry + i32::from(minus.y));
+            self.target(Hit::ClockStep(k, true), plus, ry + i32::from(plus.y));
+        }
+        let sk = set_key(row);
+        self.target(Hit::ClockSet, sk, y + 4 + 3 * rh + i32::from(sk.y));
+        y += 4 * rh + 8 + 10;
+        // The zone: Calendar's and Today's, one record.
+        head(f, self, &mut y, b"TIME ZONE");
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let (zone, guessed) = device_zone(cx);
+            let mut name = [0u8; 48];
+            let n = zone.map_or(0, |z| z.name(&mut name));
+            let city = city_words(&mut name[..n]);
+            kit::row_words(
+                f,
+                cx,
+                r0,
+                0,
+                b"Time zone",
+                if guessed {
+                    b"From your PC; tap for another"
+                } else {
+                    b"Chosen; tap for the next"
+                },
+                if n == 0 { b"UTC" } else { city },
+                DIM,
+            );
+        }
+        self.target(Hit::ClockZone, row, y + 4);
+        y += rh + 8 + 10;
+        // The alarms.
+        head(f, self, &mut y, b"ALARMS");
+        let (alarms, n) = alarms_of(cx);
+        let open = self.alarm_open.filter(|&k| usize::from(k) < n);
+        let extra = if open.is_some() { 5 } else { 0 };
+        let more = usize::from(n < rp_pim::alarm::MAX);
+        let rows_n = (n + extra + more) as u16;
+        if rows_n > 0
+            && let Some(c) = self.card_at(f, cx, y, rows_n)
+        {
+            let mut at = 0u16;
+            for (k, a) in alarms[..n].iter().enumerate() {
+                if let Some(r) = c.row(at) {
+                    let t = rp_app::clock::time(a.minute, cx.clock12);
+                    let mut w = [0u8; 28];
+                    let wn = rp_pim::alarm::days_words(a.days, &mut w);
+                    kit::row_words(
+                        f,
+                        cx,
+                        r,
+                        0,
+                        t.get(),
+                        &w[..wn],
+                        if a.on { b"ON" } else { b"OFF" },
+                        if a.on { kit::DONE } else { DIM },
+                    );
+                }
+                at += 1;
+                if open == Some(k as u8) {
+                    if let Some(r) = c.row(at) {
+                        kit::text(f, r.x + 12, r.y + 32, cx.fonts.ui, TEXT, b"Rings");
+                        switch(f, cx, switch_rect(r), a.on);
+                    }
+                    let hour = rp_app::clock::hour(a.minute / 60, cx.clock12);
+                    let mut am = [0u8; 2];
+                    am[0] = b'0' + (a.minute % 60 / 10) as u8;
+                    am[1] = b'0' + (a.minute % 10) as u8;
+                    if let Some(r) = c.row(at + 1) {
+                        stepper_row(f, cx, r, b"Hour", hour.get());
+                    }
+                    if let Some(r) = c.row(at + 2) {
+                        stepper_row(f, cx, r, b"Minute (5s)", &am);
+                    }
+                    if let Some(r) = c.row(at + 3) {
+                        const DAYS: [&[u8]; 7] = [b"M", b"T", b"W", b"T", b"F", b"S", b"S"];
+                        let strip = day_strip(r);
+                        for (d, l) in DAYS.iter().enumerate() {
+                            let cr = kit::chip(strip, 7, d);
+                            kit::gel(f, cx, cr, l, a.days & (1 << d) != 0);
+                        }
+                    }
+                    if let Some(r) = c.row(at + 4) {
+                        kit::row_words(
+                            f,
+                            cx,
+                            r,
+                            0,
+                            b"Delete this alarm",
+                            b"Taken away at once",
+                            b"DELETE",
+                            DIM,
+                        );
+                    }
+                    at += 5;
+                }
+            }
+            if more == 1
+                && let Some(r) = c.row(at)
+            {
+                kit::row_words(
+                    f,
+                    cx,
+                    r,
+                    0,
+                    b"New alarm",
+                    b"7:00 AM on weekdays, then set it",
+                    b"+",
+                    kit::DONE,
+                );
+            }
+        }
+        let mut ry = y + 4;
+        for k in 0..n as u8 {
+            self.target(Hit::Alarm(k), row, ry);
+            ry += rh;
+            if open == Some(k) {
+                self.target(Hit::AlarmOn, row, ry);
+                let (minus, plus) = stepper_keys(row);
+                for (s, step_y) in [(0u8, ry + rh), (1, ry + 2 * rh)] {
+                    self.target(Hit::AlarmStep(s, false), minus, step_y + i32::from(minus.y));
+                    self.target(Hit::AlarmStep(s, true), plus, step_y + i32::from(plus.y));
+                }
+                let strip = day_strip(row);
+                for d in 0..7u8 {
+                    let cr = kit::chip(strip, 7, usize::from(d));
+                    self.target(Hit::AlarmDay(d), cr, ry + 3 * rh + i32::from(cr.y));
+                }
+                self.target(Hit::AlarmDelete, row, ry + 4 * rh);
+                ry += 5 * rh;
+            }
+        }
+        if more == 1 {
+            self.target(Hit::AlarmNew, row, ry);
+        }
+        y += i32::from(rows_n) * rh + 8 + 10;
+        self.list.fit((y - top) as u16, view.h);
+        self.list.close(f, cx, view, outer);
+    }
+
+    /// The hand-set time's hour, minute or day stepped (from the clock's
+    /// at the first step; the hour and minute go round, the day doesn't
+    /// stop).
+    fn step_hand(&mut self, cx: &Ctx, what: u8, up: bool) {
+        let (mut day, minute) = self.clock_hand.unwrap_or((cx.now.day, cx.now.minute));
+        let (mut h, mut m) = (i32::from(minute / 60), i32::from(minute % 60));
+        let by = if up { 1 } else { -1 };
+        match what {
+            0 => h = (h + by).rem_euclid(24),
+            1 => m = (m + by).rem_euclid(60),
+            _ => day += by,
+        }
+        self.clock_hand = Some((day, (h * 60 + m) as u16));
+    }
+
+    /// A tap in the open alarm's settings, or New alarm: kept at once.
+    fn alarm_tap(&mut self, cx: &Ctx, h: Hit) {
+        let (alarms, n) = alarms_of(cx);
+        let Some(cell) = cx.pim else { return };
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(store) = guard.as_mut() else { return };
+        let (today, now) = (cx.now.day, cx.now.minute);
+        if h == Hit::AlarmNew {
+            if n < rp_pim::alarm::MAX
+                && rp_pim::alarm::keep(store, &rp_pim::alarm::Alarm::NEW, today, now).is_some()
+            {
+                self.alarm_open = Some(n as u8);
+            }
+            return;
+        }
+        let Some(k) = self.alarm_open.map(usize::from).filter(|&k| k < n) else {
+            return;
+        };
+        let mut a = alarms[k];
+        match h {
+            Hit::AlarmOn => a.on = !a.on,
+            Hit::AlarmStep(0, up) => {
+                let hr = (i32::from(a.minute / 60) + if up { 1 } else { -1 }).rem_euclid(24);
+                a.minute = (hr * 60) as u16 + a.minute % 60;
+            }
+            Hit::AlarmStep(_, up) => {
+                let m = (i32::from(a.minute % 60) / 5 * 5 + if up { 5 } else { -5 }).rem_euclid(60);
+                a.minute = a.minute / 60 * 60 + m as u16;
+            }
+            Hit::AlarmDay(d) => a.days ^= 1 << d,
+            Hit::AlarmDelete => {
+                rp_pim::alarm::remove(store, a.id);
+                self.alarm_open = None;
+                return;
+            }
+            _ => return,
+        }
+        // A change switches it on (as a phone's clock does).
+        if !matches!(h, Hit::AlarmOn) {
+            a.on = true;
+        }
+        rp_pim::alarm::keep(store, &a, today, now);
+    }
+
     /// Owner (R783; Windows Mobile 5's Owner Information): who the device
     /// belongs to, a field a row, typed in place (the keyboard each field
     /// wants: a phone's pad, an e-mail's `@`). Kept in the organiser's
@@ -2546,6 +2880,37 @@ impl Settings {
                 self.queue(Change::StartHidden(self.sys.start_hidden ^ (1 << k)));
                 Reply::Redraw
             }
+            Hit::ClockStep(what, up) => {
+                self.step_hand(cx, what, up);
+                Reply::Redraw
+            }
+            Hit::ClockSet => {
+                let (day, minute) = self.clock_hand.unwrap_or((cx.now.day, cx.now.minute));
+                let m = (i64::from(day) * 1440 + i64::from(minute)).max(0) as u32;
+                self.queue(Change::ClockSet(m));
+                self.clock_hand = None;
+                Reply::Redraw
+            }
+            Hit::ClockZone => {
+                step_zone(cx, 1);
+                Reply::Redraw
+            }
+            Hit::Alarm(k) => {
+                self.alarm_open = if self.alarm_open == Some(k) {
+                    None
+                } else {
+                    Some(k)
+                };
+                Reply::Redraw
+            }
+            Hit::AlarmOn
+            | Hit::AlarmStep(..)
+            | Hit::AlarmDay(_)
+            | Hit::AlarmDelete
+            | Hit::AlarmNew => {
+                self.alarm_tap(cx, h);
+                Reply::Redraw
+            }
             Hit::Picture(i) => {
                 let original = i == 1;
                 if original != self.sys.original {
@@ -2768,6 +3133,13 @@ impl Settings {
                 self.queue(Change::Buttons(
                     self.sys.buttons.stepped(usize::from(b), by),
                 ));
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::ClockZone) =>
+            {
+                step_zone(cx, if k == Key::Left { -1 } else { 1 });
                 Reply::Redraw
             }
             Key::Left | Key::Right
@@ -3065,6 +3437,153 @@ impl Settings {
 /// section heads clear what is above them (R585, the owner on the X51v
 /// 2026-12-06: "the text is almost clipping into the glass bars").
 const CAPTION: i32 = 22;
+
+/// A stepper row's two keys, minus then plus, at its right (in the
+/// row's own coordinates: `y` from its top).
+fn stepper_keys(row: Rect) -> (Rect, Rect) {
+    let w = 52;
+    let plus = Rect::new(row.right() - 10 - w, 8, w, row.h - 16);
+    let minus = Rect::new(plus.x - 8 - w, 8, w, row.h - 16);
+    (minus, plus)
+}
+
+/// A row with a value stepped by its two keys.
+fn stepper_row(f: &mut Frame, cx: &Ctx, r: Rect, name: &[u8], value: &[u8]) {
+    kit::text(f, r.x + 12, r.y + 32, cx.fonts.ui, TEXT, name);
+    let (minus, plus) = stepper_keys(r);
+    let at = |k: Rect| Rect::new(k.x, r.y + k.y, k.w, k.h);
+    kit::right(f, minus.x - 14, r.y + 32, cx.fonts.ui, TEXT, value);
+    kit::gel(f, cx, at(minus), b"-", false);
+    kit::gel(f, cx, at(plus), b"+", false);
+}
+
+/// The Set the clock row's key (row coordinates as [`stepper_keys`]).
+fn set_key(row: Rect) -> Rect {
+    Rect::new(row.right() - 10 - 80, 8, 80, row.h - 16)
+}
+
+/// An alarm's weekday keys' strip (row coordinates as [`stepper_keys`]).
+fn day_strip(row: Rect) -> Rect {
+    Rect::new(row.x + 10, 8, row.w - 20, row.h - 16)
+}
+
+/// Day `day`'s words: "Wed, 12/16" (the US) or "Wed, 16/12".
+fn date_words(day: i32, us: bool, out: &mut [u8; 24]) -> usize {
+    const WD: [&[u8]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
+    let d = rp_pim::date::date_of(day);
+    let wd = WD[usize::from(rp_pim::date::weekday(day))];
+    let mut n = 0;
+    let mut put = |b: &[u8], n: &mut usize| {
+        for &c in b {
+            if *n < out.len() {
+                out[*n] = c;
+                *n += 1;
+            }
+        }
+    };
+    let num = |v: u8| -> ([u8; 2], usize) {
+        if v >= 10 {
+            ([b'0' + v / 10, b'0' + v % 10], 2)
+        } else {
+            ([b'0' + v, 0], 1)
+        }
+    };
+    put(wd, &mut n);
+    put(b", ", &mut n);
+    let (a, b) = if us {
+        (d.month, d.day)
+    } else {
+        (d.day, d.month)
+    };
+    let (x, xn) = num(a);
+    put(&x[..xn], &mut n);
+    put(b"/", &mut n);
+    let (x, xn) = num(b);
+    put(&x[..xn], &mut n);
+    n
+}
+
+/// A zone's name's city ("America/Los_Angeles" → "Los Angeles"), in
+/// place.
+fn city_words(name: &mut [u8]) -> &[u8] {
+    let from = name.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+    for c in &mut name[from..] {
+        if *c == b'_' {
+            *c = b' ';
+        }
+    }
+    &name[from..]
+}
+
+/// The device's zone and whether it was guessed from the PC's offset
+/// ([`rp_pim::zone::device`]: Calendar's and Today's).
+fn device_zone(cx: &Ctx) -> (Option<rp_pim::zone::Zone>, bool) {
+    let Some(cell) = cx.pim else {
+        return (None, true);
+    };
+    let Ok(guard) = cell.try_borrow() else {
+        return (None, true);
+    };
+    let Some(store) = guard.as_ref() else {
+        return (None, true);
+    };
+    let local = i64::from(cx.now.day) * 1440 + i64::from(cx.now.minute);
+    rp_pim::zone::device(store, local, cx.utc_offset)
+}
+
+/// The zone stepped `by` through the PC's guess and the common zones
+/// (the guess first: it takes the record away), kept as Calendar keeps
+/// it.
+fn step_zone(cx: &Ctx, by: i32) {
+    use rp_pim::store::{Kind, tag};
+    let Some(cell) = cx.pim else { return };
+    let Ok(mut guard) = cell.try_borrow_mut() else {
+        return;
+    };
+    let Some(store) = guard.as_mut() else { return };
+    let chosen = rp_pim::zone::chosen(store);
+    let n = rp_pim::zone::common().count() as i32 + 1;
+    let at = chosen.map_or(0, |z| {
+        rp_pim::zone::common()
+            .position(|c| c == z)
+            .map_or(0, |i| i as i32 + 1)
+    });
+    let to = (at + by).rem_euclid(n);
+    let old = store
+        .all(Kind::Data)
+        .find(|r| r.text(tag::NAME) == b"zone")
+        .map(|r| r.id);
+    let z = if to == 0 {
+        None
+    } else {
+        rp_pim::zone::common().nth(to as usize - 1)
+    };
+    let mut name = [0u8; 48];
+    let len = z.map_or(0, |z| z.name(&mut name));
+    let _ = match (old, z) {
+        (Some(id), Some(_)) => store.change(id, &[(tag::TEXT, &name[..len])]).is_ok(),
+        (None, Some(_)) => store
+            .put(
+                Kind::Data,
+                None,
+                &[(tag::NAME, b"zone"), (tag::TEXT, &name[..len])],
+            )
+            .is_ok(),
+        (Some(id), None) => store.remove(id).is_ok(),
+        (None, None) => true,
+    };
+}
+
+/// The alarms kept ([`rp_pim::alarm`]), and how many.
+fn alarms_of(cx: &Ctx) -> ([rp_pim::alarm::Alarm; rp_pim::alarm::MAX], usize) {
+    let mut out = [rp_pim::alarm::Alarm::NEW; rp_pim::alarm::MAX];
+    let n = cx
+        .pim
+        .and_then(|c| c.try_borrow().ok())
+        .and_then(|g| g.as_ref().map(|s| rp_pim::alarm::list(s, &mut out)))
+        .unwrap_or(0);
+    (out, n)
+}
 
 fn at(r: Rect, y: i32, view: Rect) -> Option<Rect> {
     let bottom = i32::from(view.y) + i32::from(view.h);
@@ -3398,6 +3917,7 @@ impl Program for Settings {
             Page::Buttons => self.buttons_page(f, cx),
             Page::Owner => self.owner_page(f, cx),
             Page::Memory => self.memory_page(f, cx),
+            Page::Clock => self.clock_page(f, cx),
         }
         self.nav.follow(&mut self.focus, held);
         self.ring(f);

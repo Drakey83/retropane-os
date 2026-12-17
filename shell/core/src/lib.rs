@@ -4483,6 +4483,12 @@ impl Shell {
         self.utc_offset = minutes;
     }
 
+    /// The device's offset from UTC (minutes), as last set.
+    #[must_use]
+    pub const fn utc_offset(&self) -> i32 {
+        self.utc_offset
+    }
+
     /// The picture store programs paint into (the renderer's own).
     pub fn give_pics(&mut self, pics: &'static rp_draw::pics::Pics<'static>) {
         self.app_pics = Some(pics);

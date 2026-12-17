@@ -981,6 +981,9 @@ impl System {
             Change::Buttons(b) => s.buttons = b,
             Change::SlideLists(v) => s.slide_lists = v,
             Change::StartHidden(v) => s.start_hidden = v & START_HIDEABLE,
+            // An act, not a setting: nothing kept here (the image sets
+            // its clock).
+            Change::ClockSet(_) => {}
         }
         Some(s)
     }
@@ -1123,6 +1126,12 @@ pub enum Change {
     /// The Start menu's entries left out ([`System::start_hidden`];
     /// Windows Mobile's Settings > Menus).
     StartHidden(u16),
+    /// The clock set by hand (Settings > Clock & alarms): the local
+    /// minute since 1970 it is now. The image takes it as it takes the
+    /// PC's time over the dock (anchored to the real-time clock and the
+    /// card), so it holds across a restart; the PC's time wins again when
+    /// docked.
+    ClockSet(u32),
 }
 
 #[cfg(test)]
