@@ -617,6 +617,21 @@ fn cardlog_from_slots(
         return Ok(None);
     };
     let name = name.unwrap_or_default();
+    // A run named, and a later one on the cards: said loudly (kit os-0042,
+    // 2026-12-17: `cardlog rp-today` fetched today-0158, an older run,
+    // while the kit had run as os-0042, its file's name; its findings were
+    // reported to the owner as the kit's)
+    if image.is_some() || number.is_some() {
+        for ix in [&sd, &cf].into_iter().flatten() {
+            if let Some(newer) = newer_run(ix, order) {
+                eprintln!(
+                    "cardlog: NOT THE NEWEST RUN: this is {}-{n:04}; {newer} ran after it (`cargo xtask cardlog` alone fetches the newest)",
+                    String::from_utf8_lossy(&name)
+                );
+                break;
+            }
+        }
+    }
     let fetch = |unit: &str,
                  hit: &Option<(usize, u32, u32, Option<Vec<u8>>)>|
      -> Result<Option<Vec<u8>>, String> {
@@ -644,6 +659,15 @@ fn cardlog_from_slots(
             .flatten()
             .any(|ix| loader_started_after(ix, order)),
     }))
+}
+
+/// The newest run in `ix` if it ran after the run of `order`: its name
+/// and number, as `name-NNNN`.
+fn newer_run(ix: &[u8], order: u32) -> Option<String> {
+    use rp_hal_x51v::cardlog;
+    let (slot, n) = cardlog::find(ix, None, None)?;
+    let e = cardlog::index_entry(ix, slot)?;
+    (e.order > order).then(|| format!("{}-{n:04}", String::from_utf8_lossy(e.name)))
 }
 
 /// A run's log found through the index: its file name, each card's half.
@@ -4011,5 +4035,36 @@ mod close_tests {
         set_index_entry(&mut ix, 1, boot);
         assert!(super::loader_started_after(&ix, 7));
         assert!(!super::loader_started_after(&ix, 8));
+    }
+}
+
+#[cfg(test)]
+mod newest_run_tests {
+    use rp_hal_x51v::cardlog::{Entry, INDEX_BYTES, set_index_entry};
+
+    /// Kit os-0042 (2026-12-17): the card held today-0158 and then os-0041
+    /// and os-0042 (a kit runs under its file's name, numbered from 1); a
+    /// fetch of the newest "today" must be told a later run exists.
+    #[test]
+    fn a_named_run_with_a_later_one_on_the_card_is_said_to_be_older() {
+        let mut ix = vec![0u8; INDEX_BYTES];
+        let runs: [(u32, u32, &[u8]); 3] = [
+            (2064, 158, b"today"),
+            (2065, 1, b"os-0041"),
+            (2066, 1, b"os-0042"),
+        ];
+        for (slot, (order, number, name)) in runs.into_iter().enumerate() {
+            set_index_entry(
+                &mut ix,
+                slot,
+                Entry {
+                    order,
+                    number,
+                    name,
+                },
+            );
+        }
+        assert_eq!(super::newer_run(&ix, 2064).as_deref(), Some("os-0042-0001"));
+        assert_eq!(super::newer_run(&ix, 2066), None);
     }
 }
