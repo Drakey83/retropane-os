@@ -451,6 +451,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
     let own = Own {
         shapes: p.shapes,
         records: records(n).is_some(),
+        writes: records(n) == Some(Right::Write),
     };
     let ok = c.through(&mut calls.room, own, &mut |c, long, from| {
         use rp_kernel_os::app_may;

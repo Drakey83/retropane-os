@@ -469,6 +469,12 @@ pub fn save(cx: &Ctx, app: &[u8], vals: &[u8]) -> bool {
     let Some(store) = guard.as_mut() else {
         return false;
     };
+    // an app that may only read the records (Pages, the Music card's
+    // saves): refused here, not a fault (kit os-0041); kept by Music
+    // itself when it next runs (R844: through the OS after the call)
+    if store.read_only() {
+        return false;
+    }
     save_to(store, app, vals)
 }
 

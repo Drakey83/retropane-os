@@ -491,6 +491,9 @@ pub struct Own {
     pub shapes: Option<&'static Shapes>,
     /// It keeps or shows the organizer's records, so it is given them.
     pub records: bool,
+    /// It may change them too (false: shows them only, a change refused by
+    /// the lent store itself, [`Store::lend_to_read`]).
+    pub writes: bool,
 }
 
 impl Call<'_, '_, '_, '_> {
@@ -565,7 +568,13 @@ impl Call<'_, '_, '_, '_> {
                 if own.shapes.is_some() {
                     shapes.set_paint(cx.shapes.paint());
                 }
-                let store = held.as_mut().and_then(|s| s.as_mut()).map(Store::lend);
+                let store = held.as_mut().and_then(|s| s.as_mut()).map(|s| {
+                    if own.writes {
+                        s.lend()
+                    } else {
+                        s.lend_to_read()
+                    }
+                });
                 back.marks = store.as_ref().map_or([0; 5], Store::marks);
                 let mut forecast = [DayWeather::NONE; DAYS];
                 let days = cx.forecast.len().min(DAYS);

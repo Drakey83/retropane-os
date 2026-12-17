@@ -721,3 +721,41 @@ fn a_log_is_kept_the_same_over_a_link_by_its_tail() {
     *other.last_mut().unwrap() ^= 1;
     assert!(y.copy_of(at, &other).is_err());
 }
+
+/// Kit os-0041: Pages may only read the records, and the Music card inside
+/// it saved into them: six DataAborts at `Store::put`, "the music card
+/// force closes when an album is playing". A store lent to read only
+/// refuses every change, leaves the records as they were, and still reads.
+#[test]
+fn a_store_lent_to_read_refuses_every_change() {
+    let mut mem = memory(4 * SECTOR);
+    let mut s = fresh(&mut mem, 64);
+    let kept = s
+        .put(Kind::Data, None, &[(tag::NAME, b"settings:Music lately")])
+        .expect("kept");
+    let before = (s.changes(), s.marks());
+    let mut l = s.lend_to_read();
+    assert!(l.read_only());
+    assert_eq!(
+        l.get(kept).expect("read").text(tag::NAME),
+        b"settings:Music lately"
+    );
+    assert_eq!(
+        l.put(Kind::Data, Some(kept), &[(tag::TEXT, b"x")]),
+        Err(Error::ReadOnly)
+    );
+    assert_eq!(
+        l.put(Kind::Data, None, &[(tag::TEXT, b"x")]),
+        Err(Error::ReadOnly)
+    );
+    assert_eq!(l.change(kept, &[(tag::TEXT, b"x")]), Err(Error::ReadOnly));
+    assert_eq!(l.remove(kept), Err(Error::ReadOnly));
+    let m = l.marks();
+    assert!(s.adopt(m));
+    assert_eq!(
+        (s.changes(), s.marks()),
+        before,
+        "a refused change changed it"
+    );
+    assert!(!s.lend().read_only(), "a writer's lend writes");
+}

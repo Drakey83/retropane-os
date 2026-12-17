@@ -88,6 +88,7 @@ fn walled(c: &mut Call<'_, '_, '_, '_>) -> bool {
     let own = Own {
         shapes: None,
         records: true,
+        writes: true,
     };
     ROOM.with_borrow_mut(|room| {
         let ok = c.through(room, own, &mut |c, _, _| {
@@ -451,6 +452,7 @@ mod tests {
         let own = crate::call::Own {
             shapes: None,
             records: true,
+            writes: true,
         };
         c.through(r, own, &mut |c, _, _| {
             answer(c);

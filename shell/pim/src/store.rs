@@ -333,6 +333,9 @@ pub enum Error {
     /// The card's records are still being read: nothing changes until
     /// [`Store::loaded`].
     Loading,
+    /// A store lent to read only ([`Store::lend_to_read`]): nothing it
+    /// holds may change.
+    ReadOnly,
 }
 
 /// A sector of a slot file.
@@ -385,6 +388,8 @@ pub struct Store<'a> {
     packed: bool,
     /// An app failed while it could change the records ([`Self::doubt`]).
     doubtful: bool,
+    /// Lent to read only: every change refused ([`Error::ReadOnly`]).
+    read_only: bool,
 }
 
 /// A place in a store's log: the log only ever grows at its end until it
@@ -496,6 +501,7 @@ impl<'a> Store<'a> {
             changes: 0,
             packed: false,
             doubtful: false,
+            read_only: false,
         }
     }
 
@@ -509,6 +515,24 @@ impl<'a> Store<'a> {
             packed: false,
             ..*self
         }
+    }
+
+    /// As [`Self::lend`], to an app that may only read the records (Pages,
+    /// app-processes.md): a change is refused here, [`Error::ReadOnly`],
+    /// instead of reaching memory the app can't write (kit os-0041: the
+    /// Music card's saves in Pages faulted six times, "the music card
+    /// force closes when an album is playing").
+    pub fn lend_to_read(&mut self) -> Store<'_> {
+        Store {
+            read_only: true,
+            ..self.lend()
+        }
+    }
+
+    /// Whether it was lent to read only.
+    #[must_use]
+    pub const fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// What a lent store became.
@@ -728,6 +752,9 @@ impl<'a> Store<'a> {
         id: u32,
         fields: &[(u8, &[u8])],
     ) -> Result<(), Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
         if !self.loaded {
             return Err(Error::Loading);
         }
@@ -777,6 +804,9 @@ impl<'a> Store<'a> {
         id: Option<u32>,
         fields: &[(u8, &[u8])],
     ) -> Result<u32, Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
         let id = match id {
             Some(id) => {
                 self.find(id).ok_or(Error::NotFound)?;
@@ -814,6 +844,9 @@ impl<'a> Store<'a> {
     /// [`Error::Loading`].
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
     pub fn change(&mut self, id: u32, changes: &[(u8, &[u8])]) -> Result<u32, Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
         if !self.loaded {
             return Err(Error::Loading);
         }
@@ -1088,6 +1121,9 @@ impl<'a> Store<'a> {
     /// isn't whole records; [`Error::Full`]: no room even packed (and it
     /// may have been packed: the other copy then takes all of it).
     pub fn take(&mut self, at: Place, more: &[u8]) -> Result<(), Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
         if self.place().ok_or(Error::Loading)? != at {
             return Err(Error::NotFound);
         }
@@ -1126,6 +1162,9 @@ impl<'a> Store<'a> {
     /// # Errors
     /// [`Error::TooLong`]: it isn't what stands there; [`Error::Full`].
     pub fn copy_of(&mut self, at: Place, log: &[u8]) -> Result<(), Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
         self.load_start(None);
         (self.generation, self.switching) = (at.generation, None);
         let none = self.place_at(0);
