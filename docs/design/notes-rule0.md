@@ -172,24 +172,25 @@ be missing.
 |---|---|---|---|
 | A new note, handwritten or typed | New; Writing or Typing mode | built | apps/notes/src/lib.rs, apps/notes/src/doc.rs |
 | Drawing in a note | Draw | built | apps/notes/src/lib.rs |
-| Which mode a new note starts in | Options > Default mode | pending |  |
-| A new note from a template (meeting notes, phone memo, to do) | Options > Default template; New from template | pending |  |
+| Which mode a new note starts in (Settings' Starts: writing by pen, or typing with the keyboard up and the caret on the first line to fill) | Options > Default mode | built | apps/notes/src/lib.rs |
+| A new note from a template (meeting notes, phone memo, to do; ours: Settings' Template, with checklists where a list belongs and the day and time already written in) | Options > Default template; New from template | built | apps/notes/src/lib.rs |
 | Handwriting turned into text | Tools > Recognize | pending |  |
 | Zoomed in and out | Zoom 100%, 200% | pending |  |
 | Undo and redo | Edit > Undo, Redo | built | apps/notes/src/lib.rs |
 | Cut, copy and paste, select all | Edit > Cut, Copy, Paste, Select All | pending |  |
-| Today's date put in a note | Insert Date | pending |  |
+| Today's date put in a note (ours: typing "today" or "date" offers the day first in the keyboard's strip, "now" or "time" the time, the region's way; no menu to open) | Insert Date | built | apps/notes/src/lib.rs |
 | A voice note recorded, alone or inside a note, and played | Recording toolbar; Voice Note | pending |  |
 | What the Record button does from any screen | Options > Record button action | pending |  |
-| The notes listed, sorted by name, date, size or type (ours: a grid of cards, pinned first) | Sort By | pending |  |
+| The notes listed, sorted by name, date, size or type (ours: a grid of cards, pinned first; Settings' Order: last changed first, oldest first, name, or as made; a note's time kept once as it is left changed, never a write a keystroke) | Sort By | built | apps/notes/src/lib.rs |
 | Folders: notes kept in them, folders made, renamed and deleted | Folders; Add/Delete Folders | pending |  |
 | A note renamed or moved to a folder | Rename/Move | pending |  |
-| A copy of a note made | Create Copy | pending |  |
+| A copy of a note made (the menu's Copy: every field, text page and ink page, "Copy of" its title, opened at once; out of room, the half copy taken back) | Create Copy | built | apps/notes/src/lib.rs, shell/pim/src/store.rs |
 | A note deleted, or several | Delete | built | apps/notes/src/lib.rs |
 | A note sent by e-mail | Send | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent note exist yet |  |
 | A note beamed | Beam File | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
 | Where notes are kept: main memory or the card | Options > Save to | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format |  |
-| Pocket Notes' own files (.pwi) read and written; rich text (.rtf) and text (.txt) saved | Save As types | pending |  |
+| Rich text (.rtf) and text (.txt) saved (ours: Export's RTF and TEXT; the RTF any language by `\u`, checklists as ballot boxes) | Save As types | built | apps/notes/src/export.rs |
+| Pocket Notes' own files (.pwi) read and written | Save As types | pending |  |
 | Notes from the PC kept and sent back (ours: text and Markdown export, text import) | ActiveSync's Notes | built | apps/notes/src/export.rs, apps/notes/src/import.rs |
 
 ## What would overturn it

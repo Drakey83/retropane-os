@@ -1238,7 +1238,7 @@ fn the_three_dot_menu_opens_a_notes_actions() {
     assert!(n.more.is_open());
     draw(&mut n, &cx);
     // Pin, the first action.
-    tap(&mut n, rp_app::menu::Menu::row(6, 0));
+    tap(&mut n, rp_app::menu::Menu::row(7, 0));
     draw(&mut n, &cx);
     let pinned = pim
         .borrow()
@@ -1253,13 +1253,13 @@ fn the_three_dot_menu_opens_a_notes_actions() {
     // Export goes on to the strip's formats.
     tap(&mut n, rp_app::menu::MORE);
     draw(&mut n, &cx);
-    tap(&mut n, rp_app::menu::Menu::row(6, 3));
+    tap(&mut n, rp_app::menu::Menu::row(7, 3));
     assert!(n.menu && n.menu_row == 1);
     // Settings: the paper of new notes, kept.
     soft_right(&mut n, &cx);
     tap(&mut n, rp_app::menu::MORE);
     draw(&mut n, &cx);
-    tap(&mut n, rp_app::menu::Menu::row(6, 6));
+    tap(&mut n, rp_app::menu::Menu::row(7, 7));
     assert_eq!(n.page, Some(rp_app::menu::Pick::Settings));
     draw(&mut n, &cx);
     let r = n.set_rows[0];

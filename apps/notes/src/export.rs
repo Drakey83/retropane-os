@@ -99,6 +99,9 @@ pub enum Format {
     Svg,
     /// One ink block as PNG.
     Png,
+    /// Rich text (Word, WordPad and Pocket Word open it; checklists as
+    /// ballot boxes, the title bold).
+    Rtf,
 }
 
 impl Format {
@@ -110,6 +113,7 @@ impl Format {
             Self::Markdown => b".md",
             Self::Svg => b".svg",
             Self::Png => b".png",
+            Self::Rtf => b".rtf",
         }
     }
 }
@@ -276,6 +280,101 @@ pub fn text(store: &Store<'_>, id: u32, title: &[u8], fmt: Format, s: &mut dyn S
     });
     if before != 0 {
         s.put(nl);
+    }
+}
+
+/// Note `id` as rich text: the title bold, each line a paragraph, a
+/// checklist item behind a ballot box (ticked: the box with a check), ink
+/// named as its exported image; every letter past ASCII as RTF's `\u`
+/// (UTF-16, a `?` for readers without it), so any language reads back.
+pub fn rtf(store: &Store<'_>, id: u32, title: &[u8], s: &mut dyn Sink) {
+    s.put(b"{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Tahoma;}}\\f0\\fs20\r\n");
+    if !title.is_empty() {
+        s.put(b"{\\b\\fs28 ");
+        rtf_text(s, title);
+        s.put(b"}\\par\\par\r\n");
+    }
+    let mut name = [0u8; 64];
+    let mut first = true;
+    doc::for_lines(store, id, &mut |_, l| {
+        if let Some(rest) = l.strip_prefix(&[CONT]) {
+            rtf_text(s, rest);
+            return true;
+        }
+        if !first {
+            s.put(b"\\par\r\n");
+        }
+        first = false;
+        if let Some(b) = doc::ink_block(l) {
+            let n = file_name(title, b + 1, Format::Svg, &mut name);
+            s.put(b"[Ink ");
+            num(s, i64::from(b) + 1);
+            s.put(b": ");
+            rtf_text(s, &name[..n]);
+            s.put(b"]");
+        } else if let Some(t) = l.strip_prefix(b"[ ] ") {
+            s.put(b"\\u9744?  ");
+            rtf_text(s, t);
+        } else if let Some(t) = l.strip_prefix(b"[x] ") {
+            s.put(b"\\u9745?  ");
+            rtf_text(s, t);
+        } else {
+            rtf_text(s, l);
+        }
+        true
+    });
+    s.put(b"\\par\r\n}\r\n");
+}
+
+/// UTF-8 text as RTF: `\`, `{` and `}` escaped; a letter past ASCII as
+/// `\uN?` (two for one past the BMP, as UTF-16 does); a broken sequence
+/// as `?`.
+fn rtf_text(s: &mut dyn Sink, t: &[u8]) {
+    let mut i = 0;
+    while i < t.len() {
+        let c = t[i];
+        let (cp, len) = match c {
+            0..=0x7F => (u32::from(c), 1),
+            0xC0..=0xDF if i + 1 < t.len() => {
+                (u32::from(c & 0x1F) << 6 | u32::from(t[i + 1] & 0x3F), 2)
+            }
+            0xE0..=0xEF if i + 2 < t.len() => (
+                u32::from(c & 0x0F) << 12
+                    | u32::from(t[i + 1] & 0x3F) << 6
+                    | u32::from(t[i + 2] & 0x3F),
+                3,
+            ),
+            0xF0..=0xF7 if i + 3 < t.len() => (
+                u32::from(c & 0x07) << 18
+                    | u32::from(t[i + 1] & 0x3F) << 12
+                    | u32::from(t[i + 2] & 0x3F) << 6
+                    | u32::from(t[i + 3] & 0x3F),
+                4,
+            ),
+            _ => (u32::from(b'?'), 1),
+        };
+        i += len;
+        let mut unit = |u: u32| {
+            s.put(b"\\u");
+            // RTF's \u is a signed 16-bit number.
+            num(s, i64::from(u as u16 as i16));
+            s.put(b"?");
+        };
+        match cp {
+            0x5C | 0x7B | 0x7D => {
+                s.put(b"\\");
+                s.put(&[cp as u8]);
+            }
+            0x09 => s.put(b"\\tab "),
+            0x20..=0x7E => s.put(&[cp as u8]),
+            0..=0x1F | 0x7F => {}
+            0x10000.. => {
+                let v = cp - 0x10000;
+                unit(0xD800 + (v >> 10));
+                unit(0xDC00 + (v & 0x3FF));
+            }
+            _ => unit(cp),
+        }
     }
 }
 

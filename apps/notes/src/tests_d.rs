@@ -1145,3 +1145,244 @@ fn the_home_menu_imports_a_file_as_a_new_note() {
         "the import's blank note taken out"
     );
 }
+
+fn lines_of(pim: &Pim, id: u32) -> Vec<Vec<u8>> {
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let mut out = Vec::new();
+    doc::for_lines(s, id, &mut |_, l| {
+        out.push(l.to_vec());
+        true
+    });
+    out
+}
+
+/// Settings' Starts and Template (Windows Mobile's Default mode and
+/// Default template): a new note filled in, the day written out, typing
+/// on the line to fill.
+#[test]
+fn a_new_note_starts_typing_from_its_template() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.prefs[P_TYPING] = 1;
+    n.prefs[P_TEMPLATE] = 1;
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    let id = n.open_id().unwrap();
+    assert!(n.typing && n.cursor == Some(1), "on Attending");
+    assert_eq!(n.keyboard(), Some(Field::Sentence));
+    for &c in b"Ann" {
+        n.event(Event::Char(c), &cx);
+    }
+    let l = lines_of(pim, id);
+    assert_eq!(l[0], b"Monday, January 1, 2024");
+    assert_eq!(l[1], b"Attending: Ann");
+    assert_eq!(l[3], b"[ ] ");
+    assert!(
+        doc::ink_block(l.last().unwrap()).is_some(),
+        "room to write after"
+    );
+    let title = pim
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .text(tag::TITLE)
+        .to_vec();
+    assert_eq!(title, b"Meeting notes");
+    // Blank and typing: one empty line to type on, the keyboard up.
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.prefs[P_TEMPLATE] = 0;
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    assert!(n.typing && n.cursor == Some(0));
+    // Writing by pen (the first value): the pen ready, no keyboard.
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.prefs[P_TYPING] = 0;
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    assert!(!n.typing && n.tool == Tool::Pen);
+}
+
+/// "today" typed offers the day; taken, it replaces the word.
+#[test]
+fn typing_today_offers_the_date_and_now_the_time() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.prefs[P_TYPING] = 1;
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    let id = n.open_id().unwrap();
+    for &c in b"Due tod" {
+        n.event(Event::Char(c), &cx);
+    }
+    assert_eq!(n.suggestions()[0], b"Monday, January 1, 2024");
+    n.event(Event::Suggestion(0), &cx);
+    assert_eq!(lines_of(pim, id)[0], b"Due Monday, January 1, 2024 ");
+    for &c in b"at now" {
+        n.event(Event::Char(c), &cx);
+    }
+    assert_eq!(n.suggestions()[0], b"12:00 PM");
+    for &c in b"he" {
+        n.event(Event::Char(c), &cx);
+    }
+    assert_ne!(n.suggestions()[0], b"12:00 PM", "nowhe: no time");
+}
+
+#[test]
+fn the_list_orders_by_last_change_name_or_as_made() {
+    let pim = store();
+    let cx = ctx(pim);
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for (t, at) in [(&b"beta"[..], 30u32), (b"Alpha", 10), (b"gamma", 20)] {
+            s.put(
+                Kind::Note,
+                None,
+                &[
+                    (tag::TITLE, t),
+                    (tag::TEXT, b"x"),
+                    (tag::CHANGED, &at.to_le_bytes()),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    let titles = |n: &Notes| -> Vec<Vec<u8>> {
+        let (o, k) = n.order();
+        o[..k]
+            .iter()
+            .map(|&i| n.rows[usize::from(i)].unwrap().title.get().to_vec())
+            .collect()
+    };
+    assert_eq!(titles(&n), [&b"beta"[..], b"gamma", b"Alpha"]);
+    n.prefs[P_ORDER] = 1;
+    assert_eq!(titles(&n), [&b"Alpha"[..], b"gamma", b"beta"]);
+    n.prefs[P_ORDER] = 2;
+    assert_eq!(titles(&n), [&b"Alpha"[..], b"beta", b"gamma"], "any case");
+    n.prefs[P_ORDER] = 3;
+    assert_eq!(titles(&n), [&b"beta"[..], b"Alpha", b"gamma"]);
+    // A note opened and left unchanged keeps its time; changed, it leads.
+    n.prefs[P_ORDER] = 0;
+    n.view = View::Note(1);
+    n.opened();
+    draw(&mut n, &cx);
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    draw(&mut n, &cx);
+    assert_eq!(titles(&n)[0], b"beta");
+    n.view = View::Note(1);
+    n.opened();
+    draw(&mut n, &cx);
+    let id = n.open_id().unwrap();
+    n.set_num(&cx, id, tag::COLOUR, Some(3));
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    draw(&mut n, &cx);
+    assert_eq!(titles(&n)[0], b"Alpha");
+}
+
+#[test]
+fn copy_makes_a_whole_new_note_with_its_pages() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    let id = n.open_id().unwrap();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        s.change(
+            id,
+            &[
+                (tag::TITLE, b"Trip"),
+                (tag::PINNED, &1u32.to_le_bytes()),
+                (tag::INK, &[2, 0, 1, 0, 2, 0, 3, 3]),
+            ],
+        )
+        .unwrap();
+        // Lines enough for text pages of their own.
+        for k in 0..400u32 {
+            let line = std::format!("line {k} of the trip's long plan");
+            doc::edit(s, id, &doc::Edit::Push(line.as_bytes())).unwrap();
+        }
+    }
+    let before = lines_of(pim, id);
+    n.picked(menu::Pick::Action(6), &cx);
+    draw(&mut n, &cx);
+    let copy = n.open_id().unwrap();
+    assert_ne!(copy, id, "the copy open");
+    assert_eq!(lines_of(pim, copy), before, "every line");
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let c = s.get(copy).unwrap();
+    assert_eq!(c.text(tag::TITLE), b"Copy of Trip");
+    assert_eq!(c.num(tag::PINNED), None);
+    assert_eq!(c.text(tag::INK), s.get(id).unwrap().text(tag::INK));
+    let pages = |p: u32| {
+        s.all(Kind::Ink)
+            .filter(|r| r.num(tag::PARENT) == Some(p))
+            .count()
+    };
+    assert!(pages(id) > 0 && pages(copy) == pages(id));
+}
+
+#[test]
+fn rtf_writes_the_title_lines_checklists_and_any_letter() {
+    let pim = store();
+    let id = {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        s.put(
+            Kind::Note,
+            None,
+            &[(
+                tag::TEXT,
+                "Caf\u{e9} {a}\\b\n[ ] milk\n[x] eggs \u{1F600}".as_bytes(),
+            )],
+        )
+        .unwrap()
+    };
+    let g = pim.borrow();
+    let mut v = Vec::new();
+    export::rtf(g.as_ref().unwrap(), id, b"Trip", &mut v);
+    let t = std::string::String::from_utf8(v).unwrap();
+    assert!(t.starts_with("{\\rtf1\\ansi"), "{t}");
+    assert!(t.contains("{\\b\\fs28 Trip}\\par"), "{t}");
+    assert!(t.contains("Caf\\u233? \\{a\\}\\\\b\\par"), "{t}");
+    assert!(t.contains("\\u9744?  milk\\par"), "{t}");
+    assert!(t.contains("\\u9745?  eggs \\u-10179?\\u-8704?"), "{t}");
+    assert!(t.trim_end().ends_with('}'));
+    assert_eq!(
+        t.matches('{').count() - t.matches("\\{").count(),
+        t.matches('}').count() - t.matches("\\}").count()
+    );
+}
+
+/// Every key of each strip row is in the D-pad's reach (RTF made the
+/// export row five).
+#[test]
+fn the_dpad_reaches_every_export_key() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    soft_right(&mut n, &cx);
+    draw(&mut n, &cx);
+    n.menu = true;
+    n.menu_row = 1;
+    let (t, k) = n.note_targets();
+    for i in 0..5 {
+        assert!(t[..k].contains(&menu_key(i, 5)), "key {i}");
+    }
+}

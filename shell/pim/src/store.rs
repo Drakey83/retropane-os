@@ -275,6 +275,22 @@ impl<'a> Rec<'a> {
         None
     }
 
+    /// Every field as it is stored, its tag and bytes (a record copied
+    /// whole: Notes' Create Copy).
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    pub fn fields(&self) -> impl Iterator<Item = (u8, &'a [u8])> {
+        let mut b = self.body;
+        core::iter::from_fn(move || {
+            let [t, l0, l1, rest @ ..] = b else {
+                return None;
+            };
+            let n = usize::from(u16::from_le_bytes([*l0, *l1]));
+            let (data, after) = rest.split_at_checked(n)?;
+            b = after;
+            Some((*t, data))
+        })
+    }
+
     /// A text field (empty when absent).
     #[must_use]
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]

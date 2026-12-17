@@ -685,6 +685,8 @@ struct Row {
     n: usize,
     /// It holds strokes (its own ink field: the first pages hold them).
     inked: bool,
+    /// When it was last changed, minutes from 1970 (0: never stamped).
+    changed: u32,
 }
 
 impl Row {
@@ -699,6 +701,7 @@ impl Row {
             lines: [Line::Ink; 12],
             n: 0,
             inked: !r.text(tag::INK).is_empty(),
+            changed: r.num(tag::CHANGED).unwrap_or(0),
         };
         for l in r.text(tag::TEXT).split(|&c| c == b'\n') {
             if row.n == row.lines.len() {
@@ -791,13 +794,84 @@ const REDO_ROOM: usize = 1200;
 const HOLD_TICKS: u8 = 16;
 const PAPER: Rect = Rect::new(8, 40, W - 16, 404);
 
-/// Notes' settings (R412's one page).
-const SETTINGS: [Setting; 1] = [Setting {
-    section: b"NEW NOTES",
-    word: b"Paper",
-    options: &[b"Ruled", b"Plain", b"Grid"],
-    tone: false,
-}];
+/// Notes' settings (R412's one page; each new one after the last, so a
+/// page kept before reads the same).
+const SETTINGS: [Setting; 4] = [
+    Setting {
+        section: b"NEW NOTES",
+        word: b"Paper",
+        options: &[b"Ruled", b"Plain", b"Grid"],
+        tone: false,
+    },
+    Setting {
+        section: b"NEW NOTES",
+        word: b"Starts",
+        options: &[b"Writing by pen", b"Typing"],
+        tone: false,
+    },
+    Setting {
+        section: b"NEW NOTES",
+        word: b"Template",
+        options: &[b"Blank", b"Meeting notes", b"Phone memo", b"To do", b"Memo"],
+        tone: false,
+    },
+    Setting {
+        section: b"THE LIST",
+        word: b"Order",
+        options: &[b"Last changed first", b"Oldest first", b"Name", b"As made"],
+        tone: false,
+    },
+];
+/// [`SETTINGS`]' bytes.
+const P_PAPER: usize = 0;
+const P_TYPING: usize = 1;
+const P_TEMPLATE: usize = 2;
+const P_ORDER: usize = 3;
+/// The templates' titles and lines (Windows Mobile's four, ours with
+/// checklists where a list belongs and the day and time filled in: `\x03`
+/// stands for the day, `\x04` for the time); the caret starts at the end
+/// of the line named.
+/// A new note's template: its title, lines, and the line typing starts on.
+struct Template {
+    title: &'static [u8],
+    lines: &'static [&'static [u8]],
+    caret: usize,
+}
+const TEMPLATES: [Template; 4] = [
+    Template {
+        title: b"Meeting notes",
+        lines: &[
+            b"\x03",
+            b"Attending: ",
+            b"Agenda",
+            b"[ ] ",
+            b"Actions",
+            b"[ ] ",
+        ],
+        caret: 1,
+    },
+    Template {
+        title: b"Phone memo",
+        lines: &[
+            b"Call from: ",
+            b"Number: ",
+            b"\x03, \x04",
+            b"Message: ",
+            b"[ ] Call back",
+        ],
+        caret: 0,
+    },
+    Template {
+        title: b"To do",
+        lines: &[b"[ ] ", b"[ ] ", b"[ ] "],
+        caret: 0,
+    },
+    Template {
+        title: b"Memo",
+        lines: &[b"To: ", b"From: ", b"\x03", b"About: ", b""],
+        caret: 0,
+    },
+];
 /// The ink panel's size (the store's coordinates).
 const INK_W: u16 = kit::INK_SHEET.0;
 const INK_H: u16 = kit::INK_SHEET.1;
@@ -885,6 +959,21 @@ pub struct Notes {
     page: Option<menu::Pick>,
     prefs: [u8; SETTINGS.len()],
     prefs_read: bool,
+    /// A new note's line the caret starts typing on (Settings' Starts in
+    /// Typing), taken by [`Self::opened`].
+    type_new: Option<usize>,
+    /// The store's change count when the open note was opened: changed
+    /// by the time it is left, its time is kept ([`tag::CHANGED`]).
+    open_changes: Option<u32>,
+    /// The day and the minute, the region's order and clock (for a date
+    /// offered as "today" is typed, and the templates).
+    now: rp_app::Now,
+    us: bool,
+    clock12: bool,
+    /// "today", "date", "now" or "time" being typed: the day or the time
+    /// offered first in the strip.
+    when: [u8; 40],
+    when_n: usize,
     set_rows: [Rect; SETTINGS.len()],
     set_focus: Option<usize>,
     on_more: bool,
@@ -1405,6 +1494,13 @@ macro_rules! notes_start {
             page: None,
             prefs: [0; SETTINGS.len()],
             prefs_read: false,
+            type_new: None,
+            open_changes: None,
+            now: rp_app::Now { day: 0, minute: 0 },
+            us: true,
+            clock12: true,
+            when: [0; 40],
+            when_n: 0,
             set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
             set_focus: None,
             on_more: false,
@@ -1745,6 +1841,7 @@ impl Notes {
         let mut order = [0u8; 24];
         let mut no = 0;
         for want in [true, false] {
+            let from = no;
             for (k, r) in self.rows.iter().enumerate() {
                 if r.as_ref()
                     .is_some_and(|r| r.pinned == want && self.shows(r))
@@ -1753,8 +1850,110 @@ impl Notes {
                     no += 1;
                 }
             }
+            // Settings' Order within the pinned and the rest (Windows
+            // Mobile's Sort By; an insertion sort over 24 at most, equal
+            // ones in the store's order).
+            let key = |k: u8| -> (u32, [u8; 16]) {
+                let Some(r) = self.rows[usize::from(k)].as_ref() else {
+                    return (0, [0; 16]);
+                };
+                let mut name = [0u8; 16];
+                for (o, c) in name.iter_mut().zip(r.title.get()) {
+                    *o = c.to_ascii_lowercase();
+                }
+                match self.prefs[P_ORDER] {
+                    0 => (u32::MAX - r.changed, [0; 16]),
+                    1 => (r.changed, [0; 16]),
+                    2 => (u32::from(r.title.is_empty()), name),
+                    _ => (0, [0; 16]),
+                }
+            };
+            for i in from + 1..no {
+                let (who, kk) = (order[i], key(order[i]));
+                let mut j = i;
+                while j > from && key(order[j - 1]) > kk {
+                    order[j] = order[j - 1];
+                    j -= 1;
+                }
+                order[j] = who;
+            }
         }
         (order, no)
+    }
+
+    /// The day, or the time, as words: "Thursday, December 17, 2026" (or
+    /// "Thursday 17 December 2026" outside the US); "3:05 PM" (or "15:05").
+    fn when_words(&self, time: bool, out: &mut [u8; 40]) -> usize {
+        fn put(out: &mut [u8; 40], n: &mut usize, s: &[u8]) {
+            for &c in s {
+                if *n < out.len() {
+                    out[*n] = c;
+                    *n += 1;
+                }
+            }
+        }
+        fn num(v: u32, pad: bool) -> ([u8; 4], usize) {
+            if v >= 1000 {
+                let b = [
+                    b'0' + (v / 1000 % 10) as u8,
+                    b'0' + (v / 100 % 10) as u8,
+                    b'0' + (v / 10 % 10) as u8,
+                    b'0' + (v % 10) as u8,
+                ];
+                return (b, 4);
+            }
+            if v >= 10 || pad {
+                return ([b'0' + (v / 10 % 10) as u8, b'0' + (v % 10) as u8, 0, 0], 2);
+            }
+            ([b'0' + v as u8, 0, 0, 0], 1)
+        }
+        let mut n = 0;
+        if time {
+            let (h, m) = (
+                u32::from(self.now.minute / 60),
+                u32::from(self.now.minute % 60),
+            );
+            let shown = if self.clock12 { (h + 11) % 12 + 1 } else { h };
+            let (b, k) = num(shown, !self.clock12);
+            put(out, &mut n, &b[..k]);
+            put(out, &mut n, b":");
+            let (b, k) = num(m, true);
+            put(out, &mut n, &b[..k]);
+            if self.clock12 {
+                put(out, &mut n, if h < 12 { b" AM" } else { b" PM" });
+            }
+            return n;
+        }
+        const DAYS: [&[u8]; 7] = [
+            b"Monday",
+            b"Tuesday",
+            b"Wednesday",
+            b"Thursday",
+            b"Friday",
+            b"Saturday",
+            b"Sunday",
+        ];
+        let day = self.now.day;
+        let d = rp_pim::date::date_of(day);
+        put(out, &mut n, DAYS[usize::from(rp_pim::date::weekday(day))]);
+        let month = rp_pim::date::MONTHS_LONG[usize::from(d.month - 1)].as_bytes();
+        let (dd, dk) = num(u32::from(d.day), false);
+        let (yy, yk) = num(d.year.unsigned_abs(), false);
+        if self.us {
+            put(out, &mut n, b", ");
+            put(out, &mut n, month);
+            put(out, &mut n, b" ");
+            put(out, &mut n, &dd[..dk]);
+            put(out, &mut n, b", ");
+        } else {
+            put(out, &mut n, b" ");
+            put(out, &mut n, &dd[..dk]);
+            put(out, &mut n, b" ");
+            put(out, &mut n, month);
+            put(out, &mut n, b" ");
+        }
+        put(out, &mut n, &yy[..yk]);
+        n
     }
 
     /// The home from its first page (the search or the filter changed).
@@ -2528,7 +2727,7 @@ impl Notes {
     /// The menu row's words.
     fn menu_words(&self, note: &Row) -> [&'static [u8]; 6] {
         match self.menu_row {
-            1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"", b""],
+            1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"RTF", b""],
             // MORE once the card has more than a page (R408: the list
             // stopped at eight, and the owner's kit-note.md was past it).
             2 => [b"BACK", b"", b"", b"", b"", b""],
@@ -2961,19 +3160,65 @@ impl Notes {
         let store = guard.as_mut()?;
         let colour = 1u32.to_le_bytes();
         // The paper chosen in Settings (R412).
-        let paper = u32::from(self.prefs[0]).to_le_bytes();
+        let paper = u32::from(self.prefs[P_PAPER]).to_le_bytes();
+        // The template's lines (the day and time filled in), the ink block
+        // after them; typing starts on its line, or on a first empty line.
+        let mut text = [0u8; 256];
+        let mut tn = 0;
+        let mut title: &[u8] = &[];
+        let typing = self.prefs[P_TYPING] == 1;
+        let mut caret = None;
+        fn push(text: &mut [u8; 256], tn: &mut usize, s: &[u8]) {
+            for &c in s {
+                if *tn < text.len() {
+                    text[*tn] = c;
+                    *tn += 1;
+                }
+            }
+        }
+        if let Some(tp) = TEMPLATES.get(usize::from(self.prefs[P_TEMPLATE]).wrapping_sub(1)) {
+            title = tp.title;
+            for l in tp.lines {
+                for &c in *l {
+                    if c == 3 || c == 4 {
+                        let mut w = [0u8; 40];
+                        let n = self.when_words(c == 4, &mut w);
+                        push(&mut text, &mut tn, &w[..n]);
+                    } else {
+                        push(&mut text, &mut tn, &[c]);
+                    }
+                }
+                push(&mut text, &mut tn, b"\n");
+            }
+            caret = Some(tp.caret);
+        } else if typing {
+            push(&mut text, &mut tn, b"\n");
+            caret = Some(0);
+        }
+        push(&mut text, &mut tn, &[INK_LINE]);
+        let stamp = (self.now.day.max(0) as u32 * 1440 + u32::from(self.now.minute)).to_le_bytes();
         let id = store
             .put(
                 Kind::Note,
                 None,
                 &[
-                    (tag::TEXT, &[INK_LINE]),
+                    (tag::TEXT, &text[..tn]),
+                    (tag::TITLE, title),
                     (tag::COLOUR, &colour),
-                    (tag::PAPER, if self.prefs[0] == 0 { &[] } else { &paper }),
+                    (
+                        tag::PAPER,
+                        if self.prefs[P_PAPER] == 0 {
+                            &[]
+                        } else {
+                            &paper
+                        },
+                    ),
+                    (tag::CHANGED, &stamp),
                 ],
             )
             .ok()?;
         self.opened();
+        self.type_new = caret.filter(|_| typing);
         store
             .all(Kind::Note)
             .position(|r| r.id == id)
@@ -2990,6 +3235,110 @@ impl Notes {
         self.said = b"";
         self.tool = Tool::Pen;
         self.painted = None;
+        self.open_changes = None;
+        // Settings' Starts in Typing: a new note opens with the keyboard
+        // up, the caret on its first line to fill.
+        if let Some(k) = self.type_new.take() {
+            self.typing = true;
+            self.cursor = Some(k);
+            self.tool = Tool::Text;
+            self.sugg_stale = true;
+        }
+    }
+
+    /// Note `id` copied whole (Windows Mobile's Create Copy): its fields,
+    /// its text and ink pages, "Copy of" its title, not pinned: the copy's
+    /// place in the list.
+    fn copy_note(&mut self, cx: &Ctx, id: u32) -> Option<u8> {
+        // A record's fields copied out (the store can't be read while it
+        // is written).
+        fn take(
+            r: &rp_pim::store::Rec<'_>,
+            buf: &mut [u8; 2600],
+            at: &mut [(u8, usize, usize); 12],
+        ) -> usize {
+            let (mut used, mut n) = (0, 0);
+            for (t, d) in r.fields() {
+                if n == at.len() || used + d.len() > buf.len() {
+                    break;
+                }
+                buf[used..used + d.len()].copy_from_slice(d);
+                at[n] = (t, used, d.len());
+                used += d.len();
+                n += 1;
+            }
+            n
+        }
+        let cell = cx.pim?;
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let store = guard.as_mut()?;
+        let mut buf = [0u8; 2600];
+        let mut at = [(0u8, 0usize, 0usize); 12];
+        let mut title = [0u8; 72];
+        let mut tl = 0;
+        let n = {
+            let r = store.get(id)?;
+            for &c in b"Copy of ".iter().chain(r.text(tag::TITLE)).take(64) {
+                title[tl] = c;
+                tl += 1;
+            }
+            take(&r, &mut buf, &mut at)
+        };
+        let stamp = (self.now.day.max(0) as u32 * 1440 + u32::from(self.now.minute)).to_le_bytes();
+        let mut f = [(0u8, &[][..]); 14];
+        let mut nf = 0;
+        for &(t, o, l) in &at[..n] {
+            if !matches!(t, tag::TITLE | tag::PINNED | tag::CHANGED) {
+                f[nf] = (t, &buf[o..o + l]);
+                nf += 1;
+            }
+        }
+        f[nf] = (tag::TITLE, &title[..tl]);
+        f[nf + 1] = (tag::CHANGED, &stamp);
+        let copy = store.put(Kind::Note, None, &f[..nf + 2]).ok()?;
+        // Its pages (text and ink), named by the copy.
+        let mut kids = [0u32; doc::MAX_CHUNKS + PAGES];
+        let mut nk = 0;
+        for p in store.all(Kind::Ink) {
+            if p.num(tag::PARENT) == Some(id) && nk < kids.len() {
+                kids[nk] = p.id;
+                nk += 1;
+            }
+        }
+        let parent = copy.to_le_bytes();
+        let mut whole = true;
+        for &k in &kids[..nk] {
+            let n = match store.get(k) {
+                Some(p) => take(&p, &mut buf, &mut at),
+                None => continue,
+            };
+            let mut f = [(0u8, &[][..]); 12];
+            for (o, &(t, s, l)) in f.iter_mut().zip(&at[..n]) {
+                *o = (
+                    t,
+                    if t == tag::PARENT {
+                        &parent[..]
+                    } else {
+                        &buf[s..s + l]
+                    },
+                );
+            }
+            if store.put(Kind::Ink, None, &f[..n]).is_err() {
+                whole = false;
+                break;
+            }
+        }
+        let place = store
+            .all(Kind::Note)
+            .position(|r| r.id == copy)
+            .map(|k| k as u8);
+        drop(guard);
+        if !whole {
+            // Out of room: the half copy taken back whole.
+            self.delete_note(cx, copy);
+            return None;
+        }
+        place
     }
 
     /// Note `id`'s field `which` set to the number `v` (or left out for
@@ -3213,6 +3562,7 @@ impl Notes {
             match fmt {
                 export::Format::Svg => export::svg(store, id, block, &mut count),
                 export::Format::Png => export::png(store, id, block, &mut self.png, &mut count),
+                export::Format::Rtf => export::rtf(store, id, title.get(), &mut count),
                 _ => export::text(store, id, title.get(), fmt, &mut count),
             }
         }
@@ -3331,13 +3681,68 @@ impl Notes {
         let word = &line[start..];
         let dict = words::Dict::default_lang();
         self.sugg_n = words::suggest(word, dict.as_ref(), &self.learned, &mut self.sugg);
+        // "today" or "date" (three letters on) offers the day first, "now"
+        // or "time" the time (Windows Mobile's Insert Date, where the
+        // typing is: no menu to open).
+        let low = |w: &[u8], of: &[u8]| {
+            w.len() <= of.len() && w.iter().zip(of).all(|(a, b)| a.to_ascii_lowercase() == *b)
+        };
+        let day = word.len() >= 3 && (low(word, b"today") || low(word, b"date"));
+        let time = (word.len() >= 3 && low(word, b"time")) || word.eq_ignore_ascii_case(b"now");
+        self.when_n = if day || time {
+            let mut w = [0u8; 40];
+            let n = self.when_words(time, &mut w);
+            self.when = w;
+            n
+        } else {
+            0
+        };
+    }
+
+    /// Note `id` left: its time kept if anything changed while it was
+    /// open.
+    fn stamp(&mut self, cx: &Ctx, id: u32) {
+        let Some(was) = self.open_changes.take() else {
+            return;
+        };
+        let Some(cell) = cx.pim else { return };
+        let Ok(mut g) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(store) = g.as_mut() else { return };
+        if store.changes() != was && store.get(id).is_some() {
+            let t = self.now.day.max(0) as u32 * 1440 + u32::from(self.now.minute);
+            let _ = store.change(id, &[(tag::CHANGED, &t.to_le_bytes())]);
+        }
     }
 
     /// Suggestion `k` taken: the word being typed finished with it and a
-    /// space.
+    /// space (the day or time offered: put in its place).
     fn take_suggestion(&mut self, cx: &Ctx, id: u32, k: usize) {
-        let Some(&n) = self.sugg_n.get(k) else { return };
         let Some(line) = self.cursor else { return };
+        if k == 0 && self.when_n > 0 {
+            let mut b = [0u8; 64];
+            let len = cx
+                .pim
+                .and_then(|c| c.try_borrow().ok())
+                .and_then(|g| g.as_ref().and_then(|s| doc::line_tail(s, id, line, &mut b)))
+                .map_or(0, |t| t.0);
+            let start = b[..len]
+                .iter()
+                .rposition(|c| !c.is_ascii_alphabetic())
+                .map_or(0, |i| i + 1);
+            for _ in start..len {
+                let _ = text_op(cx, id, &doc::Edit::Pop(line));
+            }
+            let mut w = [0u8; 41];
+            w[..self.when_n].copy_from_slice(&self.when[..self.when_n]);
+            w[self.when_n] = b' ';
+            let _ = append(cx, id, line, &w[..=self.when_n]);
+            self.when_n = 0;
+            return;
+        }
+        let k = if self.when_n > 0 { k - 1 } else { k };
+        let Some(&n) = self.sugg_n.get(k) else { return };
         if n == 0 {
             return;
         }
@@ -3451,14 +3856,24 @@ impl Program for Notes {
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.now = cx.now;
+        self.us = cx.us;
+        self.clock12 = cx.clock12;
         if core::mem::take(&mut self.start_new)
             && let Some(k) = self.new_note(cx)
         {
             self.view = View::Note(k);
+            self.opened();
         }
         self.refresh(cx);
         self.find(cx);
         if let Some(id) = self.open_id() {
+            if self.open_changes.is_none() {
+                self.open_changes = cx
+                    .pim
+                    .and_then(|c| c.try_borrow().ok())
+                    .and_then(|g| g.as_ref().map(rp_pim::store::Store::changes));
+            }
             self.layout(cx, id);
             if self.sugg_stale && self.typing {
                 self.suggest_now(cx, id);
@@ -3583,7 +3998,14 @@ impl Program for Notes {
                 return self.event(Event::PenUp { x, y }, cx);
             }
         }
+        let was = self.open_id();
         let reply = self.event_in(e, cx, id);
+        // A note left changed: its time kept (one write as it is left,
+        // never one a keystroke: the text's chunks are what an edit
+        // writes).
+        if let (Some(left), None) = (was, self.open_id()) {
+            self.stamp(cx, left);
+        }
         // What typing changed: the suggestions and the next capital.
         if let (Some(id), true) = (self.open_id(), self.typing)
             && matches!(
@@ -3611,6 +4033,13 @@ impl Program for Notes {
     fn suggestions(&self) -> [&[u8]; 3] {
         if !self.typing {
             return [&[], &[], &[]];
+        }
+        if self.when_n > 0 {
+            return [
+                &self.when[..self.when_n],
+                &self.sugg[0][..self.sugg_n[0]],
+                &self.sugg[1][..self.sugg_n[1]],
+            ];
         }
         [
             &self.sugg[0][..self.sugg_n[0]],
@@ -3646,6 +4075,7 @@ impl Program for Notes {
         match fmt {
             export::Format::Svg => export::svg(store, id, block, &mut w),
             export::Format::Png => export::png(store, id, block, &mut self.png, &mut w),
+            export::Format::Rtf => export::rtf(store, id, &title[..tn], &mut w),
             _ => export::text(store, id, &title[..tn], fmt, &mut w),
         }
         w.got
@@ -3858,12 +4288,13 @@ impl Notes {
                     return Reply::Nothing;
                 };
                 match (self.menu_row, k) {
-                    (1, 0..=3) => {
+                    (1, 0..=4) => {
                         let fmt = [
                             export::Format::Text,
                             export::Format::Markdown,
                             export::Format::Svg,
                             export::Format::Png,
+                            export::Format::Rtf,
                         ][usize::from(k)];
                         self.export(cx, row.id, fmt);
                         self.menu = false;
@@ -4266,7 +4697,7 @@ impl Notes {
         }
         if self.menu {
             let k = match self.menu_row {
-                1 => 4,
+                1 => 5,
                 2 => 1,
                 _ => 6,
             };
@@ -4296,7 +4727,7 @@ impl Notes {
     /// (what its Menu softkey's strip held); on the home screen a new note
     /// and Import (R403: the home had none, so "Notes > Import" found
     /// nothing; a file comes in as a new note).
-    fn more_actions<'a>(&self, pin: &'a mut [u8; 24]) -> [menu::Action<'a>; 6] {
+    fn more_actions<'a>(&self, pin: &'a mut [u8; 24]) -> [menu::Action<'a>; 7] {
         let none = menu::Action::new(b"", b"");
         let row = match self.view {
             View::Note(i) => self.rows.get(usize::from(i)).copied().flatten(),
@@ -4308,11 +4739,12 @@ impl Notes {
                     none,
                     none,
                     none,
+                    none,
                 ];
             }
         };
         let Some(row) = row else {
-            return [none; 6];
+            return [none; 7];
         };
         let p: &[u8] = if row.pinned { b"Unpin" } else { b"Pin" };
         pin[..p.len()].copy_from_slice(p);
@@ -4322,15 +4754,16 @@ impl Notes {
             menu::Action::new(&pin[..p.len()], b"keep it first in the list"),
             menu::Action::new(b"Color", b"the next of eight"),
             menu::Action::new(b"Paper", paper),
-            menu::Action::new(b"Export", b"text, Markdown, SVG or PNG to the card"),
+            menu::Action::new(b"Export", b"text, Markdown, SVG, PNG or RTF"),
             menu::Action::new(b"Import", b"a text file from the card"),
             menu::Action::new(b"Delete", b"asks once more"),
+            menu::Action::new(b"Copy", b"a new note with all of this one"),
         ]
     }
 
     fn n_more_actions(&self) -> usize {
         if matches!(self.view, View::Note(_)) {
-            6
+            7
         } else {
             2
         }
@@ -4357,6 +4790,20 @@ impl Notes {
             };
         }
         match p {
+            menu::Pick::Action(6) => {
+                if let Some(id) = self.open_id() {
+                    self.stamp(cx, id);
+                    match self.copy_note(cx, id) {
+                        Some(i) => {
+                            self.refresh(cx);
+                            self.view = View::Note(i);
+                            self.opened();
+                        }
+                        None => self.said = b"NOT COPIED: THE STORE IS FULL",
+                    }
+                }
+                Reply::Redraw
+            }
             menu::Pick::Action(k) => {
                 self.menu = true;
                 self.menu_row = 0;
