@@ -350,6 +350,8 @@ fn kind(e: &Ent, fired: &HashMap<String, Vec<usize>>) -> Option<Kind> {
             }
         }
         "func_breakable" => Kind::Breakable,
+        // spawnflag 128: a pushed crate that breaks too (c2a5d's stacks)
+        "func_pushable" if f & 128 != 0 => Kind::Breakable,
         "func_plat" | "func_platrot" => Kind::Lift,
         "func_ladder" => Kind::Ladder,
         // starts off (not solid until switched on)
