@@ -3504,12 +3504,23 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mm: a process given the kernel's or the shared domain",
         file: "kernel/mm/src/domains.rs",
-        from: "for c in FIRST..=LAST {",
-        to: "for c in 0..=LAST {",
+        from: "for c in FIRST..=self.last {",
+        to: "for c in 0..=self.last {",
         check: Check::Host(&[
             "-p",
             "rp-kernel-mm",
             "reserved_domains_never_go_to_processes",
+        ]),
+    },
+    Mutant {
+        name: "mm: a process given a driver host's domain (O5 P6)",
+        file: "kernel/mm/src/domains.rs",
+        from: "for c in FIRST..=self.last {",
+        to: "for c in FIRST..=LAST {",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-mm",
+            "processes_stay_below_the_hosts_domains",
         ]),
     },
     Mutant {
