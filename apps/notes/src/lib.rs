@@ -56,6 +56,7 @@ pub enum View {
     Note(u8),
 }
 
+pub mod clip;
 pub mod doc;
 pub mod export;
 pub mod import;
@@ -231,6 +232,41 @@ fn erase_in(ink: &mut [u8], inn: &mut usize, path: &[(i16, i16)], block: u8) -> 
     false
 }
 
+/// Every stroke of block `b` taken out of `ink` (the rest closed up):
+/// whether any was.
+fn drop_block(ink: &mut [u8], inn: &mut usize, b: u8) -> bool {
+    let (mut at, mut to) = (0, 0);
+    while let Some(len) = stroke_len(&ink[at..*inn]) {
+        if block_of(&ink[at..at + len]) != b {
+            ink.copy_within(at..at + len, to);
+            to += len;
+        }
+        at += len;
+    }
+    let had = to != *inn;
+    *inn = to;
+    had
+}
+
+/// Packed stroke `s` as block `b`'s, into `out`: its length (a stroke
+/// from before blocks gains its extension byte).
+fn reblock(s: &[u8], b: u8, out: &mut [u8]) -> Option<usize> {
+    let len = stroke_len(s)?;
+    if s[1] & EXT != 0 {
+        let to = out.get_mut(..len)?;
+        to.copy_from_slice(&s[..len]);
+        to[6] = (to[6] & EXT_WIDTHS) | (b & 0x7F);
+        Some(len)
+    } else {
+        let to = out.get_mut(..len + 1)?;
+        to[..6].copy_from_slice(&s[..6]);
+        to[1] |= EXT;
+        to[6] = b & 0x7F;
+        to[7..].copy_from_slice(&s[6..len]);
+        Some(len + 1)
+    }
+}
+
 /// The last stroke taken off `ink` (its start is the ink's new end).
 fn drop_last(ink: &[u8], inn: &mut usize) -> bool {
     let (mut at, mut last) = (0, 0);
@@ -259,6 +295,8 @@ enum InkOp<'a> {
     Erase(&'a [(i16, i16)], u8),
     /// Its last stroke taken off.
     Last,
+    /// Every stroke of a block taken out (its line cut).
+    DropBlock(u8),
 }
 
 /// One change to the ink of record `rec` (a note, or with `page` one of
@@ -293,7 +331,7 @@ fn ink_op(cx: &Ctx, rec: u32, op: InkOp<'_>, page: bool) -> bool {
         InkOp::Add(s) if !page && (b > 0 || a + s.len() > OWN_INK) => return false,
         InkOp::Add(s) if b > 0 || a + s.len() > TEXT_MAX => [tag::INK_MORE, 0],
         InkOp::Add(_) => [tag::INK, 0],
-        InkOp::Erase(..) => [tag::INK, tag::INK_MORE],
+        InkOp::Erase(..) | InkOp::DropBlock(_) => [tag::INK, tag::INK_MORE],
         InkOp::Last if b > 0 => [tag::INK_MORE, 0],
         InkOp::Last => [tag::INK, 0],
     };
@@ -312,10 +350,14 @@ fn ink_op(cx: &Ctx, rec: u32, op: InkOp<'_>, page: bool) -> bool {
             }),
             InkOp::Erase(path, block) => erase_in(&mut buf, &mut n, path, block),
             InkOp::Last => drop_last(&buf, &mut n),
+            InkOp::DropBlock(b) => drop_block(&mut buf, &mut n, b),
         };
         if changed {
             done = store.change(rec, &[(t, &buf[..n])]).is_ok();
-            break;
+            // a block's strokes may be in both fields
+            if !matches!(op, InkOp::DropBlock(_)) {
+                break;
+            }
         }
     }
     if done && page && lens(store) == Some((0, 0)) {
@@ -743,6 +785,8 @@ enum Tool {
     Erase,
     Text,
     List,
+    /// Lines selected for Cut, Copy and Paste ([`clip`]).
+    Select,
 }
 
 /// The home's search field, and its filters (the foot's tabs).
@@ -805,20 +849,45 @@ const fn well(i: u16) -> Rect {
 const fn size_key(i: u16) -> Rect {
     Rect::new(322 + i * 48, 480, 44, 44)
 }
-const TOOLS: [&[u8]; 7] = [
-    b"PEN", b"MARKER", b"ERASE", b"TEXT", b"LIST", b"UNDO", b"REDO",
+const TOOLS: [&[u8]; 8] = [
+    b"PEN", b"MARKER", b"ERASE", b"TEXT", b"LIST", b"UNDO", b"REDO", b"EDIT",
 ];
-/// Tool key `k`: each as wide as its word needs, so seven fit the strip
-/// (six of one width left no room for REDO).
+/// The EDIT tool's key (lines selected for Cut, Copy and Paste).
+const SELECT_KEY: usize = 7;
+/// Tool key `k`: each its word's width (the label font's, measured) and
+/// some 10 px, 2 px apart, so eight fit the strip's 454.
 const fn tool_key(k: usize) -> Rect {
-    const W: [u16; 7] = [50, 78, 64, 56, 54, 60, 60];
+    const W: [u16; 8] = [42, 76, 62, 50, 47, 57, 55, 50];
     let mut x = STRIP.x + 5;
     let mut i = 0;
-    while i < k && i < 6 {
-        x += W[i] + 4;
+    while i < k && i < 7 {
+        x += W[i] + 2;
         i += 1;
     }
-    Rect::new(x, STRIP.y + 6, W[if k < 7 { k } else { 6 }], 36)
+    Rect::new(x, STRIP.y + 6, W[if k < 8 { k } else { 7 }], 36)
+}
+/// The SELECT tool's keys in the tray, in place of the colours.
+const EDIT_KEYS: [&[u8]; 4] = [b"ALL", b"CUT", b"COPY", b"PASTE"];
+/// Edit key `k` (select all, cut, copy, paste).
+const fn edit_key(k: u16) -> Rect {
+    Rect::new(20 + k * 112, 482, 104, 44)
+}
+/// What UNDO or REDO does next for a cut or a paste: lines put back from
+/// the clipboard (of its generation `copies`), or `n` lines taken out again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Put {
+        id: u32,
+        at: usize,
+        copies: u32,
+    },
+    Take {
+        id: u32,
+        at: usize,
+        n: usize,
+        copies: u32,
+        copy: bool,
+    },
 }
 /// What UNDO took out, for REDO: each entry its bytes (a packed stroke,
 /// or a typed character), then its length (two bytes) and kind.
@@ -1106,6 +1175,20 @@ pub struct Notes {
     /// suggestions wait to be worked out at the next frame (a preview).
     caps_next: bool,
     sugg_stale: bool,
+    /// The lines selected (the SELECT tool): the first tapped, and the
+    /// one the selection runs to.
+    lines_on: Option<(usize, usize)>,
+    /// The lines cut or copied ([`clip`]), and the program-wide
+    /// clipboard's words as Notes put them there (changed since: another
+    /// program copied, and PASTE takes its words).
+    clip: clip::Clip,
+    clip_put: Text<64>,
+    /// A stylus held on a line: the line and the ticks so far (a hold
+    /// selects it).
+    line_hold: Option<(usize, u8)>,
+    /// A cut's or a paste's UNDO, and that UNDO's REDO.
+    sel_undo: Option<Step>,
+    sel_redo: Option<Step>,
 }
 
 /// What a line of an open note is.
@@ -1616,6 +1699,12 @@ macro_rules! notes_start {
             learned_at: None,
             caps_next: true,
             sugg_stale: false,
+            lines_on: None,
+            clip: clip::Clip::new(),
+            clip_put: Text::EMPTY,
+            line_hold: None,
+            sel_undo: None,
+            sel_redo: None,
         })
     };
 }
@@ -1870,6 +1959,266 @@ impl Notes {
             .iter()
             .copied()
             .find(|v| r >= v.row && r < v.row + v.rows)
+    }
+
+    /// Item `v`'s rows on screen, cut to the paper's view (`None` where
+    /// none of it shows).
+    fn line_rect(&self, v: &Vis) -> Option<Rect> {
+        let top = self.screen_y(v.row).max(i32::from(TOP));
+        let bottom =
+            (self.screen_y(v.row + v.rows)).min(i32::from(TOP) + i32::from(self.view_rows() * ROW));
+        (bottom > top).then(|| {
+            Rect::new(
+                PAPER.x + 6,
+                top as u16,
+                PAPER.w - 12 - RAIL,
+                (bottom - top) as u16,
+            )
+        })
+    }
+
+    /// The line at screen row `y` selected (the SELECT tool): the first,
+    /// or the selection run to it; the one line selected tapped again,
+    /// let go.
+    fn select_at(&mut self, y: u16) {
+        self.said = b"";
+        let Some(v) = self.item_at(y) else {
+            return;
+        };
+        self.lines_on = match self.lines_on {
+            Some((a, b)) if a == b && a == v.line => None,
+            Some((a, _)) => Some((a, v.line)),
+            None => Some((v.line, v.line)),
+        };
+    }
+
+    /// An edit key: 0 select all, 1 cut, 2 copy, 3 paste.
+    fn edit_key(&mut self, cx: &Ctx, id: u32, k: u16) {
+        self.said = b"";
+        match k {
+            0 => {
+                self.lines_on = self.n_lines.checked_sub(1).map(|last| (0, last));
+            }
+            1 | 2 => {
+                let Some((a, b)) = self.lines_on else { return };
+                let (a, b) = (a.min(b), a.max(b));
+                if !self.copy_lines(cx, id, a, b) {
+                    self.said = b"TOO MUCH AT ONCE: SELECT FEWER LINES";
+                    return;
+                }
+                if k == 2 {
+                    self.said = b"COPIED";
+                    return;
+                }
+                let n = b - a + 1;
+                self.take_lines(cx, id, a, n);
+                self.lines_on = None;
+                self.sel_undo = Some(Step::Put {
+                    id,
+                    at: a,
+                    copies: self.clip.copies,
+                });
+                self.sel_redo = None;
+                self.said = b"CUT: PASTE PUTS IT BACK ANYWHERE";
+            }
+            _ => {
+                let at = match self.lines_on {
+                    Some((a, b)) => a.max(b) + 1,
+                    None => self.cursor.map_or(self.n_lines, |c| c + 1),
+                }
+                .min(self.n_lines);
+                let n = self.paste_at(cx, id, at);
+                if n > 0 {
+                    self.lines_on = Some((at, at + n - 1));
+                    self.sel_undo = Some(Step::Take {
+                        id,
+                        at,
+                        n,
+                        copies: self.clip.copies,
+                        copy: false,
+                    });
+                    self.sel_redo = None;
+                }
+            }
+        }
+    }
+
+    /// Lines `a..=b` of note `id` kept on the clipboard (an ink line with
+    /// its strokes), their words on the program-wide one; `false` (the
+    /// clipboard emptied) where they don't fit.
+    fn copy_lines(&mut self, cx: &Ctx, id: u32, a: usize, b: usize) -> bool {
+        use rp_pim::store::TEXT_MAX;
+        let Some(g) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
+            return false;
+        };
+        let Some(store) = g.as_ref() else {
+            return false;
+        };
+        self.clip.clear();
+        let mut shared = [0u8; 64];
+        let mut sn = 0;
+        let mut line = [0u8; TEXT_MAX];
+        for k in a..=b {
+            let Some(n) = doc::line(store, id, k, &mut line) else {
+                break;
+            };
+            let l = &line[..n];
+            let ok = match doc::ink_block(l) {
+                Some(bk) => {
+                    let mut fits = self.clip.begin(true);
+                    each_stroke(store, id, &mut |s| {
+                        let mut out = [0u8; STROKE_MAX + 1];
+                        if fits && block_of(s) == bk {
+                            fits =
+                                reblock(s, 0, &mut out).is_some_and(|m| self.clip.more(&out[..m]));
+                        }
+                    });
+                    self.clip.end();
+                    fits
+                }
+                None => self.clip.push_text(l),
+            };
+            if !ok {
+                self.clip.clear();
+                return false;
+            }
+            let w = clip::words(l);
+            if !w.is_empty() && sn < shared.len() {
+                if sn > 0 {
+                    shared[sn] = b' ';
+                    sn += 1;
+                }
+                let m = w.len().min(shared.len() - sn);
+                shared[sn..sn + m].copy_from_slice(&w[..m]);
+                sn += m;
+            }
+        }
+        drop(g);
+        self.clip_put = Text::of(&shared[..sn]);
+        *cx.clip.borrow_mut() = self.clip_put;
+        true
+    }
+
+    /// `n` lines of note `id` from line `at` taken out, an ink line's
+    /// strokes with it.
+    fn take_lines(&mut self, cx: &Ctx, id: u32, at: usize, n: usize) {
+        for k in (at..at + n).rev() {
+            if let Some(Item::Ink(bk)) = self.line_item(cx, id, k) {
+                let (page, np) = pages_of(cx, id);
+                ink_op(cx, id, InkOp::DropBlock(bk), false);
+                for &p in &page[..np] {
+                    ink_op(cx, p, InkOp::DropBlock(bk), true);
+                }
+            }
+            if text_op(cx, id, &doc::Edit::Remove(k)).is_ok() {
+                self.n_lines = self.n_lines.saturating_sub(1);
+            }
+        }
+        self.cursor = at.checked_sub(1);
+        self.painted = None;
+    }
+
+    /// The clipboard's lines put in note `id` before line `at` (another
+    /// program's words, as one line, where it copied since Notes did; a
+    /// pasted ink block under a number of its own): how many went in.
+    fn paste_at(&mut self, cx: &Ctx, id: u32, at: usize) -> usize {
+        let shared = *cx.clip.borrow();
+        if shared.get() != self.clip_put.get() && !shared.get().is_empty() {
+            return match text_op(cx, id, &doc::Edit::Insert(at, shared.get())) {
+                Ok(_) => {
+                    self.n_lines += 1;
+                    1
+                }
+                Err(_) => {
+                    self.said = b"NOT PASTED: THE NOTE IS FULL";
+                    0
+                }
+            };
+        }
+        // the ink blocks in use, so a pasted one takes a free number
+        let mut used = 0u128;
+        if let Some(g) = cx.pim.and_then(|c| c.try_borrow().ok())
+            && let Some(store) = g.as_ref()
+        {
+            doc::for_lines(store, id, &mut |_, l| {
+                if let Some(b) = doc::ink_block(l) {
+                    used |= 1 << b;
+                }
+                true
+            });
+        }
+        let mut n = 0;
+        let mut full = false;
+        // (the clipboard is the app's own memory, never the store's: it is
+        // read while the store changes)
+        for e in self.clip.entries() {
+            let ok = match e {
+                clip::Entry::Text(l) => text_op(cx, id, &doc::Edit::Insert(at + n, l)).is_ok(),
+                clip::Entry::Ink(strokes) => {
+                    let Some(b) = (0..BLOCKS as u8).find(|&b| used & (1 << b) == 0) else {
+                        self.said = b"NO ROOM FOR MORE WRITING IN THIS NOTE";
+                        break;
+                    };
+                    used |= 1 << b;
+                    let (line, ln) = doc::ink_line(b);
+                    let mut ok = text_op(cx, id, &doc::Edit::Insert(at + n, &line[..ln])).is_ok();
+                    let mut s = strokes;
+                    while ok && let Some(len) = stroke_len(s) {
+                        let mut out = [0u8; STROKE_MAX + 1];
+                        ok = reblock(&s[..len], b, &mut out)
+                            .is_some_and(|m| add_stroke(cx, id, &out[..m]));
+                        s = &s[len..];
+                    }
+                    ok
+                }
+            };
+            if !ok {
+                full = true;
+                break;
+            }
+            n += 1;
+        }
+        self.n_lines += n;
+        self.cursor = (at + n).checked_sub(1);
+        self.painted = None;
+        if full {
+            self.said = b"PASTED WHAT FIT: THE NOTE IS FULL";
+        } else if n > 0 {
+            self.said = b"PASTED";
+        }
+        n
+    }
+
+    /// A cut's or a paste's UNDO or REDO done: its reverse, for the other.
+    fn sel_step(&mut self, cx: &Ctx, id: u32, s: Step) -> Option<Step> {
+        match s {
+            Step::Put { id: of, at, copies } if of == id && copies == self.clip.copies => {
+                let n = self.paste_at(cx, id, at);
+                (n > 0).then_some(Step::Take {
+                    id,
+                    at,
+                    n,
+                    copies,
+                    copy: true,
+                })
+            }
+            Step::Take {
+                id: of,
+                at,
+                n,
+                copies,
+                copy,
+            } if of == id => {
+                // a cut again keeps the clipboard as the cut made it
+                if copy && copies != self.clip.copies {
+                    return None;
+                }
+                self.take_lines(cx, id, at, n);
+                self.lines_on = None;
+                Some(Step::Put { id, at, copies })
+            }
+            _ => None,
+        }
     }
 
     /// A note's item's top on screen (above the paper's top where it is
@@ -2695,6 +3044,20 @@ impl Notes {
         }
         self.checks = checks.0;
         self.n_checks = checks.1;
+        // The lines selected, lit in the notes' color.
+        if let Some((a, b)) = self.lines_on {
+            let (a, b) = (a.min(b), a.max(b));
+            for v in &self.vis[..self.n_vis] {
+                if (a..=b).contains(&v.line)
+                    && let Some(r) = self.line_rect(v)
+                {
+                    f.push(rp_app::Cmd::Tint {
+                        r,
+                        color: kit::alpha(tint::NOTES, 0x50),
+                    });
+                }
+            }
+        }
         // The caret: typing at the end of its line (or a new one).
         if self.typing {
             let at = caret_at
@@ -2858,6 +3221,51 @@ impl Notes {
     /// says, then the tool strip.
     fn tray(&mut self, f: &mut Frame, cx: &Ctx, id: u32) {
         kit::panel(f, cx, TRAY);
+        if self.tool == Tool::Select {
+            self.edit_tray(f, cx);
+        } else {
+            self.palette(f, cx);
+        }
+        self.strip(f, cx, id);
+    }
+
+    /// The SELECT tool's tray: how many lines are selected (or how to
+    /// select), and ALL, CUT, COPY, PASTE.
+    fn edit_tray(&self, f: &mut Frame, cx: &Ctx) {
+        let mut t = [0u8; 48];
+        let words: &[u8] = match self.lines_on {
+            Some((a, b)) => {
+                let n = a.abs_diff(b) + 1;
+                let d = Digits::of(n as u32);
+                let mut k = 0;
+                let end: &[u8] = if n == 1 { b" LINE" } else { b" LINES" };
+                for part in [&b"SELECTED: "[..], &d, end] {
+                    t[k..k + part.len()].copy_from_slice(part);
+                    k += part.len();
+                }
+                &t[..k]
+            }
+            None if !self.said.is_empty() => self.said,
+            None => b"TAP A LINE, THEN ANOTHER TO SELECT TO IT",
+        };
+        kit::text(f, 24, 472, cx.fonts.label, DIM, words);
+        let can_paste = !self.clip.is_empty() || !cx.clip.borrow().get().is_empty();
+        for (k, w) in EDIT_KEYS.iter().enumerate() {
+            let r = edit_key(k as u16);
+            let live = match k {
+                0 => self.n_lines > 0,
+                3 => can_paste,
+                _ => self.lines_on.is_some(),
+            };
+            kit::key(f, cx, r, kit::KeyState::Rest);
+            let col = if live { TEXT } else { kit::alpha(DIM, 0x80) };
+            kit::centred(f, r, r.y + 28, cx.fonts.label, col, w);
+        }
+    }
+
+    /// The pens' tray: the colour wells (the chosen one in the glow) and
+    /// the three sizes drawn at their size.
+    fn palette(&mut self, f: &mut Frame, cx: &Ctx) {
         kit::text(f, 24, 472, cx.fonts.label, DIM, b"COLOR");
         let wells = if self.tool == Tool::Marker {
             &self.marker_wells
@@ -2922,12 +3330,17 @@ impl Notes {
                 },
             );
         }
+    }
+
+    /// The tool strip, the tool in use lit.
+    fn strip(&self, f: &mut Frame, cx: &Ctx, id: u32) {
         let chosen = match self.tool {
             Tool::Pen => 0,
             Tool::Marker => 1,
             Tool::Erase => 2,
             Tool::Text => 3,
             Tool::List => 4,
+            Tool::Select => SELECT_KEY,
         };
         for (k, t) in TOOLS.iter().enumerate() {
             let r = tool_key(k);
@@ -3040,6 +3453,7 @@ impl Notes {
             };
             // Something new written: nothing to put back any more.
             self.redo_n = 0;
+            (self.sel_undo, self.sel_redo) = (None, None);
             add_stroke(cx, id, &packed[..len])
         };
         // A stroke that didn't fit is said, not dropped in silence (the
@@ -3076,6 +3490,11 @@ impl Notes {
     /// The last stroke taken out (UNDO), or the last character typed;
     /// kept for REDO.
     fn undo(&mut self, cx: &Ctx, id: u32) {
+        // A cut or a paste first, the last thing done.
+        if let Some(s) = self.sel_undo.take() {
+            self.sel_redo = self.sel_step(cx, id, s);
+            return;
+        }
         // The last stroke is the last page's, or the note's own; with
         // no ink, the last character typed.
         let (page, np) = pages_of(cx, id);
@@ -3175,6 +3594,10 @@ impl Notes {
     /// What UNDO last took out put back (REDO): the stroke where strokes
     /// are added (its block in it), the character at the caret.
     fn redo(&mut self, cx: &Ctx, id: u32) {
+        if let Some(s) = self.sel_redo.take() {
+            self.sel_undo = self.sel_step(cx, id, s);
+            return;
+        }
         if self.redo_of != Some(id) || self.redo_n < 3 {
             return;
         }
@@ -3336,6 +3759,8 @@ impl Notes {
     fn opened(&mut self) {
         self.scroll = 0;
         self.cursor = None;
+        (self.lines_on, self.line_hold) = (None, None);
+        (self.sel_undo, self.sel_redo) = (None, None);
         self.typing = false;
         self.menu = false;
         self.menu_row = 0;
@@ -3527,6 +3952,15 @@ impl Notes {
             None => {
                 self.inking = false;
                 self.tap = Some((x, y, false));
+                // held still on a line, it is selected (the SELECT tool's
+                // own taps need no hold)
+                if self.tool != Tool::Select
+                    && !rail
+                    && let Some(v) = self.item_at(y)
+                {
+                    self.line_hold = Some((v.line, 0));
+                    return Reply::Animate;
+                }
             }
         }
         Reply::Redraw
@@ -3558,6 +3992,10 @@ impl Notes {
             return Reply::Nothing;
         };
         let d = i32::from(y) - i32::from(y0);
+        // moved: a drag, not a hold
+        if d.abs() >= 8 || (i32::from(x) - i32::from(x0)).abs() >= 8 {
+            self.line_hold = None;
+        }
         if d.abs() < i32::from(ROW) {
             return Reply::Nothing;
         }
@@ -3594,11 +4032,16 @@ impl Notes {
             self.end_stroke(cx, id);
             return Reply::Redraw;
         }
+        self.line_hold = None;
         let Some((_, _, dragged)) = self.tap.take() else {
             return Reply::Nothing;
         };
         if dragged || x >= PAPER.right() - RAIL {
             return Reply::Nothing;
+        }
+        if self.tool == Tool::Select {
+            self.select_at(y);
+            return Reply::Redraw;
         }
         if let Some(&(_, line)) = self.checks[..self.n_checks]
             .iter()
@@ -4681,6 +5124,52 @@ impl Notes {
                     None => Reply::Nothing,
                 }
             }
+            // A held line: selected once the hold is long enough.
+            (Event::Tick, View::Note(_)) if self.line_hold.is_some() => match self.line_hold {
+                Some((line, t)) if t + 1 >= HOLD_TICKS => {
+                    self.line_hold = None;
+                    // the lift that ends the hold is no tap
+                    if let Some(t) = self.tap.as_mut() {
+                        t.2 = true;
+                    }
+                    self.tool = Tool::Select;
+                    self.typing = false;
+                    self.lines_on = Some((line, line));
+                    Reply::Redraw
+                }
+                Some((line, t)) => {
+                    self.line_hold = Some((line, t + 1));
+                    Reply::Animate
+                }
+                None => Reply::Nothing,
+            },
+            // The SELECT tool's keys: all, cut, copy, paste.
+            (Event::PenUp { x, y }, View::Note(_))
+                if self.tool == Tool::Select
+                    && TRAY.contains_point(x, y)
+                    && y < STRIP.y
+                    && !self.menu =>
+            {
+                if let (Some(id), Some(k)) =
+                    (id, (0..4u16).find(|&k| edit_key(k).contains_point(x, y)))
+                {
+                    self.edit_key(cx, id, k);
+                }
+                Reply::Redraw
+            }
+            // The D-pad's centre on a line (the SELECT tool): as a tap.
+            (Event::PenUp { x, y }, View::Note(_))
+                if self.tool == Tool::Select
+                    && self.tap.is_none()
+                    && !self.inking
+                    && !self.menu
+                    && PAPER.contains_point(x, y)
+                    && x < PAPER.right() - RAIL
+                    && (TOP..TOP + self.view_rows() * ROW).contains(&y) =>
+            {
+                self.select_at(y);
+                Reply::Redraw
+            }
             // The palette: a colour well (the pen takes it), a size.
             (Event::PenUp { x, y }, View::Note(_))
                 if TRAY.contains_point(x, y) && y < STRIP.y && !self.menu =>
@@ -4710,10 +5199,18 @@ impl Notes {
                 let Some(k) = (0..TOOLS.len()).find(|&k| tool_key(k).contains_point(x, y)) else {
                     return Reply::Nothing;
                 };
+                if k != SELECT_KEY && k < 5 {
+                    self.lines_on = None;
+                }
                 match k {
                     0 => self.tool = Tool::Pen,
                     1 => self.tool = Tool::Marker,
                     2 => self.tool = Tool::Erase,
+                    SELECT_KEY => {
+                        self.tool = Tool::Select;
+                        self.typing = false;
+                        self.said = b"";
+                    }
                     3 | 4 => {
                         // A new paragraph, or a new checklist item, after
                         // the caret's line (at the end with none).
@@ -4751,6 +5248,7 @@ impl Notes {
             (Event::PenUp { x, y }, View::Note(_))
                 if !self.inking
                     && !self.menu
+                    && self.tool != Tool::Select
                     && self.checks[..self.n_checks]
                         .iter()
                         .any(|(r, _)| r.contains_point(x, y)) =>
@@ -4789,6 +5287,7 @@ impl Notes {
                 if let Some(id) = id {
                     self.type_char(cx, id, c);
                     self.redo_n = 0;
+                    (self.sel_undo, self.sel_redo) = (None, None);
                 }
                 Reply::Redraw
             }
@@ -4834,8 +5333,8 @@ impl Notes {
     /// What a stylus can tap in an open note besides writing, for the
     /// D-pad: the menu's keys while it is up; else the tick boxes, the
     /// colour wells, the sizes and the tools.
-    fn note_targets(&self) -> ([Rect; 28], usize) {
-        let mut t = [Rect::new(0, 0, 0, 0); 28];
+    fn note_targets(&self) -> ([Rect; 44], usize) {
+        let mut t = [Rect::new(0, 0, 0, 0); 44];
         let mut n = 0;
         let mut add = |r: Rect| {
             if n < t.len() {
@@ -4860,14 +5359,26 @@ impl Notes {
                 add(menu_key(i, k));
             }
         } else {
-            for (r, _) in &self.checks[..self.n_checks] {
-                add(*r);
-            }
-            for i in 0..6 {
-                add(well(i));
-            }
-            for i in 0..3 {
-                add(size_key(i));
+            if self.tool == Tool::Select {
+                // each line on screen, then the edit keys
+                for v in &self.vis[..self.n_vis] {
+                    if let Some(r) = self.line_rect(v) {
+                        add(r);
+                    }
+                }
+                for k in 0..4 {
+                    add(edit_key(k));
+                }
+            } else {
+                for (r, _) in &self.checks[..self.n_checks] {
+                    add(*r);
+                }
+                for i in 0..6 {
+                    add(well(i));
+                }
+                for i in 0..3 {
+                    add(size_key(i));
+                }
             }
             for k in 0..TOOLS.len() {
                 add(tool_key(k));

@@ -177,7 +177,7 @@ be missing.
 | Handwriting turned into text | Tools > Recognize | pending |  |
 | Zoomed in and out | Zoom 100%, 200% | pending |  |
 | Undo and redo | Edit > Undo, Redo | built | apps/notes/src/lib.rs |
-| Cut, copy and paste, select all | Edit > Cut, Copy, Paste, Select All | pending |  |
+| Cut, copy and paste, select all (ours: the strip's EDIT, or a line held half a second, selects whole lines by stylus or D-pad, a page of writing with its strokes; ALL, CUT, COPY, PASTE in the tray; pasted writing takes a block number of its own, so nothing is drawn over; the words go on the programs' clipboard too, and another program's copy is pasted as a line; a cut or a paste is undone and redone; more than the 8 KB clipboard holds is refused, nothing cut) | Edit > Cut, Copy, Paste, Select All | built | apps/notes/src/lib.rs, apps/notes/src/clip.rs |
 | Today's date put in a note (ours: typing "today" or "date" offers the day first in the keyboard's strip, "now" or "time" the time, the region's way; no menu to open) | Insert Date | built | apps/notes/src/lib.rs |
 | A voice note recorded, alone or inside a note, and played | Recording toolbar; Voice Note | pending |  |
 | What the Record button does from any screen | Options > Record button action | pending |  |

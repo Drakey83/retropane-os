@@ -1554,3 +1554,197 @@ fn a_ninth_folder_is_refused_and_said() {
         "{last:?}"
     );
 }
+
+// ---- Cut, copy and paste, select all ----------------------------------
+
+/// The blocks of every stroke note `id` keeps, in order.
+fn blocks(pim: &Pim, id: u32) -> Vec<u8> {
+    let g = pim.borrow();
+    let mut out = Vec::new();
+    each_stroke(g.as_ref().unwrap(), id, &mut |s| out.push(block_of(s)));
+    out
+}
+
+/// A tap on the line shown at `k` (the SELECT tool's tap, or a hold's
+/// start).
+fn line_y(n: &Notes, k: usize) -> u16 {
+    let r = n.line_rect(&n.vis[k]).expect("the line on screen");
+    r.y + r.h / 2
+}
+
+fn tap(n: &mut Notes, cx: &Ctx, x: u16, y: u16) {
+    n.event(Event::PenDown { x, y }, cx);
+    n.event(Event::PenUp { x, y }, cx);
+}
+
+fn key(n: &mut Notes, cx: &Ctx, r: Rect) {
+    n.event(
+        Event::PenUp {
+            x: r.x + 9,
+            y: r.y + 9,
+        },
+        cx,
+    );
+}
+
+#[test]
+fn lines_and_writing_are_cut_copied_and_pasted_whole_and_undone() {
+    let pim = store();
+    // A note from before blocks: its stroke has no extension byte.
+    let mut ink = [0u8; 200];
+    let li = encode_styled(&[&[(10, 30), (60, 40)]], &[2], &mut ink).unwrap();
+    let id = {
+        let mut g = pim.borrow_mut();
+        g.as_mut()
+            .unwrap()
+            .put(
+                Kind::Note,
+                None,
+                &[
+                    (tag::TEXT, b"Alpha\n\x01\n[ ] Beta\nGamma"),
+                    (tag::INK, &ink[..li]),
+                ],
+            )
+            .unwrap()
+    };
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Note(0));
+    n.opened();
+    draw(&mut n, &cx);
+    // SELECT, then Alpha, then Beta: three lines, the writing between.
+    key(&mut n, &cx, tool_key(SELECT_KEY));
+    assert_eq!(n.tool, Tool::Select);
+    draw(&mut n, &cx);
+    let x = PAPER.x + 40;
+    let y = line_y(&n, 0);
+    tap(&mut n, &cx, x, y);
+    assert_eq!(n.lines_on, Some((0, 0)));
+    let y = line_y(&n, 2);
+    tap(&mut n, &cx, x, y);
+    assert_eq!(n.lines_on, Some((0, 2)));
+    draw(&mut n, &cx);
+    // The D-pad reaches each line and the four keys.
+    let (t, k) = n.note_targets();
+    assert!(t[..k].contains(&n.line_rect(&n.vis[3]).unwrap()));
+    assert!(t[..k].contains(&edit_key(3)));
+    // COPY: on the clipboard whole, the words on the programs' own.
+    key(&mut n, &cx, edit_key(2));
+    assert_eq!(n.clip.lines(), 3);
+    assert_eq!(cx.clip.borrow().get(), b"Alpha Beta");
+    // CUT: gone, the writing's stroke with its line.
+    key(&mut n, &cx, edit_key(1));
+    assert_eq!(lines(pim, id), [b"Gamma".to_vec()]);
+    assert!(blocks(pim, id).is_empty());
+    draw(&mut n, &cx);
+    // UNDO puts them back where they were; REDO cuts them again.
+    key(&mut n, &cx, tool_key(5));
+    assert_eq!(lines(pim, id).len(), 4);
+    assert_eq!(lines(pim, id)[0], b"Alpha");
+    assert_eq!(blocks(pim, id), [0]);
+    key(&mut n, &cx, tool_key(6));
+    assert_eq!(lines(pim, id), [b"Gamma".to_vec()]);
+    draw(&mut n, &cx);
+    // PASTE after the last line: the writing back, as block 0's (now
+    // with its extension byte).
+    key(&mut n, &cx, edit_key(3));
+    let want: Vec<Vec<u8>> = std::vec![
+        b"Gamma".to_vec(),
+        b"Alpha".to_vec(),
+        std::vec![doc::INK_LINE],
+        b"[ ] Beta".to_vec(),
+    ];
+    assert_eq!(lines(pim, id), want);
+    assert_eq!(blocks(pim, id), [0]);
+    assert_eq!(n.lines_on, Some((1, 3)), "what was pasted is selected");
+    // PASTE again, after it: the writing gets a block of its own, so
+    // nothing is drawn over.
+    draw(&mut n, &cx);
+    key(&mut n, &cx, edit_key(3));
+    let l = lines(pim, id);
+    assert_eq!(l.len(), 7);
+    assert_eq!(doc::ink_block(&l[5]), Some(1));
+    assert_eq!(blocks(pim, id), [0, 1]);
+    // UNDO takes that paste out, its stroke too; REDO puts it back.
+    key(&mut n, &cx, tool_key(5));
+    assert_eq!(lines(pim, id), want);
+    assert_eq!(blocks(pim, id), [0]);
+    key(&mut n, &cx, tool_key(6));
+    assert_eq!(lines(pim, id).len(), 7);
+    assert_eq!(blocks(pim, id), [0, 1]);
+    // ALL selects every line.
+    draw(&mut n, &cx);
+    key(&mut n, &cx, edit_key(0));
+    assert_eq!(n.lines_on, Some((0, 6)));
+    // Another program copied since: PASTE takes its words, one line.
+    *cx.clip.borrow_mut() = rp_app::Text::of(b"From Mail");
+    let y = line_y(&n, 0);
+    tap(&mut n, &cx, x, y);
+    draw(&mut n, &cx);
+    key(&mut n, &cx, edit_key(3));
+    assert_eq!(lines(pim, id)[1], b"From Mail", "after the line selected");
+    assert_eq!(lines(pim, id).len(), 8);
+}
+
+#[test]
+fn a_line_held_is_selected_and_a_drag_is_not_a_hold() {
+    let pim = store();
+    let id = new_note(pim, b"One\nTwo\nThree");
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Note(0));
+    n.opened();
+    draw(&mut n, &cx);
+    key(&mut n, &cx, tool_key(3));
+    draw(&mut n, &cx);
+    let (x, y) = (PAPER.x + 40, line_y(&n, 1));
+    // a drag: no selection
+    assert_eq!(n.event(Event::PenDown { x, y }, &cx), Reply::Animate);
+    n.event(Event::PenMove { x, y: y + 30 }, &cx);
+    for _ in 0..HOLD_TICKS {
+        n.event(Event::Tick, &cx);
+    }
+    n.event(Event::PenUp { x, y: y + 30 }, &cx);
+    assert_eq!(n.lines_on, None);
+    // held still: the line under the stylus selected, the SELECT tool on
+    draw(&mut n, &cx);
+    let y = line_y(&n, 1);
+    n.event(Event::PenDown { x, y }, &cx);
+    let mut last = Reply::Nothing;
+    for _ in 0..HOLD_TICKS {
+        last = n.event(Event::Tick, &cx);
+    }
+    assert_eq!(last, Reply::Redraw);
+    assert_eq!(n.tool, Tool::Select);
+    assert_eq!(n.lines_on, Some((n.vis[1].line, n.vis[1].line)));
+    // the lift doesn't undo it
+    n.event(Event::PenUp { x, y }, &cx);
+    assert!(n.lines_on.is_some());
+    let _ = id;
+}
+
+#[test]
+fn more_than_the_clipboard_holds_is_refused_and_nothing_is_cut() {
+    let pim = store();
+    let id = new_note(pim, b"");
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for _ in 0..100 {
+            doc::edit(s, id, &doc::Edit::Push(&[b'w'; 100])).unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Note(0));
+    n.opened();
+    draw(&mut n, &cx);
+    key(&mut n, &cx, tool_key(SELECT_KEY));
+    draw(&mut n, &cx);
+    key(&mut n, &cx, edit_key(0));
+    key(&mut n, &cx, edit_key(1));
+    assert_eq!(lines(pim, id).len(), 100, "nothing cut");
+    assert!(n.clip.is_empty());
+    assert_eq!(n.said, b"TOO MUCH AT ONCE: SELECT FEWER LINES");
+    draw(&mut n, &cx);
+}
