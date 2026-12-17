@@ -4193,6 +4193,12 @@ mod image {
             if let Some(w) = media {
                 sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
             }
+            // The headset's own buttons: the same words to the player.
+            if let Some(w) =
+                sound::with(|p| sound::bt(|bt| headset_word(bt, p.music, now_ms as u32)))
+            {
+                sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
+            }
             bt_input_pass(
                 &mut audio,
                 &mut ls.spare_cpld,

@@ -556,6 +556,12 @@ impl Service {
         self.sink.as_mut().and_then(crate::sink::Sink::take_turned)
     }
 
+    /// A button pressed on the headset since the last call (play, pause,
+    /// next, previous, its volume keys).
+    pub fn headset_key(&mut self) -> Option<rp_bt::avrcp::Key> {
+        self.sink.as_mut().and_then(crate::sink::Sink::take_pressed)
+    }
+
     /// The OS's music ended (a sound over).
     pub fn music_rest(&mut self) {
         if let Some(s) = self.sink.as_mut() {

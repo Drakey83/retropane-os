@@ -838,6 +838,41 @@ pub(super) fn music_button(
     );
 }
 
+/// The headset's own buttons (AVRCP's pass-through: the A50's play,
+/// pause, next and previous; Windows Mobile 5's Widcomm sent them to
+/// Windows Media Player alone): the player's words for them, as a
+/// program button's. Play and Pause follow the player's own state, so a
+/// Play while it plays (a headset that lost count) changes nothing; the
+/// volume keys of a headset that keeps no volume of its own step the
+/// OS's.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn headset_word(
+    bt: Option<&mut Bt>,
+    music: &mut Option<Music>,
+    now: u32,
+) -> Option<&'static [u8]> {
+    use rp_bt::avrcp::Act;
+    let key = bt?.svc.headset_key()?;
+    let m = music.as_mut()?;
+    let w: Option<&'static [u8]> = match rp_bt::avrcp::act(key, m.song.is_some(), m.paused) {
+        Act::Toggle => Some(b"pause"),
+        Act::Next => Some(b"next"),
+        Act::Back => Some(b"back"),
+        Act::Volume(by) => {
+            m.volume = m.volume.saturating_add_signed(i32::from(by)).min(100);
+            None
+        }
+        Act::Nothing => None,
+    };
+    let _ = writeln!(
+        RunLog,
+        "music: the headset's {key:?} at {now} ms -> {}",
+        w.map_or("nothing to do", |w| core::str::from_utf8(w).unwrap_or("?"))
+    );
+    w
+}
+
 /// The page's word to the player (`CARDPLAY`), answered by the player
 /// ([`rp_player::engine::ask`]); a pause or a stop rests the headset's
 /// link.

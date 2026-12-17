@@ -2087,6 +2087,28 @@ mod remote_control {
         v
     }
 
+    /// The A50's buttons as the player's acts: Play and Pause by the
+    /// player's own state (a Play while it plays changes nothing), next
+    /// and back always, the volume keys a step.
+    #[test]
+    fn a_headset_s_buttons_are_the_player_s_acts() {
+        use crate::avrcp::{Act, act};
+        // playing
+        assert_eq!(act(Key::Play, true, false), Act::Nothing);
+        assert_eq!(act(Key::Pause, true, false), Act::Toggle);
+        assert_eq!(act(Key::Stop, true, false), Act::Toggle);
+        // paused
+        assert_eq!(act(Key::Play, true, true), Act::Toggle);
+        assert_eq!(act(Key::Pause, true, true), Act::Nothing);
+        // no song: nothing to play or pause
+        assert_eq!(act(Key::Play, false, true), Act::Nothing);
+        assert_eq!(act(Key::Pause, false, false), Act::Nothing);
+        assert_eq!(act(Key::Next, true, false), Act::Next);
+        assert_eq!(act(Key::Previous, true, true), Act::Back);
+        assert_eq!(act(Key::VolumeUp, true, false), Act::Volume(6));
+        assert_eq!(act(Key::VolumeDown, false, true), Act::Volume(-6));
+    }
+
     #[test]
     fn buttons_are_media_keys_and_each_press_is_accepted() {
         let mut r = Remote::new();

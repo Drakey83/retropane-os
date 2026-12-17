@@ -86,6 +86,37 @@ pub enum Note {
     Volume(u8),
 }
 
+/// What the OS's player does for a headset's button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Act {
+    /// Play if paused, pause if playing.
+    Toggle,
+    /// The next song.
+    Next,
+    /// Back a song (or to the song's start).
+    Back,
+    /// The volume stepped by this much (0-100's).
+    Volume(i8),
+    /// Nothing to do.
+    Nothing,
+}
+
+/// The player's answer to `key` with a song in (`song`) and paused or
+/// not: Play and Pause follow the player's own state, so a Play while it
+/// plays (a headset that lost count of it) changes nothing.
+#[must_use]
+pub const fn act(key: Key, song: bool, paused: bool) -> Act {
+    match key {
+        Key::Play if song && paused => Act::Toggle,
+        Key::Pause | Key::Stop if song && !paused => Act::Toggle,
+        Key::Next => Act::Next,
+        Key::Previous => Act::Back,
+        Key::VolumeUp => Act::Volume(6),
+        Key::VolumeDown => Act::Volume(-6),
+        _ => Act::Nothing,
+    }
+}
+
 /// The OS's volume (0-100, R764) as AVRCP's (0-127): the headset's own
 /// taper makes it loudness, as the codec's does on the speaker.
 #[must_use]

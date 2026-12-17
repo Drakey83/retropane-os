@@ -107,6 +107,9 @@ pub struct Sink {
     /// OS to follow.
     volume: u8,
     turned: Option<u8>,
+    /// A button pressed on the headset (AVRCP's pass-through: play,
+    /// pause, next, previous), for the OS's player to take.
+    pressed: Option<rp_bt::avrcp::Key>,
 }
 
 impl Sink {
@@ -147,6 +150,7 @@ impl Sink {
             low: 0,
             volume: 50,
             turned: None,
+            pressed: None,
         }
     }
 
@@ -192,6 +196,11 @@ impl Sink {
     /// A volume set on the headset itself since the last call (0-100).
     pub fn take_turned(&mut self) -> Option<u8> {
         self.turned.take()
+    }
+
+    /// A button pressed on the headset since the last call.
+    pub fn take_pressed(&mut self) -> Option<rp_bt::avrcp::Key> {
+        self.pressed.take()
     }
 
     /// The level this play is at (0 before the stream).
@@ -465,6 +474,8 @@ impl Sink {
                     self.volume = level;
                     self.turned = Some(level);
                 }
+                // its own buttons: the OS's player answers them
+                Rc::Key(k) => self.pressed = Some(k),
                 _ => {}
             }
             return true;
