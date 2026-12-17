@@ -1108,7 +1108,7 @@ fn the_home_menu_imports_a_file_as_a_new_note() {
     let mut n = opened(19_723);
     n.show(View::Home);
     draw(&mut n, &cx);
-    assert_eq!(n.n_more_actions(), 2);
+    assert_eq!(n.n_more_actions(), 3, "New note, Import a file, Folders");
     let before = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
     n.picked(menu::Pick::Action(1), &cx);
     let after = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
@@ -1385,4 +1385,172 @@ fn the_dpad_reaches_every_export_key() {
     for i in 0..5 {
         assert!(t[..k].contains(&menu_key(i, 5)), "key {i}");
     }
+}
+
+fn tap_at(n: &mut Notes, cx: &Ctx, r: Rect) {
+    n.event(
+        Event::PenUp {
+            x: r.x + 6,
+            y: r.y + r.h / 2,
+        },
+        cx,
+    );
+    draw(n, cx);
+}
+
+fn type_name(n: &mut Notes, cx: &Ctx, s: &[u8]) {
+    for &c in s {
+        n.event(Event::Char(c), cx);
+    }
+    n.event(Event::Done, cx);
+    draw(n, cx);
+}
+
+/// A note renamed and moved by the keys over its paper (Windows Mobile's
+/// Rename/Move); the home shows a folder's notes; the folders page opens,
+/// renames and deletes one.
+#[test]
+fn notes_are_named_filed_and_their_folders_kept() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    let mut ids = Vec::new();
+    for (title, folder) in [(&b"Plan"[..], &b"Work"[..]), (b"List", b"")] {
+        soft_right(&mut n, &cx);
+        draw(&mut n, &cx);
+        ids.push(n.open_id().unwrap());
+        tap_at(&mut n, &cx, TITLE_LINE);
+        assert_eq!(n.keyboard(), Some(Field::Name));
+        let pen_ink = pim
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .get(n.open_id().unwrap())
+            .unwrap()
+            .text(tag::INK)
+            .len();
+        assert_eq!(pen_ink, 0, "a tap on the title writes no ink");
+        type_name(&mut n, &cx, title);
+        if !folder.is_empty() {
+            tap_at(&mut n, &cx, FOLDER_KEY);
+            type_name(&mut n, &cx, folder);
+        }
+        n.event(Event::Key(Key::SoftLeft), &cx);
+        draw(&mut n, &cx);
+    }
+    {
+        let g = pim.borrow();
+        let s = g.as_ref().unwrap();
+        assert_eq!(s.get(ids[0]).unwrap().text(tag::TITLE), b"Plan");
+        assert_eq!(s.get(ids[0]).unwrap().text(tag::CATEGORIES), b"Work");
+        assert_eq!(s.get(ids[1]).unwrap().text(tag::TITLE), b"List");
+    }
+    // The second note moved by a suggested folder.
+    let i = n
+        .rows
+        .iter()
+        .position(|r| r.is_some_and(|r| r.id == ids[1]))
+        .unwrap();
+    n.view = View::Note(i as u8);
+    n.opened();
+    draw(&mut n, &cx);
+    tap_at(&mut n, &cx, FOLDER_KEY);
+    n.event(Event::Delete, &cx);
+    n.event(Event::Char(b'w'), &cx);
+    assert_eq!(n.suggestions()[0], b"Work");
+    n.event(Event::Suggestion(0), &cx);
+    assert!(n.naming.is_none());
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    draw(&mut n, &cx);
+    // The folders page: Work, 2 notes; open it; rename it; delete it.
+    n.picked(menu::Pick::Action(2), &cx);
+    draw(&mut n, &cx);
+    assert!(n.folders);
+    let (names, counts, k) = n.folder_list();
+    assert_eq!((names[0].get(), counts[0], k), (&b"Work"[..], 2, 1));
+    let hit = |n: &Notes, h: FolderHit| {
+        n.folder_hits[..n.n_folder_hits]
+            .iter()
+            .find(|x| x.1 == h)
+            .unwrap()
+            .0
+    };
+    let r = hit(&n, FolderHit::Open(0));
+    tap_at(&mut n, &cx, r);
+    assert!(!n.folders && n.folder.get() == b"Work");
+    assert_eq!(n.order().1, 2);
+    n.picked(menu::Pick::Action(2), &cx);
+    draw(&mut n, &cx);
+    let r = hit(&n, FolderHit::Rename(0));
+    tap_at(&mut n, &cx, r);
+    for _ in 0..4 {
+        n.event(Event::Delete, &cx);
+    }
+    type_name(&mut n, &cx, b"Office");
+    assert_eq!(n.folder.get(), b"Office", "the home follows the rename");
+    assert_eq!(
+        pim.borrow()
+            .as_ref()
+            .unwrap()
+            .get(ids[1])
+            .unwrap()
+            .text(tag::CATEGORIES),
+        b"Office"
+    );
+    // Delete asks once; the notes stay, out of any folder.
+    let del = hit(&n, FolderHit::Delete(0));
+    tap_at(&mut n, &cx, del);
+    assert_eq!(n.folder_list().2, 1, "asked only");
+    tap_at(&mut n, &cx, del);
+    assert_eq!(n.folder_list().2, 0);
+    assert_eq!(pim.borrow().as_ref().unwrap().all(Kind::Note).count(), 2);
+    assert!(n.folder.is_empty());
+    // Back to the home, and the home by the D-pad on the page.
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    assert!(!n.folders);
+}
+
+#[test]
+fn a_ninth_folder_is_refused_and_said() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for k in 0..9u8 {
+            let name = [b'A' + k];
+            s.put(
+                Kind::Note,
+                None,
+                &[
+                    (tag::TEXT, b"x"),
+                    (tag::CATEGORIES, if k < 8 { &name[..] } else { &[] }),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.view = View::Note(8);
+    n.opened();
+    draw(&mut n, &cx);
+    tap_at(&mut n, &cx, FOLDER_KEY);
+    type_name(&mut n, &cx, b"Ninth");
+    assert_eq!(n.said, b"EIGHT FOLDERS AT MOST: USE ONE OF THEM");
+    tap_at(&mut n, &cx, FOLDER_KEY);
+    type_name(&mut n, &cx, b"C");
+    assert_eq!(n.folder_list().1[2], 2, "an old one taken");
+    // The folders page's every key within the D-pad's reach, and on the
+    // page: nine rows fit above the foot.
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.picked(menu::Pick::Action(2), &cx);
+    draw(&mut n, &cx);
+    assert_eq!(n.n_folder_hits, 1 + 3 * 8);
+    let last = n.folder_hits[n.n_folder_hits - 1].0;
+    assert!(
+        last.y + last.h <= kit::CONTENT.y + kit::CONTENT.h,
+        "{last:?}"
+    );
 }

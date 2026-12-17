@@ -182,8 +182,8 @@ be missing.
 | A voice note recorded, alone or inside a note, and played | Recording toolbar; Voice Note | pending |  |
 | What the Record button does from any screen | Options > Record button action | pending |  |
 | The notes listed, sorted by name, date, size or type (ours: a grid of cards, pinned first; Settings' Order: last changed first, oldest first, name, or as made; a note's time kept once as it is left changed, never a write a keystroke) | Sort By | built | apps/notes/src/lib.rs |
-| Folders: notes kept in them, folders made, renamed and deleted | Folders; Add/Delete Folders | pending |  |
-| A note renamed or moved to a folder | Rename/Move | pending |  |
+| Folders: notes kept in them, folders made, renamed and deleted (ours: a folder is made by naming it on a note; the home's menu opens Folders: All notes and each folder with its count, a row shows its notes on the home, Rename and Delete keys, Delete asking once and leaving the notes out of any folder; a folder's name typed in the search finds its notes too) | Folders; Add/Delete Folders | built | apps/notes/src/lib.rs |
+| A note renamed or moved to a folder (ours: tap its title over the paper to type it; tap its folder key to type a folder, the folders in use offered in the keyboard's strip; kept on Done, Back or a tap elsewhere) | Rename/Move | built | apps/notes/src/lib.rs |
 | A copy of a note made (the menu's Copy: every field, text page and ink page, "Copy of" its title, opened at once; out of room, the half copy taken back) | Create Copy | built | apps/notes/src/lib.rs, shell/pim/src/store.rs |
 | A note deleted, or several | Delete | built | apps/notes/src/lib.rs |
 | A note sent by e-mail | Send | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent note exist yet |  |

@@ -687,6 +687,8 @@ struct Row {
     inked: bool,
     /// When it was last changed, minutes from 1970 (0: never stamped).
     changed: u32,
+    /// Its folder (its categories' first name; empty: none).
+    folder: Text<24>,
 }
 
 impl Row {
@@ -702,6 +704,12 @@ impl Row {
             n: 0,
             inked: !r.text(tag::INK).is_empty(),
             changed: r.num(tag::CHANGED).unwrap_or(0),
+            folder: Text::of(
+                r.text(tag::CATEGORIES)
+                    .split(|&c| c == b'\n')
+                    .next()
+                    .unwrap_or(&[]),
+            ),
         };
         for l in r.text(tag::TEXT).split(|&c| c == b'\n') {
             if row.n == row.lines.len() {
@@ -741,6 +749,32 @@ enum Tool {
 /// The search field, the content's first line under the band (R469).
 const SEARCH: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 44);
 const FILTERS: [&[u8]; 4] = [b"All", b"Pinned", b"Lists", b"Ink"];
+/// A note's folder key over its paper, left of the three-dot key, and its
+/// title's line (a tap names either: Windows Mobile's Rename/Move).
+const FOLDER_KEY: Rect = Rect::new(menu::MORE.x - 156, PAPER.y + 14, 148, 34);
+const TITLE_LINE: Rect = Rect::new(PAPER.x + 16, PAPER.y + 6, FOLDER_KEY.x - PAPER.x - 24, 48);
+/// Folders at most (one page of them, each with its keys).
+const FOLDERS: usize = 8;
+/// The folders page's rows: All notes, then each folder.
+const FOLDER_ROW0: u16 = kit::CONTENT.y + 4;
+const FOLDER_STEP: u16 = 47;
+
+/// What is being named: a note's title or folder, or folder `k` renamed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Naming {
+    Title,
+    Folder,
+    Rename(usize),
+}
+
+/// A tap on the folders page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FolderHit {
+    All,
+    Open(usize),
+    Rename(usize),
+    Delete(usize),
+}
 /// Ink on paper: the same in both looks.
 const INK: Argb = kit::keep(0xFF20_2A38);
 const INK_DIM: Argb = kit::keep(0xFF4E_5664);
@@ -974,6 +1008,18 @@ pub struct Notes {
     /// offered first in the strip.
     when: [u8; 40],
     when_n: usize,
+    /// The home shows this folder's notes only (empty: all).
+    folder: Text<24>,
+    /// The folders page up (the home's menu: Folders).
+    folders: bool,
+    /// Its taps, and the folder whose Delete asked once.
+    folder_hits: [(Rect, FolderHit); 1 + 3 * FOLDERS],
+    n_folder_hits: usize,
+    folder_ask: Option<usize>,
+    /// A name being typed, and what it names.
+    naming: Option<Naming>,
+    name: [u8; 64],
+    name_n: usize,
     set_rows: [Rect; SETTINGS.len()],
     set_focus: Option<usize>,
     on_more: bool,
@@ -1501,6 +1547,14 @@ macro_rules! notes_start {
             clock12: true,
             when: [0; 40],
             when_n: 0,
+            folder: Text::EMPTY,
+            folders: false,
+            folder_hits: [(Rect::new(0, 0, 0, 0), FolderHit::All); 1 + 3 * FOLDERS],
+            n_folder_hits: 0,
+            folder_ask: None,
+            naming: None,
+            name: [0; 64],
+            name_n: 0,
             set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
             set_focus: None,
             on_more: false,
@@ -1700,6 +1754,7 @@ impl Notes {
         let Some(store) = guard.as_ref() else { return };
         for row in self.rows.iter_mut().flatten() {
             row.found = q.is_empty()
+                || row.folder.get().eq_ignore_ascii_case(q)
                 || store.get(row.id).is_some_and(|r| {
                     let t = r.text(tag::TITLE);
                     t.len() >= q.len() && t.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
@@ -1826,6 +1881,7 @@ impl Notes {
     /// Whether the home shows `r`: the search typed and the filter tab.
     fn shows(&self, r: &Row) -> bool {
         r.found
+            && (self.folder.is_empty() || r.folder.get() == self.folder.get())
             && match self.filter {
                 1 => r.pinned,
                 2 => r.lines[..r.n].iter().any(|l| matches!(l, Line::Check(..))),
@@ -2079,7 +2135,12 @@ impl Notes {
                 ln += 1;
             }
         }
-        kit::large_title(f, cx, kit::BAND_TOP, b"Notes", &live[..ln], tint::NOTES);
+        let name: &[u8] = if self.folder.is_empty() {
+            b"Notes"
+        } else {
+            self.folder.get()
+        };
+        kit::large_title(f, cx, kit::BAND_TOP, name, &live[..ln], tint::NOTES);
         let field = SEARCH;
         kit::panel(f, cx, field);
         if self.searching {
@@ -2415,12 +2476,58 @@ impl Notes {
             }
         }
         let ink: Argb = kit::keep(0xFF20_2A38);
-        let (title, tcol): (&[u8], Argb) = if note.title.is_empty() {
+        let naming = self.naming;
+        let (title, tcol): (&[u8], Argb) = if naming == Some(Naming::Title) {
+            (&self.name[..self.name_n], ink)
+        } else if note.title.is_empty() {
             (b"New note", kit::keep(0x8020_2A38))
         } else {
             (note.title.get(), ink)
         };
-        kit::text(f, paper.x + 24, paper.y + 44, cx.fonts.title, tcol, title);
+        let tw = TITLE_LINE.w - 12;
+        kit::fitted(
+            f,
+            paper.x + 24,
+            paper.y + 44,
+            cx.fonts.title,
+            tcol,
+            title,
+            tw,
+        );
+        if naming == Some(Naming::Title) {
+            let x = paper.x + 24 + cx.fonts.title.width(title).min(tw);
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(x + 1, paper.y + 20, 2, 30),
+                color: kit::FOCUS,
+            });
+        }
+        // Its folder: a key over the paper (a tap names it, or moves the
+        // note to another).
+        kit::key(f, cx, FOLDER_KEY, kit::KeyState::Rest);
+        let (fw, fcol): (&[u8], Argb) = if naming == Some(Naming::Folder) {
+            (&self.name[..self.name_n], TEXT)
+        } else if note.folder.is_empty() {
+            (b"No folder", DIM)
+        } else {
+            (note.folder.get(), TEXT)
+        };
+        kit::fitted(
+            f,
+            FOLDER_KEY.x + 12,
+            FOLDER_KEY.y + 23,
+            cx.fonts.label,
+            fcol,
+            fw,
+            FOLDER_KEY.w - 24,
+        );
+        if naming == Some(Naming::Folder) {
+            kit::focus_ring(f, FOLDER_KEY);
+            let x = FOLDER_KEY.x + 12 + cx.fonts.label.width(fw).min(FOLDER_KEY.w - 24);
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(x + 1, FOLDER_KEY.y + 8, 2, 18),
+                color: kit::FOCUS,
+            });
+        }
         self.body(f, cx, note.id, note.colour);
         // The ink over the lines: the markers' layers first, the pens'
         // over them (a highlighter lies under the writing).
@@ -3912,6 +4019,13 @@ impl Program for Notes {
             None => {}
         }
         match self.view {
+            View::Home if self.folders => {
+                self.folders_page(f, cx);
+                let hits = self.folder_hits;
+                self.focus
+                    .ring(f, hits[..self.n_folder_hits].iter().map(|h| h.0));
+                return;
+            }
             View::Home => self.home(f, cx),
             View::Note(i) => {
                 self.note(f, cx, i);
@@ -3919,7 +4033,7 @@ impl Program for Notes {
                 self.focus.ring(f, t[..n].iter().copied());
             }
         }
-        if !self.typing {
+        if !self.typing && self.naming.is_none() {
             self.more.key(f, cx);
             if self.on_more && !self.more.is_open() {
                 kit::focus_ring(f, menu::MORE);
@@ -3938,6 +4052,32 @@ impl Program for Notes {
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if self.page.is_some() {
             return self.settings_event(e, cx);
+        }
+        if self.naming.is_some()
+            && let Some(r) = self.naming_event(e, cx)
+        {
+            return r;
+        }
+        if self.folders && self.view == View::Home {
+            return self.folders_event(e, cx);
+        }
+        // A note's title or folder named by a tap (the pen never writes
+        // there: the ink starts under the title).
+        if let (View::Note(_), false) = (self.view, self.menu) {
+            match e {
+                Event::PenDown { x, y } | Event::PenMove { x, y }
+                    if TITLE_LINE.contains_point(x, y) || FOLDER_KEY.contains_point(x, y) =>
+                {
+                    return Reply::Nothing;
+                }
+                Event::PenUp { x, y } if TITLE_LINE.contains_point(x, y) => {
+                    return self.start_naming(Naming::Title);
+                }
+                Event::PenUp { x, y } if FOLDER_KEY.contains_point(x, y) => {
+                    return self.start_naming(Naming::Folder);
+                }
+                _ => {}
+            }
         }
         if !self.typing {
             // The home screen's D-pad: up from the first card reaches the
@@ -3986,7 +4126,7 @@ impl Program for Notes {
             let walk = t[..n]
                 .iter()
                 .copied()
-                .filter(|&r| !(first && r == menu::MORE));
+                .filter(|&r| !(first && (r == menu::MORE || r == TITLE_LINE || r == FOLDER_KEY)));
             if self.focus.step(k, walk) {
                 return Reply::Redraw;
             }
@@ -4023,6 +4163,9 @@ impl Program for Notes {
     }
 
     fn keyboard(&self) -> Option<Field> {
+        if self.naming.is_some() {
+            return Some(Field::Name);
+        }
         match self.view {
             View::Home if self.searching => Some(Field::Line),
             View::Note(_) if self.typing => Some(Field::Sentence),
@@ -4031,6 +4174,9 @@ impl Program for Notes {
     }
 
     fn suggestions(&self) -> [&[u8]; 3] {
+        if matches!(self.naming, Some(Naming::Folder | Naming::Rename(_))) {
+            return self.folder_suggestions();
+        }
         if !self.typing {
             return [&[], &[], &[]];
         }
@@ -4229,6 +4375,11 @@ impl Notes {
             }
         }
         match (e, self.view) {
+            (Event::Key(Key::SoftLeft), View::Home) if !self.folder.is_empty() => {
+                self.folder = Text::EMPTY;
+                self.first_page();
+                Reply::Redraw
+            }
             (Event::Key(Key::SoftLeft), View::Home) => Reply::Close,
             (Event::Key(Key::SoftLeft), _) => {
                 if self.menu {
@@ -4695,6 +4846,10 @@ impl Notes {
         if !self.typing {
             add(menu::MORE);
         }
+        if !self.menu {
+            add(TITLE_LINE);
+            add(FOLDER_KEY);
+        }
         if self.menu {
             let k = match self.menu_row {
                 1 => 5,
@@ -4723,6 +4878,404 @@ impl Notes {
 }
 
 impl Notes {
+    /// The folders, by name, each with how many notes it holds (at most
+    /// [`FOLDERS`]).
+    fn folder_list(&self) -> ([Text<24>; FOLDERS], [u8; FOLDERS], usize) {
+        let mut names = [Text::EMPTY; FOLDERS];
+        let mut counts = [0u8; FOLDERS];
+        let mut n = 0;
+        for r in self.rows.iter().flatten() {
+            if r.folder.is_empty() {
+                continue;
+            }
+            if let Some(k) = names[..n].iter().position(|t| t.get() == r.folder.get()) {
+                counts[k] += 1;
+            } else if n < FOLDERS {
+                let key = |t: &Text<24>| {
+                    let mut k = [0u8; 24];
+                    for (o, c) in k.iter_mut().zip(t.get()) {
+                        *o = c.to_ascii_lowercase();
+                    }
+                    k
+                };
+                let at = names[..n]
+                    .iter()
+                    .position(|t| key(t) > key(&r.folder))
+                    .unwrap_or(n);
+                names.copy_within(at..n, at + 1);
+                counts.copy_within(at..n, at + 1);
+                names[at] = r.folder;
+                counts[at] = 1;
+                n += 1;
+            }
+        }
+        (names, counts, n)
+    }
+
+    /// The strip over the keyboard while a folder is named: the folders
+    /// that start with what is typed (any case), not the one typed.
+    fn folder_suggestions(&self) -> [&[u8]; 3] {
+        let typed = &self.name[..self.name_n];
+        let mut out: [&[u8]; 3] = [&[], &[], &[]];
+        let mut k = 0;
+        for r in self.rows.iter().flatten() {
+            let f = r.folder.get();
+            if k < 3
+                && !f.is_empty()
+                && f.len() >= typed.len()
+                && f[..typed.len()].eq_ignore_ascii_case(typed)
+                && f != typed
+                && !out[..k].contains(&f)
+            {
+                out[k] = f;
+                k += 1;
+            }
+        }
+        out
+    }
+
+    /// Naming begun: what is there now in the line, the keyboard up.
+    fn start_naming(&mut self, what: Naming) -> Reply {
+        let now: Text<64> = match what {
+            Naming::Title => self
+                .open_row()
+                .map_or(Text::EMPTY, |r| Text::of(r.title.get())),
+            Naming::Folder => self
+                .open_row()
+                .map_or(Text::EMPTY, |r| Text::of(r.folder.get())),
+            Naming::Rename(k) => Text::of(self.folder_list().0[k].get()),
+        };
+        self.name_n = now.get().len();
+        self.name[..self.name_n].copy_from_slice(now.get());
+        self.naming = Some(what);
+        self.typing = false;
+        self.folder_ask = None;
+        Reply::Redraw
+    }
+
+    fn open_row(&self) -> Option<Row> {
+        match self.view {
+            View::Note(i) => self.rows.get(usize::from(i)).copied().flatten(),
+            View::Home => None,
+        }
+    }
+
+    /// The keys while a name is typed: letters into it, Done (or Back, or
+    /// a tap elsewhere) keeps it, a suggested folder taken whole.
+    fn naming_event(&mut self, e: Event, cx: &Ctx) -> Option<Reply> {
+        match e {
+            Event::Char(c) if c != b'\n' && c != b'\r' => {
+                if self.name_n < self.name.len() {
+                    self.name[self.name_n] = c;
+                    self.name_n += 1;
+                }
+            }
+            Event::Char(_) | Event::Done | Event::Key(Key::SoftLeft | Key::Enter) => {
+                self.keep_name(cx);
+            }
+            Event::Delete => {
+                // A whole UTF-8 letter.
+                while self.name_n > 0 {
+                    self.name_n -= 1;
+                    if self.name[self.name_n] & 0xC0 != 0x80 {
+                        break;
+                    }
+                }
+            }
+            Event::Suggestion(k) => {
+                let s = self.folder_suggestions()[usize::from(k).min(2)];
+                if !s.is_empty() {
+                    let t = Text::<24>::of(s);
+                    self.name_n = t.get().len();
+                    self.name[..self.name_n].copy_from_slice(t.get());
+                    self.keep_name(cx);
+                }
+            }
+            Event::PenUp { .. } => {
+                // Kept, and the tap goes on to what it touched.
+                self.keep_name(cx);
+                return None;
+            }
+            Event::PenDown { .. } | Event::PenMove { .. } => return None,
+            _ => return Some(Reply::Nothing),
+        }
+        Some(Reply::Redraw)
+    }
+
+    /// The name typed kept: the note's title or folder (empty: none), or
+    /// every note of a folder renamed. A ninth folder is refused, said.
+    fn keep_name(&mut self, cx: &Ctx) {
+        let Some(what) = self.naming.take() else {
+            return;
+        };
+        let mut buf = [0u8; 64];
+        let typed = self.name[..self.name_n].trim_ascii();
+        let n = typed.len().min(if what == Naming::Title { 64 } else { 24 });
+        buf[..n].copy_from_slice(&typed[..n]);
+        let name = &buf[..n];
+        let (folders, _, nf) = self.folder_list();
+        let ids: ([u32; 24], usize) = match what {
+            Naming::Title | Naming::Folder => match self.open_id() {
+                Some(id) => {
+                    let mut a = [0u32; 24];
+                    a[0] = id;
+                    (a, 1)
+                }
+                None => return,
+            },
+            Naming::Rename(k) => {
+                let old = folders[k];
+                if name.is_empty() || name == old.get() {
+                    return;
+                }
+                let mut a = [0u32; 24];
+                let mut m = 0;
+                for r in self.rows.iter().flatten() {
+                    if r.folder.get() == old.get() {
+                        a[m] = r.id;
+                        m += 1;
+                    }
+                }
+                if self.folder.get() == old.get() {
+                    self.folder = Text::of(name);
+                }
+                (a, m)
+            }
+        };
+        if what == Naming::Folder
+            && !name.is_empty()
+            && nf == FOLDERS
+            && !folders.iter().any(|t| t.get() == name)
+        {
+            self.said = b"EIGHT FOLDERS AT MOST: USE ONE OF THEM";
+            return;
+        }
+        let Some(cell) = cx.pim else { return };
+        let Ok(mut g) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(store) = g.as_mut() else { return };
+        let t = if what == Naming::Title {
+            tag::TITLE
+        } else {
+            tag::CATEGORIES
+        };
+        for &id in &ids.0[..ids.1] {
+            if store.change(id, &[(t, name)]).is_err() {
+                self.said = b"NOT KEPT: THE STORE IS FULL";
+            }
+        }
+    }
+
+    /// The folders page: All notes, then each folder with its count, its
+    /// Rename and Delete keys (Delete asks once; its notes stay, out of
+    /// any folder). A folder is made by naming one on a note.
+    fn folders_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        let (names, counts, n) = self.folder_list();
+        let all = self.rows.iter().flatten().count();
+        kit::large_title(
+            f,
+            cx,
+            kit::BAND_TOP,
+            b"Folders",
+            kit::tagline(b"A note's folder key makes a new one"),
+            tint::NOTES,
+        );
+        self.n_folder_hits = 0;
+        let hit = |this: &mut Self, r: Rect, h: FolderHit| {
+            if this.n_folder_hits < this.folder_hits.len() {
+                this.folder_hits[this.n_folder_hits] = (r, h);
+                this.n_folder_hits += 1;
+            }
+        };
+        let count = |v: usize, out: &mut [u8; 12]| -> usize {
+            let mut k = 0;
+            if v >= 10 {
+                out[k] = b'0' + (v / 10 % 10) as u8;
+                k += 1;
+            }
+            out[k] = b'0' + (v % 10) as u8;
+            k += 1;
+            for &c in if v == 1 { &b" note"[..] } else { b" notes" } {
+                out[k] = c;
+                k += 1;
+            }
+            k
+        };
+        let mut c = [0u8; 12];
+        for row in 0..=n {
+            let y = FOLDER_ROW0 + row as u16 * FOLDER_STEP;
+            let r = Rect::new(MARGIN, y, WIDE, FOLDER_STEP - 4);
+            kit::panel(f, cx, r);
+            let selected = if row == 0 {
+                self.folder.is_empty()
+            } else {
+                self.folder.get() == names[row - 1].get()
+            };
+            let col = if selected { tint::NOTES } else { TEXT };
+            if row == 0 {
+                kit::text(f, r.x + 14, r.y + 28, cx.fonts.ui, col, b"All notes");
+                let k = count(all, &mut c);
+                kit::right(f, r.right() - 14, r.y + 28, cx.fonts.label, DIM, &c[..k]);
+                hit(self, r, FolderHit::All);
+                continue;
+            }
+            let k = row - 1;
+            let rename = Rect::new(r.right() - 196, r.y + 5, 92, 33);
+            let delete = Rect::new(r.right() - 98, r.y + 5, 90, 33);
+            if self.naming == Some(Naming::Rename(k)) {
+                let typed = &self.name[..self.name_n];
+                kit::fitted(
+                    f,
+                    r.x + 14,
+                    r.y + 29,
+                    cx.fonts.ui,
+                    TEXT,
+                    typed,
+                    rename.x - r.x - 24,
+                );
+                let x = r.x + 14 + cx.fonts.ui.width(typed).min(rename.x - r.x - 24);
+                f.push(rp_app::Cmd::Fill {
+                    r: Rect::new(x + 1, r.y + 12, 2, 24),
+                    color: kit::FOCUS,
+                });
+                kit::focus_ring(f, r);
+            } else {
+                kit::fitted(
+                    f,
+                    r.x + 14,
+                    r.y + 20,
+                    cx.fonts.ui,
+                    col,
+                    names[k].get(),
+                    rename.x - r.x - 24,
+                );
+                let m = count(usize::from(counts[k]), &mut c);
+                kit::text(f, r.x + 14, r.y + 37, cx.fonts.label, DIM, &c[..m]);
+            }
+            hit(
+                self,
+                Rect::new(r.x, r.y, rename.x - r.x - 4, r.h),
+                FolderHit::Open(k),
+            );
+            for (key, word, h) in [
+                (rename, &b"RENAME"[..], FolderHit::Rename(k)),
+                (
+                    delete,
+                    if self.folder_ask == Some(k) {
+                        &b"DELETE?"[..]
+                    } else {
+                        b"DELETE"
+                    },
+                    FolderHit::Delete(k),
+                ),
+            ] {
+                let danger = matches!(h, FolderHit::Delete(_)) && self.folder_ask == Some(k);
+                kit::key(
+                    f,
+                    cx,
+                    key,
+                    if danger {
+                        kit::KeyState::Down
+                    } else {
+                        kit::KeyState::Rest
+                    },
+                );
+                kit::centred(
+                    f,
+                    key,
+                    key.y + 21,
+                    cx.fonts.label,
+                    if danger { kit::LATE } else { TEXT },
+                    word,
+                );
+                hit(self, key, h);
+            }
+        }
+        if n == 0 {
+            let y = FOLDER_ROW0 + FOLDER_STEP + 24;
+            kit::text(
+                f,
+                MARGIN + 8,
+                y,
+                cx.fonts.ui,
+                DIM,
+                b"No folders yet: open a note",
+            );
+            kit::text(
+                f,
+                MARGIN + 8,
+                y + 24,
+                cx.fonts.ui,
+                DIM,
+                b"and tap its folder key to name one.",
+            );
+        }
+    }
+
+    /// The folders page's taps and keys: a row opens its folder on the
+    /// home, Rename types its name, Delete asks once; Back to the home.
+    fn folders_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let tap = match e {
+            Event::Key(Key::SoftLeft) => {
+                self.folders = false;
+                self.focus.clear();
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } => Some((x, y)),
+            Event::Key(Key::Enter) => self.focus.point(),
+            Event::Key(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) => {
+                let hits = self.folder_hits;
+                let moved = self
+                    .focus
+                    .step(k, hits[..self.n_folder_hits].iter().map(|h| h.0));
+                return if moved { Reply::Redraw } else { Reply::Nothing };
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        let Some(&(_, h)) = self.folder_hits[..self.n_folder_hits]
+            .iter()
+            .find(|(r, _)| r.contains_point(x, y))
+        else {
+            return Reply::Nothing;
+        };
+        let (names, _, _) = self.folder_list();
+        match h {
+            FolderHit::All | FolderHit::Open(_) => {
+                self.folder = match h {
+                    FolderHit::Open(k) => names[k],
+                    _ => Text::EMPTY,
+                };
+                self.folders = false;
+                self.focus.clear();
+                self.first_page();
+            }
+            FolderHit::Rename(k) => return self.start_naming(Naming::Rename(k)),
+            FolderHit::Delete(k) if self.folder_ask == Some(k) => {
+                self.folder_ask = None;
+                let old = names[k];
+                if let Some(cell) = cx.pim
+                    && let Ok(mut g) = cell.try_borrow_mut()
+                    && let Some(store) = g.as_mut()
+                {
+                    for r in self.rows.iter().flatten() {
+                        if r.folder.get() == old.get() {
+                            let _ = store.change(r.id, &[(tag::CATEGORIES, &[])]);
+                        }
+                    }
+                }
+                if self.folder.get() == old.get() {
+                    self.folder = Text::EMPTY;
+                }
+            }
+            FolderHit::Delete(k) => self.folder_ask = Some(k),
+        }
+        Reply::Redraw
+    }
+
     /// The three-dot menu's actions for the screen up (R412): a note's
     /// (what its Menu softkey's strip held); on the home screen a new note
     /// and Import (R403: the home had none, so "Notes > Import" found
@@ -4735,7 +5288,7 @@ impl Notes {
                 return [
                     menu::Action::new(b"New note", b"typed or written by pen"),
                     menu::Action::new(b"Import a file", b"from the card, as a new note"),
-                    none,
+                    menu::Action::new(b"Folders", b"open, rename or delete one"),
                     none,
                     none,
                     none,
@@ -4765,7 +5318,7 @@ impl Notes {
         if matches!(self.view, View::Note(_)) {
             7
         } else {
-            2
+            3
         }
     }
 
@@ -4774,6 +5327,12 @@ impl Notes {
     fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
         // The home's two (R403): a new note, or a new note that the
         // note's own Import (its action 4) then fills from the card.
+        if let (menu::Pick::Action(2), View::Home) = (p, self.view) {
+            self.folders = true;
+            self.folder_ask = None;
+            self.focus.clear();
+            return Reply::Redraw;
+        }
         if let (menu::Pick::Action(k), View::Home) = (p, self.view) {
             let Some(i) = self.new_note(cx) else {
                 self.said = b"NOT MADE: STORE BUSY OR FULL";
