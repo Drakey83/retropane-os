@@ -1402,14 +1402,21 @@ fn memory_and_programs_shows_the_ram_and_the_card_s_space() {
         &answer(7_948_206_080, 3_400_000_000, true, 40 << 20),
         &cx,
     );
-    assert!(s.card_ask().is_none(), "whole: asked no more");
+    assert_eq!(
+        s.card_ask().map(|a| a.what),
+        Some(&b"CARDPORTS"[..]),
+        "whole: no more space asked; the card's games next"
+    );
     let shown = shown_words(&mut s);
     assert!(shown.iter().any(|t| t == b"3.4 GB free"), "{shown:?}");
     assert!(
         shown.iter().any(|t| t == b"4.5 GB of 7.9 GB in use"),
         "{shown:?}"
     );
-    // no card: said so, the RAM still shown
+    // no card: said so, the RAM still shown (the games' answer in first,
+    // then the space asked again)
+    s.net_answer(true, b"", &cx);
+    s.asked = b"CARDSPACE";
     s.net_answer(true, &answer(0, 0, true, 40 << 20), &cx);
     assert!(shown_words(&mut s).iter().any(|t| t == b"No card in"));
     let mut b = [0u8; 12];
@@ -1676,4 +1683,64 @@ fn alarms_are_made_set_kept_and_taken_away() {
     tap_in(&mut s, Hit::AlarmDelete, &cx);
     assert_eq!(alarms(&cx).len(), rp_pim::alarm::MAX - 1);
     assert_eq!(s.alarm_open, None);
+}
+
+/// Windows Mobile's Remove Programs: the card's games (the folders in
+/// Ports) are asked for once the space is in, a tap asks SURE?, a second
+/// takes the game away a piece a question, and then the list and the
+/// space are counted again.
+#[test]
+fn a_game_on_the_card_is_asked_about_then_taken_away_a_piece_at_a_time() {
+    let cx = ctx();
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Memory & programs")
+        .unwrap() as u8;
+    tap_hit(&mut s, Hit::Applet(at));
+    assert_eq!(s.card_ask().map(|a| a.what), Some(&b"CARDSPACE"[..]));
+    let mut space = [0u8; 25];
+    space[16] = 1; // whole
+    s.net_answer(true, &space, &cx);
+    let a = s.card_ask().expect("the games asked for next");
+    assert_eq!(a.what, b"CARDPORTS");
+    s.net_answer(true, b"Half-Life\nDoom\n", &cx);
+    let words = shown_words(&mut s);
+    assert!(words.iter().any(|w| w == b"Half-Life"));
+    assert!(words.iter().any(|w| w == b"Doom"));
+    // The first tap only asks.
+    tap_hit(&mut s, Hit::Port(1));
+    assert!(s.card_ask().is_none());
+    assert!(shown_words(&mut s).iter().any(|w| w == b"SURE?"));
+    tap_hit(&mut s, Hit::Port(1));
+    let a = s.card_ask().expect("taken away");
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPORTDEL"[..], &b"0 Doom"[..]));
+    // More to go: asked again, the count said; a tap meanwhile does
+    // nothing.
+    s.net_answer(true, &[b'0', 16], &cx);
+    assert_eq!(s.card_ask().map(|a| a.what), Some(&b"CARDPORTDEL"[..]));
+    assert!(
+        shown_words(&mut s)
+            .iter()
+            .any(|w| w == b"Taking it away: 16 gone")
+    );
+    tap_hit(&mut s, Hit::Port(0));
+    assert_eq!(s.port_sure, None);
+    // Gone: the space, then the games, counted again.
+    s.net_answer(true, &[b'1', 3], &cx);
+    assert_eq!(s.card_ask().map(|a| a.what), Some(&b"CARDSPACE"[..]));
+    s.net_answer(true, &space, &cx);
+    assert_eq!(s.card_ask().map(|a| a.what), Some(&b"CARDPORTS"[..]));
+    s.net_answer(true, b"Half-Life\n", &cx);
+    let words = shown_words(&mut s);
+    assert!(!words.iter().any(|w| w == b"Doom"));
+    // A card with none says where games go.
+    s.net_answer(true, b"", &cx);
+    s.asked = b"CARDPORTS";
+    s.net_answer(true, b"", &cx);
+    assert!(
+        shown_words(&mut s)
+            .iter()
+            .any(|w| w == b"No games on the card")
+    );
 }

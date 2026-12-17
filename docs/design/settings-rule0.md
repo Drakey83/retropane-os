@@ -42,7 +42,7 @@ verify-yourself rule), a row each.
 | Memory: storage and program memory, running programs (Memory & programs: RAM and the card; the running programs are the switcher's, which shows and closes them) | System > Memory | built | apps/settings/src/lib.rs, shell/core/src/switcher.rs |
 | Battery level, charging, power timeouts | System > Power | built | apps/settings/src/lib.rs, shell/today/src/osbatt.rs |
 | Regional settings: language, units, date and time formats (ours: Screen & region's REGION row opens the region kept with the weather's place: the country sets units, date order and clock at once, each changeable; English is the one language, as the owner's X51v ROM) | System > Regional Settings | built | apps/settings/src/lib.rs, shell/core/src/weather_settings.rs |
-| Remove programs | System > Remove Programs | pending | apps/settings/src/lib.rs |
+| Remove programs (ours: Memory & programs lists the card's games, the folders in Ports; a tap asks SURE?, a second takes its whole folder away, deepest first, a few entries a question so the X51v and its music carry on, crash-safe at every step, then the space is counted again; the built-in apps are the OS itself and aren't listed) | System > Remove Programs | built | apps/settings/src/lib.rs, shell/player/src/cardfiles.rs, shell/today/src/image/player.rs |
 | Screen alignment, orientation, text size | System > Screen | built | apps/settings/src/lib.rs |
 | Beaming | Connections > Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses; the secure dongle's, later | apps/settings/src/lib.rs |
 | Bluetooth | Connections > Bluetooth | built | apps/wireless/src/lib.rs |

@@ -617,6 +617,29 @@ pub(super) fn card_asked_in(
             *info = None;
             Ok(0)
         }
+        // Settings' Remove programs: the games in Ports, a name a line.
+        (b"CARDPORTS", _) => {
+            rp_hal_x51v::cardsink::settle_sd();
+            rp_today::cardfiles::ports(&mut *c, start, out)
+        }
+        // "0 <name>": a piece of game <name>'s folder taken away; "1" once
+        // it is gone, "0" while there is more (Settings asks again), and
+        // the entries that went.
+        (b"CARDPORTDEL", Some(_)) => {
+            rp_hal_x51v::cardsink::settle_sd();
+            let (gone, went) = rp_today::cardfiles::port_drop(
+                &mut *c,
+                start,
+                rest,
+                rp_today::cardfiles::PORT_DROP_STEP,
+            )?;
+            // "1" or "0", then how many entries went (one byte: a step is
+            // at most PORT_DROP_STEP)
+            let o = out.get_mut(..2).ok_or("no room")?;
+            o[0] = b'0' + u8::from(gone);
+            o[1] = went.min(255) as u8;
+            Ok(2)
+        }
         (b"CARDPLSDROP", Some(k)) => {
             rp_hal_x51v::cardsink::settle_sd();
             rp_today::cardfiles::playlist_drop(&mut *c, start, k).map(|()| 0)

@@ -357,6 +357,8 @@ pub fn thumb_stem(n: usize) -> [u8; 5] {
 
 /// The card's pictures listed at most.
 const OWN_MAX: usize = 16;
+/// The card's games listed at most (Memory & programs).
+const PORTS_MAX: usize = 12;
 
 /// What a tap can hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -449,6 +451,9 @@ pub enum Hit {
     AlarmDelete,
     /// Clock & alarms: a new alarm.
     AlarmNew,
+    /// Memory & programs: game `n` on the card (a tap asks, a second
+    /// takes it away).
+    Port(u8),
     /// Owner: field `n` ([`OWNER_FIELDS`]) typed into.
     OwnerField(u8),
     /// Owner & lock: the PIN set or changed (the shell's pad, R784).
@@ -535,6 +540,18 @@ pub struct Settings {
     clock_hand: Option<(i32, u16)>,
     /// Clock & alarms: the alarm whose settings are open.
     alarm_open: Option<u8>,
+    /// The question out ([`NetAsk::what`]): which answer comes back.
+    asked: &'static [u8],
+    /// Memory & programs: the card's games (the folders in `Ports`),
+    /// whether they were read, the one asked about, the one being taken
+    /// away and its pieces gone, and why one wasn't.
+    ports: [Text<64>; PORTS_MAX],
+    ports_n: u8,
+    ports_read: bool,
+    port_sure: Option<u8>,
+    port_going: Option<u8>,
+    port_files: u32,
+    port_said: Option<&'static [u8]>,
     /// The image's answer to `CARDSPACE` (R783): the card's size and
     /// free bytes, whether that count is whole, the RAM free and in all.
     space: Option<(u64, u64, bool, u32, u32)>,
@@ -611,6 +628,14 @@ macro_rules! settings_start {
             owner_at: None,
             clock_hand: None,
             alarm_open: None,
+            asked: b"",
+            ports: [Text::EMPTY; PORTS_MAX],
+            ports_n: 0,
+            ports_read: false,
+            port_sure: None,
+            port_going: None,
+            port_files: 0,
+            port_said: None,
             space: None,
             typing: false,
             was_backdrop: $sys.backdrop,
@@ -2049,6 +2074,20 @@ impl Settings {
         self.list.close(f, cx, view, outer);
     }
 
+    /// Game `k`'s folder's next piece asked to go ("0 <name>").
+    fn ask_port_drop(&mut self, k: u8) {
+        let name = self.ports[usize::from(k)];
+        let mut arg = [0u8; 64];
+        arg[..2].copy_from_slice(b"0 ");
+        let nm = name.get();
+        let n = nm.len().min(62);
+        arg[2..2 + n].copy_from_slice(&nm[..n]);
+        self.ask = Some(NetAsk {
+            what: b"CARDPORTDEL",
+            arg: Text::of(&arg[..2 + n]),
+        });
+    }
+
     /// The hand-set time's hour, minute or day stepped (from the clock's
     /// at the first step; the hour and minute go round, the day doesn't
     /// stop).
@@ -2288,6 +2327,50 @@ impl Settings {
             kit::meter_row(f, cx, r0, b"SD card", note, value, used, all);
         }
         y += i32::from(kit::ROW) + 8 + 10;
+        // Remove programs (Windows Mobile 5's Remove Programs): the
+        // card's games, each one's folder taken away whole. The built-in
+        // apps are the OS itself and aren't listed.
+        head(f, self, &mut y, b"GAMES ON THE CARD");
+        let n = usize::from(self.ports_n);
+        let rows = n.max(1) as u16;
+        if let Some(c) = self.card_at(f, cx, y, rows) {
+            if n == 0
+                && let Some(r) = c.row(0)
+            {
+                let (t, note): (&[u8], &[u8]) = if !self.ports_read {
+                    (b"Asking the card", b"")
+                } else {
+                    (
+                        b"No games on the card",
+                        b"A game goes in Ports, a folder each",
+                    )
+                };
+                kit::row_words(f, cx, r, 0, t, note, b"", DIM);
+            }
+            for k in 0..n {
+                let Some(r) = c.row(k as u16) else { continue };
+                let mut nw = [0u8; 40];
+                let (note, value, vc): (&[u8], &[u8], Argb) = if self.port_going == Some(k as u8) {
+                    (pieces_words(self.port_files, &mut nw), b"...", DIM)
+                } else if self.port_sure == Some(k as u8) {
+                    (b"Tap again: it and all its files go", b"SURE?", kit::DONE)
+                } else if let Some(why) = self.port_said.filter(|_| k == 0) {
+                    (why, b"DELETE", DIM)
+                } else {
+                    (b"In Ports on the card", b"DELETE", DIM)
+                };
+                kit::row_words(f, cx, r, 0, self.ports[k].get(), note, value, vc);
+            }
+        }
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        for k in 0..n as u8 {
+            self.target(
+                Hit::Port(k),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
+        }
+        y += i32::from(rows) * i32::from(kit::ROW) + 8 + 10;
         self.list.fit((y - top) as u16, view.h);
         self.list.close(f, cx, view, outer);
     }
@@ -2903,6 +2986,20 @@ impl Settings {
                 };
                 Reply::Redraw
             }
+            Hit::Port(k) => {
+                if self.port_going.is_none() && k < self.ports_n {
+                    if self.port_sure == Some(k) {
+                        self.port_sure = None;
+                        self.port_said = None;
+                        self.port_going = Some(k);
+                        self.port_files = 0;
+                        self.ask_port_drop(k);
+                    } else {
+                        self.port_sure = Some(k);
+                    }
+                }
+                Reply::Redraw
+            }
             Hit::AlarmOn
             | Hit::AlarmStep(..)
             | Hit::AlarmDay(_)
@@ -3438,6 +3535,39 @@ impl Settings {
 /// 2026-12-06: "the text is almost clipping into the glass bars").
 const CAPTION: i32 = 22;
 
+/// A game being taken away's words: "Taking it away" then how many of
+/// its files and folders have gone.
+fn pieces_words(files: u32, out: &mut [u8; 40]) -> &[u8] {
+    if files == 0 {
+        return b"Taking it away";
+    }
+    let mut n = 0;
+    for &c in b"Taking it away: " {
+        out[n] = c;
+        n += 1;
+    }
+    let mut d = [0u8; 10];
+    let mut k = 0;
+    let mut v = files;
+    loop {
+        d[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for i in (0..k).rev() {
+        out[n] = d[i];
+        n += 1;
+    }
+    for &c in b" gone" {
+        out[n] = c;
+        n += 1;
+    }
+    &out[..n]
+}
+
 /// A stepper row's two keys, minus then plus, at its right (in the
 /// row's own coordinates: `y` from its top).
 fn stepper_keys(row: Rect) -> (Rect, Rect) {
@@ -3971,6 +4101,7 @@ impl Program for Settings {
     fn card_ask(&mut self) -> Option<NetAsk> {
         let a = self.ask.take()?;
         self.asking = true;
+        self.asked = a.what;
         Some(a)
     }
 
@@ -3982,6 +4113,41 @@ impl Program for Settings {
                     self.take_own(body);
                 } else {
                     self.own_read = true;
+                }
+            }
+            Page::Memory if self.asked == b"CARDPORTS" => {
+                self.ports_read = true;
+                self.ports_n = 0;
+                if ok {
+                    for name in body.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+                        if usize::from(self.ports_n) < PORTS_MAX {
+                            self.ports[usize::from(self.ports_n)] = Text::of(name);
+                            self.ports_n += 1;
+                        }
+                    }
+                }
+            }
+            Page::Memory if self.asked == b"CARDPORTDEL" => {
+                let Some(k) = self.port_going else {
+                    return Reply::Redraw;
+                };
+                let went = body.get(1).copied().map_or(0, u32::from);
+                self.port_files = self.port_files.saturating_add(went);
+                if ok && body.first() == Some(&b'0') {
+                    // more to take away: asked again
+                    self.ask_port_drop(k);
+                } else {
+                    if !ok {
+                        self.port_said = Some(b"Not all of it went: the card said no");
+                    }
+                    self.port_going = None;
+                    // the list and the card's space counted again
+                    self.ports_read = false;
+                    self.space = None;
+                    self.ask = Some(NetAsk {
+                        what: b"CARDSPACE",
+                        arg: Text::of(b"0"),
+                    });
                 }
             }
             Page::Memory => {
@@ -4005,6 +4171,12 @@ impl Program for Settings {
                     self.ask = Some(NetAsk {
                         what: b"CARDSPACE",
                         arg: Text::of(b"1"),
+                    });
+                } else if !self.ports_read {
+                    // then the card's games
+                    self.ask = Some(NetAsk {
+                        what: b"CARDPORTS",
+                        arg: Text::of(b"0"),
                     });
                 }
             }

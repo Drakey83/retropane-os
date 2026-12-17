@@ -814,6 +814,135 @@ pub fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp
     .gain
 }
 
+/// The folder the card's games are in (the owner's ports folder,
+/// 2026-11-15: `Ports\<game>` at the card's root).
+const PORTS: &str = "Ports";
+/// A game's folder name read or deleted at most (Settings' question's
+/// room: "0 " and the name in 64 bytes).
+pub const PORT_NAME_MAX: usize = 60;
+/// Entries a [`port_drop`] question takes away at most (each a sector or
+/// two written: a question stays well under a second, and the image's
+/// loop, the music among it, carries on between them).
+pub const PORT_DROP_STEP: usize = 16;
+
+/// Whether `name` can be a game's folder here: a plain name, never a
+/// path, never `.` or `..`.
+fn port_name_ok(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= PORT_NAME_MAX
+        && name != b"."
+        && name != b".."
+        && !name.iter().any(|&c| c == b'/' || c == b'\\' || c == 0)
+}
+
+/// Settings' Remove programs (Windows Mobile 5's Remove Programs): the
+/// games on the card, the folders in `Ports`, a name a line ("" when the
+/// card has no `Ports`).
+///
+/// # Errors
+/// The card not readable.
+#[optimize(size)]
+pub fn ports<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<usize, &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut n = 0;
+    let r = vol.list(PORTS, &mut |name, dir, _| {
+        if dir && port_name_ok(name) && n + name.len() < out.len() {
+            out[n..n + name.len()].copy_from_slice(name);
+            out[n + name.len()] = b'\n';
+            n += name.len() + 1;
+        }
+    });
+    match r {
+        Ok(()) => Ok(n),
+        Err(Error::NotFound) => Ok(0),
+        Err(_) => Err("the card not readable"),
+    }
+}
+
+/// Game `name`'s folder in `Ports` taken away, deepest first, at most
+/// `step` entries this call: whether the folder itself is gone (asked
+/// again until then), and how many entries went. Only ever inside
+/// `Ports/<name>`.
+///
+/// Windows Mobile's Remove Programs ran the CAB's uninstall list; a port
+/// here is its folder (nothing of it lives anywhere else), so its folder
+/// is the whole of it. rp-fat removes a file or an empty folder, each
+/// crash-safe; a cut between questions leaves fewer files, never a broken
+/// card, and the next question carries on.
+///
+/// # Errors
+/// A name that can't be a game's folder, the card not readable, or an
+/// entry that won't go.
+#[optimize(size)]
+pub fn port_drop<D: BlockDevice>(
+    card: D,
+    start: u32,
+    name: &[u8],
+    step: usize,
+) -> Result<(bool, usize), &'static str> {
+    if !port_name_ok(name) {
+        return Err("not a game's folder");
+    }
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let mut path = [0u8; 256];
+    let base = PORTS.len() + 1 + name.len();
+    path[..PORTS.len()].copy_from_slice(PORTS.as_bytes());
+    path[PORTS.len()] = b'/';
+    path[PORTS.len() + 1..base].copy_from_slice(name);
+    let mut len = base;
+    let mut done = 0;
+    while done < step {
+        let here = core::str::from_utf8(&path[..len]).map_err(|_| "a name that isn't text")?;
+        // The folder's first entry.
+        let mut first = [0u8; NAME_MAX];
+        let mut first_n = 0;
+        let mut first_dir = false;
+        let mut long = false;
+        match vol.list(here, &mut |e, dir, _| {
+            if first_n == 0 && !long && e != b"." && e != b".." {
+                if e.len() > NAME_MAX {
+                    long = true;
+                } else {
+                    first[..e.len()].copy_from_slice(e);
+                    first_n = e.len();
+                    first_dir = dir;
+                }
+            }
+        }) {
+            Ok(()) => {}
+            Err(Error::NotFound) if len == base => return Ok((true, done)),
+            Err(_) => return Err("the card not readable"),
+        }
+        if long {
+            return Err("a name too long to take away");
+        }
+        if first_n == 0 {
+            // Empty: the folder itself, then up a level.
+            vol.remove(here).map_err(|_| "not deleted")?;
+            done += 1;
+            if len == base {
+                return Ok((true, done));
+            }
+            len = path[..len].iter().rposition(|&c| c == b'/').unwrap_or(base);
+            continue;
+        }
+        if len + 1 + first_n > path.len() {
+            return Err("a folder too deep to take away");
+        }
+        path[len] = b'/';
+        path[len + 1..len + 1 + first_n].copy_from_slice(&first[..first_n]);
+        if first_dir {
+            len += 1 + first_n;
+            continue;
+        }
+        let file = core::str::from_utf8(&path[..len + 1 + first_n])
+            .map_err(|_| "a name that isn't text")?;
+        vol.remove(file).map_err(|_| "not deleted")?;
+        done += 1;
+    }
+    Ok((false, done))
+}
+
 /// R763: song `n` of the card's list deleted from the card (Windows Media
 /// Player's Delete from Library and Device; the user asked and confirmed).
 /// Only a song (a file of the player's kinds) is ever removed.
@@ -2731,6 +2860,104 @@ mod tests {
         }
         a
     };
+
+    /// A card with two games in Ports (one with folders inside folders)
+    /// and a file of the owner's beside them.
+    fn ports_card() -> (Card, u32) {
+        let (mut card, start) = fat_card();
+        {
+            let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+            let mut scratch = vec![0u8; 64 * 1024];
+            let mkdir = |vol: &mut AnyVolume<&mut Card>, p: &str, scratch: &mut [u8]| match vol {
+                AnyVolume::Fat(v) => v.mkdir(p, scratch),
+                AnyVolume::ExFat(_) => unreachable!("the test card is FAT"),
+            };
+            mkdir(&mut vol, "Ports", &mut scratch).unwrap();
+            mkdir(&mut vol, "Ports/Half-Life", &mut scratch).unwrap();
+            mkdir(&mut vol, "Ports/Half-Life/valve", &mut scratch).unwrap();
+            mkdir(&mut vol, "Ports/Half-Life/valve/maps", &mut scratch).unwrap();
+            for k in 0..20 {
+                let p = std::format!("Ports/Half-Life/valve/maps/c{k}a0.bsp");
+                vol.put(&p, &SONG[..1000 + k * 37], &mut scratch).unwrap();
+            }
+            vol.put("Ports/Half-Life/xash.cfg", b"fps_max 60", &mut scratch)
+                .unwrap();
+            mkdir(&mut vol, "Ports/Doom", &mut scratch).unwrap();
+            vol.put("Ports/Doom/DOOM1.WAD", &SONG, &mut scratch)
+                .unwrap();
+            vol.put("Ports/README.TXT", b"games go here", &mut scratch)
+                .unwrap();
+        }
+        (card, start)
+    }
+
+    #[test]
+    fn the_card_s_games_are_listed_and_one_is_taken_away_a_piece_at_a_time() {
+        let (mut card, start) = ports_card();
+        let mut out = [0u8; 256];
+        let n = ports(&mut card, start, &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "Half-Life\nDoom\n");
+        // 20 maps, a folder of them, valve, the config, the folder: in
+        // steps of PORT_DROP_STEP, each question carrying on.
+        let mut asks = 0;
+        let mut went = 0;
+        loop {
+            let (gone, n) = port_drop(&mut card, start, b"Half-Life", PORT_DROP_STEP).unwrap();
+            went += n;
+            asks += 1;
+            if gone {
+                break;
+            }
+            assert!(asks < 10, "it ends");
+        }
+        // 20 maps, maps, valve, the config, the folder.
+        assert_eq!((asks, went), (2, 24));
+        let n = ports(&mut card, start, &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "Doom\n");
+        // The other game and the owner's file untouched, the card sound.
+        {
+            let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+            let mut names = Vec::new();
+            vol.list("Ports", &mut |e, _, size| names.push((e.to_vec(), size)))
+                .unwrap();
+            assert!(names.iter().any(|(e, s)| e == b"README.TXT" && *s == 13));
+            let mut seen = vec![0u8; 16 * 1024 * 1024 / 512 / 8 + 64];
+            let mut scratch = vec![0u8; 4096];
+            let h = vol.check(&mut seen, &mut scratch).unwrap();
+            assert_eq!(
+                (h.cross_linked, h.bad_chains, h.size_mismatch, h.lost),
+                (0, 0, 0, 0),
+                "{h:?}"
+            );
+        }
+        // Asked again once gone: done, nothing else touched.
+        assert_eq!(port_drop(&mut card, start, b"Half-Life", 4), Ok((true, 0)));
+    }
+
+    #[test]
+    fn only_a_game_s_own_folder_can_be_taken_away() {
+        let (mut card, start) = ports_card();
+        for bad in [
+            &b""[..],
+            b".",
+            b"..",
+            b"../RPIC0A.PAK",
+            b"Doom/DOOM1.WAD",
+            b"a\\b",
+        ] {
+            assert_eq!(
+                port_drop(&mut card, start, bad, 64),
+                Err("not a game's folder"),
+                "{bad:?}"
+            );
+        }
+        let mut out = [0u8; 256];
+        let n = ports(&mut card, start, &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "Half-Life\nDoom\n");
+        // A card with no Ports: no games, no error.
+        let (mut plain, start) = fat_card();
+        assert_eq!(ports(&mut plain, start, &mut out), Ok(0));
+    }
 
     #[test]
     fn a_song_is_listed_opened_once_and_read_in_parts() {
