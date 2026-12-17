@@ -227,7 +227,10 @@ impl Reader {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            chs: [Channel { sample: 0, index: 0 }; 2],
+            chs: [Channel {
+                sample: 0,
+                index: 0,
+            }; 2],
             done: 0,
         }
     }
