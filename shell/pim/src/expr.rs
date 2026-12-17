@@ -149,7 +149,7 @@ const LN10: f64 = core::f64::consts::LN_10;
 
 /// sin of `x` radians: reduced to [-pi/4, pi/4] by quarter turns, then
 /// the Taylor series to x^15 (error under 1e-16 there).
-fn sin(x: f64) -> f64 {
+pub(crate) fn sin(x: f64) -> f64 {
     let q = round(x / (PI / 2.0));
     let r = x - q as f64 * (PI / 2.0);
     match q.rem_euclid(4) {

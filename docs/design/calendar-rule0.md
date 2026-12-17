@@ -246,7 +246,7 @@ be missing.
 | A week at a glance | Week view | built | apps/calendar/src/lib.rs |
 | A month at a glance, busy days marked | Month view | built | apps/calendar/src/lib.rs |
 | A year at a glance, a day opened from it (ours: twelve glass month tiles on one page, each with its busy days counted and its weeks as strips with the busy days lit, repeats and tasks due included, today ringed, the chosen day white; a day tapped opens in Day, a month's name in Month; reached from Month's name, the menu, and the Calendar button after Month; drawn as merged runs so it fits the frame, a very busy year's weeks as spans) | Year view | built | apps/calendar/src/lib.rs |
-| Lunar dates beside the days (the Chinese, Korean and Vietnamese calendars: the international rule) | Lunar view | pending |  |
+| Lunar dates beside the days (the Chinese, Korean and Vietnamese calendars: the international rule) (ours: Settings > Lunar dates; computed from Meeus' new moons and the sun's longitude on each calendar's own clock, no table, checked against the New Years 1900 to 2100, Tết's split years and the leap months; the agenda's day headers carry the date, Month marks each lunar month's first day and full moon; a month's astronomy worked once and kept) | Lunar view | built | shell/pim/src/lunar.rs, apps/calendar/src/lib.rs |
 | Back to today in one tap (ours: the Today softkey) | Go to Today | built | apps/calendar/src/lib.rs |
 | Go to any date, picked (ours: typed in the search's line the quick-add's way, "dec 25", "next fri", "3/15"; a Go key naming the day appears, Done or a tap opens it in Day) | Go to Date | built | apps/calendar/src/lib.rs |
 | A new appointment: subject, location, start and end, all day | New Appointment | built | apps/calendar/src/lib.rs |

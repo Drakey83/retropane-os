@@ -19,6 +19,7 @@ pub mod jpeg;
 pub mod jpeg_out;
 pub mod keep;
 pub mod left_out;
+pub mod lunar;
 pub mod net;
 pub mod phone;
 pub mod quick;

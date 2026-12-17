@@ -3187,3 +3187,56 @@ fn a_year_busy_every_other_day_fits_the_frame() {
         .count();
     assert!(lit >= 52, "{lit} spans");
 }
+
+/// Lunar dates (the international rule): off by default; chosen, the
+/// agenda's day headers carry them and Month marks each lunar month's
+/// first day and full moon; the calendars differ where their clocks do.
+#[test]
+fn lunar_dates_show_beside_the_days_in_the_calendar_chosen() {
+    let pim = store();
+    // Friday, February 9, 2024: the Chinese New Year is the 10th.
+    let feb9 = 19_762;
+    {
+        let mut g = pim.borrow_mut();
+        let at = (date::start_of(feb9 + 1) + 12 * 60).to_le_bytes();
+        g.as_mut()
+            .unwrap()
+            .put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, b"Dinner"), (tag::START, &at)],
+            )
+            .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = opened(feb9);
+    assert_eq!(c.lunar(feb9), None, "not shown by default");
+    c.prefs[P_LUNAR] = 1;
+    let ny = c.lunar(feb9 + 1).unwrap();
+    assert_eq!((ny.year, ny.month, ny.day, ny.leap), (2024, 1, 1, false));
+    assert_eq!(
+        Calendar::lunar_words(c.lunar(feb9).unwrap()).get(),
+        b"12/30"
+    );
+    c.show(View::Agenda);
+    let t = all_texts(&mut c, &cx);
+    assert!(
+        t.iter().any(|w| w.ends_with(b"\x80 1/1")),
+        "the New Year's header: {:?}",
+        t.iter()
+            .map(|w| std::string::String::from_utf8_lossy(w))
+            .collect::<std::vec::Vec<_>>()
+    );
+    c.show(View::Month);
+    let t = all_texts(&mut c, &cx);
+    assert!(t.iter().any(|w| w == b"1/1"), "the first day marked");
+    assert!(t.iter().any(|w| w == b"1/15"), "the full moon marked");
+    // A leap month's words; and Hanoi's clock, a month apart in 1985.
+    c.lunar_months = [None; 3];
+    let leap = c.lunar(19_438).unwrap(); // March 22, 2023: leap 2nd month
+    assert_eq!(Calendar::lunar_words(leap).get(), b"L2/1");
+    let jan21_1985 = 5_499;
+    assert_ne!(c.lunar(jan21_1985).map(|l| l.month), Some(1));
+    c.prefs[P_LUNAR] = 3;
+    assert_eq!(c.lunar(jan21_1985).map(|l| (l.month, l.day)), Some((1, 1)));
+}

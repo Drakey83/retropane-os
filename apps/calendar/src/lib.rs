@@ -635,6 +635,9 @@ pub struct Calendar {
     /// were read for (the year, the store's changes, the filter's).
     busy: [u8; 46],
     busy_key: Option<(i32, u32, u32)>,
+    /// The lunar months last worked out, and their calendar's setting
+    /// (the astronomy once a month, not once a day).
+    lunar_months: [Option<(u8, rp_pim::lunar::Month)>; 3],
 }
 
 /// The year view's months: three across, four down, a gap between.
@@ -854,7 +857,7 @@ fn mix_rect(a: Rect, b: Rect, p: i32) -> Rect {
 /// The views along the foot, and their words.
 /// Calendar's settings (R412's one page; R411's ring and sound are the
 /// default for a new appointment's alert).
-const SETTINGS: [Setting; 8] = [
+const SETTINGS: [Setting; 9] = [
     Setting {
         section: b"NEW APPOINTMENTS",
         word: b"Alert",
@@ -914,16 +917,25 @@ const SETTINGS: [Setting; 8] = [
         options: &[b"Seven days", b"Five days"],
         tone: false,
     },
+    // The international rule: lunar dates beside the days (rp_pim::lunar,
+    // computed on each calendar's own clock).
+    Setting {
+        section: b"VIEWS",
+        word: b"Lunar dates",
+        options: &[b"Not shown", b"Chinese", b"Korean", b"Vietnamese"],
+        tone: false,
+    },
 ];
 /// At the start (as quick add always did), one chime, the glass tone;
 /// opens on Today, weeks as the region's, no half hours, no numbers.
-const PREFS: [u8; SETTINGS.len()] = [0, 0, 0, 0, 0, 0, 0, 0];
+const PREFS: [u8; SETTINGS.len()] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// [`SETTINGS`]' places.
 const P_OPENS: usize = 3;
 const P_WEEK: usize = 4;
 const P_HALF: usize = 5;
 const P_NUMBERS: usize = 6;
 const P_FIVE: usize = 7;
+const P_LUNAR: usize = 8;
 
 /// The ISO 8601 week number of `day`'s week (its Thursday's year counts):
 /// Outlook's, and Europe's printed calendars'.
@@ -1148,6 +1160,7 @@ macro_rules! calendar_start {
             only_gen: 0,
             busy: [0; 46],
             busy_key: None,
+            lunar_months: [None; 3],
         })
     };
 }
@@ -3055,6 +3068,40 @@ impl Calendar {
         Reply::Redraw
     }
 
+    /// Day `day`'s lunar date in the calendar Settings chose, if any:
+    /// from the months kept, else worked out and kept (the oldest let go).
+    fn lunar(&mut self, day: i32) -> Option<rp_pim::lunar::Lunar> {
+        use rp_pim::lunar::{Calendar as Lc, month_of};
+        let which = self.prefs[P_LUNAR];
+        let cal = match which {
+            1 => Lc::Chinese,
+            2 => Lc::Korean,
+            3 => Lc::Vietnamese,
+            _ => return None,
+        };
+        for (w, m) in self.lunar_months.iter().flatten() {
+            if *w == which
+                && let Some(l) = m.date(day)
+            {
+                return Some(l);
+            }
+        }
+        let m = month_of(day, cal);
+        self.lunar_months.copy_within(0..2, 1);
+        self.lunar_months[0] = Some((which, m));
+        m.date(day)
+    }
+
+    /// A lunar date's words: "3/15", a leap month's "L3/15".
+    fn lunar_words(l: rp_pim::lunar::Lunar) -> Buf<8> {
+        let mut b = Buf::<8>::new();
+        if l.leap {
+            b.s(b"L");
+        }
+        b.num(u32::from(l.month)).s(b"/").num(u32::from(l.day));
+        b
+    }
+
     fn toggle_hidden(&mut self, cx: &Ctx, id: u32) {
         let Some(cell) = cx.pim else { return };
         let Ok(mut guard) = cell.try_borrow_mut() else {
@@ -4221,6 +4268,9 @@ impl Calendar {
                         .s(b" ")
                         .date(day, cx.us);
                 }
+                if let Some(lu) = self.lunar(day) {
+                    l.s(b" \x80 ").s(Self::lunar_words(lu).get());
+                }
                 let c = if day == cx.now.day {
                     tint::CALENDAR
                 } else {
@@ -4561,6 +4611,19 @@ impl Calendar {
                 let col = if inside { TEXT } else { kit::alpha(DIM, 0x70) };
                 kit::text(f, x + 8, cy + 19, cx.fonts.ui, col, b.get());
                 self.day_bars(f, day, x, cy, 255);
+                // A lunar month's first day and its full moon (the 15th)
+                // marked in the cell's corner: a few a month, not one a
+                // day, so the grid stays in the frame's room.
+                // (The first column's corner is the week number's when
+                // it is shown.)
+                if !(c == 0 && self.prefs[P_NUMBERS] == 1)
+                    && let Some(lu) = self.lunar(day)
+                    && (lu.day == 1 || lu.day == 15)
+                {
+                    let w = Self::lunar_words(lu);
+                    let c = if lu.day == 1 { tint::CALENDAR } else { DIM };
+                    kit::right(f, x + 58, cy + 15, cx.fonts.label, c, w.get());
+                }
                 // The row's week number in its first cell's corner (its
                 // Monday's ISO week, whichever day the row starts on).
                 if c == 0 && self.prefs[P_NUMBERS] == 1 {
