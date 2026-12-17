@@ -1,7 +1,7 @@
 //! The Classic desktop (docs/design/classic-desktop.md, the owner's votes
 //! C1-C10 of 2026-12-04, "Take all"; os-build.md O3-3): Windows Mobile 5's
-//! home modernised at stylus scale. The still weather widget (W1, or W2
-//! or none) over free glossy icons (D1: 48 px in four columns, label
+//! home modernised at stylus scale. The still weather widget (W1, W2, W3's
+//! gadget column or none) over free glossy icons (D1: 48 px in four columns, label
 //! pills), one tap opens (D2), hold for an icon's menu, hold and drag to
 //! move with the others making room (D3, C9 A), the desktop's own menu
 //! (D4), WM5's Start menu with a find line (S1), blue glass bars in the
@@ -239,11 +239,101 @@ const BLACK: [(u16, Argb); 4] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Widget {
     /// W1: place and date, now, high and low, five days.
-    Large,
+    Large = 0,
     /// W2: one glass line.
-    Small,
+    Small = 1,
     /// W4: none.
-    Off,
+    Off = 2,
+    /// W3: gadgets in a column at the right (Vista's Sidebar): the
+    /// weather, the next appointment, the tasks due and whose device it
+    /// is (Windows Mobile 5's Today items), the icons in three columns.
+    /// Kept as 3 (after Off: a desktop kept before it reads the same).
+    Gadgets = 3,
+}
+
+/// The gadget column's width at the right (W3): a quarter of the screen,
+/// so the icons keep their 120 px cells in three columns.
+const GADGETS_W: u16 = W / 4;
+
+/// What W3's gadgets show, read from the organizer at a draw (and on each
+/// minute, compared, so the desktop draws only when one has changed).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Glance {
+    /// The store read (false while the card is still being read).
+    ready: bool,
+    /// The next appointment still to come today: its key (0 all day,
+    /// else its minute plus one) and title.
+    next: Option<(u16, [u8; 40], u8)>,
+    /// Tasks due today or before, how many of them late, the first title.
+    due: u8,
+    late: u8,
+    first: ([u8; 40], u8),
+    /// The owner's name (Settings > Owner).
+    owner: ([u8; 40], u8),
+}
+
+impl Glance {
+    const NONE: Self = Self {
+        ready: false,
+        next: None,
+        due: 0,
+        late: 0,
+        first: ([0; 40], 0),
+        owner: ([0; 40], 0),
+    };
+
+    /// `s` cut to 40 bytes, kept.
+    fn keep(s: &[u8]) -> ([u8; 40], u8) {
+        let mut b = [0u8; 40];
+        let n = s.len().min(40);
+        b[..n].copy_from_slice(&s[..n]);
+        (b, n as u8)
+    }
+
+    /// Today's from the organizer: the next appointment (private ones by
+    /// their kind, as everywhere outside their app), the tasks due, the
+    /// owner's name.
+    fn read(cx: &Ctx) -> Self {
+        let mut g = Self::NONE;
+        let mut owner = [0u8; 41];
+        if rp_app::menu::load(cx, b"Owner", &mut owner) {
+            let n = owner.iter().position(|&c| c < b' ').unwrap_or(40);
+            g.owner = Self::keep(&owner[..n]);
+        }
+        let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
+            return g;
+        };
+        let Some(s) = guard.as_ref().filter(|s| s.loaded()) else {
+            return g;
+        };
+        g.ready = true;
+        let now = cx.now.minute;
+        let mut best: Option<(u16, [u8; 40], u8)> = None;
+        rp_pim::agenda::each(s, cx.now.day, now, cx.utc_offset, |o| {
+            if o.off != 0 || o.ended(now) {
+                return;
+            }
+            // An all-day one counts only while nothing timed is left.
+            let key = o.at.map_or(0, |a| a + 1);
+            let better = match best {
+                None => true,
+                Some((k, ..)) => (k == 0 && key > 0) || (key > 0 && key < k),
+            };
+            if better {
+                let (b, n) = Self::keep(o.title);
+                best = Some((key, b, n));
+            }
+        });
+        g.next = best;
+        rp_pim::agenda::due(s, cx.now.day, |_, title, late| {
+            if g.due == 0 {
+                g.first = Self::keep(title);
+            }
+            g.due = g.due.saturating_add(1);
+            g.late = g.late.saturating_add(u8::from(late));
+        });
+        g
+    }
 }
 
 /// How the icons are kept in order ("Arrange icons by").
@@ -264,6 +354,8 @@ pub enum Arrange {
 enum HomeHit {
     Wall,
     Widget,
+    /// One of W3's gadgets: the place it opens.
+    Gadget(Place),
     /// The "now playing" line's key (0 Back, 1 Play or Pause, 2 Next) or
     /// the line itself (3).
     Now(u8),
@@ -448,6 +540,8 @@ pub struct Classic {
     edge: Option<(i32, u32)>,
     small: bool,
     widget: Widget,
+    /// What W3's gadgets showed at the last draw.
+    glance: Glance,
     arrange: Arrange,
     auto: bool,
     /// Times each item was opened (Most used), on the device only.
@@ -614,6 +708,7 @@ impl Classic {
             edge: None,
             small: false,
             widget: Widget::Large,
+            glance: Glance::NONE,
             arrange: Arrange::Placed,
             auto: false,
             uses: [0; N_ITEMS],
@@ -933,18 +1028,22 @@ impl Classic {
     }
 
     fn cols(&self) -> u16 {
-        if self.small { 5 } else { 4 }
+        let side = u16::from(self.gadgets_rect().is_some());
+        if self.small { 5 - side } else { 4 - side }
     }
 
     fn cell_wh(&self) -> (u16, u16) {
         if self.small {
-            return (W / 5, 72);
+            return (self.icons_w() / self.cols(), 72);
         }
         // Rows of 94, or as little as 80 where that keeps every icon on the
         // page (the owner's rule, 2026-12-15: nothing off the bottom).
-        let rows = u16::from(self.n).div_ceil(4).max(1);
+        let rows = u16::from(self.n).div_ceil(self.cols()).max(1);
         let fit = (VIEW.h - self.icons_top() - 8) / rows;
-        (W / 4, if fit >= 80 { fit.min(94) } else { 94 })
+        (
+            self.icons_w() / self.cols(),
+            if fit >= 80 { fit.min(94) } else { 94 },
+        )
     }
 
     /// The widget's rectangle in content rows (from the home's top).
@@ -955,15 +1054,27 @@ impl Classic {
         match self.widget {
             Widget::Large => Some(Rect::new(12, 10, 456, 200)),
             Widget::Small => Some(Rect::new(12, 10, 456, 72)),
-            Widget::Off => None,
+            Widget::Off | Widget::Gadgets => None,
         }
+    }
+
+    /// W3's column, in content rows, while it is on the main page.
+    fn gadgets_rect(&self) -> Option<Rect> {
+        (self.widget == Widget::Gadgets && self.on_main())
+            .then(|| Rect::new(W - GADGETS_W, 10, GADGETS_W - 12, 4 * 104 - 8))
+    }
+
+    /// The icons' width: the screen's, less W3's column beside them.
+    fn icons_w(&self) -> u16 {
+        W - self.gadgets_rect().map_or(0, |_| GADGETS_W)
     }
 
     /// The "now playing" line's rectangle in content rows, under the
     /// weather widget, while it is on the desktop.
     fn now_rect(&self) -> Option<Rect> {
         let top = self.widget_rect().map_or(10, |r| r.y + r.h + 8);
-        (self.now.shown() && self.on_main()).then(|| Rect::new(12, top, 456, music::LINE_H))
+        (self.now.shown() && self.on_main())
+            .then(|| Rect::new(12, top, self.icons_w() - 24, music::LINE_H))
     }
 
     /// The icons' top in content rows.
@@ -997,7 +1108,8 @@ impl Classic {
 
     fn content_h(&self) -> u16 {
         let (_, h) = self.cell_wh();
-        self.icons_top() + u16::from(self.n).div_ceil(self.cols()) * h + 8
+        let icons = self.icons_top() + u16::from(self.n).div_ceil(self.cols()) * h + 8;
+        icons.max(self.gadgets_rect().map_or(0, |g| g.y + g.h + 8))
     }
 
     /// The place in the order a point on screen falls on (a drop).
@@ -1157,8 +1269,10 @@ impl Classic {
                 return Some(s as u8);
             }
         }
-        (self.missing & 1 << 3 == 0 && self.wx_pic.is_none() && self.widget != Widget::Off)
-            .then_some(3)
+        (self.missing & 1 << 3 == 0
+            && self.wx_pic.is_none()
+            && matches!(self.widget, Widget::Large | Widget::Small))
+        .then_some(3)
     }
 
     /// The pictures no longer wanted given back to the store.
@@ -1419,7 +1533,140 @@ impl Classic {
                     kit::text(f, r.x + 170, ty, cx.fonts.label, DIM, &hl[..n]);
                 }
             }
-            Widget::Off => {}
+            Widget::Off | Widget::Gadgets => {}
+        }
+    }
+
+    /// W3's column at content `top`: four glass gadgets, each opening its
+    /// app (the weather, the next appointment, the tasks due, whose
+    /// device it is), each cut where the screen's top cuts it (R540).
+    fn gadgets_draw(&mut self, f: &mut Frame, cx: &Ctx, top: i32) {
+        let Some(c) = self.gadgets_rect() else { return };
+        let g = Glance::read(cx);
+        self.glance = g;
+        let hit_of = [
+            HomeHit::Gadget(Place::Weather),
+            HomeHit::Gadget(Place::App(0)),
+            HomeHit::Gadget(Place::App(2)),
+            HomeHit::Gadget(Place::App(5)),
+        ];
+        let w = c.w;
+        for (k, hit) in hit_of.into_iter().enumerate() {
+            let y = top + i32::from(c.y) + k as i32 * 104;
+            let Some(r) = kit::panel_at(f, cx, c.x, y, w, 96) else {
+                continue;
+            };
+            self.hits.add(r.intersect(&VIEW), hit);
+            let at = |d: i32| u16::try_from(y + d).ok();
+            let x = c.x + 10;
+            let label: &[u8] = [&b"WEATHER"[..], b"NEXT", b"TASKS", b"OWNER"][k];
+            if let Some(ty) = at(20) {
+                kit::text(f, x, ty, cx.fonts.label, DIM, label);
+            }
+            let inner = w - 20;
+            match k {
+                0 => {
+                    let wx = &self.wx;
+                    if !wx.known {
+                        if let Some(ty) = at(52) {
+                            kit::fitted(f, x, ty, cx.fonts.ui, TEXT, b"No forecast", inner);
+                        }
+                        continue;
+                    }
+                    let mut b = [0u8; 12];
+                    let mut o = rp_app::Bytes::new(&mut b);
+                    let _ = core::fmt::Write::write_fmt(&mut o, format_args!("{}", wx.temp));
+                    let mut n = o.len();
+                    b[n] = DEG;
+                    n += 1;
+                    if let Some(ty) = at(60) {
+                        f.text(x, ty, cx.fonts.title, TEXT, &b[..n]);
+                    }
+                    if let Some(ty) = at(84) {
+                        kit::fitted(f, x, ty, cx.fonts.label, DIM, wx.sky.get(), inner);
+                    }
+                }
+                1 => match (g.ready, g.next) {
+                    (false, _) => {
+                        if let Some(ty) = at(52) {
+                            kit::fitted(f, x, ty, cx.fonts.ui, DIM, b"Loading", inner);
+                        }
+                    }
+                    (true, None) => {
+                        if let Some(ty) = at(52) {
+                            kit::fitted(f, x, ty, cx.fonts.ui, DIM, b"Nothing more", inner);
+                        }
+                        if let Some(ty) = at(74) {
+                            kit::fitted(f, x, ty, cx.fonts.ui, DIM, b"today", inner);
+                        }
+                    }
+                    (true, Some((key, t, n))) => {
+                        let when: Text<12> = match key {
+                            0 => Text::of(b"All day"),
+                            m => Text::of(rp_app::clock::time(m - 1, cx.clock12).get()),
+                        };
+                        if let Some(ty) = at(48) {
+                            kit::fitted(f, x, ty, cx.fonts.ui, TEXT, when.get(), inner);
+                        }
+                        // The title on two lines at most.
+                        let mut row = 0;
+                        kit::wrap(cx.fonts.label, &t[..usize::from(n)], inner, &mut |piece| {
+                            if row < 2
+                                && let Some(ty) = at(70 + row * 20)
+                            {
+                                kit::text(f, x, ty, cx.fonts.label, TEXT, piece);
+                            }
+                            row += 1;
+                        });
+                    }
+                },
+                2 => {
+                    let mut b = [0u8; 16];
+                    let mut o = rp_app::Bytes::new(&mut b);
+                    let _ = if g.due == 0 {
+                        core::fmt::Write::write_str(&mut o, "None due")
+                    } else {
+                        core::fmt::Write::write_fmt(&mut o, format_args!("{} due", g.due))
+                    };
+                    let n = o.len();
+                    if let Some(ty) = at(50) {
+                        kit::fitted(f, x, ty, cx.fonts.ui, TEXT, &b[..n], inner);
+                    }
+                    if g.late > 0 {
+                        let mut l = [0u8; 16];
+                        let mut o = rp_app::Bytes::new(&mut l);
+                        let _ =
+                            core::fmt::Write::write_fmt(&mut o, format_args!("{} late", g.late));
+                        let n = o.len();
+                        if let Some(ty) = at(70) {
+                            kit::fitted(f, x, ty, cx.fonts.label, kit::LATE, &l[..n], inner);
+                        }
+                    }
+                    if g.due > 0
+                        && let Some(ty) = at(88)
+                    {
+                        let (t, n) = &g.first;
+                        kit::fitted(f, x, ty, cx.fonts.label, DIM, &t[..usize::from(*n)], inner);
+                    }
+                }
+                _ => {
+                    let (t, n) = &g.owner;
+                    let (shown, col): (&[u8], _) = if *n > 0 {
+                        (&t[..usize::from(*n)], TEXT)
+                    } else {
+                        (b"Set in Settings", DIM)
+                    };
+                    let mut row = 0;
+                    kit::wrap(cx.fonts.ui, shown, inner, &mut |piece| {
+                        if row < 2
+                            && let Some(ty) = at(50 + row * 24)
+                        {
+                            kit::text(f, x, ty, cx.fonts.ui, col, piece);
+                        }
+                        row += 1;
+                    });
+                }
+            }
         }
     }
 
@@ -1567,6 +1814,7 @@ impl Classic {
             Menu::Desk(Some(Sub::Widget)) => &[
                 M::Wid(Widget::Large),
                 M::Wid(Widget::Small),
+                M::Wid(Widget::Gadgets),
                 M::Wid(Widget::Off),
             ],
             Menu::Props => &[M::Restore, M::Close],
@@ -1621,6 +1869,7 @@ impl Classic {
                 match w {
                     Widget::Large => b"Large",
                     Widget::Small => b"Small",
+                    Widget::Gadgets => b"Gadgets",
                     Widget::Off => b"Off",
                 },
                 false,
@@ -1876,7 +2125,12 @@ impl Classic {
             }
             M::WidgetSize => {
                 self.menu = Menu::Desk(Some(Sub::Widget));
-                self.row = self.widget as u8;
+                self.row = match self.widget {
+                    Widget::Large => 0,
+                    Widget::Small => 1,
+                    Widget::Gadgets => 2,
+                    Widget::Off => 3,
+                };
                 Reply::Redraw
             }
             M::AutoArrange => {
@@ -1941,6 +2195,7 @@ impl Classic {
     fn tap(&mut self, h: HomeHit) -> Reply {
         match h {
             HomeHit::Widget => Reply::Open(Place::Weather),
+            HomeHit::Gadget(p) => Reply::Open(p),
             // the line opens the Music page; its keys are the player's
             HomeHit::Now(3) => Reply::Open(Place::Ring(2)),
             HomeHit::Now(k) => {
@@ -2086,8 +2341,8 @@ impl Classic {
     /// The home's targets on its own layout, unscrolled (the D-pad's): the
     /// weather, the music line and every icon (one slot short until R810: a
     /// desktop with all its icons and a song playing panicked at an arrow).
-    fn home_nav(&self) -> ([(Rect, HomeHit); N_ITEMS + 2], usize) {
-        let mut out = [(Rect::new(0, 0, 0, 0), HomeHit::Wall); N_ITEMS + 2];
+    fn home_nav(&self) -> ([(Rect, HomeHit); N_ITEMS + 6], usize) {
+        let mut out = [(Rect::new(0, 0, 0, 0), HomeHit::Wall); N_ITEMS + 6];
         let mut n = 0;
         let at = |r: Rect| Rect::new(r.x, r.y + VIEW.y, r.w, r.h);
         if let Some(w) = self.widget_rect() {
@@ -2103,12 +2358,21 @@ impl Classic {
             out[n] = (at(self.cell(u16::from(k))), HomeHit::Icon(k));
             n += 1;
         }
+        if let Some(c) = self.gadgets_rect() {
+            let places = [Place::Weather, Place::App(0), Place::App(2), Place::App(5)];
+            for (k, p) in places.into_iter().enumerate() {
+                let r = Rect::new(c.x, c.y + k as u16 * 104, c.w, 96);
+                out[n] = (at(r), HomeHit::Gadget(p));
+                n += 1;
+            }
+        }
         (out, n)
     }
 
     /// The shown page: the main one's widget and music line, the icons.
     fn page_draw(&mut self, f: &mut Frame, cx: &Ctx, top: i32) {
         self.widget_draw(f, cx, top);
+        self.gadgets_draw(f, cx, top);
         if let Some(r) = self.now_rect() {
             for (h, k) in self.now.draw(f, cx, r, top + i32::from(r.y)) {
                 if h.w > 0 {
@@ -2553,8 +2817,20 @@ impl Home for Classic {
         }
         match e {
             Event::Tick => {
+                // W3's gadgets drawn again only when what they show has
+                // changed (the minute passing an appointment, a task
+                // ticked elsewhere): nothing drawn at rest otherwise.
+                let glance = self.gadgets_rect().is_some() && Glance::read(cx) != self.glance;
                 // the line's record and meters, beside any scroll's motion
                 let moving = self.now_rect().is_some() && self.now.tick();
+                if glance && !moving {
+                    let r = self.home_event(e, cx);
+                    return if matches!(r, Reply::Nothing) {
+                        Reply::Redraw
+                    } else {
+                        r
+                    };
+                }
                 match self.home_event(e, cx) {
                     Reply::Nothing | Reply::Redraw if moving => Reply::Animate,
                     r => r,
@@ -3073,6 +3349,7 @@ impl Home for Classic {
         self.widget = match flags >> 1 & 3 {
             1 => Widget::Small,
             2 => Widget::Off,
+            3 => Widget::Gadgets,
             _ => Widget::Large,
         };
         self.arrange = match flags >> 3 & 3 {

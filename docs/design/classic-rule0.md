@@ -25,9 +25,9 @@ generally documented; to be checked against the X51v's ROM help pages in
 | WM feature or information | WM's | Status | Code |
 |---|---|---|---|
 | The date and time | Today's title bar and Date item | built | apps/classic/src/lib.rs |
-| The owner's information | Today's Owner Info item | pending | apps/classic/src/lib.rs |
-| The next appointment | Today's Calendar item | pending | apps/classic/src/lib.rs |
-| Tasks due | Today's Tasks item | pending | apps/classic/src/lib.rs |
+| The owner's information (W3's OWNER gadget, the name from Settings > Owner; a tap opens Settings) | Today's Owner Info item | built | apps/classic/src/lib.rs |
+| The next appointment (W3's NEXT gadget: the next one still to come today, its time and title, a private one by its kind; a tap opens Calendar) | Today's Calendar item | built | apps/classic/src/lib.rs |
+| Tasks due (W3's TASKS gadget: how many due, how many late, the first; a tap opens Tasks) | Today's Tasks item | built | apps/classic/src/lib.rs |
 | Unread messages | Today's Messaging item | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs his yes) | apps/classic/src/lib.rs |
 | Six recent programs | Start menu's recent row | built | apps/classic/src/lib.rs |
 | Every program by its folder | Start > Programs | built | apps/classic/src/lib.rs |

@@ -421,6 +421,8 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
         key(&mut d, Key::Down);
     }
     key(&mut d, Key::Enter);
+    // (Large, Small, Gadgets, Off)
+    key(&mut d, Key::Down);
     key(&mut d, Key::Down);
     key(&mut d, Key::Down);
     key(&mut d, Key::Enter);
@@ -1272,4 +1274,128 @@ fn a_turn_draws_both_pages_in_one_frame() {
             .count();
         assert_eq!(n, 2, "on both pages");
     }
+}
+
+/// A store as the shell's, with today's appointments and tasks and the
+/// owner's name: W3's gadgets read it.
+fn glance_ctx() -> Ctx<'static, 'static> {
+    use rp_pim::store::{Kind, Store, tag};
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let today = 19_723;
+    let appt = |s: &mut Store<'_>, title: &[u8], at: u32, more: &[(u8, &[u8])]| {
+        let st = (rp_pim::date::start_of(today) + at).to_le_bytes();
+        let ln = 60u32.to_le_bytes();
+        let mut f = vec![
+            (tag::TITLE, title),
+            (tag::START, &st[..]),
+            (tag::MINUTES, &ln[..]),
+        ];
+        f.extend_from_slice(more);
+        s.put(Kind::Appointment, None, &f).unwrap();
+    };
+    let yes = 1u32.to_le_bytes();
+    appt(&mut s, b"Standup", 9 * 60, &[]); // ended by noon
+    appt(&mut s, b"Dentist", 15 * 60, &[]);
+    appt(&mut s, b"Lawyer", 13 * 60, &[(tag::PRIVATE, &yes)]);
+    let d = |v: i32| (v as u32).to_le_bytes();
+    let (t0, t1) = (d(today), d(today - 2));
+    s.put(
+        Kind::Task,
+        None,
+        &[(tag::TITLE, b"Pay rent"), (tag::DUE, &t0)],
+    )
+    .unwrap();
+    s.put(Kind::Task, None, &[(tag::TITLE, b"Taxes"), (tag::DUE, &t1)])
+        .unwrap();
+    let pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let mut cx = ctx(0);
+    cx.pim = Some(pim);
+    assert!(rp_app::menu::save(
+        &cx,
+        b"Owner",
+        b"Sam Doe\x00555 0100\0\0\0"
+    ));
+    cx
+}
+
+#[test]
+fn w3_gadgets_show_todays_glances_and_open_their_apps() {
+    let cx = glance_ctx();
+    let mut d = desk();
+    d.widget = Widget::Gadgets;
+    let mut f = Box::new(Frame::new());
+    d.draw(&mut f, &cx);
+    let g = d.glance;
+    assert!(g.ready);
+    let (key, t, n) = g.next.expect("an appointment still to come");
+    assert_eq!(key, 13 * 60 + 1, "the next one, not the ended or the later");
+    assert_eq!(
+        &t[..usize::from(n)],
+        b"Private appointment",
+        "its title kept to Calendar"
+    );
+    assert_eq!((g.due, g.late), (2, 1));
+    assert_eq!(&g.owner.0[..usize::from(g.owner.1)], b"Sam Doe");
+    // The icons in three columns, clear of the column.
+    assert_eq!(d.cols(), 3);
+    let c = d.gadgets_rect().unwrap();
+    for k in 0..u16::from(d.n) {
+        let r = d.cell(k);
+        assert!(r.x + r.w <= c.x, "icon {k} {r:?} clear of {c:?}");
+    }
+    // Everything on the page (the owner's rule, 2026-12-15).
+    assert!(c.y + c.h <= d.content_h());
+    // Each gadget opens its app.
+    let places = [Place::Weather, Place::App(0), Place::App(2), Place::App(5)];
+    for (k, p) in places.into_iter().enumerate() {
+        let (x, y) = (c.x + 20, VIEW.y + c.y + k as u16 * 104 + 40);
+        d.event(Event::PenDown { x, y }, &cx);
+        assert_eq!(
+            d.event(Event::PenUp { x, y }, &cx),
+            Reply::Open(p),
+            "gadget {k}"
+        );
+        let mut f = Box::new(Frame::new());
+        d.draw(&mut f, &cx);
+    }
+    // The D-pad reaches them.
+    let (nav, n) = d.home_nav();
+    assert_eq!(
+        nav[..n]
+            .iter()
+            .filter(|h| matches!(h.1, HomeHit::Gadget(_)))
+            .count(),
+        4
+    );
+    // Kept with the desktop.
+    let mut b = [0u8; KEEP];
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!(e.widget, Widget::Gadgets);
+}
+
+#[test]
+fn w3_draws_again_only_when_a_glance_changes() {
+    use rp_pim::store::{Kind, tag};
+    let cx = glance_ctx();
+    let mut d = desk();
+    d.widget = Widget::Gadgets;
+    let mut f = Box::new(Frame::new());
+    d.draw(&mut f, &cx);
+    assert_eq!(
+        d.event(Event::Tick, &cx),
+        Reply::Nothing,
+        "nothing changed: no frame"
+    );
+    // A task ticked done elsewhere.
+    {
+        let mut g = cx.pim.unwrap().borrow_mut();
+        let s = g.as_mut().unwrap();
+        let id = s.all(Kind::Task).next().unwrap().id;
+        s.change(id, &[(tag::DONE, &1u32.to_le_bytes())]).unwrap();
+    }
+    assert_eq!(d.event(Event::Tick, &cx), Reply::Redraw);
 }

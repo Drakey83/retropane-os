@@ -154,7 +154,11 @@ during touch):
   fourth row of icons (16). *Cons:* no days.
 - **W3 gadgets in a column** (Vista's Sidebar): weather, a clock with
   the next alarm, the next appointment. *Pros:* three glances in one
-  column. *Cons:* icons in three columns.
+  column. *Cons:* icons in three columns. **Built (2026-12-17)** as four
+  gadgets, Windows Mobile 5's Today items: the weather, the next
+  appointment, the tasks due and the owner's name (the clock is the
+  title bar's, so its place went to Today's Tasks and Owner Info items);
+  drawn again only when what one shows changes.
 - **W4 hidden:** the wallpaper and icons only.
 
 Recommended: W1 by default, the others in the desktop menu. Like every
