@@ -262,7 +262,7 @@ be missing.
 | Copy an appointment (cut, copy, paste; ours: More's Copy makes the editor a new appointment with everything this one has, its day stepped on the first page, Done adds it) | Edit > Cut, Copy, Paste | built | apps/calendar/src/lib.rs |
 | Beam an appointment | Beam Appointment | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
 | Out of Office (the Exchange server's) | Tools > Out of Office | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the owner can create, and a server to test against |  |
-| Show only some categories | Filter | pending |  |
+| Show only some categories (ours: the categories in use as chips on the calendars' screen, any lit show only what holds one of them, tasks too, any case; the title band says "Only Work" while a filter is on, so nothing is hidden without a word) | Filter | built | apps/calendar/src/lib.rs |
 | Which view it opens in (Settings' Opens on: Today, Agenda, Day, Week or Month) | Options > Start in | built | apps/calendar/src/lib.rs |
 | The week's first day chosen (ours: the region's by default; Settings' Weeks start: Sunday or Monday over it, in the strip, Week and Month) | Options > 1st day of week | built | apps/calendar/src/lib.rs |
 | A week of five or seven days (ours: Settings > Week view, Five days folds Saturday and Sunday to strips wherever the week starts, their appointments still seen as slivers, their room given to the weekdays; a weekend day chosen opens wide as any other) | Options > Week view | built | apps/calendar/src/lib.rs |

@@ -2944,3 +2944,94 @@ fn the_five_day_week_folds_the_weekend_and_keeps_the_lens() {
         "no folded day's letter: {t:?}"
     );
 }
+
+/// Windows Mobile's category filter: the categories in use as chips on
+/// the calendars' screen; lit ones show only what holds one of them (any
+/// case), tasks too; the band says so while one is on; let go, all again.
+#[test]
+fn chosen_categories_show_only_their_appointments_and_the_band_says_so() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for (t, cats, h) in [
+            (&b"Standup"[..], &b"Work"[..], 9u32),
+            (b"Gym", b"Health\nPersonal", 11),
+            (b"Lunch", b"", 13),
+        ] {
+            let at = (date::start_of(19_723) + h * 60).to_le_bytes();
+            s.put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, t), (tag::START, &at), (tag::CATEGORIES, cats)],
+            )
+            .unwrap();
+        }
+        let due = 19_723u32.to_le_bytes();
+        s.put(
+            Kind::Task,
+            None,
+            &[
+                (tag::TITLE, b"Report"),
+                (tag::DUE, &due),
+                (tag::CATEGORIES, b"WORK"),
+            ],
+        )
+        .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Calendars;
+    draw(&mut c, &cx);
+    let chips: std::vec::Vec<_> = c.cat_chips[..c.n_cat_chips]
+        .iter()
+        .map(|(_, t)| t.get().to_vec())
+        .collect();
+    assert_eq!(
+        chips,
+        [b"Work".to_vec(), b"Health".to_vec(), b"Personal".to_vec()]
+    );
+    // Every chip on the page, and a D-pad target.
+    for (r, _) in &c.cat_chips[..c.n_cat_chips] {
+        assert!(r.bottom() <= c.cal_view.bottom(), "{r:?}");
+        assert!(c.targets().any(|t| t == *r));
+    }
+    let titles = |c: &Calendar| {
+        let (l, n) = c.on(19_723);
+        l[..n]
+            .iter()
+            .map(|a| a.title.get().to_vec())
+            .collect::<std::vec::Vec<_>>()
+    };
+    assert_eq!(titles(&c).len(), 4);
+    let (work, ..) = c.cat_chips[0];
+    tap(&mut c, &cx, work);
+    draw(&mut c, &cx);
+    let mut t = titles(&c);
+    t.sort();
+    assert_eq!(
+        t,
+        [b"Report".to_vec(), b"Standup".to_vec()],
+        "Work, any case, tasks too"
+    );
+    assert!(
+        all_texts(&mut c, &cx)
+            .iter()
+            .any(|w| w.windows(9).any(|x| x == b"Only Work"))
+    );
+    // Two lit: either one.
+    let (personal, ..) = c.cat_chips[2];
+    tap(&mut c, &cx, personal);
+    draw(&mut c, &cx);
+    assert_eq!(titles(&c).len(), 3);
+    // Let go of both: all again, and no cue.
+    tap(&mut c, &cx, work);
+    tap(&mut c, &cx, personal);
+    draw(&mut c, &cx);
+    assert_eq!(titles(&c).len(), 4);
+    assert!(
+        !all_texts(&mut c, &cx)
+            .iter()
+            .any(|w| w.windows(4).any(|x| x == b"Only"))
+    );
+}

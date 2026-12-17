@@ -617,7 +617,27 @@ pub struct Calendar {
     /// A status line made at run time (an import's counts): shown when
     /// `status` is the mark `\x01`.
     status_text: Text,
+    /// Show only these categories (none: everything): appointments and
+    /// tasks holding any of them.
+    only: [rp_app::Text<24>; 4],
+    n_only: usize,
+    /// The categories' chips on the calendars' screen, as drawn.
+    cat_chips: [(Rect, rp_app::Text<24>); CAT_CHIPS],
+    n_cat_chips: usize,
 }
+
+/// Whether a record with categories list `cats` shows under the filter
+/// `only`: always when it is empty, else when it holds one (any case).
+fn wanted(only: &[rp_app::Text<24>], cats: &[u8]) -> bool {
+    only.is_empty()
+        || rp_pim::keep::names(cats).any(|c| only.iter().any(|o| o.get().eq_ignore_ascii_case(c)))
+}
+
+/// Categories offered as chips on the calendars' screen at most.
+const CAT_CHIPS: usize = 8;
+/// A category chip's height, and the gap between chips.
+const CHIP_H: u16 = 34;
+const CHIP_GAP: u16 = 8;
 
 /// An iCalendar event's fields for the store (a link's or a file's):
 /// its zone and its first alarm kept with it.
@@ -1073,6 +1093,10 @@ macro_rules! calendar_start {
             ring_slices: [None; 4],
             io: @with files::Io::new_in,
             status_text: Text::EMPTY,
+            only: [rp_app::Text::EMPTY; 4],
+            n_only: 0,
+            cat_chips: [(Rect::new(0, 0, 0, 0), rp_app::Text::EMPTY); CAT_CHIPS],
+            n_cat_chips: 0,
         })
     };
 }
@@ -1174,7 +1198,7 @@ impl Calendar {
                 .and_then(|id| self.cals[..self.n_cals].iter().position(|c| c.id == id))
                 .unwrap_or(0) as u8;
             // A hidden calendar's appointments stay out of every view.
-            if self.cals[usize::from(cal)].hidden {
+            if self.cals[usize::from(cal)].hidden || !self.wanted(r.text(tag::CATEGORIES)) {
                 continue;
             }
             let rule = r
@@ -1291,10 +1315,12 @@ impl Calendar {
         // reminders once; the agenda is where the week is planned). An
         // "after done" task shows on its due day only: its next day is
         // not known until it is done.
-        for r in store
-            .all(Kind::Task)
-            .filter(|r| r.num(tag::DONE).is_none() && r.num(tag::PARENT).is_none())
-        {
+        let (only, n_only) = (self.only, self.n_only);
+        for r in store.all(Kind::Task).filter(|r| {
+            r.num(tag::DONE).is_none()
+                && r.num(tag::PARENT).is_none()
+                && wanted(&only[..n_only], r.text(tag::CATEGORIES))
+        }) {
             let Some(due) = r.num(tag::DUE).map(|d| d as i32) else {
                 continue;
             };
@@ -2452,7 +2478,8 @@ impl Calendar {
         let view = Rect::new(0, top, W, files::ZONE_ROW.y - 4 - top);
         self.cal_view = view;
         let n = self.n_cals;
-        self.cal_scroll.fit((n * 56 + 92) as u16, view.h);
+        let chips_h = self.lay_chips(cx, store, i32::from(top) + n as i32 * 56);
+        self.cal_scroll.fit((n * 56 + 92) as u16 + chips_h, view.h);
         let base = i32::from(top) - self.cal_scroll.offset();
         let outer = self.cal_scroll.window(f, view);
         for (k, c) in self.cals[..n].iter().enumerate() {
@@ -2497,8 +2524,10 @@ impl Calendar {
             };
             kit::text(f, r.x + 22, r.y + 44, cx.fonts.ui, DIM, from);
         }
+        // The categories: a chip each, chosen ones lit.
+        self.draw_chips(f, cx, view);
         // The way to a link, the list's last.
-        let ny = base + n as i32 * 56 + 4;
+        let ny = base + n as i32 * 56 + 4 + i32::from(chips_h);
         if ny >= 0 && self.cal_scroll.shows(view, ny, 84) {
             Self::link_note(f, cx, Rect::new(MARGIN, ny as u16, WIDE, 84));
         }
@@ -2562,6 +2591,129 @@ impl Calendar {
 
     /// Calendar `id` shown or hidden (its record kept with HIDDEN set or
     /// left out).
+    /// Whether a record with this categories list shows: always with no
+    /// filter, else when it holds one of the chosen (any case).
+    fn wanted(&self, cats: &[u8]) -> bool {
+        wanted(&self.only[..self.n_only], cats)
+    }
+
+    /// Chip `k` chosen or let go (four at most chosen: a fifth takes the
+    /// first's place); the views read again.
+    fn toggle_only(&mut self, k: usize) {
+        let name = self.cat_chips[k].1;
+        if let Some(i) = self.only[..self.n_only]
+            .iter()
+            .position(|o| o.get() == name.get())
+        {
+            self.only.copy_within(i + 1..self.n_only, i);
+            self.n_only -= 1;
+        } else {
+            if self.n_only == self.only.len() {
+                self.only.copy_within(1.., 0);
+                self.n_only -= 1;
+            }
+            self.only[self.n_only] = name;
+            self.n_only += 1;
+        }
+        self.seen = None;
+    }
+
+    /// The categories in use on appointments and tasks (by name, first
+    /// seen, at most [`CAT_CHIPS`]) laid out as chips from `y` (the
+    /// list's own place, before its scroll), flowing onto a second line:
+    /// the height they take (0: none in use, no section).
+    fn lay_chips(&mut self, cx: &Ctx, store: Option<&rp_pim::store::Store<'_>>, y: i32) -> u16 {
+        self.n_cat_chips = 0;
+        let Some(store) = store else { return 0 };
+        let mut names = [rp_app::Text::<24>::EMPTY; CAT_CHIPS];
+        let mut n = 0;
+        for r in store.all(Kind::Appointment).chain(store.all(Kind::Task)) {
+            for c in rp_pim::keep::names(r.text(tag::CATEGORIES)) {
+                if n < CAT_CHIPS && !names[..n].iter().any(|t| t.get().eq_ignore_ascii_case(c)) {
+                    names[n] = rp_app::Text::of(c);
+                    n += 1;
+                }
+            }
+        }
+        // A chosen category no longer in use stays a chip, to be let go.
+        for o in &self.only[..self.n_only] {
+            if n < CAT_CHIPS && !names[..n].iter().any(|t| t.get() == o.get()) {
+                names[n] = *o;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return 0;
+        }
+        let scroll = self.cal_scroll.offset();
+        let row0 = y + 30 - scroll;
+        let (mut x, mut line) = (MARGIN, 0i32);
+        for name in &names[..n] {
+            let w = (cx.fonts.ui.width(name.get()) + 28).clamp(64, WIDE);
+            if x + w > MARGIN + WIDE {
+                x = MARGIN;
+                line += 1;
+            }
+            let ry = row0 + line * i32::from(CHIP_H + CHIP_GAP);
+            if ry >= 0 {
+                self.cat_chips[self.n_cat_chips] = (Rect::new(x, ry as u16, w, CHIP_H), *name);
+                self.n_cat_chips += 1;
+            }
+            x += w + CHIP_GAP;
+        }
+        30 + (line as u16 + 1) * (CHIP_H + CHIP_GAP) + 4
+    }
+
+    /// The categories' section: its heading and chips, inside the list's
+    /// window.
+    fn draw_chips(&self, f: &mut Frame, cx: &Ctx, view: Rect) {
+        let Some(first) = self.cat_chips[..self.n_cat_chips].first() else {
+            return;
+        };
+        let hy = i32::from(first.0.y) - 10;
+        if hy >= i32::from(view.y) + 14 && (hy as u16) < view.bottom() {
+            kit::text(
+                f,
+                MARGIN + 4,
+                hy as u16,
+                cx.fonts.label,
+                DIM,
+                if self.n_only == 0 {
+                    b"SHOW ONLY: TAP A CATEGORY"
+                } else {
+                    b"SHOWING ONLY THE LIT CATEGORIES"
+                },
+            );
+        }
+        for (r, name) in &self.cat_chips[..self.n_cat_chips] {
+            if r.intersect(&view).h < r.h {
+                continue;
+            }
+            let on = self.only[..self.n_only]
+                .iter()
+                .any(|o| o.get() == name.get());
+            kit::key(
+                f,
+                cx,
+                *r,
+                if on {
+                    kit::KeyState::On
+                } else {
+                    kit::KeyState::Rest
+                },
+            );
+            kit::fitted(
+                f,
+                r.x + 14,
+                r.y + 23,
+                cx.fonts.ui,
+                if on { TEXT } else { DIM },
+                name.get(),
+                r.w - 20,
+            );
+        }
+    }
+
     fn toggle_hidden(&mut self, cx: &Ctx, id: u32) {
         let Some(cell) = cx.pim else { return };
         let Ok(mut guard) = cell.try_borrow_mut() else {
@@ -2983,6 +3135,14 @@ impl Calendar {
             .date(self.day, cx.us);
         let (list, n) = self.on(today);
         let mut sum = Buf::<64>::new();
+        // A filter on says so first: nothing is hidden without a word.
+        if self.n_only > 0 {
+            sum.s(b"Only ").s(self.only[0].get());
+            if self.n_only > 1 {
+                sum.s(b" +").num((self.n_only - 1) as u32);
+            }
+            sum.s(b" \x80 ");
+        }
         let next = list[..n]
             .iter()
             .find(|a| a.len != 0 && a.start + a.len > cx.now.minute);
@@ -5278,6 +5438,16 @@ impl Program for Calendar {
                 }
                 return Reply::Redraw;
             }
+            Event::PenUp { x, y }
+                if self.view == View::Calendars
+                    && self.cal_view.contains_point(x, y)
+                    && let Some(k) = self.cat_chips[..self.n_cat_chips]
+                        .iter()
+                        .position(|(r, _)| r.contains_point(x, y)) =>
+            {
+                self.toggle_only(k);
+                return Reply::Redraw;
+            }
             Event::PenUp { x, y } if self.view == View::Calendars && self.files_tap(x, y) => {
                 self.focus.clear();
                 return Reply::Redraw;
@@ -5476,6 +5646,7 @@ impl Calendar {
         let cals = self.cal_rows[..self.n_cal_rows]
             .iter()
             .map(|r| r.0)
+            .chain(self.cat_chips[..self.n_cat_chips].iter().map(|c| c.0))
             .filter(move |r| !r.intersect(&cal_view).is_empty())
             .chain([files::ZONE_ROW, files::IMPORT_KEY, files::EXPORT_KEY])
             .chain(once(GET_KEY))
