@@ -3044,12 +3044,7 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // and no further (it never starts a game; the OS image is held to the
     // line exactly, in `check`): 2026-12-17, emu-today-hs-sound's build
     // ended 1,416 B past it, the OS itself 7.7 KB short of it.
-    tail_taken(
-        image,
-        s.span
-            .map(|(lo, hi)| (lo, hi.saturating_sub(u64::from(steps)))),
-    )
-    .map_or(Ok(()), Err)
+    tail_taken(image, s.span.map(|(lo, hi)| (lo, hi.saturating_sub(steps)))).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
