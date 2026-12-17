@@ -54,19 +54,18 @@ us, with what takes its place.
 | Part | ActiveSync | Today's best | Ours | Stands |
 |---|---|---|---|---|
 | What changed | Clocks compared | Dropbox, Syncthing: each side remembered | Each side remembered as it was left; no clock compared across sides; an empty side deletes nothing | built |
-| Changed on both sides | A question for every item | A second "conflicted copy" | Kept twice today: **copied** from the file-sync tools. An appointment or a person is fields, not one lump: a new phone number here and a new note there are both right. Merged field by field against the last text both had; kept twice only where the same field was changed two ways | to build |
-| When | A schedule: a list of minutes | Phones: pushed as it changes | **Copied:** "Every hour" and "By hand". A change is the only good reason to sync: the PC's folders watched, the X51v saying when its own changed, so one switch does (by itself, or by hand) | to build |
+| Changed on both sides | A question for every item | A second "conflicted copy" | An appointment or a person is fields, not one lump: a new phone number here and a new note there are both right. Merged field by field (a note line by line) against the last text both had; kept twice only where the same part was changed two ways (kept twice always until the owner's word: copied from the file-sync tools) | built |
+| When | A schedule: a list of minutes | Phones: pushed as it changes | A change is the only good reason to sync: this PC's folders watched, a file taken once it is done being saved; one switch, as it changes or by hand (a schedule with "Every hour" until the owner's word: copied). The X51v saying when its own changed comes with the link | built, the PC's side |
 | Back up | One file, written over each time; restore wipes first | Time Machine, restic: each file once, any day | Each file once by its content; every day whole; all proved before the card is touched; the card backed up before a restore; a password if wanted | built, the PC only |
-| Before the first sync | Nothing: a first sync could empty a side | Nothing | The card backed up by itself before LegacySync first writes to it | to build |
+| Before the first sync | Nothing: a first sync could empty a side | Nothing | What LegacySync may write to backed up by itself before it first does; not backed up, not written to | built |
 | Programs | A list, and each installer run on the PC | App stores | **Not even that:** a folder opened. A program dropped on the page, checked on the PC first (built for the X51v? does it fit? does it need a file that is missing?), then put on the card, with what it added known so it can go cleanly | to build |
 | Explore | An Explorer folder | The same | The card's folders in the window and Explorer; files dropped in from anywhere | dropping to build |
 | Where it works | The cradle; Wi-Fi taken out in 4.x for security | Anywhere, through a company's server | Dock, home Wi-Fi and away over one sealed link to the owner's own PC | Spotify only today; **sync needs the card or drive mode** |
 | The data on the PC | Outlook only | A company's account | Standard files any program opens | built |
 | The window | Words and a list | Web pages in a shell (~150 MB each) | A drawing of one tested text in the engine Windows has; under 2 MB | built |
 
-In the order that helps the owner most: the backup before a first sync and
-the merge (they guard his data), sync by itself over the link with the
-X51v running, then Programs.
+Next, in the order that helps the owner most: sync by itself over the link
+with the X51v running, then Programs, then files dropped in.
 
 ## Where it stands (2026-12-16)
 

@@ -247,8 +247,8 @@ impl Store {
         self.whens().into_iter().rev().filter_map(day).collect()
     }
 
-    /// All of `card` kept as it is now (`now`, s since 1970), but the
-    /// folders `not`. `said` is told how far it is, and says whether to go
+    /// `card` kept as it is now (`now`, s since 1970): of what lies at its
+    /// top, what `of` says. `said` is told how far it is, and says whether to go
     /// on.
     ///
     /// # Errors
@@ -256,14 +256,14 @@ impl Store {
     pub fn take(
         &self,
         card: &dyn Side,
-        not: &[&str],
+        of: &dyn Fn(&str) -> bool,
         now: u64,
         said: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<Day, String> {
         let all = card.list()?;
         let all: Vec<_> = all
             .into_iter()
-            .filter(|(p, _)| !not.contains(&p.split('/').next().unwrap_or_default()))
+            .filter(|(p, _)| of(p.split('/').next().unwrap_or_default()))
             .collect();
         if all.is_empty() {
             return Err("There is nothing on the X51v's card to back up".into());
@@ -466,7 +466,7 @@ mod tests {
         r.put("Notes/list.md", b"milk");
         r.put("Music/song.mp3", b"la la");
         let s = r.store(None);
-        let not = ["Music"];
+        let not = |d: &str| d != "Music";
         let one = s.take(&r.card(), &not, 100, &mut { GO }).unwrap();
         assert_eq!((one.when, one.files, r.kept()), (100, 2, 2));
         r.put("RPPIM/A.RPP", b"tuesday");
@@ -500,7 +500,7 @@ mod tests {
         r.put("a.txt", b"one");
         r.put("b.txt", b"two");
         let s = r.store(None);
-        s.take(&r.card(), &[], 5, &mut { GO }).unwrap();
+        s.take(&r.card(), &|_| true, 5, &mut { GO }).unwrap();
         r.put("a.txt", b"1");
         r.put("b.txt", b"2");
         let hurt = Store::place(&s.called(b"two"));
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(r.card().read("a.txt").unwrap(), b"1", "half put back");
         // taken again, the damaged one is kept afresh
         r.put("b.txt", b"two");
-        s.take(&r.card(), &[], 6, &mut { GO }).unwrap();
+        s.take(&r.card(), &|_| true, 6, &mut { GO }).unwrap();
         assert!(s.put_back(5, &r.card(), &mut { GO }).is_ok());
         // a list cut short is no day
         let list = r.0.join("kept/5.day");
@@ -520,10 +520,10 @@ mod tests {
         // and with it unread, no file is taken for nobody's
         assert!(s.drop_day(6).is_err());
         // stopped, no day is made
-        assert!(s.take(&r.card(), &[], 9, &mut |k, _| k < 2).is_err());
+        assert!(s.take(&r.card(), &|_| true, 9, &mut |k, _| k < 2).is_err());
         assert_eq!(s.days().len(), 1);
         std::fs::remove_dir_all(r.0.join("card")).unwrap();
-        assert!(s.take(&r.card(), &[], 10, &mut { GO }).is_err());
+        assert!(s.take(&r.card(), &|_| true, 10, &mut { GO }).is_err());
     }
 
     #[test]
@@ -531,7 +531,7 @@ mod tests {
         let r = Room::new("lock");
         r.put("Notes/secret plan.md", b"the secret plan is tea");
         let s = r.store(None);
-        s.take(&r.card(), &[], 5, &mut { GO }).unwrap();
+        s.take(&r.card(), &|_| true, 5, &mut { GO }).unwrap();
         let k = s.lock("first", [7; 16], 3).unwrap();
         let at = r.0.join("kept");
         assert!(locked(&at));
@@ -546,7 +546,7 @@ mod tests {
         assert!(r.store(None).days().is_empty(), "read without its key");
         let s = r.store(k);
         r.put("Notes/more.md", b"and cake");
-        s.take(&r.card(), &[], 6, &mut { GO }).unwrap();
+        s.take(&r.card(), &|_| true, 6, &mut { GO }).unwrap();
         assert_eq!(s.days().len(), 2);
         // a sealed file changed is found out
         let k2 = s.lock("second", [8; 16], 2).unwrap();

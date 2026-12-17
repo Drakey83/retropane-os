@@ -485,6 +485,27 @@ impl Side for View<'_, '_> {
         a == b || key(a).is_some_and(|k| Some(k) == key(b))
     }
 
+    fn merges(&self) -> bool {
+        true
+    }
+
+    fn merge(&self, path: &str, was: Item, base: &[u8], theirs: &[u8]) -> Result<bool, String> {
+        let Some(id) = self.id_of(path).filter(|_| Self::item(base) == was) else {
+            return Ok(false);
+        };
+        let mine = self.file(&self.o.store.borrow(), id)?;
+        let (Ok(base), Ok(mine), Ok(theirs)) =
+            (self.said(base), self.said(&mine), self.said(theirs))
+        else {
+            return Ok(false);
+        };
+        let Some(both) = together(&base, &mine, &theirs) else {
+            return Ok(false);
+        };
+        self.put(&mut self.o.store.borrow_mut(), Some(id), &both)?;
+        Ok(true)
+    }
+
     fn settle(&self) -> Result<(), String> {
         {
             let mut s = self.o.store.borrow_mut();
@@ -513,6 +534,92 @@ impl Side for View<'_, '_> {
         let t: String = names.iter().map(|(id, n)| format!("{id} {n}\n")).collect();
         std::fs::write(&self.at, t).map_err(|e| format!("{}: {e}", self.at.display()))
     }
+}
+
+/// When an appointment is: one thing, whatever its parts (a start moved here
+/// and a length changed there make neither's appointment).
+const WHEN: [u8; 6] = [
+    tag::START,
+    tag::MINUTES,
+    tag::ALL_DAY,
+    tag::REPEAT,
+    tag::ZONE,
+    tag::LEFT_OUT,
+];
+
+/// The one of two that changed from `base`, or either if they say the same.
+fn changed<T: PartialEq>(base: &T, mine: T, theirs: T) -> Option<T> {
+    if mine == theirs || theirs == *base {
+        Some(mine)
+    } else if mine == *base {
+        Some(theirs)
+    } else {
+        None
+    }
+}
+
+/// Both changes to one thing, unless they are to the same part of it.
+fn together(base: &Said, mine: &Said, theirs: &Said) -> Option<Said> {
+    let part = |s: &Said, t: u8| -> Vec<Vec<u8>> {
+        let all = s.fields.iter().filter(|f| f.0 == t && !f.1.is_empty());
+        all.map(|f| f.1.clone()).collect()
+    };
+    let when = |s: &Said| WHEN.map(|t| part(s, t));
+    let when = changed(&when(base), when(mine), when(theirs))?;
+    let tags: BTreeSet<u8> = [base, mine, theirs]
+        .iter()
+        .flat_map(|s| s.fields.iter().map(|f| f.0))
+        .collect();
+    let mut fields = Vec::new();
+    for t in tags {
+        let v = match WHEN.iter().position(|&w| w == t) {
+            Some(i) => when[i].clone(),
+            None => changed(&part(base, t), part(mine, t), part(theirs, t))?,
+        };
+        // (a part taken away is said so: its field emptied)
+        fields.extend(match v.is_empty() {
+            true => vec![(t, Vec::new())],
+            false => v.into_iter().map(|d| (t, d)).collect(),
+        });
+    }
+    Some(Said {
+        fields,
+        parent: changed(&base.parent, mine.parent.clone(), theirs.parent.clone())?,
+        lines: woven(&base.lines, &mine.lines, &theirs.lines)?,
+    })
+}
+
+/// A note's lines with both changes, if they are in different places with a
+/// line between them left alone.
+fn woven(base: &[Vec<u8>], mine: &[Vec<u8>], theirs: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    if mine == theirs || theirs == base {
+        return Some(mine.to_vec());
+    }
+    if mine == base {
+        return Some(theirs.to_vec());
+    }
+    // what changed: from where, to where in the base, and into what
+    let span = |new: &[Vec<u8>]| {
+        let same = |a: &(&Vec<u8>, &Vec<u8>)| a.0 == a.1;
+        let a = base.iter().zip(new).take_while(same).count();
+        let (b, n) = (&base[a..], &new[a..]);
+        let z = b.iter().rev().zip(n.iter().rev()).take_while(same).count();
+        (a, base.len() - z, new[a..new.len() - z].to_vec())
+    };
+    let (mut one, mut two) = (span(mine), span(theirs));
+    if two.0 < one.0 {
+        std::mem::swap(&mut one, &mut two);
+    }
+    (one.1 < two.0).then(|| {
+        [
+            &base[..one.0],
+            &one.2[..],
+            &base[one.1..two.0],
+            &two.2[..],
+            &base[two.1..],
+        ]
+        .concat()
+    })
 }
 
 /// A record, and the pages it has, taken out.

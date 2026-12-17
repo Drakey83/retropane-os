@@ -79,6 +79,7 @@ fn report(came: usize, went: usize, gone: usize, twice: usize) -> Report {
         went,
         gone,
         twice,
+        merged: 0,
         left: Vec::new(),
     }
 }

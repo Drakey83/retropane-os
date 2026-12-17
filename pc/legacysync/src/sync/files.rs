@@ -49,6 +49,22 @@ pub trait Side {
     fn same(&self, a: &[u8], b: &[u8]) -> bool {
         a == b
     }
+    /// Whether it can put two changes to one thing together, and so wants
+    /// what both sides last had kept.
+    fn merges(&self) -> bool {
+        false
+    }
+
+    /// `theirs`, changed from `base` (its own when it was `was`), put into
+    /// its own, which changed too: both changes kept. `false`, and nothing
+    /// done, where the two are to the same part of it.
+    ///
+    /// # Errors
+    /// It couldn't be written.
+    fn merge(&self, _path: &str, _was: Item, _base: &[u8], _theirs: &[u8]) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Everything written is safe from here on.
     ///
     /// # Errors
@@ -182,6 +198,8 @@ pub struct Report {
     pub went: usize,
     /// Taken away, on either side.
     pub gone: usize,
+    /// Changed on both, in different parts: put together.
+    pub merged: usize,
     /// Changed on both and kept twice.
     pub twice: usize,
     /// Left as they were, each with why.
@@ -309,17 +327,38 @@ pub fn sync(
     let mut r = Report::default();
     let mut k = 0;
     let keep = Folder(kept.to_path_buf());
+    let bases = Folder(book.with_extension("was"));
+    // what both sides have now, for the next change on both
+    let base = |n: &str| -> Result<(), String> {
+        if x.merges() {
+            bases.write(n, &x.read(n)?)?;
+        }
+        Ok(())
+    };
     let mut run = || -> Result<(), String> {
         for (n, what) in &todo {
             let Some(what) = *what else {
                 if !xs.contains_key(n) && !ps.contains_key(n) {
                     b.remove(n);
+                    let _ = bases.remove(n);
+                } else if x.merges() && !bases.at(n)?.is_file() {
+                    base(n)?;
                 }
                 continue;
             };
             k += 1;
             if !said(k, all) {
                 return Err("stopped".into());
+            }
+            if let (Need::Both, Some((was, _)), Ok(old)) = (what, b.get(n), bases.read(n))
+                && x.merge(n, *was, &old, &p.read(n)?)?
+            {
+                let bytes = x.read(n)?;
+                let now = x.list()?.get(n).copied().unwrap_or(xs[n]);
+                b.insert(n.clone(), (now, p.write(n, &bytes)?));
+                base(n)?;
+                r.merged += 1;
+                continue;
             }
             let what = match (what, both) {
                 (Need::Both, Both::X51v) => Need::Come,
@@ -330,6 +369,7 @@ pub fn sync(
                 Need::Come => {
                     let i = p.write(n, &x.read(n)?)?;
                     b.insert(n.clone(), (xs[n], i));
+                    base(n)?;
                     r.came += 1;
                 }
                 Need::Go => {
@@ -340,6 +380,7 @@ pub fn sync(
                     }
                     let i = x.write(n, &bytes)?;
                     b.insert(n.clone(), (i, ps[n]));
+                    base(n)?;
                     r.went += 1;
                 }
                 Need::Both => {
@@ -350,14 +391,17 @@ pub fn sync(
                     }
                     if x.same(&xb, &pb) {
                         b.insert(n.clone(), (xs[n], ps[n]));
+                        base(n)?;
                         continue;
                     }
                     let other = other_name(n, &taken);
                     taken.insert(other.to_lowercase());
                     let i = (x.write(&other, &xb)?, p.write(&other, &xb)?);
-                    b.insert(other, i);
+                    b.insert(other.clone(), i);
+                    base(&other)?;
                     let i = x.write(n, &pb)?;
                     b.insert(n.clone(), (i, ps[n]));
+                    base(n)?;
                     r.twice += 1;
                 }
                 Need::DropX51v | Need::DropPc => {
@@ -365,6 +409,7 @@ pub fn sync(
                     keep.write(n, &s.read(n)?)?;
                     s.remove(n)?;
                     b.remove(n);
+                    let _ = bases.remove(n);
                     r.gone += 1;
                 }
             }

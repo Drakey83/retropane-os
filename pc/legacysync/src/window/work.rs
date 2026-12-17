@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Places, explorer, shell};
 use crate::desk::{Backs, Settings, Video, folder};
@@ -86,8 +86,6 @@ pub(super) struct Work {
 
 /// How often the card is looked for.
 const EVERY: Duration = Duration::from_secs(2);
-/// A card that stays is synced again this often, when it syncs by itself.
-const AGAIN: Duration = Duration::from_secs(60);
 
 impl Work {
     pub(super) fn start(places: Places, set: &Settings) -> Self {
@@ -104,7 +102,9 @@ impl Work {
             share: share.clone(),
         };
         std::thread::spawn(move || {
-            let mut last: Option<Instant> = None;
+            // how this PC's folders were as they were last made the same
+            let mut last: Option<u64> = None;
+            let mut seen = 0;
             hand.videos();
             hand.backs("");
             loop {
@@ -114,13 +114,19 @@ impl Work {
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                let by_itself = hand.share.lock().set.dock;
+                let by_itself = hand.share.lock().set.auto;
                 match job {
                     Some(j) => hand.job(j),
                     None if hand.card().is_none() => last = None,
-                    None if by_itself && last.is_none_or(|t| t.elapsed() > AGAIN) => {
-                        hand.sync();
-                        last = Some(Instant::now());
+                    // as it comes, and as anything here changes: once it
+                    // is the same twice, so no file is taken half saved
+                    None if by_itself => {
+                        let now = hand.here();
+                        if last.is_none() || last != Some(now) && seen == now {
+                            hand.sync();
+                            last = Some(hand.here());
+                        }
+                        seen = now;
                     }
                     None => {}
                 }
@@ -294,20 +300,56 @@ impl Hand {
         }
     }
 
+    /// What this PC's folders hold, as one number.
+    fn here(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let set = self.share.lock().set.clone();
+        let mut h = DefaultHasher::new();
+        for k in Sort::ALL.iter().filter(|k| !set.off.contains(k)) {
+            let all = Folder(self.places.docs.join(k.name())).list();
+            for (path, i) in all.unwrap_or_default() {
+                (path, i.size, i.when).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// A card LegacySync never wrote to: what it may write to kept first,
+    /// so its first sync can be undone whole.
+    fn before_first(&self, card: &Path) -> Result<(), String> {
+        let mark = self
+            .places
+            .own
+            .join("books")
+            .join(format!("{:08x}-kept", shell::serial(card)));
+        if mark.is_file() {
+            return Ok(());
+        }
+        const MINE: [&str; 3] = ["RPPIM", "Pictures", "Documents"];
+        let of = |d: &str| MINE.contains(&d);
+        if MINE.iter().any(|d| card.join(d).is_dir()) {
+            self.kept_of(card, &of)?;
+            self.backs("Kept before the first sync");
+        }
+        let _ = std::fs::create_dir_all(self.places.own.join("books"));
+        std::fs::write(&mark, b"").map_err(|e| format!("{}: {e}", mark.display()))
+    }
+
     fn back_up(&self, card: &Path) -> Result<(), String> {
+        let set = self.share.lock().set.clone();
+        // songs and recordings this PC has already aren't kept twice
+        let not = [Sort::Music, Sort::Recordings];
+        let of = |d: &str| !not.iter().any(|k| k.name() == d && !set.off.contains(k));
+        self.kept_of(card, &of)
+    }
+
+    fn kept_of(&self, card: &Path, of: &dyn Fn(&str) -> bool) -> Result<(), String> {
         if self.share.lock().backs.shut {
             return Err("Type the backups' password first".into());
         }
-        let set = self.share.lock().set.clone();
-        // songs and recordings this PC has already aren't kept twice
-        let not: Vec<&str> = [Sort::Music, Sort::Recordings]
-            .into_iter()
-            .filter(|k| !set.off.contains(k))
-            .map(Sort::name)
-            .collect();
         let mut said = self.going("Backing up");
         self.store()
-            .take(&Folder(card.into()), &not, now(), &mut said)
+            .take(&Folder(card.into()), of, now(), &mut said)
             .map(drop)
     }
 
@@ -345,6 +387,18 @@ impl Hand {
     /// Each wanted kind, in turn.
     fn sync(&self) {
         let Some(card) = self.card() else { return };
+        if let Err(why) = self.before_first(&card) {
+            // (nothing is written to a card that couldn't be kept)
+            let mut l = self.share.lock();
+            l.backs.doing = None;
+            let off = l.set.off.clone();
+            for (k, h) in Sort::ALL.iter().zip(&mut l.kinds) {
+                if !off.contains(k) {
+                    *h = How::No(format!("Not backed up first: {why}"));
+                }
+            }
+            return;
+        }
         let before = kept(&self.places);
         let set = {
             let mut l = self.share.lock();
@@ -443,7 +497,8 @@ impl Hand {
             };
             return Err(format!("{why}{more}"));
         }
-        Ok((r.came + r.twice, r.went + r.twice))
+        let both = r.twice + r.merged;
+        Ok((r.came + both, r.went + both))
     }
 
     /// The videos there are, the newest first.

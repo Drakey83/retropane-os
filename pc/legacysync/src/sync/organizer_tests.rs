@@ -349,3 +349,90 @@ fn a_damaged_store_is_never_started_again() {
     assert!(std::fs::read(&at).unwrap() == b);
     assert!(organizer(Path::new("Z:\\none"), &east, |_| ()).is_err());
 }
+
+/// Changed on both sides in different parts: one thing with both changes,
+/// on both sides; in the same part, kept twice.
+#[test]
+fn two_changes_to_one_thing_are_put_together() {
+    let d = Desk::new("merge");
+    let start = 12_000 * 1440 + 600;
+    let (s, m) = (four(start), four(60));
+    let id = d.device(|st| {
+        let f = [
+            (tag::TITLE, &b"Dentist"[..]),
+            (tag::START, &s),
+            (tag::MINUTES, &m),
+            (tag::PLACE, b"Main St"),
+        ];
+        st.put(Kind::Appointment, None, &f).unwrap()
+    });
+    d.sync(Sort::Calendar).unwrap();
+    let (name, text) = d.files(Sort::Calendar).pop_first().unwrap();
+    // the X51v moves it, the PC says where
+    let later = four(start + 90);
+    d.device(|st| st.change(id, &[(tag::START, &later)]).unwrap());
+    d.save(Sort::Calendar, &name, &text.replace("Main St", "Elm Road"));
+    let r = d.sync(Sort::Calendar).unwrap();
+    assert_eq!((r.merged, r.twice), (1, 0), "{r:?}");
+    d.device(|st| {
+        let r = st.get(id).unwrap();
+        assert_eq!(r.num(tag::START), Some(start + 90));
+        assert_eq!(r.text(tag::PLACE), b"Elm Road");
+        assert_eq!(r.text(tag::TITLE), b"Dentist");
+        assert_eq!(st.all(Kind::Appointment).count(), 1);
+    });
+    let files = d.files(Sort::Calendar);
+    assert!(files.len() == 1 && files[&name].contains("Elm Road"));
+    assert!(nothing(&d.sync(Sort::Calendar).unwrap()), "not settled");
+    // a part taken away on one side goes, beside the other's change
+    let text = files[&name].replace("LOCATION:Elm Road\r\n", "");
+    assert_ne!(text, files[&name]);
+    d.save(Sort::Calendar, &name, &text);
+    d.device(|st| st.change(id, &[(tag::TITLE, b"Dentist again")]).unwrap());
+    assert_eq!(d.sync(Sort::Calendar).unwrap().merged, 1);
+    d.device(|st| {
+        let r = st.get(id).unwrap();
+        assert_eq!(r.text(tag::TITLE), b"Dentist again");
+        assert!(r.text(tag::PLACE).is_empty());
+    });
+    // the same part two ways: nobody's is lost
+    let text = d.files(Sort::Calendar)[&name].replace("Dentist again", "Tooth man");
+    d.save(Sort::Calendar, &name, &text);
+    d.device(|st| st.change(id, &[(tag::TITLE, b"Dr. Lee")]).unwrap());
+    let r = d.sync(Sort::Calendar).unwrap();
+    assert_eq!((r.merged, r.twice), (0, 1), "{r:?}");
+    let all: String = d.files(Sort::Calendar).into_values().collect();
+    assert!(all.contains("Tooth man") && all.contains("Dr. Lee"));
+    assert!(nothing(&d.sync(Sort::Calendar).unwrap()), "not settled");
+}
+
+/// A note written in at both ends is one note; in one line, two.
+#[test]
+fn a_note_written_in_on_both_sides_is_one() {
+    let d = Desk::new("weave");
+    d.save(Sort::Notes, "Trip.md", "Trip\npack\nmap\nhome\n");
+    d.sync(Sort::Notes).unwrap();
+    d.save(Sort::Notes, "Trip.md", "Trip\npack\nmap\nhome\ncat\n");
+    let line = |from: &'static str, to: &'static str| {
+        // (as the X51v's own editor leaves it: through its file)
+        organizer(&d.dir.join("card"), &east, |o| {
+            let x = o.view(Sort::Notes, &d.dir.join("Notes-names"));
+            x.list().unwrap();
+            let t = String::from_utf8(x.read("Trip.md").unwrap()).unwrap();
+            x.write("Trip.md", t.replace(from, to).as_bytes()).unwrap();
+            x.settle()
+        })
+        .unwrap()
+        .unwrap();
+    };
+    line("pack", "pack the tent");
+    let r = d.sync(Sort::Notes).unwrap();
+    assert_eq!((r.merged, r.twice), (1, 0), "{r:?}");
+    let want = "Trip\npack the tent\nmap\nhome\ncat\n";
+    assert_eq!(d.files(Sort::Notes)["Trip.md"], want);
+    assert!(nothing(&d.sync(Sort::Notes).unwrap()), "not settled");
+    line("map", "a map");
+    d.save(Sort::Notes, "Trip.md", &want.replace("map", "two maps"));
+    let r = d.sync(Sort::Notes).unwrap();
+    assert_eq!((r.merged, r.twice), (0, 1), "{r:?}");
+}

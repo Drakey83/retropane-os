@@ -60,10 +60,8 @@ pub struct Video {
 pub struct Settings {
     /// The sound's kbit/s.
     pub kbps: u32,
-    /// In the dock: synced as it comes (else by hand).
-    pub dock: bool,
-    /// On Wi-Fi: 2 as it changes, 1 every hour, 0 by hand.
-    pub wifi: u8,
+    /// Synced as the X51v comes and as anything changes (else by hand).
+    pub auto: bool,
     /// Changed on both sides.
     pub both: Both,
     /// The window shown when the X51v comes.
@@ -76,8 +74,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             kbps: 160,
-            dock: true,
-            wifi: 1,
+            auto: true,
             both: Both::Keep,
             open: true,
             // (a card of songs is gigabytes: copied here once he says so)
@@ -103,10 +100,9 @@ impl Settings {
     pub fn text(&self) -> String {
         let off: Vec<_> = self.off.iter().map(|s| s.name()).collect();
         format!(
-            "kbps={}\ndock={}\nwifi={}\nboth={}\nopen={}\noff={}\n",
+            "kbps={}\nauto={}\nboth={}\nopen={}\noff={}\n",
             self.kbps,
-            u8::from(self.dock),
-            self.wifi,
+            u8::from(self.auto),
             self.both as u8,
             u8::from(self.open),
             off.join(",")
@@ -119,8 +115,7 @@ impl Settings {
         let n = v.parse::<u32>().ok();
         match (k, n) {
             ("kbps", Some(n @ (96 | 128 | 160 | 192))) => self.kbps = n,
-            ("dock", Some(n @ 0..=1)) => self.dock = n == 1,
-            ("wifi", Some(n @ 0..=2)) => self.wifi = n as u8,
+            ("auto", Some(n @ 0..=1)) => self.auto = n == 1,
             ("both", Some(n @ 0..=2)) => {
                 self.both = [Both::Keep, Both::X51v, Both::Pc][n as usize];
             }
@@ -379,10 +374,9 @@ pub fn page(s: &Seen) -> String {
     );
     let o = &s.set;
     let set = format!(
-        "{{\"kbps\":{},\"dock\":{},\"wifi\":{},\"both\":{},\"open\":{},\"start\":{}}}",
+        "{{\"kbps\":{},\"auto\":{},\"both\":{},\"open\":{},\"start\":{}}}",
         o.kbps,
-        u8::from(o.dock),
-        o.wifi,
+        u8::from(o.auto),
         o.both as u8,
         o.open,
         s.start
@@ -529,26 +523,20 @@ mod tests {
         let mut s = Settings::default();
         s.turn(Sort::Music);
         s.turn(Sort::Tasks);
-        for (k, v) in [
-            ("kbps", "96"),
-            ("dock", "0"),
-            ("wifi", "2"),
-            ("both", "1"),
-            ("open", "0"),
-        ] {
+        for (k, v) in [("kbps", "96"), ("auto", "0"), ("both", "1"), ("open", "0")] {
             assert!(s.set(k, v), "{k}");
         }
         assert_eq!(Settings::read(&s.text()), s);
         assert_eq!(s.off, [Sort::Tasks]);
         for (k, v) in [
             ("kbps", "999"),
-            ("wifi", "3"),
+            ("auto", "3"),
             ("both", "-1"),
             ("what", "1"),
             ("open", "yes"),
         ] {
             assert!(!s.set(k, v), "{k}={v}");
         }
-        assert_eq!(Settings::read("kbps=\n\u{0}=\nwifi"), Settings::default());
+        assert_eq!(Settings::read("kbps=\n\u{0}=\nauto"), Settings::default());
     }
 }
