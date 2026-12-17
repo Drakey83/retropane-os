@@ -992,6 +992,17 @@ impl Nav {
             }
         }
         self.gap_jumps(s, a, out);
+        // a crate or a grating under him, broken: the floor below it
+        if na.on != u32::MAX
+            && crate_at(s, Hit::Ent(na.on as usize))
+            && let Some(&b) = self.cols.get(&(na.cx, na.cy)).and_then(|col| {
+                col.iter()
+                    .rfind(|&&b| self.nodes[b as usize].feet < na.feet - 1.0)
+            })
+        {
+            let d = dist(self.feet(a), self.feet(b));
+            out.push((b, Act::Break(na.on as usize), d + 208.0));
+        }
         if let Some(x) = self.extra.get(&a) {
             for &(b, act) in x {
                 let d = dist(self.feet(a), self.feet(b));
@@ -1262,23 +1273,36 @@ fn rides(s: &dyn Space, e: usize) -> Option<Vec<(V3, V3)>> {
     }
 }
 
+/// Whether `h` is a breakable that holds him until it is broken: a crate or a
+/// grating he stands on (not one that breaks at his touch, spawnflag 2, or
+/// under his weight, 4).
+fn crate_at(s: &dyn Space, h: Hit) -> bool {
+    matches!(h, Hit::Ent(e) if s.kind_of(e) == Some(Kind::Breakable) && s.ents()[e].flags() & 6 == 0)
+}
+
 /// The floors of one column, found top down in the ducked hull, refined
-/// to an eighth of a unit.
+/// to an eighth of a unit: what he can't pass, and the tops of crates (he
+/// passes those by breaking them, and stands on them till then: c2a3e's way
+/// out is over a stack).
 fn floors(s: &dyn Space, min: V3, max: V3, cx: i32, cy: i32, out: &mut Vec<Node>) {
     let x = min[0] + (cx as f32 + 0.5) * CELL;
     let y = min[1] + (cy as f32 + 0.5) * CELL;
     let step = 4.0;
     let mut z = max[2] + HALF[3];
-    let mut was = open(s, s.hit(3, [x, y, z]));
+    let clear = |h: Hit| open(s, h) && !crate_at(s, h);
+    let mut was = s.hit(3, [x, y, z]);
     while z > min[2] - HALF[3] {
         let z2 = z - step;
-        let now = open(s, s.hit(3, [x, y, z2]));
-        if was && !now {
+        let now = s.hit(3, [x, y, z2]);
+        // onto something solid (from inside a crate too), or onto a crate
+        let solid = open(s, was) && !open(s, now);
+        if solid || (clear(was) && !clear(now)) {
+            let above = |h: Hit| if solid { open(s, h) } else { clear(h) };
             // the boundary between z (open) and z2 (closed)
             let (mut hi, mut lo) = (z, z2);
             for _ in 0..5 {
                 let m = (hi + lo) / 2.0;
-                if open(s, s.hit(3, [x, y, m])) {
+                if above(s.hit(3, [x, y, m])) {
                     hi = m;
                 } else {
                     lo = m;
@@ -1408,6 +1432,13 @@ pub fn firers(ents: &[Ent]) -> HashMap<String, Vec<usize>> {
             {
                 m.entry(t.to_string()).or_default().push(i);
             }
+        }
+        // a track's point fires its message as the train passes (c2a3e: the
+        // compactor's wall breaks the crate over the hatch, the way out)
+        if matches!(e.class(), "path_track" | "path_corner")
+            && let Some(t) = e.get("message")
+        {
+            m.entry(t.to_string()).or_default().push(i);
         }
         if e.class() == "multi_manager" {
             for (k, _) in &e.pairs {
@@ -2820,6 +2851,88 @@ mod tests {
         let nav = Nav::build(&b);
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached && r.legs.len() == 1, "{r:?}");
+    }
+
+    /// c2a3e: a train's passing breaks a crate; the trigger that starts the
+    /// train is what opens the way.
+    #[test]
+    fn what_a_train_breaks_is_opened_by_what_starts_it() {
+        let ents = [
+            ent(&[("classname", "trigger_once"), ("target", "go")]),
+            ent(&[
+                ("classname", "multi_manager"),
+                ("targetname", "go"),
+                ("wall", "4"),
+            ]),
+            ent(&[
+                ("classname", "func_tracktrain"),
+                ("targetname", "wall"),
+                ("target", "p1"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "p1"),
+                ("target", "p2"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "p2"),
+                ("message", "box"),
+            ]),
+        ];
+        assert_eq!(opener(&ents, &firers(&ents), "box"), Some(Opener::Touch(0)));
+    }
+
+    /// c2a3e: the way out lies on a ledge only a crate's top reaches; and a
+    /// grating under him is broken to the floor below.
+    #[test]
+    fn a_crate_is_stood_on_and_a_grating_broken_through() {
+        let entry = ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]);
+        let mut b = room(true);
+        // the far half a ledge 80 up: over his jump from the floor
+        b.solid.push(([544.0, 0.0, 0.0], [1024.0, 512.0, 80.0]));
+        b.ents[1] = ent(&[
+            ("classname", "trigger_changelevel"),
+            ("map", "next"),
+            ("mins", "900 0 80"),
+            ("maxs", "1024 512 208"),
+        ]);
+        let nav = Nav::build(&b);
+        assert!(!route(&b, &nav, entry, &[1]).reached, "80 is over his jump");
+        b.ents.push(ent(&[("classname", "func_breakable")]));
+        b.parts.push((
+            2,
+            Kind::Breakable,
+            [480.0, 400.0, 0.0],
+            [544.0, 496.0, 40.0],
+        ));
+        let nav = Nav::build(&b);
+        let r = route(&b, &nav, entry, &[1]);
+        assert!(r.reached, "{r:?}");
+        // one that breaks under his weight is no step
+        b.ents[2] = ent(&[("classname", "func_breakable"), ("spawnflags", "4")]);
+        let nav = Nav::build(&b);
+        assert!(!route(&b, &nav, entry, &[1]).reached);
+
+        // a grating across the whole room, 120 over the floor: he starts on
+        // it, the way out is under it
+        let mut b = room(true);
+        b.ents.push(ent(&[("classname", "func_breakable")]));
+        b.parts.push((
+            2,
+            Kind::Breakable,
+            [0.0, 0.0, 112.0],
+            [1024.0, 512.0, 120.0],
+        ));
+        b.ents[1] = ent(&[
+            ("classname", "trigger_changelevel"),
+            ("map", "next"),
+            ("mins", "900 0 0"),
+            ("maxs", "1024 512 80"),
+        ]);
+        let nav = Nav::build(&b);
+        let r = route(&b, &nav, ([48.0, 48.0, 120.0], [80.0, 80.0, 192.0]), &[1]);
+        assert!(r.reached, "{r:?}");
     }
 
     #[test]
