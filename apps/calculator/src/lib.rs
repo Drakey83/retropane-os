@@ -250,8 +250,9 @@ const TAPE_LINE: u16 = 46;
 const HOLD_TICKS: u8 = 16;
 /// The COPIED mark shows this many ticks (about a second).
 const COPIED_TICKS: u8 = 32;
-/// A stylus that moves more than this (pixels) scrolls, not taps.
-const SLOP: u16 = 10;
+/// A stylus that moves more than this (pixels) scrolls, not taps (R841:
+/// the one measured value, [`rp_app::scroll::DRAG_PX`]).
+const SLOP: u16 = rp_app::scroll::DRAG_PX;
 
 /// The stylus on the tape.
 #[derive(Clone, Copy)]

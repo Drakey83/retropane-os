@@ -229,8 +229,17 @@ impl Scroll {
     }
 }
 
-/// How far a touch moves before it is a drag and not a tap (px).
-pub const DRAG_PX: u16 = 8;
+/// How far a touch moves before it is a drag and not a tap (px): one
+/// value for every scroller, app and shell (R841, kit os-0041: "pressing
+/// with the stylus automatically registers as a swipe"). Fitted to the
+/// owner's 256 recorded presses on the X51v replayed through the touch
+/// filter (`rp-touch-cal`'s `a_still_press_wanders_this_far`): a press
+/// meant still wanders a median 4 px, p90 12, p98 22, at most 31 (the
+/// stylus sliding as it lands, then held), and his deliberate drags start
+/// at 61. The textbook 8 px (Android's 8 dp is ~11 px here) read 53 of the
+/// 256 presses as swipes; 28 px reads 2. A drag still moves by the whole
+/// way from where the pen landed, so nothing of the stroke is lost.
+pub const DRAG_PX: u16 = 28;
 
 /// A list in an app (R414): its [`Scroll`] and the touch on it, so every
 /// app's list follows the stylus, flings and springs back the same way.

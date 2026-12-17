@@ -40,9 +40,9 @@ pub const EASE: [u16; FRAMES as usize + 1] = [0, 108, 180, 224, 247, 255, 256];
 /// The week strip's width: seven 64 px days.
 pub const STRIP_W: i16 = 448;
 
-/// How far the pen moves before the strip follows it (a tap's wobble
-/// stays a tap: the touch filter's jitter is a few pixels).
-pub const DRAG_START: u16 = 8;
+/// How far the pen moves before the strip follows it (R841: the one
+/// measured value, [`rp_app::scroll::DRAG_PX`]).
+pub const DRAG_START: u16 = rp_app::scroll::DRAG_PX;
 
 /// A released strip pages when it was dragged past this (a quarter of
 /// its width) ...

@@ -25,12 +25,13 @@ use rp_ring::{Cam, PAGES};
 pub const LIFT_PX: f32 = 240.0;
 /// A swipe starts the carousel once it has moved this far across, and
 /// twice as far across as down.
-pub const START_PX: i32 = 16;
+pub const START_PX: i32 = TAP_PX; // R841: a press's wander never starts it
 /// Past this share of the lift (its flick projected), a lifted swipe opens
 /// the overview; short of it the ring falls back to Today.
 pub const OPEN_AT: f32 = 0.3;
-/// A press that moves less than this is a tap.
-pub const TAP_PX: i32 = 8;
+/// A press that moves less than this is a tap (R841: the one measured
+/// value, [`rp_app::scroll::DRAG_PX`]).
+pub const TAP_PX: i32 = rp_app::scroll::DRAG_PX as i32;
 /// The swoop into a card, eased (the design: 0.4 s, not SPB's 1 s).
 pub const SWOOP_MS: u32 = 400;
 /// The D-pad's Up and Down step the nearness this share of the way.
@@ -639,6 +640,10 @@ mod tests {
         c.pen_down(240, 500, t);
         for k in 1..=20u32 {
             c.pen_move(240, (500 - 10 * k) as u16, t + 10 * k);
+            // (inside the measured slop it may still be a tap, R841)
+            if (10 * k as i32) < TAP_PX {
+                continue;
+            }
             // Every pixel up a pixel on the front card's height.
             let h = tall(c.view(t + 10 * k).pull);
             assert!(

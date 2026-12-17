@@ -423,3 +423,65 @@ fn the_owners_drags_follow_the_pen() {
     }
     assert!(long >= 20, "{long} long strokes recorded");
 }
+
+/// R841 (kit os-0041: "pressing with the stylus automatically registers as
+/// a swipe"): how far a press that was meant still wanders, as the filter
+/// reports it, from its press to every later position, screen pixels (the
+/// larger axis): the measurement the tap/drag threshold is fitted to.
+fn still_wander() -> Vec<u16> {
+    let cal = Calibration::X51V_DEFAULT;
+    let map = |x, y| cal.to_screen(x, y, (480, 640));
+    let mut f = Filter::new();
+    let mut out = Vec::new();
+    let mut cur: Option<((u16, u16), u16)> = None;
+    for (_, ms, s, _) in all_samples() {
+        let ev = feed(&mut f, s, ms);
+        match ev {
+            Pen::Down(x, y) => cur = Some((map(x, y), 0)),
+            Pen::Move(x, y) | Pen::Hold(x, y) | Pen::Up(x, y) => {
+                if let Some((p, w)) = cur.as_mut() {
+                    let q = map(x, y);
+                    *w = (*w).max(p.0.abs_diff(q.0).max(p.1.abs_diff(q.1)));
+                }
+                if matches!(ev, Pen::Up(..))
+                    && let Some((_, w)) = cur.take()
+                {
+                    out.push(w);
+                }
+            }
+            Pen::Nothing => {}
+        }
+    }
+    out
+}
+
+/// The apps' and the shell's tap/drag threshold (`rp_app::scroll::DRAG_PX`),
+/// fitted here: every scroller shares it.
+const DRAG_PX: u16 = 28;
+
+/// R841: of the owner's 256 recorded presses, at most 2 wander past the
+/// shared threshold (the textbook 8 px read 53 as swipes), and his
+/// deliberate drags all pass it.
+#[test]
+fn a_still_press_wanders_this_far() {
+    let mut w = still_wander();
+    w.sort_unstable();
+    let at = |q: usize| w[(w.len() - 1) * q / 100];
+    eprintln!(
+        "still presses: {} touches, wander median {} px, p90 {}, p98 {}; over 8: {}, over {DRAG_PX}: {}",
+        w.len(),
+        at(50),
+        at(90),
+        at(98),
+        w.iter().filter(|&&v| v > 8).count(),
+        w.iter().filter(|&&v| v > DRAG_PX).count(),
+    );
+    assert_eq!(w.len(), 256);
+    let drags: Vec<u16> = w.iter().copied().filter(|&v| v > 40).collect();
+    assert!(drags.iter().all(|&v| v >= 61), "{drags:?}");
+    let still_past = w.iter().filter(|&&v| v > DRAG_PX && v <= 40).count();
+    assert!(
+        still_past <= 2,
+        "{still_past} still presses past {DRAG_PX} px"
+    );
+}

@@ -1049,8 +1049,9 @@ fn a_drag_on_a_page_redraws_only_the_page_and_springs_back() {
     s.input(Input::PenMove { x: 241, y: 395 });
     assert_eq!(s.weather_page().1, 0);
     assert!(!s.needs_frame());
-    // Past it, the page gives way (it fits: a rubber band).
-    for (k, y) in [380u16, 352, 300].into_iter().enumerate() {
+    // Past it (R841's measured 28 px), the page gives way (it fits: a
+    // rubber band).
+    for (k, y) in [360u16, 340, 300].into_iter().enumerate() {
         s.tick(1_000 + 7 * (k as u32 + 1));
         s.input(Input::PenMove { x: 241, y });
         assert!(s.weather_page().1 > 0, "sample {k}");
@@ -7819,7 +7820,8 @@ fn the_orb_in_the_bars_middle_lifts_the_ring_by_tap_by_enter_and_by_a_drag_up() 
     run_frames(&mut s, &mut t, 40);
     s.input(Input::PenDown { x: cx, y: cy });
     let mut y = cy;
-    for _ in 0..3 {
+    // (36 px: past the measured slop, R841)
+    for _ in 0..4 {
         t += 200;
         s.tick(t);
         y -= 9;

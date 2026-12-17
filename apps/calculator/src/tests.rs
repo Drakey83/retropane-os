@@ -105,7 +105,8 @@ fn a_list_s_edges_fade_by_what_is_past_them_and_know_the_keyboard() {
     let mut l = List::new();
     // a finger on it, dragging
     l.event(Event::PenDown { x: 99, y: 300 }, view, 0);
-    l.event(Event::PenMove { x: 99, y: 320 }, view, 50);
+    // (past the measured slop, R841)
+    l.event(Event::PenMove { x: 99, y: 340 }, view, 50);
     l.scroll.set(0);
     assert_eq!(fades(&mut l, None), (0, 32, false));
     l.scroll.set(5);
@@ -242,6 +243,10 @@ fn a_tap_reuses_a_line_and_a_hold_copies_it_without_reusing() {
     assert_eq!(ticks, usize::from(COPIED_TICKS) - 1);
 }
 
+/// A landing's slide on the line still on it (the owner's recorded presses
+/// wander a median 4 px, p90 12: R841).
+const WOBBLE: u16 = 10;
+
 #[test]
 fn a_shaky_tap_still_reuses_and_a_long_answer_copies_without_grouping() {
     let cx = ctx();
@@ -253,14 +258,14 @@ fn a_shaky_tap_still_reuses_and_a_long_answer_copies_without_grouping() {
     c.event(
         Event::PenMove {
             x: X,
-            y: line_y(0) + SLOP,
+            y: line_y(0) + WOBBLE,
         },
         &cx,
     );
     c.event(
         Event::PenUp {
             x: X,
-            y: line_y(0) + SLOP,
+            y: line_y(0) + WOBBLE,
         },
         &cx,
     );

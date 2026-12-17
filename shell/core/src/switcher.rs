@@ -29,8 +29,9 @@ const SHADE: f32 = 0.16;
 /// A card gone through leaves to the right over this travel (its whole
 /// width off the screen), a pixel of it for a pixel of the stylus.
 const TRAVEL: f32 = 400.0;
-/// A press that moves less than this is a tap.
-const TAP_PX: i32 = 8;
+/// A press that moves less than this is a tap (R841: the one measured
+/// value, [`rp_app::scroll::DRAG_PX`]).
+const TAP_PX: i32 = rp_app::scroll::DRAG_PX as i32;
 /// Lifted this far (its flick projected), a card let go closes.
 const CLOSE_PX: f32 = 120.0;
 /// A card lifted this far is off the screen.

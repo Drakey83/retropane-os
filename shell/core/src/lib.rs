@@ -1119,10 +1119,9 @@ enum Gesture {
     },
 }
 
-/// How far the pen may move before a press stops being a tap (px): a
-/// first draft for R124's measurement (the panel's jitter at rest is 2-3
-/// px after the filter).
-const SLOP: i32 = 8;
+/// How far the pen may move before a press stops being a tap (px): the one
+/// measured value every scroller shares ([`rp_app::scroll::DRAG_PX`], R841).
+const SLOP: i32 = rp_app::scroll::DRAG_PX as i32;
 
 /// A stroke from Hourly's graph that passes the slop this soon (ms) is a
 /// flick that turns the page; slower, the hour follows the pen (R698).
@@ -5061,7 +5060,9 @@ impl Shell {
     /// program is open; `None` leaves the input to the shell (the bars,
     /// Start, Home, the softkeys).
     fn program_input(&mut self, e: Input) -> Option<Action> {
-        if self.screen != Screen::Program || self.menu_open {
+        // a stroke that went down on the orb is the orb's, past the bar too
+        // (R841: its drag-up starts past the measured slop, over the page)
+        if self.screen != Screen::Program || self.menu_open || self.orb_down.is_some() {
             return None;
         }
         self.program_keyboard();
