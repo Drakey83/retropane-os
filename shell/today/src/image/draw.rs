@@ -6,6 +6,10 @@
 use super::*;
 use rp_graphics::compose::SPENT;
 
+/// R524: every moving list slid by the display whatever the owner's switch
+/// says (`RP_TODAY_SLIDE` set at build: an unattended run of the slide).
+const SLIDE_ALWAYS: bool = option_env!("RP_TODAY_SLIDE").is_some();
+
 /// R697 (the owner's kits os-0018 and os-0022): ten times a second, the
 /// video plane checked against the shell's page and taken down where it
 /// would cover the Start bar or menu.
@@ -603,6 +607,9 @@ pub(super) fn frame_pass(
             None
         };
         gfx.set_opening(shell.opening_app());
+        // R524: moving lists slid by the display, by the owner's switch
+        // (Settings' motion page) or the build's for an unattended run.
+        gfx.set_slide_lists(SLIDE_ALWAYS || shell.system().slide_lists);
         if REPLAY_REALTIME && commit.is_none() {
             trace_push(ls, 9);
         }
@@ -661,6 +668,20 @@ pub(super) fn frame_pass(
             }
         });
         let served = rt::ticks();
+        // R524: a line as each slide is handed back (a drag's end).
+        let sl = gfx.slide_stats();
+        if sl.ended != ls.slides_seen {
+            ls.slides_seen = sl.ended;
+            let _ = writeln!(
+                RunLog,
+                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}",
+                sl.frames,
+                sl.begun,
+                sl.rows,
+                sl.painted,
+                sl.why.map(|w| w as u8),
+            );
+        }
         // The 3D-composed lists (R414): a line when a list stops
         // going by the 3D core or its reason changes, at its first
         // composed frame, and every 256 frames of either kind

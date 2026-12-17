@@ -1314,6 +1314,62 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         true
     }
 
+    /// The backdrop behind a list slid on the page layer (R524): each of
+    /// `parts` copied from the plain backdrop at `floor.0`, or its lit copy
+    /// at `floor.1` (both laid out as the screen), into the picture not on
+    /// screen, after anything the frame just handed in draws there and under
+    /// its fence (it lands with it, [`Self::hold`]). With no frame handed in
+    /// (nothing of it was the 2D engine's), a frame of these copies alone.
+    /// In `area` the screens are then the caller's, until a frame draws
+    /// there ([`Self::drawn`]). `false`, nothing done: a frame already
+    /// landed, waiting to be shown.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn behind(&mut self, area: Rect, floor: (usize, usize), parts: &mut Parts<'_>) -> bool {
+        if self.landed.is_some() {
+            return false;
+        }
+        let t0 = (self.now)();
+        let joined = self.pending.is_some();
+        let stalls0 = self.stalls;
+        if !joined {
+            self.wait_scanout();
+            self.last = FrameStats::default();
+            self.dropping = false;
+            self.drawn_n = 0;
+            let mut state = [0u32; 6];
+            state[0] = cmd::SCALE_1_TO_1;
+            state[1..4].copy_from_slice(&cmd::key(0, 0));
+            state[4..].copy_from_slice(&cmd::blend(BLEND_DELL_TEXT));
+            self.submit(&state);
+        }
+        let back = self.pending.map_or(1 - self.front, |p| p.0);
+        let dst = self.l.screens[back];
+        parts(&mut |r, lit| {
+            let r = r.intersect(&area);
+            if !r.is_empty() {
+                self.copy_as(narrow(dst), narrow(if lit { floor.1 } else { floor.0 }), r);
+            }
+        });
+        let n = self.e.next_fence();
+        let fence = cmd::fence(self.l.fence, n);
+        self.last.words += fence.len() as u32;
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        if self.dropping {
+            self.fresh = 2;
+        }
+        let queued = self.pending.map_or((self.now)(), |p| p.2);
+        self.pending = Some((back, n, queued));
+        self.pending_whole &= !joined || self.stalls == stalls0;
+        if !joined {
+            self.pending_whole = self.stalls == stalls0 && !self.dropping;
+        }
+        self.pending_dropped = self.dropping;
+        self.last.queue_us = self.last.queue_us.saturating_add(self.us_since(t0));
+        true
+    }
+
     /// Copies `rects` of the screen at `src` into the one at `dst` on the 2D
     /// engine, and waits for them (C71 ruling R-B: 2D's changes into screen
     /// 0 before a 3D render, the 3D area back into screen 1 after it).
@@ -4060,6 +4116,10 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         true
     }
 }
+
+/// What lies behind a slid list, told part by part with whether each is
+/// under glass ([`Mbx2dRenderer::behind`]).
+pub type Parts<'a> = dyn FnMut(&mut dyn FnMut(Rect, bool)) + 'a;
 
 /// Rectangles a frame copies forward at most: its own last damage's
 /// leftovers, a few pieces each.

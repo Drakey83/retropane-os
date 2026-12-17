@@ -643,6 +643,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         aside: bool,
         clock: &mut C,
     ) -> Result<Step, Error> {
+        self.slide_taken(c);
+        self.commit_frame(c, frame, layer, aside, false, clock)
+    }
+
+    /// [`Self::frame_commit`]; `slide`: the backdrop behind a slid list's
+    /// rows painted into the same 2D part, after the frame ([`Self::slide_paint`]).
+    pub(crate) fn commit_frame<C: Clock>(
+        &mut self,
+        c: ClientId,
+        frame: &Frame,
+        layer: Option<LayerState>,
+        aside: bool,
+        slide: bool,
+        clock: &mut C,
+    ) -> Result<Step, Error> {
         // A start from the kept screen is this call's whether it draws or
         // not (`Graphics::seed_next_frame`).
         let seed = core::mem::take(&mut self.seed);
@@ -687,7 +702,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         // renderer told to redraw whole would redraw and flip the screen).
         // A start from the kept screen draws (its copy) even with nothing
         // changed since it was kept.
-        if frame.dirty().is_empty() && !aside && !seed {
+        if frame.dirty().is_empty() && !aside && !seed && !slide {
             return Ok(self.poll(clock));
         }
         // Unusable since it was asked for: drawn whole (the frame's damage
@@ -696,6 +711,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             self.two_d.invalidate_all();
         }
         self.two_d.draw(frame);
+        if slide {
+            self.slide_paint();
+        }
         if self.two_d.landed().is_some() || !self.two_d.poll() {
             self.job = Job::Commit { aside };
         }
@@ -748,6 +766,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// to `layer` (`None`: off), in one commit: the end of Reveal (the same
     /// pixels both sides).
     pub fn show_aside(&mut self, c: ClientId, layer: Option<LayerState>) -> Result<(), Error> {
+        self.slide_taken(c);
         self.rec(c)?;
         if !self.layer.aside || self.job != Job::None {
             return Err(Error::Busy);
@@ -809,6 +828,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         h: Handle,
         layer: Option<LayerState>,
     ) -> Result<(), Error> {
+        self.slide_taken(c);
         self.rec(c)?;
         let p = self.pic(c.0, h)?;
         if !p.rgb565 || self.job != Job::None || self.layer.aside {
@@ -887,6 +907,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[must_use]
     pub fn layer(&self) -> Option<LayerState> {
         self.layer.shown.map(|(st, _)| st)
+    }
+
+    /// The layer's owner, while it shows.
+    pub(crate) fn layer_owner(&self) -> Option<u8> {
+        self.layer.shown.map(|(_, o)| o)
     }
 
     /// Whether a commit waits for the blanking (the caller wakes for it:

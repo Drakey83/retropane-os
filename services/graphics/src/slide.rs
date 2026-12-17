@@ -9,9 +9,16 @@
 //! the offset, the window's rows lie in one run, and a list of any length
 //! slides with nothing ever moved or started over.
 
-use rp_draw::Rect;
+use rp_draw::{Cmd, Frame, Rect};
+use rp_hal_api::RegisterBus;
+use rp_mbx_render::LocalMem;
+use rp_mbx3d_render::Clock;
 
-use crate::compose::Piece;
+use crate::compose::{
+    self, KEYS, LITS, MAX_W, NOW, Piece, STRIP_ROWS, Why, draw_strip, key_at, lay_dim, put64,
+    salt_of,
+};
+use crate::{ClientId, Error, Graphics, Handle, Job, LayerState, Source, Step, Window};
 
 /// Rows the picture holds before they come round again (a window is at most
 /// this tall).
@@ -33,8 +40,11 @@ pub const fn start(first: i32) -> u16 {
     first.rem_euclid(RING as i32) as u16
 }
 
-/// Content row `row`'s pixels as the picture has them, two to a word. The
+/// Content row `row`'s pixels as a 16-bit picture would have them, two to a
+/// word (the measure's, `cargo xtask motion-cost`: the slide's picture is
+/// 32-bit). The
 /// dither goes by the row's place in the list, so it rides with it.
+#[cfg(test)]
 pub fn pack(row: i32, px: &[u32], out: &mut [u32]) {
     let y = row.rem_euclid(4) as usize;
     for (i, (p, o)) in px.as_chunks::<2>().0.iter().zip(out).enumerate() {
@@ -50,6 +60,7 @@ type Ends = ([i32; 2 * ACROSS], usize);
 
 /// Where the glass begins and ends on screen row `y`; `None`: more pieces
 /// than [`ACROSS`].
+#[cfg_attr(target_os = "none", optimize(size))]
 fn ends(pieces: &[Piece], y: i32) -> Option<Ends> {
     let (mut e, mut n) = ([0; 2 * ACROSS], 0);
     for (a, b) in pieces.iter().filter_map(|p| p.span(y)) {
@@ -72,7 +83,9 @@ fn ends(pieces: &[Piece], y: i32) -> Option<Ends> {
 /// was `was`: each part, and whether it is glass now (the lit backdrop goes
 /// there; the plain one otherwise). `false`: not to be told so (too much
 /// glass across one row), and the area is to be painted whole.
-pub fn turned(was: &[Piece], now: &[Piece], area: Rect, mut each: impl FnMut(Rect, bool)) -> bool {
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn turned(was: &[Piece], now: &[Piece], area: Rect, each: &mut dyn FnMut(Rect, bool)) -> bool {
     /// Parts of a row that turned, at most.
     const PARTS: usize = 4 * ACROSS;
     let (x0, x1) = (i32::from(area.x), i32::from(area.right()));
@@ -117,6 +130,432 @@ pub fn turned(was: &[Piece], now: &[Piece], area: Rect, mut each: impl FnMut(Rec
         (open, n, since) = (row, k, y);
     }
     true
+}
+
+/// A client's room for the rows picture (480 x 1,024 at 4 bytes a pixel).
+const QUOTA: u32 = 2 << 20;
+
+/// The glass behind the rows on one screen, as last painted there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glass {
+    p: [Piece; LITS],
+    n: usize,
+}
+
+impl Glass {
+    fn all(&self) -> &[Piece] {
+        &self.p[..self.n]
+    }
+}
+
+/// The slides so far (R524), for the run log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlideStats {
+    /// Frames slid.
+    pub frames: u32,
+    /// Rows drawn into the picture.
+    pub rows: u32,
+    /// Slides begun, and handed back.
+    pub begun: u32,
+    /// ... handed back.
+    pub ended: u32,
+    /// Why the last frame wasn't slid with the switch on.
+    pub why: Option<Why>,
+    /// Backdrop pixels painted behind the rows, all frames.
+    pub painted: u32,
+}
+
+/// The slide's state in the service.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Slide {
+    /// The owner's switch.
+    pub(crate) on: bool,
+    /// Its client and rows picture, and that picture's width.
+    pic: Option<(ClientId, Handle, u16)>,
+    /// The layer shows the rows over [`Self::mid`], the screens the
+    /// backdrop there.
+    live: bool,
+    /// Where the rows show: the list's area less its fades.
+    mid: Rect,
+    /// This frame's backdrop (plain, lit), for [`Graphics::slide_paint`].
+    floor: (usize, usize),
+    pub(crate) stats: SlideStats,
+}
+
+/// The glass behind the rows, kept in the lent 3D state (the service
+/// itself lives on the program's stack).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glasses {
+    /// Each screen's as last painted (by screen); `None`: painted whole
+    /// next.
+    screens: [Option<Glass>; 2],
+    /// This frame's, for [`Graphics::slide_paint`].
+    now: Option<Glass>,
+}
+
+impl Glasses {
+    pub(crate) const NEW: Self = Self {
+        screens: [None, None],
+        now: None,
+    };
+}
+
+/// A frame slid: where, and what lies behind.
+struct Plan {
+    area: Rect,
+    mid: Rect,
+    /// The content row at the area's top.
+    c0: i32,
+    floor: (usize, usize),
+    glass: Glass,
+}
+
+impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
+    /// A moving frame slid, or a slide handed back (`None`: neither, the
+    /// frame goes on by the other paths).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub(crate) fn slide_frame<C: Clock>(
+        &mut self,
+        frame: &mut Frame,
+        clock: &mut C,
+    ) -> Option<Result<Step, Error>> {
+        if !self.slide.on && !self.slide.live
+            || self.job != Job::None
+            || self.aside_held()
+            || self.fade_wants_flip_soon()
+        {
+            return None;
+        }
+        let plan = if self.slide.on {
+            self.slide_plan(frame)
+        } else {
+            Err(Why::NoList)
+        };
+        match plan {
+            Ok(p) => match self.slide_rows(frame, &p) {
+                Ok(c) => Some(self.slide_commit(frame, c, p, clock)),
+                Err(why) => self.slide_refused(frame, why, clock),
+            },
+            Err(why) => self.slide_refused(frame, why, clock),
+        }
+    }
+
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn slide_refused<C: Clock>(
+        &mut self,
+        frame: &mut Frame,
+        why: Why,
+        clock: &mut C,
+    ) -> Option<Result<Step, Error>> {
+        if self.slide.on && why != Why::NoList {
+            self.slide.stats.why = Some(why);
+        }
+        if !self.slide.live {
+            return None;
+        }
+        // Handed back: the frame draws the list's middle again and the
+        // layer goes, in one commit.
+        let (c, _, _) = self.slide.pic?;
+        frame.damage(self.slide.mid);
+        self.slide_over();
+        self.slide.stats.ended += 1;
+        Some(self.commit_frame(c, frame, None, false, false, clock))
+    }
+
+    /// The slide over: nothing behind the rows known, and the rows' keys
+    /// forgotten (the 3D compose shares them).
+    fn slide_over(&mut self) {
+        self.slide.live = false;
+        self.forget_glass();
+        if let Some(w) = self.rows.as_deref_mut() {
+            w[KEYS..NOW].fill(0);
+        }
+    }
+
+    /// Nothing behind the rows known on either screen.
+    fn forget_glass(&mut self) {
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.screens = [None; 2];
+        }
+    }
+
+    /// Another client takes the layer while a list is slid: the screens
+    /// are drawn whole again (the list's middle holds its backdrop alone).
+    pub(crate) fn slide_taken(&mut self, c: ClientId) {
+        if self.slide.live && self.slide.pic.is_some_and(|p| p.0 != c) {
+            self.slide_over();
+            self.slide.stats.ended += 1;
+            self.two_d.invalidate_all();
+        }
+    }
+
+    /// Whether `frame`'s list can be slid now, and how.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn slide_plan(&mut self, frame: &Frame) -> Result<Plan, Why> {
+        let (win, offset, area) = compose::eligible(frame)?;
+        if self.three_d.is_none() || self.rows.is_none() {
+            return Err(Why::No3d);
+        }
+        if self.two_d.depth_busy() || self.opening {
+            return Err(Why::Depth);
+        }
+        let mine = self.slide.pic.map(|p| p.0.0);
+        let compose = self.three_d.as_deref().and_then(|t| t.compose.client);
+        if self
+            .open()
+            .is_some_and(|s| Some(s.owner) != compose.map(|c| c.0))
+        {
+            return Err(Why::Scene);
+        }
+        if self.layer_owner().is_some_and(|o| Some(o) != mine) || self.layer_due() {
+            return Err(Why::Layer);
+        }
+        if !frame.dirty().iter().any(|d| !d.intersect(&area).is_empty()) {
+            return Err(Why::Still);
+        }
+        let ((plain, _), lit) = self.floor_of(frame).ok_or(Why::Floor)?;
+        // The fades stay the 2D engine's, fixed on the screen: the rows
+        // show between them.
+        let (mut top, mut bottom) = (area.y, area.bottom());
+        for (r, _) in frame.fades(area).into_iter().flatten() {
+            let r = r.intersect(&area);
+            if r.y <= area.y {
+                top = top.max(r.bottom());
+            } else {
+                bottom = bottom.min(r.y);
+            }
+        }
+        let h = bottom.saturating_sub(top) & !1;
+        if h < 2 {
+            return Err(Why::Small);
+        }
+        let mid = Rect::new(area.x, top, area.w, h);
+        // Nothing drawn over the rows there (it would be under them).
+        let mut over = false;
+        frame.over_cmds(area, &mut |c: &Cmd, cut| {
+            over |= !c.bounds(frame).intersect(&cut).intersect(&mid).is_empty();
+        });
+        if over {
+            return Err(Why::Covered);
+        }
+        let mut glass = Glass {
+            p: [Piece::default(); LITS],
+            n: 0,
+        };
+        if lit.is_some() {
+            glass.n = compose::lit_pieces(frame, area, &mut glass.p)?;
+        }
+        Ok(Plan {
+            area,
+            mid,
+            c0: i32::from(area.y) - i32::from(win.y) + offset,
+            floor: (plain, lit.unwrap_or(plain)),
+            glass,
+        })
+    }
+
+    /// The rows picture made if none, and the rows the middle shows that
+    /// it doesn't hold drawn into it.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn slide_rows(&mut self, frame: &Frame, p: &Plan) -> Result<ClientId, Why> {
+        let (c, h) = match self.slide.pic {
+            Some((c, h, w)) if w == p.area.w => (c, h),
+            held => {
+                let c = match held {
+                    Some((c, h, _)) => {
+                        let _ = self.free_picture(c, h);
+                        c
+                    }
+                    None => self.client(QUOTA).ok_or(Why::RoomClient)?,
+                };
+                self.slide.pic = None;
+                let h = self
+                    .picture_argb8888(c, p.area.w, ROWS as u16)
+                    .map_err(|_| Why::RoomRing)?;
+                self.slide.pic = Some((c, h, p.area.w));
+                self.slide_over();
+                (c, h)
+            }
+        };
+        if !self.slide.live {
+            self.slide_over();
+        }
+        let stride = self.picture_size(c, h).map_err(|_| Why::RoomRing)?.2 as usize;
+        self.keys_of(frame, p.c0, p.area.h)?;
+        let pics = self.two_d.pics();
+        let w = self.rows.take().ok_or(Why::No3d)?;
+        let dim = compose::dim_under(frame, p.area);
+        let salt = salt_of(dim);
+        let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
+        let ring = |i: usize| (p.c0 + i as i32).rem_euclid(RING as i32) as usize;
+        let (ax, aw) = (usize::from(p.area.x), usize::from(p.area.w));
+        let first = usize::from(p.mid.y - p.area.y);
+        let end = first + usize::from(p.mid.h);
+        let mut out = Ok(c);
+        let mut i = first;
+        while i < end {
+            if key_at(&w[KEYS..], ring(i)) == fresh(w, i) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < end && i - start < STRIP_ROWS && key_at(&w[KEYS..], ring(i)) != fresh(w, i) {
+                i += 1;
+            }
+            let rows = i - start;
+            if let Err(why) = draw_strip(
+                &mut w[..MAX_W * rows],
+                pics,
+                frame,
+                u32::from(p.area.y) + start as u32,
+                None,
+            ) {
+                out = Err(why);
+                break;
+            }
+            lay_dim(&mut w[..MAX_W * rows], dim);
+            for j in 0..rows {
+                let px = &w[j * MAX_W + ax..j * MAX_W + ax + aw];
+                for at in places(p.c0 + (start + j) as i32) {
+                    if self.write_picture(c, h, (at * stride) as u32, px).is_err() {
+                        out = Err(Why::RoomRingRows);
+                    }
+                }
+                let k = fresh(w, start + j);
+                put64(w, KEYS + 2 * ring(start + j), k);
+            }
+            self.slide.stats.rows += rows as u32;
+        }
+        self.rows = Some(w);
+        out
+    }
+
+    /// The frame with its rows on the layer: the middle cut from its
+    /// damage, the backdrop behind the rows painted after it, the layer
+    /// moved with its flip.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn slide_commit<C: Clock>(
+        &mut self,
+        frame: &mut Frame,
+        c: ClientId,
+        p: Plan,
+        clock: &mut C,
+    ) -> Result<Step, Error> {
+        let (_, h, _) = self.slide.pic.ok_or(Error::BadHandle)?;
+        if !self.slide.live || self.slide.mid != p.mid {
+            self.forget_glass();
+        }
+        // The compose's scene (if open) closed where it lies, its area in
+        // this frame (no screen drawn whole for it).
+        self.quit(frame, Why::Layer);
+        frame.cut_damage(p.mid);
+        self.slide.mid = p.mid;
+        self.slide.floor = p.floor;
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.now = Some(p.glass);
+        }
+        let row = start(p.c0 + i32::from(p.mid.y - p.area.y));
+        let layer = LayerState {
+            src: Source::Picture(h),
+            win: Window {
+                x: p.mid.x,
+                y: p.mid.y,
+                w: p.mid.w,
+                h: p.mid.h,
+                row,
+                col: 0,
+            },
+        };
+        let r = self.commit_frame(c, frame, Some(layer), false, true, clock);
+        if r.is_ok() {
+            self.slide.stats.begun += u32::from(!self.slide.live);
+            self.slide.live = true;
+            self.slide.stats.frames += 1;
+        } else {
+            self.forget_glass();
+        }
+        r
+    }
+
+    /// The backdrop behind the slid rows into the screen the frame just
+    /// drawn goes to: what turned there since that screen's last, and all
+    /// of it where it isn't known (a screen not yet painted, or drawn over
+    /// by the frame).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub(crate) fn slide_paint(&mut self) {
+        let Some(now) = self.three_d.as_deref_mut().and_then(|t| t.slide.now.take()) else {
+            return;
+        };
+        let screens = self.two_d.screens();
+        let back = usize::from(screens[0] == self.two_d.front());
+        let mid = self.slide.mid;
+        let mut over = [Rect::default(); 8];
+        let mut n = 0;
+        for d in self.two_d.drawn() {
+            let r = d.intersect(&mid);
+            if r.is_empty() {
+                continue;
+            }
+            if n < over.len() {
+                over[n] = r;
+                n += 1;
+            } else {
+                over[n - 1] = over[n - 1].union(&r);
+            }
+        }
+        let was = self.three_d.as_deref().and_then(|t| t.slide.screens[back]);
+        let mut px = 0u32;
+        let painted = self.two_d.behind(mid, self.slide.floor, &mut |put| {
+            let mut put = |r: Rect, lit: bool| {
+                px += u32::from(r.w) * u32::from(r.h);
+                put(r, lit);
+            };
+            let told = was.is_some_and(|w| turned(w.all(), now.all(), mid, &mut put));
+            if !told {
+                whole(now.all(), mid, &mut put);
+            }
+            for &r in &over[..n] {
+                whole(now.all(), r, &mut put);
+            }
+        });
+        self.slide.stats.painted = self.slide.stats.painted.wrapping_add(px);
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.screens[back] = painted.then_some(now);
+        }
+    }
+}
+
+/// All of `r` behind the rows: the plain backdrop, then the lit one where
+/// the glass is.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn whole(glass: &[Piece], r: Rect, put: &mut dyn FnMut(Rect, bool)) {
+    put(r, false);
+    for p in glass {
+        let (y0, y1, body) = p.rows();
+        let (y0, y1) = (y0.max(i32::from(r.y)), y1.min(i32::from(r.bottom())));
+        let mut y = y0;
+        while y < y1 {
+            // A body's sides are straight: all its rows at once.
+            let to = if body { y1 } else { y + 1 };
+            if let Some((a, b)) = p.span(y) {
+                let s = Rect::new(
+                    a.max(0) as u16,
+                    y as u16,
+                    (b - a.max(0)) as u16,
+                    (to - y) as u16,
+                );
+                let s = s.intersect(&r);
+                if !s.is_empty() {
+                    put(s, true);
+                }
+            }
+            y = to;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,10 +617,10 @@ mod tests {
                 let lit = |p: &[Piece], x, y| p.iter().any(|p| p.covers(x, y));
                 let mut told = vec![None; 480 * 640];
                 let mut n = 0;
-                assert!(turned(&was, &now, AREA, |r, on| {
+                assert!(turned(&was, &now, AREA, &mut |r, on| {
                     n += 1;
-                    for y in r.y..r.bottom() as u16 {
-                        for x in r.x..r.right() as u16 {
+                    for y in r.y..r.bottom() {
+                        for x in r.x..r.right() {
                             let t = &mut told[usize::from(y) * 480 + usize::from(x)];
                             assert_eq!(*t, None, "{x} {y} twice");
                             *t = Some(on);
@@ -207,7 +646,7 @@ mod tests {
         let now: Vec<Piece> = (0..5)
             .flat_map(|k| card(k * 90, k * 90 + 80, 120, 160))
             .collect();
-        assert!(!turned(&[], &now, AREA, |_, _| {}));
+        assert!(!turned(&[], &now, AREA, &mut |_, _| {}));
     }
 
     /// Any window's rows lie in one run, whatever was scrolled, and each is

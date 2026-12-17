@@ -2740,9 +2740,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "shell: data that may show anywhere marks the whole screen again (R191)",
         file: "shell/core/src/lib.rs",
-        from: "    fn restate(&mut self) {
+        from: "    pub(crate) fn restate(&mut self) {
         self.restated = true;",
-        to: "    fn restate(&mut self) {
+        to: "    pub(crate) fn restate(&mut self) {
         self.dirty(Rect::new(0, 0, W, H));",
         check: Check::Host(&[
             "-p",

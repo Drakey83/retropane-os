@@ -3752,6 +3752,7 @@ mod image {
             rows_cold: false,
             list_at: (None, 0),
             list_moved: false,
+            slides_seen: 0,
             levels_at: 0,
             copy_seen: (0, 0, 0, 0, 0),
             replay_stroke: (0, 0, (0, 0)),

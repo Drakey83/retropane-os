@@ -44,9 +44,23 @@ measurement; this is the measurement.
   the rows' picture, each content row kept twice, 512 rows apart, so any
   window is one run of rows for the display and nothing is ever moved or
   begun again (480 x 1,024 at 2 bytes: 960 KiB of video memory).
-- **Next:** the 2D engine's repaint of those parts in the commit that moves
-  the layer, the rows drawn into the picture, the hand-over at a drag's start
-  and end, the switch.
+- **Built as a whole** (later that night, `rp_graphics::slide`): with the
+  switch on, a moving list's frame draws the rows that changed into the
+  picture (32-bit after all: the fades meet the rows at their inner edge,
+  where a 16-bit picture's step against the 2D engine's pixels could show as
+  a line; 1.75 MiB of the pool), cuts the middle from the 2D frame's damage,
+  and hands both in as one commit: the 2D engine draws the rest of the frame
+  (the fades, the window's edges, the chrome), then the backdrop behind the
+  rows where glass came or went since that screen's last (under the same
+  fence, `Mbx2dRenderer::behind`), and the layer moves with the flip. The
+  display has no free plane above the layer (two planes and the pointer),
+  so the fades can't sit over it: the layer shows only the rows between
+  them. A list that stands still, can't slide, or whose layer another client
+  takes is handed back in one commit (the middle drawn by the 2D path, the
+  layer off). The 3D compose's scene is closed where it lies first
+  (amendment P: the layer only with the core idle).
+- **The switch:** Settings' motion page, LISTS: Slid / Drawn, kept on the
+  card (a record from before it reads Drawn).
 - **To be shown on the X51v:** the commit's time with its repainting
   (estimated ~2 ms from the engine's copy rate, not timed), the new rows drawn
   into the picture at a fling's speed, the hand-over both ways with no visible

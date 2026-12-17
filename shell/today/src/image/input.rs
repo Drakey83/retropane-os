@@ -357,7 +357,10 @@ pub(super) fn act_pass(
                 | Change::Power(_)
                 // Which program each button opens (R783): the
                 // shell's buttons read it; only kept.
-                | Change::Buttons(_) => {}
+                | Change::Buttons(_)
+                // How moving lists move (R524): the frame loop
+                // reads it each frame; only kept.
+                | Change::SlideLists(_) => {}
                 // The sound's level and mute (R781): the shell
                 // asked them as the title bar does (taken below
                 // with its asks); the image keeps its own level.

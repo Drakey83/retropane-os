@@ -46,7 +46,10 @@ const POWER: usize = SOUNDS - 4;
 /// The program each program button opens ([`rp_app::system::Buttons::record`],
 /// R783: a record from before it has zeros there, so the default stands).
 const BUTTONS: usize = POWER - 4;
-const _: () = assert!(18 + KEEP <= BUTTONS);
+/// How moving lists move (R524: 1 slid by the display; a record from
+/// before the switch has a zero there, so they move as before).
+const LISTS: usize = BUTTONS - 4;
+const _: () = assert!(18 + KEEP <= LISTS);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[SOUNDS..TODAY].copy_from_slice(&s.sounds.record());
     b[POWER..SOUNDS].copy_from_slice(&s.power.record());
     b[BUTTONS..POWER].copy_from_slice(&s.buttons.record());
+    b[LISTS] = u8::from(s.slide_lists);
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -119,6 +123,7 @@ type Sector<'a> = (
         rp_app::system::Sounds,
         rp_app::system::Power,
         rp_app::system::Buttons,
+        bool,
     ),
 );
 
@@ -152,6 +157,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::Power::of(&b[POWER..SOUNDS]).unwrap_or(rp_app::system::Power::DEFAULT),
             rp_app::system::Buttons::of(&b[BUTTONS..POWER])
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
+            b[LISTS] == 1,
         ),
     ))
 }
@@ -197,7 +203,7 @@ pub fn open<D: BlockDevice>(
             rec,
             desk,
             (backdrop, light_level, (tints, streaks), (contrast, original)),
-            (today, sounds, power, buttons),
+            (today, sounds, power, buttons, slide_lists),
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
@@ -210,6 +216,7 @@ pub fn open<D: BlockDevice>(
                 sounds,
                 power,
                 buttons,
+                slide_lists,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
@@ -327,6 +334,8 @@ mod tests {
             };
             // The program buttons beside them (R783).
             s.buttons = rp_app::system::Buttons::DEFAULT.stepped(usize::from(n % 3), 1);
+            // How moving lists move beside them (R524).
+            s.slide_lists = n % 2 == 1;
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;

@@ -2891,3 +2891,95 @@ fn the_contrast_dial_maps_a_panel_and_a_new_dial_drops_its_kept_corners() {
         }
     }
 }
+
+/// The backdrop behind a slid list (R524): told only what turned since the
+/// picture it paints was shown (two frames ago), every frame shown is the
+/// plain backdrop with its lit copy where the glass is, alone or after a
+/// frame's own drawing outside the area (under the same fence), and a frame
+/// drawn after the slide is whole on both screens.
+#[test]
+fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
+    let (mut r, mem) = gpu();
+    let at = rp_vram_map::POOL.at as usize;
+    let px = |lit: bool, i: usize| -> u16 {
+        // (every place its own colour, so a copy to the wrong place shows)
+        (i as u16).wrapping_mul(if lit { 40_503 } else { 25_173 })
+    };
+    {
+        let mut m = mem.borrow_mut();
+        for lit in [false, true] {
+            for i in 0..usize::from(W) * usize::from(H) {
+                let o = at + usize::from(lit) * SCREEN_BYTES + i * 2;
+                m[o..o + 2].copy_from_slice(&px(lit, i).to_le_bytes());
+            }
+        }
+    }
+    let floor = (at, at + SCREEN_BYTES);
+    let area = Rect::new(0, 100, W, 400);
+    let mark = |color| Cmd::Fill {
+        r: Rect::new(20, 20, 60, 30),
+        color,
+    };
+    let frame = |color, damage: &[Rect]| {
+        let mut f = Frame::new();
+        f.push(mark(color));
+        for d in damage {
+            f.damage(*d);
+        }
+        f
+    };
+    let all = Rect::new(0, 0, W, H);
+    for _ in 0..3 {
+        r.draw(&frame(0xFF20_40C0, &[all]));
+        assert!(r.poll());
+    }
+    // The glass: one card, moved every frame; the mark outside the area
+    // changes in some frames (drawn, then the copies, one fence).
+    let card = |k: u16| Rect::new(16, 120 + 13 * k, 448, 60);
+    let colour = |k: u16| if k % 3 == 1 { 0xFFC0_4020 } else { 0xFF20_40C0 };
+    let mut want_head = std::vec::Vec::new();
+    for k in 0..7u16 {
+        let now = card(k);
+        let changed = k > 0 && colour(k) != colour(k - 1);
+        let mark_at = [Rect::new(20, 20, 60, 30)];
+        let f = frame(colour(k), if changed { &mark_at[..] } else { &[] });
+        r.draw(&f);
+        assert!(r.behind(area, floor, &mut |put| {
+            if k < 2 {
+                // (neither screen holds the backdrop yet)
+                put(area, false);
+            } else {
+                put(card(k - 2), false);
+            }
+            put(now, true);
+        }));
+        assert!(r.poll());
+        let v = shown(&mut r, &mem);
+        let (mut plain, pm) = gpu();
+        plain.draw(&frame(colour(k), &[all]));
+        assert!(plain.poll());
+        want_head = shown(&mut plain, &pm)[..100 * 480].to_vec();
+        assert!(v[..100 * 480] == want_head, "above the area, frame {k}");
+        for y in area.y..area.bottom() {
+            for x in 0..W {
+                let i = usize::from(y) * 480 + usize::from(x);
+                let lit = !now.intersect(&Rect::new(x, y, 1, 1)).is_empty();
+                assert_eq!(v[i], model::widen(px(lit, i)) & 0xFF_FFFF, "{k} {x} {y}");
+            }
+        }
+    }
+    assert!(!want_head.is_empty());
+    // Drawn again: the area whole once, then a small change; both screens
+    // then hold what a renderer that never slid has.
+    let c = colour(6);
+    let (mut plain, pm) = gpu();
+    plain.draw(&frame(c, &[all]));
+    assert!(plain.poll());
+    let want = shown(&mut plain, &pm);
+    r.draw(&frame(c, &[area]));
+    assert!(r.poll());
+    assert!(shown(&mut r, &mem) == want, "the first frame after");
+    r.draw(&frame(c, &[Rect::new(0, 0, 2, 2)]));
+    assert!(r.poll());
+    assert!(shown(&mut r, &mem) == want, "the second");
+}

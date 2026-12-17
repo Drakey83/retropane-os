@@ -340,6 +340,8 @@ pub enum Hit {
     Desktop(u8),
     /// A motion chip.
     Motion(u8),
+    /// A list motion chip (0 slid by the display, 1 as before: R524).
+    Lists(u8),
     /// A look chip (0 Auto, 1 Light, 2 Dark).
     Look(u8),
     /// A wallpaper tile.
@@ -999,6 +1001,27 @@ impl Settings {
                 Motion::Full => b"FULL: THE SKY, MENUS AND WINDOWS",
                 Motion::Calm => b"CALM: MENUS AND WINDOWS, NEVER THE SKY",
                 Motion::None => b"NONE: EVERYTHING APPEARS AT ONCE",
+            };
+            kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
+        }
+        y += 24;
+        // How a moving list moves (R524, the owner's switch: he drags the
+        // same list both ways and picks).
+        if let Some(r) = at(chips, y, view) {
+            let chosen = usize::from(!self.sys.slide_lists);
+            kit::chips(f, cx, r, &[b"Slid", b"Drawn"], chosen, tint::WEATHER);
+        }
+        for i in 0..2 {
+            self.target(Hit::Lists(i as u8), kit::chip(chips, 2, i), y);
+        }
+        y += i32::from(chips.h) + CAPTION;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y - 16, 20)
+        {
+            let note: &[u8] = if self.sys.slide_lists {
+                b"LISTS: SLID BY THE DISPLAY, DRAWN ONCE"
+            } else {
+                b"LISTS: DRAWN AGAIN EVERY FRAME"
             };
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
         }
@@ -2362,6 +2385,10 @@ impl Settings {
                     1 => Motion::Calm,
                     _ => Motion::None,
                 }));
+                Reply::Redraw
+            }
+            Hit::Lists(i) => {
+                self.queue(Change::SlideLists(i == 0));
                 Reply::Redraw
             }
             Hit::Tile(n) => {
