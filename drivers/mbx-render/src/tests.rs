@@ -2944,7 +2944,7 @@ fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
         let mark_at = [Rect::new(20, 20, 60, 30)];
         let f = frame(colour(k), if changed { &mark_at[..] } else { &[] });
         r.draw(&f);
-        assert!(r.behind(area, floor, &mut |put| {
+        assert!(r.behind(area, floor, (0, 0, 0, &[]), &mut |put| {
             if k < 2 {
                 // (neither screen holds the backdrop yet)
                 put(area, false);

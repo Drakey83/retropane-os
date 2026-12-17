@@ -1131,9 +1131,8 @@ pub(crate) const fn window_line(line: u32) -> bool {
     in_window(line)
 }
 
-#[cfg(test)]
 impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
-    /// A picture's place in 2700G memory (tests).
+    /// A picture's place in 2700G memory (tests, and the slid rows' twins).
     pub(crate) fn picture_at(&self, c: ClientId, h: Handle) -> Result<u32, Error> {
         self.pic(c.0, h).map(|p| p.at)
     }

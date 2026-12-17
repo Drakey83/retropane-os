@@ -199,6 +199,10 @@ pub(crate) struct Glasses {
     /// frame's commands queued, and the commit's last poll; of the rows,
     /// their keys, their drawing (and dim), and their writes.
     pub(crate) took: [u32; 9],
+    /// This frame's rows to be copied to their twins by the 2D engine
+    /// (from, to, rows), and how many.
+    twins: [(u16, u16, u16); 8],
+    tn: u8,
 }
 
 impl Glasses {
@@ -208,6 +212,8 @@ impl Glasses {
         last: None,
         still: 0,
         took: [0; 9],
+        twins: [(0, 0, 0); 8],
+        tn: 0,
     };
 }
 
@@ -520,7 +526,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 let at = places(p.c0 + (start + j) as i32, p.area.h)[0];
                 let run = (rows - j).min(n - at);
                 let px = &w[j * sw..(j + run) * sw];
-                for a in [at, at + n] {
+                // Once by the CPU; the twin by the 2D engine in the commit
+                // (its list full: by the CPU too).
+                let twin = self.twin(at as u16, (at + n) as u16, run as u16);
+                for a in [at, at + n].into_iter().take(if twin { 1 } else { 2 }) {
                     if self
                         .write_picture_cpu(c, h, (a * stride) as u32, px)
                         .is_err()
@@ -589,9 +598,40 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             self.slide.live = true;
             self.slide.stats.frames += 1;
         } else {
+            // (rows whose twins weren't copied drawn again)
             self.forget_glass();
+            if let Some(w) = self.rows.as_deref_mut() {
+                w[KEYS..NOW].fill(0);
+            }
+        }
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.tn = 0;
         }
         r
+    }
+
+    /// Run `n` rows from picture row `from` to be copied to `to` by the 2D
+    /// engine in this frame's commit (joined to the last run where they
+    /// meet); `false`: the list is full, the caller writes it.
+    fn twin(&mut self, from: u16, to: u16, n: u16) -> bool {
+        let Some(t) = self.three_d.as_deref_mut() else {
+            return false;
+        };
+        let g = &mut t.slide;
+        let k = usize::from(g.tn);
+        if let Some(last) = k.checked_sub(1).map(|i| &mut g.twins[i])
+            && last.0 + last.2 == from
+            && last.1 + last.2 == to
+        {
+            last.2 += n;
+            return true;
+        }
+        let Some(slot) = g.twins.get_mut(k) else {
+            return false;
+        };
+        *slot = (from, to, n);
+        g.tn += 1;
+        true
     }
 
     /// The backdrop behind the slid rows into the screen the frame just
@@ -624,19 +664,39 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let mut px = 0u32;
         let ticks = self.row_ticks();
         let t0 = ticks();
-        let painted = self.two_d.behind(mid, self.slide.floor, &mut |put| {
-            let mut put = |r: Rect, lit: bool| {
-                px += u32::from(r.w) * u32::from(r.h);
-                put(r, lit);
-            };
-            let told = was.is_some_and(|w| turned(w.all(), now.all(), mid, &mut put));
-            if !told {
-                whole(now.all(), mid, &mut put);
-            }
-            for &r in &over[..n] {
-                whole(now.all(), r, &mut put);
-            }
+        // The rows' twins, copied first under the same fence.
+        let (twins, tn) = self
+            .three_d
+            .as_deref_mut()
+            .map_or(([(0, 0, 0); 8], 0), |t| {
+                (t.slide.twins, core::mem::take(&mut t.slide.tn))
+            });
+        let pic = self.slide.pic.and_then(|(c, h, w, _)| {
+            let at = self.picture_at(c, h).ok()? as usize;
+            let stride = self.picture_size(c, h).ok()?.2;
+            Some((at, stride as i32, w))
         });
+        let (at, stride, w) = pic.unwrap_or((0, 0, 0));
+        let runs = if pic.is_some() {
+            &twins[..usize::from(tn)]
+        } else {
+            &[]
+        };
+        let painted = self
+            .two_d
+            .behind(mid, self.slide.floor, (at, stride, w, runs), &mut |put| {
+                let mut put = |r: Rect, lit: bool| {
+                    px += u32::from(r.w) * u32::from(r.h);
+                    put(r, lit);
+                };
+                let told = was.is_some_and(|w| turned(w.all(), now.all(), mid, &mut put));
+                if !told {
+                    whole(now.all(), mid, &mut put);
+                }
+                for &r in &over[..n] {
+                    whole(now.all(), r, &mut put);
+                }
+            });
         self.slide.stats.painted = self.slide.stats.painted.wrapping_add(px);
         if let Some(t) = self.three_d.as_deref_mut() {
             t.slide.took[3] = t.slide.took[3].wrapping_add(ticks().wrapping_sub(t0));

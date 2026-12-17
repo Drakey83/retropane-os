@@ -1449,7 +1449,11 @@ pub const BUDGETS: &[Budget] = &[
         // them repainted where glass came or went, the hand-over each way)
         // and the switch between it and the 3D compose; 11.1 KB, its control
         // built for size; 2,841,754 B measured.
-        max_load: 2776 * 1024,
+        // 2778 KiB on 2026-12-17 (the same call): the slide's fixes from
+        // nine X51v runs (waiting on its own move, only while it moves, the
+        // compose's room, the list's own ring, the client closed) and its
+        // rows' twins copied by the 2D engine; 2,843,818 B measured.
+        max_load: 2778 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

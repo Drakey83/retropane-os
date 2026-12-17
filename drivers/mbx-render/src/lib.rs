@@ -1323,8 +1323,20 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// In `area` the screens are then the caller's, until a frame draws
     /// there ([`Self::drawn`]). `false`, nothing done: a frame already
     /// landed, waiting to be shown.
+    ///
+    /// First, under the same fence, each of `twins` copied inside a 32-bit
+    /// picture (its address, stride in bytes and width, then the run's
+    /// first row, the row it goes to, and its rows): the slid rows' second
+    /// copies, so the CPU writes each row once (slide-9b on the X51v: the
+    /// 2700G takes the CPU's stores at about 12 MB/s).
     #[cfg_attr(target_os = "none", optimize(size))]
-    pub fn behind(&mut self, area: Rect, floor: (usize, usize), parts: &mut Parts<'_>) -> bool {
+    pub fn behind(
+        &mut self,
+        area: Rect,
+        floor: (usize, usize),
+        twins: (usize, i32, u16, &[(u16, u16, u16)]),
+        parts: &mut Parts<'_>,
+    ) -> bool {
         if self.landed.is_some() {
             return false;
         }
@@ -1341,6 +1353,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             state[1..4].copy_from_slice(&cmd::key(0, 0));
             state[4..].copy_from_slice(&cmd::blend(BLEND_DELL_TEXT));
             self.submit(&state);
+        }
+        let (pic, stride, w, runs) = twins;
+        for &(from, to, n) in runs {
+            let at = |row: u16| pic + usize::from(row) * stride as usize;
+            self.copy_as(
+                (Format::BPP32, at(to), stride),
+                (Format::BPP32, at(from), stride),
+                Rect::new(0, 0, w, n),
+            );
         }
         let back = self.pending.map_or(1 - self.front, |p| p.0);
         let dst = self.l.screens[back];
