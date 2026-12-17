@@ -88,15 +88,172 @@ pub enum EditField {
     Note,
     /// Shows the fields kept out of the way while empty.
     MoreFields,
+    /// The work address's street.
+    WorkStreet,
+    /// The work address's city.
+    WorkCity,
+    /// The work address's state or province.
+    WorkRegion,
+    /// The work address's ZIP or postal code.
+    WorkPostal,
+    /// The work address's country.
+    WorkCountry,
+    /// Another address's street (Windows Mobile's Other address).
+    OtherStreet,
+    /// The other address's city.
+    OtherCity,
+    /// The other address's state or province.
+    OtherRegion,
+    /// The other address's ZIP or postal code.
+    OtherPostal,
+    /// The other address's country.
+    OtherCountry,
+}
+
+/// The addresses after the first, each kept as its own vCard ADR line in
+/// the record's kept lines (a file's second and third addresses were
+/// already kept there, whole): its line's type and its five fields.
+pub const MORE_ADDRESSES: [(&[u8], [EditField; 5]); 2] = [
+    (
+        b"WORK",
+        [
+            EditField::WorkStreet,
+            EditField::WorkCity,
+            EditField::WorkRegion,
+            EditField::WorkPostal,
+            EditField::WorkCountry,
+        ],
+    ),
+    (
+        b"OTHER",
+        [
+            EditField::OtherStreet,
+            EditField::OtherCity,
+            EditField::OtherRegion,
+            EditField::OtherPostal,
+            EditField::OtherCountry,
+        ],
+    ),
+];
+
+/// An ADR line's type (its first TYPE, or a bare parameter: "WORK") and
+/// its parts (street, the extended part and the PO box joined; city;
+/// region; code; country) into `out`, their lengths in `n`; `None` when
+/// the line is no ADR.
+pub fn adr_parts(line: &[u8], out: &mut [[u8; ROOM]; 5], n: &mut [usize; 5]) -> Option<[u8; 8]> {
+    let colon = line.iter().position(|&c| c == b':')?;
+    let head = &line[..colon];
+    let name_end = head.iter().position(|&c| c == b';').unwrap_or(head.len());
+    let name = &head[..name_end];
+    // A group before it ("item1.ADR").
+    let name = name.rsplit(|&c| c == b'.').next().unwrap_or(name);
+    if !name.eq_ignore_ascii_case(b"ADR") {
+        return None;
+    }
+    let mut kind = [0u8; 8];
+    for p in head[name_end..]
+        .split(|&c| c == b';')
+        .filter(|p| !p.is_empty())
+    {
+        let v = p.iter().position(|&c| c == b'=').map_or(p, |e| &p[e + 1..]);
+        let first = v.split(|&c| c == b',').next().unwrap_or(v);
+        if kind[0] == 0 && !first.eq_ignore_ascii_case(b"PREF") {
+            for (o, c) in kind.iter_mut().zip(first) {
+                *o = c.to_ascii_uppercase();
+            }
+        }
+    }
+    // The seven parts, each unescaped.
+    let mut comps = [[0u8; ROOM]; 7];
+    let mut cn = [0usize; 7];
+    let (mut k, mut esc) = (0, false);
+    for &c in &line[colon + 1..] {
+        let b = match (esc, c) {
+            (false, b'\\') => {
+                esc = true;
+                continue;
+            }
+            (false, b';') => {
+                k += 1;
+                continue;
+            }
+            (true, b'n' | b'N') => b' ',
+            (_, b'\r' | b'\n') => continue,
+            (_, c) => c,
+        };
+        esc = false;
+        if k < 7 && cn[k] < ROOM {
+            comps[k][cn[k]] = b;
+            cn[k] += 1;
+        }
+    }
+    *n = [0; 5];
+    // The street, then the extended part, then the PO box, joined.
+    for part in [2, 1, 0] {
+        if cn[part] == 0 {
+            continue;
+        }
+        for &b in if n[0] > 0 { &b", "[..] } else { b"" }
+            .iter()
+            .chain(&comps[part][..cn[part]])
+        {
+            if n[0] < ROOM {
+                out[0][n[0]] = b;
+                n[0] += 1;
+            }
+        }
+    }
+    for (slot, part) in [(1, 3), (2, 4), (3, 5), (4, 6)] {
+        out[slot][..cn[part]].copy_from_slice(&comps[part][..cn[part]]);
+        n[slot] = cn[part];
+    }
+    Some(kind)
+}
+
+/// An ADR line of `kind` with these parts (street, city, region, code,
+/// country), escaped as vCard does, into `out`: its length.
+pub fn adr_line(kind: &[u8], parts: [&[u8]; 5], out: &mut [u8; 6 * ROOM + 24]) -> usize {
+    let mut k = 0;
+    let mut put = |b: u8, k: &mut usize| {
+        if *k < out.len() {
+            out[*k] = b;
+            *k += 1;
+        }
+    };
+    for &b in b"ADR;TYPE=".iter().chain(kind).chain(b":;;") {
+        put(b, &mut k);
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            put(b';', &mut k);
+        }
+        for &b in *part {
+            if matches!(b, b',' | b';' | b'\\') {
+                put(b'\\', &mut k);
+            }
+            put(b, &mut k);
+        }
+    }
+    k
 }
 
 /// The typed fields' room.
-pub const SLOTS: usize = 29;
+pub const SLOTS: usize = 39;
 /// The most a typed field holds (a note's and the categories').
 pub const ROOM: usize = 128;
 /// The fields shown only when they hold something or More fields was
 /// pressed (iOS's "add field" over Windows Mobile's one long form).
-pub const QUIET: [EditField; 11] = [
+pub const QUIET: [EditField; 21] = [
+    EditField::WorkStreet,
+    EditField::WorkCity,
+    EditField::WorkRegion,
+    EditField::WorkPostal,
+    EditField::WorkCountry,
+    EditField::OtherStreet,
+    EditField::OtherCity,
+    EditField::OtherRegion,
+    EditField::OtherPostal,
+    EditField::OtherCountry,
     EditField::Prefix,
     EditField::Middle,
     EditField::Suffix,
@@ -212,6 +369,16 @@ impl EditField {
             Self::Manager => 26,
             Self::Categories => 27,
             Self::Note => 28,
+            Self::WorkStreet => 29,
+            Self::WorkCity => 30,
+            Self::WorkRegion => 31,
+            Self::WorkPostal => 32,
+            Self::WorkCountry => 33,
+            Self::OtherStreet => 34,
+            Self::OtherCity => 35,
+            Self::OtherRegion => 36,
+            Self::OtherPostal => 37,
+            Self::OtherCountry => 38,
             _ => return None,
         })
     }
@@ -254,6 +421,16 @@ pub const FORM: [(&[u8], &[u8], usize); SLOTS] = [
     (b"MANAGER", b"Manager", 40),
     (b"CATEGORIES", b"Business, Personal", ROOM),
     (b"NOTE", b"A note", ROOM),
+    (b"WORK ST.", b"Work street", 40),
+    (b"WORK CITY", b"City", 32),
+    (b"WORK STATE", b"State or province", 24),
+    (b"WORK ZIP", b"ZIP or postal code", 12),
+    (b"WORK CTRY", b"Country (blank: this one)", 32),
+    (b"OTHER ST.", b"Another street", 40),
+    (b"OTHER CITY", b"City", 32),
+    (b"OTH. STATE", b"State or province", 24),
+    (b"OTHER ZIP", b"ZIP or postal code", 12),
+    (b"OTH. CTRY", b"Country (blank: this one)", 32),
 ];
 
 /// The labels the keyboard's strip offers for an extra phone, and for an

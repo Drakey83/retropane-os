@@ -2276,3 +2276,112 @@ fn the_list_sorts_by_first_name_or_company_and_shows_names_only() {
     let slim = c.rows_at[..c.n_rows].iter().map(|r| r.0.h).max().unwrap();
     assert_eq!((tall, slim), (54, 34));
 }
+
+/// Windows Mobile's three addresses: a file's work and other ADR lines
+/// read into the work and other address fields in parts (escapes, the PO
+/// box and extended part joined to the street), typed, written back as
+/// ADR lines (the other one's type as it was, a third kept whole) and
+/// shown on the card; a new one written from nothing.
+#[test]
+fn work_and_other_addresses_are_read_typed_kept_and_shown() {
+    let pim = store();
+    let cx = ctx(pim);
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, &b"Ada"[..]),
+                (
+                    tag::KEEP,
+                    b"item1.ADR;TYPE=WORK,PREF:;Suite 5;1 Main St;Seattle;WA;98101;\r\nADR;TYPE=POSTAL:PO Box 9;;;Tacoma;WA;98402;USA\r\nADR;TYPE=OTHER:;;3 Third Ave;Spokane;WA;;\r\nX-OTHER:1\r\n",
+                ),
+            ],
+        )
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    assert_eq!(c.val(EditField::WorkStreet), b"1 Main St, Suite 5");
+    assert_eq!(c.val(EditField::WorkCity), b"Seattle");
+    assert_eq!(c.val(EditField::WorkPostal), b"98101");
+    assert_eq!(c.val(EditField::OtherStreet), b"PO Box 9");
+    assert_eq!(c.val(EditField::OtherCountry), b"USA");
+    let (order, n) = c.fields();
+    assert!(order[..n].contains(&EditField::WorkStreet), "held: shown");
+    c.view = View::Edit(EditField::WorkStreet);
+    assert_eq!(c.keyboard(), Some(Field::Address));
+    c.view = View::Edit(EditField::OtherCity);
+    assert_eq!(c.keyboard(), Some(Field::Name));
+    c.put(EditField::WorkStreet, b"2 Pine; Floor 3");
+    assert!(c.keep(&cx));
+    {
+        let g = pim.borrow();
+        let r = g.as_ref().unwrap().all(Kind::Contact).next().unwrap();
+        assert_eq!(
+            r.text(tag::KEEP),
+            &b"ADR;TYPE=WORK:;;2 Pine\\; Floor 3;Seattle;WA;98101;\r\nADR;TYPE=POSTAL:;;PO Box 9;Tacoma;WA;98402;USA\r\nADR;TYPE=OTHER:;;3 Third Ave;Spokane;WA;;\r\nX-OTHER:1\r\n"[..],
+            "the two written first, the postal kept postal, the third kept whole"
+        );
+    }
+    // The card: WORK ADDRESS and OTHER ADDRESS, the street over the rest.
+    draw(&mut c, &cx);
+    c.go(View::Card(0));
+    draw(&mut c, &cx);
+    let d: std::vec::Vec<_> = c.details[..c.n_details]
+        .iter()
+        .map(|d| {
+            (
+                d.label.get().to_vec(),
+                d.value.get().to_vec(),
+                d.more.get().to_vec(),
+            )
+        })
+        .collect();
+    assert!(
+        d.contains(&(
+            b"WORK ADDRESS".to_vec(),
+            b"2 Pine; Floor 3".to_vec(),
+            b"Seattle, WA 98101".to_vec()
+        )),
+        "{d:?}"
+    );
+    assert!(d.contains(&(
+        b"OTHER ADDRESS".to_vec(),
+        b"PO Box 9".to_vec(),
+        b"Tacoma, WA 98402, USA".to_vec()
+    )));
+    // A new person's work address from nothing; empty ones write nothing.
+    c.open_new();
+    c.put(EditField::First, b"Bo");
+    c.put(EditField::WorkCity, b"Boise");
+    assert!(c.keep(&cx));
+    let g = pim.borrow();
+    let r = g
+        .as_ref()
+        .unwrap()
+        .all(Kind::Contact)
+        .find(|r| r.text(tag::FIRST) == b"Bo")
+        .unwrap();
+    assert_eq!(r.text(tag::KEEP), b"ADR;TYPE=WORK:;;;Boise;;;\r\n");
+}
+
+#[test]
+fn an_adr_line_reads_its_type_and_parts_and_writes_them_back() {
+    let mut p = [[0u8; form::ROOM]; 5];
+    let mut n = [0usize; 5];
+    let k = form::adr_parts(b"ADR;HOME:;;a\\,b;c\\\\d;;;", &mut p, &mut n).unwrap();
+    assert_eq!(&k[..4], b"HOME");
+    assert_eq!((&p[0][..n[0]], &p[1][..n[1]]), (&b"a,b"[..], &b"c\\d"[..]));
+    let mut line = [0u8; 6 * form::ROOM + 24];
+    let m = form::adr_line(
+        b"HOME",
+        [&p[0][..n[0]], &p[1][..n[1]], b"", b"", b""],
+        &mut line,
+    );
+    assert_eq!(&line[..m], b"ADR;TYPE=HOME:;;a\\,b;c\\\\d;;;");
+    assert!(form::adr_parts(b"ADRX:;;", &mut p, &mut n).is_none());
+    assert!(form::adr_parts(b"X-MS-OFFICE:1", &mut p, &mut n).is_none());
+}

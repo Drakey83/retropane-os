@@ -207,7 +207,7 @@ better or in another place; it may never be missing.
 | Phone numbers of every kind (work, home, mobile, car, pager, fax, assistant's and more), formatted for their country | Work tel, Home tel, Mobile tel and the rest | built | shell/pim/src/phone.rs, apps/contacts/src/lib.rs |
 | Several e-mail addresses | E-mail, E-mail2, E-mail3 | built | apps/contacts/src/lib.rs |
 | Instant messaging addresses (X-MS-IMADDRESS, typed with the e-mail keyboard) | IM | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
-| Home, work and other addresses in parts (street, city, state, ZIP, country) | Confirm Address | pending |  |
+| Home, work and other addresses in parts (street, city, state, ZIP, country) (ours: the first address as before with its suggestions and map; a work and an other address in parts behind More fields until they hold something, kept as the record's own vCard ADR lines so a file's second and third addresses open in them and go back out as they came, an other line's type kept, any further ones kept whole; both shown on the card, the street over the rest) | Confirm Address | built | apps/contacts/src/form.rs, apps/contacts/src/lib.rs |
 | A web page | Web page | built | apps/contacts/src/lib.rs |
 | Birthday and anniversary (birthdays on Calendar's days) | Birthday; Anniversary | built | shell/pim/src/birthdays.rs, apps/contacts/src/lib.rs |
 | Spouse, children, assistant and manager (Outlook's X-MS- lines edited in place; on the card as lines) | Spouse; Children; Assistant; Manager | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |

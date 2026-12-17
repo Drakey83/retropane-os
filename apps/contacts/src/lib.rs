@@ -359,6 +359,9 @@ pub struct Contacts {
     /// and the form's rows on screen.
     form: [[u8; ROOM]; SLOTS],
     form_n: [usize; SLOTS],
+    /// The other address's line type as it was read ("OTHER", "POSTAL"),
+    /// written again as it was.
+    other_kind: [u8; 8],
     /// The quiet fields shown (More fields pressed, or one holds
     /// something).
     all_fields: bool,
@@ -526,6 +529,7 @@ macro_rules! contacts_start {
             view: View::List,
             form: [[0; ROOM]; SLOTS],
             form_n: [0; SLOTS],
+            other_kind: *b"OTHER\0\0\0",
             all_fields: false,
             note_changed: false,
             copy_of: None,
@@ -865,6 +869,16 @@ impl Contacts {
             E::Region,
             E::Postal,
             E::Country,
+            E::WorkStreet,
+            E::WorkCity,
+            E::WorkRegion,
+            E::WorkPostal,
+            E::WorkCountry,
+            E::OtherStreet,
+            E::OtherCity,
+            E::OtherRegion,
+            E::OtherPostal,
+            E::OtherCountry,
             E::Birthday,
             E::Anniversary,
             E::Spouse,
@@ -910,6 +924,7 @@ impl Contacts {
     /// The editor on an empty form: a new person.
     fn open_new(&mut self) {
         self.form_n = [0; SLOTS];
+        self.other_kind = *b"OTHER\0\0\0";
         self.n_extras = 0;
         self.bad_day = None;
         self.editing = None;
@@ -1020,8 +1035,28 @@ impl Contacts {
             }
         }
         self.put(E::Categories, &cats[..cn]);
-        // Outlook's own lines for the office, IM and the people.
+        // The kept ADR lines: the first typed WORK the work address, the
+        // first other the other one (any after them stay kept as they are).
         let keep = self.work.keep;
+        self.other_kind = *b"OTHER\0\0\0";
+        rp_pim::keep::each_line(keep.get(), |l| {
+            let mut parts = [[0u8; ROOM]; 5];
+            let mut pn = [0usize; 5];
+            let Some(kind) = form::adr_parts(l, &mut parts, &mut pn) else {
+                return;
+            };
+            let slot = usize::from(!kind.starts_with(b"WORK\0"));
+            let fields = form::MORE_ADDRESSES[slot].1;
+            if fields.iter().all(|&f| self.val(f).is_empty()) {
+                for (k, f) in fields.into_iter().enumerate() {
+                    self.put(f, &parts[k][..pn[k]]);
+                }
+                if slot == 1 && kind[0] != 0 {
+                    self.other_kind = kind;
+                }
+            }
+        });
+        // Outlook's own lines for the office, IM and the people.
         rp_pim::keep::each_line(keep.get(), |l| {
             for (f, name) in form::OUTLOOK_LINES {
                 let mut v = [0u8; ROOM];
@@ -1166,11 +1201,44 @@ impl Contacts {
         }
         let old = c.keep;
         c.keep.clear();
+        // The form's work and other addresses first (the first WORK and
+        // the first other are what the form reads back).
+        for (slot, (kind, fields)) in form::MORE_ADDRESSES.into_iter().enumerate() {
+            let parts = fields.map(v);
+            if parts.iter().all(|p| p.is_empty()) {
+                continue;
+            }
+            let k = if slot == 1 {
+                let n = self.other_kind.iter().position(|&b| b == 0).unwrap_or(8);
+                &self.other_kind[..n]
+            } else {
+                kind
+            };
+            let mut line = [0u8; 6 * ROOM + 24];
+            let n = form::adr_line(k, parts, &mut line);
+            let _ = rp_pim::keep::carry(&mut c.keep, &line[..n]);
+        }
+        // The ADR lines the form took (the first WORK, the first other)
+        // dropped: written again from the form above.
+        let (mut took_work, mut took_other) = (false, false);
         rp_pim::keep::each_line(old.get(), |l| {
             let mut scratch = [0u8; ROOM];
+            let mut parts = [[0u8; ROOM]; 5];
+            let mut pn = [0usize; 5];
             let ours = form::OUTLOOK_LINES
                 .iter()
-                .any(|(_, name)| form::outlook_value(l, name, &mut scratch).is_some());
+                .any(|(_, name)| form::outlook_value(l, name, &mut scratch).is_some())
+                || match form::adr_parts(l, &mut parts, &mut pn) {
+                    Some(kind) if kind.starts_with(b"WORK\0") && !took_work => {
+                        took_work = true;
+                        true
+                    }
+                    Some(_) if !took_other => {
+                        took_other = true;
+                        true
+                    }
+                    _ => false,
+                };
             if !ours {
                 let _ = rp_pim::keep::carry(&mut c.keep, l);
             }
@@ -2190,6 +2258,52 @@ impl Contacts {
                 add(self, label, &b[..n], &more[..m]);
             }
         }
+        // The work and other addresses (kept ADR lines): the street, and
+        // the rest under it.
+        let mut seen = [false; 2];
+        rp_pim::keep::each_line(r.text(tag::KEEP), |l| {
+            let mut parts = [[0u8; form::ROOM]; 5];
+            let mut pn = [0usize; 5];
+            let Some(kind) = form::adr_parts(l, &mut parts, &mut pn) else {
+                return;
+            };
+            let slot = usize::from(!kind.starts_with(b"WORK\0"));
+            if seen[slot] {
+                return;
+            }
+            seen[slot] = true;
+            let mut rest = [0u8; 96];
+            let mut n = 0;
+            for (k, sep) in [(1, &b""[..]), (2, b", "), (3, b" "), (4, b", ")] {
+                if pn[k] == 0 {
+                    continue;
+                }
+                for &b in if n > 0 { sep } else { b"" }
+                    .iter()
+                    .chain(&parts[k][..pn[k]])
+                {
+                    if n < rest.len() {
+                        rest[n] = b;
+                        n += 1;
+                    }
+                }
+            }
+            let (street, rest) = if pn[0] > 0 {
+                (&parts[0][..pn[0]], &rest[..n])
+            } else {
+                (&rest[..n], &[][..])
+            };
+            add(
+                self,
+                if slot == 0 {
+                    b"WORK ADDRESS"
+                } else {
+                    b"OTHER ADDRESS"
+                },
+                street,
+                rest,
+            );
+        });
         add(self, b"WEBSITE", r.text(tag::WEBSITE), b"");
         add(self, b"DEPT.", r.text(tag::DEPARTMENT), b"");
         add(self, b"NICKNAME", r.text(tag::NICKNAME), b"");
@@ -3331,6 +3445,12 @@ impl Program for Contacts {
                 | E::Assistant
                 | E::Manager
                 | E::Categories
+                | E::WorkCity
+                | E::WorkRegion
+                | E::WorkCountry
+                | E::OtherCity
+                | E::OtherRegion
+                | E::OtherCountry
                 | E::Label(_),
             ) => Some(Field::Name),
             View::Edit(E::Note) => Some(Field::Sentence),
@@ -3344,7 +3464,14 @@ impl Program for Contacts {
                 },
             ),
             View::Edit(E::Email) => Some(Field::Email),
-            View::Edit(E::Street | E::Postal) => Some(Field::Address),
+            View::Edit(
+                E::Street
+                | E::Postal
+                | E::WorkStreet
+                | E::WorkPostal
+                | E::OtherStreet
+                | E::OtherPostal,
+            ) => Some(Field::Address),
             View::Edit(E::Birthday | E::Anniversary) => Some(Field::Number),
             View::Edit(E::Website) => Some(Field::Link),
             _ => None,
