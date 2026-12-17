@@ -989,8 +989,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// in screen 1) has a window; else held.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn plan_3d(&mut self, aside_ok: bool, held: &[Rect]) -> Option<Start> {
+    fn plan_3d<C: Clock>(&mut self, aside_ok: bool, held: &[Rect], clock: &mut C) -> Option<Start> {
         let scan = self.scan();
+        let own = if self.steady {
+            self.own_band(clock)
+        } else {
+            None
+        };
         let s = self.open()?;
         let band = (u32::from(s.y), u32::from(s.h));
         let area = Rect::new(s.x, s.y, s.w, s.h);
@@ -998,7 +1003,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let opaque = s.r.background().is_some() || self.compose_scene();
         self.planned_slow = 0;
         if self.steady && opaque && self.spike_guard == 0 && top_down {
-            if let Some(times) = self.sched.band_steady()
+            if let Some(times) = own.or_else(|| self.sched.band_steady())
                 && let Some((from, to)) = scan.and_then(|sc| scan::window_for(&sc, times, band))
             {
                 self.planned_slow = times.1;
@@ -1016,6 +1021,28 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
         }
         Some(Start::Hold)
+    }
+
+    /// The next frame's own band (R479, [`Schedule::band_of`]): its lists
+    /// made for the screen shown, where it goes if a window fits (made
+    /// again for the other, if none does), and their cost known from them.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn own_band<C: Clock>(&mut self, clock: &mut C) -> Option<(u32, u32)> {
+        let safe = self.two_d.screens()[0];
+        let s = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))?;
+        Self::cures(s, false);
+        let target = Self::target(s, safe);
+        if !s.r.still_prepared(&target) {
+            let (e, mem) = self.two_d.parts();
+            if !s.r.prepare(&mut e.regs, mem, clock, target).ok()? {
+                return None;
+            }
+        }
+        self.sched.band_of(s.r.prepared_us()?)
     }
 
     /// K9: the open scene is the moving list's compose (R414), whose every
@@ -1980,7 +2007,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // Screen 1 holds the same frame as screen 0 (the fallback may draw
         // it).
         let same = self.two_d.back() == Some(other);
-        let step = match self.plan_3d(same, &[]) {
+        let step = match self.plan_3d(same, &[], clock) {
             Some(Start::Screen1 { from, to }) => self.aside(other, false, (from, to), clock),
             Some(Start::Hold) => {
                 // The scene stays dirty: a later frame renders it.
@@ -2109,7 +2136,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Shown;
         }
         let other = self.two_d.screens()[1];
-        match self.plan_3d(true, &[]) {
+        match self.plan_3d(true, &[], clock) {
             Some(Start::Screen1 { from, to }) => {
                 match self.aside(other, false, (from, to), clock) {
                     Step::Idle => Step::Shown,
@@ -2155,7 +2182,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 *t = (t.0.saturating_add(st.done_us), t.1 + 1);
                 // Bounded both ways: the band's fast side from the last look
                 // that saw the core running (C92).
-                self.sched.record_bounds(st.running_us, st.done_us);
+                self.sched
+                    .record_predicted(st.running_us, st.done_us, st.predicted_us);
                 self.starts.last_render_us = Some(st.done_us);
                 // K9: a list render's time beside its tiles by kind
                 if let Some(t) = self.three_d.as_deref()
@@ -2286,7 +2314,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     if !dirty {
                         return Step::Shown;
                     }
-                    return match self.plan_3d(true, &[]) {
+                    return match self.plan_3d(true, &[], clock) {
                         Some(Start::Screen1 { from, to }) => {
                             // 2D's changes into screen 1 for the scene.
                             if !self.copy_screens(other, safe, &drawn[..n], clock) {

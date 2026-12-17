@@ -2519,6 +2519,12 @@ impl Renderer {
                 .is_some_and(|s| s.addr == target.addr())
     }
 
+    /// The predicted time of what [`Self::prepare`] made, us.
+    #[must_use]
+    pub fn prepared_us(&self) -> Option<u32> {
+        self.staged.as_ref().map(|s| predict_us(s.tiles, s.cost))
+    }
+
     /// Whether words kept while a render ran were lost since the last call
     /// (more than their room): every object has been forgotten and is to be
     /// set again.

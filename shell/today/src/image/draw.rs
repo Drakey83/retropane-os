@@ -1282,7 +1282,7 @@ pub(super) fn burst_log(
                 }
                 let _ = writeln!(
                     RunLog,
-                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}; frames made beside a render, and handed in so, since start {:?} (R824), the last not for {}",
+                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}; frames made beside a render, and handed in so, since start {:?} (R824), the looks for one by how they ended {:?}",
                     us[0],
                     us[1],
                     us[2],
@@ -1294,7 +1294,7 @@ pub(super) fn burst_log(
                     t.cold,
                     t.warm_end,
                     t.aheads,
-                    t.ahead_why
+                    t.ahead_whys
                 );
                 let [a, b, c, d, n] = ls.burst_parts;
                 let n1 = n.max(1);

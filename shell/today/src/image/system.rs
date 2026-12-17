@@ -445,6 +445,7 @@ pub(super) fn card_asks_pass(
             // Answered outside this function (R749: the loop's own
             // body had grown past what its code can reach).
             let t0 = rt::ticks();
+            super::player::BRISK.with(|b| *b = ls.burst.is_some());
             let answer = card_asked(
                 card,
                 ls.song_info,

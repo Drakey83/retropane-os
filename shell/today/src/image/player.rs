@@ -2550,11 +2550,21 @@ pub(super) fn chime_pass(
     ringing
 }
 
+/// Something moves on screen as a question is answered.
+pub(super) static BRISK: rt::Global<bool> = rt::Global::new(false);
+
+/// A piece of a picture while something moves: about 8 ms of decoding, and
+/// more than the longest block group a JPEG can hold (six blocks of 64
+/// values of 26 bits, 1.2 KB), so each moves the picture on.
+const SMALL: usize = 4 + 2048;
+
 /// A piece of a picture read into `out` by `read`: only what the app decodes
 /// of it at a go, so nothing is read off the card to be read again. The first
 /// must hold every header: a small piece does (a 158 KB cover was read whole,
 /// 125 ms, for its first 7 KB, today-0138), and all `out` holds is read when
-/// the picture's headers are longer.
+/// the picture's headers are longer. While something moves on screen
+/// ([`BRISK`]) a later piece is [`SMALL`]: 7 KB held the loop 28-38 ms of
+/// decoding, two frames missed (today-0142).
 #[inline(never)]
 #[optimize(size)]
 fn picture_piece(
@@ -2563,7 +2573,8 @@ fn picture_piece(
     read: &mut dyn FnMut(&mut [u8]) -> Result<usize, &'static str>,
 ) -> Result<usize, &'static str> {
     const ROOM: usize = 4 + rp_pim::jpeg::PACE + 1024;
-    let room = out.len().min(ROOM);
+    let brisk = later && BRISK.with(|b| *b);
+    let room = out.len().min(if brisk { SMALL } else { ROOM });
     let n = read(&mut out[..room])?;
     if later
         || n < room

@@ -92,6 +92,9 @@ pub struct Schedule {
     /// other work) brackets the time widely; the last frame's sides, kept
     /// inside the bracket, say more than the bracket's ends do.
     near: [(u16, u16); KEEP],
+    /// The same two sides against the frame's predicted time, in 1/1024
+    /// of it ([`Self::band_of`]); zeros for a frame with no prediction.
+    rate: [(u16, u16); KEEP],
     n: usize,
     next: usize,
 }
@@ -104,6 +107,7 @@ impl Schedule {
             us: [0; KEEP],
             lo: [0; KEEP],
             near: [(0, 0); KEEP],
+            rate: [(0, 0); KEEP],
             n: 0,
             next: 0,
         }
@@ -124,8 +128,34 @@ impl Schedule {
         self.us[self.next] = hi;
         let lo = if lo == 0 { hi } else { lo.min(hi) };
         self.lo[self.next] = u16::try_from(lo).unwrap_or(u16::MAX);
+        self.rate[self.next] = (0, 0);
         self.next = (self.next + 1) % KEEP;
         self.n = (self.n + 1).min(KEEP);
+    }
+
+    /// [`Self::record_bounds`] for a frame predicted to take `predicted` us
+    /// ([`crate::FrameStats::predicted_us`]).
+    pub fn record_predicted(&mut self, lo: u32, hi: u32, predicted: u32) {
+        let last = self.rate[(self.next + KEEP - 1) % KEEP];
+        let at = self.next;
+        self.record_bounds(lo, hi);
+        if predicted == 0 {
+            return;
+        }
+        let of = |us: u32| {
+            let r = u64::from(us) * 1024 / u64::from(predicted);
+            u16::try_from(r).unwrap_or(u16::MAX)
+        };
+        let (a, b) = (of(lo.min(hi)), of(hi));
+        // (a late look says little: the last frame's, moved as far as it
+        // proves them wrong, as `nearest`)
+        self.rate[at] = if lo != 0 && hi.saturating_sub(lo) <= hi / 8 {
+            (a, b)
+        } else if last == (0, 0) {
+            (if lo == 0 { b } else { a }, b)
+        } else {
+            (last.0.clamp(a, b), last.1.clamp(a, b))
+        };
     }
 
     /// The sides kept for a time seen between `lo` and `hi`. A close look
@@ -198,6 +228,38 @@ impl Schedule {
             lo / 5 * 4 + lo % 5 * 4 / 5,
             (last + last / 4).max(hi + hi / 10),
         ))
+    }
+
+    /// The band for a frame predicted to take `predicted` us, from how the
+    /// last four predictions turned out: the fastest and slowest of them, a
+    /// tenth more each way. `None` before four are known, or where the last
+    /// frames' own times ([`Self::band_steady`]) say it more closely.
+    ///
+    /// Rule 0 (R479): a history of times, the textbook's and ours until
+    /// here, foretells a frame only where it is like the last ones. The
+    /// switcher's cards took 8.6 to 15.6 ms from one frame to the next on
+    /// the X51v (today-0142), so no start line held for the whole band, 66
+    /// of 103 frames went into the other screen and were copied, two
+    /// refreshes a frame; their predicted times were right within 6% all
+    /// along (what a frame lists is known before it starts).
+    #[must_use]
+    pub fn band_of(&self, predicted: u32) -> Option<(u32, u32)> {
+        if self.n < 4 || predicted == 0 {
+            return None;
+        }
+        let (mut lo, mut hi) = (u16::MAX, 0);
+        for k in 1..=4 {
+            let (a, b) = self.rate[(self.next + KEEP - k) % KEEP];
+            if b == 0 {
+                return None;
+            }
+            (lo, hi) = (lo.min(a), hi.max(b));
+        }
+        let us = |r: u16| (u64::from(predicted) * u64::from(r) / 1024) as u32;
+        let (fast, slow) = (us(lo), us(hi));
+        let band = (fast - fast / 10, slow + slow / 10);
+        let wide = |b: (u32, u32)| b.1.saturating_sub(b.0);
+        (!self.band_steady().is_some_and(|s| wide(s) <= wide(band))).then_some(band)
     }
 
     /// The next frame's plan on `scan`, for a whole-screen render whose
@@ -403,6 +465,57 @@ mod tests {
             s.record(t);
         }
         s
+    }
+
+    /// R479: the switcher's frames as the X51v drew them (today-0142: the
+    /// time, half the prediction). Each is foretold within the band its
+    /// prediction gives, and each has a start behind the scan; the last
+    /// times alone gave the long ones none.
+    #[test]
+    fn a_frame_unlike_the_last_is_planned_from_its_own_prediction() {
+        const SEEN: [(u32, u32); 22] = [
+            (9_034, 9_502),
+            (10_048, 10_382),
+            (11_980, 11_451),
+            (12_694, 12_095),
+            (13_588, 12_896),
+            (15_023, 13_704),
+            (15_081, 14_134),
+            (15_425, 14_248),
+            (15_475, 14_248),
+            (14_588, 11_795),
+            (13_378, 11_210),
+            (12_394, 10_479),
+            (11_550, 10_044),
+            (10_793, 8_983),
+            (9_967, 8_641),
+            (10_417, 8_530),
+            (10_988, 9_059),
+            (12_536, 9_896),
+            (13_883, 10_536),
+            (14_720, 11_060),
+            (15_226, 11_315),
+            (15_633, 11_315),
+        ];
+        let mut s = Schedule::new();
+        let (mut own, mut windows) = (0, 0);
+        for (k, &(us, half)) in SEEN.iter().enumerate() {
+            if let Some((fast, slow)) = s.band_of(2 * half) {
+                own += 1;
+                // (frame 9 is another movement's, its pace its own)
+                if !(9..13).contains(&k) {
+                    assert!((fast..=slow).contains(&us), "{k}: {us} in {fast}..={slow}");
+                }
+                let w = window_for(&X51V_60HZ, (fast, slow), (36, 560));
+                windows += u32::from(w.is_some());
+            }
+            s.record_predicted(us - us / 64, us, 2 * half);
+        }
+        assert!(own >= 8, "{own} planned from their own");
+        assert_eq!(windows, own, "each with a start behind the scan");
+        // No prediction, no band of its own.
+        s.record(10_000);
+        assert_eq!(s.band_of(20_000), None);
     }
 
     #[test]

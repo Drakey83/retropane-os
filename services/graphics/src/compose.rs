@@ -329,8 +329,9 @@ pub struct Stats {
     /// Frames made while the last one rendered (R824), and those of them
     /// then handed in as made.
     pub aheads: [u32; 2],
-    /// Why the last frame wasn't made ahead (0: it was).
-    pub ahead_why: u8,
+    /// How many looks for one ended in each way (0: made; else why not,
+    /// `compose_ahead`).
+    pub ahead_whys: [u32; 11],
 }
 
 impl Stats {
@@ -379,6 +380,8 @@ pub(crate) struct State {
     /// the render in flight ends: the first's content co-ordinate, how many,
     /// their first column and width.
     landing: Option<(i32, u16, u16, u16)>,
+    /// The last frame looked at had something large over its list.
+    covered: bool,
     /// The frame composed while the last one rendered (R824).
     ahead: Option<Ahead>,
     /// How long that took lately, us.
@@ -419,6 +422,7 @@ impl State {
         inflight: None,
         staged: None,
         landing: None,
+        covered: false,
         ahead: None,
         ahead_us: 3_000,
         wake: None,
@@ -438,7 +442,7 @@ impl State {
             cold: [0; 4],
             warm_end: 0,
             aheads: [0; 2],
-            ahead_why: 0,
+            ahead_whys: [0; 11],
         },
         ticks: || 0,
     };
@@ -1609,7 +1613,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let left = wake.wrapping_sub(clock.now_us());
             let why = self.compose_ahead(frame, (win, offset, area), c, left, clock);
             if let Some(t) = self.three_d.as_deref_mut() {
-                t.compose.stats.ahead_why = why;
+                t.compose.stats.ahead_whys[usize::from(why).min(10)] += 1;
                 t.compose.stats.aheads[0] += u32::from(why == 0);
             }
         }
@@ -2134,6 +2138,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// not.
     #[inline(never)]
     fn compose(&mut self, frame: &mut Frame) -> Result<Option<Rect>, Why> {
+        // (a frame not looked at below, an app opening, forgets it)
+        let met = self
+            .three_d
+            .as_deref_mut()
+            .is_some_and(|t| core::mem::take(&mut t.compose.covered));
         let (win, offset, area) = eligible(frame)?;
         if self.three_d.is_none() || self.rows.is_none() {
             return Err(Why::No3d);
@@ -2182,12 +2191,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             // the overlay is the CPU's, every pixel of its box (R821, the
             // X51v's today-0136: 143-204 ms as Start opened over an app, and
             // again as it closed).
-            if still
-                && over_key(frame, area).is_some_and(|(_, b)| {
-                    u32::from(b.w) * u32::from(b.h) * OVER_SHARE
-                        > u32::from(area.w) * u32::from(area.h)
-                })
-            {
+            // So too the first frame that finds one over a list not known to
+            // stand still: an app's first after its opening was Start opening
+            // over it, 136-160 ms with the overlay drawn by the CPU (the
+            // X51v's today-0139 to 0142). A list that moves on under it is
+            // composed from its next frame.
+            let large = over_key(frame, area).is_some_and(|(_, b)| {
+                u32::from(b.w) * u32::from(b.h) * OVER_SHARE > u32::from(area.w) * u32::from(area.h)
+            });
+            t.compose.covered = large;
+            if large && (still || !met) {
                 return Err(Why::Covered);
             }
             if t.compose.warms && cold > most {

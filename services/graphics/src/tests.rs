@@ -914,7 +914,9 @@ fn the_service_stays_small() {
     // 1,640 since 2026-12-15: a steady scene's times kept through a late
     // look (R801), two half-words for each of eight frames in each of the
     // two schedules.
-    assert!(size <= 1640, "{size} bytes");
+    // 1,704 since 2026-12-16: each time against its prediction (R479), as
+    // many again; 1,744 with why frames weren't made ahead, counted (R824).
+    assert!(size <= 1744, "{size} bytes");
 }
 
 #[test]
@@ -1322,6 +1324,12 @@ fn frames_the_scan_can_lead_start_behind_it_and_never_tear() {
     assert_eq!(r.g.starts().held, 0);
 }
 
+/// The open scene's next start, as its frame would plan it.
+fn plan(r: &mut Rig) -> Option<Start> {
+    let mut clock = r.clock.clone();
+    r.g.plan_3d(true, &[], &mut clock)
+}
+
 #[test]
 fn the_copy_is_on_and_option_1_and_the_blanking_start_are_gone() {
     // The owner's ruling 2026-10-29 after GC2DF on the X51v: the copy on;
@@ -1332,15 +1340,12 @@ fn the_copy_is_on_and_option_1_and_the_blanking_start_are_gone() {
     let _ = scene(&mut r);
     scene_r(&mut r).set_tile_order(r3d::TileOrder::Checker);
     copies_timed(&mut r);
-    assert!(matches!(
-        r.g.plan_3d(true, &[]),
-        Some(Start::Screen1 { .. })
-    ));
+    assert!(matches!(plan(&mut r), Some(Start::Screen1 { .. })));
     r.g.allow_screen1_3d(false);
-    assert_eq!(r.g.plan_3d(true, &[]), Some(Start::Hold));
+    assert_eq!(plan(&mut r), Some(Start::Hold));
     r.g.allow_screen1_3d(true);
     r.g.copies.reset();
-    assert_eq!(r.g.plan_3d(true, &[]), Some(Start::Hold));
+    assert_eq!(plan(&mut r), Some(Start::Hold));
 }
 
 #[test]
@@ -1583,10 +1588,7 @@ fn a_spike_takes_the_fallback_and_the_scan_is_led_again_after() {
     for _ in 0..8 {
         r.g.sched.record(6_000);
     }
-    assert!(matches!(
-        r.g.plan_3d(true, &[]),
-        Some(Start::Screen0 { .. })
-    ));
+    assert!(matches!(plan(&mut r), Some(Start::Screen0 { .. })));
     let (fast, slow) = r.g.sched.band().unwrap();
     assert!(slow >= 12_000, "{slow}");
     let (from, to) = r.g.sched.window(&scan::X51V_60HZ, true, band()).unwrap();
@@ -1596,12 +1598,9 @@ fn a_spike_takes_the_fallback_and_the_scan_is_led_again_after() {
     }
     r.g.sched.record(30_000);
     r.g.copies.reset();
-    assert_eq!(r.g.plan_3d(true, &[]), Some(Start::Hold), "no copy timed");
+    assert_eq!(plan(&mut r), Some(Start::Hold), "no copy timed");
     copies_timed(&mut r);
-    assert!(matches!(
-        r.g.plan_3d(true, &[]),
-        Some(Start::Screen1 { .. })
-    ));
+    assert!(matches!(plan(&mut r), Some(Start::Screen1 { .. })));
     // A real frame after the spike: the copy fallback, then its own (fast)
     // time brings the scan back.
     let f = moved(&mut r, c, tex, 12, WHITE);
@@ -3533,9 +3532,9 @@ mod moving {
         );
         let made = ahead.g.compose_stats().unwrap();
         std::println!(
-            "{:?} made beside a render, then handed in so; why not: {}",
+            "{:?} made beside a render, then handed in so; the looks by how they ended: {:?}",
             made.aheads,
-            made.ahead_why
+            made.ahead_whys
         );
         assert!(early > 0, "no row drawn ahead");
         assert_eq!(chase, beside > 0, "{beside} beside a chasing render");
@@ -4634,7 +4633,12 @@ mod moving {
             (13, Some(3), false),
             (13, None, true),
             (40, None, true),
-            (61, Some(1), true),
+            // (its first frame under one by 2D, then by the overlay)
+            (61, Some(1), false),
+            (80, Some(1), true),
+            (80, None, true),
+            // Another list's first frame, one over it already.
+            (200, Some(2), false),
         ];
         let mut composed = 0;
         for (n, (offset, lit, by_3d)) in frames.into_iter().enumerate() {
