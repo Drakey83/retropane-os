@@ -59,6 +59,7 @@
 //! under them first.
 
 #![cfg_attr(not(any(test, feature = "model")), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod binner;
@@ -1567,6 +1568,10 @@ pub struct Renderer {
     pending: Option<Pending>,
     /// What [`Self::prepare`] wrote, waiting for [`Self::start_prepared`].
     staged: Option<Staged>,
+    /// Something a frame is made of changed since [`Self::prepare`].
+    touched: bool,
+    /// Words kept during a render were lost ([`Self::take_lost`]).
+    lost: bool,
     mem_words: u32,
     resets: u32,
     /// A render's time against [`predict_us`]'s, x 256, learned from the
@@ -1768,6 +1773,8 @@ impl Renderer {
             arena: ARENA_AT,
             pending: None,
             staged: None,
+            touched: false,
+            lost: false,
             mem_words: 0,
             resets: 0,
             pace: PACE_START,
@@ -1842,6 +1849,7 @@ impl Renderer {
         (self.regions_full, self.spill, self.spills) = (None, None, 0);
         self.arena = ARENA_AT;
         (self.pending, self.staged) = (None, None);
+        (self.touched, self.lost) = (false, false);
         (self.mem_words, self.resets) = (0, 0);
         // (the pace learned is the core's, not the scene's: kept. Forgotten
         // here, each drag's first renders were seen done at 33, 26, 23, 20,
@@ -2109,7 +2117,7 @@ impl Renderer {
         slots: core::ops::Range<usize>,
         v: (i32, i32),
     ) -> bool {
-        if self.pending.is_some() || self.diagonal_flip || self.objects != Objects::Quads {
+        if self.in_flight(mem) || self.diagonal_flip || self.objects != Objects::Quads {
             return false;
         }
         let first = slots.start;
@@ -2122,6 +2130,7 @@ impl Renderer {
         {
             return false;
         }
+        self.touched = true;
         let (top, foot) = (fixed::f32_bits(v.0, 16), fixed::f32_bits(v.1, 16));
         for (k, s) in held.iter_mut().enumerate() {
             let at = self.params.at + SLOTS_AT + (first + k) as u32 * SLOT_BYTES;
@@ -2144,7 +2153,7 @@ impl Renderer {
         draw: Option<&Draw>,
         mark: bool,
     ) -> Result<(), Error> {
-        if self.pending.is_some() {
+        if self.in_flight(mem) {
             return Err(Error::Busy);
         }
         let old = *self.slots.get(slot).ok_or(Error::BadSlot)?;
@@ -2182,6 +2191,7 @@ impl Renderer {
         if new.kind == Kind::Empty && old.kind == Kind::Empty {
             return Ok(());
         }
+        self.touched = true;
         if new.kind != old.kind {
             // Lists naming this slot have the wrong strip pointers now.
             self.forget_lists_with(1 << slot);
@@ -2220,12 +2230,14 @@ impl Renderer {
     pub fn invalidate(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let r = TileRect::of_pixels(x, y, x + w, y + h, self.cols, self.rows);
         self.dirty.add_rect(r, self.cols);
+        self.touched = true;
     }
 
     /// Marks `tiles` (numbered in this target's own grid) to be rendered
     /// again.
     pub fn invalidate_tiles(&mut self, tiles: &Tiles) {
         self.dirty.add_all(tiles);
+        self.touched = true;
     }
 
     /// Tile selection (R414, `docs/design/list-3d-compose.md`): with
@@ -2239,6 +2251,7 @@ impl Renderer {
         if self.select != allow {
             // Any tile may list other quads now.
             (self.regions_full, self.sums) = (None, None);
+            self.touched = true;
         }
         self.select = allow;
     }
@@ -2253,6 +2266,7 @@ impl Renderer {
                 if (was ^ kind) >> b & 1 != 0 {
                     plane.flip(k);
                     self.lists_changed.add(k);
+                    self.touched = true;
                 }
             }
         }
@@ -2271,6 +2285,7 @@ impl Renderer {
             if had != v {
                 plane.flip_row(y, self.cols, had ^ v);
                 self.lists_changed.add_row(y, self.cols, had ^ v);
+                self.touched = true;
             }
         }
     }
@@ -2283,6 +2298,7 @@ impl Renderer {
     /// Marks every tile to be rendered again.
     pub fn invalidate_all(&mut self) {
         self.dirty.add_first((self.cols * self.rows) as usize);
+        self.touched = true;
     }
 
     /// The next render starts clean: the core reset, its parameter memory
@@ -2334,7 +2350,7 @@ impl Renderer {
         }
         if on != self.underlay {
             self.underlay = on;
-            self.bg_stale = true;
+            (self.bg_stale, self.touched) = (true, true);
             self.forget_lists();
         }
         Ok(())
@@ -2367,7 +2383,7 @@ impl Renderer {
         }
         if on != self.overlay {
             self.overlay = on;
-            self.bg_stale = true;
+            (self.bg_stale, self.touched) = (true, true);
             self.forget_lists();
         }
         Ok(())
@@ -2471,9 +2487,11 @@ impl Renderer {
     /// (`rp-gpubench` run GC2CP: frame N's conversion overlapped with frame
     /// N + 1's lists); [`Self::start_prepared`] starts it. Nothing may be
     /// [`Self::set`] between the two. True if there is something to render.
-    /// Refused (`Busy`) while this renderer has a render in flight or the
-    /// core needs setting up (a reset, which would end the frame another
-    /// renderer has in flight).
+    /// Refused (`Busy`) while this renderer has a render in flight, unless
+    /// `mem` keeps its stores back until that ends ([`LocalMem::hold`],
+    /// R824: the next frame's lists made beside the render, its memory not
+    /// touched), or the core needs setting up (a reset, which would end the
+    /// frame in flight).
     pub fn prepare<B: RegisterBus, M: LocalMem, C: Clock>(
         &mut self,
         bus: &mut B,
@@ -2481,11 +2499,49 @@ impl Renderer {
         clock: &mut C,
         target: Target,
     ) -> Result<bool, Error> {
-        if self.pending.is_some() || !self.ready {
+        if self.in_flight(mem) || !self.ready || self.pending.is_some() && self.irq_stale {
             return Err(Error::Busy);
         }
         self.staged = self.stage(bus, mem, clock, target)?;
+        self.touched = false;
         Ok(self.staged.is_some())
+    }
+
+    /// Whether [`Self::prepare`] made a frame for `target` and nothing it
+    /// is made of has changed since: [`Self::start_prepared`] starts it.
+    #[must_use]
+    pub fn still_prepared(&self, target: &Target) -> bool {
+        self.ready
+            && !self.touched
+            && self
+                .staged
+                .as_ref()
+                .is_some_and(|s| s.addr == target.addr())
+    }
+
+    /// Whether words kept while a render ran were lost since the last call
+    /// (more than their room): every object has been forgotten and is to be
+    /// set again.
+    pub fn take_lost(&mut self) -> bool {
+        core::mem::take(&mut self.lost)
+    }
+
+    /// A render is in flight and its memory would be written.
+    fn in_flight<M: LocalMem>(&self, mem: &M) -> bool {
+        self.pending.is_some() && !mem.holding()
+    }
+
+    /// The render over: the words kept back meanwhile stored.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn land<M: LocalMem>(&mut self, mem: &mut M) {
+        if !mem.release() {
+            self.slots = [Slot::default(); MAX_SLOTS];
+            self.forget_lists();
+            self.invalidate_all();
+            self.staged = None;
+            (self.bg_stale, self.lost) = (true, true);
+        }
     }
 
     /// Starts what [`Self::prepare`] wrote: the start table's registers and
@@ -2552,7 +2608,8 @@ impl Renderer {
         }
 
         let now = clock.now_us();
-        if self.gate.work(bus, now) {
+        // (a render in flight: the clock is on, the core set up)
+        if self.pending.is_none() && self.gate.work(bus, now) {
             clock.delay_us(1_000);
             match self.clock_policy {
                 ClockPolicy::SetUpAgain => self.ready = false,
@@ -2585,6 +2642,10 @@ impl Renderer {
                         // reclaimed: moved to the spill region once (the
                         // core set up again there), and the frame tried
                         // again whole.
+                        // (never beside a render: it resets the core)
+                        if self.pending.is_some() {
+                            return Err(Error::Busy);
+                        }
                         let to = self.spill.take().ok_or(Error::TooComplex)?;
                         self.move_params(mem, to);
                         self.bring_up(bus, mem, clock)?;
@@ -2681,6 +2742,7 @@ impl Renderer {
         if bus.read32(MBX + reg::STATUS) & m3::RENDER_DONE != 0 {
             bus.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
             self.pending = None;
+            self.land(mem);
             p.stats.done_us = gone;
             self.learn_pace(&p, gone);
             return Poll::Done(p.stats);
@@ -2695,6 +2757,10 @@ impl Renderer {
             // alone left a TA hang hung: audit C53, rp-glesfeat M2); a
             // failure here is retried by the next render's set-up.
             rp_drv_mbx_display::clock::cycle_3d(bus, |us| clock.delay_us(us));
+            // (the objects kept back meanwhile are this renderer's still;
+            // a frame made ready isn't: the array is written again)
+            self.land(mem);
+            self.staged = None;
             let _ = self.bring_up(bus, mem, clock);
             return Poll::Recovered;
         }

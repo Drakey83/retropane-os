@@ -1147,6 +1147,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             self.two_d.store_shown(w);
         }
+        let _ = self.two_d.parts().1.release();
         let n = lent.display.restore(&mut self.two_d.parts().0.regs);
         self.two_d.memory_lost();
         self.layer.memory_lost();
@@ -2014,7 +2015,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Self::cures(s, false);
         let target = Self::target(s, safe);
         let (e, mem) = self.two_d.parts();
-        let prepared = match s.r.prepare(&mut e.regs, mem, clock, target) {
+        // (R824: made while the last frame rendered)
+        let made = if s.r.still_prepared(&target) {
+            Ok(true)
+        } else {
+            s.r.prepare(&mut e.regs, mem, clock, target)
+        };
+        let prepared = match made {
             Ok(true) => true,
             Ok(false) => return Step::Idle,
             // The core needs setting up: written at the start instead.
@@ -2162,6 +2169,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     self.starts.costs_seen = now;
                     let i = self.starts.costs_n as usize % 32;
                     self.starts.costs[i] = (st.done_us, d);
+                    self.starts.costs_n = self.starts.costs_n.wrapping_add(1);
+                } else {
+                    // (R479: a client's scene, the switcher's cards: 8 to 22
+                    // ms one frame to the next, today-0141, so no plan held:
+                    // what was predicted for it, halved, and of what)
+                    let i = self.starts.costs_n as usize % 32;
+                    let half = |v: u32| (v / 2).min(0xFFFF) as u16;
+                    self.starts.costs[i] = (
+                        st.done_us,
+                        [
+                            half(st.predicted_us),
+                            st.tiles as u16,
+                            st.quads.min(0xFFFF) as u16,
+                            target as u16,
+                        ],
+                    );
                     self.starts.costs_n = self.starts.costs_n.wrapping_add(1);
                 }
                 self.spike_guard = self.spike_guard.saturating_sub(1);
@@ -2505,6 +2528,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 };
                 self.after_3d();
                 self.learn(p, 0);
+                if !matches!(p, Poll::Wait(_)) {
+                    self.land_rows();
+                }
                 let mut shown = match p {
                     Poll::Wait(t) => return Step::Wait(t),
                     Poll::Recovered => Step::Recovered,

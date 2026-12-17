@@ -2770,7 +2770,7 @@ impl Shell {
     /// start-up and Settings for each forecast and radar answer, though
     /// nothing on it changed, run today-0115). Never for a change under
     /// the list (the wallpaper, the radar map): those mark their area.
-    fn restate(&mut self) {
+    pub(crate) fn restate(&mut self) {
         self.restated = true;
     }
 
@@ -4691,7 +4691,10 @@ impl Shell {
             self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
         }
         if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, W, H));
+            // (as an event's: only where its list changed. Marked whole,
+            // each answer about the song playing drew all of Music again,
+            // 38 ms, and its hero skipped two frames a second: today-0141)
+            self.restate();
         }
     }
 
@@ -4777,7 +4780,7 @@ impl Shell {
         };
         self.program_radio_asks();
         if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, W, H));
+            self.restate();
         }
     }
 

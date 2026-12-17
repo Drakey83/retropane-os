@@ -204,11 +204,11 @@ pub(super) fn leave_pass(
             ls.draw_worst_at.2,
             if ls.draw_worst_at.3 { ", moving" } else { "" }
         );
-        let up = gfx.two_d().mem().stats();
+        let up = gfx.two_d().mem().inner().stats();
         let _ = writeln!(
             RunLog,
             "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
-            gfx.two_d().mem().staged(),
+            gfx.two_d().mem().inner().staged(),
             up.sent,
             up.sent_words,
             up.cpu_words,

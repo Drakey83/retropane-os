@@ -414,7 +414,7 @@ impl Shell {
                     let quick = self.desk.borrow().as_ref().is_some_and(|d| d.quick());
                     self.prog_anim = Some(self.now.wrapping_add(if quick { 16 } else { 30 }));
                 }
-                self.dirty(Rect::new(0, 0, crate::W, H));
+                self.restate();
                 Action::Redraw
             }
             rp_app::Reply::Close => {
@@ -742,7 +742,7 @@ impl Shell {
             .as_mut()
             .map_or(rp_app::Reply::Nothing, |p| p.system(&s));
         if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, crate::W, H));
+            self.restate();
         }
     }
 

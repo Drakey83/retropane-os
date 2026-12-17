@@ -326,6 +326,11 @@ pub struct Stats {
     pub cold: [i32; 4],
     /// Where [`Graphics::rows_warm`] last ended (0: all in; `warm_pass`).
     pub warm_end: u8,
+    /// Frames made while the last one rendered (R824), and those of them
+    /// then handed in as made.
+    pub aheads: [u32; 2],
+    /// Why the last frame wasn't made ahead (0: it was).
+    pub ahead_why: u8,
 }
 
 impl Stats {
@@ -370,6 +375,14 @@ pub(crate) struct State {
     /// The rows waiting in the program's RAM for the ring ([`STAGE_ROWS`]):
     /// the first's content co-ordinate, how many.
     staged: Option<(i32, u16)>,
+    /// The kept rows of a frame composed ahead (R824), for the ring once
+    /// the render in flight ends: the first's content co-ordinate, how many,
+    /// their first column and width.
+    landing: Option<(i32, u16, u16, u16)>,
+    /// The frame composed while the last one rendered (R824).
+    ahead: Option<Ahead>,
+    /// How long that took lately, us.
+    ahead_us: u32,
     /// When the service next wants polling (the last `Step::Wait`): rows
     /// drawn ahead stop short of it, so the render's end is seen and the
     /// copy starts on time.
@@ -405,6 +418,9 @@ impl State {
         fades: [None; 2],
         inflight: None,
         staged: None,
+        landing: None,
+        ahead: None,
+        ahead_us: 3_000,
         wake: None,
         strip_us: 0,
         warms: false,
@@ -421,9 +437,40 @@ impl State {
             backs: 0,
             cold: [0; 4],
             warm_end: 0,
+            aheads: [0; 2],
+            ahead_why: 0,
         },
         ticks: || 0,
     };
+}
+
+/// A frame composed while the last one rendered (R824): what it was made
+/// of, so it is handed in as made only while all of it still holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ahead {
+    stamp: (usize, u32, usize),
+    damage: u64,
+    floor: ((usize, u32), Option<usize>),
+    area: Rect,
+}
+
+/// The frame's damage as one number.
+fn damage_of(frame: &Frame) -> u64 {
+    frame.dirty().iter().fold(1, |h: u64, d| {
+        let r = u64::from(d.x) | u64::from(d.y) << 16 | u64::from(d.w) << 32 | u64::from(d.h) << 48;
+        (h ^ r).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(23)
+    })
+}
+
+/// The frame's overlay in `area`: its key and its box in whole tiles (the
+/// area's co-ordinates).
+fn over_box(frame: &Frame, area: Rect) -> Option<(u64, Rect)> {
+    over_key(frame, area).map(|(k, b)| {
+        let (x0, y0) = ((b.x - area.x) & !7, (b.y - area.y) & !15);
+        let x1 = (b.right() - area.x).next_multiple_of(8).min(area.w);
+        let y1 = (b.bottom() - area.y).next_multiple_of(16).min(area.h);
+        (k, Rect::new(x0, y0, x1 - x0, y1 - y0))
+    })
 }
 
 /// The area of `win` the 3D core composes: its top left rounded in to
@@ -1364,7 +1411,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon() {
             let ticks = self.row_ticks();
             let t0 = ticks();
-            let composed = self.compose(frame);
+            let composed = match self.take_ahead(frame) {
+                Some(area) => Ok(Some(area)),
+                None => self.compose(frame),
+            };
             if let Some(t) = self.three_d.as_deref_mut() {
                 let us = ticks().wrapping_sub(t0);
                 t.compose.stats.spend(&[0, 0, 0, 0, 0, us, 0, 0, 0]);
@@ -1423,6 +1473,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let (Some(c), Some(_), Some(wake)) = (st.client, st.ring, st.wake) else {
             return 0;
         };
+        // the next frame is made already (its rows wait for the ring)
+        if st.landing.is_some() || st.ahead.is_some() {
+            return 0;
+        }
         let (inflight, strip_us, mut staged) = (st.inflight, st.strip_us, st.staged);
         if !self
             .open()
@@ -1550,7 +1604,207 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             t.compose.strip_us = last_us;
             t.compose.staged = staged;
         }
+        // R824: every row drawn or kept, the rest of the frame too
+        if chasing && i >= n {
+            let left = wake.wrapping_sub(clock.now_us());
+            let why = self.compose_ahead(frame, (win, offset, area), c, left, clock);
+            if let Some(t) = self.three_d.as_deref_mut() {
+                t.compose.stats.ahead_why = why;
+                t.compose.stats.aheads[0] += u32::from(why == 0);
+            }
+        }
         drawn
+    }
+
+    /// R824: `frame`, whose rows are all in the ring or kept for it,
+    /// composed while the last frame's render chases the scan: its objects
+    /// placed, its lists and region array made for the screen shown, every
+    /// word kept in RAM ([`LocalMem::hold`]) and stored as the render ends.
+    /// Then only the start is left to do. Until this the core waited ~5 ms
+    /// a frame for them (today-0139 on the X51v: 11.7 ms of render in an
+    /// 18.7 ms frame, 60 fps allowing 16.6).
+    ///
+    /// Only a list that just moves: the scene, layout, backdrop and overlay
+    /// as the last frame's; any other frame is composed when handed in.
+    /// `left` us are free until the render's end is looked for. 0, or why
+    /// not.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn compose_ahead<C: r3d::Clock>(
+        &mut self,
+        frame: &Frame,
+        (win, offset, area): (Rect, i32, Rect),
+        c: ClientId,
+        left: u32,
+        clock: &mut C,
+    ) -> u8 {
+        let Some(stamp) = frame.stamp() else {
+            return 1;
+        };
+        if self.layer().is_some()
+            || self.layer_due()
+            || self.two_d.depth_busy()
+            || self.opening
+            || self.fade_wants_flip_soon()
+            || !frame.dirty().iter().any(|d| !d.intersect(&area).is_empty())
+        {
+            return 2;
+        }
+        let Some(under) = self.floor_of(frame) else {
+            return 3;
+        };
+        let (floor, lit_at) = under;
+        let mut pieces = [Piece::default(); LITS];
+        let n = match lit_at {
+            Some(_) => match lit_pieces(frame, area, &mut pieces) {
+                Ok(n) => n,
+                Err(_) => return 4,
+            },
+            None => 0,
+        };
+        let c0 = i32::from(area.y) - i32::from(win.y) + offset;
+        let at = (offset, win.y, win.h);
+        let over = over_box(frame, area);
+        let Some(t) = self.three_d.as_deref_mut() else {
+            return 5;
+        };
+        let st = &mut t.compose;
+        // (it must end before the render's end is looked for; a guess too
+        // long is forgotten in a few frames)
+        if left > 1 << 31 || left < st.ahead_us + 300 {
+            st.ahead_us -= st.ahead_us / 16;
+            return 6;
+        }
+        let has = |b: Option<(Handle, (usize, u32), Rect)>, f| {
+            b.is_some_and(|(_, g, a)| {
+                g == f && back_lacks(Some(a), area).0.iter().all(|(y0, y1)| y0 >= y1)
+            })
+        };
+        let layout = Layout::of(n);
+        if st.at == at
+            || st.layout != layout
+            || !has(st.back, floor)
+            || n > 0 && !lit_at.is_some_and(|l| has(st.lit, (l, floor.1)))
+            || over.is_some() && st.over.and_then(|(_, k)| k) != over
+        {
+            return 7;
+        }
+        if !self.cold_rows(frame, area, c0).is_ok_and(|n| n.0 == 0)
+            || !self.kept_whole(frame, area, c0)
+        {
+            return 8;
+        }
+        let t0 = clock.now_us();
+        let (_, mem) = self.two_d.parts();
+        if !mem.hold() {
+            return 9;
+        }
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.at = at;
+        }
+        self.steady = true;
+        let lit_at = lit_at.filter(|_| n > 0);
+        let placed = self.place_all(frame, (area, c0), c, (floor, lit_at), &pieces[..n], layout);
+        let safe = self.two_d.screens()[0];
+        let (e, mem) = self.two_d.parts();
+        let Some(t) = self.three_d.as_deref_mut() else {
+            mem.unhold();
+            return 5;
+        };
+        if placed.is_ok()
+            && let Some(s) = t.scene.as_mut().filter(|s| s.live)
+        {
+            let target = Self::target(s, safe);
+            // (not made: the lists are, as it is handed in)
+            let _ = s.r.prepare(&mut e.regs, mem, clock, target);
+        }
+        mem.unhold();
+        if placed.is_err() {
+            return 10;
+        }
+        let st = &mut t.compose;
+        st.ahead = Some(Ahead {
+            stamp,
+            damage: damage_of(frame),
+            floor: under,
+            area,
+        });
+        st.ahead_us = st.ahead_us.max(clock.now_us().wrapping_sub(t0));
+        0
+    }
+
+    /// Whether every row kept in RAM is `frame`'s, in its window (whose
+    /// keys are in the rows' RAM).
+    fn kept_whole(&self, frame: &Frame, area: Rect, c0: i32) -> bool {
+        let Some((first, n)) = self.three_d.as_deref().and_then(|t| t.compose.staged) else {
+            return true;
+        };
+        let Some(w) = self.rows.as_deref() else {
+            return false;
+        };
+        let salt = salt_of(dim_under(frame, area));
+        let from = first - c0;
+        from >= 0
+            && from + i32::from(n) <= i32::from(area.h)
+            && (0..usize::from(n)).all(|j| {
+                key_at(&w[STAGE_KEYS..], j) == (key_at(&w[NOW..], from as usize + j) ^ salt) | 1
+            })
+    }
+
+    /// The area of the frame composed while the last one rendered, if it is
+    /// `frame` and all it was made of still holds (R824).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn take_ahead(&mut self, frame: &Frame) -> Option<Rect> {
+        let t = self.three_d.as_deref_mut()?;
+        let a = t.compose.ahead.take()?;
+        let mine = t.compose.client?.0;
+        let s = t.scene.as_mut().filter(|s| s.live && s.owner == mine)?;
+        let held = !s.r.take_lost() && Rect::new(s.x, s.y, s.w, s.h) == a.area;
+        let same = held
+            && frame.stamp() == Some(a.stamp)
+            && damage_of(frame) == a.damage
+            && self.floor_of(frame) == Some(a.floor)
+            && self.layer().is_none()
+            && !self.layer_due()
+            && !self.two_d.depth_busy()
+            && !self.opening;
+        if same && let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.stats.aheads[1] += 1;
+        }
+        same.then_some(a.area)
+    }
+
+    /// The render in flight has ended: the rows of the frame composed ahead
+    /// go into the ring.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn land_rows(&mut self) {
+        let Some(t) = self.three_d.as_deref_mut() else {
+            return;
+        };
+        let Some((first, n, x, width)) = t.compose.landing.take() else {
+            return;
+        };
+        let Some(ring) = t.compose.client.and_then(|c| self.ring_texture(c).ok()) else {
+            return;
+        };
+        let ticks = self.row_ticks();
+        let t0 = ticks();
+        let (_, mem) = self.two_d.parts();
+        if let Some(w) = self.rows.as_deref_mut() {
+            let _ = r3d::ring_store(
+                mem,
+                &ring,
+                first,
+                &w[STAGE_PX + usize::from(x)..],
+                (u32::from(width), MAX_W, u32::from(n)),
+            );
+        }
+        if let Some(t) = self.three_d.as_deref_mut() {
+            let us = ticks().wrapping_sub(t0);
+            t.compose.stats.spend(&[0, 0, 0, us]);
+        }
     }
 
     /// How many of the list's rows this frame the ring doesn't hold, and
@@ -1806,7 +2060,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             st.back = st.back.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.lit = st.lit.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.over = st.over.map(|(h, _)| (h, None));
-            st.staged = None;
+            (st.staged, st.landing, st.ahead) = (None, None, None);
         }
         if let Some(words) = self.rows.as_deref_mut() {
             words[KEYS..NOW].fill(0);
@@ -1830,7 +2084,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let freed = s.r.release_in_place(&mut self.pool);
         debug_assert!(freed, "the scene's regions not in the pool");
         s.live = false;
-        t.compose.last = None;
+        (t.compose.last, t.compose.ahead) = (None, None);
         self.two_d.invalidate_all();
         true
     }
@@ -1844,7 +2098,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return;
         };
         let st = &mut t.compose;
-        st.last = None;
+        (st.last, st.ahead) = (None, None);
         let Some(c) = st.client else {
             return;
         };
@@ -1989,11 +2243,28 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // frame, 29.5 fps); one that outruns its plan sends the next ones
         // back to the spike rule for a while (`spike_guard`).
         self.steady = true;
+        let lit_at = lit_at.filter(|_| n > 0);
+        self.place_all(frame, (area, c0), c, (floor, lit_at), &pieces[..n], layout)?;
+        Ok(Some(area))
+    }
+
+    /// The scene of a composed frame: its textures, its rows, its overlay
+    /// and every object where this frame has it.
+    #[inline(never)]
+    fn place_all(
+        &mut self,
+        frame: &Frame,
+        (area, c0): (Rect, i32),
+        c: ClientId,
+        (floor, lit_at): ((usize, u32), Option<usize>),
+        pieces: &[Piece],
+        layout: Layout,
+    ) -> Result<(), Why> {
         let ring = self.ring_texture(c)?;
         let back = self.back_texture(c, false, floor, area)?;
         let lit = match lit_at {
-            Some(at) if n > 0 => Some(self.back_texture(c, true, (at, floor.1), area)?),
-            _ => None,
+            Some(at) => Some(self.back_texture(c, true, (at, floor.1), area)?),
+            None => None,
         };
         let kinds = self.draw_rows(frame, ring, area, c0, layout)?;
         if let Some(t) = self.three_d.as_deref_mut() {
@@ -2003,12 +2274,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let ticks = self.row_ticks();
         let t0 = ticks();
         self.place(frame, area, c0, (ring, back), &kinds, over, layout)?;
-        self.place_lit(area, lit, &pieces[..n], layout)?;
+        self.place_lit(area, lit, pieces, layout)?;
         if let Some(t) = self.three_d.as_deref_mut() {
             let us = ticks().wrapping_sub(t0);
             t.compose.stats.spend(&[0, 0, 0, 0, 0, 0, us, 0, 0]);
         }
-        Ok(Some(area))
+        Ok(())
     }
 
     /// A block shaped as the ring (512 x 512 ARGB8888, its alpha blended):
@@ -2131,12 +2402,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// again for it (the old box and the new, when it changed).
     #[inline(never)]
     fn overlay(&mut self, frame: &Frame, c: ClientId, area: Rect) -> Result<Over, Why> {
-        let now = over_key(frame, area).map(|(k, b)| {
-            let (x0, y0) = ((b.x - area.x) & !7, (b.y - area.y) & !15);
-            let x1 = (b.right() - area.x).next_multiple_of(8).min(area.w);
-            let y1 = (b.bottom() - area.y).next_multiple_of(16).min(area.h);
-            (k, Rect::new(x0, y0, x1 - x0, y1 - y0))
-        });
+        let now = over_box(frame, area);
         let held = self.three_d.as_deref().and_then(|t| t.compose.over);
         let Some((key, b)) = now else {
             // None now: the old box's tiles render again without it.
@@ -2251,6 +2517,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             .as_deref_mut()
             .and_then(|t| t.compose.staged.take());
         let kept = |w: &[u32], i: usize| staged_key(w, staged, c0 + i as i32) == Some(fresh(w, i));
+        // (R824: composed beside a render, all of them are this frame's and
+        // wait for its end, [`Graphics::land_rows`])
+        let wait = mem.holding();
+        let landing = staged
+            .filter(|_| wait)
+            .map(|(first, n)| (first, n, area.x, area.w));
         if let Some((first, _)) = staged {
             let mut i = 0;
             while i < n {
@@ -2264,13 +2536,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
                 let at = (c0 + start as i32 - first) as usize;
                 let px = STAGE_PX + MAX_W * at + ax;
-                if !r3d::ring_store(
-                    mem,
-                    &ring,
-                    c0 + start as i32,
-                    &w[px..],
-                    (u32::from(area.w), MAX_W, (i - start) as u32),
-                ) {
+                if !wait
+                    && !r3d::ring_store(
+                        mem,
+                        &ring,
+                        c0 + start as i32,
+                        &w[px..],
+                        (u32::from(area.w), MAX_W, (i - start) as u32),
+                    )
+                {
                     return Err(Why::RoomRingRows);
                 }
                 for j in 0..i - start {
@@ -2345,6 +2619,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let Some(t) = self.three_d.as_deref_mut() else {
             return Err(Why::No3d);
         };
+        if landing.is_some() {
+            t.compose.landing = landing;
+        }
         t.compose.stats.rows += drawn;
         t.compose.stats.spend(&spent);
         t.compose.kinds = kinds;

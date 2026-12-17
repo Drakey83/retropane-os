@@ -5283,6 +5283,65 @@ impl rp_app::Program for Roller {
     }
 }
 
+/// A program whose answers move one small clock on a page of its own.
+struct Clocked(u16);
+
+impl Clocked {
+    const CLOCK: Rect = Rect {
+        x: 40,
+        y: 300,
+        w: 60,
+        h: 20,
+    };
+}
+
+impl rp_app::Program for Clocked {
+    fn title(&self) -> &'static str {
+        "Clocked"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 440, 160),
+            color: 0x8040_4040,
+        });
+        f.push(Cmd::Fill {
+            r: Self::CLOCK,
+            color: 0xFF00_0000 | u32::from(self.0),
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_answer(&mut self, _ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.0 += body.len() as u16;
+        rp_app::Reply::Redraw
+    }
+}
+
+/// The X51v, today-0141: each answer about the song playing drew Music's
+/// whole page again (38 ms; its hero skipped two frames a second). An
+/// answer draws where the page changed, as an event does.
+#[test]
+fn an_answer_draws_only_what_it_changed() {
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Clocked(1))));
+    let _ = drawn(&mut s);
+    let _ = drawn(&mut s);
+    s.program_net(true, b"1");
+    assert!(s.needs_frame());
+    let f = drawn(&mut s);
+    assert!(!f.dirty().is_empty(), "the clock moved");
+    for r in f.dirty() {
+        assert_eq!(Clocked::CLOCK.intersect(r), *r, "{r:?} is past the clock");
+    }
+    s.program_net(true, b"");
+    let f = drawn(&mut s);
+    assert!(f.dirty().is_empty(), "nothing changed: {:?}", f.dirty());
+}
+
 /// R801: what moves by the clock is stepped every 16 ms (a flick and the
 /// hero ran at 33 fps at best); what counts its ticks keeps its 30.
 #[test]

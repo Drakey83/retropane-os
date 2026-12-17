@@ -34,8 +34,21 @@ const GREY: u32 = 0xFF21_2021;
 const BLUE: u32 = 0xFF00_00FF;
 const WHITE: u32 = 0xFFFF_FFFF;
 
+type Held = rp_vram_map::Held<'static, m2::Mem>;
+
+std::thread_local! {
+    /// The words a rig's kept stores have (R824): the device's, or a test's.
+    static HELD: core::cell::Cell<usize> = const { core::cell::Cell::new(rp_vram_map::HELD_WORDS) };
+}
+
+/// `mem` as the device's image has it: its stores can be kept back (R824).
+fn held(mem: &m2::Shared) -> Held {
+    let words = std::boxed::Box::leak(std::vec![0; HELD.get()].into_boxed_slice());
+    Held::new(m2::Mem(mem.clone()), words)
+}
+
 struct Rig {
-    g: Graphics<'static, Both, m2::Mem>,
+    g: Graphics<'static, Both, Held>,
     mem: m2::Shared,
     clock: SimClock,
 }
@@ -44,7 +57,7 @@ fn rig() -> Rig {
     let mem = m2::memory();
     let clock = SimClock::default();
     let bus = both(&mem, &clock);
-    let mut two = Mbx2dRenderer::new(bus, m2::Mem(mem.clone()), Layout::X51V, now, 1);
+    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1);
     let row = [GREY; 480];
     for y in 0..640 {
         two.wallpaper_row(y, &row);
@@ -439,7 +452,7 @@ fn a_3d_hang_resets_the_mbx_and_the_2d_engine_carries_on() {
 }
 
 /// The model engine's FIFO reported full for good: the next submit stalls.
-fn stall(two: &mut Mbx2dRenderer<Both, m2::Mem>) {
+fn stall(two: &mut Mbx2dRenderer<Both, Held>) {
     two.parts().0.regs.two.full_reads = u32::MAX;
 }
 
@@ -909,7 +922,7 @@ fn without_3d_state_frames_are_2d_and_3d_is_refused() {
     let mem = m2::memory();
     let clock = SimClock::default();
     let bus = both(&mem, &clock);
-    let mut two = Mbx2dRenderer::new(bus, m2::Mem(mem.clone()), Layout::X51V, now, 1);
+    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1);
     let row = [GREY; 480];
     for y in 0..640 {
         two.wallpaper_row(y, &row);
@@ -1531,7 +1544,7 @@ fn a_held_frame_keeps_the_scenes_last_picture_where_2d_drew_over_it() {
 }
 
 /// Tests: the copy takes 1 ms on the clock.
-fn copy_takes_a_ms(two: &mut Mbx2dRenderer<Both, m2::Mem>) {
+fn copy_takes_a_ms(two: &mut Mbx2dRenderer<Both, Held>) {
     let now = &two.parts().0.regs.now;
     now.set(now.get() + 1_000);
 }
@@ -2984,6 +2997,18 @@ mod moving {
     /// [`list_with`], with `under` drawn before the list.
     fn list_under(offset: i32, odd: Option<i32>, under: Option<Cmd>, strip: Option<u16>) -> Frame {
         let mut f = Frame::new();
+        list_into(&mut f, offset, odd, under, strip);
+        f
+    }
+
+    /// [`list_under`] built in `f`, as the shell builds each frame in its one.
+    fn list_into(
+        f: &mut Frame,
+        offset: i32,
+        odd: Option<i32>,
+        under: Option<Cmd>,
+        strip: Option<u16>,
+    ) {
         f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
         f.set_floor_picture(true);
         f.damage(Rect::new(0, 0, 480, 640));
@@ -3056,7 +3081,6 @@ mod moving {
             r: Rect::new(0, 560, 480, 80),
             color: 0xFF80_4020,
         });
-        f
     }
 
     /// The CPU reference's pixels of `f` over the backdrop (32 bits).
@@ -3239,7 +3263,28 @@ mod moving {
     /// frame's own compose draws only what was left.
     #[test]
     fn a_drag_s_rows_drawn_ahead_while_the_last_frame_renders_are_the_frames_composed_in_turn() {
-        drag_ahead(false);
+        assert_eq!(drag_ahead(false, false), [0, 0]);
+    }
+
+    /// R824: a render that hangs with the next frame made beside it: the
+    /// words kept are stored once the core is stopped, its array written
+    /// again, and the next frame is whole.
+    #[test]
+    fn a_hang_with_the_next_frame_made_beside_it_costs_only_that_render() {
+        let made = drag_ahead(true, true);
+        assert!(made[1] > 4, "{made:?}");
+    }
+
+    /// R824: more words than the room to keep them: the frame is composed
+    /// again when it is handed in, every object set anew, and looks the same.
+    #[test]
+    fn a_frame_made_beside_a_render_past_its_room_is_made_again() {
+        HELD.set(64);
+        let made = drag_ahead(true, false);
+        assert!(made[0] > 5 && made[1] == 0, "{made:?}");
+        HELD.set(0);
+        assert_eq!(drag_ahead(true, false), [0, 0], "no room lent: never");
+        HELD.set(rp_vram_map::HELD_WORDS);
     }
 
     /// A frame's keys are made once while it stands, and again whenever its
@@ -3383,10 +3428,15 @@ mod moving {
     /// 2700G's memory isn't written while the core reads it.
     #[test]
     fn a_drag_s_rows_drawn_beside_a_render_chasing_the_scan_wait_for_its_end() {
-        drag_ahead(true);
+        // R824: and nearly every whole frame is made beside the last one's
+        // render, only its start left to do
+        let made = drag_ahead(true, false);
+        assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
     }
 
-    fn drag_ahead(chase: bool) {
+    /// The frames made beside a render, and those handed in so. `hang`: the
+    /// fourth's render never ends.
+    fn drag_ahead(chase: bool, hang: bool) -> [u32; 2] {
         let back = backdrop();
         let mut ahead = rig_moving(&back);
         let mut turn = rig_moving(&back);
@@ -3408,18 +3458,36 @@ mod moving {
         let offsets = [0, 18, 37, 55, 74, 90, 71, 52, 30, 9];
         assert_eq!(ahead.frame_moving(&mut list(offsets[0], None)), Step::Shown);
         assert_eq!(turn.frame_moving(&mut list(offsets[0], None)), Step::Shown);
+        // (one frame, built again for each, as the shell's)
+        let mut f = Frame::new();
+        let build = |f: &mut Frame, o: i32| {
+            f.clear();
+            list_into(f, o, None, None, None);
+            if chase {
+                f.cut_damage(Rect::new(0, 0, 480, 104));
+                f.cut_damage(Rect::new(0, 504, 480, 136));
+            }
+        };
+        build(&mut f, offsets[1]);
         let (mut early, mut own_rows, mut turn_rows) = (0u32, 0u32, 0u32);
         let mut beside = 0;
         for (n, &o) in offsets.iter().enumerate().skip(1) {
             quick(&mut ahead);
             quick(&mut turn);
             let rows0 = ahead.g.compose_stats().unwrap().rows;
-            let mut f = list(o, None);
+            let hangs = hang && n == 4;
+            ahead.g.two_d().parts().0.regs.three.hang_next = hangs;
+            turn.g.two_d().parts().0.regs.three.hang_next = hangs;
+            let end = if hangs { Step::Recovered } else { Step::Shown };
             let mut step = ahead.g.frame_moving(&mut f, &mut ahead.clock).unwrap();
             own_rows += ahead.g.compose_stats().unwrap().rows - rows0;
-            let next = offsets.get(n + 1).map(|&o2| list(o2, None));
+            let next = offsets.get(n + 1);
+            if let Some(&o2) = next {
+                build(&mut f, o2);
+            }
             for _ in 0..10_000 {
-                if let Some(nf) = next.as_ref() {
+                if next.is_some() {
+                    let nf = &f;
                     let chasing = ahead.g.job_kind() == 4;
                     let before = chasing.then(|| ahead.mem.borrow().clone());
                     let drawn = ahead.g.rows_ahead(nf, &mut ahead.clock);
@@ -3440,14 +3508,13 @@ mod moving {
                     _ => break,
                 }
             }
-            assert_eq!(step, Step::Shown, "frame {n}");
+            assert_eq!(step, end, "frame {n}");
             let t0 = turn.g.compose_stats().unwrap().rows;
-            assert_eq!(
-                turn.frame_moving(&mut list(o, None)),
-                Step::Shown,
-                "frame {n}"
-            );
+            assert_eq!(turn.frame_moving(&mut list(o, None)), end, "frame {n}");
             turn_rows += turn.g.compose_stats().unwrap().rows - t0;
+            if hangs {
+                continue;
+            }
             for y in 0..640 {
                 for x in 0..480 {
                     assert_eq!(
@@ -3464,11 +3531,18 @@ mod moving {
             st.behind,
             st.screen1
         );
+        let made = ahead.g.compose_stats().unwrap();
+        std::println!(
+            "{:?} made beside a render, then handed in so; why not: {}",
+            made.aheads,
+            made.ahead_why
+        );
         assert!(early > 0, "no row drawn ahead");
         assert_eq!(chase, beside > 0, "{beside} beside a chasing render");
         assert!(own_rows < turn_rows, "{own_rows} vs {turn_rows}");
         // every row drawn once: ahead or at its frame, never both
         assert_eq!(early + own_rows, turn_rows);
+        made.aheads
     }
 
     #[test]

@@ -109,7 +109,8 @@ mod image {
     /// 2700G local memory as the renderer stores into it: a picture's long
     /// stores staged in the SRAM and sent by DMA, the rest by the CPU
     /// (R465; `rp_vram_map::StagingMem` has the rule 0 and run E's times).
-    type Vram = rp_vram_map::StagingMem<'static, VramCpu, Upload>;
+    /// Its stores can be kept back while the 3D core reads it (R824).
+    type Vram = rp_vram_map::Held<'static, rp_vram_map::StagingMem<'static, VramCpu, Upload>>;
 
     /// The uploads' DMA channel ([`dma_map::UPLOAD`]) and the physical
     /// address of 2700G local memory.
@@ -2124,6 +2125,9 @@ mod image {
         ) else {
             crash(format_args!("no room for the pictures"))
         };
+        // R824: the next frame's lists, kept while the 3D core draws from the
+        // last one's, 48 KB.
+        let (held_words, rest) = rest.split_at_mut(rp_vram_map::HELD_WORDS);
         // ADR-0023: the 2D engine draws; no CPU layer in SDRAM.
         // Its state (22 KB) in the RAM pool, as the 3D core's (12 KB): the
         // image must end a megabyte before the loader (`xtask/src/size.rs`
@@ -2141,7 +2145,10 @@ mod image {
                     d.into_inner(),
                     {
                         let stage = upload_stage(vram);
-                        Vram::new(VramCpu(vram), stage)
+                        Vram::new(
+                            rp_vram_map::StagingMem::new(VramCpu(vram), stage),
+                            held_words,
+                        )
                     },
                     Layout::X51V,
                     rt::ticks,
@@ -4260,6 +4267,10 @@ mod image {
             // (M4a) whether a sample came this pass, and how old it is
             let (mut pen_fed, mut pen_age_ms) = (true, 0u64);
             let (traced, raw) = if REPLAY {
+                // (the real pen's samples go, as a pass outside a replay takes
+                // them: left in the queue they kept every nap at 1 ms,
+                // 44,659 of 44,725 in today-0141)
+                while pen::next().is_some() {}
                 // A touch's samples one a pass, as the pen gives them; a
                 // pause before the next touch, the pen up.
                 let step = match replay.peek() {
