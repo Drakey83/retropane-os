@@ -35,22 +35,36 @@ const TH32CS_SNAPPROCESS: u32 = 2;
 /// e.g. `Soloist.exe`), if any.
 #[must_use]
 pub fn find(exe: &str) -> Option<u32> {
+    let all = each(exe);
+    // the top of the program's tree: Soloist runs as a parent that plays
+    // and a child that doesn't (the owner, 2026-12-17: "The station didn't
+    // answer"; the first one listed was taken, and a capture of the silent
+    // child gives Windows nothing to deliver, so no answer ever came)
+    all.iter()
+        .find(|(_, parent)| !all.iter().any(|(p, _)| p == parent))
+        .or_else(|| all.first())
+        .map(|(pid, _)| *pid)
+}
+
+/// Every running process of `exe`'s name: its id and its parent's, in the
+/// order Windows lists them.
+#[must_use]
+pub fn each(exe: &str) -> Vec<(u32, u32)> {
     // SAFETY: a process snapshot, walked with an entry whose size field
     // is set as the API asks, and closed once.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap.is_null() || snap as isize == -1 {
-            return None;
+            return Vec::new();
         }
         let mut e: Entry = std::mem::zeroed();
         e.size = std::mem::size_of::<Entry>() as u32;
-        let mut found = None;
+        let mut found = Vec::new();
         let mut more = Process32FirstW(snap, &mut e) != 0;
         while more {
             let n = e.exe.iter().position(|&c| c == 0).unwrap_or(e.exe.len());
             if String::from_utf16_lossy(&e.exe[..n]).eq_ignore_ascii_case(exe) {
-                found = Some(e.pid);
-                break;
+                found.push((e.pid, e.parent));
             }
             more = Process32NextW(snap, &mut e) != 0;
         }
@@ -81,6 +95,18 @@ pub fn path_of(pid: u32) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// By hand on a PC where Soloist runs: what Windows lists, and which
+    /// one is captured.
+    #[test]
+    #[ignore = "needs Soloist running"]
+    fn which_soloist_is_captured() {
+        let all = super::each("soloist.exe");
+        std::println!(
+            "listed (pid, parent): {all:?}; captured: {:?}",
+            super::find("soloist.exe")
+        );
+    }
+
     #[test]
     fn this_test_finds_itself_and_not_a_made_up_name() {
         let me = std::env::current_exe().unwrap();
