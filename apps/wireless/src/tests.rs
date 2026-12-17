@@ -1825,10 +1825,11 @@ fn ip_settings_open_from_a_network_fill_from_the_os_check_and_save() {
         w.event(Event::Delete, &ctx());
     }
     type_in(&mut w, b"192.168.1.1");
-    // DONE through the rest saves after the last field
-    w.event(Event::Done, &ctx());
-    w.event(Event::Done, &ctx());
-    w.event(Event::Done, &ctx());
+    // DONE through the rest saves after the last field (the proxy's two
+    // left blank: none)
+    for _ in 0..5 {
+        w.event(Event::Done, &ctx());
+    }
     assert_eq!(
         asks(&mut w),
         [radio::Ask::WifiAddress {
@@ -1840,10 +1841,38 @@ fn ip_settings_open_from_a_network_fill_from_the_os_check_and_save() {
                 mask: [255, 255, 255, 0],
                 router: [192, 168, 1, 1],
                 dns: [[9, 9, 9, 9], [0; 4]],
+                proxy: radio::WifiProxy::default(),
             },
         }]
     );
     assert!(w.addressing.unwrap().saved);
+    // a web proxy (Connections): its host on the letters' keyboard, the
+    // port on the numbers'; one without a port is said, not sent
+    tap_hit(&mut w, Hit::AddrField(PROXY_FIELD as u8));
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Line));
+    type_in(&mut w, b"Proxy.Example.org");
+    tap_hit(&mut w, Hit::AddrSave);
+    assert!(asks(&mut w).is_empty());
+    assert_eq!(w.addressing.unwrap().bad, 1 << PORT_FIELD, "no port");
+    assert_eq!(w.addressing.unwrap().at, PORT_FIELD as u8);
+    assert_eq!(w.keyboard(), Some(rp_app::Field::Number));
+    type_in(&mut w, b"3128x");
+    w.event(Event::Done, &ctx());
+    let Some(radio::Ask::WifiAddress { set, .. }) = asks(&mut w).first().copied() else {
+        panic!("the proxy saved")
+    };
+    assert_eq!(
+        (set.proxy.host(), set.proxy.port),
+        (&b"proxy.example.org"[..], 3128),
+        "lower case, the port's digits alone"
+    );
+    // the page read back with it
+    w.radio_note(radio::Note::WifiAddress(set));
+    let a = w.addressing.unwrap();
+    assert_eq!(
+        (a.field(PROXY_FIELD), a.field(PORT_FIELD)),
+        (&b"proxy.example.org"[..], &b"3128"[..])
+    );
     draw(&mut w);
     w.event(Event::Key(Key::SoftRight), &ctx());
     assert!(w.addressing.is_none());
@@ -1857,6 +1886,10 @@ fn an_address_set_by_hand_needs_an_address_and_mask_and_not_the_subnets_ends() {
         by_hand: true,
         text: [[0; 15]; 5],
         lens: [0; 5],
+        proxy: [0; radio::PROXY_HOST],
+        plen: 0,
+        port: [0; 5],
+        port_len: 0,
         at: 0,
         bad: 0,
         saved: false,
@@ -1894,6 +1927,24 @@ fn an_address_set_by_hand_needs_an_address_and_mask_and_not_the_subnets_ends() {
             ..Default::default()
         })
     );
+    // a proxy: a host whose ends are a dot or dash is said; a port of 0
+    // or past 65535 is said; blank is none, whatever its port says
+    let proxy = |a: &mut Addressing, h: &[u8], p: &[u8]| {
+        a.proxy[..h.len()].copy_from_slice(h);
+        a.plen = h.len() as u8;
+        a.port[..p.len()].copy_from_slice(p);
+        a.port_len = p.len() as u8;
+        a.read()
+    };
+    assert_eq!(proxy(&mut a, b"-x.org", b"80"), Err(1 << PROXY_FIELD));
+    assert_eq!(proxy(&mut a, b"x.org", b"0"), Err(1 << PORT_FIELD));
+    assert_eq!(proxy(&mut a, b"x.org", b"65536"), Err(1 << PORT_FIELD));
+    assert_eq!(
+        proxy(&mut a, b"", b"80").map(|s| s.proxy),
+        Ok(radio::WifiProxy::default())
+    );
+    let ok = proxy(&mut a, b"10.0.0.1", b"8080").unwrap().proxy;
+    assert_eq!((ok.host(), ok.port), (&b"10.0.0.1"[..], 8080));
 }
 
 /// The owner, kit os-0019: "wifi/bt button show no popupscreen of what its

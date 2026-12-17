@@ -288,6 +288,7 @@ impl Link {
 
 pub mod low;
 pub mod manual;
+pub mod proxy;
 pub mod radio;
 pub mod session;
 

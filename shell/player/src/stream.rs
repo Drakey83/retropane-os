@@ -12,6 +12,14 @@
 //! to plain HTTP, removes the metadata from the sound where it lies (no
 //! second buffer, no copy), and gives the player the first byte as it
 //! comes: the decoder's own frame search is the only wait.
+//!
+//! A network's web proxy (Connections, R586's row): Windows Mobile kept one
+//! for "My Work Network" with an exceptions list typed by hand; Android
+//! keeps one per Wi-Fi network. Ours is per network too; plain `http://`
+//! goes to it in absolute form and `https://` through `CONNECT`, the TLS
+//! still end to end so the proxy sees the host and port and nothing more;
+//! home, Tailscale and link-local addresses never go to it
+//! ([`never_proxied`]), so LegacySync near or away needs no exceptions.
 
 /// The longest URL taken (Icecast's are under 100).
 pub const URL_MAX: usize = 200;
@@ -19,6 +27,130 @@ pub const URL_MAX: usize = 200;
 pub const HEAD_MAX: usize = 2048;
 /// The song title kept from the metadata.
 pub const TITLE_MAX: usize = 64;
+
+/// A proxy's longest host name.
+pub const PROXY_MAX: usize = 63;
+
+/// A network's web proxy, set by hand: its host (a name or a dotted IPv4
+/// address) and port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Proxy {
+    host: [u8; PROXY_MAX],
+    len: u8,
+    /// Its port.
+    pub port: u16,
+}
+
+impl Proxy {
+    /// `host` and `port` as a proxy, if they can be one: a host as a URL's
+    /// (letters, digits, dots and dashes, neither end a dot or dash), a
+    /// port above 0.
+    #[must_use]
+    pub fn new(host: &[u8], port: u16) -> Option<Self> {
+        let ok = !host.is_empty()
+            && host.len() <= PROXY_MAX
+            && port > 0
+            && !host.starts_with(b".")
+            && !host.starts_with(b"-")
+            && !host.ends_with(b".")
+            && !host.ends_with(b"-")
+            && host
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-');
+        if !ok {
+            return None;
+        }
+        let mut h = [0u8; PROXY_MAX];
+        h[..host.len()].copy_from_slice(host);
+        Some(Self {
+            host: h,
+            len: host.len() as u8,
+            port,
+        })
+    }
+
+    /// Its host.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        core::str::from_utf8(&self.host[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// `host` as an IPv4 address, if it is one.
+#[must_use]
+pub fn ipv4_of(host: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut parts = host.split('.');
+    for o in &mut out {
+        let p = parts.next()?;
+        if p.is_empty() || p.len() > 3 {
+            return None;
+        }
+        *o = p.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Whether `host` is always reached directly, never through a proxy: this
+/// X51v itself, the home network's private addresses, Tailscale's
+/// (100.64/10, `*.ts.net`) and link-local ones, `.local` names and names of
+/// one label (a home network's own). A proxy far away can't reach them, and
+/// LegacySync lives there.
+#[must_use]
+pub fn never_proxied(host: &str) -> bool {
+    if let Some([a, b, ..]) = ipv4_of(host) {
+        return matches!(
+            (a, b),
+            (10 | 127, _) | (169, 254) | (192, 168) | (172, 16..=31) | (100, 64..=127)
+        );
+    }
+    let low = |end: &str| {
+        host.len() >= end.len() && host[host.len() - end.len()..].eq_ignore_ascii_case(end)
+    };
+    !host.contains('.') || low(".local") || low(".ts.net") || low(".localhost")
+}
+
+/// The `CONNECT` asked of a proxy for `host`:`port`, into `out`: its
+/// length, 0 if `out` is too small.
+#[must_use]
+pub fn connect_request(host: &str, port: u16, out: &mut [u8]) -> usize {
+    let mut p = [0u8; 5];
+    let pl = digits(port, &mut p);
+    let at = [host.as_bytes(), b":", &p[..pl]];
+    let mut n = 0;
+    let mut put = |b: &[u8]| {
+        let to = out.get_mut(n..n + b.len())?;
+        to.copy_from_slice(b);
+        n += b.len();
+        Some(())
+    };
+    let ok = (|| {
+        put(b"CONNECT ")?;
+        at.iter().try_for_each(|b| put(b))?;
+        put(b" HTTP/1.0\r\nHost: ")?;
+        at.iter().try_for_each(|b| put(b))?;
+        put(b"\r\nUser-Agent: RetroPane\r\n\r\n")
+    })();
+    if ok.is_some() { n } else { 0 }
+}
+
+/// `v`'s decimal digits into `out`: how many.
+fn digits(v: u16, out: &mut [u8; 5]) -> usize {
+    let mut t = [0u8; 5];
+    let (mut v, mut k) = (v, 0);
+    loop {
+        t[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for i in 0..k {
+        out[i] = t[k - 1 - i];
+    }
+    k
+}
 
 /// A URL that can be streamed: HTTP, plain or over TLS, a host name or
 /// IPv4 address, a port, a path.
@@ -106,24 +238,40 @@ impl<'a> Url<'a> {
     /// The host as an IPv4 address, if it is one.
     #[must_use]
     pub fn ipv4(&self) -> Option<[u8; 4]> {
-        let mut out = [0u8; 4];
-        let mut parts = self.host.split('.');
-        for o in &mut out {
-            let p = parts.next()?;
-            if p.is_empty() || p.len() > 3 {
-                return None;
-            }
-            *o = p.parse().ok()?;
-        }
-        parts.next().is_none().then_some(out)
+        ipv4_of(self.host)
     }
 
     /// The request into `out`: HTTP/1.0 (a body never chunked), the
     /// station asked for its titles. Its length, 0 if `out` is too small.
     #[must_use]
     pub fn request(&self, out: &mut [u8]) -> usize {
-        let parts: [&[u8]; 7] = [
+        self.request_via(out, false)
+    }
+
+    /// The request, to a proxy (`proxied`: the URL whole, as a proxy takes
+    /// it) or to the station itself.
+    #[must_use]
+    pub fn request_via(&self, out: &mut [u8], proxied: bool) -> usize {
+        let mut p = [0u8; 6];
+        let pl = if proxied && self.port != 80 {
+            let mut d = [0u8; 5];
+            let k = digits(self.port, &mut d);
+            p[0] = b':';
+            p[1..=k].copy_from_slice(&d[..k]);
+            k + 1
+        } else {
+            0
+        };
+        let (scheme, host): (&[u8], &[u8]) = if proxied {
+            (b"http://", self.host.as_bytes())
+        } else {
+            (b"", b"")
+        };
+        let parts: [&[u8]; 10] = [
             b"GET ",
+            scheme,
+            host,
+            &p[..pl],
             self.path.as_bytes(),
             b" HTTP/1.0\r\nHost: ",
             self.host.as_bytes(),
@@ -547,6 +695,12 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     held: bool,
     /// Connections answered so far.
     links: u32,
+    /// The network's web proxy, if it has one.
+    proxy: Option<Proxy>,
+    /// This connection goes to the proxy.
+    via: bool,
+    /// The proxy asked to `CONNECT`, its answer awaited.
+    opening: bool,
 }
 
 impl<const RX: usize> Default for Station<RX> {
@@ -604,6 +758,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             fresh: false,
             held: false,
             links: 0,
+            proxy: None,
+            via: false,
+            opening: false,
         }
     }
 
@@ -692,6 +849,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     #[must_use]
     pub fn active(&self) -> bool {
         !matches!(self.phase, Phase::Idle | Phase::Failed(_))
+    }
+
+    /// The network's web proxy (`None`: none), for the connections after
+    /// this one.
+    pub fn set_proxy(&mut self, p: Option<Proxy>) {
+        self.proxy = p;
     }
 
     /// Station `url` asked for, in place of any before.
@@ -821,7 +984,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         if core::mem::take(&mut self.secure) {
             tunnel!(self).stop();
         }
-        self.near_by = false;
+        (self.near_by, self.opening) = (false, false);
         self.net.hush();
         (self.unasked, self.broken) = (false, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
@@ -916,6 +1079,20 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                         return self.fail(Why::NoAnswer);
                     }
                 }
+                // through the network's proxy, unless it's a host near by
+                let direct = never_proxied(core::str::from_utf8(&host[..hl]).unwrap_or(""));
+                let (ip, port, hl) = match self.proxy.filter(|_| !direct) {
+                    Some(p) => {
+                        let ph = p.host().as_bytes();
+                        host[..ph.len()].copy_from_slice(ph);
+                        self.via = true;
+                        (ipv4_of(p.host()), p.port, ph.len())
+                    }
+                    None => {
+                        self.via = false;
+                        (ip, port, hl)
+                    }
+                };
                 match ip {
                     Some(ip) => self.connect(ip, port, tport, iss, now),
                     None => {
@@ -950,7 +1127,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             }
             Phase::Lookup { since, port, iss } => match self.net.resolved() {
                 Some(Ok(ip)) => {
-                    let p = self.url().map_or(80, |u| u.port);
+                    let p = match self.proxy.filter(|_| self.via) {
+                        Some(px) => px.port,
+                        None => self.url().map_or(80, |u| u.port),
+                    };
                     self.connect(ip, p, port, iss, now);
                 }
                 Some(Err(_)) => self.fail(Why::Lookup),
@@ -999,6 +1179,19 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let secure = secure || self.near_by;
         self.secure = secure;
         let host = core::str::from_utf8(&host[..hl]).unwrap_or("");
+        if secure && self.via && !self.near_by {
+            // the proxy asked for a way through first, in the clear: it
+            // learns the host and port, never the request
+            let port = self.url().map_or(443, |u| u.port);
+            let mut req = [0u8; 160];
+            let n = connect_request(host, port, &mut req);
+            let sent = n > 0 && self.net.tcp(sock).map_or(0, |t| t.write(&req[..n])) == n;
+            (self.secure, self.opening, self.unasked) = (false, true, false);
+            if !sent {
+                self.fail(Why::BadUrl);
+            }
+            return;
+        }
         let seed = core::mem::take(&mut self.seed);
         if secure && !tunnel!(self).start(host, seed) {
             return self.fail(Why::Secure);
@@ -1006,10 +1199,63 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.ask(sock);
     }
 
+    /// The proxy's answer to the `CONNECT`: once it says 200, TLS begins
+    /// through it as if it were the server. Whether the head goes on.
+    fn opened(&mut self, sock: Sock, since: u64, now: u64) -> bool {
+        let Some(t) = self.net.tcp(sock) else {
+            self.again(Why::NoAnswer, now);
+            return false;
+        };
+        self.head_n += t.read(&mut self.head[self.head_n..]);
+        let closed = self
+            .net
+            .tcp(sock)
+            .is_none_or(|t| t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_)));
+        match Head::read(&self.head[..self.head_n]) {
+            None if closed || now.saturating_sub(since) > HEAD_MS => {
+                self.again(Why::NoAnswer, now);
+                return false;
+            }
+            None => return false,
+            Some(Err(())) => {
+                self.fail(Why::NoAnswer);
+                return false;
+            }
+            // (407: the proxy wants a sign-in)
+            Some(Ok(h)) if h.status != 200 => {
+                self.fail(Why::Refused(h.status));
+                return false;
+            }
+            // nothing may come before the server's own first words
+            Some(Ok(h)) if usize::from(h.len) != self.head_n => {
+                self.fail(Why::NoAnswer);
+                return false;
+            }
+            Some(Ok(_)) => {}
+        }
+        (self.opening, self.head_n, self.pend) = (false, 0, 0);
+        (self.secure, self.unasked) = (true, true);
+        let mut host = [0u8; URL_MAX];
+        let hl = self.url().map_or(0, |u| {
+            host[..u.host.len()].copy_from_slice(u.host.as_bytes());
+            u.host.len()
+        });
+        let seed = core::mem::take(&mut self.seed);
+        if !self
+            .tls
+            .start(core::str::from_utf8(&host[..hl]).unwrap_or(""), seed)
+        {
+            self.fail(Why::Secure);
+            return false;
+        }
+        true
+    }
+
     /// The request sent, once the way is open (a plain one at once).
     fn ask(&mut self, sock: Sock) {
         let mut req = [0u8; 512];
-        let n = self.url().map_or(0, |u| u.request(&mut req));
+        let proxied = self.via && !self.secure;
+        let n = self.url().map_or(0, |u| u.request_via(&mut req, proxied));
         let sent = match self.secure {
             _ if n == 0 => false,
             true => match tunnel!(self).write(&req[..n]) {
@@ -1029,6 +1275,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     }
 
     fn head(&mut self, sock: Sock, since: u64, now: u64) {
+        if self.opening && !self.opened(sock, since, now) {
+            return;
+        }
         if self.secure && self.unasked {
             while self.carry(sock) {}
             self.ask(sock);
@@ -1287,6 +1536,16 @@ mod tests {
         acked_syn: bool,
         /// Over the test's tunnel.
         tunnel: bool,
+        /// A proxy: its answer to the `CONNECT` (the reply's first bytes)
+        /// before the tunnel; 0: none.
+        connect_reply: usize,
+        /// The port dialed.
+        dialed: u16,
+    }
+
+    std::thread_local! {
+        /// The port the far end answers from (the one dialed).
+        static FROM: core::cell::Cell<u16> = const { core::cell::Cell::new(80) };
     }
 
     fn seg(dport: u16, (seq, ack, flags): (u32, u32, u8), data: &[u8]) -> Vec<u8> {
@@ -1294,7 +1553,7 @@ mod tests {
         let mut b = std::vec![0u8; ip::HEADER + tl];
         ip::header(&mut b, (FAR, ME), tcp::PROTO, 9, tl);
         let t = &mut b[ip::HEADER..];
-        t[0..2].copy_from_slice(&80u16.to_be_bytes());
+        t[0..2].copy_from_slice(&FROM.with(core::cell::Cell::get).to_be_bytes());
         t[2..4].copy_from_slice(&dport.to_be_bytes());
         t[4..8].copy_from_slice(&seq.to_be_bytes());
         t[8..12].copy_from_slice(&ack.to_be_bytes());
@@ -1538,6 +1797,8 @@ mod tests {
                 home: None,
                 open: false,
                 called: 0,
+                connect_reply: 0,
+                dialed: 0,
             }
         }
 
@@ -1547,19 +1808,29 @@ mod tests {
             if self.open {
                 return self.reply.len();
             }
+            // a proxy: its answer once the CONNECT is whole, then as the
+            // server would, on what came after it
+            let (asked, base) = if self.connect_reply > 0 {
+                match self.asked.windows(4).position(|w| w == b"\r\n\r\n") {
+                    Some(e) => (&self.asked[e + 4..], self.connect_reply),
+                    None => return 0,
+                }
+            } else {
+                (&self.asked[..], 0)
+            };
             if !self.tunnel {
-                return if self.asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                return if base > 0 || asked.windows(4).any(|w| w == b"\r\n\r\n") {
                     self.reply.len()
                 } else {
                     0
                 };
             }
-            if self.asked.len() < HELLO.len() {
-                0
-            } else if self.asked.windows(4).any(|w| w == xor(b"\r\n\r\n")) {
+            if asked.len() < HELLO.len() {
+                base
+            } else if asked.windows(4).any(|w| w == xor(b"\r\n\r\n")) {
                 self.reply.len()
             } else {
-                PROOF.len().min(self.reply.len())
+                base + PROOF.len().min(self.reply.len() - base)
             }
         }
 
@@ -1627,6 +1898,8 @@ mod tests {
                 assert_eq!(p.dst, FAR);
                 let t = tcp::parse(&p).unwrap();
                 if t.flags & flag::SYN != 0 {
+                    self.dialed = t.dport;
+                    FROM.with(|f| f.set(t.dport));
                     self.port = t.sport;
                     self.next = t.seq.wrapping_add(1);
                     (self.sent, self.acked_syn) = (0, true);
@@ -2036,5 +2309,157 @@ mod tests {
         st.step(LINK_MS + 1, None);
         assert_eq!(st.now(), Now::Failed(Why::NoWifi));
         assert_eq!(st.open(b"https://x.org/"), Err(Why::Secure));
+    }
+
+    /// A proxy's pieces: what is never sent to one, the hosts taken, the
+    /// `CONNECT` and the request in the form a proxy takes.
+    #[test]
+    fn a_proxy_is_asked_in_its_own_form_and_never_for_hosts_near_by() {
+        for near in [
+            "10.0.0.7",
+            "192.168.1.20",
+            "172.20.1.1",
+            "127.0.0.1",
+            "169.254.3.4",
+            "100.101.102.103",
+            "my-pc",
+            "MY-PC.LOCAL",
+            "box.tail1234.ts.net",
+        ] {
+            assert!(never_proxied(near), "{near}");
+        }
+        for far in [
+            "radio.example.org",
+            "93.184.216.34",
+            "172.32.0.1",
+            "100.128.0.1",
+        ] {
+            assert!(!never_proxied(far), "{far}");
+        }
+        assert!(Proxy::new(b"proxy.example.org", 3128).is_some());
+        assert_eq!(
+            Proxy::new(b"proxy.example.org", 3128).unwrap().host(),
+            "proxy.example.org"
+        );
+        for bad in [&b""[..], b"-x.org", b"x.org.", b"a b", b"x/y"] {
+            assert_eq!(Proxy::new(bad, 3128), None);
+        }
+        assert_eq!(Proxy::new(b"x.org", 0), None);
+        assert_eq!(Proxy::new(&[b'a'; PROXY_MAX + 1], 80), None);
+        let mut out = [0u8; 160];
+        let n = connect_request("hub.example.org", 443, &mut out);
+        assert_eq!(
+            &out[..n],
+            b"CONNECT hub.example.org:443 HTTP/1.0\r\nHost: hub.example.org:443\r\nUser-Agent: RetroPane\r\n\r\n"
+        );
+        assert_eq!(connect_request("hub.example.org", 443, &mut [0u8; 20]), 0);
+        let u = Url::parse("http://radio.example.org:8000/live?x=1").unwrap();
+        let n = u.request_via(&mut out, true);
+        assert!(out[..n].starts_with(
+            b"GET http://radio.example.org:8000/live?x=1 HTTP/1.0\r\nHost: radio.example.org\r\n"
+        ));
+        let u = Url::parse("http://radio.example.org/live").unwrap();
+        let n = u.request_via(&mut out, true);
+        assert!(out[..n].starts_with(b"GET http://radio.example.org/live HTTP/1.0\r\n"));
+    }
+
+    /// Through the network's proxy: a plain station asked of the proxy
+    /// with the URL whole; an `https://` one through `CONNECT`, the request
+    /// only inside the tunnel after the server's proof; the proxy's
+    /// refusal (407: it wants a sign-in) said as that.
+    #[test]
+    fn a_station_goes_through_the_network_s_proxy() {
+        let proxy = Proxy::new(b"proxy.example.org", 3128);
+        let sound: Vec<u8> = (0..3000u32).map(|i| (i * 5 % 251) as u8).collect();
+        let reply = [&b"ICY 200 OK\r\n\r\n"[..], &sound].concat();
+        let mut net = Net::new(&reply);
+        let mut st = Station::<8192>::new();
+        st.set_proxy(proxy);
+        st.link(MAC, Some(lease()));
+        st.open(b"http://radio.example.org/live").unwrap();
+        let (mut got, mut buf) = (Vec::new(), [0u8; 700]);
+        for t in 0..300 {
+            net.round(&mut st, t * 10);
+            let n = st.read(&mut buf);
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(net.dialed, 3128, "the proxy's port");
+        assert!(
+            net.asked.starts_with(
+                b"GET http://radio.example.org/live HTTP/1.0\r\nHost: radio.example.org\r\n"
+            ),
+            "{:?}",
+            String::from_utf8_lossy(&net.asked)
+        );
+        assert!(got == sound, "{} of {} bytes", got.len(), sound.len());
+
+        let opened = b"HTTP/1.0 200 Connection established\r\n\r\n";
+        let body = [&b"HTTP/1.0 200 OK\r\n\r\n"[..], &sound].concat();
+        let run = |answer: &[u8]| {
+            let mut net = Net::new(&[answer, PROOF, &xor(&body)].concat());
+            (net.tunnel, net.connect_reply) = (true, answer.len());
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.set_proxy(proxy);
+            st.link(MAC, Some(lease()));
+            st.open(b"https://hub.example.org/spotify?k=secret")
+                .unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 700]);
+            for t in 0..400 {
+                net.round(&mut st, t * 10);
+                let n = st.read(&mut buf);
+                got.extend_from_slice(&buf[..n]);
+                if matches!(st.now(), Now::Failed(_)) {
+                    break;
+                }
+            }
+            (got, st, net)
+        };
+        let (got, st, net) = run(opened);
+        assert_eq!(net.dialed, 3128);
+        let c = net.asked.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert_eq!(
+            &net.asked[..c],
+            b"CONNECT hub.example.org:443 HTTP/1.0\r\nHost: hub.example.org:443\r\nUser-Agent: RetroPane\r\n\r\n"
+        );
+        assert_eq!(
+            &net.asked[c..c + HELLO.len()],
+            HELLO,
+            "TLS only after the 200"
+        );
+        assert!(
+            xor(&net.asked[c + HELLO.len()..]).starts_with(b"GET /spotify?k=secret HTTP/1.0\r\n"),
+            "the request in origin form, inside the tunnel"
+        );
+        assert!(
+            !net.asked.windows(6).any(|w| w == b"secret"),
+            "in the clear"
+        );
+        assert!(
+            got == sound,
+            "{} of {} bytes, {:?}",
+            got.len(),
+            sound.len(),
+            st.now()
+        );
+        let (got, st, net) = run(b"HTTP/1.0 407 Proxy Authentication Required\r\n\r\n");
+        assert_eq!((got.len(), st.now()), (0, Now::Failed(Why::Refused(407))));
+        assert!(!net.asked.windows(5).any(|w| w == HELLO), "no TLS begun");
+    }
+
+    /// Hosts near by never go to the proxy: the home PC by its own name is
+    /// dialed itself.
+    #[test]
+    fn hosts_near_by_are_dialed_themselves_with_a_proxy_set() {
+        let reply = b"HTTP/1.0 200 OK\r\n\r\nabc".to_vec();
+        let mut net = Net::new(&reply);
+        let mut st = Station::<8192>::new();
+        st.set_proxy(Proxy::new(b"proxy.example.org", 3128));
+        st.link(MAC, Some(lease()));
+        st.open(b"http://my-pc:8000/x").unwrap();
+        for t in 0..10 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.dialed, 8000);
+        assert!(net.asked.starts_with(b"GET /x HTTP/1.0\r\n"));
     }
 }

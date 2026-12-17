@@ -12,7 +12,7 @@
 //! the compiler: a new case with no number doesn't build.
 
 use crate::aurora::Style;
-use crate::radio::{self, Hidden, WifiAddress};
+use crate::radio::{self, Hidden, WifiAddress, WifiProxy};
 use crate::system::{self, Place};
 use crate::{Field, MapAsk, NetAsk, Reply, Text};
 
@@ -223,12 +223,14 @@ macro_rules! fields {
     };
 }
 fields!(MapAsk { lat, lon, zoom });
+fields!(WifiProxy { host, len, port });
 fields!(WifiAddress {
     by_hand,
     addr,
     mask,
     router,
-    dns
+    dns,
+    proxy
 });
 
 impl Wire for [[u8; 4]; 2] {
@@ -308,7 +310,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 28] = [
+pub const QUESTIONS: [&[u8]; 30] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -337,6 +339,8 @@ pub const QUESTIONS: [&[u8]; 28] = [
     b"CARDLIST",
     b"CARDHUB",
     b"HUB",
+    b"CARDPORTS",
+    b"CARDPORTDEL",
 ];
 
 impl Wire for NetAsk {
@@ -464,6 +468,15 @@ mod tests {
                 mask: [255, 255, 255, 0],
                 router: [10, 0, 0, 1],
                 dns: [[1, 1, 1, 1], [8, 8, 8, 8]],
+                proxy: {
+                    let mut p = WifiProxy {
+                        len: 63,
+                        port: 65_535,
+                        ..WifiProxy::default()
+                    };
+                    p.host.fill(b'p');
+                    p
+                },
             },
         }));
         same(Some(MapAsk {

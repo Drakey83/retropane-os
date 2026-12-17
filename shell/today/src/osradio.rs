@@ -74,6 +74,12 @@ pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
     R.with(|r| r.station.link(mac, lease));
 }
 
+/// The joined network's web proxy (`None`: none), for the connections
+/// after this one.
+pub fn proxy(p: Option<rp_player::stream::Proxy>) {
+    R.with(|r| r.station.set_proxy(p));
+}
+
 /// A payload from the link into the stack. Never inlined: the stack's
 /// frames are live only while it runs (rp-wifinet's measured rule).
 #[inline(never)]

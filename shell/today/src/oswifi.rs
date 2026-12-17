@@ -56,7 +56,9 @@ pub const ROOM: usize = 160 * 1024;
 const MAC_ROOM: usize = 64 * 1024;
 const RADIO_ROOM: usize = 8 * 1024;
 const BACK_WORDS: usize = 1024;
-const NET_ROOM: usize = 256;
+const NET_ROOM: usize = 1024;
+// the network files read whole into it, one more byte to see one too long
+const _: () = assert!(rp_wifi::manual::FILE < NET_ROOM && rp_wifi::proxy::FILE < NET_ROOM);
 /// Wi-Fi's power save kept on the card: one byte ([`Doze::byte`]).
 const DOZE_PATH: &str = "RetroPane/wifi/power.bin";
 /// *Auto* dozes this long after the OS's last exchange (a check, a ping)
@@ -123,6 +125,8 @@ pub struct Wifi {
     seed: u32,
     /// When the join was answered, for the log.
     joined_at: Option<u64>,
+    /// The joined network's web proxy, for the station once it's up.
+    proxy: Option<rp_player::stream::Proxy>,
     /// When the join began.
     join_at: u64,
     /// The address the network gave (while [`Phase::Up`]).
@@ -278,6 +282,7 @@ impl Wifi {
             xid: 0,
             seed: 0,
             joined_at: None,
+            proxy: None,
             join_at: 0,
             addr: [0; 4],
             bt_air: None,
@@ -364,6 +369,35 @@ impl Wifi {
             f.fill(0);
         }
         (f, n)
+    }
+
+    /// The proxies' file read into the network scratch (`None`: not on
+    /// the card).
+    fn read_proxies<'r>(
+        room: &'r mut [u8],
+        files: &mut dyn Files,
+    ) -> (&'r mut [u8; rp_wifi::proxy::FILE], Option<usize>) {
+        let r = &mut room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+        let n = files.read(rp_wifi::proxy::PATH, &mut r[..=rp_wifi::proxy::FILE]);
+        let f = <&mut [u8; rp_wifi::proxy::FILE]>::try_from(&mut r[..rp_wifi::proxy::FILE]);
+        let Ok(f) = f else {
+            unreachable!("NET_ROOM holds the file")
+        };
+        if n.is_none() {
+            f.fill(0);
+        }
+        (f, n)
+    }
+
+    /// Network `name`'s web proxy kept on the card.
+    #[inline(never)]
+    fn proxy_of(&mut self, files: &mut dyn Files, name: &[u8]) -> rp_app::radio::WifiProxy {
+        let (f, n) = Self::read_proxies(&mut self.room, files);
+        let found =
+            n.and_then(|n| rp_wifi::proxy::find(&f[..n.min(rp_wifi::proxy::FILE)], tag(name)));
+        found.map_or_else(Default::default, |(host, len, port)| {
+            rp_app::radio::WifiProxy { host, len, port }
+        })
     }
 
     /// Network `name`'s address and name servers kept on the card.
@@ -492,8 +526,11 @@ impl Wifi {
                 }),
             },
             Ask::WifiAddressOf { name, len } => {
-                let m = self.manual_of(files, &name[..usize::from(len).min(32)]);
-                note(Note::WifiAddress(address_of(m)));
+                let name = &name[..usize::from(len).min(32)];
+                let m = self.manual_of(files, name);
+                let mut a = address_of(m);
+                a.proxy = self.proxy_of(files, name);
+                note(Note::WifiAddress(a));
             }
             Ask::WifiAddress { name, len, set } => {
                 let name = &name[..usize::from(len).min(32)];
@@ -504,7 +541,21 @@ impl Wifi {
                 }
                 rp_wifi::manual::put(f, tag(name), manual_from(set));
                 // (the ask itself is logged above, by hand or not)
-                if !files.write(rp_wifi::manual::PATH, f) {
+                let mut kept = files.write(rp_wifi::manual::PATH, f);
+                let (f, n) = Self::read_proxies(&mut self.room, files);
+                if n.is_some_and(|n| n != rp_wifi::proxy::FILE) {
+                    f.fill(0);
+                }
+                let p = set.proxy;
+                rp_wifi::proxy::put(f, tag(name), p.host(), p.port);
+                kept &= files.write(rp_wifi::proxy::PATH, f);
+                let _ = writeln!(
+                    RunLog,
+                    "wi-fi: web proxy {}:{}",
+                    core::str::from_utf8(p.host()).unwrap_or("?"),
+                    p.port
+                );
+                if !kept {
                     let _ = writeln!(RunLog, "wi-fi: the address NOT kept: the card refused");
                     note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
                 }
@@ -1153,6 +1204,9 @@ impl Wifi {
         if let Some(s) = self.session.as_mut() {
             s.set_manual(m);
         }
+        // and its web proxy, for the station once the address comes
+        let p = self.proxy_of(files, bss.name());
+        self.proxy = rp_player::stream::Proxy::new(p.host(), p.port);
         self.bss = Some(bss);
         self.joined_at = None;
         self.join_at = now;
@@ -1316,6 +1370,7 @@ impl Wifi {
                     );
                     self.addr = lease.addr;
                     self.lease = Some(lease);
+                    crate::osradio::proxy(self.proxy);
                     crate::osradio::link(self.sta, Some(lease));
                     self.up_at = now;
                     if let Some(i) = self.info(now) {
@@ -1463,6 +1518,7 @@ fn address_of(m: rp_wifi::session::Manual) -> rp_app::radio::WifiAddress {
         mask: m.mask,
         router: m.router,
         dns: m.dns,
+        proxy: rp_app::radio::WifiProxy::default(),
     }
 }
 

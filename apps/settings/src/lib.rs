@@ -190,7 +190,7 @@ const APPLETS: [Applet; 20] = [
     },
     Applet {
         name: b"Wi-Fi & connections",
-        note: b"Networks, the dock",
+        note: b"Networks, web proxy, the dock",
         group: 2,
         page: None,
         opens: Some(Place::App(rp_app::system::WIRELESS)),
@@ -790,14 +790,12 @@ impl Settings {
         }
     }
 
-    /// The applets the find line leaves (all when it is empty).
+    /// The applets the find line leaves (all when it is empty): by name or
+    /// by what their note says they hold (a proxy is found under Wi-Fi).
     fn shown(&self, k: usize) -> bool {
         let f = self.find.get();
-        f.is_empty()
-            || APPLETS[k]
-                .name
-                .windows(f.len())
-                .any(|w| w.eq_ignore_ascii_case(f))
+        let has = |t: &[u8]| t.windows(f.len()).any(|w| w.eq_ignore_ascii_case(f));
+        f.is_empty() || has(APPLETS[k].name) || has(APPLETS[k].note)
     }
 
     /// A grouped card of `rows` at `y` in the list, cut at the screen's top

@@ -309,14 +309,21 @@ pub enum Hit {
 }
 
 /// The address page's fields, in order (Windows Mobile's IP Address and
-/// Name Servers tabs, on one page).
-const ADDR_FIELDS: [(&[u8], &[u8]); 5] = [
+/// Name Servers tabs and its Connections' proxy, on one page).
+const ADDR_FIELDS: [(&[u8], &[u8]); 7] = [
     (b"IP address", b"192.168.1.50"),
     (b"Subnet mask", b"255.255.255.0"),
     (b"Gateway", b"192.168.1.1"),
     (b"Name server", b"Blank: the router's"),
     (b"Alternate name server", b"Blank: the router's"),
+    (b"Web proxy", b"Blank: none"),
+    (b"Proxy port", b"8080"),
 ];
+/// The proxy's fields.
+const PROXY_FIELD: usize = 5;
+const PORT_FIELD: usize = 6;
+/// The last field.
+const LAST_FIELD: u8 = 6;
 
 /// A network's address page (Windows Mobile's Network Adapters, kept per
 /// network as Android does): by DHCP or set by hand, and name servers.
@@ -327,6 +334,11 @@ struct Addressing {
     by_hand: bool,
     text: [[u8; 15]; 5],
     lens: [u8; 5],
+    /// The web proxy's host and port as typed.
+    proxy: [u8; radio::PROXY_HOST],
+    plen: u8,
+    port: [u8; 5],
+    port_len: u8,
     /// The field typed into.
     at: u8,
     /// Fields that aren't right, a bit each; `BAD_SUBNET`: the gateway
@@ -340,10 +352,56 @@ const BAD_SUBNET: u8 = 0x80;
 
 impl Addressing {
     fn field(&self, k: usize) -> &[u8] {
-        &self.text[k][..usize::from(self.lens[k])]
+        match k {
+            PROXY_FIELD => &self.proxy[..usize::from(self.plen)],
+            PORT_FIELD => &self.port[..usize::from(self.port_len)],
+            _ => &self.text[k][..usize::from(self.lens[k])],
+        }
+    }
+
+    /// A character typed into field `k`, if it may go there: digits and
+    /// dots in an address, a host's letters, digits, dots and dashes in the
+    /// proxy, digits in its port.
+    fn push(&mut self, k: usize, c: u8) -> bool {
+        let (buf, len): (&mut [u8], &mut u8) = match k {
+            PROXY_FIELD if c.is_ascii_alphanumeric() || c == b'.' || c == b'-' => {
+                (&mut self.proxy, &mut self.plen)
+            }
+            PORT_FIELD if c.is_ascii_digit() => (&mut self.port, &mut self.port_len),
+            0..=4 if c.is_ascii_digit() || c == b'.' => (&mut self.text[k], &mut self.lens[k]),
+            _ => return false,
+        };
+        let Some(slot) = buf.get_mut(usize::from(*len)) else {
+            return false;
+        };
+        *slot = c.to_ascii_lowercase();
+        *len += 1;
+        true
+    }
+
+    /// The last character of field `k` taken away.
+    fn pop(&mut self, k: usize) {
+        let len = match k {
+            PROXY_FIELD => &mut self.plen,
+            PORT_FIELD => &mut self.port_len,
+            _ => &mut self.lens[k.min(4)],
+        };
+        *len = len.saturating_sub(1);
     }
 
     fn fill(&mut self, a: radio::WifiAddress) {
+        let p = a.proxy.host();
+        self.proxy[..p.len()].copy_from_slice(p);
+        self.plen = p.len() as u8;
+        let mut d = [0u8; 8];
+        let pd: &[u8] = if p.is_empty() {
+            b""
+        } else {
+            dec16(a.proxy.port, &mut d)
+        };
+        let pn = pd.len().min(5);
+        self.port[..pn].copy_from_slice(&pd[..pn]);
+        self.port_len = pn as u8;
         self.by_hand = a.by_hand;
         for (k, ip) in [a.addr, a.mask, a.router, a.dns[0], a.dns[1]]
             .into_iter()
@@ -390,6 +448,28 @@ impl Addressing {
                 bad |= BAD_SUBNET | 4;
             }
         }
+        // the proxy: a host as a URL's and a port, or none (blank)
+        let mut proxy = radio::WifiProxy::default();
+        let host = self.field(PROXY_FIELD);
+        if !host.is_empty() {
+            let host_ok = !host.starts_with(b".")
+                && !host.starts_with(b"-")
+                && !host.ends_with(b".")
+                && !host.ends_with(b"-");
+            let port = core::str::from_utf8(self.field(PORT_FIELD))
+                .ok()
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|&p| p > 0);
+            if !host_ok {
+                bad |= 1 << PROXY_FIELD;
+            }
+            match port {
+                Some(p) => proxy.port = p,
+                None => bad |= 1 << PORT_FIELD,
+            }
+            proxy.host[..host.len()].copy_from_slice(host);
+            proxy.len = host.len() as u8;
+        }
         if bad != 0 {
             return Err(bad);
         }
@@ -399,6 +479,7 @@ impl Addressing {
             mask: ip[1],
             router: ip[2],
             dns: [ip[3], ip[4]],
+            proxy,
         })
     }
 }
@@ -1524,7 +1605,7 @@ impl Wireless {
                 a.bad = bad;
                 a.saved = false;
                 // the first bad field typed into next
-                a.at = (bad & 0x1F).trailing_zeros().min(4) as u8;
+                a.at = (bad & 0x7F).trailing_zeros().min(u32::from(LAST_FIELD)) as u8;
             }
         }
     }
@@ -1542,6 +1623,8 @@ impl Wireless {
             );
             let note: &[u8] = if a.bad & BAD_SUBNET != 0 {
                 b"The gateway isn't on the address's subnet"
+            } else if a.bad & (1 << PROXY_FIELD | 1 << PORT_FIELD) != 0 {
+                b"Type a proxy like proxy.example.org and its port"
             } else if a.bad != 0 {
                 b"Type an address like 192.168.1.50"
             } else if a.saved {
@@ -2778,6 +2861,10 @@ impl Wireless {
                     by_hand: false,
                     text: [[0; 15]; 5],
                     lens: [0; 5],
+                    proxy: [0; radio::PROXY_HOST],
+                    plen: 0,
+                    port: [0; 5],
+                    port_len: 0,
                     at: 3,
                     bad: 0,
                     saved: false,
@@ -2799,7 +2886,7 @@ impl Wireless {
             }
             Hit::AddrField(k) => {
                 if let Some(a) = self.addressing.as_mut() {
-                    a.at = k.min(4);
+                    a.at = k.min(LAST_FIELD);
                 }
             }
             Hit::AddrSave => self.addr_save(),
@@ -3144,6 +3231,11 @@ impl Program for Wireless {
             } else {
                 rp_app::Field::Password
             })
+        } else if self
+            .addressing
+            .is_some_and(|a| usize::from(a.at) == PROXY_FIELD)
+        {
+            Some(rp_app::Field::Line)
         } else if self.addressing.is_some_and(|a| a.by_hand || a.at >= 3) {
             Some(rp_app::Field::Number)
         } else {
@@ -3309,28 +3401,23 @@ impl Program for Wireless {
             return self.key(k);
         }
         if let Some(a) = self.addressing.as_mut() {
-            let k = usize::from(a.at.min(4));
+            let k = usize::from(a.at.min(LAST_FIELD));
             match e {
                 Event::Char(c) => {
-                    if (a.by_hand || k >= 3)
-                        && usize::from(a.lens[k]) < 15
-                        && (c.is_ascii_digit() || c == b'.')
-                    {
-                        a.text[k][usize::from(a.lens[k])] = c;
-                        a.lens[k] += 1;
+                    if (a.by_hand || k >= 3) && a.push(k, c) {
                         a.bad &= !(1 << k) & !BAD_SUBNET;
                         a.saved = false;
                     }
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    a.lens[k] = a.lens[k].saturating_sub(1);
+                    a.pop(k);
                     a.saved = false;
                     return Reply::Redraw;
                 }
                 // DONE: the next field, SAVE after the last
                 Event::Done => {
-                    if k < 4 {
+                    if k < usize::from(LAST_FIELD) {
                         a.at += 1;
                     } else {
                         self.addr_save();

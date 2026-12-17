@@ -47,4 +47,4 @@ verify-yourself rule), a row each.
 | Beaming | Connections > Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses; the secure dongle's, later | apps/settings/src/lib.rs |
 | Bluetooth | Connections > Bluetooth | built | apps/wireless/src/lib.rs |
 | Wi-Fi networks and network cards | Connections > Network Cards, Wireless Manager | built | apps/wireless/src/lib.rs |
-| Connections (internet, work, proxies) | Connections > Connections | pending | apps/settings/src/lib.rs |
+| Connections (internet, work, proxies; ours: a web proxy per Wi-Fi network on its IP settings page, as Android keeps it, plain `http://` in absolute form and `https://` through `CONNECT` with the TLS still end to end; home, Tailscale and link-local hosts never sent to it, so no exceptions list to type; Settings' find line finds it by what an applet holds) | Connections > Connections | built | apps/settings/src/lib.rs, apps/wireless/src/lib.rs, apps/api/src/radio.rs, services/wifi/src/proxy.rs, shell/player/src/stream.rs, shell/today/src/oswifi.rs, shell/today/src/osradio.rs |

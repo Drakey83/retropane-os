@@ -397,6 +397,23 @@ fn the_find_line_leaves_the_applets_named() {
         s.hits.find(Hit::Glass(0)).is_none(),
         "a search shows only the applets it leaves"
     );
+    // by what an applet holds too: a proxy is under Wi-Fi & connections
+    let mut s = app();
+    tap_hit(&mut s, Hit::Find);
+    for &c in b"proxy" {
+        s.event(Event::Char(c), &ctx());
+    }
+    draw(&mut s);
+    let wifi = (0..APPLETS.len())
+        .find(|&k| APPLETS[k].name == b"Wi-Fi & connections")
+        .unwrap();
+    for k in 0..APPLETS.len() {
+        assert_eq!(
+            s.hits.find(Hit::Applet(k as u8)).is_some(),
+            k == wifi,
+            "{k}"
+        );
+    }
 }
 
 #[test]

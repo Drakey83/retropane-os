@@ -279,6 +279,39 @@ impl core::fmt::Debug for Ask {
 /// cut, its end kept: the extension says what it is).
 pub const FILE_NAME: usize = 48;
 
+/// A proxy's longest host name.
+pub const PROXY_HOST: usize = 63;
+
+/// A network's web proxy (Connections; kept per network): its host, none
+/// when empty, and port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WifiProxy {
+    /// The host's name or dotted address (`[..len]`).
+    pub host: [u8; PROXY_HOST],
+    /// The host's length (0: no proxy).
+    pub len: u8,
+    /// Its port.
+    pub port: u16,
+}
+
+impl Default for WifiProxy {
+    fn default() -> Self {
+        Self {
+            host: [0; PROXY_HOST],
+            len: 0,
+            port: 0,
+        }
+    }
+}
+
+impl WifiProxy {
+    /// The host (empty: no proxy).
+    #[must_use]
+    pub fn host(&self) -> &[u8] {
+        &self.host[..usize::from(self.len).min(PROXY_HOST)]
+    }
+}
+
 /// A network's address and name servers (Windows Mobile's Network
 /// Adapters page; ours kept per network). An address of zeros is none: no
 /// gateway, or the server's name server.
@@ -294,6 +327,8 @@ pub struct WifiAddress {
     pub router: [u8; 4],
     /// The name servers (by hand on a DHCP network too).
     pub dns: [[u8; 4]; 2],
+    /// Its web proxy (Connections).
+    pub proxy: WifiProxy,
 }
 
 /// The joined network's details.
