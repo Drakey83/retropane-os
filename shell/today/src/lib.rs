@@ -1409,6 +1409,51 @@ impl Latency {
 /// band's draw list stays well inside a frame's 160 commands).
 pub const PAGE_BAND: u16 = 96;
 
+/// R779 M3 (O12c): what background drawing may hold the loop for at once,
+/// in ticks (3.25 MHz): 4 ms, a quarter of a refresh, so a touch that lands
+/// while a page is made ahead waits at most that for its frame. Kit
+/// os-0042's card log: a 96-row band took 14 ms to draw and 8 ms to write,
+/// 22 ms a pass in one piece (page 0: 98 ms drawn and 58 ms written).
+pub const SLICE_TICKS: u32 = 4 * 3250;
+
+/// The fewest rows a page piece draws, so a slow estimate still moves the
+/// page on (a piece's fixed costs, its draw list and its key, stay a small
+/// part of it).
+pub const PIECE_MIN_ROWS: u16 = 8;
+
+/// R779 M3 (O12c): a page piece's rows: as many of the `left` rows of its
+/// band as `per_row` ticks each (drawn and written, measured) fit in
+/// `budget` ticks, at least [`PIECE_MIN_ROWS`] (or what is left), at most
+/// the band's rest. `per_row` 0 (nothing measured yet) takes the band whole.
+///
+/// Rule 0: Windows Mobile and the first version of ours drew a fixed band
+/// whatever it cost (22 ms on the X51v); Android's idle handlers and iOS's
+/// run-loop sources run a whole item whatever it costs. Ours sizes each
+/// piece to the time measured for a row, so the loop is back for a touch
+/// within a quarter of a refresh, on any page and any clock.
+#[must_use]
+pub const fn page_piece_rows(left: u16, per_row: u32, budget: u32) -> u16 {
+    if per_row == 0 {
+        return left;
+    }
+    let fit = budget / per_row;
+    let fit = if fit > left as u32 { left as u32 } else { fit };
+    let min = if PIECE_MIN_ROWS < left { PIECE_MIN_ROWS } else { left };
+    if (fit as u16) < min { min } else { fit as u16 }
+}
+
+/// R779 M3: a row's cost kept from one measured over `rows` rows in
+/// `ticks`: up at once (a slow page is never underestimated twice), down an
+/// eighth of the way a piece (one fast piece doesn't make the next too big).
+#[must_use]
+pub const fn row_cost(kept: u32, ticks: u32, rows: u16) -> u32 {
+    if rows == 0 {
+        return kept;
+    }
+    let per = ticks / rows as u32;
+    if per >= kept { per } else { kept - (kept - per) / 8 }
+}
+
 /// A draw list's key, folded into `h` (FNV-1a over every command and its
 /// text): a page's picture is current while its draw list's key is the
 /// one it was drawn from, whatever changed it (data, units, theme, time).
@@ -1755,6 +1800,79 @@ mod tests {
             }
         }
         (planes, two_d, r)
+    }
+
+    /// R779 M3 (O12c): a page piece fits its slice, never stalls below a few
+    /// rows, never runs past its band, and a page with nothing measured
+    /// yet takes its band whole.
+    #[test]
+    fn a_page_piece_fits_its_slice() {
+        // os-0042's page 0: (98 + 58) ms over 686 rows, ~0.23 ms a row
+        let per = (98_328 + 57_952) * 13 / 4 / 686;
+        let n = page_piece_rows(PAGE_BAND, per, SLICE_TICKS);
+        assert!(n >= PIECE_MIN_ROWS && n < PAGE_BAND, "{n}");
+        assert!(u32::from(n) * per <= SLICE_TICKS);
+        assert_eq!(page_piece_rows(PAGE_BAND, 0, SLICE_TICKS), PAGE_BAND);
+        assert_eq!(page_piece_rows(5, per, SLICE_TICKS), 5);
+        assert_eq!(page_piece_rows(PAGE_BAND, SLICE_TICKS * 2, SLICE_TICKS), PIECE_MIN_ROWS);
+        assert_eq!(page_piece_rows(PAGE_BAND, 1, SLICE_TICKS), PAGE_BAND);
+        // the cost: up at once, down an eighth of the way
+        assert_eq!(row_cost(100, 3_000, 10), 300);
+        assert_eq!(row_cost(300, 1_000, 10), 300 - 200 / 8);
+        assert_eq!(row_cost(300, 1_000, 0), 300);
+    }
+
+    /// R779 M3 (O12c): every page made in pieces of a few rows (each its
+    /// own patch, as the job makes them) is pixel for pixel the page made
+    /// a whole band at a time.
+    #[test]
+    fn a_page_made_in_pieces_is_the_page_made_in_bands() {
+        use rp_draw::Renderer as _;
+        use rp_gfx::layer::{Layer, PlaneFormat};
+        use rp_gfx::render::CpuRenderer;
+        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+        shell.tick(1_000);
+        for tab in 0..3u8 {
+            let rows = rp_shell::picture_rows(tab);
+            let (w, h) = (W, usize::from(rows));
+            let mut draw = |pieces: bool| {
+                let mut px = std::vec![0u32; w * h];
+                let mut plane = std::vec![0u8; w * 4 * h];
+                {
+                    let mut cpu = CpuRenderer::new(
+                        Layer::new(&mut px, w as u32, h as u32, w).expect("the layer"),
+                        &mut plane,
+                        w * 4,
+                        PlaneFormat::Argb8888,
+                    );
+                    let mut f = rp_draw::Frame::new();
+                    let mut top = 0;
+                    while top < rows {
+                        let band = PAGE_BAND.min(rows - top);
+                        if pieces {
+                            // uneven pieces, as measured costs give them
+                            let mut at = top;
+                            let mut k = 0u16;
+                            while at < top + band {
+                                let n = (PIECE_MIN_ROWS + 5 * (k % 4)).min(top + band - at);
+                                shell.page_patch(tab, &mut f, rp_draw::Rect::new(0, at, W as u16, n));
+                                let _ = cpu.draw(&f);
+                                at += n;
+                                k += 1;
+                            }
+                        } else {
+                            shell.page_band(tab, &mut f, top, band);
+                            let _ = cpu.draw(&f);
+                        }
+                        top += band;
+                    }
+                }
+                plane
+            };
+            let (whole, pieces) = (draw(false), draw(true));
+            let wrong = whole.chunks(4).zip(pieces.chunks(4)).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "page {tab}: {wrong} pixels differ");
+        }
     }
 
     /// The Weather pages' pictures stay put while nothing on them changes:

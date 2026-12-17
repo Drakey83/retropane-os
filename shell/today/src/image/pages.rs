@@ -1063,7 +1063,14 @@ pub(super) struct PageJob {
     /// Ticks spent drawing and writing, for the run log.
     pub(super) drawn: u32,
     pub(super) written: u32,
+    /// Pieces cut shorter than their band (R779 M3), for the run log.
+    pub(super) pieces: u16,
 }
+
+/// R779 M3 (O12c): what a row of each page (Now, Hourly, Days) took lately
+/// to draw and write, in ticks ([`rp_today::row_cost`]): 0 until measured,
+/// so a page's first band is drawn whole and measured.
+static ROW_COST: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
 
 /// [`PageJob`]'s picture asked for (or `into`, the shown one, drawn
 /// again in place); `None` refused (counted, logged once a streak).
@@ -1120,6 +1127,7 @@ pub(super) fn page_begin(
         key: rp_today::KEY_START,
         drawn: 0,
         written: 0,
+        pieces: 0,
     })
 }
 
@@ -1136,6 +1144,7 @@ pub(super) fn page_step(
     cpu: &mut CpuRenderer<'_>,
     f: &mut Frame,
     tap: &mut RecTap<'_>,
+    budget: Option<u32>,
 ) -> Option<bool> {
     let (tab, rows, wide, h) = (job.tab, job.rows, job.wide, job.h);
     let top = job.top;
@@ -1143,8 +1152,21 @@ pub(super) fn page_step(
         return Some(true);
     }
     let t0 = rt::ticks();
-    let n = rp_today::PAGE_BAND.min(rows - top);
-    shell.page_band(tab, f, top, n);
+    // R779 M3 (O12c): the band's rest, or as much of it as fits the slice
+    // at the rows' measured cost; the key still folds whole bands (the
+    // check's `page_key`), taken as each band begins.
+    let band = rp_today::PAGE_BAND - top % rp_today::PAGE_BAND;
+    let band = band.min(rows - top);
+    let n = budget.map_or(band, |b| {
+        rp_today::page_piece_rows(band, ROW_COST.with(|c| c[usize::from(tab.min(2))]), b)
+    });
+    if top % rp_today::PAGE_BAND == 0 {
+        shell.page_band(tab, f, top, band);
+        job.key = rp_today::frame_key(f, job.key);
+    }
+    if n != band || top % rp_today::PAGE_BAND != 0 {
+        shell.page_patch(tab, f, rp_draw::Rect::new(0, top, W as u16, n));
+    }
     // The screen recorder (R554): the band, where it goes first.
     if tap.r.live.is_some() {
         let mut d = [0u8; 9];
@@ -1164,7 +1186,6 @@ pub(super) fn page_step(
             tap.now,
         );
     }
-    job.key = rp_today::frame_key(f, job.key);
     let _ = cpu.draw(f);
     let t1 = rt::ticks();
     job.drawn = job.drawn.wrapping_add(t1.wrapping_sub(t0));
@@ -1212,7 +1233,15 @@ pub(super) fn page_step(
             rt::check_in();
         }
     }
-    job.written = job.written.wrapping_add(rt::ticks().wrapping_sub(t1));
+    let t2 = rt::ticks();
+    job.written = job.written.wrapping_add(t2.wrapping_sub(t1));
+    ROW_COST.with(|c| {
+        let k = &mut c[usize::from(tab.min(2))];
+        *k = rp_today::row_cost(*k, t2.wrapping_sub(t0), n);
+    });
+    if n != band {
+        job.pieces = job.pieces.wrapping_add(1);
+    }
     job.top = top + n;
     rt::check_in();
     Some(job.top >= rows)
@@ -1249,7 +1278,7 @@ pub(super) fn build_page_into(
     into: Option<Handle>,
 ) -> Page {
     let mut job = page_begin(gfx, pc, tab, into)?;
-    while !page_step(&mut job, gfx, pc, shell, cpu, f, tap)? {}
+    while !page_step(&mut job, gfx, pc, shell, cpu, f, tap, None)? {}
     page_end(&job, shell)
 }
 
@@ -1943,6 +1972,7 @@ pub(super) fn plane_pass(
                             now: now_ms,
                             streaks: ls.window_lit.is_some(),
                         },
+                        Some(rp_today::SLICE_TICKS),
                     ) {
                         Some(true) => {
                             pages[i] = page_end(&job, shell);
@@ -1950,7 +1980,8 @@ pub(super) fn plane_pass(
                             ls.pages_lent &= !(1 << i);
                             let _ = writeln!(
                                 RunLog,
-                                "page {i}: made again ahead while still, a band a pass, {} us from its start",
+                                "page {i}: made again ahead while still, a piece a pass ({} cut to the slice), {} us from its start",
+                                job.pieces,
                                 rt::ticks().wrapping_sub(t0) / 13 * 4
                             );
                         }
