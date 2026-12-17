@@ -185,7 +185,6 @@ mod image {
     // budget) instead of `main`'s frame: as locals they made it 22 KiB deep
     // and an older build overflowed its stack (2026-10-17).
     static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
-    static SHELL: rt::Slot<Shell> = rt::Slot::new();
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
     static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
@@ -2242,6 +2241,10 @@ mod image {
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
+        // The shell's state, 15 KB, here as the 2D engine's is: with the
+        // replay's code the image ended 2.9 KB past Game Mode's megabyte
+        // (R824, 2026-12-16).
+        let (shell_words, rest) = rest.split_at_mut(core::mem::size_of::<Shell>().div_ceil(4) + 2);
         // Today's list as it is left (the owner's ruling of 2026-11-12 on
         // R191: the return starts from Today's kept picture), 4 KB.
         let (today_words, rest) = rest.split_at_mut(rp_shell::LIST_WORDS);
@@ -2691,9 +2694,10 @@ mod image {
         let Some(cf) = CF.put_with(|| None) else {
             crash(format_args!("started twice"))
         };
-        let Some(shell) = SHELL.put_in(|m| Shell::new_in(m, rp_today::shell_fonts(), icons, true))
-        else {
-            crash(format_args!("started twice"))
+        let shell = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(shell_words))
+            .map(|(m, _)| Shell::new_in(m, rp_today::shell_fonts(), icons, true));
+        let Some(shell) = shell else {
+            crash(format_args!("no room for the shell's state"))
         };
         shell.set_dials(dials);
         shell.keep_lists(shown_words);
